@@ -1,62 +1,22 @@
-//! Direct core IPC handlers for all host system, app-quit/remove, and resources channels
-//! (9 channels, H(c), routed `tauri-shell -> momo-core`).
+//! Host resources. Desktop notifications and lifecycle requests live in momo-core.
 
 mod ledger;
+mod removal;
 mod storage;
 
 use serde_json::{Value, json};
 pub use storage::workspace_facts;
 
-use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
 use crate::server::{Fault, Registry, Scope};
 
-static PORT: IpcPort = IpcPort::new(
-    "system_unavailable",
-    "Host system IPC service is not connected",
-);
-static RESOURCES_PORT: IpcPort = IpcPort::new(
-    "resources_unavailable",
-    "Resources IPC service is not connected",
-);
-
 pub fn register(registry: &mut Registry) {
+    ledger::register(registry);
     storage::register(registry);
-    registry.add("procs.systemIpcPort", |call| PORT.open_call(call));
-    registry.add("procs.resourcesIpcPort", |call| {
-        RESOURCES_PORT.open_call(call)
-    });
 }
 
-pub fn ipc_app_quit(ctx: IpcContext, _: Vec<Value>) -> Handled {
-    let detail = ctx
-        .caller
-        .conn_id
-        .as_deref()
-        .filter(|id| !id.is_empty())
-        .map(|_| json!({"detail": "from a paired device"}));
-    PORT.ask_void("appQuit", ctx, detail.into_iter().collect())
-}
-
-pub fn ipc_app_remove(ctx: IpcContext, _: Vec<Value>) -> Handled {
-    if ctx
-        .caller
-        .conn_id
-        .as_deref()
-        .is_some_and(|id| !id.is_empty())
-    {
-        return Box::pin(async {
-            Err(crate::server::Fault::new(
-                "port_error",
-                "Remove Momo from this computer runs on that computer's own window",
-            ))
-        });
-    }
-    PORT.ask_value("removeFromComputer", ctx, vec![])
-}
-
-pub fn ipc_system_notify(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_optional_value("notify", ctx, args)
+pub fn control_port(profile: Option<&std::path::Path>) -> Option<u64> {
+    ledger::snapshot(profile).ok()?["controlPort"].as_u64()
 }
 
 pub fn ipc_resources_read(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -92,10 +52,14 @@ pub fn ipc_resources_read(ctx: IpcContext, args: Vec<Value>) -> Handled {
         let scan = view["scan"] == true;
         return Box::pin(async move { storage::read(ctx, scan).await.map(Some) });
     }
-    Box::pin(async { ledger::session_rows().await.map(Some) })
+    Box::pin(async move {
+        ledger::session_rows(ctx.user_data.as_deref())
+            .await
+            .map(Some)
+    })
 }
 
-pub fn ipc_resources_end_process(_: IpcContext, args: Vec<Value>) -> Handled {
+pub fn ipc_resources_end_process(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let Some(target) = args
             .into_iter()
@@ -105,7 +69,7 @@ pub fn ipc_resources_end_process(_: IpcContext, args: Vec<Value>) -> Handled {
             return Ok(Some(Value::Bool(false)));
         };
         Ok(Some(Value::Bool(
-            target.omp_pid != target.pid && ledger::stop(target).await,
+            target.omp_pid != target.pid && ledger::stop(ctx.user_data.as_deref(), target).await,
         )))
     })
 }
@@ -115,7 +79,7 @@ fn failed(message: &str) -> Value {
 }
 
 async fn end_confirmed(ctx: IpcContext, selected: Option<(String, bool)>) -> Result<Value, Fault> {
-    let ledger = ledger::read().await?;
+    let ledger = ledger::read(ctx.user_data.as_deref())?;
     let owners = ledger.owners(selected.as_ref().map(|(tag, _)| tag.as_str()))?;
     let scope = Scope::detached();
     let kind = if selected.is_some() {
@@ -206,10 +170,17 @@ pub fn ipc_resources_act(ctx: IpcContext, args: Vec<Value>) -> Handled {
         }
         Some("dismiss") => {}
         Some(
-            "remove" | "sleep" | "cleanupRules" | "cleanupProject" | "cleanupRunNow"
-            | "cleanupPreviewSeen",
+            "remove" | "cleanupRules" | "cleanupProject" | "cleanupRunNow" | "cleanupPreviewSeen",
         ) => {
-            return RESOURCES_PORT.ask_value("act", ctx, args);
+            let action = action.clone();
+            return Box::pin(async move {
+                let result = if action["kind"] == "remove" {
+                    storage::remove(action).await
+                } else {
+                    storage::change_cleanup(ctx, action).await
+                };
+                Ok(Some(result.unwrap_or_else(|err| failed(&err.message))))
+            });
         }
         _ => return nothing(),
     }
@@ -239,96 +210,12 @@ pub fn ipc_resources_act(ctx: IpcContext, args: Vec<Value>) -> Handled {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use serde_json::json;
 
     use super::*;
-    use crate::ports::{Port, apply_answer};
     use crate::server::Events;
     use crate::test_ipc_context as ctx;
 
-    #[tokio::test]
-    async fn forwards_system_and_app_remove_channels_over_port() {
-        let _guard = crate::TEST_LOCK.lock().await;
-        PORT.replace(None);
-
-        assert_eq!(
-            ipc_app_remove(ctx(Some(1), None), vec![])
-                .await
-                .err()
-                .unwrap()
-                .code,
-            "system_unavailable"
-        );
-
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 93_003, Value::Null).unwrap();
-        PORT.replace(Some(Arc::clone(&port)));
-
-        let refused = ipc_app_remove(ctx(Some(-1), Some("conn-r")), vec![])
-            .await
-            .unwrap_err();
-        assert_eq!(
-            refused.message,
-            "Remove Momo from this computer runs on that computer's own window"
-        );
-        assert!(frames.try_recv().is_err());
-        let remove = tokio::spawn(ipc_app_remove(ctx(Some(1), None), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "removeFromComputer");
-        assert_eq!(parsed["data"]["args"]["caller"]["window"], 1);
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"ok":true}"#),
-        );
-        assert_eq!(remove.await.unwrap().unwrap(), Some(json!({"ok": true})));
-
-        let quit = tokio::spawn(ipc_app_quit(ctx(Some(-1), Some("conn-q")), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "appQuit");
-        assert_eq!(parsed["data"]["args"]["caller"]["connId"], "conn-q");
-        assert_eq!(
-            parsed["data"]["args"]["args"],
-            json!([{"detail":"from a paired device"}])
-        );
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(quit.await.unwrap().unwrap(), None);
-
-        let notify = tokio::spawn(ipc_system_notify(
-            ctx(Some(1), None),
-            vec![json!({"title": "Done", "body": "Ready"})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "notify");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"defined":true,"value":"shown"}"#),
-        );
-        assert_eq!(notify.await.unwrap().unwrap(), Some(json!("shown")));
-
-        let notify_stub = tokio::spawn(ipc_system_notify(
-            ctx(Some(1), None),
-            vec![json!({"title": "Stub"})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"defined":false}"#),
-        );
-        assert_eq!(notify_stub.await.unwrap().unwrap(), None);
-
-        PORT.replace(None);
-    }
-
-    /// The full MachineResourcesSchema answer captured from resource-usage.test.ts.
     #[test]
     fn projects_paired_readings_with_older_and_newer_host_fields() {
         use momo_remote::remote::devices::machine::resources;
@@ -351,9 +238,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forwards_resources_channels_over_port() {
+    async fn refuses_untrusted_targets_and_unconfirmed_live_sessions() {
         let _guard = crate::TEST_LOCK.lock().await;
-        RESOURCES_PORT.replace(None);
+        let (events, _tx, _frames) = Events::capture();
+        ledger::publish(events.clone(), Value::Null);
 
         assert_eq!(
             ipc_resources_read(ctx(Some(1), None), vec![])
@@ -393,39 +281,29 @@ mod tests {
             );
         }
 
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 93_105, Value::Null).unwrap();
-        RESOURCES_PORT.replace(Some(Arc::clone(&port)));
-
-        let read = tokio::spawn(ipc_resources_read(ctx(Some(1), None), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "workspaceFacts");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"sessions":[],"owned":[]}"#),
+        ledger::publish(
+            events.clone(),
+            json!({"profile":"/test","sessions":[],"owned":[]}),
         );
-        assert_eq!(read.await.unwrap().unwrap(), Some(json!([])));
-
+        assert_eq!(
+            ipc_resources_read(ctx(Some(1), None), vec![])
+                .await
+                .unwrap(),
+            Some(json!([]))
+        );
         // A page cannot substitute the live tag list or the process to keep. An unconfirmed live
         // tag fails before any scan or signal.
         let tag = "a".repeat(32);
+        ledger::publish(
+            events,
+            json!({"profile":"/test","sessions":[{"tag":tag,"ompPid":456}],"owned":[tag]}),
+        );
         let action = tokio::spawn(ipc_resources_act(
             ctx(Some(1), None),
             vec![json!({
                 "kind":"endSession","tag":tag,"picked":false,"ompPid":123,"live":[]
             })],
         ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "workspaceFacts");
-        assert_eq!(parsed["data"]["args"], Value::Null);
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(&json!({"sessions":[{"tag":tag,"ompPid":456}],"owned":[tag]}).to_string()),
-        );
         let result = action.await.unwrap().unwrap().unwrap();
         assert_eq!(result["kind"], "failed");
         assert!(result["message"].as_str().unwrap().contains("live session"));
@@ -434,16 +312,6 @@ mod tests {
             ctx(Some(1), None),
             vec![json!({"ompPid": 100, "pid": 200, "startedMs": 1234})],
         ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "workspaceFacts");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"sessions":[],"owned":[]}"#),
-        );
         assert_eq!(end.await.unwrap().unwrap(), Some(json!(false)));
-
-        RESOURCES_PORT.replace(None);
     }
 }

@@ -15,7 +15,6 @@ import type { SessionSummary } from "../../shared/session-summary";
 import { updateOwner } from "../app-update-test-rig";
 import type { HostBotsUpdate } from "../bots";
 import { hub } from "../core/hub";
-import { CorePort } from "../core/ports";
 import { core, stopCore } from "../core/process";
 import { advanceCoreTimers, fakeCoreTimers, realCoreTimers } from "../core/test-clock";
 import { PrefsStore } from "../prefs-store";
@@ -189,10 +188,14 @@ describe("paired machine requests served on the core's host link", () => {
 	});
 
 	it("shares a resource summary by default and includes usage only when requested", async () => {
-		const { hostId, invoke, request } = await paired();
+		const { b, hostId, invoke, request } = await paired();
 		const id = hub().nextId();
-		const port = new CorePort({ workspaceFacts: () => ({ env: "MOMO_RESOURCE_USAGE_TEST_TAG" }) });
-		await core().call("procs.resourcesIpcPort", { port: port.id });
+		core().push("procs.owners", {
+			profile: b.userData,
+			env: "MOMO_RESOURCE_USAGE_TEST_TAG",
+			sessions: [],
+			owned: [],
+		});
 		hub().open(id, "pool", {}, { item() {}, lost() {}, ask: () => ({}) });
 		try {
 			const summary = MachineResourcesSchema.parse(await request("host.resources.get", { cleanup: true }));
@@ -204,7 +207,7 @@ describe("paired machine requests served on the core's host link", () => {
 			expect(full?.usage).toMatchObject({ sampledAtMs: full?.sampledAtMs, totalBytes: full?.momoBytes });
 		} finally {
 			hub().close(id);
-			port.close();
+			core().push("procs.owners", null);
 		}
 	});
 

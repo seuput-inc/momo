@@ -67,7 +67,7 @@ const THREADS_KEPT: usize = 200;
 /// mark, `*`, `_`, backticks, `~` around it, a period after it), is `NO_REPLY`. The same rule as `isQuietResult` in
 /// `src/shared/bots.ts`, which the renderer and main read; this copy runs where a run's log is (after Orca's
 /// `bot-quiet-result.ts`, re-implemented).
-pub(super) fn quiet_result(answer: &str) -> bool {
+pub fn quiet_result(answer: &str) -> bool {
     let Some(last) = answer.lines().map(str::trim).rfind(|line| !line.is_empty()) else {
         return false;
     };

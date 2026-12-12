@@ -215,7 +215,7 @@ fn inspector_overrides() -> bool {
 
 /// Only the test inspector can install an ipcMain.handle override. Fall through to the
 /// same native operation as production when none was installed, including for undefined results.
-async fn inspect(
+pub async fn inspect(
     ctx: &IpcContext,
     channel: &str,
     args: &[Value],

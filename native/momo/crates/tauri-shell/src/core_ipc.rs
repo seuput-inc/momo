@@ -116,6 +116,7 @@ struct Inner {
 
 /// A core IPC call already enqueued onto `CoreIpc` in arrival order; call `wait()` off the UI thread.
 pub(crate) struct PendingCall {
+    removal: bool,
     wait: mpsc::Receiver<Completion>,
     desktop: bool,
 }
@@ -129,6 +130,7 @@ impl PendingCall {
         Self {
             wait,
             desktop: false,
+            removal: false,
         }
     }
 
@@ -141,6 +143,17 @@ impl PendingCall {
             && let Some(after) = after
         {
             crate::core_pages::wait(after);
+        }
+        // Do not begin teardown while the core is still producing the removal
+        // receipt. A declined removal answers null, a failed one returns an error.
+        if self.removal && matches!(&outcome, Ok(Some(result)) if result["removed"].is_array()) {
+            crate::ui::post(|| {
+                crate::quit_chain::asked(
+                    "command",
+                    &json!({"detail":"remove from this computer"}),
+                    crate::quit_chain::Admission::Approved,
+                )
+            });
         }
         outcome
     }
@@ -441,7 +454,11 @@ impl CoreIpc {
                 }
             }
         }
-        Ok(PendingCall { wait, desktop })
+        Ok(PendingCall {
+            wait,
+            desktop,
+            removal: desktop && channel == "app:remove-from-computer",
+        })
     }
 
     /// Sends one of the core's own methods (`prefs.update`, `pool.quitRisk`) on the shell connection, in order with the
@@ -498,6 +515,7 @@ impl CoreIpc {
         Ok(PendingCall {
             wait,
             desktop: false,
+            removal: false,
         })
     }
 
@@ -957,8 +975,28 @@ fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
                 "minimized":window.is_minimized().unwrap_or(true),"now":crate::wall_clock_ms()}),
             )
         }),
+        "desktop.admitNotification" => (AskThread::Ui, |_, params| {
+            crate::notification_popup::window::admit_notification(params)
+        }),
+        "desktop.banner" => (AskThread::Ui, |_, params| {
+            crate::notification_popup::window::desktop_banner(params);
+            Ok(Value::Null)
+        }),
+        "desktop.confirmRemoval" => (AskThread::Blocking, |_, _| {
+            crate::quit_chain::confirm_removal()
+        }),
+        "desktop.remove" => (AskThread::Blocking, |_, params| {
+            crate::quit_chain::remove(params)
+        }),
         "desktop.quit" => (AskThread::Ui, |_, params| {
-            crate::quit_chain::asked("command", params, crate::quit_chain::Admission::Ask);
+            // Hosted command quits enter already approved (app-quit.ts requestQuit).
+            // Native desktops still run the shell's own risk check.
+            let admission = if crate::cores::native() {
+                crate::quit_chain::Admission::Ask
+            } else {
+                crate::quit_chain::Admission::Approved
+            };
+            crate::quit_chain::asked("command", params, admission);
             Ok(Value::Null)
         }),
         "win.create" => (AskThread::Ui, |_, params| {
@@ -1528,7 +1566,11 @@ mod tests {
         let (done, finished) = mpsc::channel();
         for (id, desktop, ok) in [(1, true, true), (2, true, false), (3, false, true)] {
             let (reply, wait) = mpsc::channel();
-            let call = PendingCall { wait, desktop };
+            let call = PendingCall {
+                wait,
+                desktop,
+                removal: false,
+            };
             let done = done.clone();
             thread::spawn(move || done.send((id, call.wait())).unwrap());
             let frame = json!({"id":id, "ok":ok, "result":{"value":id}, "error":{"code":"gone","message":"gone"}, "pushed":4});
@@ -1569,6 +1611,7 @@ mod tests {
         let call = PendingCall {
             wait,
             desktop: false,
+            removal: false,
         };
         assert_eq!(call.wait(), Ok(Some(json!({"status": 200, "headers": {}}))));
         assert_eq!(tail.lock().unwrap().as_deref(), Some(&[0, 255, 7][..]));

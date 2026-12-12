@@ -501,6 +501,15 @@ impl Ctx {
     /// shown or messaged. A tab that is shown, working, asked something, holds a draft, or whose backend cannot sleep
     /// stays, and the answer says why. Settles `{slept: [{tabId, label}], kept: [{tabId, label, reason}]}`.
     pub(super) async fn sleep_workspace(&self, token: u64, path: &str) -> R<()> {
+        let inside = self.workspace_tabs(path).await?;
+        let ctx = self.clone();
+        super::spawn(async move {
+            ctx.settle_ok(token, ctx.sleep_tabs(inside).await);
+        });
+        Ok(())
+    }
+
+    pub(super) async fn workspace_tabs(&self, path: &str) -> R<Vec<String>> {
         let tabs: Vec<String> = self.with(|pool| {
             pool.entries
                 .iter()
@@ -517,33 +526,35 @@ impl Ctx {
                     .is_some_and(|cwd| crate::disk::cleanup_holds(path, cwd))
             })
             .collect();
-        let ctx = self.clone();
-        super::spawn(async move {
-            let mut slept = Vec::new();
-            let mut kept = Vec::new();
-            for tab in inside {
-                let label = ctx.with(|pool| {
-                    pool.entry(&tab).map(|entry| {
-                        entry
-                            .title
-                            .clone()
-                            .flatten()
-                            .filter(|title| !title.is_empty())
-                            .or_else(|| {
-                                entry.auto_title.clone().flatten().filter(|t| !t.is_empty())
-                            })
-                            .unwrap_or_else(|| entry.tab_id.clone())
-                    })
-                });
-                match ctx.try_sleep(&tab).await {
-                    Ok(Ok(())) => slept.push(json!({"tabId": tab, "label": label})),
-                    Ok(Err(reason)) => kept.push(json!({"tabId": tab, "label": label, "reason": reason})),
-                    Err(error) => kept.push(json!({"tabId": tab, "label": label, "reason": "failed", "error": error.message})),
+        Ok(inside)
+    }
+
+    pub(super) async fn sleep_tabs(&self, inside: Vec<String>) -> Value {
+        let mut slept = Vec::new();
+        let mut kept = Vec::new();
+        for tab in inside {
+            let label = self.with(|pool| {
+                pool.entry(&tab).map(|entry| {
+                    entry
+                        .title
+                        .clone()
+                        .flatten()
+                        .filter(|title| !title.is_empty())
+                        .or_else(|| entry.auto_title.clone().flatten().filter(|t| !t.is_empty()))
+                        .unwrap_or_else(|| entry.tab_id.clone())
+                })
+            });
+            match self.try_sleep(&tab).await {
+                Ok(Ok(())) => slept.push(json!({"tabId": tab, "label": label})),
+                Ok(Err(reason)) => {
+                    kept.push(json!({"tabId": tab, "label": label, "reason": reason}));
                 }
+                Err(error) => kept.push(json!({
+                    "tabId": tab, "label": label, "reason": "failed", "error": error.message
+                })),
             }
-            ctx.settle_ok(token, json!({"slept": slept, "kept": kept}));
-        });
-        Ok(())
+        }
+        json!({"slept": slept, "kept": kept})
     }
 
     /// One tab put to sleep if it may go: checked, then (omp) stock's own settle predicate (`isSettled`), then checked

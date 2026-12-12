@@ -6,7 +6,6 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { restartFollowUp } from "../../resources/gui-bridge/restart-core";
 import type { SessionUse } from "../shared/ipc-types";
-import { CorePort } from "./core/ports";
 import { core } from "./core/process";
 import { SESSION_TAG_ENV } from "./omp-launch";
 import {
@@ -620,9 +619,6 @@ describe("what each live session holds (All sessions › Resources)", () => {
 		const leader = await running(live.tag);
 		const child = await running(live.tag);
 		live.setPid(leader.pid);
-		const port = new CorePort({
-			workspaceFacts: () => ({ sessions: sessions.liveMeta(), owned: [live.tag] }),
-		});
 		const invoke = async <T>(channel: string, ...args: unknown[]) =>
 			(
 				await core().call<{ value: T }>("ipc.call", {
@@ -634,7 +630,7 @@ describe("what each live session holds (All sessions › Resources)", () => {
 			).result.value;
 		try {
 			await core().call("ipc.start", { policy: IPC_POLICY, userData: dir });
-			await core().call("procs.resourcesIpcPort", { port: port.id });
+			core().push("procs.owners", { profile: dir, sessions: sessions.liveMeta(), owned: [live.tag] });
 			const rows = await invoke<SessionUse[]>("resources:read");
 			expect(rows).toHaveLength(1);
 			const row = rows[0];
@@ -657,12 +653,14 @@ describe("what each live session holds (All sessions › Resources)", () => {
 			}
 			expect(ended(leader)).toBe(false);
 		} finally {
-			port.close();
+			core().push("procs.owners", null);
 		}
 	});
 
 	it("publishes the live owners, including the hosted device, until a close starts", async () => {
 		const sessions = registry(false);
+		const grants: number[][] = [];
+		sessions.onOwnersChanged = () => grants.push(sessions.liveMeta().flatMap(s => s.ompPid ?? []));
 		const big = sessions.open({ cwd: "/work/big", sessionPath: "/s/big.jsonl", device: "mac-mini" });
 		big.setPid(100);
 		const small = sessions.open({ cwd: "/work/small" });
@@ -671,7 +669,9 @@ describe("what each live session holds (All sessions › Resources)", () => {
 			{ tag: big.tag, cwd: "/work/big", sessionPath: "/s/big.jsonl", device: "mac-mini", ompPid: 100 },
 			{ tag: small.tag, cwd: "/work/small", ompPid: 200 },
 		]);
+		expect(grants.at(-1)).toEqual([100, 200]);
 		const closing = small.close();
+		expect(grants.at(-1)).toEqual([100]);
 		expect(sessions.liveMeta().map(owner => owner.tag)).toEqual([big.tag]);
 		await closing;
 	});

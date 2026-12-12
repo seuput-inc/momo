@@ -40,10 +40,7 @@ import { CREDIT_SPEND_PREF } from "../shared/credit-spend";
 import { DEFAULT_BROWSER_PREF } from "../shared/default-browser";
 import { codedError, ipcErrorCode } from "../shared/ipc-error-codes";
 import type {
-	IpcNotifyPayload,
-	IpcNotifyResult,
 	IpcPrefsChangedPayload,
-	IpcRemoveFromComputerResult,
 	IpcRpcCommandPayload,
 	IpcSessionHandOffResult,
 	IpcSessionOpenNewWindowPayload,
@@ -81,7 +78,7 @@ import { type AccountsCoreBridge, classifyFallbackTrigger } from "./accounts-bri
 import { browserProbe } from "./agent-browsers";
 import { AgentControlRuntime, CARD_TIMEOUT_MS } from "./agent-control/host";
 import type { AnswerStep } from "./agent-control/target-answer";
-import { quitApproved, requestQuit } from "./app-quit";
+import { quitApproved } from "./app-quit";
 import { Autopilot, type AutopilotCommand, type AutopilotNotice } from "./autopilot";
 import { routeHostAutopilotNotice } from "./autopilot-notice-route";
 import { localBotChatOpener } from "./bot-chat-tab";
@@ -114,14 +111,12 @@ import type { LogWatcher } from "./log-watcher";
 import type { LocalMachine } from "./machine-services";
 import { botStorage } from "./momo-paths";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-session-delete";
-import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice } from "./notification-batch";
-import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
+import type { NoticeKind, ShownNotice } from "./notification-batch";
 import { normalizePrefsBinary, prefsFile, type SidebarApplied } from "./prefs-store";
 import { runVisualizeTool, VISUALIZE_TOOL } from "./preview/visuals";
 import type { RemoteDevices } from "./remote/devices";
 import type { LocalHostServices } from "./remote/host-services";
 import { hostedAutopilot } from "./remote/hosted-autopilot";
-import type { LocalResourceAction, ResourceUsageService } from "./resource-usage";
 import { nextRpcRequestId, promptDidNotInvokeAgent, RpcTimeoutError } from "./rpc-client";
 import { writeRuntimeLog } from "./runtime-log";
 import type { RunProcess, ScheduleService } from "./schedules";
@@ -136,7 +131,7 @@ import {
 } from "./session-mutations";
 import type { SessionSummaries } from "./session-summaries";
 import { AGENT_DESKTOP_MIN_VERSION } from "./setup/archives";
-import { bannersFailing, publishLanguage } from "./shell-host/electron/index";
+import { publishLanguage } from "./shell-host/electron/index";
 import { readClipboardText } from "./shell-host/shell-calls";
 import type { SidebarProjects } from "./sidebar-projects";
 import type { SidecarPool } from "./sidecar-pool";
@@ -171,9 +166,6 @@ function agentCaller(win: ClientWindow): IpcCaller {
 export interface IpcDeps {
 	/** The backend a fresh worker tab would start on (`freshWorkerBackend`), for the control tools' pre-flight check. */
 	workerBackend?: (route?: WorkerRoute) => IpcAgentBackendId | undefined;
-	/** "Remove Momo from this computer": asks the running-work guard, removes the launchers, starts the app's removal. */
-	removeFromComputer(): Promise<IpcRemoveFromComputerResult | null>;
-	admitNotification: AdmitNotification;
 	/** What paired web pages report about unsaved Files edits (WebHost forgets a page's report when it drops). */
 	fileEditReports: FileEditReports;
 	/** Where every handler here registers (index.ts's one table). */
@@ -239,8 +231,6 @@ export interface IpcDeps {
 	 * of another app): the phones' upload folder (web/uploads.ts), its limits and its 24-hour lifetime.
 	 */
 	uploads?: Pick<UploadStore, "attachHere" | "goneIn">;
-	/** All sessions › Resources: what each live session holds, a process's Stop, and the status bar's workspace and disk views. */
-	resources?: Pick<ResourceUsageService, "workspaceFacts" | "targets" | "cleanupContext" | "cleanupRuntime" | "act">;
 	/** A preference was written through PREFS_SET (main-side effects such as keep-awake). */
 	onPrefChanged?: (key: string) => void;
 	/** Read-through Rust Core accounts & orchestration bridge (zero page IPC handlers in main). */
@@ -278,8 +268,6 @@ export interface IpcDeps {
 	checkoutFilesRef: { current: ((sidecar: object) => void) | null };
 	/** How a tab whose omp came up with an autopilot run `running` goes on (TurnResume's `relaunchContinuation`). */
 	relaunchContinuation: (tabId: string) => RelaunchContinuation;
-	/** The tab's project has its notifications muted (its project menu): no banner, no phone push. */
-	notifyMuted?: (tabId: string) => boolean;
 	/** The person looked at the tab: the paired phones' banners about it are retracted (`WebHost.tabSeen`). */
 	onTabSeen?: (tabId: string) => void;
 	/** The shell closes the desktop banners still up about the tab (`notification.closeTab`). */
@@ -363,8 +351,6 @@ function settledStart(sidecar: SidecarLike): Promise<void> {
 const TYPED_COMMANDS: ReadonlySet<string> = new Set(["prompt", "steer", "follow_up", "bash", "eval"]);
 /** Shown notifications that switch to a tab on click, kept alive until then. */
 const liveNotifications = new Set<Notification>();
-/** Windows whose close already cancels their pending notification summary. */
-const notifyBatchedWindows = new Set<number>();
 /** Options of a banner the shell closes once the person looks at its tab (`notification.closeTab`, notification.rs). */
 type TabBannerOptions = Electron.NotificationConstructorOptions & { tab?: string };
 
@@ -372,11 +358,11 @@ type TabBannerOptions = Electron.NotificationConstructorOptions & { tab?: string
  * One OS notification; one about a tab switches to it on click. A lone banner about a tab is the shell's to close once
  * the tab is seen (its `tab`).
  */
-function showNotification(windowId: number, notice: ShownNotice, info?: ShownInfo | null): { close: () => void } {
+function showNotification(windowId: number, notice: ShownNotice): { close: () => void } {
 	const win = BrowserWindow.getAllWindows().find(candidate => candidate.webContents.id === windowId);
 	const { tabId } = notice;
 	const options: TabBannerOptions = { title: notice.title, body: notice.body };
-	if (win && tabId && !info?.summary) options.tab = tabId;
+	if (win && tabId) options.tab = tabId;
 	const notification = new Notification(options);
 	if (win && tabId) {
 		// Held until clicked or dismissed: a collected Notification drops its click.
@@ -395,12 +381,6 @@ function showNotification(windowId: number, notice: ShownNotice, info?: ShownInf
 	notification.show();
 	return { close: () => notification.close() };
 }
-
-const notificationBatcher = new NotificationBatcher({
-	show: showNotification,
-	language: () => getMainLanguage(),
-});
-app.once("will-quit", () => notificationBatcher.dispose());
 
 /**
  * A `[Momo]` card no session can show: a native question over `win` with Allow and Don't allow; no answer within
@@ -497,7 +477,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	 */
 	const tabSeen = (tabId: string) => {
 		deps.closeTabBanners?.(tabId);
-		for (const winId of notifyBatchedWindows) notificationBatcher.forget(winId, tabId);
+		core().push("procs.tabSeen", tabId);
 		deps.onTabSeen?.(tabId);
 	};
 	const prefsStore = prefsFile<PrefsSchema>("prefs");
@@ -1388,17 +1368,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		if (prefsStore.get("notifications") === false) return;
 		const windowId = sidecarPool.tabInventory().find(tab => tab.tabId === tabId)?.windowId;
 		if (windowId === undefined) return;
-		if (!notifyBatchedWindows.has(windowId)) {
-			const owner = windowManager.getAllWindows().find(candidate => candidate.webContents.id === windowId);
-			if (owner) {
-				notifyBatchedWindows.add(windowId);
-				owner.once("closed", () => {
-					notifyBatchedWindows.delete(windowId);
-					notificationBatcher.dropWindow(windowId);
-				});
-			}
-		}
-		notificationBatcher.notify(windowId, { title: notice.title, body: notice.body, tabId, kind: notice.kind });
+		core().push("procs.tabNotice", { windowId, tabId, ...notice });
 	};
 	// A paired host's run this device started or shows (autopilot-notice-route.ts).
 	deps.remoteDevices.onAutopilotNotice((host, notice) =>
@@ -2206,13 +2176,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	).unref();
 	deps.summaries.onChange(refreshCheckoutPeers);
 
-	/** Each tab's last finished reply (the `idle` outcome), for the notify triage's quiet bot turns. */
-	const lastReplies = new Map<string, string>();
 	sidecarPool.observeTabs(activity => {
 		autopilot.observeActivity(activity);
 		desktopSlot.observeActivity(activity);
-		if (activity.type === "idle" && activity.outcome) lastReplies.set(activity.tabId, activity.outcome.reply ?? "");
-		if (activity.type === "released") lastReplies.delete(activity.tabId);
 		if (activity.type === "busy" || activity.type === "idle" || activity.type === "released") refreshCheckoutPeers();
 	});
 
@@ -2582,17 +2548,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		controlPort: agentControl.control.controlPort,
 	});
 
-	// The core owns process sampling, target checks, workspace attribution and disk scans.
-	// Only the live owner and project registries and the guarded workspace actions need main.
-	bindCorePort("procs.resourcesIpcPort", {
-		workspaceFacts: () => deps.resources?.workspaceFacts() ?? null,
-		targets: () => deps.resources?.targets() ?? null,
-		cleanupContext: () => deps.resources?.cleanupContext() ?? null,
-		cleanupRuntime: () => deps.resources?.cleanupRuntime() ?? null,
-		act: (call: CoreIpcPortCall) =>
-			deps.resources?.act(call.args?.[0] as LocalResourceAction) ?? { kind: "failed", message: "Nothing to do." },
-	});
-
 	// ========================================================================
 	// Session tabs — in-window parallel sessions. Each tab owns a pooled
 	// sidecar bound to the CALLING window (no new BrowserWindow); the pool
@@ -2702,63 +2657,15 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	windowManager.subscribeWindowClosed(window => {
 		const host = core();
-		if (host.generation)
+		if (host.generation) {
+			host.push("procs.windowClosed", window, undefined, host.generation);
 			void host.call("stats.windowClosed", { window }, { generation: host.generation }).catch(() => {});
+		}
 	});
 
 	const wrapOptionalValue = (value: unknown): { defined: false } | { defined: true; value: unknown } =>
 		value === undefined ? { defined: false } : { defined: true, value };
 
-	// The shell admits one reporter; only main can ask that window's local sidecar and deliver to its batch.
-	const notifyHandler = createNotifyHandler({
-		admit: deps.admitNotification,
-		now: Date.now,
-		isShared: tabId => sidecarPool.isShared(tabId),
-		judgeEnabled: () => judgeAssistEnabled(prefsStore.get(JUDGE_ASSIST_PREF)),
-		bridgeFor: (win, tabId) => {
-			const target = sidecarPool.tabTarget(win, tabId);
-			return target && target.device === undefined ? target.sidecar.bridgeRequest?.bind(target.sidecar) : undefined;
-		},
-		needsYouTitle: title => mainT("notify.needsInput", undefined, { title }),
-		deliver: (win, winId, notice) => {
-			if (win && !win.isDestroyed() && !notifyBatchedWindows.has(winId)) {
-				notifyBatchedWindows.add(winId);
-				win.once("closed", () => {
-					notifyBatchedWindows.delete(winId);
-					notificationBatcher.dropWindow(winId);
-				});
-			}
-			notificationBatcher.notify(winId, notice);
-		},
-		lastTurn: tabId => ({ cwd: sidecarPool.sidecarOf(tabId)?.cwd, reply: lastReplies.get(tabId) }),
-	});
-
-	// The system and app-quit/remove channels route directly from tauri-shell to momo-core
-	// (`crates/agent/src/procs/ipc.rs`); `system:open-external` is the shell's own (`tauri-shell/src/external_open.rs`).
-	bindCorePort("procs.systemIpcPort", {
-		// Renderer-initiated quit (the `quit` command). Straight to the guard, never
-		// `window.close()`: closing the focused window only hides the rest of the
-		// session behind it.
-		appQuit: (call: CoreIpcPortCall) => {
-			requestQuit("command", call.args?.[0] as { detail: string } | undefined);
-		},
-		removeFromComputer: () => deps.removeFromComputer(),
-		notify: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const args = call.args ?? [];
-			const result = await ipc.runOrOverride<
-				IpcNotifyResult | { muted: true } | { supported: false } | { delivered: boolean; failing: boolean }
-			>(IPC_COMMANDS.SYSTEM_NOTIFY, caller, args, async () => {
-				const payload = args[0] as IpcNotifyPayload;
-				if (typeof payload?.tabId === "string" && deps.notifyMuted?.(payload.tabId)) return { muted: true };
-				if (!Notification.isSupported()) return { supported: false };
-				// Sample the previous banner's outcome before requesting delivery of this one.
-				const failing = await bannersFailing();
-				return { delivered: await notifyHandler(caller, payload), failing };
-			});
-			return wrapOptionalValue(result);
-		},
-	});
 	// Preferences
 	/** `PREFS_CHANGED` to every window and paired page but the one that wrote the key, so the others' settings follow it. */
 	const prefChanged = (writer: ClientWindow | null, key: string): void => {

@@ -64,12 +64,7 @@ import {
 } from "../shared/desktop-prefs";
 import { ECC_PREF } from "../shared/ecc";
 import { IDLE_STOP_PREF, idleStopQuietMs } from "../shared/idle-stop";
-import {
-	IPC_EVENTS,
-	type IpcAgentBackendId,
-	type IpcRemoveFromComputerResult,
-	type SessionKind,
-} from "../shared/ipc-types";
+import { IPC_EVENTS, type IpcAgentBackendId, type SessionKind } from "../shared/ipc-types";
 import { KEYCHAIN_WOULD_ASK } from "../shared/keychain";
 import { LAUNCH_INCIDENT_PREF, launchIncidentOf } from "../shared/launch-incident";
 import { MOBILE_WEB_PORT } from "../shared/mobile-web";
@@ -107,7 +102,7 @@ import { configureModelRuns } from "./ai-memory/core-asks";
 import { AiMemoryService, pidFileControl } from "./ai-memory/service";
 import { MemorySync, serveConclusionPull, serveConclusionPush, servePull, servePush } from "./ai-memory/sync";
 import { MemoryUpkeep } from "./ai-memory/upkeep";
-import { confirmQuit, installQuitGuard, quitApproved, requestQuit, setQuitResumes, startQuitLog } from "./app-quit";
+import { installQuitGuard, quitApproved, requestQuit, setQuitResumes, startQuitLog } from "./app-quit";
 import {
 	appAutoUpdatePrefChanged,
 	appVersion,
@@ -124,7 +119,7 @@ import { type BridgeConnectResult, BridgeHealth } from "./bridge-health";
 import { connectCliTools } from "./cli-tools";
 import { answersWithin, ConnectivityMonitor, PROBE_TIMEOUT_MS, probeTarget, reaches } from "./connectivity";
 import { CONSOLE_POLL_MS, ConsoleWindowWatch, listConsoleWindows } from "./console-window-watch";
-import { installCliLaunchers, removeCliLaunchers } from "./control-socket/cli-install";
+import { installCliLaunchers } from "./control-socket/cli-install";
 import { takeHubMinute } from "./core/hub";
 import { CORE_EXITED, core, isCoreShutdown, shutdownCore } from "./core/process";
 import { defaultWorkspace } from "./default-workspace";
@@ -206,7 +201,6 @@ import { defaultScratchRoot, SESSION_SCRATCH_FILE, SessionScratch } from "./sess
 import { SessionSummaries, type SummarySource } from "./session-summaries";
 import { applyManagedToolEnv, bunInstallDir, managedToolsDir, setupPlatform } from "./setup/paths";
 import {
-	admitNotification,
 	appIconPath,
 	closeTabBanners,
 	consumeHangReports,
@@ -227,9 +221,7 @@ import {
 	onDesktopAwayChange,
 	safeStorageUnavailableReason,
 	macPermissions as shellMacPermissions,
-	updateHost,
 } from "./shell-host/shell-calls";
-import { macBundlePath } from "./shell-host/update-bundle";
 import { LocalSidebarProjects } from "./sidebar-projects";
 import type { RecoveryStuck, SidecarManager } from "./sidecar";
 import { freshPeerTabBackend, freshWorkerBackend, type LocalSidecarDeps, localSidecarFactory } from "./sidecar-factory";
@@ -846,47 +838,6 @@ const appStartup = app.whenReady().then(async () => {
 		home: homedir(),
 	};
 	await installCliLaunchers(cliLaunchers);
-	/**
-	 * Settings › Updates & about › "Remove Momo from this computer" (Orca FS119,
-	 * settings/advanced/uninstall/use-orca-uninstall.ts:76). The running-work guard asks first (refused: nothing is
-	 * removed, null). Then memory's wiring in the terminal omp goes when it is on (Memory's own switch path), the
-	 * launchers go, the app shows its bundle in Finder or starts its Windows uninstaller (off main's thread, as an
-	 * update's setup), and quits. Sessions, memory, omp and settings stay.
-	 */
-	const removeFromComputer = async (): Promise<IpcRemoveFromComputerResult | null> => {
-		if (!(await confirmQuit())) return null;
-		// A failure leaves the wiring; the launchers and the app still go.
-		const terminal = aiMemoryService?.state().wiring.terminal
-			? await aiMemoryService.setTerminal(false).then(
-					() => "removed" as const,
-					() => "failed" as const,
-				)
-			: ("none" as const);
-		const removed = await removeCliLaunchers(cliLaunchers);
-		let leaves: IpcRemoveFromComputerResult["app"] = "none";
-		const exe = app.isPackaged ? app.getPath("exe") : null;
-		const bundle = exe && process.platform === "darwin" ? macBundlePath(exe) : undefined;
-		if (bundle) {
-			shell.showItemInFolder(bundle);
-			leaves = "finder";
-		} else if (exe && process.platform === "win32") {
-			// electron-builder's NSIS uninstaller beside the app (`Uninstall ${productName}.exe`); it keeps app data.
-			leaves = await updateHost()
-				.startUninstaller()
-				.then(
-					() => "uninstaller" as const,
-					() => "none" as const,
-				);
-		}
-		writeRuntimeLog({
-			source: "app-quit",
-			message: "remove from this computer",
-			details: { removed: removed.length, app: leaves, terminal },
-		});
-		// After the answer has left for the page; the guard already asked.
-		setTimeout(() => requestQuit("command", { detail: "remove from this computer" }), 0);
-		return { removed, app: leaves, terminal };
-	};
 	const builtinDir = join(process.resourcesPath, "momo-builtin");
 	// The agent-desktop the app ships (bun run build:agent-desktop); a dev run without it falls back to the managed copy.
 	// MOMO_TEST_AGENT_DESKTOP_BUNDLE (unpacked runs only) points a spec at its own, so it never depends on whether
@@ -2689,21 +2640,24 @@ const appStartup = app.whenReady().then(async () => {
 			};
 		},
 		removeWorkspace: (request, blocked) => care.removeWorkspace(request, blocked),
-		removalWork: (path, keepBranch) => care.removalWork(path, keepBranch),
 		archiveHookRefusal: (primary, worktree) => archiveHookRefusal(primary, worktree),
 		savedDir: () => savedWorktrees.dir,
 		ownedTags: () => sessionProcesses.owners().map(owner => owner.tag),
 		logContext: runtimeLogContext(),
-		sleepWorkspace: path => sidecarPool.sleepWorkspace(path),
 		autoCleanup: {
 			reportFacts: () => runner.reportFacts(),
-			report: () => runner.report(),
-			setRules: rules => runner.setRules(rules),
-			setProject: (repo, policy) => runner.setProject(repo, policy),
+			settingsChanged: () => runner.settingsChanged(),
 			run: trigger => runner.run(trigger),
-			previewSeen: run => runner.previewSeen(run),
 		},
 	});
+	// Publish only on owner or catalog changes. The core drops this grant with the connection.
+	const publishOwners = () => {
+		const host = core();
+		if (host.generation) host.push("procs.owners", resourceUsage.workspaceFacts(), undefined, host.generation);
+	};
+	sessionProcesses.onOwnersChanged = publishOwners;
+	core().on("ready", publishOwners);
+	core().on("sidebarProjects.changed", publishOwners);
 	// Automatic workspace cleanup (Orca's rules; a real deletion, nothing saved): same switch as disk care's own runs.
 	const runner = new CleanupRunner({
 		file: join(app.getPath("userData"), "disk-care", "cleanup.json"),
@@ -2750,7 +2704,7 @@ const appStartup = app.whenReady().then(async () => {
 		automatic: app.isPackaged && process.env.MOMO_HEADLESS !== "1",
 	});
 	cleanupRunner = runner;
-	void care.start().then(() => runner.start());
+	void care.start(resourceUsage).then(() => runner.start());
 
 	// A composer draft's pictures, per device, until the draft drops them (draft-pictures.ts; IPC runs directly in momo-core).
 	const draftPictures = new DraftPictures(join(app.getPath("userData"), "draft-pictures"));
@@ -2765,8 +2719,6 @@ const appStartup = app.whenReady().then(async () => {
 		accountsBridge,
 		onAccountsChanged: syncOmpServices,
 		workerBackend: route => freshWorkerBackend(backendSelection, route),
-		removeFromComputer,
-		admitNotification,
 		fileEditReports,
 		ipc,
 		agentDesktop: { toolsDir, bundleDir: agentDesktopBundle },
@@ -2780,7 +2732,6 @@ const appStartup = app.whenReady().then(async () => {
 		hostedTabs: hostServices,
 		summaries: sessionSummaries,
 		webTabNotice,
-		notifyMuted,
 		onTabSeen: tabId => webHost?.tabSeen(tabId),
 		closeTabBanners,
 		pageVisible: win => webHost?.pageVisible(win) ?? false,
@@ -2800,7 +2751,6 @@ const appStartup = app.whenReady().then(async () => {
 			attachHere: (name, bytes) => hostUploads().attachHere(name, bytes),
 			goneIn: (text, cwd) => hostUploads().goneIn(text, cwd),
 		},
-		resources: resourceUsage,
 		schedules: () => scheduleService,
 		sidebarProjects,
 		// `webHost` is created below: the prompt origins read it when a prompt is sent, never at registration.
@@ -2827,6 +2777,8 @@ const appStartup = app.whenReady().then(async () => {
 			}
 		},
 	});
+	// registerIpcHandlers installed the agent-control service used to label bot chats.
+	publishOwners();
 	// The shell streams a desktop page's `momo-media://` requests itself from the core (sessions/protocol_media.rs);
 	// main only admits the scheme in the app session and keeps no handler for it.
 	(protocol as unknown as { handleNative(scheme: string): void }).handleNative(MEDIA_SCHEME);

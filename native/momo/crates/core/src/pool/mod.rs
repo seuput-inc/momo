@@ -1107,7 +1107,7 @@ pub(crate) async fn terminal_target(
     .await?
 }
 
-/// Run a Resources request on the same hub as memoryTabs and releaseIdle.
+/// Read the live tab on the same hub as memoryTabs and releaseIdle.
 pub(crate) async fn ipc_resources(request: crate::ipc::resources::PoolRequest) -> R<Value> {
     use crate::ipc::resources::PoolRequest;
     on_pool(None, move |ctx| {
@@ -1116,10 +1116,26 @@ pub(crate) async fn ipc_resources(request: crate::ipc::resources::PoolRequest) -
                 return Ok(match request {
                     PoolRequest::MemoryTabs => json!([]),
                     PoolRequest::GiveBack(_) => json!("busy"),
+                    PoolRequest::SleepWorkspace(_) => json!({"slept":[],"kept":[]}),
+                    PoolRequest::Notification(_) => Value::Null,
                 });
             };
             match request {
                 PoolRequest::MemoryTabs => ctx.memory_tabs().await,
+                PoolRequest::Notification(tab) => {
+                    // Keep the reply on the pool thread. A quiet result suppresses only bot completions.
+                    let quiet = ctx.with(|pool| {
+                        pool.entry(&tab)
+                            .and_then(|e| e.tracking.last_outcome())
+                            .and_then(|last| last["reply"].as_str())
+                            .is_some_and(crate::schedules::quiet_result)
+                    });
+                    Ok(json!({"quiet":quiet,"shared":ctx.is_shared(&tab)}))
+                }
+                PoolRequest::SleepWorkspace(path) => {
+                    let inside = ctx.workspace_tabs(&path).await?;
+                    Ok(ctx.sleep_tabs(inside).await)
+                }
                 PoolRequest::GiveBack(tab) => {
                     let identity = || {
                         ctx.with(|pool| {
