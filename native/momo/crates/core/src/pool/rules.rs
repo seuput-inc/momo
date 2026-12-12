@@ -234,8 +234,35 @@ impl LaunchAccounts {
     }
 }
 
+/// An absent tag creates a guest identity. An explicit null is a restored tab that opted out.
+/// A backend switch calls the same rule as the initial launch.
+fn wsl_launch(input: Value) -> Result<Value, crate::server::Fault> {
+    if input["kind"] != "agent"
+        || input["peer"] == true
+        || input["web"] == true
+        || (!input["backend"].is_null() && input["backend"]["kind"] != "omp")
+        || input.get("tag") == Some(&Value::Null)
+    {
+        return Ok(Value::Null);
+    }
+    if let Some(tag) = input["tag"].as_str() {
+        let mut launch = serde_json::json!({"tabTag":tag});
+        if !tag.is_empty() {
+            launch["resumePending"] = true.into();
+        }
+        return Ok(launch);
+    }
+    let mut bytes = [0; 16];
+    momo_base::sys::random(&mut bytes).map_err(crate::server::Fault::internal)?;
+    Ok(serde_json::json!({"tabTag":momo_base::hex(&bytes)}))
+}
+
 fn call(_: u64, method: &str, params: &RawValue) -> Outcome {
     match method {
+        "wslLaunch" => match hub::params::<Value>(params).and_then(wsl_launch) {
+            Ok(launch) => Outcome::ok(&launch),
+            Err(fault) => Outcome::Now(Err(fault)),
+        },
         "launchAccounts" => match hub::params::<LaunchAccounts>(params) {
             Ok(inputs) => Outcome::ok(&inputs.order()),
             Err(fault) => Outcome::Now(Err(fault)),
@@ -270,6 +297,32 @@ fn call(_: u64, method: &str, params: &RawValue) -> Outcome {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn wsl_tags_are_issued_only_for_an_eligible_local_agent_and_reused_on_resume() {
+        for fields in [
+            json!({"peer":true}),
+            json!({"web":true}),
+            json!({"backend":{"kind":"directApi"}}),
+            json!({"kind":"chat"}),
+            json!({"tag":null}),
+        ] {
+            let mut input = json!({"kind":"agent"});
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            assert_eq!(wsl_launch(input).unwrap(), Value::Null);
+        }
+        let tag = wsl_launch(json!({"kind":"agent"})).unwrap();
+        let key = tag["tabTag"].as_str().unwrap();
+        assert!(crate::wsl_copy::reference::valid_key(key));
+        assert!(tag.get("resumePending").is_none());
+        assert_eq!(
+            wsl_launch(json!({"kind":"agent","tag":key})).unwrap(),
+            json!({"tabTag":key,"resumePending":true})
+        );
+    }
 
     #[test]
     fn a_new_omp_restarts_idle_tabs_waits_for_turns_and_continuations_and_skips_asleep_ones() {

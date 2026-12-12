@@ -3,7 +3,6 @@
  * remote host's tabs for paired devices (src/main/remote/host-services.ts)
  * both come from here, so a session runs the same way whoever opened it.
  */
-import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { app } from "electron";
 import type { AutoTitleSettings } from "../../resources/gui-bridge/modes/auto-title-contracts";
@@ -464,21 +463,26 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			targetBackend: IpcAgentBackendId | undefined,
 			wslTag?: string | null,
 		): Pick<SidecarOptions, "wslProject" | "wslFallbackText"> => {
-			const isNonOmp = targetBackend !== undefined && targetBackend.kind !== "omp";
-			if (kind === "agent" && deps.wslProfile && !origin && !web && !isNonOmp && wslTag !== null) {
-				return {
-					wslProject: {
-						profile: deps.wslProfile,
-						bridgeDir,
-						choiceCwd: deps.wslProjectRoot?.(cwd),
-						tabTag: wslTag ?? randomBytes(16).toString("hex"),
-						...(wslTag ? { resumePending: true as const } : {}),
-						...(parent === null ? { parentUnknown: true as const } : parent ? { parent } : {}),
-					},
-					wslFallbackText: reason => mainT(`wsl.fallback.${reason}`),
-				};
-			}
-			return { wslProject: undefined, wslFallbackText: undefined };
+			const wsl =
+				deps.wslProfile &&
+				hub().callOnce<{ tabTag: string; resumePending?: true } | null>(poolRules, "wslLaunch", {
+					kind,
+					peer: !!origin,
+					web,
+					backend: targetBackend,
+					tag: wslTag,
+				});
+			if (!wsl || !deps.wslProfile) return { wslProject: undefined, wslFallbackText: undefined };
+			return {
+				wslProject: {
+					profile: deps.wslProfile,
+					bridgeDir,
+					choiceCwd: deps.wslProjectRoot?.(cwd),
+					...wsl,
+					...(parent === null ? { parentUnknown: true as const } : parent ? { parent } : {}),
+				},
+				wslFallbackText: reason => mainT(`wsl.fallback.${reason}`),
+			};
 		};
 		const trustedPath = botChat?.botChatSessionPath;
 		const sessionFree = trustedPath

@@ -9,7 +9,7 @@
  * (`remote_path_native`): this machine cannot see that disk.
  */
 
-import { promises as fsp, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { app, BrowserWindow, dialog, Notification, shell } from "electron";
@@ -138,7 +138,6 @@ import { Autopilot, type AutopilotCommand, type AutopilotNotice } from "./autopi
 import { routeHostAutopilotNotice } from "./autopilot-notice-route";
 import { localBotChatOpener } from "./bot-chat-tab";
 import { type HostBots, type ItemFeedViewers, setBotQuietFolders, setBotsState } from "./bots";
-import { canonicalCwd } from "./canonical-cwd";
 import {
 	CHECKOUT_PEERS_SWEEP_MS,
 	type CheckoutMember,
@@ -206,7 +205,7 @@ import type { MacPermissions } from "./shell-host/shell-calls";
 import { readClipboardText } from "./shell-host/shell-calls";
 import type { SidebarProjects } from "./sidebar-projects";
 import type { SidecarPool } from "./sidecar-pool";
-import type { BotLaunch, SidecarLike } from "./sidecar-types";
+import type { BotLaunch, PoolTurnTicket, SidecarLike } from "./sidecar-types";
 import { registerSshToolsIpc } from "./ssh/ipc";
 import {
 	applyTabAccountSelection,
@@ -999,6 +998,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		issuerTabId: string | null,
 		payload: IpcRpcCommandPayload,
 		channel?: string,
+		pooled?: { ticket: PoolTurnTicket; generation: number; keepPending: boolean; timeout: number },
 	): Promise<RpcResponse> => {
 		// The desktop slot is app-wide, not a tab's: answered here, whatever the tab's omp is doing.
 		const slotCommand = payload.command.type;
@@ -1054,7 +1054,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		const isPromptSubmission =
 			payload.command.type === "prompt" || payload.command.type === "follow_up" || payload.command.type === "steer";
 		const pendingStart =
-			issuerTabId && sidecar && !sidecar.device && isPromptSubmission
+			!pooled && issuerTabId && sidecar && !sidecar.device && isPromptSubmission
 				? sidecarPool.beginPendingStart(issuerTabId)
 				: undefined;
 		let keepPendingStart = false;
@@ -1403,7 +1403,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				}
 				// Every Stop leaves one line naming who asked (turn-stop-log.ts); omp gets it without that origin, while a
 				// paired host's tab gets it with, so the host logs it too.
-				const requestId = pendingStart ? nextRpcRequestId() : undefined;
+				const requestId = pendingStart || pooled ? nextRpcRequestId() : undefined;
 				const outgoing = dispatchedCommand({ ...cmd, id: requestId ?? _id } as RpcCommand, {
 					tab: issuerTabId ?? "none",
 					session: issuerTabId ? sidecarPool.sessionFileOf(issuerTabId) : undefined,
@@ -1426,6 +1426,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 						: undefined,
 					() => {
 						dispatched = true;
+						if (pooled) {
+							if (!sidecar.submitPoolTurn) throw codedError("sidecar_not_connected", "Sidecar disconnected");
+							return sidecar.submitPoolTurn(client, outgoing, pooled.timeout, pooled.ticket, pooled.generation);
+						}
 						return client.command(outgoing, payload.timeoutMs);
 					},
 				);
@@ -1512,6 +1516,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				error: String(error),
 			});
 		} finally {
+			if (pooled) pooled.keepPending = keepPendingStart;
 			if (!keepPendingStart) pendingStart?.cancel();
 		}
 	};
@@ -2582,6 +2587,33 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		void autopilot.aborted(tab);
 	};
 	bindCorePort("rpc.ipcPort", {
+		prepareTurn: async (call: CoreIpcPortCall) => {
+			const [payload, ticket, forTab, timeout] = call.args as [
+				IpcRpcCommandPayload,
+				PoolTurnTicket,
+				boolean,
+				number,
+			];
+			const win = callerFromPort(call).win;
+			const prepared = { ticket, timeout, generation: core().generation, keepPending: false };
+			const response = win
+				? await dispatchRpcCommand(
+						win,
+						sidecarPool.sidecarForTab(win, ticket.tab),
+						ticket.tab,
+						payload,
+						forTab ? IPC_COMMANDS.RPC_COMMAND_FOR_TAB : IPC_COMMANDS.RPC_COMMAND,
+						prepared,
+					)
+				: modelNotStarted({
+						id: payload.command.id,
+						type: "response",
+						success: false,
+						code: "no_window",
+						error: "No window",
+					});
+			return { response, keepPending: prepared.keepPending };
+		},
 		command: (call: CoreIpcPortCall) => {
 			const win = callerFromPort(call).win;
 			const payload = call.args?.[0] as IpcRpcCommandForTabPayload;
@@ -2607,7 +2639,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	});
 
 	// Sessions and window-open channels route directly from tauri-shell to momo-core (`crates/agentctl/src/sessions/ipc.rs`).
-	bindCorePort("sessions.ipcPort", {
+	const sessionHandlers: PortHandlers = {
 		// `device` names the paired host whose session index answers; its sessions come back tagged with it.
 		// `versioned`: the whole list with the version a SESSIONS_CHANGED `list` change applies to (the renderer's feed).
 		list: async (call: CoreIpcPortCall) => {
@@ -2765,7 +2797,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					: payload.sessionPath,
 			);
 		},
-	});
+	};
+	bindCorePort("sessions.ipcPort", sessionHandlers, { sessionsRoot: sessionIndex.sessionsDir });
 
 	// The core joins readings to its local tabs and handles Give back. Project discovery, hosted tabs,
 	// disk care and the live tag ledger used by End process still have owners in main.
@@ -3267,70 +3300,32 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				? { ...sidecar.statusPayload, cwd: sidecar.cwd }
 				: { status: "starting", cwd: cwdFor(deps, caller) ?? "" };
 		},
-		// Native folder picker: this machine's disk only. A tab on a paired host
-		// picks through the remote folder picker (remote.listDirs) and setProject.
-		selectProject: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const win = caller.browserWindow;
+		projectTarget: (call: CoreIpcPortCall) => {
+			const target = targetFor(deps, callerFromPort(call));
+			return target ? { tab: target.tabId, device: target.device, cwd: target.sidecar.cwd } : null;
+		},
+		pickFolder: async (call: CoreIpcPortCall) => {
+			const win = callerFromPort(call).browserWindow;
 			if (!win) return null;
-			const target = targetFor(deps, caller);
-			if (!target) return null;
-			if (target.device) throw codedError("remote_path_native", "The project is on another device");
-			const { sidecar } = target;
 			const result = await dialog.showOpenDialog(win, {
 				title: mainT("dialog.openProject"),
-				defaultPath: sidecar.cwd,
+				defaultPath: call.args?.[0] as string,
 				properties: ["openDirectory", "createDirectory"],
 			});
-			if (result.canceled || !result.filePaths[0]) return null;
-
-			// The folder's real path, as every tab's cwd (`canonical-cwd.ts`): `/tmp/x` and `/private/tmp/x` are one project.
-			const cwd = canonicalCwd(result.filePaths[0]);
-			prefsStore.set("lastProject", cwd);
-			// Per-window project switch: restart only this window's sidecar and keep
-			// the pool's local folder for New Window in sync.
-			sidecarPool.setWindowCwd(win, cwd);
-			sidecar.restart(cwd);
-			// The folder the person picked is a project of the sidebar from now on (src/main/sidebar-projects.ts).
-			void deps.machine.sidebarProjects({ action: "add", path: cwd }).catch(() => undefined);
-			return cwd;
+			return result.canceled ? null : (result.filePaths[0] ?? null);
 		},
-		// Switch to a KNOWN workspace directory (no native picker): used by the
-		// workspace manager to jump to a recent project. Validates the directory
-		// exists, then restarts the sidecar there (same tail as select-project).
-		// On a paired host the directory is checked there, and this machine's
-		// last-project pref and window folder keep local paths only.
-		setProject: async (call: CoreIpcPortCall) => {
+		applyProject: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as { cwd?: string } | undefined;
-			const asked = payload?.cwd;
-			if (typeof asked !== "string" || asked.length === 0) return false;
-			const target = targetFor(deps, caller);
-			if (!target) return false;
-			// A paired host's folder is its own spelling; this computer's is its real path, as every tab's cwd.
-			const cwd = target.device ? asked : canonicalCwd(asked);
-			if (target.device) {
-				try {
-					await remoteDevices.request(target.device, "fs.listDirs", { path: cwd });
-				} catch {
-					return false;
-				}
-				target.sidecar.restart(cwd);
-				void machineFor(caller, target.device)
-					.sidebarProjects({ action: "add", path: cwd })
-					.catch(() => undefined);
-				return true;
+			const { tab, cwd, device } = call.args![0] as { tab: string; cwd: string; device: string | null };
+			const target = targetFor(deps, caller, tab);
+			if (!caller.win || !target || target.device !== (device ?? undefined)) return false;
+			if (!device) {
+				prefsStore.set("lastProject", cwd);
+				sidecarPool.setWindowCwd(caller.win, cwd);
 			}
-			try {
-				if (!(await fsp.stat(cwd)).isDirectory()) return false;
-			} catch {
-				return false;
-			}
-			prefsStore.set("lastProject", cwd);
-			const win = caller.win;
-			if (win) sidecarPool.setWindowCwd(win, cwd);
 			target.sidecar.restart(cwd);
-			void deps.machine.sidebarProjects({ action: "add", path: cwd }).catch(() => undefined);
+			const machine = device ? machineFor(caller, device) : deps.machine;
+			void machine.sidebarProjects({ action: "add", path: cwd }).catch(() => undefined);
 			return true;
 		},
 	});

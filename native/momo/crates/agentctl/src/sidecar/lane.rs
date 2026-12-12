@@ -2231,9 +2231,39 @@ impl Lane {
                 reply,
             } => {
                 let current = self.local_command_spawn();
+                let kind = command["type"].as_str().unwrap_or_default();
+                let adapter_only = super::LocalCommand::adapter_only_read(kind);
                 if self.disposed || self.quit || (spawn.is_some() && spawn != current) {
                     let _ = reply.send(Err(disconnected()));
-                } else if current.is_none() {
+                } else if !self.agent.is_omp()
+                    && self.status == "ready"
+                    && self.after_checkpoint.is_none()
+                    && (adapter_only || matches!(kind, "get_messages" | "get_last_assistant_text"))
+                {
+                    // These reads are immediate in the adapter's queue and transcript dispatcher.
+                    // Fence the answer behind earlier page events just as a local stock read is.
+                    let answer = self.agent.dispatch_request(
+                        &command,
+                        &self.tab,
+                        &self.cwd,
+                        0,
+                        self.generation,
+                        now_ms(),
+                        self.inbox.clone(),
+                        &mut None,
+                        false,
+                    );
+                    match answer {
+                        Ok(DispatchOutcome::Immediate(frame)) => StockCaller::Local(reply, timeout)
+                            .answer(self, frame.to_string().into_bytes()),
+                        Ok(DispatchOutcome::Deferred) => {
+                            let _ = reply.send(Err(Fault::internal("An adapter read deferred")));
+                        }
+                        Err(fault) => {
+                            let _ = reply.send(Err(fault));
+                        }
+                    }
+                } else if current.is_none() || adapter_only {
                     let _ = reply.send(Ok(None));
                 } else if !reply.is_closed() {
                     self.internal(
@@ -6856,6 +6886,44 @@ mod codex_r10_lane_tests {
             },
         ]);
         (lane, rx, frames_tx, frames_rx)
+    }
+
+    #[tokio::test]
+    async fn a_ready_adapter_reads_its_own_queue_and_transcript() {
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let (events, _tx, _frames) = Events::capture();
+        let mut agent = AgentBackend::new(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            None,
+            None,
+            None,
+        );
+        let tab = "pool-adapter-read";
+        agent
+            .transcript
+            .hydrate_history(tab, vec![json!({"role":"assistant","content":"hello"})]);
+        let mut lane = bare_lane(tab, inbox, events, agent);
+        lane.status = "ready";
+        for kind in [
+            "get_messages",
+            "get_last_assistant_text",
+            "get_queue",
+            "get_transcript",
+        ] {
+            let (reply, answer) = oneshot::channel();
+            lane.handle(Msg::LocalCommand {
+                spawn: None,
+                command: json!({"type":kind,"id":"page-5"}),
+                timeout: COMMAND_TIMEOUT,
+                reply,
+            });
+            let response = answer.await.unwrap().unwrap().unwrap();
+            assert_eq!(response["success"], true, "{response}");
+            assert_eq!(response["id"], "page-5");
+            if kind == "get_messages" {
+                assert_eq!(response["data"]["messages"][0]["role"], "assistant");
+            }
+        }
     }
 
     #[tokio::test]

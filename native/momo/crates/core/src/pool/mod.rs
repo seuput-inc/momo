@@ -25,7 +25,7 @@ mod close_tab;
 pub(crate) use close_tab::{TabClose, ipc_close_tab};
 pub mod drain;
 mod lane;
-pub(crate) use lane::{ipc_restart, open_local_lane};
+pub(crate) use lane::{ipc_restart, open_local_lane, reserve_turn, submit_turn};
 mod later;
 pub mod layout;
 mod listen;
@@ -411,6 +411,35 @@ fn remote_tab_cwd(entry: &state::Entry) -> Option<String> {
         .and_then(|tx| *tx.borrow())
         .and_then(|id| crate::remote::devices::tabs::entry_tab(id).ok())
         .map(|tab| tab.cwd())
+}
+
+/// Pin the active tab while its project is being picked or checked. A later effect names this
+/// tab explicitly. On a paired host prefer its current directory over the attach-time mirror.
+pub(crate) async fn ipc_project_target(win: i64) -> R<Option<Value>> {
+    on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = page_pool(ctx, None).await? else {
+                return Ok(None);
+            };
+            let target = ctx.with(|pool| {
+                let entry = Ctx::entry_for_window(pool, win, None)?;
+                Some((
+                    entry.tab_id.clone(),
+                    entry.device.clone(),
+                    remote_tab_cwd(entry).or_else(|| entry.cwd.clone()),
+                ))
+            });
+            let Some((tab, device, cwd)) = target else {
+                return Ok(Some(Value::Null));
+            };
+            let cwd = match cwd {
+                Some(cwd) => cwd,
+                None => ctx.cwd_of(&tab).await?,
+            };
+            Ok(Some(json!({"tab":tab,"device":device,"cwd":cwd})))
+        })
+    })
+    .await?
 }
 
 /// A remote tab selected by the caller. When the native handle is still opening, the page's mirror
