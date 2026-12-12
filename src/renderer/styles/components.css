@@ -729,6 +729,237 @@
 	max-height: min(var(--sc-dialog-room), 36rem);
 }
 
+/* StepSlider (common/StepSlider.tsx): named steps along a track. The track is a size container, so the thumb's
+   carrier and the fill move by transform alone (`cqw` is the track's width), never by a layout property.
+   `--step-pos` is the held step's place along the ladder (0–1), which is also how strong its glow is. */
+.omp-step-slider-body {
+	padding: 0 7px;
+	border-radius: var(--sc-radius-sm);
+	outline-offset: 4px;
+	cursor: pointer;
+	touch-action: pan-y;
+	user-select: none;
+}
+
+.omp-step-slider-body[aria-disabled="true"] {
+	cursor: not-allowed;
+}
+
+.omp-step-slider-track {
+	position: relative;
+	height: 20px;
+	container-type: inline-size;
+}
+
+.omp-step-slider-rail,
+.omp-step-slider-fill {
+	position: absolute;
+	top: 50%;
+	right: -7px;
+	left: -7px;
+	height: 4px;
+	margin-top: -2px;
+	border-radius: var(--sc-radius-full);
+}
+
+.omp-step-slider-rail {
+	background: var(--sc-selected);
+}
+
+.omp-step-slider-fill {
+	overflow: hidden;
+}
+
+.omp-step-slider-fill::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	background: linear-gradient(90deg, color-mix(in srgb, var(--sc-accent) 30%, transparent), var(--sc-accent));
+	transform: translateX(calc((var(--step-pos) - 1) * 100cqw));
+	transition: transform var(--sc-duration-fast) var(--sc-ease-standard);
+}
+
+.omp-step-slider-dot {
+	position: absolute;
+	top: 50%;
+	width: 4px;
+	height: 4px;
+	margin: -2px 0 0 -2px;
+	border-radius: var(--sc-radius-full);
+	background: color-mix(in srgb, var(--sc-text) 32%, transparent);
+}
+
+.omp-step-slider-dot[data-on] {
+	background: color-mix(in srgb, var(--sc-accent-fg) 55%, transparent);
+}
+
+.omp-step-slider-carrier {
+	position: absolute;
+	top: 50%;
+	left: 0;
+	width: 0;
+	height: 0;
+	pointer-events: none;
+	transform: translateX(calc(var(--step-pos) * 100cqw));
+	transition: transform var(--sc-duration-fast) var(--sc-ease-standard);
+}
+
+.omp-step-slider-thumb {
+	position: absolute;
+	top: -7px;
+	left: -7px;
+	width: 14px;
+	height: 14px;
+	border-radius: var(--sc-radius-full);
+	background: var(--sc-accent);
+	box-shadow: var(--sc-shadow-sm);
+	transition: scale var(--sc-duration-fast) var(--sc-ease-standard);
+}
+
+.omp-step-slider-body[data-dragging] .omp-step-slider-thumb {
+	scale: 1.15;
+}
+
+/* The glow's strength is the step's; only its size breathes. */
+.omp-step-slider-glow {
+	position: absolute;
+	top: -20px;
+	left: -20px;
+	width: 40px;
+	height: 40px;
+	border-radius: var(--sc-radius-full);
+	background: radial-gradient(circle, color-mix(in srgb, var(--sc-accent) 60%, transparent), transparent 70%);
+	opacity: calc(var(--step-pos) * 0.85);
+	animation: omp-step-slider-glow calc(var(--sc-motion-loop) * 9) var(--sc-ease-loop) infinite;
+}
+
+@keyframes omp-step-slider-glow {
+	0%,
+	100% {
+		scale: 0.82;
+	}
+	50% {
+		scale: 1.12;
+	}
+}
+
+/* Sparks leave the thumb back along the filled track, each on its own path and clock. */
+.omp-step-slider-sparks > i {
+	position: absolute;
+	top: -1.5px;
+	left: -1.5px;
+	width: 3px;
+	height: 3px;
+	border-radius: var(--sc-radius-full);
+	background: var(--sc-accent);
+	opacity: 0;
+	animation: omp-step-slider-spark var(--spark-period) var(--sc-ease-standard) var(--spark-delay) infinite;
+}
+
+.omp-step-slider-sparks > i:nth-child(1) {
+	--spark-x: -20px;
+	--spark-y: -10px;
+	--spark-period: 2.3s;
+	--spark-delay: -0.2s;
+}
+
+.omp-step-slider-sparks > i:nth-child(2) {
+	--spark-x: -36px;
+	--spark-y: 8px;
+	--spark-period: 2.9s;
+	--spark-delay: -1.4s;
+}
+
+.omp-step-slider-sparks > i:nth-child(3) {
+	--spark-x: 12px;
+	--spark-y: -12px;
+	--spark-period: 2.6s;
+	--spark-delay: -0.9s;
+	width: 2px;
+	height: 2px;
+}
+
+.omp-step-slider-sparks > i:nth-child(4) {
+	--spark-x: -50px;
+	--spark-y: -7px;
+	--spark-period: 3.3s;
+	--spark-delay: -2.1s;
+}
+
+.omp-step-slider-sparks > i:nth-child(5) {
+	--spark-x: -26px;
+	--spark-y: 12px;
+	--spark-period: 2.1s;
+	--spark-delay: -1.1s;
+	width: 2px;
+	height: 2px;
+}
+
+.omp-step-slider-sparks > i:nth-child(6) {
+	--spark-x: -64px;
+	--spark-y: 5px;
+	--spark-period: 3.7s;
+	--spark-delay: -2.8s;
+}
+
+@keyframes omp-step-slider-spark {
+	0% {
+		opacity: 0;
+		transform: translate(0, 0) scale(0.4);
+	}
+	16% {
+		opacity: 0.95;
+	}
+	62% {
+		opacity: 0.6;
+	}
+	100% {
+		opacity: 0;
+		transform: translate(var(--spark-x), var(--spark-y)) scale(1);
+	}
+}
+
+.omp-step-slider-labels {
+	position: relative;
+	height: 16px;
+	color: var(--sc-text-muted);
+	font-size: var(--sc-font-2xs);
+	line-height: 16px;
+	white-space: nowrap;
+}
+
+.omp-step-slider-labels > span {
+	position: absolute;
+	top: 0;
+	transform: translateX(-50%);
+}
+
+.omp-step-slider-labels > span[data-edge="start"] {
+	left: -7px;
+	transform: none;
+}
+
+.omp-step-slider-labels > span[data-edge="end"] {
+	right: -7px;
+	transform: none;
+}
+
+.omp-step-slider-labels > span[data-on] {
+	color: var(--sc-text);
+}
+
+/* Reduced motion: the thumb keeps a still glow as strong as its step, and no spark leaves it. */
+@media (prefers-reduced-motion: reduce) {
+	.omp-step-slider-glow {
+		animation: none;
+	}
+
+	.omp-step-slider-sparks {
+		display: none;
+	}
+}
+
 .omp-dialog-size-full {
 	width: calc(100vw - 2rem);
 	height: var(--sc-dialog-room);

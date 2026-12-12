@@ -533,9 +533,7 @@ describe("CoordinatorModelPicker", () => {
 				"xhigh",
 			]);
 			const heldEffort = () =>
-				document.body
-					.querySelector("[data-thinking-option][aria-checked=true]")
-					?.getAttribute("data-thinking-option");
+				document.body.querySelector("[data-thinking-option][data-held]")?.getAttribute("data-thinking-option");
 			expect(heldEffort()).toBe("high");
 
 			await act(async () => efforts[4]?.click());

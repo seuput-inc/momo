@@ -61,10 +61,10 @@ import { useSettingsStore } from "../../../stores/settings";
 import { useTabsStore } from "../../../stores/tabs";
 import { pickerLevels } from "../../../stores/turn-selection";
 import { useUiStore } from "../../../stores/ui";
+import { OmpMark } from "../../agent-backends/OmpMark";
 import {
 	anchorFromEvent,
 	Badge,
-	BrandMark,
 	Button,
 	ContextMenu,
 	type ContextMenuAnchor,
@@ -326,11 +326,11 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 						className="absolute -right-1 -bottom-1 flex rounded-(--sc-radius-sm) bg-(--sc-surface-popover)"
 						data-omp-badge
 					>
-						<BrandMark size={9} />
+						<OmpMark className="size-[9px]" />
 					</span>
 				</>
 			) : (
-				<BrandMark size={14} />
+				<OmpMark className="size-(--sc-icon-md)" />
 			)}
 		</span>
 	) : chipProvider ? (

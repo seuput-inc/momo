@@ -1,6 +1,7 @@
 /**
- * The model picker's speed row: Standard / Fast / Ultrafast only where the active model offers a faster tier (no
- * fake modes), each pick one store command whose receipt is applied, and the labels in both UI languages.
+ * The model picker's speed toggles: a Zap for Fast and a Gauge for Ultrafast only where the active model offers that
+ * tier (no fake modes), the tier that is on pressed, each press one store command whose receipt is applied (a press on
+ * the tier that is on is Standard), and the names in both UI languages.
  */
 
 import { parseHTML } from "linkedom";
@@ -56,8 +57,8 @@ async function mount(): Promise<HTMLElement> {
 const options = (host: HTMLElement) =>
 	Array.from(host.querySelectorAll("[data-speed-option]"), node => ({
 		value: node.getAttribute("data-speed-option"),
-		text: node.textContent?.trim(),
-		checked: node.getAttribute("aria-checked") === "true",
+		name: node.getAttribute("aria-label"),
+		pressed: node.getAttribute("aria-pressed") === "true",
 	}));
 
 afterEach(async () => {
@@ -92,7 +93,7 @@ describe("SpeedModeField", () => {
 		expect(host.querySelector("[data-speed-mode]")).toBeNull();
 	});
 
-	it.each(["en", "ko"] as const)("names each offered tier in %s and checks the active one", async lang => {
+	it.each(["en", "ko"] as const)("names each faster tier in %s and presses the one that is on", async lang => {
 		await loadLocale(lang);
 		setLanguageOverride(lang);
 		useModelStore.setState({
@@ -102,20 +103,20 @@ describe("SpeedModeField", () => {
 			fastModeActive: true,
 		});
 		const host = await mount();
-		const names = { en: ["Standard", "Fast", "Ultrafast"], ko: ["표준", "빠름", "초고속"] }[lang];
+		const names = { en: ["Fast mode", "Ultrafast"], ko: ["빠른 모드", "초고속"] }[lang];
 		expect(options(host)).toEqual([
-			{ value: "standard", text: names[0], checked: false },
-			{ value: "fast", text: names[1], checked: true },
-			{ value: "ultrafast", text: names[2], checked: false },
+			{ value: "fast", name: names[0], pressed: true },
+			{ value: "ultrafast", name: names[1], pressed: false },
 		]);
-		// The label and the tiers' names, no caption under them.
-		expect(host.textContent).toBe([translate("input.speed.label"), ...names].join(""));
+		// Icons alone: no text beside them, no caption under them.
+		expect(host.textContent).toBe("");
+		expect(host.querySelector("[data-speed-inactive]")).toBeNull();
 	});
 
 	it("hides Ultrafast where only Fast exists (a Claude model)", async () => {
 		useModelStore.setState({ fastModeSupported: true, ultrafastSupported: false });
 		const host = await mount();
-		expect(options(host).map(option => option.value)).toEqual(["standard", "fast"]);
+		expect(options(host).map(option => option.value)).toEqual(["fast"]);
 	});
 
 	it("sends each pick as its stock command and applies the receipt", async () => {
@@ -133,11 +134,12 @@ describe("SpeedModeField", () => {
 		expect(command).toHaveBeenLastCalledWith({ type: "set_ultrafast_mode", enabled: true }, undefined);
 		expect(useModelStore.getState()).toMatchObject({ fastModeEnabled: true, ultrafastEnabled: true });
 
-		// Standard is `/fast off`, which clears Ultrafast too.
-		await click("standard");
+		// A press on the tier that is on is Standard: `/fast off`, which clears Ultrafast too.
+		await click("ultrafast");
 		expect(command).toHaveBeenLastCalledWith({ type: "set_fast_mode", enabled: false }, undefined);
 		expect(useModelStore.getState()).toMatchObject({ fastModeEnabled: false, ultrafastEnabled: false });
 		expect(command).toHaveBeenCalledTimes(3);
+		expect(options(host).map(option => option.pressed)).toEqual([false, false]);
 	});
 
 	it.each(["fast", "slow"] as const)(
@@ -157,8 +159,10 @@ describe("SpeedModeField", () => {
 	it("says when the chosen tier is not realized on this model", async () => {
 		useModelStore.setState({ fastModeSupported: true, fastModeEnabled: true, fastModeActive: false });
 		const host = await mount();
-		expect(host.querySelector("[data-speed-inactive]")?.textContent).toBe(
-			translate("input.runSettings.fastInactive"),
+		// The toggle stays pressed, so it can be turned off, and its name says the tier is not served here.
+		expect(host.querySelector("[data-speed-inactive]")?.getAttribute("aria-label")).toBe(
+			`${translate("input.runSettings.fast")} · ${translate("input.runSettings.fastInactive")}`,
 		);
+		expect(host.querySelector("[data-speed-inactive]")?.getAttribute("aria-pressed")).toBe("true");
 	});
 });

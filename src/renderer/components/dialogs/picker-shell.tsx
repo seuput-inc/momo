@@ -444,6 +444,10 @@ export function ModelOptionRow(p: {
 	);
 }
 
+/**
+ * The picker's foot: the thinking slider with the speed toggles at the end of its header, or, for a model that does
+ * not reason but has a faster tier, the toggles alone beside their name.
+ */
 export function ModelEffortRows({
 	supportsThinking,
 	show = true,
@@ -453,21 +457,28 @@ export function ModelEffortRows({
 	show?: boolean;
 	levels?: ComponentProps<typeof ThinkingLevelField>["levels"];
 }) {
+	const t = useT();
 	const hasSpeedModes = useSpeedModeOptions().length > 0;
 	if (!show) return null;
+	const speed = hasSpeedModes && (
+		<span className="flex shrink-0" data-model-picker-speed>
+			<SpeedModeField />
+		</span>
+	);
+	if (supportsThinking)
+		return (
+			<div className="shrink-0 border-t border-(--sc-line) px-3 pt-1.5 pb-2" data-model-picker-thinking>
+				<ThinkingLevelField end={speed} levels={levels} />
+			</div>
+		);
+	if (!speed) return null;
 	return (
-		<>
-			{supportsThinking && (
-				<div className="shrink-0 border-t border-(--sc-line) px-3 py-2" data-model-picker-thinking>
-					<ThinkingLevelField levels={levels} />
-				</div>
-			)}
-			{hasSpeedModes && (
-				<div className="shrink-0 border-t border-(--sc-line) px-3 py-2" data-model-picker-speed>
-					<SpeedModeField />
-				</div>
-			)}
-		</>
+		<div className="flex shrink-0 items-center gap-2 border-t border-(--sc-line) px-3 py-1.5">
+			<span className="min-w-0 flex-1 truncate text-sc-sm font-medium text-(--sc-text)">
+				{t("input.speed.label")}
+			</span>
+			{speed}
+		</div>
 	);
 }
 

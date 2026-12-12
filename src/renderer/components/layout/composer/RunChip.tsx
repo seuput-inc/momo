@@ -145,7 +145,7 @@ export function RunChip() {
 				// No title row: the dialog is named by `ariaLabel`, the chip that opened it already says "Run settings", and the
 				// Mode section's own label is the first line. On a phone the drag handle is the sheet's whole head, so the
 				// surface's top padding under it drops to 2 px (#259: the header took a row and a half of the sheet).
-				className="max-h-[min(40rem,var(--sc-popover-room,calc(100dvh-6rem)))] w-[min(22.5rem,calc(100vw-1rem))] overflow-y-auto in-[.omp-action-sheet]:pt-0.5"
+				className="max-h-[min(40rem,var(--sc-popover-room,calc(100dvh-6rem)))] w-[min(24rem,calc(100vw-1rem))] max-w-[min(24rem,calc(100vw-1rem))]! overflow-y-auto in-[.omp-action-sheet]:pt-0.5"
 				onClose={close}
 				open={open}
 				placement="top-start"

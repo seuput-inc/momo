@@ -11,7 +11,7 @@
  * Accounts stored earlier as an imported host login or a shared host OMP keep working as they are.
  */
 
-import { ArrowLeft, Cpu, ExternalLink } from "lucide-react";
+import { ArrowLeft, ExternalLink } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ipcBackendDisplayName, ipcBackendsEqual } from "../../../../shared/account-channels";
 import {
@@ -588,7 +588,7 @@ export function AddAccountModal({
 						<ListRow
 							buttonProps={{ "data-wizard-category": "omp" }}
 							disabled={submitting}
-							leading={<Cpu aria-hidden className="text-(--sc-accent)" />}
+							leading={<BackendMark backend={{ kind: "omp" }} className="size-4" />}
 							meta={
 								probe?.ompInstalled ? (
 									<Badge variant="success">{t("accounts.wizard.installed")}</Badge>

@@ -1,13 +1,13 @@
 /**
- * A role's speed tier beside its model select: Standard plus the faster tiers Rust offers for that model on its
- * account (`AccountModelDescriptor.speedModes`, from `agent::speed::speed_support`). Nothing renders for a model
+ * A role's speed tier beside its model select: one icon toggle per faster tier Rust offers for that model on its
+ * account (`AccountModelDescriptor.speedModes`, from `agent::speed::speed_support`), the composer's own
+ * (`SpeedToggles`). The tier that is on is pressed and pressing it again is Standard. Nothing renders for a model
  * without a faster tier, and picking another model in the select starts it at Standard again.
  */
 
 import { findAccountModel, type RegisteredAccount } from "../../../../shared/accounts";
 import type { AccountModelRef, SpeedMode } from "../../../../shared/orchestration";
-import { useT } from "../../../lib/i18n";
-import { SegmentedChoice } from "../../common";
+import { SpeedToggles } from "../../layout/composer/ThinkingControl";
 import type { RoleChoiceProps } from "./RoleEffortChoice";
 
 /** Standard plus the tiers the role's model offers; empty when it offers none. */
@@ -20,22 +20,19 @@ export function roleSpeedOptions(accounts: readonly RegisteredAccount[], ref: Ac
 }
 
 export function RoleSpeedChoice({ accounts, value, label, disabled, onChange }: RoleChoiceProps) {
-	const t = useT();
 	const options = roleSpeedOptions(accounts, value);
 	if (!value || options.length === 0) return null;
-	const current = value.speed && options.includes(value.speed) ? value.speed : "standard";
 	return (
-		<SegmentedChoice
-			aria-label={`${label} · ${t("input.speed.label")}`}
+		<SpeedToggles
 			disabled={disabled}
-			fit="content"
+			label={label}
 			onChange={speed => {
 				const { speed: _previous, ...rest } = value;
 				onChange(speed === "standard" ? rest : { ...rest, speed });
 			}}
 			optionAttr="data-role-speed-option"
-			options={options.map(mode => ({ value: mode, label: t(`input.speed.name.${mode}`) }))}
-			value={current}
+			options={options}
+			value={value.speed && options.includes(value.speed) ? value.speed : "standard"}
 		/>
 	);
 }

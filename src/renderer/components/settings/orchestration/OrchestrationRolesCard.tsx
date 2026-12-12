@@ -71,7 +71,6 @@ export function OrchestrationRolesCard({
 							role={role}
 							device={device}
 							disabled={saving}
-							showSpeed
 							onChange={models => void onChangeRole(role, models)}
 						/>
 					}

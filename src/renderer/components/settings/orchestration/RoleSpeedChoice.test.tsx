@@ -1,6 +1,6 @@
 /**
- * A role's speed row: shown only for a model whose account reports faster tiers (`speedModes`, from Rust), a pick
- * saves the role with that tier, and Standard saves it without one.
+ * A role's speed toggles: an icon per faster tier, shown only for a model whose account reports them (`speedModes`,
+ * from Rust); a press saves the role with that tier, and a press on the tier that is on saves it without one.
  */
 
 import { parseHTML } from "linkedom";
@@ -96,14 +96,18 @@ describe("RoleSpeedChoice", () => {
 			/>,
 		);
 		const options = Array.from(node.querySelectorAll("[data-role-speed-option]"));
-		expect(options.map(option => option.textContent?.trim())).toEqual(
-			{ en: ["Standard", "Fast", "Ultrafast"], ko: ["표준", "빠름", "초고속"] }[lang],
+		expect(options.map(option => option.getAttribute("data-role-speed-option"))).toEqual(["fast", "ultrafast"]);
+		// Icons alone, each named by the role and its tier.
+		expect(node.textContent).toBe("");
+		expect(options.map(option => option.getAttribute("aria-label"))).toEqual(
+			{ en: ["Worker · Fast mode", "Worker · Ultrafast"], ko: ["Worker · 빠른 모드", "Worker · 초고속"] }[lang],
 		);
-		expect(options[1]?.getAttribute("aria-checked")).toBe("true");
+		expect(options.map(option => option.getAttribute("aria-pressed"))).toEqual(["true", "false"]);
 
 		await act(async () => (node.querySelector('[data-role-speed-option="ultrafast"]') as HTMLElement).click());
 		expect(onChange).toHaveBeenLastCalledWith({ accountId: "acc_codex", modelId: "gpt-5.5", speed: "ultrafast" });
-		await act(async () => (node.querySelector('[data-role-speed-option="standard"]') as HTMLElement).click());
+		// The tier that is on, pressed again, is Standard: the role saved without a tier.
+		await act(async () => (node.querySelector('[data-role-speed-option="fast"]') as HTMLElement).click());
 		expect(onChange).toHaveBeenLastCalledWith({ accountId: "acc_codex", modelId: "gpt-5.5" });
 	});
 });
