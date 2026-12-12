@@ -173,3 +173,35 @@ fn a_landed_write_names_what_it_took_away_as_main_did() {
     assert_eq!(gone(json!({"op":"move"}), &moved), Some(json!(["x"])));
     assert_eq!(gone(json!({"op":"moveResult"}), &moved), Some(json!(["x"])));
 }
+
+#[test]
+fn literal_grep_matches_the_host_and_counts_utf16_units() {
+    let mut request = json!({"query":"a.b[2]","wholeWord":true,"matchCase":false,"regex":false,"glob":"\u{feff}*.ts\u{2029}"});
+    assert_eq!(
+        literal_search(&request),
+        Some(json!({"pattern":r"\b(?:a\.b\[2\])\b","matchCase":false,"glob":"*.ts"}))
+    );
+    request["query"] = "😀".repeat(501).into();
+    assert!(literal_search(&request).is_none());
+    request["query"] = "😀".repeat(500).into();
+    request["glob"] = " ".into();
+    assert!(literal_search(&request).unwrap().get("glob").is_none());
+    request["matchCase"] = json!(1);
+    assert!(literal_search(&request).is_none());
+}
+
+#[test]
+fn upload_reads_exactly_the_referenced_slice() {
+    assert_eq!(
+        attachment(&json!({"$binRef":[1,2]}), vec![9, 1, 2, 8]),
+        Some(vec![1, 2])
+    );
+    for reference in [
+        json!([-1, 1]),
+        json!([0, 2]),
+        json!([u64::MAX, 2]),
+        json!([0, 1, 2]),
+    ] {
+        assert_eq!(attachment(&json!({"$binRef":reference}), vec![9]), None);
+    }
+}

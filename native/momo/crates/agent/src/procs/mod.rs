@@ -228,8 +228,6 @@ pub fn register(registry: &mut Registry) {
     accounting::register(registry);
     ipc::register(registry);
     pressure_record::register(registry);
-    workspaces::register(registry);
-    leftovers::register(registry);
     momo_base::handle!(registry, "procs.list", |call| async move {
         let params: ListParams = call.params()?;
         Reply::json(&list(params, call.scope).await?)

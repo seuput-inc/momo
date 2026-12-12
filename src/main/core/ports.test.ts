@@ -2,7 +2,7 @@
  * Binary IPC framing over `CorePort` and `momo-core`'s `ipc.call`: verifies zero-overhead JSON pass-through and
  * exact `Uint8Array` round-trips (including empty `Uint8Array(0)` and nested buffers) against the real core binary.
  */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -93,26 +93,13 @@ describe("CorePort + momo-core binary IPC round-trip", () => {
 		const image = join(folder, "image.png");
 		writeFileSync(image, new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]));
 		const core = startCore();
-		await core.call("ipc.start", { policy: TEST_POLICY, testChannels: true });
-
-		const uploaded: Array<{ name: string; bytes: number[]; isUint8Array: boolean }> = [];
+		await core.call("ipc.start", { policy: TEST_POLICY, testChannels: true, userData: folder });
+		const copy = join(folder, "saved.png");
 		const port = new CorePort(
 			{
-				saveCopy: () => ({
-					ok: true,
-					data: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
-					mime: "application/zip",
-					size: 4,
-					truncated: false,
-				}),
-				uploadToHost: (call: CoreIpcPortCall) => {
-					const payload = call.args?.[0] as { name: string; data: Uint8Array };
-					uploaded.push({
-						name: payload.name,
-						bytes: [...payload.data],
-						isUint8Array: payload.data instanceof Uint8Array,
-					});
-					return { ok: true, path: `/uploads/${payload.name}` };
+				pickDestination: (call: CoreIpcPortCall) => {
+					expect(call.args).toEqual(["image.png"]);
+					return copy;
 				},
 			},
 			undefined,
@@ -159,18 +146,16 @@ describe("CorePort + momo-core binary IPC round-trip", () => {
 		expect(emptyResult.data).toBeInstanceOf(Uint8Array);
 		expect(emptyResult.data.byteLength).toBe(0);
 
-		// 3. fs:save-copy returning binary bytes for a web caller
+		// The core copies locally after the native dialog chooses a name.
 		const saveRes = await core.call<{ value: unknown }>("ipc.call", {
-			caller: { key: "c1", window: -1, connId: "1", deviceId: "phone-1" },
+			caller,
 			channel: "fs:save-copy",
 			dir: "invoke",
-			args: [{ path: "archive.zip" }],
+			args: [{ path: image }],
 		});
-		expect(saveRes.bin).toBeInstanceOf(Uint8Array);
-		const saved = unpackBinRefs(saveRes.result.value, saveRes.bin as Uint8Array) as { ok: boolean; data: Uint8Array };
-		expect([...saved.data]).toEqual([0x50, 0x4b, 0x03, 0x04]);
-
-		// 4. fs:upload-to-host sending Uint8Array in request bin tail -> handler receives genuine Uint8Array
+		expect(saveRes.result.value).toEqual({ ok: true, savedTo: copy });
+		expect(readFileSync(copy)).toEqual(readFileSync(image));
+		// A local attachment goes from the raw IPC tail directly into this profile's upload store.
 		const uploadPacked = packBinRefs([{ name: "clip.bin", data: new Uint8Array([9, 8, 7, 0, 255]) }]);
 		const uploadRes = await core.call<{ value: { ok: boolean; path: string } }>(
 			"ipc.call",
@@ -183,8 +168,9 @@ describe("CorePort + momo-core binary IPC round-trip", () => {
 			{ bin: uploadPacked.bin },
 		);
 		expect(uploadRes.bin).toBeNull();
-		expect(uploadRes.result.value).toEqual({ ok: true, path: "/uploads/clip.bin" });
-		expect(uploaded).toEqual([{ name: "clip.bin", bytes: [9, 8, 7, 0, 255], isUint8Array: true }]);
+		expect(uploadRes.result.value.ok).toBe(true);
+		expect(uploadRes.result.value.path.startsWith(join(folder, "web-uploads", "this-computer"))).toBe(true);
+		expect([...readFileSync(uploadRes.result.value.path)]).toEqual([9, 8, 7, 0, 255]);
 
 		// 5. test:ipc.echo-bin plumbing round-trip
 		const echo = await core.call<{ value: unknown }>(

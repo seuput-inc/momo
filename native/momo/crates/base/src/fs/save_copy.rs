@@ -62,21 +62,26 @@ pub(super) struct Params {
 }
 
 pub(super) fn save(p: Params) -> Result<Reply, Fault> {
-    let error = if p.abs.contains('\0') {
-        NodeError::nul_in_path("src", &p.abs)
-    } else if p.dest.contains('\0') {
-        NodeError::nul_in_path("dest", &p.dest)
+    save_file(&p.abs, &p.dest)?;
+    Reply::json(&())
+}
+
+pub fn save_file(abs: &str, dest: &str) -> Result<(), Fault> {
+    let error = if abs.contains('\0') {
+        NodeError::nul_in_path("src", abs)
+    } else if dest.contains('\0') {
+        NodeError::nul_in_path("dest", dest)
     } else {
-        match copy_file(&p.abs, &p.dest, true) {
-            Ok(()) => return Reply::json(&()),
-            Err(e) => NodeError::with_dest(&e, "copyfile", Some(&p.abs), Some(&p.dest)),
+        match copy_file(abs, dest, true) {
+            Ok(()) => return Ok(()),
+            Err(e) => NodeError::with_dest(&e, "copyfile", Some(abs), Some(dest)),
         }
     };
     // libuv's F_OK follows a dangling link on POSIX but sees the link's own attributes on Windows.
     #[cfg(unix)]
-    let accessible = fs::metadata(&p.abs).is_ok();
+    let accessible = fs::metadata(abs).is_ok();
     #[cfg(windows)]
-    let accessible = fs::symlink_metadata(&p.abs).is_ok();
+    let accessible = fs::symlink_metadata(abs).is_ok();
     Err(Fault::new(
         if accessible { "io" } else { "file_not_found" },
         error.message,

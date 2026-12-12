@@ -280,6 +280,7 @@ impl Ctx {
     /// The window closed: every tab it owns is released and every tab it viewed is left, in the order they were added.
     pub(super) async fn window_closed(&self, win: i64) -> R<()> {
         crate::ipc::terminal::window_closed(win);
+        crate::fs::media::release_owner(win);
         let Some(window) = self.with(|pool| pool.windows.remove(&win)) else {
             return Ok(());
         };

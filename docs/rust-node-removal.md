@@ -914,6 +914,20 @@ The three ports below still have live callers. The page and host paths for a ded
 
 The preference tests check the page and bridge contracts through real IPC, including deletion, null and binary values. Native tests cover ordered notifications, browser snapshot changes, stale key intents and project boundaries. The installed-stock tests exercise model file and receipt changes together.
 
+### Stage 2 B3-59 · Local resource actions, notifications and workspace file operations (#459)
+
+The three ports below still have live callers. The local resource and file paths now call the owners in Rust directly. The page channels and the paired protocol stay the same.
+
+| Port | What moved into the core | What still needs main |
+| --- | --- | --- |
+| `procs.resourcesIpcPort` | View dispatch, cleanup input filtering and the paired-page restrictions. Simultaneous local workspace and machine reads share a process scan and the core projects the machine totals. A terminal close uses the desktop worker and the exact PTY incarnation. End session and End all use the host's tag ledger and the existing Rust process checks. The redundant `procs.closePty`, `procs.endSession` and `procs.endAll` RPC registrations are gone. | The live session rows, hosted labels, project catalog, process owners and log. The disk snapshot and in-flight scan also feed the automatic cleanup runner. Its scheduling, git runner, pins, editor and session facts, guarded removal and workspace sleep still use main's services. A single process stop rechecks its host-owned PID and start time there. |
+| `procs.systemIpcPort` | The caller determines the quit reason. A paired page cannot uninstall. The core maps delivery facts to the notification result and checks Focus only after successful delivery. A dropped notification stays silent even if the previous banner failed. | The recovery quit guard, quit hooks and uninstall workflow, live mute settings, notification triage and batch, shell delivery state and inspector overrides. |
+| `fs.ipcPort` | Local and paired-host edits share path checks, move receipts and undo identities. The pool releases media URLs when the owner closes. The core checks a local copy's source, writes the chosen destination and remembers it for Reveal. A local attachment uses the profile's upload store and quotas. Literal queries are escaped and submitted directly to stock. | OS trash for the checked path, the save dialog, paired image cache and binary decoder, range downloads and abortable multipart uploads, notebooks, the current formatter environment and V8 regex validation. |
+
+A receipt is keyed by workspace root and operation ID within one core process. After 20 seconds the waiter gets a pending result while the disk operation continues. A retry returns the original undo identities. A query that arrived before its move prevents a late move from running. Completed and abandoned receipts expire after ten minutes with a limit of 256 entries. Running moves stay until completion.
+
+Coverage includes the paused-clock receipt test, shared page and host receipts, media revocation, native copies and uploads, machine summaries against the paired contract, cleanup restrictions, PTY incarnation checks and notification precedence.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.

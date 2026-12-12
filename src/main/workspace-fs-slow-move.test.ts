@@ -1,11 +1,5 @@
-/**
- * A move the core takes longer over than a core request's timeout (a slow network volume, thousands of items): main
- * never caches its own wait running out as the move's answer. `moveResult` says "still running" until the core's real
- * answer comes, then hands back that answer, identities and all, so Undo works (B3 of the F02 delta review).
- *
- * The move itself is the real core's; only its start is held back, while a timer stands in for process.ts's own
- * (`REQUEST_TIMEOUT_MS`, or none for `timeoutMs: Infinity`) the way it fails a call: the late answer is dropped.
- */
+/** The core keeps the receipt even while the first caller is still waiting. The paused-clock
+ * test in fs/move_journal.rs covers the 20 s pending reply during an unfinished disk operation. */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +10,10 @@ import { mutateWorkspace, statWorkspacePath } from "./workspace-fs";
 /** process.ts's `REQUEST_TIMEOUT_MS`. */
 const CORE_REQUEST_TIMEOUT_MS = 30_000;
 
-const slow = vi.hoisted(() => ({ release: null as PromiseWithResolvers<void> | null }));
+const slow = vi.hoisted(() => ({
+	release: null as PromiseWithResolvers<void> | null,
+	landed: null as PromiseWithResolvers<void> | null,
+}));
 
 vi.mock("./core/process", async importOriginal => {
 	const real = await importOriginal<typeof import("./core/process")>();
@@ -24,8 +21,15 @@ vi.mock("./core/process", async importOriginal => {
 		const gate = slow.release;
 		if (method !== "fs.mutate" || !gate) return real.core().call(method, params, options);
 		slow.release = null;
-		// The core starts moving only once the gate opens, and then finishes whatever main's wait did.
-		const moved = gate.promise.then(() => real.core().call(method, params, options));
+		// Delay the first reply on its way back to main.
+		const moved = real
+			.core()
+			.call(method, params, options)
+			.then(async answer => {
+				slow.landed?.resolve();
+				await gate.promise;
+				return answer;
+			});
 		const timeoutMs = options.timeoutMs ?? CORE_REQUEST_TIMEOUT_MS;
 		if (!Number.isFinite(timeoutMs)) return moved;
 		return new Promise((resolve, reject) => {
@@ -61,7 +65,7 @@ afterAll(async () => {
 	await core().stop();
 });
 
-it("says a move past the core's request timeout is still running, then hands back its real answer (B3)", async () => {
+it("keeps a slow move's receipt and the identities Undo needs past the core request timeout", async () => {
 	mkdirSync(join(root, "dest"));
 	writeFileSync(join(root, "a.txt"), "A");
 	// The core runs before the clock is faked.
@@ -70,22 +74,13 @@ it("says a move past the core's request timeout is still running, then hands bac
 	const opId = "op-delta-b3-slow";
 	const release = Promise.withResolvers<void>();
 	slow.release = release;
+	slow.landed = Promise.withResolvers<void>();
 	const answer = mutateWorkspace(root, { op: "move", opId, items: [{ path: "a.txt", parent: "dest" }] }, trash);
+	await slow.landed.promise;
 	await vi.advanceTimersByTimeAsync(CORE_REQUEST_TIMEOUT_MS * 2);
-	expect(await answer).toMatchObject({ ok: false, code: "operation_pending", uncertain: true });
-	expect(await mutateWorkspace(root, { op: "moveResult", opId }, trash)).toMatchObject({
-		ok: false,
-		code: "operation_pending",
-	});
-	expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("A");
-
-	// The core gets to it and finishes.
+	const moved = await mutateWorkspace(root, { op: "moveResult", opId }, trash);
 	release.resolve();
-	let moved = await mutateWorkspace(root, { op: "moveResult", opId }, trash);
-	await vi.waitFor(async () => {
-		moved = await mutateWorkspace(root, { op: "moveResult", opId }, trash);
-		expect(moved.code).not.toBe("operation_pending");
-	});
+	expect(await answer).toEqual(moved);
 	expect(moved).toMatchObject({
 		ok: true,
 		moves: [{ path: "a.txt", to: "dest/a.txt", id: expect.any(String), parentId: expect.any(String) }],

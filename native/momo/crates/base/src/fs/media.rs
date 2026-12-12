@@ -1,11 +1,11 @@
 //! `momo-media://` (was `src/main/media-stream.ts`): audio and video for the page's players, streamed from disk with
 //! HTTP range requests so a long recording seeks and plays without its bytes crossing IPC or sitting in a blob.
 //!
-//! A URL is a capability, never a path: `fs:media-stream` asks main to resolve the file exactly like `fs:read-binary`
+//! A URL is a capability, never a path: `fs:media-stream` asks the core to resolve the file exactly like `fs:read-binary`
 //! (the tab's workspace, `resolveWorkspaceMedia`, audio or video only), and this registry hands the page
 //! `momo-media://stream/<random token>` for it. `fs.media.open` answers only registered tokens, so model text can
 //! never name a file here; the shell (desktop) and main's web host stream the file range it names. Tokens die when
-//! their page releases them or main reports the page gone (`fs.media.releaseOwner`).
+//! their page releases them or the pool closes the window.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -223,18 +223,8 @@ pub fn open(params: &OpenParams) -> Opened {
     }
 }
 
-#[derive(Deserialize)]
-pub struct OwnerParams {
-    owner: i64,
-}
-
 pub fn open_reply(params: &OpenParams) -> Result<Reply, Fault> {
     Reply::json(&open(params))
-}
-
-pub fn release_owner_reply(params: &OwnerParams) -> Result<Reply, Fault> {
-    release_owner(params.owner);
-    Reply::json(&Value::Null)
 }
 
 #[cfg(test)]
