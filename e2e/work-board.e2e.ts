@@ -48,19 +48,13 @@ async function launch(language: Language, theme: Theme): Promise<Launched> {
 		},
 	});
 	const page = await app.firstWindow();
-	await resize(app, 1600, 900);
+	await page.setViewportSize({ width: 1600, height: 900 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect
 		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
 		.toBe("ready");
 	return { app, page, root };
 }
-
-const resize = (app: ElectronApplication, width: number, height: number) =>
-	app.evaluate(
-		({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setContentSize(size.width, size.height),
-		{ width, height },
-	);
 
 /** A `bash` line the fake omp reads as a fixture command. */
 async function fixture(page: Page, line: string): Promise<void> {
@@ -128,7 +122,7 @@ for (const language of variants(["en", "ko"] as const))
 				await capture("wide");
 
 				// A narrow window hides the panel: the same work folds into the composer's first line, inside its border.
-				await resize(app, 1000, 900);
+				await page.setViewportSize({ width: 1000, height: 900 });
 				await expect(dockedPanel(page)).toBeHidden();
 				await expect(workRail(page)).toBeVisible();
 				await expect(pane).toHaveAttribute("data-work-rail", "");
@@ -157,7 +151,7 @@ for (const language of variants(["en", "ko"] as const))
 				await capture("board");
 
 				// Wide again, the panel comes back by itself and the rail goes.
-				await resize(app, 1600, 900);
+				await page.setViewportSize({ width: 1600, height: 900 });
 				await expect(dockedPanel(page)).toBeVisible();
 				await expect(workRail(page)).toHaveCount(0);
 				// Closed by the person, the rail takes over beside the wide transcript.
@@ -185,7 +179,7 @@ test("a 30-task plan's bar stays left of its count, and the count stays in the p
 					document.body.style.fontSize = scaled;
 					document.documentElement.style.setProperty("--gui-font-size", scaled);
 				}, fontSize);
-				await resize(app, width, 900);
+				await page.setViewportSize({ width, height: 900 });
 				const board = await openWorkBoard(page);
 				await expect(board, `board open at ${width} px, ${fontSize} px text`).toBeVisible();
 				await expect(board.locator(".omp-work-board-progress")).toContainText("15/30");
@@ -360,7 +354,7 @@ test("after a session switch in the same tab, the room above the composer stays 
 		const page = await app.firstWindow();
 		const errors: string[] = [];
 		page.on("pageerror", error => errors.push(error.message));
-		await resize(app, 1600, 1000);
+		await page.setViewportSize({ width: 1600, height: 1000 });
 		await page.waitForFunction(() => window.omp?.rpc != null);
 		await expect
 			.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })

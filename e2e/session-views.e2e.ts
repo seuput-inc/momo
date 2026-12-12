@@ -91,7 +91,7 @@ async function launch(
 		},
 	});
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+	await page.setViewportSize({ width: 1280, height: 860 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect
 		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
@@ -145,9 +145,9 @@ for (const language of variants(["en", "ko"] as const))
 				await expect(draftCards.locator("canvas, table, pre")).toHaveCount(0);
 				await capture(page, `${language}-${theme}-composer-cards`);
 				if (language === "en" && theme === "dark") {
-					await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(720, 860));
+					await page.setViewportSize({ width: 720, height: 860 });
 					await capture(page, "narrow-en-dark-composer-cards");
-					await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+					await page.setViewportSize({ width: 1280, height: 860 });
 				}
 				await draftCards.getByRole("button", { name: text.remove }).click();
 				await expect(input).not.toHaveValue(/@docs\/notes\.txt/);

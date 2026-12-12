@@ -108,7 +108,7 @@ async function launchOn(out: string, profile: RemoteProfile, project?: string): 
 	const page = await app.firstWindow();
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+	await page.setViewportSize({ width: 1280, height: 860 });
 	await page.waitForFunction(() => window.omp?.remote != null);
 	if (project)
 		await expect

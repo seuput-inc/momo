@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { processAlive } from "../src/main/process-alive";
+import { processAlive } from "./process-alive";
 import { RUN_TEMP_ENV, runOwner, runTempParent, sweepStaleRunTemps } from "./run-temp";
 
 const MODULE = pathToFileURL(path.join(import.meta.dirname, "run-temp.ts")).href;

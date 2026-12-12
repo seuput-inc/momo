@@ -53,10 +53,7 @@ for (const language of ["en", "ko"] as const)
 				for (const [size, [width, height]] of Object.entries(SIZES).filter(
 					([name]) => !ONLY_SIZES || ONLY_SIZES.includes(name),
 				)) {
-					await app.evaluate(
-						({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h),
-						[width, height],
-					);
+					await page.setViewportSize({ width, height });
 					await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
 					for (const id of ids) {
 						await settings.locator(`[data-settings-section="${id}"]`).click();

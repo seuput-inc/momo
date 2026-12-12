@@ -1,18 +1,23 @@
+import { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import type { Browser, Page } from "playwright-core";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	appDirOfEntry,
 	assertPageAutomation,
 	assertTestAutomationHost,
 	canAttachToShell,
+	configureBoot,
 	copyShellDiagnostics,
 	ensureIsolatedLocalAppData,
 	evaluateExpression,
 	inspectorUrl,
 	isAppPageUrl,
+	isPackaged,
 	leavesTheApp,
+	ShellApplication,
 	shellExecutable,
 	stagedShell,
 	testMomoHome,
@@ -21,7 +26,41 @@ import {
 
 const dirs: string[] = [];
 afterEach(() => {
+	vi.unstubAllGlobals();
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+describe("native automation without a main inspector", () => {
+	const page = {
+		url: () => "http://app.localhost/",
+		isClosed: () => false,
+		evaluate: async (run: () => unknown) => run(),
+	} as unknown as Page;
+	const browser = { contexts: () => [{ pages: () => [page] }] } as unknown as Browser;
+
+	it("quits through the page and refuses hosted probes immediately", async () => {
+		const quit = vi.fn();
+		vi.stubGlobal("window", { omp: { app: { quit } } });
+		const app = new ShellApplication(new ChildProcess(), undefined, browser, 12345);
+		await app.requestExit();
+		expect(quit).toHaveBeenCalledOnce();
+		const hosted = app.evaluate.bind(app);
+		await expect(hosted(() => 0)).rejects.toThrow("hosted main inspector");
+	});
+
+	it("uses the running shell's own version line and rejects missing evidence", async () => {
+		const diagnostics = vi.fn();
+		vi.stubGlobal("window", {
+			omp: { system: { info: async () => ({ appVersion: "1.2.3" }) }, runtime: { diagnostics } },
+		});
+		diagnostics
+			.mockResolvedValueOnce("## Versions\nMomo: 1.2.3\n")
+			.mockResolvedValueOnce("Momo: 1.2.3 (dev build)\r\n")
+			.mockResolvedValueOnce("");
+		await expect(isPackaged(page)).resolves.toBe(true);
+		await expect(isPackaged(page)).resolves.toBe(false);
+		await expect(isPackaged(page)).rejects.toThrow("version line");
+	});
 });
 
 describe("the shell launcher's pure parts", () => {
@@ -90,6 +129,28 @@ describe("the shell launcher's pure parts", () => {
 		expect(appDirOfEntry(path.join("/repo", "out", "main", "index.js"))).toBe(path.resolve("/repo"));
 	});
 
+	it("selects a native snapshot without setting up a Node child or inspector", () => {
+		const env: NodeJS.ProcessEnv = {
+			MOMO_NATIVE_BOOT: "1",
+			MOMO_NODE: "node",
+			MOMO_TAURI_TEST_NODE: "other",
+			MOMO_TEST_NODE_INSPECT: "1",
+		};
+		const build = path.resolve("/repo/.cache/out-snapshots/out-123");
+		expect(configureBoot(env, path.join(build, "main/index.js"))).toBe(true);
+		expect(env).toEqual({
+			MOMO_NATIVE_BOOT: "1",
+			MOMO_APP_DIR: path.resolve("/repo"),
+			MOMO_APP_ENTRY: path.join(build, "renderer/index.html"),
+		});
+		const hosted: NodeJS.ProcessEnv = { MOMO_NODE: "pinned" };
+		expect(configureBoot(hosted, path.join(build, "main/index.js"))).toBe(false);
+		expect(hosted).toMatchObject({
+			MOMO_NODE: "pinned",
+			MOMO_TEST_NODE_INSPECT: "1",
+			MOMO_APP_ENTRY: path.join(build, "main/index.js"),
+		});
+	});
 	it("reads Node's inspector url from the host's stderr", () => {
 		const stderr =
 			"Debugger listening on ws://127.0.0.1:51234/0a1b-2c\nFor help, see: https://nodejs.org/en/docs/inspector\n";

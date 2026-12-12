@@ -114,7 +114,7 @@ test("a session no window shows keeps its sidebar row current: subagents, run st
 			env,
 		});
 		const page = await app.firstWindow();
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+		await page.setViewportSize({ width: 1280, height: 860 });
 		await page.waitForFunction(() => window.omp?.rpc != null);
 		await expect
 			.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
@@ -318,7 +318,7 @@ test("a hidden session's row counts the subagents its agent starts after its omp
 			env,
 		});
 		const desk = await app.firstWindow();
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+		await desk.setViewportSize({ width: 1280, height: 860 });
 		await desk.waitForFunction(() => window.omp?.rpc != null);
 		await expect
 			.poll(async () => (await desk.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })

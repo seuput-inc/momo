@@ -103,13 +103,6 @@ async function launch(language: Language, theme: Theme): Promise<{ app: Electron
 	return { app, page };
 }
 
-async function resize(app: ElectronApplication, width: number, height: number): Promise<void> {
-	await app.evaluate(
-		({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setContentSize(size.width, size.height),
-		{ width, height },
-	);
-}
-
 interface Rect {
 	left: number;
 	top: number;
@@ -214,7 +207,7 @@ for (const language of variants(["en", "ko"] as const))
 					["wide", 1280, 800],
 					["narrow", 560, 700],
 				] as const) {
-					await resize(app, width, height);
+					await page.setViewportSize({ width, height });
 					await expect(page.locator(".omp-user-turn")).toHaveCount(3);
 					await page.waitForTimeout(500);
 					// The last message sits next to the composer: scroll to the end first.

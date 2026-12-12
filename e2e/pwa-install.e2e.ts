@@ -141,7 +141,7 @@ test("The page is installable: manifest, worker, no installability errors, the i
 		});
 		const desktop = await app.firstWindow();
 		await desktop.waitForFunction(() => window.omp?.rpc != null);
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+		await desktop.setViewportSize({ width: 1280, height: 860 });
 		await desktop.evaluate(() => window.omp.mobileWeb.command({ action: "enable" }));
 		await expect
 			.poll(

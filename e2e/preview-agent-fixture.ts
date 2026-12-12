@@ -11,16 +11,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { test as base, expect } from "@playwright/test";
-import { INSTALLED_OMP } from "../src/main/test-bridge-probe";
-import { startStockBrowserSession } from "../src/main/test-stock-browser-session";
+import { startStockBrowserSession, stockCli, stockModules } from "./fixture/bridge-stock";
 
-export const puppeteerEntry = path.join(
-	os.homedir(),
-	".bun/install/global/node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js",
-);
+export const puppeteerEntry = path.join(stockModules, "puppeteer-core/lib/puppeteer/puppeteer-core.js");
 
 /** Whether the installed omp and its puppeteer-core are there (a spec skips without them). */
-export const stockRelayInstalled = () => existsSync(INSTALLED_OMP) && existsSync(puppeteerEntry);
+export const stockRelayInstalled = () => existsSync(stockCli) && existsSync(puppeteerEntry);
 
 export interface PuppeteerPage {
 	url(): string;
@@ -41,7 +37,7 @@ interface PuppeteerModule {
 	connect(options: { browserURL: string; defaultViewport: null }): Promise<PuppeteerBrowser>;
 }
 
-/** The spec owns the real stock process even if its Electron app or fake omp exits early. */
+/** The spec owns the real stock process even if its Tauri app or fake omp exits early. */
 export const test = base.extend<{ relayEnv: (relayFile: string) => Promise<Record<string, string>> }>({
 	// biome-ignore lint/correctness/noEmptyPattern: Playwright reads fixture dependencies from this destructuring pattern.
 	relayEnv: async ({}, use) => {

@@ -2,7 +2,7 @@
 /// <reference types="bun" />
 /**
  * A stand-in for the `tailscale` CLI that Mobile web drives (`src/main/tailscale/`). It never touches a real
- * daemon: it reads a JSON scenario, answers from it (`answer` in `src/main/tailscale/test-fake-tailscale.ts`, the
+ * daemon: it reads a JSON scenario, answers from it (`answer` in `e2e/fixture/test-fake-tailscale.ts`, the
  * same code the vitest suites run), writes the scenario back where the real command would change the daemon
  * (`serve`, `up`), and records every call, so a spec can assert what the app ran.
  *
@@ -27,8 +27,8 @@
  * `authUrl`); `debug prefs`. `serve reset`, `funnel` and anything else exit 99/1 so a regression is loud.
  */
 import { appendFileSync } from "node:fs";
-import { answer, startFakeApp } from "../../src/main/tailscale/test-fake-tailscale";
 import { readTailscaleScenario, writeTailscaleScenario } from "./tailscale-scenario";
+import { answer, startFakeApp } from "./test-fake-tailscale";
 
 const stateFile = process.env.FAKE_TAILSCALE_STATE;
 const logFile = process.env.FAKE_TAILSCALE_LOG;

@@ -39,7 +39,11 @@ const remaining = process.argv.includes("--remaining");
 const inventory = remaining || process.argv.includes("--check-inventory");
 const paths = tracked.filter(path => /\.[cm]?[jt]sx?$/.test(path));
 const reach = new Map<string, string[]>(paths.map(path => [path, []]));
+// B4 removes the whole tree. A partial deletion must still fail on a missing main entry,
+// and the inventory below must still refuse stale rows after the cut.
+const hasMain = paths.some(path => path.startsWith("src/main/"));
 for (const [runtime, entrypoints] of Object.entries(entries)) {
+	if (runtime === "node" && !hasMain) continue;
 	if (inventory && (runtime === "page" || runtime === "stock")) continue;
 	const result = await Bun.build({
 		root: ".",

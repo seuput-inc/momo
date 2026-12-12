@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { en } from "../src/renderer/locales/en";
-import { exitApp, launchApp, readRecords } from "./harness";
+import { exitApp, launchApp, readRecords, setWindowMaximized } from "./harness";
 
 type Point = { x: number; y: number };
 type Points = Record<string, Point>;
@@ -137,9 +137,9 @@ test("@smoke Windows title bar returns native hit codes for the rendered control
 			return observed.dom;
 		};
 		const normal = await observe("normal");
-		await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.maximize(), id);
+		await setWindowMaximized(page, true);
 		await observe("maximized");
-		await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.unmaximize(), id);
+		await setWindowMaximized(page, false);
 		const restored = await observe("restored", normal);
 		await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.setFullScreen(true), id);
 		await observe("fullscreen", restored);

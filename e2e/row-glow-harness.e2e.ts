@@ -13,7 +13,7 @@ import { createServer as createNetServer } from "node:net";
 import * as path from "node:path";
 import { type Browser, chromium, devices, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
-import type { SummaryFacts } from "../src/main/session-summaries";
+import type { SessionSummary } from "../src/shared/session-summary";
 
 const CAPTURES = process.env.MOMO_ROW_GLOW;
 
@@ -126,7 +126,7 @@ async function runningAnimations(page: Page) {
 }
 
 /** Set tabs' facts as the pool reports them (`window.__harness.summaries`): the rows read them from the builder. */
-async function setTabs(page: Page, change: Record<string, Partial<SummaryFacts>>): Promise<void> {
+async function setTabs(page: Page, change: Record<string, Partial<Omit<SessionSummary, "agents">>>): Promise<void> {
 	await page.evaluate(change => {
 		const summaries = window.__harness?.summaries;
 		if (!summaries) throw new Error("no harness summaries");

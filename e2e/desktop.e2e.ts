@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
-import { exitApp, launchApp, readClipboardText, recordsOfType } from "./harness";
+import { exitApp, launchApp, readClipboardText, readRecords, recordsOfType } from "./harness";
 
 let app: ElectronApplication;
 let page: Page;
@@ -393,19 +393,15 @@ test("narrow windows and 200 percent zoom keep settings and primary actions reac
 		await input.fill("layout draft");
 		await expect(input).toBeEditable();
 		const send = page.getByRole("button", { name: "Send", exact: true });
-		// Window/screen geometry in the failure message: a CI display can clamp the requested size.
-		const geometry = await app.evaluate(({ BrowserWindow, screen }) => {
-			const win = BrowserWindow.getAllWindows()[0];
-			return JSON.stringify({
-				bounds: win.getBounds(),
-				content: win.getContentBounds(),
-				workArea: screen.getPrimaryDisplay().workArea,
-			});
-		});
-		const viewport = await send.evaluate(node =>
-			JSON.stringify({ inner: [innerWidth, innerHeight], send: node.getBoundingClientRect() }),
+		const geometry = await send.evaluate(node =>
+			JSON.stringify({
+				inner: [innerWidth, innerHeight],
+				outer: [outerWidth, outerHeight],
+				workArea: [screen.availWidth, screen.availHeight],
+				send: node.getBoundingClientRect(),
+			}),
 		);
-		await expect(send, `${geometry} ${viewport}`).toBeInViewport();
+		await expect(send, geometry).toBeInViewport();
 		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 		await input.fill("");
 	}
@@ -444,11 +440,6 @@ test("workspace navigation cannot replace the trusted desktop with an untrusted 
 	if (!address || typeof address === "string") throw new Error("the untrusted document's server has no port");
 	const documentUrl = `http://127.0.0.1:${address.port}/untrusted.html`;
 	const trustedUrl = page.url();
-	await app.evaluate(({ BrowserWindow }) => {
-		BrowserWindow.getAllWindows()[0].webContents.once("will-navigate", event => {
-			Reflect.set(globalThis, "auditNavigationPrevented", event.defaultPrevented);
-		});
-	});
 	await page.evaluate(url => {
 		const link = document.createElement("a");
 		link.href = url;
@@ -457,9 +448,13 @@ test("workspace navigation cannot replace the trusted desktop with an untrusted 
 		link.click();
 		link.remove();
 	}, documentUrl);
-	await expect.poll(() => app.evaluate(() => Reflect.get(globalThis, "auditNavigationPrevented"))).toBe(true);
-	// Read the live document directly: Playwright's locator waits for a native
-	// navigation which Electron has already cancelled outside the browser stack.
+	const log = path.join(profile, "desktop", "tauri-shell.jsonl");
+	await expect
+		.poll(async () =>
+			(await readRecords(log)).some(row => row.event === "navigation.denied" && row.url === documentUrl),
+		)
+		.toBe(true);
+	// The shell denied this URL and the original document remained usable.
 	expect(await page.evaluate(() => document.querySelector("textarea")?.disabled)).toBe(false);
 	expect(page.url()).toBe(trustedUrl);
 	await page.reload();
@@ -473,32 +468,39 @@ test("workspace navigation cannot replace the trusted desktop with an untrusted 
 });
 
 test("failed preference writes retain edits and never allow a premature restart", async () => {
-	await app.evaluate(({ ipcMain }) => {
+	// Hold and reject the same writes at the page boundary, including when the core owns prefs.
+	const writes = await page.evaluateHandle(() => {
+		const { prefs, sidecar } = window.omp;
 		const pending = Promise.withResolvers<void>();
-		Reflect.set(globalThis, "auditProxySave", pending);
 		const launch = Promise.withResolvers<void>();
-		Reflect.set(globalThis, "auditLaunchSave", launch);
-		Reflect.set(globalThis, "auditRestarts", []);
-		ipcMain.removeHandler("prefs:set");
-		ipcMain.handle("prefs:set", async (_event, payload: { key: string }) => {
-			if (payload.key === "codeLineNumbers" || payload.key === "themeName")
-				throw new Error("audit appearance write refused");
-			if (payload.key === "proxyUrl") {
-				Reflect.set(globalThis, "auditProxyRequested", true);
+		const state = {
+			proxyRequested: false,
+			launchRequested: false,
+			restarts: 0,
+			releaseProxy: pending.resolve,
+			releaseLaunch: launch.resolve,
+		};
+		const set = prefs.set;
+		prefs.set = async (...args: [string, unknown] | ["toolsAutoUpdate", boolean, string]) => {
+			if (args.length === 3) return set(...args);
+			const [key] = args;
+			if (key === "codeLineNumbers" || key === "themeName") throw new Error("audit appearance write refused");
+			if (key === "proxyUrl") {
+				state.proxyRequested = true;
 				await pending.promise;
 				throw new Error("audit disk write refused");
 			}
-		});
-		ipcMain.removeHandler("prefs:update-launch-profile");
-		ipcMain.handle("prefs:update-launch-profile", async () => {
-			Reflect.set(globalThis, "auditLaunchRequested", true);
+			return set(...args);
+		};
+		prefs.updateLaunchProfile = async () => {
+			state.launchRequested = true;
 			await launch.promise;
 			throw new Error("audit launch write refused");
-		});
-		ipcMain.removeHandler("sidecar:restart");
-		ipcMain.handle("sidecar:restart", (_event, payload) => {
-			Reflect.get(globalThis, "auditRestarts").push(payload);
-		});
+		};
+		sidecar.restart = async () => {
+			state.restarts++;
+		};
+		return state;
 	});
 	await page.keyboard.press("ControlOrMeta+Comma");
 	const settings = page.locator("[data-settings-page]");
@@ -508,28 +510,28 @@ test("failed preference writes retain edits and never allow a premature restart"
 	const proxy = page.locator("#setting-gui-proxy input");
 	await proxy.fill("http://127.0.0.1:7899");
 	await proxy.press("Enter");
-	await expect.poll(() => app.evaluate(() => Reflect.get(globalThis, "auditProxyRequested"))).toBe(true);
+	await expect.poll(() => writes.evaluate(state => state.proxyRequested)).toBe(true);
 	await page.evaluate(() => window.omp.prefs.get("proxyUrl"));
-	expect(await app.evaluate(() => Reflect.get(globalThis, "auditRestarts"))).toEqual([]);
-	await app.evaluate(() => Reflect.get(globalThis, "auditProxySave").resolve());
+	expect(await writes.evaluate(state => state.restarts)).toBe(0);
+	await writes.evaluate(state => state.releaseProxy());
 	await expect(page.getByRole("alert")).toContainText("audit disk write refused");
 	await expect(proxy).toHaveValue("http://127.0.0.1:7899");
-	expect(await app.evaluate(() => Reflect.get(globalThis, "auditRestarts"))).toEqual([]);
+	expect(await writes.evaluate(state => state.restarts)).toBe(0);
 	await settings.locator('[data-settings-section="workspace"]').click();
 	// The launch profile (its system prompt) sits under Projects & launch's folded Advanced group.
 	await settings.locator("[data-settings-advanced] > summary").click();
 	const prompt = settings.getByPlaceholder("Leave empty to use the default system prompt");
 	await prompt.fill("Preserve this unsaved instruction.");
 	await prompt.press("Tab");
-	await expect.poll(() => app.evaluate(() => Reflect.get(globalThis, "auditLaunchRequested"))).toBe(true);
+	await expect.poll(() => writes.evaluate(state => state.launchRequested)).toBe(true);
 	const restart = settings.getByRole("button", { name: "Restart now", exact: true });
 	await expect(restart).toBeDisabled();
-	await app.evaluate(() => Reflect.get(globalThis, "auditLaunchSave").resolve());
+	await writes.evaluate(state => state.releaseLaunch());
 	await expect(page.getByRole("alert").filter({ hasText: "audit launch write refused" })).toBeVisible();
 	await expect(prompt).toHaveValue("Preserve this unsaved instruction.");
 	await expect(prompt).toBeEditable();
 	await expect(restart).toBeDisabled();
-	expect(await app.evaluate(() => Reflect.get(globalThis, "auditRestarts"))).toEqual([]);
+	expect(await writes.evaluate(state => state.restarts)).toBe(0);
 	await settings.getByRole("searchbox", { name: "Search settings" }).fill("codeLineNumbers");
 	await settings.getByRole("button", { name: /^Line numbers/ }).click();
 	const lineNumbers = page.locator('#setting-gui-lineNumbers [role="switch"]');

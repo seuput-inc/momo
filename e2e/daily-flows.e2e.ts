@@ -40,6 +40,7 @@ import {
 	launchApp,
 	openedSessions,
 	pressShortcutUntilVisible,
+	quitApp,
 	readRecords,
 } from "./harness";
 import {
@@ -112,7 +113,7 @@ async function flowALaunch(profile: FlowAProfile, ready: boolean): Promise<{ app
 		env: profile.env,
 	});
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+	await page.setViewportSize({ width: 1280, height: 860 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	if (ready) {
 		await expect
@@ -200,16 +201,7 @@ test("daily flow a: a quit mid-turn with subagents and a background job resumes 
 		});
 
 		await test.step("normal approved quit mid-turn keeps the marker", async () => {
-			const app = current as ElectronApplication;
-			await app.evaluate(({ app: electronApp, dialog }) => {
-				dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as never;
-				setImmediate(() => electronApp.quit());
-			});
-			const child = app.process();
-			await new Promise<void>(resolve => {
-				if (child.exitCode !== null || child.signalCode !== null) resolve();
-				else child.once("exit", () => resolve());
-			});
+			await quitApp(current as ElectronApplication);
 			current = undefined;
 			expect(await flowAMarkers(profile)).toMatchObject([{ reason: "running", sessionPath }]);
 			await expectNoRuntimeErrors(profile.desktop);
@@ -329,7 +321,7 @@ async function flowBLaunch(root: string): Promise<FlowBLaunched> {
 		},
 	});
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1600, 900));
+	await page.setViewportSize({ width: 1600, height: 900 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
 	return { app, page, call: await controlToolCaller(page, path.join(root, "rpc.jsonl")) };
@@ -937,7 +929,7 @@ async function flowELaunch(root: string, restore: boolean): Promise<FlowELaunche
 	const page = await app.firstWindow();
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect
 		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })

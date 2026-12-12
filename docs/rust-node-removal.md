@@ -1104,6 +1104,27 @@ The shell supplies the same profile, packaged assets, safe-mode decision and ins
 
 The shell's `native_core_boot_answers_from_the_profile_and_ends_without_node` test invokes the real services through a private clients endpoint, replaces the core, repeats the checks and requests normal teardown. Both generations run without Node in their process trees. Run it with `MOMO_CORE_BIN` pointing to a built core and `cargo test -p momo-tauri-shell native_core_boot_answers -- --ignored` in the shell workspace. The test uses a fresh profile without opening a Tauri window.
 
+### Stage 2 B3-73 · E2E without the hosted main and the package check (#484)
+
+At `a6d878f5` the E2E tree had 283 calls to `evaluate` on a Playwright application or its shell adapter. This change removes 195 of those calls, including every `setContentSize` call. The other 88 are in 35 files. Run `bun scripts/e2e-native-inventory.ts` from the checkout root for the file, line, receiver and category of every remaining call. It checks the E2E types independently of the main tree, follows the Playwright configuration and fails on a transitive `src/main` dependency or an unclassified call. Use `--require-native` for the final zero-call gate.
+
+| Hosted operation still needed | Calls | What the test needs at B4 |
+| --- | ---: | --- |
+| Window, menu, power and theme | 25 | Native fullscreen, restore, focus, visibility, zoom, actions, theme and wake-lock observations |
+| Preview inspection | 21 | Access to the actual Preview targets, frames, input and web contents in a test build |
+| Performance | 14 | Process metrics, event-loop and IPC probes appropriate to the running owner |
+| Dialogs and quit | 9 | Deterministic dialog answers, file selection and the update restart receipt |
+| Notifications | 9 | Capture the shell's notifications after deduplication |
+| Node instrumentation | 6 | Replace preload guards for offline login and uncaught-error probes before exercising those tests |
+| OS integration | 3 | The clipboard, application menu and a private trash destination |
+| Launch facts | 1 | The system language list for the Preview header check |
+
+- `MOMO_NATIVE_BOOT=1` requires the pinned build's `renderer/index.html` and `preload/tauri.js`. Windows attaches to the test host's WebView2 port without resolving Node or waiting for an inspector. The launcher also accepts old specs' `main/index.js` build markers and gives the shell the renderer in that same snapshot. Native cleanup uses the page quit command. Hosted cleanup still uses the inspector to bypass quit dialogs. An unsupported hosted probe fails at its call site. No test is silently skipped. The macOS WebDriver smoke still sets the explicit test admission flag required by `automation.rs`.
+- Layout tests resize the page. Tests of native chrome use the title-bar API, and Windows visibility and screen captures use the shell's logged HWND after verifying its PID. The shell owns the core process tree in both modes. Crash probes still distinguish the hosted desktop process from the shell. The preferences tests hold page API replies, and the transcript benchmark counts delivered RPC response bytes there.
+- E2E imports its fakes from `e2e/fixture` and runner helpers from `scripts`. The old main helper paths re-export the same implementations until removal. The bridge probes speak to isolated fake and stock omp processes. The Preview stream test now pairs an actual web client and calls its Preview API. Its CPU diagnostic measures the Playwright worker. Frame, pacing, trusted-input and dialog assertions remain on the real stream. The former `electron` path mapping and shell-host imports are gone.
+- Run `bunx playwright test --list --reporter=line` with the switch unset and set. Matching collection is independent of native execution. Before retiring the hosted launcher, replace the probes above, preserve the worker-death guard, retire the hosted Vitest setup bindings and update remaining build tooling that imports main. The runtime scope script stops building the Node graph only once the whole tracked main tree is gone. Remove its obsolete inventory rows at the same time.
+- After the packaging cut, run `bun scripts/verify-no-node.ts package dist/mac-arm64/Momo.app` on macOS and `bun scripts/verify-no-node.ts package dist/win-unpacked` and the same command with the installed directory on Windows. Leave the boot override unset to check the shipping default. The macOS check requires both executables and traces `Contents/MacOS/momo-shell` directly because the launcher starts it in another process group and exits. The verifier rejects a packed Node runtime or `out/main`, a shell log with a Node start or no native page load, an early exit, a sampled Node process or a surviving descendant. Sampling can miss brief or renamed external children. Capture OS process starts (eslogger exec or ETW) as part of the full two-OS release proof in §3.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.

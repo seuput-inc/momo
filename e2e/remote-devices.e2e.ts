@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
-import { writeLegacyIdentity } from "../src/main/remote/test-legacy-peer";
+import { writeLegacyIdentity } from "./fixture/test-legacy-peer";
 import { exitApp, fixtureOmp, launchApp, readRecords, walkRemotePicker, watchExternalOpens } from "./harness";
 import {
 	availableHost,

@@ -26,6 +26,8 @@ const ROOT_INPUT =
 const BUILD_SCRIPTS = [
 	"scripts/build-cache.ts",
 	"scripts/check-main-bundle.ts",
+	// Also bundled by the hosted test-launcher exit guard.
+	"scripts/process-alive.ts",
 	"scripts/pwa-plugin.ts",
 	"scripts/precompress-plugin.ts",
 	"scripts/ws-bundle-probe.config.ts",

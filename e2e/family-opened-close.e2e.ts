@@ -58,7 +58,7 @@ test.beforeEach(async () => {
 	page = await app.firstWindow();
 	errors = [];
 	page.on("pageerror", error => errors.push(error.message));
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1600, 900));
+	await page.setViewportSize({ width: 1600, height: 900 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
 	main = (await tabs()).find(tab => tab.active)?.tabId ?? "";

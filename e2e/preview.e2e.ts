@@ -4,10 +4,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
-import type { PreviewInspection } from "../src/main/shell-host/electron/inspect-preview";
 import { exitApp, fixtureOmp, pressShortcutUntilVisible } from "./harness";
 import { screenshotBitmap } from "./screenshot-bitmap";
 import { selectInspectorView } from "./select-inspector-view";
+
+type PreviewInspection = { run: "eval"; code: string } | { run: "text"; text: string } | { run: "focus" | "frame" };
 
 test("@smoke isolated Preview loads a local HTTP page without shell privileges", async () => {
 	test.setTimeout(120_000);

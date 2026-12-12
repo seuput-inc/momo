@@ -161,24 +161,19 @@ for (const theme of variants(["light", "dark"] as const)) {
 			await page.evaluate(() => window.omp.rpc.command({ type: "abort" }));
 			// The window's supported floor (800 px, the Tauri host's min_inner_size): rail 40, list 220, panel 220, sessions 320.
 			// The page's width is what the layout answers to; `setSize` would be the window with the OS frame around it.
-			await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(800, 900));
+			await page.setViewportSize({ width: 800, height: 900 });
 			try {
 				// The renderer at the floor itself, not merely narrower than before: a width the resize stopped short of
 				// (anything from 800 to 999 px) would pass the room checks below without testing the floor.
 				await expect.poll(() => page.evaluate(() => innerWidth)).toBe(800);
 			} catch (error) {
-				// Nightly 39521754163: the window kept its width 10 s after the resize, once. Whether the window resized,
-				// what the page measured and whether it was drawing at all (an occluded window runs no frames).
-				const native = await app.evaluate(({ BrowserWindow }) => {
-					const win = BrowserWindow.getAllWindows()[0];
-					return { bounds: win?.getBounds(), visible: win?.isVisible(), focused: win?.isFocused() };
-				});
+				const requested = page.viewportSize();
 				const measured = await page.evaluate(() => ({
 					inner: [innerWidth, innerHeight],
 					visibility: document.visibilityState,
 					shell: document.documentElement.dataset.shell ?? null,
 				}));
-				await test.info().attach("resize-state.json", { body: JSON.stringify({ native, measured }, null, 2) });
+				await test.info().attach("resize-state.json", { body: JSON.stringify({ requested, measured }, null, 2) });
 				throw error;
 			}
 			// A narrow window keeps the panel docked and open beside the sessions (panels-sidebar.md › The panel never

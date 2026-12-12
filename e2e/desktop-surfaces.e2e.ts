@@ -4,7 +4,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron } from "playwright";
-import { captureTo, exitApp, fixtureOmp, pressShortcutUntilVisible, windowsDrawsMica } from "./harness";
+import {
+	captureTo,
+	desktopWindowState,
+	exitApp,
+	fixtureOmp,
+	pressShortcutUntilVisible,
+	windowsDrawsMica,
+} from "./harness";
 
 // Surfaces the release workflow's @smoke run covers on every platform beside smoke.e2e.ts, on the
 // fake omp: the Model roles page, a file edited in the Files panel, and (Windows only) the Mica
@@ -39,6 +46,12 @@ async function launch(
 		path.join(desktop, "prefs.json"),
 		JSON.stringify({ language: "en", themeName: "light", firstRunComplete: true, ...prefs }),
 	);
+	// The tray capture needs a real on-screen window, so seed its saved bounds before it is created.
+	const [width, height] = content;
+	await fs.writeFile(
+		path.join(desktop, "window-state.json"),
+		JSON.stringify({ windowState: { x: 0, y: 0, width, height } }),
+	);
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
 	Object.assign(env, {
@@ -57,11 +70,7 @@ async function launch(
 	const page = await app.firstWindow();
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
-	await app.evaluate(({ BrowserWindow }, [width, height]) => {
-		const win = BrowserWindow.getAllWindows()[0];
-		win?.setContentSize(width, height);
-		win?.setPosition(0, 0);
-	}, content);
+	if (extraEnv.MOMO_HEADLESS !== "0") await page.setViewportSize({ width, height });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect
 		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
@@ -184,18 +193,7 @@ test("@smoke Windows: the Mica backdrop is on where the build has it, and closin
 	const launched = await launch("tray", {}, undefined, { MOMO_HEADLESS: "0" }, [1000, 680]);
 	try {
 		const { app, page } = launched;
-		const windowState = () =>
-			app.evaluate(({ BrowserWindow }) => {
-				const windows = BrowserWindow.getAllWindows();
-				const win = windows[0];
-				return {
-					count: windows.length,
-					destroyed: win?.isDestroyed() ?? true,
-					visible: win?.isVisible() ?? false,
-					minimized: win?.isMinimized() ?? false,
-					width: win?.getBounds().width ?? 0,
-				};
-			});
+		const windowState = () => desktopWindowState(launched);
 
 		// Mica: the shell gave the window the backdrop (`?mica=1`) exactly on Windows 11 22H2+, and the renderer reacted.
 		const mica = windowsDrawsMica();
@@ -209,30 +207,24 @@ test("@smoke Windows: the Mica backdrop is on where the build has it, and closin
 		if (mica) expect(chrome.background).toBe("rgba(0, 0, 0, 0)");
 		// The shell shows the window at the page's first paint or 500 ms after making it, whichever comes first
 		// (app_window.rs `SHOW_BEFORE_PAINT`), as the launch's `presence` says.
-		await expect
-			.poll(windowState, { timeout: 30_000 })
-			.toMatchObject({ count: 1, destroyed: false, visible: true, minimized: false });
+		await expect.poll(windowState, { timeout: 30_000 }).toMatchObject({ count: 1, visible: true, minimized: false });
 		expect((await windowState()).width).toBeGreaterThan(900);
 		await captureTo(CAPTURES, page, "mica");
 		captureDesktop("mica-desktop");
 
 		// Close to tray: the window hides, nothing is destroyed, the session keeps answering.
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
-		await expect.poll(windowState).toMatchObject({ count: 1, destroyed: false, visible: false });
+		await page.evaluate(() => window.omp.windowChrome.native?.close());
+		await expect.poll(windowState).toMatchObject({ count: 1, visible: false });
 		expect(launched.app.process().exitCode).toBeNull();
 		expect((await page.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
 
 		// A second launch from the Start menu hands over to this instance and brings the window back.
-		const executable = await app.evaluate(({ app }) => app.getPath("exe"));
-		const second = spawn(
-			executable,
-			[path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${launched.desktop}`],
-			{
-				env: launched.env,
-				stdio: "ignore",
-				windowsHide: true,
-			},
-		);
+		const executable = app.process().spawnfile;
+		const second = spawn(executable, [`--user-data-dir=${launched.desktop}`], {
+			env: launched.env,
+			stdio: "ignore",
+			windowsHide: true,
+		});
 		const secondExit = new Promise<number | null>(resolve => second.once("exit", code => resolve(code)));
 		await expect.poll(windowState, { timeout: 30_000 }).toMatchObject({ count: 1, visible: true });
 		await secondExit;
