@@ -61,6 +61,7 @@ import {
 	groupModelsByProvider,
 	modelTextAmong,
 	stockModelCompany,
+	uniqueStockModels,
 } from "../settings/providers/provider-marks";
 import { applyDefaultModel } from "./default-model";
 
@@ -383,13 +384,20 @@ function ModelStep() {
 		() => servingProviderIds(catalog.providers, catalog.customConfigs),
 		[catalog.providers, catalog.customConfigs],
 	);
-	const candidates = useMemo(() => models.filter(model => canServe(model, serving)), [models, serving]);
-	// Rows are named as every model list names them, look-alikes told apart by their suffix.
-	const labels = useMemo(() => compactModelLabels(candidates), [candidates]);
 	const recommended = useMemo(
 		() => pickDefaultModel(models, serving, connectedProvider ?? undefined),
 		[models, serving, connectedProvider],
 	);
+	const preferred = current && canServe(current, serving) && !connectedProvider ? current : recommended;
+	const candidates = useMemo(
+		() =>
+			uniqueStockModels(
+				models.filter(model => canServe(model, serving)),
+				model => model.provider === (preferred?.provider ?? connectedProvider),
+			),
+		[models, serving, preferred?.provider, connectedProvider],
+	);
+	const labels = useMemo(() => compactModelLabels(candidates), [candidates]);
 	const ordered = useMemo(() => {
 		// Grouped by provider as every model list (each row names its provider), the provider just connected first.
 		const groups = groupModelsByProvider(candidates, catalog.providers);
@@ -401,9 +409,7 @@ function ModelStep() {
 	}, [candidates, catalog.providers, connectedProvider]);
 	const providerName = (id: string) => catalog.providers.find(provider => provider.id === id)?.name ?? id;
 
-	const chosen =
-		ordered.find(model => modelSelector(model) === selected) ??
-		(current && canServe(current, serving) && !connectedProvider ? current : recommended);
+	const chosen = ordered.find(model => modelSelector(model) === selected) ?? preferred;
 	const chosenKey = chosen ? modelSelector(chosen) : null;
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a result belongs to the model it tested.

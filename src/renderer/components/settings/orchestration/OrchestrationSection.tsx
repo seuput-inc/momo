@@ -6,6 +6,7 @@ import {
 	type RegisteredAccount,
 	roleModelEffort,
 	roleModelKey,
+	uniqueRoleModels,
 } from "../../../../shared/accounts";
 import {
 	type AccountModelRef,
@@ -58,7 +59,7 @@ const OVERRIDE_ROLES = [
 function ChainEditor({
 	accounts,
 	device,
-	chain,
+	chain: savedChain,
 	disabled,
 	onChange,
 	emptyHint,
@@ -76,6 +77,7 @@ function ChainEditor({
 	const phone = useShellMode() === "phone";
 	const [pendingRef, setPendingRef] = useState<AccountModelRef | null>(null);
 	const accountById = useMemo(() => new Map(accounts.map(account => [account.id, account])), [accounts]);
+	const chain = useMemo(() => uniqueRoleModels(accounts, savedChain), [accounts, savedChain]);
 	const existingKeys = useMemo(() => new Set(chain.map(ref => roleModelKey(accounts, ref))), [accounts, chain]);
 
 	const addStep = () => {

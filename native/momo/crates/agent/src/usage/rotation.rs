@@ -216,7 +216,17 @@ fn provider_key(provider: &str) -> &str {
         serde_json::from_str(include_str!("../accounts/provider-aliases.json"))
             .expect("registered account provider aliases")
     });
-    ALIASES.get(provider).copied().unwrap_or(provider)
+    match ALIASES.get(provider).copied().unwrap_or(provider) {
+        "antigravity-cli" => "google",
+        "anthropic-api-key" => "anthropic",
+        key if key
+            .strip_prefix("anthropic-api-key-")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) =>
+        {
+            "anthropic"
+        }
+        key => key,
+    }
 }
 
 pub(super) fn model_provider(model: &AccountModelDescriptor) -> &str {
@@ -257,9 +267,25 @@ fn destination_model<'a>(
         model
     };
     let id = scoped_models(source, current)
-        .find(|m| m.answers_to(raw))
+        .find(|m| m.answers_to(model))
+        .or_else(|| scoped_models(source, current).find(|m| m.answers_to(raw)))
+        .or_else(|| {
+            if current.backend != BackendId::ProviderCli(ProviderCliKind::Antigravity) {
+                return None;
+            }
+            crate::accounts::models::effort_variant_of(&source.cached_models, raw)
+                .map(|(row, _)| row)
+        })
         .map_or(raw, |m| m.id.as_str());
-    scoped_models(dest, next).find(|m| m.answers_to(id))
+    // Resolve aliases on the source only. A destination's "default" might
+    // resolve to a different version. Match the picker's concrete catalog ID.
+    if matches!(id, "" | "@default")
+        || (matches!(id, "default" | "auto")
+            && provider_key(provider_of(current)) != provider_key(provider_of(next)))
+    {
+        return None;
+    }
+    scoped_models(dest, next).find(|m| m.id == id)
 }
 
 fn scope_matches(
@@ -268,22 +294,28 @@ fn scope_matches(
     accounts: &[RegisteredAccount],
     model: Option<&str>,
 ) -> bool {
-    if provider_key(provider_of(a)) != provider_key(provider_of(b)) {
-        return false;
-    }
     let Some(source) = accounts.iter().find(|r| r.id == a.account_id) else {
         return false;
     };
     let Some(dest) = accounts.iter().find(|r| r.id == b.account_id) else {
         return false;
     };
+    let same_route = a.backend == b.backend && provider_of(a) == provider_of(b);
+    // A user-selected custom server is a separate picker tab, even for an identical ID.
+    fn endpoint(account: &RegisteredAccount) -> Option<&str> {
+        account
+            .custom_base_url
+            .as_deref()
+            .map(|url| url.trim().trim_end_matches('/'))
+            .filter(|url| !url.is_empty())
+    }
     if !dest.enabled
         || dest.status != AccountStatus::Ready
-        || source.custom_base_url != dest.custom_base_url
+        || endpoint(source) != endpoint(dest)
+        || (endpoint(source).is_some() && !same_route)
     {
         return false;
     }
-    let same_route = a.backend == b.backend && provider_of(a) == provider_of(b);
     match model {
         Some(id) => {
             destination_model(source, a, dest, b, id).is_some()
@@ -371,6 +403,12 @@ fn eligible_state(state: &UsageState) -> bool {
     )
 }
 
+// Two providers in one OMP profile can have independent limits. Credentials
+// within one provider are still managed by stock.
+fn same_selection(a: &UsageEntry, b: &UsageEntry) -> bool {
+    a.account_id == b.account_id && provider_of(a) == provider_of(b)
+}
+
 fn deduplicated_omp(entry: &UsageEntry, entries: &[UsageEntry]) -> bool {
     entry.active
         || !entries.iter().any(|same| {
@@ -396,7 +434,7 @@ fn pick_best<'a>(
     let mut candidates: Vec<&UsageEntry> = entries
         .iter()
         .filter(|e| {
-            (include_current || e.account_id != current.account_id)
+            (include_current || !same_selection(e, current))
                 && !exclude_account_ids.iter().any(|id| id == &e.account_id)
                 && scope_matches(current, e, accounts, model)
                 && eligible_state(&e.state)
@@ -444,7 +482,8 @@ pub(super) fn next_account<'a>(
         RotationStrategy::Quota,
         assignments,
         cooldowns,
-        &[],
+        // nextAccountId cannot represent a provider switch within one account.
+        std::slice::from_ref(&current.account_id),
         false,
         now,
     )
@@ -598,11 +637,7 @@ fn infer_omp_provider(
     entries: &[UsageEntry],
 ) -> Option<String> {
     if let Some(raw_model) = model.map(str::trim).filter(|m| !m.is_empty()) {
-        if let Some((prefix, _)) = raw_model.split_once('/')
-            && !prefix.is_empty()
-        {
-            return Some(prefix.to_owned());
-        }
+        // A catalog ID may itself contain a slash (OpenRouter upstream IDs).
         if let Some(account) = accounts.iter().find(|a| a.id == account_id)
             && let Some(desc) = account
                 .cached_models
@@ -615,6 +650,11 @@ fn infer_omp_provider(
             if !desc.provider.is_empty() {
                 return Some(desc.provider.clone());
             }
+        }
+        if let Some((prefix, _)) = raw_model.split_once('/')
+            && !prefix.is_empty()
+        {
+            return Some(prefix.to_owned());
         }
     }
     if let Some(msg) = error
@@ -724,6 +764,45 @@ fn parse_error_reset(
         .or_else(|| available_at_for(current, model, cooldowns, now))
 }
 
+/// Called under the rotation lock. Apply a rejection even when the turn has
+/// ended and the next account won't be selected until another prompt arrives.
+fn snapshot(
+    book: &UsageBook,
+    accounts: &[RegisteredAccount],
+    req: &Request,
+    now: u64,
+) -> Option<(Vec<UsageEntry>, usize)> {
+    let entries = book
+        .account_overview(accounts, Default::default(), now, Some(req))
+        .entries;
+    let index = find_current_index(&entries, accounts, req)?;
+    if let Some(error) = &req.error {
+        let current = &entries[index];
+        if !explicit(error, current.backend) {
+            return None;
+        }
+        let model = req.model.as_deref();
+        let until = parse_error_reset(error, current, model, &book.active_cooldowns(now), now)
+            .unwrap_or_else(|| now.saturating_add(DEFAULT_COOLDOWN_MS));
+        book.cool_down(&current.account_id, &cooldown_scope(current, model), until);
+    }
+    Some((entries, index))
+}
+
+pub fn record_rejection(
+    registry: &crate::accounts::AccountRegistry,
+    req: &Request,
+) -> Result<(), Fault> {
+    let accounts = registry
+        .list_with_catalog_refresh(false)
+        .map_err(|e| Fault::new("accounts_store", e))?
+        .accounts;
+    let book = super::book_for_dir(registry.user_data());
+    let _decision = book.rotation.relock();
+    snapshot(&book, &accounts, req, crate::clock::now_ms());
+    Ok(())
+}
+
 /// Core rotation decision function. Automatic account rotation is always ON.
 pub(super) fn decide(
     book: &UsageBook,
@@ -735,43 +814,17 @@ pub(super) fn decide(
     // A decision is one operation per profile: the next worker must see the cooldown
     // and the assignment together, even when both rejected the same account at once.
     let _decision = book.rotation.relock();
-    let mut entries = book
-        .account_overview(accounts, Default::default(), now, Some(req))
-        .entries;
-    let Some(index) = find_current_index(&entries, accounts, req) else {
+    let Some((entries, index)) = snapshot(book, accounts, req, now) else {
         return json!({"action":"stay"});
     };
     let model = req.model.as_deref();
-    let mut cooldowns = book.active_cooldowns(now);
+    let cooldowns = book.active_cooldowns(now);
     let assignments = book.assignments_snapshot();
-
     let phase = req.phase.unwrap_or(if req.error.is_some() {
         RotationPhase::Error
     } else {
         RotationPhase::TurnStart
     });
-
-    if let Some(error) = &req.error {
-        let current = &mut entries[index];
-        if !explicit(error, current.backend) {
-            return json!({"action":"stay"});
-        }
-        let until = parse_error_reset(error, current, model, &cooldowns, now)
-            .unwrap_or_else(|| now.saturating_add(DEFAULT_COOLDOWN_MS));
-        let scope = cooldown_scope(current, model);
-        book.cool_down(&current.account_id, &scope, until);
-        let slot = cooldowns
-            .entry(current.account_id.clone())
-            .or_default()
-            .entry(scope.clone())
-            .or_default();
-        *slot = (*slot).max(until);
-        if scope == current.provider {
-            current.cooldown_until_ms =
-                Some(current.cooldown_until_ms.unwrap_or_default().max(until));
-        }
-    }
-
     let current = &entries[index];
     let switch = |next: &UsageEntry| {
         book.record_assignment(&next.account_id, now);
@@ -797,7 +850,11 @@ pub(super) fn decide(
         .iter()
         .any(|id| id == &current.account_id);
 
-    if current_exhausted || current_excluded || phase == RotationPhase::Error {
+    if current_exhausted
+        || current_excluded
+        || !eligible_state(&current.state)
+        || phase == RotationPhase::Error
+    {
         if let Some(next) = pick_best(
             current,
             &entries,
@@ -811,6 +868,14 @@ pub(super) fn decide(
             now,
         ) {
             return switch(next);
+        }
+        // A failed usage probe alone does not make the last login unusable.
+        if matches!(current.state, UsageState::RefreshFailed { .. })
+            && !current_exhausted
+            && !current_excluded
+            && phase != RotationPhase::Error
+        {
+            return json!({"action":"stay"});
         }
         let reset = entries
             .iter()
@@ -837,7 +902,7 @@ pub(super) fn decide(
                 true,
                 now,
             ) {
-                if best.account_id != current.account_id {
+                if !same_selection(best, current) {
                     return switch(best);
                 }
                 book.record_assignment(&best.account_id, now);
@@ -864,7 +929,7 @@ pub(super) fn decide(
             };
             let cur_rank = quota_rank(current, model, now);
             let best_rank = quota_rank(best, model, now);
-            let proactive_switch = (cur_rank.band == 1 && best_rank.band == 0)
+            let proactive_switch = best_rank.band < cur_rank.band
                 || (cur_rank.band <= 1
                     && best_rank.band <= cur_rank.band
                     && ((cur_rank.score <= 0.0 && best_rank.score > 0.0)

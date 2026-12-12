@@ -1121,7 +1121,7 @@ fn simultaneous_credit_rejections_share_cooldowns_and_use_only_live_accounts() {
 }
 
 #[test]
-fn rotation_crosses_runtimes_only_on_the_same_provider_model_and_endpoint() {
+fn rotation_crosses_runtimes_only_on_the_same_model_and_endpoint() {
     use super::rotation::{Request, decide};
     use crate::accounts::{RotationStrategy, curated_models_for, types::ModelsSource};
     let mut cli = account("cli", CODEX, "CLI");
@@ -1136,6 +1136,7 @@ fn rotation_crosses_runtimes_only_on_the_same_provider_model_and_endpoint() {
     api.cached_models = vec![model.clone()];
     omp.cached_models = vec![model.clone(), model.clone()];
     omp.cached_models[0].sub_provider = Some("openrouter".into());
+    omp.cached_models[0].id = "different".into();
     omp.cached_models[1].sub_provider = Some("openai-codex".into());
     omp.catalog.models_source = ModelsSource::Live;
     let mut other_model = api.clone();
@@ -1172,6 +1173,136 @@ fn rotation_crosses_runtimes_only_on_the_same_provider_model_and_endpoint() {
             json!((target.backend == BackendId::Omp).then_some("openai-codex"))
         );
     }
+}
+
+#[test]
+fn gemini_rotates_across_antigravity_omp_and_api_by_availability() {
+    use super::rotation::{Request, RotationPhase, decide};
+    use crate::accounts::{RotationStrategy, curated_models_for, types::ModelsSource};
+    let (_dir, book) = fresh_book();
+    let agy = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+    let api = BackendId::DirectApi(DirectApiProvider::Google);
+    let model = "gemini-4-neon";
+    let serving = |id, backend| {
+        let mut a = account(id, backend, id);
+        let mut row = curated_models_for(agy).remove(0);
+        row.id = model.into();
+        row.reasoning_efforts = vec!["high".into()];
+        a.catalog.models_source = ModelsSource::Live;
+        a.cached_models.push(row);
+        a
+    };
+    let mut disabled = serving("disabled", api);
+    disabled.enabled = false;
+    let mut broken = serving("broken", api);
+    broken.status = AccountStatus::NeedsAuth;
+    let accounts = [
+        serving("agy", agy),
+        serving("omp", BackendId::Omp),
+        serving("api", api),
+        disabled,
+        broken,
+        serving("expired", api),
+    ];
+    book.record_failure("expired", "invalid login", true, NOW);
+    book.ingest_stock("omp", stock_readings(&[json!({
+        "provider":"google","fetchedAt":NOW,"limits":[{"id":"5h","windowId":"5h","usedFraction":0.15,"resetsAt":NOW+HOUR}]
+    })]), NOW);
+    let pick = |id: &str, phase, error| {
+        decide(
+            &book,
+            &accounts,
+            &Request {
+                account_id: id.into(),
+                model: Some(if id == "omp" {
+                    format!("google/{model}")
+                } else {
+                    model.into()
+                }),
+                phase: Some(phase),
+                error,
+                ..Default::default()
+            },
+            RotationStrategy::Quota,
+            NOW,
+        )
+    };
+    let saved = Request {
+        account_id: "agy".into(),
+        model: Some(format!("{model}-high")),
+        ..Default::default()
+    };
+    assert_eq!(
+        decide(&book, &accounts, &saved, RotationStrategy::Quota, NOW)["modelId"],
+        model
+    );
+    for phase in [RotationPhase::Spawn, RotationPhase::TurnStart] {
+        let best = pick("agy", phase, None);
+        assert_eq!(best["accountId"], "omp");
+        assert_eq!(best["subProvider"], "google");
+        assert_eq!(best["modelId"], model);
+    }
+    let reject = |id| {
+        pick(
+            id,
+            RotationPhase::Error,
+            Some(json!({"code":"resource_exhausted"})),
+        )
+    };
+    assert_eq!(reject("agy")["accountId"], "omp");
+    let next = reject("omp");
+    assert_eq!(next["accountId"], "api");
+    assert!(next["subProvider"].is_null());
+    assert_eq!(next["modelId"], model);
+    assert_eq!(reject("api")["action"], "stop");
+    assert_eq!(
+        pick("agy", RotationPhase::TurnStart, None)["action"],
+        "stop"
+    );
+}
+
+#[test]
+fn one_omp_profile_can_rotate_between_providers_of_the_same_model() {
+    use super::rotation::{Request, RotationPhase, decide};
+    use crate::accounts::{RotationStrategy, curated_models_for, types::ModelsSource};
+    let (_dir, book) = fresh_book();
+    let mut omp = account("profile", BackendId::Omp, "Profile");
+    omp.catalog.models_source = ModelsSource::Live;
+    for provider in ["google", "google-ai-ultra"] {
+        let mut row = curated_models_for(BackendId::DirectApi(DirectApiProvider::Google)).remove(0);
+        row.id = "gemini-4-carbon".into();
+        row.sub_provider = Some(provider.into());
+        omp.cached_models.push(row);
+    }
+    let profiles = [omp];
+    let pick = |provider: &str, phase, error| {
+        decide(
+            &book,
+            &profiles,
+            &Request {
+                account_id: "profile".into(),
+                model: Some("gemini-4-carbon".into()),
+                provider: Some(provider.into()),
+                phase: Some(phase),
+                error,
+                ..Default::default()
+            },
+            RotationStrategy::Quota,
+            NOW,
+        )
+    };
+    let reject = |provider| {
+        pick(
+            provider,
+            RotationPhase::Error,
+            Some(json!({"code":"resource_exhausted"})),
+        )
+    };
+    assert_eq!(reject("google")["subProvider"], "google-ai-ultra");
+    let best = pick("google", RotationPhase::Spawn, None);
+    assert_eq!(best["accountId"], "profile");
+    assert_eq!(best["subProvider"], "google-ai-ultra");
+    assert_eq!(reject("google-ai-ultra")["action"], "stop");
 }
 
 #[test]

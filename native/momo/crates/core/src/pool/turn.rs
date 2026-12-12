@@ -215,6 +215,50 @@ fn disconnected() -> Fault {
     Fault::new("sidecar_not_connected", "Sidecar not connected")
 }
 
+impl Entry {
+    fn rotation_request(&self, error: Option<Value>) -> Option<Request> {
+        Some(Request {
+            account_id: self.account_id.clone()?,
+            provider: self.sub_provider.clone(),
+            model: self.model_id.clone(),
+            phase: Some(if error.is_some() {
+                RotationPhase::Error
+            } else {
+                RotationPhase::TurnStart
+            }),
+            error,
+            ..Request::default()
+        })
+    }
+
+    /// A provider can send the only usable code/reset in a notice before the
+    /// final message. A successful retry, Stop or remote run never cools a local account.
+    pub(super) fn terminal_rejection(&mut self, event: &Value, ended: bool) -> Option<Request> {
+        if self.device.is_some() || self.hosted_view {
+            return None;
+        }
+        let backend = self.backend.unwrap_or(crate::agent::BackendId::Omp);
+        if event["type"] == "agent_start" {
+            self.quota_notice = None;
+        } else if event["type"] == "notice" && rotation::explicit(event, backend) {
+            self.quota_notice = Some(event.clone());
+        }
+        if !ended || event["isTerminal"] == false {
+            return None;
+        }
+        let notice = self.quota_notice.take();
+        let outcome = self.tracking.last_outcome()?;
+        if self.tracking.stopped || outcome["stopReason"] != "error" {
+            return None;
+        }
+        let error = notice.unwrap_or_else(|| json!({"message":outcome["errorMessage"]}));
+        if !rotation::explicit(&error, backend) {
+            return None;
+        }
+        self.rotation_request(Some(error))
+    }
+}
+
 impl TurnTicket {
     fn owns(&self, entry: &Entry) -> bool {
         entry.shown_in(self.win)
@@ -231,49 +275,17 @@ impl TurnTicket {
     /// Pick from the same account registry and usage book as an error failover.
     /// A concurrent manual selection wins, even when it switched away and back.
     async fn quota(&self, ctx: &Ctx) -> Result<(), Fault> {
-        let Some((registry, mut request, omp, version)) = ctx.with(|pool| {
+        let Some((registry, request, version)) = ctx.with(|pool| {
             let entry = pool
                 .entry(&self.tab)
                 .filter(|entry| self.owns(entry) && !entry.busy())?;
-            let request = Request {
-                account_id: entry.account_id.clone()?,
-                provider: entry.sub_provider.clone(),
-                model: entry.model_id.clone(),
-                phase: Some(RotationPhase::TurnStart),
-                ..Request::default()
-            };
-            Some((
-                pool.accounts_override.clone(),
-                request,
-                entry.backend == Some(crate::agent::BackendId::Omp),
-                entry.switch_gen,
-            ))
+            let request = entry.rotation_request(None)?;
+            Some((pool.accounts_override.clone(), request, entry.switch_gen))
         }) else {
             return Ok(());
         };
         let (decision, request) = tokio::task::spawn_blocking(move || {
             let registry = registry.unwrap_or_else(crate::accounts::shared_registry);
-            if omp
-                && request.provider.as_deref().is_none_or(str::is_empty)
-                && let Some(model) = request
-                    .model
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            {
-                request.provider = model
-                    .split_once('/')
-                    .filter(|(prefix, _)| !prefix.is_empty())
-                    .map(|(prefix, _)| prefix.to_owned())
-                    .or_else(|| {
-                        let account = registry.get_account(&request.account_id)?;
-                        let row = account
-                            .cached_models
-                            .into_iter()
-                            .find(|row| row.answers_to(model))?;
-                        Some(row.sub_provider.unwrap_or(row.provider))
-                    });
-            }
             rotation::registered(&registry, &request).map(|decision| (decision, request))
         })
         .await
@@ -300,6 +312,20 @@ impl TurnTicket {
             } else {
                 request.provider.as_deref()
             };
+            if ctx.with(|pool| pool.desktop.is_some()) {
+                return super::selection::apply_selection(
+                    ctx,
+                    self.win,
+                    &crate::accounts::SetTabSelectionRequest {
+                        tab_id: self.tab.clone(),
+                        account_id: account.into(),
+                        model_id: model.into(),
+                        sub_provider: provider.map(str::to_owned),
+                    },
+                    Some(self.token),
+                )
+                .await?;
+            }
             if ctx
                 .set_tab_selection(self.win, &self.tab, account, model, provider)
                 .await?
@@ -595,4 +621,67 @@ pub(crate) async fn page_state(
         })
     })
     .await?
+}
+
+#[tokio::test]
+async fn desktop_terminal_limit_cools_the_route_before_the_next_prompt_handoff() {
+    use crate::agent::{BackendId, DirectApiProvider};
+    let (profile, ctx) = super::desktop_resume::test_desktop();
+    let registry = crate::accounts::registry_for_dir(profile.path());
+    let backend = BackendId::DirectApi(DirectApiProvider::Google);
+    let add = |label: &str| {
+        registry
+            .add_api(crate::accounts::AddApiRequest {
+                backend,
+                label: label.into(),
+                api_key: format!("test-{label}"),
+                custom_base_url: None,
+            })
+            .account
+            .unwrap()
+    };
+    let account = add("first");
+    let _fallback = add("second");
+    ctx.with(|pool| {
+        pool.accounts_override = Some(registry.clone());
+        let entry = &mut pool.entries[0];
+        entry.backend = Some(backend);
+        entry.account_id = Some(account.id.clone());
+        entry.model_id = Some(account.cached_models[0].id.clone());
+    });
+    let now = momo_base::clock::now_ms();
+    let reset = now + 600_000;
+    let book = crate::usage::book_for_dir(profile.path());
+    for reason in ["stop", "error"] {
+        let frames = super::page::project_events(&[
+            json!({"type":"agent_start"}),
+            json!({"type":"notice","level":"error","code":"rate_limit_error","message":"retry later","resetsAtMs":reset}),
+            json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":reason}]}),
+        ]);
+        ctx.feed("held", "events", &Value::Array(frames), false)
+            .await
+            .unwrap();
+        if reason == "stop" {
+            assert!(book.active_cooldowns(now).is_empty());
+        }
+    }
+    assert_eq!(book.active_cooldowns(now)[&account.id]["google"], reset);
+    let ticket = TurnTicket {
+        pool: ctx.out.id(),
+        win: 6,
+        tab: "held".into(),
+        page_input: true,
+        token: ctx.with(|pool| pool.entries[0].tracking.run.begin_pending_start()),
+    };
+    // No old process is attached in this fixture. The desktop switch must try
+    // to read it before opening a replacement and keep the original on failure.
+    let fault = ticket.quota(&ctx).await.unwrap_err();
+    assert_eq!(fault.code, "switch_failed");
+    assert!(fault.message.contains("conversation"));
+    ctx.with(|pool| {
+        let entry = &pool.entries[0];
+        assert!(ticket.owns(entry));
+        assert_eq!(entry.account_id.as_ref(), Some(&account.id));
+        assert!(!entry.switching_backend);
+    });
 }

@@ -372,9 +372,8 @@ describe("OrchestrationSection", () => {
 		expect(container?.querySelector('[data-orchestration-role="worker"]')).not.toBeNull();
 		expect(container?.querySelector('[data-orchestration-role="review"]')).not.toBeNull();
 		const steps = [...(container?.querySelectorAll("[data-fallback-step]") ?? [])].map(step => step.textContent);
-		expect(steps).toHaveLength(3);
-		for (const [i, identity] of ["home@example.test", "Work Studio", "Claude Code"].entries())
-			expect(steps[i]).toContain(identity);
+		expect(steps).toHaveLength(2);
+		for (const [i, identity] of ["home@example.test", "Claude Code"].entries()) expect(steps[i]).toContain(identity);
 
 		const coordinator = savedConfig.defaultCoordinator;
 		expect(container?.querySelector("[data-orchestration-optional-roles-toggle]")).toBeNull();
@@ -393,9 +392,7 @@ describe("OrchestrationSection", () => {
 					'[data-orchestration-role="design"] [data-role-model]',
 				)[1]!;
 				await act(async () => add.click());
-				await act(async () =>
-					document.querySelector<HTMLButtonElement>('[data-model-provider-tab="anthropic"]')!.click(),
-				);
+				expect(document.querySelector('[data-model-id="gpt-5.4"]')).toBeNull();
 				await act(async () =>
 					document.querySelector<HTMLButtonElement>('[data-model-id="claude-sonnet-4-6"]')!.click(),
 				);

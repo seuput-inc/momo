@@ -198,7 +198,9 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 			return true;
 		};
 		const original =
-			currentSelection && roleModelKey(activeAccounts, currentSelection) === roleModelKey(activeAccounts, selection);
+			currentSelection?.accountId === selection.accountId &&
+			(currentSelection.subProvider ?? null) === selection.subProvider &&
+			roleModelKey(activeAccounts, currentSelection) === roleModelKey(activeAccounts, selection);
 		const target = original
 			? undefined
 			: {

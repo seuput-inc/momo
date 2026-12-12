@@ -1,6 +1,6 @@
 import { FolderOpen, Plus, X } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
-import { accountDisplayIdentity } from "../../../shared/accounts";
+import { enabledAccounts } from "../../../shared/accounts";
 import { accountModelRefKey } from "../../../shared/orchestration";
 import {
 	GITHUB_RUN_CONCLUSIONS,
@@ -22,7 +22,9 @@ import { useT } from "../../lib/i18n";
 import { frequencySummary, weekdayNames } from "../../lib/schedule-text";
 import { pickWorkspaceDirectory } from "../../lib/workspace-dirs";
 import { ensureBots, useBotsStore } from "../../stores/bots";
+import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { Button, FieldLabel, IconButton, Input, PathText, Select, SwitchField, TextArea } from "../common";
+import { autoRoute, type PickerRow, pickerRows, providerTabsOf } from "../dialogs/coordinator-picker-model";
 import { useAccountTarget } from "./accounts/account-target";
 import { ModelValueSelect } from "./ModelValueSelect";
 import { CheckRow, FormModal } from "./shared";
@@ -401,21 +403,32 @@ export function ScheduleDialog({
 	useEffect(() => {
 		if (open && api) void loadAccounts();
 	}, [open, api, loadAccounts]);
-	const modelGroups = useMemo(
-		() =>
-			open
-				? accounts
-						.filter(account => account.enabled)
-						.map(account => ({
-							label: accountDisplayIdentity(account, accounts, t),
-							options: account.cachedModels.map(model => ({
-								value: `account:${accountModelRefKey({ accountId: account.id, modelId: model.id, subProvider: model.subProvider })}`,
-								label: model.name || model.id,
-							})),
-						}))
-				: [],
-		[open, accounts, t],
+	const usage = useUsageOverviewStore(state =>
+		open && state.device === device ? state.overview?.entries : undefined,
 	);
+	const modelGroups = useMemo(() => {
+		if (!open) return [];
+		const active = enabledAccounts(accounts);
+		const tabs = providerTabsOf(active, t);
+		const rows = pickerRows(active, tabs, "", t);
+		const selector = ({ account, model }: PickerRow["routes"][number]) =>
+			`account:${accountModelRefKey({ accountId: account.id, modelId: model.id, subProvider: model.subProvider })}`;
+		return tabs
+			.map(tab => ({
+				label: tab.label,
+				options: rows
+					.filter(row => row.tab === tab.id)
+					.map(row => {
+						const route = autoRoute(row, null, usage, Date.now());
+						return {
+							value: selector(route),
+							alternates: row.routes.filter(candidate => candidate !== route).map(selector),
+							label: route.model.name || route.model.id,
+						};
+					}),
+			}))
+			.filter(group => group.options.length);
+	}, [open, accounts, t, usage]);
 	const seed = schedule ?? template;
 	const formId = useId();
 	const [form, setForm] = useState<Form>(() => formFor(seed, defaultCwd));

@@ -47,14 +47,23 @@ interface Providers {
 	providerEntries(): Readonly<Record<string, unknown>>;
 }
 
+async function collectProviderIds(): Promise<string[]> {
+	const [auth, providers] = await Promise.all([
+		loadOmpModule<Auth>("pi-catalog/compat/auth", "authProviders"),
+		loadOmpModule<Providers>("pi-catalog/compat/providers", "providerEntries"),
+	]);
+	return [
+		...new Set([...auth.authProviders().map(provider => provider.id), ...Object.keys(providers.providerEntries())]),
+	];
+}
+
 export async function collectStockFacts(): Promise<StockFacts> {
 	const root = process.env.OMP_PACKAGE_ROOT;
 	if (!root) throw new Error("OMP_PACKAGE_ROOT is required");
-	const [settings, roles, auth, providers] = await Promise.all([
+	const [settings, roles, providerIds] = await Promise.all([
 		loadOmpModule<AllSettings>("pi-coding-agent/config/all-settings", "orderedSettings"),
 		loadOmpModule<ModelRoles>("pi-coding-agent/config/model-roles", "MODEL_ROLE_IDS", "MODEL_ROLES"),
-		loadOmpModule<Auth>("pi-catalog/compat/auth", "authProviders"),
-		loadOmpModule<Providers>("pi-catalog/compat/providers", "providerEntries"),
+		collectProviderIds(),
 	]);
 	const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as { version?: string };
 	const systemPrompt = readFileSync(path.join(root, "src", "prompts", "system", "system-prompt.md"), "utf8");
@@ -74,14 +83,12 @@ export async function collectStockFacts(): Promise<StockFacts> {
 		}),
 		roleIds: [...roles.MODEL_ROLE_IDS],
 		roleNames: Object.values(roles.MODEL_ROLES).map(role => role.name),
-		providerIds: [
-			...new Set([
-				...auth.authProviders().map(provider => provider.id),
-				...Object.keys(providers.providerEntries()),
-			]),
-		],
+		providerIds,
 		visualsVariables: templateVariables(visualsTemplate(systemPrompt)),
 	};
 }
 
-if (import.meta.main) process.stdout.write(JSON.stringify(await collectStockFacts()));
+if (import.meta.main)
+	process.stdout.write(
+		JSON.stringify(process.argv.includes("--providers") ? await collectProviderIds() : await collectStockFacts()),
+	);

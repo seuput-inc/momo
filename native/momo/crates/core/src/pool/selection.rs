@@ -170,18 +170,28 @@ fn switched_identity(
 
 /// Keep successive page requests ordered without holding a pool borrow. A tab
 /// reopened under the same id has a different entry and queue.
-async fn queue(ctx: &Ctx, win: i64, tab: &str) -> R<tokio::sync::OwnedMutexGuard<()>> {
+async fn queue(
+    ctx: &Ctx,
+    win: i64,
+    tab: &str,
+    token: Option<u64>,
+) -> R<tokio::sync::OwnedMutexGuard<()>> {
     let (seq, queue) = ctx.with(|pool| {
         let entry = pool
             .entry(tab)
             .filter(|entry| entry.shown_in(win))
             .ok_or_else(missing)?;
-        if pool.selection_busy(entry) {
+        if pool.selection_busy_except(entry, token) {
             return Err(busy());
         }
         Ok((entry.seq, entry.selection_queue.clone()))
     })?;
-    let guard = queue.lock_owned().await;
+    // A quota decision for a pending prompt must never wait behind a newer pick.
+    let guard = if token.is_some() {
+        queue.try_lock_owned().map_err(|_| busy())?
+    } else {
+        queue.lock_owned().await
+    };
     ctx.with(|pool| {
         pool.entry(tab)
             .is_some_and(|entry| entry.seq == seq && entry.shown_in(win))
@@ -206,31 +216,42 @@ pub(super) async fn set_selection_in(pool: Option<u64>, win: i64, payload: Value
     super::on_pool(pool, move |ctx| {
         Box::pin(async move {
             let ctx = ctx.ok_or_else(missing)?;
-            let tab = &request.tab_id;
-            let _selection = queue(&ctx, win, tab).await?;
-            let registry = ctx
-                .with(|pool| {
-                    check(pool, win, tab)?;
-                    Ok::<_, Fault>(pool.accounts_override.clone())
-                })?
-                .unwrap_or_else(crate::accounts::shared_registry);
-            let binding = registry
-                .resolve_session(&request.account_id)
-                .map_err(failed)?;
-            let target = Choice::requested(&registry, &binding, &request);
-            Change::reserve(&ctx, win, tab, target)?
-                .apply(&registry)
-                .await
+            apply_selection(&ctx, win, &request, None).await
         })
     })
     .await
+}
+
+/// Desktop quota switches and manual picks use the same conversation snapshot
+/// and replacement lane, committed only after the new runtime is ready.
+pub(super) async fn apply_selection(
+    ctx: &Ctx,
+    win: i64,
+    request: &SetTabSelectionRequest,
+    token: Option<u64>,
+) -> R<R<()>> {
+    let tab = &request.tab_id;
+    let _selection = queue(ctx, win, tab, token).await?;
+    let registry = ctx
+        .with(|pool| {
+            check(pool, win, tab, token)?;
+            Ok::<_, Fault>(pool.accounts_override.clone())
+        })?
+        .unwrap_or_else(crate::accounts::shared_registry);
+    let binding = registry
+        .resolve_session(&request.account_id)
+        .map_err(failed)?;
+    let target = Choice::requested(&registry, &binding, request);
+    Change::reserve(ctx, win, tab, target, token)?
+        .apply(&registry)
+        .await
 }
 
 pub(crate) async fn switch_backend(win: i64, tab: String, backend: BackendId) -> R<bool> {
     super::on_pool(None, move |ctx| {
         Box::pin(async move {
             let Some(ctx) = ctx else { return Ok(false) };
-            let _selection = match queue(&ctx, win, &tab).await {
+            let _selection = match queue(&ctx, win, &tab, None).await {
                 Ok(guard) => guard,
                 Err(err) if err.code == "tab_not_found" => return Ok(false),
                 Err(err) => return Err(err),
@@ -257,7 +278,7 @@ pub(crate) async fn switch_backend(win: i64, tab: String, backend: BackendId) ->
                 target.model_id,
                 target.sub_provider,
             );
-            let change = match Change::reserve(&ctx, win, &tab, choice) {
+            let change = match Change::reserve(&ctx, win, &tab, choice, None) {
                 Ok(change) => change,
                 Err(err) if err.code == "tab_not_found" => return Ok(false),
                 Err(err) => return Err(err),
@@ -272,12 +293,12 @@ pub(crate) async fn switch_backend(win: i64, tab: String, backend: BackendId) ->
     .await?
 }
 
-fn check<'a>(pool: &'a Pool, win: i64, tab: &str) -> R<&'a Entry> {
+fn check<'a>(pool: &'a Pool, win: i64, tab: &str, token: Option<u64>) -> R<&'a Entry> {
     let entry = pool
         .entry(tab)
         .filter(|entry| entry.shown_in(win) && !entry.hosted_view && entry.device.is_none())
         .ok_or_else(missing)?;
-    if pool.selection_busy(entry) || entry.switching_backend {
+    if pool.selection_busy_except(entry, token) || entry.switching_backend {
         return Err(busy());
     }
     Ok(entry)
@@ -456,6 +477,7 @@ struct Change<'a> {
     file: Option<String>,
     lane: Option<String>,
     target: Choice,
+    token: Option<u64>,
     desktop: bool,
 }
 
@@ -471,9 +493,15 @@ impl Drop for Change<'_> {
 }
 
 impl<'a> Change<'a> {
-    fn reserve(ctx: &'a Ctx, win: i64, tab: &'a str, target: Choice) -> R<Self> {
+    fn reserve(
+        ctx: &'a Ctx,
+        win: i64,
+        tab: &'a str,
+        target: Choice,
+        token: Option<u64>,
+    ) -> R<Self> {
         ctx.with(|pool| {
-            check(pool, win, tab)?;
+            check(pool, win, tab, token)?;
             let desktop = pool.desktop.is_some();
             let entry = pool.entry_mut(tab).ok_or_else(missing)?;
             let previous = entry
@@ -503,6 +531,7 @@ impl<'a> Change<'a> {
                 file: entry.session_file.clone(),
                 lane: entry.page.lane.clone(),
                 target,
+                token,
                 desktop,
             })
         })
@@ -519,7 +548,7 @@ impl<'a> Change<'a> {
                 .entry(self.tab)
                 .filter(|entry| self.owns(entry) && entry.shown_in(self.win))
                 .ok_or_else(missing)?;
-            if pool.selection_busy(entry) {
+            if pool.selection_busy_except(entry, self.token) {
                 return Err(busy());
             }
             Ok(read(entry))
@@ -1377,20 +1406,28 @@ mod tests {
         let mut entry = Entry::new(42, "held".into(), 5, "agent".into(), "ready".into());
         entry.viewers.push(-2);
         pool.entries.push(entry);
-        assert_eq!(check(&pool, 8, "held").err().unwrap().code, "tab_not_found");
-        assert!(check(&pool, -2, "held").is_ok());
+        assert_eq!(
+            check(&pool, 8, "held", None).err().unwrap().code,
+            "tab_not_found"
+        );
+        assert!(check(&pool, -2, "held", None).is_ok());
         pool.entries[0].switching_backend = true;
-        assert_eq!(check(&pool, 5, "held").err().unwrap().code, "busy");
+        assert_eq!(check(&pool, 5, "held", None).err().unwrap().code, "busy");
         pool.entries[0].switching_backend = false;
         let token = pool.entries[0].tracking.run.begin_pending_start();
-        assert_eq!(check(&pool, 5, "held").err().unwrap().code, "busy");
+        assert_eq!(check(&pool, 5, "held", None).err().unwrap().code, "busy");
+        assert!(check(&pool, 5, "held", Some(token)).is_ok());
+        let sibling = pool.entries[0].tracking.run.begin_pending_start();
+        assert!(check(&pool, 5, "held", Some(token)).is_err());
+        pool.entries[0].tracking.run.cancel_pending_start(sibling);
         pool.entries[0]
             .tracking
             .run
             .dispatch_pending_start(token, Some("prompt".into()));
-        assert_eq!(check(&pool, 5, "held").err().unwrap().code, "busy");
+        assert!(check(&pool, 5, "held", Some(token)).is_err());
+        assert_eq!(check(&pool, 5, "held", None).err().unwrap().code, "busy");
         assert!(pool.entries[0].tracking.run.cancel_pending_start(token));
-        assert!(check(&pool, 5, "held").is_ok());
+        assert!(check(&pool, 5, "held", None).is_ok());
     }
 
     #[tokio::test]
@@ -1440,7 +1477,7 @@ mod tests {
         ctx.with(|pool| pool.entries.push(entry));
         for (model, ok) in [("failed", false), ("next", true)] {
             let choice = Choice::new(backend, account.id.clone(), Some(model.into()), None);
-            let change = Change::reserve(&ctx, 5, "held", choice).unwrap();
+            let change = Change::reserve(&ctx, 5, "held", choice, None).unwrap();
             assert_eq!(change.apply(&registry).await.is_ok(), ok);
             drop(change);
             ctx.with(|pool| {
@@ -1465,17 +1502,17 @@ mod tests {
         let mut entry = Entry::new(1, "held".into(), 5, "agent".into(), "error".into());
         entry.session_file = Some("/tmp/held.jsonl".into());
         ctx.with(|pool| pool.entries.push(entry));
-        let guard = queue(&ctx, 5, "held").await.unwrap();
-        let mut queued = std::pin::pin!(queue(&ctx, 5, "held"));
+        let guard = queue(&ctx, 5, "held", None).await.unwrap();
+        let mut queued = std::pin::pin!(queue(&ctx, 5, "held", None));
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(queued.as_mut().poll(&mut cx).is_pending());
         let target = || Choice::new(BackendId::Omp, "target".into(), None, None);
-        let first = Change::reserve(&ctx, 5, "held", target()).unwrap();
+        let first = Change::reserve(&ctx, 5, "held", target(), None).unwrap();
         assert_eq!(first.snapshot().await.unwrap_err().message, UNREAD);
         ctx.with(|pool| {
             pool.entries[0] = Entry::new(2, "held".into(), 5, "agent".into(), "waiting".into())
         });
-        let next = Change::reserve(&ctx, 5, "held", target()).unwrap();
+        let next = Change::reserve(&ctx, 5, "held", target(), None).unwrap();
         drop(guard);
         assert_eq!(queued.await.unwrap_err().code, "tab_not_found");
         assert_eq!(first.current(|_| ()).unwrap_err().code, "tab_not_found");

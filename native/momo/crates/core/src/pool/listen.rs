@@ -750,6 +750,7 @@ impl Ctx {
             goal_before: bool,
         }
         let list = events.as_array().map(Vec::as_slice).unwrap_or_default();
+        let mut rejection = None;
         let (seen, run_ended, retry_changed, stepped, win) = self.with(|pool| {
             let now = pool.now;
             let mut serial = pool.retry_serial;
@@ -771,8 +772,10 @@ impl Ctx {
             let remote = entry.device.is_some();
             let was_blocked = entry.tracking.retry_blocked;
             for event in list {
-                if entry.tracking.track(event, now, &mut serial, remote) {
-                    run_ended = true;
+                let ended = entry.tracking.track(event, now, &mut serial, remote);
+                run_ended |= ended;
+                if let Some(request) = entry.terminal_rejection(event, ended) {
+                    rejection = Some(request);
                 }
                 match event["type"].as_str() {
                     Some("agent_start") => {
@@ -812,6 +815,16 @@ impl Ctx {
         let Some(seen) = seen else {
             return Ok(());
         };
+        // Publish the cooldown before idle can release a queued prompt. A failed
+        // turn is never resubmitted here.
+        if let Some(request) = rejection {
+            let registry = self
+                .with(|pool| pool.accounts_override.clone())
+                .unwrap_or_else(crate::accounts::shared_registry);
+            if let Err(error) = crate::usage::rotation::record_rejection(&registry, &request) {
+                eprintln!("momo-core: account cooldown failed: {}", error.message);
+            }
+        }
         let (busy, settling, placeholder, since, saga, unsaved, goal) = self.with(|pool| {
             let entry = pool.entry(tab).expect("the tab is in the pool");
             (

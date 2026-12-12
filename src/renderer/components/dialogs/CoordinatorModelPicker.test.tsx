@@ -676,7 +676,7 @@ describe("CoordinatorModelPicker", () => {
 		}
 	});
 
-	it("groups OMP and native accounts by provider while selecting the exact route", async () => {
+	it("groups OMP and native routes into one model and retains the available sign-in across tabs", async () => {
 		const setSelection = vi.fn(async () => ({ ok: true, error: null }));
 		const sonnet = { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "omp", contextWindow: 200_000 };
 		const ompAccount: RegisteredAccount = {
@@ -739,18 +739,14 @@ describe("CoordinatorModelPicker", () => {
 
 		await act(async () => document.body.querySelector<HTMLElement>('[data-tab-id="anthropic"]')?.click());
 		options = [...document.body.querySelectorAll("[data-model-option]")] as HTMLElement[];
-		expect(options.map(option => option.getAttribute("data-model-sub-provider"))).toEqual(["anthropic", null]);
-		expect(options.map(option => option.querySelector("[data-model-route]")?.textContent)).toEqual([
-			"Claude · OMP",
-			"Claude",
-		]);
-		expect(options[0]?.getAttribute("aria-selected")).toBe("false");
+		expect(options.map(option => option.getAttribute("data-model-sub-provider"))).toEqual(["bedrock"]);
+		expect(options[0]?.getAttribute("aria-selected")).toBe("true");
 		await act(async () => options[0]?.click());
 		expect(setSelection).toHaveBeenCalledWith({
 			tabId: "tab-omp",
 			accountId: "acct_omp",
 			modelId: "claude-sonnet-4-6",
-			subProvider: "anthropic",
+			subProvider: "bedrock",
 		});
 	});
 
@@ -1442,7 +1438,7 @@ describe("CoordinatorModelPicker", () => {
 			const usage = (entries: object[], device?: string) =>
 				useUsageOverviewStore.setState({ device, overview: { entries } as never });
 
-			it("keeps Antigravity, OMP and API routes for the same ID under Google, including Claude via Antigravity", async () => {
+			it("lists one Google row and picks the available OMP sign-in even while filtering for another route", async () => {
 				const neon = agy.cachedModels[0];
 				const api = { ...ACCOUNTS[2], enabled: true, cachedModels: [neon] };
 				const omp: RegisteredAccount = {
@@ -1462,26 +1458,27 @@ describe("CoordinatorModelPicker", () => {
 				});
 				expect(tabNames()).toEqual(["Anthropic", "Google", "OpenAI"]);
 				expect(selectedTab()).toBe("google");
-				expect(rowNames()).toEqual([neon.name, SONNET.name, neon.name, neon.name, neon.name]);
+				expect(rowNames()).toEqual([neon.name, SONNET.name]);
 				const labels = () => [...document.querySelectorAll("[data-model-route]")].map(el => el.textContent);
-				expect(labels()).toEqual([
-					"Antigravity",
-					"Antigravity",
-					"Gemini · API",
-					"Gemini Ultra · OMP",
-					"Gemini · OMP",
-				]);
+				expect(labels()).toEqual(["Antigravity+3", "Antigravity+1"]);
 				expect(
-					[...document.querySelectorAll("[data-model-option][aria-selected=true]")].map(el =>
-						el.getAttribute("data-model-account-id"),
-					),
-				).toEqual([agy.id]);
+					document.querySelector("[data-model-option][aria-selected=true]")?.getAttribute("data-model-account-id"),
+				).toBe(agy.id);
+				await typeQuery("Sonnet");
+				expect(rowNames()).toEqual([SONNET.name]);
 				await typeQuery("Antigravity");
 				expect(rowNames()).toEqual([neon.name, SONNET.name]);
 				await typeQuery("Gemini API");
-				expect(labels()).toEqual(["Gemini · API"]);
-				await typeQuery("Gemini · OMP");
-				expect(labels()).toEqual(["Gemini · OMP"]);
+				expect(rowNames()).toEqual([neon.name]);
+				await act(async () =>
+					usage([
+						usageRow(agy.id, [["weekly", 1]]),
+						usageRow(api.id, [["weekly", 0.1]], { cooldownUntilMs: Date.now() + 60_000 }),
+						usageRow(omp.id, [["weekly", 1]], { provider: "google-ai-ultra" }),
+						usageRow(omp.id, [["weekly", 0.4]], { provider: "google" }),
+					]),
+				);
+				expect(labels()).toEqual(["Gemini · OMP+3"]);
 				await clickRow(neon.name);
 				expect(setSelection).toHaveBeenCalledWith({
 					tabId: "tab-accounts",

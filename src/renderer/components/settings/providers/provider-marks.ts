@@ -12,7 +12,7 @@
  */
 
 import { isClaudeKeyProvider } from "../../../../../resources/gui-bridge/claude-key-id";
-import { accountListProvider, accountProviderKey } from "../../../../shared/account-provider";
+import { accountListProvider, accountProviderKey, modelListKey } from "../../../../shared/account-provider";
 import type { BackendId } from "../../../../shared/agent-backends";
 import alibabacloud from "../../../assets/provider-marks/alibabacloud.svg?raw";
 import anthropic from "../../../assets/provider-marks/anthropic.svg?raw";
@@ -180,7 +180,7 @@ const BRAND_GROUPS: readonly (readonly [MarkId, string, readonly string[]])[] = 
 	["azure", "Microsoft", ["azure"]],
 	["minimax", "MiniMax", ["minimax", "minimax-cn", "minimax-code", "minimax-code-cn"]],
 	["mistral", "Mistral AI", ["mistral"]],
-	["kimi", "Moonshot AI", ["kimi-code"]],
+	["kimi", "Moonshot AI", ["kimi-code", "kimi-code-global"]],
 	["moonshot", "Moonshot AI", ["moonshot"]],
 	["novita", "Novita AI", ["novita"]],
 	["nvidia", "NVIDIA", ["nvidia"]],
@@ -219,9 +219,11 @@ export const FALLBACK_PROVIDER_IDS: readonly string[] = [
 	"abliteration",
 	"aiand",
 	"aimlapi",
+	"arkanecloud",
 	"bifrost",
 	"charm-hyper",
 	"coralbricks",
+	"coralbricks-subscription",
 	"coreweave",
 	"factory-droid",
 	"gitlab-duo",
@@ -237,6 +239,7 @@ export const FALLBACK_PROVIDER_IDS: readonly string[] = [
 	"nanogpt",
 	"otari",
 	"parallel",
+	"refuseless",
 	"scaleway",
 	"singularityapi-dev",
 	"singularityapi-tech",
@@ -244,6 +247,7 @@ export const FALLBACK_PROVIDER_IDS: readonly string[] = [
 	"synthetic",
 	"typesafe",
 	"umans",
+	"verda",
 	"wafer-serverless",
 	"web",
 	"yolo-auto",
@@ -452,6 +456,19 @@ export interface ProviderModels<T> {
 
 export function stockModelCompany(provider: string) {
 	return accountListProvider({ kind: "omp" }, provider);
+}
+
+export const stockModelKey = (model: ModelRef) => modelListKey(model.id, stockModelCompany(model.provider));
+
+/** Keep the first catalog position, preferring an already chosen route when supplied. */
+export function uniqueStockModels<T extends ModelRef>(models: readonly T[], preferred?: (model: T) => boolean): T[] {
+	const byKey = new Map<string, T>();
+	for (const model of models) {
+		const key = stockModelKey(model);
+		const previous = byKey.get(key);
+		if (!previous || (preferred?.(model) && !preferred(previous))) byKey.set(key, model);
+	}
+	return [...byKey.values()];
 }
 
 export function stockModelHeading(id: string, fallback?: string) {

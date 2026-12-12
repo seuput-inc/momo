@@ -28,16 +28,19 @@ Object.assign(globalThis as Record<string, unknown>, {
 });
 (globalThis as Record<string, unknown>).requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
 
-it("groups stock model options by company while preserving distinct service selectors", () => {
+it("groups stock model options by company and keeps every selector on a shared model", () => {
 	const groups = modelValueGroups(
-		["openai-codex", "google-antigravity", "google", "anthropic"].map(provider => ({ provider, id: "shared" })),
+		["openai-codex", "google-antigravity", "google", "anthropic"].map(provider => ({
+			provider,
+			id: provider.startsWith("google") ? "shared" : provider,
+		})),
 		[],
 	);
 	expect(groups.map(group => group.label)).toEqual(["Anthropic", "Google", "OpenAI"]);
 	expect(groups[1].options.map(option => [option.value, option.suffix])).toEqual([
 		["google-antigravity/shared", "Antigravity"],
-		["google/shared", "Gemini"],
 	]);
+	expect(groups[1].options[0].alternates).toEqual(["google/shared"]);
 });
 
 function provider(id: string, disabled: boolean): ProviderInfo {
@@ -162,6 +165,22 @@ describe("ModelValueSelect", () => {
 			</I18nProvider>,
 		);
 		expect(html).not.toContain('role="listbox"');
+	});
+
+	it("keeps a saved alternate selector checked on its single model row", async () => {
+		const groups = modelValueGroups(
+			["google-antigravity", "google"].map(provider => ({ provider, id: "gemini-4-neon", name: "Gemini 4 Neon" })),
+			[],
+		);
+		const onCommit = vi.fn();
+		await openDropdown(
+			undefined,
+			<ModelValueSelect groups={groups} onCommit={onCommit} value="google/gemini-4-neon" clearable={false} />,
+		);
+		expect(optionRows()).toHaveLength(1);
+		expect(optionRows()[0].title).toContain("google/gemini-4-neon");
+		await act(async () => optionRows()[0].click());
+		expect(onCommit).not.toHaveBeenCalled();
 	});
 
 	it("will not offer a provider the catalog reports as disabled", async () => {

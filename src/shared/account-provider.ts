@@ -14,3 +14,8 @@ export function accountListProvider(backend: BackendId, provider?: string | null
 	if (key === "antigravity-cli") return "google";
 	return isClaudeKeyProvider(key) ? "anthropic" : key;
 }
+
+/** Only concrete model ids can name the same model across providers. */
+export function modelListKey(id: string, company: string, custom = false): string {
+	return JSON.stringify([custom || id === "default" || id === "auto" ? company : null, id]);
+}

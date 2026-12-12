@@ -3,15 +3,17 @@
  * provider tabs, deduplicated model rows, and automatic account selection.
  */
 
-import { ipcBackendDisplayName, ipcBackendKey } from "../../../shared/account-channels";
+import { ipcBackendDisplayName } from "../../../shared/account-channels";
 import {
 	type AccountModelDescriptor,
 	accountDisplayIdentity,
-	accountListProvider,
+	accountModelKey,
+	endpointOf,
+	modelTabOf,
 	type RegisteredAccount,
 } from "../../../shared/accounts";
 import type { AccountModelRef } from "../../../shared/orchestration";
-import type { UsageEntry, UsageWindowInfo } from "../../../shared/usage-overview";
+import type { UsageEntry } from "../../../shared/usage-overview";
 
 import {
 	accountProviderName,
@@ -21,17 +23,6 @@ import {
 } from "../settings/providers/provider-marks";
 
 const ompSubProvider = (model: AccountModelDescriptor) => model.subProvider ?? model.provider;
-const endpointOf = (account: RegisteredAccount) => account.customBaseUrl?.trim().replace(/\/+$/, "") || undefined;
-
-// A tab groups by company, even if the account serves another company's models.
-// A custom endpoint remains an explicit destination with its own tab.
-export function modelTabOf(account: RegisteredAccount, provider?: string | null): string {
-	const endpoint = endpointOf(account);
-	if (!endpoint) return accountListProvider(account.backend, provider);
-	const base = account.backend.kind === "omp" ? `omp:${provider}` : ipcBackendKey(account.backend);
-	return `${base}@${endpoint}`;
-}
-
 function routeLabel(account: RegisteredAccount, model: AccountModelDescriptor) {
 	const product =
 		account.backend.kind === "omp" ? stockRouteLabel(ompSubProvider(model)) : accountRouteLabel(account.backend);
@@ -103,25 +94,21 @@ export function startingSelection(
 	return first && model ? { accountId: first.id, modelId: model.id, subProvider: model.subProvider ?? null } : null;
 }
 
-export const isReady = (account: RegisteredAccount) => account.status.state === "ready";
-// Equal model IDs can use different credentials and effort ladders under the same tab.
-export const rowKeyOf = (account: RegisteredAccount, model: AccountModelDescriptor) =>
-	JSON.stringify([
-		ipcBackendKey(account.backend),
-		endpointOf(account),
-		account.kind === "omp" ? ompSubProvider(model) : null,
-		model.id,
-	]);
+interface Route {
+	account: RegisteredAccount;
+	model: AccountModelDescriptor;
+	label: string;
+	subProvider?: string;
+}
 
 export interface PickerRow {
 	key: string;
 	tab: string;
-	label: string;
-	subProvider?: string;
 	model: AccountModelDescriptor;
-	accounts: RegisteredAccount[];
+	routes: Route[];
 }
 
+/** Tabs and search filter the visible models, never the routes available for a match. */
 export function pickerRows(
 	accounts: readonly RegisteredAccount[],
 	tabs: readonly PickerTab[],
@@ -129,78 +116,97 @@ export function pickerRows(
 	t?: Parameters<typeof accountDisplayIdentity>[2],
 ): PickerRow[] {
 	const q = query.trim().toLowerCase();
-	const byKey = new Map<string, PickerRow>();
-	for (const tab of tabs) {
-		for (const account of accounts) {
-			if (!tab.accounts.includes(account)) continue;
-			const haystack = `${tab.label} ${accountDisplayIdentity(account, accounts, t)} ${ipcBackendDisplayName(account.backend)}`;
-			for (const model of account.cachedModels) {
-				if (modelTabOf(account, ompSubProvider(model)) !== tab.id) continue;
-				const label = routeLabel(account, model);
-				const subProvider = account.kind === "omp" ? ompSubProvider(model) : undefined;
-				if (q) {
-					// Preserve searches for the previous tab names, including “Gemini API” and “OMP · ChatGPT”.
-					const aliases = subProvider
-						? [`OMP · ${tab.label}`, `OMP · ${subProvider === "openai-codex" ? "ChatGPT" : label}`]
-						: [label.replace(" · ", " ")];
-					if (
-						![haystack, label, model.id, model.name, model.provider, model.subProvider, ...aliases].some(value =>
-							value?.toLowerCase().includes(q),
-						)
-					)
-						continue;
-				}
-				const key = rowKeyOf(account, model);
-				const row = byKey.get(key);
-				if (row) {
-					if (!row.accounts.includes(account)) row.accounts.push(account);
-				} else {
-					byKey.set(key, { key, tab: tab.id, label, subProvider, model, accounts: [account] });
-				}
+	const routes = new Map<string, Route[]>();
+	const byTab = new Map(tabs.map(tab => [tab.id, new Map<string, PickerRow>()]));
+	const labels = new Map(tabs.map(tab => [tab.id, tab.label]));
+	for (const account of accounts) {
+		const identity = q ? accountDisplayIdentity(account, accounts, t) : "";
+		for (const model of account.cachedModels) {
+			const key = accountModelKey(account, model);
+			const candidates = routes.get(key) ?? [];
+			const label = routeLabel(account, model);
+			const subProvider = account.kind === "omp" ? ompSubProvider(model) : undefined;
+			candidates.push({ account, model, label, subProvider });
+			routes.set(key, candidates);
+			const tab = modelTabOf(account, ompSubProvider(model));
+			const visible = byTab.get(tab);
+			if (!visible || visible.has(key)) continue;
+			if (q) {
+				const company = labels.get(tab);
+				const aliases = subProvider
+					? [`OMP · ${company}`, `OMP · ${subProvider === "openai-codex" ? "ChatGPT" : label}`]
+					: [label.replace(" · ", " ")];
+				if (
+					![
+						company,
+						identity,
+						ipcBackendDisplayName(account.backend),
+						label,
+						model.id,
+						model.name,
+						model.provider,
+						model.subProvider,
+						...aliases,
+					].some(value => value?.toLowerCase().includes(q))
+				)
+					continue;
 			}
+			visible.set(key, { key, tab, model, routes: candidates });
 		}
 	}
-	return [...byKey.values()];
+	const rows = new Map<string, PickerRow>();
+	for (const visible of byTab.values()) {
+		for (const [key, row] of visible) if (!rows.has(key)) rows.set(key, row);
+	}
+	return [...rows.values()];
 }
 
-const accountWide = (w: UsageWindowInfo) => w.kind !== "model";
-const windowSpent = (w: UsageWindowInfo) => w.status === "exhausted" || (w.used ?? 0) >= 1;
-const spent = (entry: UsageEntry | undefined, now: number) =>
-	Boolean(
-		entry &&
-			(entry.state.state === "auth_expired" ||
-				(entry.cooldownUntilMs ?? 0) > now ||
-				entry.windows.some(w => accountWide(w) && windowSpent(w))),
-	);
-const accountPeak = (entry: UsageEntry | undefined) => {
-	const used = entry?.windows.filter(accountWide).flatMap(w => (w.used === undefined ? [] : [w.used]));
-	return used?.length ? Math.max(...used) : undefined;
-};
-
-export function autoAccount(
-	candidates: readonly RegisteredAccount[],
-	currentAccountId: string | undefined,
+// The picker has the host's usage snapshot. The core rechecks the live limits when the turn starts.
+function routeRank(
+	{ account, model, subProvider }: Route,
+	current: AccountModelRef | null | undefined,
 	entries: readonly UsageEntry[] | undefined,
 	now: number,
-	subProvider?: string,
-): RegisteredAccount | undefined {
-	const usage = (a: RegisteredAccount) => {
-		const own =
-			entries?.filter(e => e.accountId === a.id && (subProvider === undefined || e.provider === subProvider)) ?? [];
-		return own.find(e => e.active) ?? own[0];
-	};
-	const current = candidates.find(a => a.id === currentAccountId);
-	if (current && isReady(current) && !spent(usage(current), now)) return current;
-	return candidates
-		.map((account, index) => ({
-			account,
-			index,
-			rank: [
-				isReady(account) ? 0 : 1,
-				spent(usage(account), now) ? 1 : 0,
-				accountPeak(usage(account)) ?? Number.POSITIVE_INFINITY,
-			],
-		}))
-		.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.rank[2] - b.rank[2] || a.index - b.index)[0]
-		?.account;
+) {
+	const own = entries?.filter(
+		e => e.accountId === account.id && (subProvider === undefined || e.provider === subProvider),
+	);
+	const entry = own?.find(e => e.active) ?? own?.[0];
+	let windows = entry?.windows.filter(w => w.kind !== "model") ?? [];
+	// Match usage/rotation.rs relevant_windows: Antigravity has two independent pools.
+	if (account.backend.kind === "provider_cli" && account.backend.provider === "antigravity") {
+		const gemini = /gemini/i.test(model.id);
+		if (gemini || /claude|gpt|sonnet|opus|haiku|fable|codex|^o[134]/i.test(model.id)) {
+			const scoped = windows.filter(w => !w.group || /gemini/i.test(w.group) === gemini);
+			if (scoped.length) windows = scoped;
+		}
+	}
+	const spent =
+		entry?.state.state === "auth_expired" ||
+		(entry?.cooldownUntilMs ?? 0) > now ||
+		windows.some(
+			w => (w.status === "exhausted" || (w.used ?? 0) >= 1) && (w.resetsAtMs == null || w.resetsAtMs > now),
+		);
+	const used = windows.flatMap(w => (w.used === undefined ? [] : [w.used]));
+	const held = current?.accountId === account.id && (current.subProvider ?? null) === (subProvider ?? null);
+	return [
+		account.status.state === "ready" ? 0 : 1,
+		spent ? 2 : entry?.state.state === "refresh_failed" ? 1 : 0,
+		held ? 0 : 1,
+		used.length ? Math.max(...used) : Number.POSITIVE_INFINITY,
+	];
+}
+
+export function autoRoute(
+	row: PickerRow,
+	current: AccountModelRef | null | undefined,
+	entries: readonly UsageEntry[] | undefined,
+	now: number,
+): Route {
+	if (row.routes.length === 1) return row.routes[0];
+	return row.routes
+		.map(route => ({ route, rank: routeRank(route, current, entries, now) }))
+		.sort(
+			(a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.rank[2] - b.rank[2] || a.rank[3] - b.rank[3],
+		)[0].route;
 }
