@@ -30,7 +30,7 @@ allow-list beside the marker.
 | One of 2–5 short values, applied at once (thinking level, approval, rotation) | `SegmentedChoice` (a radio group; `fit`, `selectOnArrow`, `id`) | `Tabs` (they switch views), hand-made `role="radio"` buttons |
 | One of a few options that each need a line of explanation or a picture (an MCP server's transport, its scope, a theme set) | `ChoiceCards` (a radio group of cards with a hint; one tab stop, arrows pick; a card's `preview` makes it a picture to pick, `tooltip` says more) | hand-made `role="radio"` cards |
 | A numbered list a person answers by pointing or a number key (the agent's question, an approval) | `ChoiceList` (`mode` `action`, `single` radio group or `multi` checkboxes, `selected`, a row's `aside`, `description`, `tone="danger"`; ↑/↓ move, the surface around it maps 1–9; on a touch screen the numbers are not drawn, a choosing row's box shows ✓ while checked) | numbered buttons of your own |
-| One value from ≤ ~15 fixed options | `Select` (native popup) | a custom dropdown |
+| One value from ≤ ~15 fixed options | `Select` (native popup, or a portaled `Popover` for a short list inside a phone sheet) | a custom dropdown |
 | A number along a range, applied as it moves (a volume, a size, a count) | `Slider` (native range: `label` required and drawn above with the value beside it in the app's language; `min` 0 by default, `max`, `step`, `onChange` gets a number) | a raw `<input type="range">`, a number field for a bounded value |
 | A long, searchable or rich list (models, sessions, branches) | a picker: `Modal size="picker" placement="top"` | `Select` |
 | Text entry | `Input`, `TextArea` (auto-grow), `SearchField`; long documents `TextEditor` | a raw `<input>` |

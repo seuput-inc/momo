@@ -2,14 +2,16 @@ import { parseHTML } from "linkedom";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PHONE_QUERY } from "../../hooks/shell-queries";
+import { PHONE_QUERY, TOUCH_QUERY } from "../../hooks/shell-queries";
 import { resetShellModeForTests } from "../../hooks/use-shell-mode";
+import { backLayerDepth } from "../../lib/back-layer";
 import { I18nProvider } from "../../lib/i18n";
 import { motionMs } from "../../lib/motion";
 import { ModelValueSelect } from "../settings/ModelValueSelect";
 import { ContextMenu } from "./ContextMenu";
 import { Modal } from "./Modal";
 import { Popover } from "./Popover";
+import { Select } from "./Select";
 import { Sheet } from "./Sheet";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -31,6 +33,7 @@ afterEach(async () => {
 	root = undefined;
 	document.body.innerHTML = "";
 	delete document.documentElement.dataset.platform;
+	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	resetShellModeForTests();
 	vi.useRealTimers();
@@ -42,6 +45,88 @@ function expectChildPortal(root: HTMLElement | null | undefined, depth = 1) {
 }
 
 describe("nested overlay layers", () => {
+	it.each(["Escape", "back", "short viewport", "choice"])(
+		"a short phone select closes before its sheet via %s",
+		async path => {
+			vi.useFakeTimers();
+			document.documentElement.dataset.platform = "web";
+			vi.stubGlobal("history", { pushState: () => {}, back: () => {} });
+			vi.stubGlobal("matchMedia", (query: string) => ({
+				matches: query === PHONE_QUERY || query === TOUCH_QUERY,
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			}));
+			vi.stubGlobal("innerWidth", 390);
+			vi.stubGlobal("innerHeight", 844);
+			let focused: HTMLElement | null = null;
+			vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement) {
+				focused = this;
+			});
+			Object.defineProperty(document, "activeElement", { configurable: true, get: () => focused });
+			// linkedom has no layout. Give the two rows and the panel padding a real footprint.
+			Object.defineProperties(HTMLElement.prototype, {
+				offsetHeight: { configurable: true, value: 90 },
+				offsetWidth: { configurable: true, value: 240 },
+			});
+			const cancel = vi.fn();
+			const changes: string[] = [];
+			const host = document.createElement("div");
+			document.body.append(host);
+			root = createRoot(host);
+			try {
+				await act(async () =>
+					root?.render(
+						<I18nProvider>
+							<Popover ariaLabel="Run" anchorRef={{ current: host }} open onClose={cancel}>
+								<Select
+									aria-label="Effort"
+									defaultValue="low"
+									onChange={event => changes.push(event.currentTarget.value)}
+									options={[
+										{ label: "Low", value: "low" },
+										{ label: "High", value: "high" },
+									]}
+								/>
+							</Popover>
+						</I18nProvider>,
+					),
+				);
+				const trigger = document.querySelector("select")!;
+				const short = path === "short viewport";
+				const top = short ? 103 : 630;
+				Object.defineProperty(trigger, "getBoundingClientRect", {
+					value: () => ({ left: 0, right: 4, top, bottom: top + 36 }),
+				});
+				await act(async () => trigger.click());
+				const child = document.querySelector<HTMLElement>("[role=dialog][aria-label=Effort]")!;
+				expectChildPortal(child.parentElement);
+				expect(child.querySelectorAll("[role=radio]")).toHaveLength(2);
+				expect(child.hasAttribute("data-phone-dropdown")).toBe(!short);
+				if (!short) {
+					expect(child.style.left).toBe("8px");
+					expect(child.style.top).toBe("534px");
+				} else expect(child.querySelector("[data-sheet-handle]")).not.toBeNull();
+				expect(backLayerDepth()).toBe(2);
+				if (path === "choice") {
+					// linkedom supplies only a getter for select.value.
+					Object.defineProperty(trigger, "value", { writable: true, value: trigger.value });
+					await act(async () => child.querySelector<HTMLButtonElement>('[data-choice="high"]')!.click());
+				} else if (path === "back") await act(async () => window.dispatchEvent(new Event("popstate")));
+				else await pressEscape();
+				expect(changes).toEqual(path === "choice" ? ["high"] : []);
+				expect(backLayerDepth()).toBe(1);
+				expect(cancel).not.toHaveBeenCalled();
+				expect(focused).toBe(trigger);
+				await pressEscape();
+				expect(cancel).toHaveBeenCalledTimes(1);
+			} finally {
+				Reflect.deleteProperty(document, "activeElement");
+				Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+				Reflect.deleteProperty(HTMLElement.prototype, "offsetWidth");
+			}
+		},
+	);
+
 	it.each(["phone", "desktop"])("places the model picker above its Run popover on %s", async mode => {
 		vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => callback(0));
 		document.documentElement.dataset.platform = "web";

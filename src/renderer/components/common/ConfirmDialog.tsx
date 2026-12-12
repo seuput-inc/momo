@@ -5,6 +5,7 @@
  * quiet `ghost` every dialog footer uses; the danger button is the one filled action.
  */
 
+import { Trash2 } from "lucide-react";
 import type { MouseEventHandler, ReactNode } from "react";
 import { useT } from "../../lib/i18n";
 import { Button } from "./Button";
@@ -38,16 +39,28 @@ export function ConfirmDialog({
 		<Modal
 			footer={
 				<>
-					<Button autoFocus disabled={!onCancel} onClick={onCancel ?? undefined} variant="ghost">
+					<Button
+						data-dialog-autofocus={onCancel ? "always" : undefined}
+						disabled={!onCancel}
+						onClick={onCancel ?? undefined}
+						variant="ghost"
+					>
 						{cancelLabel ?? t("common.cancel")}
 					</Button>
-					<Button disabled={busy || !onConfirm} loading={busy} onClick={onConfirm} variant="danger">
+					<Button
+						icon={confirmLabel ? undefined : <Trash2 aria-hidden />}
+						disabled={busy || !onConfirm}
+						loading={busy}
+						onClick={onConfirm}
+						variant="danger"
+					>
 						{confirmLabel ?? t("common.delete")}
 					</Button>
 				</>
 			}
 			onClose={onCancel}
 			open={open}
+			panelClassName="shadow-(--sc-shadow-md)!"
 			size="sm"
 			title={title}
 		>

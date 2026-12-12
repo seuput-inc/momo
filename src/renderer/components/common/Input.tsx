@@ -26,6 +26,7 @@ import {
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { Kbd } from "./Kbd";
+import { Spinner } from "./Spinner";
 
 export type FieldSize = "sm" | "md" | "lg";
 
@@ -310,8 +311,14 @@ export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(functi
 					}
 				: {})}
 			aria-label={label}
-			className={cx("[&::-webkit-search-cancel-button]:appearance-none", className)}
-			leadingIcon={leadingIcon}
+			className={cx("tabular-nums [&::-webkit-search-cancel-button]:appearance-none", className)}
+			leadingIcon={
+				rest["aria-busy"] === true || rest["aria-busy"] === "true" ? (
+					<Spinner className="inline-flex size-(--sc-icon-sm) items-center justify-center" size="sm" />
+				) : (
+					leadingIcon
+				)
+			}
 			onChange={event => onValueChange(event.target.value)}
 			onKeyDown={event => {
 				onKeyDown?.(event);
@@ -326,7 +333,8 @@ export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(functi
 				value !== "" ? (
 					<button
 						aria-label={t("common.clear")}
-						className="inline-flex size-(--sc-hit-min) items-center justify-center rounded-(--sc-radius-sm) text-(--sc-text-subtle) hover:bg-(--sc-hover) hover:text-(--sc-text)"
+						disabled={rest.disabled}
+						className="inline-flex size-(--sc-button-sm) items-center justify-center rounded-(--sc-radius-sm) text-(--sc-text-muted) enabled:hover:bg-(--sc-hover) enabled:hover:text-(--sc-text) disabled:opacity-50"
 						onClick={() => onValueChange("")}
 						tabIndex={-1}
 						type="button"

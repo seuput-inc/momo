@@ -373,7 +373,7 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 								sheet={sheet}
 								view={view}
 								hasReading={hasReading}
-								tone={tone}
+								ring={capacityKnown && <ContextRing detail percent={percent} tone={tone} />}
 								compactAt={compactAt}
 								report={currentReport ?? undefined}
 								measured={breakdown?.anchored ?? contextUsage?.anchored ?? false}
@@ -404,18 +404,30 @@ const RING_TONE: Record<ContextTone, string> = {
  * and colour ease to a new value once (`.omp-context-ring` in components.css); nothing loops, and reduced
  * motion or software compositing jumps.
  */
-function ContextRing({ percent, tone }: { percent: number | null; tone: ContextTone }) {
-	const radius = 7;
+function ContextRing({ percent, tone, detail }: { percent: number | null; tone: ContextTone; detail?: boolean }) {
+	const radius = detail ? 7.375 : 7;
 	const circumference = 2 * Math.PI * radius;
 	const filled = percent === null ? 0 : (Math.min(100, Math.max(0, percent)) / 100) * circumference;
 	return (
 		<svg
 			aria-hidden
-			className={cx("omp-context-ring size-(--sc-icon-md) shrink-0 -rotate-90", RING_TONE[tone])}
+			className={cx(
+				"omp-context-ring shrink-0 -rotate-90",
+				detail ? "absolute inset-0 size-full" : "size-(--sc-icon-md)",
+				detail && tone === "ok" ? "text-(--sc-accent)" : RING_TONE[tone],
+			)}
 			viewBox="0 0 16 16"
 		>
 			{/* Orca's track: the arc's own colour at a quarter, so it reads as a gauge in every tone. */}
-			<circle cx="8" cy="8" fill="none" r={radius} stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
+			<circle
+				cx="8"
+				cy="8"
+				fill="none"
+				r={radius}
+				stroke="currentColor"
+				strokeOpacity="0.25"
+				strokeWidth={detail ? 1.25 : 2}
+			/>
 			<circle
 				cx="8"
 				cy="8"
@@ -425,7 +437,7 @@ function ContextRing({ percent, tone }: { percent: number | null; tone: ContextT
 				stroke="currentColor"
 				strokeDasharray={`${filled} ${circumference}`}
 				strokeLinecap={filled > 0 ? "round" : "butt"}
-				strokeWidth="2"
+				strokeWidth={detail ? 1.25 : 2}
 			/>
 		</svg>
 	);

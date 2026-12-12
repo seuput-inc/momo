@@ -145,7 +145,7 @@ function Frame({
 				<span
 					className={cx(
 						"shrink-0 text-sc-2xs tabular-nums text-(--sc-text-muted)",
-						textFixed && "min-w-[4ch] text-right",
+						textFixed && "min-w-[5ch] text-right",
 					)}
 				>
 					{text}
@@ -245,7 +245,7 @@ export function ProgressBar(props: ProgressBarProps | SegmentedProgressBarProps)
 					// scaleX from the left edge, not `width`: the fill's size change is a compositor transform, not a layout.
 					<div
 						className={cx(
-							"h-full origin-left",
+							"h-full origin-left rounded-full",
 							animate && "transition-transform duration-(--sc-duration-med) ease-(--sc-ease-standard)",
 						)}
 						style={{ transform: `scaleX(${clamped})`, backgroundColor: fill }}
