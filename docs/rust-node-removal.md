@@ -1055,6 +1055,21 @@ The native desktop registers the page channels and frame tables at pool open. Th
 
 On a hosted launch the pool still notifies the failover, agent-control and bot-thread observers. Mirror-only GUI operations such as the desktop slot, sign-in, Autopilot coordination, session moves and hosted views still use pool collaborators. Those collaborators cannot submit a local page turn. Internal main callers keep their numbered sidecar commands. Boot, account switching and the other host services have their own cutovers.
 
+### Stage 2 B3-69 · Page tabs and session lifecycle (#480)
+
+The tab and session command ports have been removed from both registries. Inspector builds can bind `tabs.restartOverride` only when `MOMO_TEST_NODE_INSPECT=1`. A production restart follows the pool.
+
+| Request | Owner |
+| --- | --- |
+| Open a tab or join a session | Core resolves the live catalog alias, saved native handle or stock folder. The pool rechecks ownership after probes and reserves the entry before starting its lane. Bot grants come from the profile's runtime. A restored bot label carries no grant. |
+| Switch account or backend | The pool serializes the selection on the entry and checks its viewer and turn state. It reads any history that must follow the tab before committing the replacement. Shell-owned lanes publish their status and session identity directly. |
+| Read sessions | Agentctl uses the numbered session-list publication, stock worker and owner catalog. A window and a paired viewer can read the same edition. The hosted adapter publishes device-owned lane facts. |
+| Read live summaries | Local windows read the pool roster. Each remote link keeps the summaries for its current version, applies matching changes in insertion order and clears the copy on disconnect. A page read never waits for a round trip. |
+| Stop, rename, delete or hand off | Agentctl coordinates the owner, peer, stock worker and tombstone store. An open checks pending mutations as well as completed deletions. Process exit and transfer settlement precede destructive cleanup. |
+| Focus or open a window | The shell focuses an existing owner or starts the existing window creation transaction with the resolved session, folder, kind and device. Board windows carry the board page. |
+
+The hosted desktop still mirrors its window, sidecar and device-view handles on the pool hub. It supplies profile facts through `sessions.configure`, publishes changes and receives invalidations. Agent tools, recovery reconciliation and Autopilot can still call the TypeScript helpers they own. The shell-owned desktop uses the same pool without those mirrors.
+
 ### Stage 2 B3-70 · System notifications, desktop lifecycle and resources (#481)
 
 The two remaining process bindings, `procs.systemIpcPort` and `procs.resourcesIpcPort`, have no client or registration. B3-66 already retired `prefs.ipcPort`, `models.ipcPort` and `stats.runnerFacts`. The optional inspector override for preferences and notifications is available only with `MOMO_TEST_NODE_INSPECT=1`.

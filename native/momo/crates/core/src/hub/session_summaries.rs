@@ -23,6 +23,39 @@ thread_local! {
     static STATES: RefCell<HashMap<u64, Builder>> = RefCell::default();
 }
 
+/// Keep the roster and the version of its deltas together.
+pub(super) fn current(fallback: Option<Value>) -> Value {
+    let held = STATES.with_borrow(|states| {
+        states
+            .iter()
+            .max_by_key(|(id, _)| **id)
+            .and_then(|(_, builder)| builder.state.copy.as_ref().map(|copy| json!(copy)))
+    });
+    if let Some(held) = held {
+        return held;
+    }
+    // A desktop opened without the mirror still uses the same ranking, path
+    // order and duplicate suppression as the live roster builder.
+    let Some(Value::Array(rows)) = fallback else {
+        return Value::Null;
+    };
+    let sources = rows
+        .into_iter()
+        .filter_map(|row| {
+            let Value::Object(facts) = row else {
+                return None;
+            };
+            Some(Source {
+                source: None,
+                facts: Some(facts),
+            })
+        })
+        .collect();
+    let sessions = Checkpoint::default().sessions(sources);
+    let digest = crate::sha256_hex(json!(sessions).to_string().as_bytes());
+    json!({"version":format!("{}.1",&digest[..16]),"sessions":sessions})
+}
+
 struct Builder {
     out: Out,
     epoch: String,
@@ -431,6 +464,22 @@ fn call(id: u64, method: &str, args: &RawValue) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unmirrored_desktop_uses_the_same_path_ranking_as_the_roster() {
+        let facts = json!([
+            {"sessionPath":"b","status":"running","tabId":"t2"},
+            {"sessionPath":"a","status":"ready","tabId":"t1"},
+            {"sessionPath":"b","ask":"input","tabId":"t3"}
+        ]);
+        let snapshot = current(Some(facts.clone()));
+        assert_eq!(snapshot, current(Some(facts)));
+        let rows = snapshot["sessions"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["tabId"], "t1");
+        assert_eq!(rows[1]["tabId"], "t3");
+        assert_eq!(rows[1]["agents"], json!([]));
+    }
 
     fn feed(state: &mut Checkpoint, serial: u64, mut event: Value) {
         event["source"] = json!(1);

@@ -582,21 +582,29 @@ pub async fn apply_tab_selection(
         return refused("modelId must not be empty");
     }
 
-    let has_lane = crate::hooks::has_live_lane(&req.tab_id);
-    let port_connected = crate::hooks::tabs_connected();
-
-    if !has_lane && !(ctx.is_some() && port_connected) {
+    // Page selection and direct lane commands have different identities. Only the
+    // window pool can authorize a page and pin its entry across an asynchronous switch.
+    if let Some(ctx) = ctx {
+        let payload = match serde_json::to_value(&req) {
+            Ok(payload) => payload,
+            Err(error) => return refused(error.to_string()),
+        };
+        return match crate::hooks::select_in_pool(ctx, payload).await {
+            Ok(Some(value)) => {
+                serde_json::from_value(value).unwrap_or_else(|_| refused("selection rejected"))
+            }
+            // A live lane without a window pool cannot authorize a page.
+            Ok(None) if crate::hooks::has_live_lane(&req.tab_id) => refused("tabs_disconnected"),
+            Ok(None) => refused("tab_not_found"),
+            Err(error) => refused(error.message),
+        };
+    }
+    if !crate::hooks::has_live_lane(&req.tab_id) {
         return refused("tab_not_found");
     }
 
-    // IPC callers (renderer/web windows) MUST be validated through the connected tabs port
-    // (window ownership + pool busy check) BEFORE mutating any live sidecar lane.
-    if ctx.is_some() && !port_connected {
-        return refused("tabs_disconnected");
-    }
-
     // Check busy state BEFORE resolving accounts or performing any no-op short-circuit.
-    if has_lane && crate::hooks::is_lane_busy(&req.tab_id).await {
+    if crate::hooks::is_lane_busy(&req.tab_id).await {
         return refused("busy");
     }
 
@@ -607,82 +615,26 @@ pub async fn apply_tab_selection(
         }
     };
 
-    let mut applied = false;
-
-    // Order matters: when an IPC caller invokes `tabs:set-selection`, ALWAYS verify window
-    // ownership & pool busy state via `forward_set_selection` BEFORE mutating the live sidecar
-    // lane, and propagate ANY `false` or downstream error faithfully.
-    if let Some(ipc_ctx) = ctx {
-        let payload = json!({
-            "tabId": req.tab_id,
-            "accountId": resolved.account_id,
-            "backend": resolved.backend,
-            "modelId": req.model_id,
-            "subProvider": req.sub_provider,
-            "isolatedEnv": resolved.isolated_env,
-        });
-        match crate::hooks::forward_set_selection(ipc_ctx, payload).await {
-            Ok(Some(Value::Bool(true))) => {
-                applied = true;
-            }
-            Ok(Some(Value::Bool(false))) => {
-                return refused("selection rejected");
-            }
-            Ok(Some(val)) if val.get("ok").and_then(Value::as_bool) == Some(true) => {
-                applied = true;
-            }
-            Ok(Some(val)) if val.get("ok").and_then(Value::as_bool) == Some(false) => {
-                let err = val
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("selection rejected")
-                    .to_owned();
-                return refused(err);
-            }
-            Ok(None) => {
-                return refused("tab_not_found");
-            }
-            Ok(Some(_)) => {
-                return refused("selection rejected");
-            }
-            Err(fault) if fault.code == "busy" => {
-                return refused("busy");
-            }
-            Err(fault) if fault.code == "tab_not_found" => {
-                return refused("tab_not_found");
-            }
-            Err(fault) => {
-                return refused(fault.message);
-            }
+    match crate::hooks::set_tab_selection(
+        &req.tab_id,
+        crate::hooks::Selection {
+            account_id: resolved.account_id.clone(),
+            backend: resolved.backend,
+            model_id: req.model_id.clone(),
+            sub_provider: req.sub_provider.clone(),
+            isolated_env: resolved.isolated_env.clone(),
+            custom_base_url: resolved.custom_base_url.clone(),
+        },
+    )
+    .await
+    {
+        Ok(()) => (),
+        Err(fault) if fault.code == "busy" => {
+            return refused("busy");
         }
-    }
-
-    if has_lane {
-        match crate::hooks::set_tab_selection(
-            &req.tab_id,
-            crate::hooks::Selection {
-                account_id: resolved.account_id.clone(),
-                backend: resolved.backend,
-                model_id: req.model_id.clone(),
-                sub_provider: req.sub_provider.clone(),
-                isolated_env: resolved.isolated_env.clone(),
-                custom_base_url: resolved.custom_base_url.clone(),
-            },
-        )
-        .await
-        {
-            Ok(()) => applied = true,
-            Err(fault) if fault.code == "busy" => {
-                return refused("busy");
-            }
-            Err(fault) => {
-                return refused(fault.message);
-            }
+        Err(fault) => {
+            return refused(fault.message);
         }
-    }
-
-    if !applied {
-        return refused("tab_not_found");
     }
 
     SetTabSelectionResponse {

@@ -792,7 +792,7 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 	});
 });
 
-describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () => {
+describe("applyTabAccountSelection (main-side account changes)", () => {
 	it("enforces tab_not_found and busy guards before mutating, and handles Direct API and OMP selections", async () => {
 		const applyCalls: Array<Record<string, unknown>> = [];
 		const switchCalls: Array<unknown> = [];

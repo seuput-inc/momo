@@ -97,7 +97,8 @@ fn valid_path(path: &str) -> bool {
 // Accepted paths are absolute and contain no parent traversal. Compare to main's normalized
 // tombstones without reading the filesystem during an effect check.
 fn deleted_path(state: &HostState, path: &str) -> bool {
-    state.deleted_at_path(path, None).is_some()
+    crate::sessions::deleted::has(path, None)
+        || state.deleted_at_path(path, None).is_some()
         || state.deleted.by_path.iter().any(|tombstone| {
             tombstone.device.is_none() && Path::new(&tombstone.path) == Path::new(path)
         })
@@ -190,6 +191,18 @@ struct Launch {
     bot_id: String,
     // Require an explicit null for a new chat; a malformed or missing path never requests one.
     session_path: Value,
+}
+
+pub fn bot_chat_launch(
+    port: u64,
+    bot_id: String,
+    session_path: Option<String>,
+) -> Result<Value, Fault> {
+    launch(Launch {
+        port,
+        bot_id,
+        session_path: json!(session_path),
+    })
 }
 
 fn launch(params: Launch) -> Result<Value, Fault> {

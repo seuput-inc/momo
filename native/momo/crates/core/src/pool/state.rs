@@ -103,6 +103,8 @@ pub(super) struct Entry {
     pub sub_provider: Option<String>,
     /// Backend-neutral resume handle persisted across hibernation and restarts.
     pub resume_handle: Option<ResumeHandle>,
+    /// Page selections wait in order on this entry, even across a replacement lane.
+    pub selection_queue: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// True while a backend/account switch reservation is in flight for this tab (serializes concurrent switches).
     pub switching_backend: bool,
     /// Monotonic generation incremented on every backend/account switch reservation to fence late rollbacks.
@@ -147,6 +149,9 @@ pub(super) struct Entry {
     /// The bot chat the tab belongs to (main's `botChat.botChatId`, or the one its layout restored): the pages read it
     /// on the tab's status and list rows.
     pub bot_chat_id: Option<String>,
+    /// Only a runtime-issued launch carries this selector. Layout labels do not.
+    pub bot_chat_port: Option<u64>,
+    pub catalog_identity: crate::sessions::ipc::Identity,
     /// What the tab's pushes need between frames (`page.rs`).
     pub page: super::page::PageStream,
 }
@@ -201,6 +206,7 @@ impl Entry {
             model_id: None,
             sub_provider: None,
             resume_handle: None,
+            selection_queue: Default::default(),
             switching_backend: false,
             switch_gen: 0,
             switch_target: None,
@@ -231,6 +237,8 @@ impl Entry {
             seen_at: None,
             settled_at: 0,
             bot_chat_id: None,
+            bot_chat_port: None,
+            catalog_identity: Default::default(),
             page: super::page::PageStream::default(),
         }
     }
@@ -592,8 +600,7 @@ impl Pool {
     /// streaming turn, and a turn preparing its prompt can have no process event yet.
     pub(super) fn selection_busy(&self, entry: &Entry) -> bool {
         !entry.hosted_view
-            && (entry.busy()
-                || entry.tracking.run.running
+            && (entry.reject_close_busy()
                 || self
                     .request_owners
                     .values()

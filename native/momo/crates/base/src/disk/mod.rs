@@ -30,6 +30,7 @@ pub mod rules;
 mod run_state;
 mod saved;
 mod saved_records;
+pub use saved_records::saved_folder;
 pub mod saves;
 mod scratch;
 pub use scratch::owners::KIND as SCRATCH_OWNERS;

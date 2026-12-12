@@ -102,7 +102,7 @@ async function waitSessionExited(
 
 /** A transient refusal for opens; unlike a tombstone, a failed delete releases it. */
 export function sessionDeleteInProgress(sessionPath: string, device?: string): boolean {
-	return deleting.has(deleteLockKey(sessionPath, device));
+	return deleting.has(deleteLockKey(sessionPath, device)) || deletedSessions().mutating(sessionPath, device);
 }
 
 /**

@@ -53,7 +53,7 @@ pub trait ToolHost: Send + Sync {
 }
 
 /// Asks the page's tabs to take a selection, answering what they said.
-pub type ForwardSelection =
+pub type PoolSelection =
     fn(ctx: IpcContext, payload: Value) -> Boxed<'static, Result<Option<Value>, Fault>>;
 
 /// A tool host and the tab it serves.
@@ -99,10 +99,8 @@ pub struct Hooks {
     /// Hands tab `tab`'s lane a new selection (`sidecar::set_tab_selection`).
     pub set_tab_selection:
         for<'a> fn(tab: &'a str, selection: Selection) -> Boxed<'a, Result<(), Fault>>,
-    /// Whether the page's tabs port is connected (`ipc::tabs::is_connected`).
-    pub tabs_connected: fn() -> bool,
-    /// Asks the page's tabs to take a selection (`ipc::tabs::forward_set_selection`).
-    pub forward_set_selection: ForwardSelection,
+    /// Asks the page's tabs to take a selection (`ipc::tabs::select_in_pool`).
+    pub select_in_pool: PoolSelection,
     /// Opens a session file once it is checked to be one (`sessions::open_checked`).
     pub open_session: fn(real: &Path) -> Option<std::fs::File>,
     /// Whether the session at `path` was deleted on this computer (`sessions::deleted::has`).
@@ -186,18 +184,10 @@ pub async fn set_tab_selection(tab: &str, selection: Selection) -> Result<(), Fa
     }
 }
 
-/// [`Hooks::tabs_connected`]; not without hooks.
-pub fn tabs_connected() -> bool {
-    hooks().is_some_and(|hooks| (hooks.tabs_connected)())
-}
-
-/// [`Hooks::forward_set_selection`]; no tab takes it without hooks.
-pub async fn forward_set_selection(
-    ctx: IpcContext,
-    payload: Value,
-) -> Result<Option<Value>, Fault> {
+/// [`Hooks::select_in_pool`]; no tab takes it without hooks.
+pub async fn select_in_pool(ctx: IpcContext, payload: Value) -> Result<Option<Value>, Fault> {
     match hooks() {
-        Some(hooks) => (hooks.forward_set_selection)(ctx, payload).await,
+        Some(hooks) => (hooks.select_in_pool)(ctx, payload).await,
         None => Ok(None),
     }
 }

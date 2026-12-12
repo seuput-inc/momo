@@ -1779,6 +1779,38 @@ pub fn native_lane(
 }
 
 impl AgentControl {
+    /// Recovered display-only relationships for local, visible session holders.
+    pub(crate) fn restored_sidebar_families(&self) -> Vec<(String, Option<String>)> {
+        let state = self.host.state();
+        let calls = self.calls();
+        let openers = calls
+            .as_deref()
+            .map(CallJournal::local_tab_openers)
+            .unwrap_or_default();
+        state
+            .tabs
+            .iter()
+            .filter(|tab| tab.device.is_none() && !tab.viewing && !tab.hidden)
+            .filter_map(|tab| {
+                let path = tab.session_path.as_deref()?;
+                let parent = if tab.opened_by_session.is_none()
+                    && !tab.session_moved
+                    && state.parent_of(&tab.tab_id).is_none()
+                {
+                    super::journal::call_journal::recorded_opener(
+                        &openers,
+                        std::iter::once(tab.tab_id.as_str())
+                            .chain(tab.former_ids.iter().map(String::as_str)),
+                    )
+                    .filter(|parent| *parent != path)
+                } else {
+                    None
+                };
+                Some((path.to_owned(), parent.map(str::to_owned)))
+            })
+            .collect()
+    }
+
     pub fn native_worker(&self, tab: &ControlTab) -> bool {
         let assignment = self
             .items()
@@ -1840,6 +1872,55 @@ pub(crate) fn for_items_file(file: &std::path::Path) -> Option<AgentControl> {
     controls
         .into_iter()
         .find(|control| control.items().stored_at(file))
+}
+
+/// The shell-owned desktop has no main process to open this profile's bot registry.
+/// Keep its selector tied to the lifetime of the same desktop connection as its
+/// stock worker. All bot-home reads and creates use Host's in-process services.
+pub(crate) fn desktop_bot_service(
+    events: &crate::server::Events,
+    profile: &std::path::Path,
+    root: PathBuf,
+) -> Result<u64, Fault> {
+    let items = profile.join("items.json");
+    if let Some(service) = for_items_file(&items) {
+        return Ok(service.host.port().id());
+    }
+    // The shell owns a single desktop in this process. Never use the shell's
+    // own port (zero) or an id a JavaScript client could supply.
+    const DESKTOP_BOTS: u64 = u64::MAX - 1;
+    let state = HostState {
+        prefs_file: Some(profile.join("prefs.json").to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let port = Port::open(events, DESKTOP_BOTS, state)?;
+    let files = Files {
+        items: Some(items),
+        bots: Some(profile.join("bots.json")),
+        bots_root: Some(root),
+        ..Default::default()
+    };
+    let service = AgentControl::new(
+        port,
+        Caps {
+            services: host::Services::Desktop,
+            ..Default::default()
+        },
+        &files,
+        Tuning::default(),
+        system_clock(),
+    )
+    .map_err(Fault::internal)?;
+    crate::agentctl::runtime::start(
+        service.clone(),
+        DESKTOP_BOTS,
+        crate::agentctl::runtime::RuntimeConfig {
+            sweep_ms: 0,
+            ..Default::default()
+        },
+    );
+    INSTANCES.relock().insert(DESKTOP_BOTS, service);
+    Ok(DESKTOP_BOTS)
 }
 
 pub fn instance(port: u64) -> Result<AgentControl, Fault> {
@@ -2111,37 +2192,7 @@ async fn call_method(call: Call) -> Result<Reply, Fault> {
             let calls = control.calls();
             Reply::json(&fates.person_closed_children(calls.as_deref()))
         }
-        "restoredSidebarFamilies" => {
-            let state = control.host.state();
-            let calls = control.calls();
-            let openers = calls
-                .as_deref()
-                .map(CallJournal::local_tab_openers)
-                .unwrap_or_default();
-            let families: Vec<_> = state
-                .tabs
-                .iter()
-                .filter(|tab| tab.device.is_none() && !tab.viewing && !tab.hidden)
-                .filter_map(|tab| {
-                    let path = tab.session_path.as_deref()?;
-                    let parent = if tab.opened_by_session.is_none()
-                        && !tab.session_moved
-                        && state.parent_of(&tab.tab_id).is_none()
-                    {
-                        super::journal::call_journal::recorded_opener(
-                            &openers,
-                            std::iter::once(tab.tab_id.as_str())
-                                .chain(tab.former_ids.iter().map(String::as_str)),
-                        )
-                        .filter(|parent| *parent != path)
-                    } else {
-                        None
-                    };
-                    Some((path, parent))
-                })
-                .collect();
-            Reply::json(&families)
-        }
+        "restoredSidebarFamilies" => Reply::json(&control.restored_sidebar_families()),
         "childAsked" => reply(
             control
                 .child_asked(

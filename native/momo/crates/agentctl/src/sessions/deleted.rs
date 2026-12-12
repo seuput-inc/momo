@@ -23,7 +23,7 @@
 //! like any tombstone, so this computer never runs a writer on a session the other one may own.
 
 use crate::relock::Relock;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 
 use crate::agent::BackendId;
 use crate::agent::registry::AdapterRegistry;
-use crate::agentctl::service::host::node_resolve;
+use crate::agentctl::service::host::{canonical_local_path_key, node_resolve};
 use crate::disk::saves::{waiting_content, write_kept};
 use crate::hub::{Kind, Out, Outcome, params};
 use crate::server::Fault;
@@ -67,14 +67,14 @@ struct Handoff {
 /// A commit acknowledges the destination path. An abort additionally says who kept the session.
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum HandoffRequest {
+pub(super) enum HandoffRequest {
     Commit,
     Abort,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
-enum Settlement {
+pub(super) enum Settlement {
     Moved {
         #[serde(rename = "sessionPath")]
         path: String,
@@ -479,6 +479,73 @@ fn now_ms() -> f64 {
     crate::clock::wall_ms() as f64
 }
 
+/// Keep an open (including one arriving over the paired link) out of the gap between
+/// checking the holder and committing its tombstone. Never persist a refused delete.
+static MUTATIONS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+fn mutation_key(path: &str, device: Option<&str>) -> String {
+    match device {
+        Some(device) => key(path, Some(device)),
+        None if path.ends_with(".jsonl") => format!("\0{}", canonical_local_path_key(path)),
+        None => format!("\0{path}"),
+    }
+}
+
+pub fn mutating(path: &str, device: Option<&str>) -> bool {
+    let key = mutation_key(path, device);
+    MUTATIONS.relock().contains(&key)
+}
+
+pub(super) struct Mutation(String);
+
+impl Mutation {
+    pub(super) fn begin(path: &str, device: Option<&str>) -> Result<Self, Fault> {
+        let key = mutation_key(path, device);
+        if !MUTATIONS.relock().insert(key.clone()) {
+            return Err(Fault::new(
+                "session_running",
+                "Session is currently being changed",
+            ));
+        }
+        Ok(Self(key))
+    }
+}
+
+impl Drop for Mutation {
+    fn drop(&mut self) {
+        MUTATIONS.relock().remove(&self.0);
+    }
+}
+
+pub(super) fn begin_handoff(path: &str, id: &str, device: &str) -> Result<(), Fault> {
+    let current = stores().current.clone();
+    with(current.as_deref(), |store| {
+        store.begin_handoff(path, id, device, now_ms())
+    })
+}
+
+pub(super) fn pending(path: &str, id: Option<&str>) -> bool {
+    let current = stores().current.clone();
+    with(current.as_deref(), |store| {
+        store
+            .get(path, None)
+            .and_then(|item| item.handoff.as_ref())
+            .is_some_and(|h| id.is_none_or(|id| h.id == id) && h.to.is_none())
+    })
+}
+
+pub(super) fn settle_reply(
+    path: &str,
+    id: &str,
+    request: HandoffRequest,
+    reply: &Value,
+) -> Settlement {
+    let current = stores().current.clone();
+    with(current.as_deref(), |store| {
+        store.settle_reply(path, id, request, reply)
+    })
+}
+
 /// Whether the profile's record names the session at `path` (on `device`, or this computer).
 pub fn has(path: &str, device: Option<&str>) -> bool {
     has_of(path, device, None)
@@ -511,9 +578,24 @@ pub fn list() -> Vec<Value> {
 /// Records a deletion in the profile's record; with `backend`, it blocks only that backend's session at `path`.
 pub fn add_of(path: &str, device: Option<&str>, backend: Option<BackendId>) {
     let current = stores().current.clone();
-    with(current.as_deref(), |store| {
-        store.add(path, device, now_ms(), backend)
-    });
+    add_at(current.as_deref(), path, device, now_ms(), backend);
+}
+
+fn add_at(
+    file: Option<&Path>,
+    path: &str,
+    device: Option<&str>,
+    at: f64,
+    backend: Option<BackendId>,
+) {
+    with(file, |store| store.add(path, device, at, backend));
+    // This computer's session takes its links along. A paired host's file keeps them there.
+    if let (Some(file), None) = (file, device) {
+        crate::prefs::session_links::drop_session(
+            &crate::prefs::session_links::file_beside(file),
+            path,
+        );
+    }
 }
 
 /// Forgets this computer's tombstone of `path` in the profile's record: a session handed here
@@ -596,6 +678,7 @@ fn call(_: u64, method: &str, raw: &RawValue) -> Outcome {
     let backend = of.backend;
     let file = of.file.as_deref();
     let value = match method {
+        "mutating" => json!(mutating(&of.path, device)),
         "has" => json!(with(file, |store| store
             .get_of(&of.path, device, backend)
             .is_some())),
@@ -628,15 +711,13 @@ fn call(_: u64, method: &str, raw: &RawValue) -> Outcome {
         }
         "list" => Value::Array(with(file, |store| store.list())),
         "add" => {
-            let at = of.at.unwrap_or_else(now_ms);
-            with(file, |store| store.add(&of.path, device, at, backend));
-            // This computer's session takes its links along; a paired host's file keeps them there.
-            if let (Some(file), None) = (file, device) {
-                crate::prefs::session_links::drop_session(
-                    &crate::prefs::session_links::file_beside(file),
-                    &of.path,
-                );
-            }
+            add_at(
+                file,
+                &of.path,
+                device,
+                of.at.unwrap_or_else(now_ms),
+                backend,
+            );
             Value::Null
         }
         "handoffBegin" => {
@@ -654,7 +735,16 @@ fn call(_: u64, method: &str, raw: &RawValue) -> Outcome {
             }
             Value::Null
         }
-        "handoffsPending" => Value::Array(with(file, |store| store.pending_handoffs())),
+        "handoffsPending" => {
+            // A link coming back while the native sender is still uploading must not abort its transfer.
+            let mut rows = with(file, |store| store.pending_handoffs());
+            rows.retain(|row| {
+                row["path"]
+                    .as_str()
+                    .is_none_or(|path| !mutating(path, None))
+            });
+            Value::Array(rows)
+        }
         _ => return Outcome::fault("no_method", format!("deleted has no {method}")),
     };
     Outcome::Now(Ok(value))

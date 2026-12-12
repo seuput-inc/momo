@@ -79,10 +79,7 @@ const OWNED_TEXT: &str = "This session is still open in another omp process.";
 /// `modelSpec`), is the default selector, or has no sub-provider. A model id that holds a `/` of its own
 /// (`anthropic/claude-sonnet-4-6` under `openrouter`) still gets the prefix, or omp would resolve its first segment
 /// as the provider. None for no model.
-pub(super) fn omp_model_selector(
-    model: Option<&str>,
-    sub_provider: Option<&str>,
-) -> Option<String> {
+pub fn omp_model_selector(model: Option<&str>, sub_provider: Option<&str>) -> Option<String> {
     let raw = model.map(str::trim).filter(|s| !s.is_empty())?;
     if raw == DEFAULT_MODEL_SELECTOR {
         return Some(raw.to_owned());
@@ -529,6 +526,7 @@ pub enum Msg {
         reply: LocalReply,
     },
     LocalSpawn(oneshot::Sender<Option<u64>>),
+    CurrentBot(BotReply),
     LocalCommand {
         spawn: Option<u64>,
         command: super::LocalCommand,
@@ -2322,6 +2320,10 @@ impl Lane {
             Msg::LocalSpawn(reply) => {
                 let _ = reply.send(self.local_command_spawn());
             }
+            Msg::CurrentBot(reply) => self.command(Command::BotQuery {
+                spawn_id: None,
+                reply,
+            }),
             Msg::LocalCommand {
                 spawn,
                 command,
@@ -2344,10 +2346,12 @@ impl Lane {
                             | "get_transcript_page"
                             | "get_messages"
                             | "get_last_assistant_text"
+                            | "set_session_name"
+                            | "abort_and_restore_queue"
                     )
                 {
-                    // These reads are immediate in the adapter's queue and transcript dispatcher.
-                    // Fence the answer behind earlier page events just as a local stock read is.
+                    // A lifecycle Stop waits for the end of the run in the pool,
+                    // even when the adapter defers its interrupt acknowledgement.
                     let answer = self.agent.dispatch_request(
                         &command,
                         &self.tab,
@@ -2359,9 +2363,19 @@ impl Lane {
                         &mut None,
                         false,
                     );
+                    if kind == "abort_and_restore_queue" {
+                        let outbox = self.agent.take_outbox();
+                        self.emit_agent_frames(&outbox);
+                    }
+                    if kind == "set_session_name" && answer.is_ok() {
+                        self.agent_title_named();
+                    }
                     match answer {
                         Ok(DispatchOutcome::Immediate(frame)) => StockCaller::Local(reply, timeout)
                             .answer(self, frame.to_string().into_bytes()),
+                        Ok(DispatchOutcome::Deferred) if kind == "abort_and_restore_queue" => {
+                            let _ = reply.send(Ok(None));
+                        }
                         Ok(DispatchOutcome::Deferred) => {
                             let _ = reply.send(Err(Fault::internal("An adapter read deferred")));
                         }

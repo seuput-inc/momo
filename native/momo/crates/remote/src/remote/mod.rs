@@ -24,6 +24,7 @@ pub mod devices;
 mod dial;
 pub mod events;
 mod handoff;
+pub use handoff::origin_of;
 mod handshake;
 mod host;
 pub mod host_runs;

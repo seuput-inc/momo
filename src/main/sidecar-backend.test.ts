@@ -117,6 +117,7 @@ vi.mock("./deleted-sessions", async importOriginal => ({
 	...(await importOriginal<typeof import("./deleted-sessions")>()),
 	deletedSessions: () => ({
 		has: () => false,
+		mutating: () => false,
 		which: (paths: readonly string[]) => paths.map(() => false),
 		at: () => undefined,
 	}),

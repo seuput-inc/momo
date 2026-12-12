@@ -6,10 +6,14 @@ import { IPC_COMMANDS } from "../shared/ipc-types";
 import { PROFILES_COMMAND, type ProfilesChange } from "../shared/profiles";
 import { type SessionLink, sessionLink } from "../shared/session-links";
 import { SIDEBAR_PROJECTS_COMMAND } from "../shared/sidebar-projects";
-import { CorePort } from "./core/ports";
 import { core } from "./core/process";
+import { initDeletedSessions } from "./deleted-sessions";
 import { ompPackageRoot } from "./omp-runtime";
+import { HostSessionList } from "./remote/host-session-list";
+import { SessionListShare } from "./session-list-share";
+import { SessionSummaries } from "./session-summaries";
 import { LocalSidebarProjects } from "./sidebar-projects";
+import { SidecarPool } from "./sidecar-pool";
 import { stockHelperRequest, stopStockHelper } from "./stock-helper";
 import { INSTALLED_OMP } from "./test-bridge-probe";
 import { IPC_POLICY } from "./web/ipc-policy";
@@ -33,19 +37,22 @@ it("uses only shared index facts for a profile transfer, scoped search and link 
 	const other = path.join(dir, "b.jsonl");
 	await Promise.all([file, other].map(name => fs.writeFile(name, "needle")));
 	const process = core();
-	const folders = [{ cwd: elsewhere, sessionPath: other }];
+	const created = "2026-10-01T00:00:00Z";
+	const row = {
+		created,
+		modified: created,
+		status: "complete" as const,
+		messageCount: 1,
+		size: 6,
+		title: null,
+		firstMessage: "needle",
+	};
 	const rows = [
-		{ cwd: project, path: file },
-		{ cwd: elsewhere, path: other },
+		{ ...row, id: "0", cwd: project, path: file },
+		{ ...row, id: "1", cwd: elsewhere, path: other },
 	];
-	const port = new CorePort({
-		listKnown() {
-			return folders;
-		},
-		list() {
-			return { version: "v1", sessions: rows };
-		},
-	});
+	const owner = new SessionListShare(async () => rows);
+	const share = new SessionListShare(async () => rows.slice(1));
 	const changed = vi.fn();
 	const profiles = vi.fn();
 	const off = [process.on("sessions.linksChanged", changed), process.on("sessions.nativeChanged", profiles)];
@@ -64,13 +71,15 @@ it("uses only shared index facts for a profile transfer, scoped search and link 
 	});
 	onTestFinished(async () => {
 		for (const unsubscribe of off) unsubscribe();
-		port.close();
 		sidebar.dispose();
 		await process.stop();
 		await fs.rm(dir, { recursive: true, force: true });
 	});
-	await process.call("sessions.ipcPort", {
-		port: port.id,
+	owner.expose("owner");
+	share.expose(`index:${index}`);
+	const initial = await owner.current();
+	await share.current();
+	await process.call("sessions.configure", {
 		index,
 		defaultCwd: project,
 		processCwd: dir,
@@ -89,12 +98,11 @@ it("uses only shared index facts for a profile transfer, scoped search and link 
 	expect(sidebar.state().foreign).toContain(project);
 	expect(profiles).toHaveBeenCalledTimes(2);
 	expect(await page(IPC_COMMANDS.SESSIONS_LIST, { scope: "local" })).toEqual([rows[0]]);
-	expect(await page(IPC_COMMANDS.SESSIONS_LIST, { scope: "global", versioned: true })).toEqual({
-		version: "v1",
-		sessions: rows,
-	});
-	await process.call("sessions.listed", { index, root: dir, rows: rows.map((row, i) => ({ ...row, id: String(i) })) });
-	folders.push({ cwd: project, sessionPath: file });
+	expect(await page(IPC_COMMANDS.SESSIONS_LIST, { scope: "global", versioned: true })).toEqual(initial);
+	const summaries = new SessionSummaries(() => []).current();
+	expect(await page(IPC_COMMANDS.SESSION_SUMMARIES, {})).toEqual(summaries);
+	await process.call("sessions.listed", { index, root: dir, rows });
+	share.set(rows);
 	expect(await page(IPC_COMMANDS.SESSIONS_SEARCH, { scope: "local", query: "needle", cwd: elsewhere })).toEqual([
 		{ path: file },
 	]);
@@ -106,8 +114,37 @@ it("uses only shared index facts for a profile transfer, scoped search and link 
 	expect(changed).toHaveBeenCalledTimes(2);
 });
 
+it("reads a paired catalog and its applied delta from the same native publication", async () => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-peer-page-"));
+	await core().call("ipc.start", { policy: IPC_POLICY, userData: dir });
+	onTestFinished(async () => {
+		await core().stop();
+		await fs.rm(dir, { recursive: true, force: true });
+	});
+	const device = "paired";
+	const row = {
+		path: "peer-session.jsonl",
+		modified: "2026-10-01T00:00:00Z",
+		ownerDeviceId: device,
+		sessionRef: "live",
+	};
+	const read = vi.fn(async () => ({ version: "host.1", sessions: [row] }));
+	const peer = new HostSessionList(device, { read, broadcast: vi.fn() });
+	peer.expose(true);
+	const listed = () => page(IPC_COMMANDS.SESSIONS_LIST, { scope: "global", device, versioned: true });
+	const before = await peer.current();
+	expect(await listed()).toEqual(before);
+	peer.hostChanged({ base: "host.1", version: "host.2", set: [{ ...row, title: "Renamed" }], remove: [] });
+	const after = await peer.current();
+	expect(after.version).not.toEqual(before.version);
+	expect(after.sessions[0]).toMatchObject({ device, title: "Renamed" });
+	expect(await listed()).toEqual(after);
+	expect(read).toHaveBeenCalledTimes(1);
+	peer.expose(false);
+});
+
 it.skipIf(!ompPackageRoot(INSTALLED_OMP))(
-	"reads and moves a stock session without a main-side file callback",
+	"lists, reads, moves, stops and deletes a stock session through the native owner",
 	async () => {
 		const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-session-move-")));
 		vi.stubEnv("PI_CODING_AGENT_DIR", dir);
@@ -116,12 +153,10 @@ it.skipIf(!ompPackageRoot(INSTALLED_OMP))(
 		const target = path.join(dir, "target");
 		const sessionsRoot = path.join(dir, "sessions");
 		const index = "page-move";
-		const port = new CorePort({});
 		const changed = vi.fn();
 		const off = core().on("sessions.changed", changed);
 		onTestFinished(async () => {
 			off();
-			port.close();
 			await stopStockHelper();
 			await core().stop();
 			vi.unstubAllEnvs();
@@ -129,8 +164,7 @@ it.skipIf(!ompPackageRoot(INSTALLED_OMP))(
 		});
 		await Promise.all([project, target].map(folder => fs.mkdir(folder)));
 		await core().call("ipc.start", { policy: IPC_POLICY, userData: dir });
-		await core().call("sessions.ipcPort", {
-			port: port.id,
+		await core().call("sessions.configure", {
 			index,
 			sessionsRoot,
 			defaultCwd: project,
@@ -152,6 +186,15 @@ it.skipIf(!ompPackageRoot(INSTALLED_OMP))(
 				.map(row => JSON.stringify(row))
 				.join("\n")}\n`,
 		);
+		const indexCopy = new SessionListShare(async () => {
+			throw new Error("Unexpected client scan");
+		});
+		indexCopy.expose(`index:${index}`);
+		const listed = await page(IPC_COMMANDS.SESSIONS_LIST, { scope: "global", versioned: true });
+		expect(listed).toMatchObject({
+			sessions: [{ id: "source", path: sessionPath, cwd: project, firstMessage: "move me" }],
+		});
+		await vi.waitFor(() => expect(indexCopy.held()).toMatchObject({ sessions: [{ id: "source" }] }));
 		const read = (file: string) => page(IPC_COMMANDS.SESSIONS_MESSAGES, { sessionPath: file });
 		expect(await read(sessionPath)).toMatchObject([{ role: "user", content: "move me" }]);
 		const outside = path.join(dir, "outside.jsonl");
@@ -162,5 +205,23 @@ it.skipIf(!ompPackageRoot(INSTALLED_OMP))(
 		expect(changed.mock.calls[0]?.[0]).toEqual({ index, names: null });
 		expect(await read(moved)).toMatchObject([{ role: "user", content: "move me" }]);
 		await expect(fs.stat(sessionPath)).rejects.toMatchObject({ code: "ENOENT" });
+		const deleted = initDeletedSessions(path.join(dir, "deleted-sessions.json"));
+		const pool = new SidecarPool(() => {
+			throw new Error("A delete cannot start a new tab");
+		});
+		pool.coreInstance();
+		const seen = vi.fn();
+		const unsubscribe = core().on("sessions.deleted", seen);
+		try {
+			await page(IPC_COMMANDS.SESSIONS_STOP, { sessionPath: moved });
+			await page(IPC_COMMANDS.SESSIONS_DELETE, { sessionPath: moved });
+			expect(deleted.has(moved)).toBe(true);
+			expect(deleted.mutating(moved)).toBe(false);
+			expect(seen.mock.calls[0]?.[0]).toMatchObject({ sessionPath: moved });
+			await expect(fs.stat(moved)).rejects.toMatchObject({ code: "ENOENT" });
+		} finally {
+			unsubscribe();
+			initDeletedSessions(null);
+		}
 	},
 );

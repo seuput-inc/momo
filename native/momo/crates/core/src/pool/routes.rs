@@ -178,6 +178,7 @@ impl Ctx {
     pub(super) async fn announce(&self, activity: Value) -> R<()> {
         let tab = activity["tabId"].as_str().unwrap_or("").to_string();
         self.ask("announce", json!({"activity": activity})).await?;
+        super::windows_lifecycle::turn_changed();
         let done: Vec<u64> = self.with(|pool| {
             let waiting: Vec<(u64, String, u64)> = pool
                 .stop_waits

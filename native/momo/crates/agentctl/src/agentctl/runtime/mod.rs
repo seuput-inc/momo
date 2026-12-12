@@ -46,8 +46,8 @@ use crate::server::{Call, Fault, Registry, Reply, at_once};
 
 pub use activity::Activity;
 pub use bot_chat::{
-    bot_chat_authority, bot_chat_matches, bot_chat_prior_paths, observe_bot_chat, same_bot_cwd,
-    saved_bot_chat, saved_stock_identity,
+    bot_chat_authority, bot_chat_launch, bot_chat_matches, bot_chat_prior_paths, observe_bot_chat,
+    same_bot_cwd, saved_bot_chat, saved_stock_identity,
 };
 
 /// The owning registry decides even before the chat's first turn or after its Home rotated.

@@ -64,6 +64,10 @@ export class DeletedSessions {
 		);
 	}
 
+	mutating(path: string, device?: string): boolean {
+		return this.#call<boolean>("mutating", { path, device: device ?? null });
+	}
+
 	/** Which of `paths` were deleted, in order: one call for a whole list. */
 	which(paths: readonly string[], device?: string): boolean[] {
 		return paths.length === 0 ? [] : this.#call<boolean[]>("which", { paths, device: device ?? null });

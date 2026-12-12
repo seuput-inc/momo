@@ -556,7 +556,7 @@ fn abort(of: &Of) -> Result<Value, Fault> {
 }
 
 /// `origin`'s web base (`https://host/owner/repo`, lower case), the project's identity across computers.
-async fn origin_of(git: &Git, cwd: &str) -> Option<String> {
+pub async fn origin_of(git: &Git, cwd: &str) -> Option<String> {
     let output = git
         .capped(cwd, &["config", "--get", "remote.origin.url"], 4096)
         .await

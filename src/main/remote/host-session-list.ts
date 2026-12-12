@@ -58,10 +58,12 @@ export class HostSessionList {
 				deps.broadcast({ device });
 			},
 		);
-		this.#share.onChange = delta => {
-			deps.broadcast(delta ? { device, list: delta } : { device });
-			deps.listed?.(this.#ownRefs());
-		};
+		this.#share.onChange = delta => deps.broadcast(delta ? { device, list: delta } : { device });
+		this.#share.onPublication = () => deps.listed?.(this.#ownRefs());
+	}
+
+	expose(online: boolean): void {
+		this.#share.expose(online ? `peer:${this.#device}` : undefined);
 	}
 
 	/** Only a row explicitly advertised by this owner takes the catalog-open path. A layout may

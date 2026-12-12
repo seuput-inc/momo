@@ -8,11 +8,11 @@ import {
 	type SidebarProjectsState,
 } from "../shared/sidebar-projects";
 import { canonicalCwd } from "./canonical-cwd";
-import { CorePort } from "./core/ports";
 import { core } from "./core/process";
 import { gitSync, initRepo } from "./local/git/test-repos";
 import { PrefsStore } from "./prefs-store";
 import { SidebarProjectsStateSchema } from "./remote/app-protocol";
+import { SessionListShare } from "./session-list-share";
 import { SessionScratch } from "./session-scratch";
 import {
 	LocalSidebarProjects,
@@ -876,14 +876,18 @@ it("shares the native list between the page and host, reading only the index fro
 		},
 		log: () => {},
 	});
-	const port = new CorePort({ listKnown: () => client.listKnown() });
+	const share = new SessionListShare(async () =>
+		(rows ?? []).map(row => ({ ...row, modified: row.created, status: "complete" as const, size: 1 })),
+	);
+	const index = "sidebar-projects";
+	share.expose(`index:${index}`);
+	await share.current();
 	onTestFinished(async () => {
-		port.close();
 		client.dispose();
 		await core().stop();
 		await fs.rm(dir, { recursive: true, force: true });
 	});
-	await core().call("sessions.ipcPort", { port: port.id });
+	await core().call("sessions.configure", { index });
 	const page = async (request: SidebarProjectsRequest) =>
 		(
 			await core().call<{ value: SidebarProjectsState }>("ipc.call", {
@@ -900,10 +904,12 @@ it("shares the native list between the page and host, reading only the index fro
 	expect(client.state()).toEqual(listed);
 	expect(states.at(-1)).toEqual(listed);
 	rows = null;
+	share.stale();
 	expect((await page({ action: "get" })).projects).toEqual(listed.projects);
 	const pin = { action: "layout", change: { op: "set-group-pinned", cwd: project, pinned: true } } as const;
 	await expect(page(pin)).rejects.toThrow("The host session list is unavailable");
 	rows = [];
+	await share.current();
 	expect((await page(pin)).layout?.pinnedGroups).toEqual([project]);
 	expect(prefsChanges).toBe(1);
 	expect((await client.command({ action: "get" })).projects).toEqual(listed.projects);

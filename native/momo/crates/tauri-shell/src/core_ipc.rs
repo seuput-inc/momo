@@ -964,6 +964,22 @@ type PortAsk = fn(&str, &Value) -> Result<Value, crate::wire::WireError>;
 /// `unknown_method`.
 fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
     Some(match method {
+        "win.focus" => (AskThread::Ui, |_, params| {
+            let Ok(window) = crate::window_for_wc(crate::number(params, "win")?) else {
+                return Ok(json!(false));
+            };
+            let _ = window.unminimize();
+            let _ = window.show();
+            Ok(json!(window.set_focus().is_ok()))
+        }),
+        "win.open" => (AskThread::Blocking, |_, params| {
+            let result = crate::native_sink::request_blocking(
+                "session.spawnWindow",
+                params.clone(),
+                std::time::Duration::from_secs(90),
+            )?;
+            Ok(json!(result["win"].is_number()))
+        }),
         "win.facts" => (AskThread::Ui, |_, params| {
             let wc = crate::number(params, "win")?;
             let Ok(window) = crate::window_for_wc(wc) else {

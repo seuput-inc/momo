@@ -9,7 +9,6 @@
  * (`remote_path_native`): this machine cannot see that disk.
  */
 
-import { mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { app, BrowserWindow, dialog, Notification, shell } from "electron";
@@ -42,11 +41,6 @@ import { codedError, ipcErrorCode } from "../shared/ipc-error-codes";
 import type {
 	IpcPrefsChangedPayload,
 	IpcRpcCommandPayload,
-	IpcSessionHandOffResult,
-	IpcSessionOpenNewWindowPayload,
-	IpcSessionsDeletePayload,
-	IpcSetTabBackendPayload,
-	IpcSpawnTabPayload,
 	NotificationClickPayload,
 	SessionKind,
 } from "../shared/ipc-types";
@@ -72,7 +66,6 @@ import type { Schedule } from "../shared/schedules";
 import { hostedSummaries, type SummariesChanged } from "../shared/session-summary";
 import { SIDEBAR_PREFS_KEY, withoutWorkspaceLastUsed } from "../shared/sidebar-prefs";
 import { sameProjectPath } from "../shared/sidebar-projects";
-import { SCRATCH_TERMINAL_TAB } from "../shared/terminal-types";
 import { isUiLanguage } from "../shared/ui-language";
 import { type AccountsCoreBridge, classifyFallbackTrigger } from "./accounts-bridge";
 import { browserProbe } from "./agent-browsers";
@@ -81,7 +74,6 @@ import type { AnswerStep } from "./agent-control/target-answer";
 import { quitApproved } from "./app-quit";
 import { Autopilot, type AutopilotCommand, type AutopilotNotice } from "./autopilot";
 import { routeHostAutopilotNotice } from "./autopilot-notice-route";
-import { localBotChatOpener } from "./bot-chat-tab";
 import { type HostBots, setBotQuietFolders, setBotsState } from "./bots";
 import {
 	CHECKOUT_PEERS_SWEEP_MS,
@@ -124,7 +116,7 @@ import { handOffDeps } from "./session-handoff";
 import type { SessionIndex } from "./session-index";
 import {
 	deleteSession,
-	handOffSession,
+	notifySessionDeleted,
 	onSessionDeleted,
 	reconcileHandOffs,
 	recordSessionDelete,
@@ -139,14 +131,12 @@ import type { BotLaunch, SidecarLike } from "./sidecar-types";
 import { registerSshToolsIpc } from "./ssh/ipc";
 import {
 	applyTabAccountSelection,
-	applyTabBackend,
 	bumpCommittedSelectionVersion,
 	currentCommittedSelectionVersion,
 	readHistoryForSwitch,
 	runTabSelectionSerialized,
-	type TabPortSelectionPayload,
 } from "./tab-account-selection";
-import { newWindowSession, type SessionFolderState, type SpawnTabRemote, spawnTabForWindow } from "./tab-spawn";
+import { type SessionFolderState, type SpawnTabRemote, spawnTabForWindow } from "./tab-spawn";
 import { TERMINAL_READ_TOOL } from "./terminal/agent-tool";
 import { type AgentTerminalsQuery, agentTerminals, readTabTerminals } from "./terminal/local";
 import { personsPrompt, type RelaunchContinuation, trackMove } from "./turn-resume";
@@ -276,49 +266,6 @@ export interface IpcDeps {
 	pageVisible?: (win: ClientWindow) => boolean;
 }
 
-/** The tab a handler acts on — `tabId`, else the calling window's active tab — with its device. */
-function targetFor(deps: IpcDeps, caller: IpcCaller, tabId?: string) {
-	const win = caller.win;
-	return win ? deps.sidecarPool.tabTarget(win, typeof tabId === "string" ? tabId : undefined) : null;
-}
-
-/**
- * The calling window's working directory on THIS machine — the bound local
- * tab's cwd when one exists, else the cwd the window was created with (before
- * its sidecar binds, or while its active tab runs on a paired host).
- */
-function cwdFor(deps: IpcDeps, caller: IpcCaller, tabId?: string): string | null {
-	const win = caller.win;
-	if (!win) return null;
-	if (tabId === SCRATCH_TERMINAL_TAB) return quickNotesFolder();
-	const target = deps.sidecarPool.tabTarget(win, tabId);
-	if (tabId) return target && !target.device ? target.sidecar.cwd : null;
-	if (target && !target.device) return target.sidecar.cwd;
-	return win.isDestroyed() ? null : deps.sidecarPool.windowCwd(win.webContents.id);
-}
-
-/** The quick terminal's files are its scratch notes, `<userData>/notes` (made at first use, this user's alone). */
-let notesFolder: string | null = null;
-function quickNotesFolder(): string {
-	if (notesFolder) return notesFolder;
-	const folder = path.join(app.getPath("userData"), "notes");
-	mkdirSync(folder, { recursive: true, mode: 0o700 });
-	notesFolder = folder;
-	return folder;
-}
-
-/** The caller's cwd when its active tab runs on `device` (undefined = this machine), else null. */
-function cwdOnDevice(deps: IpcDeps, caller: IpcCaller, device: string | undefined): string | null {
-	if (!device) return cwdFor(deps, caller);
-	const target = targetFor(deps, caller);
-	return target?.device === device ? target.sidecar.cwd : null;
-}
-
-/** A payload's paired-host deviceId; anything else means this machine. */
-function deviceOf(value: unknown): string | undefined {
-	return typeof value === "string" && value ? value : undefined;
-}
-
 interface PrefsSchema {
 	[key: string]: unknown;
 }
@@ -432,7 +379,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	// All 12 `accounts:*`, `orchestration:*`, and `tabs:set-selection` channels are owned directly
 	// by Rust `momo-core` (`crates/core/src/ipc/channels.json`, Route::Core). Main only fans out
-	// Core's `accounts.changed` / `orchestration.changed` push events and serves `tabs.ipcPort.setSelection`.
+	// Core's `accounts.changed` / `orchestration.changed` push events.
 	deps.onAccountsChanged?.();
 	deps.accountsBridge.setBroadcast((channel, data) => {
 		if (channel === ACCOUNTS_CHANGED) deps.onAccountsChanged?.();
@@ -2479,74 +2426,23 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	// Sessions and window-open channels route directly from tauri-shell to momo-core (`crates/agentctl/src/sessions/ipc.rs`).
 	core().on("sessions.hostStale", data => remoteDevices.hostSessionsStale((data as { device: string }).device));
-	const sessionHandlers: PortHandlers = {
-		listKnown: (call: CoreIpcPortCall) =>
-			call.args?.[0] === "folders" ? sessionIndex.sessionFolders() : (deps.sidebarProjects?.listKnown() ?? null),
-		// A single numbered copy per host is also the source of the paired-device deltas.
-		list: (call: CoreIpcPortCall) => {
-			const device = deviceOf(call.args?.[0]);
-			return device ? remoteDevices.hostSessions(device) : deps.hostedTabs.ownerSessions();
-		},
-		// "Stop and delete" (a delete refused while a turn runs on the session): stop every turn on the file, in any window
-		// or tab this computer runs for a paired device (or, with `device`, on that host), and answer once they ended.
-		stop: async (call: CoreIpcPortCall) => {
-			const payload = call.args?.[0] as IpcSessionsDeletePayload;
-			await deps.hostedTabs.stopSessionTurns(payload.sessionPath);
-		},
-		delete: (call: CoreIpcPortCall) => {
-			const [sessionPath, device, target] = call.args as [string, string | null, NativeSessionDeleteTarget?];
-			return deleteStoredSession(sessionPath, device ?? undefined, false, target);
-		},
-		// The host serializes local renames with live peer tabs and native journal claims.
-		rename: async (call: CoreIpcPortCall) => {
-			const [sessionPath, name] = call.args as [string, string];
-			await deps.hostedTabs.renameSession(sessionPath, name);
-		},
-		// Hand this computer's stored session to a paired computer (session-mutations.ts `handOffSession`): the person's
-		// row menu, a phone page of this computer and the control tools' `sessions.hand_off`.
-		handOff: async (call: CoreIpcPortCall): Promise<IpcSessionHandOffResult> => {
-			const caller = callerFromPort(call);
-			const [sessionPath, host] = call.args as [string, string];
-			const win = caller.win ?? windowManager.getTargetWindow();
-			if (!win) throw new Error("No window to show the handed-over session");
-			const moved = await handOffSession(sidecarPool, sessionPath, host, handOff, deps.hostedTabs);
-			remoteDevices.hostSessionsStale(host);
-			const opened = await spawnTabForWindow(agentSpawnDeps, win, { device: host, ...moved }).catch(
-				(error: unknown) => {
-					handOff.log?.("failed", { device: host, reason: `opening the moved session: ${String(error)}` });
-					return null;
-				},
-			);
-			return { device: host, ...moved, tabId: opened?.tabId ?? opened?.ownerTabId ?? null };
-		},
-		// Open a session (or a fresh project window) in a NEW parallel window with its own sidecar.
-		openNewWindow: async (call: CoreIpcPortCall) => {
-			const target = call.args?.[0] as IpcSessionOpenNewWindowPayload & {
-				ownerWindow?: number;
-				callerCwd: string | null;
-			};
-			const { sessionPath, device, ownerWindow } = target;
-			if (ownerWindow !== undefined && deps.windowManager.focusWindowById(ownerWindow)) return true;
-			const { cwd, kind } = await newWindowSession(agentSpawnDeps, target);
-			return (await deps.spawnWindow(cwd, sessionPath, kind, device)) !== null;
-		},
-		// The all-sessions board in a window of its own (Orca's pop-out dashboard): a new window on its usual start tab
-		// that opens on the board page.
-		openBoardWindow: async () =>
-			(await deps.spawnWindow(undefined, undefined, undefined, undefined, "board")) !== null,
-		// One computer's summaries: this computer's, or what this computer holds of a paired host's.
-		summaries: (call: CoreIpcPortCall) => {
-			const device = call.args?.[0];
-			return typeof device === "string" ? remoteDevices.summaries(device) : deps.summaries.current();
-		},
-		// Live aliases are minted by LocalHostServices and can change on each reopen.
-		catalogLane: async (call: CoreIpcPortCall) => (await deps.hostedTabs.catalogLane(call.args?.[0] as string)).path,
-	};
-	bindCorePort("sessions.ipcPort", sessionHandlers, {
-		...sessionIndex.ipcFacts,
-		bots: botStorage(app.getPath("userData")),
-		controlPort: agentControl.control.controlPort,
+	core().on("sessions.deleted", data => {
+		const { sessionPath, device } = data as { sessionPath: string; device?: string | null };
+		notifySessionDeleted(sessionPath, device ?? undefined);
 	});
+	core().on("sessions.mutationLog", data => writeRuntimeLog(data as Parameters<typeof writeRuntimeLog>[0]));
+	const configureSessions = () => {
+		void core()
+			.call("sessions.configure", {
+				...sessionIndex.ipcFacts,
+				device: remoteDevices.deviceId,
+				bots: botStorage(app.getPath("userData")),
+				controlPort: agentControl.control.controlPort,
+			})
+			.catch(() => {});
+	};
+	configureSessions();
+	core().on("ready", configureSessions);
 
 	// ========================================================================
 	// Session tabs — in-window parallel sessions. Each tab owns a pooled
@@ -2582,19 +2478,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	};
 	app.on("browser-window-focus", onWindowFocus);
 
-	const openBotChat = localBotChatOpener({
-		resolve: (id, path) => agentControl.botChatLaunch(id, path),
-		pool: sidecarPool,
-		hosted: path => deps.hostedTabs.holdsOrOpensSession(path),
-		ownedElsewhere: path => sessionIndex.ownedElsewhere(path, true),
-		legacy: (win, cwd, sessionPath) =>
-			spawnTabForWindow({ ...agentSpawnDeps, anyWindowViews: true }, win, { cwd, sessionPath, kind: "agent" }),
-	});
-
+	sidecarPool.viewHosted = path => deps.hostedTabs.viewSession(path);
+	sidecarPool.lookupWindow = id =>
+		[...BrowserWindow.getAllWindows(), ...(deps.webPages?.() ?? [])].find(
+			win => !win.isDestroyed() && win.webContents.id === id,
+		);
 	sidecarPool.watchCoreRestarts();
-	bindCorePort("tabs.ipcPort", {
-		// Only inspector tests can intercept a tab restart. Production restarts stay in the pool.
-		...(process.env.MOMO_TEST_NODE_INSPECT === "1" && {
+	if (process.env.MOMO_TEST_NODE_INSPECT === "1") {
+		bindCorePort("tabs.restartOverride", {
 			restartOverride: async (call: CoreIpcPortCall) => {
 				let handled = true;
 				await ipc.runOrOverride(IPC_COMMANDS.SIDECAR_RESTART, callerFromPort(call), call.args ?? [], () => {
@@ -2602,58 +2493,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				});
 				return handled;
 			},
-		}),
-		// Remaining opens use the stock catalog, hosted views, restore hooks, or an unregistered window.
-		spawn: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as IpcSpawnTabPayload;
-			const win = caller.win;
-			if (!win) return null;
-			return spawnTabForWindow(
-				{
-					...agentSpawnDeps,
-					fallbackCwd: device => cwdOnDevice(deps, caller, device),
-					// Only the core supplies the second argument, after resolving a bot home.
-					anyWindowViews: call.args?.[1] === true || process.env.MOMO_TEST_VIEWER_WINDOWS === "1",
-				},
-				win,
-				payload,
-			);
-		},
-		// `tab:set-backend` is checked by the core pool (`crates/core/src/ipc/tabs.rs`): the payload, a tab the window does
-		// not show, a no-op, a turn in flight. Only a real switch comes here: the sidecar's history snapshot, the pool's
-		// switch that reopens it, and the wait for it to settle (or the rollback).
-		switchSidecar: (call: CoreIpcPortCall) => {
-			const win = callerFromPort(call).win;
-			const payload = call.args?.[0] as IpcSetTabBackendPayload;
-			return win ? applyTabBackend(win, payload.tabId, payload.backend, deps.sidecarPool) : false;
-		},
-		setSelection: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as TabPortSelectionPayload | undefined;
-			return applyTabAccountSelection(caller, payload, {
-				sidecarPool: deps.sidecarPool,
-				resolveAccountSelection: ref => deps.accountsBridge.resolveAccountSelection(ref),
-			});
-		},
-		// The dedicated desktop lease still belongs to localBotChatOpener and the live hosted-tab service.
-		openBotChat: async (call: CoreIpcPortCall) => {
-			const chat = call.args![0] as { request: unknown } | { lease: { botId: string; sessionPath: string } };
-			const win = callerFromPort(call).browserWindow;
-			if ("request" in chat) return openBotChat(win, chat.request);
-			if (!win) return null;
-			const path = chat.lease.sessionPath;
-			if (deps.hostedTabs.holdsOrOpensSession(path)) return { ordinary: true };
-			const owner = sidecarPool.sessionOwner(path);
-			if (owner && sidecarPool.sidecarOf(owner.tabId)?.status !== "asleep") return { ordinary: true };
-			const opened = await openBotChat(win, chat.lease);
-			if (opened?.refusal !== "bot-chat-occupied") return opened;
-			const raced = sidecarPool.sessionOwner(path);
-			return raced && raced.tabId !== owner?.tabId && sidecarPool.sidecarOf(raced.tabId)?.status !== "asleep"
-				? { ordinary: true }
-				: opened;
-		},
-	});
+		});
+	}
 
 	windowManager.subscribeWindowClosed(window => {
 		const host = core();

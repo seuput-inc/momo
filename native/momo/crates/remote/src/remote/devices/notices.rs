@@ -14,7 +14,7 @@
 //! version this computer does not hold). The sessions it deleted while the link was down are asked as the link comes up
 //! (`sessions.deleted`, the answer checked by `deleted_answer`) and told as a `host.sessionsDeleted` push is.
 //! Main hears each as `remote.client.notice {client, kind, data}`, a summary change only when it applies on the copy
-//! main holds, which main builds with the one `applySummaryChange` (`src/shared/session-summary.ts`) the windows use.
+//! held by the link. Page reads use this copy even if main has not yet received the notice.
 //! The project list is checked by main with its `host.projects.command` schema. Schedules use the same decoder
 //! as the command reply here. `sessions.changed` is passed on as sent (including null from an older host) for
 //! `HostSessionList.hostChanged`. The bots' version is the core's bots mirror's (`bots_share.rs`), not the link's.
@@ -379,6 +379,7 @@ fn model_wait(data: &Value) -> Option<Map<String, Value>> {
 #[derive(Default, PartialEq, Debug)]
 pub struct Summaries {
     version: Option<String>,
+    by_path: Map<String, Value>,
 }
 
 /// What a summary change from the host does to the copy held here.
@@ -393,6 +394,25 @@ pub enum Change {
 }
 
 impl Summaries {
+    pub(super) fn snapshot(&self) -> Value {
+        match &self.version {
+            Some(version) => {
+                json!({"version":version,"sessions":self.by_path.values().collect::<Vec<_>>()})
+            }
+            None => Value::Null,
+        }
+    }
+
+    // Match applySummaryChange in the renderer. Replacing a path keeps its
+    // position, while removing it and setting it again appends it.
+    fn set(&mut self, rows: &Value) {
+        for row in rows.as_array().into_iter().flatten() {
+            if let Some(path) = row["sessionPath"].as_str() {
+                self.by_path.insert(path.into(), row.clone());
+            }
+        }
+    }
+
     /// A `host.summaries` push (`SummaryDeltaSchema`).
     pub fn delta(&mut self, data: &Value) -> Change {
         let Some(delta) = delta(data) else {
@@ -401,6 +421,15 @@ impl Summaries {
         if self.version.as_deref() != delta["base"].as_str() {
             return Change::ReadWhole;
         }
+        for path in delta["remove"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            self.by_path.shift_remove(path);
+        }
+        self.set(&delta["set"]);
         self.version = delta["version"].as_str().map(str::to_owned);
         Change::Tell(delta)
     }
@@ -419,6 +448,8 @@ impl Summaries {
         {
             return Change::Nothing;
         }
+        self.by_path.clear();
+        self.set(&whole["sessions"]);
         self.version = Some(version.to_owned());
         Change::Tell(whole)
     }
@@ -929,6 +960,22 @@ mod tests {
             held.delta(&json!({"base": "f.1", "version": "f.2", "set": [], "remove": ["/a"]})),
             Change::Tell(_)
         ));
+    }
+
+    #[test]
+    fn pages_see_only_accepted_changes_in_the_same_order_as_link_notices() {
+        let mut held = Summaries::default();
+        assert_eq!(held.snapshot(), Value::Null);
+        held.whole(&json!({"version":"h.1","sessions":[summary("a"),summary("b"),summary("c")]}));
+        held.delta(
+            &json!({"base":"h.1","version":"h.2","remove":["a"],"set":[summary("c"),summary("a")]}),
+        );
+        held.whole(&json!({"version":"h.1","sessions":[]}));
+        held.delta(&json!({"base":"h.3","version":"h.4","remove":["b"],"set":[]}));
+        assert_eq!(
+            held.snapshot(),
+            json!({"version":"h.2","sessions":[summary("b"),summary("c"),summary("a")]})
+        );
     }
 
     #[test]

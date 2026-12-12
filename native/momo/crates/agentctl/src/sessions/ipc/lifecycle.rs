@@ -1,0 +1,747 @@
+//! The desktop session mutations. An exclusive claim keeps a tab from reopening
+//! between owner verification and the durable deletion or handoff record.
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use futures_util::future::try_join_all;
+use tokio::io::AsyncReadExt;
+
+use super::*;
+use crate::agent::BackendId;
+use crate::agentctl::service::host::canonical_local_path_key;
+use crate::remote::devices::host_call::request;
+use crate::sessions::{self, catalog, deleted};
+use catalog::DeleteOwner;
+use deleted::{HandoffRequest, Mutation, Settlement};
+
+fn invalid() -> Fault {
+    Fault::new("invalid_session_path", "Invalid session path")
+}
+
+fn running() -> Fault {
+    Fault::new("session_running", "Session is currently running")
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+fn log(source: &str, message: &str, path: &str, device: Option<&str>, reason: Option<&str>) {
+    let mut details = json!({"device":device.unwrap_or("local"),"session":file_name(path)});
+    if let Some(reason) = reason {
+        details["reason"] = json!(reason);
+    }
+    emit(
+        "sessions.mutationLog",
+        json!({"source":source,"message":message,"details":details}),
+    );
+}
+
+fn changed(paths: Vec<String>) {
+    if let Some(index) = binding().index {
+        sessions::forget_text(sessions::ChangedPaths {
+            index: index.clone(),
+            paths,
+        });
+        emit("sessions.changed", json!({"index":index,"names":null}));
+    }
+}
+
+fn notify_deleted(path: &str, device: Option<&str>, backend: Option<BackendId>) {
+    emit(
+        "sessions.deleted",
+        json!({"sessionPath":path,"device":device,"backend":backend}),
+    );
+    if let Some(device) = device {
+        emit("sessions.hostStale", json!({"device":device}));
+    }
+}
+
+fn hosted(path: &str) -> Vec<Value> {
+    let key = path
+        .ends_with(".jsonl")
+        .then(|| canonical_local_path_key(path));
+    listing::hosted_lanes()
+        .into_iter()
+        .filter(|row| {
+            row["sessionPath"].as_str().is_some_and(|file| {
+                file == path
+                    || key.as_ref().is_some_and(|key| {
+                        file.ends_with(".jsonl") && &canonical_local_path_key(file) == key
+                    })
+            })
+        })
+        .collect()
+}
+
+fn resolve_owner<'a>(
+    path: &str,
+    requested: &Value,
+    holders: impl Iterator<Item = &'a Value>,
+) -> Result<DeleteOwner, Fault> {
+    let mut owner = if requested.get("backend").is_some() || requested.get("resumeHandle").is_some()
+    {
+        Some(DeleteOwner::verified(path, requested).ok_or_else(invalid)?)
+    } else {
+        None
+    };
+    for holder in holders {
+        let live = DeleteOwner::verified(path, holder).ok_or_else(invalid)?;
+        if owner
+            .as_ref()
+            .is_some_and(|current| current.backend != live.backend)
+        {
+            return Err(invalid());
+        }
+        owner = Some(live);
+    }
+    owner.ok_or_else(invalid)
+}
+
+/// Until the deletion notice, a hosted tab that already exited still needs
+/// a normal close on failure. A failed delete never notifies the peer of deletion.
+#[derive(Default)]
+struct ClosedPeers(Vec<Value>);
+
+impl Drop for ClosedPeers {
+    fn drop(&mut self) {
+        for tab in self.0.drain(..) {
+            emit("sessions.hostedClosed", json!({"tabId":tab}));
+        }
+    }
+}
+
+/// Check every holder before closing any of them. Stock and native deletion
+/// both wait for the actual exit of every process, including detached tabs.
+async fn close(
+    ctx: IpcContext,
+    path: &str,
+    device: Option<&str>,
+    payload: &Value,
+) -> Result<(Option<DeleteOwner>, ClosedPeers), Fault> {
+    let window = pool_action(
+        ctx.clone(),
+        json!({"action":"inspect","sessionPath":path,"device":device}),
+    )
+    .await?;
+    let peers = if device.is_none() {
+        if listing::hosted_opening(path) {
+            return Err(running());
+        }
+        hosted(path)
+    } else {
+        Vec::new()
+    };
+    let target = if device.is_none() && crate::schedules::rules::native_session_id(path) {
+        Some(resolve_owner(
+            path,
+            payload,
+            peers.iter().chain(window.as_object().map(|_| &window)),
+        )?)
+    } else {
+        None
+    };
+    if window["busy"] == true || peers.iter().any(|p| p["busy"] == true) {
+        return Err(running());
+    }
+    let mut lanes = Vec::new();
+    for peer in &peers {
+        let id = peer["lane"].as_str().ok_or_else(running)?;
+        if let Some(lane) = crate::sidecar::local_lane(id) {
+            if crate::sidecar::is_lane_busy(id).await {
+                return Err(running());
+            }
+            lanes.push((id, lane, peer["tabId"].clone()));
+        } else if peer["processAlive"] == true {
+            return Err(running());
+        }
+    }
+    let mut closed = ClosedPeers::default();
+    for (id, lane, tab) in lanes {
+        if !lane.shutdown_confirmed(id).await {
+            return Err(running());
+        }
+        closed.0.push(tab);
+    }
+    pool_action(
+        ctx,
+        json!({"action":"close","sessionPath":path,"device":device,"expected":window}),
+    )
+    .await?;
+    if device.is_none() {
+        listing::wait_hosted_exit(path).await?;
+    }
+    Ok((target, closed))
+}
+
+async fn stop_peer(peer: Value) -> Result<(), Fault> {
+    let id = peer["lane"].as_str().ok_or_else(running)?;
+    let Some(lane) = crate::sidecar::local_lane(id) else {
+        return Err(running());
+    };
+    let mut events = crate::sidecar::subscribe(id);
+    emit("sessions.hostedStopped", json!({"tabId":peer["tabId"]}));
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let _ = lane.stop_session().await;
+        while crate::sidecar::is_lane_busy(id).await {
+            if events.recv().await.is_none() {
+                return Err(running());
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| {
+        Fault::new(
+            "session_running",
+            "The session's turn did not end after Stop",
+        )
+    })?
+}
+
+pub(super) async fn stop(ctx: IpcContext, path: &str) -> Result<(), Fault> {
+    let peers = hosted(path);
+    let (window, devices) = tokio::join!(
+        pool_action(ctx, json!({"action":"stop","sessionPath":path})),
+        try_join_all(
+            peers
+                .into_iter()
+                .filter(|p| p["busy"] == true)
+                .map(stop_peer)
+        )
+    );
+    window?;
+    devices?;
+    Ok(())
+}
+
+async fn edit_journal(ctx: &IpcContext, path: &str, title: Option<&str>) -> Result<(), Fault> {
+    let edit = serde_json::from_value(json!({
+        "profile":ctx.user_data,"bots":binding().bots,"sessionRef":path,
+        "op":if title.is_some(){"rename"}else{"delete"},"title":title
+    }))
+    .map_err(Fault::internal)?;
+    sessions::blocking(move || catalog::edit(edit)).await?;
+    owner_changed();
+    Ok(())
+}
+
+pub(super) async fn rename(ctx: IpcContext, path: &str, name: &str) -> Result<(), Fault> {
+    let _lock = Mutation::begin(path, None)?;
+    let row = if path.starts_with("momo-journal:") || path.starts_with("momo-live:") {
+        listing::catalog_row(ctx.clone(), path).await?
+    } else {
+        Value::Null
+    };
+    let owner = row["ownerTabId"].as_str();
+    let path = row["viewPath"]
+        .as_str()
+        .or(row["path"].as_str())
+        .unwrap_or(path);
+    if owner.is_none() && path.starts_with("momo-journal:") {
+        return edit_journal(&ctx, path, Some(name)).await;
+    }
+    let peer = match owner {
+        Some(owner) => listing::hosted_lanes()
+            .into_iter()
+            .find(|p| p["tabId"] == owner),
+        None => hosted(path).into_iter().find(|p| {
+            p["processAlive"] == true
+                || !matches!(p["status"].as_str(), Some("asleep" | "exited" | "error"))
+        }),
+    };
+    if let Some(peer) = peer {
+        let lane = peer["lane"]
+            .as_str()
+            .and_then(crate::sidecar::local_lane)
+            .filter(|_| matches!(peer["status"].as_str(), Some("ready" | "running")))
+            .ok_or_else(|| Fault::new("session_starting", "Session is still starting"))?;
+        lane.rename_session(path, name).await?;
+    } else {
+        pool_action(
+            ctx,
+            json!({"action":"rename","sessionPath":path,"name":name,"owner":owner}),
+        )
+        .await?;
+    }
+    changed(vec![path.into()]);
+    Ok(())
+}
+
+async fn remove_stock(index: &Binding, path: &str) -> Result<(), Fault> {
+    let file = index.stock_path(path)?;
+    stock(index, "sessions.delete", &file, None).await?;
+    changed(vec![file]);
+    Ok(())
+}
+
+async fn remove(ctx: IpcContext, path: &str, payload: &Value) -> Result<(), Fault> {
+    require_file(path)?;
+    let device = device(payload);
+    let _lock = Mutation::begin(path, device)?;
+    if device.is_none() && deleted::pending(path, None) {
+        return Err(Fault::new(
+            "handoff_pending",
+            "The other computer has not confirmed the handoff",
+        ));
+    }
+    let row = if device.is_none() && path.starts_with("momo-journal:") {
+        listing::catalog_row(ctx.clone(), path).await?
+    } else {
+        Value::Null
+    };
+    let _native_lock;
+    let path = if row["ownerTabId"].is_string() {
+        let id = row["viewPath"].as_str().ok_or_else(running)?;
+        _native_lock = Mutation::begin(id, None)?;
+        id
+    } else if let Some(journal) = row["path"].as_str() {
+        if !journal.starts_with("momo-journal:") {
+            return Err(invalid());
+        }
+        edit_journal(&ctx, journal, None).await?;
+        notify_deleted(journal, None, None);
+        return Ok(());
+    } else {
+        path
+    };
+
+    let (target, mut closed) = close(ctx.clone(), path, device, payload).await?;
+    let backend = if let Some(host) = device {
+        let mut params = json!({"sessionPath":path});
+        for key in ["backend", "resumeHandle"] {
+            if let Some(value) = payload.get(key) {
+                params[key] = value.clone();
+            }
+        }
+        request(host, "sessions.delete", params, None).await?;
+        DeleteOwner::verified(path, payload).map(|o| o.backend)
+    } else if let Some(target) = target {
+        let backend = target.backend;
+        let input = catalog::DeleteNative {
+            native_id: path.into(),
+            profile_root: ctx.user_data.ok_or_else(invalid)?,
+            target,
+        };
+        let result = sessions::blocking(move || catalog::delete_native(input)).await?;
+        let mut forget = vec![path.into(), result.journal_ref];
+        forget.extend(result.pending_native_id);
+        forget.extend(result.pending_journal_ref);
+        changed(forget);
+        owner_changed();
+        Some(backend)
+    } else {
+        remove_stock(&binding(), path).await?;
+        None
+    };
+    deleted::add_of(path, device, backend);
+    notify_deleted(path, device, backend);
+    closed.0.clear();
+    Ok(())
+}
+
+pub(super) async fn delete(ctx: IpcContext, path: &str, payload: &Value) -> Result<(), Fault> {
+    let result = remove(ctx, path, payload).await;
+    let (outcome, reason) = match &result {
+        Ok(()) => ("deleted", None),
+        Err(f) if matches!(f.code.as_ref(), "io" | "port_error" | "internal") => {
+            ("failed", Some(f.message.as_str()))
+        }
+        Err(f) => ("refused", Some(f.code.as_ref())),
+    };
+    log("session-delete", outcome, path, device(payload), reason);
+    result
+}
+
+const HANDOFF_TIMEOUT: Option<u64> = Some(120_000);
+const PART_BYTES: usize = 4 * 1024 * 1024;
+
+struct Part {
+    rel: String,
+    file: PathBuf,
+    size: u64,
+}
+
+fn metadata(path: &Path) -> Result<Option<fs::Metadata>, Fault> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Fault::io(e)),
+    }
+}
+
+fn artifacts(parts: &mut Vec<Part>, dir: &Path, prefix: &str) -> Result<(), Fault> {
+    for entry in fs::read_dir(dir).map_err(Fault::io)? {
+        let entry = entry.map_err(Fault::io)?;
+        let file = entry.path();
+        let meta = fs::symlink_metadata(&file).map_err(Fault::io)?;
+        let rel = format!(
+            "{prefix}/{}",
+            entry.file_name().to_str().ok_or_else(invalid)?
+        );
+        if meta.is_dir() {
+            artifacts(parts, &file, &rel)?;
+        } else if meta.is_file() {
+            parts.push(Part {
+                rel,
+                file,
+                size: meta.len(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Stock's journal, the sibling artifacts folder, and only the content-addressed
+/// blobs the journal references. The receiver keeps stock's missing-image behavior.
+fn manifest(root: &Path, path: &Path, blobs: &Path) -> Result<Vec<Part>, Fault> {
+    use std::io::BufRead;
+    let root = root.canonicalize().map_err(Fault::io)?;
+    let file = path.canonicalize().map_err(Fault::io)?;
+    let (journal, meta) = sessions::search::open_journal(&root, &file).ok_or_else(invalid)?;
+    let sibling = file.with_extension("");
+    if sibling == file || sibling.file_name().is_none() {
+        return Err(invalid());
+    }
+    let mut parts = vec![Part {
+        rel: "session.jsonl".into(),
+        file,
+        size: meta.len(),
+    }];
+    if metadata(&sibling)?.is_some_and(|m| m.is_dir()) {
+        artifacts(&mut parts, &sibling, "artifacts")?;
+    }
+    let mut seen = HashSet::new();
+    for line in std::io::BufReader::new(journal).split(b'\n') {
+        let bytes = line.map_err(Fault::io)?;
+        for reference in String::from_utf8_lossy(&bytes)
+            .split("blob:sha256:")
+            .skip(1)
+        {
+            let Some(hash) = reference.get(..64).filter(|s| {
+                s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            }) else {
+                continue;
+            };
+            if !seen.insert(hash.to_owned()) {
+                continue;
+            }
+            let file = blobs.join(hash);
+            if let Some(meta) = metadata(&file)?.filter(|m| m.is_file()) {
+                parts.push(Part {
+                    rel: format!("blobs/{hash}"),
+                    file: file.canonicalize().map_err(Fault::io)?,
+                    size: meta.len(),
+                });
+            }
+        }
+    }
+    Ok(parts)
+}
+
+async fn send_part(host: &str, id: &str, part: Part) -> Result<(), Fault> {
+    let mut file = sessions::blocking(move || {
+        let source = sessions::open_checked(&part.file).ok_or_else(invalid)?;
+        let meta = source.metadata().map_err(Fault::io)?;
+        if !meta.is_file() || meta.len() != part.size {
+            return Err(invalid());
+        }
+        Ok(tokio::fs::File::from_std(source))
+    })
+    .await?;
+    let mut bytes = vec![0; part.size.min(PART_BYTES as u64) as usize];
+    let mut offset = 0;
+    loop {
+        let n = (part.size - offset).min(PART_BYTES as u64) as usize;
+        file.read_exact(&mut bytes[..n]).await.map_err(Fault::io)?;
+        request(
+            host,
+            "sessions.handoff.put",
+            json!({"id":id,"rel":part.rel,"offset":offset,
+            "dataBase64":STANDARD.encode(&bytes[..n])}),
+            HANDOFF_TIMEOUT,
+        )
+        .await?;
+        offset += n as u64;
+        if offset == part.size {
+            return Ok(());
+        }
+    }
+}
+
+async fn transfer(path: &str, id: &str, host: &str, cwd: &str) -> Result<String, Fault> {
+    let index = binding();
+    let source = PathBuf::from(index.stock_path(path)?);
+    let answer = stock(&index, "sessions.handoff_paths", path, None).await?;
+    let root = index.sessions_root.ok_or_else(invalid)?;
+    let blobs = PathBuf::from(answer["blobsDir"].as_str().ok_or_else(invalid)?);
+    let parts = sessions::blocking(move || manifest(&root, &source, &blobs)).await?;
+    for part in parts {
+        send_part(host, id, part).await?;
+    }
+    let reply = request(
+        host,
+        "sessions.handoff.commit",
+        json!({"id":id,"fileName":file_name(path),"cwd":cwd}),
+        HANDOFF_TIMEOUT,
+    )
+    .await?;
+    match deleted::settle_reply(path, id, HandoffRequest::Commit, &reply) {
+        Settlement::Moved { path } => Ok(path),
+        _ => Err(Fault::new(
+            "handoff_failed",
+            "The host did not confirm a session path",
+        )),
+    }
+}
+
+async fn finish(path: &str, host: &str) {
+    if let Err(e) = remove_stock(&binding(), path).await {
+        log(
+            "session-handoff",
+            "failed",
+            path,
+            Some(host),
+            Some(&format!("left its copy: {}", e.message)),
+        );
+    }
+    notify_deleted(path, None, None);
+    emit("sessions.hostStale", json!({"device":host}));
+    log("session-handoff", "moved", path, Some(host), None);
+}
+
+/// The sender may restore its file only on a durable abort. A lost commit
+/// reply followed by a positive receipt is as final as the original commit.
+async fn reconcile(path: &str, id: &str, host: &str) -> (Settlement, bool) {
+    let reply = request(
+        host,
+        "sessions.handoff.abort",
+        json!({"id":id}),
+        HANDOFF_TIMEOUT,
+    )
+    .await;
+    match reply {
+        Ok(reply) => {
+            let settled = deleted::settle_reply(path, id, HandoffRequest::Abort, &reply);
+            if matches!(settled, Settlement::Aborted) {
+                changed(vec![path.to_owned()]);
+            }
+            let retry = matches!(settled, Settlement::Pending);
+            (settled, retry)
+        }
+        Err(f) => {
+            log(
+                "session-handoff",
+                "pending",
+                path,
+                Some(host),
+                Some(&f.message),
+            );
+            (
+                Settlement::Pending,
+                !matches!(f.code.as_ref(), "remote_offline" | "remote_unknown_device"),
+            )
+        }
+    }
+}
+
+fn retry(path: String, id: String, host: String) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            if !deleted::pending(&path, Some(&id)) {
+                break;
+            }
+            let Ok(_claim) = Mutation::begin(&path, None) else {
+                continue;
+            };
+            let (result, again) = reconcile(&path, &id, &host).await;
+            if matches!(result, Settlement::Moved { .. }) {
+                finish(&path, &host).await;
+            }
+            if !again {
+                break;
+            }
+        }
+    });
+}
+
+pub(super) async fn hand_off(ctx: IpcContext, path: &str, host: &str) -> Result<Value, Fault> {
+    pool_action(
+        ctx.clone(),
+        json!({"action":"handoffWindow","sessionPath":path}),
+    )
+    .await?;
+    let _lock = Mutation::begin(path, None)?;
+    if deleted::has(path, None) {
+        return Err(Fault::new(
+            "session_deleted",
+            "The session was deleted or handed to another computer",
+        ));
+    }
+    let stored = stored_folder(&ctx, path).await?;
+    let cwd = stored["folder"].as_str().ok_or_else(invalid)?;
+    let origin = match git_runner().await {
+        Ok(runner) => {
+            crate::remote::origin_of(&crate::git::run::Git::new(runner, Scope::detached()), cwd)
+                .await
+        }
+        Err(_) => None,
+    };
+    let target = request(
+        host,
+        "sessions.handoff.folder",
+        json!({"cwd":cwd,"origin":origin}),
+        None,
+    )
+    .await?;
+    let folder = target["folder"]
+        .as_str()
+        .filter(|f| !f.is_empty())
+        .ok_or_else(|| {
+            Fault::new(
+                "handoff_project_missing",
+                format!("That computer has no folder for {}", file_name(cwd)),
+            )
+        })?;
+    let (_, mut closed) = close(ctx.clone(), path, None, &Value::Null).await?;
+    let id = momo_remote::web::uploads::uuid();
+    deleted::begin_handoff(path, &id, host)?;
+    changed(vec![path.into()]);
+    let moved = match transfer(path, &id, host, folder).await {
+        Ok(moved) => moved,
+        Err(e) => {
+            let (result, again) = reconcile(path, &id, host).await;
+            if again {
+                retry(path.into(), id, host.into());
+            }
+            match result {
+                Settlement::Moved { path } => path,
+                Settlement::Aborted => {
+                    log(
+                        "session-handoff",
+                        "failed",
+                        path,
+                        Some(host),
+                        Some(&e.message),
+                    );
+                    return Err(Fault::new("handoff_failed", e.message));
+                }
+                Settlement::Pending => {
+                    return Err(Fault::new(
+                        "handoff_pending",
+                        format!(
+                            "The other computer stopped answering; the session waits until it does ({})",
+                            e.message
+                        ),
+                    ));
+                }
+            }
+        }
+    };
+    finish(path, host).await;
+    closed.0.clear();
+    let mut result = json!({"device":host,"sessionPath":moved,"cwd":folder});
+    let opened = pool_action(ctx, json!({"action":"spawn","payload":result}))
+        .await
+        .unwrap_or_else(|e| {
+            log(
+                "session-handoff",
+                "failed",
+                path,
+                Some(host),
+                Some(&format!("opening the moved session: {}", e.message)),
+            );
+            Value::Null
+        });
+    result["tabId"] = opened["tabId"]
+        .as_str()
+        .or(opened["ownerTabId"].as_str())
+        .into();
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_delete_requires_a_unique_matching_backend_and_handle() {
+        let valid = |provider: &str| {
+            let backend = json!({"kind":"provider_cli","provider":provider});
+            json!({"backend":backend,"resumeHandle":{"backend":backend,"nativeId":"session-1"}})
+        };
+        let codex = valid("codex");
+        let claude = valid("claude_code");
+        let missing = Value::Null;
+        let check = |payload: &Value, holders: &[Value]| {
+            resolve_owner("session-1", payload, holders.iter()).is_ok()
+        };
+        assert!(check(&codex, &[]));
+        assert!(check(&missing, std::slice::from_ref(&codex)));
+        assert!(!check(&missing, &[]));
+        assert!(!check(&codex, std::slice::from_ref(&claude)));
+        assert!(!check(&missing, &[codex.clone(), claude]));
+        assert!(!check(&codex, &[json!({})]));
+        let mut bad = codex;
+        bad["resumeHandle"]["nativeId"] = json!("different");
+        assert!(!check(&bad, &[]));
+        bad["resumeHandle"]["nativeId"] = json!("session-1");
+        bad["resumeHandle"]["backend"] = json!({"kind":"omp"});
+        assert!(!check(&bad, &[]));
+    }
+
+    #[test]
+    fn failed_mutation_releases_aliases_and_remote_claims_are_opaque() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.jsonl");
+        fs::write(&path, []).unwrap();
+        let path = path.to_str().unwrap();
+        let alias = dir.path().join(".").join("test.jsonl");
+        let alias = alias.to_str().unwrap();
+        let local = Mutation::begin(path, None).unwrap();
+        assert!(deleted::mutating(alias, None));
+        assert!(Mutation::begin(alias, None).is_err());
+        let _remote = Mutation::begin(path, Some("peer")).unwrap();
+        assert!(!deleted::mutating(path, Some("other")));
+        drop(local);
+        assert!(!deleted::mutating(path, None));
+        assert!(deleted::mutating(path, Some("peer")));
+    }
+
+    #[test]
+    fn transfer_contains_only_the_journal_plain_artifacts_and_distinct_present_blobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("sessions");
+        let blobs = dir.path().join("blobs");
+        let file = root.join("sample.jsonl");
+        let artifact = root.join("sample/nested");
+        fs::create_dir_all(&artifact).unwrap();
+        fs::create_dir_all(&blobs).unwrap();
+        fs::write(artifact.join("empty"), []).unwrap();
+        let hash = "ab".repeat(32);
+        let reference = format!("blob:sha256:{hash}");
+        fs::write(
+            &file,
+            format!("{reference}\n{reference} blob:sha256:{}", "d".repeat(64)),
+        )
+        .unwrap();
+        fs::write(blobs.join(&hash), b"blob").unwrap();
+        fs::write(blobs.join("1".repeat(64)), b"unused").unwrap();
+        let outside = dir.path().join("outside.jsonl");
+        fs::write(&outside, b"private").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, artifact.join("link")).unwrap();
+        let parts = manifest(&root, &file, &blobs).unwrap();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0].rel, "session.jsonl");
+        assert_eq!(parts[1].rel, "artifacts/nested/empty");
+        assert_eq!(parts[1].size, 0);
+        assert_eq!(parts[2].rel, format!("blobs/{hash}"));
+        assert_eq!(parts[2].size, 4);
+        assert!(manifest(&root, &outside, &blobs).is_err());
+    }
+}

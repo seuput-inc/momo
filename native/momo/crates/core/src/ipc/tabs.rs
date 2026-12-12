@@ -3,11 +3,11 @@
 //! `tab:seen-since-run`, `tab:reorder` (axis 1, #190) and `tab:get-all` (#198) read and change only what the core's
 //! pool owns, so the core answers them itself. `tab:set-view`, `tab:set-active` and `tab:get-session-owner` (#204)
 //! are the pool's too. It records the tabs seen in an accepted foreground view and tells main to retract banners.
-//! `tab:set-backend` and `tab:close` (#208) are judged by the pool too; main is asked only for its sidecar's part (the
-//! switch itself: `switchSidecar`). Both `tab:close` and an agent's
-//! `tabs.agentClose` run the same pool transaction, including the live lane's exit policy and a paired host's close.
-//! The rest still ask main over
-//! `tabs.ipcPort`: each needs a handle only main holds (a sidecar, a bot chat).
+//! Page and agent opens use the same native pool as restore and close. Only an
+//! inspector test may intercept a restart.
+
+mod opening;
+use opening::spawn;
 
 use serde_json::{Value, json};
 
@@ -15,7 +15,7 @@ use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
 use crate::server::{Answer, Call, Registry, Reply};
 
-static PORT: IpcPort = IpcPort::new("tabs_unavailable", "Tab IPC service is not connected");
+static RESTART_OVERRIDE: IpcPort = IpcPort::new("restart_unavailable", "Inspector disconnected");
 
 /// A delegated command may act on its selected window, but never owns a desktop sheet.
 /// Paired pages must still have a live window in the router.
@@ -56,8 +56,24 @@ pub(super) fn register(registry: &mut Registry) {
                 Ok(None)
             })
         },
+        |ctx, action| {
+            Box::pin(async move {
+                let win = pool_window(&ctx);
+                let value = match action["action"].as_str() {
+                    Some("window") => opening::new_window(ctx, &action["target"]).await?,
+                    Some("spawn") => return spawn(ctx, action["payload"].clone(), false).await,
+                    Some("listingFacts") => crate::pool::listing_facts().await?,
+                    _ => crate::pool::session_action(win, action).await?,
+                };
+                Ok(Some(value))
+            })
+        },
     );
-    registry.add("tabs.ipcPort", |call| PORT.open_call(call));
+    if std::env::var("MOMO_TEST_NODE_INSPECT").as_deref() == Ok("1") {
+        registry.add("tabs.restartOverride", |call| {
+            RESTART_OVERRIDE.open_call(call)
+        });
+    }
     registry.add("tabs.agentClose", agent_close);
 }
 
@@ -242,7 +258,7 @@ pub(super) fn ipc_open_bot_chat(ctx: IpcContext, args: Vec<Value>) -> Handled {
             return open_home(ctx, id, false, None, true, Some(path));
         }
     }
-    PORT.ask_value("openBotChat", ctx, vec![json!({"request": payload})])
+    opening::bot(ctx, payload, false)
 }
 
 /// `{tabIds}` from a window: false without a window or with anything but strings, else the pool's answer.
@@ -285,8 +301,8 @@ pub(super) fn ipc_set_active(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 /// `{tabId, backend}`: false without a window, a tab id or a backend the core knows. The pool refuses a tab the window
-/// does not show (false), finds nothing to change (true) or a turn or switch in flight (`busy`); only a real switch asks
-/// main (`switchSidecar`), which snapshots the history, has the pool reopen the tab's sidecar and waits for it to settle.
+/// does not show (false), finds nothing to change (true) or a turn or switch in flight (`busy`). For a real
+/// switch the pool snapshots the history and waits for the replacement lane to settle.
 pub(super) fn ipc_set_backend(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let payload = args.first().cloned().unwrap_or(Value::Null);
@@ -301,16 +317,9 @@ pub(super) fn ipc_set_backend(ctx: IpcContext, args: Vec<Value>) -> Handled {
         let (Some(win), Some(tab), Some(backend)) = (ctx.caller.window, tab, backend) else {
             return Ok(Some(Value::Bool(false)));
         };
-        if let Some(answer) = crate::pool::ipc_backend_plan(None, win, tab.clone(), backend).await?
-        {
-            return Ok(Some(Value::Bool(answer)));
-        }
-        PORT.ask_value(
-            "switchSidecar",
-            ctx,
-            vec![json!({"tabId": tab, "backend": backend})],
-        )
-        .await
+        crate::pool::switch_backend(win, tab, backend)
+            .await
+            .map(|ok| Some(json!(ok)))
     })
 }
 
@@ -385,99 +394,8 @@ pub(super) fn ipc_spawn(ctx: IpcContext, args: Vec<Value>) -> Handled {
     spawn(ctx, payload, false)
 }
 
-/// Only the bot service can ask to join a home across desktop windows.
-fn spawn(ctx: IpcContext, payload: Value, home: bool) -> Handled {
-    Box::pin(async move {
-        // Catalog aliases first resolve to an owner. A concrete stock file, provider
-        // conversation or issued WSL ref can join its already-running tab directly.
-        let backend = match payload.get("backend") {
-            None => Ok(None),
-            Some(value) if value["kind"] == "omp" => Ok(Some(crate::agent::BackendId::Omp)),
-            Some(value) => serde_json::from_value(value.clone())
-                .map(Some)
-                .map_err(|_| {
-                    crate::server::Fault::new(
-                        "invalid_agent_backend",
-                        "Unknown agent backend for this tab.",
-                    )
-                }),
-        };
-        let text = |name: &str| {
-            payload[name]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        };
-        let device = text("device");
-        let path = text("sessionPath");
-        let concrete = path.as_deref().is_some_and(|file| {
-            !file.starts_with("momo-live:")
-                && !file.starts_with("momo-journal:")
-                && crate::wsl_copy::reference::parse_ref(file).map_or_else(
-                    || file.ends_with(".jsonl") || crate::schedules::rules::native_session_id(file),
-                    |key| key.is_ok(),
-                )
-        });
-        if backend.is_ok() && let Some(win) = pool_window(&ctx)
-            && concrete && let Some(file) = &path
-            // A handle that does not identify this conversation is rejected before ownership.
-            && payload.get("resumeHandle").is_none()
-            && let Some(result) = crate::pool::reopen_held_file(
-                None, win, file.clone(), device.clone(), home,
-            ).await?
-        {
-            return Ok(Some(result));
-        }
-        // Local catalog opens, resume handles, explicit restores and delegated worker
-        // routes still need main's stock index, validation or restore hook.
-        if let Some(win) = pool_window(&ctx)
-            && (path.is_none() || (device.is_some() && concrete && payload["restoreSaved"] != true))
-            && let Some(fields) = payload.as_object()
-            && fields.keys().all(|k| {
-                matches!(
-                    k.as_str(),
-                    "cwd"
-                        | "kind"
-                        | "backend"
-                        | "placeholder"
-                        | "defaultWorkspace"
-                        | "device"
-                        | "task"
-                        | "worktree"
-                        | "role"
-                        | "sessionPath"
-                        | "restoreSaved"
-                )
-            })
-        {
-            let request = crate::pool::PageTab {
-                device,
-                session_path: path,
-                explicit_kind: payload.get("kind").is_some(),
-                home,
-                role: text("role"),
-                worktree: payload.get("worktree").filter(|v| !v.is_null()).cloned(),
-                task: text("task"),
-                cwd: text("cwd"),
-                chat: payload["kind"] == "chat",
-                placeholder: payload["placeholder"] == true,
-                default_workspace: payload["defaultWorkspace"] == true,
-                backend: backend?,
-            };
-            if let Some(result) = crate::pool::spawn_page_tab(None, win, request).await? {
-                return Ok(Some(result));
-            }
-        }
-        let mut args = vec![payload];
-        if home {
-            args.push(json!(true));
-        }
-        PORT.ask_value("spawn", ctx, args).await
-    })
-}
-
 /// Resolve the profile's bot home through the same service as `bots:command`, including its
-/// per-bot gate and peer routing. Main receives only the resolved launch, never a second
+/// per-bot gate and peer routing. The pool receives only the resolved launch, never a second
 /// request to create a conversation.
 fn open_home(
     ctx: IpcContext,
@@ -530,9 +448,9 @@ fn launch_home(ctx: IpcContext, request: &Value, dedicated: bool, home: Value) -
     }
     Box::pin(async move {
         let mut opened = if let Some(lease) = lease {
-            let result = PORT
-                .ask("openBotChat", ctx.clone(), vec![json!({"lease":lease})])
-                .await?;
+            let result = opening::bot(ctx.clone(), &lease, true)
+                .await?
+                .unwrap_or_default();
             if result["refusal"] == "bot-chat-occupied" {
                 return Ok(Some(result));
             }
@@ -556,14 +474,13 @@ pub(super) async fn restart_overridden(
     ctx: IpcContext,
     args: Vec<Value>,
 ) -> Result<bool, crate::server::Fault> {
-    Ok(PORT.ask("restartOverride", ctx, args).await? == true)
+    if !RESTART_OVERRIDE.is_connected() {
+        return Ok(false);
+    }
+    Ok(RESTART_OVERRIDE.ask("restartOverride", ctx, args).await? == true)
 }
 
-pub(crate) fn is_connected() -> bool {
-    PORT.is_connected()
-}
-
-pub(crate) async fn forward_set_selection(
+pub(crate) async fn select_in_pool(
     ctx: IpcContext,
     payload: Value,
 ) -> Result<Option<Value>, crate::server::Fault> {
@@ -572,22 +489,16 @@ pub(crate) async fn forward_set_selection(
             json!({"ok":false,"error":"No active window for tab selection"}),
         ));
     };
-    let tab = payload["tabId"].as_str().unwrap_or_default().to_owned();
-    if let Some(error) = crate::pool::ipc_selection_refusal(None, win, tab).await? {
-        return Ok(Some(json!({"ok":false,"error":error})));
-    }
-    PORT.ask_value("setSelection", ctx, vec![payload]).await
+    crate::pool::set_selection(win, payload).await.map(Some)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
 
     use serde_json::json;
 
     use super::*;
     use crate::ipc::Caller;
-    use crate::ports::{Port, apply_answer};
     use crate::server::Events;
 
     fn ctx(window: Option<i64>, conn_id: Option<&str>) -> IpcContext {
@@ -619,171 +530,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forwards_tab_channels_over_port() {
-        let _guard = crate::ipc::TEST_LOCK.lock().await;
-        PORT.replace(None);
-
-        assert_eq!(
-            ipc_spawn(ctx(Some(1), None), vec![json!({"cwd": "/repo"})])
-                .await
-                .err()
-                .unwrap()
-                .code,
-            "tabs_unavailable"
-        );
-
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 93_201, Value::Null).unwrap();
-        PORT.replace(Some(Arc::clone(&port)));
-
-        let spawn = tokio::spawn(ipc_spawn(
-            ctx(Some(2), None),
-            vec![json!({"cwd": "/repo", "background": true})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "spawn");
-        assert_eq!(parsed["data"]["args"]["args"], json!([{"cwd":"/repo"}]));
-        assert_eq!(parsed["data"]["args"]["caller"]["window"], 2);
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"tabId":"tab-1"}"#),
-        );
-        assert_eq!(
-            spawn.await.unwrap().unwrap(),
-            Some(json!({"tabId": "tab-1"}))
-        );
-
-        for reply in [
-            json!({"closeId": "c1", "allow": true}),
-            json!({"tabId":"gone","closeId":1,"outcome":"closing"}),
-            json!({"tabId":"gone","closeId":1,"outcome":"bad"}),
-        ] {
-            assert_eq!(
-                ipc_agent_close_answer(ctx(Some(2), None), vec![reply])
-                    .await
-                    .unwrap(),
-                None
-            );
-        }
-
-        // A disconnected page cannot create a bot conversation.
-        assert_eq!(
-            ipc_spawn(
-                ctx(Some(-2), Some("phone")),
-                vec![json!({"botHome":{"id":"b","rotate":true}})],
-            )
-            .await
-            .unwrap(),
-            Some(Value::Null)
-        );
-        // A missing profile is a failed lookup. It cannot fall through to a second home creation.
-        for call in [
-            ipc_spawn(
-                ctx(Some(2), None),
-                vec![
-                    json!({"botHome":{"id":"b","rotate":true},"device":"peer","sessionPath":"s.jsonl"}),
-                ],
-            ),
-            ipc_open_bot_chat(
-                ctx(Some(2), None),
-                vec![json!({"botId":"b","home":"new","sessionPath":"ignored"})],
-            ),
-            ipc_open_bot_chat(
-                ctx(Some(2), None),
-                vec![json!({"botId":"b","sessionPath":"thread_tabs_home_id"})],
-            ),
-        ] {
-            assert_eq!(call.await.unwrap_err().code, "routines_unavailable");
-        }
-        let stock = "/s/tabs-homes-b.jsonl";
-        for (dedicated, path, lease_reply) in [
-            (true, stock, Some(r#"{"tabId":"opened"}"#)),
-            (true, stock, Some(r#"{"ordinary":true}"#)),
+    async fn bot_launch_accepts_neither_a_web_caller_nor_page_credentials() {
+        for (caller, payload) in [
             (
-                true,
-                stock,
-                Some(r#"{"tabId":null,"refusal":"bot-chat-occupied"}"#),
+                ctx(Some(-1), Some("phone")),
+                json!({"botId":"a","sessionPath":null}),
             ),
-            (true, "thread_tabs_home_id", None),
-            (false, stock, None),
+            (
+                ctx(Some(1), None),
+                json!({"botId":"a","botChatPort":9,"sessionPath":null}),
+            ),
+            (ctx(Some(1), None), json!({"botId":"a"})),
         ] {
-            let call = tokio::spawn(launch_home(
-                ctx(Some(2), None),
-                &json!({"id":"b"}),
-                dedicated,
-                json!({"cwd":"/bot","path":path}),
-            ));
-            if let Some(reply) = lease_reply {
-                let frame = frames.recv().await.unwrap();
-                let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-                assert_eq!(parsed["data"]["method"], "openBotChat");
-                assert_eq!(
-                    parsed["data"]["args"]["args"],
-                    json!([{"lease":{"botId":"b","sessionPath":path}}])
-                );
-                apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok(reply));
-                let lease: Value = serde_json::from_str(reply).unwrap();
-                if lease["refusal"] == "bot-chat-occupied" {
-                    assert_eq!(call.await.unwrap().unwrap(), Some(lease));
-                    continue;
-                }
-                if lease["ordinary"] != true {
-                    assert_eq!(
-                        call.await.unwrap().unwrap(),
-                        Some(json!({"tabId":"opened","sessionPath":path}))
-                    );
-                    continue;
-                }
-            }
-            let frame = frames.recv().await.unwrap();
-            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-            assert_eq!(parsed["data"]["method"], "spawn");
             assert_eq!(
-                parsed["data"]["args"]["args"],
-                json!([{"cwd":"/bot", "kind":"agent","sessionPath":path},true])
-            );
-            apply_answer(
-                &port,
-                parsed["data"]["ask"].as_u64().unwrap(),
-                Ok(r#"{"tabId":"joined","attached":true}"#),
-            );
-            assert_eq!(
-                call.await.unwrap().unwrap(),
-                Some(json!({"tabId":"joined","attached":true,"sessionPath":path}))
+                ipc_open_bot_chat(caller, vec![payload]).await.unwrap(),
+                Some(Value::Null)
             );
         }
-        assert_eq!(
-            ipc_open_bot_chat(ctx(Some(-2), Some("phone")), vec![])
-                .await
-                .unwrap(),
-            Some(Value::Null)
-        );
-        assert_eq!(
-            ipc_spawn(ctx(Some(2), None), vec![json!({"botHome":{"id":2}})])
-                .await
-                .unwrap(),
-            Some(Value::Null)
-        );
-        let bot_chat = tokio::spawn(ipc_open_bot_chat(
-            ctx(Some(2), None),
-            vec![json!({"botId": "bot-1", "sessionPath": null})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "openBotChat");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"tabId":"tab-bot"}"#),
-        );
-        assert_eq!(
-            bot_chat.await.unwrap().unwrap(),
-            Some(json!({"tabId": "tab-bot"}))
-        );
-
-        PORT.replace(None);
     }
 
     #[tokio::test]
@@ -819,7 +582,6 @@ mod tests {
     #[tokio::test]
     async fn a_view_the_pool_refuses_or_a_caller_without_a_window_is_false_and_main_never_hears() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
-        PORT.replace(None);
         for (caller, call) in [
             (ctx(None, Some("conn-v")), json!({"tabId": "tabs-rs-a"})),
             (ctx(Some(2), None), json!({})),
@@ -852,7 +614,6 @@ mod tests {
     async fn a_backend_switch_or_close_the_pool_refuses_is_false_and_main_never_hears() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
         // No port: any ask of main would fault, and none of these makes one.
-        PORT.replace(None);
         let omp = json!({"kind": "omp"});
         for (caller, call) in [
             (
