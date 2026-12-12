@@ -176,6 +176,7 @@ async fn snapshot(ctx: &Ctx) -> R<Value> {
     let closed = stored::children(crate::prefs::get(file, stored::CLOSED)?.as_ref());
     Ok(
         json!({"prefsFile":prefs,"observed":observed,"outsideCallers":crate::control::desktop::outside(),
+        "devices":crate::hub::desktop::bots::control_devices(),
         "outsideWindow":outside,"app":{"korean":korean},"scheduleDevices":[""],"texts":texts,"closedChildren":closed}),
     )
 }

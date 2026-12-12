@@ -50,6 +50,9 @@ pub(super) async fn feed_desktop(ctx: &Ctx, tab: &str, lane: &str, event: &LaneE
             facts["statusPayload"] = data["payload"].clone();
             ctx.feed(tab, "status", &facts, false).await?;
             if ctx.out.id() == super::DESKTOP {
+                crate::hub::desktop::sessions_changed();
+            }
+            if ctx.out.id() == super::DESKTOP {
                 super::desktop_resume::status(ctx, tab).await?;
                 if facts["status"] == "ready" {
                     super::desktop_autopilot::ready(tab);

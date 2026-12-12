@@ -1,7 +1,7 @@
 //! A tab whose omp runs on a paired host, on the device's side (docs/rust-node-removal.md "Design: the remote link
 //! moves into the core", step R-D; was `src/main/remote/remote-sidecar.ts`' `RemoteSidecar` and `PendingTabCloses`).
-//! Built and not yet called: main's `RemoteSidecar` still runs every remote tab until the cutover routes the link's
-//! `tab.event` frames and `tab.*` replies here in process and hands [`Out`] to the pool entry (ledger R-D).
+//! The native desktop routes the link's `tab.event` frames and `tab.*` replies here in process,
+//! then hands [`Out`] to the pool entry.
 //!
 //! Commands, side-channel frames and lifecycle calls go to the host as `tab.*` requests over a [`TabLink`]; the host's
 //! `tab.event` frames come in through [`RemoteTab::handle_event`], the slim stream rebuilt by R4's [`Decoder`] and the
@@ -257,7 +257,7 @@ fn js_trim(text: &str) -> &str {
     text.trim_matches(is_js_space)
 }
 
-fn saved_title(text: Option<&Value>, source: Option<&Value>) -> Option<(String, String)> {
+pub fn saved_title(text: Option<&Value>, source: Option<&Value>) -> Option<(String, String)> {
     let text = text?.as_str()?;
     let source = source?.as_str()?;
     (!js_trim(text).is_empty() && (source == "user" || source == "auto"))
@@ -1378,7 +1378,6 @@ impl RemoteTab {
     }
 
     /// The host's link was made again (a new client, the old one closed): the tab goes on over the new one.
-    #[cfg(test)]
     pub fn relink(self: &Arc<Self>, link: Arc<dyn TabLink>) {
         let state = {
             let mut st = self.lock();
@@ -1641,7 +1640,7 @@ impl RemoteTab {
             }
             return;
         }
-        match self.ipc_code(&error).as_deref().unwrap_or_default() {
+        match self.ipc_code(&error).as_deref().unwrap_or(&error.code) {
             // The host deleted this session while the tab was away: the pool closes the tab.
             "session_deleted" => {
                 self.settle(&mut st, None);

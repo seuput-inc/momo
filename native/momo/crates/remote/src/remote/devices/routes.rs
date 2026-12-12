@@ -33,6 +33,12 @@ use crate::server::Fault;
 pub(super) const PEER_NAME: &str = "peer.name";
 pub(super) const HOST_RENAME: &str = "host.rename";
 
+/// Identity assigned by the authenticated link. Never reconstructed from operation parameters.
+pub struct WireRequest {
+    pub link: u64,
+    pub key: String,
+}
+
 /// Bound only on shell-owned links. The peer identity is always taken from the
 /// authenticated connection, and the handler receives no method outside this list.
 pub type Desktop = fn(
@@ -41,6 +47,7 @@ pub type Desktop = fn(
     String,
     String,
     Value,
+    WireRequest,
 ) -> crate::server::Closing<'static, Result<Value, Fault>>;
 
 impl Devices {
@@ -81,7 +88,13 @@ impl Route {
         }
     }
 
-    async fn serve(self, devices: &Devices, link: u64, params: &Value) -> Result<Value, Fault> {
+    async fn serve(
+        self,
+        devices: &Devices,
+        link: u64,
+        params: &Value,
+        key: String,
+    ) -> Result<Value, Fault> {
         match self {
             Self::Desktop(method) => {
                 let peer = host_machine::authorized_peer(devices, link)?;
@@ -95,6 +108,7 @@ impl Route {
                     peer,
                     method.into(),
                     params.clone(),
+                    WireRequest { link, key },
                 )
                 .await
             }
@@ -206,6 +220,48 @@ pub fn host_router(devices: u64, link: u64) -> Router {
             super::host_view::MOBILE_WEB_LINK_METHOD,
             "fs.listDirs",
             "workspace.default",
+            "host.bots.command",
+            "host.bots.home",
+            "host.bots.list",
+            "host.bots.unlist",
+            "host.bots.itemsV2",
+            "host.bots.itemsChange",
+            "sessions.list",
+            "sessions.summaries",
+            "sessions.remoteOpened",
+            "sessions.deleted",
+            "sessions.delete",
+            "sessions.deleteIfClosed",
+            "sessions.messages",
+            "sessions.kindFor",
+            "sessions.folder",
+            "sessions.rename",
+            "sessions.move",
+            "sessions.stop",
+            "sessions.links",
+            "sessions.search",
+            "sessions.targets",
+            "sessions.artwork",
+            "sessions.pullRequest",
+            "host.projects.command",
+            "tab.open",
+            "tab.start",
+            "tab.restart",
+            "tab.command",
+            "tab.shown",
+            "tab.sideChannel",
+            "tab.close",
+            "tab.closeIfIdle",
+            "tab.adoptCwd",
+            "tab.cancelWait",
+            "tab.continueCut",
+            "tab.dismissCut",
+            "tab.syncImageGeneration",
+            "tabs.kept",
+            "host.signIn.callback",
+            "host.accounts",
+            "terminal.shells",
+            "terminal.request",
             "host.memory.pull",
             "host.memory.push",
             "host.memory.conclusions.pull",
@@ -227,6 +283,11 @@ pub fn host_router(devices: u64, link: u64) -> Router {
         let Some((id, params)) = request(json) else {
             return false;
         };
+        let epoch = scan::Value::root(json)
+            .and_then(|v| v.get("epoch"))
+            .and_then(|v| serde_json::from_slice::<String>(v.raw()).ok())
+            .unwrap_or_else(|| format!("link-{link}"));
+        let key = format!("{epoch}:{id}");
         let pending = Arc::clone(&pending);
         {
             let mut entries = pending.relock();
@@ -237,7 +298,7 @@ pub fn host_router(devices: u64, link: u64) -> Router {
         }
         tokio::spawn(async move {
             let answer = match instance(devices) {
-                Some(devices) => route.serve(&devices, link, &params).await,
+                Some(devices) => route.serve(&devices, link, &params, key).await,
                 None => Err(route.unavailable()),
             };
             if pending.relock().remove(&id) != Some(false) {
@@ -329,3 +390,8 @@ mod tests {
         ));
     }
 }
+
+#[cfg(feature = "test-support")]
+mod loopback;
+#[cfg(feature = "test-support")]
+pub use loopback::Loopback;

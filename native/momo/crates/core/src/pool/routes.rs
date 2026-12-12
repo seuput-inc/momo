@@ -680,6 +680,7 @@ impl Ctx {
                 return None;
             }
             entry.sign_in_link = None;
+            entry.sign_in_callback = None;
             entry.sign_in_relay = None;
             Some(Pool::windows_of(entry))
         });

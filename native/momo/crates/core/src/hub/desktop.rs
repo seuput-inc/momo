@@ -1,6 +1,15 @@
 //! The native generation's service connection. The same handlers that a hosted launch
 //! drives over stdio run directly here. Its events stay in the core: in particular a
 //! secret or an unredacted conclusion must never be forwarded as a shell event.
+pub(crate) mod bots;
+mod sessions;
+pub(crate) use page::uses_model;
+pub(crate) use sessions::sessions_changed;
+pub(crate) fn host_only(kind: &Value) -> bool {
+    web::config()["hostOnly"]
+        .as_array()
+        .is_some_and(|list| list.contains(kind))
+}
 mod disk;
 mod memory;
 mod schedules;
@@ -34,6 +43,8 @@ struct Services {
     events: Events,
     scope: Scope,
     devices: OnceLock<u64>,
+    bots: bots::State,
+    sessions: sessions::State,
     memory: memory::State,
     web: web::Host,
     runs: schedules::Runs,
@@ -44,8 +55,16 @@ struct Desktop {
     pump: JoinHandle<()>,
 }
 
+fn active() -> Option<Arc<Services>> {
+    ACTIVE
+        .relock()
+        .as_ref()
+        .map(|d| d.services.clone())
+        .filter(|s| !s.scope.cancelled())
+}
+
 pub(crate) async fn call_desktop(method: &str, params: Value) -> R<Value> {
-    let services = ACTIVE.relock().as_ref().map(|d| d.services.clone());
+    let services = active();
     if let Some(svc) = services {
         return svc.call(method, params).await;
     }
@@ -82,17 +101,7 @@ pub(crate) async fn start(shell: Events, profile: PathBuf, opts: Value) -> R<Val
         ));
     }
     let (frames, rx) = mpsc::unbounded_channel();
-    let services = Arc::new(Services {
-        shell,
-        profile,
-        opts,
-        events: Events::new(&frames),
-        scope: Scope::detached(),
-        devices: OnceLock::new(),
-        memory: Default::default(),
-        web: Default::default(),
-        runs: Default::default(),
-    });
+    let services = Services::new(shell, profile, opts, &frames);
     let pump = tokio::spawn(services.clone().listen(rx));
     *ACTIVE.relock() = Some(Desktop {
         services: services.clone(),
@@ -165,6 +174,26 @@ impl Desktop {
 }
 
 impl Services {
+    fn new(
+        shell: Events,
+        profile: PathBuf,
+        opts: Value,
+        frames: &mpsc::UnboundedSender<crate::wire::Frame>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            shell,
+            profile,
+            opts,
+            events: Events::new(frames),
+            scope: Scope::detached(),
+            devices: OnceLock::new(),
+            bots: Default::default(),
+            sessions: Default::default(),
+            memory: Default::default(),
+            web: Default::default(),
+            runs: Default::default(),
+        })
+    }
     async fn call(&self, method: &str, params: Value) -> R<Value> {
         dispatch(method, params, self.events.clone()).await
     }
@@ -185,6 +214,8 @@ impl Services {
         )
         .await?;
         let id = self.open_web().await?;
+        self.open_sessions(&id);
+        self.legacy_demand(self.call("routines.itemFeeds", json!({})).await?["legacy"] == true);
         self.open_memory(&id).await?;
         let schedules = self.open_schedules().await?;
         self.call(
@@ -195,6 +226,7 @@ impl Services {
         let devices = self.devices.get().expect("opened devices");
         self.call("remote.devices.start", json!({"devices":devices}))
             .await?;
+        crate::pool::connect_restored_tabs(*devices).await?;
         Ok(
             json!({"devices":devices,"memsync":crate::memsync::started(1,&self.events),"mobileWeb":crate::tailscale::mobile_state()?["enabled"],"schedules":schedules["schedules"].as_array().map(Vec::len)}),
         )
@@ -222,11 +254,22 @@ impl Services {
             let Some(name) = frame["event"].as_str() else {
                 continue;
             };
+            self.session_event(&mut pending, name, &data);
             match name {
-                "sessions.changed" | "sessions.nativeChanged" | "sessions.watching"
-                    if data["index"] == "desktop" =>
+                "remote.devices.peerLimitsSet" => self.bots.homes_changed.notify_waiters(),
+                "routines.itemsLegacyDemand" => self.legacy_demand(data["active"] == true),
+                "remote.client.notice" => self.bot_notice(&mut pending, &data),
+                "remote.devices.peerRevoked"
+                    if self.devices.get().is_some_and(|id| data["devices"] == *id) =>
                 {
-                    super::post(crate::pool::sessions_changed);
+                    if let Some(peer) = data["device"].as_str() {
+                        crate::pool::peer::revoked(peer.to_owned());
+                    }
+                }
+                "remote.peer.closed" => {
+                    if let Some(link) = data["link"].as_u64() {
+                        crate::pool::peer::disconnected(link, data["revoked"] == true);
+                    }
                 }
                 "updateFeed.downloadProgress" => crate::app_update::desktop_progress(data),
                 "cliTools.state" => broadcast("cli-tools:state", data),
@@ -250,6 +293,7 @@ impl Services {
                 }
                 "remote.devices.state" | "remote.client.state" => {
                     self.devices_state(&mut pending);
+                    self.bots_state(&mut pending);
                     if let Some(owner) = self.links() {
                         pending.spawn(async move {
                             if let Ok(state) = owner.settings_state().await {
@@ -284,6 +328,26 @@ impl Services {
     }
 }
 
+pub(crate) fn paired_origin(dir: &Path, peer: &str) -> Option<Value> {
+    let svc = active().filter(|s| s.profile == dir)?;
+    let name = svc.links()?.paired_name(peer)?;
+    Some(json!({"deviceId":peer,"name":name}))
+}
+
+pub(crate) fn projects_changed(shell: &Events, state: &Value) {
+    if let Some(owner) = active()
+        .filter(|svc| svc.shell.same_output(shell))
+        .and_then(|svc| svc.links())
+    {
+        owner.announce(
+            |_| true,
+            crate::remote::devices::notices::PROJECTS_EVENT,
+            state.clone(),
+        );
+    }
+    broadcast("sidebar-projects:state", json!({"state":state}));
+}
+
 fn broadcast(channel: &str, data: Value) {
     crate::pages::send(&crate::web::router::paired_windows(), channel, &data);
     momo_base::ipc::pages::broadcast(channel, data);
@@ -302,4 +366,130 @@ async fn dispatch(method: &str, params: Value, events: Events) -> R<Value> {
     })
     .await?;
     serde_json::from_str(reply.result.get()).map_err(Fault::internal)
+}
+
+pub(crate) fn owns_peer(events: &Events, profile: &Path) -> bool {
+    ACTIVE.relock().as_ref().is_some_and(|d| {
+        d.services.profile == profile
+            && d.services.events.same_output(events)
+            && !d.services.scope.cancelled()
+    })
+}
+
+#[cfg(test)]
+mod peer_tests {
+    use super::*;
+    use crate::pool::peer;
+    use crate::remote::devices::routes::Loopback;
+
+    #[tokio::test]
+    async fn paired_tab_binds_one_local_lane_replays_status_and_cannot_drive_another_tab() {
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        crate::server::registry();
+        let dir = tempfile::tempdir().unwrap();
+        let (events, frames, rx) = Events::capture();
+        let mut wire = Loopback::open(dir.path(), events.clone(), web::peer_request).await;
+        let _fixture = sessions::Fixture::new(dir.path(), events.clone(), frames, rx, wire.id);
+        let mut seen = peer::test_owner(events, dir.path().into()).await;
+        let open = json!({"sessionRef":"/test/held.jsonl","ownerDeviceId":wire.host,"rtab":"r1"});
+        let denied = wire
+            .request(
+                "tab.open",
+                json!({"sessionRef":"/test/held.jsonl","ownerDeviceId":"another","rtab":"r1"}),
+            )
+            .await;
+        assert_eq!(denied["error"]["code"], "remote_blocked");
+        let opened = wire.request("tab.open", open.clone()).await;
+        assert_eq!(opened["result"]["viewing"], true, "{opened}");
+        assert_eq!(opened["result"]["attached"], true);
+        assert_eq!(wire.event("tab.event").await["name"], "run");
+        let status = wire.event("tab.event").await;
+        assert_eq!(status["arg"]["status"], "ready");
+        assert_eq!(
+            wire.event("tab.event").await["arg"]["sessionFile"],
+            "/test/held.jsonl"
+        );
+        let start = wire.request("tab.start", json!({"rtab":"r1"})).await;
+        assert_eq!(start["ok"], true, "{start}");
+        let state = wire
+            .request(
+                "tab.command",
+                json!({"rtab":"r1","command":{"type":"get_state","id":"state-1"}}),
+            )
+            .await;
+        assert_eq!(
+            state["result"]["data"]["sessionFile"], "/test/held.jsonl",
+            "{state}"
+        );
+        assert_eq!(state["result"]["id"], "state-1");
+        let duplicate = wire
+            .request(
+                "tab.open",
+                json!({"rtab":"r3","sessionPath":"/test/held.jsonl"}),
+            )
+            .await;
+        assert_eq!(duplicate["error"]["code"], "session_open_in_tab");
+        let denied = wire
+            .request(
+                "tab.command",
+                json!({"rtab":"r1","command":{"type":"next_prompt_set"}}),
+            )
+            .await;
+        assert_eq!(denied["error"]["code"], "remote_blocked");
+        let spoof = wire
+            .request(
+                "tab.command",
+                json!({"rtab":"paired-holder","command":{"type":"prompt","message":"never"}}),
+            )
+            .await;
+        assert_eq!(spoof["error"]["code"], "unknown_tab");
+        let turn = json!({"rtab":"r1","command":{"type":"prompt","message":"hello","deliveryId":"only-once-on-held"}});
+        for _ in 0..2 {
+            let answer = wire.request("tab.command", turn.clone()).await;
+            assert_eq!(answer["result"]["success"], true, "{answer}");
+        }
+        assert_eq!(seen.recv().await.unwrap()["message"], "hello");
+        assert!(seen.try_recv().is_err());
+        wire.reconnect().await;
+        let detached = wire.request("tab.command", turn.clone()).await;
+        assert_eq!(detached["error"]["code"], "unknown_tab");
+        let rebound = wire.request("tab.open", open.clone()).await;
+        assert_eq!(rebound["result"], opened["result"]);
+        assert_eq!(
+            wire.tab_event("r1", "session").await["sessionFile"],
+            "/test/held.jsonl"
+        );
+        let close = wire.request("tab.close", json!({"rtab":"r1"})).await;
+        assert_eq!(close["ok"], true, "{close}");
+        let gone = wire.request("tab.command", turn).await;
+        assert_eq!(gone["error"]["code"], "unknown_tab");
+        let fresh = wire
+            .request(
+                "tab.open",
+                json!({"cwd":dir.path(),"rtab":"r2","fresh":true}),
+            )
+            .await;
+        assert_eq!(fresh["result"]["attached"], false, "{fresh}");
+        assert_eq!(fresh["result"]["viewing"], false);
+        peer::test_finish(wire.peer.clone(), "r2".into()).await;
+        let initial = wire.tab_event("r2", "status").await["hostTurn"].take();
+        let end = wire.tab_event("r2", "events").await[1]["hostTurn"].take();
+        assert_eq!(initial["turn"], 0);
+        assert_eq!(end["turn"], 1);
+        let stale = wire
+            .request(
+                "tab.closeIfIdle",
+                json!({"rtab":"r2","expectedTurn":initial}),
+            )
+            .await;
+        assert_eq!(stale["result"], false);
+        let close = wire
+            .request("tab.closeIfIdle", json!({"rtab":"r2","expectedTurn":end}))
+            .await;
+        assert_eq!(close["result"], true, "{close}");
+        wire.revoke();
+        let revoked = wire.request("tab.open", open).await;
+        assert_eq!(revoked["error"]["code"], "remote_blocked");
+        peer::test_close().await;
+    }
 }

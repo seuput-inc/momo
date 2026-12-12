@@ -153,24 +153,51 @@ impl Devices {
 
     /// Sends event `event` on every link of a device that uses this computer and that `to` takes. How many links it
     /// went on.
-    pub(super) fn announce(&self, to: impl Fn(&str) -> bool, event: &str, data: Value) -> usize {
-        let links: Vec<u64> = self
+    pub fn announce(&self, to: impl Fn(&str) -> bool, event: &str, data: Value) -> usize {
+        self.announce_links(|device, _| to(device), event, data)
+    }
+
+    /// Feed subscriptions belong to the link that requested them, even if
+    /// two links to the same paired computer overlap during a reconnect.
+    pub fn announce_links(
+        &self,
+        to: impl Fn(&str, u64) -> bool,
+        event: &str,
+        data: Value,
+    ) -> usize {
+        let links: Vec<_> = self
             .inner()
             .host
             .links
             .iter()
-            .filter(|peer| to(&peer.device))
-            .map(|peer| peer.id)
+            .filter(|peer| to(&peer.device, peer.id))
+            .map(|peer| (peer.id, peer.session_lists))
             .collect();
         let Ok(frame) = serde_json::to_vec(&json!({"t": "evt", "event": event, "data": data}))
         else {
             return 0;
         };
+        // An older link has no numbered catalog and only knows how to
+        // invalidate its copy. Never send it a body it cannot apply.
+        let bare = (event == super::notices::SESSIONS_CHANGED_EVENT
+            && links.iter().any(|(_, slim)| !*slim))
+        .then(|| {
+            json!({"t":"evt","event":event,"data":null})
+                .to_string()
+                .into_bytes()
+        });
         let state = super::super::state();
         links
             .iter()
-            .filter_map(|link| state.links.get(link))
-            .map(|handle| handle.command(super::super::link::Command::Send(frame.clone())))
+            .filter_map(|(link, slim)| state.links.get(link).map(|handle| (handle, *slim)))
+            .map(|(handle, slim)| {
+                let payload = if slim {
+                    &frame
+                } else {
+                    bare.as_ref().unwrap_or(&frame)
+                };
+                handle.command(super::super::link::Command::Send(payload.clone()))
+            })
             .count()
     }
 

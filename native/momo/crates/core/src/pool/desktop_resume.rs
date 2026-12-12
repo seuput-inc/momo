@@ -68,6 +68,10 @@ async fn call(id: u64, method: &str, value: Value) -> R<Value> {
     }
 }
 
+pub(super) async fn peer_step(ctx: &Ctx, method: &str, tab: &str) -> R<Value> {
+    call(RESUME, method, json!({"env":env(ctx,tab).await?,"tab":tab})).await
+}
+
 fn enabled() -> R<bool> {
     let prefs = OWNER.with_borrow(|o| o.profile.join("prefs.json"));
     Ok(crate::prefs::get(&prefs.to_string_lossy(), "resumeInterrupted")? != Some(json!(false)))
@@ -466,40 +470,42 @@ async fn update(item: Value) -> R<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(super) fn test_desktop() -> (tempfile::TempDir, Ctx) {
     use crate::pool::{self, Desktop, desktop_slot, state::Entry};
 
-    fn desktop() -> (tempfile::TempDir, Ctx) {
-        let profile = tempfile::tempdir().unwrap();
-        let owner = hub::Local {
-            ask: pool::desktop_ask,
-            push: pool::desktop_push,
-        };
-        hub::open_local(&pool::KIND, DESKTOP, &json!({}), owner).unwrap();
-        let ctx = ctx_of(DESKTOP).unwrap();
-        let mut entry = Entry::new(1, "held".into(), 6, "agent".into(), "ready".into());
-        entry.cwd = Some("/work".into());
-        let (frames, _) = tokio::sync::mpsc::unbounded_channel();
-        ctx.with(|p| {
-            p.desktop = Some(Desktop {
-                slot: desktop_slot::Host::new(),
-                events: crate::server::Events::new(&frames),
-                inputs: Value::Null,
-                profile: profile.path().to_owned(),
-                published: vec![6],
-                saving: true,
-                bridge: Default::default(),
-                next: Default::default(),
-                paired_folders: Default::default(),
-                removing: Default::default(),
-            });
-            p.entries.push(entry);
+    let profile = tempfile::tempdir().unwrap();
+    let owner = hub::Local {
+        ask: pool::desktop_ask,
+        push: pool::desktop_push,
+    };
+    hub::open_local(&pool::KIND, DESKTOP, &json!({}), owner).unwrap();
+    let ctx = ctx_of(DESKTOP).unwrap();
+    let mut entry = Entry::new(1, "held".into(), 6, "agent".into(), "ready".into());
+    entry.cwd = Some("/work".into());
+    let (frames, _) = tokio::sync::mpsc::unbounded_channel();
+    ctx.with(|p| {
+        p.desktop = Some(Desktop {
+            slot: desktop_slot::Host::new(),
+            events: crate::server::Events::new(&frames),
+            inputs: Value::Null,
+            profile: profile.path().to_owned(),
+            published: vec![6],
+            saving: true,
+            bridge: Default::default(),
+            next: Default::default(),
+            paired: Default::default(),
+            removing: Default::default(),
         });
-        open(profile.path().to_owned(), true).unwrap();
-        (profile, ctx)
-    }
+        p.entries.push(entry);
+    });
+    open(profile.path().to_owned(), true).unwrap();
+    (profile, ctx)
+}
 
+#[cfg(test)]
+mod tests {
+    use super::test_desktop as desktop;
+    use super::*;
     #[tokio::test]
     async fn the_desktop_keeps_a_running_marker_through_quit_but_clears_a_stopped_turn() {
         let (profile, ctx) = desktop();

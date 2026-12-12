@@ -97,15 +97,14 @@ fn page_type(headers: &hyper::HeaderMap) -> String {
         .collect()
 }
 
-async fn replay_page(params: &ReplayParams) -> Result<Reply, Fault> {
+async fn replay_page(params: &ReplayParams) -> Result<(Value, Vec<u16>), Fault> {
     let response = crate::http::loopback_get_once(&replay_url(params)?)
         .await
         .map_err(|_| unavailable())?;
     let status = response.status().as_u16();
-    let head =
-        Reply::json(&json!({"status": status, "contentType": page_type(response.headers())}))?;
+    let head = json!({"status": status, "contentType": page_type(response.headers())});
     if matches!(status, 204 | 205 | 304) {
-        return Ok(head.with_bin(Vec::new()));
+        return Ok((head, Vec::new()));
     }
     // Stock sends its template as identity. Never display compressed bytes if another responder ignores our request.
     if response
@@ -129,21 +128,25 @@ async fn replay_page(params: &ReplayParams) -> Result<Reply, Fault> {
         }
     }
     let text = String::from_utf8_lossy(prefix.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&prefix));
-    let mut units = Vec::with_capacity(2 * text.len().min(PAGE_UNITS));
-    for unit in text.encode_utf16().take(PAGE_UNITS) {
-        units.extend_from_slice(&unit.to_le_bytes());
+    Ok((head, text.encode_utf16().take(PAGE_UNITS).collect()))
+}
+
+async fn replay_once(params: ReplayParams) -> Result<(Value, Vec<u16>), Fault> {
+    tokio::select! {
+        biased;
+        () = crate::clock::sleep(Duration::from_secs(10)) => Err(unavailable()),
+        page = replay_page(&params) => page,
     }
-    Ok(head.with_bin(units))
 }
 
 pub(super) async fn replay(call: Call) -> Result<Reply, Fault> {
     let params: ReplayParams = call.params().map_err(|_| unavailable())?;
-    tokio::select! {
+    let (head, units) = tokio::select! {
         biased;
-        () = call.scope.on_cancel() => Err(Fault::cancelled()),
-        () = crate::clock::sleep(Duration::from_secs(10)) => Err(unavailable()),
-        page = replay_page(&params) => page,
-    }
+        () = call.scope.on_cancel() => return Err(Fault::cancelled()),
+        page = replay_once(params) => page?,
+    };
+    Ok(Reply::json(&head)?.with_bin(units.into_iter().flat_map(u16::to_le_bytes).collect()))
 }
 
 pub(super) async fn cancel(call: Call) -> Result<Reply, Fault> {
@@ -276,10 +279,36 @@ static CORE_RELAYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 
 /// What a device's tab in the core needs of a sign-in's loopback callback (`loopbackCallback`, sign-in-callback.ts).
 pub struct Callback {
+    url: String,
     pub port: u16,
     pub path: String,
     pub state: String,
     pub hosts: Vec<String>,
+}
+
+impl Callback {
+    /// Only stock's own authorization URL supplies the callback origin. Consume
+    /// its slot before dialing so duplicate requests cannot race the first one.
+    pub fn claim(slot: &mut Option<Self>, path: &str, query: &str) -> Option<Self> {
+        let expected = slot.as_ref()?;
+        let mut states =
+            url::form_urlencoded::parse(query.strip_prefix('?').unwrap_or(query).as_bytes())
+                .filter(|(key, _)| key == "state");
+        if expected.path != path || states.next()?.1 != expected.state || states.next().is_some() {
+            return None;
+        }
+        slot.take()
+    }
+
+    pub async fn replay(self, query: String) -> Result<Value, Fault> {
+        let (mut page, units) = replay_once(ReplayParams {
+            url: self.url,
+            query,
+        })
+        .await?;
+        page["body"] = json!(String::from_utf16_lossy(&units));
+        Ok(page)
+    }
 }
 
 /// The loopback callback stock's authorization URL names: `http://localhost|127.0.0.1|[::1]:<port><path>` with the
@@ -307,6 +336,7 @@ pub fn loopback_callback(authorization_url: &str) -> Option<Callback> {
         other => vec![other.to_owned()],
     };
     Some(Callback {
+        url: url.to_string(),
         port,
         path: url.path().to_owned(),
         state,

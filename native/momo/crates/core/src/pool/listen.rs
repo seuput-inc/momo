@@ -548,6 +548,17 @@ impl Ctx {
         let (frame, wins) = self.with(|pool| {
             if let Some(entry) = pool.by_seq_mut(seq) {
                 Ctx::keep_ui_state(entry, request);
+                // Record the callback only on the original stock event. A UI
+                // resnapshot may rebuild a sign-in link but cannot rearm it.
+                if entry.sign_ins > 0
+                    && entry.device.is_none()
+                    && request["method"] == "open_url"
+                    && request["launchUrl"].is_string()
+                {
+                    entry.sign_in_callback = request["url"]
+                        .as_str()
+                        .and_then(crate::remotebytes::signin::loopback_callback);
+                }
             }
             let held = held_for_routing;
             let frame = Ctx::ui_frame(pool, seq, request, kinds);

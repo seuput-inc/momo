@@ -88,6 +88,7 @@ yaml-edit = { version = "=0.3.6", default-features = false }
 libc = "0.2"
 
 [dev-dependencies]
+momo-remote = { path = "../remote", features = ["test-support"] }
 # The test hooks and helpers of the lower layer this crate's own tests use.
 momo-base = { path = "../base", features = ["test-support"] }
 momo-autopilot = { path = "../autopilot", features = ["test-support"] }

@@ -1,0 +1,294 @@
+//! Paired computers always request the *local* owner's catalog. A forwarding
+//! target, storage location or window in the payload is never a trusted input.
+use super::*;
+use crate::remote::devices::notices::SESSIONS_DELETED_MAX_PATHS;
+use crate::schedules::rules::native_session_id;
+use crate::sessions::deleted;
+
+pub const PAGE_BYTES: usize = 1 << 20;
+
+pub fn bind(device: &str, events: Events) {
+    if let Some(index) = INDEX.relock().as_mut() {
+        index.device = Some(device.to_owned());
+        // Mutations originate in the IPC service. Deliver them to the same
+        // desktop pump as the file watcher rather than to the shell.
+        index.events = Some(events);
+    }
+}
+
+fn invalid() -> Fault {
+    Fault::new("invalid_params", "Invalid paired session request")
+}
+
+fn hidden(ctx: &IpcContext) -> Result<Vec<String>, Fault> {
+    let prefs = ctx
+        .user_data
+        .as_ref()
+        .ok_or_else(invalid)?
+        .join("prefs.json");
+    let hidden = crate::prefs::get(&prefs.to_string_lossy(), "sidebar.agentHidden")?;
+    Ok(hidden
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row.as_str().map(str::to_owned))
+        .collect())
+}
+
+fn folder(index: &Binding, params: &Value) -> Result<Option<String>, Fault> {
+    if params
+        .get("cwd")
+        .is_some_and(|dir| !dir.as_str().is_some_and(|s| valid_path(s) && absolute(s)))
+        || params.get("forAgents").is_some_and(|flag| flag != true)
+    {
+        return Err(invalid());
+    }
+    match params["scope"].as_str() {
+        Some("global") => Ok(None),
+        Some("local") => params["cwd"]
+            .as_str()
+            .or(index.default_cwd.as_deref())
+            .map(|s| Some(index.resolve(s)))
+            .ok_or_else(invalid),
+        _ => Err(invalid()),
+    }
+}
+
+fn page(mut list: Value, request: &Value) -> Result<Value, Fault> {
+    let mut offset = request["offset"]
+        .as_u64()
+        .filter(|n| *n <= 9_007_199_254_740_991)
+        .ok_or_else(invalid)? as usize;
+    if request
+        .get("version")
+        .is_some_and(|version| !version.is_string())
+    {
+        return Err(invalid());
+    }
+    if request["version"] != list["version"] {
+        offset = 0;
+    }
+    let rows = list["sessions"].as_array_mut().ok_or_else(invalid)?;
+    let total = rows.len();
+    let mut batch = Vec::new();
+    let mut bytes = 0;
+    for row in rows.iter_mut().skip(offset) {
+        let size = serde_json::to_vec(row).map_err(Fault::internal)?.len();
+        if size > PAGE_BYTES {
+            return Err(Fault::new(
+                "remote_blocked",
+                "Session metadata exceeds the page size.",
+            ));
+        }
+        if size + bytes > PAGE_BYTES {
+            break;
+        }
+        bytes += size;
+        batch.push(row.take());
+    }
+    let next = offset + batch.len();
+    list["sessions"] = Value::Array(batch);
+    list["offset"] = json!(offset);
+    if next < total {
+        list["next"] = json!(next);
+    }
+    Ok(list)
+}
+
+async fn list(ctx: IpcContext, params: &Value) -> Result<Value, Fault> {
+    let index = binding();
+    let cwd = folder(&index, params)?;
+    if params.get("versioned").is_some_and(|v| v != true) {
+        return Err(invalid());
+    }
+    let for_agents = params["forAgents"] == true;
+    let mut list = if for_agents {
+        // No live-only aliases or hidden journal contents in a listing for
+        // agents. The stock index and the local journal reader own this data.
+        let hidden = hidden(&ctx)?;
+        let Ok(mut stock) = listing::stock_rows(&ctx, &index).await else {
+            return Ok(json!({"forAgents":true,"ready":false,"sessions":[]}));
+        };
+        let rows = stock["sessions"].as_array_mut().ok_or_else(invalid)?;
+        let facts = listing::pool_facts(ctx.clone()).await?;
+        listing::families(index.control_port, rows);
+        listing::decorate(rows, &facts);
+        for row in &mut *rows {
+            if hidden.iter().any(|path| row["path"] == *path) {
+                row["agentHidden"] = json!(true);
+                row["title"] = Value::Null;
+                row["firstMessage"] = json!("");
+                if let Some(fields) = row.as_object_mut() {
+                    fields.remove("autoTitle");
+                }
+            }
+        }
+        if index.bots.is_some() {
+            let query = serde_json::from_value(
+                json!({"profile":ctx.user_data,"bots":index.bots,"hidden":hidden}),
+            )
+            .map_err(Fault::internal)?;
+            let native =
+                crate::sessions::blocking(move || crate::sessions::catalog::agent_rows(query))
+                    .await?;
+            rows.extend(native);
+            listing::sort(rows);
+        }
+        json!({"forAgents":true,"ready":true,"sessions":rows})
+    } else {
+        listing::list(ctx, None).await?
+    };
+    let rows = list["sessions"].as_array_mut().ok_or_else(invalid)?;
+    if let Some(cwd) = &cwd {
+        rows.retain(|row| {
+            row["cwd"]
+                .as_str()
+                .is_some_and(|s| index.resolve(s) == *cwd)
+        });
+    }
+    if for_agents || cwd.is_some() || params["versioned"] != true {
+        deleted::retain_visible(rows, |row| row["path"].as_str());
+        if for_agents {
+            return Ok(list);
+        }
+        return Ok(list["sessions"].take());
+    }
+    match params.get("page") {
+        Some(request) => page(list, request),
+        None => Ok(list),
+    }
+}
+
+pub async fn request(ctx: IpcContext, method: &str, mut params: Value) -> Result<Value, Fault> {
+    if !params.is_object() || params.get("device").is_some() {
+        return Err(invalid());
+    }
+    let path = params["sessionPath"].as_str().unwrap_or_default();
+    match method {
+        "sessions.list" => return list(ctx, &params).await,
+        "sessions.search" => {
+            let index = binding();
+            let cwd = folder(&index, &params)?;
+            let hidden = if params["forAgents"] == true {
+                hidden(&ctx)?
+            } else {
+                vec![]
+            };
+            return search_local(
+                ctx,
+                params["query"].as_str().ok_or_else(invalid)?,
+                index,
+                cwd,
+                &hidden,
+            )
+            .await;
+        }
+        "sessions.deleted" => {
+            let paths = params["paths"]
+                .as_array()
+                .filter(|rows| rows.len() <= SESSIONS_DELETED_MAX_PATHS)
+                .ok_or_else(invalid)?;
+            let mut gone = Vec::new();
+            for value in paths {
+                let path = value
+                    .as_str()
+                    .filter(|s| !s.is_empty() && valid_path(s))
+                    .ok_or_else(invalid)?;
+                if deleted::has(path, None) {
+                    gone.push(path);
+                }
+            }
+            return Ok(json!({"paths":gone}));
+        }
+        _ => {}
+    }
+    let native = native_session_id(path);
+    let result = match method {
+        "sessions.links" => ipc_sessions_links(ctx, vec![params]),
+        "sessions.targets" => ipc_sessions_targets(ctx, vec![params]),
+        "sessions.artwork" => ipc_sessions_artwork(ctx, vec![params]),
+        "sessions.pullRequest" => ipc_sessions_pull_request(ctx, vec![params]),
+        _ if !valid_path(path) || !(native || (absolute(path) && path.ends_with(".jsonl"))) => {
+            return Err(invalid());
+        }
+        "sessions.kindFor" | "sessions.folder" => {
+            if params.get("restore").is_some_and(|v| !v.is_boolean()) {
+                return Err(invalid());
+            }
+            let mut info = if native {
+                if method == "sessions.folder" {
+                    return Ok(json!({"folder":null,"missing":false,"saved":null}));
+                }
+                catalog_row(ctx.clone(), path).await?
+            } else {
+                stored_folder(&ctx, path).await?
+            };
+            return Ok(if method == "sessions.kindFor" {
+                json!(info["kind"].as_str().unwrap_or("agent"))
+            } else {
+                restore_folder(&ctx, path, &mut info, params["restore"] == true).await?;
+                json!({"folder":info["folder"],"missing":info["missing"],"saved":info["saved"]})
+            });
+        }
+        "sessions.messages" => return messages(ctx.clone(), path, hidden(&ctx)?).await,
+        "sessions.delete" | "sessions.deleteIfClosed" => {
+            params["onlyIfClosed"] = json!(method == "sessions.deleteIfClosed");
+            ipc_sessions_delete(ctx, vec![params])
+        }
+        "sessions.rename" => ipc_sessions_rename(ctx, vec![params]),
+        "sessions.move" => ipc_sessions_move(ctx, vec![params]),
+        "sessions.stop" => ipc_sessions_stop(ctx, vec![params]),
+        _ => return Err(Fault::new("unsupported", "Unknown session method")),
+    }
+    .await?;
+    Ok(result.unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn catalog_pages_resume_only_the_edition_that_sent_the_offset() {
+        let list = json!({"version":"first.2","sources":{"live":true,"stock":true,"native":true},"sessions":[
+            {"path":"one","title":"x".repeat(PAGE_BYTES/2)},{"path":"two","title":"x".repeat(PAGE_BYTES/2)}]});
+        let restart = page(list.clone(), &json!({"offset":1,"version":"first.1"})).unwrap();
+        assert_eq!(restart["offset"], 0);
+        assert_eq!(restart["next"], 1);
+        assert_eq!(restart["sessions"][0]["path"], "one");
+        let last = page(list, &json!({"offset":1,"version":"first.2"})).unwrap();
+        assert_eq!(last["sessions"][0]["path"], "two");
+        assert!(last.get("next").is_none());
+        assert_eq!(last["sources"], restart["sources"]);
+        assert!(
+            page(
+                json!({"sessions":["x".repeat(PAGE_BYTES)]}),
+                &json!({"offset":0})
+            )
+            .is_err()
+        );
+    }
+    #[tokio::test]
+    async fn paired_session_requests_do_not_forward_mutations_or_follow_relative_files() {
+        for (method, payload) in [
+            (
+                "sessions.delete",
+                json!({"device":"third","sessionPath":"example.jsonl"}),
+            ),
+            ("sessions.messages", json!({"sessionPath":"../other.jsonl"})),
+            (
+                "sessions.deleted",
+                json!({"paths":vec!["x";SESSIONS_DELETED_MAX_PATHS+1]}),
+            ),
+            ("sessions.list", json!({"scope":"local","cwd":"relative"})),
+            ("sessions.list", json!({"scope":"invalid"})),
+        ] {
+            let ctx = IpcContext {
+                caller: serde_json::from_value(json!({"key":"peer"})).unwrap(),
+                user_data: None,
+            };
+            let error = request(ctx, method, payload).await.unwrap_err();
+            assert_eq!(error.code, "invalid_params");
+        }
+    }
+}

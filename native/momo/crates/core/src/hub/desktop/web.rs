@@ -28,7 +28,7 @@ pub(super) struct Host {
 pub(crate) const WEB_LAYOUT: u64 = 5;
 
 pub(crate) fn save_web_layout(win: i64, layout: &Value) -> R<()> {
-    let svc = ACTIVE.relock().as_ref().map(|d| d.services.clone());
+    let svc = active();
     if let Some(svc) = svc {
         let device = svc
             .web
@@ -69,7 +69,7 @@ impl Host {
     }
 }
 
-async fn pool(method: &'static str, params: Value) -> R<Value> {
+pub(super) async fn pool(method: &'static str, params: Value) -> R<Value> {
     let (send, recv) = tokio::sync::oneshot::channel();
     super::super::post(move || {
         super::super::spawn(async move {
@@ -144,7 +144,7 @@ impl Services {
         let prefs = self.profile.join("prefs.json");
         let name = computer_name().await;
         let opened=self.call("remote.devices.open",json!({
-            "identity":id,"appVersion":self.opts["appVersion"],"userData":self.profile,
+            "knownCodes":crate::remote::devices::tabs::known_codes(),"identity":id,"appVersion":self.opts["appVersion"],"userData":self.profile,
             "prefsFile":prefs,"hostName":name,
             "nativeAccess":true,"tailnet":tailnet["tailnet"],"keepAwake":awake["policy"],
             "loopback":self.opts["testRemoteLoopback"] == true,
@@ -367,25 +367,64 @@ async fn peer_directories(events: Events, params: &Value, cwd: &str, locale: &st
     )
 }
 
-fn peer_request(
+/// Rebuild the caller from the authenticated peer. Only the account channel
+/// and its one argument can come from the wire. IPC selects the host's store.
+fn account_call(peer: &str, params: &Value) -> R<Value> {
+    let mut call = params
+        .as_object()
+        .and_then(crate::remote::devices::host_call::account_request)
+        .ok_or_else(|| Fault::invalid_params("Invalid paired account operation"))?;
+    call["caller"] =
+        json!({"key":format!("paired-account:{peer}"),"deviceId":peer,"nativeWindow":false});
+    call["dir"] = json!("invoke");
+    Ok(call)
+}
+
+pub(super) fn peer_request(
     events: Events,
     id: String,
     peer: String,
     method: String,
     params: Value,
+    wire: crate::remote::devices::routes::WireRequest,
 ) -> crate::server::Closing<'static, R<Value>> {
     Box::pin(async move {
+        let svc = active()
+            .filter(|svc| svc.events.same_output(&events))
+            .ok_or_else(Fault::cancelled)?;
         let (rpc, args) = match method.as_str() {
             crate::remote::devices::host_view::MOBILE_WEB_LINK_METHOD => {
                 return Ok(json!({"url":crate::tailscale::mobile_state()?["url"]}));
             }
+            name if name.starts_with("host.bots.") => {
+                return bots::request(events, peer, method, params, wire).await;
+            }
+            name if name.starts_with("sessions.") => {
+                return sessions::request(events, peer, method, params).await;
+            }
+            "host.projects.command" => {
+                return crate::routines::sidebar_projects::ipc_command(
+                    svc.session_context(Some(peer)),
+                    vec![params["request"].clone()],
+                )
+                .await?
+                .ok_or_else(Fault::cancelled);
+            }
+            "host.accounts" => {
+                return Ok(
+                    svc.call("ipc.call", account_call(&peer, &params)?).await?["value"].take(),
+                );
+            }
+            "terminal.shells" => return crate::stock::terminal_shells().await,
+            name if name.starts_with("tab.")
+                || matches!(
+                    name,
+                    "tabs.kept" | "terminal.request" | "host.signIn.callback"
+                ) =>
+            {
+                return crate::pool::peer::request(events, id, peer, method, params, wire).await;
+            }
             "fs.listDirs" => {
-                let svc = ACTIVE
-                    .relock()
-                    .as_ref()
-                    .filter(|d| d.services.events.same_output(&events))
-                    .map(|d| d.services.clone())
-                    .ok_or_else(Fault::cancelled)?;
                 return peer_directories(
                     events,
                     &params,
@@ -480,6 +519,29 @@ mod tests {
                     .await
                     .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn paired_host_accounts_filters_operations_and_uses_only_the_authenticated_caller() {
+        let call = account_call("paired", &json!({
+            "channel":"accounts:list", "args":[], "caller":{"nativeWindow":true, "deviceId":"other"},
+            "userData":"other", "dir":"send"
+        })).unwrap();
+        assert_eq!(
+            call,
+            json!({
+                "channel":"accounts:list","args":[], "dir":"invoke",
+                "caller":{"key":"paired-account:paired","deviceId":"paired","nativeWindow":false}
+            })
+        );
+        for refused in [
+            json!({"channel":"tabs:set-selection","args":[]}),
+            json!({"channel":"accounts:update","args":[{"customBaseUrl":"other"}]}),
+            json!({"channel":"accounts:list","args":[1,2]}),
+            json!({"channel":"remote:accounts","args":[]}),
+        ] {
+            assert!(account_call("paired", &refused).is_err());
         }
     }
 

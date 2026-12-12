@@ -89,6 +89,29 @@ fn forget_link(id: u64) {
     crate::remotebytes::link_ended(id);
 }
 
+/// The desktop writes on the link task's existing ordered encoder queue.
+pub fn host_event(link: u64, tab: u64, rtab: &str, name: &str, arg: &Value) {
+    let event = host_tabs::TabCommand::Event {
+        tab,
+        rtab: rtab.to_owned(),
+        name: name.to_owned(),
+        arg: serde_json::to_vec(arg).ok(),
+    };
+    if let Some(handle) = state().links.get(&link) {
+        handle.command(Command::HostTab(event));
+    }
+}
+pub fn drop_view(link: u64, tab: u64) {
+    if let Some(handle) = state().links.get(&link) {
+        handle.command(Command::HostTab(host_tabs::TabCommand::Drop { tab }));
+    }
+    host_tabs::forget_reads(tab);
+}
+
+pub fn has_link(link: u64) -> bool {
+    link_runs(link)
+}
+
 /// Sends one frame on link `id`, in order with what main sends there (`remote.send`); false when no such link runs.
 pub(crate) fn send_on_link(id: u64, json: Vec<u8>) -> bool {
     match state().links.get(&id) {

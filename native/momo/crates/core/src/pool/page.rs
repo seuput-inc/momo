@@ -206,6 +206,19 @@ pub(crate) fn lane_event(
         .filter(|(ctx, _)| ctx.out.id() == super::DESKTOP);
     if let Some((ctx, tab)) = desktop {
         ctx.with(|pool| pool.now = momo_base::clock::now_ms() as i64);
+        match name {
+            "sidecar.session" => super::peer::emit(tab, "session", &data["identity"]),
+            "sidecar.resumeHandle" => super::peer::emit(tab, "resumeHandle", &data["resumeHandle"]),
+            "sidecar.bridgeState" => super::peer::emit(
+                tab,
+                "bridge",
+                &json!({
+                    "ompVersion": crate::stock::desktop_env().get("OMP_VERSION").cloned().unwrap_or_default(),
+                    "connected": data["connected"]==true,"error":data["error"].as_str().unwrap_or_default()
+                }),
+            ),
+            _ => {}
+        }
         if matches!(
             name,
             "sidecar.status"
@@ -289,10 +302,18 @@ pub(crate) fn lane_event(
             flush_lane(lane);
             if let Some((ctx, tab)) = &owner {
                 ctx.page_status(tab, &data["payload"]);
+                if desktop.is_some() {
+                    super::peer::status(ctx, tab, &data["payload"]);
+                }
             }
         }
         "sidecar.spawned" | "sidecar.exited" => {
             flush_lane(lane);
+            if name == "sidecar.spawned"
+                && let Some((_, tab)) = desktop
+            {
+                super::peer::spawned(tab);
+            }
             with_stream(lane, |stream| stream.main.reset());
         }
         _ => {}
@@ -379,6 +400,11 @@ fn emit_batch(lane: &str, batch: Vec<Value>) {
     });
     let pooled = owner.is_some();
     if let Some((ctx, tab)) = owner {
+        let batch = if ctx.out.id() == super::DESKTOP {
+            super::peer::batch(&ctx, &tab, batch)
+        } else {
+            batch
+        };
         let projected = ctx.page_batch(&tab, batch, None);
         ctx.feed_later(&tab, projected);
     }
@@ -438,6 +464,9 @@ impl Ctx {
             return;
         };
         if self.frames.subagent.contains(&ty) {
+            if self.out.id() == super::DESKTOP {
+                super::peer::emit(tab, "subagentFrame", &frame);
+            }
             self.page_subagent(tab, frame);
             return;
         }
@@ -447,6 +476,11 @@ impl Ctx {
             } else {
                 frame
             };
+            if self.out.id() == super::DESKTOP
+                && let Some(name) = crate::remote::devices::tabs::forwarded_event(key)
+            {
+                super::peer::emit(tab, name, &payload);
+            }
             self.send_shown(tab, key, payload);
         }
     }

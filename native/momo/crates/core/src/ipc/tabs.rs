@@ -5,7 +5,7 @@
 //! are the pool's too. It records the tabs seen in an accepted foreground view and tells main to retract banners.
 //! Page and agent opens use the same native pool as restore and close.
 
-mod opening;
+pub(crate) mod opening;
 use opening::spawn;
 
 use serde_json::{Value, json};

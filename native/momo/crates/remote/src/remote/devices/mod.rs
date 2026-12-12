@@ -92,6 +92,7 @@ struct PeerLink {
     id: u64,
     device: String,
     version: String,
+    session_lists: bool,
 }
 
 impl HostRole {
@@ -985,6 +986,7 @@ impl Devices {
         inner.clients.insert(device, Arc::clone(&client));
         drop(inner);
         CLIENTS.relock().insert(client.id, Arc::clone(&client));
+        tabs::relink(self.id, &client);
         self.events.send(
             "remote.devices.hostClient",
             &json!({"devices": self.id, "client":client.id, "host":host}),
@@ -1191,7 +1193,13 @@ pub fn arriving(devices: u64, link: u64) -> Option<(Map<String, Value>, u64)> {
 }
 
 /// Main attached its request adapter. Publish the authenticated link only if its pairing still exists.
-pub fn opened(devices: u64, link: u64, name: &str, app_version: &str) -> Option<String> {
+pub fn opened(
+    devices: u64,
+    link: u64,
+    name: &str,
+    app_version: &str,
+    session_lists: bool,
+) -> Option<String> {
     let devices = instance(devices)?;
     let mut peers = devices.peers.relock();
     let (device, host_name) = {
@@ -1211,6 +1219,7 @@ pub fn opened(devices: u64, link: u64, name: &str, app_version: &str) -> Option<
             id: link,
             device: device.clone(),
             version: app_version.into(),
+            session_lists,
         });
         (device, inner.name.clone())
     };
@@ -1253,6 +1262,13 @@ impl Devices {
             };
             links.remove(at).device
         };
+        if self.desktop.get().is_some() {
+            let revoked = self.peers.relock().get(&device).is_none() || !self.inner().host_enabled;
+            self.events.send(
+                "remote.peer.closed",
+                &json!({"link":link,"revoked":revoked}),
+            );
+        }
         let _ = self.peers.relock().update(
             &device,
             vec![("lastSeenAt".into(), Some(Value::from(clock::now_ms())))],
@@ -1818,6 +1834,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_list_changes_send_deltas_only_on_negotiated_links() {
+        use crate::remote::{self, link};
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = dir.path().join("prefs.json").to_string_lossy().into_owned();
+        let (events, _keep, _frames) = Events::capture();
+        let (id, _) = launch(dir.path(), &prefs, &events).await;
+        let devices = instance(id).unwrap();
+        let mut receivers = vec![];
+        for slim in [false, true] {
+            let id = remote::next_id();
+            let (socket, rx) = link::channel();
+            remote::state().links.insert(id, socket);
+            devices.inner().host.links.push(PeerLink {
+                id,
+                device: "same-device".into(),
+                version: String::new(),
+                session_lists: slim,
+            });
+            receivers.push((id, rx, slim));
+        }
+        let change = json!({"base":"a.1","version":"a.2","set":[],"remove":["old"]});
+        assert_eq!(
+            devices.announce(|_| true, notices::SESSIONS_CHANGED_EVENT, change.clone()),
+            2
+        );
+        for (id, mut rx, slim) in receivers {
+            let link::Command::Send(bytes) = rx.try_recv().unwrap() else {
+                panic!("expected session push")
+            };
+            let frame: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(frame["event"], notices::SESSIONS_CHANGED_EVENT);
+            assert_eq!(&frame["data"], if slim { &change } else { &Value::Null });
+            remote::forget_link(id);
+        }
+        devices.inner().host.links.clear();
+        result(dispose(call(json!({"devices":id}), &events)).await);
+    }
+
+    #[tokio::test]
     async fn a_revoked_pending_link_cannot_attach_to_a_later_pairing() {
         let dir = tempfile::tempdir().unwrap();
         let prefs = dir.path().join("prefs.json").to_string_lossy().into_owned();
@@ -1836,7 +1891,7 @@ mod tests {
         assert!(arriving(id, link).is_some());
         assert!(devices.revoke("laptop").unwrap());
         devices.peers.relock().put(peer).unwrap();
-        assert!(opened(id, link, "Old link", "1.0").is_none());
+        assert!(opened(id, link, "Old link", "1.0", false).is_none());
         assert!(devices.inner().host.links.is_empty());
         assert_eq!(
             devices.peers.relock().get("laptop").unwrap()["name"],

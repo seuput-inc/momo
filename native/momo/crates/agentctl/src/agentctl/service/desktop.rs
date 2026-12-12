@@ -122,6 +122,12 @@ impl HostPort {
     pub(super) fn attach(&self, invoke: Invoke) {
         self.local.set(invoke).expect("one desktop host")
     }
+    /// Exercise desktop callbacks over isolated test journals without opening
+    /// the machine's desktop profile.
+    #[cfg(feature = "test-support")]
+    pub fn test_attach(&self, invoke: Invoke) {
+        self.attach(invoke);
+    }
     pub(super) async fn fresh(&self) -> Result<Arc<HostState>, PortError> {
         self.ask_raw("state", &()).await?;
         Ok(self.state())

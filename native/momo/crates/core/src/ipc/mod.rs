@@ -12,7 +12,7 @@ mod preview;
 mod procs;
 mod profiles;
 pub(crate) mod resources;
-mod rpc;
+pub(crate) mod rpc;
 mod runtime;
 mod shell;
 mod sidecar;

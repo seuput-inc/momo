@@ -55,6 +55,13 @@ pub(super) fn paired(device: &str) -> Result<(Arc<Client>, Arc<HashSet<String>>)
     find(device).client()
 }
 
+pub(super) fn paired_in(
+    devices: &Devices,
+    device: &str,
+) -> Result<(Arc<Client>, Arc<HashSet<String>>), Fault> {
+    find_in(devices, device).client()
+}
+
 /// An in-band error from a newer host can name a code this page does not understand.
 pub fn known_code(device: &str, code: &str) -> bool {
     matches!(find(device), Found::Client(_, known) if known.contains(code))
@@ -454,7 +461,7 @@ pub const PAIRED_ACCOUNT_CHANNELS: &[&str] = &[
 
 /// `pairedAccountRequest`: a peer cannot invoke tab operations, resolve secrets, or redirect an existing key to a
 /// new endpoint.
-fn account_request(raw: &Map<String, Value>) -> Option<Value> {
+pub fn account_request(raw: &Map<String, Value>) -> Option<Value> {
     let channel = raw.get("channel")?.as_str()?;
     let args = raw.get("args")?.as_array()?;
     if !PAIRED_ACCOUNT_CHANNELS.contains(&channel) || args.len() > 1 {

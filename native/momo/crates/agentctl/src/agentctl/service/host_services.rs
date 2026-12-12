@@ -64,7 +64,7 @@ impl HostState {
 }
 
 impl Host {
-    pub(super) fn native_services(&self) -> bool {
+    pub(in crate::agentctl::service) fn native_services(&self) -> bool {
         self.caps.services != Services::Port
     }
 

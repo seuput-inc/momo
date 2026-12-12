@@ -394,10 +394,14 @@ impl TurnTicket {
         ctx.note_unstarted(&self.tab, false).await?;
         if let Some(bridge) = target.bridge.as_ref().filter(|b| b.connected()) {
             let origin = match (device, user_data.as_deref()) {
-                (Some(id), Some(dir)) => crate::web::store::stores(dir)
-                    .devices
-                    .get(&id)
-                    .map(|d| json!({"deviceId":d.device_id,"name":d.name})),
+                (Some(id), Some(dir)) => {
+                    crate::hub::desktop::paired_origin(dir, &id).or_else(|| {
+                        crate::web::store::stores(dir)
+                            .devices
+                            .get(&id)
+                            .map(|d| json!({"deviceId":d.device_id,"name":d.name}))
+                    })
+                }
                 (None, _) if std::env::var("MOMO_TEST_VIEWER_WINDOWS").as_deref() == Ok("1") => {
                     Some(
                         json!({"deviceId":format!("window-{}",self.win),"name":format!("Window {}",self.win)}),
