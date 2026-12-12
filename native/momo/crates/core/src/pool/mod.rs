@@ -48,13 +48,20 @@ pub(crate) mod rotation;
 mod routes;
 pub mod rules;
 mod run;
+mod selection;
+pub(crate) use selection::{set_selection, switch_backend};
 mod settle_watch;
 mod split;
 mod state;
 #[cfg(test)]
 mod tests;
 mod windows;
-pub(crate) use windows::{PageTab, reopen_held_file, spawn_page_tab};
+mod windows_lifecycle;
+pub(crate) use windows::{
+    PageTab, attach_catalog, attach_hosted, listing_facts, open_bot, reopen_held_file,
+    spawn_page_tab,
+};
+pub(crate) use windows_lifecycle::session_action;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -650,11 +657,14 @@ fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFuture<R<Value
                 Value::Object(rows)
             })),
             "start" | "restart" | "dispose" => ctx.with(|pool| {
+                let lane = item["lane"].as_str().map(str::to_owned)
+                    .or_else(||pool.entry_any(tab).and_then(|entry| entry.page.lane.clone()))
+                    .unwrap_or_else(||tab.to_owned());
                 let desktop = pool.desktop.as_mut().ok_or_else(no_desktop)?;
                 if q == "dispose" {
                     desktop.paired_folders.remove(tab);
                     let seq = desktop.next.remove(tab);
-                    return Ok(json!({"lane":tab,"seq":seq,"stdinGraceMs":2000}));
+                    return Ok(json!({"lane":lane,"seq":seq,"stdinGraceMs":2000}));
                 }
                 let seq = desktop.next.get_mut(tab).ok_or_else(|| Fault::new("tab_closed", "No local lane"))?;
                 let value = *seq;
@@ -721,14 +731,26 @@ impl Ctx {
             let desktop = pool.desktop.as_ref().ok_or_else(no_desktop)?;
             Ok::<_, Fault>((desktop.events.clone(), desktop.inputs["prefs"].clone()))
         })?;
+        let lane = item["lane"].as_str().unwrap_or(tab);
         let saved = &item["restoredAccount"];
         let mut params = json!({
-            "tab":tab,"seq":1,"route":true,"cwd":item["cwd"],"fresh":item["fresh"],
+            "tab":lane,"seq":1,"route":true,"cwd":item["cwd"],"fresh":item["fresh"],
             "sessionPath":item["sessionPath"],"backend":item["backend"],"prefsFile":prefs,
             "accountId":saved["accountId"],"model":saved["model"],"subProvider":saved["subProvider"],
             "resumeHandle":item["resumeHandle"],"sessionTitle":saved["sessionTitle"]["text"],
             "sessionTitleSource":saved["sessionTitle"]["source"],
         });
+        if let Some(history) = item.get("initialHistory") {
+            params["initialHistory"] = history.clone();
+            params["spawnRotation"] = json!("already_selected");
+        }
+        let bot = item["botChat"].is_object();
+        if bot {
+            params["kind"] = json!("agent");
+            params["bridge"] = json!(true);
+            params["botId"] = item["botChat"]["botChatId"].clone();
+            params["botChatPort"] = item["botChat"]["botChatPort"].clone();
+        }
         // A saved owner is a hard boundary. Do not rebind a missing account or start the
         // host's unconfigured CLI. The lane and ensure_started enforce the same account gate.
         if let Some(account) = saved["accountId"].as_str() {
@@ -751,20 +773,26 @@ impl Ctx {
             scope: crate::server::Scope::detached(),
             events,
         };
-        let launch = crate::sidecar::PoolLaunch::from_call(&call, false)?;
+        let launch = crate::sidecar::PoolLaunch::from_call(&call, bot)?;
         let (_, exited) = launch.open(call.events)?;
+        if lane == tab {
+            // A provisional switch owns its receiver until it installs the replacement.
+            selection::watch_desktop(self, tab, lane, crate::sidecar::subscribe(lane));
+        }
         spawn(async move {
             let _ = exited.await;
         });
         self.with(|pool| {
-            if let Some(desktop) = &mut pool.desktop {
+            if lane == tab
+                && let Some(desktop) = &mut pool.desktop
+            {
                 desktop.next.insert(tab.into(), 2);
             }
         });
         Ok(
-            json!({"lane":tab,"cwd":item["cwd"],"status":"asleep","statusPayload":{"status":"asleep"},
+            json!({"lane":lane,"cwd":item["cwd"],"status":"asleep","statusPayload":{"status":"asleep"},
             "backend":params["backend"],"accountId":params["accountId"],"modelId":params["model"],
-            "subProvider":params["subProvider"],"botChatId":item["restoredBotId"]}),
+            "subProvider":params["subProvider"],"botChatId":if bot {&params["botId"]} else {&item["restoredBotId"]}}),
         )
     }
 
@@ -839,6 +867,7 @@ async fn open_desktop_pool(
         .to_string_lossy()
         .into_owned();
     let bots = json!({"root":momo_base::paths::bots_root(&home),"file":profile.join("bots.json")});
+    crate::sessions::ipc::start_desktop(events.clone(), &profile, &cwd, bots.clone());
     let owner = crate::hub::Local {
         ask: desktop_ask,
         push: desktop_push,
@@ -1166,7 +1195,7 @@ pub(crate) async fn ipc_resources(request: crate::ipc::resources::PoolRequest) -
     .await?
 }
 
-/// `tab:seen-since-run` served by the core itself (was main's `seenSinceRun` over `tabs.ipcPort`): the tabs a person
+/// `tab:seen-since-run` served by the core itself (was main's `seenSinceRun`): the tabs a person
 /// looked at after their last run ended. No pool yet: none.
 pub(crate) async fn ipc_seen_since_run(id: Option<u64>) -> Result<Value, Fault> {
     on_pool(id, |ctx| {
@@ -1416,7 +1445,7 @@ pub(crate) async fn ipc_active_tab_for_window(win: i64) -> Result<Option<String>
     .await
 }
 
-/// `tab:get-all` served by the core itself (was main's `tabsForWindow` over `tabs.ipcPort`): window `win`'s tabs in
+/// `tab:get-all` served by the core itself (was main's `tabsForWindow`): window `win`'s tabs in
 /// acquisition order, each row with its `botChatId`. No pool yet: none.
 pub(crate) async fn ipc_tabs_for_window(id: Option<u64>, win: i64) -> Result<Value, Fault> {
     on_pool(id, move |ctx| {
@@ -1430,7 +1459,7 @@ pub(crate) async fn ipc_tabs_for_window(id: Option<u64>, win: i64) -> Result<Val
     .await?
 }
 
-/// `tab:reorder` served by the core itself (was main's `reorderWindowTabs` over `tabs.ipcPort`): window `win`'s tabs
+/// `tab:reorder` served by the core itself (was main's `reorderWindowTabs`): window `win`'s tabs
 /// in `order`, false unless it names exactly that window's tabs once each. The saved layout follows through main's
 /// `onWindowTabsChanged` hook, as before.
 pub(crate) async fn ipc_reorder_window_tabs(
@@ -1449,7 +1478,7 @@ pub(crate) async fn ipc_reorder_window_tabs(
     .await?
 }
 
-/// `tab:set-view` / `tab:set-active` served by the core itself (was main's `setTabView` over `tabs.ipcPort`): window
+/// `tab:set-view` / `tab:set-active` served by the core itself (was main's `setTabView`): window
 /// `win` focuses `focused` and wires full streams for `visible` (`split` and `remembered` as main sent them). False when
 /// the pool refuses it, or there is no pool yet.
 pub(crate) async fn ipc_set_tab_view(
@@ -1483,7 +1512,7 @@ pub(crate) async fn ipc_set_tab_view(
     .await?
 }
 
-/// `tab:get-session-owner`'s pool half (was main's `sessionOwner` over `tabs.ipcPort`): the tab and window of the pool
+/// `tab:get-session-owner`'s pool half (was main's `sessionOwner`): the tab and window of the pool
 /// that hold `path` (on `device`), else null.
 pub(crate) async fn ipc_session_owner(
     id: Option<u64>,
@@ -1502,6 +1531,7 @@ pub(crate) async fn ipc_session_owner(
 
 /// Reject a missing or busy window tab before sending the account's isolated environment
 /// to the mirror. The shared selection queue checks again when this request gets its turn.
+#[cfg(test)]
 pub(crate) async fn ipc_selection_refusal(
     id: Option<u64>,
     win: i64,
@@ -1526,6 +1556,7 @@ pub(crate) async fn ipc_selection_refusal(
 /// `tab:set-backend`'s pool half: whether switching `tab` of window `win` to `backend` is a refusal (`Some(false)`:
 /// not shown there), a no-op (`Some(true)`), or a real switch main's sidecar must make (`None`). A turn or switch in
 /// flight is a `busy` fault, a backend without an enabled account `no_account_for_backend`. No pool yet: a refusal.
+#[cfg(test)]
 pub(crate) async fn ipc_backend_plan(
     id: Option<u64>,
     win: i64,
@@ -1634,6 +1665,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                     .has("resumeHandle")
                     .then(|| p.v("resumeHandle"))
                     .and_then(|v| serde_json::from_value::<crate::agent::ResumeHandle>(v).ok()),
+                bot_chat: None,
                 worker_route: p.has("workerRoute").then(|| p.v("workerRoute")),
                 role: p.os("role").filter(|s| !s.is_empty()),
             };

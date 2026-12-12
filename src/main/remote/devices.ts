@@ -321,7 +321,8 @@ export class RemoteDevices {
 		} else if (!sharing?.snapshot.hostEnabled && this.#host) {
 			this.#host.dispose();
 			this.#host = null;
-			this.#deps.services.disposeAll();
+			// Local windows still read this computer’s catalog while hosting is off.
+			this.#deps.services.disposeAll({ keepIndex: true });
 		}
 		this.#broadcastState();
 	}
@@ -901,6 +902,7 @@ export class RemoteDevices {
 			if (this.#links.get(deviceId) !== link) return;
 			// What the host worked on is unknown while the link is down: its rows go quiet rather than stay lit.
 			if (state !== "online") {
+				link.sessions.expose(false);
 				link.sessions.disconnected();
 				link.itemsEpoch++;
 				clearTimeout(link.mirrorRetry);
@@ -932,6 +934,7 @@ export class RemoteDevices {
 			if (this.#legacyBotsDemand) void this.#readLegacy(deviceId, link).catch(() => {});
 			// Its session list went stale while it was away (or never loaded).
 			link.sessions.stale();
+			link.sessions.expose(true);
 			for (const listener of this.#hostOnline) listener(deviceId);
 		});
 		client.on("view", () => {

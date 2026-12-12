@@ -13,10 +13,7 @@ pub(crate) fn install() {
         record_spawn: |file, pid| Box::pin(crate::omp::record_spawn(file, pid)),
         record_exit: |file, pid| Box::pin(crate::omp::record_exit(file, pid)),
         spawn_env_map: |with_proxy| Box::pin(crate::tools::ipc::spawn_env_map(with_proxy)),
-        tabs_connected: crate::ipc::tabs::is_connected,
-        forward_set_selection: |ctx, payload| {
-            Box::pin(crate::ipc::tabs::forward_set_selection(ctx, payload))
-        },
+        select_in_pool: |ctx, payload| Box::pin(crate::ipc::tabs::select_in_pool(ctx, payload)),
         wsl_admissible: |id, scope| Box::pin(crate::setup::wsl::admissible(id, scope)),
         wsl_target: |profile, cwd, scope| {
             Box::pin(crate::setup::wsl::project::target(profile, cwd, scope))

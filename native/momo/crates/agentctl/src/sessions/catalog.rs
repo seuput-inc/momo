@@ -137,7 +137,7 @@ struct Lane {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct List {
+pub(super) struct List {
     #[serde(flatten)]
     scope: Scope,
     device: String,
@@ -348,7 +348,7 @@ fn native_rows(
     }
 }
 
-fn list(input: List) -> Result<Reply, Fault> {
+pub(super) fn list(input: List) -> Result<Reply, Fault> {
     let catalog_key = (input.scope.profile.clone(), input.device.clone());
     let (audience, store) = Audience::load(input.scope)?;
     let stock_ready = input.stock_ready.unwrap_or(input.stock.is_some());
@@ -592,7 +592,7 @@ pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
     ))
 }
 
-fn native_resume(input: Lookup) -> Result<Reply, Fault> {
+pub(super) fn native_resume(input: Lookup) -> Result<Reply, Fault> {
     let (audience, _, header) = verified(input)?;
     Reply::json(
         &resume(&header, &audience.accounts).map(
@@ -634,14 +634,14 @@ fn wake_resume(input: Lookup) -> Result<Reply, Fault> {
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct DeletedJournal {
-    journal_ref: String,
+pub(super) struct DeletedJournal {
+    pub(super) journal_ref: String,
     #[serde(skip)]
     native_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pending_native_id: Option<String>,
+    pub(super) pending_native_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pending_journal_ref: Option<String>,
+    pub(super) pending_journal_ref: Option<String>,
 }
 
 fn delete_with_aliases(
@@ -693,17 +693,32 @@ pub(crate) fn delete_journal_id_with_aliases(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct DeleteNative {
-    native_id: String,
-    profile_root: PathBuf,
-    target: DeleteOwner,
+pub(super) struct DeleteNative {
+    pub(super) native_id: String,
+    pub(super) profile_root: PathBuf,
+    pub(super) target: DeleteOwner,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct DeleteOwner {
-    backend: BackendId,
+pub(super) struct DeleteOwner {
+    pub(super) backend: BackendId,
     resume_handle: DeleteHandle,
+}
+
+impl DeleteOwner {
+    fn matches(&self, id: &str) -> bool {
+        self.backend != BackendId::Omp
+            && self.resume_handle.native_id == id
+            && self.resume_handle.backend == self.backend
+            && crate::schedules::rules::native_session_id(id)
+    }
+
+    pub(super) fn verified(id: &str, target: &Value) -> Option<Self> {
+        serde_json::from_value::<Self>(target.clone())
+            .ok()
+            .filter(|owner| owner.matches(id))
+    }
 }
 
 // Extra fields on the live handle are irrelevant to deletion.
@@ -718,13 +733,10 @@ fn invalid_delete(message: impl ToString) -> Fault {
     Fault::new("invalid_session_path", message.to_string())
 }
 
-fn delete_native(input: DeleteNative) -> Result<DeletedJournal, Fault> {
+pub(super) fn delete_native(input: DeleteNative) -> Result<DeletedJournal, Fault> {
     let owner = input.target;
     let backend = owner.backend;
-    if !crate::schedules::rules::native_session_id(&input.native_id)
-        || owner.resume_handle.native_id != input.native_id
-        || owner.resume_handle.backend != backend
-    {
+    if !owner.matches(&input.native_id) {
         return Err(invalid_delete("Cannot verify native session owner"));
     }
     let id = AdapterRegistry::journal_id(backend, &input.native_id)
@@ -763,6 +775,35 @@ fn delete_native(input: DeleteNative) -> Result<DeletedJournal, Fault> {
     })
 }
 
+#[derive(Deserialize)]
+pub(super) struct Edit {
+    #[serde(flatten)]
+    lookup: Lookup,
+    #[serde(flatten)]
+    action: EditAction,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+enum EditAction {
+    Rename { title: String },
+    Delete,
+}
+
+pub(super) fn edit(Edit { lookup, action }: Edit) -> Result<(), Fault> {
+    let (_, store, header) = verified(lookup)?;
+    match action {
+        EditAction::Rename { title } if !title.trim().is_empty() && title.len() <= 4096 => store
+            .set_catalog_title(&header.journal_id, header.backend, title.trim())
+            .map_err(|_| unavailable("Journal rename failed")),
+        EditAction::Rename { .. } => Err(unavailable("Invalid session title")),
+        EditAction::Delete => {
+            delete_journal_id_with_aliases(&store, &header.journal_id, header.backend)
+                .map_err(|_| unavailable("Journal deletion failed"))
+        }
+    }
+}
+
 pub(super) fn register(registry: &mut Registry) {
     registry.add("sessions.deleteNativeJournal", |call| {
         Box::pin(super::blocking(move || {
@@ -775,35 +816,9 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add("sessions.wakeResume", |call| {
         Box::pin(super::blocking(move || wake_resume(call.params()?)))
     });
-    #[derive(Deserialize)]
-    struct Edit {
-        #[serde(flatten)]
-        lookup: Lookup,
-        #[serde(flatten)]
-        action: EditAction,
-    }
-    #[derive(Deserialize)]
-    #[serde(tag = "op", rename_all = "camelCase")]
-    enum EditAction {
-        Rename { title: String },
-        Delete,
-    }
     registry.add("sessions.editNativeJournal", |call| {
         Box::pin(super::blocking(move || {
-            let Edit { lookup, action } = call.params()?;
-            let (_, store, header) = verified(lookup)?;
-            match action {
-                EditAction::Rename { title } if !title.trim().is_empty() && title.len() <= 4096 => {
-                    store
-                        .set_catalog_title(&header.journal_id, header.backend, title.trim())
-                        .map_err(|_| unavailable("Journal rename failed"))?;
-                }
-                EditAction::Rename { .. } => return Err(unavailable("Invalid session title")),
-                EditAction::Delete => {
-                    delete_journal_id_with_aliases(&store, &header.journal_id, header.backend)
-                        .map_err(|_| unavailable("Journal deletion failed"))?;
-                }
-            }
+            edit(call.params()?)?;
             Reply::json(&Value::Null)
         }))
     });

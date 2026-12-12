@@ -1,0 +1,379 @@
+//! Resolve each page request against the owner catalog before allocating a pool entry.
+//! Only the runtime can mint a bot launch. Never deserialize an Acquire from the page.
+use super::{Handled, IpcContext, Value, json, pool_window};
+use crate::agent::{BackendId, ResumeHandle};
+use crate::pool::{self, PageTab};
+use crate::schedules::rules::native_session_id;
+use crate::server::Fault;
+use crate::sessions::ipc as sessions;
+
+fn invalid() -> Fault {
+    Fault::new(
+        "invalid_agent_backend",
+        "The resume handle does not name this conversation.",
+    )
+}
+
+fn clean_folder(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let unc = s.strip_prefix(r"\\").is_some_and(|tail| {
+        let mut parts = tail.split(['/', '\\']);
+        (0..2).all(|_| parts.next().is_some_and(|part| !part.is_empty()))
+    });
+    (unc || (s.starts_with('/') && !s.starts_with("//"))
+        || (bytes.first().is_some_and(u8::is_ascii_alphabetic)
+            && bytes.get(1) == Some(&b':')
+            && matches!(bytes.get(2), Some(b'/' | b'\\'))))
+        && !s.contains('\0')
+        && !s.split(['/', '\\']).any(|s| matches!(s, "." | ".."))
+}
+
+fn direct_id(path: &str) -> bool {
+    let Some(uuid) = path.strip_prefix("direct:") else {
+        return false;
+    };
+    uuid.len() == 36
+        && uuid.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn resume(
+    payload: &Value,
+    path: Option<&str>,
+    backend: Option<BackendId>,
+) -> Result<Option<ResumeHandle>, Fault> {
+    let (Some(value), Some(path)) = (payload.get("resumeHandle"), path) else {
+        return Ok(None);
+    };
+    if backend.is_none_or(|b| b == BackendId::Omp) {
+        return Ok(None);
+    }
+    let mut handle: ResumeHandle = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+    if Some(handle.backend) != backend
+        || handle.native_id != path
+        || !native_session_id(path)
+        || (path.contains(':')
+            && !(matches!(handle.backend, BackendId::DirectApi(_)) && direct_id(path)))
+    {
+        return Err(invalid());
+    }
+    if let Some(folder) = handle.cwd.as_deref() {
+        if folder.as_os_str().is_empty() {
+            handle.cwd = None;
+        } else if !folder.to_str().is_some_and(clean_folder) {
+            return Err(invalid());
+        }
+    }
+    Ok(Some(handle))
+}
+
+fn text(v: &Value, field: &str) -> Option<String> {
+    v[field]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+pub(super) fn spawn(ctx: IpcContext, mut payload: Value, home: bool) -> Handled {
+    Box::pin(async move {
+        let Some(win) = pool_window(&ctx) else {
+            return Ok(Some(Value::Null));
+        };
+        let device = text(&payload, "device");
+        let mut path = text(&payload, "sessionPath");
+        let mut journal = false;
+        if device.is_none()
+            && let Some(file) = path.as_deref()
+            && (file.starts_with("momo-live:") || file.starts_with("momo-journal:"))
+        {
+            let row = sessions::catalog_row(ctx.clone(), file).await?;
+            path = text(&row, "path");
+            if let Some(live) = text(&row, "liveRef") {
+                if sessions::hosted_lanes()
+                    .iter()
+                    .any(|lane| lane["ownerRef"] == live)
+                {
+                    return pool::attach_hosted(win, live, path.ok_or_else(ended)?, None)
+                        .await
+                        .map(Some);
+                }
+                return pool::attach_catalog(
+                    win,
+                    text(&row, "ownerTabId").ok_or_else(ended)?,
+                    live,
+                )
+                .await
+                .map(Some);
+            }
+            if let Some(file) = path.as_deref().filter(|s| s.starts_with("momo-journal:")) {
+                let saved = sessions::native_resume(&ctx, file).await?;
+                payload["backend"] = saved["backend"].clone();
+                payload["resumeHandle"] = saved["resumeHandle"].clone();
+                path = Some(text(&saved["resumeHandle"], "nativeId").ok_or_else(invalid)?);
+                journal = true;
+            }
+        }
+        let backend = match payload.get("backend") {
+            None => None,
+            Some(b) if b["kind"] == "omp" => Some(BackendId::Omp),
+            Some(b) => Some(serde_json::from_value(b.clone()).map_err(|_| {
+                Fault::new(
+                    "invalid_agent_backend",
+                    "Unknown agent backend for this tab.",
+                )
+            })?),
+        };
+        let handle = resume(&payload, path.as_deref(), backend)?;
+        let mut request = PageTab {
+            session_path: path.clone(),
+            device: device.clone(),
+            backend,
+            home,
+            explicit_kind: payload.get("kind").is_some(),
+            chat: payload["kind"] == "chat",
+            cwd: text(&payload, "cwd"),
+            role: text(&payload, "role"),
+            task: text(&payload, "task"),
+            worktree: payload.get("worktree").filter(|v| !v.is_null()).cloned(),
+            placeholder: payload["placeholder"] == true,
+            default_workspace: payload["defaultWorkspace"] == true,
+            restore_saved: payload["restoreSaved"] == true,
+            resume_handle: handle,
+            ..Default::default()
+        };
+        if let Some(file) = path.as_deref() {
+            if let Some(reply) =
+                pool::reopen_held_file(None, win, file.into(), device.clone(), home).await?
+            {
+                return Ok(Some(reply));
+            }
+            if device.is_none()
+                && !journal
+                && let Some(lane) = sessions::hosted_lanes()
+                    .into_iter()
+                    .find(|lane| lane["sessionPath"] == file)
+            {
+                let owner = text(&lane, "ownerRef").unwrap_or_else(|| file.into());
+                return pool::attach_hosted(win, owner, file.into(), text(&payload, "kind"))
+                    .await
+                    .map(Some);
+            }
+            if let Some(handle) = &request.resume_handle {
+                if let Some(cwd) = &handle.cwd {
+                    if device.is_none() && !tokio::fs::metadata(cwd).await.is_ok_and(|d| d.is_dir())
+                    {
+                        return Ok(Some(
+                            json!({"tabId":null,"refusal":"folder-missing","folder":cwd}),
+                        ));
+                    }
+                    request.cwd = Some(cwd.to_string_lossy().into_owned());
+                }
+            } else if device.is_none() {
+                let mut info = sessions::stored_folder(&ctx, file).await?;
+                let chat = info["kind"] == "chat";
+                if request.explicit_kind && chat != request.chat {
+                    return Ok(Some(json!({"tabId":null,"refusal":"kind-mismatch"})));
+                }
+                request.chat = chat;
+                if let Some(folder) = text(&info, "folder") {
+                    if chat {
+                        let legacy = momo_base::fs::path::omp_agent_dir()
+                            .parent()
+                            .map(|d| d.join("work"));
+                        if info["missing"] != true
+                            && legacy.as_deref() == Some(std::path::Path::new(&folder))
+                        {
+                            request.chat_home = Some(folder);
+                        }
+                    } else {
+                        if info["missing"] == true
+                            && let Some(profile) = ctx.user_data.as_ref()
+                            && crate::wsl_copy::reference::parse_ref(file).is_none()
+                        {
+                            let saved = momo_base::disk::saved_folder(
+                                profile.join("disk-care"),
+                                folder.clone(),
+                                request.restore_saved,
+                            )
+                            .await;
+                            match saved {
+                                Err(error) if request.restore_saved => return Err(error),
+                                Ok(Some(saved)) => info["saved"] = saved,
+                                _ => {}
+                            }
+                            info["missing"] = json!(
+                                !tokio::fs::metadata(&folder).await.is_ok_and(|d| d.is_dir())
+                            );
+                        }
+                        if info["missing"] == true {
+                            let mut refusal =
+                                json!({"tabId":null,"refusal":"folder-missing","folder":folder});
+                            if let Some(saved) = info.get("saved") {
+                                refusal["saved"] = saved.clone();
+                            }
+                            return Ok(Some(refusal));
+                        }
+                        request.cwd = Some(folder);
+                    }
+                }
+            } else if !(native_session_id(file)
+                || file.ends_with(".jsonl")
+                || matches!(crate::wsl_copy::reference::parse_ref(file), Some(Ok(_))))
+            {
+                return Err(Fault::new("invalid_session_path", "Invalid session path"));
+            }
+        }
+        Ok(Some(
+            pool::spawn_page_tab(None, win, request)
+                .await?
+                .unwrap_or_default(),
+        ))
+    })
+}
+
+fn ended() -> Fault {
+    Fault::new("session_not_open", "This session has ended.")
+}
+
+pub(super) fn bot(ctx: IpcContext, request: &Value, home: bool) -> Handled {
+    let id = text(request, "botId");
+    let path = text(request, "sessionPath");
+    let valid = request
+        .as_object()
+        .is_some_and(|o| o.len() == 2 && o.contains_key("sessionPath"))
+        && (request["sessionPath"].is_null() || path.is_some());
+    Box::pin(async move {
+        let (Some(win), Some(id), true) = (pool_window(&ctx), id, valid) else {
+            return Ok(Some(Value::Null));
+        };
+        let launch = sessions::bot_launch(&id, path.as_deref()).await?;
+        if launch["botId"].is_null() {
+            if path.is_none() {
+                return Ok(Some(Value::Null));
+            }
+            return spawn(
+                ctx,
+                json!({"cwd":launch["cwd"],"kind":"agent","sessionPath":path}),
+                true,
+            )
+            .await;
+        }
+        pool::open_bot(win, launch, home).await.map(Some)
+    })
+}
+
+pub(super) async fn new_window(ctx: IpcContext, target: &Value) -> Result<Value, Fault> {
+    use crate::ipc::shell_request;
+    if let Some(owner) = target["ownerWindow"].as_i64().filter(|id| *id > 0)
+        && shell_request::<bool>("win.focus", &json!({"win":owner})).await?
+    {
+        return Ok(json!(true));
+    }
+    let mut request = json!({});
+    if target["page"] == "board" {
+        request["page"] = json!("board");
+    } else {
+        let device = text(target, "device");
+        let mut cwd = text(target, "cwd").or_else(|| text(target, "callerCwd"));
+        if let Some(host) = &device {
+            request["device"] = json!(host);
+        }
+        if let Some(path) = text(target, "sessionPath") {
+            let info = if let Some(host) = &device {
+                if native_session_id(&path) {
+                    json!({"kind":target["kind"]})
+                } else {
+                    use crate::remote::devices::host_call::page_request;
+                    let kind =
+                        page_request(host, "sessions.kindFor", json!({"sessionPath":path}), None)
+                            .await?;
+                    let mut info = if kind == "chat" {
+                        json!({})
+                    } else {
+                        page_request(
+                            host,
+                            "sessions.folder",
+                            json!({"sessionPath":path,"restore":false}),
+                            None,
+                        )
+                        .await
+                        .unwrap_or_default()
+                    };
+                    info["kind"] = kind;
+                    info
+                }
+            } else {
+                sessions::stored_folder(&ctx, &path).await?
+            };
+            request["sessionPath"] = json!(path);
+            if info["kind"] == "chat" {
+                cwd = None;
+                request["kind"] = json!("chat");
+            } else {
+                if info["missing"] == true {
+                    return Err(Fault::new(
+                        "session_folder_missing",
+                        format!(
+                            "The folder this session belongs in no longer exists: {}",
+                            info["folder"].as_str().unwrap_or_default()
+                        ),
+                    ));
+                }
+                cwd = text(&info, "folder").or(cwd);
+                request["kind"] = json!("agent");
+            }
+        }
+        request["cwd"] = match cwd {
+            Some(cwd) => json!(cwd),
+            None if device.is_none() && request["kind"] != "chat" => json!(sessions::initial_cwd()),
+            None => super::super::sidecar::ipc_default_workspace(ctx, vec![json!(device)])
+                .await?
+                .unwrap_or_default(),
+        };
+    }
+    shell_request::<bool>("win.open", &request)
+        .await
+        .map(Value::Bool)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn direct_conversation_ids_are_uuid_shaped() {
+        assert!(direct_id("direct:12345678-0123-abcd-EF01-abcdef123456"));
+        assert!(!direct_id("direct:bad"));
+        assert!(!direct_id("direct:12345678-0123-abcd-EF01-abcdef12345Z"));
+    }
+
+    #[test]
+    fn account_and_conversation_stay_bound_to_a_clean_folder() {
+        let b = json!({"kind":"provider_cli","provider":"codex"});
+        let backend: BackendId = serde_json::from_value(b.clone()).unwrap();
+        let mut payload = json!({"resumeHandle":{"nativeId":"thread","backend":b,"cwd":"/repo","metadata":{"accountId":"mine"}}});
+        assert_eq!(
+            resume(&payload, Some("thread"), Some(backend))
+                .unwrap()
+                .unwrap()
+                .account_id(),
+            Some("mine")
+        );
+        assert!(resume(&payload, Some("other"), Some(backend)).is_err());
+        for bad in [
+            "/tmp/../repo",
+            "rel",
+            r"C:\repo\.\child",
+            "//server",
+            "/a\0b",
+        ] {
+            payload["resumeHandle"]["cwd"] = json!(bad);
+            assert!(resume(&payload, Some("thread"), Some(backend)).is_err());
+        }
+        assert!(clean_folder(r"C:\repo") && clean_folder(r"\\host\share\repo"));
+    }
+}

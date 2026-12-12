@@ -32,6 +32,7 @@ import type { AgentSessionRow } from "./remote/agent-session-list";
 import type { LeasePoll } from "./session-free";
 import { SessionListShare } from "./session-list-share";
 import { type Pace, readPace } from "./session-pace";
+import { defaultScratchRoot } from "./session-scratch";
 import { StockSessionStore, wslListedAnswer } from "./session-store";
 
 /**
@@ -108,6 +109,7 @@ export class SessionIndex {
 		private readonly bots?: { root: string; file: string },
 		profileRoot: string | null = null,
 		private readonly canListStock = () => true,
+		private readonly scratchRoot = defaultScratchRoot(),
 	) {
 		this.#sessionsDir = sessionsDir ?? join(agentDir(), "sessions");
 		this.#cwd = resolve(cwd);
@@ -116,6 +118,9 @@ export class SessionIndex {
 		this.#profileRoot = profileRoot ? resolve(profileRoot) : null;
 		this.#store = new StockSessionStore(this.#sessionsDir, bridgeDir, this.#id);
 		this.#share.onChange = delta => this.onListChange?.(delta);
+		this.#share.onPublication = list => {
+			if (list.sessions.length) this.#listedGeneration = core().generation;
+		};
 	}
 
 	async ownerCatalog(device: string, lanes: unknown[]): Promise<CatalogRead> {
@@ -223,8 +228,11 @@ export class SessionIndex {
 
 	/** Only the app-owned index can select an IPC search cache or supply the single-window fallback folder. */
 	get ipcFacts() {
+		this.#share.expose(`index:${this.#id}`);
 		return {
 			index: this.#id,
+			kinds: this.#kindsFile,
+			scratchRoot: this.scratchRoot,
 			defaultCwd: this.#cwd,
 			processCwd: process.cwd(),
 			sessionsRoot: resolve(this.#sessionsDir),

@@ -1161,6 +1161,7 @@ const appStartup = app.whenReady().then(async () => {
 		botStorage(app.getPath("userData")),
 		app.getPath("userData"),
 		hasOmpAccount,
+		sessionScratch.root,
 	);
 	const sidebarPrefsChanged = () => {
 		prefsStore().invalidate(SIDEBAR_PREFS_KEY);
@@ -2956,7 +2957,7 @@ const appStartup = app.whenReady().then(async () => {
 	// it does not have; what reached it before now runs after, in order (tauri-shell/src/entry.rs). The shell finds the
 	// window already on a folder and New Window's project from the pool's desktop windows.
 	serveSessions({
-		spawnWindow: async cwd => (await spawnWindow(cwd))?.id ?? null,
+		spawnWindow: async (...args) => (await spawnWindow(...args))?.id ?? null,
 		restoreWindowCwds: async ids => {
 			// Only the shim can start a lost core and reseed its pool. The shell normally reads the pool directly.
 			if (quitApproved()) return null;

@@ -54,11 +54,15 @@ pub(super) struct Acquire {
     pub resume_handle: Option<crate::agent::ResumeHandle>,
     pub role: Option<String>,
     pub worker_route: Option<Value>,
+    pub bot_chat: Option<Value>,
 }
 
-/// A fresh tab or a session on a paired host. A remote folder belongs to that host.
+/// The sanitized page request after resolving any local catalog reference.
 #[derive(Default)]
 pub(crate) struct PageTab {
+    pub resume_handle: Option<crate::agent::ResumeHandle>,
+    pub restore_saved: bool,
+    pub chat_home: Option<String>,
     pub session_path: Option<String>,
     pub explicit_kind: bool,
     /// A bot home can be viewed from another desktop window, just as from a phone.
@@ -84,13 +88,10 @@ pub(crate) async fn spawn_page_tab(
         Box::pin(async move {
             let Some(ctx) = ctx else { return Ok(None) };
             let registered = || ctx.with(|pool| pool.windows.contains_key(&win));
-            if !registered() {
+            if !registered() && (id.is_some() || !ctx.admit_window(win).await?) {
                 return Ok(None);
             }
-            if let Some(path) = &request.session_path {
-                let Some(device) = &request.device else {
-                    return Ok(None);
-                };
+            if let (Some(path), Some(device)) = (&request.session_path, &request.device) {
                 // Provider conversation ids and issued WSL references are resolved by tab.open.
                 // Only a stock file has a stamped kind and a recorded folder to check first.
                 if path.ends_with(".jsonl") {
@@ -107,17 +108,23 @@ pub(crate) async fn spawn_page_tab(
                     }
                     request.chat = chat;
                     // A peer too old for the folder probe still checks its folder at tab.open.
-                    if !chat
-                        && let Ok(state) = crate::remote::devices::host_call::page_request(
+                    if !chat {
+                        let state = crate::remote::devices::host_call::page_request(
                             device,
                             "sessions.folder",
-                            json!({"sessionPath":path,"restore":false}),
-                            None,
+                            json!({"sessionPath":path,"restore":request.restore_saved}),
+                            // WORKTREE_PREPARE_BUDGET_MS: three git calls and the setup hook.
+                            request.restore_saved.then_some(300_000),
                         )
-                        .await
-                        && let Some(refused) = missing_folder(&state)
-                    {
-                        return Ok(Some(refused));
+                        .await;
+                        let state = if request.restore_saved {
+                            state?
+                        } else {
+                            state.unwrap_or_default()
+                        };
+                        if let Some(refused) = missing_folder(&state) {
+                            return Ok(Some(refused));
+                        }
                     }
                 }
             }
@@ -145,15 +152,6 @@ pub(crate) async fn spawn_page_tab(
                 if let Some(cwd) = caller {
                     cwd
                 } else {
-                    // An attaching tab may still have its initial cwd only in the mirror.
-                    if !neutral
-                        && ctx.with(|pool| {
-                            Ctx::entry_for_window(pool, win, None)
-                                .is_some_and(|entry| entry.device == request.device)
-                        })
-                    {
-                        return Ok(None);
-                    }
                     crate::remote::devices::host_call::request(
                         device,
                         "workspace.default",
@@ -168,6 +166,8 @@ pub(crate) async fn spawn_page_tab(
                     })?
                     .to_owned()
                 }
+            } else if let Some(home) = request.chat_home {
+                home
             } else if neutral {
                 let folder = crate::server::on_pool(
                     || {
@@ -188,25 +188,20 @@ pub(crate) async fn spawn_page_tab(
                         _ => pool.windows.get(&win).and_then(|w| w.cwd.clone()),
                     })
                 });
-                let Some(cwd) = cwd.filter(|s| !s.is_empty()) else {
+                let Some(cwd) = cwd
+                    .filter(|s| !s.is_empty())
+                    .or_else(crate::sessions::ipc::initial_cwd)
+                else {
                     return Ok(None);
                 };
                 cwd
             };
             // Probes and the asynchronous mirror factory can both yield to a second window.
             // Serialize only the final owner check and acquire of this device + file.
-            let gate = request.session_path.as_deref().map(|path| {
-                ctx.with(|pool| {
-                    let key = super::state::owner_key(request.device.as_deref(), path);
-                    pool.opening_peer.retain(|_, gate| gate.strong_count() > 0);
-                    let gate = pool.opening_peer.entry(key).or_default();
-                    gate.upgrade().unwrap_or_else(|| {
-                        let lock = std::rc::Rc::new(tokio::sync::Mutex::new(()));
-                        *gate = std::rc::Rc::downgrade(&lock);
-                        lock
-                    })
-                })
-            });
+            let gate = request
+                .session_path
+                .as_deref()
+                .map(|path| ctx.open_gate(request.device.as_deref(), path));
             let _guard = match &gate {
                 Some(gate) => Some(gate.lock().await),
                 None => None,
@@ -235,6 +230,12 @@ pub(crate) async fn spawn_page_tab(
                     placeholder: fresh && request.placeholder,
                     role: request.role,
                     backend: request.backend,
+                    account_id: request
+                        .resume_handle
+                        .as_ref()
+                        .and_then(|h| h.account_id())
+                        .map(str::to_owned),
+                    resume_handle: request.resume_handle,
                     ..Default::default()
                 })
                 .await?;
@@ -284,6 +285,29 @@ fn missing_folder(state: &Value) -> Option<Value> {
 }
 
 impl Ctx {
+    async fn admit_window(&self, win: i64) -> R<bool> {
+        if !self.with(|pool| pool.windows.contains_key(&win)) {
+            if self.window_facts(win).await?.0 {
+                return Ok(false);
+            }
+            self.with_window(win, |_| {});
+        }
+        Ok(true)
+    }
+
+    fn open_gate(&self, device: Option<&str>, path: &str) -> std::rc::Rc<tokio::sync::Mutex<()>> {
+        self.with(|pool| {
+            let key = super::state::owner_key(device, path);
+            pool.opening_peer.retain(|_, gate| gate.strong_count() > 0);
+            let gate = pool.opening_peer.entry(key).or_default();
+            gate.upgrade().unwrap_or_else(|| {
+                let lock = std::rc::Rc::new(tokio::sync::Mutex::new(()));
+                *gate = std::rc::Rc::downgrade(&lock);
+                lock
+            })
+        })
+    }
+
     async fn reopen_held_file(
         &self,
         win: i64,
@@ -304,7 +328,7 @@ impl Ctx {
                 || owner_win < 0
                 || std::env::var("MOMO_TEST_VIEWER_WINDOWS").as_deref() == Ok("1"));
         if shared {
-            if !self.with(|pool| pool.windows.contains_key(&win)) {
+            if !self.admit_window(win).await? {
                 return Ok(None);
             }
             if self.attach_viewer(win, &tab).await? {
@@ -561,7 +585,9 @@ impl Ctx {
         // backend's native session id is blocked only by that backend's tombstone: another backend's session that
         // shares the id still opens.
         let deleted = query["sessionPath"].as_str().is_some_and(|path| {
-            crate::sessions::deleted::has_of(path, if hosted { None } else { device }, backend)
+            let device = if hosted { None } else { device };
+            crate::sessions::deleted::has_of(path, device, backend)
+                || crate::sessions::deleted::mutating(path, device)
         });
         // Admission checks main's held handle and may reenter the pool. Only the recovery seed present when the
         // check began can resume this acquire.
@@ -779,6 +805,7 @@ impl Ctx {
                             "device": args.device, "sessionPath": args.session_path, "worktree": args.worktree,
                             "parentUnknown": parent.is_none() && (args.opener.is_some() || restored.is_some_and(|r| !r["openedBy"].is_null())), "parentSession": parent,
                             "restorePending": restored.is_some() && args.session_path.is_none(),
+                            "botChat": args.bot_chat,
                             "restoredBotId": restored.and_then(|r| r.get("botChatId")),
                             "wslTabTag": restored.and_then(|r| r.get("wslTabTag")),
                             "placeholder": args.placeholder, "deferStart": args.defer_start,
@@ -843,6 +870,10 @@ impl Ctx {
                     if spawned["openingRemote"] == true {
                         entry.remote_handle = Some(tokio::sync::watch::Sender::new(None));
                     }
+                    entry.bot_chat_port = args
+                        .bot_chat
+                        .as_ref()
+                        .and_then(|b| b["botChatPort"].as_u64());
                     entry.bot_chat_id = spawned["botChatId"].as_str().map(str::to_owned);
                 });
                 self.name_lane(&tab, spawned["lane"].as_str().map(str::to_owned));
@@ -855,7 +886,7 @@ impl Ctx {
                 .opener
                 .is_some_and(|id| pool.bind_opener(&tab, &id).is_some());
             let entry = &mut pool.entries[at];
-            entry.device = args.device;
+            entry.device = args.device.clone();
             entry.placeholder = args.placeholder;
             entry.unstarted = args.session_path.is_none();
             entry.worktree = args.worktree;
@@ -874,6 +905,13 @@ impl Ctx {
         // Main keeps who opened it, and that an agent did, for a new core's seed (`opener` item).
         if bound || args.agent_opened {
             self.push_opener(&tab);
+        }
+        if args.session_path.as_deref().is_some_and(|path| {
+            crate::sessions::deleted::mutating(path, args.device.as_deref())
+                || crate::sessions::deleted::has_of(path, args.device.as_deref(), effective_backend)
+        }) {
+            self.cancel_local_acquire(&tab, seq).await?;
+            return Ok((false, self.with(|pool| pool.has(&tab))));
         }
         let outcome = self
             .finish_acquire(
@@ -1101,6 +1139,7 @@ impl Ctx {
                     return None;
                 }
                 let entry = pool.entries.remove(at);
+                super::windows_lifecycle::retiring(self.out.id(), &entry);
                 let removed = (entry.seq, entry.win_id);
                 pool.detached.push(entry);
                 Some(removed)
@@ -1618,4 +1657,264 @@ pub(super) async fn spawn_plan(p: &P) -> R<Value> {
         tab["sessionPath"] = Value::from(path);
     }
     Ok(json!({"window": tab["cwd"].clone(), "tab": tab}))
+}
+
+/// Capture all projections on the hub thread. Nothing from a page identifies a lane.
+pub(crate) async fn listing_facts() -> R<Value> {
+    super::on_pool(None, |ctx| Box::pin(read_listing_facts(ctx))).await?
+}
+
+async fn read_listing_facts(ctx: Option<Ctx>) -> R<Value> {
+    let Some(ctx) = ctx else { return Ok(json!({})) };
+    let sources: Vec<_> = ctx
+        .summary_sources()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|source| {
+            Some((
+                source["tabId"].as_str()?.to_owned(),
+                source["ask"].as_str().map(str::to_owned),
+            ))
+        })
+        .collect();
+    let lanes = ctx.owner_lanes().await?;
+    let summaries = ctx.summary_facts_all(&sources).await?;
+    Ok(json!({
+        "lanes":lanes,"openers":ctx.session_openers(),"held":ctx.window_session_files(),
+        "bindings":ctx.worktree_bindings(),"summaries":summaries
+    }))
+}
+
+fn ended() -> Fault {
+    Fault::new("session_not_open", "This session has ended.")
+}
+
+pub(crate) async fn attach_catalog(win: i64, tab: String, owner: String) -> R<Value> {
+    super::on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let ctx = ctx.ok_or_else(ended)?;
+            if !ctx.admit_window(win).await?
+                || !ctx.with(|pool| {
+                    pool.entry_mut(&tab).is_some_and(|e| {
+                        e.device.is_none()
+                            && !e.hosted_view
+                            && !e.unstarted
+                            && crate::sessions::ipc::label_lane(
+                                &mut e.catalog_identity,
+                                e.session_file.as_deref(),
+                            )
+                            .0 == owner
+                    })
+                })
+                || !ctx.attach_viewer(win, &tab).await?
+            {
+                return Err(ended());
+            }
+            Ok(json!({"tabId":tab,"attached":true}))
+        })
+    })
+    .await?
+}
+
+/// Only a mirror of a device-owned lane is acquired. Never launch a local
+/// replacement when that lane disappears between catalog lookup and acquire.
+pub(crate) async fn attach_hosted(
+    win: i64,
+    owner: String,
+    path: String,
+    kind: Option<String>,
+) -> R<Value> {
+    super::on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let ctx = ctx.ok_or_else(ended)?;
+            let gate = ctx.open_gate(None, &path);
+            let _guard = gate.lock().await;
+            if !ctx.admit_window(win).await? {
+                return Ok(Value::Null);
+            }
+            if let Some(result) = ctx.reopen_held_file(win, &path, None, false).await? {
+                return Ok(result);
+            }
+            let tab = ctx.with(Pool::mint_tab_id);
+            let view = ctx
+                .ask(
+                    "spawn",
+                    json!({"win":win,"tab":tab,"hosted":true,"ownerRef":owner,"sessionPath":path}),
+                )
+                .await?;
+            let actual = view["kind"].as_str().ok_or_else(ended)?;
+            let mismatch = kind.as_deref().is_some_and(|k| k != actual);
+            if !mismatch
+                && ctx.with(|pool| pool.windows.contains_key(&win))
+                && ctx
+                    .acquire_hosted_view(
+                        win,
+                        tab.clone(),
+                        actual.into(),
+                        view["status"].as_str().unwrap_or("asleep").into(),
+                        view.get("reading").filter(|r| !r.is_null()).cloned(),
+                        path,
+                    )
+                    .await?
+            {
+                return Ok(json!({"tabId":tab,"attached":true}));
+            }
+            ctx.ask("dispose", json!({"tab":tab,"hosted":true})).await?;
+            Ok(if mismatch {
+                json!({"tabId":null,"refusal":"kind-mismatch"})
+            } else {
+                Value::Null
+            })
+        })
+    })
+    .await?
+}
+
+fn hosted(path: &str) -> bool {
+    crate::sessions::ipc::hosted_opening(path)
+        || crate::sessions::ipc::hosted_lanes()
+            .iter()
+            .any(|lane| lane["sessionPath"] == path)
+}
+
+fn occupied() -> Value {
+    json!({"tabId":null,"refusal":"bot-chat-occupied"})
+}
+
+pub(crate) async fn open_bot(win: i64, launch: Value, home: bool) -> R<Value> {
+    super::on_pool(None, move |ctx| {
+        Box::pin(open_bot_in(ctx, win, launch, home))
+    })
+    .await?
+}
+
+/// Keep the gate through the lease probe and the actual reservation. A second
+/// window cannot create another chat in the await between those two steps.
+async fn open_bot_in(ctx: Option<Ctx>, win: i64, launch: Value, home: bool) -> R<Value> {
+    let Some(ctx) = ctx else {
+        return Ok(Value::Null);
+    };
+    let denied = || Fault::new("invalid_params", "Invalid bot launch");
+    let bot = launch["botId"].as_str().ok_or_else(denied)?;
+    let port = launch["botChatPort"].as_u64().ok_or_else(denied)?;
+    let cwd = launch["cwd"].as_str().ok_or_else(denied)?;
+    let path = launch["sessionPath"].as_str();
+    let pending = format!("bot:{port}:{bot}");
+    let gate = ctx.open_gate(None, path.unwrap_or(&pending));
+    let _guard = gate.lock().await;
+    if !ctx.admit_window(win).await? {
+        return Ok(Value::Null);
+    }
+    let owner = |pool: &mut Pool| {
+        let entry = match path {
+            Some(file) => pool.owner_entry(None, file),
+            None => pool.entries.iter().find(|e| {
+                e.bot_chat_id.as_deref() == Some(bot)
+                    && e.bot_chat_port == Some(port)
+                    && e.session_file.is_none()
+            }),
+        }?;
+        Some((
+            entry.seq,
+            entry.tab_id.clone(),
+            entry.win_id,
+            entry.status.clone(),
+            entry.page.lane.clone(),
+            entry.local_lane.clone().filter(|_| {
+                entry.bot_chat_id.as_deref() == Some(bot) && entry.bot_chat_port == Some(port)
+            }),
+        ))
+    };
+    let owned = ctx.with(owner);
+    let mut dormant = None;
+    if let Some((seq, tab, owner_win, status, lane_id, lane)) = owned {
+        // A restored label cannot authorize a viewer. A lane may revoke its
+        // grant or be replaced while the pool is checking the live chat.
+        let current = match lane {
+            Some(lane) if !matches!(status.as_str(), "asleep" | "error" | "exited") => {
+                lane.current_bot().await.as_deref() == Some(bot)
+            }
+            _ => false,
+        };
+        if ctx.with(owner).is_none_or(|o| o.0 != seq || o.4 != lane_id) || path.is_some_and(hosted)
+        {
+            return Ok(occupied());
+        }
+        if current {
+            return Ok(if ctx.attach_viewer(win, &tab).await? {
+                json!({"tabId":tab,"attached":true,"cwd":cwd})
+            } else {
+                Value::Null
+            });
+        }
+        if let Some(path) = path {
+            if status == "asleep"
+                && owner_win == win
+                && !ctx.session_owner_is_live(path, None).await?
+            {
+                dormant = Some((seq, tab));
+            } else if home && status != "asleep" {
+                return Ok(json!({"ordinary":true}));
+            } else if owner_win == win {
+                return Ok(
+                    json!({"tabId":null,"ownerTabId":tab,"ownerWinId":win,"refusal":"owned"}),
+                );
+            } else {
+                return Ok(occupied());
+            }
+        } else if status == "starting" {
+            return Ok(occupied());
+        }
+    }
+    if let Some(path) = path {
+        if hosted(path) {
+            return Ok(occupied());
+        }
+        super::windows_lifecycle::exited(ctx.out.id(), path, None).await?;
+        if ctx.with(|pool| pool.desktop.is_none()) {
+            ctx.out
+                .ask_later(
+                    "exiting",
+                    &json!({"key":super::state::owner_key(None,path)}),
+                )
+                .await?;
+        }
+        if crate::sessions::ipc::stock_occupied(path).await || hosted(path) {
+            return Ok(occupied());
+        }
+        if let Some((seq, tab)) = dormant {
+            if ctx.session_owner_is_live(path, None).await?
+                || !ctx
+                    .with(owner)
+                    .is_some_and(|o| o.0 == seq && o.2 == win && o.3 == "asleep")
+                || ctx.release_entry(&tab, None, None, true).await?.is_none()
+            {
+                return Ok(occupied());
+            }
+            ctx.send_tab_list(win, Some(&[tab]), None).await?;
+        }
+        if hosted(path) || ctx.with(owner).is_some() {
+            return Ok(occupied());
+        }
+    }
+    if !ctx.with(|pool| pool.windows.contains_key(&win)) {
+        return Ok(Value::Null);
+    }
+    let mut grant = json!({"botChatId":bot,"botChatPort":port});
+    if let Some(path) = path {
+        grant["botChatSessionPath"] = json!(path);
+    }
+    let id = ctx
+        .open_window_tab(Acquire {
+            win,
+            cwd: cwd.into(),
+            kind: "agent".into(),
+            fresh: path.is_none(),
+            session_path: path.map(str::to_owned),
+            bot_chat: Some(grant),
+            ..Default::default()
+        })
+        .await?;
+    Ok(id.map_or(Value::Null, |id| json!({"tabId":id,"cwd":cwd})))
 }

@@ -214,6 +214,20 @@ pub struct ClientOptions {
     pub devices: Option<Weak<Devices>>,
 }
 
+/// The host's last accepted summary on its current connection. Never wait
+/// for the network while painting the live session list.
+pub fn session_summaries(device: &str) -> Value {
+    let Ok((client, _)) = super::host_call::paired(device) else {
+        return Value::Null;
+    };
+    let inner = client.inner();
+    if inner.state == LinkState::Online {
+        inner.summaries.snapshot()
+    } else {
+        Value::Null
+    }
+}
+
 impl Client {
     pub fn new(options: ClientOptions) -> Arc<Client> {
         let id = super::super::next_id();

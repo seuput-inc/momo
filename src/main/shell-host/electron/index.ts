@@ -77,14 +77,26 @@ export async function createDesktopWindow(
 
 /** The shell has matched the folder against the pool and needs a new tab or a restored layout. */
 export function serveSessions(sessions: {
-	spawnWindow(cwd?: string): Promise<number | null>;
+	spawnWindow(
+		cwd?: string,
+		sessionPath?: string,
+		kind?: "agent" | "chat",
+		device?: string,
+		page?: "board",
+	): Promise<number | null>;
 	restoreWindowCwds(windows: number[]): Promise<(string | null)[] | null>;
 }): void {
 	client.handle("session.restoreWindowCwds", ({ windows }: { windows: number[] }) =>
 		sessions.restoreWindowCwds(windows),
 	);
-	client.handle("session.spawnWindow", async ({ cwd }: { cwd?: unknown }) => {
-		const win = await sessions.spawnWindow(typeof cwd === "string" ? cwd : undefined);
+	client.handle("session.spawnWindow", async ({ cwd, sessionPath, kind, device, page }: Record<string, unknown>) => {
+		const win = await sessions.spawnWindow(
+			typeof cwd === "string" ? cwd : undefined,
+			typeof sessionPath === "string" ? sessionPath : undefined,
+			kind === "chat" || kind === "agent" ? kind : undefined,
+			typeof device === "string" ? device : undefined,
+			page === "board" ? page : undefined,
+		);
 		return win === null ? null : { win };
 	});
 	void client.event("session.ready");

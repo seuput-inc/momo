@@ -55,8 +55,10 @@ export class SessionListShare {
 	#checkpoint: Checkpoint | null = null;
 	#reading: Promise<void> | null = null;
 	#awaitingScan = false;
+	#page: string | undefined;
 
 	onChange: ((delta: SessionListDelta | null) => void) | null = null;
+	onPublication?: (list: VersionedSessionList) => void;
 
 	constructor(read: () => Promise<SharedListRead>, hostGap?: () => void) {
 		this.#read = read;
@@ -66,6 +68,9 @@ export class SessionListShare {
 	readonly #lost = () => {
 		retired.unregister(this);
 		this.#id = null;
+		// A replacement core must repopulate its searchable paths and live
+		// holders before a page may reuse this mirror's numbered rows.
+		if (this.#page && this.#checkpoint) this.#checkpoint.generation++;
 	};
 
 	readonly #receive = (item: HubItem) => {
@@ -77,6 +82,7 @@ export class SessionListShare {
 		const sessions = publication.rows.map(row => (typeof row === "number" ? (prior[row] as SessionInfo) : row));
 		const { base, version, sources } = publication;
 		this.#copy = { version, sessions, ...(sources && { sources }) };
+		this.onPublication?.(this.#copy);
 		if (base !== null)
 			this.onChange?.({
 				base,
@@ -98,6 +104,7 @@ export class SessionListShare {
 				"sessionList",
 				{
 					epoch: this.#epoch,
+					page: this.#page,
 					checkpoint: this.#checkpoint,
 					copy: this.#copy,
 					dates: this.#hostGap && this.#copy ? hostDates(this.#copy.sessions) : undefined,
@@ -110,6 +117,14 @@ export class SessionListShare {
 		}
 		return id;
 	};
+
+	/** Give native page reads the same hub copy and generation as this client. */
+	expose(page: string | undefined): void {
+		if (this.#page === page && this.#id !== null) return;
+		this.#page = page;
+		if (this.#id === null && !page) return;
+		hub().callOnce(this.#open, "expose", page ?? null);
+	}
 
 	/** A scan begun before an ask's generation cannot answer that ask. */
 	async current(): Promise<VersionedSessionList> {
