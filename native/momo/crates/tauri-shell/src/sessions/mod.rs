@@ -26,7 +26,7 @@ use tauri::webview::{DownloadEvent, PermissionResponse};
 use tauri::{Manager, Webview, WebviewWindowBuilder, Wry};
 use tokio::sync::oneshot;
 
-use crate::node_host::{self, Call};
+use crate::host::Call;
 pub use policy::canonical;
 use policy::{Command, Policy, Registry, Storage};
 
@@ -280,15 +280,12 @@ async fn native_apply(partition: &str, op: native::Operation) -> Result<(), Stri
     Ok(())
 }
 
-pub fn dispatch(call: Call) -> Option<Call> {
+pub fn dispatch(mut call: Call) -> Option<Call> {
     if !matches!(call.method.as_str(), "session.create" | "session.op") {
         return Some(call);
     }
-    let (tx, rx) = oneshot::channel();
-    node_host::on_cancel(call.id(), move || {
-        let _ = tx.send(());
-    });
-    dispatch_with_cancel(call, rx)
+    let cancelled = call.cancellation();
+    dispatch_with_cancel(call, cancelled)
 }
 
 /// Takes the original cancellation receiver registered before an external lazy-launch queue.
@@ -304,12 +301,10 @@ pub fn dispatch_with_cancel(call: Call, cancelled: oneshot::Receiver<()>) -> Opt
             if let Err(error) = queue.send(Command::Request(call, cancelled))
                 && let Command::Request(call, _) = error.0
             {
-                node_host::forget_cancel(call.id());
                 call.err("failed", "session command queue closed");
             }
         }
         Err(error) => {
-            node_host::forget_cancel(call.id());
             call.err("failed", error);
         }
     }
@@ -354,7 +349,6 @@ async fn drain(partition: String, mut receiver: tokio::sync::mpsc::UnboundedRece
                 if cancelled.try_recv().is_ok() {
                     result = Err(cancelled_error());
                 }
-                node_host::forget_cancel(call.id());
                 match result {
                     Ok(value) => call.ok(value),
                     Err(error) => call.err(error.code, error.message),

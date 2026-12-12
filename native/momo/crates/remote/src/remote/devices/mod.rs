@@ -248,6 +248,31 @@ pub fn instance(id: u64) -> Option<Arc<Devices>> {
     INSTANCES.relock().get(&id).cloned()
 }
 
+/// Memory sync needs the local identity and live links of its own profile and connection.
+/// Take a snapshot before locking clients, in the order the links were added to the desktop.
+pub fn online_hosts(events: &Events, user_data: &std::path::Path) -> Option<(String, Vec<String>)> {
+    let devices = INSTANCES
+        .relock()
+        .values()
+        .filter(|d| d.user_data == user_data && d.events.same_output(events))
+        .max_by_key(|d| d.id)
+        .cloned()?;
+    let mut clients: Vec<_> = {
+        let inner = devices.inner();
+        if inner.disposed {
+            return None;
+        }
+        inner.clients.values().cloned().collect()
+    };
+    clients.sort_unstable_by_key(|client| client.id);
+    let online = clients
+        .into_iter()
+        .filter(|client| client.state() == client::LinkState::Online)
+        .map(|client| client.device_id.clone())
+        .collect();
+    Some((devices.identity.device_id.clone(), online))
+}
+
 /// Host turns include the disconnected peer's grace period. While an enabled host is being restored,
 /// its first configure push has not necessarily replayed the running peers yet.
 pub fn host_restart_busy() -> Option<bool> {

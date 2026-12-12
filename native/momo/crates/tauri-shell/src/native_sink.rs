@@ -1,6 +1,6 @@
 //! The shell's outbound bus (H final, docs/rust-node-removal.md §3): every event a native service sends (`emit`:
-//! `wc.event`, `win.state`, `ipc.send`, …) and every request it makes (`request`,
-//! `request_blocking`, `cancel_request`: `app.quitHook`, `ipc.invoke`, …) leaves through this module,
+//! `wc.event`, `win.state`, …) and every request it makes (`request`,
+//! `request_blocking`, `cancel_request`: `app.quitHook`, …) leaves through this module,
 //! never through `node_host` or `crate::host`. They write to the installed `EventSink`/`RequestSink` (plain function
 //! pointers in a once-only `OnceLock`, so a call costs what the direct `host::*` call did and keeps its wire, ids and
 //! order), `EventSink::HOST`/`RequestSink::HOST` (Node's host socket, defined in `node_host`) unless `set_event_sink`/
@@ -22,7 +22,7 @@
 //! Natively answered requests get ids with `NATIVE_ID` set, which Node's host never hands out (its ids count up from
 //! 1, 0 meaning `gone`): `cancel_request` drops those (the native handler already answered or owns its cancel) and
 //! passes every other id, 0 included, to the host as before. The cancels Node sends of its own requests are not
-//! outbound at all: `node_host::on_cancel`/`forget_cancel` keep them in `host` directly, never through this module, so
+//! outbound at all: `host::on_cancel`/`forget_cancel` keep them in `host` directly, never through this module, so
 //! nothing here is Node's side of the wire.
 
 use crate::log;
@@ -454,6 +454,15 @@ pub(crate) fn write_runtime_line(report: Value) {
     });
 }
 
+/// The last quit report must reach the writer before the core's stdin closes.
+pub(crate) fn write_runtime_line_blocking(report: Value, timeout: Duration) {
+    if let Err(error) =
+        write_runtime_log(runtime_log_context(), report).and_then(|c| c.wait_for(timeout))
+    {
+        log::log("quit.log_failed", json!({"error":error}));
+    }
+}
+
 /// A page's `runtime:error-report` send (`ipc_router.rs`; was main's `runtime.ipcPort.errorReport`, `src/main/ipc.ts`):
 /// the report written by the core (`logs.runtime`) with main's context and the caller's window id. For a desktop
 /// page the core adds its current project from the pool. The core bounds the report as main's
@@ -651,12 +660,102 @@ thread_local! {
     static TEST_CORE: std::cell::RefCell<Option<TestCore>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Desktop links always open outside the privileged app page. Never pass a custom scheme to the OS.
+fn web_link(url: &str) -> bool {
+    (url.get(..7)
+        .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+        || url
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("https://")))
+        && tauri::Url::parse(url).is_ok_and(|parsed| parsed.has_host())
+}
+
+pub(crate) fn desktop_link(url: &str) {
+    if web_link(url)
+        && let Err(error) = crate::external_open::open(url)
+    {
+        log::log("shell.open_external_failed", json!({"error":error}));
+    }
+}
+
+fn quit_hook(params: Value, answer: Answer) -> RequestRoute {
+    if crate::cores::native() {
+        crate::quit_chain::native_hook(params, answer)
+    } else {
+        RequestRoute::Fallback(params, answer)
+    }
+}
+
+fn spawn_window(params: Value, answer: Answer) -> RequestRoute {
+    if !crate::cores::native() {
+        return RequestRoute::Fallback(params, answer);
+    }
+    // This blocking call runs on the serial entry thread. UI work goes back to the event loop.
+    answer(crate::window_create::spawn(params));
+    RequestRoute::Handled
+}
+
+fn restore_cwds(params: Value, answer: Answer) -> RequestRoute {
+    if !crate::cores::native() {
+        return RequestRoute::Fallback(params, answer);
+    }
+    answer(
+        crate::cores::ensure_desktop().and_then(|_| crate::cores::call("pool.windowCwds", params)),
+    );
+    RequestRoute::Handled
+}
+
+fn navigate(params: Value, answer: Answer) -> RequestRoute {
+    match crate::preview::tabs::navigate(params, answer) {
+        RequestRoute::Fallback(_, reply) if crate::cores::native() => {
+            reply(Ok(json!({"prevent":true})));
+            RequestRoute::Handled
+        }
+        route => route,
+    }
+}
+
+fn window_open(params: Value, answer: Answer) -> RequestRoute {
+    match crate::preview::tabs::window_open(params, answer) {
+        RequestRoute::Fallback(params, reply) if crate::cores::native() => {
+            reply(Ok(json!({"action":"deny"})));
+            // Only an app window can open an external link. A late Preview event has no owner.
+            if let (Some(wc), Some(url)) = (params["wcId"].as_u64(), params["url"].as_str())
+                && crate::runtime()
+                    .registry
+                    .lock()
+                    .expect("registry")
+                    .app_document(wc)
+                    .is_some()
+            {
+                let url = url.to_owned();
+                crate::ui::run(move || desktop_link(&url));
+            }
+            RequestRoute::Handled
+        }
+        route => route,
+    }
+}
+
+fn login(params: Value, answer: Answer) -> RequestRoute {
+    match crate::preview::tabs::login(params, answer) {
+        RequestRoute::Fallback(_, reply) if crate::cores::native() => {
+            reply(Ok(Value::Null));
+            RequestRoute::Handled
+        }
+        route => route,
+    }
+}
+
 /// Outbound methods and events handled (fully or partially) in Rust.
 const ROUTES: Routes = Routes {
     requests: &[
-        ("wc.navigate", crate::preview::tabs::navigate),
-        ("wc.windowOpen", crate::preview::tabs::window_open),
-        ("wc.login", crate::preview::tabs::login),
+        ("app.quitHook", quit_hook),
+        ("session.spawnWindow", spawn_window),
+        ("session.restoreWindowCwds", restore_cwds),
+        ("wc.navigate", navigate),
+        ("wc.windowOpen", window_open),
+        ("wc.login", login),
         ("window.notice", native_window_notice),
         ("tray.update", native_tray_update),
     ],
@@ -765,7 +864,14 @@ fn routed_cancel_request(id: u64) {
 }
 
 fn routed_event(name: &str, data: Value) {
-    route_event_in(&ROUTES, &EventSink::HOST, name, data);
+    if crate::cores::native() {
+        // The optional compatibility mirror has no listener on a native launch.
+        if let Some(handler) = ROUTES.event(name) {
+            handler(data);
+        }
+    } else {
+        route_event_in(&ROUTES, &EventSink::HOST, name, data);
+    }
 }
 
 /// The router as a request sink: `ROUTES`' methods in Rust, the rest through the host.
@@ -1018,6 +1124,23 @@ mod tests {
                 Seen::HostEvent("win.state".into(), json!({"winId": 1})),
             ]
         );
+    }
+
+    #[test]
+    fn only_web_popups_reach_the_system_browser() {
+        for url in ["HTTP://example.org", "https://example.org/a?b#c"] {
+            assert!(web_link(url));
+        }
+        for url in [
+            "javascript:alert(1)",
+            "file:///tmp/app",
+            "mailto:user",
+            "https:",
+            "http://",
+            "momo://new",
+        ] {
+            assert!(!web_link(url));
+        }
     }
 
     #[test]
@@ -2154,26 +2277,20 @@ mod node_owned {
         (
             "app.quitHook",
             Request,
-            All,
-            "app.ts: the quit hooks (before-quit/will-quit listeners, session flush)",
-        ),
-        (
-            "ipc.invoke",
-            Request,
-            All,
-            "ipc-main.ts: main's ipcMain.handle registry",
+            Partial,
+            "Only a hosted launch still has the shim quit listeners.",
         ),
         (
             "session.restoreWindowCwds",
             Request,
-            All,
-            "index.ts: the SidecarPool client reopens the hub after core loss and reads its live windows' folders",
+            Partial,
+            "A hosted pool is restored by its owner. The native desktop rebinds its own pool.",
         ),
         (
             "session.spawnWindow",
             Request,
-            All,
-            "index.ts: the sidecar pool and saved layouts behind spawnWindow (the folder's window is matched by entry.rs)",
+            Partial,
+            "Only a hosted launch owns window and tab mirrors in main.",
         ),
         (
             "wc.login",
@@ -2198,12 +2315,6 @@ mod node_owned {
             Event,
             All,
             "The stream e2e fixture has no core router and delivers the viewer's Preview state itself.",
-        ),
-        (
-            "ipc.send",
-            Event,
-            All,
-            "ipc-main.ts: main's ipcMain.on listeners",
         ),
         (
             "session.download",
@@ -2273,7 +2384,7 @@ mod node_owned {
         ("native_sink::request(", Request),
         ("native_sink::request_blocking(", Request),
         // entry.rs's one wrapper of `request_blocking` (its method is the wrapper's argument).
-        ("ask_node(", Request),
+        ("ask_desktop(", Request),
     ];
 
     fn sources(dir: &Path, out: &mut Vec<(String, String)>) {
@@ -2342,7 +2453,7 @@ mod node_owned {
             "sent but not in the ledger: {unlisted:?}"
         );
         assert!(stale.is_empty(), "in the ledger but never sent: {stale:?}");
-        // The only non-literal names are entry.rs's wrapper passing its own argument on (covered by `ask_node(`).
+        // The only non-literal names are entry.rs's wrapper passing its own argument on (covered by `ask_desktop(`).
         assert!(
             dynamic.len() == 2 && dynamic.iter().all(|site| site.contains("entry.rs")),
             "an outbound name the ledger cannot see: {dynamic:?}"
@@ -2374,9 +2485,9 @@ mod node_owned {
                 }
             }
         }
-        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 7);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 10);
-        assert_eq!(partial, 10);
+        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 6);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 9);
+        assert_eq!(partial, 13);
         for (name, kind) in NATIVE {
             let routed = match kind {
                 Request => ROUTES.request(name).is_some(),

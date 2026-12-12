@@ -5,7 +5,7 @@ mod sample;
 pub(crate) mod startup;
 
 use crate::log::epoch_ms;
-use crate::{lifecycle::EXITING, node_host::Call};
+use crate::{host::Call, lifecycle::EXITING};
 use engine::Engine;
 use serde::Deserialize;
 use serde_json::Value;

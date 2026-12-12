@@ -325,6 +325,7 @@ pub fn opened(win: u64, wc: u64, plan: Plan, shown_while_built: bool) -> Option<
 /// The window closed: its slot is free and its pending restart lapses.
 pub fn closed(wc: u64) {
     records().remove(&wc);
+    crate::window_create::closed(wc);
 }
 
 /// The URL an app window's page loads, with the window's query; remembered for a reload.

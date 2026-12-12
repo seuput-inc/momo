@@ -23,6 +23,8 @@ pub type FeedRemote = for<'a> fn(
 pub struct Hooks {
     /// [`FeedRemote`].
     pub feed_remote: FeedRemote,
+    /// The session paths held on a host, read on the hub thread.
+    pub device_session_files: fn(device: &str) -> Value,
     /// Whether main reads the tab's whole stream (`pool::main_reads_whole`).
     pub main_reads_whole: fn(pool: u64, tab: &str) -> bool,
     /// A session handed back to a path this computer once left from is listed again (`sessions::deleted::clear`).
@@ -47,6 +49,16 @@ pub async fn feed_remote(pool: u64, tab: &str, event: &str, payload: &Value, fro
     if let Some(hooks) = HOOKS.get() {
         (hooks.feed_remote)(pool, tab, event, payload, from_link).await;
     }
+}
+
+/// A reconnect runs on the link task. The pool lives on the hub and must be read there.
+pub async fn device_session_files(device: String) -> Option<Value> {
+    let hooks = HOOKS.get()?;
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    crate::hub::post(move || {
+        let _ = answer.send((hooks.device_session_files)(&device));
+    });
+    answered.await.ok()
 }
 
 /// [`Hooks::main_reads_whole`]; without hooks no pool holds the tab, so main is its only reader.

@@ -301,7 +301,16 @@ struct Conn {
     pending: Vec<Line>,
 }
 
+/// Callbacks of an in-process owner. Invoked on the hub thread after releasing the hub borrow,
+/// so answering can consult the same instance without making a round trip through a socket.
+#[derive(Clone, Copy)]
+pub struct Local {
+    pub ask: fn(u64, &str, Value) -> LocalFuture<Result<Value, Fault>>,
+    pub push: fn(u64, Value),
+}
+
 struct Instance {
+    local: Option<Local>,
     kind: &'static Kind,
     conn: ConnId,
 }
@@ -415,6 +424,14 @@ impl Out {
         with_hub(|hub| hub.instances.contains_key(&self.id))
     }
 
+    fn local(self) -> Option<Local> {
+        with_hub(|hub| {
+            hub.instances
+                .get(&self.id)
+                .and_then(|instance| instance.local)
+        })
+    }
+
     /// Queues `item` (an object with a `k`) after everything this connection is owed so far.
     pub fn push<T: Serialize>(self, item: &T) {
         let value = match serde_json::to_value(item) {
@@ -424,6 +441,9 @@ impl Out {
                 return;
             }
         };
+        if let Some(owner) = self.local() {
+            return (owner.push)(self.id, value);
+        }
         with_hub(|hub| {
             let Some(conn) = hub.instances.get(&self.id).map(|instance| instance.conn) else {
                 return;
@@ -476,6 +496,9 @@ impl Out {
                 });
             }
         };
+        if let Some(owner) = self.local() {
+            return (owner.ask)(self.id, q, Value::Object(item));
+        }
         let ask = with_hub(|hub| {
             hub.next_ask += 1;
             hub.asks.insert(hub.next_ask, (self.id, answer));
@@ -611,19 +634,35 @@ fn open(conn: ConnId, params: &RawValue) -> Result<Value, Fault> {
     let params: OpenParams = self::params(params)?;
     let kind = kind_of(&params.kind)
         .ok_or_else(|| Fault::new("unknown_kind", format!("The hub runs no {}", params.kind)))?;
-    let id = params.id;
+    open_instance(kind, params.id, &params.opts, conn, None)?;
+    Ok(Value::Null)
+}
+
+/// A process-lifetime instance for a core that owns its desktop services. Socket ids start at 1.
+pub fn open_local(kind: &'static Kind, id: u64, opts: &Value, owner: Local) -> Result<(), Fault> {
+    let raw = serde_json::value::to_raw_value(opts).map_err(Fault::internal)?;
+    open_instance(kind, id, &raw, 0, Some(owner))
+}
+
+fn open_instance(
+    kind: &'static Kind,
+    id: u64,
+    opts: &RawValue,
+    conn: ConnId,
+    local: Option<Local>,
+) -> Result<(), Fault> {
     if with_hub(|hub| hub.instances.contains_key(&id)) {
         return Err(Fault::new(
             "instance_open",
             format!("Instance {id} is already open"),
         ));
     }
-    with_hub(|hub| hub.instances.insert(id, Instance { kind, conn }));
-    if let Err(fault) = (kind.open)(id, &params.opts, Out { id }) {
+    with_hub(|hub| hub.instances.insert(id, Instance { kind, conn, local }));
+    if let Err(fault) = (kind.open)(id, opts, Out { id }) {
         with_hub(|hub| hub.instances.remove(&id));
         return Err(fault);
     }
-    Ok(Value::Null)
+    Ok(())
 }
 
 /// Serves one connection of main's: its requests run on the hub thread in the order their lines came, its answers

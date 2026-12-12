@@ -47,7 +47,7 @@ src/main/ai-memory/service.test.ts	exception	Tests staging and setup of the bund
 src/main/ai-memory/service.ts	mixed	Rust supervises desktop commands and owns readiness, maintenance and profile preferences. Main supplies the first-tab gate, disabledExtensions YAML reads, state mirror and test drivers.
 src/main/ai-memory/staging.ts	exception	Declares the macOS staging directory key and the signing requirement derived from the pinned certificate; it does not stage or verify a binary.
 src/main/ai-memory/sync.test.ts	exception	Exercises paired memory stores, including no-op repeat rounds and preserving concurrently changed host pages.
-src/main/ai-memory/sync.ts	mixed	Rust owns the paired request, rounds and cursors. Main supplies live sync state and the shared redactor used by the stock bridge.
+src/main/ai-memory/sync.ts	mixed	The native sync round reads live online hosts and the ready memory server directly (#473). Main supplies the shared redactor. Test links can still inject state.
 src/main/ai-memory/upkeep.test.ts	exception	Checks learning from paused conversations and which pages upkeep writes or skips.
 src/main/ai-memory/upkeep.ts	mixed	Native readiness schedules repair and upkeep from settings bound at open. Main keeps the once-per-launch repair claim across core replacements.
 src/main/control-socket/backend.ts	native-client	The backend supplies already-visible host facts at the pool event and forwards outside calls. The core projects socket state both for a resolved target and for numbered updates.
@@ -70,7 +70,7 @@ src/main/core/ports.test.ts	exception	Exercises binary IPC framing (packBinRefs/
 src/main/core/ports.ts	port	Assigns port IDs and snapshot sequence numbers, frames binary bin tails for Uint8Array payloads, retries timed-out held calls, and fences callback answers to the originating generation.
 src/main/core/process-ready.test.ts	exception	Verifies CoreProcess.waitReady against a mock core owner socket across cold start, early exit, and timeout.
 src/main/core/process.test.ts	exception	Exercises real core startup, requests, exit handling and generation fencing.
-src/main/core/process.ts	port	Spawns and stops momo-core, frames binary and JSON traffic, times out or cancels requests and waits for process-group exit. Its start rules have Rust twins for the Node-free start (tauri-shell/src/cores.rs: core_binary, Restarts' three-failed-starts 30 s rest, start_own), which B4 (#361) switches to when it deletes this file.
+src/main/core/process.ts	mixed	B3-67 (#473) starts and reconnects the native desktop through cores.rs and core_ipc.rs. The hosted launch keeps its client until main is removed.
 src/main/core/reopen.ts	port	Retries a failed core open while wanted, backing off from one second to thirty seconds.
 src/main/core/test-clock.ts	exception	Advances the Rust manual clock and Vitest timers together for deterministic tests.
 src/main/disk/caches.ts	mixed	disk.locateCaches, cacheHolds and clearCache own lookup policy, limits and tool execution; with spawnEnv the core reads Bun's folders from its spawn environment and finds bun and npm along that PATH (momo_base::run::find_on_path, installed by momo-core). Node supplies only ps and its working folder; a test still names stand-in tools. Receiver: the disk-care runner with its remaining host.

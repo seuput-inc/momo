@@ -2,19 +2,16 @@
 //!
 //! `ipc_router.json` names the channels the shell serves itself; `crates/core/src/ipc/channels.json` names the
 //! channels `momo-core` serves over the shell's direct `client: "shell"` connection (`core_ipc.rs`), and their
-//! directions are the policy the shell hands each core in `ipc.start` (`route_core`, at launch: no Node involved);
-//! main hands over the channels it still serves (`ipc.routes`, once, right after `hello` and before it opens a
-//! window). A page's call goes to exactly one owner: a shell-native channel runs here and never reaches main, even
-//! when its handler fails; a core-owned channel goes directly `tauri-shell -> momo-core` (`core_ipc.rs`) and never
-//! reaches main (a mutation is never tried a second time on main); a channel main listed goes to main as before;
-//! anything else (unknown, the other direction, a call before the handover) is refused. Main's own callers of a
+//! directions are the policy the shell hands each core in `ipc.start`. A page call has exactly one
+//! owner. Unknown channels and calls in the wrong direction are refused. The outgoing shim still
+//! acknowledges this partition once with an empty `ipc.routes`. Main's own callers of a
 //! shell-routed channel (a paired page's connection, an agent's `momo_app`) reach the same handler through
 //! `ipc.call`, after main's permission checks.
 //!
 //! Moving a channel to the shell: add its handler to `handler`, its name to `ipc_router.json` and delete main's
 //! handler in the same change. Moving a channel to the core: add it to `crates/core/src/ipc/mod.rs` and
 //! `channels.json` and delete main's handler in the same change. A `send` channel moves only with its ordering against
-//! main's sends settled: the page's sends reach main in order, and a native or core one overtakes them.
+//! other sends settled.
 
 use crate::core_ipc;
 use crate::log::log;
@@ -75,7 +72,7 @@ static CORE: LazyLock<Channels> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../core/src/ipc/channels.json"))
         .expect("core/src/ipc/channels.json is the core channel table")
 });
-static MAIN: OnceLock<Channels> = OnceLock::new();
+static HANDED_OVER: OnceLock<()> = OnceLock::new();
 /// Latest validated list of file basenames waiting for disk space (the core's `disk/full.rs`, passed on by main as
 /// `diskFull.state`), with the id of the one notice that says so while it is not empty.
 static DISK_FULL: LazyLock<Mutex<DiskFull>> = LazyLock::new(Mutex::default);
@@ -139,22 +136,15 @@ pub(crate) type Handler = fn(&Context, &Caller, &Value) -> Result<Value, Value>;
 pub(crate) enum Route {
     Native(Handler),
     Core,
-    Main,
     Refused(Value),
 }
 
 /// The owner of `channel` called in `dir`.
 pub(crate) fn route(dir: Dir, channel: &str) -> Route {
-    route_in(&NATIVE, &CORE, MAIN.get(), dir, channel)
+    route_in(&NATIVE, &CORE, dir, channel)
 }
 
-fn route_in(
-    native: &Channels,
-    core: &Channels,
-    main: Option<&Channels>,
-    dir: Dir,
-    channel: &str,
-) -> Route {
+fn route_in(native: &Channels, core: &Channels, dir: Dir, channel: &str) -> Route {
     if native.has(dir, channel)
         && let Some(handler) = handler(channel)
     {
@@ -163,16 +153,9 @@ fn route_in(
     if core.has(dir, channel) {
         return Route::Core;
     }
-    match main {
-        Some(main) if main.has(dir, channel) => Route::Main,
-        // Electron's own words for a channel nobody handles, which the page saw before.
-        Some(_) => Route::Refused(
-            json!({"code":"invalid","message":format!("No handler registered for '{channel}' ({})", dir.name())}),
-        ),
-        None => Route::Refused(
-            json!({"code":"denied","message":"main has not handed over its IPC channels"}),
-        ),
-    }
+    Route::Refused(
+        json!({"code":"invalid","message":format!("No handler registered for '{channel}' ({})", dir.name())}),
+    )
 }
 
 fn handler(channel: &str) -> Option<Handler> {
@@ -449,10 +432,9 @@ pub(crate) fn wrap_answer(value: Option<Value>) -> Value {
     }
 }
 
-/// `ipc.routes {invoke, send}`: the channels main serves, handed over once. Refused when main names a native or core
-/// channel (two owners) or hands over a second time.
+/// Compatibility handshake until the shim goes. No ordinary page channel may target it.
 pub(crate) fn hand_over(params: &Value) -> Result<(), String> {
-    hand_over_to(&MAIN, &NATIVE, &CORE, params)
+    hand_over_to(&HANDED_OVER, params)
 }
 
 /// The policy `momo-core`'s `ipc.start` checks its served channels against (`IPC_POLICY`'s `dir` for each of them,
@@ -471,27 +453,15 @@ pub(crate) fn route_core(user_data: &Path) {
     core_ipc::set_policy(core_policy(&CORE), user_data);
 }
 
-fn hand_over_to(
-    slot: &OnceLock<Channels>,
-    native: &Channels,
-    core: &Channels,
-    params: &Value,
-) -> Result<(), String> {
+fn hand_over_to(slot: &OnceLock<()>, params: &Value) -> Result<(), String> {
     let main = Channels::deserialize(params).map_err(|error| error.to_string())?;
-    let both: Vec<&str> = main
-        .entries()
-        .filter(|(_, channel)| {
-            native.has(Dir::Invoke, channel)
-                || native.has(Dir::Send, channel)
-                || core.has(Dir::Invoke, channel)
-                || core.has(Dir::Send, channel)
-        })
-        .map(|(_, channel)| channel)
-        .collect();
-    if !both.is_empty() {
-        return Err(format!("main and the shell both serve {}", both.join(", ")));
+    if let Some((dir, channel)) = main.entries().next() {
+        return Err(format!(
+            "Desktop channel {channel} ({}) must be served by the shell or core",
+            dir.name()
+        ));
     }
-    slot.set(main)
+    slot.set(())
         .map_err(|_| "main already handed over its IPC channels".to_owned())
 }
 
@@ -548,7 +518,7 @@ pub(crate) fn start_from_main_with(
             &params["args"],
             enqueue_core,
         ))),
-        Route::Main | Route::Refused(_) => Err(invalid(&format!(
+        Route::Refused(_) => Err(invalid(&format!(
             "'{channel}' ({}) is not the shell's",
             dir.name()
         ))),
@@ -592,114 +562,43 @@ mod tests {
     }
 
     #[test]
-    fn one_owner_per_direction_and_channel() {
-        let native = channels(&["runtime:log-path"], &[]);
+    fn only_native_or_core_can_serve_pages() {
+        let native = channels(&["runtime:log-path", "no:handler"], &[]);
         let core = channels(&["draft-pictures:read"], &["core:ping"]);
-        let main = channels(&["prefs:get"], &["app:quit"]);
-        let owner = |main: Option<&Channels>, dir, channel| match route_in(
-            &native, &core, main, dir, channel,
-        ) {
-            Route::Native(_) => "native".to_owned(),
-            Route::Core => "core".to_owned(),
-            Route::Main => "main".to_owned(),
-            Route::Refused(error) => error["message"].as_str().unwrap().to_owned(),
-        };
-        assert_eq!(
-            owner(Some(&main), Dir::Invoke, "runtime:log-path"),
-            "native"
-        );
-        // Native and core channels route before main handed over: neither goes through main.
-        assert_eq!(owner(None, Dir::Invoke, "runtime:log-path"), "native");
-        assert_eq!(owner(None, Dir::Invoke, "draft-pictures:read"), "core");
-        assert_eq!(
-            owner(Some(&main), Dir::Invoke, "draft-pictures:read"),
-            "core"
-        );
-        assert_eq!(owner(Some(&main), Dir::Send, "core:ping"), "core");
-        assert_eq!(
-            owner(Some(&main), Dir::Send, "draft-pictures:read"),
-            "No handler registered for 'draft-pictures:read' (send)"
-        );
-        assert_eq!(owner(Some(&main), Dir::Invoke, "prefs:get"), "main");
-        assert_eq!(owner(Some(&main), Dir::Send, "app:quit"), "main");
-        assert_eq!(
-            owner(Some(&main), Dir::Send, "runtime:log-path"),
-            "No handler registered for 'runtime:log-path' (send)"
-        );
-        assert_eq!(
-            owner(Some(&main), Dir::Invoke, "app:quit"),
-            "No handler registered for 'app:quit' (invoke)"
-        );
-        assert_eq!(
-            owner(Some(&main), Dir::Invoke, "nobody:serves"),
-            "No handler registered for 'nobody:serves' (invoke)"
-        );
-        assert_eq!(
-            owner(None, Dir::Invoke, "prefs:get"),
-            "main has not handed over its IPC channels"
-        );
+        let owner = |dir, channel| route_in(&native, &core, dir, channel);
+        assert!(matches!(
+            owner(Dir::Invoke, "runtime:log-path"),
+            Route::Native(_)
+        ));
+        assert!(matches!(
+            owner(Dir::Invoke, "draft-pictures:read"),
+            Route::Core
+        ));
+        assert!(matches!(owner(Dir::Send, "core:ping"), Route::Core));
+        for (dir, channel) in [
+            (Dir::Invoke, "no:handler"),
+            (Dir::Send, "draft-pictures:read"),
+            (Dir::Invoke, "unknown"),
+            (Dir::Invoke, "core:ping"),
+        ] {
+            assert!(matches!(owner(dir, channel), Route::Refused(_)));
+        }
     }
 
     #[test]
-    fn a_listed_channel_without_handler_is_refused_not_sent_to_main() {
-        let native = channels(&["no:handler"], &[]);
-        let core = channels(&[], &[]);
-        let main = channels(&["no:handler"], &[]);
-        assert!(matches!(
-            route_in(&native, &core, Some(&main), Dir::Invoke, "no:handler"),
-            Route::Main
-        ));
-        assert!(matches!(
-            route_in(
-                &native,
-                &core,
-                Some(&channels(&[], &[])),
-                Dir::Invoke,
-                "no:handler"
-            ),
-            Route::Refused(_)
-        ));
-    }
-
-    #[test]
-    fn hand_over_refuses_two_owners_and_a_second_hand_over() {
-        let native = channels(&["runtime:log-path"], &[]);
-        let core = channels(&["draft-pictures:read"], &[]);
+    fn hand_over_accepts_exactly_one_empty_channel_list() {
         let slot = OnceLock::new();
-        let clash = json!({"invoke": [], "send": ["runtime:log-path"]});
-        assert_eq!(
-            hand_over_to(&slot, &native, &core, &clash),
-            Err("main and the shell both serve runtime:log-path".into())
-        );
-        let core_clash = json!({"invoke": ["draft-pictures:read"], "send": []});
-        assert_eq!(
-            hand_over_to(&slot, &native, &core, &core_clash),
-            Err("main and the shell both serve draft-pictures:read".into())
-        );
-        assert!(hand_over_to(&slot, &native, &core, &json!({"invoke": ["prefs:get"]})).is_err());
-        assert!(slot.get().is_none());
-        // Main hands over channels only: the core's policy is the shell's own (`route_core`).
-        assert!(
-            hand_over_to(
-                &slot,
-                &native,
-                &core,
-                &json!({"invoke": ["prefs:get"], "send": [], "policy": {}}),
-            )
-            .is_err()
-        );
-        hand_over_to(
-            &slot,
-            &native,
-            &core,
-            &json!({"invoke": ["prefs:get"], "send": []}),
-        )
-        .unwrap();
-        assert_eq!(
-            hand_over_to(&slot, &native, &core, &json!({"invoke": [], "send": []})),
-            Err("main already handed over its IPC channels".into())
-        );
-        assert!(slot.get().unwrap().has(Dir::Invoke, "prefs:get"));
+        for list in [
+            json!({"invoke":["prefs:get"],"send":[]}),
+            json!({"invoke":[],"send":["unknown"]}),
+            json!({"invoke":[]}),
+            json!({"invoke":[],"send":[],"policy":{}}),
+        ] {
+            assert!(hand_over_to(&slot, &list).is_err());
+        }
+        let empty = json!({"invoke":[],"send":[]});
+        hand_over_to(&slot, &empty).unwrap();
+        assert!(hand_over_to(&slot, &empty).is_err());
     }
 
     #[test]
