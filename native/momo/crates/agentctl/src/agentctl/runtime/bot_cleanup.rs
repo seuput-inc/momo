@@ -43,7 +43,7 @@ struct Cleanup {
     device_name: Option<String>,
 }
 
-pub(crate) fn plan(raw: &RawValue) -> Result<Value, Fault> {
+pub fn plan(raw: &RawValue) -> Result<Value, Fault> {
     let call: Cleanup = params(raw)?;
     call.plan(crate::sessions::deleted::has)
 }

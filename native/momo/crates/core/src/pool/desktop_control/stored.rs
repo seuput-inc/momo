@@ -25,7 +25,7 @@ pub(super) fn profile(ctx: &Ctx) -> R<IpcContext> {
     })
 }
 
-fn prefs(ctx: &Ctx) -> R<String> {
+pub(super) fn prefs(ctx: &Ctx) -> R<String> {
     ctx.with(|pool| {
         pool.desktop.as_ref()?.inputs["prefs"]
             .as_str()

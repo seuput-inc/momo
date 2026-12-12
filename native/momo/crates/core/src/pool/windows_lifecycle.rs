@@ -79,21 +79,23 @@ pub(super) fn turn_changed() {
 }
 
 async fn stop(ctx: &Ctx, path: &str) -> R<()> {
-    let Some((tab, seq, lane, millis)) = ctx.with(|pool| {
-        let owner = pool.owner_entry(None, path).filter(|e| e.busy())?;
-        Some((
-            owner.tab_id.clone(),
-            owner.seq,
-            owner.local_lane.clone(),
-            pool.stop_wait_ms,
-        ))
+    let Some(tab) = ctx.with(|pool| pool.owner_entry(None, path).map(|e| e.tab_id.clone())) else {
+        return Ok(());
+    };
+    stop_tab(ctx, &tab).await
+}
+
+pub(super) async fn stop_tab(ctx: &Ctx, tab: &str) -> R<()> {
+    let Some((seq, lane, millis)) = ctx.with(|pool| {
+        let owner = pool.entry(tab).filter(|e| e.busy())?;
+        Some((owner.seq, owner.local_lane.clone(), pool.stop_wait_ms))
     }) else {
         return Ok(());
     };
     let mut change = TURN_CHANGE.with(watch::Sender::subscribe);
-    ctx.signal_stop(&tab, lane).await?;
+    ctx.signal_stop(tab, lane).await?;
     tokio::time::timeout(Duration::from_millis(millis), async {
-        while !ctx.with(|pool| super::routes::stop_settled(pool, &tab, seq)) {
+        while !ctx.with(|pool| super::routes::stop_settled(pool, tab, seq)) {
             if change.changed().await.is_err() {
                 return Err(running());
             }

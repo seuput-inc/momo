@@ -10,6 +10,8 @@ use crate::sidecar::LocalCommand;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+mod bot_delete;
+
 fn gone() -> Fault {
     Fault::new("tab_closed", service::TAB_GONE)
 }
@@ -54,6 +56,9 @@ pub(super) fn invoke(method: &str, args: Value) -> desktop::Response {
                         | "appPorts.setPref"
                         | "recordClosed"
                         | "closedChildren"
+                        | "bots.cleanupSession"
+                        | "bots.closeHosted"
+                        | "bots.closeNative"
                 ) {
                     refresh(&ctx).await?;
                 }
@@ -74,6 +79,11 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
         // The bot registry owns quiet folders in this process. Only subscribed
         // windows or paired computers hear the corresponding feed.
         "botQuietFolders" => {}
+        "bots.hostedTabs"
+        | "bots.closeHosted"
+        | "bots.closeNative"
+        | "bots.cleanupSession"
+        | "bots.forgetProject" => return Box::pin(bot_delete::dispatch(ctx, method, args)).await,
         "botsShared" | "botsRoomPostTo" | "botsChanged" | "itemsV2Changed" => {
             return Ok(crate::hub::desktop::bots::notify(method, args));
         }

@@ -33,6 +33,16 @@ while IFS= read -r line; do
             test "$filter:$tools" = ok:ok || exit 26
             printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{"sessionId":"chat"}}\n' "$id"
             continue ;;
+        *'"message":"Keep running"'*)
+            echo '{"type":"agent_start"}'
+            printf '{"type":"response","id":"%s","command":"prompt","success":true,"data":{"agentInvoked":true}}\n' "$id"
+            continue ;;
+        *'"type":"abort_and_restore_queue"'*)
+            case "$line" in *'"origin":'*) exit 28 ;; esac
+            echo '{"type":"agent_end","messages":[]}'
+            echo '{"type":"session_settled"}'
+            printf '{"type":"response","id":"%s","command":"abort_and_restore_queue","success":true,"data":{"steering":[{"text":"check"}],"followUp":[]}}\n' "$id"
+            continue ;;
         *'"type":"prompt"'*)
             echo '{"type":"agent_start"}'
             echo '{"type":"tool_execution_start","toolCallId":"t","toolName":"momo_sessions","args":{}}'
@@ -320,6 +330,67 @@ async fn chat(profile: &Path) {
             .unwrap(),
         json!([])
     );
+    if !stock {
+        // Both the active composer and a specific pane must stop the live
+        // process and return its withdrawn queue to the caller.
+        for explicit in [false, true] {
+            let run = super::ipc_command(
+                page(),
+                vec![json!({"command":{"type":"prompt","message":"Keep running"}})],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(run["success"], true, "{run}");
+            let tabs = crate::pool::ipc_tabs_for_window(None, 9).await.unwrap();
+            assert_eq!(tabs[0]["status"], "running", "{tabs}");
+            let command =
+                json!({"type":"abort_and_restore_queue","origin":{"surface":"stop-button"}});
+            let stop = if explicit {
+                super::ipc_command_for_tab(
+                    page(),
+                    vec![json!({"tabId":tabs[0]["tabId"],"command":command})],
+                )
+            } else {
+                super::ipc_command(page(), vec![json!({"command":command})])
+            }
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(stop["success"], true, "{stop}");
+            assert_eq!(
+                stop["data"],
+                json!({"steering":[{"text":"check"}],"followUp":[]})
+            );
+            let after = crate::pool::ipc_tabs_for_window(None, 9).await.unwrap();
+            assert_eq!(after[0]["status"], "ready", "{after}");
+        }
+        let log = fs::read_to_string(profile.join("logs/gui-runtime.jsonl")).unwrap();
+        assert!(
+            log.lines().any(|line| {
+                let row: Value = serde_json::from_str(line).unwrap();
+                row["source"] == "turn-stop"
+                    && row["details"]["command"] == "abort_and_restore_queue"
+                    && row["details"]["surface"] == "stop-button"
+                    && row["details"]["by"] == "window"
+            }),
+            "{log}"
+        );
+        // Bot deletion also has to close a chat that has no journal yet.
+        // Use the desktop callback and wait for the actual process to exit.
+        let control =
+            crate::agentctl::service::instance(crate::agentctl::service::desktop::PORT).unwrap();
+        let tabs = crate::pool::ipc_tabs_for_window(None, 9).await.unwrap();
+        assert!(tabs[0]["sessionPath"].is_null(), "{tabs}");
+        let tab = tabs[0]["tabId"].as_str().unwrap();
+        control
+            .host
+            .cleanup_bot_session(tab, None, false)
+            .await
+            .unwrap();
+        let after = crate::pool::ipc_tabs_for_window(None, 9).await.unwrap();
+        assert_eq!(after, json!([]));
+    }
     call(
         "desktop.window",
         json!({"action":"close","win":9,"quitting":true}),

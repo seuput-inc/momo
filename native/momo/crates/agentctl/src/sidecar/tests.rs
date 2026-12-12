@@ -1514,17 +1514,20 @@ async fn a_started_tab_negotiates_answers_get_state_and_reads_ready() {
 #[test]
 fn direct_page_commands_preserve_gui_dispatch_for_other_shapes() {
     use super::LocalCommand;
-    let stop = json!({"id":"from-page","type":"abort","origin":{"surface":"esc"}});
-    assert_eq!(
-        LocalCommand::page_abort(&stop).unwrap().0,
-        json!({"id":"from-page","type":"abort"})
-    );
-    for malformed in [
-        json!({"type":"abort","sessionPath":"/other"}),
-        json!({"type":"abort","id":"gui-m-0"}),
-        json!({"type":"abort","origin":{"surface":false}}),
-    ] {
-        assert!(LocalCommand::page_abort(&malformed).is_none());
+    for kind in ["abort", "abort_and_restore_queue"] {
+        let stop = json!({"id":"from-page","type":kind,"origin":{"surface":"esc"}});
+        assert_eq!(
+            LocalCommand::page_abort(&stop).unwrap().0,
+            json!({"id":"from-page","type":kind})
+        );
+        assert!(LocalCommand::from_page(&json!({"type":kind})).is_none());
+        for malformed in [
+            json!({"type":kind,"sessionPath":"/other"}),
+            json!({"type":kind,"id":"gui-m-0"}),
+            json!({"type":kind,"origin":{"surface":false}}),
+        ] {
+            assert!(LocalCommand::page_abort(&malformed).is_none());
+        }
     }
     for command in [
         json!({"type":"get_messages"}),
@@ -1549,7 +1552,6 @@ fn direct_page_commands_preserve_gui_dispatch_for_other_shapes() {
     }
     for command in [
         json!({"type":"get_state"}),
-        json!({"type":"abort"}),
         json!({"type":"steer","message":"hi"}),
         json!({"type":"follow_up","message":"hi"}),
         json!({"type":"cycle_model"}),

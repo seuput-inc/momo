@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+pub use super::runtime::bot_cleanup::plan as cleanup;
 use crate::hub::{Kind, Outcome, params};
 use crate::server::{Fault, Registry, Reply};
 use serde::Deserialize;
@@ -15,7 +16,7 @@ pub const KIND: Kind = Kind {
     open: |_, _, _| Ok(()),
     call: |_, method, raw| {
         Outcome::Now(match method {
-            "cleanup" => super::runtime::bot_cleanup::plan(raw),
+            "cleanup" => cleanup(raw),
             _ => params(raw).and_then(|query| tabs(method, query)),
         })
     },

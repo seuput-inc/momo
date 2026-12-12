@@ -74,8 +74,10 @@ pub(crate) async fn call_desktop(method: &str, params: Value) -> R<Value> {
     ))
 }
 
-pub(super) fn open_disk(profile: &Path, opts: &Value) -> R<()> {
-    disk::bind();
+pub(crate) fn runtime_log(
+    profile: &Path,
+    opts: &Value,
+) -> (PathBuf, crate::logs::runtime::Context) {
     let file = profile.join("logs/gui-runtime.jsonl");
     let context = crate::logs::runtime::Context {
         app_version: opts["appVersion"].as_str().unwrap_or_default().to_owned(),
@@ -84,6 +86,12 @@ pub(super) fn open_disk(profile: &Path, opts: &Value) -> R<()> {
         window_id: None,
         cwd: None,
     };
+    (file, context)
+}
+
+pub(super) fn open_disk(profile: &Path, opts: &Value) -> R<()> {
+    disk::bind();
+    let (file, context) = runtime_log(profile, opts);
     crate::disk::open_desktop(
         profile,
         opts["diskAutomatic"] == true,
