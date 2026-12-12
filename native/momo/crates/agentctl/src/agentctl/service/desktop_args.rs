@@ -1,0 +1,275 @@
+//! The strict JSON Schema subset emitted by tools.test.ts from the host's Zod schemas.
+//! Loosen only fields the published tool schema permits, then run the strict checks.
+use super::TOOLS;
+use serde_json::{Value, json};
+
+fn branch<'a>(s: &'a Value, kind: &str) -> Option<&'a Value> {
+    std::iter::once(s)
+        .chain(s["anyOf"].as_array().into_iter().flatten())
+        .find(|c| c["type"] == kind)
+}
+fn loose(s: &Value, v: &mut Value) {
+    if let Some(raw) = v.as_str() {
+        let takes = |k| branch(s, k).is_some();
+        if takes("string") || (s.get("type").is_none() && s.get("anyOf").is_none()) {
+            return;
+        }
+        let text = raw.trim();
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let number = text.strip_prefix('-').unwrap_or(text);
+        let decimal = number
+            .split_once('.')
+            .map_or_else(|| digits(number), |(a, b)| digits(a) && digits(b));
+        if (takes("number") || takes("integer")) && decimal {
+            if let Ok(n) = text.parse::<f64>()
+                && n.is_finite()
+            {
+                *v = json!(n);
+            }
+        } else if ((takes("object") && text.starts_with('{'))
+            || (takes("array") && text.starts_with('['))
+            || (takes("boolean") && matches!(text, "true" | "false")))
+            && let Ok(parsed) = serde_json::from_str(text)
+        {
+            *v = parsed;
+        }
+    }
+    if let Some(list) = v.as_array_mut()
+        && let Some(schema) = branch(s, "array")
+    {
+        for item in list {
+            loose(&schema["items"], item);
+        }
+    } else if let Some(map) = v.as_object_mut()
+        && let Some(schema) = branch(s, "object")
+    {
+        for (k, v) in map {
+            loose(&schema["properties"][k.as_str()], v);
+        }
+    }
+}
+
+fn matches_pattern(key: &str, v: &str) -> bool {
+    let clean = |s: &str| !s.is_empty() && !s.chars().any(char::is_whitespace);
+    match key {
+        "since" => {
+            (2..=10).contains(&v.len())
+                && matches!(v.as_bytes().last(), Some(b's' | b'm' | b'h' | b'd' | b'w'))
+                && v.as_bytes()[..v.len() - 1].iter().all(u8::is_ascii_digit)
+        }
+        "daily_at" => matches!(
+            v.as_bytes(),
+            [b'0' | b'1', b'0'..=b'9', b':', b'0'..=b'5', b'0'..=b'9']
+                | [b'2', b'0'..=b'3', b':', b'0'..=b'5', b'0'..=b'9']
+        ),
+        "repo" => v.split_once('/').is_some_and(|(a, b)| {
+            !a.is_empty()
+                && !b.is_empty()
+                && a.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                && b.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        }),
+        "url" => v.strip_prefix("https://").is_some_and(clean),
+        "target" => {
+            v == "self"
+                || v.strip_prefix("bot:").is_some_and(|s| {
+                    s.chars().next().is_some_and(|c| !c.is_whitespace())
+                        && !s.contains(['\n', '\r'])
+                        && s.encode_utf16().count() <= 200
+                })
+        }
+        "remote" => clean(v) && !v.starts_with('-') && v.encode_utf16().count() <= 100,
+        "topic" => {
+            !v.is_empty()
+                && v.len() <= 64
+                && !matches!(v, "archive" | "journal" | "history")
+                && v.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        }
+        "until" | "snooze_until" => iso(v),
+        _ => false,
+    }
+}
+
+fn iso(v: &str) -> bool {
+    let date = v.as_bytes();
+    date.len() >= 10
+        && date[4] == b'-'
+        && date[7] == b'-'
+        && date[..4].iter().all(u8::is_ascii_digit)
+        && (date.len() == 10 || date[10] == b'T')
+        && crate::clock::parse_iso(v).is_some_and(f64::is_finite)
+}
+
+fn check(key: &str, s: &Value, v: &mut Value) -> bool {
+    if let Some(options) = s["anyOf"].as_array().or_else(|| s["oneOf"].as_array()) {
+        for o in options {
+            let mut arg = v.clone();
+            if check(key, o, &mut arg) {
+                *v = arg;
+                return true;
+            }
+        }
+        return false;
+    }
+    if s.get("const").is_some_and(|wanted| wanted != v)
+        || s["enum"]
+            .as_array()
+            .is_some_and(|choices| !choices.contains(v))
+    {
+        return false;
+    }
+    let fits = |n: usize, low: &str, high: &str| {
+        s[low].as_u64().is_none_or(|a| a <= n as u64)
+            && s[high].as_u64().is_none_or(|b| n as u64 <= b)
+    };
+    match s["type"].as_str() {
+        Some("object") => {
+            let Some(map) = v.as_object_mut() else {
+                return false;
+            };
+            if s["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(|k| !map.contains_key(k))
+            {
+                return false;
+            }
+            for (k, x) in map {
+                let Some(field) = s["properties"].get(k) else {
+                    if s["additionalProperties"] == false {
+                        return false;
+                    }
+                    continue;
+                };
+                if !check(k, field, x) {
+                    return false;
+                }
+            }
+            true
+        }
+        Some("array") => v.as_array_mut().is_some_and(|a| {
+            fits(a.len(), "minItems", "maxItems")
+                && a.iter_mut().all(|x| check(key, &s["items"], x))
+        }),
+        Some("boolean") => v.is_boolean(),
+        Some("null") => v.is_null(),
+        Some("string") => {
+            let Value::String(text) = v else { return false };
+            if s["x-trim"] == true {
+                *text = text.trim().to_owned();
+            }
+            fits(text.encode_utf16().count(), "minLength", "maxLength")
+                && (s.get("pattern").is_none() || matches_pattern(key, text))
+        }
+        Some(t @ ("integer" | "number")) => {
+            let Some(n) = v.as_f64() else { return false };
+            if (t == "integer" && n.fract() != 0.0)
+                || s["minimum"].as_f64().is_some_and(|a| n < a)
+                || s["exclusiveMinimum"].as_f64().is_some_and(|a| n <= a)
+                || s["maximum"].as_f64().is_some_and(|b| n > b)
+            {
+                return false;
+            }
+            if t == "integer" {
+                *v = json!(n as i64);
+            }
+            true
+        }
+        _ => s.as_object().is_some_and(|o| o.is_empty()),
+    }
+}
+
+fn refined(tool: &str, v: &Value) -> bool {
+    if v["attachments"].as_array().is_some_and(|a| {
+        a.iter()
+            .any(|x| x.get("path").is_some() == x.get("image").is_some())
+    }) {
+        return false;
+    }
+    let has = |k: &str| v.get(k).is_some();
+    match tool {
+        "momo_session_open" => {
+            if let Some(batch) = v["sessions"].as_array() {
+                v.as_object()
+                    .is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "sessions" | "show")))
+                    && batch.iter().all(|t| refined(tool, t))
+            } else {
+                (v["mode"] != "goal" || has("message"))
+                    && if has("reopen") {
+                        !has("worktree") && !has("mode") && !has("throwaway")
+                    } else {
+                        !has("restore")
+                    }
+            }
+        }
+        "momo_session_send" => {
+            ["session", "sessions", "item"]
+                .into_iter()
+                .filter(|k| has(k))
+                .count()
+                == 1
+                && (!has("item") || (has("request_id") && !has("attachments")))
+        }
+        "momo_session_result" => has("session") != has("sessions"),
+        "momo_session_read" => !has("before") || !has("after"),
+        "momo_schedule" => ["at", "by"].iter().all(|&k| v[k].as_str().is_none_or(iso)),
+        _ => true,
+    }
+}
+pub(super) fn parse(request: &Value) -> Value {
+    let name = request["tool"].as_str().unwrap_or_default();
+    let mut args = request["args"].clone();
+    if request["loose"] == true {
+        if args.is_null() {
+            args = json!({});
+        }
+        if let Some(def) = TOOLS["hostTools"]
+            .as_array()
+            .and_then(|a| a.iter().find(|t| t["name"] == name))
+        {
+            loose(&def["parameters"], &mut args);
+        }
+    }
+    if check("", &TOOLS["arguments"][name], &mut args) && refined(name, &args) {
+        json!({"ok":true,"args":args})
+    } else {
+        json!({"ok":false,"error":format!("Invalid arguments for {name}")})
+    }
+}
+
+#[test]
+fn desktop_checks_strict_arguments_after_coercing_json_fields() {
+    let run = |tool: &str, args: Value| parse(&json!({"tool":tool,"args":args,"loose":true}));
+    assert_eq!(
+        run(
+            "momo_session_open",
+            json!({"worktree":"{\"base\":\"main\"}"})
+        )["args"]["worktree"]["base"],
+        "main"
+    );
+    assert_eq!(
+        run("momo_sessions", json!({"limit":"3","query":" hi "}))["args"],
+        json!({"limit":3,"query":"hi"})
+    );
+    for (tool, args) in [
+        ("momo_session_stop", json!({"session":"x","force":true})),
+        (
+            "momo_session_result",
+            json!({"session":"x","sessions":["x"]}),
+        ),
+        ("momo_session_open", json!({"sessions":[{"mode":"goal"}]})),
+        (
+            "momo_report",
+            json!({"text":"hi","kind":"done","attachments":[{"path":"x","image":1}]}),
+        ),
+        (
+            "momo_schedule",
+            json!({"action":"create","daily_at":"77:88"}),
+        ),
+    ] {
+        assert_eq!(run(tool, args)["ok"], false, "{tool}");
+    }
+}

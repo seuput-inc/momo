@@ -96,7 +96,7 @@ pub fn utc_minutes(at: f64) -> String {
 
 /// The "this call only" answer of a stock tool approval card (`approvalChoices(request).once`), or None for any other
 /// select (`src/shared/tool-approval.ts`).
-fn approval_once(request: &UiRequest) -> Option<String> {
+pub(super) fn approval_once(request: &UiRequest) -> Option<String> {
     const SESSION_HEAD: &str = "Approve ";
     const SESSION_TAIL: &str = " for this session";
     const FOLDER_HEAD: &str = "Approve Directory: ";

@@ -437,7 +437,7 @@ impl Runtime {
 
 // ---- the wire ---------------------------------------------------------------------------------------------------------
 
-fn runtime_of(port: u64) -> Result<Arc<Runtime>, Fault> {
+pub fn runtime_of(port: u64) -> Result<Arc<Runtime>, Fault> {
     RUNTIMES.relock().get(&port).cloned().ok_or_else(|| {
         Fault::new(
             "no_runtime",

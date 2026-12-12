@@ -485,6 +485,7 @@ impl Ctx {
         request: &Value,
         kinds: Kinds,
         label: &Value,
+        spawn: Option<u64>,
     ) {
         let Some(id) = request["id"].as_str().map(str::to_string) else {
             return;
@@ -514,9 +515,11 @@ impl Ctx {
         for key in gone {
             pool.routed.remove(&key);
         }
+        let source = spawn.and_then(|spawn| Some((pool.by_seq(seq)?.page.lane.clone()?, spawn)));
         pool.request_bodies.insert(
             id.clone(),
             Held {
+                source,
                 request: request.clone(),
                 kinds,
                 label: label.as_str().unwrap_or_default().to_owned(),

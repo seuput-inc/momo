@@ -140,6 +140,18 @@ async fn resolve<F: Future<Output = Result<Option<String>, Fault>>>(
     .await?
 }
 
+/// A desktop callback already read the owning entry's current cwd on the hub thread.
+pub async fn desktop(cwd: String, request: &serde_json::Value) -> Result<Option<String>, Fault> {
+    let options = serde_json::json!({"cwd":cwd, "folder":request["folder"],
+        "device": request["device"], "sessionPath":request["sessionPath"],
+        "worktree":request["worktree"].is_object()});
+    resolve(
+        serde_json::from_value(options).map_err(Fault::invalid_params)?,
+        |_, _| async { Ok(None) },
+    )
+    .await
+}
+
 pub async fn handle<F: Future<Output = Result<Option<String>, Fault>>>(
     call: Call,
     local_cwd: impl FnOnce(i64, String) -> F,
