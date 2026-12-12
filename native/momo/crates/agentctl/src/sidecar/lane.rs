@@ -284,7 +284,7 @@ pub struct Stopped {
     pub done: Vec<watch::Receiver<bool>>,
 }
 
-type TurnSnapshot = (u64, u64, Option<Bridge>);
+type TurnSnapshot = (u64, u64, Option<Bridge>, bool);
 
 pub(super) const PAGE_SEQUENCE: u64 = 1 << 63;
 
@@ -1488,7 +1488,12 @@ impl Lane {
             return Err(Fault::new("sidecar_not_connected", "Sidecar disconnected"));
         }
         let bridge = self.running.as_ref().map(|r| r.bridge.clone());
-        Ok((self.generation, self.spawn_counter, bridge))
+        Ok((
+            self.generation,
+            self.spawn_counter,
+            bridge,
+            self.agent.is_omp(),
+        ))
     }
 
     /// A page command that bypasses the GUI dispatcher requires a live, unreserved native stock process.
@@ -2317,7 +2322,9 @@ impl Lane {
             } => {
                 if !receipt.is_closed() {
                     match self.turn_target() {
-                        Ok((current, process, _)) if generation == current && spawn == process => {
+                        Ok((current, process, _, _))
+                            if generation == current && spawn == process =>
+                        {
                             self.page_turns.borrow_mut().insert(seq, reply);
                             // The page waiter owns the deadline. Letting the
                             // inner stock timer drop the receipt first would report
@@ -7174,6 +7181,61 @@ mod codex_r10_lane_tests {
     }
 
     #[tokio::test]
+    async fn page_queue_mutations_reach_every_native_adapter() {
+        for backend in [
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            BackendId::DirectApi(crate::agent::DirectApiProvider::OpenAiCompatible),
+        ] {
+            let (inbox, mut rx) = mpsc::unbounded_channel();
+            let (events, _tx, _frames) = Events::capture();
+            let mut agent = AgentBackend::new(backend, None, None, None);
+            for seq in 1..=2 {
+                agent.enqueue_instruction(json!({"message":"original"}), seq, 100);
+            }
+            let mut lane = bare_lane("page-queue", inbox.clone(), events, agent);
+            lane.status = "ready";
+            let local = crate::sidecar::LocalLane { inbox };
+            let send = |command: Value| {
+                let request = crate::sidecar::LocalCommand::from_page(&command).unwrap();
+                local.command(request, COMMAND_TIMEOUT)
+            };
+            let scenario = async {
+                let read = || send(json!({"type":"get_queue"}));
+                let first = read().await.unwrap().unwrap();
+                let id = &first["data"]["steering"][0]["id"];
+                let edited =
+                    send(json!({"type":"queue_edit","queueId":id,"text":"edited","id":"edit"}))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                assert_eq!(edited["id"], "edit");
+                assert_eq!(edited["data"]["updated"], true);
+                assert_eq!(
+                    read().await.unwrap().unwrap()["data"]["steering"][0]["text"],
+                    "edited"
+                );
+                let removed = send(json!({"type":"queue_remove","queueId":id}))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(removed["data"]["removed"], true);
+                let cleared = send(json!({"type":"queue_clear"})).await.unwrap().unwrap();
+                assert_eq!(cleared["data"]["removed"], 1);
+                assert_eq!(
+                    read().await.unwrap().unwrap()["data"]["steering"],
+                    json!([])
+                );
+            };
+            tokio::select! {
+                () = scenario => {},
+                () = async { while let Some(msg) = rx.recv().await { lane.handle(msg); } } => panic!("lane ended"),
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_ready_adapter_reads_its_own_queue_and_transcript() {
         let (inbox, _rx) = mpsc::unbounded_channel();
         let (events, _tx, _frames) = Events::capture();
@@ -7212,7 +7274,7 @@ mod codex_r10_lane_tests {
                 assert_eq!(response["data"]["messages"][0]["role"], "assistant");
             }
         }
-        for kind in ["queue_clear", "get_settings_schema"] {
+        for kind in ["get_settings_schema", "get_advisor_stats"] {
             let (reply, answer) = oneshot::channel();
             lane.handle(Msg::LocalCommand {
                 spawn: None,

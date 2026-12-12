@@ -2137,7 +2137,7 @@ export const ko: Record<string, string> = {
 	"ipcError.credit_spend_off":
 		"크레딧 사용이 꺼져 있고 계정의 요금제 한도를 다 썼거나 확인하지 못해서 커밋 메시지를 만들지 않았어요. 직접 쓰거나 모델 및 계정에서 크레딧 사용을 켜세요.",
 	"ipcError.branch_checked_out": "다른 워크트리에서 체크아웃한 브랜치예요.",
-	"ipcError.unsupported": "omp에서 지원하지 않는 작업이에요.",
+	"ipcError.unsupported": "현재 세션에서 지원하지 않는 작업이에요.",
 	"ipcError.no_window": "이 창은 더 이상 쓸 수 없어요. 다른 창에서 다시 시도해 보세요.",
 	"ipcError.invalid_path": "올바른 경로가 아니에요.",
 	"ipcError.invalid_regex": "올바른 정규식이 아니에요.",

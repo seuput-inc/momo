@@ -194,10 +194,9 @@ pub(crate) async fn from_peer(
 }
 
 fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) -> Handled {
-    let turn = matches!(
-        payload["command"]["type"].as_str(),
-        Some("prompt" | "steer" | "follow_up")
-    );
+    let turn = payload["command"]["type"]
+        .as_str()
+        .is_some_and(LocalCommand::is_page_turn);
     let answer = async move {
         let requested = &payload["command"];
         let target = match owner {

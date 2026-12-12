@@ -14,6 +14,8 @@ fn bridge_method(kind: &str) -> Option<&'static str> {
         "typed_prompt" => "typed_prompt",
         "next_prompt_set" => "next_prompt_set",
         "next_prompt_shown" => "next_prompt_shown",
+        "abort_maintenance" => "composer.abort_maintenance",
+        "regenerate_session_title" => "regenerate_title",
         "abort_eval" => "composer.abort_eval",
         "set_ultrafast_mode" => "composer.set_ultrafast",
         "restore_interrupted" => "composer.restore_interrupted",
@@ -342,6 +344,16 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
         fields.remove("id");
         fields.remove("type");
     }
+    if !omp && let Some(request) = session::adapter_request(kind, command) {
+        let response = lane
+            .as_ref()
+            .ok_or_else(super::no_desktop)?
+            .turn_target()
+            .await?
+            .adapter_command(crate::sidecar::LocalCommand::internal(request), timeout)
+            .await?;
+        return session::data(response);
+    }
     if let Some(result) = session::dispatch(
         ctx,
         tab,
@@ -448,15 +460,7 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
             .command(crate::sidecar::LocalCommand::internal(message), timeout)
             .await?
             .ok_or_else(super::no_desktop)?;
-        if response["success"] == true {
-            return Ok(response["data"].clone());
-        }
-        return Err(Fault::new(
-            "command_failed",
-            response["error"]
-                .as_str()
-                .unwrap_or("Backend command failed"),
-        ));
+        return session::data(response);
     }
     let data = session::bridge(
         lane.as_ref().ok_or_else(super::no_desktop)?,
@@ -514,6 +518,14 @@ fn the_page_names_commands_never_raw_bridge_or_git_methods() {
     assert_eq!(
         bridge_method("get_delegation"),
         Some("modes.get_delegation")
+    );
+    assert_eq!(
+        bridge_method("abort_maintenance"),
+        Some("composer.abort_maintenance")
+    );
+    assert_eq!(
+        bridge_method("regenerate_session_title"),
+        Some("regenerate_title")
     );
     assert_eq!(bridge_method("get_skills"), Some("get_skills"));
     assert_eq!(git_method("get_git_changes"), Some("git.changes"));

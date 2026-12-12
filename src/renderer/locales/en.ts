@@ -2148,7 +2148,7 @@ export const en: Record<string, string> = {
 	"ipcError.credit_spend_off":
 		"Credit use is off and the account's plan limit is used up or couldn't be checked, so no commit message was generated. Write it yourself, or turn Credit use on in Models & accounts.",
 	"ipcError.branch_checked_out": "That branch is checked out in another worktree.",
-	"ipcError.unsupported": "omp doesn't support this action.",
+	"ipcError.unsupported": "This action isn't supported in the current session.",
 	"ipcError.no_window": "This window isn't available anymore. Try again from another window.",
 	"ipcError.invalid_path": "That path isn't valid.",
 	"ipcError.invalid_regex": "That regular expression isn't valid.",

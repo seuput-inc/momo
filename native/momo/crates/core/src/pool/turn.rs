@@ -348,7 +348,7 @@ impl TurnTicket {
         device: Option<String>,
     ) -> Result<Value, Fault> {
         let kind = command["type"].as_str().unwrap_or_default();
-        if !matches!(kind, "prompt" | "steer" | "follow_up") {
+        if !crate::sidecar::LocalCommand::is_page_turn(kind) {
             return Err(Fault::invalid_params("Expected a turn submission"));
         }
         if kind == "prompt" {
@@ -463,10 +463,9 @@ pub(crate) async fn page_service(
         Box::pin(async move {
             let unavailable = || Fault::new("rpc_unavailable", "GUI service is not connected");
             let ctx = ctx.ok_or_else(unavailable)?;
-            let turn = matches!(
-                command["type"].as_str(),
-                Some("prompt" | "steer" | "follow_up")
-            );
+            let turn = command["type"]
+                .as_str()
+                .is_some_and(crate::sidecar::LocalCommand::is_page_turn);
             if let Some(tab) = tab.as_deref() {
                 let valid = ctx.with(|pool| {
                     pool.entry(tab)

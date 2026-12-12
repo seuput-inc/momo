@@ -1458,7 +1458,7 @@ pub(crate) async fn ipc_abort(
             let Some((seq, tab, lane_id, lane)) = target else {
                 return Ok(None);
             };
-            let Some(spawn) = lane.local_spawn().await else {
+            let Some(spawn) = lane.stop_spawn().await else {
                 return Ok(None);
             };
             let log = ctx.with(|pool| {

@@ -471,6 +471,10 @@ impl LocalCommand {
         )
     }
 
+    pub fn is_page_turn(kind: &str) -> bool {
+        matches!(kind, "prompt" | "steer" | "follow_up" | "abort_and_prompt")
+    }
+
     pub fn is_page_abort(kind: &str) -> bool {
         matches!(kind, "abort" | "abort_and_restore_queue")
     }
@@ -607,6 +611,17 @@ impl LocalLane {
             .map_err(|_| lane::no_bridge())?
     }
 
+    /// A Stop may address an adapter too. Its generation must never stand in
+    /// for the live stock process witness used by host tools.
+    pub async fn stop_spawn(&self) -> Option<u64> {
+        let target = self.turn_target().await.ok()?;
+        if target.omp {
+            self.local_spawn().await
+        } else {
+            Some(target.spawn)
+        }
+    }
+
     /// A native host answer bypasses the mirror's sequence numbers. Only the process
     /// that raised this request can receive it, even if the same tab has restarted.
     pub async fn side_channel(&self, frame: Value, expected_spawn: u64) -> Result<(), Fault> {
@@ -698,6 +713,34 @@ impl LocalLane {
         timeout: Duration,
         spawn: Option<u64>,
     ) -> LocalResult {
+        // Only commands already admitted by from_page or built by the desktop reach
+        // this path. Adapter queues include held edits and deferred steering replies.
+        let kind = command.0["type"].as_str().unwrap_or_default();
+        if matches!(command.1, Some(lane::PageGui::Queue))
+            || matches!(
+                kind,
+                "get_context_report"
+                    | "get_next_prompt"
+                    | "get_session_stats"
+                    | "get_session_mcp"
+                    | "set_model"
+                    | "set_fast_mode"
+                    | "set_thinking_level"
+                    | "get_settings"
+                    | "set_setting"
+                    | "new_session"
+                    | "compact"
+            )
+            || (spawn.is_some() && LocalCommand::is_page_abort(kind))
+        {
+            let target = self.turn_target().await?;
+            if !target.omp {
+                if spawn.is_some_and(|expected| expected != target.spawn) {
+                    return Err(lane::disconnected());
+                }
+                return target.adapter_command(command, timeout).await.map(Some);
+            }
+        }
         let timeout_fault = command_timeout(
             timeout,
             command.0["type"].as_str().expect("page command type"),
@@ -730,6 +773,7 @@ pub struct TurnTarget {
     generation: u64,
     spawn: u64,
     pub bridge: Option<bridge::Bridge>,
+    omp: bool,
 }
 
 impl LocalLane {
@@ -738,12 +782,13 @@ impl LocalLane {
         self.inbox
             .send(Msg::TurnTarget(reply))
             .map_err(|_| lane::disconnected())?;
-        let (generation, spawn, bridge) = answer.await.map_err(|_| lane::disconnected())??;
+        let (generation, spawn, bridge, omp) = answer.await.map_err(|_| lane::disconnected())??;
         Ok(TurnTarget {
             lane: self.clone(),
             generation,
             spawn,
             bridge,
+            omp,
         })
     }
 
@@ -753,6 +798,22 @@ impl LocalLane {
 }
 
 impl TurnTarget {
+    /// An adapter has no stock process. Its normal dispatcher also owns deferred
+    /// replies, queue updates, and the fence against a replaced session.
+    pub async fn adapter_command(
+        self,
+        command: LocalCommand,
+        timeout: Duration,
+    ) -> Result<Value, Fault> {
+        if self.omp {
+            return Err(lane::disconnected());
+        }
+        // Keep these receipts separate from ascending turn tokens.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+        let token = NEXT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        self.submit_command(token, command.0, timeout).await
+    }
+
     /// Enter the ordinary adapter/WSL/stock dispatcher, including history handoff
     /// and guest checks. The high bit separates native receipts from main's JS
     /// sequence numbers. No sequence is taken from the mirror's ordering buffer.
@@ -763,9 +824,34 @@ impl TurnTarget {
         timeout: Duration,
     ) -> Result<Value, Fault> {
         let kind = command["type"].as_str().unwrap_or_default();
-        if !matches!(kind, "prompt" | "steer" | "follow_up") {
+        if kind == "abort_and_prompt" && !self.omp {
+            let mut prompt = serde_json::json!({"type":"prompt","id":command["id"],"message":command["message"]});
+            if let Some(images) = command.get("images") {
+                prompt["images"] = images.clone();
+            }
+            let stop = self
+                .submit_command(token, serde_json::json!({"type":"abort"}), timeout)
+                .await?;
+            if stop["success"] != true {
+                return Ok(stop);
+            }
+            let mut response = self.submit_command(token, prompt, timeout).await?;
+            response["command"] = Value::from(kind);
+            return Ok(response);
+        }
+        if !LocalCommand::is_page_turn(kind) {
             return Err(Fault::invalid_params("Expected a turn submission"));
         }
+        self.submit_command(token, command, timeout).await
+    }
+
+    async fn submit_command(
+        &self,
+        token: u64,
+        command: Value,
+        timeout: Duration,
+    ) -> Result<Value, Fault> {
+        let kind = command["type"].as_str().unwrap_or_default();
         let (reply, answer) = oneshot::channel();
         let (receipt, result) = oneshot::channel();
         let mut waiting = WaitingCommand {
@@ -999,7 +1085,7 @@ pub fn register_test_command_lane_with_state(
         while let Some(msg) = rx.recv().await {
             match msg {
                 Msg::TurnTarget(reply) => {
-                    let _ = reply.send(Ok((1, 1, None)));
+                    let _ = reply.send(Ok((1, 1, None, true)));
                 }
                 Msg::LocalCommand { command, reply, .. }
                     if command.0["type"] == "get_state" && state.is_some() =>

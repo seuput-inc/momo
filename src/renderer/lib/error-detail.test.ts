@@ -4,6 +4,13 @@ import { errorDetail, errorMessage, inlineFailure } from "./error-detail";
 import { translate } from "./i18n";
 
 describe("errorDetail", () => {
+	it("describes unsupported actions without assuming a session backend", () => {
+		const response = { success: false, code: "unsupported", error: "Unsupported desktop command queue_remove" };
+		expect(errorMessage(response)).toBe(translate("ipcError.unsupported"));
+		expect(errorMessage(response)).not.toMatch(/omp/i);
+		expect(errorDetail(response)).toBe(response.error);
+	});
+
 	it("strips the Electron IPC wrapper and the error-class prefix", () => {
 		expect(
 			errorDetail(new Error("Error invoking remote method 'sessions:rename': Error: EACCES: permission denied")),
