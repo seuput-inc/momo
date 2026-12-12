@@ -21,7 +21,7 @@ use momo_base::relock::Relock;
 mod aimemory_os;
 mod bot_connectors;
 pub(crate) mod fs;
-mod mac_permissions;
+pub(crate) mod mac_permissions;
 mod preview;
 mod procs;
 mod profiles;

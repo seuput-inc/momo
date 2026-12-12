@@ -392,8 +392,6 @@ function hostServices(pool: SidecarPool, create: LocalSidecarFactory): LocalHost
 		},
 		renameStoredSession: async () => {},
 		defaultWorkspace: () => dir,
-		macPermissions: { status: async () => null, request: async () => null },
-		launchProfiles: { launchProfile: () => ({}), updateLaunchProfile: () => ({}) },
 		machine: {} as unknown as MachineServices,
 		localTabs: pool,
 		trashItem: async () => {},

@@ -18,7 +18,6 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { WebSocket, WebSocketServer } from "ws";
 import { writeFixtureSettings } from "../../../e2e/fixture/account-seed";
 import { fixtureOmp } from "../../../e2e/harness";
-import { fixtureProviderOptions } from "../../../e2e/models-config-fixture";
 import { BOT_HOME_OBSERVATION, BOT_HOME_PERSIST, BOT_METHOD } from "../../../resources/gui-bridge/modes/bots-contracts";
 import type { PromptOriginEnv } from "../../../resources/gui-bridge/prompt-origin-contracts";
 import {
@@ -28,7 +27,6 @@ import {
 	templateSoul,
 } from "../../renderer/components/bots/bot-templates";
 import { sessionDisplayTitle, sessionHasContent } from "../../renderer/lib/session-title";
-import type { AccountRotationMode, AccountRotationState } from "../../shared/account-rotation";
 import {
 	type AgentReviewItem,
 	type AgentReviewResult,
@@ -36,20 +34,12 @@ import {
 	wrapAgentMessage,
 } from "../../shared/agent-control";
 import type { BotHomeChat, SharedBots } from "../../shared/bots";
-import type { CliToolAction, CliToolKind, CliToolsState } from "../../shared/cli-tools";
 import { ipcErrorCode } from "../../shared/ipc-error-codes";
 import type {
-	CustomProviderInput,
-	CustomProvidersConfig,
-	CustomProviderView,
-	HostDesktopState,
-	HostUpdateAction,
 	IpcAgentBackendId,
 	IpcBenchmarkRunOptions,
 	IpcBenchmarkRunResult,
 	IpcModelSetupRunResult,
-	ModelOverrideInput,
-	ResourceUsage,
 	SessionInfo,
 } from "../../shared/ipc-types";
 import { HOST_DOWNLOAD_PART_BYTES, HOST_UPLOAD_PART_BYTES } from "../../shared/ipc-types";
@@ -366,13 +356,6 @@ function fakeLocalTabs() {
 	return { tab, owned, closed, running, stopped, views, viewed, touched, prompted, moveLog, named, localTabs };
 }
 
-const CLI_TOOLS: CliToolsState = { autoUpdate: true, tools: [] };
-const DESKTOP: HostDesktopState = {
-	version: "1.2.3",
-	update: { state: "downloaded", version: "1.3.0", mode: "relaunch" },
-	appearance: { themeName: "dark", language: "ko" },
-};
-
 const OMP_UPDATE_IDLE: OmpUpdateState = {
 	enabled: true,
 	scheduled: true,
@@ -386,16 +369,9 @@ const OMP_UPDATE_IDLE: OmpUpdateState = {
 
 const SCHEDULES_EMPTY: SchedulesState = { paused: false, schedules: [], runs: [], nextRuns: {} };
 
-/** This machine's models.yml, stats and bench, recording what the host asked of it. */
+/** Runs, schedules and projects a paired device still asks main for. */
 function fakeMachine() {
 	return {
-		listProviders: vi.fn(
-			async (): Promise<CustomProvidersConfig> => ({ providers: [PROVIDER_VIEW], options: fixtureProviderOptions }),
-		),
-		upsertProvider: vi.fn(async (_input: CustomProviderInput) => {}),
-		deleteProvider: vi.fn(async (_id: string) => {}),
-		setModelOverride: vi.fn(async (_provider: string, _modelId: string, _override: ModelOverrideInput | null) => {}),
-		fetchStats: vi.fn(async (path: string, params?: Record<string, string>): Promise<unknown> => ({ path, params })),
 		runBenchmark: vi.fn(
 			async (
 				_caller: string,
@@ -413,20 +389,6 @@ function fakeMachine() {
 		),
 		modelSetupStatus: vi.fn(async (_caller: string): Promise<ModelSetupStatus> => ({ running: false })),
 		abortModelSetup: vi.fn(async (_caller: string) => true),
-		modelSetupResearchPick: vi.fn(async () => ({ pick: null as string | null })),
-		setModelSetupResearchPick: vi.fn(async (pick: string | null) => ({ pick })),
-		accountRotation: vi.fn(async (): Promise<AccountRotationState> => ({ mode: "quota", evenSupported: true })),
-		setAccountRotation: vi.fn(
-			async (mode: AccountRotationMode): Promise<AccountRotationState> => ({ mode, evenSupported: true }),
-		),
-		creditSpend: vi.fn(async () => ({ enabled: false })),
-		setCreditSpend: vi.fn(async (enabled: boolean) => ({ enabled })),
-		localEngineDetect: vi.fn(async () => ({ enabled: true })),
-		setLocalEngineDetect: vi.fn(async (enabled: boolean) => ({ enabled })),
-		desktop: vi.fn(async (): Promise<HostDesktopState> => DESKTOP),
-		desktopUpdate: vi.fn(async (_action: HostUpdateAction): Promise<HostDesktopState> => DESKTOP),
-		ompUpdate: vi.fn(async (): Promise<OmpUpdateState> => OMP_UPDATE_IDLE),
-		startOmpUpdate: vi.fn(async (): Promise<OmpUpdateState> => ({ ...OMP_UPDATE_IDLE, phase: "checking" })),
 		schedules: vi.fn(
 			async (_request: SchedulesRequest, _origin?: string): Promise<SchedulesState> => SCHEDULES_EMPTY,
 		),
@@ -444,33 +406,8 @@ function fakeMachine() {
 				worktrees: {},
 			}),
 		),
-		bridgeHealth: vi.fn(async () => ({ results: [] })),
-		cliTools: vi.fn(async (): Promise<CliToolsState> => CLI_TOOLS),
-		setToolsAutoUpdate: vi.fn(async (_enabled: boolean) => {}),
-		runCliTools: vi.fn(async (_action: CliToolAction, _cli?: CliToolKind): Promise<CliToolsState> => CLI_TOOLS),
 	} satisfies MachineServices;
 }
-
-const PROVIDER_VIEW: CustomProviderView = {
-	id: "host-only",
-	api: "openai-completions",
-	baseUrl: "http://127.0.0.1:1234/v1",
-	hasApiKey: false,
-	models: [{ id: "m1" }],
-	builtin: false,
-};
-
-it("routes Mac permission actions to this host and rejects unknown permissions", async () => {
-	const macPermissions = { status: vi.fn(async () => null), request: vi.fn(async () => null) };
-	const { services } = setup(60_000, { macPermissions });
-	const conn = new FakeConnection(peer("device-x"));
-	await services.call(conn.peer, "macPermissions.status", {}, conn);
-	expect(macPermissions.status).toHaveBeenCalledOnce();
-	await services.call(conn.peer, "macPermissions.request", { permission: "microphone", paneOnly: true }, conn);
-	expect(macPermissions.request).toHaveBeenCalledWith("microphone", true);
-	await expect(services.call(conn.peer, "macPermissions.request", { permission: "unknown" }, conn)).rejects.toThrow();
-	expect(macPermissions.request).toHaveBeenCalledOnce();
-});
 
 it("closes a fresh hosted bot tab and tells only the device that holds it", async () => {
 	const { services, sidecars } = setup();
@@ -530,8 +467,6 @@ function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 		agentHidden: () => new Set(["/hidden/session.jsonl"]),
 		renameStoredSession,
 		defaultWorkspace: () => workDir,
-		macPermissions: { status: async () => null, request: async () => null },
-		launchProfiles: { launchProfile: () => ({}), updateLaunchProfile: () => ({}) },
 		machine,
 		localTabs: local.localTabs,
 		trashItem: async () => {},
@@ -6481,199 +6416,6 @@ describe("LocalHostServices: Autopilot of a device's tab", () => {
 });
 
 describe("LocalHostServices host.* calls", () => {
-	it("serves this machine's models.yml providers, validating what a device writes", async () => {
-		const { services, machine } = setup();
-		const x = new FakeConnection(peer("device-x"));
-		await expect(services.call(x.peer, "host.models.list", {}, x)).resolves.toEqual({
-			providers: [PROVIDER_VIEW],
-			options: fixtureProviderOptions,
-		});
-
-		const input: CustomProviderInput = {
-			id: "lan",
-			api: "openai-completions",
-			baseUrl: "http://10.0.0.2:8080/v1",
-			apiKey: "sk-test",
-			models: [{ id: "m1", contextWindow: 8192, thinking: { mode: "effort", efforts: ["low", "high"] } }],
-		};
-		await services.call(x.peer, "host.models.upsert", { input: { ...input, extra: "dropped" } }, x);
-		expect(machine.upsertProvider).toHaveBeenCalledWith(input);
-		for (const bad of [
-			{},
-			{ input: { ...input, api: 42 } },
-			{ input: { ...input, id: "" } },
-			{ input: { ...input, models: [{ id: "m1", contextWindow: "big" }] } },
-		]) {
-			await expect(services.call(x.peer, "host.models.upsert", bad, x)).rejects.toThrow(
-				/Invalid host.models.upsert/,
-			);
-		}
-		expect(machine.upsertProvider).toHaveBeenCalledTimes(1);
-
-		await services.call(x.peer, "host.models.delete", { id: "lan" }, x);
-		expect(machine.deleteProvider).toHaveBeenCalledWith("lan");
-		await expect(services.call(x.peer, "host.models.delete", { id: "" }, x)).rejects.toThrow(
-			/Invalid host.models.delete/,
-		);
-		expect(machine.deleteProvider).toHaveBeenCalledTimes(1);
-
-		// B43: one model's overrides on the host's models.yml; a reset sends null.
-		const override = { contextWindow: 64_000, replayReasoning: true };
-		await services.call(x.peer, "host.models.override", { provider: "anthropic", modelId: "m", override }, x);
-		expect(machine.setModelOverride).toHaveBeenCalledWith("anthropic", "m", override);
-		await services.call(x.peer, "host.models.override", { provider: "anthropic", modelId: "m", override: null }, x);
-		expect(machine.setModelOverride).toHaveBeenLastCalledWith("anthropic", "m", null);
-		const emptyLadder = { thinking: { mode: "effort", efforts: [] } };
-		await expect(
-			services.call(
-				x.peer,
-				"host.models.override",
-				{ provider: "anthropic", modelId: "m", override: emptyLadder },
-				x,
-			),
-		).rejects.toThrow(/Invalid host.models.override/);
-		expect(machine.setModelOverride).toHaveBeenCalledTimes(2);
-	});
-
-	it("reads and writes this machine's account-rotation pref, refusing an unknown mode", async () => {
-		const { services, machine } = setup();
-		const x = new FakeConnection(peer("device-x"));
-		await expect(services.call(x.peer, "host.accountRotation.get", {}, x)).resolves.toEqual({
-			mode: "quota",
-			evenSupported: true,
-		});
-		await expect(services.call(x.peer, "host.accountRotation.set", { mode: "drain" }, x)).resolves.toEqual({
-			mode: "drain",
-			evenSupported: true,
-		});
-		expect(machine.setAccountRotation).toHaveBeenCalledWith("drain");
-		for (const bad of [{}, { mode: "round-robin" }, { mode: 1 }]) {
-			await expect(services.call(x.peer, "host.accountRotation.set", bad, x)).rejects.toThrow(
-				/Invalid host.accountRotation.set/,
-			);
-		}
-		expect(machine.setAccountRotation).toHaveBeenCalledTimes(1);
-	});
-
-	it("serves this computer's resources at a glance, its whole reading only when asked, and nothing it cannot read", async () => {
-		const reading = {
-			sampledAtMs: 5,
-			systemBytes: 64,
-			availableBytes: 40,
-			cpuCores: 4,
-			totalBytes: 9,
-			workspaces: [{ cpuPercent: 2, sessions: [{}, {}] }],
-			app: { cpuPercent: 1 },
-			closed: { cpuPercent: null },
-		} as unknown as ResourceUsage;
-		const resources = vi.fn(async (): Promise<ResourceUsage | null> => reading);
-		const { services } = setup(60_000, { resources });
-		const x = new FakeConnection(peer("device-x"));
-		const glance = {
-			sampledAtMs: 5,
-			cpuPercent: 3,
-			momoBytes: 9,
-			systemBytes: 64,
-			availableBytes: 40,
-			cpuCores: 4,
-			sessions: 2,
-		};
-		await expect(services.call(x.peer, "host.resources.get", {}, x)).resolves.toEqual(glance);
-		await expect(services.call(x.peer, "host.resources.get", { detail: true }, x)).resolves.toEqual({
-			...glance,
-			usage: reading,
-		});
-		await expect(services.call(x.peer, "host.resources.get", { detail: "yes" }, x)).rejects.toThrow(
-			/Invalid host.resources.get/,
-		);
-		resources.mockResolvedValueOnce(null);
-		await expect(services.call(x.peer, "host.resources.get", {}, x)).resolves.toBeNull();
-	});
-
-	it("serves the host's Momo state and passes only known update actions to its updater", async () => {
-		const { services, machine } = setup();
-		const x = new FakeConnection(peer("device-x"));
-		await expect(services.call(x.peer, "host.desktop.get", {}, x)).resolves.toEqual(DESKTOP);
-		await services.call(x.peer, "host.desktop.update", { action: "install" }, x);
-		expect(machine.desktopUpdate).toHaveBeenCalledWith("install");
-		for (const bad of [{}, { action: "quit" }]) {
-			await expect(services.call(x.peer, "host.desktop.update", bad, x)).rejects.toThrow(
-				/Invalid host.desktop.update/,
-			);
-		}
-	});
-
-	it("serves the host's CLI tools and passes only known actions on known CLIs to its manager", async () => {
-		const { services, machine } = setup();
-		const x = new FakeConnection(peer("device-x"));
-		await expect(services.call(x.peer, "host.cliTools.get", {}, x)).resolves.toEqual(CLI_TOOLS);
-		await services.call(x.peer, "host.cliTools.setAutoUpdate", { enabled: false }, x);
-		expect(machine.setToolsAutoUpdate).toHaveBeenCalledWith(false);
-		await expect(services.call(x.peer, "host.cliTools.setAutoUpdate", { enabled: 1 }, x)).rejects.toThrow(
-			/Invalid host.cliTools.setAutoUpdate/,
-		);
-		expect(machine.setToolsAutoUpdate).toHaveBeenCalledTimes(1);
-		await services.call(x.peer, "host.cliTools.run", { action: "install", cli: "codex" }, x);
-		expect(machine.runCliTools).toHaveBeenLastCalledWith("install", "codex");
-		await services.call(x.peer, "host.cliTools.run", { action: "check" }, x);
-		expect(machine.runCliTools).toHaveBeenLastCalledWith("check", undefined);
-		for (const bad of [
-			{},
-			{ action: "remove", cli: "codex" },
-			{ action: "update" },
-			{ action: "install", cli: "sh" },
-		]) {
-			await expect(services.call(x.peer, "host.cliTools.run", bad, x)).rejects.toThrow(/Invalid host.cliTools.run/);
-		}
-		expect(machine.runCliTools).toHaveBeenCalledTimes(2);
-	});
-
-	it("reads the host's local engine detection and validates writes", async () => {
-		const { services, machine } = setup();
-		const x = new FakeConnection(peer("device-x"));
-		await expect(services.call(x.peer, "host.localEngines.get", {}, x)).resolves.toEqual({ enabled: true });
-		await expect(services.call(x.peer, "host.localEngines.set", { enabled: false }, x)).resolves.toEqual({
-			enabled: false,
-		});
-		expect(machine.setLocalEngineDetect).toHaveBeenCalledWith(false);
-		for (const bad of [{}, { enabled: "false" }, { enabled: 1 }]) {
-			await expect(services.call(x.peer, "host.localEngines.set", bad, x)).rejects.toThrow(
-				/Invalid host.localEngines.set/,
-			);
-		}
-		expect(machine.setLocalEngineDetect).toHaveBeenCalledTimes(1);
-	});
-
-	it("reads the host's research pick and validates writes", async () => {
-		const { services, machine } = setup();
-		const x = new FakeConnection(peer("device-x"));
-		await expect(services.call(x.peer, "host.modelSetup.pick.get", {}, x)).resolves.toEqual({ pick: null });
-		await expect(
-			services.call(x.peer, "host.modelSetup.pick.set", { pick: "anthropic/claude-opus-4-1" }, x),
-		).resolves.toEqual({ pick: "anthropic/claude-opus-4-1" });
-		await services.call(x.peer, "host.modelSetup.pick.set", { pick: null }, x);
-		expect(machine.setModelSetupResearchPick.mock.calls).toEqual([["anthropic/claude-opus-4-1"], [null]]);
-		for (const bad of [{}, { pick: "--help" }, { pick: 1 }]) {
-			await expect(services.call(x.peer, "host.modelSetup.pick.set", bad, x)).rejects.toThrow(
-				/Invalid host.modelSetup.pick.set/,
-			);
-		}
-		expect(machine.setModelSetupResearchPick).toHaveBeenCalledTimes(2);
-	});
-
-	it("reads this machine's stats server", async () => {
-		const { services, machine } = setup();
-		const x = new FakeConnection(peer("device-x"));
-		await expect(
-			services.call(x.peer, "host.stats.fetch", { path: "/api/stats/overview", params: { range: "24h" } }, x),
-		).resolves.toEqual({ path: "/api/stats/overview", params: { range: "24h" } });
-		await expect(
-			services.call(x.peer, "host.stats.fetch", { path: "/api/stats/overview", params: { range: 24 } }, x),
-		).rejects.toThrow(/Invalid host.stats.fetch/);
-		await expect(services.call(x.peer, "host.stats.fetch", {}, x)).rejects.toThrow(/Invalid host.stats.fetch/);
-		expect(machine.fetchStats).toHaveBeenCalledTimes(1);
-	});
-
 	it("runs one benchmark per device, in the caller's own tab folder, and stops it when the device drops", async () => {
 		const { services, machine } = setup();
 		const x = new FakeConnection(peer("device-x"));
@@ -6726,17 +6468,12 @@ describe("LocalHostServices host.* calls", () => {
 		expect(machine.abortModelSetup).toHaveBeenLastCalledWith("peer:device-x");
 	});
 
-	it("updates the host's omp through the machine's updater and pushes its state to every connected device", async () => {
-		const { services, machine } = setup();
+	it("pushes the host's omp update state to every connected device", async () => {
+		const { services } = setup();
 		const x = new FakeConnection(peer("device-x"));
 		const y = new FakeConnection(peer("device-y"));
-		await expect(services.call(x.peer, "host.ompUpdate.get", {}, x)).resolves.toMatchObject({ phase: "idle" });
-		await expect(services.call(y.peer, "host.ompUpdate.get", {}, y)).resolves.toMatchObject({ phase: "idle" });
-
-		// The device only starts it: the host's own OmpUpdater runs it (no `omp update` of the device's making).
-		await expect(services.call(x.peer, "host.ompUpdate.now", {}, x)).resolves.toMatchObject({ phase: "checking" });
-		expect(machine.startOmpUpdate).toHaveBeenCalledTimes(1);
-
+		services.connected(x);
+		services.connected(y);
 		services.ompUpdateChanged({ ...OMP_UPDATE_IDLE, phase: "updating" });
 		for (const conn of [x, y]) {
 			expect(conn.events.filter(entry => entry.event === OMP_UPDATE_EVENT).map(entry => entry.data)).toEqual([
@@ -6800,9 +6537,8 @@ describe("LocalHostServices host.* calls", () => {
 		const { services } = setup();
 		const x = new FakeConnection(peer("device-x"));
 		const y = new FakeConnection(peer("device-y"));
-		// A connection is known to the host once it has called it.
-		await services.call(x.peer, "host.localEngines.get", {}, x);
-		await services.call(y.peer, "host.localEngines.get", {}, y);
+		services.connected(x);
+		services.connected(y);
 		services.modelsChanged();
 		for (const conn of [x, y])
 			expect(conn.events.filter(entry => entry.event === MODELS_CHANGED_EVENT)).toHaveLength(1);

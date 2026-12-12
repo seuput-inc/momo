@@ -6,14 +6,15 @@
 //! connect (`gate`) and which device a node holds (`bind`), keeps each known host's link up (`client.rs`), matches
 //! code-paired hosts to nodes once, forgets code-paired devices after the grace period and holds the host's
 //! keep-awake policy. Main keeps what only it can say or do and is asked (`remote.ask`): Mobile web's allowed accounts
-//! and blocks (`policy`), the person's approval (`admit`), each device link's hello (`open`), and every request and
-//! event on a link. Main mirrors the records from `remote.devices.state` for its synchronous readers; a device's
+//! and blocks (`policy`), the person's approval (`admit`), each device link's hello (`open`), and the requests and
+//! events a link does not handle itself (see `routes`). Main mirrors the records from `remote.devices.state` for its synchronous readers; a device's
 //! limits and counts are the quota's (`remote/quota.rs`), written through the same store.
 
 pub mod client;
 pub mod commands;
 pub mod gate;
 pub mod host_call;
+pub mod host_machine;
 pub mod host_view;
 pub mod machine;
 pub mod naming;

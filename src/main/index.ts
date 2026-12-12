@@ -53,7 +53,6 @@ import {
 	sidebarViewOf,
 } from "../shared/agent-control";
 import { AI_MEMORY_TERMINAL_PREF } from "../shared/ai-memory";
-import type { CliToolsState } from "../shared/cli-tools";
 import { COMPUTER_USE_PREF } from "../shared/computer-use";
 import { CREDIT_SPEND_PREF, creditSpendEnabled } from "../shared/credit-spend";
 import { DEFAULT_BROWSER_PREF } from "../shared/default-browser";
@@ -68,18 +67,14 @@ import {
 import { ECC_PREF } from "../shared/ecc";
 import { IDLE_STOP_PREF, idleStopQuietMs } from "../shared/idle-stop";
 import {
-	IPC_COMMANDS,
 	IPC_EVENTS,
 	type IpcAgentBackendId,
 	type IpcRemoveFromComputerResult,
-	type ResourceUsage,
 	type SessionKind,
 } from "../shared/ipc-types";
 import { KEYCHAIN_WOULD_ASK } from "../shared/keychain";
 import { LAUNCH_INCIDENT_PREF, launchIncidentOf } from "../shared/launch-incident";
-import { LOCAL_ENGINE_DETECT_PREF } from "../shared/local-engines";
 import { MOBILE_WEB_PORT, MOBILE_WEB_STATE } from "../shared/mobile-web";
-import { MODEL_SETUP_RESEARCH_PICK_PREF } from "../shared/model-setup";
 import type { OmpUpdateState } from "../shared/omp-update";
 import type { OrchestrationRoleKey, WorkerRoute } from "../shared/orchestration";
 import { VISUAL_SCHEME } from "../shared/preview";
@@ -126,17 +121,10 @@ import {
 import {
 	appAutoUpdatePrefChanged,
 	appVersion,
-	checkForUpdate,
-	downloadUpdate,
-	localStaged,
 	noteAppStarted,
-	postponeUpdate,
 	readRelaunchPresence,
-	restartableUpdate,
-	restartIntoUpdate,
 	setupUpdater,
 	updateHostFacts,
-	updateStatus,
 } from "./app-update-host";
 import { sweepStaleTemps } from "./atomic-file";
 import type { Autopilot } from "./autopilot";
@@ -543,8 +531,6 @@ let workAwakePolicy: KeepAwakePolicy | null = null;
 let lidAwake: LidAwake | null = null;
 /** Disk care at launch and daily (src/main/disk/care.ts). */
 let diskCare: DiskCare | null = null;
-/** What this computer's work holds now, once startup has built the Resources service (`host.resources.get`). */
-let machineUsage: (() => Promise<ResourceUsage | null>) | null = null;
 let cleanupRunner: CleanupRunner | null = null;
 /** The newest runs of routines (`SchedulesState.runs`), for the cleanup rule of finished automation runs. */
 let lastScheduleRuns: ScheduleRun[] = [];
@@ -1445,68 +1431,14 @@ const appStartup = app.whenReady().then(async () => {
 				}),
 		});
 	const machine = new LocalMachine({
-		stats: (path, params) =>
-			statsServer?.fetch(path, params) ?? Promise.resolve({ ready: false, exhausted: statsLaunchSettled }),
-		statsText: mainT,
 		benchmarkOmp: systemOmp,
 		// The core lays both omps' environments out (`tools.ompRunEnv`, `models.setupRun`): main sends only its own.
 		benchmarkEnv: async bin => ompRunEnv(bin, await resolveProxyEnvForSpawn()),
 		modelSetupEnv: async () => ompOwnEnv(await resolveProxyEnvForSpawn()),
-		localEngines: {
-			read: () => prefsStore().get(LOCAL_ENGINE_DETECT_PREF),
-			// Stored first (committed by the core, read back at once here), then the core's detector follows it.
-			set: enabled => {
-				prefsStore().set(LOCAL_ENGINE_DETECT_PREF, enabled);
-				return localEngines?.setEnabled(enabled) ?? Promise.resolve();
-			},
-		},
-		modelSetupPick: {
-			read: () => prefsStore().get(MODEL_SETUP_RESEARCH_PICK_PREF),
-			write: pick =>
-				pick === null
-					? prefsStore().delete(MODEL_SETUP_RESEARCH_PICK_PREF)
-					: prefsStore().set(MODEL_SETUP_RESEARCH_PICK_PREF, pick),
-		},
-		desktop: {
-			version: appVersion,
-			update: {
-				status: updateStatus,
-				check: checkForUpdate,
-				download: downloadUpdate,
-				// A local build is switched to only by a click on this computer, never from a paired computer or an agent.
-				restartable: () => restartableUpdate() && !localStaged(),
-				restart: () => {
-					if (!localStaged()) restartIntoUpdate("user click");
-				},
-				postpone: postponeUpdate,
-			},
-			appearance: () => ({ themeName: prefsStore().get("themeName"), language: prefsStore().get("language") }),
-			// Device tabs this computer hosts count too; their own quit prompt never reaches anyone.
-			busy: (): boolean => quitRisk().workingTabs > 0 || hostServices.runningPeers().length > 0,
-		},
-		ompUpdater: () => {
-			const client = tools;
-			if (!client) throw new Error("Momo is still starting");
-			return { state: () => client.state().omp, updateNow: () => client.ompNow() };
-		},
+		// The quit guard covers local and hosted tabs while the core restores its pool or peers.
+		desktopBusy: () => quitRisk().workingTabs > 0 || hostServices.runningPeers().length > 0,
 		schedules: () => scheduleService,
 		sidebarProjects: () => sidebarProjects,
-		// A paired computer reads and drives this computer's CLIs (Settings › Updates & about there).
-		cliTools: {
-			state: async () => (await core().call<CliToolsState>("cliTools.state")).result,
-			setAutoUpdate: async enabled => {
-				// Use this host's preference writer and its updater notifications, including every open Settings page.
-				await core().call("ipc.call", {
-					channel: IPC_COMMANDS.PREFS_SET,
-					dir: "invoke",
-					caller: { key: "paired-tools-auto-update" },
-					args: [{ key: TOOLS_AUTO_UPDATE_PREF, value: enabled }],
-				});
-			},
-			run: async (action, cli) =>
-				(await core().call<CliToolsState>(`cliTools.${action}`, cli ? { cli } : {})).result,
-		},
-		bridgeHealth: readBridgeHealth,
 		accountRotation: accountRotationDeps({
 			prefs: { get: key => prefsStore().get(key), set: (key, value) => prefsStore().set(key, value) },
 			tabs: () => sidecarPool.allSidecars(),
@@ -1520,8 +1452,6 @@ const appStartup = app.whenReady().then(async () => {
 			},
 		}),
 		creditSpend: {
-			read: () => prefsStore().get(CREDIT_SPEND_PREF),
-			write: enabled => prefsStore().set(CREDIT_SPEND_PREF, enabled),
 			applied: enabled => {
 				// When it changed: a usage read or a spent credit is judged by the switch at that time.
 				writeRuntimeLog({ source: "credit-spend", message: enabled ? "on" : "off" });
@@ -1630,7 +1560,6 @@ const appStartup = app.whenReady().then(async () => {
 	);
 	const hostServices = new LocalHostServices({
 		updateWorkChanged: updateHostFacts,
-		macPermissions,
 		createSidecar: (cwd, kind, fresh, origin, tab, restore, sessionTitle, pinned, workerRoute) =>
 			createLocalSidecar(
 				cwd,
@@ -1682,9 +1611,7 @@ const appStartup = app.whenReady().then(async () => {
 			await renameStoredSession(omp.runtime, sessionPath, name);
 		},
 		defaultWorkspace,
-		launchProfiles: prefs,
 		machine,
-		resources: async () => (await machineUsage?.()) ?? null,
 		localTabs: sidecarPool,
 		presence,
 		summaries: sessionSummaries,
@@ -2880,7 +2807,6 @@ const appStartup = app.whenReady().then(async () => {
 			previewSeen: run => runner.previewSeen(run),
 		},
 	});
-	machineUsage = () => resourceUsage.workspaces();
 	// Automatic workspace cleanup (Orca's rules; a real deletion, nothing saved): same switch as disk care's own runs.
 	const runner = new CleanupRunner({
 		file: join(app.getPath("userData"), "disk-care", "cleanup.json"),

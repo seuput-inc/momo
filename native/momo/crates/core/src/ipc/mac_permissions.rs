@@ -4,11 +4,11 @@ use crate::remote::devices::{host_call, machine};
 use crate::server::Fault;
 use serde_json::{Value, json};
 
-pub(super) fn status(_: IpcContext, args: Vec<Value>) -> Handled {
+pub(crate) fn status(_: IpcContext, args: Vec<Value>) -> Handled {
     dispatch("macPermissions.status", args.first(), json!({}))
 }
 
-pub(super) fn request(_: IpcContext, args: Vec<Value>) -> Handled {
+pub(crate) fn request(_: IpcContext, args: Vec<Value>) -> Handled {
     let payload = args.first().unwrap_or(&Value::Null);
     if !matches!(
         payload["permission"].as_str(),
