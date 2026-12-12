@@ -1,8 +1,8 @@
 //! `gui_visualize`, the agent's host tool: what its arguments may be (the schema in `src/shared/visualize-tool.json`,
-//! which main lists to the agent) and the text the agent reads. Main does only what needs a window
-//! (main/preview/visuals.ts `runVisualizeTool`): reveal a visual, run the Preview check, look at a page, wait for the
-//! user's choice and close pages. A step answers either the agent's text (and what main still does with it) or what
-//! main must look at first; main then calls again with what it `seen` (or what the Preview check found on an opened
+//! which main lists to the agent) and the text the agent reads. The core's `preview.visualize` does what needs a
+//! window (`crates/core/src/ipc/preview.rs`): reveal a visual, run the Preview check, look at a page, wait for the
+//! user's choice and close pages. A step answers either the agent's text (and what is still done with it) or what must
+//! be looked at first; the step is then taken again with what was `seen` (or what the Preview check found on an opened
 //! page), and only the wording comes back.
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -93,8 +93,8 @@ impl Action {
     }
 }
 
-/// What main saw when a step asked it to look: the page showing the visual (`VisualPages.inspect`, null when none is
-/// on screen), the user's choice (`VisualPages.choose`) or what the Preview check found on an opened page
+/// What was seen when a step asked to look: the page showing the visual (the shell's `previewTabs.visual` `inspect`,
+/// null when none is on screen), the user's choice (`choose`) or what the Preview check found on an opened page
 /// (preview-check.ts), whose hint main puts under the open's text.
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]

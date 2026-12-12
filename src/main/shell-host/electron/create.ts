@@ -14,10 +14,7 @@ import { NativeImage } from "./native-image";
 import { createNet } from "./net";
 import { createSafeStorage, keychainFetcher } from "./safe-storage";
 import { DEFAULT_PARTITION, Session, serveDownloads } from "./session";
-import { servePages, WebContents, webContentsModule } from "./web-contents";
-
-/** The events the shell's Preview tab table asks of its pages (`tabs/table.rs` `WATCHED`). */
-const PREVIEW_WATCHED = ["console-message", "input-event", "will-frame-navigate"];
+import { servePages, webContentsModule } from "./web-contents";
 
 export interface CreateOptions {
 	/** Ends the process; tests replace it. */
@@ -111,21 +108,7 @@ export function createElectron(client: HostClient, facts: HostFacts, options: Cr
 		isProtocolHandled: (scheme: string): boolean => session.defaultSession.protocol.isProtocolHandled(scheme),
 	};
 
-	// The Preview pages the shell's tab table made (tauri-shell/src/preview/tabs), borrowed by main's agent relay. The
-	// table watches the same events; the shell keeps reporting them while main listens too.
-	const previewPages = {
-		adopt(id: number, partition: string): WebContents {
-			const known = host.pages.get(id);
-			if (known instanceof WebContents) return known;
-			return new WebContents(host, id, { partition, watching: PREVIEW_WATCHED }, sessionFor);
-		},
-		release(page: WebContents): void {
-			page.release();
-		},
-	};
-
 	return {
-		previewPages,
 		app,
 		BrowserWindow,
 		WebContentsView,

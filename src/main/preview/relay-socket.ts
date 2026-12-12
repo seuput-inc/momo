@@ -1,9 +1,10 @@
 /**
- * The agent's relay as the preview host sees it: one text-frame socket to stock's browser relay. A tab on this computer
- * dials the relay's loopback address through the core (`CoreRelaySocket`); a tab on a paired host reaches the relay
- * over the link (`LinkRelaySocket`, remote/link-relay-socket.ts), whose host end dials the same core socket
- * (remote/preview-relay-tunnels.ts). `agentStart` (host.ts) runs the same code over either. The socket itself, its
- * handshake, frame limit and end, is the core's (`remotebytes/relay.rs`); this only routes its events by number.
+ * A text-frame socket to stock's browser relay. The shell's agent on a Preview page (`tauri-shell/src/preview/tabs/
+ * agent.rs`) dials a tab on this computer through the core itself; main keeps the two sockets the paired link needs: a
+ * paired host tab's relay over the link (`LinkRelaySocket`, remote/link-relay-socket.ts, which `preview/tabs.ts` carries
+ * for the shell), and the host end of a device's tunnel, which dials the core's socket here (`CoreRelaySocket`,
+ * remote/preview-relay-tunnels.ts). The socket itself, its handshake, frame limit and end, is the core's
+ * (`remotebytes/relay.rs`); this only routes its events by number.
  */
 import { core } from "../core/process";
 

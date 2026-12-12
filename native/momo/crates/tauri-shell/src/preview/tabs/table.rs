@@ -1,6 +1,6 @@
 //! The tab table itself: each owner's tabs, the shown one, their pages and what each page last said. Every function
 //! here runs on the table's actor (`mod.rs`), one at a time, as main's single-threaded `host.ts` did; what waits (a
-//! page tool, a capture, main's agent relay) runs beside it and comes back as a new slice of work.
+//! page tool, a capture, the agent's relay) runs beside it and comes back as a new slice of work.
 
 use super::driver::{App, Driver};
 use super::layout::{Bounds, Layout, Size, js_round};
@@ -271,7 +271,7 @@ pub(super) struct Page {
     web_audio: bool,
 }
 
-/// The agent driving one of the owner's pages through main's relay (`previewAgent.*`), and which page.
+/// The agent driving one of the owner's pages through its relay (`agent.rs`), and which page.
 pub(super) struct AgentLink {
     pub(super) link: u64,
     pub(super) page: String,
@@ -786,7 +786,7 @@ impl Tabs {
 
     // --- the agent ---
 
-    /// Take the page back from the agent: main's relay ends, the pointer goes, and a page held for a lost link is let go.
+    /// Take the page back from the agent: its relay ends, the pointer goes, and a page held for a lost link is let go.
     pub(super) fn stop_agent(&mut self, owner: i64) {
         let Some(host) = self.hosts.get_mut(&owner) else {
             return;
@@ -802,17 +802,16 @@ impl Tabs {
             return;
         };
         let wc = host.page(&link.page).and_then(|page| page.wc);
-        self.driver
-            .main_event("previewAgent.stop", json!({"link":link.link}));
+        super::agent::stop(&self.driver, link.link);
         if let Some(wc) = wc {
-            owned::adopt(wc, false);
+            owned::hold(wc, false);
             super::spawn_tool(self, wc, "cursor", vec![Value::Null]);
         }
         self.set_state(owner, &link.page, |state| state.agent = None);
         self.send(owner);
     }
 
-    /// The agent's start: the page it will drive, and what main needs to dial its relay.
+    /// The agent's start: the page it will drive, and what its relay needs to be dialled (`agent::Start`).
     pub(super) fn agent_begin(
         &mut self,
         owner: i64,
@@ -854,11 +853,11 @@ impl Tabs {
         let wc = page.wc.ok_or_else(|| invalid("No page to drive"))?;
         let mirror = self.mirror(Some(wc));
         let params = json!({
-            "link": link, "owner": owner, "wc": wc, "partition": page.partition, "tabId": tab,
+            "link": link, "owner": owner, "wc": wc, "tabId": tab,
             "url": request["url"], "token": request["token"], "pageUrl": mirror.url, "title": mirror.title,
             "persistentProfile": page.profile.is_some(),
         });
-        owned::adopt(wc, true);
+        owned::hold(wc, true);
         self.set_state(owner, &page_id, |state| state.viewport = shown);
         self.place(owner);
         self.publish(owner, &page_id, |state| {
@@ -867,7 +866,7 @@ impl Tabs {
         Ok((link, params))
     }
 
-    /// Main's word on a relay: its activity, its end, or a lost link that holds the page for the panel to redial.
+    /// The relay's word: its activity, its end, or a lost link that holds the page for the panel to redial.
     pub(super) fn agent_update(&mut self, link: u64, agent: &Value, hold: bool) {
         let Some((owner, page)) = self.hosts.iter().find_map(|(owner, host)| {
             host.agent
@@ -882,7 +881,7 @@ impl Tabs {
             host.agent = None;
             host.redial = Some(page.clone());
             if let Some(wc) = host.page(&page).and_then(|page| page.wc) {
-                owned::adopt(wc, false);
+                owned::hold(wc, false);
             }
             self.set_state(owner, &page, |state| {
                 if let Some(agent) = state.agent.as_mut() {
@@ -897,7 +896,7 @@ impl Tabs {
             let host = self.hosts.get_mut(&owner).expect("host");
             host.agent = None;
             if let Some(wc) = host.page(&page).and_then(|page| page.wc) {
-                owned::adopt(wc, false);
+                owned::hold(wc, false);
                 super::spawn_tool(self, wc, "cursor", vec![Value::Null]);
             }
             self.set_state(owner, &page, |state| state.agent = None);
@@ -2528,7 +2527,7 @@ impl Tabs {
             || host
                 .page(page)
                 .and_then(|page| page.wc)
-                .is_some_and(owned::adopted)
+                .is_some_and(owned::held)
     }
 
     // --- Memory Saver ---
@@ -2642,7 +2641,7 @@ impl Tabs {
             "url": if gone { String::new() } else { mirror.url.clone() },
             "held": self.held(owner, page) || host.redial.as_deref() == Some(page) || item.visual.is_some()
                 || item.auth.is_some(),
-            "debugger": owned::adopted(wc),
+            "debugger": owned::held(wc),
             // Momo's docked DevTools inspect the page as Chromium's own would.
             "devtools": item.devtools.is_some() || mirror.devtools,
             // The Preview's sessions refuse every permission: no page can capture or notify.

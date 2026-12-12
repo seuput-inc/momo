@@ -55,6 +55,19 @@ struct Store {
 pub fn register(registry: &mut Registry) {
     registry.add("preview.relayFrame", relay::frame);
     registry.add("preview.localRelayEvent", relay::local_event);
+    // The shell's agent on a Preview page asks the relay's rules (`relay::ask`): `{op, params}`.
+    registry.add("preview.agentRelay", |call| {
+        #[derive(Deserialize)]
+        struct Rule {
+            op: String,
+            params: Box<serde_json::value::RawValue>,
+        }
+        crate::server::at_once(
+            call.params::<Rule>()
+                .and_then(|rule| relay::ask(&rule.op, &rule.params))
+                .and_then(|value| Reply::json(&value)),
+        )
+    });
     registry.add("preview.webDestination", |call| {
         #[derive(Deserialize)]
         struct Destination {

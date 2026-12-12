@@ -106,7 +106,6 @@ import type { MacPermission } from "../shared/mac-permissions";
 import { isDeletableSessionPath, isNativeSessionId, type NativeSessionDeleteTarget } from "../shared/native-session";
 import type { NotebookResult } from "../shared/notebook-types";
 import type { WorkerRoute } from "../shared/orchestration";
-import { PREVIEW_VISUAL, type PreviewVisualEvent } from "../shared/preview";
 import { isPreviewHomePage, isPreviewSearch, PREVIEW_HOME_PREF, PREVIEW_SEARCH_PREF } from "../shared/preview-search";
 import { isReplyLanguagePref, REPLY_LANGUAGE_PREF } from "../shared/reply-language";
 import {
@@ -173,9 +172,8 @@ import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice 
 import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
 import { systemOmp } from "./omp-runtime";
 import { normalizePrefsBinary, parsePrefsGetPayload, prefsFile, type SidebarApplied } from "./prefs-store";
-import { createTabCheck } from "./preview/preview-check";
 import { servePreviewTabs } from "./preview/tabs";
-import { runVisualizeTool, VISUALIZE_TOOL, VisualStore } from "./preview/visuals";
+import { runVisualizeTool, VISUALIZE_TOOL } from "./preview/visuals";
 import { decodeBinaryRead, HOST_FS_READ_BINARY_TIMEOUT_MS, ProjectsCommandParams } from "./remote/app-protocol";
 import type { RemoteDevices } from "./remote/devices";
 import type { LocalHostServices } from "./remote/host-services";
@@ -572,9 +570,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	});
 	// `wsl-host:project-get/set` are the core's (`crates/core/src/ipc/sidecar.rs`): it reads the caller's window tab from
 	// main's pool and the project list from prefs, and keeps the choice itself.
-	const visuals = new VisualStore(path.join(app.getPath("userData"), "visuals"));
-	// The Preview's logical tabs are the shell's (tauri-shell/src/preview/tabs, B3-50 #439); the core's port keeps only
-	// the live host-port tunnel, which the paired-device service owns on the link.
+	const visualsDir = path.join(app.getPath("userData"), "visuals");
+	// The Preview's logical tabs and the agent's relay are the shell's (tauri-shell/src/preview/tabs, B3-50 #439, B3-53
+	// #444); the core's port keeps only the live host-port tunnel, which the paired-device service owns on the link.
 	bindCorePort("preview.hostIpcPort", {
 		hostPort: ({ device, tab, port }: { device: string; tab: string; port: number }) =>
 			deps.remoteDevices.hostPort(device, tab, port),
@@ -584,7 +582,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		owner > 0
 			? BrowserWindow.getAllWindows().find(window => window.webContents.id === owner)
 			: deps.webPages?.().find(window => window.webContents.id === owner);
-	const visualPages = servePreviewTabs({
+	servePreviewTabs({
 		// Agent browsing on a paired host's tab: its relay is on the host's loopback, so the frames cross the link.
 		tunnel: (owner, tabId) => {
 			const win = previewOwnerWindow(owner);
@@ -759,23 +757,15 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					text: "gui_visualize shows visuals only for tabs on the user's own computer.",
 					isError: true,
 				});
+			// The core runs the call (`preview.visualize`): the pages, the reveal and the Preview check. The check judges
+			// the page through this tab's own omp, only while the judgeAssist pref is on.
+			const rpc = sidecar.rpcClient;
 			const context = {
+				dir: visualsDir,
 				tabId: tab.tabId,
+				win: tab.win.webContents.id,
 				cwd: sidecar.cwd,
-				store: visuals,
-				pages: visualPages,
-				reveal: (visualId: string) => {
-					if (!tab.win.isDestroyed())
-						tab.win.webContents.send(PREVIEW_VISUAL, { tabId: tab.tabId, visualId } satisfies PreviewVisualEvent);
-				},
-				// The Preview check judges the page through this tab's own omp, only while the judgeAssist pref is on.
-				check: createTabCheck({
-					enabled: () => judgeAssistEnabled(prefsStore.get(JUDGE_ASSIST_PREF)),
-					// The renderer opens the Preview only for the tab in front (stores/preview-visuals.ts).
-					inFront: () => sidecarPool.activeTabForWindow(tab.win) === tab.tabId,
-					pages: visualPages,
-					rpc: sidecar.rpcClient,
-				}),
+				...(rpc ? { judge: { enabled: () => judgeAssistEnabled(prefsStore.get(JUDGE_ASSIST_PREF)), rpc } } : {}),
 			};
 			return runVisualizeTool(context, args);
 		}

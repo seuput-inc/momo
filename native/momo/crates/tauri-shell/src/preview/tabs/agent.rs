@@ -1,0 +1,1194 @@
+//! The agent's browser relay on a Preview page (B3-53, #444; main's `agent-host.ts` and `agent-relay.ts` until here).
+//! The page plays stock omp's companion Chrome extension (`tools/browser/relay/`): when the panel lets an agent in, the
+//! table names the page (`Tabs::agent_begin`) and this module dials the relay, says hello, and carries out the relay's
+//! frames on the page's own debugger (`wc.cdp.attach|detach|send`, the Preview service's local calls).
+//!
+//! The rules are the core's (`preview.agentRelay`, services `browsing/relay.rs`): which endpoint may be dialled, the
+//! wording of every frame, which CDP commands and sessions the agent may reach, a persistent profile's cookies. This
+//! side only orders the frames and runs the steps.
+//!
+//! - **A tab on this computer.** The relay listens on this computer's loopback; the core's socket reaches it
+//!   (`remotebytes.relayOpen`, its frames as `remotebytes.relay` events on the shell's connection, `relaySend` and
+//!   `relayClose` pushes). Its socket numbers start above main's (`FIRST_SOCKET`). Once attached, the debugger's events
+//!   go from the Preview service straight to that socket (`preview.localRelayEvent`, the attachment's binding).
+//! - **A tab on a paired host.** Its relay is on the host's loopback, reached over main's paired link
+//!   (`previewAgent.link`, `previewAgent.send|close`; main answers `previewTabs.agentLink`). The core prepares each
+//!   debugger event (`preview.relayFrame`); Target membership changes keep the sessions checkpoint here. A dropped link
+//!   holds the page for the panel to dial again.
+//!
+//! Each link handles what reaches it (a relay frame, a debugger event, its end, a page update) on one task in arrival
+//! order, as main's single thread did; a command the relay asked for runs beside it and answers when it ends.
+
+use super::driver::Driver;
+use crate::wire::WireError;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+/// The agent's activity reaches the panel at most this often.
+const ACTIVITY: Duration = Duration::from_millis(250);
+/// A screenshot waits at most this long for the agent's pointer to leave the picture.
+const CURSOR_HIDE_WAIT: Duration = Duration::from_millis(300);
+/// The shell's relay sockets are numbered from here; main's (the host end of a device's tunnel) count up from 1.
+const FIRST_SOCKET: u64 = 1 << 40;
+
+static NEXT_SOCKET: AtomicU64 = AtomicU64::new(FIRST_SOCKET);
+/// Each debugger attachment's number: the Preview service tags the attachment's events with it.
+static NEXT_ATTACHMENT: AtomicU64 = AtomicU64::new(1);
+
+/// What the table hears from a link.
+#[derive(Debug, PartialEq)]
+pub(super) enum Report {
+    /// The agent holds the debugger (or not) and what it last did ("" keeps the last action shown).
+    Activity { attached: bool, last_action: String },
+    /// The relay ended; `hold`: a host tab's link dropped, so the page waits for the panel to dial again.
+    Ended { hold: bool },
+}
+
+pub(super) type Reporter = Arc<dyn Fn(u64, Report) + Send + Sync>;
+
+/// What the table names when it lets an agent in (`Tabs::agent_begin`).
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Start {
+    pub(super) link: u64,
+    pub(super) owner: i64,
+    pub(super) wc: u64,
+    pub(super) tab_id: String,
+    /// The relay's endpoint and token as the tab's bridge answered them (none: refused).
+    #[serde(default)]
+    pub(super) url: String,
+    #[serde(default)]
+    pub(super) token: String,
+    pub(super) page_url: String,
+    pub(super) title: String,
+    pub(super) persistent_profile: bool,
+    /// The tab runs on a paired host: its relay is reached over the link, and this computer's addresses are not its.
+    #[serde(default)]
+    pub(super) remote: bool,
+}
+
+/// What reaches a link, handled in this order.
+enum Item {
+    /// A text frame the relay sent.
+    Frame(String),
+    /// A frame the core prepared from a debugger event of a host tab's page.
+    Post(Value),
+    /// A raw debugger event (a host tab's Target membership change).
+    Event {
+        method: String,
+        params: Value,
+        session: Option<String>,
+    },
+    /// The debugger let go of the page; `ours`: the relay asked for it.
+    Detached { reason: String, ours: bool },
+    /// The page navigated or retitled.
+    Updated,
+    /// A command's answer to word and post.
+    Answer(Value),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Socket {
+    /// Asked of the core or main; what arrives meanwhile waits for it.
+    Opening,
+    Open,
+    Closed,
+}
+
+struct State {
+    socket: Socket,
+    early: Vec<Item>,
+    /// The page's debugger is the agent's: its attachment number.
+    attachment: Option<u64>,
+    binding: Option<String>,
+    /// Sessions this page's own debugger announced (a host tab's attachment), as the core last returned them.
+    sessions: Vec<String>,
+    relay_detaching: bool,
+    disposed: bool,
+    url: String,
+    title: String,
+    latest: String,
+    last_published: Option<tokio::time::Instant>,
+    pending: bool,
+}
+
+struct Link {
+    start: Start,
+    driver: Arc<dyn Driver>,
+    report: Reporter,
+    /// The core's socket number (a tab on this computer).
+    core_socket: Option<u64>,
+    items: mpsc::UnboundedSender<Item>,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct Links {
+    by_link: HashMap<u64, Arc<Link>>,
+    by_wc: HashMap<u64, u64>,
+    by_socket: HashMap<u64, u64>,
+}
+
+static LINKS: LazyLock<Mutex<Links>> = LazyLock::new(Mutex::default);
+
+fn links() -> MutexGuard<'static, Links> {
+    LINKS.lock().expect("Preview agent links")
+}
+
+fn link(link: u64) -> Option<Arc<Link>> {
+    links().by_link.get(&link).cloned()
+}
+
+fn on_page(wc: u64) -> Option<Arc<Link>> {
+    let links = links();
+    links
+        .by_wc
+        .get(&wc)
+        .and_then(|link| links.by_link.get(link))
+        .cloned()
+}
+
+impl Link {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().expect("Preview agent")
+    }
+
+    fn live(&self) -> bool {
+        links().by_link.contains_key(&self.start.link)
+    }
+
+    fn attached(&self) -> bool {
+        let state = self.state();
+        !state.disposed && state.attachment.is_some()
+    }
+
+    /// Hands `item` to the link's task, or holds it until the socket is open.
+    fn queue(&self, item: Item) {
+        let mut state = self.state();
+        match state.socket {
+            Socket::Opening => state.early.push(item),
+            Socket::Open => {
+                drop(state);
+                let _ = self.items.send(item);
+            }
+            Socket::Closed => {}
+        }
+    }
+
+    /// One frame to the relay.
+    fn send(&self, frame: &Value) {
+        if self.state().socket != Socket::Open {
+            return;
+        }
+        let data = frame.to_string();
+        match self.core_socket {
+            Some(socket) => self.driver.core_push(
+                "remotebytes.relaySend",
+                json!({"socket":socket,"data":data}),
+            ),
+            None => self.driver.main_event(
+                "previewAgent.send",
+                json!({"link":self.start.link,"data":data}),
+            ),
+        }
+    }
+
+    async fn rule(&self, op: &str, params: Value) -> Result<Value, WireError> {
+        self.driver
+            .core("preview.agentRelay", json!({"op":op,"params":params}))
+            .await
+    }
+
+    /// The page as the relay sees it.
+    fn facts(&self) -> Value {
+        let state = self.state();
+        let url = if state.url.is_empty() {
+            &self.start.page_url
+        } else {
+            &state.url
+        };
+        let title = if state.title.is_empty() {
+            &self.start.title
+        } else {
+            &state.title
+        };
+        // A Preview page sets no user agent of its own (main's adopted page read "").
+        json!({"id":self.start.wc,"url":url,"title":title,"userAgent":""})
+    }
+
+    async fn wc(&self, method: &str, mut params: Value) -> Result<Value, WireError> {
+        params["wcId"] = json!(self.start.wc);
+        self.driver.call(method, params).await
+    }
+
+    /// What the agent just did: `method` with its params and session ("" = it let go of the debugger, "attach" = it
+    /// took it). Its mouse moves the pointer drawn on the page; a screenshot waits until that pointer is out of the
+    /// picture.
+    async fn activity(self: &Arc<Self>, method: &str, params: &Value, session: Option<&str>) {
+        if method == "Input.dispatchMouseEvent"
+            && session.is_none()
+            && let Some(point) = mouse_point(params)
+        {
+            self.cursor(point);
+        }
+        let hold = (method == "Page.captureScreenshot" || method.is_empty()).then(|| {
+            let driver = Arc::clone(&self.driver);
+            let wc = self.start.wc;
+            async move {
+                let _ = tokio::time::timeout(
+                    CURSOR_HIDE_WAIT,
+                    super::run_tool(driver, wc, "cursor", vec![Value::Null]),
+                )
+                .await;
+            }
+        });
+        let flush_now = {
+            let mut state = self.state();
+            if !method.is_empty() {
+                method.clone_into(&mut state.latest);
+            }
+            if state.pending {
+                None
+            } else {
+                let since = state.last_published.map(|at| at.elapsed());
+                match since {
+                    Some(since) if since < ACTIVITY => {
+                        state.pending = true;
+                        Some(ACTIVITY - since)
+                    }
+                    _ => Some(Duration::ZERO),
+                }
+            }
+        };
+        match flush_now {
+            Some(Duration::ZERO) => self.publish(),
+            Some(wait) => {
+                let this = Arc::clone(self);
+                self.driver.spawn(Box::pin(async move {
+                    tokio::time::sleep(wait).await;
+                    this.publish();
+                }));
+            }
+            None => {}
+        }
+        if let Some(hold) = hold {
+            hold.await;
+        }
+    }
+
+    fn publish(&self) {
+        let last_action = {
+            let mut state = self.state();
+            state.pending = false;
+            state.last_published = Some(tokio::time::Instant::now());
+            state.latest.clone()
+        };
+        if !self.live() {
+            return;
+        }
+        (self.report)(
+            self.start.link,
+            Report::Activity {
+                attached: self.attached(),
+                last_action,
+            },
+        );
+    }
+
+    fn cursor(&self, point: Value) {
+        let driver = Arc::clone(&self.driver);
+        let wc = self.start.wc;
+        self.driver.spawn(Box::pin(async move {
+            super::run_tool(driver, wc, "cursor", vec![point]).await;
+        }));
+    }
+
+    fn unbind(&self) -> Option<Value> {
+        let binding = self.state().binding.take()?;
+        Some(json!({"tab":self.start.wc,"binding":binding}))
+    }
+
+    /// Release the debugger and stop forwarding (taken back, stopped, or the relay went away).
+    async fn dispose(&self) {
+        let attached = {
+            let mut state = self.state();
+            if state.disposed {
+                return;
+            }
+            state.disposed = true;
+            state.attachment.take().is_some()
+        };
+        if let Some(unbind) = self.unbind() {
+            let _ = self.rule("unbind", unbind).await;
+        }
+        if attached {
+            // Already detached by the page going away.
+            let _ = self.wc("wc.cdp.detach", json!({})).await;
+        }
+    }
+
+    /// One item, in its turn.
+    async fn handle(self: &Arc<Self>, item: Item) {
+        match item {
+            Item::Frame(frame) => self.frame(frame).await,
+            Item::Post(frame) => self.send(&frame),
+            Item::Event {
+                method,
+                params,
+                session,
+            } => {
+                let sessions = self.state().sessions.clone();
+                let step = self
+                    .rule(
+                        "event",
+                        json!({"tab":self.start.wc,"method":method,"params":params,"sessionId":session,
+                            "sessions":sessions,"persistentProfile":self.start.persistent_profile}),
+                    )
+                    .await;
+                let Ok(step) = step else {
+                    return;
+                };
+                if let Some(sessions) = step["sessions"].as_array() {
+                    self.state().sessions = sessions
+                        .iter()
+                        .filter_map(|session| session.as_str().map(str::to_owned))
+                        .collect();
+                }
+                if !step["post"].is_null() {
+                    self.send(&step["post"]);
+                }
+            }
+            Item::Detached { reason, ours } => {
+                let ours = {
+                    let mut state = self.state();
+                    let ours = ours || state.relay_detaching;
+                    state.relay_detaching = false;
+                    state.sessions.clear();
+                    ours
+                };
+                if let Some(params) = self.unbind() {
+                    let _ = self.rule("unbind", params).await;
+                }
+                // The relay hears the detach when its next command fails otherwise.
+                if let Ok(step) = self
+                    .rule(
+                        "detached",
+                        json!({"tab":self.start.wc,"reason":reason,"relayInitiated":ours}),
+                    )
+                    .await
+                {
+                    self.send(&step["post"]);
+                }
+                self.activity("", &Value::Null, None).await;
+            }
+            Item::Updated => {
+                if let Ok(frame) = self.rule("tabUpdated", self.facts()).await {
+                    self.send(&frame);
+                }
+            }
+            Item::Answer(answer) => {
+                // The relay's own deadline answers the command otherwise.
+                if let Ok(frame) = self.rule("answer", answer).await {
+                    self.send(&frame);
+                }
+            }
+        }
+    }
+
+    /// One relay → extension frame; `pong` and anything unknown are no RPC.
+    async fn frame(self: &Arc<Self>, frame: String) {
+        let (sessions, binding, disposed) = {
+            let state = self.state();
+            (
+                state.sessions.clone(),
+                state.binding.clone(),
+                state.disposed,
+            )
+        };
+        let step = self
+            .rule(
+                "rpc",
+                json!({"frame":frame,"tab":self.start.wc,"sessions":sessions,"binding":binding,
+                    "blockLoopback":self.start.remote,"persistentProfile":self.start.persistent_profile,
+                    "disposed":disposed}),
+            )
+            .await;
+        let Ok(step) = step else {
+            return;
+        };
+        if step.is_null() {
+            return;
+        }
+        if let Some(post) = step.get("post") {
+            self.send(post);
+            return;
+        }
+        let id = step["id"].clone();
+        let this = Arc::clone(self);
+        self.driver.spawn(Box::pin(async move {
+            let answer = match this.run(&step).await {
+                Ok(result) => json!({"id":id,"result":result}),
+                Err(error) => json!({"id":id,"error":error}),
+            };
+            let items = this.items.clone();
+            let _ = items.send(Item::Answer(answer));
+        }));
+    }
+
+    /// One step the core made of a relay command, on the page's debugger.
+    async fn run(self: &Arc<Self>, step: &Value) -> Result<Value, String> {
+        let failed = |error: WireError| error.message;
+        match step["run"].as_str() {
+            Some("attach") => {
+                if self.facts()["url"].as_str().is_none_or(str::is_empty) {
+                    // A never-loaded page has no renderer: page-domain commands would wait forever without one.
+                    let _ = self
+                        .wc(
+                            "wc.op",
+                            json!({"op":"loadURL","args":{"url":"about:blank"}}),
+                        )
+                        .await;
+                }
+                if self.state().disposed {
+                    return Err("The preview stopped sharing this page".into());
+                }
+                if self.state().attachment.is_none() {
+                    let attachment = NEXT_ATTACHMENT.fetch_add(1, Ordering::Relaxed);
+                    let mut attach = json!({"previewRelay":attachment});
+                    if let Some(socket) = self.core_socket {
+                        let binding = uuid();
+                        self.rule(
+                            "bind",
+                            json!({"tab":self.start.wc,"socket":socket,"binding":binding,
+                                "persistentProfile":self.start.persistent_profile}),
+                        )
+                        .await
+                        .map_err(failed)?;
+                        self.state().binding = Some(binding.clone());
+                        attach["localRelay"] = json!(binding);
+                    }
+                    // Taken while the binding was made: it is the first holder's.
+                    if let Err(error) = self.wc("wc.cdp.attach", attach).await {
+                        if let Some(unbind) = self.unbind() {
+                            let _ = self.rule("unbind", unbind).await;
+                        }
+                        return Err(failed(error));
+                    }
+                    self.state().attachment = Some(attachment);
+                }
+                self.activity("attach", &Value::Null, None).await;
+                Ok(json!({}))
+            }
+            Some("detach") => {
+                let attached = {
+                    let mut state = self.state();
+                    let attached = state.attachment.take().is_some();
+                    state.relay_detaching |= attached;
+                    attached
+                };
+                if attached {
+                    let _ = self.wc("wc.cdp.detach", json!({})).await;
+                    // Electron's detach is heard as the debugger's own `detach` event.
+                    let _ = self.items.send(Item::Detached {
+                        reason: "target closed".into(),
+                        ours: true,
+                    });
+                }
+                Ok(json!({}))
+            }
+            Some("send") => {
+                let method = step["method"].as_str().unwrap_or_default();
+                let params = step.get("params").cloned().unwrap_or(Value::Null);
+                let session = step["sessionId"].as_str();
+                if step["history"] == true {
+                    let history = self
+                        .debugger("Page.getNavigationHistory", None, session)
+                        .await?;
+                    let refused = self
+                        .rule(
+                            "history",
+                            json!({"history":history,"params":params,"blockLoopback":self.start.remote}),
+                        )
+                        .await
+                        .map_err(failed)?;
+                    if let Some(refused) = refused.as_str() {
+                        return Err(refused.to_owned());
+                    }
+                }
+                // Awaited: a screenshot waits until the agent's pointer drawn on the page is out of the picture.
+                self.activity(method, &params, session).await;
+                let params = (!params.is_null()).then_some(params);
+                self.debugger(method, params, session).await
+            }
+            _ => Err("Unknown relay step".into()),
+        }
+    }
+
+    async fn debugger(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        session: Option<&str>,
+    ) -> Result<Value, String> {
+        if self.state().attachment.is_none() {
+            return Err("Debugger is not attached to the target.".into());
+        }
+        let mut call = json!({"method":method,"debugger":true});
+        if let Some(params) = params {
+            call["params"] = params;
+        }
+        if let Some(session) = session {
+            call["sessionId"] = json!(session);
+        }
+        let answer = self
+            .wc("wc.cdp.send", call)
+            .await
+            .map_err(|error| error.message)?;
+        Ok(answer.get("result").cloned().unwrap_or(answer))
+    }
+}
+
+fn mouse_point(params: &Value) -> Option<Value> {
+    let x = params["x"].as_f64().filter(|x| x.is_finite())?;
+    let y = params["y"].as_f64().filter(|y| y.is_finite())?;
+    Some(json!({"x":x,"y":y}))
+}
+
+/// A random RFC 4122 version 4 id, for the attachment's binding and the extension's instance.
+fn uuid() -> String {
+    let mut bytes = [0u8; 16];
+    let _ = getrandom::fill(&mut bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+/// Dials the relay for `start` and says hello. An error leaves nothing behind.
+pub(super) async fn start(
+    driver: Arc<dyn Driver>,
+    start: Start,
+    report: Reporter,
+) -> Result<(), WireError> {
+    let endpoint = driver
+        .core(
+            "preview.agentRelay",
+            json!({"op":"endpoint","params":{"url":start.url,"token":start.token}}),
+        )
+        .await
+        .ok()
+        .and_then(|target| target.as_str().map(str::to_owned));
+    let Some(target) = endpoint else {
+        return Err(WireError::new("invalid", "Invalid browser relay endpoint"));
+    };
+    let (items, mut receive) = mpsc::unbounded_channel();
+    let core_socket = (!start.remote).then(|| NEXT_SOCKET.fetch_add(1, Ordering::Relaxed));
+    let id = start.link;
+    let wc = start.wc;
+    let link = Arc::new(Link {
+        start,
+        driver: Arc::clone(&driver),
+        report,
+        core_socket,
+        items,
+        state: Mutex::new(State {
+            socket: Socket::Opening,
+            early: Vec::new(),
+            attachment: None,
+            binding: None,
+            sessions: Vec::new(),
+            relay_detaching: false,
+            disposed: false,
+            url: String::new(),
+            title: String::new(),
+            latest: String::new(),
+            last_published: None,
+            pending: false,
+        }),
+    });
+    {
+        let mut links = links();
+        links.by_link.insert(id, Arc::clone(&link));
+        links.by_wc.insert(wc, id);
+        if let Some(socket) = core_socket {
+            links.by_socket.insert(socket, id);
+        }
+    }
+    let worker = Arc::clone(&link);
+    driver.spawn(Box::pin(async move {
+        while let Some(item) = receive.recv().await {
+            if !worker.live() {
+                break;
+            }
+            worker.handle(item).await;
+        }
+    }));
+    // A host tab's agent runs there: its relay listens on the host's loopback, so its frames cross the link, and the
+    // page the agent drives is still this one. The target above is the host's, not dialled here.
+    let opened = match core_socket {
+        Some(socket) => driver
+            .core(
+                "remotebytes.relayOpen",
+                json!({"socket":socket,"target":target}),
+            )
+            .await
+            .map_err(|_| WireError::new("relay_unavailable", "The browser relay did not answer")),
+        None => {
+            driver
+                .main(
+                    "previewAgent.link",
+                    json!({"link":id,"owner":link.start.owner,"tabId":link.start.tab_id}),
+                )
+                .await
+        }
+    };
+    if let Err(error) = opened {
+        end(id).await;
+        return Err(error);
+    }
+    // Taken back while the relay was being reached: the socket it opened ends here.
+    if !link.live() {
+        close_socket(&link);
+        return Ok(());
+    }
+    let early = {
+        let mut state = link.state();
+        state.socket = Socket::Open;
+        std::mem::take(&mut state.early)
+    };
+    let hello = link
+        .rule(
+            "hello",
+            json!({"instanceId":format!("momo-preview-{}", uuid()),"page":link.facts(),"attached":link.attached()}),
+        )
+        .await;
+    if let Ok(hello) = hello {
+        link.send(&hello);
+    }
+    for item in early {
+        let _ = link.items.send(item);
+    }
+    Ok(())
+}
+
+fn close_socket(link: &Link) {
+    let was = std::mem::replace(&mut link.state().socket, Socket::Closed);
+    if was == Socket::Closed {
+        return;
+    }
+    match link.core_socket {
+        Some(socket) => link
+            .driver
+            .core_push("remotebytes.relayClose", json!({"socket":socket})),
+        None => link
+            .driver
+            .main_event("previewAgent.close", json!({"link":link.start.link})),
+    }
+}
+
+/// The link ends: the debugger is let go, the socket closed. Nothing is reported.
+pub(super) async fn end(id: u64) {
+    let Some(link) = ({
+        let mut links = links();
+        let link = links.by_link.remove(&id);
+        if let Some(link) = &link {
+            if links.by_wc.get(&link.start.wc) == Some(&id) {
+                links.by_wc.remove(&link.start.wc);
+            }
+            if let Some(socket) = link.core_socket {
+                links.by_socket.remove(&socket);
+            }
+        }
+        link
+    }) else {
+        return;
+    };
+    close_socket(&link);
+    link.dispose().await;
+}
+
+/// The table took the page back: the link ends.
+pub(super) fn stop(driver: &Arc<dyn Driver>, id: u64) {
+    driver.spawn(Box::pin(end(id)));
+}
+
+/// The relay's socket ended; `lost`: the paired link dropped under it (the relay there may still run).
+fn socket_ended(link: &Arc<Link>, lost: bool) {
+    let id = link.start.link;
+    let hold = lost && link.start.remote;
+    link.state().socket = Socket::Closed;
+    let report = Arc::clone(&link.report);
+    link.driver.spawn(Box::pin(async move {
+        end(id).await;
+        report(id, Report::Ended { hold });
+    }));
+}
+
+/// `remotebytes.relay {socket, kind, data?}` of the shell's connection.
+pub(super) fn core_socket_event(data: &Value) {
+    let Some(socket) = data["socket"].as_u64() else {
+        return;
+    };
+    let found = {
+        let links = links();
+        links
+            .by_socket
+            .get(&socket)
+            .and_then(|id| links.by_link.get(id))
+            .cloned()
+    };
+    let Some(link) = found else {
+        return;
+    };
+    match data["kind"].as_str() {
+        Some("message") => {
+            if let Some(frame) = data["data"].as_str() {
+                link.queue(Item::Frame(frame.to_owned()));
+            }
+        }
+        Some("close") => socket_ended(&link, false),
+        _ => {}
+    }
+}
+
+/// Main's word on a host tab's relay socket (`previewTabs.agentLink {link, kind, data?, lost?}`).
+pub(super) fn link_event(params: &Value) {
+    let Some(link) = params["link"].as_u64().and_then(link) else {
+        return;
+    };
+    if link.core_socket.is_some() {
+        return;
+    }
+    match params["kind"].as_str() {
+        Some("message") => {
+            if let Some(frame) = params["data"].as_str() {
+                link.queue(Item::Frame(frame.to_owned()));
+            }
+        }
+        Some("close") => socket_ended(&link, params["lost"] == true),
+        _ => {}
+    }
+}
+
+/// Whether the shell's agent holds `wc`, so its debugger's events are the agent's.
+pub(super) fn holds(wc: u64) -> bool {
+    links().by_wc.contains_key(&wc)
+}
+
+/// A debugger event of a page the agent holds (`wc.cdp.message`): a frame the core prepared or a Target change, of
+/// the attachment it belongs to. A local attachment's events go straight to the core and never come here.
+pub(super) fn cdp_message(data: &Value) {
+    let Some(link) = data["wcId"].as_u64().and_then(on_page) else {
+        return;
+    };
+    let current = link.state().attachment;
+    if current.is_none() || data["attachment"].as_u64() != current {
+        return;
+    }
+    if let Some(frame) = data.get("relayFrame") {
+        if !frame.is_null() {
+            link.queue(Item::Post(frame.clone()));
+        }
+        return;
+    }
+    link.queue(Item::Event {
+        method: data["method"].as_str().unwrap_or_default().to_owned(),
+        params: data["params"].clone(),
+        session: data["sessionId"].as_str().map(str::to_owned),
+    });
+}
+
+/// The page went away or DevTools took it (`wc.cdp.detached`).
+pub(super) fn cdp_detached(data: &Value) {
+    let Some(link) = data["wcId"].as_u64().and_then(on_page) else {
+        return;
+    };
+    {
+        let mut state = link.state();
+        let Some(current) = state.attachment else {
+            return;
+        };
+        if data["attachment"]
+            .as_u64()
+            .is_some_and(|attachment| attachment != current)
+        {
+            return;
+        }
+        state.attachment = None;
+    }
+    link.queue(Item::Detached {
+        reason: data["reason"]
+            .as_str()
+            .unwrap_or("target closed")
+            .to_owned(),
+        ours: false,
+    });
+}
+
+/// The page's address and title as the table last saw them; `updated`: it navigated or retitled.
+pub(super) fn page(wc: u64, url: &str, title: &str, updated: bool) {
+    let Some(link) = on_page(wc) else {
+        return;
+    };
+    {
+        let mut state = link.state();
+        url.clone_into(&mut state.url);
+        title.clone_into(&mut state.title);
+    }
+    if updated {
+        link.queue(Item::Updated);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::driver::{App, Job, Reply};
+    use super::*;
+    use std::future::Future;
+    use std::pin::Pin;
+
+    /// The core's rules answered from a script, the page's debugger recorded.
+    #[derive(Default)]
+    struct Fake {
+        calls: Mutex<Vec<(String, Value)>>,
+        pushes: Mutex<Vec<(String, Value)>>,
+        events: Mutex<Vec<(String, Value)>>,
+        rules: Mutex<Vec<(String, Value)>>,
+        main: Mutex<Vec<(String, Value)>>,
+    }
+
+    impl Fake {
+        fn sent(&self) -> Vec<Value> {
+            let pushes = self.pushes.lock().unwrap();
+            let events = self.events.lock().unwrap();
+            pushes
+                .iter()
+                .filter(|(name, _)| name == "remotebytes.relaySend")
+                .chain(
+                    events
+                        .iter()
+                        .filter(|(name, _)| name == "previewAgent.send"),
+                )
+                .map(|(_, params)| serde_json::from_str(params["data"].as_str().unwrap()).unwrap())
+                .collect()
+        }
+        fn rules(&self, op: &str) -> Vec<Value> {
+            let rules = self.rules.lock().unwrap();
+            rules
+                .iter()
+                .filter(|(name, _)| name == op)
+                .map(|(_, params)| params.clone())
+                .collect()
+        }
+    }
+
+    impl Driver for Fake {
+        fn call(&self, method: &str, params: Value) -> Reply {
+            self.calls.lock().unwrap().push((method.to_owned(), params));
+            Box::pin(async { Ok(json!({"result":{"ok":true}})) })
+        }
+        fn ids(&self) -> (u64, u64) {
+            (1, 2)
+        }
+        fn after(&self, _delay: Duration, _job: Job) {}
+        fn spawn(&self, work: Pin<Box<dyn Future<Output = ()> + Send>>) {
+            tokio::spawn(work);
+        }
+        fn push(&self, _owner: i64, _state: Value) {}
+        fn main(&self, method: &str, params: Value) -> Reply {
+            self.main.lock().unwrap().push((method.to_owned(), params));
+            Box::pin(async { Ok(Value::Null) })
+        }
+        fn main_event(&self, name: &str, data: Value) {
+            self.events.lock().unwrap().push((name.to_owned(), data));
+        }
+        fn core(&self, method: &'static str, params: Value) -> Reply {
+            if method == "remotebytes.relayOpen" {
+                return Box::pin(async { Ok(Value::Null) });
+            }
+            let op = params["op"].as_str().unwrap().to_owned();
+            let params = params["params"].clone();
+            self.rules
+                .lock()
+                .unwrap()
+                .push((op.clone(), params.clone()));
+            let answer = match op.as_str() {
+                "endpoint" => json!("ws://127.0.0.1:9/ext?token=t"),
+                "hello" => json!({"t":"hello","tabs":[params["page"]]}),
+                "rpc" => {
+                    let frame: Value =
+                        serde_json::from_str(params["frame"].as_str().unwrap()).unwrap();
+                    match frame["op"].as_str() {
+                        Some("attach") => json!({"id":frame["id"],"run":"attach"}),
+                        Some("send") => {
+                            json!({"id":frame["id"],"run":"send","method":frame["method"],"params":frame["params"]})
+                        }
+                        _ => json!({"post":{"t":"pong"}}),
+                    }
+                }
+                "answer" => json!({"t":"rpcResult","id":params["id"],"result":params["result"]}),
+                "detached" => json!({"t":"detached","reason":params["reason"]}),
+                "event" => {
+                    json!({"sessions":["S1"],"post":{"t":"cdpEvent","method":params["method"]}})
+                }
+                _ => Value::Null,
+            };
+            Box::pin(async move { Ok(answer) })
+        }
+        fn core_push(&self, method: &'static str, params: Value) {
+            self.pushes
+                .lock()
+                .unwrap()
+                .push((method.to_owned(), params));
+        }
+        fn now(&self) -> f64 {
+            0.0
+        }
+        fn app(&self, _renderer: u64) -> Option<App> {
+            None
+        }
+        fn current(&self, _app: &App) -> bool {
+            true
+        }
+        fn host_scale(&self) -> Reply {
+            Box::pin(async { Ok(json!(1.0)) })
+        }
+    }
+
+    fn begin(link: u64, wc: u64, remote: bool) -> Start {
+        Start {
+            link,
+            owner: 5,
+            wc,
+            tab_id: "tab".into(),
+            url: "http://127.0.0.1:9".into(),
+            token: "t".into(),
+            page_url: "https://example.com/".into(),
+            title: "Example".into(),
+            persistent_profile: false,
+            remote,
+        }
+    }
+
+    async fn settle() {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    type Reports = Arc<Mutex<Vec<(u64, Report)>>>;
+
+    fn reporter() -> (Reporter, Reports) {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&heard);
+        (
+            Arc::new(move |link, report| into.lock().unwrap().push((link, report))),
+            heard,
+        )
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_local_page_says_hello_on_the_cores_socket_and_binds_its_debugger_to_it() {
+        let fake = Arc::new(Fake::default());
+        let (report, heard) = reporter();
+        start(
+            Arc::clone(&fake) as Arc<dyn Driver>,
+            begin(901, 7001, false),
+            report,
+        )
+        .await
+        .unwrap();
+        let sent = fake.sent();
+        assert_eq!(sent[0]["t"], "hello");
+        assert_eq!(sent[0]["tabs"][0]["url"], "https://example.com/");
+        let socket = fake.pushes.lock().unwrap()[0].1["socket"].as_u64().unwrap();
+        assert!(socket >= FIRST_SOCKET);
+
+        core_socket_event(
+            &json!({"socket":socket,"kind":"message","data":r#"{"t":"rpc","id":3,"op":"attach"}"#}),
+        );
+        settle().await;
+        let bind = &fake.rules("bind")[0];
+        assert_eq!(bind["socket"], socket);
+        assert_eq!(bind["tab"], 7001);
+        let attach = fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(name, _)| name == "wc.cdp.attach")
+            .cloned()
+            .unwrap()
+            .1;
+        assert_eq!(attach["localRelay"], bind["binding"]);
+        assert_eq!(attach["wcId"], 7001);
+        assert_eq!(fake.sent().last().unwrap()["t"], "rpcResult");
+        tokio::time::sleep(ACTIVITY * 2).await;
+        assert!(heard.lock().unwrap().iter().any(|(link, report)| {
+            *link == 901
+                && *report
+                    == Report::Activity {
+                        attached: true,
+                        last_action: "attach".into(),
+                    }
+        }));
+
+        // The relay ends the socket: the debugger is let go and the table hears the end.
+        core_socket_event(&json!({"socket":socket,"kind":"close"}));
+        settle().await;
+        assert_eq!(fake.rules("unbind").len(), 1);
+        assert!(
+            fake.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(name, _)| name == "wc.cdp.detach")
+        );
+        assert!(
+            heard
+                .lock()
+                .unwrap()
+                .contains(&(901, Report::Ended { hold: false }))
+        );
+        assert!(!holds(7001));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_host_tabs_relay_crosses_mains_link_and_a_dropped_link_holds_the_page() {
+        let fake = Arc::new(Fake::default());
+        let (report, heard) = reporter();
+        start(
+            Arc::clone(&fake) as Arc<dyn Driver>,
+            begin(902, 7002, true),
+            report,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fake.main.lock().unwrap()[0],
+            (
+                "previewAgent.link".to_owned(),
+                json!({"link":902,"owner":5,"tabId":"tab"})
+            )
+        );
+        assert!(fake.pushes.lock().unwrap().is_empty());
+        assert_eq!(fake.sent()[0]["t"], "hello");
+
+        link_event(
+            &json!({"link":902,"kind":"message","data":r#"{"t":"rpc","id":1,"op":"attach"}"#}),
+        );
+        settle().await;
+        // No core socket: nothing is bound, the attachment is tagged for the prepared frames.
+        assert!(fake.rules("bind").is_empty());
+        let attachment = fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(name, _)| name == "wc.cdp.attach")
+            .unwrap()
+            .1["previewRelay"]
+            .as_u64()
+            .unwrap();
+        // A Target change keeps the checkpoint here; another attachment's event is not this one's.
+        cdp_message(
+            &json!({"wcId":7002,"attachment":attachment,"method":"Target.attachedToTarget","params":{}}),
+        );
+        cdp_message(&json!({"wcId":7002,"attachment":attachment + 99,"relayFrame":{"t":"late"}}));
+        cdp_message(&json!({"wcId":7002,"attachment":attachment,"relayFrame":{"t":"cdpEvent"}}));
+        settle().await;
+        let sent = fake.sent();
+        assert_eq!(sent[sent.len() - 2]["method"], "Target.attachedToTarget");
+        assert_eq!(sent[sent.len() - 1], json!({"t":"cdpEvent"}));
+        assert!(sent.iter().all(|frame| frame["t"] != "late"));
+
+        link_event(&json!({"link":902,"kind":"close","lost":true}));
+        settle().await;
+        assert!(
+            heard
+                .lock()
+                .unwrap()
+                .contains(&(902, Report::Ended { hold: true }))
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refused_endpoint_or_relay_leaves_nothing_behind() {
+        struct Refusing(Fake);
+        impl Driver for Refusing {
+            fn call(&self, method: &str, params: Value) -> Reply {
+                self.0.call(method, params)
+            }
+            fn ids(&self) -> (u64, u64) {
+                (1, 2)
+            }
+            fn after(&self, _delay: Duration, _job: Job) {}
+            fn spawn(&self, work: Pin<Box<dyn Future<Output = ()> + Send>>) {
+                tokio::spawn(work);
+            }
+            fn push(&self, _owner: i64, _state: Value) {}
+            fn main(&self, _method: &str, _params: Value) -> Reply {
+                Box::pin(async { Err(WireError::new("unavailable", "no link")) })
+            }
+            fn main_event(&self, name: &str, data: Value) {
+                self.0.main_event(name, data);
+            }
+            fn core(&self, method: &'static str, params: Value) -> Reply {
+                if params["op"] == "endpoint" && params["params"]["token"] == "bad" {
+                    return Box::pin(async { Ok(Value::Null) });
+                }
+                self.0.core(method, params)
+            }
+            fn core_push(&self, method: &'static str, params: Value) {
+                self.0.core_push(method, params);
+            }
+            fn now(&self) -> f64 {
+                0.0
+            }
+            fn app(&self, _renderer: u64) -> Option<App> {
+                None
+            }
+            fn current(&self, _app: &App) -> bool {
+                true
+            }
+            fn host_scale(&self) -> Reply {
+                Box::pin(async { Ok(json!(1.0)) })
+            }
+        }
+        let fake = Arc::new(Refusing(Fake::default()));
+        let (report, _) = reporter();
+        let mut bad = begin(903, 7003, false);
+        bad.token = "bad".into();
+        let error = start(
+            Arc::clone(&fake) as Arc<dyn Driver>,
+            bad,
+            Arc::clone(&report),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.message, "Invalid browser relay endpoint");
+        let error = start(
+            Arc::clone(&fake) as Arc<dyn Driver>,
+            begin(904, 7004, true),
+            report,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "unavailable");
+        assert!(!holds(7003) && !holds(7004));
+        assert!(link(904).is_none());
+        // The link that never opened is told to close all the same: main may have dialled it.
+        assert_eq!(fake.0.events.lock().unwrap()[0].0, "previewAgent.close");
+    }
+}
