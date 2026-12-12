@@ -89,7 +89,8 @@ pub const WORKSPACE_LIMITS: [(&str, bool); 3] = [
 ];
 
 /// Maps a Momo [`ApprovalMode`] onto `codex exec` flags, or `None` for
-/// [`ApprovalMode::Ask`]: `exec` records `approval_policy = never` whatever it is told, so Ask
+/// [`ApprovalMode::Ask`]: noninteractive exec cannot handle approval prompts. Codex
+/// 0.177.3 defaults to on-request and rejects them, so set never explicitly. Ask
 /// runs on `codex app-server` ([`codex_thread_policy`]).
 ///
 /// - AutoApprove: `--sandbox workspace-write` with [`WORKSPACE_LIMITS`]: commands and edits run
@@ -105,6 +106,8 @@ pub const fn codex_exec_policy_args(mode: ApprovalMode) -> Option<CodexExecPolic
                 "--sandbox",
                 "workspace-write",
                 "-c",
+                r#"approval_policy="never""#,
+                "-c",
                 "sandbox_workspace_write.exclude_tmpdir_env_var=true",
                 "-c",
                 "sandbox_workspace_write.exclude_slash_tmp=true",
@@ -114,7 +117,7 @@ pub const fn codex_exec_policy_args(mode: ApprovalMode) -> Option<CodexExecPolic
             child: &[],
         }),
         ApprovalMode::ReadOnly => Some(CodexExecPolicy {
-            parent: &["--sandbox", "read-only"],
+            parent: &["--sandbox", "read-only", "-c", r#"approval_policy="never""#],
             child: &[],
         }),
         ApprovalMode::FullAccess => Some(CodexExecPolicy {
@@ -1929,6 +1932,15 @@ impl CodexSessionRuntime {
         // Take the lease BEFORE `on_app_server_exit` clears the slot so we can explicitly drain
         // the server (when requested) and wait for its shutdown if this was the last lease.
         let lease = self.app_server_lease.relock().take();
+        // A saved thread can be resumed immediately by a new adapter. Codex
+        // 0.177.3 keeps its exclusive writer even after thread/unsubscribe.
+        // Retire this session's server, preserving any other active leases.
+        let exclusive = self.cli_version.as_deref().is_some_and(|version| {
+            momo_base::tailscale::compare_versions(version, "0.177.0")
+                .is_some_and(|order| order.is_ge())
+        });
+        let drain_server = drain_server
+            || (exclusive && self.thread_id().is_some() && self.current_resume_handle().is_some());
         self.forget_app_server_pid();
         let my_gen = self.app_server_gen.load(Ordering::SeqCst);
         let aborted_turns = if abort_as_interrupted {
@@ -1987,12 +1999,33 @@ impl CodexSessionRuntime {
         lease.request(frame).await
     }
 
+    async fn windows_sandbox_readiness(&self) -> Option<String> {
+        let lease = self.current_lease()?;
+        let answer = lease
+            .request(json!({
+                "jsonrpc": "2.0",
+                "id": lease.next_id(),
+                "method": "windowsSandbox/readiness",
+            }))
+            .await
+            .ok()?;
+        answer["status"].as_str().map(str::to_owned)
+    }
+
     async fn configure_thread(
         &self,
         frame: &mut Value,
         lease: &CodexServerLease,
     ) -> Result<String, AgentError> {
-        if self.use_unelevated_sandbox(self.current_approval_mode()) {
+        // Ask opens its real thread directly, without AutoApprove's exec preflight.
+        // A new CODEX_HOME may not have a Windows sandbox yet. Configure only this
+        // thread, leaving an existing installation and the user's config intact.
+        let mode = self.current_approval_mode();
+        if self.use_unelevated_sandbox(mode)
+            || (mode == ApprovalMode::Ask
+                && self.is_windows
+                && self.windows_sandbox_readiness().await.as_deref() == Some("notConfigured"))
+        {
             set_unelevated_sandbox(frame);
         }
         let fingerprint = inject_momo_mcp_thread_config(frame, &self.spec);
@@ -2005,11 +2038,36 @@ impl CodexSessionRuntime {
         Ok(fingerprint)
     }
 
+    /// Check every thread that can run a turn, including replacements for changed instructions.
+    /// Ask can still use a read-only sandbox with its verified human reviewer. A narrower
+    /// sandbox is a diagnostic there, not a failed turn or a reason to relax approvals.
+    fn verify_live_thread(
+        &self,
+        result: &Value,
+        policy: CodexThreadPolicy,
+    ) -> Result<String, AgentError> {
+        let (id, fit) = verify_thread_policy(result, policy)?;
+        if let SandboxFit::Narrower(reported) = fit {
+            let version = self.cli_version.as_deref().unwrap_or("(version unknown)");
+            if policy != codex_thread_policy(ApprovalMode::Ask) {
+                return Err(AgentError::Provider {
+                    status: None,
+                    message: format!(
+                        "Codex CLI {version} runs this tab's sandbox narrower than its mode on this computer; Momo will not run it with a different sandbox."
+                    ),
+                    retryable: false,
+                });
+            }
+            eprintln!(
+                "[codex] CLI {version} opened an Ask thread with a narrower sandbox: {reported}"
+            );
+        }
+        Ok(id)
+    }
+
     /// Opens (`thread/start`) or resumes (`thread/resume`) this session's thread on the leased
     /// shared `codex app-server` under the session's policy, checked against the server's reply.
-    async fn open_app_server_thread(
-        &self,
-    ) -> Result<(Option<ResumeHandle>, SandboxFit), AgentError> {
+    async fn open_app_server_thread(&self) -> Result<Option<ResumeHandle>, AgentError> {
         let lease = self.current_lease().ok_or(AgentError::SessionNotReady {
             state: SessionLifecycleState::Stopped,
         })?;
@@ -2040,7 +2098,7 @@ impl CodexSessionRuntime {
         };
         let user_mcp = self.configure_thread(&mut frame, &lease).await?;
         let result = lease.request(frame).await?;
-        let (thread_id, fit) = verify_thread_policy(&result, policy)?;
+        let thread_id = self.verify_live_thread(&result, policy)?;
         if let Some(handle) = existing_resume.as_ref()
             && handle.native_id != thread_id
         {
@@ -2063,7 +2121,7 @@ impl CodexSessionRuntime {
         if let Some(handle) = &handle {
             self.set_resume_handle(handle.clone())?;
         }
-        Ok((handle, fit))
+        Ok(handle)
     }
 
     /// A turn's developer instructions (a worker's contract, a bot's section) on the `app-server` thread, which takes
@@ -2094,7 +2152,7 @@ impl CodexSessionRuntime {
         let mut frame = app_server_thread_start_frame(lease.next_id(), &thread);
         let user_mcp = self.configure_thread(&mut frame, &lease).await?;
         let result = lease.request(frame).await?;
-        let (thread_id, _) = verify_thread_policy(&result, policy)?;
+        let thread_id = self.verify_live_thread(&result, policy)?;
         *self.thread_user_mcp.relock() = Some(user_mcp);
         let prev_thread = self.thread_id();
         if let Some(old) = prev_thread.as_deref()
@@ -2173,15 +2231,7 @@ impl CodexSessionRuntime {
         let SandboxFit::Narrower(reported) = probe(false).await? else {
             return Ok(false);
         };
-        let readiness = self
-            .app_server_request(json!({
-                "jsonrpc": "2.0",
-                "id": self.next_id(),
-                "method": "windowsSandbox/readiness",
-            }))
-            .await
-            .ok()
-            .and_then(|answer| answer["status"].as_str().map(str::to_owned));
+        let readiness = self.windows_sandbox_readiness().await;
         let retry = self.is_windows && readiness.as_deref() == Some("notConfigured");
         if retry && probe(true).await? == SandboxFit::Exact {
             return Ok(true);
@@ -2735,46 +2785,8 @@ impl AgentAdapter for CodexCliAdapter {
             let mut handle = runtime.spec.resume.clone();
             if mode == CodexTransportMode::AppServer {
                 pid = acquire_and_attach_app_server(&runtime, &shared_pool).await?;
-                let opened = match runtime.open_app_server_thread().await {
-                    Ok((opened, SandboxFit::Narrower(_)))
-                        if runtime.spec.approval_mode != ApprovalMode::Ask =>
-                    {
-                        let _ = opened;
-                        Err(AgentError::Provider {
-                            status: None,
-                            message: format!(
-                                "Codex CLI {} runs this tab's sandbox narrower than its mode on this computer; Momo will not run it with a different sandbox.",
-                                runtime
-                                    .cli_version
-                                    .as_deref()
-                                    .unwrap_or("(version unknown)")
-                            ),
-                            retryable: false,
-                        })
-                    }
-                    other => other,
-                };
-                match opened {
-                    Ok((opened, fit)) => {
-                        handle = opened;
-                        // Ask on a narrower sandbox still asks before every action, and an
-                        // approved one runs (measured on Windows): it keeps running, and says so.
-                        if let SandboxFit::Narrower(reported) = fit {
-                            let _ = tx
-                                .send((
-                                    None,
-                                    AgentEvent::Error {
-                                        code: "codex_sandbox_narrowed".to_owned(),
-                                        message: format!(
-                                            "Codex CLI {} runs this tab's sandbox as {reported} instead of workspace-write on this computer; every action still waits for your approval.",
-                                            runtime.cli_version.as_deref().unwrap_or("(version unknown)")
-                                        ),
-                                        retryable: false,
-                                    },
-                                ))
-                                .await;
-                        }
-                    }
+                match runtime.open_app_server_thread().await {
+                    Ok(opened) => handle = opened,
                     Err(error) => {
                         runtime.detach_app_server_and_wait(false, false).await;
                         return Err(error);
@@ -2827,29 +2839,9 @@ impl AgentAdapter for CodexCliAdapter {
             {
                 runtime.detach_app_server_and_wait(mcp_changed, false).await;
                 acquire_and_attach_app_server(&runtime, &shared_pool).await?;
-                let opened = runtime.open_app_server_thread().await;
-                match opened {
-                    Ok((_, SandboxFit::Narrower(_)))
-                        if runtime.current_approval_mode() != ApprovalMode::Ask =>
-                    {
-                        runtime.detach_app_server_and_wait(false, false).await;
-                        return Err(AgentError::Provider {
-                            status: None,
-                            message: format!(
-                                "Codex CLI {} runs this tab's sandbox narrower than its mode on this computer; Momo will not run it with a different sandbox.",
-                                runtime
-                                    .cli_version
-                                    .as_deref()
-                                    .unwrap_or("(version unknown)")
-                            ),
-                            retryable: false,
-                        });
-                    }
-                    Err(err) => {
-                        runtime.detach_app_server_and_wait(false, false).await;
-                        return Err(err);
-                    }
-                    Ok(_) => {}
+                if let Err(err) = runtime.open_app_server_thread().await {
+                    runtime.detach_app_server_and_wait(false, false).await;
+                    return Err(err);
                 }
             }
             // A thread of `app-server` takes its instructions when it is opened, none per turn: a new thread is opened
@@ -3299,28 +3291,11 @@ impl AgentAdapter for CodexCliAdapter {
                     }
                     runtime.set_policy_state(mode, next_transport, effective_allow);
                     if next_transport == CodexTransportMode::AppServer {
-                        let open_err = match acquire_and_attach_app_server(&runtime, &shared_pool)
-                            .await
-                        {
-                            Err(err) => Some(err),
-                            Ok(_) => match runtime.open_app_server_thread().await {
-                                Ok((_, SandboxFit::Narrower(_))) if mode != ApprovalMode::Ask => {
-                                    Some(AgentError::Provider {
-                                        status: None,
-                                        message: format!(
-                                            "Codex CLI {} runs this tab's sandbox narrower than its mode on this computer; Momo will not run it with a different sandbox.",
-                                            runtime
-                                                .cli_version
-                                                .as_deref()
-                                                .unwrap_or("(version unknown)")
-                                        ),
-                                        retryable: false,
-                                    })
-                                }
+                        let open_err =
+                            match acquire_and_attach_app_server(&runtime, &shared_pool).await {
                                 Err(err) => Some(err),
-                                Ok(_) => None,
-                            },
-                        };
+                                Ok(_) => runtime.open_app_server_thread().await.err(),
+                            };
                         if let Some(err) = open_err {
                             runtime.detach_app_server_and_wait(false, false).await;
                             runtime.set_policy_state(prev_mode, prev_transport, prev_allow);
@@ -3444,13 +3419,15 @@ mod tests {
             build_codex_exec_command("codex".into(), &spec, &turn, None, false, None).unwrap();
         let _dir = exec_images(&mut cmd, &turn.prompt, &turn.attachments).unwrap();
         let args: Vec<_> = cmd.args.iter().map(String::as_str).collect();
-        let (options, images_and_prompt) = args.split_at(7);
+        let (options, images_and_prompt) = args.split_at(9);
         assert_eq!(
             options,
             [
                 "exec",
                 "--sandbox",
                 "read-only",
+                "-c",
+                r#"approval_policy="never""#,
                 "--json",
                 "--skip-git-repo-check",
                 "-C",
@@ -3866,6 +3843,8 @@ url = "http://127.0.0.1:9/mcp"
                 "--sandbox",
                 "read-only",
                 "-c",
+                r#"approval_policy="never""#,
+                "-c",
                 r#"mcp_servers={"alpha"={enabled=false},"beta.two"={enabled=false}}"#,
                 "-c",
                 "web_search=\"disabled\"",
@@ -4098,6 +4077,8 @@ url = "http://127.0.0.1:9/mcp"
                     "--sandbox",
                     "workspace-write",
                     "-c",
+                    r#"approval_policy="never""#,
+                    "-c",
                     "sandbox_workspace_write.exclude_tmpdir_env_var=true",
                     "-c",
                     "sandbox_workspace_write.exclude_slash_tmp=true",
@@ -4120,6 +4101,8 @@ url = "http://127.0.0.1:9/mcp"
                     "--sandbox",
                     "workspace-write",
                     "-c",
+                    r#"approval_policy="never""#,
+                    "-c",
                     "sandbox_workspace_write.exclude_tmpdir_env_var=true",
                     "-c",
                     "sandbox_workspace_write.exclude_slash_tmp=true",
@@ -4141,6 +4124,8 @@ url = "http://127.0.0.1:9/mcp"
                     "exec",
                     "--sandbox",
                     "read-only",
+                    "-c",
+                    r#"approval_policy="never""#,
                     "--json",
                     "--skip-git-repo-check",
                     "--model",
@@ -4157,6 +4142,8 @@ url = "http://127.0.0.1:9/mcp"
                     "exec",
                     "--sandbox",
                     "read-only",
+                    "-c",
+                    r#"approval_policy="never""#,
                     "resume",
                     "--json",
                     "--skip-git-repo-check",
@@ -4405,8 +4392,16 @@ url = "http://127.0.0.1:9/mcp"
             assert!(!normal.iter().any(|arg| arg == flag), "{flag}: {normal:?}");
         }
         assert_eq!(
-            normal[..4],
-            ["exec", "--sandbox", "read-only", "--json"].map(str::to_owned)
+            normal[..6],
+            [
+                "exec",
+                "--sandbox",
+                "read-only",
+                "-c",
+                r#"approval_policy="never""#,
+                "--json"
+            ]
+            .map(str::to_owned)
         );
         spec.ephemeral = true;
         spec.disable_tools = true;
@@ -4642,6 +4637,7 @@ url = "http://127.0.0.1:9/mcp"
         /// Runs `workspace-write` as `readOnly`, as 0.172.0 does on Windows without its sandbox.
         narrow_workspace: bool,
         accepts_unelevated: bool,
+        windows_readiness: Option<&'static str>,
         /// The next steer is refused by the server with this JSON-RPC error.
         steer_error: Option<Value>,
     }
@@ -4737,7 +4733,8 @@ url = "http://127.0.0.1:9/mcp"
                     }
                 }
                 Some("windowsSandbox/readiness") => {
-                    out.push(json!({ "id": id, "result": { "status": "notConfigured" } }));
+                    let status = state.lock().unwrap().windows_readiness.unwrap_or("notConfigured");
+                    out.push(json!({ "id": id, "result": { "status": status } }));
                 }
                 Some("turn/start") => {
                     let thread = params["threadId"].as_str().unwrap_or_default().to_owned();
@@ -5844,14 +5841,41 @@ after restart"
             .unwrap();
         let ask = next_seen(&mut seen, |f| f["method"] == "thread/start").await;
         assert_eq!(ask["params"]["approvalPolicy"], "untrusted");
-        assert!(ask["params"]["config"]["windows"].is_null());
+        assert_eq!(ask["params"]["config"]["windows"]["sandbox"], "unelevated");
         adapter.stop(&mut session).await.unwrap();
+
+        // An isolated home and a host home can have different readiness. A resume
+        // must consult its own server and leave an existing setup alone.
+        for (readiness, isolated) in [("notConfigured", true), ("ready", false)] {
+            {
+                let mut server = state.lock().unwrap();
+                server.windows_readiness = Some(readiness);
+                server.narrow_workspace = isolated;
+            }
+            let mut spec = SessionSpec::new("tab-ask", r"C:\project");
+            if isolated {
+                spec.env.insert(
+                    "CODEX_HOME".into(),
+                    bin.path().to_string_lossy().into_owned(),
+                );
+            }
+            spec.resume = Some(ResumeHandle::new(adapter.id(), "existing"));
+            let mut session = adapter.start(spec).await.unwrap();
+            let resume = next_seen(&mut seen, |f| f["method"] == "thread/resume").await;
+            assert_eq!(resume["params"]["approvalPolicy"], "untrusted");
+            assert_eq!(resume["params"]["sandbox"], "workspace-write");
+            assert_eq!(
+                resume["params"]["config"]["windows"]["sandbox"].as_str(),
+                isolated.then_some("unelevated")
+            );
+            adapter.stop(&mut session).await.unwrap();
+        }
     }
 
     /// If Codex still cannot provide workspace writes, AutoApprove never runs read-only or
-    /// with full access. Ask still asks, and tells the person every change will be asked.
+    /// with full access. Ask keeps its human approval gate without a false failure.
     #[tokio::test]
-    async fn a_narrowed_workspace_sandbox_is_refused_for_auto_approve_and_announced_for_ask() {
+    async fn a_narrowed_workspace_sandbox_is_refused_for_auto_approve_but_ask_still_asks() {
         let state = Arc::new(StdMutex::new(FakeCodex {
             narrow_workspace: true,
             ..FakeCodex::default()
@@ -5879,12 +5903,22 @@ after restart"
             .await
             .unwrap();
         let mut events = ask.take_events().unwrap();
-        let notice = next_event(&mut events, |e| matches!(e, AgentEvent::Error { .. })).await;
-        assert!(matches!(
-            notice,
-            AgentEvent::Error { ref code, ref message, .. }
-                if code == "codex_sandbox_narrowed" && message.contains("every action still waits for your approval")
-        ));
+        adapter
+            .send_turn(&ask, TurnInput::text("write"))
+            .await
+            .unwrap();
+        let event = next_event(&mut events, |e| {
+            matches!(
+                e,
+                AgentEvent::ApprovalRequested { .. } | AgentEvent::Error { .. }
+            )
+        })
+        .await;
+        assert!(
+            matches!(event, AgentEvent::ApprovalRequested { .. }),
+            "{event:?}"
+        );
+        assert_eq!(state.lock().unwrap().ran, 0);
         adapter.stop(&mut ask).await.unwrap();
 
         // Where workspace-write holds, AutoApprove starts (and runs its turns on `codex exec`).
@@ -6454,14 +6488,9 @@ url = "http://127.0.0.1:9/mcp"
         let (asked, _) = ask_turn(&adapter, &resumed, &mut events, "fixture", None).await;
         assert_eq!(asked, 1);
         let (policy, sandbox) = recorded_policy(&home.codex_home, &handle.native_id);
-        let workspace = if cfg!(windows) {
-            "read-only"
-        } else {
-            "workspace-write"
-        };
         assert_eq!(
             (policy.as_str(), sandbox.as_str()),
-            ("untrusted", workspace)
+            ("untrusted", "workspace-write")
         );
         adapter.stop(&mut resumed).await.unwrap();
 
