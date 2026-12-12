@@ -1,14 +1,14 @@
-//! One run's state (was `Run` in `src/main/autopilot.ts`) and the part of it main mirrors for its synchronous readers.
+//! Shared state of one Autopilot run.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::audit::Snapshot;
-use super::ship::{QueueItem, ShipRunner};
+use super::ship::ShipRunner;
 use super::steps::Steps;
 use super::util::{Cancel, flag, text};
 
@@ -153,65 +153,5 @@ impl Run {
 
     pub fn same(&self, other: &Arc<Run>) -> bool {
         std::ptr::eq(self, Arc::as_ptr(other))
-    }
-}
-
-/// What main reads of a run synchronously (`Autopilot.isStopping`, `runRootOf`, `holdsLimitWait` and the status overlay):
-/// sent whole at every change, never read back.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Mirror<'a> {
-    tab: &'a str,
-    root: &'a str,
-    base_branch: &'a str,
-    stopping: bool,
-    one_shot_release: bool,
-    children: Vec<Value>,
-    queue: Vec<QueueItem>,
-    policy: &'a Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    release_procedure: &'a Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    release_blocked: &'a Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    landing: &'a Option<Value>,
-    end_after_ship: bool,
-    stalls: &'a [Stall],
-}
-
-impl Run {
-    /// The mirror main keeps of this run, as the tell carries it.
-    pub fn mirror(&self) -> Value {
-        let state = self.lock();
-        let children = state
-            .children
-            .iter()
-            .map(|child| {
-                let mut entry = json!({"tabId": child.tab});
-                if let Some(area) = &child.area {
-                    entry["area"] = json!(area);
-                }
-                if let Some(branch) = &child.branch {
-                    entry["branch"] = json!(branch);
-                }
-                entry
-            })
-            .collect();
-        let mirror = Mirror {
-            tab: &self.tab,
-            root: &state.root,
-            base_branch: &state.base_branch,
-            stopping: state.stopping,
-            one_shot_release: state.settings.auto_release() || state.release_requested,
-            children,
-            queue: self.ship.queue(),
-            policy: state.settings.ship(),
-            release_procedure: &state.release_procedure,
-            release_blocked: &state.release_blocked,
-            landing: &state.landing,
-            end_after_ship: state.end_after_ship.is_some(),
-            stalls: &state.stalls,
-        };
-        serde_json::to_value(mirror).unwrap_or(Value::Null)
     }
 }

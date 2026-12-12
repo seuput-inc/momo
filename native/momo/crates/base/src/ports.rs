@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::server::{Call, Events, Fault, Registry, Reply};
+use crate::server::{Call, Events, Fault, Registry, Reply, at_once};
 
-/// Main's answer to an ask that failed: what it threw.
+/// Error returned by the port owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortError {
     pub message: String,
@@ -70,11 +70,11 @@ struct Inner<S> {
     state: Arc<S>,
     seq: u64,
     closed: bool,
-    /// Every waiter that reads each snapshot main pushes, in order (`changes`).
+    /// Every waiter that reads each snapshot the owner pushes, in order (`changes`).
     watchers: Vec<mpsc::UnboundedSender<Arc<S>>>,
 }
 
-/// One port to main: its asks, its tells and main's latest state `S`.
+/// Requests, notifications and the owner's latest state `S`.
 pub struct Port<S> {
     id: u64,
     events: Events,
@@ -93,7 +93,7 @@ struct AskEvent<'a, A: Serialize> {
 }
 
 impl<S: DeserializeOwned + Send + Sync + 'static> Port<S> {
-    /// Opens port `id` (main's number) with the state main sent first.
+    /// Opens a port with the initial state supplied by its owner.
     ///
     /// Reopening an id on the same connection retires the previous port and
     /// fails its waiters. A retry after a lost answer can therefore recover
@@ -138,7 +138,7 @@ impl<S: DeserializeOwned + Send + Sync + 'static> Port<S> {
         ports().get(&self.id).is_some_and(|open| !self.is(open))
     }
 
-    /// Whether this port is open on the connection `events` sends to: main asking again for a port it already holds.
+    /// Whether this port is open on the connection `events` sends to: a retry by the same owner.
     pub fn serves(&self, events: &Events) -> bool {
         !self.is_closed() && self.events.same_output(events)
     }
@@ -166,14 +166,12 @@ impl<S: DeserializeOwned + Send + Sync + 'static> Port<S> {
         self.inner.relock()
     }
 
-    /// Main's state as main last said it.
+    /// Most recent snapshot.
     pub fn state(&self) -> Arc<S> {
         self.lock().state.clone()
     }
 
-    /// Every snapshot main sends from now on, in the order main took them, also one replaced a moment later: a wait
-    /// that looks for a state sees it even when it held only between two of main's steps (3a's `Glance`). The stream
-    /// ends when the port closes.
+    /// Observe even short-lived snapshots in order until the port closes.
     pub fn changes(&self) -> mpsc::UnboundedReceiver<Arc<S>> {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut inner = self.lock();
@@ -189,7 +187,7 @@ impl<S: DeserializeOwned + Send + Sync + 'static> Port<S> {
         Ok(self.state())
     }
 
-    /// Calls `method` in main and reads its answer as `T`.
+    /// Calls `method` on the owner and reads its answer as `T`.
     pub async fn ask<T: DeserializeOwned, A: Serialize>(
         &self,
         method: &str,
@@ -202,7 +200,7 @@ impl<S: DeserializeOwned + Send + Sync + 'static> Port<S> {
         })
     }
 
-    /// Calls `method` in main and hands its answer back unread.
+    /// Calls `method` on the owner and hands its answer back unread.
     pub async fn ask_raw<A: Serialize>(
         &self,
         method: &str,
@@ -212,7 +210,7 @@ impl<S: DeserializeOwned + Send + Sync + 'static> Port<S> {
         Ok(raw)
     }
 
-    /// Calls `method` in main with an optional `bin` tail and returns the raw JSON answer plus any `bin` tail.
+    /// Calls `method` on the owner with an optional `bin` tail and returns the raw JSON answer plus any `bin` tail.
     pub async fn ask_raw_bin<A: Serialize>(
         &self,
         method: &str,
@@ -241,7 +239,7 @@ impl<S: DeserializeOwned + Send + Sync + 'static> Port<S> {
         rx.await.unwrap_or_else(|_| Err(PortError::closed()))
     }
 
-    /// Tells main something it does not answer. Ordered with every other frame the core sends.
+    /// Sends a notification without expecting a reply. Ordered with every other frame the core sends.
     pub fn tell<A: Serialize>(&self, method: &str, args: &A) {
         if self.lock().closed {
             return;
@@ -334,7 +332,7 @@ impl<S> Drop for Port<S> {
     }
 }
 
-/// Applies a snapshot as `ports.push` would: what a test of a subsystem uses to play main.
+/// Applies a snapshot as `ports.push` would: what a test of a subsystem uses to simulate the owner.
 #[cfg(any(test, feature = "test-support"))]
 pub fn apply_state<S: DeserializeOwned + Send + Sync + 'static>(
     port: &Port<S>,
@@ -379,25 +377,15 @@ pub fn apply_answer_bin<S: DeserializeOwned + Send + Sync + 'static>(
     Sink::answer(port, ask, result);
 }
 
-/// `ports.answer`, `ports.push` and `ports.close` act in their handler's synchronous part, which the server runs in
-/// its read loop before it reads the next line (`server.rs` `begin`): each applies in the order main wrote it, so a
-/// step reads main's answers and snapshots in the order main observed them, and a call main sends after a push
-/// starts on that push's state. Nothing here waits.
+/// Apply replies, snapshots and closes synchronously so the next call sees the latest state.
 pub fn register(registry: &mut Registry) {
-    registry.add("ports.answer", |call| now(answer(call)));
-    registry.add("ports.push", |call| now(push(&call)));
-    registry.add("ports.close", |call| now(close(&call)));
+    registry.add("ports.answer", |call| at_once(answer(call)));
+    registry.add("ports.push", |call| at_once(push(&call)));
+    registry.add("ports.close", |call| at_once(close(&call)));
     registry.add("ports.held", |call| Box::pin(held(call)));
 }
 
-fn now(result: Result<Reply, Fault>) -> crate::server::Answer {
-    Box::pin(std::future::ready(result))
-}
-
-/// Closes every port whose asks go to `events`' output, or to none any more: `serve` calls it when its input ended,
-/// because main stops the core in its quit teardown before it could close them, and a main that died never does.
-/// What waits on such a port (an ask, `ports.held`, a subsystem's `until_closed`) ends with it, so nothing held open
-/// for main keeps the core from exiting.
+/// A disconnected owner cannot send explicit closes. Release all its waiters before teardown.
 pub fn close_all(events: &Events) {
     let open: Vec<Arc<dyn Sink>> = ports()
         .values()

@@ -1,13 +1,5 @@
-//! Remote devices (native-rust ledger R1-R3 and R5; was `src/main/remote/{crypto,identity,address,wire,client,
-//! host-server,link-traffic,devices}.ts`' transport and decisions): the identity's keys, the candidate ports, the
-//! dial, both handshakes, the sealed and deflated frames, ping and dead, the host's traffic line, and the devices
-//! instance (`devices/`: records, Tailscale's side, the host's listener and gate, each known host's reconnecting
-//! client). Main keeps what only it can say (Mobile web's lists and blocks, the person's approval, the hello's
-//! answer) and every request and event on a link, which it holds by the link's number.
-//!
-//! Settings commands run on the devices instance. Its renderer view is projected here. Mobile web's Tailscale step
-//! goes to Mobile web's own port (`web/ipc.rs`); a removed host's bot mirror is forgotten by main on
-//! `remote.devices.hostRemoved`, after its earlier mirror writes. No `remote.ipcPort` remains.
+//! Device identity, encrypted links, reconnects and device settings. The devices instance
+//! owns the host listener and peer policy. The web router handles paired browser traffic.
 //!
 //! Methods: `remote.identity`, `remote.connect` and `remote.handshake` (one handshake, cancellable: the
 //! cross-implementation tests'), `remote.probe`, `remote.probeHost`, `remote.answer` (main's answer to an ask),
@@ -288,11 +280,7 @@ pub fn ipc_get_state(_ctx: IpcContext, _args: Vec<Value>) -> Handled {
 
 /// The desktop controlling the paired computer is the only permitted origin.
 pub fn ipc_accounts(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    if ctx.caller.window.is_none()
-        || ctx.caller.conn_id.is_some()
-        || ctx.caller.device_id.is_some()
-        || ctx.caller.native_window == Some(false)
-    {
+    if ctx.caller.window.is_none() || !ctx.caller.is_desktop_origin() {
         return Box::pin(async { Err(Fault::new("forbidden", "Desktop window required")) });
     }
     Box::pin(async move { Ok(Some(devices::host_call::accounts(&first_arg(args)).await?)) })

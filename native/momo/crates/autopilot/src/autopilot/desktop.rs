@@ -1,8 +1,7 @@
-//! The shell-owned desktop shares the hosted coordinator, ordered inbox and run state.
-//! Its callbacks run in the core, without a second port, wire messages or a run mirror.
+//! Desktop callbacks and queries over the live run state.
 
 use super::coordinator::{self, Msg, locked};
-use super::{MainPort, Tuning, approval};
+use super::{Tuning, approval};
 use crate::ports::PortError;
 use crate::server::Fault;
 use serde::Serialize;
@@ -16,7 +15,8 @@ type Invoke = fn(&'static str, Value) -> Reply;
 
 #[derive(Clone)]
 pub enum Host {
-    Hosted(MainPort),
+    #[cfg(any(test, feature = "test-support"))]
+    Hosted(std::sync::Arc<crate::ports::Port<()>>),
     Desktop(Invoke),
 }
 
@@ -31,6 +31,7 @@ impl Host {
             message: format!("{method}: {e}"),
         };
         match self {
+            #[cfg(any(test, feature = "test-support"))]
             Self::Hosted(port) => port.ask(method, args).await,
             Self::Desktop(invoke) => {
                 let value = invoke(method, serde_json::to_value(args).map_err(invalid)?)
@@ -46,9 +47,8 @@ impl Host {
 
     pub(super) fn tell<A: Serialize>(&self, method: &'static str, args: &A) {
         match self {
+            #[cfg(any(test, feature = "test-support"))]
             Self::Hosted(port) => port.tell(method, args),
-            // Desktop reads the live coordinator. A cancelled ready future drops its own receiver.
-            Self::Desktop(_) if matches!(method, "mirror" | "childRun" | "readyCancel") => {}
             Self::Desktop(invoke) => {
                 let Ok(args) = serde_json::to_value(args) else {
                     return;
@@ -64,21 +64,13 @@ impl Host {
     }
 }
 
-// This process has one desktop. Hosted launches number their ports from one.
+// This process has one desktop.
 const DESKTOP: u64 = 0;
 
 pub fn open(invoke: Invoke) -> Result<(), Fault> {
     let contracts =
         serde_json::from_str(include_str!("desktop-contracts.json")).map_err(Fault::internal)?;
-    coordinator::start(
-        DESKTOP,
-        Host::Desktop(invoke),
-        contracts,
-        Tuning::default(),
-        false,
-        false,
-        false,
-    );
+    coordinator::start(DESKTOP, Host::Desktop(invoke), contracts, Tuning::default());
     Ok(())
 }
 
@@ -131,11 +123,14 @@ pub fn answer(tab: &str, request: &Value, once: Option<String>) -> Option<Value>
         .map(|child| (child.parent.clone(), child.root.clone()));
     let parent = c.runs_get(child.as_ref().map_or(tab, |(parent, _)| parent.as_str()))?;
     if let Some(once) = once {
-        let run = parent.mirror();
-        let facts = if let Some((_, root)) = child {
-            json!({"role":"child","root":root,"ship":c.contracts.default_ship_policy,"oneShotRelease":false,"defaultBranch":run["baseBranch"]})
-        } else {
-            json!({"role":"parent","root":run["root"],"ship":run["policy"],"oneShotRelease":run["oneShotRelease"],"defaultBranch":run["baseBranch"]})
+        let facts = {
+            let state = parent.lock();
+            if let Some((_, root)) = child {
+                json!({"role":"child","root":root,"ship":c.contracts.default_ship_policy,"oneShotRelease":false,"defaultBranch":state.base_branch})
+            } else {
+                json!({"role":"parent","root":state.root,"ship":state.settings.ship(),
+                    "oneShotRelease":state.settings.auto_release() || state.release_requested,"defaultBranch":state.base_branch})
+            }
         };
         let decision = serde_json::from_value(json!({"request":request,"run":facts,"once":once}))
             .map(approval::decide)
@@ -365,6 +360,16 @@ mod tests {
             release_blocked: None,
         });
         let run = owner.new_run("native", state);
+        let status =
+            json!({"active":true,"cycles":(0..32).collect::<Vec<_>>(),"ship":{"label":"live"}});
+        let page = overlay("native", &status, &|_| false, false);
+        assert_eq!(page["cycles"][0], 2);
+        assert_eq!(page["cycleCount"], 32);
+        assert_eq!(page["ship"], json!({"label":"live","queue":[]}));
+        assert_eq!(page["children"], json!([]));
+        let full = overlay("native", &status, &|_| false, true);
+        assert_eq!(full["cycles"], status["cycles"]);
+        assert!(full.get("cycleCount").is_none());
         locked(&owner.child_runs).insert(
             "child".into(),
             ChildRun {

@@ -1,20 +1,6 @@
-//! The order of an approved quit. The desktop runs each step's prompts, listeners and effects
-//! (`native_hook` or the host's `app.quitHook`). This decides which step runs next, sends each committing step once and drops answers that
-//! are no longer current. No lock is held while a step is sent or answered. A quit the shell asks for itself (the
-//! app menu, the tray, the last window, a restart dialog, a signal) is written to `gui-runtime.jsonl` here, with who
-//! asked, and the chain's next step tells Node it was asked (`asked`), so main logs no second asker and freezes for an
-//! approved one. A quit the system asks for (⌘Q handled by macOS, the Dock's Quit, a logout: Tauri's `ExitRequested`)
-//! is logged here too, as the `shell` asker, when it starts a quit nobody logged (`system_ask`), where main's
-//! `before-quit` listener wrote it before. The hang watchdog's steps for the quit's teardown and settle (main's
-//! `markMainStep` in `app-quit.ts` before) are marked here when the step is sent and when its answer arrives.
-//!
-//! A committed quit is bounded: the first `teardown` sent starts a countdown (`FORCE_EXIT_AFTER`, main's
-//! `quit-watchdog.ts` before). From there nothing may keep the process alive: a wedged teardown (a sidecar that never
-//! exits, a stuck socket close) leaves the windows gone but the process running, and the updater's swap helper
-//! (relaunch mode) or installer (NSIS) waits for this process to exit before it replaces the bundle, so the update
-//! never applies. When the countdown runs out before the quit ended, the line main's watchdog wrote goes to
-//! `gui-runtime.jsonl`, Node is sent the `forced` step (its forced-exit hooks, the relaunch swap among them, then
-//! `app.exit(0)`), and a Node that has not asked for the exit `FORCED_GRACE` later is ended by the shell itself.
+//! Quit runs one step at a time off the UI thread. Tickets discard stale replies, including a
+//! confirmation superseded by approval. The shell logs the original request and marks each step.
+//! The teardown countdown bounds a stuck shutdown so the installer can replace the bundle.
 //! The same idea as Orca's `update-install-exit-watchdog.ts` (MIT), reimplemented.
 
 use crate::native_services::watchdog;
@@ -27,7 +13,7 @@ use std::time::Duration;
 
 /// Long enough for a healthy teardown (sidecars get their SIGTERM grace), short enough that an update is not stranded.
 pub const FORCE_EXIT_AFTER: Duration = Duration::from_secs(30);
-/// How long Node has, after the `forced` step was sent, to run its hooks and ask `app.exit` before the shell ends.
+/// Grace for the forced step to start exiting before the watchdog ends the shell.
 const FORCED_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq)]
@@ -49,15 +35,6 @@ pub enum Receipt {
     },
 }
 
-#[cfg(test)]
-fn parse(params: &Value) -> Result<Admission, &'static str> {
-    Ok(match (params["intent"].as_str(), params.get("receipt")) {
-        (Some("ask"), None) => Admission::Ask,
-        (Some("approved"), None) => Admission::Approved,
-        _ => return Err("invalid quit intent"),
-    })
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Before,
@@ -68,7 +45,7 @@ pub enum Step {
     Will,
     Settle,
     Exit,
-    /// The committed quit outlived `FORCE_EXIT_AFTER`: Node runs its forced-exit hooks and calls `app.exit(0)`.
+    /// The committed quit outlived `FORCE_EXIT_AFTER`.
     Forced,
 }
 
@@ -94,21 +71,6 @@ pub struct Hook {
     update: bool,
     code: Option<i32>,
     ticket: u64,
-    /// The shell asked for this quit (`approved`: without a confirmation) since the last step was sent.
-    asked: Option<bool>,
-}
-
-impl Hook {
-    fn params(&self) -> Value {
-        let mut params = json!({"step":self.step.name(),"update":self.update});
-        if let Some(code) = self.code {
-            params["code"] = json!(code);
-        }
-        if let Some(approved) = self.asked {
-            params["asked"] = json!({"approved":approved});
-        }
-        params
-    }
 }
 
 /// How far the quit has committed. A level is entered when its step is sent, so a retry never sends it again.
@@ -121,7 +83,7 @@ enum Stage {
     TornDown {
         update: bool,
     },
-    /// `app.exit` or Node's end: nothing runs again.
+    /// Exit has started. Ignore further requests.
     Ended,
 }
 
@@ -155,23 +117,11 @@ pub struct Chain {
     /// The one step whose answer is current.
     running: Option<(u64, Step)>,
     tickets: u64,
-    /// An ask of the shell's own not yet told to Node: the next step sent carries it (`Hook::asked`).
-    asked: Option<bool>,
     /// The force-exit countdown started (once per run), with whether it was for an update.
     watchdog: Option<bool>,
 }
 
 impl Chain {
-    /// A quit the shell asked for itself: as [`Chain::admit`], and the next step sent tells Node, approved when any
-    /// ask since the last step was. A step already running hands it to the one after it.
-    pub fn admit_asked(&mut self, admission: Admission) -> Option<Hook> {
-        if self.stage != Stage::Ended {
-            let approved = admission == Admission::Approved;
-            self.asked = Some(self.asked.unwrap_or(false) || approved);
-        }
-        self.admit(admission)
-    }
-
     pub fn admit(&mut self, admission: Admission) -> Option<Hook> {
         if self.stage == Stage::Ended {
             log::log(
@@ -272,12 +222,12 @@ impl Chain {
                 self.stage = Stage::Ended;
                 return None;
             }
-            // Node asked `app.exit` before it answered, which ended the chain.
+            // The exit step already terminated the chain.
             (Step::Forced, _) => return None,
         })
     }
 
-    /// `app.exit` was asked for or Node is gone: outstanding answers and later requests are dropped.
+    /// The shell is exiting: outstanding answers and later requests are dropped.
     pub fn terminate(&mut self) {
         self.stage = Stage::Ended;
         self.running = None;
@@ -304,7 +254,7 @@ impl Chain {
         Some(self.issue(Step::Forced, None))
     }
 
-    /// The quit is committed (Node's `quitApproved`): a Dock click no longer opens or restores a window, and closing the
+    /// The quit is committed: a Dock click no longer opens or restores a window, and closing the
     /// last window lets it close.
     pub fn approved(&self) -> bool {
         self.stage != Stage::Open
@@ -331,7 +281,6 @@ impl Chain {
             update: self.stage == Stage::TornDown { update: true },
             code,
             ticket: self.tickets,
-            asked: self.asked.take(),
         }
     }
 }
@@ -366,15 +315,10 @@ pub fn system_ask() {
     }
 }
 
-/// A quit the shell starts itself (`asker`; `ask`: main's `QuitAsk`, `{relaunch?, detail?}`): who asked is written to
-/// `gui-runtime.jsonl` (main's `app-quit` line, which main wrote on `app.quitAsked`) before the chain's step is sent,
-/// and that step tells Node (`asked`): an approved one (a restart dialog's "Restart now", a signal) freezes main's state
-/// before its listeners run, and its `before-quit` writes no `shell` asker.
+/// Log the source once before admitting the quit.
 pub fn asked(asker: &str, ask: &Value, admission: Admission) {
     native_sink::write_runtime_line(asked_report(asker, ask));
-    let chain = &crate::runtime().quit;
-    let hook = chain.lock().expect("quit chain").admit_asked(admission);
-    send(chain, hook);
+    admit(&crate::runtime().quit, admission);
 }
 
 /// Main's `quitAskedReport` (`src/main/quit-log.ts`) for the askers the shell has.
@@ -412,27 +356,21 @@ fn send(chain: &'static Mutex<Chain>, hook: Option<Hook>) {
     if let Some((phase, label)) = sent_mark(step, update) {
         watchdog::mark(phase, label);
     }
-    // Node's teardown destroyed its tray; the shell's goes at the same step.
     if hook.step == Step::Teardown {
         crate::tray::remove();
         if chain.lock().expect("quit chain").arm(hook.update) {
             force_exit_after(chain, hook.update);
         }
     }
-    native_sink::request("app.quitHook", hook.params(), None, move |result| {
+    // Dialogs and window closure need a responsive UI thread.
+    std::thread::spawn(move || {
+        let result = native_step(step, hook.code);
         if let Some((phase, label)) = answered_mark(step, update, &result) {
             watchdog::mark(phase, label);
         }
         let next = chain.lock().expect("quit chain").answer(ticket, result);
         send(chain, next);
     });
-}
-
-/// A native boot has no shim listeners. Keep its effects behind the same tickets as the hosted
-/// path. In particular, never block the UI thread that has to show the dialog and close windows.
-pub(crate) fn native_hook(params: Value, answer: native_sink::Answer) -> native_sink::RequestRoute {
-    std::thread::spawn(move || answer(native_step(&params)));
-    native_sink::RequestRoute::Handled
 }
 
 type Pending = Result<crate::core_ipc::PendingCall, Value>;
@@ -556,11 +494,11 @@ fn remove_installation() -> &'static str {
     "none"
 }
 
-fn native_step(params: &Value) -> Result<Value, WireError> {
+fn native_step(step: Step, code: Option<i32>) -> Result<Value, WireError> {
     use crate::core_ipc::call_method;
-    match params["step"].as_str() {
-        Some("before") => Ok(json!(true)),
-        Some("confirm") => {
+    match step {
+        Step::Before => Ok(json!(true)),
+        Step::Confirm => {
             let check = receipt(
                 "desktop.quitCheck",
                 call_method(
@@ -571,7 +509,7 @@ fn native_step(params: &Value) -> Result<Value, WireError> {
             );
             allow_quit(check, confirm).map(Value::Bool)
         }
-        Some("finalize") => {
+        Step::Finalize => {
             // Questions may require the person. No watchdog until the first teardown. On a
             // failure the worktree is retained and the committed quit still progresses.
             let _ = receipt(
@@ -581,13 +519,13 @@ fn native_step(params: &Value) -> Result<Value, WireError> {
             );
             Ok(Value::Null)
         }
-        Some("teardown") => {
+        Step::Teardown => {
             let stops = Stops::start(call_method);
             *STOPS.lock().expect("quit stops") = Some(stops);
             Ok(Value::Null)
         }
-        Some("close") => Ok(json!(close_windows())),
-        Some("will") => {
+        Step::Close => Ok(json!(close_windows())),
+        Step::Will => {
             if let Some(launch) = crate::LAUNCH.get() {
                 launch
                     .lock()
@@ -596,17 +534,17 @@ fn native_step(params: &Value) -> Result<Value, WireError> {
             }
             Ok(json!(true))
         }
-        Some("settle") => {
+        Step::Settle => {
             crate::window_state::flush(Duration::from_secs(2));
             let stops = STOPS.lock().expect("quit stops").take();
             Ok(json!(stops.map_or(1, |s| {
                 s.settle(|| call_method("desktop.settle", json!({})))
             })))
         }
-        Some("exit" | "forced") => {
-            let code = match (params["step"].as_str(), params["code"].as_i64()) {
-                (Some("forced"), _) | (_, Some(0)) => 0,
-                (_, Some(1)) => 1,
+        Step::Exit | Step::Forced => {
+            let code = match (step, code) {
+                (Step::Forced, _) => 0,
+                (_, Some(code @ (0 | 1))) => code,
                 _ => return Err(WireError::invalid("invalid exit code")),
             };
             if !lifecycle::EXITING.swap(true, Ordering::SeqCst) {
@@ -628,7 +566,6 @@ fn native_step(params: &Value) -> Result<Value, WireError> {
             }
             Ok(Value::Null)
         }
-        _ => Err(WireError::invalid("unknown quit step")),
     }
 }
 
@@ -893,19 +830,10 @@ mod tests {
     }
 
     #[test]
-    fn native_hook_answers_once_and_rejects_malformed_exit() {
-        let (send, receive) = mpsc::channel();
-        assert!(matches!(
-            native_hook(
-                json!({"step":"before"}),
-                Box::new(move |reply| send.send(reply).unwrap())
-            ),
-            native_sink::RequestRoute::Handled
-        ));
-        assert_eq!(receive.recv().unwrap(), Ok(json!(true)));
-        assert!(receive.recv().is_err());
-        assert!(native_step(&json!({"step":"exit","code":2})).is_err());
-        assert!(native_step(&json!({"step":"unknown"})).is_err());
+    fn native_steps_validate_exit_codes_before_terminating() {
+        assert_eq!(native_step(Before, None), Ok(json!(true)));
+        assert!(native_step(Exit, Some(2)).is_err());
+        assert!(native_step(Exit, None).is_err());
     }
 
     #[test]
@@ -947,10 +875,7 @@ mod tests {
         let exit = chain
             .answer(settle.ticket, Ok(json!(1)))
             .expect("exit follows");
-        assert_eq!(
-            exit.params(),
-            json!({"step":"exit","update":false,"code":1})
-        );
+        assert_eq!((exit.step, exit.update, exit.code), (Exit, false, Some(1)));
     }
 
     #[test]
@@ -1143,45 +1068,17 @@ mod tests {
     }
 
     #[test]
-    fn the_shells_ask_reaches_node_on_the_next_step_once() {
+    fn approval_during_before_skips_confirmation() {
         let mut chain = Chain::default();
-        let before = chain.admit_asked(Admission::Ask).expect("a quit starts");
-        assert_eq!(
-            before.params(),
-            json!({"step":"before","update":false,"asked":{"approved":false}})
-        );
-        let confirm = chain
-            .answer(before.ticket, Ok(json!(true)))
-            .expect("the confirmation follows");
-        assert_eq!(confirm.params(), json!({"step":"confirm","update":false}));
-    }
-
-    #[test]
-    fn an_approved_ask_while_a_step_runs_is_told_on_the_step_after_it() {
-        let mut chain = Chain::default();
-        let before = chain.admit_asked(Admission::Ask).expect("a quit starts");
+        let before = chain.admit(Admission::Ask).expect("a quit starts");
         assert!(
-            chain.admit_asked(Admission::Approved).is_none(),
+            chain.admit(Admission::Approved).is_none(),
             "it joins the running step"
         );
         let finalize = chain
             .answer(before.ticket, Ok(json!(true)))
             .expect("the approved quit goes on");
-        assert_eq!(
-            finalize.params(),
-            json!({"step":"finalize","update":false,"asked":{"approved":true}})
-        );
-        let mut plain = Chain::default();
-        let hook = plain.admit(Admission::Approved).expect("a quit starts");
-        assert_eq!(hook.params(), json!({"step":"before","update":false}));
-    }
-
-    #[test]
-    fn an_ended_quit_keeps_no_ask() {
-        let mut chain = Chain::default();
-        chain.terminate();
-        assert!(chain.admit_asked(Admission::Approved).is_none());
-        assert_eq!(chain.asked, None);
+        assert_eq!((finalize.step, finalize.update), (Finalize, false));
     }
 
     #[test]
@@ -1298,7 +1195,7 @@ mod tests {
         let settle = until(&mut chain, Admission::Approved, Settle);
         assert!(chain.arm(false));
         let forced = chain.expire().expect("the quit has not ended");
-        assert_eq!(forced.params(), json!({"step":"forced","update":false}));
+        assert_eq!((forced.step, forced.update), (Forced, false));
         assert!(
             chain.answer(settle.ticket, Ok(json!(0))).is_none(),
             "the wedged step's late answer is stale"
@@ -1315,10 +1212,8 @@ mod tests {
             .expect("teardown");
         assert!(teardown.update);
         assert!(chain.arm(teardown.update));
-        assert_eq!(
-            chain.expire().expect("forced").params(),
-            json!({"step":"forced","update":true})
-        );
+        let forced = chain.expire().expect("forced");
+        assert_eq!((forced.step, forced.update), (Forced, true));
     }
 
     #[test]
@@ -1344,34 +1239,5 @@ mod tests {
             forced_report(false, Duration::from_millis(5))["details"]["reason"],
             "quit"
         );
-    }
-
-    #[test]
-    fn admissions_are_parsed_strictly() {
-        assert_eq!(parse(&json!({"intent":"ask"})), Ok(Admission::Ask));
-        assert_eq!(
-            parse(&json!({"intent":"approved"})),
-            Ok(Admission::Approved)
-        );
-        for bad in [
-            json!(null),
-            json!("ask"),
-            json!({}),
-            json!({"intent":"quit"}),
-            json!({"intent":"ask","receipt":{"kind":"started","pid":1}}),
-            json!({"intent":"installerPending"}),
-            json!({"intent":"installerReceipt","receipt":{"kind":"started","pid":42}}),
-            json!({"intent":"installerReceipt"}),
-            json!({"intent":"installerReceipt","receipt":{"kind":"started"}}),
-            json!({"intent":"installerReceipt","receipt":{"kind":"started","pid":0}}),
-            json!({"intent":"installerReceipt","receipt":{"kind":"started","pid":-1}}),
-            json!({"intent":"installerReceipt","receipt":{"kind":"started","pid":"1"}}),
-            json!({"intent":"installerReceipt","receipt":{"kind":"started","pid":1,"code":"X"}}),
-            json!({"intent":"installerReceipt","receipt":{"kind":"failed"}}),
-            json!({"intent":"installerReceipt","receipt":{"kind":"failed","message":"no","code":1}}),
-            json!({"intent":"installerReceipt","receipt":{"kind":"spawned","pid":1}}),
-        ] {
-            assert!(parse(&bad).is_err(), "{bad} is refused");
-        }
     }
 }

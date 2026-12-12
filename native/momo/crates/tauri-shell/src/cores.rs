@@ -1,11 +1,13 @@
 //! The shell owns the cores and their stdio, page pushes and private clients endpoints.
+use crate::relock::Relock;
+use crate::system_info::{node_arch, node_platform};
 use crate::{core_ipc, core_pages, log, wire::WireError};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 // The owner of the momo-core processes (the same file `momo-core --own` runs; its stdio server is that binary's only).
@@ -19,14 +21,12 @@ pub(crate) fn owner() -> &'static Arc<owner::Owner> {
     static OWNER: LazyLock<Arc<owner::Owner>> = LazyLock::new(|| {
         owner::Owner::with_pages(
             Arc::new(|event: &str, data: Value| {
+                let generation = data["generation"].as_u64();
                 if matches!(event, "core.started" | "core.startFailed" | "core.ended") {
-                    log::log(event, data.clone());
-                }
-                if matches!(event, "core.started" | "core.startFailed") {
-                    return;
+                    log::log(event, data);
                 }
                 if event == "core.ended"
-                    && let Some(generation) = data["generation"].as_u64()
+                    && let Some(generation) = generation
                 {
                     core_ipc::ended(generation);
                     forget_place(generation);
@@ -47,32 +47,6 @@ pub(crate) fn owner() -> &'static Arc<owner::Owner> {
     &OWNER
 }
 
-/// Starts a core (`core.start`'s `params`: its `generation`, program, args and `env`) from the shell.
-/// `core_ipc` hears the generation as starting before the owner spawns it; once `reply` has the owner's answer, a
-/// started core with a `MOMO_CLIENTS` endpoint and `MOMO_CLIENTS_TOKEN` is `core_ipc::started`, anything else
-/// `core_ipc::ended`. False when the owner does not take `core.start` (`reply` is then dropped unanswered).
-pub(crate) fn start(params: &Value, reply: owner::Reply) -> bool {
-    let generation = params["generation"].as_u64();
-    let address = params["env"]["MOMO_CLIENTS"].as_str().map(str::to_owned);
-    let token = params["env"]["MOMO_CLIENTS_TOKEN"]
-        .as_str()
-        .map(str::to_owned);
-    if let Some(generation) = generation {
-        core_ipc::starting(generation);
-    }
-    let reply: owner::Reply = Box::new(move |result| {
-        let ok = result.is_ok();
-        reply(result);
-        if let Some(generation) = generation {
-            match (ok, address, token) {
-                (true, Some(address), Some(token)) => core_ipc::started(generation, address, token),
-                _ => core_ipc::ended(generation),
-            }
-        }
-    });
-    owner().handle("core.start", params, reply)
-}
-
 /// Ends every core and waits until they and what they run are gone (the quit's last step, or a forced end).
 pub(crate) fn end_all() {
     STOPPING.store(true, Ordering::Release);
@@ -86,12 +60,12 @@ pub(crate) fn end_all() {
 }
 
 const OWN_GENERATIONS: u64 = 1 << 32;
-// Above main's (counted in u32 in any real run), and exact as a JavaScript number, which main and the page read.
+// Generations cross the page boundary as exact JavaScript numbers.
 const _: () = assert!(OWN_GENERATIONS > u32::MAX as u64 && OWN_GENERATIONS < 1 << 53);
 static NEXT_OWN: AtomicU64 = AtomicU64::new(OWN_GENERATIONS);
 
 /// What no core inherits from the shell's environment: a Momo session's control endpoints the app may have been launched
-/// from (`withoutControlEnv`, `src/main/control-socket/env.ts`) and the endpoints and profile each start names afresh.
+/// from and the endpoints and profile each start names afresh.
 /// The comparison ignores case, as Windows' variables do.
 const NOT_INHERITED: [&str; 11] = [
     "MOMO_SOCKET",
@@ -107,8 +81,7 @@ const NOT_INHERITED: [&str; 11] = [
     "MOMO_LEFT_BEHIND",
 ];
 
-/// A new private place for a core's clients listener, as main's `place("clients")`: on POSIX a socket `s` in a folder
-/// only this user may open (0700), on Windows a pipe whose name nobody can guess; the token proves a connection either way.
+/// A private socket directory (0700) or a random Windows pipe. Clients also authenticate with the token.
 struct Place {
     address: String,
     token: String,
@@ -149,8 +122,7 @@ static OWN_PLACES: Mutex<Option<HashMap<u64, PathBuf>>> = Mutex::new(None);
 
 fn forget_place(generation: u64) {
     let folder = OWN_PLACES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .relock()
         .as_mut()
         .and_then(|places| places.remove(&generation));
     if let Some(folder) = folder {
@@ -160,7 +132,7 @@ fn forget_place(generation: u64) {
 
 /// `core.start`'s params for a core the shell starts: the shell's own environment less `NOT_INHERITED`, then the
 /// clients endpoint (`core_ipc` connects there once the core is ready), `MOMO_LEFT_BEHIND` and `MOMO_USER_DATA` under
-/// `user_data`, as main names them. No hub: its only client is main, and the core listens there only when named.
+/// `user_data`.
 fn own_start_params(
     generation: u64,
     binary: &Path,
@@ -195,9 +167,7 @@ fn own_start_params(
     })
 }
 
-/// Where the app's `momo-core` is (`nativeBinPath("momo-core")`, `src/main/native-bin.ts`): a packaged app's
-/// `<resources>/momo-bin/`, a checkout's `.cache/momo-bin/<platform>-<arch>/` beside its `resources` (where
-/// `bun run build:native` stages it), with Node's platform and arch names.
+/// Packaged cores live under resources. Development builds use the platform directory staged by build:native.
 pub(crate) fn core_binary(resources: &Path, packaged: bool) -> PathBuf {
     core_binary_for(resources, packaged, node_platform(), node_arch())
 }
@@ -217,26 +187,6 @@ fn core_binary_for(resources: &Path, packaged: bool, platform: &str, arch: &str)
         .join("momo-bin")
         .join(format!("{platform}-{arch}"))
         .join(file)
-}
-
-/// `process.platform` of this build.
-fn node_platform() -> &'static str {
-    if cfg!(windows) {
-        "win32"
-    } else if cfg!(target_os = "macos") {
-        "darwin"
-    } else {
-        "linux"
-    }
-}
-
-/// `process.arch` of this build.
-fn node_arch() -> &'static str {
-    if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x64"
-    }
 }
 
 /// Starts in a row that end before the core answered anything, after which no core starts for `REST`.
@@ -309,7 +259,7 @@ static OWN_RESTARTS: Mutex<Restarts> = Mutex::new(Restarts {
 });
 
 fn own_restarts() -> std::sync::MutexGuard<'static, Restarts> {
-    OWN_RESTARTS.lock().unwrap_or_else(PoisonError::into_inner)
+    OWN_RESTARTS.relock()
 }
 
 /// `core_ipc` reached `generation` (its `ipc.start` answered): the core answered.
@@ -365,27 +315,33 @@ pub(crate) fn start_own(
     );
     if let Some(folder) = clients.folder {
         OWN_PLACES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .relock()
             .get_or_insert_with(HashMap::new)
             .insert(generation, folder);
     }
-    // A start that never ran is an end without an answer, as main's `#start` counts it.
+    core_ipc::starting(generation);
     let reply: owner::Reply = Box::new(move |result| {
+        let started = result.is_ok();
         if result.is_err() {
             forget_place(generation);
             own_ended(generation);
         }
         reply(result);
+        if started {
+            core_ipc::started(generation, clients.address, clients.token);
+        } else {
+            core_ipc::ended(generation);
+        }
     });
-    if !start(&params, reply) {
+    if !owner().handle("core.start", &params, reply) {
+        core_ipc::ended(generation);
         forget_place(generation);
         own_ended(generation);
     }
     Ok(generation)
 }
 
-/// A native launch has exactly one desktop owner. Hosted launches do not set it.
+/// A native launch has exactly one desktop owner.
 pub(crate) struct Desktop {
     pub binary: PathBuf,
     pub cwd: PathBuf,
@@ -399,7 +355,7 @@ static DESKTOP: OnceLock<Desktop> = OnceLock::new();
 static STOPPING: AtomicBool = AtomicBool::new(false);
 static BOUND: AtomicU64 = AtomicU64::new(0);
 // Only entry workers take this lock. The owner, UI and socket reader must remain free to answer.
-static BOOT: Mutex<Option<Value>> = Mutex::new(None);
+static BOOT: Mutex<Option<Arc<Value>>> = Mutex::new(None);
 
 pub(crate) fn configure(desktop: Desktop) -> io::Result<()> {
     DESKTOP
@@ -585,7 +541,7 @@ fn bind(d: &Desktop, recovering: bool) -> Result<Value, WireError> {
 
 /// Startup and entry after a loss share a single bind. Only a completely attached
 /// generation may trigger automatic recovery. Failed binds never form a restart loop.
-pub(crate) fn ensure_desktop() -> Result<Value, WireError> {
+pub(crate) fn ensure_desktop() -> Result<Arc<Value>, WireError> {
     let d = DESKTOP
         .get()
         .ok_or_else(|| WireError::invalid("No native desktop"))?;
@@ -617,6 +573,7 @@ pub(crate) fn ensure_desktop() -> Result<Value, WireError> {
         let mut value = bind(d, recovering)?;
         value["generation"] = json!(generation);
         value["pid"] = started["pid"].clone();
+        let value = Arc::new(value);
         {
             let restarts = own_restarts();
             if restarts.current != Some((generation, true)) || stopping() {

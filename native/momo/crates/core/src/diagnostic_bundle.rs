@@ -13,7 +13,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::ipc::{Handled, IpcContext};
-use crate::server::{Fault, Registry, Scope};
+use crate::server::{Fault, Scope};
 
 const REPORT: &str = "momo-diagnostics.txt";
 
@@ -22,15 +22,6 @@ struct Params {
     file: PathBuf,
     unique: bool,
     diagnostics: String,
-}
-
-pub(crate) fn register(registry: &mut Registry) {
-    crate::diagnostics::register(registry);
-}
-
-/// Direct core IPC `diagnostics:build`.
-pub(crate) fn ipc_diagnostics_build(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    crate::diagnostics::build(ctx, args)
 }
 
 /// Direct core IPC `sessions:dump-bundle`.

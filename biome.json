@@ -63,6 +63,10 @@
 	},
 	"overrides": [
 		{
+			"includes": ["e2e/**/*.ts"],
+			"linter": { "rules": { "performance": { "useDomNodeTextContent": "off" } } }
+		},
+		{
 			"includes": ["resources/momo-builtin/**/*.md"],
 			"formatter": { "enabled": false }
 		},
