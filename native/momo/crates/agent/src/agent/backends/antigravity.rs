@@ -2516,8 +2516,6 @@ struct AntigravitySessionRuntime {
     acp: tokio::sync::Mutex<Option<AcpSessionHandle>>,
     next_child_gen: AtomicU64,
     pending_permissions: Arc<StdMutex<HashMap<String, AcpPendingPermission>>>,
-    /// ACP can be ahead of the lane while a ToolCallStarted is in transit.
-    active_tools: StdMutex<HashSet<String>>,
     active_turn_gen: Arc<StdMutex<Option<u64>>>,
     /// Child generation that currently owns `active_turn_gen`; late notifications from older
     /// leases are dropped instead of tagging onto a replacement turn (#8).
@@ -2727,16 +2725,6 @@ impl AntigravitySessionRuntime {
 
     /// Records one event of the turn of generation `turn_gen` (a replaced turn's records nothing).
     fn observe_event(&self, event: &AgentEvent, turn_gen: Option<u64>) -> Result<(), AgentError> {
-        match event {
-            AgentEvent::ToolCallStarted { call_id, .. } => {
-                self.active_tools.relock().insert(call_id.clone());
-            }
-            AgentEvent::ToolCallFinished { call_id, .. } => {
-                self.active_tools.relock().remove(call_id);
-            }
-            AgentEvent::TurnFinished { .. } => self.active_tools.relock().clear(),
-            _ => {}
-        }
         self.transcript.relock().observe_event(event, turn_gen)
     }
 
@@ -3113,6 +3101,7 @@ async fn ensure_acp_session(
             .flatten();
         let delivery_task = tokio::spawn(async move {
             let mut parser = AntigravityStreamParser::new();
+            let mut parser_gen = None;
             while let Some(item) = queue.recv().await {
                 match item {
                     AcpLeaseEvent::Line(trimmed) => {
@@ -3136,6 +3125,15 @@ async fn ensure_acp_session(
                         let Some(obj) = value.as_object() else {
                             continue;
                         };
+                        let my_gen = *runtime_sup.active_turn_gen.relock();
+                        // An ACP cancellation need not finish each call. A reused call id
+                        // on the next prompt must still open a new tool in the lane.
+                        if parser_gen != my_gen {
+                            parser.reset_turn();
+                            // The prompt task already announced this turn on submission.
+                            parser.turn_open = true;
+                            parser_gen = my_gen;
+                        }
                         let id_val = obj.get("id").filter(|id| !id.is_null());
 
                         // 1. Server-to-client `session/request_permission`.
@@ -3321,7 +3319,6 @@ async fn ensure_acp_session(
                         {
                             continue;
                         }
-                        let my_gen = *runtime_sup.active_turn_gen.relock();
                         if let Ok(events) = parser.parse_line(&trimmed) {
                             for event in events {
                                 if runtime_sup.spec.bot_coordinator
@@ -3865,7 +3862,6 @@ impl AgentAdapter for AntigravityCliAdapter {
                 acp: tokio::sync::Mutex::new(None),
                 next_child_gen: AtomicU64::new(1),
                 pending_permissions: Arc::new(StdMutex::new(HashMap::new())),
-                active_tools: StdMutex::new(HashSet::new()),
                 active_turn_gen: Arc::new(StdMutex::new(None)),
                 active_turn_child: Arc::new(StdMutex::new(None)),
                 active_acp_lease: Arc::new(StdMutex::new(None)),
@@ -4026,6 +4022,17 @@ impl AgentAdapter for AntigravityCliAdapter {
                 *runtime_bg.active_turn_child.relock() = Some(child_gen);
                 *runtime_bg.guard_refusals.relock() = BotRefusals::default();
 
+                // A steer received during startup can interrupt as soon as we
+                // submit the prompt, even if the server sends no text or tools.
+                if my_gen.is_some() {
+                    let started = AgentEvent::TurnStarted {
+                        turn_id: input.turn_id.clone(),
+                        model: input.model_override.clone(),
+                        resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+                    };
+                    let _ = send_tagged(&tx, my_gen, &runtime_bg, started).await;
+                }
+
                 let mut prompt_text = effective_prompt;
                 let mut attachments = input.attachments.as_slice();
                 let mut recoveries = 0;
@@ -4129,7 +4136,11 @@ impl AgentAdapter for AntigravityCliAdapter {
                             // within grace, drain the server and detach this session's lease (shuts
                             // down immediately if this was the sole lease; leaves sibling leases
                             // running undisturbed) before releasing `turn_gate` (B9 + #8).
-                            if !matches!(confirmed, Ok(Ok(_))) {
+                            if matches!(confirmed, Ok(Ok(_))) {
+                                // Drain updates already read for the cancelled prompt before
+                                // the same lease can tag anything with the replacement's generation.
+                                lease.flush_delivery().await;
+                            } else {
                                 runtime_bg.detach_acp_force_if_gen(child_gen, true).await;
                             }
                             closing.push(finish(TurnFinishReason::Interrupted));
@@ -4156,10 +4167,10 @@ impl AgentAdapter for AntigravityCliAdapter {
             return false;
         };
         // A permission may already be on its way to the lane. Unlike Stop,
-        // steering never answers it. The prompt task owns the ACP cancel barrier.
+        // steering never answers it. A running tool can be interrupted: the
+        // prompt task fences the next session/prompt behind session/cancel.
         *runtime.active_turn_gen.relock() == Some(turn_gen)
             && runtime.active_turn_child.relock().is_some()
-            && runtime.active_tools.relock().is_empty()
             && runtime.pending_permissions.relock().is_empty()
             && runtime.active_cancel.cancel()
     }
@@ -7460,6 +7471,79 @@ done"#;
             })
             .collect();
         assert_eq!(reply, "mode-ok");
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    /// This tool never produces a result. Only a cancel followed by the replacement
+    /// prompt on the same session can finish the test.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_steer_cancels_a_live_mcp_tool_and_reuses_the_session() {
+        let body = r#"while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1}}" ;;
+    *'"method":"session/new"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"conv\",\"modes\":{\"currentModeId\":\"default\"}}}" ;;
+    *'"method":"session/cancel"'*)
+      test -n "$pending" || exit 21
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$pending,\"result\":{\"stopReason\":\"cancelled\"}}"
+      pending=
+      cancelled=yes ;;
+    *'"method":"session/prompt"'*)
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv","update":{"sessionUpdate":"tool_call","toolCallId":"same","title":"MCP Tool momo_session_open","kind":"other"}}}'
+      case "$line" in
+        *'"first"'*) pending=$id ;;
+        *'"redirect"'*)
+          test "$cancelled" = yes || exit 22
+          echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+      esac ;;
+  esac
+done"#;
+        let (_dir, adapter, mut session, mut events) =
+            fake_session(body, ApprovalMode::FullAccess).await;
+        let mut first = TurnInput::text("first");
+        first.turn_gen = Some(1);
+        adapter.send_turn(&session, first).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if matches!(
+                    events.recv().await.unwrap(),
+                    AgentEvent::ToolCallStarted { .. }
+                ) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!adapter.interrupt_for_steer(&session, 2));
+        assert!(adapter.interrupt_for_steer(&session, 1));
+        let mut next = TurnInput::text("redirect");
+        next.turn_gen = Some(2);
+        adapter.send_turn(&session, next).await.unwrap();
+        assert!(matches!(
+            until_finished(&mut events).await.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Interrupted,
+                ..
+            })
+        ));
+        let seen = until_finished(&mut events).await;
+        assert!(
+            seen.iter()
+                .any(|event| matches!(event, AgentEvent::ToolCallStarted { .. })),
+            "{seen:?}"
+        );
+        assert!(
+            matches!(
+                seen.last(),
+                Some(AgentEvent::TurnFinished {
+                    reason: TurnFinishReason::Completed,
+                    ..
+                })
+            ),
+            "{seen:?}"
+        );
         adapter.stop(&mut session).await.unwrap();
     }
 

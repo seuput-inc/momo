@@ -14,6 +14,7 @@
 import { createStore } from "zustand/vanilla";
 import type { ImageContent, RpcGetQueueResult, RpcQueuedMessage } from "../../shared/rpc-types";
 import { IMAGE_ONLY_CHIP, queueChipLabel } from "../lib/queue-chip";
+import { isWaitingEcho, useMessagesStore, userText } from "./messages";
 import { activeTabCommand, createScopedStoreHook, type TabCommand } from "./session-runtime-context";
 
 export type QueueLane = "steering" | "followUp";
@@ -175,9 +176,22 @@ export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 const defaultQueueStore = createQueueStore();
 export const useQueueStore = createScopedStoreHook("queue", defaultQueueStore);
 
-/** This tab's queued messages, as the tab's hydrate and queue_update frames left them: reads nothing itself. */
+/** Stock includes even injected steers in its snapshots until recorded. Don't show a second
+ * copy of this composer's sends in the tray. Preserve the host snapshot for Stop and recovery. */
 export function useQueuedMessages(): { steering: RpcQueuedMessage[]; followUp: RpcQueuedMessage[] } {
 	const steering = useQueueStore(s => s.steering);
 	const followUp = useQueueStore(s => s.followUp);
-	return { steering, followUp };
+	const live = useMessagesStore(s => (steering.length ? s.liveMessages : null));
+	if (!live?.length) return { steering, followUp };
+	const visible = [...steering];
+	// Match one new row per echo. An older identical row may have been promoted explicitly.
+	for (const echo of live) {
+		if (!isWaitingEcho(echo)) continue;
+		const text = userText(echo);
+		const index = visible.findLastIndex(
+			item => (!text && !item.text) || item.text === queueChipLabel(text, item.images?.length),
+		);
+		if (index !== -1) visible.splice(index, 1);
+	}
+	return { steering: visible, followUp };
 }

@@ -91,9 +91,10 @@ for (const language of variants(["en", "ko"] as const))
 				await expect(input).toHaveValue("");
 				await expect(page.locator("[data-paste-chip]")).toHaveCount(0);
 				await expect(page.locator("[data-draft-file-cards]")).toHaveCount(0);
-				await expect(page.locator("[data-queue-toggle]")).toContainText(/1/);
-				await capture(page, `${language}-${theme}-steer-queued`);
 				await expect.poll(async () => (await recordsOfType(record, "steer")).length).toBe(1);
+				await expect(page.locator(".omp-user-bubble").filter({ hasText: "pasted line 1" })).toBeVisible();
+				await expect(page.locator("[data-composer-queue]")).toHaveCount(0);
+				await capture(page, `${language}-${theme}-steer-sent`);
 				const [steer] = await recordsOfType(record, "steer");
 				expect(String(steer?.message)).toContain("pasted line 14");
 				expect(String(steer?.message)).toContain("@notes.txt please");

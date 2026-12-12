@@ -391,28 +391,35 @@ export function useComposerSubmit({
 				return;
 			}
 			const previousImages = images;
-			const optimisticMessage: AgentMessage | undefined =
-				!isStreaming && !message.startsWith("/")
-					? {
-							role: "user",
-							content: [{ type: "text", text: expandedMessage }, ...payload],
-							timestamp: Date.now(),
-							optimistic: true,
-							optimisticAfterEntryId:
-								originMessages.getState().messages.findLast(entry => entry.entryId)?.entryId ?? null,
-						}
-					: undefined;
+			// A running turn may stay inside a tool while the host accepts the steer. Show it in chat
+			// immediately, just like the prompt that started the run.
+			const optimisticMessage: AgentMessage | undefined = !message.startsWith("/")
+				? {
+						role: "user",
+						content: [{ type: "text", text: expandedMessage }, ...payload],
+						timestamp: Date.now(),
+						optimistic: true,
+						...(isStreaming && { steering: true }),
+						optimisticAfterEntryId:
+							originMessages.getState().liveMessages.findLast(entry => entry.entryId)?.entryId ??
+							originMessages.getState().messages.findLast(entry => entry.entryId)?.entryId ??
+							null,
+					}
+				: undefined;
 			if (optimisticMessage) originMessages.getState().appendLiveMessage(optimisticMessage);
-			else if (hostDecides && !message.startsWith("/")) originMessages.getState().noteOwnSend(expandedMessage);
-			// On a tab other devices send to, the host's own word that the prompt arrived (its echo claimed by the
-			// delivery, or dropped on a failure) frees the composer too, so a slow reply to this window's request
-			// never keeps it from steering. The request's own settling stays the fallback.
+			// A delivery can beat its RPC reply. Free the composer then so Enter can steer again.
+			// A late reply must never unlock the next submission.
 			let stopWatching: (() => void) | undefined;
-			if (optimisticMessage && hostDecides) {
+			let released = false;
+			const releaseSend = () => {
+				if (released) return;
+				released = true;
+				stopWatching?.();
+				if (originStillActive()) setSending(false);
+			};
+			if (optimisticMessage) {
 				stopWatching = originMessages.subscribe(state => {
-					if (state.liveMessages.includes(optimisticMessage)) return;
-					stopWatching?.();
-					if (originStillActive()) setSending(false);
+					if (!state.liveMessages.includes(optimisticMessage)) releaseSend();
 				});
 			}
 			// Sending owns the live edge: pull the transcript back to the bottom even
@@ -466,10 +473,7 @@ export function useComposerSubmit({
 						restoreDraft(message, previousImages);
 						showSendError(t("input.sendFailed"), error);
 					})
-					.finally(() => {
-						stopWatching?.();
-						if (originStillActive()) setSending(false);
-					});
+					.finally(releaseSend);
 			}, 0);
 		},
 		[

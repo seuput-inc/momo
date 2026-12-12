@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
+import { expectRunningSteer } from "./fixture/steer";
 import { dragTabToPane, exitApp, launchApp } from "./harness";
 
 // Opt-in audit of features meeting on one work card: a long command output, a media outcome (the
@@ -151,9 +152,8 @@ for (const variant of VARIANTS)
 			await run({ op: "call", id: "r1", name: "read", args: { path: "out/clip.webm" } });
 			await input.fill("Also keep the tone");
 			await input.press("Enter");
-			// The steer stays visible until the next step takes it.
-			await expect(pane.locator("[data-queue-toggle]")).toBeVisible();
-			await capture(page, `${variant.name}-2-steer-queued`);
+			await expectRunningSteer(page, "Also keep the tone");
+			await capture(page, `${variant.name}-2-steer-sent`);
 			await page.reload();
 			await page.waitForFunction(() => window.omp?.rpc != null);
 			await expect(cards.first()).toBeVisible({ timeout: 30_000 });
@@ -249,7 +249,7 @@ for (const variant of VARIANTS.filter(entry => !entry.split))
 			});
 			await input.fill("Also keep the tone");
 			await input.press("Enter");
-			await expect(page.locator("[data-queue-toggle]").first()).toBeVisible();
+			await expectRunningSteer(page, "Also keep the tone");
 			await capture(page, `stop-${variant.name}-1-running-queued`);
 			await page.getByRole("button", { name: variant.language === "en" ? "Stop" : "중단", exact: true }).click();
 			await expect(page.locator('.omp-execution-group[data-state="running"]')).toHaveCount(0, { timeout: 30_000 });
@@ -305,6 +305,7 @@ for (const variant of VARIANTS.filter(entry => !entry.split))
 			});
 			await input.fill("Also keep the tone");
 			await input.press("Enter");
+			await expectRunningSteer(page, "Also keep the tone");
 			await run({ op: "ask" });
 			const question = page.getByRole("region", { name: variant.language === "en" ? "Question" : "질문" });
 			await expect(question).toBeVisible({ timeout: 15_000 });

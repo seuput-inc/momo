@@ -20,7 +20,7 @@ import { realOmpProfile } from "./real-omp";
 const RESULT_FILE = "/tmp/real-next-prompt.json";
 const CHEAP = /haiku|mini|flash|nano|lite/i;
 const NEVER_MAIN = /opus|slow|pro\b|sol\b/i;
-const DEFAULT_PLACEHOLDER = /^(Ask anything|Add an instruction|Send after|Connecting)/;
+const DEFAULT_PLACEHOLDER = /^(Ask anything|Send a message|Send after|Connecting)/;
 const LIST_MARK = /^\s*(?:\d{1,2}[.)]|[-*•])\s/;
 
 /** `anthropic/claude-haiku-5-5:auto` → `anthropic/claude-haiku-5-5`. */

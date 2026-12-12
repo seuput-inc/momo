@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_rustls::TlsConnector;
 use url::{Host, Position, Url};
 
@@ -1243,6 +1243,7 @@ pub fn provider_http_error(status: u16, detail: &str, retry_after_ms: Option<u64
 
 /// What a tool call of a turn that ended before its result was recorded says in place of a result.
 pub const CANCELLED_TOOL_RESULT: &str = "Cancelled: the turn was stopped before this tool call's result was recorded. It was not run again.";
+const STEERED_TOOL_RESULT: &str = "Interrupted by a new user message. This call may have had side effects. Check before retrying.";
 /// What a tool call says in place of a result when its turn ended another way (an error, the round limit) first.
 pub const UNANSWERED_TOOL_RESULT: &str =
     "No result: the turn ended before this tool call's result was recorded. It was not run again.";
@@ -1589,6 +1590,8 @@ struct DirectSessionRuntime {
     active_cancel: TurnCancelSlot,
     /// Serializes a lane's steer with the last check for input before the turn closes.
     steerable: StdMutex<Option<u64>>,
+    /// History length through the latest steer. A request already containing it must not be restarted.
+    steered_through: watch::Sender<usize>,
     approval_mode: StdMutex<ApprovalMode>,
     allow_session_grants: AtomicBool,
     session_approved: AtomicBool,
@@ -2133,6 +2136,7 @@ impl AgentAdapter for DirectApiAdapter {
                 resume_handle: StdMutex::new(handle.clone()),
                 active_cancel: TurnCancelSlot::new(),
                 steerable: StdMutex::new(None),
+                steered_through: watch::Sender::new(0),
                 approval_mode: StdMutex::new(initial_mode),
                 allow_session_grants: AtomicBool::new(initial_allow_session),
                 session_approved: AtomicBool::new(false),
@@ -2261,6 +2265,7 @@ impl AgentAdapter for DirectApiAdapter {
 
             let my_gen = input.turn_gen;
             let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
+            let mut steers = runtime.steered_through.subscribe();
             *runtime.steerable.relock() = my_gen;
 
             let runtime_bg = Arc::clone(&runtime);
@@ -2269,7 +2274,8 @@ impl AgentAdapter for DirectApiAdapter {
                 let mut next_req = Some(initial_req);
 
                 let mut tool_rounds = 0;
-                for round in 0.. {
+                let mut round = 0;
+                loop {
                     let http_req = match next_req.take() {
                         Some(req) => req,
                         None => {
@@ -2308,33 +2314,87 @@ impl AgentAdapter for DirectApiAdapter {
                     let forward_tx = tx.clone();
                     let forward_rt = Arc::clone(&runtime_bg);
                     let forward_task = tokio::spawn(async move {
+                        // Dropping an in-flight SSE request loses its RoundOutcome. Keep the visible
+                        // text and close any partial tool cards without ever executing their arguments.
+                        let mut started = false;
+                        let mut text = String::new();
+                        let mut usage = Vec::new();
+                        let mut calls = Vec::new();
                         while let Some(mut event) = round_rx.recv().await {
-                            if let AgentEvent::TurnStarted {
-                                turn_id,
-                                resume_handle,
-                                ..
-                            } = &mut event
-                            {
-                                if let Some(resp_id) = turn_id.as_deref() {
-                                    forward_rt.record_provider_response_id(resp_id);
+                            match &mut event {
+                                AgentEvent::TurnStarted {
+                                    turn_id,
+                                    resume_handle,
+                                    ..
+                                } => {
+                                    started = true;
+                                    if let Some(resp_id) = turn_id.as_deref() {
+                                        forward_rt.record_provider_response_id(resp_id);
+                                    }
+                                    *resume_handle =
+                                        Some(Box::new(forward_rt.snapshot_resume_handle()));
                                 }
-                                *resume_handle =
-                                    Some(Box::new(forward_rt.snapshot_resume_handle()));
+                                AgentEvent::TextDelta { text: delta, .. } => text.push_str(delta),
+                                AgentEvent::Usage { usage: value } if !value.is_empty() => {
+                                    usage.push(value.clone())
+                                }
+                                AgentEvent::ToolCallStarted { call_id, name, .. } => {
+                                    calls.push((call_id.clone(), name.clone()))
+                                }
+                                AgentEvent::ToolCallFinished { call_id, .. } => {
+                                    calls.retain(|(id, _)| id != call_id)
+                                }
+                                _ => {}
                             }
                             if forward_tx.send((my_gen, event)).await.is_err() {
                                 break;
                             }
                         }
+                        (started, text, usage, calls)
                     });
 
+                    let mut redirected = false;
                     let round_result = tokio::select! {
-                        result = transport.stream_round(provider, &http_req, round, &round_tx) => Some(result),
+                        biased;
                         _ = &mut cancel_rx => None,
+                        result = transport.stream_round(provider, &http_req, round, &round_tx) => Some(result),
+                        Ok(_) = steers.wait_for(|through| *through > messages.len()) => {
+                            redirected = true;
+                            None
+                        }
                     };
                     drop(round_tx);
-                    let _ = forward_task.await;
+                    let (started, text, usage, calls) = forward_task.await.unwrap_or_default();
+                    // If the first request was interrupted before the provider announced the turn,
+                    // the next request must still emit TurnStarted.
+                    if started || round > 0 || !redirected {
+                        round += 1;
+                    }
 
-                    let Some(round_result) = round_result else {
+                    let round_result = if redirected {
+                        for (call_id, name) in calls {
+                            let _ = tx
+                                .send((
+                                    my_gen,
+                                    AgentEvent::ToolCallFinished {
+                                        call_id,
+                                        name: Some(name),
+                                        output: Some(STEERED_TOOL_RESULT.to_owned()),
+                                        is_error: true,
+                                    },
+                                ))
+                                .await;
+                        }
+                        Ok(RoundOutcome {
+                            assistant_text: text,
+                            usage,
+                            tool_calls: Vec::new(),
+                            finish_reason: TurnFinishReason::Interrupted,
+                            terminal_event: None,
+                        })
+                    } else if let Some(result) = round_result {
+                        result
+                    } else {
                         runtime_bg
                             .finish_turn(
                                 &tx,
@@ -2396,6 +2456,10 @@ impl AgentAdapter for DirectApiAdapter {
                         emit_turn_error(&tx, my_gen, &error, input.turn_id.clone(), &runtime_bg)
                             .await;
                         break;
+                    }
+
+                    if redirected {
+                        continue;
                     }
 
                     if outcome.tool_calls.is_empty() || tools.is_empty() {
@@ -2538,7 +2602,10 @@ impl AgentAdapter for DirectApiAdapter {
                             })
                         });
                         // Enforce session approval policy before executing any non-read-only tool.
-                        let policy_denial: Option<String> = if scope_denial.is_some() {
+                        let policy_denial: Option<String> = if *steers.borrow() > messages.len() {
+                            // Answer the rest of the batch too, without running or asking about it.
+                            Some(STEERED_TOOL_RESULT.to_owned())
+                        } else if scope_denial.is_some() {
                             scope_denial
                         } else if is_read_only_tool(&call.name) {
                             None
@@ -2733,8 +2800,13 @@ impl AgentAdapter for DirectApiAdapter {
                                 }
                             };
                             let exec_result = tokio::select! {
-                                res = execute => Some(res),
+                                biased;
                                 _ = &mut cancel_rx => None,
+                                Ok(_) = steers.wait_for(|through| *through > messages.len()) => Some(Ok(ToolExecutionResult {
+                                    output: STEERED_TOOL_RESULT.to_owned(),
+                                    is_error: true,
+                                })),
+                                res = execute => Some(res),
                             };
                             let Some(exec_result) = exec_result else {
                                 runtime_bg
@@ -2827,10 +2899,11 @@ impl AgentAdapter for DirectApiAdapter {
                     capability: "mid_turn_steer".to_owned(),
                 });
             }
-            runtime.record_message(ConversationMessage::user_with_attachments(
+            let index = runtime.record_message(ConversationMessage::user_with_attachments(
                 input.prompt,
                 input.attachments,
             ))?;
+            runtime.steered_through.send_replace(index + 1);
             Ok(())
         })
     }
@@ -5134,29 +5207,93 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn a_steer_during_a_tool_waits_for_its_result_and_joins_the_next_request() {
-        struct HeldTool(tokio::sync::Notify);
-        impl ToolExecutor for HeldTool {
-            fn list_tools(&self) -> Vec<ToolSchema> {
-                MockEchoTool.list_tools()
-            }
-
-            fn execute(
-                &self,
-                invocation: ToolInvocation,
-            ) -> BoxFuture<'_, Result<ToolExecutionResult, AgentError>> {
+    async fn a_steer_interrupts_a_hanging_stream_and_keeps_the_partial_text() {
+        struct Stalled(ScriptedSseTransport);
+        impl SseTransport for Stalled {
+            fn stream_round<'a>(
+                &'a self,
+                provider: DirectApiProvider,
+                request: &'a DirectApiHttpRequest,
+                round: u32,
+                tx: &'a mpsc::Sender<AgentEvent>,
+            ) -> BoxFuture<'a, Result<RoundOutcome, AgentError>> {
                 Box::pin(async move {
-                    self.0.notified().await;
-                    MockEchoTool.execute(invocation).await
+                    let outcome = self.0.stream_round(provider, request, round, tx).await?;
+                    if round == 0 {
+                        tx.send(AgentEvent::ToolCallStarted {
+                            call_id: "partial".into(),
+                            name: "read_file".into(),
+                            arguments: None,
+                        })
+                        .await
+                        .unwrap();
+                        return std::future::pending().await;
+                    }
+                    Ok(outcome)
                 })
             }
         }
-        let tool = Arc::new(HeldTool(tokio::sync::Notify::new()));
+        let transport = Arc::new(Stalled(ScriptedSseTransport::new(vec![
+            text_round("So far"),
+            text_round("Redirected"),
+        ])));
+        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(HangingTool))
+            .with_api_key("test")
+            .with_transport(transport.clone());
+        let mut session = adapter
+            .start(SessionSpec::new("tab-stalled", "/repo"))
+            .await
+            .unwrap();
+        let mut events = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("start"))
+            .await
+            .unwrap();
+        loop {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if matches!(ev, AgentEvent::ToolCallStarted { .. }) {
+                break;
+            }
+        }
+        adapter
+            .steer(&session, TurnInput::text("redirect"))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        assert!(
+            matches!(seen.first(), Some(AgentEvent::ToolCallFinished { call_id, is_error: true, .. }) if call_id == "partial")
+        );
+        assert!(
+            seen.iter()
+                .any(|ev| matches!(ev, AgentEvent::TextDelta { text, .. } if text == "Redirected"))
+        );
+        assert!(
+            !seen
+                .iter()
+                .any(|ev| matches!(ev, AgentEvent::TurnStarted { .. }))
+        );
+        let requests = transport.0.captured();
+        assert_eq!(requests.len(), 2);
+        let wire = requests[1].body["messages"].as_array().unwrap();
+        assert_eq!(wire.len(), 3);
+        assert_eq!(wire[0]["content"], "start");
+        assert_eq!(wire[1]["content"], "So far");
+        assert_eq!(wire[2]["content"], "redirect");
+    }
+
+    #[tokio::test]
+    async fn a_steer_interrupts_a_hanging_tool_and_skips_the_rest_of_the_batch() {
         let transport = Arc::new(ScriptedSseTransport::new(vec![
-            tool_use_round("tu_live"),
+            scripted_round(&[
+                ("tu_live", "read_file", "{}"),
+                ("tu_next", "write_file", "{}"),
+            ]),
             text_round("Done"),
         ]));
-        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, tool.clone())
+        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(HangingTool))
             .with_api_key("test")
             .with_transport(transport.clone());
         let mut session = adapter
@@ -5190,19 +5327,30 @@ pub mod tests {
         ));
         steer.turn_gen = Some(5);
         adapter.steer(&session, steer).await.unwrap();
-        assert_eq!(transport.captured().len(), 1);
-        tool.0.notify_one();
         let seen = until_finished(&mut events).await;
-        assert!(seen.iter().any(|ev| matches!(ev, AgentEvent::ToolCallFinished { call_id, is_error: false, .. } if call_id == "tu_live")));
+        assert!(!seen.iter().any(|ev| matches!(
+            ev,
+            AgentEvent::ApprovalRequested { .. }
+                | AgentEvent::ToolCallStarted {
+                    arguments: Some(_),
+                    ..
+                }
+        )));
+        assert!(
+            seen.iter()
+                .any(|ev| matches!(ev, AgentEvent::TextDelta { text, .. } if text == "Done"))
+        );
         let requests = transport.captured();
         assert_eq!(requests.len(), 2);
         let wire = requests[1].body["messages"].as_array().unwrap();
         assert_eq!(wire.len(), 4);
-        assert_eq!(wire[2]["content"][0]["tool_use_id"], "tu_live");
-        assert_eq!(
-            wire[2]["content"][0]["content"],
-            "executed read_file:tu_live"
-        );
+        for (index, id) in ["tu_live", "tu_next"].into_iter().enumerate() {
+            assert!(seen.iter().any(|ev| matches!(ev, AgentEvent::ToolCallFinished { call_id, is_error: true, .. } if call_id == id)));
+            let result = &wire[2]["content"][index];
+            assert_eq!(result["tool_use_id"], id);
+            assert_eq!(result["content"], STEERED_TOOL_RESULT);
+            assert_eq!(result["is_error"], true);
+        }
         assert_eq!(wire[3]["content"], "also check");
     }
 

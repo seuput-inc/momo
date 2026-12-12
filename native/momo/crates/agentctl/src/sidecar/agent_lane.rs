@@ -3187,8 +3187,11 @@ impl AgentBackend {
         frames.extend(self.translate_observed(event, turn_gen, session_id, now_ms));
         if matches!(
             event,
-            AgentEvent::TextDelta { .. }
+            AgentEvent::TurnStarted { .. }
+                | AgentEvent::TextDelta { .. }
                 | AgentEvent::ThinkingDelta { .. }
+                | AgentEvent::ToolCallStarted { .. }
+                | AgentEvent::ToolCallDelta { .. }
                 | AgentEvent::ToolCallFinished { .. }
         ) {
             self.yield_to_instruction();
@@ -3865,9 +3868,8 @@ impl AgentBackend {
         let steering =
             command == "steer" || (command == "prompt" && parsed["streamingBehavior"] == "steer");
         let running = steering && self.active_turn_in_flight();
-        // ACP has one prompt in flight. Retain the instruction synchronously, before a
-        // racing TurnFinished can advance to an explicit follow-up. The queue checks
-        // whether the current reply can yield without interrupting a tool or approval.
+        // ACP accepts one prompt at a time. Validate on the prompt path before
+        // cancelling anything, then start its replacement on this same lane.
         let single_input = self.backend
             == BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity)
             && self
@@ -4423,7 +4425,18 @@ impl AgentBackend {
                         json!({"id":req_id,"type":"response","command":wire_command,"success":true}),
                     )
                 };
-                if judge
+                // Advance the generation synchronously. The adapter's turn gate
+                // waits for cancellation, never for an MCP tool's result. Keep
+                // the active effort choice instead of running a second judge.
+                let replacing = judge
+                    && running
+                    && single_input
+                    && !self.start_in_flight
+                    && !self.judge.queue.front().is_some_and(QueuedPrompt::steering)
+                    && self.interrupt_for_instruction();
+                if replacing {
+                    self.judge.admitted = None;
+                } else if judge
                     && (self.judge.booting
                         || self.judge.admitted.is_some()
                         || running
@@ -4469,7 +4482,10 @@ impl AgentBackend {
                         ));
                     }
                 }
-                if judge && self.start_judge(parsed, seq, generation, inbox.clone(), &mut None) {
+                if judge
+                    && !replacing
+                    && self.start_judge(parsed, seq, generation, inbox.clone(), &mut None)
+                {
                     if self.active.is_none() && !self.start_in_flight {
                         self.judge.booting = true;
                         self.spawn_start(tab.to_owned(), cwd.to_owned(), generation, inbox.clone());
@@ -4591,9 +4607,22 @@ impl AgentBackend {
                 {
                     self.include_instructions(&mut input, tab, now_ms);
                 }
+                if replacing {
+                    let session = self
+                        .resume_handle
+                        .as_ref()
+                        .map_or(tab, |h| h.native_id.as_str());
+                    self.transcript
+                        .deliver_prompts(session, turn_gen, &mut self.outbox);
+                }
                 self.include_mail_notes(&mut input);
                 self.include_bot_note(&mut input);
                 self.choose_turn_options(parsed, &mut input);
+                let response_command = if wire_command == "steer" {
+                    "steer"
+                } else {
+                    "prompt"
+                };
                 let reply = reply.take();
                 tokio::spawn(async move {
                     let mut submitted = false;
@@ -4700,7 +4729,7 @@ impl AgentBackend {
                         Ok(()) => Ok(json!({
                             "id": req_id,
                             "type": "response",
-                            "command": "prompt",
+                            "command": response_command,
                             "success": true,
                         })),
                         Err(error) => {
@@ -4731,7 +4760,7 @@ impl AgentBackend {
                                 Err(Fault::new(code, message))
                             } else {
                                 Ok(
-                                    json!({"type":"response","id":req_id,"command":"prompt","success":false,"code":code,"error":message}),
+                                    json!({"type":"response","id":req_id,"command":response_command,"success":false,"code":code,"error":message}),
                                 )
                             }
                         }

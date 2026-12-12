@@ -187,14 +187,13 @@ impl TurnObserver {
         self.phase
     }
 
-    /// Text can arrive between parallel tools, so the most recent phase alone
-    /// is insufficient. A starting turn has yet to take its original input.
+    /// A user steer can interrupt even parallel or partially announced tools.
+    /// Keep approvals intact. The adapter confirms the prompt is in flight.
     pub fn can_interrupt_for_steer(&self, generation: u64) -> bool {
         self.turn_active
             && self.turn_gen == Some(generation)
-            && matches!(self.phase, TurnPhase::Responding | TurnPhase::Thinking)
-            && self.running_tools.is_empty()
-            && self.announced_tools.is_empty()
+            && !self.cancel_requested
+            && self.phase != TurnPhase::AwaitingApproval
             && self.pending_approvals.is_empty()
     }
 
@@ -694,6 +693,29 @@ mod tests {
     }
 
     #[test]
+    fn steering_can_interrupt_tools_only_in_the_live_generation() {
+        let mut obs = TurnObserver::default();
+        obs.begin_turn(Some(7), None);
+        for arguments in [None, Some(Box::new(json!({"text":"start"})))] {
+            obs.observe(
+                CLAUDE,
+                &AgentEvent::ToolCallStarted {
+                    call_id: "mcp".into(),
+                    name: "momo_session_open".into(),
+                    arguments,
+                },
+                1,
+            );
+            assert!(obs.can_interrupt_for_steer(7));
+            assert!(!obs.can_interrupt_for_steer(6));
+        }
+        obs.request_cancel();
+        assert!(!obs.can_interrupt_for_steer(7));
+        obs.observe(CLAUDE, &finished(TurnFinishReason::Interrupted), 2);
+        assert!(!obs.can_interrupt_for_steer(7));
+    }
+
+    #[test]
     fn a_cancel_while_an_approval_waits_settles_as_aborted() {
         let mut obs = TurnObserver::default();
         obs.begin_turn(Some(1), None);
@@ -709,6 +731,7 @@ mod tests {
             1,
         );
         assert_eq!(obs.phase(), TurnPhase::AwaitingApproval);
+        assert!(!obs.can_interrupt_for_steer(1));
         obs.request_cancel();
         assert_eq!(obs.phase(), TurnPhase::Cancelling);
         // Late output of the cancelled turn keeps it cancelling.

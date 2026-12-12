@@ -46,7 +46,7 @@ async function turn(page: Page, prompt: string): Promise<void> {
 	const input = page.locator("textarea").first();
 	await input.fill(prompt);
 	await input.press("Enter");
-	await expect(page.getByPlaceholder(/Steer omp|Add an instruction/)).toBeVisible({ timeout: 60_000 });
+	await expect(page.getByPlaceholder(/Send a message/)).toBeVisible({ timeout: 60_000 });
 	await expect(page.getByPlaceholder(/Ask omp anything|Ask anything ·/)).toBeVisible({ timeout: 300_000 });
 }
 

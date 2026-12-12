@@ -3955,9 +3955,16 @@ impl Lane {
         if self.agent.judge.booting || self.agent.active_turn_in_flight() {
             return;
         }
-        // Other sessions' messages that came while the turn ran go first, all of them in one turn: omp reads them at
-        // the step boundary, before anything the person queued for after the turn.
-        if let Some(asides) = self.agent.asides.take_prompt() {
+        // A steer racing startup resumes the interrupted request before other
+        // sessions' messages. Those still precede explicit after-turn follow-ups.
+        if !self
+            .agent
+            .judge
+            .queue
+            .front()
+            .is_some_and(|item| item.steering())
+            && let Some(asides) = self.agent.asides.take_prompt()
+        {
             match self.agent.dispatch_request(
                 &asides,
                 &self.tab,
@@ -3982,6 +3989,8 @@ impl Lane {
                 let frames = self.agent.take_outbox();
                 self.emit_agent_frames(&frames);
             }
+            // A steer keeps the effort of the turn it joined.
+            let judge = !item.steering();
             let (seq, next) = (item.seq, item.request);
             let dispatched = self.agent.dispatch_request(
                 &next,
@@ -3992,7 +4001,7 @@ impl Lane {
                 now_ms(),
                 self.inbox.clone(),
                 &mut None,
-                true,
+                judge,
             );
             let frames = self.agent.take_outbox();
             self.emit_agent_frames(&frames);

@@ -886,109 +886,109 @@ async fn responding_acp() -> (AgentBackend, Arc<StdMutex<Vec<String>>>, u64) {
 }
 
 #[tokio::test]
-async fn acp_steer_yields_a_reply_but_never_cancels_a_pending_approval() {
-    for waiting in [false, true] {
-        let (mut backend, log, turn) = responding_acp().await;
-        if waiting {
-            deliver(&mut backend, Some(turn), &approval("ask")).unwrap();
-        }
-        let (result, _) = dispatch(&mut backend, json!({"type":"steer","message":"redirect"}));
-        assert!(matches!(result, Ok(DispatchOutcome::Immediate(_))));
-        assert_eq!(backend.queue_snapshot()["steering"][0]["text"], "redirect");
-        if waiting {
-            assert_eq!(log.lock().unwrap().as_slice(), ["send:start"]);
-            assert_eq!(state(&mut backend)["turnState"]["pendingApprovals"], 1);
-        } else {
-            assert_eq!(log.lock().unwrap().as_slice(), ["send:start", "yield"]);
-        }
-    }
+async fn acp_steer_never_cancels_a_pending_approval() {
+    let (mut backend, log, turn) = responding_acp().await;
+    deliver(&mut backend, Some(turn), &approval("ask")).unwrap();
+    let (result, _) = dispatch(&mut backend, json!({"type":"steer","message":"redirect"}));
+    assert!(matches!(result, Ok(DispatchOutcome::Immediate(_))));
+    assert_eq!(backend.queue_snapshot()["steering"][0]["text"], "redirect");
+    assert_eq!(log.lock().unwrap().as_slice(), ["send:start"]);
+    assert_eq!(state(&mut backend)["turnState"]["pendingApprovals"], 1);
 }
 
 #[tokio::test]
-async fn acp_promoting_an_explicit_followup_steers_the_same_row_once() {
+async fn acp_promoting_an_explicit_followup_replaces_the_reply_once() {
     let (mut backend, log, _) = responding_acp().await;
     let (result, _) = dispatch(&mut backend, json!({"type":"follow_up","message":"later"}));
     assert!(matches!(result, Ok(DispatchOutcome::Immediate(_))));
     let row = backend.queue_snapshot()["followUp"][0].clone();
     assert_eq!(log.lock().unwrap().as_slice(), ["send:start"]);
-    let (result, _) = dispatch(
+    let (result, mut rx) = dispatch(
         &mut backend,
         json!({"type":"queue_move","queueId":row["id"],"toLane":"steering"}),
     );
-    let Ok(DispatchOutcome::Immediate(answer)) = result else {
-        panic!("promotion should be immediate")
+    assert!(matches!(result, Ok(DispatchOutcome::Deferred)));
+    let Some(Msg::AgentCommandDone {
+        seq, mut result, ..
+    }) = rx.recv().await
+    else {
+        panic!("expected a replacement acknowledgement");
     };
-    assert_eq!(answer["command"], "queue_move");
-    assert_eq!(log.lock().unwrap().as_slice(), ["send:start", "yield"]);
+    backend.settle_promotion(seq, &mut result);
+    assert_eq!(result.unwrap()["command"], "queue_move");
     assert_eq!(
-        backend.queue_snapshot(),
-        json!({"steering":[row],"followUp":[]})
+        log.lock().unwrap().as_slice(),
+        ["send:start", "yield", "send:later"]
     );
+    assert!(backend.judge.queue.is_empty());
 }
 
 #[tokio::test]
-async fn acp_steers_wait_for_all_tools_and_resume_once_ahead_of_explicit_followups() {
-    let (mut backend, log, turn) = responding_acp().await;
-    let (queued, _) = dispatch(&mut backend, json!({"type":"follow_up","message":"later"}));
-    assert!(matches!(queued, Ok(DispatchOutcome::Immediate(_))));
-    for id in ["a", "b"] {
-        deliver(
-            &mut backend,
-            Some(turn),
-            &AgentEvent::ToolCallStarted {
-                call_id: id.into(),
-                name: "read".into(),
-                arguments: None,
-            },
-        )
-        .unwrap();
-    }
-    backend.enqueue_instruction(json!({"message":"two"}), 3, 1000);
-    backend.enqueue_instruction(json!({"message":"one"}), 2, 1000);
-    for id in ["a", "b"] {
-        deliver(
-            &mut backend,
-            Some(turn),
-            &AgentEvent::TextDelta {
-                text: "part".into(),
-                block_index: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(log.lock().unwrap().as_slice(), ["send:start"]);
-        deliver(
-            &mut backend,
-            Some(turn),
-            &AgentEvent::ToolCallFinished {
-                call_id: id.into(),
-                name: None,
-                output: None,
-                is_error: false,
-            },
-        )
-        .unwrap();
-    }
-    assert_eq!(log.lock().unwrap().as_slice(), ["send:start", "yield"]);
-    deliver(
-        &mut backend,
-        Some(turn),
-        &turn_finished(turn, TurnFinishReason::Interrupted),
-    )
-    .unwrap();
-    let next = backend.judge.queue.pop_front().unwrap();
-    let (result, mut rx) = dispatch(&mut backend, next.request);
-    assert!(matches!(result, Ok(DispatchOutcome::Deferred)));
-    while let Some(msg) = rx.recv().await {
-        if matches!(msg, Msg::AgentCommandDone { .. }) {
-            break;
+async fn acp_steers_replace_running_tools_before_any_result_and_leave_followups_alone() {
+    for request in [
+        json!({"type":"steer","message":"redirect"}),
+        json!({"type":"prompt","streamingBehavior":"steer","message":"redirect"}),
+    ] {
+        let (mut backend, log, turn) = responding_acp().await;
+        for id in ["a", "b"] {
+            deliver(
+                &mut backend,
+                Some(turn),
+                &AgentEvent::ToolCallStarted {
+                    call_id: id.into(),
+                    name: "momo_session_open".into(),
+                    arguments: None,
+                },
+            )
+            .unwrap();
         }
+        let (queued, _) = dispatch(&mut backend, json!({"type":"follow_up","message":"later"}));
+        assert!(matches!(queued, Ok(DispatchOutcome::Immediate(_))));
+        backend.take_outbox();
+        let (result, mut rx) = dispatch(&mut backend, request.clone());
+        assert!(matches!(result, Ok(DispatchOutcome::Deferred)));
+        let next = backend.current_turn_gen();
+        assert_eq!(next, turn + 1);
+        let frames = backend.take_outbox();
+        assert!(!frames.iter().any(|frame| frame["type"] == "queue_update"));
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|frame| frame["type"] == "message_end"
+                    && frame["message"]["role"] == "user"
+                    && frame["message"]["content"][0]["text"] == "redirect")
+                .count(),
+            1,
+            "{frames:?}"
+        );
+        let Some(Msg::AgentCommandDone {
+            result: Ok(ack), ..
+        }) = rx.recv().await
+        else {
+            panic!("replacement must not wait for any tool or terminal event")
+        };
+        assert_eq!(ack["command"], request["type"]);
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            ["send:start", "yield", "send:redirect"]
+        );
+        assert!(
+            deliver(
+                &mut backend,
+                Some(turn),
+                &turn_finished(turn, TurnFinishReason::Interrupted)
+            )
+            .is_none()
+        );
+        let started = deliver(&mut backend, Some(next), &turn_started(next)).unwrap();
+        assert!(
+            !started
+                .iter()
+                .any(|frame| frame["message"]["role"] == "user")
+        );
+        assert_eq!(backend.queue_snapshot()["steering"], json!([]));
+        assert_eq!(backend.queue_snapshot()["followUp"][0]["text"], "later");
     }
-    assert_eq!(
-        log.lock().unwrap().as_slice(),
-        ["send:start", "yield", "send:one\n\ntwo"]
-    );
-    assert_eq!(backend.judge.queue.len(), 1);
-    assert_eq!(backend.queue_snapshot()["followUp"][0]["text"], "later");
 }
 
 /// B7: a direct API tab's Ask policy with no card denies the call by itself and the turn streams on: the state never

@@ -13,7 +13,8 @@
  */
 import { createStore } from "zustand/vanilla";
 import type { ImageContent } from "../../shared/rpc-types";
-import { createScopedStoreHook } from "./session-runtime-context";
+import { isWaitingEcho, type MessagesStore, useMessagesStore, userText } from "./messages";
+import { createScopedStoreHook, sessionRuntimeStore } from "./session-runtime-context";
 
 export interface ComposerImage {
 	content: ImageContent;
@@ -135,6 +136,20 @@ export interface RestoredQueueItem {
 }
 
 type QueueLaneName = "steering" | "followUp";
+type RestoredDraft = Pick<RestoredQueueItem, "text" | "images"> & { lane?: QueueLaneName };
+
+/** Stop can withdraw a steer before its delivery. Move just those echoes back to the
+ * composer of the originating tab, including when it went off screen during Stop. */
+function withdrawEchoes(tabId: string | undefined, items: readonly RestoredDraft[]) {
+	const messages = tabId ? sessionRuntimeStore<MessagesStore>(tabId, "messages") : useMessagesStore;
+	if (!messages) return;
+	for (const item of items) {
+		if (item.lane !== "steering") continue;
+		const { liveMessages, removeLiveMessage } = messages.getState();
+		const echo = liveMessages.find(message => isWaitingEcho(message) && userText(message) === item.text);
+		if (echo) removeLiveMessage(echo);
+	}
+}
 
 /** The queued message the field is editing, and what Cancel puts back (RA-21). */
 export interface EditingQueued {
@@ -187,7 +202,7 @@ export interface ComposerStore {
 	clearRestored: () => void;
 	/** Move held entries (all, or one) into the field: text ahead of the draft, blank-line separated; pictures join the strip. */
 	restoreHeldToDraft: (id?: string) => void;
-	mergeQueuedDrafts: (items: readonly Pick<RestoredQueueItem, "text" | "images">[]) => void;
+	mergeQueuedDrafts: (items: readonly RestoredDraft[]) => void;
 	/** A tray registers while mounted; the count keeps two panes of one store from unregistering each other. */
 	setRestoredTrayMounted: (mounted: boolean) => void;
 	/** The field takes over a queued message (snapshotting the draft and pictures it held). */
@@ -229,7 +244,7 @@ export interface ComposerStore {
 
 let nextRestoredId = 0;
 
-export const createComposerStore = () =>
+export const createComposerStore = (tabId?: string) =>
 	createStore<ComposerStore>()((set, get) => ({
 		draft: "",
 		sending: false,
@@ -254,13 +269,18 @@ export const createComposerStore = () =>
 		disarmStop: () => {
 			if (get().stopArmedAt !== null) set({ stopArmedAt: null });
 		},
-		holdRestored: items =>
+		holdRestored: items => {
+			withdrawEchoes(tabId, items);
 			set(state => ({
 				restoredQueue: [...state.restoredQueue, ...items.map(item => ({ ...item, id: `r${++nextRestoredId}` }))],
-			})),
+			}));
+		},
 		dropRestored: id => set(state => ({ restoredQueue: state.restoredQueue.filter(item => item.id !== id) })),
 		clearRestored: () => set({ restoredQueue: [] }),
-		mergeQueuedDrafts: items => set(state => mergeQueuedDrafts(state, items)),
+		mergeQueuedDrafts: items => {
+			withdrawEchoes(tabId, items);
+			set(state => mergeQueuedDrafts(state, items));
+		},
 		restoreHeldToDraft: id =>
 			set(state => {
 				const taken = state.restoredQueue.filter(item => id === undefined || item.id === id);

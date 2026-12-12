@@ -111,7 +111,7 @@ export function createTabRuntime(tabId: string): SessionRuntime {
 
 	const runtime: SessionRuntime = { tabId, command, stores: new Map() };
 	addRuntimeStore(runtime, "autopilot", createAutopilotStore());
-	addRuntimeStore(runtime, "composer", createComposerStore());
+	addRuntimeStore(runtime, "composer", createComposerStore(tabId));
 	addRuntimeStore(runtime, "extensionUi", createExtensionUiStore());
 	const messages = createMessagesStore();
 	const subagents = createSubagentsStore(command);
