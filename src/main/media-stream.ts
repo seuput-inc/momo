@@ -1,7 +1,7 @@
 /**
  * `momo-media://` — audio and video for the players, streamed from disk with HTTP range requests. The core owns the
  * streams (`native/momo/crates/base/src/fs/media.rs`): `fs:media-stream` and `fs:media-release` are its channels, it
- * turns the file main resolves (`resolveWorkspaceMedia`) into a page-owned token, and `fs.media.open` decides each
+ * revokes the page’s tokens on window close, and `fs.media.open` decides each
  * request's status, headers and file range. The shell streams a desktop page's requests itself
  * (`sessions/protocol_media.rs`); main streams only what its own servers ask for (the web host's `/blob` media, and
  * the scheme handler that keeps `momo-media` registered in the app session).
@@ -37,11 +37,4 @@ export async function openMedia(url: string, method: string, range: string | nul
 		},
 	});
 	return new Response(body, init);
-}
-
-/** Forgets every stream of a page that went away (its window closed). */
-export function releaseMediaOwner(owner: number): void {
-	core()
-		.call("fs.media.releaseOwner", { owner })
-		.catch(() => {});
 }

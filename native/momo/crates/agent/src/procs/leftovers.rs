@@ -2,9 +2,9 @@
 //! `components/status-bar/resources/popover/resource-usage-kill-dialog.tsx` and `runtime/terminal/stop/
 //! project-terminal-stop.ts` at d75eb51c, MIT; narrowed to Momo's session tags).
 //!
-//! `procs.endSession` ends the processes of one tag: all of them when no live session holds the tag (a closed
+//! `endSession` ends the processes of one tag: all of them when no live session holds the tag (a closed
 //! session's leftovers), or, only when the person picked a live session (`picked`), what it started, never its omp
-//! (nor the launcher's runtime and console host on Windows), whose end is closing the tab. `procs.endAll` ends every
+//! (nor the launcher's runtime and console host on Windows), whose end is closing the tab. `endAll` ends every
 //! tag no live session holds. Both go through `procs.end` (asked first, killed after the grace), so the app's own
 //! processes (a tag it runs under is refused as `own`), untagged processes and another user's (whose environment
 //! cannot be read, so they carry no tag) are never targets.
@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use serde::Deserialize;
 
 use super::{EndParams, Pinned, Report, Row, SESSION_TAG_ENV, check_env, check_tag, end, scan};
-use crate::server::{Call, Fault, Registry, Reply, Scope};
+use crate::server::{Fault, Scope};
 
 const GRACE_MS: u64 = 5_000;
 const TIMEOUT_MS: u64 = 20_000;
@@ -54,19 +54,48 @@ struct AllParams {
     owned: Vec<String>,
 }
 
-pub(super) fn register(registry: &mut Registry) {
-    registry.add("procs.endSession", |call| Box::pin(end_session_call(call)));
-    registry.add("procs.endAll", |call| Box::pin(end_all_call(call)));
+/// Only main supplies the ownership ledger. The request supplies the selected tag and confirmation.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Owners {
+    live: Vec<String>,
+    #[serde(default)]
+    owned: Vec<String>,
+    omp_pid: Option<u32>,
 }
 
-async fn end_session_call(call: Call) -> Result<Reply, Fault> {
-    let params: SessionParams = call.params()?;
-    Reply::json(&end_session(params, call.scope).await?)
-}
-
-async fn end_all_call(call: Call) -> Result<Reply, Fault> {
-    let params: AllParams = call.params()?;
-    Reply::json(&end_all(params, call.scope).await?)
+pub(super) async fn end_confirmed(
+    owners: Owners,
+    selected: Option<(String, bool)>,
+    scope: Scope,
+) -> Result<Report, Fault> {
+    if let Some((tag, picked)) = selected {
+        end_session(
+            SessionParams {
+                env: None,
+                live: owners.live,
+                tag,
+                picked,
+                omp_pid: owners.omp_pid,
+                grace_ms: None,
+                timeout_ms: None,
+            },
+            scope,
+        )
+        .await
+    } else {
+        end_all(
+            AllParams {
+                env: None,
+                live: owners.live,
+                owned: owners.owned,
+                grace_ms: None,
+                timeout_ms: None,
+            },
+            scope,
+        )
+        .await
+    }
 }
 
 /// The processes of a picked live session to end: every one carrying its tag but its omp, the omp's runtime under a

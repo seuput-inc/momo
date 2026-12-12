@@ -388,6 +388,23 @@ pub(crate) async fn ipc_workspace(
     .await?
 }
 
+/// Register after the file check, in the same pool turn as the liveness check. A close that
+/// won the race refuses the stream, and a later close revokes it through `window_closed`.
+pub(crate) async fn register_media(win: i64, resolved: Value) -> R<Value> {
+    on_pool(None, move |ctx| {
+        Box::pin(async move {
+            if !page_pool(ctx, None)
+                .await?
+                .is_some_and(|ctx| ctx.with(|pool| pool.windows.contains_key(&win)))
+            {
+                return Err(Fault::new("port_error", "The media window closed"));
+            }
+            crate::fs::media::register(resolved, win)
+        })
+    })
+    .await?
+}
+
 /// Check a project transfer against one snapshot of its local sessions, including a turn preparing to start.
 pub(crate) async fn project_sessions_busy(paths: Vec<String>) -> R<bool> {
     if paths.is_empty() {

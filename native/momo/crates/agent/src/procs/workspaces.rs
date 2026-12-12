@@ -23,7 +23,7 @@ use super::{
     cpu_ns, scan,
 };
 use crate::memory::series::series;
-use crate::server::{Call, Fault, Registry, Reply};
+use crate::server::{Call, Fault, Reply};
 
 const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 /// A workspace main names: a worktree or a project folder.
@@ -61,7 +61,7 @@ struct RuntimeTab {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Params {
+pub struct Params {
     #[serde(default)]
     env: Option<String>,
     #[serde(default)]
@@ -173,31 +173,46 @@ pub struct Group {
     workspaces: Vec<usize>,
 }
 
-pub(super) fn register(registry: &mut Registry) {
-    momo_base::handle!(registry, "procs.closePty", |call| async move {
-        #[derive(Deserialize)]
-        struct Target {
-            host: String,
-            id: String,
-            incarnation: String,
+impl WorkspaceReport {
+    /// Same summary as shared/machine-resources.ts on the device link. An unsampled CPU stays unknown.
+    pub fn machine(&self, detail: bool) -> serde_json::Value {
+        let cpu = sum_rates(
+            [self.app.cpu_percent, self.closed.cpu_percent]
+                .into_iter()
+                .chain(self.workspaces.iter().map(|w| w.cpu_percent)),
+        );
+        let sessions: usize = self.workspaces.iter().map(|w| w.sessions.len()).sum();
+        let mut row = serde_json::json!({
+            "sampledAtMs": self.sampled_at_ms, "cpuPercent": cpu, "momoBytes": self.total_bytes,
+            "systemBytes": self.system_bytes, "availableBytes": self.available_bytes,
+            "cpuCores": self.cpu_cores, "sessions": sessions,
+        });
+        if detail {
+            row["usage"] = serde_json::json!(self);
         }
-        let target: Target = call.params()?;
-        if !crate::stock::pty_registry::matches(&target.host, &target.id, &target.incarnation) {
-            return Err(Fault::new(
-                "terminal_changed",
-                "Terminal ended or restarted",
-            ));
-        }
-        crate::stock::request_in_process(
-            &call.events,
-            &target.host,
-            "terminal.closeResource",
-            &serde_json::json!({"id":target.id,"incarnation":target.incarnation}),
-            std::time::Duration::from_secs(10),
-        )
-        .await?;
-        Reply::json(&())
-    });
+        row
+    }
+}
+
+/// Close the exact incarnation the person saw, on the bound desktop worker only.
+pub(super) async fn close_pty(id: &str, incarnation: &str) -> Result<(), Fault> {
+    let Some((host, events)) = crate::stock::desktop()
+        .filter(|(host, _)| crate::stock::pty_registry::matches(host, id, incarnation))
+    else {
+        return Err(Fault::new(
+            "terminal_changed",
+            "Terminal ended or restarted",
+        ));
+    };
+    crate::stock::request_in_process(
+        &events,
+        host,
+        "terminal.closeResource",
+        &serde_json::json!({"id":id,"incarnation":incarnation}),
+        std::time::Duration::from_secs(10),
+    )
+    .await?;
+    Ok(())
 }
 
 /// A folder as compared: on Windows case and slashes do not matter.
@@ -722,7 +737,14 @@ pub async fn workspace_footprints(
     call: Call,
     local_tabs: serde_json::Value,
 ) -> Result<Reply, Fault> {
-    let mut params: Params = call.params()?;
+    Reply::json(&measure(call.params()?, local_tabs, call.scope).await?)
+}
+
+pub async fn measure(
+    mut params: Params,
+    local_tabs: serde_json::Value,
+    scope: crate::server::Scope,
+) -> Result<WorkspaceReport, Fault> {
     let mut tabs: Vec<RuntimeTab> = serde_json::from_value(local_tabs).map_err(Fault::internal)?;
     tabs.append(&mut params.tabs);
     params.tabs = tabs;
@@ -752,7 +774,7 @@ pub async fn workspace_footprints(
         .as_deref()
         .map(crate::stock::pty_registry::list)
         .unwrap_or_default();
-    Reply::json(&footprints(params, call.scope, ptys).await?)
+    footprints(params, scope, ptys).await
 }
 
 async fn footprints(

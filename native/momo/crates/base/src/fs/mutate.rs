@@ -8,43 +8,36 @@ use crate::relock::Relock;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 use super::disk;
 use super::error::{Codes, NodeError};
 use super::order::js_trim;
-use crate::server::{Call, Fault, Reply};
+use crate::server::{Fault, Reply};
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct Params {
     /// The workspace root as main holds it.
     root: String,
     /// The request as the renderer or a peer sent it; validated here. A `write`'s content is the call's `bin`.
     request: Value,
-    /// The request's `parent` (create) or `path` (the rest), resolved and confined by main; `null` when it escapes
+    /// The request's `parent` (create) or `path` (the rest), resolved and confined here; `null` when it escapes
     /// the workspace or is not a string.
     resolved: Option<String>,
     /// The most a write may save (`FS_WRITE_MAX_BYTES`).
     max_write_bytes: u64,
-    /// A `move`'s items, each resolved and confined by main as `resolved` is.
-    #[serde(default)]
+    /// A `move`'s items, each resolved and confined here as `resolved` is.
     resolved_items: Vec<ResolvedItem>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct ResolvedItem {
     /// The entry to move; `null` when it escapes the workspace.
     path: Option<String>,
     /// The folder it moves into; `null` when it escapes the workspace.
     parent: Option<String>,
     /// An undo's entry as it moved (`Moved::id`): the move is refused when the entry there now is another one.
-    #[serde(default)]
     id: Option<String>,
     /// An undo's folder the entry left (`Moved::parent_id`): the move is refused when `parent` is another folder now.
-    #[serde(default)]
     parent_id: Option<String>,
 }
 
@@ -200,7 +193,7 @@ struct Done {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Moved {
-    /// The entry as main resolved it; `null` when it escaped the workspace.
+    /// The entry as resolved here; `null` when it escaped the workspace.
     from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     to: Option<String>,
@@ -928,10 +921,6 @@ fn move_each(root: &str, items: &[ResolvedItem]) -> Result<Reply, Fault> {
     Reply::json(&MoveDone { moves })
 }
 
-pub fn mutate(call: Call) -> Result<Reply, Fault> {
-    mutate_resolved(call.params()?, call.bin)
-}
-
 fn mutate_resolved(params: Params, bytes: Option<Vec<u8>>) -> Result<Reply, Fault> {
     let Some(mutation) = parse(&params.request, bytes.is_some()) else {
         return Err(Fault::new("invalid_path", "Invalid file operation"));
@@ -1037,7 +1026,7 @@ fn mutate_resolved(params: Params, bytes: Option<Vec<u8>>) -> Result<Reply, Faul
     }
 }
 
-/// Create, rename or write in the caller's local workspace. The move journal and OS trash are managed separately.
+/// Resolve and apply one workspace edit. A trash request returns the checked path for the OS.
 pub(super) fn local_edit(root: String, mut request: Value) -> Result<Value, Fault> {
     let target = if matches!(request["op"].as_str(), Some("createFile" | "createFolder")) {
         &request["parent"]
@@ -1055,25 +1044,62 @@ pub(super) fn local_edit(root: String, mut request: Value) -> Result<Value, Faul
     } else {
         None
     };
+    let items = request["items"]
+        .as_array()
+        .filter(|items| request["op"] == "move" && items.len() <= MAX_MOVE_ITEMS);
+    let resolved_items = items
+        .into_iter()
+        .flatten()
+        .map(|item| {
+            let within = |key: &str| super::workspace::within(&root, item[key].as_str()?).ok();
+            ResolvedItem {
+                path: within("path"),
+                parent: within("parent"),
+                id: item["id"].as_str().map(str::to_owned),
+                parent_id: item["parentId"].as_str().map(str::to_owned),
+            }
+        })
+        .collect();
+    let names: Vec<_> = items
+        .into_iter()
+        .flatten()
+        .map(|item| item["path"].clone())
+        .collect();
     let params = Params {
         root: root.clone(),
         request,
-        resolved,
-        resolved_items: vec![],
+        resolved: resolved.clone(),
+        resolved_items,
         max_write_bytes: super::workspace::WRITE_MAX as u64,
     };
     let answer = mutate_resolved(params, content)?;
     let mut result: Value = serde_json::from_str(answer.result.get()).map_err(Fault::internal)?;
-    let abs = result
-        .as_object_mut()
-        .and_then(|m| m.remove("abs"))
-        .ok_or_else(|| Fault::internal("Missing edited path"))?;
-    result["path"] = super::workspace::relative(
-        &root,
-        abs.as_str()
-            .ok_or_else(|| Fault::internal("Invalid edited path"))?,
-    )
-    .into();
+    if let Some(moves) = result.get_mut("moves").and_then(Value::as_array_mut) {
+        for (moved, path) in moves.iter_mut().zip(names) {
+            let object = moved.as_object_mut().expect("move result");
+            object.remove("from");
+            object.insert("path".into(), path);
+            if let Some(to) = moved["to"].as_str() {
+                moved["to"] = super::workspace::relative(&root, to).into();
+            } else if moved["code"] == "io" {
+                moved.as_object_mut().unwrap().remove("code");
+            }
+        }
+    } else {
+        let object = result.as_object_mut().expect("edit result");
+        let abs = object
+            .remove("abs")
+            .ok_or_else(|| Fault::internal("Missing edited path"))?;
+        let path = if object.remove("trash").is_some() {
+            // Trash the checked real path but report the user's own spelling inside the workspace.
+            object.insert("trashPath".into(), abs);
+            resolved.as_deref().ok_or_else(escapes)?
+        } else {
+            abs.as_str()
+                .ok_or_else(|| Fault::internal("Invalid edited path"))?
+        };
+        result["path"] = super::workspace::relative(&root, path).into();
+    }
     result["ok"] = true.into();
     Ok(result)
 }
@@ -1141,13 +1167,13 @@ mod tests {
             .step_by(999_983)
             .map(|nanos| 1_762_920_000_000.0 + f64::from(nanos) / 1_000_000.0)
             .filter(|time| {
-                let params: Params = serde_json::from_str(&format!(
-                    r#"{{"root":"/w","request":{{"op":"write","path":"a","expectedMtimeMs":{time}}},"resolved":"/w/a","maxWriteBytes":1}}"#
+                let request: Value = serde_json::from_str(&format!(
+                    r#"{{"op":"write","path":"a","expectedMtimeMs":{time}}}"#
                 ))
                 .unwrap();
                 let Some(Mutation::Existing(Existing::Write {
                     expected_mtime_ms, ..
-                })) = parse(&params.request, true)
+                })) = parse(&request, true)
                 else {
                     panic!("a write")
                 };

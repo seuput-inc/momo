@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
-use crate::server::Registry;
+use crate::server::{Fault, Registry, Scope};
 
 static PORT: IpcPort = IpcPort::new(
     "system_unavailable",
@@ -28,11 +28,17 @@ pub async fn desktop_busy() -> Result<bool, crate::server::Fault> {
     Ok(PORT.connected()?.ask("desktopBusy", &json!({})).await?)
 }
 
-pub fn ipc_app_quit(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_void("appQuit", ctx, args)
+pub fn ipc_app_quit(ctx: IpcContext, _: Vec<Value>) -> Handled {
+    let detail = ctx
+        .caller
+        .conn_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map(|_| json!({"detail": "from a paired device"}));
+    PORT.ask_void("appQuit", ctx, detail.into_iter().collect())
 }
 
-pub fn ipc_app_remove(ctx: IpcContext, args: Vec<Value>) -> Handled {
+pub fn ipc_app_remove(ctx: IpcContext, _: Vec<Value>) -> Handled {
     if ctx
         .caller
         .conn_id
@@ -46,7 +52,7 @@ pub fn ipc_app_remove(ctx: IpcContext, args: Vec<Value>) -> Handled {
             ))
         });
     }
-    PORT.ask_value("removeFromComputer", ctx, args)
+    PORT.ask_value("removeFromComputer", ctx, vec![])
 }
 
 pub fn ipc_system_notify(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -74,7 +80,35 @@ pub fn ipc_resources_read(ctx: IpcContext, args: Vec<Value>) -> Handled {
             )))
         });
     }
-    RESOURCES_PORT.ask_value("read", ctx, args)
+    let view = args.first().unwrap_or(&Value::Null);
+    if view["autoCleanup"] == true {
+        return RESOURCES_PORT.ask_value("autoCleanup", ctx, vec![]);
+    }
+    if view["cleanup"] == true {
+        let strings = |field: &str| -> Vec<&str> {
+            view[field]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect()
+        };
+        return RESOURCES_PORT.ask_value("cleanup",ctx,vec![json!({
+            "cleanup":true, "visible":strings("visible"), "dirtyEditors":strings("dirtyEditors"),
+            "keepIgnored":view["keepIgnored"] != false,
+        })]);
+    }
+    if view["space"] == true {
+        return RESOURCES_PORT.ask_value("space", ctx, vec![json!(view["scan"] == true)]);
+    }
+    RESOURCES_PORT.ask_value("read", ctx, vec![])
+}
+
+pub async fn workspace_facts(
+    ctx: IpcContext,
+) -> Result<super::workspaces::Params, crate::server::Fault> {
+    let facts = RESOURCES_PORT.ask("workspaceFacts", ctx, vec![]).await?;
+    serde_json::from_value(facts).map_err(crate::server::Fault::invalid_params)
 }
 
 pub fn ipc_resources_end_process(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -88,18 +122,117 @@ pub fn ipc_resources_end_process(ctx: IpcContext, args: Vec<Value>) -> Handled {
     RESOURCES_PORT.ask_value("endProcess", ctx, args)
 }
 
+fn failed(message: &str) -> Value {
+    json!({"kind":"failed","message":message})
+}
+
+async fn end_confirmed(ctx: IpcContext, selected: Option<(String, bool)>) -> Result<Value, Fault> {
+    let args = selected
+        .as_ref()
+        .map(|(tag, _)| json!(tag))
+        .into_iter()
+        .collect();
+    let facts = RESOURCES_PORT.ask("endFacts", ctx.clone(), args).await?;
+    let owners = serde_json::from_value(facts).map_err(Fault::invalid_params)?;
+    let scope = Scope::detached();
+    let kind = if selected.is_some() {
+        "endSession"
+    } else {
+        "endAll"
+    };
+    let report = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        super::leftovers::end_confirmed(owners, selected, scope.clone()),
+    )
+    .await
+    .map_err(|_| {
+        scope.cancel();
+        Fault::new("timeout", "Ending processes timed out")
+    })??;
+    // Logging is best effort. A disconnected logger must not turn a successful action into a retry.
+    let _ = RESOURCES_PORT
+        .ask(
+            "ended",
+            ctx,
+            vec![json!({
+                "kind":kind, "ended":report.ended.len(), "left":report.left.len(),
+            })],
+        )
+        .await;
+    Ok(json!({"kind":"ended","ended":report.ended,"left":report.left}))
+}
+
 /// The person's Remove, Sleep workspace, End and Ignore, each behind its confirm in the page.
 pub fn ipc_resources_act(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    let Some(action) = args.first().filter(|v| v.is_object() || v.is_array()) else {
-        return Box::pin(async { Ok(Some(json!({"kind":"failed","message":"Nothing to do."}))) });
-    };
-    if action["kind"] == "dismiss"
-        && let (Some(dir), Some(path), Some(dismissed)) = (
-            ctx.user_data.as_ref(),
-            action["path"].as_str(),
-            action["dismissed"].as_bool(),
-        )
-    {
+    let action = args.first().unwrap_or(&Value::Null);
+    let page = ctx
+        .caller
+        .conn_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty());
+    let nothing = || -> Handled { Box::pin(async { Ok(Some(failed("Nothing to do."))) }) };
+    match action["kind"].as_str() {
+        Some("closePty") => {
+            if page {
+                return Box::pin(async {
+                    Ok(Some(failed("Close this terminal on its host computer.")))
+                });
+            }
+            let (Some(id), Some(incarnation)) =
+                (action["id"].as_str(), action["incarnation"].as_str())
+            else {
+                return nothing();
+            };
+            let (id, incarnation) = (id.to_owned(), incarnation.to_owned());
+            return Box::pin(async move {
+                Ok(Some(
+                    match super::workspaces::close_pty(&id, &incarnation).await {
+                        Ok(()) => json!({"kind":"ptyClosed"}),
+                        Err(err) => failed(&err.message),
+                    },
+                ))
+            });
+        }
+        Some("endSession" | "endAll") => {
+            let selected = if action["kind"] == "endSession" {
+                let Some(tag) = action["tag"].as_str() else {
+                    return nothing();
+                };
+                Some((tag.to_owned(), action["picked"] == true))
+            } else {
+                None
+            };
+            return Box::pin(async move {
+                Ok(Some(
+                    end_confirmed(ctx, selected)
+                        .await
+                        .unwrap_or_else(|err| failed(&err.message)),
+                ))
+            });
+        }
+        Some("cleanupRules" | "cleanupProject" | "cleanupRunNow" | "cleanupPreviewSeen")
+            if page =>
+        {
+            return Box::pin(async {
+                Ok(Some(failed(
+                    "Automatic cleanup is set on the computer itself.",
+                )))
+            });
+        }
+        Some("dismiss") => {}
+        Some(
+            "remove" | "sleep" | "cleanupRules" | "cleanupProject" | "cleanupRunNow"
+            | "cleanupPreviewSeen",
+        ) => {
+            return RESOURCES_PORT.ask_value("act", ctx, args);
+        }
+        _ => return nothing(),
+    }
+    if let (Some(dir), Some(path), Some(dismissed)) = (
+        ctx.user_data.as_ref(),
+        action["path"].as_str(),
+        action["dismissed"].as_bool(),
+    ) {
         let dir = dir.clone();
         let path = path.to_owned();
         return Box::pin(async move {
@@ -116,7 +249,7 @@ pub fn ipc_resources_act(ctx: IpcContext, args: Vec<Value>) -> Handled {
             )))
         });
     }
-    RESOURCES_PORT.ask_value("act", ctx, args)
+    nothing()
 }
 
 #[cfg(test)]
@@ -173,6 +306,10 @@ mod tests {
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
         assert_eq!(parsed["data"]["method"], "appQuit");
         assert_eq!(parsed["data"]["args"]["caller"]["connId"], "conn-q");
+        assert_eq!(
+            parsed["data"]["args"]["args"],
+            json!([{"detail":"from a paired device"}])
+        );
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(quit.await.unwrap().unwrap(), None);
 
@@ -281,6 +418,28 @@ mod tests {
         assert_eq!(parsed["data"]["method"], "read");
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(read.await.unwrap().unwrap(), Some(Value::Null));
+
+        // A page cannot substitute the live tag list or the process to keep. An unconfirmed live
+        // tag fails before any scan or signal.
+        let tag = "a".repeat(32);
+        let action = tokio::spawn(ipc_resources_act(
+            ctx(Some(1), None),
+            vec![json!({
+                "kind":"endSession","tag":tag,"picked":false,"ompPid":123,"live":[]
+            })],
+        ));
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        assert_eq!(parsed["data"]["method"], "endFacts");
+        assert_eq!(parsed["data"]["args"]["args"], json!([tag]));
+        apply_answer(
+            &port,
+            parsed["data"]["ask"].as_u64().unwrap(),
+            Ok(&json!({"live":[tag],"ompPid":456}).to_string()),
+        );
+        let result = action.await.unwrap().unwrap().unwrap();
+        assert_eq!(result["kind"], "failed");
+        assert!(result["message"].as_str().unwrap().contains("live session"));
 
         let end = tokio::spawn(ipc_resources_end_process(
             ctx(Some(1), None),

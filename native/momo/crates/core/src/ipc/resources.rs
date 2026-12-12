@@ -1,5 +1,9 @@
 //! Match resource readings to the local pool. Node supplies hosted labels and the live process tag ledger.
+use crate::procs::workspaces::WorkspaceReport;
+use momo_base::relock::Relock;
 use serde_json::{Value, json};
+use std::sync::{Arc, Mutex, Weak};
+use tokio::sync::OnceCell;
 
 use crate::ipc::{Handled, IpcContext};
 use crate::server::{Registry, Scope};
@@ -16,8 +20,51 @@ pub(super) fn register(registry: &mut Registry) {
     });
 }
 
+/// Coalesce simultaneous window reads, keeping no sample after the last reader goes away.
+async fn local_read(ctx: IpcContext, view: &Value) -> Value {
+    type Reading = OnceCell<Option<WorkspaceReport>>;
+    static CURRENT: Mutex<Weak<Reading>> = Mutex::new(Weak::new());
+    let current = {
+        let mut slot = CURRENT.relock();
+        slot.upgrade().unwrap_or_else(|| {
+            let reading = Arc::new(Reading::new());
+            *slot = Arc::downgrade(&reading);
+            reading
+        })
+    };
+    let report = current
+        .get_or_init(|| async {
+            let facts = crate::procs::ipc::workspace_facts(ctx).await.ok()?;
+            let scope = Scope::detached();
+            let measure = async {
+                let tabs = crate::pool::ipc_resources(PoolRequest::MemoryTabs).await?;
+                crate::procs::workspaces::measure(facts, tabs, scope.clone()).await
+            };
+            match tokio::time::timeout(std::time::Duration::from_secs(15), measure).await {
+                Ok(result) => result.ok(),
+                Err(_) => {
+                    scope.cancel();
+                    None
+                }
+            }
+        })
+        .await;
+    match report {
+        None => Value::Null,
+        Some(report) if view == "workspaces" => json!(report),
+        Some(report) => report.machine(view["detail"] == true),
+    }
+}
+
 pub(super) fn read(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
+        if let Some(view) = args.first()
+            && (view == "workspaces"
+                || (view["machine"] == true
+                    && momo_remote::remote::devices::machine::device(view.get("device")).is_none()))
+        {
+            return Ok(Some(local_read(ctx, view).await));
+        }
         let mut answer = crate::procs::ipc::ipc_resources_read(ctx, args).await?;
         // Only the default (session board) view returns an array. The tag owner has rechecked that its rows are live.
         if let Some(Value::Array(rows)) = &mut answer

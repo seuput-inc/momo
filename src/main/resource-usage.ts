@@ -10,7 +10,7 @@
  */
 
 import { promises as fs } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { AutoCleanupReport } from "../shared/auto-cleanup";
 import { BLOCKS_MANUAL_REMOVAL, NEEDS_FORCE_APPROVAL } from "../shared/cleanup-blocker-sets";
 import type { SpaceTarget } from "../shared/disk-care";
@@ -18,18 +18,15 @@ import type {
 	CleanupBlocker,
 	CleanupCandidate,
 	CleanupScan,
-	MachineResources,
 	RemovalIdentity,
 	RemovalWork,
 	ResourcesAction,
 	ResourcesActionResult,
 	ResourcesCleanupView,
 	ResourceUsage,
-	SessionUse,
 	SpaceSnapshot,
 	SpaceState,
 } from "../shared/ipc-types";
-import { machineResources } from "../shared/machine-resources";
 
 import { core } from "./core/process";
 import type { RemovalRequest, RemovedWorkspace } from "./disk/care";
@@ -42,58 +39,8 @@ import type { SessionFootprintsMeta } from "./session-processes";
 const SCAN_TIMEOUT_MS = 60 * 60_000;
 const READ_TIMEOUT_MS = 15_000;
 
-/** What `resources:read` reads from: each session (the board), and the status bar's views. */
-export interface ResourcesReader {
-	use(): Promise<SessionUse[] | null>;
-	workspaces(): Promise<ResourceUsage | null>;
-	space(scan: boolean): Promise<SpaceState>;
-	cleanup(view: ResourcesCleanupView): Promise<CleanupScan | null>;
-	autoCleanup?(): Promise<AutoCleanupReport | null>;
-}
-
-/** A paired host's resources (`host.resources.get`); null when it cannot answer. */
-export type HostResourcesReader = (device: string, detail: boolean) => Promise<MachineResources | null>;
-
-/**
- * `resources:read`'s answer for its view: none = each session (All sessions › Resources), `"workspaces"` = memory per
- * workspace and chat, `{ machine: true, device?, detail? }` = one computer at a glance (a paired host's through
- * `host`), `{ space: true, scan }` = disk space per workspace. Anything else reads as none.
- */
-export async function readResources(
-	view: unknown,
-	resources: ResourcesReader | undefined,
-	host?: HostResourcesReader,
-): Promise<SessionUse[] | ResourceUsage | MachineResources | SpaceState | CleanupScan | AutoCleanupReport | null> {
-	if (view === "workspaces") return (await resources?.workspaces()) ?? null;
-	if (typeof view === "object" && view !== null && (view as { machine?: unknown }).machine === true) {
-		const { device, detail } = view as { device?: unknown; detail?: unknown };
-		if (typeof device === "string" && device !== "") return (await host?.(device, detail === true)) ?? null;
-		const usage = await resources?.workspaces();
-		return usage ? machineResources(usage, detail === true) : null;
-	}
-	if (typeof view === "object" && view !== null && (view as { autoCleanup?: unknown }).autoCleanup === true)
-		return (await resources?.autoCleanup?.()) ?? null;
-	if (typeof view === "object" && view !== null && (view as { cleanup?: unknown }).cleanup === true)
-		return (await resources?.cleanup(windowFacts(view))) ?? null;
-	if (typeof view === "object" && view !== null && (view as { space?: unknown }).space === true) {
-		const scan = (view as { scan?: unknown }).scan === true;
-		return (await resources?.space(scan)) ?? { snapshot: null, scanning: false };
-	}
-	return (await resources?.use()) ?? null;
-}
-
-/** A window's own facts from a request, each list strings only. */
-export function windowFacts(view: object): ResourcesCleanupView {
-	const record = view as Record<string, unknown>;
-	const strings = (value: unknown): string[] =>
-		Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
-	return {
-		cleanup: true,
-		visible: strings(record.visible),
-		dirtyEditors: strings(record.dirtyEditors),
-		keepIgnored: record.keepIgnored !== false,
-	};
-}
+/** The resource actions that still need this computer's live services. */
+export type LocalResourceAction = Exclude<ResourcesAction, { kind: "endSession" | "endAll" | "closePty" | "dismiss" }>;
 
 /** What main knows of this computer's sessions for the cleanup scan (`disk/cleanup.rs` `Context`). */
 export interface CleanupFacts {
@@ -176,6 +123,19 @@ export class ResourceUsageService {
 		return this.#usageRead;
 	}
 	async #readUsage(): Promise<ResourceUsage | null> {
+		try {
+			return await this.#call<ResourceUsage>(
+				"procs.workspaceFootprints",
+				await this.workspaceFacts(),
+				READ_TIMEOUT_MS,
+			);
+		} catch {
+			return null;
+		}
+	}
+
+	/** The host link and the core's local resource view share this catalog and live ledger. */
+	async workspaceFacts() {
 		const workspaces: Array<{ path: string; name?: string; repo?: string; repoName?: string }> = [];
 		// Worktree discovery runs git. Share it across windows and reuse it between adjacent CPU samples.
 		if (!this.#workspaceCatalog || Date.now() - this.#workspaceCatalog.at > 30_000)
@@ -195,23 +155,23 @@ export class ResourceUsageService {
 		for (const folder of this.#deps.projects()) {
 			if (!workspaces.some(w => w.path === folder)) workspaces.push({ path: folder });
 		}
-		try {
-			return await this.#call<ResourceUsage>(
-				"procs.workspaceFootprints",
-				{
-					sessions: this.#deps.sessions(),
-					workspaces,
-					host: this.#deps.terminalHost?.(),
-					controlPort: this.#deps.controlPort?.(),
-					owned: this.#deps.ownedTags?.(),
-					tabs: this.#deps.hostedTabs(),
-					appPid: this.#deps.appPid(),
-				},
-				READ_TIMEOUT_MS,
-			);
-		} catch {
-			return null;
-		}
+		return {
+			sessions: this.#deps.sessions(),
+			workspaces,
+			host: this.#deps.terminalHost?.(),
+			controlPort: this.#deps.controlPort?.(),
+			owned: this.#deps.ownedTags?.(),
+			tabs: this.#deps.hostedTabs(),
+			appPid: this.#deps.appPid(),
+		};
+	}
+
+	/** Only the host knows which sessions are live and which omp still belongs to a selected tag. */
+	endFacts(tag?: string) {
+		const live = this.#deps.liveTags();
+		return tag === undefined
+			? { live, owned: this.#deps.ownedTags?.() ?? [] }
+			: { live, ompPid: this.#deps.ompPidOf?.(tag) };
 	}
 
 	/** The kept measurement (read once from disk), and with `scan` a new one started unless one runs. */
@@ -320,11 +280,8 @@ export class ResourceUsageService {
 		return (await this.#scanCleanup([target], view)).candidates[0] ?? null;
 	}
 
-	/**
-	 * One action the person confirmed in the page. Every refusal says why; nothing here acts without the person.
-	 * `from.page`: a paired phone's page asked; it never starts an automatic cleanup run (O5).
-	 */
-	async act(action: ResourcesAction, from: { page?: boolean } = {}): Promise<ResourcesActionResult> {
+	/** Local disk and sleep actions, after the core checks the caller. */
+	async act(action: ResourcesAction): Promise<ResourcesActionResult> {
 		try {
 			switch (action.kind) {
 				case "cleanupRules":
@@ -333,9 +290,6 @@ export class ResourceUsageService {
 				case "cleanupPreviewSeen": {
 					const runner = this.#deps.autoCleanup;
 					if (!runner) return { kind: "failed", message: "Automatic cleanup is not on this computer." };
-					// A paired phone's page neither runs the rules nor changes them (a change runs them 10 s later), nor
-					// counts as the person having seen the first preview on this computer.
-					if (from.page) return { kind: "failed", message: "Automatic cleanup is set on the computer itself." };
 					if (action.kind === "cleanupRules") await runner.setRules(action.rules);
 					else if (action.kind === "cleanupProject") await runner.setProject(action.repo, action.policy);
 					else if (action.kind === "cleanupPreviewSeen") await runner.previewSeen(action.run);
@@ -346,45 +300,8 @@ export class ResourceUsageService {
 					return await this.#remove(action);
 				case "sleep":
 					return await this.#deps.sleepWorkspace(action.path);
-				case "closePty":
-					if (from.page) return { kind: "failed", message: "Close this terminal on its host computer." };
-					await this.#call(
-						"procs.closePty",
-						{ host: this.#deps.terminalHost?.(), id: action.id, incarnation: action.incarnation },
-						READ_TIMEOUT_MS,
-					);
-					return { kind: "ptyClosed" };
-				case "endSession":
-				case "endAll": {
-					const live = this.#deps.liveTags();
-					// The session's omp is the host's own record for that tag, never a pid the page held (it may have
-					// restarted under the same tag since); End all ends only tags this app wrote.
-					const ompPid = action.kind === "endSession" ? this.#deps.ompPidOf?.(action.tag) : undefined;
-					const params =
-						action.kind === "endAll"
-							? { live, owned: this.#deps.ownedTags?.() ?? [] }
-							: {
-									tag: action.tag,
-									live,
-									picked: action.picked,
-									...(ompPid !== undefined ? { ompPid } : {}),
-								};
-					const method = action.kind === "endAll" ? "procs.endAll" : "procs.endSession";
-					const report = await this.#call<{
-						ended: Array<{ pid: number; name: string; bytes: number; forced: boolean }>;
-						left: Array<{ pid: number; name: string }>;
-					}>(method, params, 30_000);
-					this.#deps.log("ended", { kind: action.kind, ended: report.ended.length, left: report.left.length });
-					return { kind: "ended", ended: report.ended, left: report.left };
-				}
-				case "dismiss": {
-					const kept = new Set(await this.#dismissed());
-					if (action.dismissed) kept.add(action.path);
-					else kept.delete(action.path);
-					await fs.mkdir(dirname(this.dismissedFile), { recursive: true });
-					await fs.writeFile(this.dismissedFile, JSON.stringify([...kept]));
-					return { kind: "dismissed", path: action.path, dismissed: action.dismissed };
-				}
+				default:
+					return { kind: "failed", message: "Nothing to do." };
 			}
 		} catch (error) {
 			return { kind: "failed", message: error instanceof Error ? error.message : String(error) };
