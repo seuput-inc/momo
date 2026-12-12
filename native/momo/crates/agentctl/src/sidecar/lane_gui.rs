@@ -34,7 +34,11 @@ impl PageGui {
             "queue_clear" => &["lane"],
             "queue_edit" => &["queueId", "text"],
             "queue_move" => &["queueId", "toLane", "toIndex"],
-            // get_transcript_page needs the viewer's localized prompt labels.
+            // The core labels origins relative to the viewer after the read.
+            "get_transcript_page" => {
+                return allowed(&["cursor", "limit", "fromEnd", "ifVersion", "imageRefs"])
+                    .then_some(Self::Transcript);
+            }
             "get_transcript" => return allowed(&[]).then_some(Self::Transcript),
             _ => {
                 let command = serde_json::from_value(Value::from(kind)).ok()?;

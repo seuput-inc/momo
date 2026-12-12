@@ -1,29 +1,20 @@
 //! Direct core IPC handlers for `rpc:command`, `rpc:command-for-tab`, `extension-ui:respond`,
 //! `extension-ui:open`, `extension-ui:state`, and `extension-ui:submit-work-question`
 //! The pool owns routing, startup waits, replay, stock commands, the live queue and direct GUI reads.
-//! Main handles commands that need the session mirror, account choices or host services.
+//! Mirror-only GUI services are collaborators of the existing pool.
 //! A held prompt's `deliveryId` is settled here once per id ([`ledger`], formerly main's `delivery-ledger.ts` for these
-//! two channels), whichever of the lane or main's dispatcher answers it.
+//! two channels), including retries after the sending page went away.
+
+mod state;
 
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
-use crate::pool::CommandTarget;
-use crate::server::{Fault, Registry};
+use crate::pool::{CommandTarget, PageTarget, TurnTicket};
+use crate::server::Fault;
 use crate::sidecar::LocalCommand;
-
-static PORT: IpcPort = IpcPort::new(
-    "rpc_unavailable",
-    "RPC and extension-UI IPC service is not connected",
-);
-
-pub(super) fn register(registry: &mut Registry) {
-    registry.add("pool.submitTurn", crate::pool::submit_turn);
-    registry.add("rpc.ipcPort", |call| PORT.open_call(call));
-}
 
 pub(super) fn ipc_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
     command(ctx, args, false)
@@ -36,6 +27,9 @@ pub(super) fn ipc_command_for_tab(ctx: IpcContext, args: Vec<Value>) -> Handled 
 fn command(ctx: IpcContext, args: Vec<Value>, for_tab: bool) -> Handled {
     // Only the channel selects the explicit-tab dispatcher, regardless of extra page arguments.
     let payload = args.into_iter().next().unwrap_or(Value::Null);
+    if let Some(answer) = refused(&payload["command"]) {
+        return Box::pin(async move { Ok(Some(answer)) });
+    }
     let Some(delivery) = ledger::delivery_id(&payload["command"]) else {
         return dispatch(ctx, payload, for_tab);
     };
@@ -59,110 +53,202 @@ fn command(ctx: IpcContext, args: Vec<Value>, for_tab: bool) -> Handled {
     })
 }
 
-/// One try of a command: the calling window's ready local lane when it can answer, otherwise main's dispatcher. A
-/// prompt keeps its `deliveryId` here, so main still passes it on to a paired host's tab, whose host keeps that ledger.
-fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool) -> Handled {
-    Box::pin(async move {
-        let mut pinned = None;
-        if let Some((win, tab, timeout)) = local_target(&ctx, &payload, for_tab) {
-            let tab = tab.map(str::to_owned);
-            let requested = &payload["command"];
+/// Refuse before touching a lane, including an older paired host. A page cannot
+/// supply the host's private symbol or turn its own fields into host authority.
+fn refused(command: &Value) -> Option<Value> {
+    use momo_base::control::{STANDING_SECTIONS, TURN_SCOPE};
+    let kind = command["type"].as_str()?;
+    let mode = match kind {
+        TURN_SCOPE | STANDING_SECTIONS => {
+            return Some(failure(
+                command,
+                "forbidden",
+                format!(
+                    "{kind} is sent only by Momo itself, never from a window, a page or a paired device."
+                ),
+            ));
+        }
+        "set_plan_mode" if command["enabled"] == false => return None,
+        "set_plan_mode" | "get_plan_mode" | "plan_approval" => "Plan",
+        "auto_mode_decide" | "auto_mode_prefetch" | "auto_mode_undo" | "auto_mode_end" => "Auto",
+        _ => return None,
+    };
+    Some(failure(
+        command,
+        "mode_removed",
+        format!(
+            "{mode} mode was removed from Momo: set a goal (`set_goal`) or send a plain prompt instead."
+        ),
+    ))
+}
+
+/// A submitted turn outlives a cancelled page. The ticket protects this tab
+/// through startup, preflight and the write, even before its first agent_start.
+async fn local_turn(
+    ctx: IpcContext,
+    ticket: TurnTicket,
+    command: Value,
+    timeout: Duration,
+) -> Result<Option<Value>, Fault> {
+    let answer = ticket
+        .send(
+            command.clone(),
+            timeout,
+            ctx.user_data,
+            ctx.caller.device_id,
+        )
+        .await;
+    let refused = match &answer {
+        Ok(frame) => frame["success"] != true || frame["data"]["agentInvoked"] == false,
+        Err(error) => error.code != "timeout",
+    };
+    ticket.finish(refused).await?;
+    let mut response = match answer {
+        Ok(frame) => frame,
+        Err(fault)
             if matches!(
-                requested["type"].as_str(),
-                Some("prompt" | "steer" | "follow_up")
-            ) {
-                // Once admission starts, a disappearing page must not strand a preparing token.
-                return tokio::spawn(async move {
-                    let ticket = match crate::pool::reserve_turn(None, win, tab).await {
-                        Ok(Some(ticket)) => ticket,
-                        Ok(None) => {
-                            return PORT
-                                .ask_value("command", ctx, vec![payload, json!(for_tab)])
-                                .await;
-                        }
-                        Err(fault) => return startup_failure(&payload["command"], fault),
-                    };
-                    let mut local = payload;
-                    if local["command"]["type"] == "prompt"
-                        && let Some(fields) = local["command"].as_object_mut()
-                    {
-                        fields.remove("deliveryId");
-                    }
-                    let answer = PORT
-                        .ask(
-                            "command",
-                            ctx,
-                            vec![
-                                local,
-                                json!(for_tab),
-                                json!(ticket.tab),
-                                json!(ticket),
-                                json!(timeout.as_millis() as u64),
-                            ],
-                        )
-                        .await;
-                    ticket
-                        .finish(answer.as_ref().is_ok_and(|a| a["keepPending"] != true))
-                        .await?;
-                    answer.map(|a| Some(a["response"].clone()))
-                })
-                .await
-                .map_err(Fault::internal)?;
-            }
-            let result = if let Some(command) = LocalCommand::page_abort(requested) {
-                let stop = json!({
-                    "command":"abort", "origin": requested["origin"], "window":win,
-                    "webDevice": ctx.caller.device_id,
-                    "channel": if for_tab { "rpc:command-for-tab" } else { "rpc:command" }
-                });
-                crate::pool::ipc_abort(win, tab, stop, command, timeout).await
+                fault.code.as_ref(),
+                "timeout" | "sidecar_disconnected" | "disconnected"
+            ) =>
+        {
+            delivery_failure(&command, fault)
+        }
+        Err(fault) => failure(&command, &fault.code, fault.message),
+    };
+    if let Some(fields) = response.as_object_mut() {
+        if let Some(id) = command.get("id") {
+            fields.insert("id".into(), id.clone());
+        } else {
+            fields.remove("id");
+        }
+    }
+    Ok(Some(response))
+}
+
+fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool) -> Handled {
+    let turn = matches!(
+        payload["command"]["type"].as_str(),
+        Some("prompt" | "steer" | "follow_up")
+    );
+    let answer = async move {
+        let requested = &payload["command"];
+        let Some((win, tab, timeout)) = local_target(&ctx, &payload, for_tab) else {
+            return Ok(Some(if super::tabs::pool_window(&ctx).is_none() {
+                failure(requested, "no_window", "No window")
             } else {
-                let local = LocalCommand::from_page(requested);
-                if local.is_some() || peer_read(requested) {
-                    match crate::pool::ipc_command_target(None, win, tab).await {
-                        Err(fault) => return startup_failure(requested, fault),
-                        Ok(None) => Ok(None),
-                        Ok(Some(CommandTarget::Local(tab, lane))) => {
-                            // A declined command still names the original tab, even if
-                            // startup outlasted the window's active selection.
-                            pinned = Some(tab);
-                            match local {
-                                Some(command) => lane.command(command, timeout).await,
-                                None => Ok(None),
-                            }
-                        }
-                        Ok(Some(CommandTarget::Peer(peer))) => {
-                            // Leave an omitted deadline to the host. Once sent, even a lost
-                            // answer belongs to this handle and must never be resubmitted.
-                            let wanted = payload["timeoutMs"].as_f64();
-                            let answer = peer.command(requested.clone(), wanted).await;
-                            return Ok(Some(answer.unwrap_or_else(|error| {
-                                let offline = error.code == "remote_offline";
-                                let mut frame = delivery_failure(
-                                    requested,
-                                    Fault::new("remote", error.message),
-                                );
-                                if offline {
-                                    frame["code"] = json!("remote_offline");
-                                }
-                                frame
-                            })));
-                        }
+                failure(requested, "invalid_params", "Invalid RPC tab or deadline")
+            }));
+        };
+        let kind = requested["type"]
+            .as_str()
+            .ok_or_else(|| Fault::invalid_params("Expected an RPC command"))?;
+        if matches!(
+            kind,
+            "get_desktop_slot" | "desktop_slot_stop" | "desktop_slot_retry" | "desktop_slot_kill"
+        ) {
+            return crate::pool::page_service(win, None, requested.clone(), timeout, for_tab)
+                .await
+                .map(Some);
+        }
+        let target = crate::pool::page_target(
+            None,
+            win,
+            tab.map(str::to_owned),
+            turn.then(|| requested.clone()),
+        )
+        .await;
+        let (tab, peer, hosted) = match target {
+            Err(fault) => return startup_failure(requested, fault),
+            Ok(None) => {
+                return Ok(Some(failure(
+                    requested,
+                    "sidecar_not_connected",
+                    "Sidecar not connected",
+                )));
+            }
+            Ok(Some(PageTarget::Turn(ticket))) => {
+                return local_turn(ctx, ticket, requested.clone(), timeout).await;
+            }
+            Ok(Some(PageTarget::Local(tab))) => (tab, false, false),
+            Ok(Some(PageTarget::Hosted(tab))) => (tab, false, true),
+            Ok(Some(PageTarget::Peer(tab))) => (tab, true, false),
+        };
+        let result = if let Some(command) = LocalCommand::page_abort(requested) {
+            let stop = json!({
+                "command":"abort", "origin": requested["origin"], "window":win,
+                "webDevice": ctx.caller.device_id,
+                "channel": if for_tab { "rpc:command-for-tab" } else { "rpc:command" }
+            });
+            crate::pool::ipc_abort(win, Some(tab.clone()), stop, command, timeout).await
+        } else {
+            let local = LocalCommand::from_page(requested);
+            let state = !peer && state::state_read(requested);
+            if !hosted && (turn || state || local.is_some() || peer_read(requested)) {
+                match crate::pool::ipc_command_target(None, win, Some(tab.clone())).await {
+                    Err(fault) => return startup_failure(requested, fault),
+                    Ok(Some(CommandTarget::Local(tab, lane))) if state => {
+                        state::read(win, tab, lane, requested, timeout).await
                     }
-                } else {
-                    Ok(None)
+                    Ok(Some(CommandTarget::Local(_, lane))) => match local {
+                        Some(command) => lane.command(command, timeout).await,
+                        None => Ok(None),
+                    },
+                    Ok(Some(CommandTarget::Peer(peer))) => {
+                        // The host owns its delivery ledger. Keep deliveryId all the
+                        // way to that handle, and never retry a lost peer answer.
+                        let answer = peer
+                            .command(requested.clone(), payload["timeoutMs"].as_f64())
+                            .await;
+                        return Ok(Some(answer.unwrap_or_else(|error| {
+                            if error.code == "remote_offline" {
+                                failure(requested, "remote_offline", error.message)
+                            } else {
+                                delivery_failure(requested, Fault::new("remote", error.message))
+                            }
+                        })));
+                    }
+                    Ok(None) if turn => {
+                        return Ok(Some(failure(
+                            requested,
+                            "remote_offline",
+                            "The device running this tab is offline",
+                        )));
+                    }
+                    Ok(None) => Ok(None),
                 }
-            };
-            match result {
-                Ok(Some(response)) => return Ok(Some(response)),
-                Err(fault) => return Ok(Some(delivery_failure(requested, fault))),
-                Ok(None) => {}
+            } else {
+                Ok(None)
+            }
+        };
+        match result {
+            Ok(Some(mut response)) => {
+                if kind == "get_transcript_page" && response["success"] == true {
+                    let own = ctx.caller.device_id.unwrap_or_else(|| {
+                        if std::env::var("MOMO_TEST_VIEWER_WINDOWS").as_deref() == Ok("1") {
+                            format!("window-{win}")
+                        } else {
+                            "host".into()
+                        }
+                    });
+                    state::localize(&mut response, &own);
+                }
+                Ok(Some(response))
+            }
+            Err(fault) => Ok(Some(delivery_failure(requested, fault))),
+            Ok(None) => {
+                crate::pool::page_service(win, Some(tab), requested.clone(), timeout, for_tab)
+                    .await
+                    .map(Some)
             }
         }
-        let mut args = vec![payload, Value::Bool(for_tab)];
-        args.extend(pinned.map(Value::from));
-        PORT.ask_value("command", ctx, args).await
-    })
+    };
+    if turn {
+        // A closed WebView cannot strand a preparing ticket or interrupt
+        // settlement after admission. Ordinary reads remain cancellable.
+        Box::pin(async move { tokio::spawn(answer).await.map_err(Fault::internal)? })
+    } else {
+        Box::pin(answer)
+    }
 }
 
 /// These reads need GUI dispatch on this computer, but a paired tab's native transport
@@ -196,13 +282,13 @@ fn peer_read(command: &Value) -> bool {
         .all(|key| matches!(key.as_str(), "id" | "type") || arguments.contains(&key.as_str()))
 }
 
-/// A window may address its active or an explicitly shown tab. Unusual timers keep the JS dispatcher's semantics.
+/// A window may address its active or an explicitly shown tab. Reject invalid deadlines before any write.
 fn local_target<'a>(
     ctx: &IpcContext,
     payload: &'a Value,
     for_tab: bool,
 ) -> Option<(i64, Option<&'a str>, Duration)> {
-    let win = super::local_read_window(ctx)?;
+    let win = super::tabs::pool_window(ctx)?;
     let tab = if for_tab {
         Some(payload["tabId"].as_str().filter(|tab| !tab.is_empty())?)
     } else {
@@ -236,9 +322,13 @@ fn startup_failure(command: &Value, fault: Fault) -> Result<Option<Value>, Fault
 
 /// The dispatched command gets the same failure frame as dispatchRpcCommand, with its original optional page id.
 fn delivery_failure(command: &Value, fault: Fault) -> Value {
+    failure(command, "rpc_delivery_unknown", fault.message)
+}
+
+fn failure(command: &Value, code: &str, message: impl Into<String>) -> Value {
     let mut frame = json!({
         "type": "response", "command": command["type"], "success": false,
-        "code": "rpc_delivery_unknown", "error": fault.message,
+        "code": code, "error": message.into(),
     });
     if let Some(id) = command.get("id") {
         frame["id"] = id.clone();
@@ -421,8 +511,11 @@ mod ledger {
     ) -> Answer {
         let mut book = ledger.lock().unwrap_or_else(PoisonError::into_inner);
         book.open(user_data);
+        // A retry may arrive between the caller receiving a refusal and
+        // the watcher below taking the lock to forget it.
         if let Some(known) = book.entries.get(id)
             && known.fresh()
+            && known.answer.peek().is_none_or(accepted)
         {
             return known.answer.clone();
         }
@@ -524,8 +617,31 @@ mod tests {
 
     use super::*;
     use crate::ipc::Caller;
-    use crate::ports::{Port, apply_answer};
-    use crate::server::Events;
+
+    #[test]
+    fn a_page_cannot_issue_host_or_retired_mode_commands() {
+        for kind in ["agent_turn_scope", "standing_sections_set"] {
+            let answer = refused(&json!({"type":kind,"id":"x","hostIssued":true})).unwrap();
+            assert_eq!(answer["id"], "x");
+            assert_eq!(answer["code"], "forbidden");
+        }
+        for kind in [
+            "get_plan_mode",
+            "set_plan_mode",
+            "plan_approval",
+            "auto_mode_decide",
+            "auto_mode_prefetch",
+            "auto_mode_undo",
+            "auto_mode_end",
+        ] {
+            assert_eq!(
+                refused(&json!({"type":kind})).unwrap()["code"],
+                "mode_removed"
+            );
+        }
+        assert!(refused(&json!({"type":"set_plan_mode","enabled":false})).is_none());
+        assert!(refused(&json!({"type":"prompt","message":"ok"})).is_none());
+    }
 
     fn ctx(window: Option<i64>, conn_id: Option<&str>) -> IpcContext {
         IpcContext {
@@ -589,20 +705,16 @@ mod tests {
         }
         let mut synthetic = page.clone();
         synthetic.caller.native_window = Some(false);
+        assert_eq!(local_target(&synthetic, &payload, false).unwrap().0, 3);
         let mut expired = ctx(Some(-93_202), Some("closed"));
         expired.caller.device_id = Some("former-device".into());
-        for caller in [
-            synthetic,
-            expired,
-            ctx(Some(3), Some("conn")),
-            ctx(None, None),
-        ] {
+        for caller in [expired, ctx(Some(3), Some("conn")), ctx(None, None)] {
             assert!(local_target(&caller, &payload, false).is_none());
         }
     }
 
     #[test]
-    fn local_target_preserves_the_dispatcher_for_nonstandard_timers() {
+    fn local_target_refuses_nonstandard_timers() {
         let page = ctx(Some(4), None);
         let mut payload = json!({"command":{"type":"get_messages"}, "timeoutMs":123});
         assert_eq!(
@@ -790,103 +902,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_held_prompt_reaches_main_once_and_each_try_keeps_its_page_id() {
+    async fn a_held_prompt_replay_preserves_each_page_id() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 93_203, Value::Null).unwrap();
-        PORT.replace(Some(Arc::clone(&port)));
-
-        let held = |id: &str| json!({"tabId":"t1","command":{"id":id,"type":"prompt","message":"hi","deliveryId":"rpc-test-held"}});
-        let first = tokio::spawn(ipc_command_for_tab(ctx(None, None), vec![held("try-1")]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "command");
-        // Main still sees the id: it removes it for this computer's tab and passes it on to a paired host's.
-        assert_eq!(
-            parsed["data"]["args"]["args"][0]["command"]["deliveryId"],
-            "rpc-test-held"
-        );
-        let repeat = tokio::spawn(ipc_command_for_tab(ctx(None, None), vec![held("try-2")]));
-        tokio::task::yield_now().await;
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"id":"try-1","type":"response","command":"prompt","success":true}"#),
-        );
-        assert_eq!(first.await.unwrap().unwrap().unwrap()["id"], json!("try-1"));
-        assert_eq!(
-            repeat.await.unwrap().unwrap().unwrap()["id"],
-            json!("try-2")
-        );
-        let unnamed =
-            json!({"tabId":"t1","command":{"type":"prompt","deliveryId":"rpc-test-held"}});
-        let third = ipc_command_for_tab(ctx(None, None), vec![unnamed])
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(third.get("id").is_none());
-        assert_eq!(third["success"], true);
-        assert!(frames.try_recv().is_err());
-
-        PORT.replace(None);
+        let id = "rpc-test-held";
+        let answer = ledger::deliver_once(&ledger::DESKTOP, None, id, async {
+            Ok(Some(
+                json!({"type":"response","success":true,"command":"prompt","id":"first"}),
+            ))
+        });
+        assert_eq!(answer.await.unwrap().unwrap()["id"], "first");
+        for page in ["retry-1", "retry-2"] {
+            let held = json!({"tabId":"t1","command":{"id":page,"type":"prompt","message":"hi","deliveryId":id}});
+            let response = ipc_command_for_tab(ctx(None, None), vec![held])
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(response["id"], page);
+            assert_eq!(response["success"], true);
+        }
     }
 
     #[tokio::test]
-    async fn forwards_rpc_and_extension_ui_channels_over_port() {
+    async fn extension_ui_channels_require_a_live_owner() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
-        PORT.replace(None);
-
-        assert_eq!(
-            ipc_command(ctx(Some(1), None), vec![])
-                .await
-                .err()
-                .unwrap()
-                .code,
-            "rpc_unavailable"
-        );
-
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 93_202, Value::Null).unwrap();
-        PORT.replace(Some(Arc::clone(&port)));
-
-        let cmd = tokio::spawn(ipc_command(
-            ctx(Some(3), None),
-            vec![json!({"command": {"id": "1", "type": "get_state"}})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "command");
-        assert_eq!(parsed["data"]["args"]["caller"]["window"], 3);
-        assert_eq!(parsed["data"]["args"]["args"][1], false);
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"id":"1","type":"response","success":true}"#),
-        );
-        assert_eq!(
-            cmd.await.unwrap().unwrap(),
-            Some(json!({"id": "1", "type": "response", "success": true}))
-        );
-
-        let tab_cmd = tokio::spawn(ipc_command_for_tab(
-            ctx(Some(-1), Some("conn-r")),
-            vec![json!({"tabId": "tab-9", "command": {"id": "2", "type": "get_state"}})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "command");
-        assert_eq!(parsed["data"]["args"]["args"][1], true);
-        assert_eq!(parsed["data"]["args"]["caller"]["connId"], "conn-r");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"id":"2","type":"response","success":true}"#),
-        );
-        assert_eq!(
-            tab_cmd.await.unwrap().unwrap(),
-            Some(json!({"id": "2", "type": "response", "success": true}))
-        );
-
         let invalid = ipc_extension_ui_respond(
             ctx(Some(3), None),
             vec![json!({"response": {"id": "untracked-ipc-test"}})],
@@ -921,8 +959,5 @@ mod tests {
                 .message,
             "That work question is not open."
         );
-        assert!(frames.try_recv().is_err());
-
-        PORT.replace(None);
     }
 }

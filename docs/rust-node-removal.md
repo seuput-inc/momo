@@ -1040,6 +1040,21 @@ The native desktop is an opt-in lifecycle path. The hosted launch still supplies
 
 The ignored `native_core_boot` tests use a built core. On macOS also build `momo-tauri-shell`. The desktop test starts an isolated profile without a main bundle, loads two WebViews through the instance listener, kills only that launch's core, checks the restored projects and observes an orderly signal quit. Set `MOMO_CORE_BIN` and `MOMO_SHELL_BIN` for builds outside the normal target directories.
 
+### Stage 2 B3-68 · Native page commands and turn submission (#479)
+
+The two page RPC channels enter `core/src/ipc/rpc.rs`. The channel selects the active or explicit tab, the pool checks the calling window, and the core refuses host-only and retired-mode commands. This supersedes the RPC port and numbered page-turn handoff described in B3-34 and B3-55. Both registrations and the TypeScript ticket API are gone.
+
+| Step | Core owner |
+| --- | --- |
+| Before the write | `pool/turn.rs` protects the selected tab against close and deletion while startup settles. An idle prompt uses the registered usage book and the pool's account-selection transaction. The upload store checks quoted and relative file mentions. The live bridge gets the paired device origin and the typed note. |
+| Submission | The pool binds its pending start to a private request id. The lane checks its generation and spawn again and submits through the existing stock, guest or adapter path, including any pending history handoff. A page receipt closes the earlier event batch before returning the answer. |
+| Settlement | A refusal or a command handled without invoking the agent releases that request. An unanswered write keeps its dispatched guard. A held prompt shares its in-flight answer and the durable ledger retains accepted deliveries. Each retry receives its own page id. A paired host receives the delivery id for its own ledger. |
+| Hydration | The core combines the stock state and thinking levels with optional bridge facts, registers the session and reads transcript pages with viewer-relative origin labels. Tool events and assistant messages use the same pool page stream as other live events. |
+
+The native desktop registers the page channels and frame tables at pool open. This includes agent batches, subagents and prompt results. Extension UI requests retain the pool's separate ownership checks.
+
+On a hosted launch the pool still notifies the failover, agent-control and bot-thread observers. Mirror-only GUI operations such as the desktop slot, sign-in, Autopilot coordination, session moves and hosted views still use pool collaborators. Those collaborators cannot submit a local page turn. Internal main callers keep their numbered sidecar commands. Boot, account switching and the other host services have their own cutovers.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.
