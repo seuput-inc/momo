@@ -442,11 +442,15 @@ impl AgentControl {
         if !facts.opened_by_agent
             || !facts.idle
             || !facts.settled
-            || (!facts.throwaway && facts.ended != Ended::Ok)
-            || facts.user_touched
             || (tab.restored && tab.last_run.is_none())
             || self.host.state().parent_of(&tab.tab_id) != Some(caller.tab_id.as_str())
         {
+            return Ok(false);
+        }
+        if self.settle_wake(caller, tab).await? {
+            return Ok(true);
+        }
+        if (!facts.throwaway && facts.ended != Ended::Ok) || facts.user_touched {
             return Ok(false);
         }
         if tab.restored {
@@ -605,6 +609,100 @@ impl AgentControl {
         self.mem()
             .auto_done_for
             .insert(tab.tab_id.clone(), dispatch_key);
+        Ok(true)
+    }
+
+    /// #447: a child that sent its opener a `done`/`review` report and then went on working (builds, e2e checks)
+    /// ends its turn later. An opener that ended its turn to wait for it in between (it rested, or its `momo_merge`
+    /// was refused as "still working") hears nothing else: the report it has is this dispatch's, so no other wakeup
+    /// comes. The turn's real end wakes it once, saying the child is idle now and can be merged or collected.
+    /// Resolves true when it sent the wakeup mail.
+    async fn settle_wake(&self, caller: &ControlTab, tab: &ControlTab) -> R<bool> {
+        let Some(owed) = self.mem().settle_owed.get(&tab.tab_id).cloned() else {
+            return Ok(false);
+        };
+        // Another opener's, or a dispatch the opener has since replaced: that word no longer waits.
+        if owed.opener != caller.tab_id || owed.dispatch != self.mailbox.current(&tab.tab_id) {
+            self.mem().settle_owed.remove(&tab.tab_id);
+            return Ok(false);
+        }
+        // Unless its merge was refused, the opener waits on this child only if it ran a turn since the report and rests
+        // now. One still in its turn (or not yet woken by the report) finds the child idle when it acts: the word is
+        // spent.
+        let opener_run = caller.last_run.as_ref().and_then(|run| run.id);
+        let rested = !caller.busy
+            && !caller.resuming
+            && !waits(caller)
+            && opener_run.is_some()
+            && opener_run != owed.opener_run;
+        if !owed.refused && !rested {
+            self.mem().settle_owed.remove(&tab.tab_id);
+            return Ok(false);
+        }
+        if self.moved(tab) {
+            return Ok(false);
+        }
+        let id = {
+            let sender_id = tab.session_path.as_deref().unwrap_or(&tab.tab_id);
+            let receiver_id = caller.session_path.as_deref().unwrap_or(&caller.tab_id);
+            let turn = tab
+                .last_run
+                .as_ref()
+                .and_then(|run| run.id)
+                .map(|turn| turn.to_string())
+                .unwrap_or_default();
+            let joined = [
+                sender_id,
+                receiver_id,
+                "settled_after_report",
+                owed.dispatch.as_deref().unwrap_or(""),
+                turn.as_str(),
+            ]
+            .join("\u{0}");
+            let digest = Sha256::digest(joined.as_bytes());
+            digest
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()[..24]
+                .to_owned()
+        };
+        let text = format!(
+            "{} finished its turn and is idle now. Its earlier report on this dispatch stands; nothing new was reported.",
+            label(tab)
+        );
+        let mut mail = {
+            let bots = self.bots();
+            let (title, bot) = super::super::messages::sender(&bots, tab);
+            let mut mail = Mail::new(
+                &id,
+                &tab.tab_id,
+                title,
+                &caller.tab_id,
+                MailKind::Done,
+                &text,
+                self.now(),
+            );
+            mail.from_bot = bot.map(str::to_owned);
+            mail
+        };
+        mail.dispatch = owed.dispatch.clone();
+        let base_instruction = "It was still working when it reported, so a momo_merge or collect then was early. Merge it now (momo_merge), or judge it (momo_compare, momo_session_read) and reply.";
+        mail.instruction = Some(match self.working_item_done_reminder(tab) {
+            Some(reminder) => format!("{base_instruction} {reminder}"),
+            None => base_instruction.to_owned(),
+        });
+        // Taken before the send: a second pass while it is on its way finds nothing owed.
+        self.mem().settle_owed.remove(&tab.tab_id);
+        self.host
+            .mail(
+                &caller.tab_id,
+                &mail_text(&mail),
+                &mail_details(&mail),
+                delivery_for(MailKind::Done),
+            )
+            .await?;
+        self.host.review_changed(&caller.tab_id);
+        self.arrive(&caller.tab_id);
         Ok(true)
     }
 
