@@ -1,13 +1,13 @@
 /**
  * How the Providers & accounts list and the featured cards name and group providers. Pure; no React, no
  * IPC. Kept apart from provider-catalog.ts, which the phone page's first screen loads: this file pulls in the
- * brand-mark table (`sortProvidersByCompany`) and is needed only where a provider list is drawn.
+ * brand-mark table (`sortProvidersByName`) and is needed only where a provider list is drawn.
  */
 
 import { isClaudeKeyAccount } from "../../../../../resources/gui-bridge/claude-key-models";
 import type { CustomProviderView } from "../../../../shared/ipc-types";
 import type { ProviderInfo } from "../../../../shared/rpc-types";
-import { sortProvidersByCompany } from "./provider-marks";
+import { sortProvidersByName } from "./provider-marks";
 
 /**
  * The brand a provider goes by in the lists (the mark beside it already says who it is), by stock
@@ -104,7 +104,7 @@ export function buildProviderGroups(
 			},
 		);
 	}
-	return sortProvidersByCompany(connected).map(provider => ({
+	return sortProvidersByName(connected).map(provider => ({
 		provider,
 		shortName: shortProviderName(provider),
 		fullName: provider.name,

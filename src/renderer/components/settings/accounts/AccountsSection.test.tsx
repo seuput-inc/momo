@@ -261,7 +261,7 @@ describe("AccountsSection", () => {
 				container?.querySelectorAll(`[data-settings-group="${key}"] [data-account-connection]`) ?? [],
 				el => el.textContent,
 			);
-		expect(badges("openai")).toEqual(["CLI", "OMP", "API"]);
+		expect(badges("openai")).toEqual(["OMP", "API", "CLI"]);
 		expect(badges("google")).toEqual(["OMP"]);
 		expect(localList).not.toHaveBeenCalled();
 		expect(container?.querySelector('[data-settings-group="anthropic"] [data-test-key]')).not.toBeNull();
@@ -340,7 +340,7 @@ describe("AccountsSection", () => {
 		// The first step lists each CLI itself (one pick signs in), then Direct API and OMP.
 		expect(
 			Array.from(document.querySelectorAll("[data-wizard-backend]"), row => row.getAttribute("data-wizard-backend")),
-		).toEqual(["claude_code", "codex", "antigravity"]);
+		).toEqual(["antigravity", "claude_code", "codex", "google-gemini-cli"]);
 		await act(async () => document.querySelector<HTMLButtonElement>('[data-wizard-category="direct_api"]')!.click());
 		const form = document.querySelector('[data-add-account-step="configure"]');
 		expect(Array.from(form!.querySelectorAll("input"), input => input.id)).toEqual([
@@ -550,6 +550,12 @@ describe("AccountsSection", () => {
 		await act(async () => {});
 
 		expect(container?.querySelectorAll("[data-account-card]")).toHaveLength(8);
+		expect(
+			Array.from(
+				container!.querySelectorAll('#settings-accounts-list [data-settings-group]:not([data-settings-group=""])'),
+				node => node.getAttribute("data-settings-group"),
+			),
+		).toEqual(["anthropic", "antigravity-cli", "google", "openai"]);
 		for (const key of ["anthropic", "antigravity-cli", "openai", "google"]) {
 			const groups = container?.querySelectorAll(`[data-settings-group="${key}"]`);
 			expect(groups).toHaveLength(1);

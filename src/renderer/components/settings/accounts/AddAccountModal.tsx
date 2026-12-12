@@ -28,6 +28,7 @@ import { useAccountsStore as localAccountsStore } from "../../../stores/accounts
 import { toast } from "../../../stores/toast";
 import { BackendMark } from "../../agent-backends/BackendMark";
 import { Badge, Banner, Button, Card, Input, ListRow, Modal, Spinner } from "../../common";
+import { ProviderMark } from "../providers/ProviderMark";
 import { AddAccountOmpStep } from "./AddAccountModalOmp";
 import { CliInstallInline } from "./CliToolsBlock";
 
@@ -50,10 +51,12 @@ export interface AddAccountModalProps {
 	onAdded?: (accountId: string) => void;
 }
 
+const GEMINI = { id: "google-gemini-cli", name: "Gemini" };
+
 const CLI_BACKENDS: readonly BackendId[] = [
+	{ kind: "provider_cli", provider: "antigravity" },
 	{ kind: "provider_cli", provider: "claude_code" },
 	{ kind: "provider_cli", provider: "codex" },
-	{ kind: "provider_cli", provider: "antigravity" },
 ];
 
 const API_BACKENDS: readonly BackendId[] = [
@@ -400,7 +403,9 @@ export function AddAccountModal({
 		);
 	};
 
-	const chooseOmp = () => {
+	const [initialProvider, setInitialProvider] = useState<string>();
+	const chooseOmp = (provider?: string) => {
+		setInitialProvider(provider);
 		setCategory("omp");
 		setSelectedBackend({ kind: "omp" });
 		setError(null);
@@ -644,6 +649,14 @@ export function AddAccountModal({
 					</div>
 					<Card className="divide-y divide-(--sc-line)" padding="none" radius="lg">
 						<ListRow
+							buttonProps={{ "data-wizard-backend": GEMINI.id }}
+							leading={<ProviderMark provider={GEMINI} className="size-4" />}
+							title={GEMINI.name}
+							meta={<Badge>{t("providers.featured.subscriptionShort")}</Badge>}
+							disabled={submitting}
+							onClick={() => chooseOmp(GEMINI.id)}
+						/>
+						<ListRow
 							buttonProps={{ "data-wizard-category": "direct_api" }}
 							disabled={submitting}
 							leading={<KeyRound aria-hidden className="text-(--sc-accent)" />}
@@ -659,13 +672,18 @@ export function AddAccountModal({
 									<Badge variant="success">{t("accounts.wizard.installed")}</Badge>
 								) : undefined
 							}
-							onClick={chooseOmp}
+							onClick={() => chooseOmp()}
 							title={t("accounts.kind.omp")}
 						/>
 					</Card>
 				</div>
 			) : step === "omp" ? (
-				<AddAccountOmpStep accountsStore={useAccountsStore} device={device} onAdded={finishAdded} />
+				<AddAccountOmpStep
+					initialProvider={initialProvider}
+					accountsStore={useAccountsStore}
+					device={device}
+					onAdded={finishAdded}
+				/>
 			) : (
 				<div className="flex flex-col gap-3.5" data-add-account-step="configure">
 					{error && (

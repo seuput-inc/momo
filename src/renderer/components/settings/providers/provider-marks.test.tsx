@@ -17,7 +17,7 @@ import {
 	markArt,
 	PROVIDER_BRANDS,
 	providerBrand,
-	sortProvidersByCompany,
+	sortProvidersByName,
 } from "./provider-marks";
 
 /** Every provider id stock omp 18.x lists: the auth policies (`/login`) plus the model catalog's providers. */
@@ -254,19 +254,21 @@ describe("provider marks", () => {
 	});
 });
 
-describe("sortProvidersByCompany", () => {
+describe("sortProvidersByName", () => {
 	const row = (id: string, name: string) => ({ id, name });
 
-	it("sorts by company and keeps one company's providers adjacent", () => {
-		const sorted = sortProvidersByCompany([
+	it("sorts by display name even when a provider belongs to another brand", () => {
+		const sorted = sortProvidersByName([
 			row("openai-codex", "OpenAI Codex"),
 			row("google", "Google"),
 			row("anthropic", "Anthropic"),
 			row("google-gemini-cli", "Google Gemini CLI"),
 			row("openai", "OpenAI"),
 			row("deepseek", "DeepSeek"),
+			row("github-copilot", "aCopilot"),
 		]);
 		expect(sorted.map(provider => provider.id)).toEqual([
+			"github-copilot",
 			"anthropic",
 			"deepseek",
 			"google",
@@ -277,12 +279,12 @@ describe("sortProvidersByCompany", () => {
 	});
 
 	it("places a provider with no brand by its own name among the companies", () => {
-		const sorted = sortProvidersByCompany([row("zeta", "Zeta"), row("acme", "Acme Gateway"), row("meta", "Meta")]);
+		const sorted = sortProvidersByName([row("zeta", "Zeta"), row("acme", "Acme Gateway"), row("meta", "Meta")]);
 		expect(sorted.map(provider => provider.id)).toEqual(["acme", "meta", "zeta"]);
 	});
 
 	it("does not depend on the order the catalog arrives in", () => {
 		const input = [row("groq", "Groq"), row("anthropic", "Anthropic"), row("xai", "xAI")];
-		expect(sortProvidersByCompany(input)).toEqual(sortProvidersByCompany([...input].reverse()));
+		expect(sortProvidersByName(input)).toEqual(sortProvidersByName([...input].reverse()));
 	});
 });

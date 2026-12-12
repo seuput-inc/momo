@@ -57,6 +57,7 @@ describe("FEATURED_PROVIDERS", () => {
 		expect(FEATURED_PROVIDERS.map(def => def.id)).toEqual([
 			"openai-codex",
 			"anthropic",
+			"google-gemini-cli",
 			"google-ai-ultra",
 			"openrouter",
 			"xai-oauth",
