@@ -206,6 +206,12 @@ pub fn ipc_sessions_links(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
+/// Stock rows and their live folder facts, before owner history is folded in. Null means the
+/// index could not be read, so callers must retain the last known registrations.
+pub(crate) fn list_known(ctx: IpcContext) -> Handled {
+    PORT.ask_value("listKnown", ctx, Vec::new())
+}
+
 pub fn ipc_sessions_list(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let payload = args.first().unwrap_or(&Value::Null);

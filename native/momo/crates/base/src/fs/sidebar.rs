@@ -41,7 +41,7 @@ fn gitdir(text: &str) -> Option<&str> {
     Some(path.split(END).next()?.trim_end_matches(is_js_space))
 }
 
-fn linked_root(cwd: &Path) -> Option<String> {
+pub fn linked_root(cwd: &Path) -> Option<String> {
     let cwd = std::path::absolute(cwd).ok()?;
     let cwd = cwd.to_str()?;
     let bytes = fs::read(resolve(cwd, ".git")).ok()?;
