@@ -30,10 +30,6 @@ mod sys;
 mod sys_mac;
 #[path = "../src/wire.rs"]
 mod wire;
-// The shell reaches Node's `Call` through `node_host`; here it is the host's own.
-mod node_host {
-    pub(crate) use crate::host::Call;
-}
 // `notification.*` hands a well-formed request to the shell's popup; these requests are refused before it.
 mod notification_popup {
     pub mod window {
@@ -79,7 +75,22 @@ mod ui {
     }
 }
 
-fn request(call: host::Call) {
+fn request(mut call: host::Call) {
+    if call.method == "test.queued" {
+        let mut cancelled = call.cancellation();
+        ui::post(move || {
+            let received = cancelled.try_recv().is_ok();
+            call.ok(json!(received));
+            if !received {
+                // Answering an uncancelled request must release its registration as well.
+                assert_eq!(
+                    cancelled.try_recv(),
+                    Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+                );
+            }
+        });
+        return;
+    }
     if let Some(call) = native_chrome::dispatch(call) {
         call.unsupported();
     }
@@ -185,7 +196,13 @@ fn native_requests_preserve_validation_gone_and_precancelled_answers() {
         "winId":2,"options":{"buttons":["Continue","Back"],"cancelId":1,"checkboxChecked":true}
     }), None)).unwrap();
     client.write_all(&wire::cancel(8)).unwrap();
-    // The reader answers this only after it has processed the preceding cancellation.
+    for id in [11, 12] {
+        client
+            .write_all(&wire::request(id, "test.queued", json!({}), None))
+            .unwrap();
+    }
+    client.write_all(&wire::cancel(11)).unwrap();
+    // The reader answers this only after it has processed both preceding cancellations.
     client
         .write_all(&wire::request(9, "test.barrier", json!({}), None))
         .unwrap();
@@ -195,6 +212,10 @@ fn native_requests_preserve_validation_gone_and_precancelled_answers() {
         answer(&mut reader, 8).unwrap(),
         json!({"response":1,"checkboxChecked":true})
     );
+    for (id, cancelled) in [(11, true), (12, false)] {
+        ui::next();
+        assert_eq!(answer(&mut reader, id).unwrap(), json!(cancelled));
+    }
 
     drop(client);
     drop(reader);

@@ -2,14 +2,9 @@
 //! docs/rust-node-removal.md §3): its launch inputs, the host socket and its token, main's core-owner socket
 //! (`core_owner`, `facts.coreOwner`), Node's request and event handlers (`wire`), the spawn, the watch, the stop, the
 //! loss, and the `HOST` sinks the native router falls back to. The cores themselves
-//! are `crate::cores`, apart from Node. The rest of the shell reaches Node only through `crate::native_sink`, never
-//! `crate::host` itself: every event the native services send (`wc.event`, `win.state`, `ipc.send`, …) leaves through
-//! `native_sink::emit` and every request (`native_sink::request`, `request_blocking`, `cancel_request`)
-//! through its installed `RequestSink`, whose fallback is `EventSink::HOST`/`RequestSink::HOST` here (`host::event`,
-//! `host::request`, …). What stays here is Node's side only: the cancels Node sends of its own requests (`on_cancel`,
-//! `forget_cancel`, straight to `host`: they are inbound, so `native_sink` has no part in them), `Call` (the one request
-//! type) and the launch. So the last H-final unit deletes this module and the
-//! router's fallback, not a line in the callers.
+//! are `crate::cores`, apart from Node. The router in `crate::native_sink` uses `EventSink::HOST` and
+//! `RequestSink::HOST` here for its fallbacks. The shared service request and its cancellation belong to
+//! `host::Call`, so local callers need neither this module nor a socket.
 //!
 //! The order is the one the shell had: the entry is checked before Tauri builds (a missing main bundle is a startup
 //! error, not a window), the host and core-owner sockets are bound before `setup` (so their names never change after
@@ -27,9 +22,6 @@ mod core_owner;
 mod wire;
 // The Node child: its stdin pipe, its exit watch and its stop (formal/shell-exit-receipt).
 mod process;
-
-/// A request from Node, answered exactly once (`host::Call`).
-pub(crate) use crate::host::Call;
 
 /// What the shell needs to start Node, read and bound before Tauri builds. `start` consumes it.
 pub(crate) struct Launch {
@@ -159,16 +151,6 @@ impl RequestSink {
         request_blocking: host::request_blocking,
         cancel_request: host::cancel_request,
     };
-}
-
-/// Runs `f` when Node cancels its request `id`. Node's own cancel is inbound: it never goes through `native_sink`.
-pub(crate) fn on_cancel(id: u64, f: impl FnOnce() + Send + 'static) {
-    host::on_cancel(id, f);
-}
-
-/// Drops the cancel handler of Node's request `id` once it is answered.
-pub(crate) fn forget_cancel(id: u64) {
-    host::forget_cancel(id);
 }
 
 /// Ends Node: waits `grace` for an accepted exit (stdin kept open while the exit receipt is pending), else closes its

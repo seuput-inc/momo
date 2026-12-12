@@ -14,9 +14,8 @@
 //! computer's server through the core's own client (`aimemory`), in process.
 //!
 //! What stays main's, asked for with a `memsync.ask` event and answered with `memsync.answer`:
-//! - `request`: only tests supply a fake link. Production uses the remote client in process.
-//! - `state`: this computer's memory server (none while memory is off), its device id, the hosts connected now and
-//!   main's clock.
+//! - `request` and `state`: only tests supply a fake link, server, devices and clock. The desktop uses
+//!   the live memory service and remote clients in this process.
 //! - `redact`: texts through `resources/gui-bridge/redactor.ts` `redactDiagnosticsText`, the one redactor (memory
 //!   capture and diagnostics read it too, and the ai-memory build embeds it).
 //!
@@ -351,11 +350,24 @@ fn instance(params: &SyncParams, events: &Events) -> Arc<Instance> {
     instance
 }
 
-/// What main says now: none while memory is off here (or main is gone).
+/// Read the current service and links on each round, including after a core restart.
 async fn here(instance: &Instance) -> Option<(Here, Vec<String>)> {
+    let events = instance.events();
+    if !instance.test_link {
+        let server = crate::aimemory::service::ready_server(&events)?;
+        // The state file lives at <userData>/ai-memory/sync.json.
+        let user_data = instance.state_file.parent()?.parent()?;
+        let (self_id, hosts) = crate::remote::devices::online_hosts(&events, user_data)?;
+        let here = Here {
+            store: Store::new(server),
+            self_id,
+            now: Number::from(momo_base::clock::now_ms()),
+        };
+        return Some((here, hosts));
+    }
     let mut fields = Map::new();
     fields.insert("sync".into(), instance.id.into());
-    let answer = ask(&instance.events(), "state", fields).await?;
+    let answer = ask(&events, "state", fields).await?;
     let hosts: Vec<String> = answer
         .get("hosts")
         .and_then(|hosts| serde_json::from_value(hosts.clone()).ok())
@@ -377,6 +389,25 @@ async fn here(instance: &Instance) -> Option<(Here, Vec<String>)> {
             .unwrap_or_else(|| Number::from(0)),
     });
     Some((here?, hosts))
+}
+
+#[tokio::test]
+async fn desktop_sync_without_a_ready_service_never_asks_main_for_state() {
+    let (events, _owner, mut frames) = Events::capture();
+    let desktop = Instance {
+        id: 1,
+        test_link: false,
+        state_file: PathBuf::from("profile/ai-memory/sync.json"),
+        interval: Duration::from_millis(INTERVAL_MS),
+        events: Mutex::new(events),
+        inner: Mutex::default(),
+        saving: tokio::sync::Mutex::new(()),
+    };
+    tokio::select! {
+        result = here(&desktop) => assert!(result.is_none()),
+        _ = frames.recv() => panic!("native sync sent its state read to main"),
+    }
+    assert!(frames.try_recv().is_err());
 }
 
 /// One round with `host`, or the one running: its report, none when nothing ran.

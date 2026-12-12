@@ -851,7 +851,7 @@ pub(crate) fn core_ask(method: &str, params: &Value) -> Result<Value, WireError>
 }
 
 /// The e2e fixture's `previewStream.*` over the host wire (it has no core): answered off the Preview queue.
-pub(super) fn from_main(call: crate::node_host::Call) {
+pub(super) fn from_main(call: crate::host::Call) {
     tauri::async_runtime::spawn(async move {
         let method = call.method.clone();
         match super::runtime()

@@ -676,7 +676,7 @@ pub(crate) fn main_asks(method: &str) -> bool {
     method.starts_with("previewTabs.")
 }
 
-pub(crate) fn from_main(call: crate::node_host::Call) {
+pub(crate) fn from_main(call: crate::host::Call) {
     tauri::async_runtime::spawn(async move {
         let method = call.method.clone();
         match ask(&method, call.params.clone()).await {

@@ -22,7 +22,7 @@ use shell_preview::profiles::{Extension, Profile, Review, Store, partition, prof
 use shell_preview::{Browser, LaunchConfig};
 
 use super::{NavigationGate, Pages, close, close_each, devtools_first, initialize};
-use crate::{node_host, runtime};
+use crate::{host, runtime};
 
 struct Running {
     browser: Arc<Browser>,
@@ -268,7 +268,7 @@ fn list() -> Result<Value, WireError> {
     })
 }
 
-/// One `previewProfile.*` call on the Preview queue: main's (`node_host::Call`) or the core's (`core_ask`), answered
+/// One `previewProfile.*` call on the Preview queue: main's (`host::Call`) or the core's (`core_ask`), answered
 /// once through `reply`.
 pub(super) struct ProfileCall {
     method: String,
@@ -277,7 +277,7 @@ pub(super) struct ProfileCall {
 }
 
 impl ProfileCall {
-    pub(super) fn from_main(call: node_host::Call) -> Self {
+    pub(super) fn from_main(call: host::Call) -> Self {
         Self {
             method: call.method.clone(),
             params: call.params.clone(),

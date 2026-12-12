@@ -1,5 +1,5 @@
 //! A desktop window is created on the shell's UI thread. Use the shell connection's port so its loss
-//! ends every outstanding create. Main still supplies the window and contents ids its shim reserved.
+//! ends every outstanding create. Both desktop owners reserve their own window and contents ids before calling the pool.
 
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -48,6 +48,71 @@ pub(super) async fn attached_shell(scope: &Scope) -> Result<Arc<Port<()>>, Fault
     }
 }
 
+/// Use the connected shell for a shell-owned pool. Hosted launches still need main's quit listeners.
+pub(super) fn quit(ctx: super::IpcContext, args: Vec<Value>) -> super::Handled {
+    if !super::state().native_desktop {
+        return crate::procs::ipc::ipc_app_quit(ctx, args);
+    }
+    let mut ask = json!({});
+    if ctx
+        .caller
+        .conn_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty())
+    {
+        ask["detail"] = json!("from a paired device");
+    }
+    Box::pin(async move {
+        shell_request::<()>("desktop.quit", &ask).await?;
+        Ok(None)
+    })
+}
+
+pub(super) fn register(registry: &mut crate::server::Registry) {
+    #[derive(serde::Deserialize)]
+    struct Start {
+        argv: Vec<String>,
+        windows: Vec<Value>,
+        recovering: bool,
+        tools: Value,
+    }
+    #[derive(serde::Deserialize)]
+    struct Action {
+        action: String,
+        #[serde(default)]
+        win: i64,
+        #[serde(default)]
+        quitting: bool,
+    }
+    registry.add("pool.spawnWindow", spawn);
+    registry.add("desktop.start", |call| {
+        Box::pin(async move {
+            let p: Start = call.params()?;
+            let profile = super::state()
+                .user_data
+                .clone()
+                .ok_or_else(|| Fault::new("no_profile", "Desktop IPC must start first"))?;
+            let launch = crate::pool::start_desktop(
+                call.events,
+                profile,
+                p.argv,
+                p.windows,
+                p.recovering,
+                p.tools,
+            )
+            .await?;
+            super::state().native_desktop = true;
+            Reply::json(&launch)
+        })
+    });
+    registry.add("desktop.window", |call| {
+        Box::pin(async move {
+            let p: Action = call.params()?;
+            Reply::json(&crate::pool::desktop_window(p.action, p.win, p.quitting).await?)
+        })
+    });
+}
+
 /// The shell gets only its own reservation. The pool keeps the layout until the acknowledged handle takes it.
 pub(super) fn spawn(call: Call) -> Answer {
     Box::pin(async move {
@@ -59,15 +124,35 @@ pub(super) fn spawn(call: Call) -> Answer {
         let win = shell["wcId"]
             .as_i64()
             .ok_or_else(|| Fault::new("invalid_params", "Missing window contents"))?;
-        let plan =
-            crate::pool::prepare_desktop_window(pool, win, params["request"].clone()).await?;
+        let native = pool == crate::pool::DESKTOP;
+        let request = if native {
+            crate::pool::desktop_request(params["request"].clone()).await?
+        } else {
+            params["request"].clone()
+        };
+        let plan = crate::pool::prepare_desktop_window(pool, win, request).await?;
         let retry_if_empty =
             plan.get("layout").is_some() && params["request"].get("layout").is_none();
-        let made = create(&call.scope, shell).await?;
-        if made {
+        let cwd = plan["window"].clone();
+        let creation = async {
+            if !create(&call.scope, shell).await? {
+                return Ok(false);
+            }
             crate::pool::confirm_desktop_window(pool, win, plan).await?;
+            if native {
+                return Ok(crate::pool::desktop_window("attach".into(), win, false).await? == true);
+            }
+            Ok::<bool, Fault>(true)
         }
-        Reply::json(&json!({"created": made, "retryIfEmpty": retry_if_empty}))
+        .await;
+        if native && !matches!(creation, Ok(true)) {
+            let _ = crate::pool::desktop_window("close".into(), win, false).await;
+        }
+        let mut receipt = json!({"created": creation?, "retryIfEmpty": retry_if_empty});
+        if native {
+            receipt["cwd"] = cwd;
+        }
+        Reply::json(&receipt)
     })
 }
 
