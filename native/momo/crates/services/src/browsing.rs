@@ -18,14 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::disk::saves::{waiting_content, write_kept};
-use crate::ipc::port::IpcPort;
 use crate::ipc::{Caller, Handled, IpcContext};
 use crate::server::{Call, Fault, Registry, Reply};
-
-static PREVIEW_HOST_PORT: IpcPort = IpcPort::new(
-    "preview_host_unavailable",
-    "Preview host service is not connected",
-);
 
 const FILE: &str = "preview-history.json";
 /// The most addresses kept (Orca keeps about as many); the oldest visit goes first.
@@ -78,8 +72,33 @@ pub fn register(registry: &mut Registry) {
                 .and_then(|p| Reply::json(&relay::web_destination(&p.url))),
         )
     });
-    registry.add("preview.hostIpcPort", |call| {
-        PREVIEW_HOST_PORT.open_call(call)
+    // Only the host's own browser_relay_start reply can provide the relay endpoint.
+    registry.add_push("preview.rememberRelay", |push| {
+        #[derive(Deserialize)]
+        struct Started {
+            scope: u64,
+            key: String,
+            #[serde(default)]
+            reply: Value,
+        }
+        let Ok(Started { scope, key, reply }) = serde_json::from_str(push.params.get()) else {
+            return;
+        };
+        let target = reply
+            .get("extensionUrl")
+            .or_else(|| reply.get("url"))
+            .and_then(Value::as_str)
+            .zip(reply["token"].as_str())
+            .and_then(|(url, token)| {
+                let raw =
+                    serde_json::value::to_raw_value(&serde_json::json!({"url":url, "token":token}))
+                        .ok()?;
+                relay::ask("endpoint", &raw)
+                    .ok()?
+                    .as_str()
+                    .map(str::to_owned)
+            });
+        momo_remote::remotebytes::remember_relay((scope, key), target);
     });
     // The shell records each stopped web document's committed address and title; list, remove and clear are
     // `preview:history` below.
@@ -97,8 +116,7 @@ pub fn open_file_args(args: &[Value]) -> Result<(String, String), Fault> {
     }
 }
 
-/// `[tabId, port]` of `preview:host-port`: a tab id and a TCP port (1–65535, a whole number), else nothing reaches
-/// main.
+/// `[tabId, port]` of `preview:host-port`: a tab id and a TCP port (1–65535, a whole number), checked before resolving its tab.
 pub fn host_port_args(args: &[Value]) -> Result<(String, u16), Fault> {
     let invalid = || Fault::new("invalid_params", "Invalid port");
     let [Value::String(tab), port, ..] = args else {
@@ -109,22 +127,6 @@ pub fn host_port_args(args: &[Value]) -> Result<(String, u16), Fault> {
         .filter(|port| port.fract() == 0.0 && (1.0..=65_535.0).contains(port))
         .ok_or_else(invalid)?;
     Ok((tab.clone(), port as u16))
-}
-
-/// The pool has resolved the caller's remote tab. Main owns its live tunnel on this device.
-pub async fn open_host_port(device: &str, tab: &str, port: u16) -> Result<String, Fault> {
-    let host = PREVIEW_HOST_PORT.connected().map_err(|_| {
-        Fault::new(
-            "preview_unavailable",
-            "Preview helper service is not connected",
-        )
-    })?;
-    Ok(host
-        .ask(
-            "hostPort",
-            &serde_json::json!({ "device": device, "tab": tab, "port": port }),
-        )
-        .await?)
 }
 
 /// The one host policy for a persistent profile's sign-ins and extensions: only this computer's own app window uses
@@ -846,27 +848,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
-    async fn host_port_sends_only_the_resolved_remote_tab_and_port() {
-        use std::sync::Arc;
-
+    #[test]
+    fn open_file_and_host_port_only_accept_valid_arguments() {
         use serde_json::json;
-
-        use crate::ports::{Port, apply_answer};
-        use crate::server::Events;
-
-        let _guard = crate::ipc::TEST_LOCK.lock().await;
-        PREVIEW_HOST_PORT.replace(None);
-
-        assert_eq!(
-            open_host_port("device", "tab-2", 3000)
-                .await
-                .err()
-                .unwrap()
-                .code,
-            "preview_unavailable"
-        );
-        // Malformed arguments are refused here, before main is asked (no frame is sent for them below).
         for args in [
             vec![],
             vec![json!("tab-1")],
@@ -901,31 +885,11 @@ mod tests {
             );
         }
 
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 93_005, Value::Null).unwrap();
-        PREVIEW_HOST_PORT.replace(Some(Arc::clone(&port)));
-
-        // A whole number sent as a float (a JS number) reaches main as the integer port; extra arguments are dropped.
+        // A whole JS number may be sent as a float. Ignore extra arguments.
         assert_eq!(
             host_port_args(&[json!(""), json!(3000.0), json!("extra")]).unwrap(),
             (String::new(), 3000)
         );
-        let host_port = tokio::spawn(open_host_port("device", "tab-2", 3000));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "hostPort");
-        assert_eq!(
-            parsed["data"]["args"],
-            json!({"device": "device", "tab": "tab-2", "port": 3000})
-        );
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#""http://localhost:41234/""#),
-        );
-        assert_eq!(host_port.await.unwrap().unwrap(), "http://localhost:41234/");
-
-        PREVIEW_HOST_PORT.replace(None);
     }
 
     #[test]
@@ -1064,13 +1028,8 @@ mod tests {
 
     #[tokio::test]
     async fn profiles_refuse_paired_callers_and_malformed_requests_before_the_shell() {
-        use std::sync::Arc;
-
-        use serde_json::json;
-
         use crate::ipc::Caller;
-        use crate::ports::Port;
-        use crate::server::Events;
+        use serde_json::json;
 
         const WORK: &str = "0123456789abcdef0123456789abcdef";
         const GONE: &str = "fedcba9876543210fedcba9876543210";
@@ -1104,10 +1063,6 @@ mod tests {
                 user_data: Some(user_data.path().to_path_buf()),
             }
         };
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 93_103, Value::Null).unwrap();
-        PREVIEW_HOST_PORT.replace(Some(Arc::clone(&port)));
-
         for refused in [
             caller(Some(-2), None, None, None),
             caller(Some(0), None, None, None),
@@ -1136,7 +1091,6 @@ mod tests {
             assert_eq!(fault.code, "invalid_params");
             assert_eq!(fault.message, "Unknown Preview profile");
         }
-        assert!(frames.try_recv().is_err(), "nothing reached main");
 
         // The own window's `list` is the shell's list, read here: main is not asked.
         let listed = profiles_list(&caller(Some(5), None, None, None))
@@ -1156,8 +1110,5 @@ mod tests {
             .unwrap(),
             json!({"action": "create", "name": "Work"})
         );
-        assert!(frames.try_recv().is_err(), "nothing reached main");
-
-        PREVIEW_HOST_PORT.replace(None);
     }
 }

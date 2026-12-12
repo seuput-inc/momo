@@ -250,6 +250,7 @@ pub fn register(registry: &mut Registry) {
     registry.add_push("remote.host.forgetTab", |push| {
         if let Some(TabParams { tab }) = params(&push) {
             host_tabs::forget_reads(tab);
+            crate::remotebytes::ports::forget_tab(tab);
         }
     });
     registry.add_push("remote.destroy", |push| {

@@ -24,7 +24,7 @@ pub mod vms;
 // `momo-core`.
 #[cfg(windows)]
 use momo_base::user_app;
-use momo_base::{disk, fs, git, hex, http, ipc, json, run, server, sys, termhistory, trackers, vt};
 #[cfg(test)]
-use momo_base::{ports, wire};
+use momo_base::wire;
+use momo_base::{disk, fs, git, hex, http, ipc, json, run, server, sys, termhistory, trackers, vt};
 use momo_remote::remote;

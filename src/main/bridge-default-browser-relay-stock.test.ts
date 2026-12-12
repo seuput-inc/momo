@@ -2,9 +2,8 @@
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { relayExtensionUrl } from "./preview/agent-relay";
 import { INSTALLED_OMP } from "./test-bridge-probe";
-import { type StockPreviewRelay, startStockBrowserSession } from "./test-stock-browser-session";
+import { relayExtensionUrl, type StockPreviewRelay, startStockBrowserSession } from "./test-stock-browser-session";
 
 const TAB = { url: "about:blank", title: "", active: true, discarded: false, windowId: 1, pinned: false, groupId: -1 };
 
@@ -16,7 +15,7 @@ interface FakeExtension {
 
 /** An extension as stock's protocol (relay/protocol.ts) has it: hello, then an answer to every rpc. */
 async function connectExtension(relay: StockPreviewRelay, label: string): Promise<FakeExtension> {
-	const url = relayExtensionUrl(relay.extensionUrl ?? relay.url, relay.token);
+	const url = relayExtensionUrl(relay);
 	if (!url) throw new Error("relay endpoint refused");
 	const socket = new WebSocket(url);
 	const created: string[] = [];

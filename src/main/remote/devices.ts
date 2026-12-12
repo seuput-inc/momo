@@ -61,7 +61,6 @@ import {
 } from "../../shared/sidebar-projects";
 import type { HostBots, HostBotsUpdate } from "../bots";
 import { CoreError, core } from "../core/process";
-import type { RelaySocket } from "../preview/relay-socket";
 import type { ResumeMarker } from "../turn-resume";
 import type { Visitor, WebBlocks } from "../web/blocks-store";
 import type { ClientWindow } from "../web/client-window";
@@ -82,10 +81,8 @@ import type { PairedHost } from "./hosts-store";
 import type { Identity } from "./identity";
 import type { PeerItemAsk, SharedArtifactAnswer } from "./item-work";
 import { type KeepAwakeBlocker, KeepAwakePolicy } from "./keep-awake";
-import { LinkRelaySocket } from "./link-relay-socket";
 import { PeerQuota, type QuotaReservation } from "./peer-quota";
 import type { PeerInfo } from "./peers-store";
-import { DevicePortTunnels } from "./port-tunnels";
 import { EMPTY_SHARING, SharingCore, type SharingSnapshot, type TailnetAccess } from "./sharing";
 
 /** What a device keeps of its hosts' subagent pictures: a few hundred captures, a day of heavy browser work. */
@@ -185,8 +182,6 @@ interface HostLink {
 	sessions: HostSessionList;
 	/** What the host built of its sessions' live state (`host.summaries`); unset while offline or from an older host. */
 	summaries?: VersionedSummaries;
-	/** Open agent-browsing tunnels to this host's tab relays, by rtab (`previewRelay`). */
-	relays: Map<string, LinkRelaySocket>;
 }
 
 function unknownMethod(error: unknown, method: string): boolean {
@@ -208,10 +203,6 @@ export class RemoteDevices {
 	readonly #mirrorWrites = new Map<string, Promise<{ applied: boolean }>>();
 	readonly #itemsListeners = new Set<(device: string, reseed: boolean) => void>();
 	#legacyBotsDemand = false;
-	/** Stand-ins here for the dev servers of host tabs (`hostPort`). */
-	readonly #ports = new DevicePortTunnels(deviceId =>
-		this.#links.has(deviceId) ? (method, params) => this.request(deviceId, method, params) : null,
-	);
 	#host: RemoteHost | null = null;
 	#disposed = false;
 	readonly #keepAwake: KeepAwakePolicy;
@@ -656,39 +647,10 @@ export class RemoteDevices {
 			onDispose: () => {
 				const current = this.#links.get(deviceId) ?? link;
 				if (current.tabs.get(rtab) === sidecar) current.tabs.delete(rtab);
-				this.#ports.closeTab(deviceId, rtab);
 			},
 		});
 		link.tabs.set(rtab, sidecar);
 		return sidecar;
-	}
-
-	/**
-	 * A tunnel to the browser relay the host's tab `rtab` started, for this computer's Preview page to be driven through
-	 * (`host.previewRelay.*`). The host dials only the relay it remembered for that tab. One per tab: a new one closes the old.
-	 */
-	previewRelay(deviceId: string, rtab: string): RelaySocket {
-		const link = this.#links.get(deviceId);
-		if (!link) throw codedError("remote_unknown_device", "The device is not paired");
-		link.relays.get(rtab)?.close();
-		const socket = new LinkRelaySocket(
-			{ request: (method, params) => this.request(deviceId, method, params) },
-			rtab,
-			() => {
-				if (link.relays.get(rtab) === socket) link.relays.delete(rtab);
-			},
-		);
-		link.relays.set(rtab, socket);
-		return socket;
-	}
-
-	/**
-	 * The address on this computer's loopback that shows the dev server the host's tab `rtab` runs on `port`
-	 * (`host.portTunnel.*`): the host connects only to a port the tab's own processes listen on.
-	 */
-	async hostPort(deviceId: string, rtab: string, port: number): Promise<string> {
-		if (!this.#links.has(deviceId)) throw codedError("remote_unknown_device", "The device is not paired");
-		return this.#ports.open(deviceId, rtab, port);
 	}
 
 	/** This machine's omp updater changed state: devices using it as a host show it. */
@@ -900,7 +862,6 @@ export class RemoteDevices {
 		this.#quota.close();
 		this.#keepAwake.dispose();
 		for (const deviceId of [...this.#links.keys()]) this.#unlink(deviceId);
-		this.#ports.dispose();
 		// The core closes the listener and sends each link's final traffic and close events before it answers.
 		// Keep the host adapter registered until then, including on quit when the sharing switch stays on.
 		await (await this.#sharing.catch(() => null))?.dispose();
@@ -928,14 +889,9 @@ export class RemoteDevices {
 				// The core's tabs read whether the host lists a session they reopen (`tab.open`'s `sessionRef`).
 				listed: refs => core().push("remote.tab.listed", { device: deviceId, refs }),
 			}),
-			relays: new Map(),
 		};
 		client.on("state", state => {
 			if (this.#links.get(deviceId) !== link) return;
-			// The agent's tunnel to a host tab's relay ends with the link (the host closes its end as the connection ends).
-			if (state !== "online") for (const relay of [...link.relays.values()]) relay.linkLost();
-			// So does a host tab's dev server here: the host ends its side with the connection.
-			if (state !== "online") this.#ports.linkLost(deviceId);
 			// What the host worked on is unknown while the link is down: its rows go quiet rather than stay lit.
 			if (state !== "online") {
 				link.sessions.disconnected();
@@ -1078,12 +1034,6 @@ export class RemoteDevices {
 					this.#deps.broadcast(IPC_EVENTS.HOST_SCHEDULES_STATE, update);
 					return;
 				}
-				case "previewRelay":
-					link.relays.get(notice.data.rtab)?.receive(notice.data);
-					return;
-				case "portTunnel":
-					this.#ports.receive(notice.data);
-					return;
 			}
 		});
 		this.#links.set(deviceId, link);

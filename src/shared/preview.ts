@@ -13,7 +13,7 @@ export const PREVIEW_VISUAL = "preview:visual";
 export const PREVIEW_HISTORY = "preview:history";
 /** Renderer → main: show a file of a tab's folder (an .html or .svg page) in the Preview as a visual of that tab. */
 export const PREVIEW_OPEN_FILE = "preview:open-file";
-/** Renderer → main: the address here that shows a paired host tab's dev server on a port (remote/port-tunnels.ts). */
+/** The local address that shows a paired host tab's dev server (remotebytes/ports.rs). */
 export const PREVIEW_HOST_PORT = "preview:host-port";
 /** Renderer → main: this computer's running iOS Simulators and Android devices, their screens and input (core `emulator.*`). */
 export const PREVIEW_DEVICE = "preview:device";
