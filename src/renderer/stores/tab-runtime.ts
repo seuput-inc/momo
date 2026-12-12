@@ -67,7 +67,7 @@ export function createTabRuntime(tabId: string): SessionRuntime {
 	const command = async (rpcCommand: RpcCommand, timeoutMs?: number): Promise<RpcResponse> => {
 		// An old dialog/continuation must not send a mutation to this tab's new owner.
 		if (sessionRuntime(tabId) !== runtime) return replacedSessionResponse(rpcCommand);
-		if (rpcCommand.type === "prompt" || rpcCommand.type === "follow_up") {
+		if (rpcCommand.type === "prompt" || rpcCommand.type === "steer" || rpcCommand.type === "follow_up") {
 			const handoff = switching.get(tabId);
 			if (handoff) {
 				await handoff;

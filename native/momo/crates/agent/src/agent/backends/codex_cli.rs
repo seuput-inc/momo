@@ -5,10 +5,10 @@
 //! JSONL lines through [`CodexStreamParser`], persists `thread_id` across turns and hibernation,
 //! and cleanly cancels active processes on `interrupt`, `hibernate`, or `stop`.
 //!
-//! The approval mode picks the transport. `codex exec` cannot ask a person anything (its policy is
-//! always `never`), so [`ApprovalMode::Ask`] runs on `codex app-server`, whose approval requests
-//! wait on Momo's approval card ([`AgentAdapter::respond_approval`]); the other modes run one
-//! `codex exec` per turn. Every turn and every resume states its mode, so a resumed thread never
+//! Interactive tabs run on `codex app-server` so they can accept `turn/steer`. Ask also requires
+//! that transport for Momo's approval card ([`AgentAdapter::respond_approval`]). One-shot and
+//! scoped tasks keep their per-turn `codex exec` limits.
+//! Every turn and every resume states its mode, so a resumed thread never
 //! keeps the policy of the mode it ran in before. Verified against Codex CLI
 //! [`CODEX_VERIFIED_VERSIONS`].
 
@@ -52,6 +52,10 @@ pub const CODEX_VERIFIED_VERSIONS: &str = "0.171.0-alpha.13.2 and 0.172.0";
 /// How long `codex app-server` may take to answer `initialize` and `thread/start` /
 /// `thread/resume` before the tab reports a failed start.
 pub(super) const APP_SERVER_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A steer holds the session lock (including Stop). Bound both the wait for a just-started
+/// turn's id and the RPC itself within the composer's request deadline.
+pub(super) const STEER_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How long `codex --version` may take when a session starts.
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -930,6 +934,17 @@ fn exec_images(
     Ok(Some(dir))
 }
 
+fn app_server_input(prompt: &str, attachments: &[crate::agent::TurnAttachment]) -> Value {
+    Value::Array(crate::agent::attachments::content(
+        prompt,
+        attachments,
+        |att| {
+            let data = att.data_base64.as_deref().unwrap_or_default();
+            json!({ "type": "image", "url": format!("data:{};base64,{data}", att.mime_type.trim().to_ascii_lowercase()) })
+        },
+    ))
+}
+
 /// JSON-RPC 2.0 `turn/start` frame submitting one user prompt to an open `app-server` thread. `model` and `speed`
 /// apply to this turn and the ones after (`turn/start`'s `model` / `serviceTier`); a turn at Standard says `default`,
 /// Codex's id for standard speed, so a thread that ran Fast goes back.
@@ -944,11 +959,7 @@ pub fn app_server_turn_start_frame(
 ) -> Value {
     let mut params = serde_json::Map::new();
     params.insert("threadId".to_owned(), json!(thread_id));
-    let input = crate::agent::attachments::content(prompt, attachments, |att| {
-        let data = att.data_base64.as_deref().unwrap_or_default();
-        json!({ "type": "image", "url": format!("data:{};base64,{data}", att.mime_type.trim().to_ascii_lowercase()) })
-    });
-    params.insert("input".to_owned(), Value::Array(input));
+    params.insert("input".to_owned(), app_server_input(prompt, attachments));
     if let Some(model) = model.filter(|m| !m.is_empty()) {
         params.insert("model".to_owned(), json!(model));
     }
@@ -1556,8 +1567,10 @@ struct CodexSessionRuntime {
     /// Instructions the turn in flight carries ahead of its message on a resumed thread: the thread's once that turn
     /// is delivered ([`TurnFinishReason::delivered`]), and carried again by the next turn otherwise.
     inline_instructions: StdMutex<Option<String>>,
-    /// The `app-server` turn running now, which `turn/interrupt` must name.
+    /// The `app-server` turn running now, which `turn/interrupt` and `turn/steer` must name.
     active_turn: StdMutex<Option<String>>,
+    /// A steer sent before `turn/start` has answered waits for its id or failure.
+    turn_changed: tokio::sync::Notify,
     /// A Stop that came before the turn's id did: sent as soon as the id arrives.
     interrupt_pending: std::sync::atomic::AtomicBool,
     /// R8 P1-6: Prior conversation history handed off when starting a fresh Codex thread on a new
@@ -1609,6 +1622,7 @@ impl CodexSessionRuntime {
             app_server_turns: StdMutex::new(AppServerTurnTracker::default()),
             server_requests: StdMutex::new(HashMap::new()),
             active_turn: StdMutex::new(None),
+            turn_changed: tokio::sync::Notify::new(),
             interrupt_pending: std::sync::atomic::AtomicBool::new(false),
             pending_handoff_history: StdMutex::new(handoff_history),
         }
@@ -1657,6 +1671,34 @@ impl CodexSessionRuntime {
         *self.active_turn.relock() = Some(turn_id.to_owned());
         if self.interrupt_pending.swap(false, Ordering::SeqCst) {
             self.send_interrupt(turn_id);
+        }
+    }
+
+    /// An immediate second Enter may race the first turn's server-assigned id. Wait only
+    /// for that start, never target a newer turn that happens to be running by then.
+    async fn steer_target(&self, generation: Option<u64>) -> Option<String> {
+        loop {
+            let changed = self.turn_changed.notified();
+            {
+                let active = self.active_turn.relock();
+                let turns = self.app_server_turns.relock();
+                if let Some(id) = active.as_ref()
+                    && turns
+                        .by_turn_id
+                        .get(id)
+                        .is_some_and(|bound| generation.is_none() || *bound == generation)
+                {
+                    return Some(id.clone());
+                }
+                if !turns
+                    .pending_rpcs
+                    .values()
+                    .any(|turn| generation.is_none() || turn.turn_gen == generation)
+                {
+                    return None;
+                }
+            }
+            changed.await;
         }
     }
 
@@ -1760,7 +1802,9 @@ impl CodexSessionRuntime {
         {
             self.note_turn(&turn);
         }
-        self.app_server_turns.relock().observe_raw_line(raw_line)
+        let events = self.app_server_turns.relock().observe_raw_line(raw_line);
+        self.turn_changed.notify_waiters();
+        events
     }
 
     fn on_server_request(&self, id: &Value, method: &str, params: Option<&Value>) {
@@ -1850,9 +1894,12 @@ impl CodexSessionRuntime {
         self.server_requests.relock().clear();
         let active_turn_id = self.active_turn.relock().take();
         self.interrupt_pending.store(false, Ordering::SeqCst);
-        self.app_server_turns
+        let unfinished = self
+            .app_server_turns
             .relock()
-            .drain_unfinished(active_turn_id)
+            .drain_unfinished(active_turn_id);
+        self.turn_changed.notify_waiters();
+        unfinished
     }
 
     /// Detaches this session from its shared `codex app-server` lease without terminating sibling
@@ -2087,9 +2134,17 @@ impl CodexSessionRuntime {
     }
 
     fn resolve_app_server_turn_gen(&self, raw_line: &str, event: &AgentEvent) -> Option<u64> {
-        self.app_server_turns
+        let generation = self
+            .app_server_turns
             .relock()
-            .resolve_event(raw_line, event)
+            .resolve_event(raw_line, event);
+        if matches!(
+            event,
+            AgentEvent::TurnStarted { .. } | AgentEvent::TurnFinished { .. }
+        ) {
+            self.turn_changed.notify_waiters();
+        }
+        generation
     }
 
     fn exit_app_server_turn_gen(&self) -> Option<u64> {
@@ -2309,6 +2364,17 @@ impl CodexCliAdapter {
         match approval {
             ApprovalMode::Ask => CodexTransportMode::AppServer,
             _ => self.mode,
+        }
+    }
+
+    fn session_transport(&self, spec: &SessionSpec, approval: ApprovalMode) -> CodexTransportMode {
+        // A tab needs an open input channel even when the approval policy never asks.
+        // Bot turns can carry their own read-only scope and helpers can disable tools;
+        // both require the per-invocation limits of exec.
+        if spec.hosted && !spec.bot_coordinator && !spec.ephemeral && !spec.disable_tools {
+            CodexTransportMode::AppServer
+        } else {
+            self.transport_for(approval)
         }
     }
 
@@ -2542,7 +2608,7 @@ impl AgentAdapter for CodexCliAdapter {
         let resolved = self.binary.resolve(self.id());
         let injected = !matches!(self.binary, CliBinary::Host);
         let backend = self.id();
-        let mode = self.transport_for(spec.approval_mode);
+        let mode = self.session_transport(&spec, spec.approval_mode);
         let caps = Self::capabilities_for(mode);
         let sessions = Arc::clone(&self.sessions);
         // An ephemeral session (`SessionSpec::ephemeral`) leaves no journal of Momo's behind.
@@ -3015,6 +3081,64 @@ impl AgentAdapter for CodexCliAdapter {
         })
     }
 
+    fn steer<'a>(
+        &'a self,
+        session: &'a AgentSession,
+        input: TurnInput,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        let runtime = self.lookup_session(session.instance_id());
+        let backend = self.id();
+        Box::pin(async move {
+            let runtime = runtime?;
+            let unavailable = || AgentError::UnsupportedCapability {
+                backend,
+                capability: "mid_turn_steer".to_owned(),
+            };
+            // A mode change can have switched transports since this session opened. An exec
+            // process closes stdin after its sole prompt and cannot take another message.
+            if runtime.current_transport_mode() != CodexTransportMode::AppServer
+                || input.permission_scope.is_some()
+            {
+                return Err(unavailable());
+            }
+            crate::agent::attachments::validate(backend, &input.attachments)?;
+            let turn = tokio::time::timeout(STEER_TIMEOUT, runtime.steer_target(input.turn_gen))
+                .await
+                .map_err(|_| AgentError::Timeout {
+                    operation: "waiting for Codex turn id".to_owned(),
+                })?
+                .ok_or_else(unavailable)?;
+            let thread = runtime.thread_id().ok_or_else(unavailable)?;
+            // Only input joins the running turn. Keep its approval requests, model and
+            // instructions, and do not allocate a second turn in the generation tracker.
+            let result = runtime
+                .app_server_request(json!({
+                    "jsonrpc": "2.0",
+                    "id": runtime.next_id(),
+                    "method": "turn/steer",
+                    "params": {
+                        "threadId": thread,
+                        "expectedTurnId": turn,
+                        "input": app_server_input(&input.prompt, &input.attachments),
+                    },
+                }))
+                .await?;
+            if result["turnId"].as_str() != Some(turn.as_str()) {
+                return Err(AgentError::Protocol {
+                    message: "Codex did not confirm the expected turn".to_owned(),
+                });
+            }
+            // Codex already accepted the message. Report a failed local save separately
+            // so the sender cannot accidentally submit it a second time.
+            if let Err(error) = runtime.transcript.relock().record_steer(&input) {
+                let _ = runtime
+                    .event_tx
+                    .try_send((input.turn_gen, AgentEvent::failed(&error)));
+            }
+            Ok(())
+        })
+    }
+
     fn interrupt<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
         let runtime = self.lookup_session(session.instance_id());
         Box::pin(async move {
@@ -3096,7 +3220,7 @@ impl AgentAdapter for CodexCliAdapter {
             let runtime = runtime?;
             let prev_mode = runtime.current_approval_mode();
             let mode = coordinator_mode(&runtime.spec, mode);
-            let next_transport = self.transport_for(mode);
+            let next_transport = self.session_transport(&runtime.spec, mode);
             let prev_transport = runtime.current_transport_mode();
             let prev_allow = runtime.allows_session_grants();
             let effective_allow = allow_session_grants && mode != ApprovalMode::ReadOnly;
@@ -4088,6 +4212,37 @@ url = "http://127.0.0.1:9/mcp"
     }
 
     #[test]
+    fn interactive_tabs_can_steer_in_every_mode_and_scoped_tasks_keep_their_limits() {
+        let adapter = CodexCliAdapter::new();
+        let mut tab = SessionSpec::new("tab", "/repo");
+        tab.hosted = true;
+        for mode in [
+            ApprovalMode::Ask,
+            ApprovalMode::AutoApprove,
+            ApprovalMode::ReadOnly,
+            ApprovalMode::FullAccess,
+        ] {
+            assert_eq!(
+                adapter.session_transport(&tab, mode),
+                CodexTransportMode::AppServer
+            );
+        }
+        for (bot, ephemeral, no_tools) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            tab.bot_coordinator = bot;
+            tab.ephemeral = ephemeral;
+            tab.disable_tools = no_tools;
+            assert_eq!(
+                adapter.session_transport(&tab, ApprovalMode::ReadOnly),
+                CodexTransportMode::ExecJson
+            );
+        }
+    }
+
+    #[test]
     fn thread_policy_check_reads_the_whole_policy_back() {
         let ask = codex_thread_policy(ApprovalMode::Ask);
         let workspace = |roots: Value, network: bool, tmpdir: bool, slash: bool| {
@@ -4437,6 +4592,8 @@ url = "http://127.0.0.1:9/mcp"
         ran: u32,
         /// Runs `workspace-write` as `readOnly`, as 0.172.0 does on Windows without its sandbox.
         narrow_workspace: bool,
+        /// The next steer is refused by the server with this JSON-RPC error.
+        steer_error: Option<Value>,
     }
 
     /// A stand-in for `codex app-server` 0.172.0: every turn asks to run one command outside
@@ -4488,6 +4645,17 @@ url = "http://127.0.0.1:9/mcp"
                         "approvalsReviewer": params["approvalsReviewer"],
                         "sandbox": sandbox,
                     }}));
+                }
+                Some("turn/steer") => {
+                    let mut state = state.lock().unwrap();
+                    let expected = &params["expectedTurnId"];
+                    if let Some(error) = state.steer_error.take() {
+                        out.push(json!({ "id": id, "error": error }));
+                    } else if state.held.values().any(|turn| expected == turn) {
+                        out.push(json!({ "id": id, "result": { "turnId": expected } }));
+                    } else {
+                        out.push(json!({ "id": id, "error": { "code": -32600, "message": "no active turn to steer" } }));
+                    }
                 }
                 Some("turn/interrupt") => {
                     // 0.172.0 refuses an interrupt that does not name its turn.
@@ -4628,6 +4796,92 @@ url = "http://127.0.0.1:9/mcp"
         })
         .await
         .expect("frame never came")
+    }
+
+    #[tokio::test]
+    async fn codex_steers_the_just_started_turn_without_replacing_it_or_answering_its_approval() {
+        let state = Arc::new(StdMutex::new(FakeCodex::default()));
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let adapter = loopback_codex(&state, &seen_tx);
+        let mut session = adapter
+            .start(SessionSpec::new("steer", "/repo"))
+            .await
+            .unwrap();
+        let mut events = session.take_events().unwrap();
+        let mut first = TurnInput::text("one");
+        first.turn_gen = Some(7);
+        adapter.send_turn(&session, first).await.unwrap();
+
+        // No intervening yield to the server: its turn id is still on the way.
+        let mut extra = TurnInput::text("also check these");
+        extra.turn_gen = Some(7);
+        extra.attachments = crate::agent::attachments::pictures();
+        extra.model_override = Some("next-turn-model".into());
+        adapter.steer(&session, extra).await.unwrap();
+        let frame = next_seen(&mut seen, |f| f["method"] == "turn/steer").await;
+        assert_eq!(
+            frame["params"],
+            json!({
+                "threadId": "thr-ask",
+                "expectedTurnId": "t1",
+                "input": [
+                    {"type":"text","text":"also check these"},
+                    {"type":"image","url":"data:image/png;base64,AQ=="},
+                    {"type":"image","url":"data:image/png;base64,Ag=="},
+                ]
+            })
+        );
+        next_event(&mut events, |e| {
+            matches!(e, AgentEvent::ApprovalRequested { .. })
+        })
+        .await;
+        let mut stale = TurnInput::text("for the previous turn");
+        stale.turn_gen = Some(6);
+        assert!(matches!(
+            adapter.steer(&session, stale).await,
+            Err(AgentError::UnsupportedCapability { .. })
+        ));
+        for (code, message, fallback) in [
+            (-32601, "Method not found", true),
+            (-32600, "no active turn to steer", true),
+            (-32600, "invalid input", false),
+        ] {
+            state.lock().unwrap().steer_error = Some(json!({"code": code, "message": message}));
+            let error = adapter
+                .steer(&session, TurnInput::text("rejected"))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                matches!(error, AgentError::UnsupportedCapability { .. }),
+                fallback
+            );
+        }
+        assert_eq!(state.lock().unwrap().held["101"], "t1");
+        adapter
+            .respond_approval(&session, "101", ApprovalDecision::AllowOnce)
+            .await
+            .unwrap();
+        let finished = next_event(&mut events, |e| {
+            matches!(e, AgentEvent::TurnFinished { .. })
+        })
+        .await;
+        assert!(matches!(
+            finished,
+            AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Completed,
+                ..
+            }
+        ));
+        assert_eq!(state.lock().unwrap().turns, 1);
+        assert_eq!(state.lock().unwrap().ran, 1);
+        let transcript = adapter.session_messages(&session).await;
+        assert_eq!(transcript.len(), 2, "{transcript:?}");
+        assert_eq!(transcript[1]["content"][0]["text"], "also check these");
+        assert!(matches!(
+            adapter.steer(&session, TurnInput::text("late")).await,
+            Err(AgentError::UnsupportedCapability { .. })
+        ));
+        adapter.stop(&mut session).await.unwrap();
     }
 
     /// Ask on `app-server`: the request waits for the person; a decline runs nothing and the turn
@@ -5449,6 +5703,10 @@ after restart"
         state.lock().unwrap().narrow_workspace = false;
         let session = adapter.start(auto).await.unwrap();
         assert!(!session.capabilities().mid_turn_steer, "exec transport");
+        assert!(matches!(
+            adapter.steer(&session, TurnInput::text("extra")).await,
+            Err(AgentError::UnsupportedCapability { .. })
+        ));
     }
 
     // ---- The installed Codex CLI (ignored by default) ---------------------------------------

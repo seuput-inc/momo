@@ -64,6 +64,14 @@ for (const shape of VIEWPORTS) {
 				const list = page.locator("[data-queue-list]");
 				const named = (en: string, ko: string) => (lang === "en" ? en : ko);
 
+				await seedQueue(page, {
+					steering: [named("Check the tests first", "테스트도 먼저 확인해 줘")],
+					followUp: [],
+				});
+				await expect(header).toHaveText(named("Instructions (1)", "추가 지시 1개"));
+				await expect(list.locator("[data-queue-primary]")).toHaveCount(0);
+				await shot(page, shape.name, look, "steering");
+
 				await seedQueue(page, { steering: [], followUp: ["f2"] });
 				await expect(header).toBeVisible();
 				expect((await composerGeometry(page)).box).toBe(idle.box);

@@ -127,7 +127,7 @@ async function deliverMessage(item: OutboxItem, tab: SessionTab): Promise<Outcom
 			type: "prompt",
 			message: text,
 			images,
-			streamingBehavior: "followUp",
+			streamingBehavior: "steer",
 			deliveryId: item.id,
 		});
 	} catch (error) {

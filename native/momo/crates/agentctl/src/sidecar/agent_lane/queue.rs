@@ -1,6 +1,6 @@
 //! The native admission queue contains both user input and internal worker wakes.
 //! Only entries admitted from the composer have a row and accept queue commands.
-use super::{AgentBackend, DispatchOutcome};
+use super::{AgentBackend, DispatchOutcome, TurnInput, parse_turn_attachments};
 use crate::server::Fault;
 use serde_json::{Value, json};
 
@@ -11,8 +11,20 @@ pub(in crate::sidecar) struct QueuedPrompt {
 }
 
 impl QueuedPrompt {
-    fn id(&self) -> String {
+    pub(in crate::sidecar) fn id(&self) -> String {
         format!("native-{}-{}", self.queued_at.unwrap_or_default(), self.seq)
+    }
+
+    pub(in crate::sidecar) fn steering(&self) -> bool {
+        self.request["streamingBehavior"] == "steer"
+    }
+
+    fn lane(&self) -> &'static str {
+        if self.steering() {
+            "steering"
+        } else {
+            "followUp"
+        }
     }
 
     fn row(&self) -> Option<Value> {
@@ -26,14 +38,107 @@ impl QueuedPrompt {
 }
 
 impl AgentBackend {
-    pub(in crate::sidecar) fn queue_snapshot(&self) -> Value {
-        let rows: Vec<_> = self
+    /// Single-request transports can only accept new input after the current request finishes.
+    /// Keep instructions ahead of ordinary follow-ups, in arrival order even if acknowledgements cross.
+    pub(in crate::sidecar) fn enqueue_instruction(
+        &mut self,
+        mut request: Value,
+        seq: u64,
+        now_ms: u64,
+    ) {
+        request["type"] = json!("prompt");
+        request["streamingBehavior"] = json!("steer");
+        let mut item = QueuedPrompt {
+            seq,
+            request,
+            queued_at: Some(now_ms),
+        };
+        if let Some(original) = self.promoting.get(&seq) {
+            item.seq = original.seq;
+            item.queued_at = original.queued_at;
+        }
+        self.insert_in_order(item);
+    }
+
+    fn insert_in_order(&mut self, item: QueuedPrompt) {
+        let key = |prompt: &QueuedPrompt| (!prompt.steering(), prompt.seq);
+        let at = self
             .judge
             .queue
             .iter()
-            .filter_map(QueuedPrompt::row)
-            .collect();
-        json!({"steering":[], "followUp":rows})
+            .position(|other| key(other) > key(&item))
+            .unwrap_or(self.judge.queue.len());
+        self.judge.queue.insert(at, item);
+        self.queue_changed();
+    }
+
+    /// While the effort judge was working, the provider hadn't received the initial prompt yet.
+    /// Send the instructions together, preserving the individual messages in the transcript.
+    pub(super) fn include_instructions(&mut self, input: &mut TurnInput, tab: &str, now_ms: u64) {
+        let session = self
+            .resume_handle
+            .as_ref()
+            .map_or(tab, |h| h.native_id.as_str());
+        let mut changed = false;
+        while let Some(item) = self.judge.queue.front().filter(|item| item.steering()) {
+            // A queued instruction passed validation on entry. If the backend changed meanwhile,
+            // leave an incompatible attachment in place for normal dispatch to report.
+            let Ok(attachments) = parse_turn_attachments(&item.request, self.backend) else {
+                break;
+            };
+            let text = item.request["message"].as_str().unwrap_or_default();
+            self.transcript.record_user_message(
+                session,
+                text,
+                &attachments,
+                input.turn_gen,
+                item.queued_at.unwrap_or(now_ms),
+            );
+            if !text.is_empty() {
+                input.prompt.push_str("\n\n");
+                input.prompt.push_str(text);
+            }
+            input.attachments.extend(attachments);
+            self.judge.queue.pop_front();
+            changed = true;
+        }
+        if changed {
+            self.queue_changed();
+        }
+    }
+
+    fn queue_lanes(&self, row: impl Fn(&QueuedPrompt) -> Option<Value>) -> Value {
+        let mut steering = Vec::new();
+        let mut follow_up = Vec::new();
+        for item in &self.judge.queue {
+            if let Some(entry) = row(item) {
+                if item.steering() {
+                    steering.push(entry);
+                } else {
+                    follow_up.push(entry);
+                }
+            }
+        }
+        json!({"steering":steering, "followUp":follow_up})
+    }
+
+    pub(in crate::sidecar) fn queue_snapshot(&self) -> Value {
+        self.queue_lanes(QueuedPrompt::row)
+    }
+
+    pub(super) fn withdraw_queue(&mut self) -> Value {
+        let restored = self.queue_lanes(|item| {
+            let mut entry = json!({"text":item.request["message"]});
+            if let Some(images) = item.request.get("images") {
+                entry["images"] = images.clone();
+            }
+            Some(entry)
+        });
+        if !self.judge.queue.is_empty() {
+            self.judge.queue.clear();
+            self.queue_changed();
+        }
+        restored
     }
 
     pub(in crate::sidecar) fn queue_changed(&mut self) {
@@ -58,14 +163,7 @@ impl AgentBackend {
                 return false;
             }
         }
-        let index = self
-            .judge
-            .queue
-            .iter()
-            .position(|queued| queued.seq > item.seq)
-            .unwrap_or(self.judge.queue.len());
-        self.judge.queue.insert(index, item);
-        self.queue_changed();
+        self.insert_in_order(item);
         true
     }
 
@@ -103,8 +201,10 @@ impl AgentBackend {
                     None if command.get("lane").is_none() => {
                         self.judge.queue.retain(|item| item.queued_at.is_none())
                     }
-                    Some("followUp") => self.judge.queue.retain(|item| item.queued_at.is_none()),
-                    Some("steering") => (),
+                    Some(lane @ ("followUp" | "steering")) => self
+                        .judge
+                        .queue
+                        .retain(|item| item.queued_at.is_none() || item.lane() != lane),
                     _ => return Err(Fault::new("queue_error", "Invalid queue lane")),
                 }
                 let removed = before - self.judge.queue.len();
@@ -135,13 +235,16 @@ impl AgentBackend {
                 }
                 json!({"updated":true})
             }
-            // ↑ in an empty composer (TUI dequeue): the newest message the person queued comes back to it, unsent.
+            // ↑ in an empty composer: take the last instruction first, then the last follow-up.
             "dequeue" => {
                 let popped = self
                     .judge
                     .queue
                     .iter()
-                    .rposition(|item| item.queued_at.is_some())
+                    .enumerate()
+                    .filter(|(_, item)| item.queued_at.is_some())
+                    .max_by_key(|(index, item)| (item.steering(), *index))
+                    .map(|(index, _)| index)
                     .and_then(|index| self.judge.queue.remove(index));
                 match popped {
                     Some(item) => {
@@ -149,7 +252,7 @@ impl AgentBackend {
                         json!({
                             "text": item.request["message"].as_str().unwrap_or_default(),
                             "images": item.request["images"].as_array().cloned().unwrap_or_default(),
-                            "mode": "followUp",
+                            "mode": item.lane(),
                         })
                     }
                     None => Value::Null,

@@ -29,28 +29,42 @@ afterEach(() => {
 });
 
 describe("turn selection", () => {
-	it("holds the next send through both model settlement and effort, but allows state probes", async () => {
-		const { session, runtime, rpc } = runningTab();
-		const handshake = Promise.withResolvers<boolean>();
-		const apply = vi.fn(() => handshake.promise);
+	it("delivers an instruction during the current turn while a model change is pending", async () => {
+		const { runtime, session, rpc } = runningTab();
+		const apply = vi.fn(async () => true);
 		queueTurnSelection(id, { target: { model, nativeBackend: true, apply } });
-		queueTurnSelection(id, { effort: "high" });
-		session.setState({ isStreaming: false, isCompacting: true });
-		await Promise.resolve();
+		await runtime.command({ type: "steer", message: "now" });
+		expect(rpc).toHaveBeenCalledWith(id, { type: "steer", message: "now" }, undefined);
 		expect(apply).not.toHaveBeenCalled();
-		session.setState({ isCompacting: false });
-		const sent = runtime.command({ type: "prompt", message: "next" });
-		await runtime.command({ type: "get_state", brief: true });
-		expect(apply).toHaveBeenCalledTimes(1);
-		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["get_state"]);
-		handshake.resolve(true);
-		await sent;
-		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["get_state", "set_thinking_level", "prompt"]);
-		expect(sessionRuntimeStore<ModelStore>(id, "model")?.getState()).toMatchObject({
-			nextTurn: null,
-			thinkingConfigured: "high",
-		});
+		session.setState({ isStreaming: false });
+		await vi.waitFor(() => expect(apply).toHaveBeenCalledOnce());
 	});
+
+	it.each(["prompt", "steer", "follow_up"] as const)(
+		"holds %s through model and effort settlement but allows state probes",
+		async type => {
+			const { session, runtime, rpc } = runningTab();
+			const handshake = Promise.withResolvers<boolean>();
+			const apply = vi.fn(() => handshake.promise);
+			queueTurnSelection(id, { target: { model, nativeBackend: true, apply } });
+			queueTurnSelection(id, { effort: "high" });
+			session.setState({ isStreaming: false, isCompacting: true });
+			await Promise.resolve();
+			expect(apply).not.toHaveBeenCalled();
+			session.setState({ isCompacting: false });
+			const sent = runtime.command({ type, message: "next" });
+			await runtime.command({ type: "get_state", brief: true });
+			expect(apply).toHaveBeenCalledTimes(1);
+			expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["get_state"]);
+			handshake.resolve(true);
+			await sent;
+			expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["get_state", "set_thinking_level", type]);
+			expect(sessionRuntimeStore<ModelStore>(id, "model")?.getState()).toMatchObject({
+				nextTurn: null,
+				thinkingConfigured: "high",
+			});
+		},
+	);
 	it("does not miss a host ready reading that overtakes a busy reply", async () => {
 		const { session, runtime, rpc } = runningTab();
 		const settling = Promise.withResolvers<"busy">();

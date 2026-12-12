@@ -213,14 +213,14 @@ describe("planComposerSubmit", () => {
 		]);
 	});
 
-	it("queues plain text as a follow-up while a turn runs", async () => {
+	it("steers a running turn with plain text, never the follow-up lane", async () => {
 		const omp = installMockOmp();
 		const submit = planComposerSubmit({ message: "hello", images: [], isStreaming: true, commands: [] });
 		if (submit.kind !== "send") throw new Error("expected send");
 		await submit.request();
-		expect(omp.rpc.followUp).toHaveBeenCalledWith("hello", []);
+		expect(omp.rpc.steer).toHaveBeenCalledWith("hello", []);
 		expect(omp.rpc.prompt).not.toHaveBeenCalled();
-		expect(omp.rpc.steer).not.toHaveBeenCalled();
+		expect(omp.rpc.followUp).not.toHaveBeenCalled();
 	});
 
 	it("R16 B6: sends text that starts with an absolute path as plain text, not as a slash command", async () => {
@@ -229,11 +229,11 @@ describe("planComposerSubmit", () => {
 		const running = planComposerSubmit({ message, images: [], isStreaming: true, commands: [] });
 		if (running.kind !== "send") throw new Error("expected send");
 		await running.request();
-		expect(omp.rpc.followUp).toHaveBeenCalledWith(message, []);
+		expect(omp.rpc.steer).toHaveBeenCalledWith(message, []);
 		const idle = planComposerSubmit({ message, images: [], isStreaming: false, commands: [] });
 		if (idle.kind !== "send") throw new Error("expected send");
 		await idle.request();
-		expect(omp.rpc.prompt).toHaveBeenLastCalledWith(message, [], "followUp");
+		expect(omp.rpc.prompt).toHaveBeenLastCalledWith(message, [], "steer");
 	});
 
 	it("R16 B6: sends a single-segment path no command names as plain text, and a real command as typed", async () => {
@@ -247,18 +247,18 @@ describe("planComposerSubmit", () => {
 		const running = planComposerSubmit({ message, images: [], isStreaming: true, commands });
 		if (running.kind !== "send") throw new Error("expected send");
 		await running.request();
-		expect(omp.rpc.followUp).toHaveBeenCalledWith(message, []);
+		expect(omp.rpc.steer).toHaveBeenCalledWith(message, []);
 		for (const command of ["/models", "/tmpl draft", "/skill:review the diff"]) {
 			const typed = planComposerSubmit({ message: command, images: [], isStreaming: true, commands });
 			if (typed.kind !== "send") throw new Error("expected send");
 			await typed.request();
 			expect(omp.rpc.prompt).toHaveBeenLastCalledWith(command, []);
 		}
-		expect(omp.rpc.followUp).toHaveBeenCalledTimes(1);
+		expect(omp.rpc.steer).toHaveBeenCalledTimes(1);
 	});
 
 	describe("when the host decides (a shared tab, or a page on a phone)", () => {
-		it("sends a plain message as one prompt that queues when busy, whatever this window thinks is running", async () => {
+		it("sends a plain message as one prompt that steers a run, whatever this window thinks is running", async () => {
 			const omp = installMockOmp();
 			for (const isStreaming of [true, false]) {
 				const submit = planComposerSubmit({
@@ -271,9 +271,19 @@ describe("planComposerSubmit", () => {
 				if (submit.kind !== "send") throw new Error("expected send");
 				await submit.request();
 			}
-			expect(omp.rpc.prompt).toHaveBeenNthCalledWith(1, "hello", [], "followUp");
-			expect(omp.rpc.prompt).toHaveBeenNthCalledWith(2, "hello", [], "followUp");
+			expect(omp.rpc.prompt).toHaveBeenNthCalledWith(1, "hello", [], "steer");
+			expect(omp.rpc.prompt).toHaveBeenNthCalledWith(2, "hello", [], "steer");
 			expect(omp.rpc.steer).not.toHaveBeenCalled();
+			expect(omp.rpc.followUp).not.toHaveBeenCalled();
+		});
+
+		it("preserves image-only instructions when the host decides", async () => {
+			const omp = installMockOmp();
+			const images = [{ type: "image" as const, data: "AQ==", mimeType: "image/png" }];
+			const submit = planComposerSubmit({ message: "", images, isStreaming: true, commands: [], hostDecides: true });
+			if (submit.kind !== "send") throw new Error("expected send");
+			await submit.request();
+			expect(omp.rpc.prompt).toHaveBeenCalledWith("", images, "steer");
 			expect(omp.rpc.followUp).not.toHaveBeenCalled();
 		});
 
