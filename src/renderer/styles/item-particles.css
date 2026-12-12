@@ -1,0 +1,146 @@
+/* The field behind an item at work (components/bots/ItemParticles.tsx): a faint accent wash and up to three depths of
+   particles drifting along the row. How fast, how bright and how many come from the row's own tok/s and token total
+   (components/bots/item-particles.ts), set as `--particle-*` on the root and each layer.
+
+   Only transform, translate and opacity move, one animation per depth: the dots are painted once into their layer and
+   the compositor slides it. A layer is twice the row wide with every dot drawn twice half a layer apart, so sliding it
+   by half its width loops without a seam. Under the row's text by z-order (the row isolates), never over it. */
+.omp-item-particles {
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	overflow: hidden;
+	border-radius: inherit;
+	pointer-events: none;
+	/* The dots arrive and leave through the row's ends instead of meeting its edge. */
+	mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent);
+}
+
+.omp-item-particles-field {
+	position: absolute;
+	inset: 0;
+}
+
+.omp-item-particles-wash {
+	position: absolute;
+	inset: 0;
+	background: radial-gradient(
+		120% 160% at 100% 50%,
+		color-mix(in srgb, var(--sc-accent) 14%, transparent),
+		transparent 72%
+	);
+	opacity: var(--particle-glow, 0.2);
+	transition: opacity var(--sc-duration-slow) var(--sc-ease-standard);
+}
+
+.omp-item-particles-layer {
+	position: absolute;
+	inset-block: 0;
+	left: 0;
+	width: 200%;
+	opacity: calc(var(--particle-opacity, 0.18) * var(--particle-depth-dim, 1));
+	transition: opacity var(--sc-duration-slow) var(--sc-ease-standard);
+	will-change: translate;
+	/* The drift's period is the item's own clock, from its tok/s (the layer's `--particle-period`), so it is no
+	   duration token; `--particle-shift` keeps the dots where they are when the period changes. */
+	animation: omp-item-particles-drift
+		calc(var(--particle-period, calc(var(--sc-motion-loop) * 375)) * var(--particle-depth-tempo, 1)) linear
+		var(--particle-shift, 0s) infinite;
+}
+
+.omp-item-particles[data-item-particles="flowing"] .omp-item-particles-layer {
+	animation:
+		omp-item-particles-drift
+			calc(var(--particle-period, calc(var(--sc-motion-loop) * 375)) * var(--particle-depth-tempo, 1)) linear
+			var(--particle-shift, 0s) infinite,
+		omp-item-particles-bob calc(var(--sc-motion-loop) * 14 * var(--particle-depth-tempo, 1)) var(--sc-ease-loop)
+			infinite alternate;
+}
+
+/* No output: the field rests in place and breathes. */
+.omp-item-particles[data-item-particles="idle"] .omp-item-particles-field {
+	animation: omp-item-particles-breathe calc(var(--sc-motion-loop) * 12) var(--sc-ease-loop) infinite alternate;
+}
+
+.omp-item-particles-layer[data-particle-depth="1"] {
+	--particle-depth-dim: 0.7;
+	--particle-depth-tempo: 1.6;
+}
+
+.omp-item-particles-layer[data-particle-depth="2"] {
+	--particle-depth-dim: 0.45;
+	--particle-depth-tempo: 2.4;
+}
+
+.omp-item-particle {
+	position: absolute;
+	width: 2px;
+	height: 2px;
+	margin: -1px;
+	border-radius: 50%;
+	background: var(--sc-accent);
+	box-shadow: 0 0 6px color-mix(in srgb, var(--sc-accent) 70%, transparent);
+}
+
+/* Deeper dots are larger and soft-edged, and lean from the accent toward the text's quiet tone. */
+[data-particle-depth="1"] > .omp-item-particle {
+	width: 4px;
+	height: 4px;
+	margin: -2px;
+	background: radial-gradient(
+		circle,
+		color-mix(in srgb, var(--sc-accent) 80%, var(--sc-text-subtle)) 20%,
+		transparent 70%
+	);
+	box-shadow: none;
+}
+
+[data-particle-depth="2"] > .omp-item-particle {
+	width: 8px;
+	height: 8px;
+	margin: -4px;
+	background: radial-gradient(
+		circle,
+		color-mix(in srgb, var(--sc-accent) 60%, var(--sc-text-subtle)) 0%,
+		transparent 70%
+	);
+	box-shadow: none;
+}
+
+.omp-item-particles[data-paused] :is(.omp-item-particles-field, .omp-item-particles-layer) {
+	animation-play-state: paused;
+}
+
+@keyframes omp-item-particles-drift {
+	from {
+		translate: 0 0;
+	}
+	to {
+		translate: -50% 0;
+	}
+}
+
+@keyframes omp-item-particles-bob {
+	from {
+		transform: translateY(-1.5px);
+	}
+	to {
+		transform: translateY(1.5px);
+	}
+}
+
+@keyframes omp-item-particles-breathe {
+	from {
+		opacity: 0.55;
+	}
+	to {
+		opacity: 1;
+	}
+}
+
+/* Reduced motion: the wash and the dots stay where they are, as a still mark of work going on. */
+@media (prefers-reduced-motion: reduce) {
+	.omp-item-particles :is(.omp-item-particles-field, .omp-item-particles-layer) {
+		animation: none;
+	}
+}

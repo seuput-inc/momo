@@ -71,6 +71,7 @@ import { type HomeWork, homeItemOrder } from "./bot-home-order";
 import { useBusy } from "./bot-kit";
 import { botPageKey, openBotFile } from "./bot-page";
 import { canOpenWorker, openBotWorker, stopBotWorker, workerDisplayTitle } from "./bot-workers";
+import { ItemParticles } from "./ItemParticles";
 import { ItemInspector } from "./items/ItemInspector";
 import { ItemStatusIcon, itemLive } from "./items/ItemStatusIcon";
 import { isClosed, questionLine } from "./items/item-model";
@@ -565,7 +566,8 @@ const epochOf = (iso: string): number | undefined => Date.parse(iso) || undefine
  * long it has run (from the host's live clock, else since the worker/item started); under the pointer that clock gives
  * its place to the worker's Open and Stop. Under: what the worker does now in one line (from the host's live snapshot)
  * and its plan's progress or its model. A worker that finished with a branch turns the row to the done mark, "Ready to
- * review and merge" and Merge, with no clock.
+ * review and merge" and Merge, with no clock. While it is at work its background carries `ItemParticles`, a field
+ * that moves by the row's tok/s and fills by its token total; a row ready to merge has none.
  */
 function WorkingItemRow({
 	bot,
@@ -621,12 +623,15 @@ function WorkingItemRow({
 	const canStop =
 		worker?.state === "working" && (online || !bot.device) && (Boolean(worker.tabId) || Boolean(worker.session));
 	const quick = actions && worker !== undefined && (canOpenWorker(worker, bot) || canStop);
+	const total = Math.max(line?.usageTotal ?? workerLive?.usageTotal ?? 0, item.usageTotal ?? 0);
 	return (
 		<li
-			className="@container/item group/row relative flex min-w-0 gap-2 rounded-(--sc-radius-sm) px-2 py-1 hover:bg-(--sc-hover)"
+			className="@container/item group/row relative isolate flex min-w-0 gap-2 rounded-(--sc-radius-sm) px-2 py-1 hover:bg-(--sc-hover)"
 			data-inspector-item-state={review ? "review" : "working"}
 			data-inspector-open-item={item.id}
 		>
+			{/* At work only: a row ready to merge is as still as the waiting and done ones. */}
+			{!review && <ItemParticles seed={item.id} tokens={total} tokensPerSecond={rate} />}
 			<span className="flex h-lh shrink-0 items-center text-sc-sm">
 				{review ? (
 					<Check aria-hidden className="size-3.5 text-(--sc-success)" />
@@ -690,11 +695,7 @@ function WorkingItemRow({
 							{side}
 						</span>
 					)}
-					<ItemTokens
-						total={Math.max(line?.usageTotal ?? workerLive?.usageTotal ?? 0, item.usageTotal ?? 0)}
-						rate={rate}
-						estimated={meter?.estimatedRate}
-					/>
+					<ItemTokens total={total} rate={rate} estimated={meter?.estimatedRate} />
 					{review && merge && <MergeButton className="relative z-(--sc-z-raised)" onClick={merge} />}
 				</span>
 			</span>

@@ -19,6 +19,7 @@ import { compactModelLabel, compactModelText } from "../settings/providers/provi
 import { BotInspectorHome } from "./BotInspectorHome";
 import { BotsPage } from "./BotsPage";
 import { useBotPage } from "./bot-page";
+import { itemParticleField } from "./item-particles";
 import { itemPlace, panelItemsOwner, showBotItemInPanel } from "./items/item-place";
 import { useItemsUi } from "./items/item-store";
 
@@ -979,6 +980,70 @@ describe("the bot Home's items in progress (#79)", () => {
 		await act(async () => vi.advanceTimersByTimeAsync(1000));
 		expect(rate()?.textContent).toBe("32 tok/s");
 		expect(total()).toBe("2.0k");
+	});
+
+	it("draws particles behind a row at work from its own tok/s and token total, and none behind any other row", async () => {
+		vi.useFakeTimers();
+		useBotsStore.setState({ hostLive: () => true });
+		const heavy = item("work-7", 7, { title: "Port the importer" });
+		const readings = [
+			[
+				{ item: linked.id, usageTotal: 21_000 },
+				{ item: heavy.id, usageTotal: 7_800_000, tokensPerSecond: 63.2 },
+			],
+			[
+				{ item: linked.id, usageTotal: 1_200_000, tokensPerSecond: 12 },
+				{ item: heavy.id, usageTotal: 7_800_000 },
+			],
+		];
+		window.omp.bots.itemsV2 = async (_host, request) => {
+			if (request.action !== "botHome") throw new Error("unexpected read");
+			return parseItemsV2Reply(request, {
+				protocol: 2,
+				bot: bot.id,
+				workers: [],
+				live: readings.shift() ?? [],
+				routines: [],
+				identity: { specialty: null, soulExists: true, memoryExists: true },
+			});
+		};
+		const row = await show(bot, [linked, heavy, waiting, done]);
+		const field = (id: string) => row(id)?.querySelector("[data-item-particles]");
+		const dots = (id: string) => field(id)?.querySelectorAll("[data-item-particle]").length;
+		const period = (id: string) => Number(field(id)?.getAttribute("data-particles-period"));
+		// A light item with no output: a few dots on one depth, breathing in place.
+		expect(field(linked.id)?.getAttribute("data-item-particles")).toBe("idle");
+		expect(dots(linked.id)).toBe(itemParticleField(undefined, 21_000).count);
+		expect(field(linked.id)?.getAttribute("data-particles-layers")).toBe("1");
+		// A heavy one streaming: many dots over three depths, drifting at its rate's pace.
+		expect(field(heavy.id)?.getAttribute("data-item-particles")).toBe("flowing");
+		expect(dots(heavy.id)).toBeGreaterThan(dots(linked.id) ?? 0);
+		expect(field(heavy.id)?.getAttribute("data-particles-layers")).toBe("3");
+		expect(period(heavy.id)).toBe(itemParticleField(63.2, 7_800_000).periodMs);
+		expect(period(heavy.id)).toBeLessThan(period(linked.id));
+		// Decoration only: out of the accessibility tree, and the row's own figures are untouched.
+		expect(field(heavy.id)?.getAttribute("aria-hidden")).toBe("true");
+		expect(field(heavy.id)?.textContent).toBe("");
+		expect(row(heavy.id)?.querySelector("[data-inspector-item-rate]")?.textContent).toBe("63 tok/s");
+		expect(row(heavy.id)?.classList.contains("isolate")).toBe(true);
+		// The next reading moves both fields: the first starts to flow and fills, the second falls back to breathing.
+		const before = dots(linked.id) ?? 0;
+		await act(async () => vi.advanceTimersByTimeAsync(1000));
+		expect(field(linked.id)?.getAttribute("data-item-particles")).toBe("flowing");
+		expect(dots(linked.id)).toBeGreaterThan(before);
+		expect(period(linked.id)).toBe(itemParticleField(12, 1_200_000).periodMs);
+		expect(field(heavy.id)?.getAttribute("data-item-particles")).toBe("idle");
+		// Waiting and done rows stay plain.
+		expect(row("wait-4")?.querySelector("[data-item-particles]")).toBeNull();
+		expect(globalThis.document.querySelector('[data-inspector-done-item="done-1"] [data-item-particles]')).toBeNull();
+		expect(globalThis.document.querySelectorAll("[data-item-particles]").length).toBe(2);
+	});
+
+	it("draws no particles behind a row whose worker finished with a branch", async () => {
+		const reviewer = { ...runner, state: "idle" as const };
+		const row = await show({ ...bot, workers: [reviewer] }, [{ ...linked, usageTotal: 2_400_000 }]);
+		expect(row(linked.id)?.getAttribute("data-inspector-item-state")).toBe("review");
+		expect(row(linked.id)?.querySelector("[data-item-particles]")).toBeNull();
 	});
 
 	it("hides zero readings and drops a stale rate while keeping the total during a retry", async () => {
