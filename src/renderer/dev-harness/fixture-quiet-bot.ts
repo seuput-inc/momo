@@ -156,6 +156,7 @@ function sortedItems(bot: string, session: string): Item[] {
 		}),
 		row(43, "planned", ko ? "모바일 시트 점검" : "Check the phone sheet"),
 		row(44, "working", ko ? "완료 목록 내부 스크롤" : "Scroll the done list in place", {
+			usageTotal: 18_400,
 			links: [{ kind: "session", ref: "/fixture/sessions/done-44.jsonl" }],
 		}),
 		row(45, "planned", ko ? "주간 보고서 작성" : "Write the weekly report"),
