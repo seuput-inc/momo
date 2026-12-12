@@ -118,6 +118,34 @@ afterEach(async () => {
 });
 
 describe("ThinkingLevelField", () => {
+	it("shows the latest effort immediately but leaves the running turn unchanged until it stops", async () => {
+		installMockOmp();
+		useModelStore.setState({
+			thinkingLevel: "medium",
+			thinkingConfigured: "medium",
+			availableThinkingLevels: ["low", "medium", "high"],
+		});
+		useSessionStore.setState({ isStreaming: true });
+		await mount(
+			<>
+				<ThinkingLevelField />
+				<ThinkingName />
+			</>,
+		);
+		await choose("high");
+		await choose("medium");
+		expect(useModelStore.getState().nextTurn).toBeNull();
+		await choose("low");
+		await choose("high");
+		expect(held()).toBe("high");
+		expect(document.querySelector("[data-thinking-name]")?.textContent).toBe(translate("input.thinking.name.high"));
+		expect(useModelStore.getState().thinkingConfigured).toBe("medium");
+		expect(setThinkingLevelMock).not.toHaveBeenCalled();
+		await act(async () => useSessionStore.setState({ isStreaming: false }));
+		expect(setThinkingLevelMock).toHaveBeenCalledExactlyOnceWith("high");
+		expect(useModelStore.getState().thinkingConfigured).toBe("high");
+	});
+
 	it("offers auto and exactly the model-supported ladder, never off, with the current selector chosen", async () => {
 		installMockOmp();
 		useModelStore.setState({
