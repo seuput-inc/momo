@@ -13,6 +13,7 @@ import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useTabsStore } from "../../../stores/tabs";
 import { toastError } from "../../../stores/toast";
 import { Kbd, OptionRow, Spinner, Tabs } from "../../common";
+import { useMenuRoom } from "./use-menu-room";
 
 /**
  * Ctrl+R history search overlay (GUI counterpart of the TUI
@@ -62,6 +63,7 @@ export function HistorySearchOverlay({ cwd, onSelect, onClose, closing = false }
 	const [allWorkspaces, setAllWorkspaces] = useState(false);
 	const [index, setIndex] = useState(0);
 	const overlayRef = useRef<HTMLDivElement>(null);
+	useMenuRoom(overlayRef);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const listRef = useRef<HTMLDivElement>(null);
 	const listId = useId();
@@ -148,7 +150,7 @@ export function HistorySearchOverlay({ cwd, onSelect, onClose, closing = false }
 		<div
 			ref={overlayRef}
 			className={cx(
-				"absolute right-0 bottom-full left-0 z-(--sc-z-popover) mb-2 overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) shadow-(--sc-shadow-md) [--sc-pop-origin:bottom_center]",
+				"omp-composer-menu absolute right-0 bottom-full left-0 z-(--sc-z-popover) mb-2 flex flex-col overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) shadow-(--sc-shadow-md) [--sc-pop-origin:bottom_center]",
 				closing ? "omp-pop-out" : "omp-pop-in",
 			)}
 			inert={closing}
@@ -201,7 +203,7 @@ export function HistorySearchOverlay({ cwd, onSelect, onClose, closing = false }
 			<div
 				id={listId}
 				ref={listRef}
-				className="max-h-64 overflow-y-auto p-1"
+				className="min-h-0 max-h-64 overflow-y-auto p-1"
 				role="listbox"
 				aria-label={t("input.history.title")}
 				aria-busy={loading}

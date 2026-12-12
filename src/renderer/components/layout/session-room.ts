@@ -20,17 +20,26 @@ export const DIVIDER_SIZE = 5;
  */
 export const laidOut = (width: number) => Math.round(width * 64) / 64;
 
-/**
- * Whether every pane of a split drawn `width` wide gets `SESSION_MIN_WIDTH`, by the tracks SplitWorkspace draws
- * (`splitGrid`: side by side, the width less the divider shared by the split's ratio; stacked, the whole width each).
- * Where one pane would have less, the window shows one pane and the switcher rather than a pane too narrow to read;
- * the split itself is kept for when the room comes back.
- */
-export function splitFits(node: SplitNode, width: number): boolean {
-	if ("tabId" in node) return laidOut(width) >= SESSION_MIN_WIDTH;
-	if (node.axis === "rows") return splitFits(node.first, width) && splitFits(node.second, width);
-	const shared = width - DIVIDER_SIZE;
-	return splitFits(node.first, shared * node.ratio) && splitFits(node.second, shared * (1 - node.ratio));
+/** Leave room for the split header, the input (up to 40% of the pane), toolbar and bottom gutter. */
+export const SESSION_MIN_HEIGHT = 220;
+export interface SessionRoom {
+	width: number;
+	height: number;
+}
+
+/** Match both dimensions of the tracks in splitGrid, including nested rows and columns. */
+export function paneRoom({ width, height }: SessionRoom, axis: SplitAxis, share: number): SessionRoom {
+	return axis === "columns"
+		? { width: (width - DIVIDER_SIZE) * share, height }
+		: { width, height: (height - DIVIDER_SIZE) * share };
+}
+
+export function splitFits(node: SplitNode, room: SessionRoom): boolean {
+	if ("tabId" in node) return laidOut(room.width) >= SESSION_MIN_WIDTH && laidOut(room.height) >= SESSION_MIN_HEIGHT;
+	return (
+		splitFits(node.first, paneRoom(room, node.axis, node.ratio)) &&
+		splitFits(node.second, paneRoom(room, node.axis, 1 - node.ratio))
+	);
 }
 
 /** The grid a split is drawn on: its two panes at its ratio around the divider's track. */
@@ -47,13 +56,14 @@ export function splitGrid(axis: SplitAxis, ratio: number): CSSProperties {
 }
 
 /** Unmeasured (no workspace laid out yet, a test): room for any split. */
-let room = Number.POSITIVE_INFINITY;
+const unmeasured = { width: Number.POSITIVE_INFINITY, height: Number.POSITIVE_INFINITY };
+let room = unmeasured;
 const listeners = new Set<() => void>();
 
-/** The sessions' measured width (SplitWorkspace's ResizeObserver on its workspace). */
-export function setSessionRoom(width: number): void {
-	if (width === room) return;
-	room = width;
+/** The sessions' measured size (SplitWorkspace's ResizeObserver on its workspace). */
+export function setSessionRoom(width: number, height = unmeasured.height): void {
+	if (width === room.width && height === room.height) return;
+	room = { width, height };
 	for (const listener of listeners) listener();
 }
 
@@ -64,11 +74,11 @@ function subscribe(listener: () => void): () => void {
 
 const current = () => room;
 
-export function useSessionRoom(): number {
+export function useSessionRoom(): SessionRoom {
 	return useSyncExternalStore(subscribe, current, current);
 }
 
 /** Tests: forget the measurement. */
 export function resetSessionRoomForTests(): void {
-	room = Number.POSITIVE_INFINITY;
+	room = unmeasured;
 }

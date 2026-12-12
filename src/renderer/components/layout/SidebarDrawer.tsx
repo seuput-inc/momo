@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { RAIL_PX } from "../../../shared/boot-shell-geometry";
 import { useBackLayer } from "../../hooks/use-back-layer";
 import { useOverlayPresence } from "../../hooks/use-overlay-presence";
 import { type TabsStore, useTabsStore } from "../../stores/tabs";
@@ -32,12 +33,12 @@ export function leftActiveSession(
 }
 
 /**
- * The session list as a drawer: phone and portrait tablet (design §6.3). The docked `sidebarVisible` flag is
+ * The session list as a drawer: phone, portrait tablet and a desktop too narrow to dock it. The docked `sidebarVisible` flag is
  * the drawer's open state, so ☰, the sidebar shortcut and the command palette all drive it as before. It closes
  * on whatever leaves the list behind (another session, a page), on the scrim, on Escape, on a swipe to the left
  * and on the system back gesture. It opens once the list's chunk is here (sidebar-chunk.ts), never empty.
  */
-export function SidebarDrawer() {
+export function SidebarDrawer({ desktop = false }: { desktop?: boolean }) {
 	const Sidebar = useSidebar();
 	const open = useUiStore(state => state.sidebarVisible) && Sidebar !== null;
 	const { mounted, closing } = useOverlayPresence(open, "med");
@@ -102,6 +103,8 @@ export function SidebarDrawer() {
 		<div
 			className={`omp-drawer ${closing ? "omp-fade-out" : "omp-fade-in"}`}
 			data-drawer=""
+			data-desktop-drawer={desktop || undefined}
+			style={desktop ? { left: RAIL_PX } : undefined}
 			data-sheet-placement="left"
 			inert={closing}
 			onMouseDown={event => {
@@ -114,7 +117,7 @@ export function SidebarDrawer() {
 				data-drawer-panel=""
 				ref={panelRef}
 			>
-				{Sidebar && <Sidebar drawer rail />}
+				{Sidebar && <Sidebar desktopChrome={desktop} drawer={!desktop} rail />}
 			</div>
 		</div>
 	);

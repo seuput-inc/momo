@@ -8,7 +8,7 @@
  * device-local). Its own chunk, so the phone's first screen, which has no status bar, never loads it.
  */
 import { ArrowUpCircle, HardDrive, MemoryStick, MonitorSmartphone } from "lucide-react";
-import { type KeyboardEvent, type MouseEvent, Suspense, useRef, useState } from "react";
+import { Suspense, useRef, useState } from "react";
 import { lazyChunk } from "../../../lib/chunk-load";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -16,9 +16,10 @@ import { usePairedHosts } from "../../../stores/remote";
 import { useSidebarFolds } from "../../../stores/sidebar-folds";
 import { useUiStore } from "../../../stores/ui";
 import { useUpdaterStore } from "../../../stores/updater";
-import { anchorFromEvent, Button, ContextMenu, type ContextMenuAnchor, Popover, StatusDot } from "../../common";
+import { Button, ContextMenu, Popover, StatusDot } from "../../common";
 import { UsageStrip } from "../../usage/UsageStrip";
 import { SessionUsage } from "../SessionUsage";
+import type { SegmentProps } from "./StatusBar";
 
 const STATUS_ITEMS = ["usage", "resources", "link", "update", "session"] as const;
 type StatusItem = (typeof STATUS_ITEMS)[number];
@@ -133,22 +134,11 @@ function UpdateItem() {
 	);
 }
 
-export function StatusBarSegments({ sessionStats }: { sessionStats: boolean }) {
+export function StatusBarSegments({ sessionStats, menu, closeMenu }: SegmentProps) {
 	const t = useT();
 	const hidden = useSidebarFolds(s => s.statusHidden);
-	const [menu, setMenu] = useState<ContextMenuAnchor | null>(null);
-	const openMenu = (event: MouseEvent) => {
-		event.preventDefault();
-		setMenu(anchorFromEvent(event));
-	};
-	const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-		if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
-		event.preventDefault();
-		const rect = event.currentTarget.getBoundingClientRect();
-		setMenu({ x: rect.left || 8, y: rect.top || 8 });
-	};
 	return (
-		<div className="flex min-w-0 flex-1 items-center gap-3" onContextMenu={openMenu} onKeyDown={onKeyDown}>
+		<div className="flex min-w-0 flex-1 items-center gap-3">
 			{hidden.usage !== true && <UsageStrip />}
 			{sessionStats && hidden.session !== true && <SessionUsage inFooter />}
 			<span className="flex-1" />
@@ -163,11 +153,11 @@ export function StatusBarSegments({ sessionStats }: { sessionStats: boolean }) {
 						label: t(ITEM_LABEL_KEY[item]),
 						checked: hidden[item] !== true,
 						onSelect: () => {
-							setMenu(null);
+							closeMenu();
 							useSidebarFolds.getState().setStatusHidden(item, hidden[item] !== true);
 						},
 					}))}
-					onClose={() => setMenu(null)}
+					onClose={closeMenu}
 					x={menu.x}
 					y={menu.y}
 				/>

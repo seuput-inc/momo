@@ -8,6 +8,7 @@ import { installTabHistory } from "../../lib/tab-history";
 import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { DesktopTitleBar } from "./DesktopTitleBar";
+import { useChosenWidths } from "./use-side-widths";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis, { document, window, Event, HTMLElement, Element, Node, IS_REACT_ACT_ENVIRONMENT: true });
@@ -53,7 +54,25 @@ afterEach(async () => {
 	document.body.innerHTML = "";
 	useUiStore.setState({ destination: "session", panelVisible: false, sidebarVisible: true, paneExpanded: false });
 	useTabsStore.setState({ split: null });
+	useChosenWidths.setState({ list: 280, panel: null, panelDocked: false });
+	vi.unstubAllGlobals();
 	vi.clearAllMocks();
+});
+
+it("aligns to the fitted list, and returns from Settings with that list shown", async () => {
+	vi.stubGlobal("innerWidth", 800);
+	useChosenWidths.setState({ list: 500, panel: 280, panelDocked: true });
+	useUiStore.setState({ sidebarVisible: true, panelVisible: true });
+	await show();
+	const leading = document.querySelector<HTMLElement>("[data-titlebar-leading]");
+	expect(leading?.style.width).toBe("220px");
+	for (const sidebarVisible of [true, false]) {
+		await act(async () => useUiStore.setState({ destination: "settings", sidebarVisible }));
+		expect(button("titlebar.toggleSidebar").getAttribute("aria-pressed")).toBe("false");
+		await act(async () => button("titlebar.toggleSidebar").click());
+		expect(useUiStore.getState()).toMatchObject({ destination: "session", sidebarVisible: true });
+		expect(button("titlebar.toggleSidebar").getAttribute("aria-pressed")).toBe("true");
+	}
 });
 
 it("opens the Windows menu at its trigger and sends caption actions to the native window", async () => {

@@ -45,12 +45,17 @@ afterEach(async () => {
 function Tree() {
 	const node = useTabsStore(state => state.split);
 	return node ? (
-		<SplitBranch node={node} path={[]} renderPane={tabId => <section data-pane={tabId} />} width={WIDTH} />
+		<SplitBranch
+			node={node}
+			path={[]}
+			renderPane={tabId => <section data-pane={tabId} />}
+			room={{ width: WIDTH, height: 600 }}
+		/>
 	) : null;
 }
 
-async function mountSplit(ratio: number) {
-	const split = { ...splitForPlacement("a", "b", "right"), ratio };
+async function mountSplit(ratio: number, placement: "right" | "bottom" = "right") {
+	const split = { ...splitForPlacement("a", "b", placement), ratio };
 	useTabsStore.setState({ split, activeTabId: "a" });
 	const host = document.createElement("div");
 	document.body.appendChild(host);
@@ -74,6 +79,14 @@ const press = async (target: HTMLElement, key: string) => {
 };
 
 describe("SplitBranch's divider at 800 px", () => {
+	it("stops a stacked pane at the send row limit and announces the same range", async () => {
+		const divider = await mountSplit(0.4, "bottom");
+		expect(divider.getAttribute("aria-valuemin")).toBe("37");
+		expect(divider.getAttribute("aria-valuemax")).toBe("63");
+		await press(divider, "ArrowUp");
+		expect(useTabsStore.getState().split).toMatchObject({ ratio: 220 / 595 });
+	});
+
 	it("announces only the ratios that leave both panes 320 px (40–60 of 795 px shared)", async () => {
 		const divider = await mountSplit(0.5);
 		expect(divider.getAttribute("aria-valuemin")).toBe("40");
