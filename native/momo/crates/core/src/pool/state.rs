@@ -64,6 +64,8 @@ pub(super) struct Entry {
     pub placeholder: bool,
     pub unstarted: bool,
     pub worktree: Option<Value>,
+    /// Dropped on setup completion or tab release. Waiters must recheck the entry.
+    pub worker_setup: Option<tokio::sync::watch::Sender<()>>,
     /// This launch created the worktree and will run its exit policy.
     pub owns_worktree: bool,
     /// Opening a device tab is asynchronous. A guarded close waits on this entry's own handle.
@@ -107,7 +109,7 @@ pub(super) struct Entry {
     /// Backend-neutral resume handle persisted across hibernation and restarts.
     pub resume_handle: Option<ResumeHandle>,
     /// The last owned session until a replacement lane supplies its first new identity.
-    pub previous_home: Option<String>,
+    pub previous_session: Option<String>,
     /// Page selections wait in order on this entry, even across a replacement lane.
     pub selection_queue: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// True while a backend/account switch reservation is in flight for this tab (serializes concurrent switches).
@@ -189,6 +191,7 @@ impl Entry {
             placeholder: false,
             unstarted: false,
             worktree: None,
+            worker_setup: None,
             owns_worktree: false,
             remote_handle: None,
             status,
@@ -214,7 +217,7 @@ impl Entry {
             model_id: None,
             sub_provider: None,
             resume_handle: None,
-            previous_home: None,
+            previous_session: None,
             selection_queue: Default::default(),
             switching_backend: false,
             switch_gen: 0,

@@ -3969,6 +3969,36 @@ describe("Sidebar families: the sessions an agent opened", () => {
 		expect(slotOf(boss())).toBe("waiting");
 	});
 
+	it("clears the parent warning when a worker's answer arrives, even while its report remains visible", async () => {
+		mountFamily();
+		await mount(<Sidebar />);
+		const boss = () => rowFor("Session /work/alpha/two");
+		const item: AgentReviewItem = {
+			tabId: "ta",
+			title: "Worker",
+			state: "running",
+			commitsAhead: 0,
+			files: 0,
+			added: 0,
+			removed: 0,
+			uncommitted: 0,
+			answer: "",
+			report: { kind: "blocked", text: "Which branch?", at: 5 },
+		};
+		const push = async (items: AgentReviewItem[]) => {
+			act(() => useAgentReviewStore.getState().apply({ tabId: "t1", items, usage: {} }));
+			await flush();
+		};
+		await push([{ ...item, waiting: true }]);
+		expect(boss().textContent).toContain(translate("attention.childWaiting"));
+		await push([item]);
+		expect(boss().textContent).not.toContain(translate("attention.childWaiting"));
+		await push([{ ...item, waiting: true, report: { kind: "question", text: "Ready?", at: 6 } }]);
+		expect(boss().getAttribute("data-signal")).toBe("waiting");
+		await push([]);
+		expect(boss().getAttribute("data-signal")).not.toBe("waiting");
+	});
+
 	it("marks the attached idle boss's row when a session it opened waits, and still lets it be deleted", async () => {
 		mountFamily();
 		useTabsStore.setState({ activeTabId: "t1" });

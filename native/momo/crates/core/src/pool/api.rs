@@ -1623,6 +1623,13 @@ impl Ctx {
                     {
                         fact.insert("openedBySession".into(), Value::from(opener.clone()));
                     }
+                    if entry.device.is_none()
+                        && (Pool::is_worker(entry) || entry.worktree.is_some())
+                    {
+                        let mut binding = Map::new();
+                        entry.save_bindings(&mut binding, pool.max_former_tab_ids);
+                        fact.insert("workerBinding".into(), Value::Object(binding));
+                    }
                     Value::Object(fact)
                 })
                 .collect();
@@ -3003,10 +3010,7 @@ impl Ctx {
                             tab: fresh.clone(),
                             session_path: path.map(str::to_string),
                             kind: tab["kind"].as_str().unwrap_or("agent").to_string(),
-                            worktree: tab
-                                .get("worktree")
-                                .filter(|value| !value.is_null())
-                                .cloned(),
+                            worktree: None,
                             fresh: path.is_none(),
                             placeholder: tab["placeholder"].as_bool() == Some(true),
                             defer_start: true,
@@ -3055,45 +3059,6 @@ impl Ctx {
                     .await?;
                 if created {
                     tab_id = Some(fresh.clone());
-                }
-                let mut opened = false;
-                self.with(|pool| {
-                    if let Some(entry) = pool.entry_mut(&fresh) {
-                        if let Some(opener) =
-                            tab["openedBy"].as_str().filter(|opener| !opener.is_empty())
-                        {
-                            entry.opened_by_session = Some(opener.to_string());
-                            entry.opened_by_device =
-                                tab["openedByDevice"].as_str().map(str::to_string);
-                            opened = true;
-                        }
-                        if let (Some(ids), Some(path)) = (tab["formerIds"].as_array(), path) {
-                            let ids = ids
-                                .iter()
-                                .filter_map(|id| id.as_str().map(str::to_string))
-                                .collect();
-                            entry.former = Some((path.to_string(), ids));
-                        }
-                        if let Some(backend_val) = tab.get("backend").filter(|v| !v.is_null())
-                            && let Ok(backend) =
-                                serde_json::from_value::<crate::agent::BackendId>(
-                                    backend_val.clone(),
-                                )
-                        {
-                            entry.backend = Some(backend);
-                        }
-                        if let Some(handle_val) = tab.get("resumeHandle").filter(|v| !v.is_null())
-                            && let Ok(handle) =
-                                serde_json::from_value::<crate::agent::ResumeHandle>(
-                                    handle_val.clone(),
-                                )
-                        {
-                            entry.resume_handle = Some(handle);
-                        }
-                    }
-                });
-                if opened {
-                    self.push_opener(&fresh);
                 }
             }
             let Some(tab_id) = tab_id else {
@@ -3200,6 +3165,7 @@ impl Ctx {
                     entry.remote_handle = Some(tokio::sync::watch::Sender::new(None));
                 }
                 entry.owns_worktree = tab["ownsWorktree"] == true;
+                entry.worktree = super::layout::parse_worktree(tab.get("worktree"));
                 entry.device = tab["device"].as_str().map(str::to_string);
                 entry.backend = tab.get("backend").filter(|v| !v.is_null()).and_then(|v| {
                     serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok()

@@ -259,7 +259,7 @@ impl Host {
                 )
                 .await;
         }
-        let facts = branches::landing_facts(&local_git().await?, worktree)
+        let facts = branches::worker_landing(&local_git().await?, worktree)
             .await
             .map_err(failed)?;
         decode("landing", json!(facts))

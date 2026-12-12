@@ -37,6 +37,33 @@ fn mail(id: &str) -> (String, Mail) {
 }
 
 #[test]
+fn a_model_handoff_moves_items_and_waiting_owner_mail_together() {
+    let root = tempdir().unwrap();
+    let file = root.path().join("items.json");
+    let mut items = Items::new(Some(file.clone())).unwrap();
+    for id in ["one", "two"] {
+        items.add(item(id, "b", 0)).unwrap();
+    }
+    let reply = mail("reply");
+    items
+        .commit_owner_scoped(vec![], None, None, std::slice::from_ref(&reply), &[], &[])
+        .unwrap();
+    items.set_fail_writes(true).unwrap();
+    assert!(items.promote_local_session("/b", "new").is_err());
+    assert_eq!(items.first_mail("/b").unwrap().as_ref(), Some(&reply.1));
+    assert!(items.committed_rows().iter().all(|row| row.session == "/b"));
+    items.set_fail_writes(false).unwrap();
+    assert!(items.promote_local_session("/b", "new").unwrap());
+    drop(items);
+    let stored = Items::new(Some(file)).unwrap();
+    assert!(stored.first_mail("/b").unwrap().is_none());
+    assert_eq!(stored.first_mail("new").unwrap().as_ref(), Some(&reply.1));
+    for id in ["one", "two"] {
+        assert_eq!(stored.get(id).unwrap().session, "new");
+    }
+}
+
+#[test]
 fn a_second_process_cannot_serve_a_stale_cache() {
     const CHILD_PATH: &str = "MOMO_ITEMS_TEST_SECOND_WRITER";
     if let Some(path) = std::env::var_os(CHILD_PATH) {

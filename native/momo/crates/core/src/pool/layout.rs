@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 use super::split::{
     as_split_layout, map_split_leaves, read_remembered_splits, read_split_node, split_tab_ids,
 };
+use crate::agentctl::journal::send_outbox::SendOutbox;
 use crate::fs::order::js_trim;
 use crate::hub::{self, Kind, Out, Outcome};
 use crate::json::utf16_prefix;
@@ -106,6 +107,7 @@ fn call(id: u64, method: &str, params: &RawValue) -> Outcome {
     Outcome::Later(Box::pin(async move {
         let checks = Checks {
             out: Some(out),
+            sends: None,
             asked: params.asked,
             bots: params.bots.and_then(|b| b.load()),
         };
@@ -138,8 +140,10 @@ pub(super) async fn saved_layouts(
     single: &Value,
     bots: Option<crate::agentctl::journal::bots::BotStorage>,
 ) -> Result<Vec<Value>, Fault> {
+    let control = crate::agentctl::service::instance(super::desktop_control::PORT).ok();
     let checks = Checks {
         out: None,
+        sends: control.as_ref().and_then(|ctl| ctl.send_outbox.as_ref()),
         asked: false,
         bots: bots.and_then(|b| b.load()),
     };
@@ -163,14 +167,15 @@ pub(super) async fn saved_layouts(
 }
 
 /// Where the path checks are answered.
-struct Checks {
+struct Checks<'a> {
     bots: Option<crate::agentctl::journal::bots::BotFolders>,
+    sends: Option<&'a SendOutbox>,
     /// Main's instance, which answers its caller's checks; none for the pool's own read ([`saved_layouts`]).
     out: Option<Out>,
     asked: bool,
 }
 
-impl Checks {
+impl Checks<'_> {
     fn out(&self) -> Result<&Out, Fault> {
         self.out
             .as_ref()
@@ -276,13 +281,67 @@ fn former_id(id: &str) -> bool {
 
 /// A worktree binding saved before `path` existed is dropped: the tab's saved cwd follows session switches, so it
 /// cannot stand in for the checkout the close prompt would remove with `--force`. The worktree itself stays on disk.
-fn parse_worktree(value: Option<&Value>) -> Option<Value> {
+pub(super) fn parse_worktree(value: Option<&Value>) -> Option<Value> {
     let object = value?.as_object()?;
     let name = non_empty_string(object.get("name"))?;
     let branch = non_empty_string(object.get("branch"))?;
     let base_cwd = non_empty_string(object.get("baseCwd"))?;
     let path = non_empty_string(object.get("path"))?;
-    Some(json!({"name": name, "branch": branch, "baseCwd": base_cwd, "path": path}))
+    let mut tree = json!({"name": name, "branch": branch, "baseCwd": base_cwd, "path": path});
+    if object.get("setupPending") == Some(&Value::Bool(true)) {
+        tree["setupPending"] = Value::Bool(true);
+    }
+    Some(tree)
+}
+
+pub(super) fn parse_bindings(
+    candidate: &Map<String, Value>,
+    session_path: Option<&str>,
+    device: Option<&str>,
+) -> Map<String, Value> {
+    let mut descriptor = Map::new();
+    if let Some(worktree) = parse_worktree(candidate.get("worktree")) {
+        descriptor.insert("worktree".into(), worktree);
+    }
+    // A path is only a key to match against another tab's session file; it is never opened from here.
+    if let Some(opened_by) = non_empty_string(candidate.get("openedBy"))
+        && (Some(opened_by.as_str()) != session_path
+            || non_empty_string(candidate.get("openedByDevice")).as_deref() != device)
+    {
+        descriptor.insert("openedBy".into(), Value::from(opened_by));
+        if let Some(device) = non_empty_string(candidate.get("openedByDevice")) {
+            descriptor.insert("openedByDevice".into(), Value::from(device));
+        }
+    }
+    let former: Vec<Value> = candidate
+        .get("formerIds")
+        .and_then(Value::as_array)
+        .map(|ids| {
+            ids.iter()
+                .filter_map(Value::as_str)
+                .filter(|id| former_id(id))
+                .take(MAX_FORMER_TAB_IDS)
+                .map(Value::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !former.is_empty() {
+        descriptor.insert("formerIds".into(), Value::Array(former));
+    }
+    descriptor
+}
+
+pub(super) fn owed_open(
+    sends: Option<&SendOutbox>,
+    saved: &Map<String, Value>,
+    path: &str,
+) -> bool {
+    path.ends_with(".jsonl")
+        && saved.get("agentOpened") == Some(&Value::Bool(true))
+        && non_empty_string(saved.get("openedByDevice")).is_none()
+        && non_empty_string(saved.get("openedBy")).is_some_and(|parent| {
+            parent != path && sends.is_some_and(|outbox| outbox.opened_worker(&parent, None, path))
+        })
 }
 
 /// `sanitizePersistedTabLayout`: the layout stored at launch, validated before it reaches a sidecar. Missing folders
@@ -290,7 +349,7 @@ fn parse_worktree(value: Option<&Value>) -> Option<Value> {
 /// its folder. A remote descriptor (`device`) skips both disk checks: its paths live on the host.
 async fn sanitize(
     value: &Value,
-    checks: &Checks,
+    checks: &Checks<'_>,
     drops: &mut Vec<Drop>,
 ) -> Result<Option<Value>, Fault> {
     let Some(object) = value.as_object() else {
@@ -373,7 +432,10 @@ async fn sanitize(
                 if device.is_some()
                     || host_reference
                     || non_omp_session
-                    || checks.file_exists(stored).await? =>
+                    || checks.file_exists(stored).await?
+                    // An open can be waiting for setup before stock ever writes a
+                    // journal. Keep its route until stock supplies the real path.
+                    || owed_open(checks.sends, candidate, stored) =>
             {
                 Some(stored.clone())
             }
@@ -431,9 +493,6 @@ async fn sanitize(
         {
             descriptor.insert("resumeHandle".into(), value);
         }
-        if let Some(worktree) = parse_worktree(candidate.get("worktree")) {
-            descriptor.insert("worktree".into(), worktree);
-        }
         let legacy_empty_startup_chat = !candidate.contains_key("placeholder")
             && source_index == 0
             && kind == "chat"
@@ -460,34 +519,14 @@ async fn sanitize(
                 descriptor.insert("titleSource".into(), Value::from(source));
             }
         }
-        // A path is only a key to match against another tab's session file; it is never opened from here.
-        if let Some(opened_by) = non_empty_string(candidate.get("openedBy"))
-            && (Some(&opened_by) != session_path.as_ref()
-                || non_empty_string(candidate.get("openedByDevice")) != device)
-        {
-            descriptor.insert("openedBy".into(), Value::from(opened_by));
-            if let Some(device) = non_empty_string(candidate.get("openedByDevice")) {
-                descriptor.insert("openedByDevice".into(), Value::from(device));
-            }
-        }
         if candidate.get("agentOpened") == Some(&Value::Bool(true)) {
             descriptor.insert("agentOpened".into(), Value::Bool(true));
         }
-        let former: Vec<Value> = candidate
-            .get("formerIds")
-            .and_then(Value::as_array)
-            .map(|ids| {
-                ids.iter()
-                    .filter_map(Value::as_str)
-                    .filter(|id| former_id(id))
-                    .take(MAX_FORMER_TAB_IDS)
-                    .map(Value::from)
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !former.is_empty() {
-            descriptor.insert("formerIds".into(), Value::Array(former));
-        }
+        descriptor.extend(parse_bindings(
+            candidate,
+            session_path.as_deref(),
+            device.as_deref(),
+        ));
         retained.push((descriptor, source_index));
     }
 
@@ -653,6 +692,65 @@ mod tests {
         ));
         assert!(has_message("not json"));
         assert!(!has_message("{\"type\":\"session\",\"x\":\"\\ud800\"}"));
+    }
+
+    #[test]
+    fn worker_bindings_never_restore_checkout_ownership_or_unvalidated_fields() {
+        let tree = json!({"name":"child","branch":"feature","baseCwd":"/repo",
+            "path":"/work","setupPending":true});
+        let mut input = json!({"worktree":tree,"openedBy":"self","formerIds":["prior","bad id"],
+            "botChatId":"spoof","accountId":"spoof","ownsWorktree":true});
+        input["worktree"]["lifecycle"] = json!(true);
+        let restored = parse_bindings(input.as_object().unwrap(), Some("self"), None);
+        assert_eq!(
+            Value::Object(restored),
+            json!({"worktree":tree,"formerIds":["prior"]})
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_worker_with_its_own_queued_open_keeps_an_unwritten_address() {
+        use crate::agentctl::journal::send_outbox::OutboxSend;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder
+            .path()
+            .join("unwritten.jsonl")
+            .to_string_lossy()
+            .into_owned();
+        let mut layout = saved(&[folder.path().to_str().unwrap()]);
+        layout["tabs"][0]["sessionPath"] = json!(path);
+        layout["tabs"][0]["openedBy"] = json!("parent");
+        layout["tabs"][0]["agentOpened"] = json!(true);
+        let sends = SendOutbox::with_clock(None, std::sync::Arc::new(|| 44.0));
+        let mut entry = OutboxSend::new(
+            "d1".into(),
+            Some(1),
+            path.clone(),
+            None,
+            "parent".into(),
+            "start".into(),
+            "start".into(),
+            42.0,
+        );
+        entry.before.push(json!({"type":"agent_control_worker"}));
+        sends.try_keep(entry).unwrap();
+        let checks = Checks {
+            sends: Some(&sends),
+            out: None,
+            asked: false,
+            bots: None,
+        };
+        let restored = sanitize(&layout, &checks, &mut Vec::new())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored["tabs"][0]["sessionPath"], path);
+        layout["tabs"][0]["openedBy"] = json!("other");
+        let fresh = sanitize(&layout, &checks, &mut Vec::new())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(fresh["tabs"][0].get("sessionPath").is_none());
     }
 
     #[test]

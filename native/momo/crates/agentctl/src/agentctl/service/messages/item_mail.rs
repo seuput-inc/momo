@@ -233,7 +233,7 @@ impl AgentControl {
                 return Ok(receipt(&mail));
             }
             if tab.status == super::super::types::TabStatus::Asleep { self.host.start(&tab.tab_id); }
-            if tab.drafting || !tab.status.is_up() { return Ok(receipt(&mail)); }
+            if tab.setup_pending || tab.drafting || !tab.status.is_up() { return Ok(receipt(&mail)); }
             // Query a paired queue before spending a model command: the previous delivery's reply may have been lost.
             if mail.device.is_some() {
                 let mark = format!("item-mail:{key}:{}", sha256_hex(mail.session.as_bytes()));

@@ -560,6 +560,110 @@ async fn a_removed_mode_refuses_the_whole_batch_before_opening_a_tab() {
 }
 
 #[tokio::test]
+async fn worker_setup_returns_the_id_before_the_first_turn_and_preserves_dispatch_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("send-outbox.json");
+    let files = Files {
+        send_outbox: Some(JournalFile {
+            file: Some(file.clone()),
+        }),
+        ..Files::default()
+    };
+    let path = "/s/worker_1.jsonl";
+    let state = |pending| {
+        let mut worker = tab("worker", path);
+        worker["setupPending"] = json!(pending);
+        state_of(
+            vec![tab("a", "/s/opener_1.jsonl"), worker],
+            json!({"parents":{"worker":{"callerTabId":"a"}}}),
+        )
+    };
+    let (control, asked) = rig_files(
+        78_528,
+        state(true),
+        Caps {
+            sent_marks: true,
+            ..Caps::default()
+        },
+        &files,
+        |method, args, _| match method {
+            "spawn" => Ok(
+                json!({"tabId":"worker","worktree":{"path":"/w","branch":"work","baseCwd":"/main"}}),
+            ),
+            "sentMarks" => Ok(json!({"instance":"instance","journaled":[]})),
+            "command" if args["command"]["type"] == "agent_control_aside" => {
+                Ok(json!({"success":true,"data":{"idle":true}}))
+            }
+            other => main_of(other, args),
+        },
+    );
+    let opened = control
+        .run(
+            "a",
+            "momo_session_open",
+            json!({
+                "message": "first brief", "worktree":true, "folder":"/main"
+            }),
+            None,
+        )
+        .await;
+    assert!(
+        opened.text.starts_with("Opened session worker"),
+        "{}",
+        opened.text
+    );
+    assert!(opened.text.contains("queued"), "{}", opened.text);
+    let status = control
+        .run(
+            "a",
+            "momo_session_result",
+            json!({"session":"worker"}),
+            None,
+        )
+        .await;
+    assert!(
+        status.text.contains("starting (worktree setup)"),
+        "{}",
+        status.text
+    );
+    let sent = control
+        .run(
+            "a",
+            "momo_session_send",
+            json!({
+                "session":"worker", "message":"second brief"
+            }),
+            None,
+        )
+        .await;
+    assert!(!sent.is_error && sent.text.contains("d2"), "{}", sent.text);
+    control.redeliver_sends().await.unwrap();
+    assert!(
+        child_commands(&asked, "worker")
+            .iter()
+            .all(|command| command["type"] != "prompt" && command["type"] != "agent_control_aside")
+    );
+    let saved = crate::agentctl::journal::send_outbox::SendOutbox::new(Some(file));
+    let entries = saved.owed_to(path, None);
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().all(|entry| entry.instance.is_none()));
+    assert_eq!(entries[0].before[0]["type"], "agent_control_worker");
+
+    crate::ports::apply_state(control.host.port(), 1, &state(false).to_string()).unwrap();
+    assert!(control.deliver_to(path, None).await);
+    control.redeliver_sends().await.unwrap();
+    let prompts: Vec<_> = child_commands(&asked, "worker")
+        .into_iter()
+        .filter(|command| command["type"] == "prompt")
+        .map(|command| command["message"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[0].contains("first brief") && prompts[0].contains("dispatch d1:"));
+    assert!(prompts[1].contains("second brief") && prompts[1].contains("dispatch d2:"));
+    control.host.port().close();
+}
+
+#[tokio::test]
 async fn an_open_cut_off_by_a_quit_gives_its_child_the_setup_and_first_message_once_after_the_relaunch()
  {
     // 19 Nov 2026: a child opened during the update's restart countdown came back "not started", untitled and

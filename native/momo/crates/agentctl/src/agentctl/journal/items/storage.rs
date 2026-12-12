@@ -274,6 +274,86 @@ impl Items {
         Ok(())
     }
 
+    /// A provider may confirm a provisional id or receive a model handoff. Only rows bound to that exact
+    /// host-assigned identity move. Unrelated workers and devices keep their own routing.
+    /// Returns whether any item changed.
+    pub fn promote_local_session(&mut self, old: &str, new: &str) -> Result<bool, String> {
+        let mut changes: Vec<_> = self
+            .items
+            .iter()
+            .filter(|row| {
+                row.session == old
+                    || row
+                        .links
+                        .iter()
+                        .any(|link| link.kind == "session" && link.target == old)
+                    || row.work.as_ref().is_some_and(|w| {
+                        w.requested_by == old
+                            || (w.device.is_none() && w.session.as_deref() == Some(old))
+                    })
+            })
+            .cloned()
+            .collect();
+        if changes.is_empty() || old == new {
+            return Ok(false);
+        }
+        if self.file.is_none() {
+            return Err("No durable item journal.".into());
+        }
+        // All linked items and undelivered owner replies follow the same
+        // session in one transaction. Publish only after commit succeeds.
+        let tx = self.db.transaction().map_err(|e| e.to_string())?;
+        for row in &mut changes {
+            if row.session == old {
+                row.session = new.into();
+            }
+            let has_new_link = row
+                .links
+                .iter()
+                .any(|link| link.kind == "session" && link.target == new);
+            if has_new_link {
+                row.links
+                    .retain(|link| !(link.kind == "session" && link.target == old));
+            } else {
+                for link in &mut row.links {
+                    if link.kind == "session" && link.target == old {
+                        link.target = new.into();
+                    }
+                }
+            }
+            if let Some(w) = &mut row.work {
+                if w.requested_by == old {
+                    w.requested_by = new.into();
+                }
+                if w.device.is_none() && w.session.as_deref() == Some(old) {
+                    w.session = Some(new.into());
+                }
+            }
+            for mail in row.mail.values_mut() {
+                if mail.sender == old {
+                    mail.sender = new.into();
+                }
+                if mail.device.is_none() && mail.session == old {
+                    mail.session = new.into();
+                }
+            }
+            let start = row.events.len();
+            save_row(&tx, row, start, false).map_err(|e| e.to_string())?;
+        }
+        tx.execute(
+            "UPDATE item_mail SET session=?2 WHERE session=?1",
+            (old, new),
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        for row in changes {
+            let at = self.by_id[&row.id];
+            self.feed.change(Some(&self.items[at]), Some(&row));
+            self.items[at] = row;
+        }
+        Ok(true)
+    }
+
     pub fn commit_work(&mut self, id: &str, work: ItemWork) -> Result<(), String> {
         self.persist_row(id, |item| {
             item.work = Some(work);

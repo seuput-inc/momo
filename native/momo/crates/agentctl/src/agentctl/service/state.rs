@@ -515,6 +515,9 @@ impl AgentControl {
                 one_line(&ask_title(&ask.request), 120)
             );
         }
+        if tab.setup_pending && !matches!(tab.status, TabStatus::Error | TabStatus::Exited) {
+            return "starting (worktree setup)".to_owned();
+        }
         match tab.status {
             TabStatus::Asleep => {
                 return match tab.host_work() {

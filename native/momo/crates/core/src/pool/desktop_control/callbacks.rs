@@ -574,11 +574,8 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         cwd = made["path"].as_str().ok_or_else(gone)?.into();
         reply["worktree"] =
             json!({"name":name,"path":cwd,"branch":made["branch"],"baseCwd":made["baseCwd"]});
-        if made["setup"]["ok"] == false {
-            reply["prepared"] = json!(format!(
-                "Worktree setup failed: {}",
-                made["setup"]["outputTail"].as_str().unwrap_or_default()
-            ));
+        if made["setupPending"] == true {
+            reply["worktree"]["setupPending"] = true.into();
         }
     }
     let acquire = Acquire {
@@ -667,6 +664,9 @@ pub(in crate::pool) async fn command(
     timeout: Duration,
 ) -> R<Value> {
     let kind = request["type"].as_str().ok_or_else(gone)?.to_owned();
+    if matches!(kind.as_str(), "set_goal" | "agent_control_aside") {
+        ctx.wait_worker_setup(tab).await?;
+    }
     let (win, lane, profile, stock) = ctx
         .with(|p| {
             let e = p

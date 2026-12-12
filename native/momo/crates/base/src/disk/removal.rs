@@ -10,7 +10,8 @@
 //! - Its work is read again right before (`work`): uncommitted and untracked files, files git is told not to check
 //!   that differ, ignored files no other copy holds (regenerable ones included), commits no remote, tag or other
 //!   branch holds, submodule checkouts, a half-done git operation, a lock. Without an approval all must be absent
-//!   (ignored files may stay out only when the person set `keepWhen: uncommitted`); with one (Delete anyway) they must
+//!   (except ignored files for `keepWhen: uncommitted`, and untracked output on a retired, landed worker);
+//!   with one (Delete anyway) they must
 //!   be exactly the approved set, file by file with its size, time and staged entry, commit by commit. Submodules, a
 //!   half-done operation and a lock are never approvable. Anything that cannot be read: kept.
 //! - The judging takes a while (ignored files are compared byte by byte), so what it judged is sealed: every file git
@@ -18,7 +19,7 @@
 //!   git is told not to check), each with its size and time, is read before the judging and again as the very last
 //!   step before git, together with who it is (HEAD, branch, tip). Any difference keeps it: a file saved, an ignored
 //!   file written or a commit made (detached HEAD included) while it was judged. What remains is git's own start-up,
-//!   the shortest window a removal git performs allows; git re-checks tracked and untracked files itself (unforced).
+//!   the shortest window a removal git performs allows. Git rechecks the same tracked/untracked policy itself.
 //! - git removes it (`git worktree remove`, `--force` only for an exact approval), so git's own refusals stay: a dirty
 //!   tree or submodules without force, a locked worktree always. No folder is renamed or walked here, and no ledger
 //!   finishes anything later by name. A crash during git's own removal can leave a partly emptied worktree git still
@@ -321,9 +322,35 @@ fn status_paths(listed: &str) -> Vec<String> {
     paths
 }
 
+/// Only the worker retirement path can select tracked-only checks, after verifying
+/// the worker's own commits landed. No disk-care or manual request can set this.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Protect {
+    All,
+    Tracked,
+}
+
+impl Protect {
+    pub(crate) fn untracked(self) -> &'static str {
+        match self {
+            Self::All => "--untracked-files=all",
+            Self::Tracked => "--untracked-files=no",
+        }
+    }
+}
+
 /// The work a removal of the worktree at `identity` would lose, read now. `keep_branch`: the branch stays, so its
 /// commits are not lost with the folder.
 pub async fn work(git: &Git, identity: &Identity, keep_branch: bool) -> Result<Work, Fault> {
+    inspect(git, identity, keep_branch, Protect::All).await
+}
+
+async fn inspect(
+    git: &Git,
+    identity: &Identity,
+    keep_branch: bool,
+    protect: Protect,
+) -> Result<Work, Fault> {
     let path = identity.path.as_str();
     let status = git
         .capped(
@@ -332,7 +359,7 @@ pub async fn work(git: &Git, identity: &Identity, keep_branch: bool) -> Result<W
                 "status",
                 "--porcelain=v1",
                 "-z",
-                "--untracked-files=all",
+                protect.untracked(),
                 "--ignore-submodules=none",
             ],
             64 * 1024 * 1024,
@@ -345,7 +372,10 @@ pub async fn work(git: &Git, identity: &Identity, keep_branch: bool) -> Result<W
     }
     let mut dirty: BTreeSet<String> = status_paths(&status.text()).into_iter().collect();
     dirty.extend(crate::git::worktree::hidden_changes(git, path).await?);
-    let local = super::local_files::unsaved(git, path, &identity.primary).await?;
+    let local = match protect {
+        Protect::All => super::local_files::unsaved(git, path, &identity.primary).await?,
+        Protect::Tracked => super::local_files::LocalFiles::default(),
+    };
     let submodules = crate::git::worktree::holds_submodules(git, path).await?;
     let operation = super::facts::in_progress(git, path)
         .await?
@@ -406,12 +436,17 @@ pub async fn work(git: &Git, identity: &Identity, keep_branch: bool) -> Result<W
 /// files, non-cache ignored files when they count, files git is told not to check), each with its size, time and what
 /// the index holds for it, sorted. Regenerable build and dependency caches are skipped so large `node_modules/` or
 /// `target/` trees never stall or overflow `seal`. Anything that cannot be read whole keeps it.
-async fn seal(git: &Git, path: &str, with_ignored: bool) -> Result<Vec<Mark>, Fault> {
+async fn seal(
+    git: &Git,
+    path: &str,
+    with_ignored: bool,
+    protect: Protect,
+) -> Result<Vec<Mark>, Fault> {
     let args = [
         "status",
         "--porcelain=v1",
         "-z",
-        "--untracked-files=all",
+        protect.untracked(),
         "--ignore-submodules=none",
         "--ignored=no",
     ];
@@ -558,6 +593,10 @@ pub async fn held_elsewhere(
 
 /// Removes one workspace; see the module's documentation.
 pub async fn remove_workspace(git: &Git, request: &Request) -> Result<Removed, Fault> {
+    remove(git, request, Protect::All).await
+}
+
+async fn remove(git: &Git, request: &Request, protect: Protect) -> Result<Removed, Fault> {
     let expect = &request.expect;
     let now = identity(git, &expect.path).await?;
     if now != *expect {
@@ -600,8 +639,8 @@ pub async fn remove_workspace(git: &Git, request: &Request) -> Result<Removed, F
     };
     let keep_branch = !branch_goes;
     let with_ignored = !request.ignored_ok || request.approved.is_some();
-    let sealed = seal(git, &now.path, with_ignored).await?;
-    let work = work(git, &now, keep_branch).await?;
+    let sealed = seal(git, &now.path, with_ignored, protect).await?;
+    let work = inspect(git, &now, keep_branch, protect).await?;
     if work.submodules {
         return Err(keep(format!("{} holds submodule checkouts", now.path)));
     }
@@ -675,19 +714,31 @@ pub async fn remove_workspace(git: &Git, request: &Request) -> Result<Removed, F
             now.path
         )));
     }
-    if seal(git, &now.path, with_ignored).await? != sealed {
+    if seal(git, &now.path, with_ignored, protect).await? != sealed {
         return Err(keep(format!(
             "files in {} changed while it was judged",
             now.path
         )));
     }
     let flags: &[&str] = if force { &["--force"] } else { &[] };
+    // Git runs its own status inside unforced worktree remove. Scope the
+    // untracked exception to this invocation, keeping Git's final tracked,
+    // submodule and lock checks even if the checkout changes after the seal.
+    let env: &[(&str, &str)] = match protect {
+        Protect::All => &[],
+        Protect::Tracked => &[
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "status.showUntrackedFiles"),
+            ("GIT_CONFIG_VALUE_0", "no"),
+        ],
+    };
     let output = crate::git::worktree::git_remove(
         git,
         &now.primary,
         flags,
         &now.path,
         crate::run::Opts {
+            env,
             timeout_ms: Some(10 * 60_000),
             ..crate::run::Opts::default()
         },
@@ -756,6 +807,16 @@ pub async fn remove_clean(
     expected: &Expected<'_>,
     saved_dir: Option<&str>,
 ) -> Result<Option<Removed>, Fault> {
+    remove_linked(git, path, expected, saved_dir, Protect::All).await
+}
+
+pub(crate) async fn remove_linked(
+    git: &Git,
+    path: &str,
+    expected: &Expected<'_>,
+    saved_dir: Option<&str>,
+    protect: Protect,
+) -> Result<Option<Removed>, Fault> {
     let expect = match identity(git, path).await {
         Ok(expect) => expect,
         Err(fault) if fault.code == "not_a_worktree" || fault.code == "kept" => return Ok(None),
@@ -778,12 +839,12 @@ pub async fn remove_clean(
     let request = Request {
         expect,
         delete_branch: false,
-        ignored_ok: false,
+        ignored_ok: protect == Protect::Tracked,
         approved: None,
         saved_dir: saved_dir.map(str::to_owned),
         maker_token: None,
     };
-    match remove_workspace(git, &request).await {
+    match remove(git, &request, protect).await {
         Ok(removed) => Ok(Some(removed)),
         Err(fault) if fault.code == "kept" || fault.code == "not_a_worktree" => Ok(None),
         Err(fault) => Err(fault),
@@ -1031,8 +1092,7 @@ pub mod tests {
         kept(remove_workspace(&git(), &request(id, false)).await);
         assert!(mixed.join(".env").exists());
 
-        // Regenerable build/dependency caches alone do not block removal of a clean merged worktree
-        // (both via `remove_workspace` and `git::branches::remove_safe`, used by stop/auto-retire).
+        // Regenerable build/dependency caches alone do not block even a strict safe removal.
         run(&repo, &["checkout", "-q", "main"]);
         std::fs::write(
             repo.join(".gitignore"),
@@ -1237,6 +1297,61 @@ pub mod tests {
             .lock()
             .unwrap()
             .push((path.to_owned(), Box::new(write)));
+    }
+
+    #[tokio::test]
+    async fn only_a_landed_worker_drops_local_output_and_a_late_tracked_edit_still_keeps_it() {
+        use crate::git::branches::{WorktreeRef, retire_worker};
+
+        let root = tempfile::tempdir().unwrap();
+        let branch = "fix/custom-worker";
+        let (repo, wt) = repo_with(root.path(), "worker", branch);
+        let tree = WorktreeRef {
+            path: s(&wt),
+            branch: branch.into(),
+            base_cwd: s(&repo),
+        };
+        std::fs::write(wt.join("generated"), "output").unwrap();
+        // A fresh branch is already an ancestor, but has not landed work of its own.
+        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        commit(&wt, "feature.txt", "worker change\n");
+        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        run(&repo, &["merge", "-q", "--ff-only", branch]);
+        let file = wt.join("a.txt");
+        write_after_judging(&tree.path, move || {
+            std::fs::write(file, "new work\n").unwrap();
+        });
+        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        assert_eq!(
+            std::fs::read_to_string(wt.join("a.txt")).unwrap(),
+            "new work\n"
+        );
+        assert!(!run(&repo, &["branch", "--list", branch]).is_empty());
+        run(&wt, &["restore", "a.txt"]);
+        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_some());
+        assert!(!wt.exists());
+        assert!(run(&repo, &["branch", "--list", branch]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_fresh_worker_reclaims_dependency_and_build_caches_without_a_commit() {
+        use crate::git::branches::{WorktreeRef, retire_worker};
+        let root = tempfile::tempdir().unwrap();
+        let branch = "momo/agent/fresh";
+        let (repo, wt) = repo_with(root.path(), "worker", branch);
+        std::fs::write(repo.join(".git/info/exclude"), ".cache/\ntarget/\n").unwrap();
+        for name in [".cache", "target", "node_modules"] {
+            std::fs::create_dir(wt.join(name)).unwrap();
+            std::fs::write(wt.join(name).join("output"), "generated").unwrap();
+        }
+        let tree = WorktreeRef {
+            path: s(&wt),
+            branch: branch.into(),
+            base_cwd: s(&repo),
+        };
+        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_some());
+        assert!(!wt.exists());
+        assert!(run(&repo, &["branch", "--list", branch]).is_empty());
     }
 
     /// Review row 13: what lands between the judging and git's removal keeps the workspace, re-proven as the last step

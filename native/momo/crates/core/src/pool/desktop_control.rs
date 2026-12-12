@@ -136,7 +136,7 @@ async fn snapshot(ctx: &Ctx) -> R<Value> {
             let Some(id) = row["tabId"].as_str() else {
                 continue;
             };
-            let Some(mut entry) = ctx.with(|pool| {
+            let Some((mut entry, setup_pending)) = ctx.with(|pool| {
                 let e = pool.entry(id)?;
                 if e.win_id != win {
                     return None;
@@ -145,16 +145,20 @@ async fn snapshot(ctx: &Ctx) -> R<Value> {
                     Some(h.backend) == e.backend
                         && e.session_file.as_deref() == Some(h.native_id.as_str())
                 });
-                Some(
+                Some((
                     json!({"window":win.to_string(),"opener":opener(pool, e), "prompted":e.prompted!=0,
                     "laneTab":e.page.lane,"viewing":e.hosted_view,"nativeHandle":handle,
                     "sessionHeld":e.local_status.as_ref().is_some_and(|v|v["sessionHeld"]==true),
                     "parentKnown":e.opened_by.is_some() && e.agent_opened}),
-                )
+                    e.worker_setup.is_some(),
+                ))
             }) else {
                 continue;
             };
             let mut row = row.clone();
+            if setup_pending {
+                row["setupPending"] = true.into();
+            }
             if let Some(control) = row.as_object_mut().and_then(|o| o.remove("control")) {
                 for k in ["facts", "formerIds", "hasDraft", "sessionMoved"] {
                     row[k] = control[k].clone();

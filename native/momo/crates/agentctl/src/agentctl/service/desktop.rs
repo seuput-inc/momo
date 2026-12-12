@@ -50,6 +50,11 @@ pub fn accept_item(caller: &str, effect: Value, tab: &str) -> Result<(), Fault> 
     Ok(())
 }
 
+/// The service and its lanes must select the same Items instance by its import path.
+pub fn items_file(profile: &Path) -> std::path::PathBuf {
+    profile.join("items.json")
+}
+
 pub fn open(events: &Events, profile: &Path, initial: &Value, invoke: Invoke) -> Result<(), Fault> {
     let options = json!({
         "port":PORT, "state":initial,
@@ -63,7 +68,7 @@ pub fn open(events: &Events, profile: &Path, initial: &Value, invoke: Invoke) ->
             "mailOutbox":profile.join("mail-outbox.json"),
             "attachments":profile.join("agent-attachments"),
             "bots":profile.join("bots.json"),
-            "items":profile.join("items.json"),
+            "items":items_file(profile),
             "botsRoot":crate::paths::bots_root(&crate::paths::momo_home()),
         },
         "runtime":{}

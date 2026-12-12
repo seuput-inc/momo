@@ -175,10 +175,6 @@ pub struct Mem {
     pub item_stops: HashMap<(String, u64), Flight<()>>,
     /// Sessions (`device\npath`) whose saved name `name_untitled` already looked up (`#namesSought`).
     pub names_sought: HashSet<String>,
-    /// The turn in which each session (`sender\nreceiver`) sent its last mail: its `busySince` as main saw it then
-    /// (the core's clock and main's are two processes', on Windows a tick apart, so "the same turn" is told by
-    /// main's own stamp). A turn with another `busySince` is one it carried on with.
-    pub mailed_in: HashMap<String, Option<f64>>,
     /// Sends with a request id still on their way (`#inflight`).
     pub inflight: HashMap<String, Shared<String>>,
     /// The question cards of each child its opener was already told of (`#cardsTold`).
@@ -677,8 +673,6 @@ impl AgentControl {
             mem.routes.remove(tab_id);
             mem.last_spend.remove(tab_id);
             mem.watched.remove(tab_id);
-            mem.mailed_in
-                .retain(|key, _| !key.split('\n').any(|part| part == tab_id));
         }
         self.mailbox.forget(tab_id);
         let Some(session) = session.filter(|s| s.device.is_none()) else {
@@ -2442,21 +2436,32 @@ pub fn register(registry: &mut Registry) {
 pub type Transcript = Vec<AgentMessage>;
 
 pub fn promote_item_session(file: &std::path::Path, old: &str, new: &str) {
-    let controls: Vec<_> = INSTANCES.relock().values().cloned().collect();
-    for control in controls {
-        let mut store = control.items();
-        if !store.stored_at(file) {
-            continue;
+    if let Some(control) = for_items_file(file) {
+        control.promote_local_session(old, new);
+    }
+}
+
+impl AgentControl {
+    /// Only the installed replacement lane and a provider confirming a provisional
+    /// handle move a conversation. A new session in the same tab does not.
+    pub fn promote_local_session(&self, old: &str, new: &str) {
+        if old.is_empty() || new.is_empty() || old == new {
+            return;
         }
-        let items_changed = match store.promote_local_session(old, new) {
+        if let Some(outbox) = &self.send_outbox {
+            outbox.promote_local_session(old, new);
+        }
+        if let Some(outbox) = self.host.outbox() {
+            outbox.promote_local_session(old, new);
+        }
+        let items_changed = match self.items().promote_local_session(old, new) {
             Ok(changed) => changed,
             Err(error) => {
                 eprintln!("[items] could not update worker address: {error}");
                 false
             }
         };
-        drop(store);
-        let mut bots = control.bots();
+        let mut bots = self.bots();
         let owners: Vec<_> = bots
             .all()
             .iter()
@@ -2482,9 +2487,9 @@ pub fn promote_item_session(file: &std::path::Path, old: &str, new: &str) {
         }
         drop(bots);
         if bots_changed {
-            control.bots_changed();
+            self.bots_changed();
         } else if items_changed {
-            control.items_changed(false);
+            self.items_changed(false);
         }
     }
 }

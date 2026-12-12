@@ -68,6 +68,7 @@ mod state;
 mod tests;
 mod windows;
 mod windows_lifecycle;
+mod worker_setup;
 pub(crate) use windows::{
     PageTab, attach_catalog, attach_hosted, listing_facts, open_bot, reopen_held_file,
     spawn_page_tab,
@@ -861,6 +862,8 @@ impl Ctx {
         let mut params = json!({
             "tab":lane,"processTag":tag,"seq":1,"route":true,"bridge":true,
             "controlEnv":desktop_control::control_env(),
+            "itemsFile":crate::agentctl::service::desktop::items_file(&profile),
+            "itemWorkerTab":tab,
             "eventFilter":desktop_events::AGENT_EVENTS,
             "ledgerFile":profile.join("omp-pids.json"),
             "heldQueueFile":profile.join("held-queue.json"),
@@ -874,6 +877,9 @@ impl Ctx {
         if let Some(history) = item.get("initialHistory") {
             params["initialHistory"] = history.clone();
             params["spawnRotation"] = json!("already_selected");
+            // A replacement lane has no handle carrying the old worker mark.
+            params["resumeWorker"] =
+                json!(self.with(|pool| pool.entry(tab).is_some_and(Pool::is_worker)));
         }
         let bot = item["botChat"].is_object();
         if bot {

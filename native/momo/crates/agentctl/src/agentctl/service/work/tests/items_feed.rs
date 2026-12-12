@@ -46,6 +46,105 @@ fn peer_feed(host: &AgentControl, since: Option<&Value>) -> Value {
 }
 
 #[tokio::test]
+async fn a_model_handoff_and_relaunch_keep_the_bot_worker_item_and_queued_dispatch() {
+    use crate::agent::{BackendId, ProviderCliKind, ResumeHandle};
+    use crate::agentctl::journal::bots::BotWorker;
+    use crate::agentctl::journal::send_outbox::OutboxSend;
+    use crate::agentctl::service::JournalFile;
+
+    let root = Scratch::new();
+    let files = Files {
+        bots: Some(root.0.join("bots.json")),
+        send_outbox: Some(JournalFile {
+            file: Some(root.0.join("send-outbox.json")),
+        }),
+        ..bot_files(&root)
+    };
+    let cwd = root.0.to_str().unwrap();
+    let make = |state| rig_files(state, Caps::default(), &files, main_of(|_, _| None)).0;
+    let host = make(bot_world(cwd));
+    own_rows(&host, &root, "Keep working");
+    host.bots().change("b", |bot| {
+        bot.home = Some("/s/bot.jsonl".into());
+        bot.sessions.push("other".into());
+        bot.workers.push(BotWorker {
+            session: "/s/work.jsonl".into(),
+            opened_by_session: bot.home.clone(),
+            branch: Some("momo/agent/feature".into()),
+            ..Default::default()
+        });
+        bot.workers.push(BotWorker {
+            session: "other-worker".into(),
+            opened_by_session: Some("other".into()),
+            ..Default::default()
+        });
+    });
+    let work = serde_json::from_value(json!({
+        "generation": 4, "effectKey":"unique", "requestedBy":"/s/bot.jsonl",
+        "acceptedTab":"work1", "session":"/s/work.jsonl"
+    }))
+    .unwrap();
+    host.items().commit_work("collision", work).unwrap();
+    host.send_outbox
+        .as_ref()
+        .unwrap()
+        .try_keep(OutboxSend::new(
+            "d2".into(),
+            Some(2),
+            "/s/work.jsonl".into(),
+            None,
+            "/s/bot.jsonl".into(),
+            "continue".into(),
+            "continue".into(),
+            host.now(),
+        ))
+        .unwrap();
+    let next = ResumeHandle::new(BackendId::ProviderCli(ProviderCliKind::Codex), "new-bot");
+    assert!(
+        host.switched_home(cwd, "/s/bot.jsonl", "new-bot", Some(next))
+            .unwrap()
+    );
+    host.promote_local_session("/s/work.jsonl", "new-worker");
+    let other = ResumeHandle::new(BackendId::ProviderCli(ProviderCliKind::Codex), "new-other");
+    assert!(
+        host.switched_home(cwd, "other", "new-other", Some(other))
+            .unwrap()
+    );
+    host.host.port().close();
+    drop(host);
+
+    let mut restored = bot_world(cwd);
+    restored["tabs"][1]["sessionPath"] = json!("new-bot");
+    restored["tabs"][3]["sessionPath"] = json!("new-worker");
+    restored["tabs"][3]["tabId"] = json!("restored");
+    restored["tabs"][3]["formerIds"] = json!(["work1"]);
+    let host = make(restored);
+    let bot = host.bots().find("b").unwrap().clone();
+    assert_eq!(bot.home.as_deref(), Some("new-bot"));
+    assert_eq!(
+        bot.workers[1].opened_by_session.as_deref(),
+        Some("new-other")
+    );
+    assert_eq!(bot.workers[0].opened_by_session.as_deref(), Some("new-bot"));
+    assert_eq!(bot.workers[0].session, "new-worker");
+    assert_eq!(bot.workers[0].branch.as_deref(), Some("momo/agent/feature"));
+    let item = host.items().get("collision").unwrap().clone();
+    assert_eq!(item.session, "new-bot");
+    assert_eq!(item.work.unwrap().requested_by, "new-bot");
+    assert_eq!(item.links[0].target, "new-worker");
+    assert!(host.native_worker(&host.host.state().tabs[3]));
+    let queued = host
+        .send_outbox
+        .as_ref()
+        .unwrap()
+        .owed_to("new-worker", None);
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].dispatch, Some(2));
+    assert_eq!(queued[0].from, "new-bot");
+    host.host.port().close();
+}
+
+#[tokio::test]
 async fn live_rows_read_the_linked_cli_worker_on_the_serving_host() {
     let root = Scratch::new();
     let mut world = bot_world("demo");

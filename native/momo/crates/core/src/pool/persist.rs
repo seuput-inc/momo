@@ -5,7 +5,43 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 
 use super::split::{SplitNode, as_split_layout, map_split_leaves, read_remembered_splits};
-use super::state::{Ctx, R};
+use super::state::{Ctx, Entry, R};
+
+impl Entry {
+    /// The interrupted-turn marker may be newer than the layout. Both retain
+    /// the same worker identity, without transferring checkout ownership.
+    pub(super) fn save_bindings(&self, descriptor: &mut Map<String, Value>, max_former: usize) {
+        if let Some(worktree) = super::layout::parse_worktree(self.worktree.as_ref()) {
+            // Ownership is this launch's only: a restored tab is an ordinary worktree tab.
+            descriptor.insert("worktree".into(), worktree);
+        }
+        if let Some(opener) = self
+            .opened_by_session
+            .as_ref()
+            .filter(|opener| !opener.is_empty())
+        {
+            descriptor.insert("openedBy".into(), Value::from(opener.clone()));
+            if let Some(device) = &self.opened_by_device {
+                descriptor.insert("openedByDevice".into(), Value::from(device.clone()));
+            }
+        }
+        // This launch's id joins the ones before it: an agent given any of them still reaches the session.
+        if self
+            .session_file
+            .as_ref()
+            .is_some_and(|file| !file.is_empty())
+        {
+            let mut ids = vec![self.tab_id.clone()];
+            if let Some((file, prior)) = &self.former
+                && Some(file) == self.session_file.as_ref()
+            {
+                ids.extend(prior.iter().cloned());
+            }
+            ids.truncate(max_former);
+            descriptor.insert("formerIds".into(), json!(ids));
+        }
+    }
+}
 
 impl Ctx {
     /// The shell's ordered list omits a closing window before its pool close runs. Only registered desktop windows
@@ -97,15 +133,6 @@ impl Ctx {
                     .and_then(|opener| pool.entry(opener))
                     .and_then(|opener| opener.session_file.clone())
                     .filter(|file| !file.is_empty());
-                let former = match pool.entry(tab).and_then(|entry| {
-                    entry
-                        .former
-                        .as_ref()
-                        .filter(|(file, _)| Some(file) == entry.session_file.as_ref())
-                }) {
-                    Some((_, ids)) => ids.clone(),
-                    None => Vec::new(),
-                };
                 let Some(entry) = pool.entry_mut(tab) else {
                     continue;
                 };
@@ -151,16 +178,6 @@ impl Ctx {
                 {
                     descriptor.insert("resumeHandle".into(), value);
                 }
-                if let Some(worktree) = &entry.worktree {
-                    // Ownership is this launch's only: a restored tab is an ordinary worktree tab.
-                    let mut kept = Map::new();
-                    for key in ["name", "branch", "baseCwd", "path"] {
-                        if let Some(value) = worktree.get(key) {
-                            kept.insert(key.into(), value.clone());
-                        }
-                    }
-                    descriptor.insert("worktree".into(), Value::Object(kept));
-                }
                 if entry.placeholder {
                     descriptor.insert("placeholder".into(), Value::from(true));
                 }
@@ -177,31 +194,11 @@ impl Ctx {
                         descriptor.insert("titleSource".into(), Value::from(source.clone()));
                     }
                 }
-                if let Some(opener) = entry
-                    .opened_by_session
-                    .as_ref()
-                    .filter(|opener| !opener.is_empty())
-                {
-                    descriptor.insert("openedBy".into(), Value::from(opener.clone()));
-                    if let Some(device) = &entry.opened_by_device {
-                        descriptor.insert("openedByDevice".into(), Value::from(device.clone()));
-                    }
-                }
                 // A relaunch brings it back off the strip as it was: an agent's tab is not the person's by restarting.
                 if entry.agent_opened {
                     descriptor.insert("agentOpened".into(), Value::Bool(true));
                 }
-                // This launch's id joins the ones before it: an agent given any of them still reaches the session.
-                if entry
-                    .session_file
-                    .as_ref()
-                    .is_some_and(|file| !file.is_empty())
-                {
-                    let mut ids = vec![entry.tab_id.clone()];
-                    ids.extend(former);
-                    ids.truncate(max_former);
-                    descriptor.insert("formerIds".into(), json!(ids));
-                }
+                entry.save_bindings(&mut descriptor, max_former);
                 descriptors.push(Value::Object(descriptor));
             }
             let mut layout = Map::new();

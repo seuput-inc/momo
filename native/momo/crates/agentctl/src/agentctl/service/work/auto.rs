@@ -234,6 +234,7 @@ impl AgentControl {
                 continue;
             };
             if tab.busy
+                || tab.setup_pending
                 || tab.resuming
                 || waits(&tab)
                 || tab.looked
@@ -299,7 +300,7 @@ impl AgentControl {
             self.watch_child(caller, tab, opener_idle).await;
             // Its cut-off turn waits for the person's Continue (TurnResume's cut-off row): the work is not over, and
             // its opener heard of the cut by a report of the tab's own.
-            if tab.cut_off.is_some() {
+            if tab.cut_off.is_some() || tab.setup_pending {
                 continue;
             }
             if tab.busy || waits(tab) {
@@ -519,10 +520,7 @@ impl AgentControl {
         // progress or a note still leaves the finish to tell.
         if let Some(state) = &state
             && state.last.dispatch == dispatch
-            && matches!(
-                state.last.kind,
-                MailKind::Done | MailKind::Review | MailKind::Blocked | MailKind::Question
-            )
+            && matches!(state.last.kind, MailKind::Done | MailKind::Review)
         {
             return Ok(false);
         }

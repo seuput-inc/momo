@@ -292,6 +292,8 @@ impl PendingBridgeToolCall {
 struct PendingPrompt {
     turn_gen: Option<u64>,
     message: Value,
+    // A worker dispatch is not transcript evidence until the adapter accepts it.
+    aside_key: Option<String>,
 }
 
 /// Stateful translator mapping normalized non-OMP [`AgentEvent`]s into the standard stock
@@ -541,6 +543,18 @@ impl AgentTranscriptBridge {
         turn_gen: Option<u64>,
         now_ms: u64,
     ) -> String {
+        self.stage_message(session_scope, text, attachments, turn_gen, now_ms, None)
+    }
+
+    fn stage_message(
+        &mut self,
+        session_scope: &str,
+        text: &str,
+        attachments: &[TurnAttachment],
+        turn_gen: Option<u64>,
+        now_ms: u64,
+        aside_key: Option<String>,
+    ) -> String {
         let entry_id = self.alloc_entry_id(session_scope);
         let content = if attachments.is_empty() {
             json!([{ "type": "text", "text": text }])
@@ -573,12 +587,26 @@ impl AgentTranscriptBridge {
             "content": content,
             "timestamp": now_ms,
         });
+        if aside_key.is_none() {
+            self.commit_entry(entry.clone());
+        }
         self.pending_users.push(PendingPrompt {
             turn_gen,
-            message: entry.clone(),
+            message: entry,
+            aside_key,
         });
-        self.commit_entry(entry);
         entry_id
+    }
+
+    pub(super) fn confirm_aside(&mut self, entry_id: &str) -> Option<String> {
+        let prompt = self
+            .pending_users
+            .iter_mut()
+            .find(|p| p.message["entryId"] == entry_id)?;
+        let key = prompt.aside_key.take()?;
+        let message = prompt.message.clone();
+        self.commit_entry(message);
+        Some(key)
     }
 
     /// A `steer`'s prompt learns its turn: the running one took it, or the backend runs it as a new turn.
@@ -3948,8 +3976,37 @@ impl AgentBackend {
             .unwrap_or_default();
         // The renderer can lag a host or another viewer. Only a live turn takes a steer.
         let wire_command = command;
-        let steering =
-            command == "steer" || (command == "prompt" && parsed["streamingBehavior"] == "steer");
+        // An opener may be answering a worker still inside a tool call.
+        // A live adapter with a steer channel can deliver that dispatch in this
+        // turn. Other messages, open cards and single-input transports keep the
+        // private aside queue. A transport that declines returns here with
+        // judge=false, so it cannot recursively attempt the same steer.
+        let steer_aside = command == "agent_control_aside"
+            && judge
+            && self.worker
+            && self.bot.is_none()
+            && self.active_turn_in_flight()
+            && self.approvals.is_empty()
+            && self.asides.is_empty()
+            && self.promoting.is_empty()
+            && !self.start_in_flight
+            && self.judge.admitted.is_none()
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|a| a.capabilities.mid_turn_steer)
+            && !self.asides.seen(&super::aside::Asides::key(parsed))
+            && parsed["message"]
+                .as_str()
+                .and_then(crate::agentctl::service::wrap::parse_agent_message)
+                .and_then(|message| crate::agentctl::service::wrap::message_request(&message.body))
+                .is_some_and(|mark| {
+                    mark.strip_prefix('d')
+                        .is_some_and(|n| n.parse::<u64>().is_ok())
+                });
+        let steering = steer_aside
+            || command == "steer"
+            || (command == "prompt" && parsed["streamingBehavior"] == "steer");
         let running = steering && self.active_turn_in_flight();
         // ACP accepts one prompt at a time. Validate on the prompt path before
         // cancelling anything, then start its replacement on this same lane.
@@ -4090,6 +4147,9 @@ impl AgentBackend {
                         "autoCompactionEnabled": false,
                         "autoRetryEnabled": false,
                         "messageCount": self.transcript.history.len(),
+                        // A busy worker's asides never appear in the person's queue. The
+                        // delivery sweep must not treat the gap before admission as a withdrawal.
+                        "agentMessagesPending": !self.may_sleep(),
                         "queuedMessageCount": self.judge.queue.iter().filter(|item| item.queued_at.is_some()).count(),
                         "todoPhases": [],
                         "agentsPaused": false,
@@ -4923,12 +4983,13 @@ impl AgentBackend {
                 };
                 // The prompt belongs to the turn that runs it, which a mid-turn steer learns only from the backend's
                 // answer: the running turn, or a new one the backend starts instead (`Msg::AgentPromptTurn`).
-                let prompt_entry_id = self.transcript.record_user_message(
+                let prompt_entry_id = self.transcript.stage_message(
                     &session_scope,
                     &input.prompt,
                     &input.attachments,
                     preallocated_fallback.as_ref().map(|(new_gen, _)| *new_gen),
                     now_ms,
+                    steer_aside.then(|| super::aside::Asides::key(parsed)),
                 );
                 let assign_prompt = {
                     let inbox = inbox.clone();
@@ -4951,10 +5012,10 @@ impl AgentBackend {
                         });
                     }
                 };
-                let response_command = if wire_command == "prompt" {
-                    "prompt"
-                } else {
-                    "steer"
+                let response_command = match wire_command {
+                    "prompt" => "prompt",
+                    "agent_control_aside" => "agent_control_aside",
+                    _ => "steer",
                 };
                 let fallback_request = (running
                     || (supports_mid_turn_steer
@@ -5221,12 +5282,11 @@ impl AgentBackend {
                     .filter_map(Value::as_str)
                     .filter(|mark| !mark.is_empty() && mail::has_marker(&history, mark))
                     .collect::<Vec<_>>();
-                let instance = self
-                    .active
-                    .as_ref()
-                    .and_then(|a| a.session.try_lock().ok().map(|s| s.instance_id()));
+                // The lane owns waiting asides. A transiently locked provider
+                // session must not masquerade as a replacement receiver.
+                let instance = format!("native:{}:{tab}:{generation}", std::process::id());
                 Ok(DispatchOutcome::Immediate(
-                    json!({"id":req_id,"type":"response","command":command,"success":true,"data":{"instance":format!("native:{tab}:{}",instance.unwrap_or(0)),"journaled":marks}}),
+                    json!({"id":req_id,"type":"response","command":command,"success":true,"data":{"instance":instance,"journaled":marks}}),
                 ))
             }
             // The core's bot pass (`feed_bots`): this chat is a bot's. Its section goes with the next message.

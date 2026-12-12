@@ -17,6 +17,7 @@ use super::parse;
 use super::read::{self, blocking};
 use super::run::{Git, failure};
 use super::worktree::real;
+use crate::disk::removal::Protect;
 use crate::fs::disk;
 use crate::fs::error::Codes;
 use crate::fs::order::js_trim;
@@ -685,7 +686,8 @@ fn or_none<T>(outcome: Result<T, Fault>) -> Result<Option<T>, Fault> {
 async fn judge_landing(
     git: &Git,
     worktree: &WorktreeRef,
-) -> Result<(LandingFacts, Option<String>), Fault> {
+    retiring_worker: bool,
+) -> Result<(LandingFacts, Option<String>, Protect), Fault> {
     let reference = format!("refs/heads/{}", worktree.branch);
     let Some(tip) = resolve(git, &worktree.base_cwd, &reference).await? else {
         let facts = LandingFacts {
@@ -694,25 +696,48 @@ async fn judge_landing(
             squashed: false,
             clean: false,
         };
-        return Ok((facts, None));
+        return Ok((facts, None, Protect::All));
     };
-    let (base, created, own) = tokio::try_join!(
+    let (base, created) = tokio::try_join!(
         read_base(git, &worktree.base_cwd),
         created_at(git, &worktree.base_cwd, &worktree.branch),
-        async { or_none(dirtiness(git, &worktree.path).await) },
     )?;
-    let state = landing(git, &worktree.base_cwd, &base, &tip).await?;
+    let has_work = created.is_some_and(|created| created != tip);
+    // The worker's owner and its registered checkout establish this scope.
+    // A caller can choose its own branch name, including one without a prefix.
+    let protect = if retiring_worker && has_work {
+        Protect::Tracked
+    } else {
+        Protect::All
+    };
+    let args = [
+        "status",
+        "--porcelain=v1",
+        protect.untracked(),
+        "--ignore-submodules=none",
+    ];
+    let (state, status) = tokio::join!(
+        landing(git, &worktree.base_cwd, &base, &tip),
+        git.run(&worktree.path, &args, slow()),
+    );
+    let state = state?;
     let facts = LandingFacts {
-        has_work: created.is_some_and(|created| created != tip),
+        has_work,
         landed: state.landed,
         squashed: state.squashed,
-        clean: own.is_some_and(|own| own.tracked == 0 && own.untracked == 0),
+        clean: or_none(status)?.is_some_and(|s| s.code == 0 && !s.truncated && s.stdout.is_empty()),
     };
-    Ok((facts, Some(tip)))
+    Ok((facts, Some(tip), protect))
 }
 
 pub async fn landing_facts(git: &Git, worktree: &WorktreeRef) -> Result<LandingFacts, Fault> {
-    Ok(judge_landing(git, worktree).await?.0)
+    Ok(judge_landing(git, worktree, false).await?.0)
+}
+
+/// The auto-close pass and the host's pre-hook check use the same criteria
+/// as the final removal under the checkout claim.
+pub async fn worker_landing(git: &Git, worktree: &WorktreeRef) -> Result<LandingFacts, Fault> {
+    Ok(judge_landing(git, worktree, true).await?.0)
 }
 
 /// A linked worktree as the orphan listing sees it: its branch is none on a detached HEAD.
@@ -1146,9 +1171,15 @@ async fn remote_copy(git: &Git, cwd: &str, branch: &str) -> Result<Option<Remote
     }
 }
 
-async fn removable_tip(git: &Git, worktree: &WorktreeRef) -> Result<Option<String>, Fault> {
-    let (facts, tip) = judge_landing(git, worktree).await?;
-    Ok(tip.filter(|_| facts.landed && facts.clean))
+async fn removable_tip(
+    git: &Git,
+    worktree: &WorktreeRef,
+    retiring_worker: bool,
+) -> Result<Option<(String, Protect)>, Fault> {
+    let (facts, tip, protect) = judge_landing(git, worktree, retiring_worker).await?;
+    Ok(tip
+        .filter(|_| facts.landed && facts.clean)
+        .map(|tip| (tip, protect)))
 }
 
 /// A repository with an archive hook must run it under the host's supervisor before removal.
@@ -1168,7 +1199,7 @@ pub async fn remove_or_archive(
     if let Some(script) = script
         && super::seed::find_hook(&worktree.base_cwd, &worktree.path, script).is_some()
     {
-        return Ok(if removable_tip(git, worktree).await?.is_some() {
+        return Ok(if removable_tip(git, worktree, false).await?.is_some() {
             ArchiveRemoval::Hook { archive: true }
         } else {
             ArchiveRemoval::Finished(None)
@@ -1192,12 +1223,36 @@ pub async fn remove_safe(
     keep_branch: bool,
     saved_dir: Option<&str>,
 ) -> Result<Option<SafeRemoval>, Fault> {
-    let Some(tip) = removable_tip(git, worktree).await? else {
+    remove_landed(git, worktree, keep_branch, saved_dir, false).await
+}
+
+/// Called only for a retired worker, under the host's removal claim. Its
+/// managed branch must have landed before untracked output is disposable.
+pub async fn retire_worker(
+    git: &Git,
+    worktree: &WorktreeRef,
+    saved_dir: Option<&str>,
+) -> Result<Option<SafeRemoval>, Fault> {
+    remove_landed(git, worktree, false, saved_dir, true).await
+}
+
+async fn remove_landed(
+    git: &Git,
+    worktree: &WorktreeRef,
+    keep_branch: bool,
+    saved_dir: Option<&str>,
+    retiring_worker: bool,
+) -> Result<Option<SafeRemoval>, Fault> {
+    let Some((tip, protect)) = removable_tip(git, worktree, retiring_worker).await? else {
         return Ok(None);
     };
-    let on = Some((worktree.branch.as_str(), tip.as_str()));
-    let Some(primary) =
-        remove_linked(git, &worktree.base_cwd, &worktree.path, on, saved_dir).await?
+    let expected = crate::disk::Expected {
+        repo: &worktree.base_cwd,
+        on: Some((&worktree.branch, &tip)),
+    };
+    let Some(removed) =
+        crate::disk::removal::remove_linked(git, &worktree.path, &expected, saved_dir, protect)
+            .await?
     else {
         return Ok(None);
     };
@@ -1207,9 +1262,10 @@ pub async fn remove_safe(
             remote: None,
         }));
     }
-    let remote = remote_copy(git, &primary, &worktree.branch).await?;
+    // Finish local cleanup before any potentially slow network operation.
     let reference = format!("refs/heads/{}", worktree.branch);
-    let removal = delete_at(git, &primary, &reference, &tip).await?;
+    let removal = delete_at(git, &removed.primary, &reference, &tip).await?;
+    let remote = remote_copy(git, &removed.primary, &worktree.branch).await?;
     Ok(Some(SafeRemoval { removal, remote }))
 }
 

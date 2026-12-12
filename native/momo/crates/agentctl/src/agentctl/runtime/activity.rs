@@ -90,6 +90,17 @@ impl Runtime {
         // A bot chat's tab came or changed: it joins its bot, and bot chats hear what changed.
         self.control.schedule_bots_tick();
         if let Some(parent) = &parent {
+            let stopped = activity.kind == ActivityKind::Idle
+                && matches!(
+                    activity
+                        .outcome
+                        .as_ref()
+                        .and_then(|o| o.stop_reason.as_deref()),
+                    Some("aborted" | "error")
+                );
+            if activity.kind == ActivityKind::Busy || stopped {
+                self.control.child_resumed(tab, parent, stopped);
+            }
             self.push_review(parent);
         }
         // A child's question card tells its opener (local and paired-device children alike); an Autopilot run's

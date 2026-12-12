@@ -58,6 +58,7 @@ pub struct OpenResult {
     pub notes: Vec<String>,
     pub worktree: Option<String>,
     pub started: bool,
+    pub setup_pending: bool,
     /// Where it opened: its folder, and the computer when that is a paired one.
     pub where_: Option<String>,
 }
@@ -1052,28 +1053,6 @@ impl AgentControl {
     ) -> R<OpenResult> {
         self.when_ready(tab_id, &caller.tab_id, None).await?;
         let mut send = self.open_commands(tab_id, &caller.tab_id);
-        if let Some((id, true)) = bot_spawn {
-            let state = self.host.state();
-            if let Some(tab) = state.tabs.iter().find(|tab| tab.tab_id == tab_id) {
-                let learned;
-                let path = match tab.session_path.as_deref().filter(|path| !path.is_empty()) {
-                    Some(path) => Some(path),
-                    None => {
-                        let reply = send.send(json!({ "type": "get_state" })).await?;
-                        learned = response_data(&reply, "Reading the new worker's session file")?;
-                        learned.get("sessionFile").and_then(Value::as_str)
-                    }
-                };
-                if let Some(path) = path.filter(|path| !path.is_empty())
-                    && !self.bind_bot_spawn(id, caller, tab, path).await
-                {
-                    return Ok(OpenResult {
-                        error: Some("The worker's assignment changed during startup.".to_owned()),
-                        ..Default::default()
-                    });
-                }
-            }
-        }
         let mut notes: Vec<String> = Vec::new();
         // What sets the child up before its first message, each with what it does (for its error).
         let mut setup: Vec<(&str, Value)> = Vec::new();
@@ -1127,17 +1106,78 @@ impl AgentControl {
             .message
             .as_deref()
             .filter(|message| !message.is_empty());
+        // Kept (send-outbox.json) before any of it goes out: a quit between this tab and its first message (an update's
+        // restart, 19 Nov 2026) left a child "not started", untitled and without its brief. The sweep then hands the
+        // setup and the message to the child's next omp once (`redeliver_sends`, `Owed::prompt`), after the relaunch.
+        let mut child = self
+            .host
+            .state()
+            .tabs(&caller.tab_id)
+            .and_then(|tabs| tabs.into_iter().find(|tab| tab.tab_id == tab_id));
+        if bot_spawn.is_some() && child.as_ref().is_none_or(|tab| !tab.still_new_worker()) {
+            return Ok(OpenResult {
+                error: Some("The new worker's tab changed during startup.".to_owned()),
+                ..Default::default()
+            });
+        }
+        // A CLI such as Antigravity issues its pending conversation address
+        // when marked as a worker. Obtain it before parking the first prompt.
+        let mut marked = false;
+        if let Some(tab) = child.as_mut()
+            && tab.session_path.as_deref().is_none_or(str::is_empty)
+            && (tab.setup_pending || matches!(bot_spawn, Some((_, true))) || args.item.is_some())
+        {
+            if let Some((what, worker)) = setup.first()
+                && worker["type"] == "agent_control_worker"
+            {
+                send.setup(what, worker).await?;
+                marked = true;
+            }
+            let reply = send.send(json!({ "type": "get_state" })).await?;
+            tab.session_path = response_data(&reply, "Reading the new worker's session file")?
+                .get("sessionFile")
+                .and_then(Value::as_str)
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned);
+        }
+        // Bind the reservation, item and outbox to the same confirmed address.
+        if let Some((id, true)) = bot_spawn
+            && let Some(tab) = &child
+            && let Some(path) = tab.session_path.as_deref()
+            && !self.bind_bot_spawn(id, caller, tab, path).await
+        {
+            return Ok(OpenResult {
+                error: Some("The worker's assignment changed during startup.".to_owned()),
+                ..Default::default()
+            });
+        }
         // The first message as the child gets it: a goal's objective goes as stock's `set_goal`, which starts the
         // objective turn itself; anything else as a prompt carrying its dispatch.
+        let dispatch_number = match message {
+            Some(_) if args.mode.as_deref() != Some("goal") => {
+                let owed = child
+                    .as_ref()
+                    .and_then(|tab| {
+                        Some(
+                            self.send_outbox
+                                .as_ref()?
+                                .last_dispatch(tab.session_path.as_deref()?, tab.device.as_deref()),
+                        )
+                    })
+                    .unwrap_or_default();
+                Some(self.mailbox.next(tab_id, owed).map_err(Fail::Tool)?)
+            }
+            _ => None,
+        };
         let mut first = message.map(|message| {
-            if args.mode.as_deref() == Some("goal") {
+            let Some(number) = dispatch_number else {
                 let prompt = caller.wrap_message(message, &caller.title, None);
                 return (
                     None,
                     json!({ "type": "set_goal", "objective": message, "message": prompt }),
                 );
-            }
-            let dispatch = self.mailbox.dispatch(tab_id);
+            };
+            let dispatch = format!("d{number}");
             let command = json!({
                 "type": "prompt",
                 "message": caller.wrap_message(
@@ -1149,39 +1189,16 @@ impl AgentControl {
             });
             (Some(dispatch), command)
         });
-        // Kept (send-outbox.json) before any of it goes out: a quit between this tab and its first message (an update's
-        // restart, 19 Nov 2026) left a child "not started", untitled and without its brief. The sweep then hands the
-        // setup and the message to the child's next omp once (`redeliver_sends`, `Owed::prompt`), after the relaunch.
-        let child = self
-            .host
-            .state()
-            .tabs(&caller.tab_id)
-            .and_then(|tabs| tabs.into_iter().find(|tab| tab.tab_id == tab_id));
-        if bot_spawn.is_some() && child.as_ref().is_none_or(|tab| !tab.still_new_worker()) {
-            return Ok(OpenResult {
-                error: Some("The new worker's tab changed during startup.".to_owned()),
-                ..Default::default()
-            });
-        }
         let mut receipt = None;
         if let Some(id) = &args.item {
             if !bot_spawn.is_some_and(|(bot, _)| self.item_assigner(caller, bot)) {
                 return fail("The assigning bot chat changed.");
             }
-            let path = match child.as_ref().and_then(|tab| tab.session_path.clone()) {
-                Some(path) if !path.is_empty() => path,
-                _ => {
-                    let reply = send.send(json!({ "type": "get_state" })).await?;
-                    response_data(&reply, "Reading the managed worker's session")?
-                        .get("sessionFile")
-                        .and_then(Value::as_str)
-                        .filter(|path| !path.is_empty())
-                        .ok_or_else(|| {
-                            Fail::Tool("The managed worker has no saved address.".into())
-                        })?
-                        .to_owned()
-                }
-            };
+            let path = child
+                .as_ref()
+                .and_then(|tab| tab.session_path.clone())
+                .filter(|path| !path.is_empty())
+                .ok_or_else(|| Fail::Tool("The managed worker has no saved address.".into()))?;
             let mut store = self.items();
             let mut work = store
                 .get(id)
@@ -1215,7 +1232,7 @@ impl AgentControl {
                         .map_or_else(|| format!("open-goal:{tab_id}"), dispatch_mark);
                     let mut entry = OutboxSend::new(
                         mark,
-                        dispatch.as_deref().and_then(|d| d[1..].parse::<i64>().ok()),
+                        dispatch_number,
                         path,
                         child.device.clone(),
                         caller
@@ -1234,16 +1251,16 @@ impl AgentControl {
             }
             _ => None,
         };
+        let mut setup_pending = false;
         let steps = async {
             if let Some((outbox, entry)) = &kept {
-                outbox.keep(entry.clone());
+                outbox.try_keep(entry.clone()).map_err(Fail::Tool)?;
             }
-            for (what, command) in &setup {
-                let answer = send.send(command.clone()).await?;
-                let result = response_data(&answer, what)?;
-                if command["managed"] == true && result["itemFence"] != 1 {
-                    return fail("The worker bridge does not support item fencing.");
-                }
+            if let Some(number) = dispatch_number {
+                self.mailbox.issue(tab_id, number as u64);
+            }
+            for (what, command) in setup.iter().skip(usize::from(marked)) {
+                send.setup(what, command).await?;
             }
             self.host
                 .before_first_prompt(&OpenedChild {
@@ -1264,9 +1281,40 @@ impl AgentControl {
                         .to_owned(),
                 );
             }
+            // Inspect readiness inside the receiver's lane. Either setup
+            // already finished and we send here, or its completion takes the
+            // lane next and drains the saved messages in dispatch order.
+            setup_pending = self
+                .host
+                .state()
+                .tabs
+                .iter()
+                .any(|tab| tab.tab_id == tab_id && tab.setup_pending);
             let Some((dispatch, command)) = &first else {
                 return Ok(());
             };
+            if setup_pending {
+                if kept.is_none() {
+                    // A backend with no address until the first turn cannot
+                    // join the outbox yet. The pool still gates that turn.
+                    let control = self.clone();
+                    let caller = caller.tab_id.clone();
+                    let tab = tab_id.to_owned();
+                    let command = command.clone();
+                    tokio::spawn(async move {
+                        let result = control.open_commands(&tab, &caller).send(command).await;
+                        if let Err(error) =
+                            result.and_then(|r| response_data(&r, "Starting the worker"))
+                        {
+                            control
+                                .host
+                                .trouble(&caller, None, &format!("open-{tab}"), &error.message())
+                                .await;
+                        }
+                    });
+                }
+                return Ok(());
+            }
             // The omp it is handed to: that one holds it from now on, so the sweep never hands it there again.
             let instance = match (&kept, dispatch) {
                 (Some((_, entry)), Some(_)) => self
@@ -1322,10 +1370,29 @@ impl AgentControl {
             notes,
             worktree: worktree.as_ref().map(|worktree| worktree.branch.clone()),
             started: args.message.is_some(),
+            setup_pending,
             where_: None,
             held: receipt,
             queued: None,
         })
+    }
+
+    /// As with an inline checkout, a failed setup is reported and the worker
+    /// still gets the assignment. Only its opener receives the hook log tail.
+    pub async fn worker_setup_failed(&self, tab: &str, message: &str) {
+        let state = self.host.state();
+        if let Some(opener) = state.parent_of(tab) {
+            self.host
+                .trouble(
+                    opener,
+                    None,
+                    &format!("worker-setup-{tab}"),
+                    &format!(
+                        "Worktree setup failed for {tab}. The worker can still run. {message}"
+                    ),
+                )
+                .await;
+        }
     }
 
     /// How far a new worktree already starts behind where its branch lands (a `base` older than the parent's HEAD),
@@ -1383,7 +1450,9 @@ impl AgentControl {
                     } else {
                         format!(" ({})", result.notes.join(", "))
                     },
-                    if result.started {
+                    if result.started && result.setup_pending {
+                        "Worktree setup is running. Your message is queued for its first turn.".to_owned()
+                    } else if result.started {
                         "It is working on your message.".to_owned()
                     } else {
                         format!(
@@ -1579,6 +1648,15 @@ impl AgentControl {
 }
 
 impl OpenCommand<'_> {
+    async fn setup(&mut self, what: &str, command: &Value) -> R<()> {
+        let answer = self.send(command.clone()).await?;
+        let result = response_data(&answer, what)?;
+        if command["managed"] == true && result["itemFence"] != 1 {
+            return fail("The worker bridge does not support item fencing.");
+        }
+        Ok(())
+    }
+
     /// Why the child can answer nothing any more, or None while it lives.
     fn ended(&self) -> Option<String> {
         use crate::agentctl::service::types::TabStatus;
