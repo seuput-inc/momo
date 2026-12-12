@@ -287,8 +287,6 @@ function hostServices(local: SidecarPool, workDir: string): LocalHostServices {
 		sessionIndex,
 		renameStoredSession: async () => {},
 		defaultWorkspace: () => workDir,
-		macPermissions: { status: async () => null, request: async () => null },
-		launchProfiles: { launchProfile: () => ({}), updateLaunchProfile: () => ({}) },
 		machine: { abortBenchmark: async () => true, abortModelSetup: async () => true } as unknown as MachineServices,
 		localTabs: {
 			sessionOwner: () => null,

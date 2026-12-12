@@ -1,10 +1,10 @@
 /**
- * The host side (B) of remote devices, as main holds it: the device links the core's host took in, and every
- * request and event on them, served through `HostServices`. No Electron imports. The listener on this computer's
+ * The host side (B) of remote devices, as main holds it: the device links the core's host took in, and the
+ * requests and events it forwards to `HostServices`. No Electron imports. The listener on this computer's
  * tailnet addresses, its rebind, the handshake, who may connect (`gate`) and which device a node holds (`bind`) are
  * the core's devices instance's (`crates/remote/src/remote/devices/`); main answers the device's hello (`open`), which
- * makes the link one of this host's connections. The core answers a device's order exchange, `peer.name` and
- * `host.rename` on the link itself (`devices/routes.rs`); they never reach main.
+ * subscribes the connection to pushes even when the core answers the device's requests itself
+ * (machine services, order exchange and naming in `devices/routes.rs`).
  */
 import { randomUUID } from "node:crypto";
 import { ipcErrorCode } from "../../shared/ipc-error-codes";
@@ -30,6 +30,8 @@ export interface HostHello {
 export type HostMachineInfo = Pick<HostHello, "platform" | "ompVersion" | "home" | "sep">;
 
 export interface HostServices {
+	/** Subscribe to pushes even if the core answers the first requests itself. */
+	connected?(conn: HostConnection): void;
 	/** `signal` aborts when the device gives up on the request or the link ends: a read may stop, a write never. */
 	call(
 		peer: PeerInfo,
@@ -266,6 +268,7 @@ export class RemoteHost {
 			this.#disconnected(conn);
 		});
 		link.listen(message => this.#onMessage(conn, message));
+		this.#opts.services.connected?.(conn);
 		return { hello: answer };
 	}
 

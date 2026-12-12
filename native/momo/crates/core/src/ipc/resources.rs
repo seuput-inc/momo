@@ -56,7 +56,7 @@ async fn local_read(ctx: IpcContext, view: &Value) -> Value {
     }
 }
 
-pub(super) fn read(ctx: IpcContext, args: Vec<Value>) -> Handled {
+pub(crate) fn read(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         if let Some(view) = args.first()
             && (view == "workspaces"
