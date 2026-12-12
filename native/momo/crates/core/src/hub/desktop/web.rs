@@ -419,7 +419,10 @@ pub(super) fn peer_request(
             name if name.starts_with("tab.")
                 || matches!(
                     name,
-                    "tabs.kept" | "terminal.request" | "host.signIn.callback"
+                    "tabs.kept"
+                        | "terminal.request"
+                        | "host.signIn.callback"
+                        | crate::fs::workspace::READ_IMAGE
                 ) =>
             {
                 return crate::pool::peer::request(events, id, peer, method, params, wire).await;

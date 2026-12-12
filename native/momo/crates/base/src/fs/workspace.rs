@@ -77,6 +77,48 @@ pub enum Read {
     Binary,
 }
 
+fn image_url(params: read::ImageParams) -> Result<Value, Fault> {
+    let reply = read::read_image(&params)?;
+    let mut result: Value = serde_json::from_str(reply.result.get()).map_err(Fault::internal)?;
+    result["ok"] = true.into();
+    result["dataUrl"] = match reply.bin {
+        Some(bytes) => {
+            let mime = result["mime"].as_str().unwrap_or_default();
+            let body = base64::engine::general_purpose::STANDARD.encode(bytes);
+            format!("data:{mime};base64,{body}").into()
+        }
+        None => Value::Null, // The peer already has the matching bytes.
+    };
+    Ok(result)
+}
+
+/// The host supplies the attached tab's folder. Never use the requesting computer's cwd.
+pub async fn peer_image(root: Option<String>, request: Value) -> Value {
+    crate::server::on_pool(
+        move || {
+            let raw = request["path"].as_str().unwrap_or_default();
+            if raw.encode_utf16().count() > 4096
+                || raw.contains('\0')
+                || raw.starts_with(['/', '\\']) && raw[1..].starts_with(['/', '\\'])
+                || !super::mime::viewer(&[], raw).starts_with("image/")
+            {
+                return Err(Fault::new("invalid_path", "Invalid image path"));
+            }
+            let path = read_path(root.as_deref(), &request["path"])?;
+            image_url(read::ImageParams {
+                path,
+                known: request.get("known").cloned(),
+                // 16 MB of base64 plus the JSON envelope fits a 16 MiB link frame.
+                cap: Some(12_000_000),
+            })
+        },
+        "Reading a paired image panicked",
+    )
+    .await
+    .and_then(|r| r)
+    .unwrap_or_else(|fault| Read::Image.failure(fault))
+}
+
 /// Absolute shell paths keep their spelling (including symlink/..); the OS decides existence.
 pub fn existing_path(
     root: Option<&str>,
@@ -106,6 +148,8 @@ pub(super) fn existing_path_reply(input: OpenTarget) -> Result<Reply, Fault> {
     )
 }
 
+pub const READ_IMAGE: &str = "fs.readImage";
+
 impl Read {
     pub fn method(self) -> &'static str {
         match self {
@@ -113,7 +157,7 @@ impl Read {
             Self::Text => "fs.read",
             Self::Stat => "fs.stat",
             Self::Binary => "host.fs.readBinary",
-            Self::Image => "fs.readImage",
+            Self::Image => READ_IMAGE,
         }
     }
 
@@ -172,10 +216,14 @@ impl Read {
                 path: target()?,
                 max_bytes: max_bytes(),
             })?,
-            Self::Image => read::read_image(&read::ImageParams {
-                path: target()?,
-                known: None,
-            })?,
+            Self::Image => {
+                return image_url(read::ImageParams {
+                    path: target()?,
+                    known: None,
+                    cap: None,
+                })
+                .map(|image| (image, None));
+            }
             Self::Binary => read::read_binary(&read::BinaryParams {
                 path: target()?,
                 max_bytes: max_bytes(),
@@ -187,12 +235,6 @@ impl Read {
             serde_json::from_str(reply.result.get()).map_err(Fault::internal)?;
         result["ok"] = true.into();
         match self {
-            Self::Image => {
-                let mime = result["mime"].as_str().unwrap_or_default();
-                let body =
-                    base64::engine::general_purpose::STANDARD.encode(reply.bin.unwrap_or_default());
-                result["dataUrl"] = format!("data:{mime};base64,{body}").into();
-            }
             Self::Stat => {
                 result.as_object_mut().unwrap().remove("file");
             }
@@ -301,6 +343,32 @@ pub async fn resolve_media(root: Option<String>, target: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn paired_images_check_paths_and_the_link_limit_before_reading_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Some(dir.path().to_string_lossy().into_owned());
+        for path in ["//other/shot.png", "shot.txt", "../outside.png"] {
+            let reply = peer_image(root.clone(), json!({"path":path})).await;
+            assert_eq!(reply["ok"], false);
+            assert!(reply["dataUrl"].is_null());
+            assert_eq!(
+                reply["code"],
+                if path.starts_with("..") {
+                    "path_escapes_workspace"
+                } else {
+                    "invalid_path"
+                }
+            );
+        }
+        let file = dir.path().join("large.jpg");
+        std::fs::File::create(&file)
+            .unwrap()
+            .set_len(12_000_001)
+            .unwrap();
+        let reply = peer_image(root, json!({"path":file})).await;
+        assert_eq!(reply["code"], "image_too_large");
+    }
 
     #[test]
     fn a_tab_without_a_folder_cannot_resolve_a_relative_read_or_shell_path() {

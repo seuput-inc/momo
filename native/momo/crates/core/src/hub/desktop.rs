@@ -398,6 +398,35 @@ mod peer_tests {
     use crate::pool::peer;
     use crate::remote::devices::routes::Loopback;
 
+    async fn check_paired_images(wire: &mut Loopback, root: &Path) {
+        let folder = root.join("Application Support");
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("preview.png");
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\n").unwrap();
+        let mut request =
+            json!({"rtab":"r1","cwd":"/ignored","path":"Application Support/preview.png"});
+        let first = wire.request("fs.readImage", request.clone()).await;
+        let image = &first["result"];
+        assert_eq!(
+            image["dataUrl"], "data:image/png;base64,iVBORw0KGgo=",
+            "{first}"
+        );
+        request["path"] = json!(file);
+        request["known"] = json!({"size":image["size"],"mtimeMs":image["mtimeMs"]});
+        let cached = wire.request("fs.readImage", request.clone()).await;
+        assert_eq!(cached["result"]["unchanged"], true, "{cached}");
+        assert!(cached["result"]["dataUrl"].is_null());
+
+        std::fs::write(&file, b"not an image").unwrap();
+        let bad = wire.request("fs.readImage", request.clone()).await;
+        assert_eq!(bad["result"]["code"], "unsupported_image", "{bad}");
+        request["rtab"] = json!("not-open");
+        assert_eq!(
+            wire.request("fs.readImage", request).await["error"]["code"],
+            "unknown_tab"
+        );
+    }
+
     #[tokio::test]
     async fn paired_tab_binds_one_local_lane_replays_status_and_cannot_drive_another_tab() {
         let _lock = crate::ipc::TEST_LOCK.lock().await;
@@ -425,6 +454,8 @@ mod peer_tests {
             wire.event("tab.event").await["arg"]["sessionFile"],
             "/test/held.jsonl"
         );
+        // A viewer may read reply images before starting a command on this lane.
+        check_paired_images(&mut wire, dir.path()).await;
         let start = wire.request("tab.start", json!({"rtab":"r1"})).await;
         assert_eq!(start["ok"], true, "{start}");
         let state = wire

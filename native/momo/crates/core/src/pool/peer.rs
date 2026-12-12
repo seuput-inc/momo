@@ -887,6 +887,10 @@ async fn serve(
         .ok_or_else(missing)?;
     let lane = || lane.as_ref().ok_or_else(missing);
     match method.as_str() {
+        crate::fs::workspace::READ_IMAGE => {
+            drop(guard);
+            return Ok(crate::fs::workspace::peer_image(cwd, params).await);
+        }
         "tab.start" => {
             ctx.ensure_started(&tab).await?;
             if let Some(failure) = ctx.with(|p| p.entry(&tab)?.failure.clone()) {

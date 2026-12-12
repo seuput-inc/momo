@@ -219,6 +219,7 @@ pub fn host_router(devices: u64, link: u64) -> Router {
         let desktop = [
             super::host_view::MOBILE_WEB_LINK_METHOD,
             "fs.listDirs",
+            momo_base::fs::workspace::READ_IMAGE,
             "workspace.default",
             "host.bots.command",
             "host.bots.home",

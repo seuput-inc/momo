@@ -21,7 +21,7 @@ Object.assign(globalThis as Record<string, unknown>, {
 });
 
 const readImage = vi.fn(
-	async (path: string): Promise<IpcFsReadImageResult> =>
+	async (path: string, _tabId?: string): Promise<IpcFsReadImageResult> =>
 		path.includes("gone")
 			? { ok: false, dataUrl: null, mime: null, size: 0, error: "missing" }
 			: { ok: true, dataUrl: `data:image/png;base64,${btoa(path)}`, mime: "image/png", size: 8 },
@@ -38,16 +38,25 @@ const { createRoot } = await import("react-dom/client");
 const { I18nProvider } = await import("./i18n");
 const { MarkdownRenderer, preloadMarkdownPipeline } = await import("./markdown");
 
+const { TabRuntimeProvider } = await import("./tab-runtime-provider");
+const { deleteSessionRuntime } = await import("../stores/session-runtime-context");
+const { useTabsStore } = await import("../stores/tabs");
+
 let container: InstanceType<typeof HTMLElement>;
 let root: Root;
 
 beforeAll(() => preloadMarkdownPipeline());
 
-async function render(content: string): Promise<void> {
+async function render(content: string, tabId?: string): Promise<void> {
 	container = document.createElement("div");
 	document.body.appendChild(container);
 	root = createRoot(container as unknown as globalThis.Element);
-	await act(async () => root.render(<I18nProvider>{<MarkdownRenderer content={content} />}</I18nProvider>));
+	const body = <MarkdownRenderer content={content} />;
+	await act(async () =>
+		root.render(
+			<I18nProvider>{tabId ? <TabRuntimeProvider tabId={tabId}>{body}</TabRuntimeProvider> : body}</I18nProvider>,
+		),
+	);
 	for (let i = 0; i < 4; i++) await act(async () => await Promise.resolve());
 }
 
@@ -63,6 +72,42 @@ afterEach(async () => {
 	container?.remove();
 	document.body.innerHTML = "";
 	readImage.mockClear();
+	deleteSessionRuntime("remote-tab");
+	useTabsStore.setState({ tabs: [], activeTabId: null });
+});
+
+it("reads decoded reply pictures through the paired pane even when a local tab has focus", async () => {
+	const tabId = "remote-tab";
+	const deviceId = "host-b";
+	useTabsStore.setState({
+		activeTabId: "local",
+		tabs: [
+			{ id: "local", cwd: "/local", status: "ready", kind: "agent", unreadDone: false },
+			{ id: tabId, device: deviceId, cwd: "/work", status: "ready", kind: "agent", unreadDone: false },
+		],
+	});
+	await render(
+		[
+			"Preview ![preview](file:///Users/sample/Library/Application%20Support/preview.png)",
+			"",
+			"![drive](file:///C:/My%20Images/test.jpg)",
+			"![absolute](/shots/after.webp)",
+			"![relative](./shots/chart.svg)",
+			"![missing](gone.gif)",
+		].join("\n"),
+		tabId,
+	);
+	const paths = [
+		"/Users/sample/Library/Application Support/preview.png",
+		"C:/My Images/test.jpg",
+		"/shots/after.webp",
+		"./shots/chart.svg",
+	];
+	expect(readImage.mock.calls).toEqual([...paths, "gone.gif"].map(path => [path, tabId]));
+	expect([...container.querySelectorAll("img")].map(img => img.getAttribute("src"))).toEqual(
+		paths.map(path => `data:image/png;base64,${btoa(path)}`),
+	);
+	expect(container.querySelector(".omp-md-image-chip")?.textContent).toContain("missing");
 });
 
 describe("figure rows in a reply", () => {
