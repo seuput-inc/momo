@@ -202,3 +202,35 @@ it("makes a search field the combobox of the list it drives, naming the list and
 	expect(filter?.getAttribute("role")).toBeNull();
 	expect(filter?.getAttribute("type")).toBe("search");
 });
+
+it("keeps Clear disabled with its search field", async () => {
+	let value = "42";
+	await render(
+		<I18nProvider>
+			<SearchField
+				disabled
+				label="Filter"
+				value={value}
+				onValueChange={next => {
+					value = next;
+				}}
+			/>
+		</I18nProvider>,
+	);
+	const clear = document.querySelector("button")!;
+	expect(clear.disabled).toBe(true);
+	await act(async () => clear.click());
+	expect(value).toBe("42");
+});
+
+it("replaces only the search icon while the query is busy", async () => {
+	await render(
+		<I18nProvider>
+			<SearchField aria-busy label="Filter" value="42" onValueChange={() => {}} />
+		</I18nProvider>,
+	);
+	expect(document.querySelector("[role=status]")).not.toBeNull();
+	expect(document.querySelector(".lucide-search")).toBeNull();
+	expect(document.querySelector("input")?.value).toBe("42");
+	expect(document.querySelector("button")?.disabled).toBe(false);
+});

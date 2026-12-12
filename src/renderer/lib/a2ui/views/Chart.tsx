@@ -39,8 +39,22 @@ export function ChartView({ props }: ViewProps) {
 		const datasets = series.map((s, index) => {
 			const color = colors[index % colors.length] ?? "";
 			return kind === "doughnut"
-				? { label: s.label, data: s.values, backgroundColor: s.values.map((_, i) => colors[i % colors.length]) }
-				: { label: s.label, data: s.values, backgroundColor: withAlpha(color, 0.75), borderColor: color };
+				? {
+						label: s.label,
+						data: s.values,
+						borderWidth: 0,
+						spacing: 2,
+						backgroundColor: s.values.map((_, i) => colors[i % colors.length]),
+					}
+				: {
+						label: s.label,
+						data: s.values,
+						backgroundColor: kind === "bar" ? color : withAlpha(color, 0.75),
+						borderColor: color,
+						...(kind === "bar"
+							? { borderRadius: 4, maxBarThickness: 36 }
+							: { borderWidth: 2, pointRadius: 3, pointHitRadius: 8 }),
+					};
 		});
 		const legend = { ...base.plugins.legend, display: kind === "doughnut" || series.length > 1 };
 		return {
@@ -48,13 +62,17 @@ export function ChartView({ props }: ViewProps) {
 			options:
 				kind === "doughnut"
 					? { ...base, scales: {}, plugins: { ...base.plugins, legend } }
-					: { ...base, plugins: { ...base.plugins, legend } },
+					: {
+							...base,
+							scales: { ...base.scales, x: { ...base.scales.x, grid: { display: false } } },
+							plugins: { ...base.plugins, legend },
+						},
 		};
-	}, [seriesKey, labels.join("\n"), kind, themeKey]);
+	}, [seriesKey, JSON.stringify(labels), kind, themeKey]);
 	const description = readText(props.description);
 	return (
 		<figure className="m-0 min-w-0" data-a2ui-chart={kind}>
-			<div aria-label={description} className="relative h-56 w-full" role="img">
+			<div aria-label={description} className="relative h-[clamp(10rem,24dvh,14rem)] w-full" role="img">
 				{kind === "line" ? (
 					<Line data={data} options={options} />
 				) : kind === "doughnut" ? (

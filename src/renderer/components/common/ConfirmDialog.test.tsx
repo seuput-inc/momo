@@ -51,6 +51,7 @@ afterEach(async () => {
 	root = undefined;
 	document.body.innerHTML = "";
 	activeElement = null;
+	delete document.documentElement.dataset.input;
 	vi.restoreAllMocks();
 });
 
@@ -149,7 +150,8 @@ describe("ConfirmDialog", () => {
 		expect(confirm).not.toHaveBeenCalled();
 	});
 
-	it("moves focus into the dialog, onto the safe cancel action", async () => {
+	it.each(["mouse", "touch"])("focuses Cancel and fills only Delete on %s", async input => {
+		document.documentElement.dataset.input = input;
 		vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement) {
 			activeElement = this;
 		});
@@ -166,6 +168,9 @@ describe("ConfirmDialog", () => {
 		);
 		expect(dialog()?.contains(activeElement)).toBe(true);
 		expect(activeElement).toBe(buttonNamed("Keep"));
+		expect(buttonNamed("Remove").classList.contains("bg-(--sc-danger)")).toBe(true);
+		expect(buttonNamed("Keep").classList.contains("bg-transparent")).toBe(true);
+		expect(dialog()?.classList.contains("bg-(--sc-surface-modal)")).toBe(true);
 	});
 
 	it("blocks confirming while busy but still lets the user cancel", async () => {

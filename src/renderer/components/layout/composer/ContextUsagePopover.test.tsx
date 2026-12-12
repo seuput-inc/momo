@@ -251,7 +251,11 @@ describe("ContextUsagePopover", () => {
 		expect(dialog?.querySelector("[data-context-remaining]")?.textContent).toBe(
 			translate("contextUsage.left", { tokens: "838.1k" }),
 		);
-		expect(dialog?.textContent).toContain("System context~1.5k");
+		expect(dialog?.querySelector("[data-context-meter] [data-context-arc]")?.getAttribute("data-context-arc")).toBe(
+			"16",
+		);
+		expect(dialog?.querySelectorAll("[data-context-category]")).toHaveLength(4);
+		expect(dialog?.textContent).toContain("System context~1.5k<1%");
 		expect(dialog?.textContent).toContain("Instruction files~900");
 		expect(dialog?.textContent).toContain("Tools~6.4k");
 		expect(dialog?.textContent).toContain(`${translate("contextUsage.category.messages")}~153.1k`);

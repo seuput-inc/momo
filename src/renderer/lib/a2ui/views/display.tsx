@@ -3,10 +3,10 @@
  * reply's own styles (docs/design/a2ui.md §2 table). They show; none of them writes to the data model.
  */
 
-import { Info, Lightbulb, type LucideIcon, OctagonAlert, TriangleAlert } from "lucide-react";
+import { ArrowDown, ArrowUp, Info, Lightbulb, type LucideIcon, OctagonAlert, TriangleAlert } from "lucide-react";
 import { CodeBlock } from "../../../components/chat/CodeBlock";
-import { Badge, type BadgeVariant, ProgressBar } from "../../../components/common";
-import { cx } from "../../format";
+import { Badge, type BadgeVariant, Card, ProgressBar } from "../../../components/common";
+import { cx, uiLocale } from "../../format";
 import { useT } from "../../i18n";
 import { MarkdownRenderer } from "../../markdown";
 import { PREVIEW_SCROLL_CODE } from "../../preview";
@@ -39,17 +39,9 @@ const TONE_COLOR: Record<Tone, string> = {
 	danger: "var(--sc-danger)",
 };
 
-const DELTA_TEXT: Record<Tone, string> = {
-	neutral: "text-(--sc-text-muted)",
-	accent: "text-(--sc-accent)",
-	success: "text-(--sc-success)",
-	warning: "text-(--sc-warning)",
-	danger: "text-(--sc-danger)",
-};
-
 export function BadgeView({ props }: ViewProps) {
 	return (
-		<Badge className="w-fit" truncate variant={BADGE_VARIANT[tone(props.tone, "neutral")]}>
+		<Badge className="w-fit tabular-nums" truncate variant={BADGE_VARIANT[tone(props.tone, "neutral")]}>
 			{readText(props.label)}
 		</Badge>
 	);
@@ -57,48 +49,69 @@ export function BadgeView({ props }: ViewProps) {
 
 export function ProgressView({ props }: ViewProps) {
 	const raw = read(props.value);
-	const max = typeof props.max === "number" && props.max > 0 ? props.max : 100;
-	const value = typeof raw === "number" && Number.isFinite(raw) ? Math.min(1, Math.max(0, raw / max)) : 0;
-	const label = readText(props.label) || undefined;
+	const max = typeof props.max === "number" && Number.isFinite(props.max) && props.max > 0 ? props.max : 100;
+	const amount = typeof raw === "number" && Number.isFinite(raw) ? Math.min(max, Math.max(0, raw)) : 0;
+	const value = amount / max;
+	const label = readText(props.label);
+	const percent = `${Math.round(value * 100)}%`;
+	const count =
+		props.max === undefined ? "" : `${amount.toLocaleString(uiLocale())} / ${max.toLocaleString(uiLocale())}`;
 	return (
-		<ProgressBar
-			className="min-w-0"
-			color={TONE_COLOR[tone(props.tone, "accent")]}
-			height={6}
-			label={label}
-			labelCase="keep"
-			tone="progress"
-			value={value}
-		/>
+		<div className="min-w-0 space-y-1.5 tabular-nums" data-a2ui-progress>
+			<div className="flex flex-wrap items-baseline gap-x-2 text-sc-sm">
+				{label && <span className="min-w-0 flex-1 wrap-anywhere text-(--sc-text-secondary)">{label}</span>}
+				{count && <span className="wrap-anywhere text-(--sc-text-muted)">{count}</span>}
+				<strong className="min-w-[5ch] text-right font-semibold">{percent}</strong>
+			</div>
+			<ProgressBar
+				ariaLabel={label || percent}
+				ariaValueText={count ? `${count} · ${percent}` : percent}
+				color={TONE_COLOR[tone(props.tone, "accent")]}
+				tone="progress"
+				value={value}
+				valueText=""
+			/>
+		</div>
 	);
 }
 
 export function StatView({ props }: ViewProps) {
+	const value = readText(props.value);
+	// The catalog supplies a formatted string. Keep the exact text and only separate a trailing unit.
+	const parts = /^([+−-]?[0-9][0-9., ]*)([%‰°a-zA-Z가-힣/]+)$/u.exec(value);
 	const delta = readText(props.delta);
+	const Direction = /^\+\s*\d/.test(delta) ? ArrowUp : /^[-−]\s*\d/.test(delta) ? ArrowDown : null;
 	const caption = readText(props.caption);
 	return (
-		<div
-			className="flex min-w-[8rem] flex-1 flex-col gap-1 self-stretch rounded-(--sc-radius-md) border border-(--sc-line) px-3 py-2.5"
+		<Card
+			className="flex min-w-[min(8rem,100%)] flex-1 flex-col gap-1 self-stretch tabular-nums"
 			data-a2ui-stat
+			padding="sm"
+			surface="2"
 		>
 			<span className="truncate text-sc-xs text-(--sc-text-muted)">{readText(props.label)}</span>
-			<span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-				<span className="min-w-0 text-sc-xl font-semibold break-words tabular-nums text-(--sc-text)">
-					{readText(props.value)}
+			<span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+				<span className="min-w-0 text-sc-xl font-semibold wrap-anywhere text-(--sc-text)">
+					{parts ? (
+						<>
+							{parts[1]}
+							<span className="ms-0.5 text-sc-sm font-medium text-(--sc-text-secondary)">{parts[2]}</span>
+						</>
+					) : (
+						value
+					)}
 				</span>
 				{delta && (
-					<span
-						className={cx(
-							"shrink-0 text-sc-xs font-medium tabular-nums",
-							DELTA_TEXT[tone(props.tone, "neutral")],
-						)}
-					>
-						{delta}
-					</span>
+					<Badge className="max-w-full" variant={BADGE_VARIANT[tone(props.tone, "neutral")]} data-a2ui-delta>
+						{Direction && <Direction aria-hidden />}
+						<span className="truncate" title={delta}>
+							{delta}
+						</span>
+					</Badge>
 				)}
 			</span>
 			{caption && <span className="truncate text-sc-xs text-(--sc-text-muted)">{caption}</span>}
-		</div>
+		</Card>
 	);
 }
 
@@ -139,16 +152,16 @@ export function TableView({ props }: ViewProps) {
 	const rows = (Array.isArray(rawRows) ? rawRows : [])
 		.slice(0, TABLE_MAX_ROWS)
 		.map(row => (typeof row === "object" && row !== null ? (row as Record<string, unknown>) : {}));
-	const cell = props.compact === true ? "px-2 py-1" : "px-3 py-1.5";
+	const cell = props.compact === true ? "px-2 py-1" : "px-3 py-2";
 	return (
-		<div className="min-w-0 overflow-x-auto" data-a2ui-table>
-			<table className="w-full border-collapse text-sc-sm">
+		<Card className="min-w-0 overflow-x-auto" padding="none" data-a2ui-table>
+			<table className="w-full border-collapse text-sc-sm tabular-nums">
 				<thead>
 					<tr>
 						{columns.map(column => (
 							<th
 								className={cx(
-									"border-b border-(--sc-line-strong) font-semibold whitespace-nowrap text-(--sc-text-secondary)",
+									"border-b border-(--sc-line) font-semibold whitespace-nowrap text-(--sc-text-secondary)",
 									cell,
 									ALIGN_TEXT[column.align],
 								)}
@@ -165,18 +178,19 @@ export function TableView({ props }: ViewProps) {
 						<tr className="border-b border-(--sc-line) last:border-b-0" key={index}>
 							{columns.map(column => {
 								const text = cellText(row[column.key]);
+								const status =
+									text.length > 0 && text.length <= 24 && /^(status|state|상태)$/i.test(column.key);
 								return (
 									<td
 										className={cx(
-											"align-top text-(--sc-text)",
+											"align-middle text-(--sc-text)",
 											cell,
 											cellWidth(text),
 											ALIGN_TEXT[column.align],
-											column.align === "end" && "tabular-nums",
 										)}
 										key={column.key}
 									>
-										{text}
+										{status ? <Badge size={props.compact === true ? "xs" : "sm"}>{text}</Badge> : text}
 									</td>
 								);
 							})}
@@ -184,7 +198,7 @@ export function TableView({ props }: ViewProps) {
 					))}
 				</tbody>
 			</table>
-		</div>
+		</Card>
 	);
 }
 
@@ -207,10 +221,10 @@ type CalloutTone = "info" | "tip" | "warning" | "danger";
 
 /** Each kind's colour, glyph and the reply alert's name (markdown.alert.*), which names a note without a title. */
 const CALLOUT: Record<CalloutTone, { color: string; Icon: LucideIcon; alert: string }> = {
-	info: { color: "var(--sc-info)", Icon: Info, alert: "note" },
-	tip: { color: "var(--sc-success)", Icon: Lightbulb, alert: "tip" },
-	warning: { color: "var(--sc-warning)", Icon: TriangleAlert, alert: "warning" },
-	danger: { color: "var(--sc-danger)", Icon: OctagonAlert, alert: "caution" },
+	info: { color: "info", Icon: Info, alert: "note" },
+	tip: { color: "success", Icon: Lightbulb, alert: "tip" },
+	warning: { color: "warning", Icon: TriangleAlert, alert: "warning" },
+	danger: { color: "danger", Icon: OctagonAlert, alert: "caution" },
 };
 
 /** The reply's alert (`> [!TIP]`): the kind's colour on the rule and the heading only; the body reads as prose. */
@@ -220,24 +234,19 @@ export function CalloutView({ props }: ViewProps) {
 		props.tone === "tip" || props.tone === "warning" || props.tone === "danger" ? props.tone : "info";
 	const { color, Icon, alert } = CALLOUT[kind];
 	const title = readText(props.title);
-	const icon = <Icon aria-hidden className="mt-[0.2em] size-(--sc-icon-sm) shrink-0" style={{ color }} />;
+	const ink = `var(--sc-${color}-on-soft)`;
 	return (
 		<div
 			aria-label={title || t(`markdown.alert.${alert}`)}
-			className="flex min-w-0 flex-col gap-1 border-l-2 py-0.5 pl-3"
+			className="flex min-w-0 items-start gap-2 rounded-(--sc-radius-md) border-l-2 px-3 py-2"
 			data-a2ui-callout={kind}
 			role="note"
-			style={{ borderColor: color }}
+			style={{ borderColor: `var(--sc-${color})`, backgroundColor: `var(--sc-${color}-soft)`, color: ink }}
 		>
-			{title ? (
-				<p className="m-0 flex items-start gap-1.5 font-semibold" style={{ color }}>
-					{icon}
-					{title}
-				</p>
-			) : null}
-			<div className="flex min-w-0 items-start gap-1.5">
-				{title ? null : icon}
-				<div className="min-w-0 flex-1 text-(--sc-text) [&_.markdown-body>:first-child]:mt-0! [&_.markdown-body>:last-child]:mb-0!">
+			<Icon aria-hidden className="mt-0.5 size-(--sc-icon-md) shrink-0" />
+			<div className="min-w-0 flex-1 space-y-0.5 wrap-anywhere">
+				{title && <p className="m-0 text-sc-md font-semibold">{title}</p>}
+				<div className="text-(--sc-text) [&_.markdown-body>:first-child]:mt-0! [&_.markdown-body>:last-child]:mb-0!">
 					<MarkdownRenderer content={readText(props.body)} />
 				</div>
 			</div>

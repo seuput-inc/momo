@@ -31,7 +31,8 @@ const NEVER_FIRST = "[data-dialog-close], [data-dialog-nofocus]";
  */
 function firstFocus(panel: HTMLElement): HTMLElement {
 	const marked = panel.querySelector<HTMLElement>("[data-dialog-autofocus]");
-	if (marked) return marked;
+	if (document.documentElement.dataset.input === "touch" && marked?.dataset.dialogAutofocus !== "always") return panel;
+	if (marked && !marked.hasAttribute("disabled")) return marked;
 	const field = [...panel.querySelectorAll<HTMLElement>(FIELD)].find(element => !element.closest(NEVER_FIRST));
 	if (field) return field;
 	const body = panel.querySelector<HTMLElement>("[data-dialog-body]") ?? panel;
@@ -72,9 +73,9 @@ export function useModalLayer(open: boolean, panelRef: RefObject<HTMLElement | n
 		// Preserve a caller-autofocused control inside the new dialog, but never
 		// leave focus on its trigger or on a dialog now covered by this one.
 		if (!(active instanceof HTMLElement && panel?.contains(active))) {
-			// A touch screen has no one at a keyboard: focus the panel itself, so the first control does not wear a
+			// Unless explicitly marked, touch opens on the panel itself, so the first control does not wear a
 			// focus ring over a layer nobody tabbed into. Tab still enters at the first control.
-			if (panel) (document.documentElement.dataset.input === "touch" ? panel : firstFocus(panel)).focus();
+			if (panel) firstFocus(panel).focus();
 		}
 
 		const onKeyDown = (event: KeyboardEvent) => {
