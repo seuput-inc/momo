@@ -45,7 +45,6 @@ pub use items::waits_for;
 
 use serde_json::json;
 
-use super::AgentControl;
 use super::fail::{R, fail};
 use super::host::Deadline;
 use super::js::{cut, len16, number, one_line};
@@ -55,6 +54,7 @@ use super::text::{
 };
 use super::types::{AgentMessage, ControlTab, MergePrediction, StoredSession, Target, WorktreeRef};
 use super::util::join;
+use super::{AgentControl, SettleOwed};
 use crate::git::branches::{bound_diff, merge_problem};
 
 /// Newest transcript messages a compare reads from an open session for the checks it ran.
@@ -587,6 +587,23 @@ impl AgentControl {
             ));
         };
         if target.busy || waits(target) {
+            // The opener may end its turn to wait for it: the child's turn ending wakes it (#447).
+            if self.host.state().parent_of(&target.tab_id) == Some(caller.tab_id.as_str()) {
+                let dispatch = self.mailbox.current(&target.tab_id);
+                let mut mem = self.mem();
+                let owed = mem
+                    .settle_owed
+                    .entry(target.tab_id.clone())
+                    .or_insert_with(|| SettleOwed {
+                        opener: caller.tab_id.clone(),
+                        dispatch: dispatch.clone(),
+                        opener_run: caller.last_run.as_ref().and_then(|run| run.id),
+                        refused: false,
+                    });
+                owed.opener = caller.tab_id.clone();
+                owed.dispatch = dispatch;
+                owed.refused = true;
+            }
             return fail(format!(
                 "{} is still working or waiting; collect its result first.",
                 label(target)
@@ -641,6 +658,7 @@ impl AgentControl {
         {
             let mut mem = self.mem();
             mem.conflicts.remove(&target.tab_id);
+            mem.settle_owed.remove(&target.tab_id);
             let turn = target
                 .close_turn
                 .clone()
