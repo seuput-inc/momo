@@ -991,6 +991,22 @@ The page still uses the same commands. The core selects a window's tab and proje
 
 The window work in #473 includes focus, opening and closing windows, view and lease lifetimes and the desktop bindings above. The remaining shared list, hosted mutation, transfer and live command services must move together with their other callers before Node can be removed. `session-index-ipc.test.ts` exercises a profile transfer, scoped list and search, and link changes over the real core connection.
 
+### Stage 2 B3-65 · Peer files, computer pairing and Mobile web (#471)
+
+The core no longer registers `fs.ipcPort` or `web.mobileIpcPort`. Main sends the desktop's file locale and formatter environment overrides once at startup and again on a new connection. Formatter processes still take their login environment from the core at launch.
+
+| Former request | Native owner |
+| --- | --- |
+| `notebook` | `core/src/ipc/fs/notebook.rs` identifies the window and tab. `base/src/notebook/page.rs` validates operations, resolves the notebook and owns the pending start. Closing the page or releasing the exact tab stops its kernels, including a launch in flight. |
+| `remoteRead`, `saveRemote` | `core/src/ipc/fs/peer` reads through the authenticated host client, shares conditional image reads and decodes binary replies. It streams bounded parts into a temporary sibling before replacing a desktop destination or returns a bounded binary body for a phone. Only an unsupported host method triggers the older read. |
+| `uploadRemote` | Page attachments and Agent Control's `fs.uploadPeer` share two slots and the ordered multipart sender. The pool supplies the destination folder. Closing a window cancels its waiting files and stops its active transfers between parts. |
+| `formatEnv`, `prepareSearch` | `fs.configure` supplies the process overrides. Rust validates search fields and builds the literal or whole-word pattern. The existing Bun stock worker checks JavaScript syntax before loading pi-natives, returning `invalid_regex` through the page handler. A paired host still validates with V8. Uncommon syntax diagnostics can differ between the two engines. |
+| Mobile web state, commands and the Tailscale strip | `base/src/tailscale/service.rs` binds the desktop profile, reads and writes native preferences, locates and runs the CLI, restores the switch and serializes timed steps with polling. The shell receives `mobile-web:state` directly. Main keeps a synchronous mirror for the host URL and login. |
+
+Computer and phone admission both read the live profile and block book. Missing settings, an unrelated profile and a different owner connection fail closed. Rust owns whois, the shared approval queue and the web listener's address on reconnect. The phone layout hub saves changes under the preference lock and selects paired devices. Main applies the existing tab and tombstone checks before authorizing orphan cleanup. Cleanup rechecks both stores and requires a complete pairing book.
+
+**Remaining desktop boundaries.** `remote.ask` still opens the hosted service and asks which sessions are held on reconnect. `web.ask` delivers schedule webhooks. `mobileWeb.ask` still starts, stops and configures the web host, obtains its serve secret, calls machine setup and opens system settings or a URL. Injected test services can supply policy, preferences, clocks and CLI stubs. Main still owns the incoming hosted tab operations, window restoration and setup events. The production file and mobile page handlers do not call a Node port.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.

@@ -579,7 +579,7 @@ pub async fn workspace_format(
     root: Option<String>,
     request: Value,
     store: PathBuf,
-    env: impl Future<Output = Result<BTreeMap<String, String>, Fault>>,
+    env: BTreeMap<String, String>,
 ) -> Value {
     let answer = workspace_format_result(root, request, store, env).await;
     answer.unwrap_or_else(|fault| {
@@ -597,7 +597,7 @@ async fn workspace_format_result(
     root: Option<String>,
     mut request: Value,
     store: PathBuf,
-    env: impl Future<Output = Result<BTreeMap<String, String>, Fault>>,
+    env: BTreeMap<String, String>,
 ) -> Result<Value, Fault> {
     use serde_json::json;
     let invalid = || Fault::invalid_params("Invalid format request");
@@ -663,7 +663,7 @@ async fn workspace_format_result(
                 store,
                 resolved,
                 digest: digest.into(),
-                env: crate::run::over_spawn_env(&env.await?).await,
+                env: crate::run::over_spawn_env(&env).await,
                 max_bytes: super::workspace::WRITE_MAX,
             };
             let Value::String(content) = request["content"].take() else {

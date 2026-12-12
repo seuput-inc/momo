@@ -63,6 +63,9 @@ pub fn kinds() -> &'static [Kind] {
 pub fn install() {
     set_kinds(kinds);
     crate::lower_hooks::install();
+    crate::web::layouts::install(|file, change| {
+        crate::prefs::update(file, "webTabLayouts", change)
+    });
 }
 
 /// Serves one connection of main's ([`momo_base::hub::serve_conn`]) with this crate's kinds installed.

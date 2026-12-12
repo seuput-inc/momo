@@ -4,13 +4,9 @@
  * tick's reading of `tailscale status` and `serve status`, enable, disable, install, sign-in, publish, confirm and
  * unpublish, the block retry, Funnel stopping the server); this file is its typed client.
  *
- * What stays here is what only main can do or must do synchronously. The core asks main (`mobileWeb.ask`) for the
- * prefs, the located CLI, the web server, the browser, the OS's settings and Tailscale's install, and main answers
- * from `deps` (`mobileWeb.answer`). Main keeps the chain: steps (enable, disable, start-app, login, retry, a poll
- * tick) run one at a time in a `SerialChain` with its bound, a stopped step is cancelled in the core (its questions
- * dropped, no call started, nothing written), and the poll's sleep is main's timer, armed with the delay the core
- * answered. The page's state is the core's with what main reads synchronously added: the setup item (`install`) and
- * the two prefs `allowedUsers` and `confirmNewDevices`.
+ * The desktop binds its profile on start and after a core exit. Rust owns the page commands, preferences,
+ * CLI and timer. Main mirrors state for its synchronous clients and supplies the live web host, machine setup
+ * and shell operations. Injected services can drive steps using their own clock, CLI and preferences.
  */
 
 import { isIP } from "node:net";
@@ -75,6 +71,8 @@ export interface MobileWebSetupPort {
 }
 
 export interface MobileWebServiceDeps {
+	/** Desktop profile. Without it an injected service supplies the CLI and poll clock. */
+	desktopPrefs?: string;
 	platform: "darwin" | "win32" | "other";
 	prefs: MobileWebPrefsPort;
 	server: MobileWebServerPort;
@@ -82,9 +80,9 @@ export interface MobileWebServiceDeps {
 	serveSecret: () => string;
 	setup: MobileWebSetupPort;
 	/** The Tailscale CLI of this machine (reads `mobileWeb.tailscaleBin` itself), or null. */
-	locate: () => Promise<LocatedTailscale | null>;
+	locate?: () => Promise<LocatedTailscale | null>;
 	/** Start the Tailscale app (macOS `open -a Tailscale`, Windows `tailscale-ipn.exe`). */
-	startApp: (located: LocatedTailscale) => Promise<AppStart>;
+	startApp?: (located: LocatedTailscale) => Promise<AppStart>;
 	openExternal: (url: string) => Promise<void>;
 	openSystemSettings: () => Promise<void>;
 	onState: (state: MobileWebState) => void;
@@ -278,14 +276,20 @@ export class MobileWebService {
 
 	/** At launch: pick the switch up where the last run left it. */
 	async start(): Promise<void> {
-		const started = await this.#call<Snapshot & { started: boolean }>("mobileWeb.start", {});
+		const desktopPrefs = this.#deps.desktopPrefs;
+		const started = await this.#call<Snapshot & { started: boolean }>(
+			"mobileWeb.start",
+			desktopPrefs ? { desktopPrefs, env: mainEnv() } : {},
+		);
 		this.took(started);
-		if (started.started) await this.refresh();
+		if (started.started && !desktopPrefs) await this.refresh();
 	}
 
 	/** Setup's state changed (machine setup pushes it); only the `tailscale` item matters. */
 	onSetupState(state: SetupState): void {
 		this.#setupItem = state.items.find(item => item.id === "tailscale") ?? null;
+		if (this.#deps.desktopPrefs && this.#used && !this.#disposed)
+			void this.#call("mobileWeb.setup", {}).catch(() => undefined);
 		this.#deliver();
 	}
 
@@ -424,9 +428,9 @@ export class MobileWebService {
 				deps.prefs.delete(ask.key as string);
 				return null;
 			case "locate":
-				return deps.locate().then(located => (located ? { located, env: mainEnv(located.env) } : null));
+				return deps.locate?.().then(located => (located ? { located, env: mainEnv(located.env) } : null));
 			case "startApp":
-				return deps.startApp(ask.located as LocatedTailscale);
+				return deps.startApp?.(ask.located as LocatedTailscale);
 			case "openExternal":
 				return deps.openExternal(ask.url as string);
 			case "openSystemSettings":

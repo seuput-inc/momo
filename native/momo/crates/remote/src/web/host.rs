@@ -28,6 +28,10 @@ fn running() -> MutexGuard<'static, HashMap<u64, Running>> {
     RUNNING.relock()
 }
 
+pub(super) fn listening(host: u64) -> bool {
+    running().contains_key(&host)
+}
+
 /// The built renderer main named at the start, and the builds kept beside it.
 struct Built {
     root: Option<PathBuf>,
@@ -48,6 +52,9 @@ impl Assets for Built {
 #[serde(rename_all = "camelCase")]
 struct StartParams {
     host: u64,
+    address: Option<Policy>,
+    #[serde(default)]
+    native_access: bool,
     user_data: PathBuf,
     port: u16,
     static_root: Option<PathBuf>,
@@ -82,7 +89,11 @@ async fn start(call: Call) -> Result<Reply, Fault> {
     let stores = super::store::stores(&user_data);
     let blobs = super::blobs::open(&user_data);
     blobs.attach_events(call.events.clone());
-    let relay = Relay::new(call.events.clone(), params.host);
+    let relay = Relay::new(
+        call.events.clone(),
+        params.host,
+        params.native_access.then(|| user_data.clone()),
+    );
     let router = router::open(
         params.host,
         call.events.clone(),
@@ -96,15 +107,15 @@ async fn start(call: Call) -> Result<Reply, Fault> {
         archive: archive::open(&user_data),
     });
     let edge = Edge::new(Deps {
-        // Main's policy is read for every request (`Desktop::policy`); this one only stands in until it answers.
-        policy: Policy {
+        // A restart carries the last publication. Until published, no request can supply a valid prefix.
+        policy: params.address.unwrap_or_else(|| Policy {
             host: SERVER_HOST.to_owned(),
             public_port: 0,
             secure: false,
             serve_prefix: None,
             pending_prefix: None,
             allowed_users: Vec::new(),
-        },
+        }),
         devices: stores.devices.clone(),
         blocks: stores.blocks.clone(),
         whois: relay.clone(),
@@ -173,13 +184,13 @@ fn stop(call: Call) -> Answer {
         Ok(params) => params,
         Err(error) => return at_once(Err(error)),
     };
-    // Drain on receipt, before a later desktop answer or computer visit can be read.
+    // Mark stopped and drain on receipt, before a later desktop answer or computer visit can be read.
+    let started = running().remove(&params.host);
     super::pairing::decline_all(params.host);
-    Box::pin(stop_listener(params.host))
+    Box::pin(stop_listener(params.host, started))
 }
 
-async fn stop_listener(host: u64) -> Result<Reply, Fault> {
-    let started = running().remove(&host);
+async fn stop_listener(host: u64, started: Option<Running>) -> Result<Reply, Fault> {
     if let Some(started) = started {
         started.stop().await;
     }
@@ -191,7 +202,19 @@ async fn stop_listener(host: u64) -> Result<Reply, Fault> {
 }
 
 pub fn register(registry: &mut Registry) {
+    #[derive(Deserialize)]
+    struct Publication {
+        host: u64,
+        address: Policy,
+    }
     registry.add("web.start", |call| Box::pin(start(call)));
+    registry.add_push("web.configure", |call| {
+        if let Ok(p) = serde_json::from_str::<Publication>(call.params.get())
+            && let Some(listener) = running().get(&p.host)
+        {
+            listener.publish(p.address);
+        }
+    });
     registry.add("web.stop", stop);
     super::pairing::register(registry);
     super::save::register(registry);

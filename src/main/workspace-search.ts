@@ -1,5 +1,5 @@
 /**
- * Files panel content search for the local IPC handler and remote host. Invalid input is refused
+ * Files panel search for requests received by the paired host. Invalid input is refused
  * before asking stock to start. Regex syntax and the error shown to the user are V8's, not Bun's.
  * The core sets grep's options on the existing stock request; pi-natives does the search.
  */
@@ -36,8 +36,8 @@ const fail = (error: string, code?: IpcErrorCode): IpcFsSearchResult & { ok: fal
 	...(code ? { code } : {}),
 });
 
-/** The V8-checked grep parameters shared by desktop IPC and the paired-host service. */
-export function prepareSearch(request: unknown) {
+/** The paired host refuses invalid requests before asking stock. */
+function prepareSearch(request: unknown) {
 	const parsed = SearchRequestSchema.safeParse(request);
 	if (!parsed.success) return fail("Invalid search", "invalid_path");
 	const pattern = searchPattern(parsed.data);
@@ -63,7 +63,10 @@ export async function searchWorkspace(
 	const prepared = prepareSearch(request);
 	if (!prepared.ok) return prepared;
 	try {
-		const result = (await helper("search.text", { root, ...prepared.params })) as HelperResult;
+		const result = (await helper("search.text", { root, ...prepared.params })) as
+			| HelperResult
+			| { invalidRegex: string };
+		if ("invalidRegex" in result) return fail(result.invalidRegex, "invalid_regex");
 		return { ok: true, matches: result.matches, files: result.files, limited: result.limited };
 	} catch (err) {
 		return fail(err instanceof Error ? err.message : String(err));

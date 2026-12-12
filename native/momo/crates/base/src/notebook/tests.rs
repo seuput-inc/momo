@@ -186,6 +186,7 @@ async fn a_kernel_runs_a_cell_for_its_owner_only_and_stops_with_its_tab() {
     std::fs::create_dir_all(&bin).unwrap();
     fake_python(&bin);
     let started = start(StartParams {
+        pending: None,
         owner: "w1:tab".into(),
         root: root.to_string_lossy().into_owned(),
         path: root.join("a.ipynb").to_string_lossy().into_owned(),
@@ -242,6 +243,7 @@ async fn a_kernel_runs_a_cell_for_its_owner_only_and_stops_with_its_tab() {
 fn no_python_is_said_before_anything_starts() {
     let root = temp("none");
     let error = start(StartParams {
+        pending: None,
         owner: "w1:tab".into(),
         root: root.to_string_lossy().into_owned(),
         path: root.join("a.ipynb").to_string_lossy().into_owned(),
@@ -324,6 +326,7 @@ async fn a_stopped_bridge_that_ignores_its_closed_stdin_is_killed_after_the_grac
     let pid_file = root.join("pid");
     deaf_python(&bin, &pid_file);
     let started = start(StartParams {
+        pending: None,
         owner: "w9:deaf".into(),
         root: root.to_string_lossy().into_owned(),
         path: root.join("a.ipynb").to_string_lossy().into_owned(),
@@ -371,6 +374,7 @@ async fn a_bridge_that_reads_its_closed_stdin_leaves_at_once_and_its_poll_says_i
     std::fs::create_dir_all(&bin).unwrap();
     fake_python(&bin);
     let started = start(StartParams {
+        pending: None,
         owner: "w7:eof".into(),
         root: root.to_string_lossy().into_owned(),
         path: root.join("a.ipynb").to_string_lossy().into_owned(),
@@ -514,6 +518,7 @@ async fn real_pids(
 fn real_start(owner: &str, root: &Path, variable: &str) -> String {
     let bin = std::env::var(variable).unwrap_or_else(|_| panic!("{variable}"));
     let started = start(StartParams {
+        pending: None,
         owner: owner.into(),
         root: root.to_string_lossy().into_owned(),
         path: root.join("a.ipynb").to_string_lossy().into_owned(),
