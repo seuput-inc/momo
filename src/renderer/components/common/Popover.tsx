@@ -70,6 +70,8 @@ export interface PopoverProps {
 	/** The trigger; the popover lines up with its edge and returns focus to it. */
 	anchorRef: RefObject<HTMLElement | null>;
 	placement?: PopoverPlacement;
+	/** A short list inside a phone sheet floats above the field when the whole list fits. */
+	phoneDropdown?: boolean;
 	/** Accessible name of the panel. */
 	ariaLabel: string;
 	className?: string;
@@ -81,6 +83,7 @@ export function Popover({
 	onClose,
 	anchorRef,
 	placement = "bottom-start",
+	phoneDropdown = false,
 	ariaLabel,
 	className,
 	children,
@@ -89,22 +92,29 @@ export function Popover({
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
 	const [position, setPosition] = useState<{ left: number; top: number; room: number; origin: string } | null>(null);
-	const sheet = useShellMode() === "phone";
+	const phone = useShellMode() === "phone";
+	const [fallback, setFallback] = useState(false);
+	const dropdown = phone && phoneDropdown && !fallback;
+	const sheet = phone && !dropdown;
 	// The panel stays mounted for its exit (a sheet's is longer than a popover's); the effects below follow `open`,
 	// so the layer, focus and listeners are gone the moment it closes while the panel finishes leaving.
 	const { mounted, closing } = useOverlayPresence(open, sheet ? "med" : "instant");
 	const touch = useShellInput() === "touch";
 	// The system back gesture dismisses it on any touch screen, as it does a touch ContextMenu: on a tablet (where it
 	// stays a popover) back otherwise left the page, or closed the installed app.
-	useModalLayer(open && sheet, panelRef, onClose);
-	useBackLayer(open && !sheet && touch, onClose);
+	useModalLayer(open && phone, panelRef, onClose);
+	useBackLayer(open && !phone && touch, onClose);
 
 	useLayoutEffect(() => {
+		if (!open) {
+			if (!mounted) setFallback(false);
+			return;
+		}
 		if (sheet) {
 			setPosition(null);
 			return;
 		}
-		if (!open) return;
+		const viewport = window.visualViewport;
 		const place = () => {
 			const anchor = anchorRef.current?.getBoundingClientRect();
 			const panel = panelRef.current;
@@ -112,6 +122,26 @@ export function Popover({
 			// The layout box, not the bounding box: the pop-in animation starts
 			// scaled down, and a scaled measure lets the grown panel overrun the edge.
 			const { offsetWidth: width = 0, offsetHeight: height = 0 } = panel;
+			if (dropdown) {
+				const x = viewport?.offsetLeft ?? 0;
+				const y = viewport?.offsetTop ?? 0;
+				const right = x + (viewport?.width ?? window.innerWidth) - MARGIN;
+				const bottom = y + (viewport?.height ?? window.innerHeight) - MARGIN;
+				const top = anchor.top - GAP - height;
+				// Keep the fallback for this opening: its full-width layout is not a floating panel measurement.
+				if (
+					top < y + MARGIN ||
+					anchor.top - GAP > bottom ||
+					width > right - x - MARGIN ||
+					(panel.firstElementChild && panel.firstElementChild.scrollHeight > panel.firstElementChild.clientHeight)
+				) {
+					setFallback(true);
+					return;
+				}
+				const left = Math.max(x + MARGIN, Math.min(anchor.right - width, right - width));
+				setPosition({ left, top, room: anchor.top - GAP - y - MARGIN, origin: "bottom right" });
+				return;
+			}
 			let left = placement.endsWith("end") ? anchor.right - width : anchor.left;
 			let top = placement.startsWith("top") ? anchor.top - height - GAP : anchor.bottom + GAP;
 			// Flip vertically when the preferred side has no room.
@@ -125,15 +155,23 @@ export function Popover({
 		};
 		place();
 		window.addEventListener("resize", place);
+		if (dropdown) {
+			viewport?.addEventListener("resize", place);
+			viewport?.addEventListener("scroll", place);
+			document.addEventListener("scroll", place, true);
+		}
 		// Content that grows or shrinks while open (an expanding section) re-places
 		// the panel, so it never spills past the window edge or over its trigger.
 		const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
 		if (panelRef.current) observer?.observe(panelRef.current);
 		return () => {
 			window.removeEventListener("resize", place);
+			viewport?.removeEventListener("resize", place);
+			viewport?.removeEventListener("scroll", place);
+			document.removeEventListener("scroll", place, true);
 			observer?.disconnect();
 		};
-	}, [open, placement, anchorRef, sheet]);
+	}, [open, mounted, placement, anchorRef, sheet, dropdown]);
 
 	useEffect(() => {
 		if (!open) return;
@@ -151,7 +189,7 @@ export function Popover({
 	}, [open, anchorRef]);
 
 	useEffect(() => {
-		if (!open || sheet) return;
+		if (!open || phone) return;
 		const panel = panelRef.current;
 		const unregisterLayer = registerDialogLayer(panel);
 		(panel?.querySelector<HTMLElement>(POPOVER_FOCUSABLE) ?? panel)?.focus();
@@ -173,28 +211,52 @@ export function Popover({
 			unregisterLayer();
 			if (hadFocus || document.activeElement === document.body) anchorRef.current?.focus();
 		};
-	}, [open, anchorRef, sheet]);
+	}, [open, anchorRef, phone]);
 
 	if (!mounted) return null;
-	// On a phone the popover is a bottom sheet: a panel anchored to a thumb-sized trigger has no room beside it.
-	if (sheet) {
+	// Unpositioned first frame: transparent so keyboard focus can land inside.
+	const floatingStyle = position
+		? ({
+				left: position.left,
+				top: position.top,
+				"--sc-popover-room": `${position.room}px`,
+				"--sc-pop-origin": position.origin,
+			} as CSSProperties)
+		: { left: 0, top: 0, opacity: 0 };
+	// One phone layer even when the viewport shrinks and the dropdown needs the full sheet.
+	if (phone) {
 		return (
 			<OverlayPortal
-				className={cx("omp-action-sheet-overlay", closing ? "omp-fade-out" : "omp-fade-in")}
-				data-action-sheet=""
+				className={
+					sheet
+						? cx("omp-action-sheet-overlay", closing ? "omp-fade-out" : "omp-fade-in")
+						: "no-drag fixed inset-0 z-(--sc-z-popover)"
+				}
+				data-action-sheet={sheet ? "" : undefined}
 				inert={closing}
 				role="presentation"
 			>
 				<div
 					aria-label={ariaLabel}
 					aria-modal={!closing}
-					className={cx("omp-action-sheet outline-none", closing ? "omp-sheet-out" : "omp-sheet-in-bottom")}
+					className={cx(
+						"outline-none",
+						sheet
+							? cx("omp-action-sheet", closing ? "omp-sheet-out" : "omp-sheet-in-bottom")
+							: cx("fixed", closing ? "omp-pop-out" : "omp-pop-in"),
+					)}
+					data-phone-dropdown={dropdown ? "" : undefined}
+					style={dropdown ? floatingStyle : undefined}
 					ref={panelRef}
 					role={closing ? "presentation" : "dialog"}
 					tabIndex={-1}
 				>
-					<SheetHandle onClose={onClose} panelRef={panelRef} />
-					<PopoverSurface className={cx("omp-action-sheet-surface", className)}>{children}</PopoverSurface>
+					{sheet && <SheetHandle onClose={onClose} panelRef={panelRef} />}
+					<PopoverSurface
+						className={cx(sheet ? "omp-action-sheet-surface" : "[--sc-floating-mix:100%]", className)}
+					>
+						{children}
+					</PopoverSurface>
 				</div>
 			</OverlayPortal>
 		);
@@ -207,17 +269,7 @@ export function Popover({
 			inert={closing}
 			ref={panelRef}
 			role={closing ? "presentation" : "dialog"}
-			// Unpositioned first frame: transparent rather than hidden, so focus can land inside.
-			style={
-				position
-					? ({
-							left: position.left,
-							top: position.top,
-							"--sc-popover-room": `${position.room}px`,
-							"--sc-pop-origin": position.origin,
-						} as CSSProperties)
-					: { left: 0, top: 0, opacity: 0 }
-			}
+			style={floatingStyle}
 			tabIndex={-1}
 		>
 			<PopoverSurface className={className}>{children}</PopoverSurface>

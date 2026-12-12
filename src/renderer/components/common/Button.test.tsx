@@ -135,6 +135,7 @@ describe("Button", () => {
 		expect(button().disabled).toBe(true);
 		expect(button().textContent).toContain("Saving");
 		expect(button().querySelector("[role='status']")).not.toBeNull();
+		expect(button().getAttribute("aria-busy")).toBe("true");
 		await act(async () => button().click());
 		expect(click).not.toHaveBeenCalled();
 	});
@@ -164,6 +165,28 @@ describe("Button", () => {
 		);
 		expect(document.querySelector("[data-testid='lead']")).toBeNull();
 		expect(button().querySelector("[role='status']")).not.toBeNull();
+	});
+
+	it("keeps a trailing-only spinner after the label and reserves the same insets on text actions", async () => {
+		await mount(
+			<Button trailingIcon={<svg data-testid="trail" />} loading>
+				Next
+			</Button>,
+		);
+		expect(button().firstChild?.textContent).toBe("Next");
+		expect(button().lastElementChild?.getAttribute("role")).toBe("status");
+		expect(button().querySelector("[data-testid=trail]")).toBeNull();
+		for (const loading of [false, true]) {
+			await act(async () =>
+				root?.render(
+					<I18nProvider>
+						<Button loading={loading}>Save</Button>
+					</I18nProvider>,
+				),
+			);
+			expect(button().classList.contains("px-5")).toBe(true);
+			expect(button().querySelector("[role=status]")?.classList.contains("absolute") ?? false).toBe(loading);
+		}
 	});
 
 	it("forwards native props and the ref to the button", async () => {

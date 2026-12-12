@@ -34,7 +34,7 @@ const PAINT: Record<ButtonVariant, { rest: string; live: string }> = {
 	},
 	// Orca's outline button: the field's ground and a hairline lift, so it reads as a control on any surface.
 	secondary: {
-		rest: "border-(--sc-line) bg-(--sc-surface-input) text-(--sc-text) shadow-(--sc-shadow-sm)",
+		rest: "border-(--sc-line-control) bg-(--sc-surface-input) text-(--sc-text) shadow-(--sc-shadow-sm)",
 		live: "hover:border-(--sc-line-strong) hover:bg-[color-mix(in_srgb,var(--sc-text)_5%,var(--sc-surface-input))] active:bg-[color-mix(in_srgb,var(--sc-text)_9%,var(--sc-surface-input))]",
 	},
 	ghost: {
@@ -143,27 +143,42 @@ export function Button({
 }: ButtonProps) {
 	const inert = Boolean(disabled || loading);
 	const explained = Boolean(disabled && !loading && disabledReason);
+	// An async text-only action reserves equal insets so the label stays centred even while busy.
+	const textOnly = !icon && !trailingIcon;
+	const spinner = loading && (
+		<Spinner
+			inheritColor
+			size="sm"
+			spin
+			className={cx(
+				"inline-flex shrink-0 items-center justify-center",
+				textOnly ? "absolute start-1" : size === "lg" ? "size-(--sc-icon-md)" : "size-(--sc-icon-sm)",
+			)}
+		/>
+	);
 	const button = (
 		<button
 			type={type ?? "button"}
 			className={cx(
-				"omp-pressable inline-flex shrink-0 select-none items-center justify-center border font-medium [&>svg]:shrink-0",
+				"omp-pressable inline-flex shrink-0 select-none items-center justify-center border font-medium tabular-nums [&>svg]:shrink-0",
 				buttonPaint(variant, inert),
 				SIZE_CLASSES[size],
+				textOnly && loading !== undefined && "relative px-5",
 				wrap ? MIN_HEIGHT[size] : HEIGHT[size],
 				wrap ? "max-w-full min-w-0 py-0.5 whitespace-normal wrap-anywhere break-keep" : "whitespace-nowrap",
 				className,
 			)}
 			{...(explained ? withoutPress(rest) : rest)}
+			aria-busy={loading || rest["aria-busy"]}
 			aria-disabled={explained || undefined}
 			disabled={inert && !explained}
 			onClick={explained ? undefined : onClick}
 			// A press on a disabled button that explains itself does nothing, and a submit button submits nothing.
 			onClickCapture={explained ? event => event.preventDefault() : rest.onClickCapture}
 		>
-			{loading ? <Spinner inheritColor size="sm" spin /> : icon}
+			{loading && (icon || textOnly) ? spinner : icon}
 			{children}
-			{trailingIcon}
+			{loading && !icon && trailingIcon ? spinner : trailingIcon}
 		</button>
 	);
 	if (!explained) return button;

@@ -18,6 +18,7 @@ import {
 	Slider,
 	TextArea,
 } from "../../../components/common";
+import { cx } from "../../format";
 import { useT } from "../../i18n";
 import { NodeView } from "./NodeView";
 import {
@@ -246,7 +247,11 @@ export function ChoicePickerView({ props }: ViewProps) {
 					aria-invalid={error ? true : undefined}
 					aria-labelledby={label ? labelId : undefined}
 					data-a2ui-choices={props.displayStyle === "chips" ? "chips" : "rows"}
-					className={props.displayStyle === "chips" ? "flex flex-wrap gap-2" : "flex flex-col gap-1.5"}
+					className={
+						props.displayStyle === "chips"
+							? "flex flex-wrap gap-1.5 tabular-nums"
+							: "flex flex-col gap-1.5 tabular-nums"
+					}
 					role={single && props.displayStyle !== "chips" ? "radiogroup" : "group"}
 				>
 					{visible.map(option => {
@@ -265,7 +270,16 @@ export function ChoicePickerView({ props }: ViewProps) {
 						}
 						const Control = single ? Radio : Checkbox;
 						return (
-							<label data-check-label className="flex items-center gap-2 text-sc-md" key={option.value}>
+							<label
+								data-check-label
+								className={cx(
+									"flex min-h-(--sc-control-sm) items-center gap-2 rounded-(--sc-radius-sm) px-2 py-1 text-sc-md wrap-anywhere",
+									on && "bg-(--sc-accent-soft) text-(--sc-accent-on-soft)",
+									!disabled && "cursor-pointer",
+									!on && !disabled && "hover:bg-(--sc-hover)",
+								)}
+								key={option.value}
+							>
 								<Control
 									checked={on}
 									disabled={disabled}

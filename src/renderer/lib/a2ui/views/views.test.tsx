@@ -130,6 +130,28 @@ describe("A2UI views", () => {
 });
 
 describe("Momo's display components", () => {
+	it("keeps signed changes independent of tone and gives each callout its own contrast pair and glyph", async () => {
+		const tones = ["info", "tip", "warning", "danger"];
+		await mounted(
+			sessionOf([
+				{ id: "root", component: "Column", children: ["metric", ...tones] },
+				{ id: "metric", component: "Stat", label: "Latency", value: "3.8초", delta: "−0.4초", tone: "success" },
+				...tones.map(tone => ({ id: tone, component: "Callout", tone, body: "Message" })),
+			]),
+			false,
+			document => {
+				const delta = document.querySelector("[data-a2ui-delta]");
+				expect(delta?.querySelector(".lucide-arrow-down")).not.toBeNull();
+				expect(delta?.className).toContain("--sc-success-on-soft");
+				expect(document.querySelector("[data-a2ui-stat]")?.textContent).toBe("Latency3.8초−0.4초");
+				const notes = Array.from(document.querySelectorAll<HTMLElement>("[role=note]"));
+				expect(new Set(notes.map(note => note.querySelector("svg")?.innerHTML)).size).toBe(4);
+				expect(notes.map(note => note.style.color)).toEqual(
+					["info", "success", "warning", "danger"].map(color => `var(--sc-${color}-on-soft)`),
+				);
+			},
+		);
+	});
 	it("draws Badge, Progress, Stat, Table, Code and Callout on the kit, a bound table following its rows", async () => {
 		const session = sessionOf(
 			[
@@ -158,6 +180,10 @@ describe("Momo's display components", () => {
 			const bar = document.querySelector('[role="progressbar"]');
 			expect(bar?.getAttribute("aria-valuenow")).toBe("0.25");
 			expect(bar?.getAttribute("aria-label")).toBe("Tests");
+			expect(bar?.getAttribute("aria-valuetext")).toBe("2 / 8 · 25%");
+			const progress = document.querySelector("[data-a2ui-progress]");
+			expect(progress?.querySelector("strong")?.textContent).toBe("25%");
+			expect(progress?.textContent).toContain("2 / 8");
 			expect(document.querySelector("[data-a2ui-stat]")?.textContent).toBe("Builds1,204+12%");
 			const cells = () =>
 				[...document.querySelectorAll("[data-a2ui-table] tr")].map(row =>

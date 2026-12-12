@@ -103,7 +103,7 @@ export const DialogSurface = forwardRef<HTMLDivElement, DialogSurfaceProps>(func
 	return (
 		<div
 			className={cx(
-				"flex flex-col overflow-hidden rounded-(--sc-radius-xl) border border-(--sc-line) bg-(--sc-surface-popover) text-(--sc-text) shadow-(--sc-shadow-lg)",
+				"flex flex-col overflow-hidden rounded-(--sc-radius-xl) border border-(--sc-line) bg-(--sc-surface-modal) text-(--sc-text) shadow-(--sc-shadow-lg)",
 				className,
 			)}
 			ref={ref}

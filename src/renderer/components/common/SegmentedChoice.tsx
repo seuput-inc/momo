@@ -90,7 +90,7 @@ export function SegmentedChoice<V extends string>({
 		<div
 			{...aria}
 			className={cx(
-				"items-center gap-0.5 rounded-(--sc-radius-md) bg-(--sc-selected) p-0.5",
+				"items-center gap-0.5 rounded-(--sc-radius-md) bg-(--sc-selected) p-0.5 tabular-nums",
 				fit === "content" ? "inline-flex" : "flex min-w-0",
 				className,
 			)}
@@ -110,7 +110,7 @@ export function SegmentedChoice<V extends string>({
 							"omp-pressable flex h-(--sc-hit-min) items-center justify-center gap-1 rounded-(--sc-radius-sm) text-sc-sm font-medium whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50",
 							SEGMENT[fit],
 							checked
-								? "bg-(--sc-surface-popover) text-(--sc-text) shadow-(--sc-shadow-sm)"
+								? "bg-(--sc-accent-soft) text-(--sc-accent-on-soft) ring-1 ring-inset ring-(--sc-accent)"
 								: "text-(--sc-text-muted) hover:text-(--sc-text)",
 						)}
 						disabled={disabled || option.disabled}
