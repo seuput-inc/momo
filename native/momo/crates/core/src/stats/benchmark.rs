@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use serde_json::{Map, Value, json};
 use tokio::process::Command;
 
-use super::runners::LaunchFacts;
+use super::runners;
 use crate::fs::order::js_trim;
 use crate::server::{Fault, Scope};
 
@@ -263,7 +263,6 @@ pub(super) fn run_for(
     caller: String,
     options: Value,
     cwd: impl Future<Output = Result<Option<String>, Fault>> + Send,
-    launch: impl Future<Output = Result<Result<LaunchFacts, String>, Fault>> + Send,
     stop: Scope,
 ) -> impl Future<Output = Result<(Value, bool), Fault>> + Send {
     use std::collections::hash_map::Entry;
@@ -293,14 +292,18 @@ pub(super) fn run_for(
                 true,
             ));
         };
-        let facts = tokio::select! {
+        let prepare = async {
+            let launch = runners::launch().await?;
+            let env = crate::run::omp_run_env(&launch.bin, &launch.env).await;
+            Ok::<_, Fault>((launch.bin, env))
+        };
+        let (bin, env) = tokio::select! {
             biased;
             _ = reservation.stop.on_cancel() => return Ok((failure("Benchmark cancelled"), true)),
-            outcome = launch => outcome?,
-        };
-        let facts = match facts {
-            Ok(facts) => facts,
-            Err(error) => return Ok((failure(error), true)),
+            outcome = prepare => match outcome {
+                Ok(ready) => ready,
+                Err(error) => return Ok((failure(error.message), true)),
+            },
         };
         {
             let mut callers = CALLERS.relock();
@@ -312,15 +315,7 @@ pub(super) fn run_for(
                 .expect("holds the reservation")
                 .started = true;
         }
-        Ok(run(
-            &facts.bin,
-            &cwd,
-            &options,
-            &facts.env,
-            deadline(),
-            &reservation.stop,
-        )
-        .await)
+        Ok(run(&bin, &cwd, &options, &env, deadline(), &reservation.stop).await)
     }
 }
 

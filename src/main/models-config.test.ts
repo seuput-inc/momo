@@ -1,17 +1,15 @@
 // models.yml through the core and the installed stock omp. The core's own cases (a stand-in stock: the file racing a
 // save, symlinks and modes, a missing roster, a misread edit) are in `native/momo/crates/core/src/models/file`.
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { CLAUDE_API_URL } from "../../resources/gui-bridge/claude-key-models";
 import type { CustomProviderInput } from "../shared/ipc-types";
-import { CorePort } from "./core/ports";
 import { core } from "./core/process";
 import {
-	claudeOffers,
 	deleteModelsProvider,
 	extendClaudeKeyModels,
 	listModelsProviders,
@@ -23,7 +21,7 @@ import {
 } from "./models-config";
 import { ompPackageRoot, systemOmp } from "./omp-runtime";
 import { CustomProviderInputSchema } from "./remote/app-protocol";
-import { stockHelperHost, stopStockHelper } from "./stock-helper";
+import { configureStockHelper, stockHelperHost, stopStockHelper } from "./stock-helper";
 import { stockFixtureEnv } from "./test-bridge-probe";
 
 const stock = await systemOmp();
@@ -42,19 +40,15 @@ describe.skipIf(!available)("models.yml through installed stock", () => {
 	let dir: string;
 	let file: string;
 	let original: string | undefined;
-	let port: CorePort;
-	beforeEach(async () => {
+	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "omp-models-stock-"));
 		file = join(dir, "models.yml");
 		original = process.env.PI_CODING_AGENT_DIR;
 		process.env.PI_CODING_AGENT_DIR = dir;
-		port = new CorePort({ claudeOffers });
-		await core().call("models.ipcPort", { port: port.id });
 	});
-	afterEach(() => {
-		port.close();
-		vi.unstubAllGlobals();
-		stopStockHelper();
+	afterEach(async () => {
+		await stopStockHelper();
+		configureStockHelper(resolve("resources/gui-bridge"));
 		if (original === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = original;
 		rmSync(dir, { recursive: true, force: true });
@@ -113,7 +107,19 @@ describe.skipIf(!available)("models.yml through installed stock", () => {
 		const { createServer } = await import("node:http");
 		const { createHash } = await import("node:crypto");
 		let receivedAt = 0;
-		const server = createServer((req, res) => {
+		const pending = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const server = createServer(async (req, res) => {
+			if (req.headers["x-api-key"] === "invalid-dummy") {
+				res.end(JSON.stringify({ data: [], has_more: false }));
+				return;
+			}
+			if (req.headers["x-api-key"] === "slow-dummy") {
+				pending.resolve();
+				await release.promise;
+				res.end(JSON.stringify({ data: [{ id: "late" }], has_more: false }));
+				return;
+			}
 			if (
 				req.method !== "GET" ||
 				req.url?.split("?")[0] !== "/v1/models" ||
@@ -130,45 +136,51 @@ describe.skipIf(!available)("models.yml through installed stock", () => {
 				}),
 			);
 		});
-		const send = globalThis.fetch;
 		try {
 			const listening = Promise.withResolvers<void>();
 			server.once("error", listening.reject).listen(0, "127.0.0.1", listening.resolve);
 			await listening.promise;
 			const address = server.address();
 			if (!address || typeof address === "string") throw new Error("Missing fixture port");
-			vi.stubGlobal("fetch", (url: URL, init: RequestInit) => {
-				if (url.origin !== CLAUDE_API_URL) throw new Error("network disabled");
-				return send(`http://127.0.0.1:${address.port}${url.pathname}${url.search}`, init);
-			});
+			// Install the fake transport in the actual stock worker. The live bridge and
+			// registration now share the same read-only probe there.
+			mkdirSync(join(dir, "stock-helper"));
+			writeFileSync(
+				join(dir, "stock-helper", "host.ts"),
+				`
+                const send = globalThis.fetch;
+                globalThis.fetch = Object.assign((url, init) => {
+                    if (url.origin !== ${JSON.stringify(CLAUDE_API_URL)} || init.redirect !== "error") throw Error("network disabled");
+                    return send("http://127.0.0.1:${address.port}" + url.pathname + url.search, { ...init, proxy: null });
+                }, {preconnect() {}});
+                await import(${JSON.stringify(resolve("resources/gui-bridge/stock-helper/host.ts"))});
+            `,
+			);
+			configureStockHelper(dir);
 			await upsertModelsProvider(input);
-		} finally {
-			server.close();
-			server.closeAllConnections();
-		}
-		const savedAt = Date.now();
-		const fingerprint = createHash("sha256").update(input.apiKey!).digest("hex");
-		const receipts = join(process.cwd(), "resources/gui-bridge/claude-key-receipts.ts");
-		const receiptProbe = `
+			const savedAt = Date.now();
+			const fingerprint = createHash("sha256").update(input.apiKey!).digest("hex");
+			const receipts = join(process.cwd(), "resources/gui-bridge/claude-key-receipts.ts");
+			const receiptProbe = `
 			import { keyReceipt } from ${JSON.stringify(receipts)};
 			const { generation, confirmedAt, models } = keyReceipt(${JSON.stringify(dir)}, ${JSON.stringify(input.id)}, ${JSON.stringify(fingerprint)});
 			console.log(JSON.stringify({ generation, confirmedAt, models }));
 		`;
-		const readReceipt = () =>
-			JSON.parse(
-				execFileSync("bun", ["-e", receiptProbe], { cwd: dir, encoding: "utf8", env: stockFixtureEnv(dir) }),
-			);
-		const receipt = readReceipt();
-		expect(receivedAt).toBeGreaterThan(0);
-		expect(receipt.confirmedAt).toBeGreaterThanOrEqual(receivedAt);
-		expect(receipt.confirmedAt).toBeLessThanOrEqual(savedAt);
-		expect([...receipt.models].sort()).toEqual([...known, unknown.id].sort());
-		const [provider] = await listModelsProviders();
-		expect(provider.models.map(model => model.id)).toEqual([...known, unknown.id]);
-		const rows = saved().providers[input.id].models;
-		expect(rows.at(-1)).toEqual(unknown);
-		const root = stock.ok && ompPackageRoot(stock.runtime.bin);
-		const probe = `
+			const readReceipt = () =>
+				JSON.parse(
+					execFileSync("bun", ["-e", receiptProbe], { cwd: dir, encoding: "utf8", env: stockFixtureEnv(dir) }),
+				);
+			const receipt = readReceipt();
+			expect(receivedAt).toBeGreaterThan(0);
+			expect(receipt.confirmedAt).toBeGreaterThanOrEqual(receivedAt);
+			expect(receipt.confirmedAt).toBeLessThanOrEqual(savedAt);
+			expect([...receipt.models].sort()).toEqual([...known, unknown.id].sort());
+			const [provider] = await listModelsProviders();
+			expect(provider.models.map(model => model.id)).toEqual([...known, unknown.id]);
+			const rows = saved().providers[input.id].models;
+			expect(rows.at(-1)).toEqual(unknown);
+			const root = stock.ok && ompPackageRoot(stock.runtime.bin);
+			const probe = `
 			globalThis.fetch = Object.assign(() => { throw Error("network disabled"); }, { preconnect() {} });
 			const load = name => import(Bun.resolveSync("@oh-my-pi/" + name, ${JSON.stringify(root)}));
 			const { AuthStorage } = await load("pi-ai/auth-storage");
@@ -188,44 +200,48 @@ describe.skipIf(!available)("models.yml through installed stock", () => {
 				console.log(JSON.stringify({ known, provisional: fresh.thinking?.unverified === true }));
 			} finally { auth.close(); }
 		`;
-		const runtime = JSON.parse(
-			execFileSync("bun", ["-e", probe], { cwd: dir, encoding: "utf8", env: stockFixtureEnv(dir) }),
-		);
-		for (const [i, { bundled, subscriptionThinking, key }] of runtime.known.entries()) {
-			expect(key).toEqual(bundled);
-			expect(key.thinking).toEqual(subscriptionThinking);
-			expect(rows[i]).toMatchObject({
-				id: known[i],
-				reasoning: true,
-				thinking: { mode: "anthropic-adaptive", efforts: bundled.thinking.efforts },
-				input: bundled.input,
-				contextWindow: bundled.contextWindow,
-				maxTokens: bundled.maxTokens,
-			});
-			expect(rows[i].thinking).not.toHaveProperty("unverified");
+			const runtime = JSON.parse(
+				execFileSync("bun", ["-e", probe], { cwd: dir, encoding: "utf8", env: stockFixtureEnv(dir) }),
+			);
+			for (const [i, { bundled, subscriptionThinking, key }] of runtime.known.entries()) {
+				expect(key).toEqual(bundled);
+				expect(key.thinking).toEqual(subscriptionThinking);
+				expect(rows[i]).toMatchObject({
+					id: known[i],
+					reasoning: true,
+					thinking: { mode: "anthropic-adaptive", efforts: bundled.thinking.efforts },
+					input: bundled.input,
+					contextWindow: bundled.contextWindow,
+					maxTokens: bundled.maxTokens,
+				});
+				expect(rows[i].thinking).not.toHaveProperty("unverified");
+			}
+			expect(runtime.provisional).toBe(true);
+			expect(provider.hasApiKey).toBe(true);
+			expect(provider).not.toHaveProperty("apiKeyPreview");
+			expect(provider).not.toHaveProperty("apiKey");
+			const before = readFileSync(file, "utf8");
+			await expect(
+				upsertModelsProvider({ ...input, onlyIfAbsent: undefined, apiKey: "invalid-dummy" }),
+			).rejects.toThrow("[source_unavailable]");
+			expect(readFileSync(file, "utf8") === before).toBe(true);
+			expect(readReceipt()).toEqual(receipt);
+			const late = upsertModelsProvider({ ...input, apiKey: "slow-dummy", onlyIfAbsent: undefined });
+			const rejected = expect(late).rejects.toThrow("[changed_on_disk]");
+			await Promise.race([pending.promise, late]);
+			await deleteModelsProvider(input.id);
+			release.resolve();
+			await rejected;
+			const forgotten = readReceipt();
+			expect(forgotten.models).toEqual([]);
+			expect(forgotten.confirmedAt).toBeUndefined();
+			expect(forgotten.generation).not.toBe(receipt.generation);
+			expect(await listModelsProviders()).toEqual([]);
+		} finally {
+			release.resolve();
+			server.close();
+			server.closeAllConnections();
 		}
-		expect(runtime.provisional).toBe(true);
-		expect(provider.hasApiKey).toBe(true);
-		expect(provider).not.toHaveProperty("apiKeyPreview");
-		expect(provider).not.toHaveProperty("apiKey");
-		const before = readFileSync(file, "utf8");
-		vi.stubGlobal("fetch", () => Response.json({ data: [], has_more: false }));
-		await expect(
-			upsertModelsProvider({ ...input, onlyIfAbsent: undefined, apiKey: "invalid-dummy" }),
-		).rejects.toThrow("[source_unavailable]");
-		expect(readFileSync(file, "utf8") === before).toBe(true);
-		expect(readReceipt()).toEqual(receipt);
-		const slow = Promise.withResolvers<Response>();
-		vi.stubGlobal("fetch", () => slow.promise);
-		const late = upsertModelsProvider({ ...input, onlyIfAbsent: undefined });
-		await deleteModelsProvider(input.id);
-		slow.resolve(Response.json({ data: [{ id: "late" }], has_more: false }));
-		await expect(late).rejects.toThrow("[changed_on_disk]");
-		const forgotten = readReceipt();
-		expect(forgotten.models).toEqual([]);
-		expect(forgotten.confirmedAt).toBeUndefined();
-		expect(forgotten.generation).not.toBe(receipt.generation);
-		expect(await listModelsProviders()).toEqual([]);
 	});
 
 	test("refresh appends new offers only at the verified config revision and preserves old explicit rows", async () => {

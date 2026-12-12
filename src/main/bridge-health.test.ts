@@ -3,8 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { BridgeHealth } from "./bridge-health";
-import { stopCore } from "./core/process";
+import { hub } from "./core/hub";
+import { core, stopCore } from "./core/process";
+import { runnerProfile } from "./machine-services-fixture";
 import { appendRuntimeLogAtPath } from "./runtime-log-core";
+import { IPC_POLICY } from "./web/ipc-policy";
 
 function fakeBridge(result: () => Promise<unknown>) {
 	const request = vi.fn((_method: string) => result());
@@ -20,6 +23,71 @@ afterAll(async () => {
 });
 
 describe("BridgeHealth", () => {
+	it.each([true, false])(
+		"uses the installed version's probed rotation support (%s) for page reads",
+		async supported => {
+			vi.spyOn(console, "warn").mockImplementation(() => {});
+			const profile = mkdtempSync(join(tmpdir(), "momo-bridge-profile-"));
+			const close = await runnerProfile(() => "test-omp");
+			const health = new BridgeHealth(() => {});
+			const off = health.bindIpc();
+			try {
+				await core().call("ipc.start", { policy: IPC_POLICY, userData: profile });
+				const read = async () =>
+					(
+						await core().call<{ value: { evenSupported: boolean | null } }>("ipc.call", {
+							channel: "account-rotation:get",
+							caller: { key: "w1", window: 1 },
+							dir: "invoke",
+							args: [],
+						})
+					).result.value.evenSupported;
+				expect(await read()).toBeNull();
+				const { bridge } = fakeBridge(async () => ({
+					unavailable: supported ? [] : [{ feature: "accountRotation", missing: ["x"] }],
+				}));
+				await health.observe({ connected: true, ompVersion: "19.2.0", bridge }, { processAlive: true });
+				expect(await read()).toBe(supported);
+			} finally {
+				off();
+				close();
+				rmSync(profile, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it("reads and drains the desktop probe in the core, restoring the drained checkpoint after restart", async () => {
+		const health = new BridgeHealth(() => {});
+		const start = () => core().call("ipc.start", { policy: IPC_POLICY });
+		const invoke = async (channel: string) =>
+			(
+				await core().call<{ value: unknown }>("ipc.call", {
+					channel,
+					caller: { key: "w1", window: 1 },
+					dir: "invoke",
+					args: [],
+				})
+			).result.value;
+		await start();
+		const off = health.bindIpc();
+		try {
+			await health.observe({ connected: false, ompVersion: "19.0.0", error: "timeout" }, { processAlive: false });
+			expect(await invoke("bridge-health:get")).toMatchObject({
+				results: [{ ompVersion: "19.0.0", running: 0, unreachable: "timeout" }],
+			});
+			expect(await invoke("bridge-health:take")).toEqual([
+				{ kind: "unavailable", ompVersion: "19.0.0", reason: "timeout" },
+			]);
+			hub().barrier();
+			await stopCore();
+			await start();
+			expect(await invoke("bridge-health:get")).toMatchObject({ results: [{ ompVersion: "19.0.0" }] });
+			expect(await invoke("bridge-health:take")).toEqual([]);
+		} finally {
+			off();
+		}
+	});
+
 	it("probes once per omp version and queues one warning for the first window that takes it", async () => {
 		vi.spyOn(console, "warn").mockImplementation(() => {});
 		const notify = vi.fn();

@@ -4,13 +4,18 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use momo_base::relock::Relock;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::models::{Activity, Ended, ResearchLaunch};
 use crate::server::{Fault, Scope};
 
-use super::runners::{facts, launch};
+mod plan;
+mod request;
+#[cfg(test)]
+mod tests;
+
+use super::runners;
+pub(super) use request::selector;
 
 pub(super) const TIMEOUT_MS: u64 = 10 * 60 * 1000;
 
@@ -82,8 +87,7 @@ fn cancelled() -> Value {
     json!({"success":false,"cancelled":true,"error":"Research cancelled"})
 }
 
-/// The desktop and paired-web page contract. The small facts port uses the same shared
-/// prompt/parser as the inbound computer-to-computer request.
+/// All local and inbound requests share the same admission, validation and reply parser.
 pub(super) fn run(
     caller: String,
     input: Value,
@@ -94,29 +98,26 @@ pub(super) fn run(
         let Some(run) = reserved else {
             return Ok((busy(), true));
         };
-        let prepare = async {
-            let launch = match launch("modelSetup").await? {
-                Ok(launch) => launch,
-                Err(error) => return Ok(Err(json!({"success":false,"error":error}))),
-            };
-            let prepared = facts("modelPrepare", vec![input]).await?;
-            if let Some(failure) = prepared.get("failure") {
-                return Ok(Err(failure.clone()));
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Prepared {
-                request: Value,
-                research_model: String,
-                prompt: String,
-            }
-            let prepared: Prepared = serde_json::from_value(prepared).map_err(Fault::internal)?;
-            Ok::<_, Fault>(Ok((launch, prepared)))
-        };
-        let (launch, prepared) = tokio::select! {
+        let launch = tokio::select! {
             biased;
             () = run.live.stop.on_cancel() => return Ok((cancelled(),true)),
-            prepared = prepare => match prepared? { Ok(launch) => launch, Err(failure) => return Ok((failure,true)) },
+            launch = runners::launch() => match launch {
+                Ok(launch) => launch,
+                Err(error) => return Ok((json!({"success":false,"error":error.message}),true)),
+            },
+        };
+        let request = match request::Request::read(input) {
+            Ok(request) => request,
+            Err(reason) => {
+                return Ok((
+                    json!({
+                        "success":false,
+                        "code":"model_setup_invalid",
+                        "error":format!("Invalid model setup request: {reason}"),
+                    }),
+                    true,
+                ));
+            }
         };
         let mut env = launch.env;
         env.insert("PI_NOTIFICATIONS".into(), "off".into());
@@ -124,8 +125,8 @@ pub(super) fn run(
             bin: launch.bin,
             env,
             cwd: std::env::temp_dir(),
-            research_model: prepared.research_model,
-            prompt: prepared.prompt,
+            research_model: request.research_model.clone(),
+            prompt: request.prompt(),
             timeout_ms: TIMEOUT_MS,
         };
         let end = research
@@ -134,12 +135,7 @@ pub(super) fn run(
             })
             .await;
         match end {
-            Ok(Ended::Reply { reply }) => {
-                let value = facts("modelFinish", vec![prepared.request, Value::String(reply)])
-                    .await
-                    .unwrap_or_else(|error| json!({"success": false, "error": error.message}));
-                Ok((value, false))
-            }
+            Ok(Ended::Reply { reply }) => Ok((plan::finish(&request, &reply), false)),
             Ok(ended @ Ended::Failed { .. }) => {
                 let mut failure = json!(ended);
                 failure["success"] = json!(false);

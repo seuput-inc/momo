@@ -6,8 +6,7 @@
  * `host.memory.*` requests from this computer's server, and computes the page hashes older computers compare.
  *
  * What stays here is what the core asks main for (`memsync.ask`, answered with `memsync.answer`):
- * - `request`: one request over a host's link (`RemoteDevices.request`). This is the link seam: the links and their
- *   requests are main's until the remote program (R5-R7) moves them into the core.
+ * - `request`: a test’s fake link. The desktop uses the native remote client directly.
  * - `state`: this computer's memory server (null while memory is off), its device id, the hosts connected now and
  *   the clock.
  * - `redact`: texts through `redactDiagnosticsText` (`resources/gui-bridge/redactor.ts`, the one redactor), so a
@@ -62,8 +61,8 @@ export interface MemorySyncReport {
 export interface MemorySyncDeps extends MemoryHostDeps {
 	/** The hosts this computer is connected to now. */
 	onlineHosts(): string[];
-	/** One request to a host over its link (RemoteDevices.request). */
-	request<T>(host: string, method: string, params: unknown, timeoutMs?: number): Promise<T>;
+	/** Tests only. A stand-in for the native host link. */
+	request?<T>(host: string, method: string, params: unknown, timeoutMs?: number): Promise<T>;
 	/** `<userData>/ai-memory/sync.json`: cursors and agreement pairs per host. */
 	stateFile: string;
 	/** A line in the runtime log (source `memory-sync`). */
@@ -167,6 +166,7 @@ export class MemorySync {
 		const params = {
 			sync: this.#id,
 			stateFile: this.#deps.stateFile,
+			testLink: this.#deps.request !== undefined,
 			...(this.#deps.intervalMs ? { intervalMs: this.#deps.intervalMs } : {}),
 			started: this.#started,
 			...extra,
@@ -219,6 +219,7 @@ export class MemorySync {
 			};
 		}
 		try {
+			if (!this.#deps.request) throw new Error("No test link here");
 			return { result: await this.#deps.request(ask.host, ask.method, ask.params, ask.timeoutMs) };
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);

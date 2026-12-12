@@ -2,9 +2,12 @@
 //! that exact tab's archive after publishing (or on any failure). The port never selects local files.
 use super::{BUNDLE_PORT, Params, REPORT, publish};
 use crate::ipc::{IpcContext, shell_request};
+use crate::pool::{self, CommandTarget};
 use crate::server::Fault;
+use crate::sidecar::LocalLane;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::time::Duration;
 
 fn failure(code: &str, message: &str) -> Value {
     json!({"ok": false, "code": code, "error": message})
@@ -73,19 +76,33 @@ pub(super) async fn run(ctx: IpcContext, args: Vec<Value>) -> Result<Option<Valu
             "The user hid that session from agents.",
         )));
     }
-    let opened = BUNDLE_PORT
-        .ask_value("openTab", ctx.clone(), vec![req.clone()])
-        .await?
-        .unwrap_or(Value::Null);
-    let Some(id) = opened["id"].as_u64() else {
-        return Ok(Some(if req.get("tabId").is_some() {
-            failure("unknown_tab", "That tab is not open")
-        } else {
-            failure("session_not_open", "That session is not open in a tab")
-        }));
+    let outcome = if let Some(lane) = local_lane(&ctx, &req).await? {
+        export(&ctx, &req, Source::Local(lane)).await
+    } else {
+        // The mirror still owns hosted views, peer archive reads and tabs without a ready lane.
+        let opened = BUNDLE_PORT
+            .ask_value("openTab", ctx.clone(), vec![req.clone()])
+            .await?
+            .unwrap_or(Value::Null);
+        let Some(id) = opened["id"].as_u64() else {
+            return Ok(Some(if req.get("tabId").is_some() {
+                failure("unknown_tab", "That tab is not open")
+            } else {
+                failure("session_not_open", "That session is not open in a tab")
+            }));
+        };
+        let outcome = export(
+            &ctx,
+            &req,
+            Source::Mirror {
+                id,
+                remote: opened["remote"] == true,
+            },
+        )
+        .await;
+        let _ = BUNDLE_PORT.ask_void("release", ctx, vec![id.into()]).await;
+        outcome
     };
-    let outcome = export(&ctx, &req, id, opened["remote"] == true).await;
-    let _ = BUNDLE_PORT.ask_void("release", ctx, vec![id.into()]).await;
     Ok(Some(outcome.unwrap_or_else(|fault| {
         if matches!(
             fault.code.as_ref(),
@@ -96,6 +113,35 @@ pub(super) async fn run(ctx: IpcContext, args: Vec<Value>) -> Result<Option<Valu
             json!({"ok": false, "error": fault.message})
         }
     })))
+}
+
+enum Source {
+    Local(LocalLane),
+    Mirror { id: u64, remote: bool },
+}
+
+// Resolve the same owner as poolTabFor. Never re-resolve a tab ID after the save dialog.
+async fn local_lane(ctx: &IpcContext, req: &Value) -> Result<Option<LocalLane>, Fault> {
+    let owner;
+    let (window, tab) = if let Some(tab) = req["tabId"].as_str() {
+        (ctx.caller.window, Some(tab))
+    } else {
+        owner = pool::ipc_session_owner(
+            None,
+            req["sessionPath"].as_str().unwrap_or_default().into(),
+            req["device"].as_str().map(str::to_owned),
+        )
+        .await?;
+        (owner["winId"].as_i64(), owner["tabId"].as_str())
+    };
+    if let (Some(window), Some(tab)) = (window, tab)
+        && let Some(CommandTarget::Local(_, lane)) =
+            pool::ipc_command_target(None, window, Some(tab.into())).await?
+        && lane.local_spawn().await.is_some()
+    {
+        return Ok(Some(lane));
+    }
+    Ok(None)
 }
 
 async fn destination(ctx: &IpcContext, req: &Value) -> Result<Option<String>, Fault> {
@@ -151,18 +197,51 @@ struct Archive {
     subagent_error: Option<String>,
 }
 
-async fn export(ctx: &IpcContext, req: &Value, id: u64, remote: bool) -> Result<Value, Fault> {
+async fn export(ctx: &IpcContext, req: &Value, source: Source) -> Result<Value, Fault> {
     let Some(file) = destination(ctx, req).await? else {
         return Ok(json!({"ok":false, "cancelled":true}));
     };
-    let dump = BUNDLE_PORT
-        .ask_value(
-            "dump",
-            ctx.clone(),
-            vec![id.into(), req["anonymized"].clone()],
-        )
-        .await?
-        .unwrap_or(Value::Null);
+    // The receipt remains private until publish returns. The bridge may never substitute a path
+    // or change the anonymization choice, just as in the hosted dump_session_archive command.
+    let grant;
+    let (dump, remote) = match source {
+        Source::Local(lane) => {
+            grant = crate::archive::Temporary::reserve().await?;
+            let raw = lane
+                .bridge(
+                    "session_dump_redacted",
+                    &json!({"output":grant.path(), "anonymized":req["anonymized"]}),
+                    Duration::from_secs(120),
+                )
+                .await?;
+            let archive = raw
+                .map(|r| serde_json::from_str::<Value>(r.get()))
+                .transpose()
+                .map_err(Fault::internal)?
+                .unwrap_or(Value::Null);
+            if archive.is_null() {
+                return Ok(failure("no_messages", "No messages to dump yet."));
+            }
+            if archive["path"] != grant.path() || archive["anonymized"] != req["anonymized"] {
+                return Ok(failure(
+                    "remote_protocol",
+                    "Unexpected redacted archive response",
+                ));
+            }
+            (json!({"archive":archive}), None)
+        }
+        Source::Mirror { id, remote } => (
+            BUNDLE_PORT
+                .ask_value(
+                    "dump",
+                    ctx.clone(),
+                    vec![id.into(), req["anonymized"].clone()],
+                )
+                .await?
+                .unwrap_or(Value::Null),
+            remote.then_some(id),
+        ),
+    };
     if let Some(error) = dump["error"].as_str() {
         let mut result = json!({"ok":false, "error":error});
         if let Some(code) = dump.get("code") {
@@ -188,7 +267,7 @@ async fn export(ctx: &IpcContext, req: &Value, id: u64, remote: bool) -> Result<
     {
         return Ok(protocol());
     }
-    let bin = if remote {
+    let bin = if let Some(id) = remote {
         let (read, bytes) = BUNDLE_PORT
             .ask_value_bin(
                 "readHost",
@@ -226,7 +305,7 @@ async fn export(ctx: &IpcContext, req: &Value, id: u64, remote: bool) -> Result<
     let params = Params {
         file: file.into(),
         unique: req["destination"]["kind"] == "downloads",
-        source: (!remote).then(|| archive.path.into()),
+        source: remote.is_none().then(|| archive.path.into()),
         diagnostics,
     };
     let file = publish(params, bin).await?;
@@ -239,4 +318,33 @@ async fn export(ctx: &IpcContext, req: &Value, id: u64, remote: bool) -> Result<
         result["subagentError"] = json!(error);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sidecar;
+
+    #[tokio::test]
+    async fn local_export_uses_a_private_output_and_reports_an_empty_bridge_dump() {
+        let id = "diagnostic-local-empty";
+        let (task, mut requests) = sidecar::register_test_bridge_lane(id);
+        let lane = sidecar::local_lane(id).unwrap();
+        let ctx = IpcContext {
+            user_data: None,
+            caller: serde_json::from_value(json!({"key":"w1","window":1})).unwrap(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("diagnostic.zip");
+        let req = json!({"anonymized":true, "destination":{"kind":"path","path":file}});
+        let result = export(&ctx, &req, Source::Local(lane)).await.unwrap();
+        let (method, params) = requests.try_recv().unwrap();
+        sidecar::unregister_test_lane(id);
+        task.abort();
+        assert_eq!(method, "session_dump_redacted");
+        assert_eq!(params["anonymized"], true);
+        assert_ne!(params["output"], req["destination"]["path"]);
+        assert_eq!(result["code"], "no_messages");
+        assert!(!file.exists());
+    }
 }

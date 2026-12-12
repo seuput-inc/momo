@@ -86,7 +86,7 @@ pub(in crate::models) async fn delete(
 
 #[derive(serde::Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
-pub(in crate::models) enum Registration {
+enum Registration {
     Keep,
     Forget,
     Register { models: Vec<Value> },
@@ -103,9 +103,26 @@ pub(in crate::models) async fn upsert(
         return super::upsert(lane, dir, &input, only).await;
     };
     let id = &intent.provider;
-    // The live bridge uses the same isClaudeKeyAccount and offeredClaudeModels as registration.
-    // Only their entitlement probe crosses the port. No secret is passed to a receipt.
-    let registration = super::super::ipc::claude_offers(&input, only).await?;
+    // Use the live bridge's read-only entitlement check in the worker. The check
+    // must not hold the serial stock queue or the write lock against a deletion.
+    let registration = if input["clearApiKey"] == true {
+        Registration::Forget
+    } else {
+        let probe = json!({
+            "id":id, "api":input["api"], "baseUrl":input["baseUrl"], "auth":input["auth"],
+            "hasApiKey":input["hasApiKey"], "apiKey":input["apiKey"], "onlyIfAbsent":only,
+        });
+        let offered = crate::stock::request_in_process(
+            &lane.events,
+            &lane.host,
+            "models.claudeOffers",
+            &probe,
+            STOCK_TIMEOUT,
+        )
+        .await
+        .map_err(|_| Fault::new("source_unavailable", "Claude model list unavailable"))?;
+        serde_json::from_value(offered).map_err(Fault::internal)?
+    };
     let clear = matches!(registration, Registration::Forget);
     let mut confirmation = None;
     if let Registration::Register { models } = registration {

@@ -1,8 +1,7 @@
 //! One GitHub connection card. Only the current attempt may advance the flow after an await.
 //! The core finds gh and git, builds their runners and the sign-in's environment, installs gh through setup and pushes
-//! the card's state to every desktop window (`github-auth:state`) itself (`natives`); main's port only opens the
-//! sign-in's terminal in its stock helper (`spawn`, `read`, `enter`, `kill`). A port opened with `mainTools` (the
-//! tests' fakes) also answers `tools`, `resolveGh`, `installGh` and hears `changed` and `cancelGhInstall`.
+//! the card's state to every desktop window (`github-auth:state`) itself (`natives`). The login PTY belongs
+//! to the stock terminals worker. Only the test harness supplies a port for its fake tools and terminal.
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -20,7 +19,7 @@ use crate::server::{Events, Fault};
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Config {
-    pub port: u64,
+    pub port: Option<u64>,
     install: bool,
     login_timeout_ms: Option<u64>,
     repo: String,
@@ -36,17 +35,26 @@ static SERVICES: LazyLock<Mutex<HashMap<u64, Arc<Service>>>> = LazyLock::new(Def
 
 pub(super) fn connect(events: &Events, config: Config) -> Result<Arc<Service>, Fault> {
     let mut services = SERVICES.relock();
-    if let Some(s) = services.get(&config.port)
-        && s.port.serves(events)
-    {
-        return Ok(s.clone());
-    }
-    let port = Port::open(events, config.port, Value::Null)?;
+    let port = if config.main_tools {
+        let id = config
+            .port
+            .ok_or_else(|| Fault::invalid_params("Test tools require a port"))?;
+        if let Some(s) = services.get(&id)
+            && s.port.as_ref().is_some_and(|port| port.serves(events))
+        {
+            return Ok(s.clone());
+        }
+        Some(Port::open(events, id, Value::Null)?)
+    } else {
+        None
+    };
     let s = Arc::new(Service {
         port,
+        owner: events.clone(),
         cancel_install: OnceLock::new(),
         config,
         check: Default::default(),
+        identity: Default::default(),
         inner: Mutex::new(Inner {
             next: 0,
             login: None,
@@ -56,25 +64,57 @@ pub(super) fn connect(events: &Events, config: Config) -> Result<Arc<Service>, F
             }),
         }),
     });
-    services.insert(s.config.port, s.clone());
-    let opened = s.clone();
-    tokio::spawn(async move {
-        opened.port.until_closed().await;
-        let mut services = SERVICES.relock();
-        if services
-            .get(&opened.config.port)
-            .is_some_and(|s| Arc::ptr_eq(s, &opened))
-        {
-            services.remove(&opened.config.port);
-        }
-    });
+    if let Some(port) = s.port.clone() {
+        let id = port.id();
+        services.insert(id, s.clone());
+        let opened = s.clone();
+        tokio::spawn(async move {
+            port.until_closed().await;
+            let mut services = SERVICES.relock();
+            if services.get(&id).is_some_and(|s| Arc::ptr_eq(s, &opened)) {
+                services.remove(&id);
+            }
+        });
+    }
     Ok(s)
+}
+
+pub trait LoginPty: Send + Sync {
+    fn read(&self) -> crate::server::Closing<'_, Result<Value, Fault>>;
+    fn enter(&self);
+    fn kill(&self);
+}
+
+pub type OpenPty = fn(
+    serde_json::Map<String, Value>,
+) -> crate::server::Closing<'static, Result<Arc<dyn LoginPty>, Fault>>;
+static OPEN_PTY: OnceLock<OpenPty> = OnceLock::new();
+
+pub fn install_login_pty(open: OpenPty) {
+    let _ = OPEN_PTY.set(open);
+}
+
+struct FakePty {
+    port: Arc<Port<Value>>,
+    id: u64,
+}
+
+impl LoginPty for FakePty {
+    fn read(&self) -> crate::server::Closing<'_, Result<Value, Fault>> {
+        Box::pin(async { Ok(self.port.ask("read", &self.id).await?) })
+    }
+    fn enter(&self) {
+        self.port.tell("enter", &self.id);
+    }
+    fn kill(&self) {
+        self.port.tell("kill", &self.id);
+    }
 }
 
 struct Login {
     id: u64,
     project: bool,
-    terminal: Option<u64>,
+    terminal: Option<Arc<dyn LoginPty>>,
     transcript: Transcript,
 }
 
@@ -87,8 +127,10 @@ struct Inner {
 pub(super) struct Service {
     pub(super) config: Config,
     pub(super) cancel_install: OnceLock<fn()>,
-    pub(super) port: Arc<Port<Value>>,
+    pub(super) port: Option<Arc<Port<Value>>>,
+    pub(super) owner: Events,
     pub(super) check: tokio::sync::Mutex<Option<Instant>>,
+    pub(super) identity: tokio::sync::Mutex<()>,
     inner: Mutex<Inner>,
 }
 
@@ -105,16 +147,16 @@ impl Service {
 
     /// Every desktop window hears the card's new state (`IPC_EVENTS.GITHUB_AUTH_STATE`); main's fakes hear it instead.
     fn changed(&self, state: &Value) {
-        if self.config.main_tools {
-            self.port.tell("changed", state);
+        if let Some(port) = &self.port {
+            port.tell("changed", state);
         } else {
             crate::ipc::pages::broadcast(STATE_CHANNEL, state.clone());
         }
     }
 
     async fn resolve_gh(&self) -> Result<Option<String>, Fault> {
-        if self.config.main_tools {
-            Ok(self.port.ask::<Option<String>, _>("resolveGh", &()).await?)
+        if let Some(port) = &self.port {
+            Ok(port.ask::<Option<String>, _>("resolveGh", &()).await?)
         } else {
             Ok(natives::find_gh().await)
         }
@@ -147,12 +189,12 @@ impl Service {
             if inner.state["flow"]["state"] == "installing" {
                 if let Some(cancel) = self.cancel_install.get() {
                     cancel();
-                } else {
-                    self.port.tell("cancelGhInstall", &());
+                } else if let Some(port) = &self.port {
+                    port.tell("cancelGhInstall", &());
                 }
             }
             if let Some(terminal) = login.terminal {
-                self.port.tell("kill", &terminal);
+                terminal.kill();
             }
         }
     }
@@ -219,8 +261,8 @@ impl Service {
         self.flow(&mut inner, json!({"state":"installing"}));
         let owner = self.clone();
         let mut install = Box::pin(async move {
-            if owner.config.main_tools {
-                Ok(owner.port.ask::<String, _>("installGh", &()).await?)
+            if let Some(port) = &owner.port {
+                Ok(port.ask::<String, _>("installGh", &()).await?)
             } else {
                 natives::install_gh().await
             }
@@ -297,13 +339,7 @@ impl Service {
                 "--web",
             ]
         };
-        // The terminal's environment and folder are the core's; main's fakes bring their own.
-        let spawn = if self.config.main_tools {
-            json!({"gh":gh,"args":args})
-        } else {
-            json!({"gh":gh,"args":args,"env":natives::login_env().await,"cwd":natives::home()})
-        };
-        let terminal = match self.port.ask::<u64, _>("spawn", &spawn).await {
+        let terminal = match self.open_pty(gh, args).await {
             Ok(handle) => handle,
             Err(e) => {
                 self.fail(id, "spawn_failed", Some(e.message));
@@ -313,10 +349,10 @@ impl Service {
         {
             let mut inner = self.inner.relock();
             let Some(login) = inner.login.as_mut().filter(|l| l.id == id) else {
-                self.port.tell("kill", &terminal);
+                terminal.kill();
                 return;
             };
-            login.terminal = Some(terminal);
+            login.terminal = Some(terminal.clone());
         }
         let service = self.clone();
         tokio::spawn(async move {
@@ -349,10 +385,29 @@ impl Service {
         });
     }
 
+    async fn open_pty(&self, gh: String, args: &[&str]) -> Result<Arc<dyn LoginPty>, Fault> {
+        if let Some(port) = &self.port {
+            let id = port.ask("spawn", &json!({"gh":gh,"args":args})).await?;
+            return Ok(Arc::new(FakePty {
+                port: port.clone(),
+                id,
+            }));
+        }
+        let open = OPEN_PTY
+            .get()
+            .ok_or_else(|| Fault::new("stock_pty", "The terminals worker is unavailable"))?;
+        let mut spawn = serde_json::Map::new();
+        spawn.insert("application".into(), gh.into());
+        spawn.insert("args".into(), json!(args));
+        spawn.insert("env".into(), json!(natives::login_env().await));
+        spawn.insert("cwd".into(), natives::home().into());
+        open(spawn).await
+    }
+
     // Returns true only for the current terminal's successful exit.
-    async fn pump(&self, id: u64, terminal: u64) -> bool {
+    async fn pump(&self, id: u64, terminal: Arc<dyn LoginPty>) -> bool {
         loop {
-            let chunk = match self.port.ask::<Value, _>("read", &terminal).await {
+            let chunk = match terminal.read().await {
                 Ok(chunk) => chunk,
                 Err(e) => {
                     self.fail(id, "exited", Some(e.message));
@@ -367,7 +422,7 @@ impl Service {
                 .transcript
                 .push(chunk["data"].as_str().unwrap_or_default());
             for _ in 0..update.enters {
-                self.port.tell("enter", &terminal);
+                terminal.enter();
             }
             if let Some((code, url)) = update.code {
                 self.flow(
@@ -410,9 +465,9 @@ impl Service {
             && let Some(login) = &mut inner.login
         {
             if login.transcript.open()
-                && let Some(terminal) = login.terminal
+                && let Some(terminal) = &login.terminal
             {
-                self.port.tell("enter", &terminal);
+                terminal.enter();
             }
             inner.state["flow"]["opened"] = json!(true);
             self.changed(&inner.state);

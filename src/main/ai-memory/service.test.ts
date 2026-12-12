@@ -13,6 +13,7 @@ import { isRenameBlocked } from "../../../resources/gui-bridge/rename-retry";
 import macSigning from "../../../scripts/mac-signing.json" with { type: "json" };
 import { AI_MEMORY_BINARIES, AI_MEMORY_VERSION, type AiMemoryState } from "../../shared/ai-memory";
 import { core } from "../core/process";
+import { PrefsStore } from "../prefs-store";
 import { type SpawnSpec, SUPERVISOR_STOPPED_CODE } from "../setup/supervisor";
 import { RM_TEMP } from "../test-fake-omp";
 import { MemoryCare } from "./care";
@@ -350,6 +351,56 @@ describe("AiMemoryService", () => {
 		if (w) await rm(w.root, RM_TEMP);
 		w = undefined;
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"owns the desktop supervisor and terminal preferences without a command ask",
+		async () => {
+			const dir = await mkdtemp(join(tmpdir(), "memory desktop "));
+			const bin = join(dir, "fake ai-memory");
+			const prefs = new PrefsStore(join(dir, "prefs.json"));
+			const service = new AiMemoryService({
+				platform: "darwin",
+				arch: "arm64",
+				automatic: true,
+				toolsDir: dir,
+				bundledDir: null,
+				binaryOverride: bin,
+				noService: true,
+				home: dir,
+				agentDir: join(dir, "agent"),
+				prefsFile: prefs.path,
+				rootDir: join(dir, "omp-ext"),
+				onState: () => {},
+			});
+			const asked: unknown[] = [];
+			const stop = core().on("aimemory.service.ask", ask => asked.push(ask));
+			try {
+				await writeFile(
+					bin,
+					'#!/bin/sh\nif [ "$1" = --version ]; then echo "ai-memory 3.1.1"; exit; fi\n' +
+						'echo "$*" > args\nif [ -f blocked ]; then echo "setup blocked" >&2; exit 8; fi\n',
+					{ mode: 0o700 },
+				);
+				await writeFile(join(dir, "blocked"), "");
+				await expect(service.setTerminal(true)).rejects.toThrow("setup failed: setup blocked");
+				expect(prefs.get("aiMemoryTerminal")).toBeUndefined();
+				await rm(join(dir, "blocked"));
+				await service.setTerminal(true);
+				expect((await readFile(join(dir, "args"), "utf8")).trim()).toBe("setup --yes --agent omp --no-service");
+				prefs.invalidate("aiMemoryTerminal");
+				expect(prefs.get("aiMemoryTerminal")).toBe(true);
+				await service.setTerminal(false);
+				prefs.invalidate("aiMemoryTerminal");
+				expect(prefs.get("aiMemoryTerminal")).toBe(false);
+				expect(asked).toEqual([]);
+			} finally {
+				stop();
+				service.dispose();
+				await rm(dir, RM_TEMP);
+			}
+		},
+		30_000,
+	);
 
 	/** A mcp.json with another server beside ai-memory's entry, as a user's file would be. */
 	async function plantTerminalWiring(agentDir: string, command: string, extension = true): Promise<void> {

@@ -75,6 +75,15 @@ pub fn desktop() -> Option<(&'static str, Events)> {
     output(DESKTOP).map(|events| (DESKTOP, events))
 }
 
+/// Variables added by the desktop after the core was started (its `stock.bind` snapshot).
+pub fn desktop_env() -> BTreeMap<String, String> {
+    CURRENT
+        .relock()
+        .as_ref()
+        .map(|(_, app)| app.env.clone())
+        .unwrap_or_default()
+}
+
 pub(super) fn close(events: &Events) {
     let mut current = CURRENT.relock();
     if current

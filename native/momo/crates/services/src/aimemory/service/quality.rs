@@ -18,6 +18,10 @@ pub(super) struct Clients {
     care: String,
     upkeep: String,
     recall_terms_file: Option<PathBuf>,
+    /// Paths and launch templates of these clients, valid for the desktop's lifetime.
+    /// Tests may instead supply mutable settings at each tick.
+    care_settings: Option<Value>,
+    upkeep_settings: Option<Value>,
 }
 
 pub(super) struct Schedule {
@@ -194,13 +198,24 @@ impl Work {
     ) -> Result<(), Fault> {
         // A pass admitted while ready may finish across a readiness change.
         let recall = matches!(self, Self::Recall { .. });
-        let settings = tokio::select! {
-            biased;
-            () = epoch.on_cancel(), if !recall => return Ok(()),
-            () = tokio::time::sleep(Duration::from_secs(30)), if recall => {
-                return Err(Fault::new("memory_facts", "Memory recall stock host did not answer"));
+        let settings = service.inner().quality.as_ref().and_then(|schedule| {
+            if matches!(self, Self::Care) {
+                schedule.clients.care_settings.clone()
+            } else {
+                schedule.clients.upkeep_settings.clone()
             }
-            settings = host.ask("settings", Value::Null) => settings?,
+        });
+        let settings = if let Some(settings) = settings {
+            settings
+        } else {
+            tokio::select! {
+                biased;
+                () = epoch.on_cancel(), if !recall => return Ok(()),
+                () = tokio::time::sleep(Duration::from_secs(30)), if recall => {
+                    return Err(Fault::new("memory_facts", "Memory recall stock host did not answer"));
+                }
+                settings = host.ask("settings", Value::Null) => settings?,
+            }
         };
         // Pause withdraws unstarted work, even after another ready. Once admitted, a unit must persist its undo journal.
         let server = {

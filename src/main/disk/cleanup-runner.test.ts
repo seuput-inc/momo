@@ -418,7 +418,7 @@ describe("automatic cleanup schedule", () => {
 			return {};
 		});
 		const instance = new CleanupRunner({
-			file: "cleanup.json",
+			file: stateFile(),
 			git: async <T>() => ({ evaluatedAt: 0, preview: true, rows: [] }) as T,
 			held: held as unknown as CleanupRunnerDeps["held"],
 			targets: async () => [],
@@ -465,37 +465,23 @@ describe("automatic cleanup schedule", () => {
 	});
 
 	it("does not run while no rule is on", async () => {
-		const { triggers } = scheduled();
-		const off = new CleanupRunner({
-			file: "cleanup.json",
-			git: async <T>() => ({}) as T,
-			held: (async () => ({
-				upgradeAt: 0,
-				rules: {
-					...defaultAutoCleanupRules(),
-					merged: { enabled: false },
-					unchanged: { enabled: false, afterDays: 1 },
-					automationRuns: { enabled: false },
-					orchestrationWorkers: { enabled: false },
-				},
-				projects: {},
-				runs: [],
-			})) as unknown as CleanupRunnerDeps["held"],
-			targets: async () => [],
-			context: async () => ({}),
-			facts: async () => ({ activity: {}, automationRuns: [] }),
-			sizes: () => new Map(),
-			remove: async () => {
-				throw new Error("never");
-			},
-			knownProjects: async () => [],
-			log: () => {},
-			changed: () => {},
-			previewReady: () => {},
-			automatic: true,
-		});
-		expect(await off.run("run-now")).toBeNull();
-		expect((await off.report()).nextRunAt).toBeNull();
-		expect(triggers).toEqual([]);
+		const rules = {
+			...defaultAutoCleanupRules(),
+			merged: { enabled: false },
+			unchanged: { enabled: false, afterDays: 1 },
+			automationRuns: { enabled: false },
+			orchestrationWorkers: { enabled: false },
+		};
+		await upgraded(DAY_MS, false, { rules });
+		const targets = vi.fn(async () => []);
+		const { instance } = runner([], undefined, { automatic: true, targets });
+		instance.start();
+		try {
+			expect(await instance.run("run-now")).toBeNull();
+			expect(await instance.report()).toMatchObject({ rules, nextRunAt: null });
+			expect(targets).not.toHaveBeenCalled();
+		} finally {
+			instance.stop();
+		}
 	});
 });

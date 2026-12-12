@@ -18,9 +18,10 @@ import { core } from "../core/process";
 import type { CoreRunner } from "../local/git/exec";
 import { RM_TEMP } from "../test-fake-omp";
 import { IPC_POLICY } from "../web/ipc-policy";
+import { createGithubAuthService } from "./ipc";
 import type { PtyChunk, PtyLauncher } from "./pty";
-import { type GithubAuthDeps, GithubAuthService } from "./service";
 import { type FakeGhAccount, seedFakeGh, writeFakeGh } from "./test-fake-gh";
+import { type GithubAuthDeps, GithubAuthService } from "./test-service";
 
 /** The pipe PTY runs the fake gh as `bun <script>`; git is the real one. */
 function argv(bin: string, args: string[]): [string, string[]] {
@@ -137,6 +138,26 @@ afterEach(async () => {
 });
 
 describe("GithubAuthService", () => {
+	it("binds the desktop without a main PTY port and detaches it on close", async () => {
+		await core().call("ipc.start", { policy: IPC_POLICY, userData: root });
+		const auth = createGithubAuthService(() => {});
+		const cancel = () =>
+			core().call("ipc.call", {
+				channel: "github-auth:login-cancel",
+				caller: { key: "w1", window: 1 },
+				dir: "invoke",
+				args: [],
+			});
+		try {
+			auth.bindIpc();
+			auth.bindIpc();
+			await expect(cancel()).resolves.toMatchObject({ result: { value: { flow: null } } });
+		} finally {
+			await auth.dispose();
+		}
+		await expect(cancel()).rejects.toMatchObject({ code: "github_auth_unavailable" });
+	});
+
 	it("dispatches the eight page commands to the bound service", async () => {
 		const auth = service();
 		auth.bindIpc();
@@ -156,7 +177,10 @@ describe("GithubAuthService", () => {
 		expect(await invoke("login-open")).toMatchObject({ flow: { state: "code", opened: true } });
 		await vi.waitFor(() => expect(auth.state().flow?.state).toBe("success"), { timeout: 10_000 });
 		expect(await invoke("login-cancel")).toMatchObject({ flow: { state: "success" } });
-		expect(await invoke("fill-identity")).toMatchObject({ error: null });
+		// The auto-fill may already be writing the same Git config.
+		const fills = await Promise.all([invoke("fill-identity"), invoke("fill-identity")]);
+		for (const fill of fills) expect(fill).toMatchObject({ error: null, busy: null });
+		expect(await gitConfig("user.name")).toBe("The Octocat");
 		expect(await invoke("product-star", true)).toEqual({ starred: true, error: null });
 		expect(await invoke("switch")).toMatchObject({ error: { message: "Not a signed-in GitHub account: undefined" } });
 		expect(await invoke("logout")).toMatchObject({ status: { authenticated: false } });

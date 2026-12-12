@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
+use super::model::OmpLaunch;
+use crate::aimemory::service::native::ModelSettings;
 use crate::server::{Call, Events, Fault, Registry, Reply};
 
 /// What main answered: the value, or its refusal's message.
@@ -58,6 +60,7 @@ struct Log<'a> {
 /// What one service asks of main, over the connection its request came in on.
 #[derive(Clone)]
 pub struct Asker {
+    model: Option<std::sync::Arc<ModelSettings>>,
     service: String,
     events: Events,
 }
@@ -65,9 +68,29 @@ pub struct Asker {
 impl Asker {
     pub fn new(service: impl Into<String>, events: Events) -> Asker {
         Asker {
+            model: None,
             service: service.into(),
             events,
         }
+    }
+
+    pub(crate) fn with_model(mut self, model: Option<ModelSettings>) -> Self {
+        self.model = model.map(std::sync::Arc::new);
+        self
+    }
+
+    pub(crate) async fn launch(&self) -> Result<OmpLaunch, Fault> {
+        if let Some(model) = &self.model {
+            return model.launch().await;
+        }
+        // Stand-alone judge requests and fakes still supply their own executable.
+        let launch = self.ask("omp", serde_json::json!({})).await?;
+        serde_json::from_value(launch).map_err(|error| {
+            Fault::new(
+                "memory_main",
+                format!("omp answered another shape than a launch: {error}"),
+            )
+        })
     }
 
     pub fn service(&self) -> &str {

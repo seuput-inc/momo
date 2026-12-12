@@ -7,8 +7,8 @@ import { describe, expect, it } from "vitest";
 import type { IpcBenchmarkRunOptions } from "../shared/ipc-types";
 import { MODEL_NOT_STARTED } from "../shared/rpc-types";
 import { abortBenchmark, runBenchmark } from "./benchmark-runner";
-import { CorePort } from "./core/ports";
 import { core } from "./core/process";
+import { runnerProfile } from "./machine-services-fixture";
 import { RM_TEMP, writeFakeOmp } from "./test-fake-omp";
 
 const OPTIONS: IpcBenchmarkRunOptions = {
@@ -44,13 +44,14 @@ async function withLauncher(
 			BENCHMARK_TEST: "fixture",
 		},
 	};
-	const port = new CorePort({ launch: () => launch });
+	const close = await runnerProfile(() => launch.bin);
 	try {
-		await core().call("stats.runnerFacts", { port: port.id });
+		// The active desktop binds its environment once. Rebind after a fixture adds a listener.
+		await core().call("stock.bind", { bridgeDir: cwd, env: launch.env });
 		await check(launch, cwd, (options = OPTIONS) => runBenchmark(cwd, options, cwd));
 	} finally {
 		await abortBenchmark(cwd);
-		port.close();
+		close();
 		await rm(cwd, RM_TEMP);
 	}
 }
@@ -60,7 +61,7 @@ describe("benchmark runner contract", { timeout: 30_000 }, () => {
 		const model = "local/한 글 & ! %BENCHMARK_TEST%";
 		await withLauncher(
 			`import { writeFileSync } from "node:fs";
-			writeFileSync("args.json", JSON.stringify([process.argv.slice(2), process.env.BENCHMARK_TEST, process.env.OTEL_SDK_DISABLED]));
+			writeFileSync("args.json", JSON.stringify([process.argv.slice(2), process.env.BENCHMARK_TEST, process.env.OTEL_SDK_DISABLED, process.env.HTTPS_PROXY]));
 			console.error("fixture warning");
 			console.log('{"runs":3,"models":[],"failures":1}'); process.exitCode = 7;`,
 			async (launch, cwd, run) => {
@@ -89,8 +90,8 @@ describe("benchmark runner contract", { timeout: 30_000 }, () => {
 						"17",
 					],
 					"fixture",
-					// The core lays the omp's environment out (`tools.ompRunEnv`, its Rust tests); the runner adds none.
-					null,
+					"true",
+					"http://fixture.invalid:3210",
 				]);
 				await expect(run({ ...OPTIONS, models: ["--help"] })).resolves.toMatchObject({
 					success: false,
@@ -143,6 +144,7 @@ describe("benchmark runner contract", { timeout: 30_000 }, () => {
 					if (!where || typeof where === "string") throw new Error("missing listener");
 					const connected = once(server, "connection");
 					launch.env.PORT = String(where.port);
+					await core().call("stock.bind", { bridgeDir: cwd, env: launch.env });
 					const ongoing = run();
 					const [socket] = await Promise.race([
 						connected,

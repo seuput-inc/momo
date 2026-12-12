@@ -756,6 +756,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/health.ts",
 			"src/main/omp-launch.ts",
 			"src/main/ai-memory/core-asks.ts",
+			"native/momo/crates/services/src/aimemory/service/native.rs",
 		],
 		stock: [
 			"@oh-my-pi/pi-ai",
@@ -1662,12 +1663,17 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		files: [
 			"resources/gui-bridge/session-dump.ts",
 			"src/main/local/session-dump.ts",
+			"native/momo/crates/core/src/diagnostic_bundle/export.rs",
 			"resources/gui-bridge/capabilities.ts",
 			"resources/gui-bridge/health.ts",
 			"resources/gui-bridge/omp/pi-utils/ar.ts",
 		],
 		stock: ["/dump all", "/dump anon", "@oh-my-pi/pi-utils/ar"],
-		tests: ["src/main/bridge-dump-stock.test.ts", "src/main/local/session-dump.test.ts"],
+		tests: [
+			"src/main/bridge-dump-stock.test.ts",
+			"src/main/local/session-dump.test.ts",
+			"src/main/diagnostic-bundle.test.ts",
+		],
 	},
 	{
 		id: "B55",
@@ -2408,6 +2414,8 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Custom models: models.yml (models.yaml as fallback) with provider, model, API and credential fields; the core edits the YAML in place and writes it, stock's Bun.YAML parse and ModelsConfigSchema read and normalize every text it reads or writes.",
 		files: [
 			"native/momo/crates/core/src/models/file/mod.rs",
+			"native/momo/crates/core/src/models/file/keys.rs",
+			"resources/gui-bridge/claude-key-models.ts",
 			"src/main/models-config.ts",
 			"resources/gui-bridge/stock-helper/models.ts",
 		],

@@ -15,7 +15,7 @@
  * Only what a person typed is read: a subagent's or an agent-opened session carries an agent's words, and ai-memory's
  * server redacts secrets before they are stored.
  *
- * The native memory service schedules the repair and ticks. This client supplies the current settings and the
+ * The native memory service schedules the repair and ticks. This client supplies the settings at open and the
  * launch-scoped repair claim (a replacement core must not repeat it). Tests can also run either operation directly.
  */
 import { tmpdir } from "node:os";
@@ -45,7 +45,7 @@ export interface UpkeepDeps {
 	client: UpkeepClient;
 	/** A test's stand-in for the one model call; production runs omp (`omp`). Rejects when omp or the provider fails. */
 	model?: (message: DistillMessage) => Promise<ModelResult>;
-	/** How omp starts (`core-asks.ts ompLaunch()`); the core runs the model call itself. */
+	/** An executable supplied by a test. */
 	omp?: () => Promise<OmpLaunch>;
 	/** The empty folder the model call runs in. */
 	modelCwd?: string;
@@ -91,7 +91,7 @@ export class MemoryUpkeep {
 		this.#deps = deps;
 		const answers: Record<string, AskHandler> = {};
 		const { model, rules, omp } = deps;
-		answers.settings = () => this.#request("nativeServer");
+		answers.settings = () => this.settings();
 		answers.claimRepair = () => {
 			if (this.#repaired) return false;
 			this.#repaired = true;
@@ -123,6 +123,10 @@ export class MemoryUpkeep {
 			modelCwd: this.#deps.modelCwd ?? join(tmpdir(), "momo-memory-upkeep"),
 			...(this.#deps.now ? { now: this.#deps.now() } : {}),
 		};
+	}
+
+	settings(): Record<string, unknown> {
+		return this.#request("nativeServer");
 	}
 
 	/** The repair: logs what it did, nothing when there was nothing to do. Never rejects. */

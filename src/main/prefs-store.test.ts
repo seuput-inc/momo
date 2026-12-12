@@ -8,11 +8,10 @@ import { COMPUTER_USE_ENGINES } from "../shared/computer-use";
 import { CHROMIUM_BROWSER_IDS } from "../shared/default-browser";
 import { isPreviewHomePage, isPreviewSearch } from "../shared/preview-search";
 import { REPLY_LANGUAGE_CHOICES } from "../shared/reply-language";
-import { CorePort, packBinRefs, unpackBinRefs } from "./core/ports";
+import { packBinRefs, unpackBinRefs } from "./core/ports";
 import { core, stopCore } from "./core/process";
 import { normalizePrefsBinary, PrefsStore } from "./prefs-store";
 import { IPC_POLICY } from "./web/ipc-policy";
-import type { CoreIpcPortCall } from "./web/ipc-registry";
 
 const dir = mkdtempSync(join(tmpdir(), "prefs-store-"));
 let file = "";
@@ -174,27 +173,19 @@ it("commits page edits before the key-only notification and agrees with the page
 	const profile = mkdtempSync(join(dir, "page-"));
 	const prefs = new PrefsStore(join(profile, "prefs.json"));
 	const seen: unknown[] = [];
-	const models = new CorePort({
-		rotationSupport: () => true,
-		rotationApplied: (fact: { mode: string; lanes: string[] }) => {
-			seen.push([fact.mode, fact.lanes]);
-			return true;
-		},
-		creditSpendApplied: (fact: { enabled: boolean }) => {
-			seen.push(fact);
-		},
+	const offRotation = host.on("models.rotationChanged", data => {
+		const { mode, lanes } = data as { mode: string; lanes: string[] };
+		seen.push([mode, lanes]);
 	});
-	const port = new CorePort({
-		changed(call: CoreIpcPortCall) {
-			const effect = call.args?.[0] as { key: string };
-			prefs.invalidate(effect.key);
-			seen.push([effect, prefs.get(effect.key)]);
-		},
+	const offCredit = host.on("models.creditSpendChanged", data => seen.push(data));
+	const off = host.on("prefs.changed", data => {
+		const { effect } = data as { effect: { key: string } };
+		prefs.invalidate(effect.key);
+		seen.push([effect, prefs.get(effect.key)]);
 	});
 	try {
 		await host.call("ipc.start", { policy: IPC_POLICY, userData: profile });
-		await host.call("models.ipcPort", { port: models.id });
-		await host.call("prefs.ipcPort", { port: port.id, prefsFile: prefs.path, locale: "en" });
+		await host.call("prefs.bind", { prefsFile: prefs.path, locale: "en" });
 		const invoke = async (channel: string, payload: unknown) => {
 			const { value, bin } = packBinRefs([payload]);
 			return (
@@ -279,7 +270,7 @@ it("commits page edits before the key-only notification and agrees with the page
 			[{ key: "creditSpend", machine: true }, true],
 			[{ key: "localEngineDetect", machine: true }, false],
 		]);
-		expect(await invoke("account-rotation:get", undefined)).toEqual({ mode: "drain", evenSupported: true });
+		expect(await invoke("account-rotation:get", undefined)).toEqual({ mode: "drain", evenSupported: null });
 		expect(await invoke("credit-spend:get", undefined)).toEqual({ enabled: true });
 		expect(await invoke("local-engines:get", undefined)).toEqual({ enabled: false });
 		const before = seen.length;
@@ -288,7 +279,8 @@ it("commits page edits before the key-only notification and agrees with the page
 		}
 		expect(seen).toHaveLength(before);
 	} finally {
-		port.close();
-		models.close();
+		off();
+		offRotation();
+		offCredit();
 	}
 });

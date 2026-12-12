@@ -35,7 +35,7 @@
 //! group on POSIX.
 
 mod host;
-pub use host::{Installation, desktop, observe_install, set_package_env};
+pub use host::{Installation, desktop, desktop_env, observe_install, set_package_env};
 mod install_stamp;
 mod lease;
 mod login_pty;

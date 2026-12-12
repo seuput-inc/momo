@@ -1,11 +1,8 @@
 /**
- * The core stores page edits directly. For paired host calls LocalMachine
- * stores the mode and asks the same core pool to apply it. Both paths keep
- * AccountsCoreBridge's mirror and the orchestration's rotationStrategy in sync.
- * Main pushes only to its own tabs the core did not reach and to the ones it
- * hosts for paired devices. Tabs on a paired host follow the host's own pref.
+ * The core stores account rotation and applies it to the local pool. Mirror the
+ * value for AccountsCoreBridge, other local tabs and tabs hosted for paired devices.
  */
-import { ACCOUNT_ROTATION_PREF, type AccountRotationMode } from "../shared/account-rotation";
+import type { AccountRotationMode } from "../shared/account-rotation";
 import { core, isCoreShutdown } from "./core/process";
 import type { AccountRotationDeps } from "./machine-services";
 import type { SidecarLike } from "./sidecar-types";
@@ -16,15 +13,12 @@ export interface CoreAccountRotation {
 }
 
 export interface AccountRotationWiring {
-	prefs: { get(key: string): unknown; set(key: string, value: unknown): void };
 	/** Every tab of this computer's windows, local and remote (SidecarPool.allSidecars). */
 	tabs: () => Iterable<Pick<SidecarLike, "device" | "laneId" | "syncAccountRotation">>;
 	/** The tabs this computer runs for paired devices (RemoteDevices.hostAccountRotationChanged). */
 	hostedTabsChanged: () => void;
 	/** The core applies the mode (`coreAccountRotation`). */
 	applyInCore: (mode: AccountRotationMode) => Promise<CoreAccountRotation>;
-	/** The gui-bridge probe verdict for this computer's omp; null before one answered. */
-	evenSupported: () => Promise<boolean | null>;
 	/** Keep AccountsCoreBridge's rotation mirror on the stored mode. */
 	onModeChange?: (mode: AccountRotationMode) => void;
 }
@@ -57,18 +51,11 @@ function pushRemaining(wiring: Pick<AccountRotationWiring, "tabs" | "hostedTabsC
 	wiring.hostedTabsChanged();
 }
 
-export function accountRotationDeps(wiring: AccountRotationWiring): AccountRotationDeps {
+export function accountRotationDeps(wiring: Omit<AccountRotationWiring, "applyInCore">): AccountRotationDeps {
 	return {
-		read: () => wiring.prefs.get(ACCOUNT_ROTATION_PREF),
-		write: mode => {
-			wiring.prefs.set(ACCOUNT_ROTATION_PREF, mode);
-			wiring.onModeChange?.(mode);
-			return pushAccountRotation(wiring, mode);
-		},
 		applied: (mode, lanes) => {
 			wiring.onModeChange?.(mode);
 			pushRemaining(wiring, new Set(lanes));
 		},
-		evenSupported: wiring.evenSupported,
 	};
 }
