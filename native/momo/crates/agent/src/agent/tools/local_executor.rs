@@ -571,7 +571,7 @@ async fn exec_run_command(
 
     crate::agent::backends::detect::clear_control_locators(&mut cmd);
     let mut env = control_env.clone();
-    crate::agent::backends::detect::with_host_tool_env(&mut env).await;
+    crate::agent::backends::detect::with_workspace_tool_env(&effective_cwd, &mut env).await;
     cmd.envs(env);
     cmd.current_dir(&effective_cwd)
         .stdin(Stdio::null())

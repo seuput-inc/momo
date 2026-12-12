@@ -372,6 +372,53 @@ async fn one_report_id_is_one_item_result_whatever_the_receiver_remembers() {
 }
 
 #[tokio::test]
+async fn closing_an_opener_reclaims_only_its_landed_orphan_after_release() {
+    for landed in [true, false] {
+        let mut world = family();
+        let child = &mut world["tabs"][1];
+        child["autoClosable"] = json!(true);
+        child["webEdits"] = json!("clean");
+        child["closeTurn"] = json!({"pool":1,"entry":2,"turn":1});
+        child["lastRun"] = json!({"id":1,"stopReason":"stop","reply":"Result: ok"});
+        let (port, lines) = port_for(world.clone());
+        let main = port.clone();
+        let asked = play_main(
+            port.clone(),
+            lines,
+            main_of(move |method, _| match method {
+                "release" => {
+                    let mut next = world.clone();
+                    next["tabs"].as_array_mut().unwrap().remove(1);
+                    crate::ports::apply_state(&main, 10, &next.to_string()).unwrap();
+                    Some(json!(true))
+                }
+                "landing" => Some(json!({"hasWork":true,"clean":true,"landed":landed})),
+                "removeSafeWorktree" => Some(json!({"removal":"removed"})),
+                _ => None,
+            }),
+        );
+        let control = AgentControl::new(
+            port,
+            Caps::default(),
+            &Files::default(),
+            Tuning::default(),
+            system_clock(),
+        )
+        .unwrap();
+        control.close_orphans(vec!["alpha001".into()], None).await;
+        let calls = asked.lock().unwrap();
+        assert!(calls.iter().any(|(method, _)| method == "release"));
+        assert_eq!(
+            calls
+                .iter()
+                .any(|(method, _)| method == "removeSafeWorktree"),
+            landed
+        );
+        assert!(!calls.iter().any(|(method, _)| method == "deleteStored"));
+    }
+}
+
+#[tokio::test]
 async fn non_omp_workers_retire_on_item_done_and_merge_across_all_backends() {
     use crate::agentctl::service::text::is_done_report;
 
@@ -547,25 +594,26 @@ async fn non_omp_workers_retire_on_item_done_and_merge_across_all_backends() {
         }
         control.observe_bots();
 
-        // Alternate between testing momo_item done (even indices) and momo_merge (odd indices).
-        if idx % 2 == 0 {
-            let done = control
-                .run(
-                    "bot1",
-                    "momo_item",
-                    json!({ "action": "done", "item": item }),
-                    None,
-                )
-                .await;
-            assert!(!done.is_error, "{tag}: {}", done.text);
-        } else {
-            let merged = control
-                .run("bot1", "momo_merge", json!({ "session": "work1" }), None)
-                .await;
-            assert!(!merged.is_error, "{tag}: {}", merged.text);
-        }
-
-        // A single auto_close pass retires the idle, untouched non-OMP worker, removes its worktree, and deletes its native journal.
+        let complete = async {
+            // Alternate between testing momo_item done (even indices) and momo_merge (odd indices).
+            if idx % 2 == 0 {
+                let done = control
+                    .run(
+                        "bot1",
+                        "momo_item",
+                        json!({ "action": "done", "item": item }),
+                        None,
+                    )
+                    .await;
+                assert!(!done.is_error, "{tag}: {}", done.text);
+            } else {
+                let merged = control
+                    .run("bot1", "momo_merge", json!({ "session": "work1" }), None)
+                    .await;
+                assert!(!merged.is_error, "{tag}: {}", merged.text);
+            }
+        };
+        // No separate timer pass: closing the item or merging retires this worker.
         let close_watch = async {
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
             while tokio::time::Instant::now() < deadline {
@@ -594,8 +642,7 @@ async fn non_omp_workers_retire_on_item_done_and_merge_across_all_backends() {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         };
-        let (auto_res, ()) = tokio::join!(control.auto_close("bot1"), close_watch);
-        auto_res.unwrap();
+        tokio::join!(complete, close_watch);
         assert_eq!(
             *closed.lock().unwrap(),
             vec!["work1".to_owned()],

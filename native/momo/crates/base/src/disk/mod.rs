@@ -19,6 +19,7 @@ pub mod full;
 use crate::relock::Relock;
 pub use cleanup::holds as cleanup_holds;
 mod facts;
+pub use facts::drop_idle_cargo_targets;
 pub mod history_usage;
 pub mod local_files;
 mod provenance;

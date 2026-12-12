@@ -118,7 +118,7 @@ fn bridge_method(kind: &str) -> Option<&'static str> {
     })
 }
 mod dictation;
-mod repository;
+pub(super) mod repository;
 mod session;
 mod session_extra;
 use repository::method as git_method;
