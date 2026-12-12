@@ -3,12 +3,12 @@
 //! device's page whose tab runs here (native-rust ledger R-H, fourth unit; was `src/main/remote/preview-relay-tunnels.ts`).
 //! The page's debugger stays with the machine showing it.
 //!
-//! A tab on this computer: main's `CoreRelaySocket` dials only what it vetted (`relayExtensionUrl`:
-//! `ws://127.0.0.1:<port>/ext?token=…`, from the tab's own bridge); this holds the socket, hands main each frame the
-//! relay sends (`remotebytes.relay`), and ends the socket when main says or the relay does.
+//! A tab on this computer: the shell dials only what the core vetted (`preview.agentRelay`:
+//! `ws://127.0.0.1:<port>/ext?token=…`, from the tab's own bridge); this holds the socket, hands the shell each frame the
+//! relay sends (`remotebytes.relay`), and ends the socket when the shell says or the relay does.
 //!
 //! A device's page (a tunnel): the table of which hosted tab's relay is where, and which device link an open socket's
-//! frames go to, is here. Main tells what the tab's bridge answered (`tunnelRemember`, its own vetted endpoint, never
+//! frames go to, is here. Main tells what the tab's bridge answered (`preview.rememberRelay`, its own vetted endpoint, never
 //! an address a device names) and forwards the device's `host.previewRelay.*` requests by the tab's key; the relay's
 //! frames go from this socket's task straight onto the device's link as `host.previewRelay` events, in order with
 //! what main sends there. A frame past the link's cap would never cross it (the agent would wait for its answer), so
@@ -85,8 +85,8 @@ fn unavailable() -> Fault {
 
 /// Where a socket's frames go.
 enum Sink {
-    /// Main, by the number it gave the socket.
-    Main { id: u64, events: Events },
+    /// The shell, by the number it gave the socket.
+    Shell { id: u64, events: Events },
     /// A device's link, as `host.previewRelay` events of `rtab`.
     Link {
         tunnel: TunnelKey,
@@ -123,8 +123,7 @@ async fn dial_unless_cancelled(target: &str, scope: &Scope) -> Result<WebSocket<
 }
 
 /// `remotebytes.relayOpen {socket, target}`: dials the relay; answers once its socket is open, `relay_unavailable`
-/// when it did not answer or the call was cancelled first (main closed the socket while it opened, or gave up
-/// waiting). Main hears of the socket only after this answers, so nothing else can name it before.
+/// when it did not answer or the call was cancelled first. The shell queues early frames until hello.
 pub async fn open(call: Call) -> Result<Reply, Fault> {
     let params: OpenParams = call.params()?;
     open_socket(
@@ -141,11 +140,11 @@ async fn open_socket(id: u64, target: &str, scope: &Scope, events: Events) -> Re
     let socket = dial_unless_cancelled(target, scope).await?;
     let (commands, received) = mpsc::unbounded_channel();
     sockets().insert(id, commands);
-    tokio::spawn(pump(socket, received, Sink::Main { id, events }));
+    tokio::spawn(pump(socket, received, Sink::Shell { id, events }));
     Ok(())
 }
 
-/// Frames both ways until main closes the socket (nobody hears more) or the relay ends it (its sink hears `close`).
+/// Frames both ways until the shell closes the socket (nobody hears more) or the relay ends it (its sink hears `close`).
 async fn pump(
     mut socket: WebSocket<TcpStream>,
     mut commands: mpsc::UnboundedReceiver<Command>,
@@ -210,7 +209,7 @@ fn unbind(tunnel: &TunnelKey, serial: u64) -> Option<Bound> {
 /// One frame from the relay to the sink; false when the socket must end (the frame cannot cross the link).
 fn deliver(sink: &Sink, data: &str) -> bool {
     match sink {
-        Sink::Main { id, events } => {
+        Sink::Shell { id, events } => {
             events.send(
                 "remotebytes.relay",
                 &json!({"socket": id, "kind": "message", "data": data}),
@@ -251,7 +250,7 @@ fn deliver(sink: &Sink, data: &str) -> bool {
 /// The relay ended the socket.
 fn ended(sink: &Sink) {
     match sink {
-        Sink::Main { id, events } => {
+        Sink::Shell { id, events } => {
             sockets().remove(id);
             events.send("remotebytes.relay", &json!({"socket": id, "kind": "close"}));
         }
@@ -282,7 +281,7 @@ pub fn send(push: PushCall) {
     send_frame(params.socket, params.data);
 }
 
-/// Queues a local Preview relay frame on its open socket, in the same FIFO as main's replies.
+/// Queues a local Preview relay frame on its open socket, in the same FIFO as the shell's replies.
 pub fn send_frame(id: u64, data: String) {
     if let Some(socket) = sockets().get(&id) {
         let _ = socket.send(Command::Send(data));
@@ -294,7 +293,7 @@ struct CloseParams {
     socket: u64,
 }
 
-/// `remotebytes.relayClose {socket}`: main closed the socket; nothing more is sent about it.
+/// `remotebytes.relayClose {socket}`: the shell closed the socket; nothing more is sent about it.
 pub fn close(push: PushCall) {
     let Ok(params) = serde_json::from_str::<CloseParams>(push.params.get()) else {
         return;
@@ -316,23 +315,8 @@ impl TunnelParams {
     }
 }
 
-#[derive(Deserialize)]
-struct RememberParams {
-    scope: u64,
-    key: String,
-    target: Option<String>,
-}
-
-/// `remotebytes.tunnelRemember {scope, key, target}`: the tab's `browser_relay_start` answered; `target` is what a
-/// later open dials (`null`: the answer named none, so nothing can be opened). An open socket of the tab ends.
-pub fn tunnel_remember(push: PushCall) {
-    let Ok(params) = serde_json::from_str::<RememberParams>(push.params.get()) else {
-        return;
-    };
-    remember((params.scope, params.key), params.target);
-}
-
-fn remember(key: TunnelKey, target: Option<String>) {
+/// A hosted tab's bridge answered browser_relay_start. An invalid answer forgets any old endpoint.
+pub fn remember(key: TunnelKey, target: Option<String>) {
     let mut tunnels = tunnels();
     let old = match target {
         Some(target) => tunnels.insert(
@@ -526,7 +510,6 @@ pub fn register(registry: &mut crate::server::Registry) {
     registry.add("remotebytes.relayOpen", |call| Box::pin(open(call)));
     registry.add_push("remotebytes.relaySend", send);
     registry.add_push("remotebytes.relayClose", close);
-    registry.add_push("remotebytes.tunnelRemember", tunnel_remember);
     registry.add("remotebytes.tunnelForget", tunnel_forget);
     registry.add("remotebytes.tunnelOpen", |call| Box::pin(tunnel_open(call)));
     registry.add("remotebytes.tunnelSend", tunnel_send);

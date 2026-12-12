@@ -7796,13 +7796,31 @@ describe("LocalHostServices the reads a device repeats on every hydration", () =
 	});
 });
 
+/**
+ * `conn`'s link in the core (`remote.testLink`, no handshake) and the device at its other end: the core sends the
+ * tunnel's frames there itself (`remotebytes/relay.rs`); `heard` is what the device read.
+ */
+async function linkFor(conn: FakeConnection) {
+	const accepted = Promise.withResolvers<Socket>();
+	const server = createNetServer(socket => accepted.resolve(socket));
+	await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+	const { result } = await core().call<{ link: number }>("remote.testLink", {
+		address: `127.0.0.1:${(server.address() as AddressInfo).port}`,
+	});
+	const device = new LegacyLink(await accepted.promise);
+	server.close();
+	onTestFinished(() => device.destroy());
+	const heard: LegacyMessage[] = [];
+	device.listen(message => heard.push(message));
+	conn.link = { id: result.link };
+	return { device, heard };
+}
+
 describe("LocalHostServices agent browsing tunnel (host.previewRelay.*)", () => {
 	const TOKEN = "relay-token-0123456789abcdef";
 	const servers: WebSocketServer[] = [];
-	const devices: LegacyLink[] = [];
 
 	afterEach(async () => {
-		for (const device of devices.splice(0)) device.destroy();
 		for (const server of servers.splice(0)) {
 			for (const client of server.clients) client.terminate();
 			const closing = Promise.withResolvers<void>();
@@ -7827,26 +7845,6 @@ describe("LocalHostServices agent browsing tunnel (host.previewRelay.*)", () => 
 			socket.on("message", data => received.push(data.toString()));
 		});
 		return { port: (wss.address() as AddressInfo).port, dialed, received, sockets };
-	}
-
-	/**
-	 * `conn`'s link in the core (`remote.testLink`, no handshake) and the device at its other end: the core sends the
-	 * relay's frames there itself (`remotebytes/relay.rs`); `heard` is what the device read.
-	 */
-	async function linkFor(conn: FakeConnection) {
-		const accepted = Promise.withResolvers<Socket>();
-		const server = createNetServer(socket => accepted.resolve(socket));
-		await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-		const { result } = await core().call<{ link: number }>("remote.testLink", {
-			address: `127.0.0.1:${(server.address() as AddressInfo).port}`,
-		});
-		const device = new LegacyLink(await accepted.promise);
-		server.close();
-		devices.push(device);
-		const heard: LegacyMessage[] = [];
-		device.listen(message => heard.push(message));
-		conn.link = { id: result.link };
-		return { device, heard };
 	}
 
 	/** A device's tab whose omp answers `browser_relay_start` with `relay` (nothing when omitted). */
@@ -8006,6 +8004,7 @@ describe("LocalHostServices dev-server tunnel (host.portTunnel.*)", () => {
 	async function tabListening(ports: number[]) {
 		const context = setup();
 		const x = new FakeConnection(peer("device-x"));
+		const { device, heard } = await linkFor(x);
 		await context.services.call(x.peer, "tab.open", { rtab: "t1", cwd: workDir, fresh: true }, x);
 		await context.services.call(x.peer, "tab.start", { rtab: "t1" }, x);
 		const sidecar = context.sidecars[0];
@@ -8016,8 +8015,9 @@ describe("LocalHostServices dev-server tunnel (host.portTunnel.*)", () => {
 			success: true,
 			data: command.type === "get_session_ports" ? [{ pid: 4242, name: "node", ports }] : {},
 		});
-		const events = () => x.events.filter(entry => entry.event === PORT_TUNNEL_EVENT).map(entry => entry.data);
-		return { ...context, x, events };
+		const events = () =>
+			heard.filter(entry => entry.t === "evt" && entry.event === PORT_TUNNEL_EVENT).map(entry => entry.data);
+		return { ...context, x, events, device };
 	}
 
 	it("connects only to a port the tab's own processes listen on, and carries the bytes both ways", async () => {
@@ -8064,7 +8064,7 @@ describe("LocalHostServices dev-server tunnel (host.portTunnel.*)", () => {
 
 	it("ends the tab's connections when the device closes one or the link drops", async () => {
 		const server = await devServer();
-		const { services, x } = await tabListening([server.port]);
+		const { services, x, device } = await tabListening([server.port]);
 		const connect = (conn: number) =>
 			services.call(x.peer, PORT_TUNNEL_METHODS.connect, { rtab: "t1", port: server.port, conn }, x);
 		const ended = (index: number) => vi.waitFor(() => expect(server.sockets[index]?.readableEnded).toBe(true));
@@ -8079,6 +8079,7 @@ describe("LocalHostServices dev-server tunnel (host.portTunnel.*)", () => {
 		await connect(2);
 		await vi.waitFor(() => expect(server.sockets).toHaveLength(2));
 		reading(1);
+		device.destroy();
 		services.disconnected(x.peer, x);
 		await ended(1);
 	});

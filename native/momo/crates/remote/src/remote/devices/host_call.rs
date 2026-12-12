@@ -38,6 +38,23 @@ enum Found {
     Unknown,
 }
 
+impl Found {
+    fn client(self) -> Result<(Arc<Client>, Arc<HashSet<String>>), Fault> {
+        match self {
+            Self::Client(client, known) => Ok((client, known)),
+            Self::Offline(name) => Err(Fault::new("remote_offline", format!("{name} is offline"))),
+            Self::Unknown => Err(Fault::new(
+                "remote_unknown_device",
+                "The device is not paired",
+            )),
+        }
+    }
+}
+
+pub(super) fn paired(device: &str) -> Result<(Arc<Client>, Arc<HashSet<String>>), Fault> {
+    find(device).client()
+}
+
 fn find(device: &str) -> Found {
     let instances: Vec<_> = INSTANCES.relock().values().cloned().collect();
     for devices in &instances {
@@ -150,18 +167,7 @@ async fn on(
     params: Value,
     timeout_ms: Option<u64>,
 ) -> Result<Value, Fault> {
-    let (client, known) = match found {
-        Found::Client(client, known) => (client, known),
-        Found::Offline(name) => {
-            return Err(Fault::new("remote_offline", format!("{name} is offline")));
-        }
-        Found::Unknown => {
-            return Err(Fault::new(
-                "remote_unknown_device",
-                "The device is not paired",
-            ));
-        }
-    };
+    let (client, known) = found.client()?;
     client
         .request(method, params, timeout_ms)
         .await
@@ -174,7 +180,7 @@ fn marked(message: &str) -> bool {
 }
 
 /// A link's failure as the window reads it (`RemoteDevices.request`'s catch).
-fn fault_of(error: LinkError, known: &HashSet<String>) -> Fault {
+pub(super) fn fault_of(error: LinkError, known: &HashSet<String>) -> Fault {
     let LinkError { code, message, .. } = error;
     if code == "remote_offline" {
         return Fault::new("remote_offline", message);

@@ -88,20 +88,11 @@ export interface PreviewStreamHost {
 /**
  * The shell's logical Preview tab table (`previewTabs.*`, `tauri-shell/src/preview/tabs`, B3-50 #439) with the agent's
  * relay (`tabs/agent.rs`, B3-53 #444). The app's windows and viewers reach it through the core's `preview:*` channels;
- * main calls it for Memory Saver's policy and clock, a paired tab's relay frames (`agentLink`), and (the stream e2e
- * fixture, which has no core) commands. It asks main back for a paired tab's relay socket over the link
- * (`previewAgent.link`, `.send`, `.close`), its port stand-ins (`previewTabs.tunnelled`), and, without a core, to deliver
- * a viewer's state (`previewTabs.viewerState`).
+ * main calls it for Memory Saver and the stream fixture (which has no core) calls it for commands and viewer state.
  */
 export interface PreviewTabsHost {
 	call<T = unknown>(method: string, params: Record<string, unknown>): Promise<T>;
-	serve(handlers: {
-		agentLink(request: unknown): Promise<void>;
-		agentSend(link: number, data: string): void;
-		agentClose(link: number): void;
-		tunnelled(url: string): boolean;
-		viewerState?(win: number, state: unknown): void;
-	}): void;
+	onViewerState(listener: (win: number, state: unknown) => void): void;
 }
 
 /** The shell's Preview tab table; null under a host without it (a test's fake `electron`). */

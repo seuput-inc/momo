@@ -11,17 +11,17 @@
 //! itself, asking its host over the link it holds.
 //!
 //! Methods: `remotebytes.signInReplay`, `remotebytes.signInCancel`, `remotebytes.relayOpen`,
-//! `remotebytes.tunnelOpen`, `remotebytes.tunnelSend`, `remotebytes.tunnelForget`, `remotebytes.portListen`,
-//! `remotebytes.portDial`. Pushes: `remotebytes.relaySend`, `remotebytes.relayClose`, `remotebytes.tunnelRemember`,
-//! `remotebytes.tunnelClose`, `remotebytes.tunnelDispose`, `remotebytes.portUnlisten`, `remotebytes.portSend`,
-//! `remotebytes.portClose`. Events: `remotebytes.relay`, `remotebytes.tunnelDropped`, `remotebytes.port`.
+//! `remotebytes.tunnelOpen`, `remotebytes.tunnelSend`, `remotebytes.tunnelForget`,
+//! `remotebytes.portDial`, `remotebytes.portSend`. Pushes: `remotebytes.relaySend`, `remotebytes.relayClose`, `preview.rememberRelay`,
+//! `remotebytes.tunnelClose`, `remotebytes.tunnelDispose`, `remotebytes.portBegin`,
+//! `remotebytes.portClose`. Events: `remotebytes.relay`, `remotebytes.tunnelDropped`.
 
 pub mod artifact;
 pub mod blobs;
 mod folder;
-mod ports;
+pub(crate) mod ports;
 mod relay;
-pub use relay::send_frame as send_relay_frame;
+pub use relay::{remember as remember_relay, send_frame as send_relay_frame};
 pub mod signin;
 pub mod transcripts;
 
@@ -30,6 +30,7 @@ use crate::server::{Fault, Registry};
 /// A device link ended: the browser relay tunnels it carried close (`relay::link_ended`).
 pub fn link_ended(link: u64) {
     relay::link_ended(link);
+    ports::link_ended(link);
 }
 
 pub fn register(registry: &mut Registry) {
@@ -40,12 +41,9 @@ pub fn register(registry: &mut Registry) {
         Box::pin(signin::cancel(call))
     });
     relay::register(registry);
-    registry.add("remotebytes.portListen", |call| {
-        Box::pin(ports::listen(call))
-    });
+    registry.add_push("remotebytes.portBegin", ports::begin);
     registry.add("remotebytes.portDial", |call| Box::pin(ports::dial(call)));
-    registry.add_push("remotebytes.portUnlisten", ports::unlisten);
-    registry.add_push("remotebytes.portSend", ports::send);
+    registry.add("remotebytes.portSend", ports::send);
     registry.add_push("remotebytes.portClose", ports::close);
 }
 

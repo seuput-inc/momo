@@ -18,7 +18,6 @@ const VIEWER: i64 = -2;
 struct Fake {
     calls: Mutex<Vec<(String, Value)>>,
     pushes: Mutex<Vec<(i64, Value)>>,
-    events: Mutex<Vec<(String, Value)>>,
     jobs: Mutex<Vec<(Duration, Job)>>,
     ids: AtomicU64,
     now: Mutex<f64>,
@@ -76,12 +75,6 @@ impl Driver for Fake {
     fn spawn(&self, _work: Pin<Box<dyn Future<Output = ()> + Send>>) {}
     fn push(&self, owner: i64, state: Value) {
         self.pushes.lock().unwrap().push((owner, state));
-    }
-    fn main(&self, _method: &str, _params: Value) -> Reply {
-        Box::pin(async { Err(WireError::new("gone", "no main")) })
-    }
-    fn main_event(&self, name: &str, data: Value) {
-        self.events.lock().unwrap().push((name.to_owned(), data));
     }
     fn core(&self, _method: &'static str, _params: Value) -> Reply {
         Box::pin(async { Err(WireError::new("gone", "no core")) })

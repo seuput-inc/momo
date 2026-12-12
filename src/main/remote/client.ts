@@ -17,7 +17,7 @@ import type { HostView } from "../../shared/ipc-types";
 import type { OmpUpdateState } from "../../shared/omp-update";
 import type { SummaryDelta, VersionedSummaries } from "../../shared/session-summary";
 import { CORE_EXITED, CoreError, core } from "../core/process";
-import type { AutopilotNoticeEvent, BotsRoomPost, PortTunnelEvent, PreviewRelayEvent } from "./app-protocol";
+import type { AutopilotNoticeEvent, BotsRoomPost } from "./app-protocol";
 import { onCoreAsk } from "./core-asks";
 import type { HostHello } from "./host-server";
 import type { PairedHost } from "./hosts-store";
@@ -228,8 +228,6 @@ export type HostNotice =
 	| { kind: "sessionsChanged"; data: unknown }
 	| { kind: "ompUpdate"; data: OmpUpdateState }
 	| { kind: "schedules"; data: unknown }
-	| { kind: "previewRelay"; data: PreviewRelayEvent }
-	| { kind: "portTunnel"; data: PortTunnelEvent }
 	| { kind: "summaries"; data: SummaryDelta | VersionedSummaries };
 
 const clients = new Map<number, RemoteClient>();

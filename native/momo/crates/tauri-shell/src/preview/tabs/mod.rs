@@ -1,8 +1,8 @@
 //! The Preview's logical tab table (B3-50, #439): each app window's and paired viewer's tabs, which one is shown, and
 //! the rules a Preview page lives by. Main's `preview/host.ts` held this table until here; the core now asks it
 //! (`previewTabs.*`, `core_asks`) for `preview:command`, `preview:page`, the page a PDF, selection or stream is of, and a
-//! deleted profile's tabs. The agent's browser relay on a page is the shell's too (`agent.rs`, B3-53 #444); main keeps
-//! only a paired host tab's relay socket over its link (`previewAgent.link`) and that tab's port stand-ins.
+//! deleted profile's tabs. The agent's browser relay on a page is the shell's too (`agent.rs`, B3-53 #444); the core carries
+//! a paired host tab's port and relay tunnels.
 //!
 //! The table is one actor: every change runs as a job on one task in the order it came, as main's single thread ran
 //! them. The shell's own events for the table's pages (`wc.event`, `wc.state`, `wc.navigate`, `wc.windowOpen`,
@@ -339,7 +339,7 @@ pub(crate) fn download(data: Value) -> EventRoute {
 }
 
 /// The web address a web page may show, or None: http(s) only, and no loopback for a paired host's tab but this
-/// computer's stand-ins for its tabs' dev servers (main's `remote/port-tunnels.ts`). `remote` is the core's word
+/// computer's stand-ins for its tabs' dev servers (`remotebytes/ports.rs`). `remote` is the core's word
 /// with a command; otherwise the core is asked now, and without an answer the last word stands.
 fn allowed(
     driver: Arc<dyn Driver>,
@@ -368,7 +368,7 @@ fn allowed(
             return Some(safe);
         }
         let tunnelled = driver
-            .main("previewTabs.tunnelled", json!({"url":safe}))
+            .core("preview.tunnelledLoopback", json!({"url":safe}))
             .await;
         matches!(tunnelled, Ok(Value::Bool(true))).then_some(safe)
     })
@@ -670,7 +670,7 @@ pub(crate) fn core_ask(method: &str, params: &Value) -> Result<Value, WireError>
     tokio::runtime::Handle::current().block_on(ask(method, params.clone()))
 }
 
-/// Main's calls on the table: a paired tab's relay socket on the link (`agentLink`), Memory Saver's policy and clock,
+/// Main calls for Memory Saver's policy and clock
 /// and (the stream fixture, which has no core) the core's own asks.
 pub(crate) fn main_asks(method: &str) -> bool {
     method.starts_with("previewTabs.")
@@ -708,10 +708,6 @@ async fn ask(method: &str, params: Value) -> Result<Value, WireError> {
                 .ok_or_else(|| invalid("Invalid Preview profile id"))?
                 .to_owned();
             with(move |tabs| tabs.close_profile_tabs(&id)).await?;
-            Ok(Value::Null)
-        }
-        "previewTabs.agentLink" => {
-            agent::link_event(&params);
             Ok(Value::Null)
         }
         "previewTabs.memory" => memory_call(params).await,

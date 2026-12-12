@@ -1,12 +1,8 @@
 //! A paired host tab's dev server in this computer's Preview (Orca H105: paired server forwards). The tab's omp, and
 //! the server its commands started, run on the host, so the server listens on the HOST's loopback. Both ends of the
-//! byte tunnel are here, one per computer, and main carries the bytes over the link (`host.portTunnel.*`, it keeps
-//! every link request):
-//! - on the device, `portListen` stands in for the server on this computer's loopback (the host's port number when it
-//!   is free here, so the page's own absolute `localhost:<port>` addresses still reach it) and hands main each
-//!   connection the Preview makes (`remotebytes.port` `open`, then its bytes);
-//! - on the host, `portDial` connects to the tab's server; main asks only for a port the tab's own processes listen on
-//!   (`procs.ports` by its tag), never an address a device names.
+//! byte tunnel are here. The device stands in on the same port if free (so absolute localhost URLs and HMR
+//! work), or on an ephemeral port. Each browser connection crosses the authenticated host link directly.
+//! Only a port the hosted tab's processes listen on is dialled on the host.
 //!
 //! Guards on the device: loopback only, and a connection whose first request does not name this loopback port as its
 //! Host (DNS rebinding: a web page in the person's browser naming its own domain) is answered 421 and never crosses.
@@ -14,128 +10,208 @@
 use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
+use tokio::task::{AbortHandle, JoinSet};
+
+use crate::remote::devices::preview::Target;
 
 use super::signin::host_name;
-use crate::server::{Call, Events, Fault, PushCall, Reply, Scope};
+use crate::remote::devices::notices::PORT_TUNNEL_EVENT;
+use crate::server::{Answer, Call, Fault, PushCall, Reply, Scope, at_once};
 
 /// One read's bytes at most; the link carries each as one event.
 const CHUNK: usize = 64 * 1024;
 /// A first request head longer than this is no browser's.
 const MAX_HEAD: usize = 16 * 1024;
-/// Connection ids the core gives accepted connections, above any main gives the dials.
+/// Connection numbers for the device’s browser sockets on the paired link.
 static NEXT_ACCEPTED: AtomicU64 = AtomicU64::new(1 << 40);
 
-enum Command {
-    Send(Vec<u8>),
-    Close,
-}
-
-static CONNECTIONS: LazyLock<Mutex<HashMap<u64, mpsc::UnboundedSender<Command>>>> =
-    LazyLock::new(Mutex::default);
-/// Each listener's stop, by main's id.
-static LISTENERS: LazyLock<Mutex<HashMap<u64, watch::Sender<bool>>>> =
-    LazyLock::new(Mutex::default);
-
-fn connections() -> MutexGuard<'static, HashMap<u64, mpsc::UnboundedSender<Command>>> {
-    CONNECTIONS.relock()
-}
-
-fn listeners() -> MutexGuard<'static, HashMap<u64, watch::Sender<bool>>> {
-    LISTENERS.relock()
-}
-
 fn unreachable_port() -> Fault {
-    Fault::new("port_unavailable", "Nothing answered on that port")
+    Fault::new(
+        "port_unavailable",
+        "Nothing of this tab listens on that port",
+    )
 }
 
-#[derive(Deserialize)]
-struct ListenParams {
-    listener: u64,
+struct StandIn {
+    target: Target,
+    requested: u16,
     port: u16,
+    task: AbortHandle,
 }
 
-/// `remotebytes.portListen {listener, port}` → `{port}`: listens on this computer's loopback, on `port` when it is
-/// free here, else on any free port.
-pub async fn listen(call: Call) -> Result<Reply, Fault> {
-    let params: ListenParams = call.params()?;
-    let listener = match TcpListener::bind(("127.0.0.1", params.port)).await {
-        Ok(listener) => listener,
-        Err(_) => TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .map_err(|error| Fault::new("port_unavailable", error.to_string()))?,
-    };
-    let port = listener
-        .local_addr()
-        .map_err(|error| Fault::new("port_unavailable", error.to_string()))?
-        .port();
-    let (stop, stopped) = watch::channel(false);
-    if let Some(previous) = listeners().insert(params.listener, stop) {
-        let _ = previous.send(true);
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        self.task.abort();
     }
-    tokio::spawn(accept(
-        params.listener,
+}
+
+struct Browser {
+    target: Target,
+    writer: mpsc::UnboundedSender<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct Device {
+    listeners: Vec<StandIn>,
+    browsers: HashMap<u64, Browser>,
+}
+
+static DEVICE: LazyLock<Mutex<Device>> = LazyLock::new(Mutex::default);
+
+/// Serialize the lookup and nonblocking loopback bind, including with a tab or link ending.
+pub(crate) fn stand_in(target: Target, requested: u16) -> Result<String, Fault> {
+    let mut device = DEVICE.relock();
+    if !target.live() {
+        return Err(Fault::new("remote_offline", "The device is offline"));
+    }
+    let url = |port| format!("http://localhost:{port}/");
+    if let Some(held) = device.listeners.iter().find(|held| {
+        held.target.link == target.link
+            && held.target.tab == target.tab
+            && held.requested == requested
+    }) {
+        return Ok(url(held.port));
+    }
+    let bind = |port| std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port));
+    let failed = |error: std::io::Error| Fault::new("port_unavailable", error.to_string());
+    let listener = bind(requested).or_else(|_| bind(0)).map_err(failed)?;
+    listener.set_nonblocking(true).map_err(failed)?;
+    let port = listener.local_addr().map_err(failed)?.port();
+    let listener = TcpListener::from_std(listener).map_err(failed)?;
+    let task = tokio::spawn(accept(listener, port, target.clone(), requested)).abort_handle();
+    device.listeners.push(StandIn {
+        target,
+        requested,
         port,
-        listener,
-        stopped,
-        call.events.clone(),
-    ));
-    Reply::json(&json!({ "port": port }))
+        task,
+    });
+    Ok(url(port))
 }
 
-#[derive(Deserialize)]
-struct ListenerParams {
-    listener: u64,
-}
-
-/// `remotebytes.portUnlisten {listener}`: stops taking connections; open ones stay until main closes them.
-pub fn unlisten(push: PushCall) {
-    let Ok(params) = serde_json::from_str::<ListenerParams>(push.params.get()) else {
-        return;
+pub(crate) fn tunnelled_loopback(url: &str) -> bool {
+    let Ok(url) = url::Url::parse(url) else {
+        return false;
     };
-    if let Some(stop) = listeners().remove(&params.listener) {
-        let _ = stop.send(true);
+    url.scheme() == "http"
+        && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
+        && DEVICE
+            .relock()
+            .listeners
+            .iter()
+            .any(|held| Some(held.port) == url.port_or_known_default())
+}
+
+pub(crate) fn end(matches: impl Fn(&Target) -> bool) {
+    let mut device = DEVICE.relock();
+    device.listeners.retain(|held| !matches(&held.target));
+    device
+        .browsers
+        .retain(|_, browser| !matches(&browser.target));
+}
+
+async fn accept(listener: TcpListener, port: u16, target: Target, requested: u16) {
+    // Dropping this set also ends browsers still waiting for the first HTTP header.
+    let mut browsers = JoinSet::new();
+    loop {
+        tokio::select! {
+            Some(_) = browsers.join_next(), if !browsers.is_empty() => {}
+            accepted = listener.accept() => {
+                let Ok((stream, _)) = accepted else {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    continue;
+                };
+                let target = target.clone();
+                browsers.spawn(async move {
+                    let _ = stream.set_nodelay(true);
+                    if let Some((stream, head)) = guarded(stream, port).await {
+                        browse(target, requested, port, stream, head).await;
+                    }
+                });
+            }
+        }
     }
 }
 
-async fn accept(
-    listener_id: u64,
-    port: u16,
-    listener: TcpListener,
-    mut stopped: watch::Receiver<bool>,
-    events: Events,
-) {
-    loop {
-        let accepted = tokio::select! {
-            biased;
-            _ = stopped.changed() => return,
-            accepted = listener.accept() => accepted,
-        };
-        let Ok((stream, _)) = accepted else {
-            // Out of descriptors, say: wait instead of spinning on the same error.
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            continue;
-        };
-        let events = events.clone();
+async fn browse(target: Target, requested: u16, port: u16, stream: TcpStream, head: Vec<u8>) {
+    let conn = NEXT_ACCEPTED.fetch_add(1, Ordering::Relaxed);
+    let (writer, commands) = mpsc::unbounded_channel();
+    {
+        let mut device = DEVICE.relock();
+        if !device.listeners.iter().any(|held| {
+            held.port == port && held.target.link == target.link && held.target.tab == target.tab
+        }) {
+            return;
+        }
+        let answer = target.request(
+            "host.portTunnel.connect",
+            json!({"rtab": target.tab, "port": requested, "conn":conn}),
+        );
+        device.browsers.insert(conn, Browser { target, writer });
         tokio::spawn(async move {
-            let _ = stream.set_nodelay(true);
-            if let Some((stream, head)) = guarded(stream, port).await {
-                let conn = NEXT_ACCEPTED.fetch_add(1, Ordering::Relaxed);
-                events.send(
-                    "remotebytes.port",
-                    &json!({"conn": conn, "listener": listener_id, "kind": "open"}),
-                );
-                start(conn, stream, head, events);
+            if answer.await.is_err() {
+                DEVICE.relock().browsers.remove(&conn);
             }
         });
+    }
+    // The host queues data behind its check. Keep the first read ahead of all later bytes.
+    forward(conn, &head);
+    if pump(stream, commands, |bytes| forward(conn, bytes)).await {
+        browser_closed(conn);
+    }
+}
+
+fn forward(conn: u64, bytes: &[u8]) {
+    let device = DEVICE.relock();
+    let Some(browser) = device.browsers.get(&conn) else {
+        return;
+    };
+    let answer = browser.target.request(
+        "host.portTunnel.send",
+        json!({
+            "rtab": browser.target.tab, "conn": conn, "data": STANDARD.encode(bytes)
+        }),
+    );
+    tokio::spawn(async move {
+        if answer.await.is_err() {
+            browser_closed(conn);
+        }
+    });
+}
+
+fn browser_closed(conn: u64) {
+    if let Some(browser) = DEVICE.relock().browsers.remove(&conn) {
+        tokio::spawn(browser.target.request(
+            "host.portTunnel.close",
+            json!({"rtab":browser.target.tab,"conn":conn}),
+        ));
+    }
+}
+
+/// Only the host on this exact link can write to or close a browser socket.
+pub(crate) fn receive(link: u64, event: &Value) {
+    let Some(conn) = event["conn"].as_f64().map(|c| c as u64) else {
+        return;
+    };
+    let mut device = DEVICE.relock();
+    let Some(browser) = device.browsers.get(&conn).filter(|b| b.target.link == link) else {
+        return;
+    };
+    if event["kind"] == "close" {
+        device.browsers.remove(&conn);
+    } else if let Some(bytes) = event["data"]
+        .as_str()
+        .and_then(|data| STANDARD.decode(data).ok())
+    {
+        let _ = browser.writer.send(bytes);
     }
 }
 
@@ -185,22 +261,145 @@ fn loopback_host(head: &[u8], port: u16) -> bool {
     matches!(host_name(&host).as_str(), "127.0.0.1" | "localhost") && named == Some(port)
 }
 
-#[derive(Deserialize)]
-struct DialParams {
+/// Host side. The link authenticates the peer and the hosted tab number never gets reused.
+/// Register the queue before main asks that tab's RPC client for its own listening ports.
+#[derive(Clone, Copy, Deserialize, Hash, Eq, PartialEq)]
+struct Key {
+    link: u64,
+    tab: u64,
     conn: u64,
-    port: u16,
 }
 
-/// `remotebytes.portDial {conn, port}`: connects to this computer's loopback `port` (IPv4, else IPv6, as a dev server
-/// named `localhost` may listen on either); answers once connected, `port_unavailable` when nothing answered or the
-/// call was cancelled first.
+#[derive(Deserialize)]
+struct DialParams {
+    #[serde(flatten)]
+    key: Key,
+    ticket: u64,
+    port: Option<u16>,
+}
+
+struct Dial {
+    ticket: u64,
+    writer: mpsc::UnboundedSender<Vec<u8>>,
+    waiting: Option<mpsc::UnboundedReceiver<Vec<u8>>>,
+}
+
+static DIALS: LazyLock<Mutex<HashMap<Key, Dial>>> = LazyLock::new(Mutex::default);
+
+pub fn begin(push: PushCall) {
+    let Ok(params) = serde_json::from_str::<DialParams>(push.params.get()) else {
+        return;
+    };
+    let mut dials = DIALS.relock();
+    if crate::remote::link_runs(params.key.link) {
+        let (writer, waiting) = mpsc::unbounded_channel();
+        dials.insert(
+            params.key,
+            Dial {
+                ticket: params.ticket,
+                writer,
+                waiting: Some(waiting),
+            },
+        );
+    }
+}
+
+pub fn forget_tab(tab: u64) {
+    DIALS.relock().retain(|key, _| key.tab != tab);
+}
+
+pub fn link_ended(link: u64) {
+    DIALS.relock().retain(|key, _| key.link != link);
+}
+
+/// A late permission check, dial, or EOF cannot touch a replacement socket.
+fn current(params: &DialParams, action: impl FnOnce(&mut Dial)) -> bool {
+    let mut dials = DIALS.relock();
+    let Some(dial) = dials
+        .get_mut(&params.key)
+        .filter(|d| d.ticket == params.ticket)
+    else {
+        return false;
+    };
+    action(dial);
+    true
+}
+
+fn finish(params: &DialParams, notify: bool) {
+    let mut dials = DIALS.relock();
+    if dials
+        .get(&params.key)
+        .is_some_and(|dial| dial.ticket == params.ticket)
+    {
+        dials.remove(&params.key);
+        if notify {
+            push_event(params.key, json!({"conn":params.key.conn,"kind":"close"}));
+        }
+    }
+}
+
+fn push_event(key: Key, data: Value) {
+    let frame = json!({"t":"evt","event":PORT_TUNNEL_EVENT,"data":data});
+    crate::remote::send_on_link(key.link, frame.to_string().into_bytes());
+}
+
+/// Main supplies a port only after get_session_ports found it on the tab. None rejects the queued connection.
 pub async fn dial(call: Call) -> Result<Reply, Fault> {
     let params: DialParams = call.params()?;
-    let stream = connect(params.port, &call.scope)
-        .await
-        .ok_or_else(unreachable_port)?;
-    start(params.conn, stream, Vec::new(), call.events.clone());
-    Reply::json(&serde_json::Value::Null)
+    let mut queued = None;
+    current(&params, |dial| queued = dial.waiting.take());
+    let commands = queued.ok_or_else(unreachable_port)?;
+    let stream = match params.port {
+        Some(port) if port != 0 => connect(port, &call.scope).await,
+        _ => None,
+    };
+    let Some(stream) = stream else {
+        finish(&params, false);
+        return Err(unreachable_port());
+    };
+    if !current(&params, |_| {}) {
+        return Err(unreachable_port());
+    }
+    tokio::spawn(async move {
+        let ended = pump(stream, commands, |bytes| {
+            current(&params, |_| {
+                push_event(
+                    params.key,
+                    json!({
+                        "conn":params.key.conn,"kind":"data","data":STANDARD.encode(bytes)
+                    }),
+                )
+            });
+        })
+        .await;
+        finish(&params, ended);
+    });
+    Reply::json(&Value::Null)
+}
+
+#[derive(Deserialize)]
+struct SendParams {
+    #[serde(flatten)]
+    key: Key,
+    data: String,
+}
+
+/// Dispatch on the read loop, including while the port check is pending.
+pub fn send(call: Call) -> Answer {
+    at_once(call.params::<SendParams>().and_then(|params| {
+        let dials = DIALS.relock();
+        let dial = dials.get(&params.key).ok_or_else(unreachable_port)?;
+        if let Ok(bytes) = STANDARD.decode(params.data) {
+            dial.writer.send(bytes).map_err(|_| unreachable_port())?;
+        }
+        Reply::json(&Value::Null)
+    }))
+}
+
+pub fn close(push: PushCall) {
+    if let Ok(key) = serde_json::from_str::<Key>(push.params.get()) {
+        DIALS.relock().remove(&key);
+    }
 }
 
 async fn connect(port: u16, scope: &Scope) -> Option<TcpStream> {
@@ -219,225 +418,96 @@ async fn connect(port: u16, scope: &Scope) -> Option<TcpStream> {
     Some(stream)
 }
 
-/// Holds `conn` and pumps its bytes both ways until main closes it (it hears nothing more) or the other end does
-/// (main hears `close`). `first` goes to main before anything read later.
-fn start(conn: u64, stream: TcpStream, first: Vec<u8>, events: Events) {
-    let (commands, received) = mpsc::unbounded_channel();
-    connections().insert(conn, commands);
-    if !first.is_empty() {
-        send_data(&events, conn, &first);
-    }
-    tokio::spawn(pump(conn, stream, received, events));
-}
-
-fn send_data(events: &Events, conn: u64, bytes: &[u8]) {
-    events.send(
-        "remotebytes.port",
-        &json!({"conn": conn, "kind": "data", "data": STANDARD.encode(bytes)}),
-    );
-}
-
+/// True when the socket ended first and the other side should hear about it.
 async fn pump(
-    conn: u64,
     stream: TcpStream,
-    mut commands: mpsc::UnboundedReceiver<Command>,
-    events: Events,
-) {
+    mut commands: mpsc::UnboundedReceiver<Vec<u8>>,
+    mut send: impl FnMut(&[u8]),
+) -> bool {
     let (mut reader, mut writer) = stream.into_split();
     let mut buffer = vec![0u8; CHUNK];
     loop {
         tokio::select! {
             command = commands.recv() => match command {
-                Some(Command::Send(bytes)) => {
+                Some(bytes) => {
                     if writer.write_all(&bytes).await.is_err() {
                         break;
                     }
                 }
-                Some(Command::Close) | None => {
+                None => {
                     let _ = writer.shutdown().await;
-                    return;
+                    return false;
                 }
             },
             read = reader.read(&mut buffer) => match read {
-                Ok(read) if read > 0 => send_data(&events, conn, &buffer[..read]),
+                Ok(read) if read > 0 => send(&buffer[..read]),
                 _ => break,
             },
         }
     }
-    connections().remove(&conn);
-    events.send("remotebytes.port", &json!({"conn": conn, "kind": "close"}));
-}
-
-#[derive(Deserialize)]
-struct SendParams {
-    conn: u64,
-    data: String,
-}
-
-/// `remotebytes.portSend {conn, data}`: bytes (base64) from the other computer's end of the connection.
-pub fn send(push: PushCall) {
-    let Ok(params) = serde_json::from_str::<SendParams>(push.params.get()) else {
-        return;
-    };
-    let Ok(bytes) = STANDARD.decode(params.data) else {
-        return;
-    };
-    if let Some(conn) = connections().get(&params.conn) {
-        let _ = conn.send(Command::Send(bytes));
-    }
-}
-
-#[derive(Deserialize)]
-struct CloseParams {
-    conn: u64,
-}
-
-/// `remotebytes.portClose {conn}`: the other end closed; nothing more is sent about it.
-pub fn close(push: PushCall) {
-    let Ok(params) = serde_json::from_str::<CloseParams>(push.params.get()) else {
-        return;
-    };
-    if let Some(conn) = connections().remove(&params.conn) {
-        let _ = conn.send(Command::Close);
-    }
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
-    use serde_json::value::RawValue;
+    use crate::server::Events;
+    use serde_json::value::to_raw_value;
 
-    fn raw(text: &str) -> Box<RawValue> {
-        RawValue::from_string(text.to_owned()).unwrap()
-    }
-
-    fn call(params: &str, events: &Events) -> Call {
-        Call {
-            params: raw(params),
-            bin: None,
-            scope: Scope::detached(),
-            events: events.clone(),
-        }
-    }
-
-    async fn next_event(frames: &mut mpsc::UnboundedReceiver<crate::wire::Frame>) -> Value {
-        let frame = frames.recv().await.unwrap();
-        let line: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(line["event"], "remotebytes.port");
-        line["data"].clone()
-    }
-
-    fn decoded(event: &Value) -> Vec<u8> {
-        STANDARD.decode(event["data"].as_str().unwrap()).unwrap()
-    }
-
-    /// The device's stand-in passes a request naming its own loopback port with the request's bytes, the host's dial
-    /// reaches the server, and each side's bytes come out of the other's end.
     #[tokio::test]
-    async fn a_loopback_request_crosses_both_ends_and_back() {
+    async fn a_dial_queues_bytes_during_the_port_check_and_replies_on_its_link() {
         let server = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let server_port = server.local_addr().unwrap().port();
-        let (events, _keep, mut frames) = Events::capture();
-
-        let dialed = dial(call(
-            &format!(r#"{{"conn":11,"port":{server_port}}}"#),
-            &events,
-        ))
-        .await
-        .unwrap();
-        assert_eq!(dialed.result.get(), "null");
+        let port = server.local_addr().unwrap().port();
+        let (events, _keep, _frames) = Events::capture();
+        let link = 91_458;
+        let mut frames = crate::remote::test_link_frames(link);
+        let params = json!({"tab": 8, "link":link, "ticket":11, "conn":7});
+        let call = |data: Value| Call {
+            params: to_raw_value(&data).unwrap(),
+            bin: None,
+            events: events.clone(),
+            scope: Scope::detached(),
+        };
+        begin(PushCall {
+            params: to_raw_value(&params).unwrap(),
+            bin: None,
+            events: events.clone(),
+        });
+        let mut first = params.clone();
+        first["data"] = json!(STANDARD.encode(b"GET /"));
+        send(call(first)).await.unwrap();
+        let mut checked = params.clone();
+        checked["port"] = json!(port);
+        dial(call(checked)).await.unwrap();
         let (mut served, _) = server.accept().await.unwrap();
-
-        let listened = listen(call(r#"{"listener":5,"port":0}"#, &events))
-            .await
-            .unwrap();
-        let port = serde_json::from_str::<Value>(listened.result.get()).unwrap()["port"]
-            .as_u64()
-            .unwrap() as u16;
-        let mut browser = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let request = format!("GET / HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n");
-        browser.write_all(request.as_bytes()).await.unwrap();
-
-        let opened = next_event(&mut frames).await;
-        assert_eq!(opened["kind"], "open");
-        assert_eq!(opened["listener"], 5);
-        let conn = opened["conn"].as_u64().unwrap();
-        let head = next_event(&mut frames).await;
-        assert_eq!(
-            (head["conn"].as_u64(), head["kind"].as_str()),
-            (Some(conn), Some("data"))
-        );
-        assert_eq!(decoded(&head), request.as_bytes());
-
-        // Main carries the head to the host's dial; the server answers; main carries that back.
-        send(PushCall {
-            params: raw(&json!({"conn": 11, "data": STANDARD.encode(decoded(&head))}).to_string()),
-            bin: None,
-            events: events.clone(),
-        });
-        let mut got = vec![0u8; request.len()];
+        let mut got = [0u8; 5];
         served.read_exact(&mut got).await.unwrap();
-        assert_eq!(got, request.as_bytes());
-        served
-            .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
-            .await
-            .unwrap();
-        let answer = next_event(&mut frames).await;
-        assert_eq!(answer["conn"], 11);
-        send(PushCall {
-            params: raw(&json!({"conn": conn, "data": answer["data"]}).to_string()),
-            bin: None,
-            events: events.clone(),
-        });
-        let mut reply = vec![0u8; 27];
-        browser.read_exact(&mut reply).await.unwrap();
-        assert_eq!(reply, b"HTTP/1.1 204 No Content\r\n\r\n");
-
-        // The server ends: main hears it, and closes the browser's side.
-        drop(served);
-        let ended = next_event(&mut frames).await;
+        assert_eq!(&got, b"GET /");
+        served.write_all(b"ok").await.unwrap();
+        let answer: Value = serde_json::from_slice(&frames.recv().await.unwrap()).unwrap();
         assert_eq!(
-            (ended["conn"].as_u64(), ended["kind"].as_str()),
-            (Some(11), Some("close"))
+            answer,
+            json!({"t":"evt","event":"host.portTunnel","data":{"kind":"data","conn":7,"data":STANDARD.encode(b"ok")}})
         );
-        close(PushCall {
-            params: raw(&json!({"conn": conn}).to_string()),
-            bin: None,
-            events: events.clone(),
-        });
-        let mut rest = Vec::new();
-        browser.read_to_end(&mut rest).await.unwrap();
-        assert!(rest.is_empty());
-        unlisten(PushCall {
-            params: raw(r#"{"listener":5}"#),
-            bin: None,
-            events,
-        });
+        drop(served);
+        let end: Value = serde_json::from_slice(&frames.recv().await.unwrap()).unwrap();
+        assert_eq!(end["data"], json!({"kind":"close","conn":7}));
+        crate::remote::test_link_end(link);
     }
 
     /// A page of another site that rebinds its name to this loopback never reaches the host's server.
     #[tokio::test]
     async fn a_request_for_another_host_name_is_refused_421_and_never_crosses() {
-        let (events, _keep, mut frames) = Events::capture();
-        let listened = listen(call(r#"{"listener":6,"port":0}"#, &events))
-            .await
-            .unwrap();
-        let port = serde_json::from_str::<Value>(listened.result.get()).unwrap()["port"]
-            .as_u64()
-            .unwrap() as u16;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
         let mut browser = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let request = format!("GET / HTTP/1.1\r\nHost: evil.example:{port}\r\n\r\n");
         browser.write_all(request.as_bytes()).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        assert!(guarded(stream, port).await.is_none());
         let mut reply = Vec::new();
         browser.read_to_end(&mut reply).await.unwrap();
         assert!(String::from_utf8_lossy(&reply).starts_with("HTTP/1.1 421"));
-        assert!(frames.try_recv().is_err());
-        unlisten(PushCall {
-            params: raw(r#"{"listener":6}"#),
-            bin: None,
-            events,
-        });
     }
 
     #[test]

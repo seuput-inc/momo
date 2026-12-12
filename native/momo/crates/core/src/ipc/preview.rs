@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 use super::{Handled, IpcContext, local_read_window, shell_request};
 use crate::browsing;
 use crate::ipc::fs::Workspace;
+use crate::remote::devices::preview as paired;
 use crate::server::Fault;
 use momo_base::visuals::{TabRequest, tab_views};
 
@@ -445,6 +446,60 @@ pub(super) fn register(registry: &mut crate::server::Registry) {
                 .and_then(|delivered| Reply::json(&delivered)),
         )
     });
+    #[derive(serde::Deserialize)]
+    struct Destination {
+        url: String,
+    }
+    registry.add("preview.tunnelledLoopback", |call| {
+        at_once(
+            call.params::<Destination>()
+                .and_then(|p| Reply::json(&paired::tunnelled_loopback(&p.url))),
+        )
+    });
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Relay {
+        socket: u64,
+        owner: i64,
+        tab_id: String,
+    }
+    registry.add("preview.pairedRelayOpen", |call| {
+        let pending = call
+            .params::<Relay>()
+            .and_then(|p| Ok((paired::reserve(p.socket, call.events.clone())?, p)));
+        Box::pin(async move {
+            let (opening, params) = pending?;
+            let Workspace::Remote { device, tab_id } =
+                crate::pool::ipc_workspace(params.owner, Some(params.tab_id)).await?
+            else {
+                return Err(Fault::new(
+                    "relay_unavailable",
+                    "Agent browsing is not available for this tab",
+                ));
+            };
+            opening.open(&device, tab_id, &call.scope).await?;
+            Reply::json(&Value::Null)
+        })
+    });
+    #[derive(serde::Deserialize)]
+    struct RelayFrame {
+        socket: u64,
+        data: String,
+    }
+    registry.add_push("preview.pairedRelaySend", |push| {
+        if let Ok(frame) = serde_json::from_str::<RelayFrame>(push.params.get()) {
+            paired::send(frame.socket, frame.data);
+        }
+    });
+    #[derive(serde::Deserialize)]
+    struct Close {
+        socket: u64,
+    }
+    registry.add_push("preview.pairedRelayClose", |push| {
+        if let Ok(close) = serde_json::from_str::<Close>(push.params.get()) {
+            paired::close(close.socket);
+        }
+    });
     registry.add("preview.ownerRemote", |call| {
         let owner = call.params::<Owner>();
         Box::pin(async move {
@@ -481,9 +536,9 @@ pub(super) fn ipc_host_port(ctx: IpcContext, args: Vec<Value>) -> Handled {
         else {
             return Err(not_remote());
         };
-        Ok(Some(Value::String(
-            browsing::open_host_port(&device, &tab_id, port).await?,
-        )))
+        Ok(Some(Value::String(paired::host_port(
+            &device, tab_id, port,
+        )?)))
     })
 }
 

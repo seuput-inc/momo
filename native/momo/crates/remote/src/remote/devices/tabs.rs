@@ -240,7 +240,10 @@ impl Sink for TabSink {
                 }
             }
             Out::Disposed => {
-                tabs().entries.remove(&self.handle);
+                let entry = tabs().entries.remove(&self.handle);
+                if let Some(entry) = entry {
+                    super::preview::close_tab(entry.client.id, &entry.rtab);
+                }
                 hub_forget(self.handle);
             }
             other => {
