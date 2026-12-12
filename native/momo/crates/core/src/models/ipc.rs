@@ -44,6 +44,24 @@ fn file_fault(fault: Fault) -> Fault {
     }
 }
 
+pub(crate) async fn claude_key_providers() -> Result<Vec<String>, Fault> {
+    let list = file::list(&stock_lane()?, &omp_agent_dir()).await?;
+    Ok(list["providers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let id = row["id"].as_str()?;
+            (super::claude_route::is_claude_key_id(id)
+                && row["api"] == "anthropic-messages"
+                && row["baseUrl"] == "https://api.anthropic.com"
+                && row["auth"] == "apiKey"
+                && row["hasApiKey"] != false)
+                .then(|| id.to_owned())
+        })
+        .collect())
+}
+
 pub(crate) fn ipc_providers_list(_ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         if let Some(host) = machine::device(args.first()) {

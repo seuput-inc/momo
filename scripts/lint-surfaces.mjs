@@ -42,7 +42,7 @@
  * through the omp layer (resources/gui-bridge/omp/ adapters inside omp, omp-package.ts outside it, health.ts and
  * capabilities.ts for the probe; see scripts/lint-omp-imports.mjs). There is no marker: the layer is the exception.
  *
- * Duplicate rules (src/main, src/renderer, src/shared, resources/gui-bridge; tests excluded): a regex bound to a
+ * Duplicate rules (src/preload, src/renderer, src/shared, resources/gui-bridge; tests excluded): a regex bound to a
  * top-level const, or an exported constant, that another side spells again (see scripts/lint-duplicate-rules.mjs);
  * known ones are listed with their reason in scripts/lint-duplicate-rules-allow.json, which only shrinks.
  *

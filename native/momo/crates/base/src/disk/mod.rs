@@ -32,7 +32,7 @@ pub mod rules;
 mod run_state;
 mod saved;
 mod saved_records;
-pub use saved_records::{saved_folder, setup_worktree_hook};
+pub use saved_records::{restore_id, saved_folder, setup_worktree_hook};
 pub mod saves;
 mod scratch;
 pub use scratch::owners::KIND as SCRATCH_OWNERS;

@@ -20,7 +20,11 @@ test("real omp 18.8.7 streams inline subagent tools", async () => {
 	await fs.writeFile(path.join(project, "alpha.txt"), "alpha\nbeta\ngamma\n");
 	await fs.writeFile(path.join(project, "beta.txt"), "one\ntwo\n");
 	const app = await electron.launch({
-		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
+		args: [
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
+			project,
+			`--user-data-dir=${desktop}`,
+		],
 		env,
 	});
 	try {

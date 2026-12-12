@@ -29,7 +29,9 @@ mod close_tab;
 mod desktop_autopilot;
 mod desktop_control;
 mod desktop_events;
+mod desktop_gui;
 mod desktop_launch;
+mod desktop_slot;
 pub(crate) use close_tab::{TabClose, ipc_close_tab};
 pub mod drain;
 mod lane;
@@ -623,6 +625,8 @@ async fn on_pool<T: Send + 'static>(
 pub(crate) const DESKTOP: u64 = 0;
 
 pub(super) struct Desktop {
+    slot: desktop_slot::Host,
+    removing: std::collections::HashSet<std::path::PathBuf>,
     events: crate::server::Events,
     inputs: Value,
     bridge: std::path::PathBuf,
@@ -664,6 +668,7 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
                 let command = crate::sidecar::LocalCommand::internal(item["command"].clone());
                 lane.command(command, crate::sidecar::COMMAND_TIMEOUT).await.map(Option::unwrap_or_default)
             }
+            "pageGui" if matches!(item["command"]["type"].as_str(), Some("get_desktop_slot"|"desktop_slot_stop"|"desktop_slot_retry"|"desktop_slot_kill"))=>desktop_slot::command(&ctx,&item["command"]).await,
             "pageGui" if matches!(item["command"]["type"].as_str(), Some("agent_control_review" | "agent_control_family_edits")) => {
                 desktop_control::page(tab, &item["command"]).await
             }
@@ -683,6 +688,7 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
                 }
                 Value::Object(rows)
             })),
+            "pageGui" => desktop_gui::page(&ctx,tab,&item).await,
             "start" | "restart" | "dispose" => ctx.with(|pool| {
                 let lane = item["lane"].as_str().map(str::to_owned)
                     .or_else(||pool.entry_any(tab).and_then(|entry| entry.page.lane.clone()))
@@ -802,10 +808,13 @@ impl Ctx {
             ))
         })?;
         let lane = item["lane"].as_str().unwrap_or(tab);
+        let mut bytes = [0; 16];
+        momo_base::sys::random(&mut bytes).map_err(Fault::io)?;
+        let tag = momo_base::hex(&bytes);
         let selected = selection::launch_account(item)?;
         let saved = &item["restoredAccount"];
         let mut params = json!({
-            "tab":lane,"seq":1,"route":true,"bridge":true,
+            "tab":lane,"processTag":tag,"seq":1,"route":true,"bridge":true,
             "controlEnv":desktop_control::control_env(),
             "eventFilter":desktop_events::AGENT_EVENTS,
             "ledgerFile":profile.join("omp-pids.json"),
@@ -850,7 +859,12 @@ impl Ctx {
             events,
         };
         let launch = crate::sidecar::PoolLaunch::from_call(&call, bot)?;
-        let (_, exited) = desktop_launch::open(launch, call.events, bridge)?;
+        let (_, exited) = desktop_launch::open(launch, call.events, bridge, tag.clone())?;
+        self.with(|pool| {
+            if let Some(entry) = pool.entry_mut(tab) {
+                entry.process_tag = Some(tag);
+            }
+        });
         spawn(async move {
             let _ = exited.await;
         });
@@ -947,6 +961,17 @@ async fn open_desktop_pool(
     crate::hub::open_local(&KIND, DESKTOP, &turn::desktop_options(&profile), owner)?;
     let ctx = ctx_of(DESKTOP).ok_or_else(no_desktop)?;
     desktop_control::open(&events, &profile).await?;
+    crate::routines::sidebar_projects::start_desktop(
+        events.clone(),
+        profile.clone(),
+        prefs.clone(),
+        vec![
+            momo_base::paths::chats_dir(&home)
+                .to_string_lossy()
+                .into_owned(),
+        ],
+        bots["root"].as_str().map(str::to_owned),
+    )?;
     crate::sessions::ipc::start_desktop(events.clone(), &profile, &cwd, bots.clone());
     let bridge = std::path::PathBuf::from(
         tools["builtinDir"]
@@ -957,6 +982,8 @@ async fn open_desktop_pool(
     ctx.with(|pool| {
         pool.window_tabs_hook = true;
         pool.desktop = Some(Desktop {
+            slot: desktop_slot::Host::new(),
+            removing: Default::default(),
             events: events.clone(),
             profile: profile.clone(),
             bridge,

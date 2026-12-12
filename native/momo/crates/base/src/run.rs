@@ -34,7 +34,7 @@ pub const KILL_GRACE: Duration = Duration::from_secs(2);
 const STDERR_KEPT: usize = 64 * 1024;
 
 /// How a process runs, as main hands it over with every request.
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Runner {
     pub bin: String,

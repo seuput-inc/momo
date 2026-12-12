@@ -10,8 +10,8 @@
 #  handover  `open -b com.seuput.momo` and `open <app>` again: still one shell, the same pid, one running application,
 #            and it is the frontmost app afterwards (Finder was activated first).
 #  quit      three launches, each quit one way: a quit request (`NSRunningApplication.terminate`, what the Dock's Quit sends),
-#            then Quit in the menu bar menu and Quit in the tray's menu, each chosen through main's test inspector
-#            (scripts/mac-menu-quit.ts: the shell's own `menu.testClick`, which chooses the item as a person's click does).
+#            then Quit in the menu bar menu and Quit in the tray's menu, each chosen through the shell
+#            (the shell's own `menu.testClick`, which chooses the item as a person's click does).
 #            After each, nothing of the bundle and no momo-core is left running.
 # No `osascript` or synthetic input: LaunchServices activates Finder (`open -a`) and AppKit sends the quit, so no Automation
 # consent is asked. The default profile, so a launch with no arguments finds the same single-instance name (runner homes
@@ -69,7 +69,8 @@ wait_for "test -s '$FAKE_DIR/bin.txt'" 60; check $? "the fake omp is installed"
 launchctl setenv MOMO_OMP "$(cat "$FAKE_DIR/bin.txt")"
 cleanup() {
 	launchctl unsetenv MOMO_OMP
-	launchctl unsetenv MOMO_TEST_NODE_INSPECT
+	launchctl unsetenv MOMO_TEST_MENU_ACTION
+	launchctl unsetenv MOMO_TEST_USER_DATA_DIR
 	kill "$FAKE_HOLDER" 2>/dev/null
 	pkill -f "$APP/Contents/" 2>/dev/null
 }
@@ -131,35 +132,26 @@ evidence "quit request: $("$W/apps" quit | tr '\n' ' ')"
 wait_for '[ -z "$(leftovers)" ]' 60; check $? "after the quit request nothing of the bundle and no momo-core runs"
 evidence "left: $(leftovers | cut -c1-200 | tr '\n' '|')"
 
-# The inspector's port: main's Node listens on a free one (`--inspect=127.0.0.1:0`); the one that answers /json/list.
-inspector_port() {
-	local node port
-	node=$(pgrep -f "^$APP/Contents/.*Resources/node/node" | head -1)
-	[ -n "$node" ] || return 1
-	for port in $(lsof -nP -a -p "$node" -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1 { sub(/.*:/, "", $9); print $9 }'); do
-		curl -s "http://127.0.0.1:$port/json/list" | grep -q webSocketDebuggerUrl && { echo "$port"; return 0; }
-	done
-	return 1
-}
-# A launch with main's test inspector on, quit by clicking Quit in one menu (`app`: the menu bar's, `tray`: the tray's).
 menu_quit() {
-	local where=$1 port
-	rm -f "$UD/app-started.json"
-	open "$APP"
+ local where=$1 label=Quit
+ [ "$where" != app ] || label="Quit Momo"
+ rm -f "$UD/app-started.json" "$UD/menu-click.request" "$UD/menu-click.result"
+ launchctl setenv MOMO_TEST_MENU_ACTION "$where"
+ open "$APP"
 	wait_for "test -s '$UD/app-started.json'" 180
 	local started=$?
 	check $started "$where: the app started again"
 	[ "$started" = 0 ] || evidence "$where: runtime log: $(startup_log)"
-	wait_for 'port=$(inspector_port)' 60; check $? "$where: main's inspector answers (port ${port:-none})"
-	wait_for "bun '$REPO/scripts/mac-menu-quit.ts' '$port' '$where' > '$W/quit-$where.out' 2>&1" 30
-	check $? "$where: Quit clicked in the menu"
-	evidence "$where: $(tr '\n' ' ' < "$W/quit-$where.out" | cut -c1-400)"
+ touch "$UD/menu-click.request"
+ wait_for "grep -Fxq '$label' '$UD/menu-click.result' 2>/dev/null" 30
+ check $? "$where: Quit clicked in the menu"
 	wait_for '[ -z "$(leftovers)" ]' 60; check $? "$where: after its Quit nothing of the bundle and no momo-core runs"
 	evidence "$where: left: $(leftovers | cut -c1-200 | tr '\n' '|')"
 	pkill -f "$APP/Contents/" 2>/dev/null
 }
-launchctl setenv MOMO_TEST_NODE_INSPECT 1
+launchctl setenv MOMO_TEST_USER_DATA_DIR "$UD"
 menu_quit app
 menu_quit tray
-launchctl unsetenv MOMO_TEST_NODE_INSPECT
+launchctl unsetenv MOMO_TEST_MENU_ACTION
+	launchctl unsetenv MOMO_TEST_USER_DATA_DIR
 exit $FAILED

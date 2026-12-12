@@ -23,10 +23,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { gunzipSync } from "node:zlib";
-import { stopCore } from "../src/main/core/process";
-import { resolveAgentDesktopRelease } from "../src/main/setup/archives";
-import { downloadVerified } from "../src/main/setup/download";
 import { ensureNative } from "./build-native";
+import { stopCore } from "./tooling/core/process";
+import { resolveAgentDesktopRelease } from "./tooling/setup/archives";
+import { downloadVerified } from "./tooling/setup/download";
 
 export const REPO_ROOT = path.resolve(import.meta.dir, "..");
 export const PIN_FILE = path.join(REPO_ROOT, "scripts", "agent-desktop-pin.json");

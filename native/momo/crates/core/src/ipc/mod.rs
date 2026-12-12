@@ -16,7 +16,7 @@
 //!
 //! The web permission check of a paired page's call stays in main's `ws-router.ts` until the web router moves (8c).
 
-pub use momo_base::ipc::{BinOutcome, Caller, Handled, HandledBin, IpcContext, port};
+pub use momo_base::ipc::{BinOutcome, Caller, Handled, HandledBin, IpcContext};
 use momo_base::relock::Relock;
 mod aimemory_os;
 mod bot_connectors;
@@ -46,7 +46,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::server::{Answer, Call, Fault, Registry, Reply};
 
-/// Main's callerFromCorePort resolves live windows for the remaining port-backed calls. The shell supplies a desktop
+/// The shell supplies a desktop
 /// page's id; WebWindows registers its negative id with the router for the lifetime of a paired device's window.
 fn local_read_window(ctx: &IpcContext) -> Option<i64> {
     let caller = &ctx.caller;

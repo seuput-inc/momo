@@ -174,10 +174,13 @@ async fn detect_installed(
     };
     let installed = match text(&facts, "installed") {
         Some(installed) => Some(installed),
-        None => probe(&path, &["--version".to_owned()])
-            .await
-            .ok()
-            .and_then(|output| parse_omp_version(&output)),
+        None => match crate::agent::backends::detect::npm_cli_version(Path::new(&path)).await {
+            Some(version) => Some(version),
+            None => probe(&path, &["--version".to_owned()])
+                .await
+                .ok()
+                .and_then(|output| parse_omp_version(&output)),
+        },
     };
     Some(Detection {
         id,

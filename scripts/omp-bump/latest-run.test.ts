@@ -92,18 +92,30 @@ function report(files: Record<string, { status: string; tests: Record<string, st
 }
 
 describe("summarize", () => {
-	const meta = { group: "windows", job: "windows", outcome: "failure", root: "D:\\a\\momo\\momo" };
+	const meta = {
+		allowed: [
+			{
+				file: "scripts/tooling/bridge-accounts-stock.test.ts",
+				test: "real stock account/reset adapters",
+				reason: "private fixture",
+			},
+		],
+		group: "windows",
+		job: "windows",
+		outcome: "failure",
+		root: "D:\\a\\momo\\momo",
+	};
 	const run = report({
-		"D:/a/momo/momo/src/main/a-stock.test.ts": {
+		"D:/a/momo/momo/scripts/tooling/a-stock.test.ts": {
 			status: "passed",
 			tests: { "a b": "passed", "a c": "skipped" },
 		},
-		"d:/a/momo/momo/src/main/b.test.ts": { status: "failed", tests: { x: "failed", y: "skipped" } },
-		"D:/a/momo/momo/src/main/local/git/pr-create-stock.test.ts": {
+		"d:/a/momo/momo/scripts/tooling/b.test.ts": { status: "failed", tests: { x: "failed", y: "skipped" } },
+		"D:/a/momo/momo/scripts/tooling/local/git/pr-create-stock.test.ts": {
 			status: "passed",
 			tests: { "prCreate against stock executePrCreate passes stock's gh pr create flags": "skipped" },
 		},
-		"D:/a/momo/momo/src/main/bridge-accounts-stock.test.ts": {
+		"D:/a/momo/momo/scripts/tooling/bridge-accounts-stock.test.ts": {
 			status: "passed",
 			tests: { "real stock account/reset adapters preserves account listings": "skipped", "other todo": "todo" },
 		},
@@ -115,11 +127,11 @@ describe("summarize", () => {
 			job: "windows",
 			outcome: "failure",
 			report: true,
-			failed: ["src/main/b.test.ts"],
+			failed: ["scripts/tooling/b.test.ts"],
 			skipped: [
-				{ file: "src/main/a-stock.test.ts", test: "a c" },
+				{ file: "scripts/tooling/a-stock.test.ts", test: "a c" },
 				{
-					file: "src/main/local/git/pr-create-stock.test.ts",
+					file: "scripts/tooling/local/git/pr-create-stock.test.ts",
 					test: "prCreate against stock executePrCreate passes stock's gh pr create flags",
 				},
 			],
@@ -127,19 +139,21 @@ describe("summarize", () => {
 	});
 
 	it("lets an allowed skip pass only on the platforms it names", () => {
-		const allowed = [{ file: "src/main/a-stock.test.ts", test: "a", platforms: ["win32"] as const, reason: "r" }];
+		const allowed = [
+			{ file: "scripts/tooling/a-stock.test.ts", test: "a", platforms: ["win32"] as const, reason: "r" },
+		];
 		expect(summarize(run, { ...meta, platform: "win32", allowed }).skipped).toEqual([
 			{
-				file: "src/main/local/git/pr-create-stock.test.ts",
+				file: "scripts/tooling/local/git/pr-create-stock.test.ts",
 				test: "prCreate against stock executePrCreate passes stock's gh pr create flags",
 			},
 			{
-				file: "src/main/bridge-accounts-stock.test.ts",
+				file: "scripts/tooling/bridge-accounts-stock.test.ts",
 				test: "real stock account/reset adapters preserves account listings",
 			},
 		]);
 		expect(summarize(run, { ...meta, platform: "linux", allowed }).skipped).toContainEqual({
-			file: "src/main/a-stock.test.ts",
+			file: "scripts/tooling/a-stock.test.ts",
 			test: "a c",
 		});
 	});
@@ -147,7 +161,7 @@ describe("summarize", () => {
 	it("lets the Windows-only daemon-folder suite skip on a Linux shard and never on the Windows job", () => {
 		const daemon = (root: string) =>
 			report({
-				[`${root}/src/main/omp-daemon-folder-stock.test.ts`]: {
+				[`${root}/scripts/tooling/omp-daemon-folder-stock.test.ts`]: {
 					status: "skipped",
 					tests: {
 						"a worktree a session's omp ran in is removed once that omp ended, while another session's omp keeps running":
@@ -155,7 +169,20 @@ describe("summarize", () => {
 					},
 				},
 			});
-		const linux = { ...meta, group: "check", job: "node-2", root: "/home/runner/work/momo/momo" };
+		const linux = {
+			...meta,
+			allowed: [
+				{
+					file: "scripts/tooling/omp-daemon-folder-stock.test.ts",
+					test: "a worktree",
+					platforms: ["linux"] as const,
+					reason: "Windows only",
+				},
+			],
+			group: "check",
+			job: "node-2",
+			root: "/home/runner/work/momo/momo",
+		};
 		expect(summarize(daemon(linux.root), { ...linux, platform: "linux" }).skipped).toEqual([]);
 		expect(summarize(daemon("D:/a/momo/momo"), { ...meta, platform: "win32" }).skipped).toHaveLength(1);
 	});
@@ -172,9 +199,9 @@ describe("renderReport", () => {
 		tests,
 	});
 	const touchpoints = [
-		touchpoint("B01", ["src/main/a-stock.test.ts"]),
-		touchpoint("B02", ["src/main/a-stock.test.ts", "src/main/c.test.ts"]),
-		touchpoint("B03", ["src/main/unrelated.test.ts"]),
+		touchpoint("B01", ["scripts/tooling/a-stock.test.ts"]),
+		touchpoint("B02", ["scripts/tooling/a-stock.test.ts", "scripts/tooling/c.test.ts"]),
+		touchpoint("B03", ["scripts/tooling/unrelated.test.ts"]),
 	];
 	const summary = (patch: Partial<JobSummary>): JobSummary => ({
 		group: "check",
@@ -190,13 +217,13 @@ describe("renderReport", () => {
 		const text = renderReport({
 			version: "18.23.0",
 			summaries: [
-				summary({ outcome: "failure", failed: ["src/main/c.test.ts", "src/main/new.test.ts"] }),
+				summary({ outcome: "failure", failed: ["scripts/tooling/c.test.ts", "scripts/tooling/new.test.ts"] }),
 				summary({
 					group: "windows",
 					job: "windows",
 					outcome: "failure",
-					failed: ["src/main/c.test.ts"],
-					skipped: [{ file: "src/main/a-stock.test.ts", test: "a c" }],
+					failed: ["scripts/tooling/c.test.ts"],
+					skipped: [{ file: "scripts/tooling/a-stock.test.ts", test: "a c" }],
 				}),
 			],
 			jobs: { plan: "success", check: "failure", windows: "failure", strings: "failure" },
@@ -208,14 +235,14 @@ describe("renderReport", () => {
 				"### Against omp 18.23.0, by touchpoint",
 				"",
 				"- **B01** (bridge) B01 summary",
-				'  - `src/main/a-stock.test.ts` skipped "a c" (windows)',
+				'  - `scripts/tooling/a-stock.test.ts` skipped "a c" (windows)',
 				"- **B02** (bridge) B02 summary",
-				'  - `src/main/a-stock.test.ts` skipped "a c" (windows)',
-				"  - `src/main/c.test.ts` failed (node-1, windows)",
+				'  - `scripts/tooling/a-stock.test.ts` skipped "a c" (windows)',
+				"  - `scripts/tooling/c.test.ts` failed (node-1, windows)",
 				"",
 				"### Test files no touchpoint lists",
 				"",
-				"- `src/main/new.test.ts` failed (node-1)",
+				"- `scripts/tooling/new.test.ts` failed (node-1)",
 				"",
 				"### Strings Momo's dictionaries lack",
 				"",

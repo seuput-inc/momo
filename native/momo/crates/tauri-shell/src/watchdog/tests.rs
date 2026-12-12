@@ -1,8 +1,6 @@
 use super::*;
 use serde_json::json;
 use std::fs;
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
 
 #[test]
 fn recovery_replaces_the_marker_while_a_reader_holds_the_stall() {
@@ -23,64 +21,39 @@ fn recovery_replaces_the_marker_while_a_reader_holds_the_stall() {
 }
 
 #[test]
-fn blocked_node_leaves_a_sampled_marker_before_it_can_recover() {
+fn blocked_ui_leaves_a_sampled_marker_before_it_can_recover() {
     let profile = tempfile::tempdir().unwrap();
     let logs = profile.path().join("logs");
     std::fs::create_dir(&logs).unwrap();
     let path = logs.join(MARKER);
-    // The private Node main cannot run JS until a separate observer sees the host's sampled marker.
-    let mut child = Command::new("node")
-        .args([
-            "-e",
-            r#"
-            const { Worker } = require('node:worker_threads');
-            const post = signal => require('node:fs').writeSync(1, JSON.stringify(signal) + '\n');
-            post({type: 'step', phase: 'update', step: 'quit-and-install'});
-            const gate = new Int32Array(new SharedArrayBuffer(4));
-            new Worker(`
-                const { gate, path } = require('node:worker_threads').workerData;
-                const fs = require('node:fs');
-                const watcher = fs.watch(require('node:path').dirname(path), inspect);
-                const timer = setInterval(inspect, 100);
-                function inspect() {
-                    let marker;
-                    try { marker = JSON.parse(fs.readFileSync(path, 'utf8')); } catch { return; }
-                    if (!marker.machine) return;
-                    clearInterval(timer);
-                    watcher.close();
-                    Atomics.store(gate, 0, 1);
-                    Atomics.notify(gate, 0);
-                }
-                inspect();
-            `, { eval: true, workerData: { gate, path: process.argv[1] } });
-            if (Atomics.wait(gate, 0, 0, 30000) === 'timed-out') process.exit(1);
-            post({type: 'heartbeat'});
-            post({type: 'shutdown'});
-        "#,
-        ])
-        .arg(&path)
-        .env_remove("NODE_OPTIONS")
-        .env("NODE_DISABLE_COMPILE_CACHE", "1")
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let pid = child.id();
+    let pid = std::process::id();
     let (tx, rx) = mpsc::channel();
-    let output = BufReader::new(child.stdout.take().unwrap());
-    let status = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         scope.spawn(|| watch(pid, &path, rx));
-        for line in output.lines() {
-            tx.send(serde_json::from_str(&line.unwrap()).unwrap())
-                .unwrap();
+        tx.send(Signal::Step {
+            phase: "update".into(),
+            step: "quit-and-install".into(),
+        })
+        .unwrap();
+        // Withhold the UI heartbeat until the independent watchdog has sampled this process.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        // The stall is persisted immediately. The next sampling interval adds CPU deltas.
+        while !fs::read(&path)
+            .ok()
+            .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
+            .is_some_and(|v| v["machine"].is_object())
+        {
+            if Instant::now() >= deadline {
+                drop(tx);
+                panic!("no sampled stall marker")
+            }
+            std::thread::sleep(Duration::from_millis(25));
         }
+        let stalled: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        tx.send(Signal::Heartbeat).unwrap();
         drop(tx);
-        child.wait().unwrap()
+        assert_eq!(stalled["selfRecovered"], false);
     });
-    assert!(
-        status.success(),
-        "blocked Node did not observe a sampled marker ({status}); marker: {:?}",
-        std::fs::read_to_string(&path)
-    );
     let marker: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(marker["selfRecovered"], true);
     assert_eq!(marker["pid"], pid);

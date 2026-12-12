@@ -1,11 +1,10 @@
 import * as fs from "node:fs/promises";
-import { createServer } from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
-import { pathToFileURL } from "node:url";
 import { expect } from "@playwright/test";
 import { _electron as electron } from "playwright";
-import { exitApp, fixtureOmp, launchApp, openPanelView, variants } from "./harness";
+import * as native from "./fixture/native-driver";
+import { exitApp, fixtureOmp, openPanelView, variants } from "./harness";
 import { connectRelay, fixtureSite, type PuppeteerBrowser, stockRelayInstalled, test } from "./preview-agent-fixture";
 
 // Agent browsing in the Preview panel, end to end on stock's own pieces: the
@@ -48,7 +47,7 @@ for (const [language, theme] of variants([
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],
@@ -122,11 +121,9 @@ for (const [language, theme] of variants([
 			await expect(session.send("Runtime.evaluate", { expression: "1 + 1" })).resolves.toMatchObject({
 				result: { value: 2 },
 			});
-			const security = await app.evaluate(async ({ webContents }) => {
-				const child = webContents.getAllWebContents().find(contents => contents.getTitle() === "Second page");
-				if (!child) throw new Error("Missing native preview contents");
-				return child.executeJavaScript("({ node: typeof require, ipc: typeof window.omp })");
-			});
+			const security = await native
+				.preview(app, p => p.title === "Second page")
+				.then(p => p.evaluate("({node:typeof require,ipc:typeof window.omp})"));
 			expect(security).toEqual({ node: "undefined", ipc: "undefined" });
 			await expect(banner).toContainText(/Page\.|Runtime\.|Input\.|DOM\./);
 			if (captures) {
@@ -143,10 +140,7 @@ for (const [language, theme] of variants([
 			}
 			// What the agent sets on the page (here a viewport override) lasts only while it holds the page.
 			const innerWidth = () =>
-				app.evaluate(async ({ webContents }) => {
-					const child = webContents.getAllWebContents().find(contents => contents.getTitle() === "Second page");
-					return child?.executeJavaScript("innerWidth");
-				});
+				native.preview(app, p => p.title === "Second page").then(p => p.evaluate("innerWidth"));
 			await session.send("Emulation.setDeviceMetricsOverride", {
 				width: 271,
 				height: 500,
@@ -172,131 +166,3 @@ for (const [language, theme] of variants([
 		}
 	});
 }
-
-// The probes below run in the app's own main (the shell runs only that: no bare `electron main.js`), in a window of
-// their own beside the app's.
-function launchProbeApp(dir: string) {
-	const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(dir, name)) as [
-		string,
-		string,
-		string,
-	];
-	return Promise.all([project, desktop, agent].map(folder => fs.mkdir(folder))).then(() =>
-		launchApp({ project, desktop, agent, profile: dir }),
-	);
-}
-
-// Why the relay refuses Input.dispatchDragEvent with files. Finding (Electron 36, observed Oct 2026; probed on the
-// shell's CEF through the shim's `webContents.debugger` since the swap): the per-page debugger honours `data.files`:
-// a synthetic drop hands the page a real File read from the local path (name and size of the file, `types` =
-// ["Files"]). A bare window is probed here, not the relay (which refuses the command). If a future CEF stops
-// honouring it, this fails; the relay's refusal can stay regardless.
-test("the shell's per-page debugger turns Input.dispatchDragEvent files into a dropped local File", async () => {
-	test.skip(
-		true,
-		"CEF debugger probe: the Tauri host opens no bare BrowserWindow (app windows deny remote pages) and Preview's Chromium is crates/shell-preview's own, exercised by its tests/browser.rs real_chromium_preview",
-	);
-	test.setTimeout(60_000);
-	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-drag-probe-"));
-	const secret = path.join(dir, "secret.txt");
-	await fs.writeFile(secret, "local file contents");
-	const app = await launchProbeApp(dir);
-	try {
-		const result = await app.evaluate(async ({ BrowserWindow }, file) => {
-			const win = new BrowserWindow({ show: true, width: 400, height: 400, webPreferences: { sandbox: true } });
-			const html =
-				"<body style='margin:0'><div style='width:400px;height:400px'></div><script>" +
-				"window.drops=[];window.types=[];" +
-				"addEventListener('dragenter',e=>e.preventDefault());" +
-				"addEventListener('dragover',e=>e.preventDefault());" +
-				"addEventListener('drop',e=>{e.preventDefault();window.types.push([...e.dataTransfer.types]);" +
-				"window.drops.push([...e.dataTransfer.files].map(f=>f.name+':'+f.size))});</script>";
-			await win.loadURL(`data:text/html,${encodeURIComponent(html)}`);
-			const dbg = win.webContents.debugger;
-			dbg.attach("1.3");
-			const errors: string[] = [];
-			for (const type of ["dragEnter", "dragOver", "drop"]) {
-				await dbg
-					.sendCommand("Input.dispatchDragEvent", {
-						type,
-						x: 50,
-						y: 50,
-						data: { items: [], files: [file], dragOperationsMask: 1 },
-					})
-					.catch((error: unknown) => errors.push(`${type}: ${String(error)}`));
-			}
-			await new Promise(resolve => setTimeout(resolve, 300));
-			const seen = await win.webContents.executeJavaScript("({ drops: window.drops, types: window.types })");
-			win.destroy();
-			return { errors, seen };
-		}, secret);
-		expect(result).toEqual({ errors: [], seen: { drops: [["secret.txt:19"]], types: [["Files"]] } });
-	} finally {
-		await exitApp(app);
-		await fs.rm(dir, { recursive: true, force: true });
-	}
-});
-
-// Network.loadNetworkResource and file: URLs. Finding (Electron 36, observed Oct 2026): the per-page debugger refuses a
-// `file:` URL with "Unsupported URL scheme", so the agent cannot read a local file through it plus IO.read; the relay's
-// http(s)-only rule for the method is defence in depth. A bare window on an http page is probed here, not the relay.
-// If a future CEF reads the file, this fails.
-test("the shell's per-page debugger refuses a file: URL in Network.loadNetworkResource", async () => {
-	test.skip(
-		true,
-		"CEF debugger probe: the Tauri host opens no bare BrowserWindow (app windows deny remote pages) and Preview's Chromium is crates/shell-preview's own, exercised by its tests/browser.rs real_chromium_preview",
-	);
-	test.setTimeout(60_000);
-	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-load-probe-"));
-	const secret = path.join(dir, "secret.txt");
-	await fs.writeFile(secret, "local file contents");
-	const server = createServer((_request, response) => {
-		response.writeHead(200, { "Content-Type": "text/html" });
-		response.end("<title>probe</title>");
-	});
-	await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-	const address = server.address();
-	if (!address || typeof address === "string") throw new Error("expected a TCP address");
-	const app = await launchProbeApp(dir);
-	try {
-		const result = await app.evaluate(
-			async ({ BrowserWindow }, { site, file }) => {
-				const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
-				await win.loadURL(site);
-				const dbg = win.webContents.debugger;
-				dbg.attach("1.3");
-				const tree = (await dbg.sendCommand("Page.getFrameTree")) as { frameTree: { frame: { id: string } } };
-				try {
-					const loaded = (await dbg.sendCommand("Network.loadNetworkResource", {
-						frameId: tree.frameTree.frame.id,
-						url: file,
-						options: { disableCache: true, includeCredentials: false },
-					})) as { resource: { success: boolean; stream?: string } };
-					let text = "";
-					for (let eof = !loaded.resource.stream; !eof; ) {
-						const chunk = (await dbg.sendCommand("IO.read", { handle: loaded.resource.stream })) as {
-							data: string;
-							base64Encoded?: boolean;
-							eof: boolean;
-						};
-						text += chunk.base64Encoded ? Buffer.from(chunk.data, "base64").toString("utf8") : chunk.data;
-						eof = chunk.eof;
-					}
-					return { success: loaded.resource.success, text };
-				} catch (error) {
-					return { error: error instanceof Error ? error.message : String(error) };
-				} finally {
-					win.destroy();
-				}
-			},
-			{ site: `http://127.0.0.1:${address.port}/`, file: pathToFileURL(secret).href },
-		);
-		expect(result).toEqual({ error: "Unsupported URL scheme" });
-	} finally {
-		await exitApp(app);
-		const closed = Promise.withResolvers<void>();
-		server.close(() => closed.resolve());
-		await closed.promise;
-		await fs.rm(dir, { recursive: true, force: true });
-	}
-});

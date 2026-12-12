@@ -48,7 +48,10 @@ async function relaunch(profile: ApProfile): Promise<{ app: ElectronApplication;
 		if (value !== undefined && key !== "ELECTRON_RUN_AS_NODE") env[key] = value;
 	}
 	const app = await electron.launch({
-		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
+		args: [
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
+			`--user-data-dir=${profile.desktop}`,
+		],
 		env,
 	});
 	// What main printed, for a relaunch that never shows a window (nightly 39510409009: none within 30 s after a kill).

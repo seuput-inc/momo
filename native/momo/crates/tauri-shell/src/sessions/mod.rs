@@ -245,7 +245,7 @@ async fn snapshot(partition: &str) -> Result<native::Snapshot, String> {
 }
 
 /// The OS's preferred languages, best first (`["ko-KR", "en-US"]`).
-fn system_languages() -> Vec<String> {
+pub(crate) fn system_languages() -> Vec<String> {
     #[cfg(target_os = "macos")]
     return shell_core::sys_mac::preferred_languages();
     #[cfg(windows)]

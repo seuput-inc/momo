@@ -71,7 +71,37 @@ function makeRun(overrides: Record<string, unknown> = {}) {
 }
 
 describe("release-ci-verify", () => {
-	it("expands actual job name templates in ci.yml and mac-checks.yml to all 25 required job names", () => {
+	it("keeps renderer shards and native publish gates aligned after desktop cutover", () => {
+		for (const file of ["ci", "release"]) {
+			const source = fs.readFileSync(path.join(ROOT, ".github/workflows", `${file}.yml`), "utf8");
+			const { jobs } = parse(source);
+			expect(jobs.check.strategy.matrix.include.map((entry: { args: string }) => entry.args)).toEqual([
+				"--project=renderer --shard=1/2",
+				"--project=renderer --shard=2/2",
+			]);
+			expect(source).not.toMatch(/win-platform|mac-native|win-native-bin/);
+			if (file === "release") {
+				for (const gate of ["native", "readers", "mac-smoke", "win-smoke", "windows-app-set"]) {
+					expect(jobs.publish.needs).toContain(gate);
+					expect(jobs.publish.if).toContain(`needs.${gate}.result`);
+				}
+				expect(source.match(/verify-no-node\.ts artifact/g)).toHaveLength(2);
+			}
+		}
+	});
+
+	it("keeps retired desktop runtime steps out of workflows and composite actions", () => {
+		const github = path.join(ROOT, ".github");
+		for (const file of fs.readdirSync(github, { recursive: true, encoding: "utf8" })) {
+			if (!/\.ya?ml$/.test(file)) continue;
+			const source = fs.readFileSync(path.join(github, file), "utf8");
+			expect(source, file).not.toMatch(
+				/src\/main\b|out\/main\b|resources\/node\b|build:node|MOMO_(TAURI_TEST_)?NODE\b|^\s*electron:|ELECTRON_CACHE|electron\/install\.js/im,
+			);
+		}
+	});
+
+	it("expands actual job name templates in ci.yml and mac-checks.yml to all 14 required job names", () => {
 		const ci = parse(fs.readFileSync(path.join(ROOT, ".github/workflows/ci.yml"), "utf8")) as {
 			jobs: Record<
 				string,
@@ -95,7 +125,7 @@ describe("release-ci-verify", () => {
 		expect(ci.jobs.static).toBeDefined();
 		derived.push(expandJobDisplayName(ci.jobs.static?.name, "static"));
 
-		// 2-7. check matrix (uses actual `name:` template from ci.yml: 4 node + 2 renderer shards)
+		// 2-3. check matrix (uses actual `name:` template from ci.yml: 2 renderer shards)
 		const checkMatrix = ci.jobs.check?.strategy?.matrix?.include;
 		expect(Array.isArray(checkMatrix)).toBe(true);
 		expect(ci.jobs.check?.name).toBeDefined();
@@ -103,15 +133,7 @@ describe("release-ci-verify", () => {
 			derived.push(expandJobDisplayName(ci.jobs.check?.name, "check", { name: item.name }));
 		}
 
-		// 8-12. win-platform shards (uses actual `name:` template from ci.yml: 5 shards)
-		const shards = ci.jobs["win-platform"]?.strategy?.matrix?.shard ?? [];
-		expect(shards).toEqual([1, 2, 3, 4, 5]);
-		expect(ci.jobs["win-platform"]?.name).toBeDefined();
-		for (const shard of shards) {
-			derived.push(expandJobDisplayName(ci.jobs["win-platform"]?.name, "win-platform", { shard }));
-		}
-
-		// 13-18. native split linux + windows legs (extracts actual matrix objects & expands `name:` template from ci.yml)
+		// 4-10. native split linux + windows legs (extracts actual matrix objects & expands `name:` template from ci.yml)
 		const nativeLegsExpr = String(ci.jobs.native?.strategy?.matrix?.include ?? "");
 		expect(ci.jobs.native?.name).toBeDefined();
 		const nativeNames = [...nativeLegsExpr.matchAll(/"name":"([^"]+)"/g)].map(match => match[1] ?? "");
@@ -128,7 +150,7 @@ describe("release-ci-verify", () => {
 			derived.push(expandJobDisplayName(ci.jobs.native?.name, "native", { name }));
 		}
 
-		// 19-24. mac caller job prefix + mac-checks.yml split native (4 legs) + sharded mac-native (2 shards)
+		// 11-14. mac caller job prefix + mac-checks.yml split native (4 legs)
 		expect(ci.jobs.mac?.uses).toBe("./.github/workflows/mac-checks.yml");
 		const macCallerName = expandJobDisplayName(ci.jobs.mac?.name, "mac");
 		const macNativeMatrix = macChecks.jobs.native?.strategy?.matrix?.include ?? [];
@@ -138,15 +160,7 @@ describe("release-ci-verify", () => {
 				`${macCallerName} / ${expandJobDisplayName(macChecks.jobs.native?.name, "native", { name: item.name })}`,
 			);
 		}
-		const macParityShards = macChecks.jobs["mac-native"]?.strategy?.matrix?.shard ?? [];
-		expect(macParityShards).toEqual([1, 2]);
-		for (const shard of macParityShards) {
-			derived.push(
-				`${macCallerName} / ${expandJobDisplayName(macChecks.jobs["mac-native"]?.name, "mac-native", { shard })}`,
-			);
-		}
-
-		expect(REQUIRED_CI_JOBS).toHaveLength(25);
+		expect(REQUIRED_CI_JOBS).toHaveLength(14);
 		expect([...REQUIRED_CI_JOBS].sort()).toEqual([...derived].sort());
 	});
 
@@ -647,7 +661,7 @@ describe("release-ci-verify", () => {
 		const PKG = {
 			name: "momo",
 			version: "0.7.0",
-			main: "./out/main/index.js",
+
 			scripts: { build: "electron-vite build", test: "vitest run" },
 			dependencies: { yaml: "^2.8.0" },
 		};
@@ -789,7 +803,7 @@ describe("release-ci-verify", () => {
 			const changes = [
 				{ ...PKG, version: "0.8.0", scripts: { ...PKG.scripts, test: "vitest run --bail" } },
 				{ ...PKG, version: "0.8.0", dependencies: { yaml: "^2.9.0" } },
-				{ ...PKG, version: "0.8.0", main: "./out/main/other.js" },
+				{ ...PKG, version: "0.8.0", main: "./unexpected.js" },
 				{ ...PKG, version: "0.8.0", engines: { node: ">=22" } },
 				// The same keys in another order: `exports` conditions resolve in order.
 				{ version: "0.8.0", name: "momo", main: PKG.main, dependencies: PKG.dependencies, scripts: PKG.scripts },

@@ -60,6 +60,16 @@ pub struct Registry {
 }
 
 impl Registry {
+    #[cfg(feature = "test-automation")]
+    pub fn test_pages(&self) -> serde_json::Value {
+        let mut pages = self
+            .pages
+            .values()
+            .filter(|p| p.live_app() || self.is_preview(p.identity.wc))
+            .collect::<Vec<_>>();
+        pages.sort_by_key(|p| p.identity.wc);
+        serde_json::Value::Array(pages.iter().map(|p|serde_json::json!({"id":p.identity.win,"wcId":p.identity.wc,"preview":!p.live_app(),"title":p.title,"url":p.url,"loading":p.loading,"zoom":p.zoom})).collect())
+    }
     /// A fresh pair of ids for a page the shell makes itself: the view's or window's, and its contents'. Never one Node
     /// gives, never one given before.
     pub fn native_ids(&mut self) -> (u64, u64) {

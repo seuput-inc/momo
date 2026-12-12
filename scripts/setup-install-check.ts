@@ -23,7 +23,10 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stopCore } from "../src/main/core/process";
+import type { SetupState } from "../src/shared/setup";
+import { isNewer } from "../src/shared/version";
+import { configureScriptProfile } from "./script-profile";
+import { stopCore } from "./tooling/core/process";
 import {
 	MIN_OMP_VERSION,
 	refreshSystemOmp,
@@ -31,11 +34,8 @@ import {
 	spawnEnvOver,
 	systemOmp,
 	TESTED_OMP_VERSION,
-} from "../src/main/omp-runtime";
-import { bunInstallDir, managedToolsDir, setupPlatform } from "../src/main/setup/paths";
-import type { SetupState } from "../src/shared/setup";
-import { isNewer } from "../src/shared/version";
-import { electronOutside } from "./electron-outside";
+} from "./tooling/omp-runtime";
+import { bunInstallDir, managedToolsDir, setupPlatform } from "./tooling/setup/paths";
 
 const ROOT_ENV = "MOMO_INSTALL_CHECK_ROOT";
 /** The core's switch (`tools/env.rs` `HIDE_SYSTEM_GIT`): the real Program Files folders, by variable name. */
@@ -108,9 +108,8 @@ async function check(root: string): Promise<void> {
 	const toolsDir = managedToolsDir(platform, process.env, home, join(root, "userData"));
 	const states: SetupState[] = [];
 	const printed = new Map<string, number>();
-	electronOutside(join(root, "userData"), "0.0.0-install-check");
-	// Dynamic: the client links runtime-log's `electron` import, which only resolves once electronOutside ran.
-	const { ToolsClient } = await import("../src/main/tools/client");
+	configureScriptProfile(join(root, "userData"), "0.0.0-install-check");
+	const { ToolsClient } = await import("./tooling/tools/client");
 	const client = new ToolsClient({
 		opts: {
 			platform,

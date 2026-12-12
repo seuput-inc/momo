@@ -1,6 +1,6 @@
 //! Desktop Autopilot and its workers ask the hosted admission, checkout and seed
-//! handlers. Only the coordinator may name an existing branch. The checked-out
-//! repository, workspace root and runner never come from a page command.
+//! handlers. A desktop checkout can also name a branch. The
+//! workspace root and runner never come from a page command.
 
 use super::steps::step_scope;
 use crate::git::{self, run::Git};
@@ -158,6 +158,83 @@ pub async fn create(events: &Events, command: &Value, taken: Vec<String>) -> Res
         }
         _ => return Err(Fault::invalid_params("Unexpected checkout request")),
     };
+    add(
+        events,
+        Checkout {
+            cwd,
+            name,
+            prefix,
+            base,
+            source,
+            taken,
+            sparse: None,
+            prepare: true,
+        },
+    )
+    .await
+}
+
+struct Checkout<'a> {
+    cwd: &'a str,
+    name: &'a str,
+    prefix: &'a str,
+    base: Option<&'a str>,
+    source: Value,
+    taken: Vec<String>,
+    sparse: Option<&'a str>,
+    prepare: bool,
+}
+
+/// Desktop requests use the same admission, repository lock and hook supervisor as workers.
+pub async fn create_page(
+    events: &Events,
+    command: &Value,
+    taken: Vec<String>,
+) -> Result<Value, Fault> {
+    let cwd = input(&command["baseCwd"])?;
+    let name = command["name"].as_str().unwrap_or_default();
+    let prefix = match command.get("branchPrefix") {
+        Some(v) => prefix(v)?,
+        None => "momo/",
+    };
+    let base = match command.get("baseRef") {
+        Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.is_empty() => Some(s.as_str()),
+        _ => Some("HEAD"),
+    };
+    let source = if prefix.is_empty() && command["branch"].is_null() {
+        json!({"mode":"new","name":name})
+    } else {
+        command["branch"].clone()
+    };
+    let sparse = command["sparse"].as_str().filter(|s| !s.is_empty());
+    add(
+        events,
+        Checkout {
+            cwd,
+            name,
+            prefix,
+            base,
+            source,
+            taken,
+            sparse,
+            prepare: command["prepare"] != false,
+        },
+    )
+    .await
+}
+
+async fn add(events: &Events, checkout: Checkout<'_>) -> Result<Value, Fault> {
+    let Checkout {
+        cwd,
+        name,
+        prefix,
+        base,
+        source,
+        taken,
+        sparse,
+        prepare,
+    } = checkout;
     let slug = git::parse::worktree_name(name, prefix.is_empty())?;
     let runner = runner().await?;
     let git = Git::new(runner.clone(), step_scope());
@@ -168,7 +245,7 @@ pub async fn create(events: &Events, command: &Value, taken: Vec<String>) -> Res
     let params = json!({"id":id,"git":git_input(&runner),"primary":primary,"baseCwd":cwd,
         "root":paths::workspaces_root(&paths::momo_home()),"slug":slug,"branchPrefix":prefix,
         "source":source,"startPoint":plan["startPoint"],"taken":taken,
-        "seedBudgetMs":runner.timeout_ms,"addTimeoutMs":300_000});
+        "sparse":sparse,"seedBudgetMs":prepare.then_some(runner.timeout_ms),"addTimeoutMs":300_000});
     call(events, "git.worktreeAdmit", params).await?;
     let mut made = {
         let lease = Reservation { events, id };
@@ -178,6 +255,9 @@ pub async fn create(events: &Events, command: &Value, taken: Vec<String>) -> Res
     made["baseCwd"] = plan["mainCheckout"].clone();
     if let Some(fetch) = plan.get("base") {
         made["base"] = fetch.clone();
+    }
+    if !prepare {
+        return Ok(made);
     }
     let tree = input(&made["path"])?;
     // A setup failure is a report attached to the newly-created checkout.
@@ -212,16 +292,51 @@ const SCRIPT: &str = if cfg!(windows) {
 /// Reuse the fixed-kind supervisor. It owns the deadline, process tree, script
 /// resolution and log file. Its one-byte flag precedes at most 4096 UTF-16 units.
 async fn setup(git: &Git, primary: &str, tree: &str) -> Result<Option<Value>, Fault> {
-    let Some(hook) = git::seed::hook(git, primary, tree, SCRIPT, "momo-worktree-setup.log").await?
-    else {
+    hook_report(
+        git,
+        primary,
+        tree,
+        SCRIPT,
+        "setup",
+        "momo-worktree-setup.log",
+    )
+    .await
+}
+
+pub async fn archive(git: &Git, primary: &str, tree: &str) -> Result<Option<Value>, Fault> {
+    let script = if cfg!(windows) {
+        ".momo/worktree-archive.cmd"
+    } else {
+        ".momo/worktree-archive"
+    };
+    hook_report(
+        git,
+        primary,
+        tree,
+        script,
+        "archive",
+        "momo-worktree-archive.log",
+    )
+    .await
+}
+
+async fn hook_report(
+    git: &Git,
+    primary: &str,
+    tree: &str,
+    relative: &str,
+    kind: &str,
+    log_name: &str,
+) -> Result<Option<Value>, Fault> {
+    let Some(hook) = git::seed::hook(git, primary, tree, relative, log_name).await? else {
         return Ok(None);
     };
     let hook = serde_json::to_value(hook).map_err(Fault::internal)?;
     let log = Path::new(input(&hook["logPath"])?);
     let script = Path::new(input(&hook["script"])?);
     let start = momo_base::clock::wall_ms();
-    let spec = json!({"worktreeHook":{"kind":"setup","primary":primary,"worktree":tree,
-        "fromPrimary":script==Path::new(primary).join(SCRIPT),"logDir":log.parent(),"deadlineMs":start+120_000}});
+    let spec = json!({"worktreeHook":{"kind":kind,"primary":primary,"worktree":tree,
+        "fromPrimary":script==Path::new(primary).join(relative),"logDir":log.parent(),"deadlineMs":start+120_000}});
     let binary = std::env::current_exe().map_err(Fault::io)?;
     let cli = binary.with_file_name(if cfg!(windows) { "momo.exe" } else { "momo" });
     let mut supervisor = Command::new(binary);
@@ -283,7 +398,7 @@ async fn setup(git: &Git, primary: &str, tree: &str) -> Result<Option<Value>, Fa
         String::from_utf8_lossy(&result.stderr).into_owned()
     };
     Ok(Some(
-        json!({"ok":code==Some(0),"exitCode":code,"timedOut":timed,"script":SCRIPT,"logPath":log,
+        json!({"ok":code==Some(0),"exitCode":code,"timedOut":timed,"script":relative,"logPath":log,
         "durationMs":momo_base::clock::wall_ms().saturating_sub(start),"outputTail":output}),
     ))
 }

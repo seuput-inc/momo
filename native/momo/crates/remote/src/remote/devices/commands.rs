@@ -191,39 +191,47 @@ pub fn tailscale_action(arg: &Value) -> Result<&'static str, Fault> {
 mod tests {
     use super::*;
 
-    /// The hello's capabilities here are main's (`HELLO_CAPABILITIES`, client.ts), which its reconnecting links send.
     #[test]
-    fn capabilities_match_main() {
-        let ts = include_str!("../../../../../../../src/main/remote/client.ts");
-        let start = ts
-            .find("export const HELLO_CAPABILITIES = {")
-            .expect("HELLO_CAPABILITIES in client.ts");
-        let body = &ts[start..];
-        let body = &body[body.find('{').unwrap() + 1..body.find("};").unwrap()];
-        let names: Vec<&str> = body
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(|line| line.trim_end_matches(',').trim_end_matches(": true"))
-            .collect();
-        assert_eq!(names, HELLO_CAPABILITIES);
+    fn hello_capabilities_preserve_the_desktop_contract() {
+        assert_eq!(
+            HELLO_CAPABILITIES,
+            [
+                "slimEvents",
+                "slimProgress",
+                "slimAutopilot",
+                "slimEnds",
+                "slimReadGroups",
+                "slimToolResults",
+                "slimEndFields",
+                "slimAutopilotReads",
+                "slimListReads",
+                "slimShiftedReads",
+                "slimSettingsReads",
+                "slimRosterReads",
+                "slimJobsReads",
+                "slimToolOutputs",
+                "slimToolArgs",
+                "deflate",
+                "deflateContext",
+                "slimSessionLists"
+            ]
+        );
     }
 
-    /// The refusal codes here are protocol.ts' `REFUSAL_CODES`.
     #[test]
-    fn refusal_codes_match_main() {
-        let ts = include_str!("../../../../../../../src/main/remote/protocol.ts");
-        let start = ts
-            .find("export const REFUSAL_CODES = [")
-            .expect("REFUSAL_CODES in protocol.ts");
-        let body = &ts[start..];
-        let body = &body[body.find('[').unwrap() + 1..body.find("] as const").unwrap()];
-        let codes: Vec<&str> = body
-            .split(',')
-            .map(|code| code.trim().trim_matches('"'))
-            .filter(|code| !code.is_empty())
-            .collect();
-        assert_eq!(codes, REFUSAL_CODES);
+    fn refusal_codes_preserve_the_desktop_contract() {
+        assert_eq!(
+            REFUSAL_CODES,
+            [
+                "not_tailnet",
+                "no_identity",
+                "not_allowed",
+                "blocked",
+                "declined",
+                "key_mismatch",
+                "protocol"
+            ]
+        );
     }
 
     #[test]

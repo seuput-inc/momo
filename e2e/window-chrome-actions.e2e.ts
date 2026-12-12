@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { en } from "../src/renderer/locales/en";
 import { ko } from "../src/renderer/locales/ko";
+import * as native from "./fixture/native-driver";
 import { exitApp, launchApp, readRecords } from "./harness";
 
 const looks = [
@@ -40,10 +41,7 @@ for (const [language, theme] of looks) {
 		const app = await launchApp({ project, desktop, agent, profile });
 		try {
 			const page = await app.firstWindow();
-			const { id, wcId } = await app.evaluate(({ BrowserWindow }) => {
-				const [win] = BrowserWindow.getAllWindows();
-				return { id: win.id, wcId: win.webContents.id };
-			});
+			const { id, wcId } = await native.first(app);
 			const records = await readRecords(path.join(desktop, "tauri-shell.jsonl"));
 			const hwnd = Number(records.find(r => r.event === "window.boot_shell" && r.wcId === wcId)?.hwnd);
 			expect(Number.isSafeInteger(hwnd) && hwnd > 0).toBe(true);
@@ -101,16 +99,16 @@ for (const [language, theme] of looks) {
 			await expect(minimize).toBeFocused();
 			await page.keyboard.press("Space");
 			await expect.poll(placement).toBe("minimized");
-			await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.restore(), id);
+			await native.ask(app, "restore", { winId: id });
 			await expect.poll(placement).toBe("normal");
 
-			await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.setFullScreen(true), id);
+			await native.ask(app, "setFullScreen", { winId: id, on: true });
 			await expect.poll(nativeState).toMatchObject({ fullscreen: true });
 			await expect(bar).toBeVisible();
 			await expect(page.locator("[data-caption]")).toHaveCount(0);
 			await expect(sidebar).toHaveAttribute("aria-pressed", "false");
 			await capture("fullscreen");
-			await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.setFullScreen(false), id);
+			await native.ask(app, "setFullScreen", { winId: id, on: false });
 			await expect.poll(nativeState).toEqual({ maximized: false, fullscreen: false });
 			await expect(close).toBeVisible();
 
@@ -124,9 +122,7 @@ for (const [language, theme] of looks) {
 			await expect(close).toBeFocused();
 			await page.keyboard.press("Space");
 			await expect.poll(() => page.isClosed()).toBe(true);
-			await expect
-				.poll(() => app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id) === null, id))
-				.toBe(true);
+			await expect.poll(() => native.ask<boolean>(app, "closed", { winId: id })).toBe(true);
 			await expect(other.locator("[data-desktop-titlebar]")).toBeVisible();
 		} finally {
 			await exitApp(app);

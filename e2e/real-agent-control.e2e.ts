@@ -25,7 +25,7 @@ async function launch(prompt: string, prepare?: (project: string) => void) {
 	prepare?.(real.project);
 	const app = await electron.launch({
 		args: [
-			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
 			real.project,
 			`--user-data-dir=${real.desktop}`,
 		],

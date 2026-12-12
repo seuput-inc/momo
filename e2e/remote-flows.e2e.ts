@@ -18,6 +18,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { en } from "../src/renderer/locales/en";
 import { ko } from "../src/renderer/locales/ko";
 import { tinyPptx, tinyXlsx } from "./file-viewer-fixtures";
+import * as native from "./fixture/native-driver";
 import { FIXTURE_MIN_OMP_VERSION, FIXTURE_NEWER_OMP_VERSION } from "./fixture/version";
 import { capture, cssString, exitApp, openDestination, openPanelView, openSettingsAdvanced, variants } from "./harness";
 import {
@@ -221,9 +222,7 @@ for (const language of variants(["en", "ko"] as const))
 					// A file of the host's tab saves to this computer: the 40 MB take comes over the link in parts,
 					// byte for byte, into the place this computer's save dialog picks (stubbed: no native sheet in a test).
 					const saved = path.join(clientProfile.project, "..", "saved-long.mp4");
-					await clientApp.evaluate(({ dialog }, filePath) => {
-						dialog.showSaveDialog = (async () => ({ canceled: false, filePath })) as typeof dialog.showSaveDialog;
-					}, saved);
+					await native.save(clientApp, saved);
 					await expect(long.locator("[data-file-card-action='reveal']")).toHaveCount(0);
 					await long.getByRole("button", { name: t("fileCard.saveHere") }).click();
 					await expect

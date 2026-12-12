@@ -3,12 +3,12 @@
  *
  *   bun scripts/tauri-release-automation-check.ts
  *     (a) the host binary holds none of the plugin's crate names;
- *     (b) the host, launched with every test variable that would turn the server on (the Node test inspector, a private
+ *     (b) the host, launched with every test variable that would turn the server on (the test automation switch, a private
  *         test profile that is the app's user data, a free port), starts and leaves that port closed.
  *   bun scripts/tauri-release-automation-check.ts --expect-automation <binary>
  *     the positive control: a test build's host must hold those strings, or (a) would pass for any binary.
  *
- * Takes the environment tauri-native-smoke.ts does (MOMO_TAURI_TEST_BINARY, _OUTPUT, _NODE, MOMO_E2E_OUT).
+ * Takes the environment tauri-native-smoke.ts does (MOMO_TAURI_TEST_BINARY, _OUTPUT, MOMO_E2E_OUT).
  */
 import assert from "node:assert/strict";
 import { once } from "node:events";

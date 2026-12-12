@@ -56,6 +56,29 @@ fn attach(open: Open, events: Events) {
     *slot = Some((events, Arc::new(tokio::sync::Mutex::new(service))));
 }
 
+/// Start the shared list before a renderer can ask for a catalog.
+pub fn start_desktop(
+    events: Events,
+    user_data: PathBuf,
+    file: String,
+    chats: Vec<String>,
+    bots_root: Option<String>,
+) -> Result<(), Fault> {
+    let list = prefs::get(&file, KEY)?
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    attach(
+        Open {
+            user_data,
+            file,
+            roots: Roots { chats, bots_root },
+            list,
+        },
+        events,
+    );
+    Ok(())
+}
+
 fn live() -> Result<Shared, Fault> {
     LIVE.relock()
         .as_ref()

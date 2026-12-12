@@ -25,11 +25,10 @@ jobs:
         with:
           bun-version: 1.4.4
       # install, the Tauri host with the test-automation feature (the embedded WebDriver server the smoke drives; a released
-      # host has none), the rollback launcher, the pinned Node, the Preview browser, the build, memory and agent-desktop: what
+      # host has none), the rollback launcher, the Preview browser, the build, memory and agent-desktop: what
       # the smoke and the packaged app below need.
       - uses: ./.github/actions/shell-mac-inputs
         with:
-          runtime: tauri
           playwright: "false"
       # The same driver release.yml's `mac` runs on the packaged app, here on the staged host: bridge, new tab, a prompt
       # round trip on the fake omp, `open -a` with momo://new and a folder (the shell's entry points), settings, a clean quit.
@@ -54,36 +53,6 @@ jobs:
           path: ${{ runner.temp }}/tauri-smoke/
           if-no-files-found: ignore
           retention-days: 3
-      - if: failure()
-        run: bash scripts/ci-failure.sh
-        env:
-          GH_TOKEN: ${{ github.token }}
-
-  # The vitest files that drive the real momo-core binary, on macOS, sharded across two runners
-  # sharing the unified release `momo-bin` cache, as release.yml's `mac-native`.
-  mac-native:
-    name: mac-native (${{ matrix.shard }}/2)
-    runs-on: macos-latest
-    timeout-minutes: 25
-    permissions:
-      contents: read
-      actions: read # the failure report reads this run's jobs
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.4
-      # Stages .cache/momo-bin (unified release profile), which the tests' core process runs.
-      - uses: ./.github/actions/install
-      # session-index.test.ts reads stock omp's session storage.
-      - uses: ./.github/actions/install-omp
-      - uses: ./.github/actions/native-parity
-        with:
-          shard: ${{ matrix.shard }}/2
       - if: failure()
         run: bash scripts/ci-failure.sh
         env:
@@ -167,11 +136,9 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
-      # licenses:check reads Electron's license. The memory tests only use native/memory.
+      # The memory tests only use native/memory.
       - if: steps.changed.outputs.changed == 'true'
         uses: ./.github/actions/install
-        with:
-          native: "false"
       - if: steps.changed.outputs.changed == 'true'
         id: memory-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -592,7 +592,25 @@ impl Ctx {
         // Admission checks main's held handle and may reenter the pool. Only the recovery seed present when the
         // check began can resume this acquire.
         let expected = self.with(|pool| pool.entry_any(tab).map(|entry| entry.seq));
-        let blocked = deleted || self.ask("blocked", query).await?.as_bool() == Some(true);
+        let cwd = query["cwd"].as_str().map(str::to_owned);
+        let mut blocked = deleted || self.ask("blocked", query).await?.as_bool() == Some(true);
+        // Check after the asynchronous admission request, just before the
+        // entry is reserved. A removal may have started during that request.
+        if !blocked
+            && device.is_none()
+            && !hosted
+            && let Some(cwd) = cwd
+            && self.with(|p| p.desktop.as_ref().is_some_and(|d| !d.removing.is_empty()))
+        {
+            let path = momo_base::fs::disk::real(&cwd)
+                .await
+                .unwrap_or_else(|| cwd.into());
+            blocked = self.with(|p| {
+                p.desktop
+                    .as_ref()
+                    .is_some_and(|d| d.removing.iter().any(|root| path.starts_with(root)))
+            });
+        }
         let slot = self.with(|pool| {
             let Some(at) = pool.index(tab) else {
                 // Release still addresses this id while it retires the old mirror.

@@ -1,19 +1,4 @@
-/**
- * `bun run dev`: Momo from this checkout on the Tauri host (native-rust › S), the renderer on Vite's dev server
- * (HMR), main and the preload rebuilt on every edit.
- *
- * 1. The native binaries, the Tauri host and the pinned Node, each built only when its staged copy is stale
- *    (`ensureNative`, `checkTauri`, `stageNode`).
- * 2. electron-vite's resolved config: main and the preload build into `out/` and watch; the renderer is served.
- * 3. The staged host starts Node on `out/main/index.js` with `ELECTRON_RENDERER_URL` = the dev server, which main's
- *    window loads (src/main/window.ts) and which only an unpackaged host trusts (crates/tauri-shell registry.rs
- *    `dev_origin`). A rebuilt main or preload restarts the host, which reads the preload once, at its start. Quitting
- *    the app ends the run.
- *
- * The run keeps a profile of its own, `<app data>/momo-dev`, unless the arguments name `--user-data-dir`: on the
- * default profile the host hands the launch to an installed Momo that is running and quits. Arguments after
- * `bun run dev --` go to the host (`--user-data-dir=…`, a folder to open).
- */
+/** Serve the renderer with HMR and restart Tauri when the preload changes. */
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import * as os from "node:os";
@@ -21,7 +6,6 @@ import * as path from "node:path";
 import { resolveConfig } from "electron-vite";
 import { build, createServer, type InlineConfig, mergeConfig, type Plugin } from "vite";
 import { ensureNative } from "./build-native";
-import { NODE_ROOT, readPin, stageNode } from "./build-node";
 import { buildTauri, checkTauri, REPO_ROOT, stagedDir } from "./build-tauri";
 
 /** How long a restart waits for the old host and its Node to let go of the profile. */
@@ -39,15 +23,6 @@ async function stagedHost(): Promise<string> {
 		await buildTauri();
 	}
 	return path.join(stagedDir(), process.platform === "win32" ? "momo-shell.exe" : "momo-shell");
-}
-
-async function stagedNode(): Promise<string> {
-	const key = `${process.platform}-${process.arch}`;
-	const pin = readPin();
-	await stageNode(key, pin);
-	const target = pin.targets[key];
-	if (!target) throw new Error(`no pinned Node for ${key}`);
-	return path.join(NODE_ROOT, key, target.binary);
 }
 
 function devProfile(): string {
@@ -82,12 +57,10 @@ function watchBuild(config: InlineConfig, rebuilt: () => void): Promise<void> {
 
 ensureNative();
 const hostExe = await stagedHost();
-const nodeExe = await stagedNode();
 
 process.env.NODE_ENV_ELECTRON_VITE = "development";
 const { config } = await resolveConfig({ build: { watch: {} } }, "serve", "development");
-if (!config?.main || !config.preload || !config.renderer)
-	throw new Error("electron.vite.config.ts needs main, preload and renderer");
+if (!config?.preload || !config.renderer) throw new Error("electron.vite.config.ts needs preload and renderer");
 
 const server = await createServer(config.renderer);
 await server.listen();
@@ -103,7 +76,6 @@ const env: NodeJS.ProcessEnv = {
 	...process.env,
 	ELECTRON_RENDERER_URL: rendererUrl,
 	MOMO_APP_DIR: REPO_ROOT,
-	MOMO_NODE: nodeExe,
 };
 let host: ChildProcess | undefined;
 let restarts = Promise.resolve();
@@ -135,7 +107,6 @@ function restartHost(why: string): void {
 	});
 }
 
-await watchBuild(config.main, () => restartHost("main rebuilt"));
 await watchBuild(config.preload, () => restartHost("preload rebuilt"));
 log(`starting ${path.relative(REPO_ROOT, hostExe)} ${args.join(" ")}`);
 startHost();

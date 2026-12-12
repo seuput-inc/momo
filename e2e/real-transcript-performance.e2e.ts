@@ -67,7 +67,9 @@ test("isolated real-session switch timing, transcript bytes and renderer heap", 
 			const app = await electron.launch({
 				executablePath: subject.executablePath,
 				args: [
-					...(subject.name === "after" ? [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js")] : []),
+					...(subject.name === "after"
+						? [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html")]
+						: []),
 					header.cwd,
 					`--user-data-dir=${desktop}`,
 				],

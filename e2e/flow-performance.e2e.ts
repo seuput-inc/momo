@@ -5,7 +5,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron } from "playwright";
+import * as native from "./fixture/native-driver";
 import { writeFakeSsh } from "./fixture/test-fake-ssh";
+import { rendererMemory } from "./fixture/webview-metrics";
 import { countIpc, measure, measureTree, PROBE, type Ready } from "./frame-probe";
 import { exitApp, fixtureOmp, pressShortcutUntilVisible } from "./harness";
 import { tinyPdf } from "./tiny-pdf";
@@ -216,7 +218,7 @@ async function launch(
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const started = performance.now();
 	const app = await electron.launch({
-		args: [path.join(root, "out/main/index.js"), where.project, `--user-data-dir=${where.desktop}`],
+		args: [path.join(root, "out/renderer/index.html"), where.project, `--user-data-dir=${where.desktop}`],
 		env,
 	});
 	const launchedMs = Math.round(performance.now() - started);
@@ -1358,10 +1360,10 @@ test.describe("flow performance", () => {
 					}
 
 					// Nothing on screen: the window hidden, everything above still on.
-					await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.hide());
+					await native.ask(app, "hide");
 					await setHidden(page, true);
 					const hidden = await span("hidden", 30);
-					await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.showInactive());
+					await native.ask(app, "showInactive");
 					return { usagePin, fileCards, quiet, cards, preview, previewClosed, sshWatch, hidden };
 				} finally {
 					await exitApp(app);
@@ -1467,11 +1469,11 @@ test.describe("flow performance", () => {
 					const changesRows = await page.locator("aside[data-docked] .omp-changes-list [data-staged]").count();
 					await page.waitForTimeout(3000);
 					const changesIdle = await span("changes-idle", 60);
-					await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.hide());
+					await native.ask(app, "hide");
 					await setHidden(page, true);
 					const changesHidden = await span("changes-hidden", 30);
 					await setHidden(page, false);
-					await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.showInactive());
+					await native.ask(app, "showInactive");
 					await page.waitForTimeout(2000);
 					// Resident memory after each view first opened, to attribute growth.
 					const rssAfterChanges = await treeRss(pid);
@@ -1796,12 +1798,7 @@ test.describe("flow performance", () => {
 					...(await heap(page, snapshotPath("late"))),
 					rss: await treeRss(pid),
 				});
-				const metrics = await app.evaluate(({ app }) =>
-					app
-						.getAppMetrics()
-						.filter(metric => metric.type === "Tab")
-						.reduce((sum, metric) => sum + metric.memory.workingSetSize, 0),
-				);
+				const metrics = await rendererMemory(app);
 				return { minutes, cycles, rendererMb: Math.round(metrics / 1024), samples };
 			} finally {
 				await exitApp(app);

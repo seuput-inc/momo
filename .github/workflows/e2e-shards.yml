@@ -55,7 +55,9 @@ jobs:
       - name: Put bun's cache on the workspace volume
         run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
       - uses: ./.github/actions/install
-      # The Tauri host (WebView2) and the pinned Node, which every e2e launches (the tauri-shell action: a cached build),
+        with:
+          native: "true"
+      # The Tauri host (WebView2), which every e2e launches (the tauri-shell action: a cached build),
       # built with test-automation: only that build leaves WebView2's DevTools port open for Playwright.
       - uses: ./.github/actions/tauri-shell
         with:

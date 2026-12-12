@@ -92,69 +92,22 @@ async function checkTauri(context, record) {
 	}
 }
 
-/** The Node runtime the shell starts the main with, and the pin that decides which one. */
-const NODE_PIN = path.join(__dirname, "node-runtime-pin.json");
-const NODE_TARGETS = { darwin: "darwin-arm64", win32: "win32-x64" };
-
-/**
- * Fail the package unless `<resources>/node/` holds the pinned Node (`scripts/node-runtime-pin.json`, `bun run
- * build:node`): its build record names the pinned version, target and archive hash, the binary is byte-identical to
- * the record (this runs before signing), executable on macOS, with Node's LICENSE beside it.
- */
-async function checkNode(context) {
-	const platform = context.electronPlatformName;
-	const key = NODE_TARGETS[platform];
-	if (!key) return;
-	const pin = JSON.parse(await fs.readFile(NODE_PIN, "utf8"));
-	const target = pin.targets[key];
-	const directory = path.join(layout(context).resources, "node");
-	let record;
-	try {
-		record = JSON.parse(await fs.readFile(path.join(directory, "node.build.json"), "utf8"));
-		await fs.access(path.join(directory, "LICENSE"));
-	} catch {
-		throw new Error(`${directory} has no Node build record or LICENSE; run \`bun run build:node\` before packaging`);
-	}
-	if (record.version !== pin.version || record.target !== key || record.archiveSha256 !== target.sha256) {
-		throw new Error(
-			`${directory} holds Node ${record.version} (${record.target}), not the pinned ${pin.version} (${key}); run \`bun run build:node\``,
-		);
-	}
-	const file = path.join(directory, target.binary);
-	let actual;
-	try {
-		actual = await sha256File(file);
-	} catch {
-		throw new Error(`${file} is missing; run \`bun run build:node\` before packaging`);
-	}
-	if (record.binary !== target.binary || actual !== record.binarySha256) {
-		throw new Error(`${file} hashes to ${actual}; its build record expects ${record.binarySha256}`);
-	}
-	await requireExecutable(platform, file);
-}
-
-/**
- * The app folder the shell runs the main from: `<resources>/app/out/main/index.js` and the preload it injects into
- * every page (`out/preload/tauri.js`), the renderer it serves as `app://momo/`, and the `package.json` the main
- * reads its version from. A plain folder: an `app.asar` would be an app the shell cannot start.
- */
+/** Read the same plain page tree as the Tauri host and refuse stale desktop runtimes before signing. */
 async function checkApp(context) {
-	const app = path.join(layout(context).resources, "app");
-	for (const name of ["package.json", "out/main/index.js", "out/preload/tauri.js", "out/renderer/index.html"]) {
-		await fs.access(path.join(app, name)).catch(() => {
-			throw new Error(
-				`${path.join(app, name)} is missing: the shell starts the main from a plain <resources>/app folder`,
-			);
-		});
+	const { resources } = layout(context);
+	for (const name of ["package.json", "out/preload/tauri.js", "out/renderer/index.html"]) {
+		const file = path.join(resources, "app", name);
+		if (!(await fs.lstat(file)).isFile()) throw new Error(`${file} is not a regular file`);
 	}
-	const asar = path.join(layout(context).resources, "app.asar");
-	if (
-		await fs.access(asar).then(
-			() => true,
-			() => false,
-		)
-	) {
-		throw new Error(`${asar} exists; the shell's Node does not read asar archives (\`asar: false\`)`);
+	for (const name of ["node", "app/out/main", "app.asar"]) {
+		const file = path.join(resources, name);
+		try {
+			await fs.lstat(file);
+		} catch (error) {
+			if (error.code === "ENOENT") continue;
+			throw error;
+		}
+		throw new Error(`Unexpected legacy package content: ${file}`);
 	}
 }
 
@@ -342,7 +295,6 @@ async function afterExtract(context) {
 /** electron-builder's `afterPack` hook (Windows) and `scripts/package-mac.ts`'s last step before signing. */
 async function afterPack(context) {
 	await checkTauri(context, await tauriRecord(context));
-	await checkNode(context);
 	await checkApp(context);
 	await checkLicenses(context);
 	await checkInfoPlist(context);

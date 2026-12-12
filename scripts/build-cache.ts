@@ -30,8 +30,6 @@ const BUILD_SCRIPTS = [
 	"scripts/process-alive.ts",
 	"scripts/pwa-plugin.ts",
 	"scripts/precompress-plugin.ts",
-	"scripts/ws-bundle-probe.config.ts",
-	"scripts/ws-bundle-probe.ts",
 	// The pinned certificate the shipped ai-memory's requirement names (src/main/ai-memory/service.ts).
 	"scripts/mac-signing.json",
 ];
@@ -47,14 +45,13 @@ const RENDERER_DIR = `src${path.sep}renderer${path.sep}`;
 /**
  * Binaries packaged as extraResources (or, the shell and its licences, as the app's own files) and never read by the
  * build: the memory binary built from native/memory (bun run build:memory), agent-desktop's pinned release (bun run
- * build:agent-desktop), the Node runtime (bun run build:node), and the legacy shell and
+ * build:agent-desktop), the legacy shell and
  * licence staging directories older checkouts may still hold.
  */
 const PACKAGED_BINS = [
 	path.join("resources", "ai-memory-bin"),
 	path.join("resources", "momo-bin"),
 	path.join("resources", "agent-desktop-bin"),
-	path.join("resources", "node"),
 	path.join("resources", "momo-shell"),
 	path.join("resources", "shell-licenses"),
 ];
@@ -194,6 +191,13 @@ if (import.meta.main) {
 	fs.rmSync(path.join(root, STAMP), { force: true });
 	for (const command of [
 		[process.execPath, "x", "electron-vite", "build"],
+		[
+			process.execPath,
+			"build",
+			"resources/gui-bridge/stock-helper/setup-draft.ts",
+			"--target=bun",
+			"--outfile=out/stock-helper/setup-draft.js",
+		],
 		[process.execPath, "scripts/check-main-bundle.ts"],
 	]) {
 		const [file = "", ...args] = command;

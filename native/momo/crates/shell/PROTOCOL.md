@@ -1,3 +1,5 @@
+> Historical wire reference. The desktop now starts the core directly and dispatches shell services locally. The former Node socket and Electron shim have been removed. Request names and payloads below also document the origin of in-process calls. See the Tauri shell README for current launch and test controls.
+
 # Host protocol: Node main ⇄ momo-shell
 
 Author of the method table: NodeShim (`src/main/shell-host/`). Implementer of the Rust side: ShellCrate, who records

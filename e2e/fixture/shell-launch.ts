@@ -1,18 +1,13 @@
 /**
  * Playwright's launcher for the Tauri host (`crates/tauri-shell`: the OS WebView), standing in for `_electron.launch`.
  *
- * The app is `momo-shell` (packaged: `Momo.exe`), which starts the core itself with MOMO_NATIVE_BOOT=1.
+ * The app is `momo-shell` (packaged: `Momo.exe`), which starts the core itself.
  *  - the pages: only where the WebView has a DevTools endpoint. On Windows the test-automation host
  *    (`MOMO_TEST_WEBVIEW2_DEBUG_PORT=<free port>`, set for this child alone) passes `--remote-debugging-port` to its
  *    app webviews, and `chromium.connectOverCDP` attaches to that port. macOS's WKWebView has no such endpoint and
  *    Playwright cannot drive it, so {@link launchShell} refuses there ({@link assertPageAutomation}); the macOS check
  *    is `scripts/tauri-native-smoke.ts`, through the host's own WebDriver;
- *  - hosted mode only: Node's inspector (`MOMO_TEST_NODE_INSPECT=1` makes the host start Node with `--inspect=127.0.0.1:0`
- *    and pass its stderr `Debugger listening on ws://…` line through), where `evaluate(fn, arg)` runs
- *    `fn(globalThis.__momoElectron, arg)`: the shim's module, as Playwright runs `fn(require("electron"), arg)`
- *    in Electron's main.
- *
- * {@link ShellApplication} has the surface the specs use of Playwright's `ElectronApplication`: `evaluate`,
+ * {@link ShellApplication} has the surface the specs use of Playwright's `ElectronApplication` including
  * `firstWindow`, `windows`, `waitForEvent("window")`, `process`, `context`, `close` and the `close` event.
  */
 import { type ChildProcess, spawn } from "node:child_process";
@@ -27,7 +22,7 @@ import type * as AccountSeed from "./account-seed";
 
 /** How long a running main process gets to act on a quit before it is killed. */
 export const EXIT_GRACE_MS = 10_000;
-/** Default bound on a launch: the host, WebView2's DevTools port, Node's inspector and the CDP connection. */
+/** Default bound on a launch: the host, WebView2's DevTools port and the CDP connection. */
 const LAUNCH_TIMEOUT_MS = 60_000;
 /**
  * The process-tree helpers, loaded where they are used: `launch-then-die.ts` runs this file under plain Node, which
@@ -167,11 +162,6 @@ export function appDirOfEntry(entry: string): string {
 	return parent.endsWith(path.join(path.sep, ".cache", "out-snapshots")) ? path.resolve(parent, "../..") : parent;
 }
 
-/** The URL of Node's inspector from the shell's stderr (`Debugger listening on ws://127.0.0.1:9229/<id>`). */
-export function inspectorUrl(text: string): string | undefined {
-	return /Debugger listening on (ws:\/\/\S+)/.exec(text)?.[1];
-}
-
 /** The app's own pages: the custom-protocol origin of macOS, and the `http://app.localhost` WebView2 loads it from. */
 export function isAppPageUrl(url: string): boolean {
 	return url.startsWith("app://momo/") || url.startsWith("http://app.localhost/");
@@ -230,124 +220,12 @@ function sleep(ms: number): Promise<void> {
 	return promise;
 }
 
-/** What `evaluate` runs in main: `fn(<the shim's electron module>, arg)`, awaited. */
-export function evaluateExpression(fn: ((...args: never[]) => unknown) | string, arg: unknown): string {
-	const source = typeof fn === "function" ? fn.toString() : fn;
-	return (
-		"(async () => {\n" +
-		"const electron = globalThis.__momoElectron;\n" +
-		'if (!electron) throw new Error("main exposes no globalThis.__momoElectron (MOMO_TEST_NODE_INSPECT=1 not honoured)");\n' +
-		`return await (${source})(electron, ${arg === undefined ? "undefined" : JSON.stringify(arg)});\n` +
-		"})()"
-	);
-}
-
-interface InspectorResult {
-	result?: { type: string; subtype?: string; value?: unknown; description?: string };
-	exceptionDetails?: { text: string; exception?: { description?: string; value?: unknown } };
-}
-
-/** The Error an evaluation that threw in main reports: its message without the `Error: ` prefix. */
-function mainError(details: NonNullable<InspectorResult["exceptionDetails"]>): Error {
-	const description = details.exception?.description ?? String(details.exception?.value ?? details.text);
-	const lines = description.split("\n");
-	const first = lines[0] ?? description;
-	const named = /^(\w*Error): ([\s\S]*)$/.exec(first);
-	const error = new Error(named ? named[2] : first);
-	if (named?.[1]) error.name = named[1];
-	error.stack = description;
-	return error;
-}
-
-/** A client of Node's inspector: `Runtime.evaluate` only. */
-class Inspector {
-	readonly #socket: WebSocket;
-	readonly #pending = new Map<number, PromiseWithResolvers<unknown>>();
-	#next = 1;
-	#closed = false;
-
-	private constructor(socket: WebSocket) {
-		this.#socket = socket;
-		socket.addEventListener("message", event => this.#onMessage(String(event.data)));
-		socket.addEventListener("close", () => this.#onClose());
-		socket.addEventListener("error", () => this.#onClose());
-	}
-
-	static async connect(url: string, timeoutMs: number): Promise<Inspector> {
-		const socket = new WebSocket(url);
-		const opened = Promise.withResolvers<void>();
-		socket.addEventListener("open", () => opened.resolve(), { once: true });
-		socket.addEventListener("error", () => opened.reject(new Error(`could not reach Node's inspector at ${url}`)), {
-			once: true,
-		});
-		const timer = setTimeout(
-			() => opened.reject(new Error(`Node's inspector at ${url} did not open in ${timeoutMs} ms`)),
-			timeoutMs,
-		);
-		try {
-			await opened.promise;
-		} finally {
-			clearTimeout(timer);
-		}
-		return new Inspector(socket);
-	}
-
-	get closed(): boolean {
-		return this.#closed;
-	}
-
-	#onMessage(raw: string): void {
-		const message = JSON.parse(raw) as { id?: number; result?: unknown; error?: { message: string } };
-		if (message.id === undefined) return;
-		const waiter = this.#pending.get(message.id);
-		if (!waiter) return;
-		this.#pending.delete(message.id);
-		if (message.error) waiter.reject(new Error(message.error.message));
-		else waiter.resolve(message.result);
-	}
-
-	#onClose(): void {
-		this.#closed = true;
-		for (const waiter of this.#pending.values())
-			waiter.reject(new Error("The app's main process (Node's inspector connection) has been closed"));
-		this.#pending.clear();
-	}
-
-	send(method: string, params: Record<string, unknown>): Promise<unknown> {
-		if (this.#closed)
-			return Promise.reject(new Error("The app's main process (Node's inspector connection) has been closed"));
-		const id = this.#next++;
-		const waiter = Promise.withResolvers<unknown>();
-		this.#pending.set(id, waiter);
-		this.#socket.send(JSON.stringify({ id, method, params }));
-		return waiter.promise;
-	}
-
-	async evaluate<R>(expression: string): Promise<R> {
-		const answer = (await this.send("Runtime.evaluate", {
-			expression,
-			awaitPromise: true,
-			returnByValue: true,
-			allowUnsafeEvalBlockedByCSP: true,
-		})) as InspectorResult;
-		if (answer.exceptionDetails) throw mainError(answer.exceptionDetails);
-		return answer.result?.value as R;
-	}
-
-	close(): void {
-		try {
-			this.#socket.close();
-		} catch {
-			// already closed
-		}
-	}
-}
-
 const launches = new WeakMap<
 	ChildProcess,
 	{
 		externalLog: string;
-		inspector?: Inspector;
+		driver: string;
+
 		appDir?: string;
 		sidecarOverride?: string;
 	}
@@ -400,17 +278,16 @@ export async function requestPageQuit(page: Page): Promise<void> {
 		});
 }
 
-/** The Tauri process owns every core, including in hosted mode. */
+/** The Tauri process owns every core. */
 export function shellPid(app: RunningApp): number {
 	const pid = app.process().pid;
 	if (pid === undefined) throw new Error("The shell did not start");
 	return pid;
 }
 
-/** Kill the desktop owner in crash tests. Killing the launcher alone in hosted mode can strand its main. */
+/** Kill the desktop owner in crash tests. */
 export async function desktopPid(app: RunningApp): Promise<number> {
-	const inspector = launches.get(app.process())?.inspector;
-	return inspector ? inspector.evaluate<number>("process.pid") : shellPid(app);
+	return shellPid(app);
 }
 
 /** Options of {@link launchShell}: Playwright's `electron.launch` options the specs pass. */
@@ -454,17 +331,17 @@ function keepFocusEmulation(browser: Browser): void {
 	}
 }
 
-/** Process, inspector and CDP connection of one running shell: the stand-in for Playwright's `ElectronApplication`. */
+/** Process, native test driver and CDP connection of one running shell. */
 export class ShellApplication extends EventEmitter {
 	readonly #child: ChildProcess;
-	readonly #inspector: Inspector | undefined;
+
 	readonly #browser: Browser;
 	readonly #debugPort: number;
 
-	constructor(child: ChildProcess, inspector: Inspector | undefined, browser: Browser, debugPort: number) {
+	constructor(child: ChildProcess, browser: Browser, debugPort: number) {
 		super();
 		this.#child = child;
-		this.#inspector = inspector;
+
 		this.#browser = browser;
 		this.#debugPort = debugPort;
 		child.once("close", () => this.emit("close"));
@@ -583,21 +460,7 @@ export class ShellApplication extends EventEmitter {
 		}
 	}
 
-	/** Runs `fn(electron, arg)` in the app's Node main; `electron` is the shim's module. */
-	evaluate<R, Arg = undefined>(fn: (electron: never, arg: Arg) => R | Promise<R>, arg?: Arg): Promise<R> {
-		if (!this.#inspector)
-			return Promise.reject(
-				new Error(
-					"This test still needs the hosted main inspector. MOMO_NATIVE_BOOT=1 exposes only the shell and its pages.",
-				),
-			);
-		return this.#inspector.evaluate<R>(evaluateExpression(fn as (...args: never[]) => unknown, arg));
-	}
-
-	/** In hosted mode a forced exit bypasses the quit dialog. Native boot owns the regular page quit. */
 	async requestExit(): Promise<void> {
-		if (this.#inspector)
-			return this.#inspector.evaluate("void setImmediate(() => globalThis.__momoElectron.app.exit(0))");
 		const page = this.windows().find(isAppPage);
 		if (!page) {
 			// A failed migration may leave the host on about:blank with no IPC.
@@ -618,12 +481,7 @@ export class ShellApplication extends EventEmitter {
 		await exitShellApp(this);
 	}
 
-	/**
-	 * Drops the inspector and CDP connections. Node, started with `--inspect`, waits at its exit for an attached
-	 * debugger to disconnect ("Waiting for the debugger to disconnect…"), so the quit lets go of it before it waits.
-	 */
 	async disconnect(): Promise<void> {
-		this.#inspector?.close();
 		await this.#browser.close().catch(() => undefined);
 	}
 }
@@ -733,34 +591,15 @@ export function ensureIsolatedLocalAppData(
 	return localAppData;
 }
 
-/** Keep the pinned build when an older spec passed main/index.js as its build marker. */
-export function configureBoot(env: NodeJS.ProcessEnv, entry?: string): boolean {
-	const native = env.MOMO_NATIVE_BOOT === "1";
+/** Launch the renderer from the requested build. */
+export function configureBoot(env: NodeJS.ProcessEnv, entry?: string): void {
 	if (entry) {
 		env.MOMO_APP_DIR = appDirOfEntry(entry);
-		env.MOMO_APP_ENTRY = native ? path.resolve(path.dirname(entry), "../renderer/index.html") : path.resolve(entry);
+		env.MOMO_APP_ENTRY = path.resolve(entry);
 	}
-	if (native) {
-		Reflect.deleteProperty(env, "MOMO_NODE");
-		Reflect.deleteProperty(env, "MOMO_TAURI_TEST_NODE");
-		Reflect.deleteProperty(env, "MOMO_TEST_NODE_INSPECT");
-	} else {
-		pinNodeRuntime(env);
-		env.MOMO_TEST_NODE_INSPECT = "1";
-	}
-	return native;
-}
-
-/** The pinned Node the packaged app runs (`bun run build:node`) for the host's child, else `node` on PATH. */
-export function pinNodeRuntime(env: NodeJS.ProcessEnv): void {
-	const pinnedNode = path.join(
-		REPO_ROOT,
-		"resources",
-		"node",
-		`${process.platform}-${process.arch}`,
-		process.platform === "win32" ? "node.exe" : "node",
-	);
-	if (!env.MOMO_NODE && fs.existsSync(pinnedNode)) env.MOMO_NODE = pinnedNode;
+	Reflect.deleteProperty(env, "MOMO_NODE");
+	Reflect.deleteProperty(env, "MOMO_TAURI_TEST_NODE");
+	Reflect.deleteProperty(env, "MOMO_TEST_NODE_INSPECT");
 }
 
 /**
@@ -804,7 +643,7 @@ export async function launchShell(options: ShellLaunchOptions = {}): Promise<She
 		if (!entry) throw new Error("launchShell: args[0] must be a built app entry (or give executablePath)");
 	}
 	assertTestAutomationHost(executable);
-	const native = configureBoot(env, entry);
+	configureBoot(env, entry);
 	const userData = userDataFromArgs(args) ?? env.MOMO_TEST_USER_DATA_DIR;
 	if (!userData)
 		throw new Error("launchShell: pass --user-data-dir=<private dir>; the shell would use the real profile");
@@ -812,6 +651,10 @@ export async function launchShell(options: ShellLaunchOptions = {}): Promise<She
 	const seed = await accountSeed();
 	await seed.seedOmpAccount(userData);
 	await seed.writeFixtureSettings(userData, env);
+	env.MOMO_TEST_USER_DATA_DIR = userData;
+	env.MOMO_TEST_DRIVER = crypto.randomUUID().replaceAll("-", "");
+	const driver = path.join(userData, env.MOMO_TEST_DRIVER);
+	fs.mkdirSync(driver, { mode: 0o700 });
 	env.MOMO_TEST_MOMO_HOME = testMomoHome(env, userData);
 	// The test host records every URL the app hands the system's handler instead of opening it (tauri-shell
 	// `automation.rs`): no test opens a browser, and a spec reads them through `watchExternalOpens` (harness.ts).
@@ -847,7 +690,7 @@ export async function launchShell(options: ShellLaunchOptions = {}): Promise<She
 		});
 	let stderr = "";
 	let migrationFailed = false;
-	let inspector: Inspector | undefined;
+
 	const remember = (chunk: Buffer, isStderr: boolean) => {
 		const text = chunk.toString();
 		tail = (tail + text).slice(-TAIL_BYTES);
@@ -855,8 +698,6 @@ export async function launchShell(options: ShellLaunchOptions = {}): Promise<She
 		if (!isStderr) return;
 		stderr = (stderr + text).slice(-TAIL_BYTES);
 		migrationFailed ||= stderr.includes('"event":"profile.migrate.gave_up"');
-		// The app quit by itself (its own `app.quit()`): Node now waits for the attached debugger, so let go of it.
-		if (inspector && stderr.includes("Waiting for the debugger to disconnect")) inspector.close();
 	};
 	child.stdout?.on("data", (chunk: Buffer) => remember(chunk, false));
 	child.stderr?.on("data", (chunk: Buffer) => remember(chunk, true));
@@ -881,10 +722,6 @@ export async function launchShell(options: ShellLaunchOptions = {}): Promise<She
 
 	let browser: Browser | undefined;
 	try {
-		if (!native) {
-			const url = await until("Node's inspector did not report its URL", () => inspectorUrl(stderr));
-			inspector = await Inspector.connect(url, Math.max(1_000, deadline - Date.now()));
-		}
 		// Attaching Playwright to the initial blank target can stall WebView2's first custom-scheme navigation.
 		await until(`WebView2 opened neither the app nor its migration error page on ${debugPort}`, async () => {
 			const targets = await devToolsTargets(debugPort).catch(() => []);
@@ -904,16 +741,16 @@ export async function launchShell(options: ShellLaunchOptions = {}): Promise<She
 		}
 		if (options.colorScheme === null) keepFocusEmulation(browser);
 		if (env.MOMO_E2E_SHELL_LOG === "1") traceTargets(browser, child.pid);
-		const app = new ShellApplication(child, inspector, browser, debugPort);
+		const app = new ShellApplication(child, browser, debugPort);
 		launches.set(child, {
 			externalLog: env.MOMO_TEST_OPEN_EXTERNAL,
-			inspector,
+			driver,
+
 			appDir: env.MOMO_APP_DIR,
 			sidecarOverride: env.MOMO_OMP,
 		});
 		return app;
 	} catch (error) {
-		inspector?.close();
 		await browser?.close().catch(() => undefined);
 		const { processesBelow, waitForProcessesToExit } = await processTree();
 		const owned = child.pid === undefined ? [] : processesBelow(child.pid);
@@ -922,4 +759,10 @@ export async function launchShell(options: ShellLaunchOptions = {}): Promise<She
 		retainDiagnostics(child);
 		throw error;
 	}
+}
+
+export function mailbox(app: RunningApp) {
+	const dir = launches.get(app.process())?.driver;
+	if (!dir) throw new Error("Unknown test process");
+	return dir;
 }

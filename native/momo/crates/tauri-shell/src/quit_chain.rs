@@ -49,7 +49,8 @@ pub enum Receipt {
     },
 }
 
-pub fn parse(params: &Value) -> Result<Admission, &'static str> {
+#[cfg(test)]
+fn parse(params: &Value) -> Result<Admission, &'static str> {
     Ok(match (params["intent"].as_str(), params.get("receipt")) {
         (Some("ask"), None) => Admission::Ask,
         (Some("approved"), None) => Admission::Approved,

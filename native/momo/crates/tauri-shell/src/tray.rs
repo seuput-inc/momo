@@ -138,7 +138,7 @@ fn pushes() -> std::sync::MutexGuard<'static, Pushes> {
 
 /// `tray:state-push` from an app page (`TrayState`): the hover text shows the latest push with the loudest status.
 pub fn state_push(caller: &Caller, state: &Value) -> Value {
-    let Caller::Page(id) = caller else {
+    let Some(id) = caller.page() else {
         return Value::Null;
     };
     {
@@ -164,7 +164,7 @@ pub fn state_push(caller: &Caller, state: &Value) -> Value {
 
 /// `progress:set` from an app page (`RunProgressState`).
 pub fn progress_push(caller: &Caller, state: &Value) -> Value {
-    if let Caller::Page(id) = caller {
+    if let Some(id) = caller.page() {
         pushes().progress.insert(id.wc, progress_state(state));
         ui::run(|| {
             let state = progress(pushes().progress.values().copied());

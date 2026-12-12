@@ -248,6 +248,26 @@ pub async fn saved_folder(
             json!({"id":row["id"],"branch":row["branch"],"removedAt":row["removedAt"]}),
         ));
     }
+    restore_record(dir, row).await?;
+    Ok(None)
+}
+
+/// Accept only a record read from this repository's own store.
+pub async fn restore_id(dir: PathBuf, primary: String, id: String) -> Result<Value, Fault> {
+    let input = List {
+        dir: dir.clone(),
+        primary,
+        cwd: std::env::current_dir().map_err(Fault::io)?,
+    };
+    let rows = blocking(move || list(input, &Scope::detached())).await??;
+    let row = rows
+        .into_iter()
+        .find(|v| v["id"] == id)
+        .ok_or_else(|| Fault::new("not_saved", "No saved worktree in this repository"))?;
+    restore_record(dir, row).await
+}
+
+async fn restore_record(dir: PathBuf, row: Value) -> Result<Value, Fault> {
     let checkout = serde_json::from_value(row.clone()).map_err(Fault::invalid_params)?;
     let record: Record = serde_json::from_value(row).map_err(Fault::invalid_params)?;
     // The same guard as Lookup::Id, before any checkout or repository script.
@@ -307,8 +327,12 @@ pub async fn saved_folder(
         // A failed setup is non-fatal. Its log belongs to the supervisor.
         eprintln!("momo-core: worktree setup failed: {error}");
     }
-    blocking(move || finish_restore(Restore { dir, record, root }, &scope)).await??;
-    Ok(None)
+    let mut answer = json!({"path":record.path,"branch":if checked["onBranch"]==true{record.branch.clone()}else{None}});
+    answer["archive"] = serde_json::to_value(
+        blocking(move || finish_restore(Restore { dir, record, root }, &scope)).await??,
+    )
+    .map_err(Fault::internal)?;
+    Ok(answer)
 }
 
 /// The same bounded supervisor as a new worktree. Hold its stdin until it exits,

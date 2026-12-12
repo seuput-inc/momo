@@ -205,7 +205,7 @@ function Stop-App {
 }
 
 # The desktop shell (or Electron main): no `--type=` and no other Momo.exe parent.
-# Node runs under resources\node in the Rust shell and is not this process.
+# The Rust shell owns momo-core.exe under resources\momo-bin.
 function Get-MainPids {
 	$all = @(Get-CimInstance Win32_Process -Filter "Name = 'Momo.exe'" -ErrorAction SilentlyContinue)
 	$ids = @($all | ForEach-Object { $_.ProcessId })
@@ -380,8 +380,8 @@ public static class WindowPaint {
 
 # A WebView2 process of this app ending, on the Tauri host (open-work G12; installer-check run 44616509774 before the
 # host reported it). The GPU process: WebView2 starts a new one and repaints, so one crash never relaunches the app
-# (a second within 10 minutes is a GPU that keeps dying and relaunches once into software, src/main/gpu-fallback.ts,
-# pinned by gpu-fallback-loop.test.ts), and main's log names the crash the host reported. The renderer: WebView2
+# (a second within 10 minutes is a GPU that keeps dying and relaunches once into software, the launch guard,
+# tested in the native shell), and main's log names the crash the host reported. The renderer: WebView2
 # shows its own error page until main reloads the app, which it does on the `render-process-gone` the host reports.
 # Each failure says which went wrong: no process of this app found, the crash request failed, the app did not
 # survive, the window was not repainted, or the host reported nothing.

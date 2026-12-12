@@ -62,6 +62,8 @@ export function sourceFiles(root = REPO_ROOT): string[] {
 		"scripts/build-native.ts",
 		"scripts/cargo.ts",
 		"scripts/mac-strip.ts",
+		"scripts/mac-signing.json",
+		"native/memory/momo.json",
 		"scripts/worker-budget.ts",
 		"resources/gui-bridge/rename-retry.ts",
 		"resources/gui-bridge/wsl/probe-tools.sh",
@@ -72,7 +74,9 @@ export function sourceFiles(root = REPO_ROOT): string[] {
 		"resources/gui-bridge/modes/default-browser-section.json",
 		"resources/gui-bridge/turn-scope-policy.json",
 		"resources/gui-bridge/worker-contract.json",
+		"src/shared/native-agent-templates.json",
 		"src/shared/omp-minimum.json",
+		"src/shared/ipc-types.ts",
 		"native/momo/crates/shell/src/idle_time.rs",
 		"native/momo/crates/tauri-shell/src/native_labels.json",
 	];

@@ -458,7 +458,7 @@ impl CliManager {
         self.layout.as_ref()?.active(kind, binary_of(kind))
     }
 
-    /// Looks at what is installed (running `--version` of the copy in use) and records it.
+    /// Read managed and npm versions directly. Probe other system executables.
     pub async fn refresh(&self, kind: ProviderCliKind) {
         let chosen = detect_cli_in(BackendId::ProviderCli(kind), &self.discovery_env());
         let managed = self.managed_copy(kind);
@@ -470,7 +470,10 @@ impl CliManager {
                 };
                 let version = match (&managed, source) {
                     (Some((v, _)), Source::Managed) => Some(v.clone()),
-                    _ => self.io.probe_version(&path).await,
+                    _ => match super::backends::detect::npm_cli_version(&path).await {
+                        Some(version) => Some(version),
+                        None => self.io.probe_version(&path).await,
+                    },
                 };
                 (true, version, Some(source))
             }

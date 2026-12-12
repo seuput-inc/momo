@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use serde_json::{Value, json};
 use shell_core::desk_state::displays_change;
 
-use crate::host::{self, Call};
+use crate::host::Call;
 use crate::system;
 
 thread_local! {
@@ -28,7 +28,7 @@ pub fn refresh() {
     if let Some(reason) = with_displays(|last| displays_change(last, &now)) {
         let data = json!({ "displays": now.0, "primaryDisplayId": now.1, "reason": reason });
         LAST.with(|last| last.replace(now));
-        host::event("screen.changed", data);
+        crate::native_sink::emit("screen.changed", data);
     }
 }
 

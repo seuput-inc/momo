@@ -30,6 +30,7 @@ import {
 	waitForStatus,
 } from "./autopilot-harness";
 import { fixtureTailscale } from "./fixture/fake-tailscale-install";
+import * as native from "./fixture/native-driver";
 import { ServeProxy, serveSites } from "./fixture/phone-serve";
 import {
 	animationsDone,
@@ -109,7 +110,10 @@ async function holdFlowAResume(profile: FlowAProfile, hold: boolean): Promise<vo
 
 async function flowALaunch(profile: FlowAProfile, ready: boolean): Promise<{ app: ElectronApplication; page: Page }> {
 	const app = await electron.launch({
-		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
+		args: [
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
+			`--user-data-dir=${profile.desktop}`,
+		],
 		env: profile.env,
 	});
 	const page = await app.firstWindow();
@@ -721,7 +725,7 @@ test("daily flow d: a notification click opens its tab on the phone, a steer arr
 	let proxy: ServeProxy | null = null;
 	try {
 		app = await electron.launch({
-			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"), `--user-data-dir=${desktop}`],
 			env,
 		});
 		const desk = await app.firstWindow();
@@ -920,7 +924,7 @@ async function flowELaunch(root: string, restore: boolean): Promise<FlowELaunche
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
 		args: [
-			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
 			...(restore ? [] : [project]),
 			`--user-data-dir=${desktop}`,
 		],
@@ -1287,12 +1291,7 @@ test("daily flow f: settings, model, diagnostics bundle and autopilot chain with
 			expect(previewText).not.toContain("/Users/janedoe");
 
 			const save = async (target: string, item: string) => {
-				await app.evaluate(({ dialog }, file) => {
-					dialog.showSaveDialog = (async () => ({
-						canceled: false,
-						filePath: file,
-					})) as typeof dialog.showSaveDialog;
-				}, target);
+				await native.save(app, target);
 				await row.getByRole("button", { name: "Save diagnostic bundle", exact: true }).click();
 				await page.getByRole("menuitem", { name: item, exact: true }).click();
 				await expect

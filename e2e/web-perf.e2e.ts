@@ -367,7 +367,7 @@ async function startRig(engine: string, subject: { name: string; root: string })
 	const subjectRoot = subject.root;
 	const profile = await makeProfile();
 	const app = await electron.launch({
-		args: [path.join(subjectRoot, "out/main/index.js"), `--user-data-dir=${profile.desktop}`],
+		args: [path.join(subjectRoot, "out/renderer/index.html"), `--user-data-dir=${profile.desktop}`],
 		env: profile.env,
 	});
 	const desk = await app.firstWindow();

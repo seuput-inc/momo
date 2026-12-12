@@ -99,7 +99,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 async fn target(ctx: &IpcContext, tab: &str) -> Result<Option<TabTarget>, Fault> {
-    // As `fs::workspace` (callerFromCorePort): a paired connection cannot select a native window.
+    // As in `fs::workspace`, a paired connection cannot select a native window.
     let Some(win) = ctx.caller.window.filter(|win| {
         *win != 0
             && (*win < 0 || ctx.caller.conn_id.is_none() || ctx.caller.native_window == Some(false))

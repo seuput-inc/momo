@@ -1,0 +1,363 @@
+//! Tab-scoped desktop commands. Never forward an unclassified page frame to stock.
+use super::{Ctx, Duration, Fault, R, Value, desktop_launch::probe, json};
+use crate::sidecar::{LocalCommand, LocalLane};
+mod agent_files;
+
+pub(super) async fn bridge(
+    lane: &LocalLane,
+    method: &str,
+    params: &Value,
+    timeout: Duration,
+) -> R<Value> {
+    lane.bridge(method, params, timeout)
+        .await?
+        .map_or(Ok(Value::Null), |v| {
+            serde_json::from_str(v.get()).map_err(Fault::internal)
+        })
+}
+fn stock_command(kind: &str, c: &Value) -> Option<Value> {
+    let fields: &[&str] = match kind {
+        "steer_subagent" => &["subagentId", "message"],
+        "get_turn_edits" | "get_session_mcp" => &[],
+        "new_session" => &["parentSession"],
+        "set_fast_mode" | "set_slow_mode" => &["enabled"],
+        "set_subagent_subscription" | "set_thinking_level" => &["level"],
+        "set_model" => &["modelId", "provider", "subProvider", "accountId"],
+        "cycle_model" if c["direction"] != "backward" => &[],
+        "compact" | "handoff" => &["customInstructions"],
+        "fork" | "get_login_providers" | "live_stop" | "get_session_stats" => &[],
+        "login" => &["providerId"],
+        "logout" if c["all"] != true => &["providerId", "credentialId"],
+        "bash" if c["excluded"] != true => &["command"],
+        "switch_session" => &["sessionPath", "modelId", "provider"],
+        "set_session_name" => &["name"],
+        "btw" => &["question", "recordId"],
+        "btw_cancel" => &["recordId"],
+        "live_start" => &["voice", "instructions"],
+        "live_mute" => &["muted"],
+        "get_subagent_messages" => &["subagentId", "sessionFile", "fromByte"],
+        "abort_subagent" => {
+            return Some(json!({"type":"cancel_subagent","subagentId":c["agentId"]}));
+        }
+        _ => return None,
+    };
+    let mut message = json!({"type":kind});
+    for key in fields {
+        if let Some(v) = c.get(*key) {
+            message[*key] = v.clone();
+        }
+    }
+    Some(message)
+}
+
+pub(super) struct Session<'a> {
+    lane: &'a LocalLane,
+    timeout: Duration,
+}
+impl Session<'_> {
+    pub(super) async fn send(&self, command: Value) -> R<Value> {
+        let response = self
+            .lane
+            .command(LocalCommand::internal(command), self.timeout)
+            .await?
+            .ok_or_else(super::super::no_desktop)?;
+        if response["success"] == true {
+            return Ok(response["data"].clone());
+        }
+        Err(Fault::new(
+            response["code"]
+                .as_str()
+                .unwrap_or("command_failed")
+                .to_owned(),
+            response["error"]
+                .as_str()
+                .unwrap_or("Backend command failed"),
+        ))
+    }
+    pub(super) async fn ask(&self, method: &str, params: Value) -> R<Value> {
+        bridge(self.lane, method, &params, self.timeout).await
+    }
+    pub(super) async fn state(&self) -> R<Value> {
+        self.send(json!({"type":"get_state"})).await
+    }
+    async fn accounts(&self, c: &Value) -> R<Value> {
+        let provider = &c["providerId"];
+        let mut stock = self
+            .send(json!({"type":"get_logout_accounts","providerId":provider}))
+            .await?;
+        let usage = self
+            .ask(
+                "provider_accounts",
+                json!({"providerId":provider,"refresh":c["refresh"]==true}),
+            )
+            .await
+            .unwrap_or_else(|e| {
+                stock["usageError"] = json!(e.message);
+                Value::Null
+            });
+        stock["providerId"] = provider.clone();
+        if let Some(p) = usage.get("credentialProvider") {
+            stock["credentialProvider"] = p.clone();
+        }
+        for row in stock["accounts"].as_array_mut().into_iter().flatten() {
+            let q = usage["accounts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|q| q["credentialId"] == row["credentialId"]);
+            row["inUse"] = json!(row["credentialId"] == usage["pinnedCredentialId"]);
+            row["state"] = json!("unknown");
+            row["limits"] = json!([]);
+            if let Some(q) = q {
+                for key in [
+                    "state",
+                    "limits",
+                    "remainingFraction",
+                    "fetchedAt",
+                    "identityKey",
+                    "resetPasses",
+                    "credits",
+                ] {
+                    if let Some(v) = q.get(key) {
+                        row[key] = v.clone();
+                    }
+                }
+                if q["state"] == "depleted" {
+                    row["limitedUntil"] = q["resetsAt"].clone();
+                }
+            }
+        }
+        Ok(stock)
+    }
+
+    async fn goal(&self, c: &Value) -> R<Value> {
+        let plan = if c["type"] == "get_goal" {
+            json!({"kind":"action","action":"get"})
+        } else {
+            probe("tabCommands.goalPlan", json!({"command":c})).await?
+        };
+        let mut result = match plan["kind"].as_str() {
+            Some("action") => {
+                if plan["action"] == "resume" {
+                    let _ = self.ask("modes.goal_resume_time_limit", json!({})).await;
+                }
+                self.send(json!({"type":"goal","op":plan["action"]}))
+                    .await?
+            }
+            Some("limits") if plan.get("tokenBudget").is_some() => {
+                self.ask(
+                    "modes.goal_set_budget",
+                    json!({"tokenBudget":plan["tokenBudget"]}),
+                )
+                .await?
+            }
+            _ => self.send(json!({"type":"goal","op":"get"})).await?,
+        };
+        let objective = plan["kind"] == "objective";
+        let mut fresh = false;
+        if objective {
+            let current = probe("tabCommands.goalState", json!({"result":result})).await?;
+            let mut next = json!({"objective":plan["objective"]});
+            if current["state"]["enabled"] == true {
+                if let Some(v) = plan.get("tokenBudget") {
+                    next["tokenBudget"] = v.clone();
+                }
+                result = self.ask("modes.goal_replace", next).await?;
+            } else {
+                if current["state"]["status"] == "paused" {
+                    return Err(Fault::new("busy", "Resume or drop the paused goal first"));
+                }
+                fresh = true;
+                next["type"] = json!("goal");
+                next["op"] = json!("create");
+                if let Some(v) = plan.get("tokenBudget") {
+                    next["token_budget"] = v.clone();
+                }
+                result = self.send(next).await?;
+            }
+        }
+        if let Some(minutes) = plan.get("timeLimitMinutes")
+            && !(fresh && minutes.is_null())
+        {
+            self.ask("modes.goal_set_time_limit", json!({"minutes":minutes}))
+                .await?;
+        }
+        let mut view = probe("tabCommands.goalState", json!({"result":result})).await?;
+        if objective {
+            if self.state().await?["isStreaming"] != true {
+                self.send(json!({"type":"prompt","message":plan["message"],"streamingBehavior":"followUp"})).await?;
+            } else if plan["reportSkip"] == true {
+                view["state"]["promptSkipped"] = json!(true);
+            }
+        }
+        if view["timed"] == true
+            && let Ok(time) = self.ask("modes.goal_time_limit", json!({})).await
+        {
+            view["state"]["timeLimitSeconds"] = time["timeLimitSeconds"].clone();
+        }
+        Ok(view["state"].take())
+    }
+
+    async fn tools(&self) -> R<Value> {
+        let state = self.state().await?;
+        let extra = self.ask("composer.tool_extras", json!({})).await?;
+        let mut tools = vec![];
+        for tool in state["dumpTools"].as_array().into_iter().flatten() {
+            let source = extra["sources"][tool["name"].as_str().unwrap_or_default()]
+                .as_str()
+                .unwrap_or("extension");
+            tools.push(
+                json!({"name":tool["name"],"description":tool["description"],"source":source}),
+            );
+        }
+        tools.extend(extra["mounted"].as_array().into_iter().flatten().cloned());
+        Ok(json!({"tools":tools}))
+    }
+}
+
+pub(super) async fn dispatch(
+    ctx: &Ctx,
+    tab: &str,
+    kind: &str,
+    c: &Value,
+    lane: Option<&LocalLane>,
+    cwd: Option<&str>,
+    timeout: Duration,
+) -> Option<R<Value>> {
+    let s = Session {
+        lane: lane?,
+        timeout,
+    };
+    if let Some(command) = stock_command(kind, c) {
+        return Some(async{
+            if kind=="set_session_name" && let Some(path)=c["sessionPath"].as_str() &&
+                !ctx.with(|pool|pool.entry(tab).is_some_and(|e|e.session_file.as_deref()==Some(path))){
+                let runtime=super::desktop_launch::resolve(false).await?;
+                return probe("omp.renameStoredSession",json!({"bin":runtime["runtime"]["bin"],"env":crate::stock::desktop_env(),"cwd":cwd,"sessionPath":path,"name":c["name"]})).await;
+            }
+            let mut data=s.send(command).await?;
+            if kind=="get_session_stats"&& let Ok(history)=s.ask("sessions.usage_history",json!({})).await{data["history"]=history;}
+            if kind=="set_thinking_level"{
+                let state=s.state().await?;
+                let extras=s.ask("composer.state",json!({})).await.unwrap_or_default();
+                return Ok(json!({"thinkingLevel":state["thinkingLevel"],"thinkingConfigured":extras.get("thinkingConfigured").unwrap_or(&c["level"])}));
+            }
+            Ok(data)
+        }.await);
+    }
+    Some(match kind {
+        "read_agent_file"
+        | "write_agent_file"
+        | "delete_agent_file"
+        | "install_agent_templates" => self::agent_files::dispatch(&s, kind, c).await,
+        "get_plugin_ui" | "plugin_ui_consent" | "read_plugin_ui_surface" => s.plugin(kind, c).await,
+        "dump_session_archive" | "discard_session_archive" => s.archive(kind, c).await,
+        "fresh" | "shake_context" | "retry" | "reload_plugins" | "set_prewalk" | "move_session" => {
+            s.slash(kind, c, cwd).await
+        }
+        "security_validate" => {
+            async {
+                let data = s
+                    .ask(
+                        "security_validation_prompt",
+                        json!({"scanId":c["scanId"],"findingId":c["findingId"]}),
+                    )
+                    .await?;
+                s.send(
+                json!({"type":"prompt","message":data["prompt"],"streamingBehavior":"followUp"}),
+            )
+            .await?;
+                Ok(json!({"accepted":true}))
+            }
+            .await
+        }
+        "set_claude_api_auto_model" => {
+            async {
+                let providers = crate::models::ipc::claude_key_providers().await?;
+                let offers = s
+                    .ask(
+                        "claude_api.offers",
+                        json!({"modelId":c["modelId"],"providers":providers}),
+                    )
+                    .await?;
+                let provider = probe(
+                    "models.claudeRoutePick",
+                    json!({"eligible":offers["eligible"],"pinned":offers["pinned"]}),
+                )
+                .await?;
+                s.ask(
+                    "claude_api.select",
+                    json!({"ticket":offers["ticket"],"provider":provider}),
+                )
+                .await
+            }
+            .await
+        }
+        "login_cancel" => {
+            async {
+                let url = url::Url::parse(c["url"].as_str().unwrap_or_default())
+                    .map_err(Fault::invalid_params)?;
+                let get = |key: &str| {
+                    url.query_pairs()
+                        .find(|(k, _)| k == key)
+                        .map(|(_, v)| v.into_owned())
+                };
+                let mut redirect = get("redirect_uri")
+                    .and_then(|v| url::Url::parse(&v).ok())
+                    .ok_or_else(|| Fault::new("no_loopback_callback", "Missing redirect URI"))?;
+                redirect.set_query(None);
+                redirect.set_fragment(None);
+                probe(
+                    "remotebytes.signInCancel",
+                    json!({"url":redirect.as_str(),"state":get("state")}),
+                )
+                .await
+            }
+            .await
+        }
+        "get_goal" | "set_goal" => s.goal(c).await,
+        "get_active_tools" => s.tools().await,
+        "get_provider_accounts" => s.accounts(c).await,
+        "logout" => {
+            s.ask("provider_logout", json!({"providerId":c["providerId"]}))
+                .await
+        }
+        "cycle_model" => s.ask("composer.cycle_model_backward", json!({})).await,
+        "bash" => {
+            s.ask("composer.bash_excluded", json!({"command":c["command"]}))
+                .await
+        }
+        "eval" => {
+            async {
+                if c["language"].as_str().is_some_and(|v| v != "python") {
+                    return Err(Fault::invalid_params("Interactive eval requires Python"));
+                }
+                let mut result = s
+                    .ask(
+                        "composer.eval",
+                        json!({"code":c["code"],"excluded":c["excluded"]==true}),
+                    )
+                    .await?;
+                result["language"] = json!("python");
+                result["code"] = c["code"].clone();
+                result["excluded"] = json!(c["excluded"] == true);
+                Ok(result)
+            }
+            .await
+        }
+        _ => return None,
+    })
+}
+
+#[test]
+fn stock_only_receives_the_contract_fields() {
+    assert_eq!(
+        stock_command(
+            "set_model",
+            &json!({"type":"prompt","modelId":"model","provider":"provider","args":["--unsafe"]})
+        ),
+        Some(json!({"type":"set_model","modelId":"model","provider":"provider"}))
+    );
+    assert!(stock_command("prompt", &json!({})).is_none());
+    assert!(stock_command("agent_control_worker", &json!({})).is_none());
+}

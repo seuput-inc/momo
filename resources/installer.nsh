@@ -55,7 +55,7 @@
 ; `customCheckAppRunning` (the step right before the old uninstaller; it keeps electron-builder's own check) first sets
 ; the old folder aside as `<install>.move-backup` (a rename: instant and atomic; a copy when a handle keeps the folder
 ; from being renamed), and `customInstall` (the step after the files, registry entries and shortcuts) checks that the
-; new folder holds what the app needs: the shell, Node and the main. Complete: the backup is deleted. Not: the
+; new folder holds what the app needs: the shell, the core, the page and the preload. Complete: the backup is deleted. Not: the
 ; partial folder is deleted, the old one comes back with its uninstall entry's values, the setup fails (exit code 2) and,
 ; for an automatic update, starts the old app again. A setup cut off before it could check leaves the backup beside a
 ; partial folder; the next run of the setup puts the backup back first and starts from the old app.
@@ -333,7 +333,7 @@ Var pid
   ${endIf}
 !macroend
 
-; Does the start marker (userData\app-started.json, one line {version, pid, at}, written by the main once the first window's page
+; Does the start marker (userData\app-started.json, one line {version, pid, at}, written by the shell once the first window's page
 ; loaded) carry NEEDLE? Sets $ompSeen to 1 when it does.
 !macro ompMarkerHas NEEDLE
   StrLen $R3 "${NEEDLE}"
@@ -484,7 +484,7 @@ Var pid
   !endif
 !macroend
 
-; What the app needs from the new folder: the shell (Momo.exe), Node, the main it runs, and the page and preload the shell
+; What the app needs from the new folder: the shell (Momo.exe), its core, and the page and preload the shell
 ; loads from <resources>\app\out (it fails to start without either: crates/tauri-shell main.rs reads preload/tauri.js and
 ; renderer/index.html). The Tauri shell draws with the system's WebView2, so the package holds no CEF file (release.yml
 ; asserts libcef.dll is absent); requiring one would roll back every update.
@@ -498,8 +498,7 @@ Var pid
       !insertmacro ompMoveTestAfterInstall
     !endif
     ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-    ${andIf} ${FileExists} "$INSTDIR\resources\node\node.exe"
-    ${andIf} ${FileExists} "$INSTDIR\resources\app\out\main\index.js"
+    ${andIf} ${FileExists} "$INSTDIR\resources\momo-bin\momo-core.exe"
     ${andIf} ${FileExists} "$INSTDIR\resources\app\out\preload\tauri.js"
     ${andIf} ${FileExists} "$INSTDIR\resources\app\out\renderer\index.html"
       !insertmacro ompStartAndVerify

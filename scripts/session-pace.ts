@@ -11,7 +11,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type Pace, pace, paceLine, percentile, toolCalls, toolErrors, waste } from "../src/main/session-pace";
+import { type Pace, pace, paceLine, percentile, toolCalls, toolErrors, waste } from "./tooling/session-pace";
 
 const minutes = (s: number): string => `${(s / 60).toFixed(1)} min`;
 

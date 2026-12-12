@@ -97,7 +97,7 @@ async function launchDesktop(subjectRoot: string, profile: Profile): Promise<Des
 	const spawnedAt = Date.now();
 	const app = await electron.launch({
 		// No folder argument: a relaunch restores the saved tabs, each on its session file (what a snapshot is keyed by).
-		args: [path.join(subjectRoot, "out/main/index.js"), `--user-data-dir=${profile.desktop}`],
+		args: [path.join(subjectRoot, "out/renderer/index.html"), `--user-data-dir=${profile.desktop}`],
 		env: profile.env,
 	});
 	await app.context().addInitScript(LOADING_PROBE);
@@ -412,7 +412,7 @@ const PHONE = devices["Moto G Power"] ?? devices["Pixel 5"];
 
 async function startWeb(subjectRoot: string, profile: Profile): Promise<Web> {
 	const app = await electron.launch({
-		args: [path.join(subjectRoot, "out/main/index.js"), `--user-data-dir=${profile.desktop}`],
+		args: [path.join(subjectRoot, "out/renderer/index.html"), `--user-data-dir=${profile.desktop}`],
 		env: profile.env,
 	});
 	const desk = await app.firstWindow();

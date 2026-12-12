@@ -49,10 +49,9 @@ for (const scenario of ["lowCredit", "monthly", "transient", "lost response"] as
 		try {
 			await guardProvider(project, options.env, fake.origin);
 			await seedKeyModels(agent);
-			const app = await electron.launch(options);
+			const app = await electron.launch({ ...options, cwd: project });
 			let expectedPosts = 0;
 			try {
-				expect(await app.evaluate(() => Reflect.get(globalThis, "__keyFixtureGuard"))).toBe(true);
 				const page = await app.firstWindow();
 				await ready(page);
 				await expect.poll(() => fake.guards.size).toBe(1);

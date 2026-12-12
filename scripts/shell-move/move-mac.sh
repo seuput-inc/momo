@@ -51,7 +51,7 @@ fi
 native_environment() {
   # A published app honours neither (no WebDriver server, no inspector: scripts/tauri-release-automation-check.ts).
   [ -z "$REAL_TAG" ] || return 0
-  app_launch_env setenv MOMO_TEST_NODE_INSPECT 1
+  app_launch_env setenv MOMO_TEST_AUTOMATION 1
   app_launch_env setenv MOMO_TEST_WEBDRIVER_PORT "$NATIVEPORT"
 }
 new_profile() { (cd "$REPO" && limit 120 bun scripts/shell-move/native-profile.ts "$NATIVEPORT" "${1:-read}"); }
@@ -70,7 +70,7 @@ shot_old() { (cd "$REPO" && limit 90 bun scripts/shell-move/cdp-seed-mac.ts "$PO
 LAST_ELECTRON_TAG="v0.1.0"
 SOURCE_TAG=${OMP_MOVE_RELEASED_TAG:-$LAST_ELECTRON_TAG}
 case "$SOURCE_TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "unsupported released tag: $SOURCE_TAG"; exit 1 ;; esac
-cleanup() { for v in MOMO_OMP MOMO_TEST_USER_DATA_DIR MOMO_TEST_NODE_INSPECT MOMO_TEST_WEBDRIVER_PORT MOMO_TEST_SHELL_FAIL_START MOMO_LAUNCHER_RELEASE_URL MOMO_LAUNCHER_START_WAIT_S; do app_launch_env unsetenv "$v"; done; chmod -R u+w "$W" 2>/dev/null; kill "${WATCH:-}" "${FEED:-}" "${FAKE_OMP_HOLDER:-}" 2>/dev/null; }
+cleanup() { for v in MOMO_OMP MOMO_TEST_USER_DATA_DIR MOMO_TEST_AUTOMATION MOMO_TEST_WEBDRIVER_PORT MOMO_TEST_SHELL_FAIL_START MOMO_LAUNCHER_RELEASE_URL MOMO_LAUNCHER_START_WAIT_S; do app_launch_env unsetenv "$v"; done; chmod -R u+w "$W" 2>/dev/null; kill "${WATCH:-}" "${FEED:-}" "${FAKE_OMP_HOLDER:-}" 2>/dev/null; }
 trap cleanup EXIT
 stop_or_exit() { stop_app "$@" || { check 1 "app processes did not exit"; restore; exit 1; }; }
 

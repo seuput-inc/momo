@@ -1,4 +1,4 @@
-# The macOS checks of every push to main (mac-checks.yml: `mac-smoke`, `mac-native`, `memory`, `native` on macOS arm64), in
+# The macOS checks of every push to main (mac-checks.yml: `mac-smoke`, `memory`, `native` on macOS arm64), in
 # a queue of their own beside ci.yml's. Waiting for a macOS runner must not hold back the Linux and Windows verdict.
 # The newest push waits for a running check; a release commit cancels it because release.yml repeats the checks.
 #

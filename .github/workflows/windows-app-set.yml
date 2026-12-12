@@ -27,7 +27,8 @@ jobs:
         with:
           native: "true"
           builder: "true"
-      # The Tauri host (system WebView) and the pinned Node: the packaged app and every e2e launch them (the tauri-shell
+          policy: "true"
+      # The Tauri host (system WebView) and native core: the packaged app and every e2e launch them (the tauri-shell
       # action: a cached build). Built with test-automation: Playwright attaches to WebView2's DevTools port, which only
       # that build leaves open (a released host removes the WEBVIEW2_* variables). installer-check above stays on the
       # release host: it installs and launches the app, attaching nothing.
@@ -95,14 +96,9 @@ jobs:
             throw "handle64.exe is not signed by Microsoft: $($signature.Status) $($signature.SignerCertificate.Subject)"
           }
           "MOMO_HANDLE_EXE=$exe" >> $env:GITHUB_ENV
-      - name: ai-memory, sidecar and packaging unit tests on Windows (staging, paths, the logon entry, the stop path)
+      - name: Check the native test host and desktop launch contract
         if: "!inputs.release_set"
-        run: bunx vitest run src/main/ai-memory src/main/sidecar.test.ts src/main/packaging-config.test.ts
-      # Real PowerShell, a real handle list and a real detached descendant (SpawnSpec.isolated); its own step, so its
-      # C# compile does not load the timing-sensitive files above.
-      - name: Setup runner unit tests on Windows (the supervisor, isolated commands)
-        if: "!inputs.release_set"
-        run: bunx vitest run src/main/setup/runner.test.ts
+        run: bunx vitest run scripts/verify-no-node.test.ts e2e/fixture/shell-launch.test.ts scripts/e2e-app-entry.test.ts
       - name: omp update while omp runs
         if: "!inputs.release_set"
         run: bun scripts/omp-update-lock-check.ts

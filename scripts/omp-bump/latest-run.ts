@@ -74,31 +74,14 @@ export interface ExpectedSkip {
  */
 export const EXPECTED_STOCK_SKIPS: readonly ExpectedSkip[] = [
 	{
-		file: "src/main/bridge-accounts-stock.test.ts",
-		test: "real stock account/reset adapters",
-		reason: "reads the person's own accounts, never on a runner",
-	},
-	{
-		file: "src/main/bridge-stt-language-stock.test.ts",
-		test: "dictation's model, on stock omp prepares English on the cached default model at once",
-		reason: "needs the speech model already downloaded",
-	},
-	{
-		file: "src/main/bridge-todo-compact-stock.test.ts",
+		file: "scripts/tooling/bridge-todo-compact-stock.test.ts",
 		test: "a todo list grown long by appends, on the user's real smol model",
 		reason: "runs the person's real model (MOMO_REAL_WORK)",
 	},
 	{
-		file: "src/main/bridge-todo-stale-stock.test.ts",
+		file: "scripts/tooling/bridge-todo-stale-stock.test.ts",
 		test: "a todo list left from earlier work, on the user's real smol model",
 		reason: "runs the person's real model (MOMO_REAL_WORK)",
-	},
-	{
-		file: "src/main/omp-daemon-folder-stock.test.ts",
-		test: "a worktree a session's omp ran in",
-		platforms: ["linux", "darwin"],
-		reason:
-			"Windows' own folder lock (a running process's working folder cannot be removed); the windows job runs it",
 	},
 ];
 

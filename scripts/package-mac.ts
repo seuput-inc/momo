@@ -7,15 +7,14 @@
  * identity, then hand the finished bundle to electron-builder for the DMG only (`--prepackaged`).
  *
  * Inputs, all gitignored and built beforehand (CI's `mac` job does it in this order): `out/` (`bun run build`),
- * `resources/momo-tauri/darwin-arm64/` (`bun scripts/build-tauri.ts`), `resources/node/darwin-arm64/`
- * (`bun run build:node`), `.cache/momo-bin/`, `resources/ai-memory-bin/` and `resources/agent-desktop-bin/`
+ * `resources/momo-tauri/darwin-arm64/` (`bun scripts/build-tauri.ts`), `.cache/momo-bin/`, `resources/ai-memory-bin/` and `resources/agent-desktop-bin/`
  * (each for darwin-arm64).
  *
  * Signing (scripts/mac-sign.cjs): Momo's own pinned certificate, so the designated requirement is `identifier
  * "com.seuput.momo" and certificate root = H"…"` in every release and macOS keeps its privacy grants; ad-hoc without
  * it (an error with `MOMO_MAC_SIGNING_REQUIRED=1`). Every Mach-O is signed inside out with hardened runtime and
- * `resources/entitlements.mac.plist` (Node's V8 needs JIT), no secure timestamp (nothing is notarized), then the app,
- * which `stageBundleFromDmg` (src/main/updater-state.ts) verifies with
+ * `resources/entitlements.mac.plist`, no secure timestamp (nothing is notarized), then the app,
+ * which the updater verifies with
  * `codesign --verify --deep --strict` after the update.
  *
  * Release acceptance covers the actual signed bundle, the released app's automatic update and rollback,
@@ -60,7 +59,7 @@ function fail(message: string): never {
 /** The `Contents/Resources` entries copied as they are: [source under the repository, destination under Resources]. */
 export const RESOURCE_COPIES: [string, string][] = [
 	["resources/gui-bridge", "gui-bridge"],
-	["resources/node/darwin-arm64", "node"],
+	["out/stock-helper/setup-draft.js", "gui-bridge/stock-helper/setup-draft.js"],
 	[".cache/momo-bin/darwin-arm64", "momo-bin"],
 	["resources/momo-builtin", "momo-builtin"],
 	["resources/ai-memory-bin/darwin-arm64", "ai-memory-bin"],
@@ -83,7 +82,7 @@ const copy = (from: string, to: string) => {
 
 /**
  * Assemble `<out>/Momo.app` from staged inputs under `repo`. The launcher keeps the original app identity;
- * `momo-shell` hosts the page and starts the existing Node services.
+ * `momo-shell` hosts the page and starts momo-core.
  */
 export function assembleBundle(repo: string, out: string, version?: string): string {
 	const manifest = JSON.parse(fs.readFileSync(path.join(repo, "package.json"), "utf8")) as { version: string };
@@ -130,16 +129,13 @@ export function assembleBundle(repo: string, out: string, version?: string): str
 			fail(`${source} is missing (see the header of scripts/package-mac.ts for what builds it)`);
 		copy(source, path.join(resources, to));
 	}
-	// The app folder the shell starts the main from: the repository's own package.json and the build, a plain folder.
+	// Only the two page outputs belong in the bundle, even if out/ contains a stale build or test stamps.
 	const appDir = path.join(resources, "app");
-	if (!fs.existsSync(path.join(repo, "out", "main", "index.js")))
-		fail("out/ has no main/index.js; run `bun run build`");
 	fs.mkdirSync(appDir, { recursive: true });
 	fs.writeFileSync(path.join(appDir, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-	fs.cpSync(path.join(repo, "out"), path.join(appDir, "out"), {
-		recursive: true,
-		filter: source => ![".build-stamp.json", ".used"].includes(path.basename(source)),
-	});
+	for (const name of ["preload/tauri.js", "renderer"]) {
+		copy(path.join(repo, "out", name), path.join(appDir, "out", name));
+	}
 	return app;
 }
 
@@ -200,7 +196,7 @@ export function signBundle(
 		...(keychain ? ["--keychain", keychain] : []),
 	];
 	const contents = path.join(app, "Contents");
-	// Loose Mach-O files first (Node, the Rust binaries, agent-desktop), then the shell and the app.
+	// Loose Mach-O files first (the Rust binaries, agent-desktop), then the shell and the app.
 	// The Preview browser keeps its vendor signature (scripts/stage-preview-browser.ts verified it); the app seal
 	// hashes it as a resource, so it is never re-signed with Momo's identity.
 	const vendor = path.join(contents, "Resources", "preview-browser");

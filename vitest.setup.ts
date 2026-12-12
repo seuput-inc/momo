@@ -4,10 +4,10 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, expect } from "vitest";
+import { ensureBunOnPath } from "./scripts/test-bun";
+import { SESSION_OWNED_ENV } from "./scripts/tooling/omp-launch";
 import { watchBlockedThread, watchedTest } from "./scripts/vitest-block-watch";
 import { exitWhenParentGone } from "./scripts/vitest-orphan-guard";
-import { SESSION_OWNED_ENV } from "./src/main/omp-launch";
-import { ensureBunOnPath } from "./src/main/test-bun";
 import { loadLocale } from "./src/renderer/lib/i18n";
 import { dropGitSelectors } from "./src/shared/git-env";
 

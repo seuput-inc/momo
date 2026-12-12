@@ -242,12 +242,16 @@ pub(super) async fn create_agent(command: &Value) -> R<Value> {
 
 async fn create(command: &Value) -> R<Value> {
     let events = crate::prefs::ipc::profile_events().ok_or_else(gone)?;
+    autopilot::checkout::create(&events, command, recorded_folders().await?).await
+}
+
+pub(super) async fn recorded_folders() -> R<Vec<String>> {
     let folders = crate::sessions::ipc::session_folders(profile())
         .await?
         .into_iter()
         .map(|row| row.cwd)
         .collect();
-    autopilot::checkout::create(&events, command, folders).await
+    Ok(folders)
 }
 
 fn invoke(method: &'static str, args: Value) -> desktop::Reply {
