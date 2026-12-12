@@ -5,7 +5,7 @@
  * Main renames it only after the last part, so a dropped link never leaves half a file under the chosen name.
  * A host from before `host.fs.readRange` still sends a file
  * that fits one `host.fs.readBinary`; a larger one asks for that computer's Momo to be updated.
- * The dialog and the host link are injected; the destination is the person's own folder.
+ * The shell chooses the destination over the calling window after the host probe succeeds.
  */
 import { randomUUID } from "node:crypto";
 import { promises as fsp } from "node:fs";
@@ -244,4 +244,17 @@ export async function readRemoteFile(remote: SaveCopyRemote, capBytes: number): 
 export function saveCopy(request: SaveCopyRequest): Promise<IpcFsSaveCopyResult> {
 	const { source } = request;
 	return source.kind === "local" ? saveLocal(source.abs, request) : saveRemote(source.remote, request);
+}
+
+/** Ask only the core that started this download. Its shell answers null if the window has closed. */
+export function saveHostCopy(wc: number, filePath: string, remote: SaveCopyRemote): Promise<IpcFsSaveCopyResult> {
+	const host = core();
+	const generation = host.generation;
+	return saveCopy({
+		name: fileNameOf(filePath) || "file",
+		source: { kind: "remote", remote },
+		pickDestination: async name =>
+			(await host.call<string | null>("fs.saveDestination", { wc, name }, { generation, timeoutMs: Infinity }))
+				.result,
+	});
 }

@@ -79,7 +79,6 @@ import {
 	type IpcSessionLinksChanged,
 	type IpcSessionsChanged,
 } from "../shared/ipc-types";
-import type { MacPermission } from "../shared/mac-permissions";
 import { isDeletableSessionPath, isNativeSessionId, type NativeSessionDeleteTarget } from "../shared/native-session";
 import type { NotebookResult } from "../shared/notebook-types";
 import type { WorkerRoute } from "../shared/orchestration";
@@ -154,7 +153,7 @@ import { RemoteImageReads } from "./remote/image-reads";
 import type { LocalResourceAction, ResourceUsageService } from "./resource-usage";
 import { nextRpcRequestId, promptDidNotInvokeAgent, RpcTimeoutError } from "./rpc-client";
 import { writeRuntimeLog } from "./runtime-log";
-import { fileNameOf, readRemoteFile, type SaveCopyRemote, saveCopy } from "./save-copy";
+import { readRemoteFile, type SaveCopyRemote, saveHostCopy } from "./save-copy";
 import type { RunProcess, ScheduleService } from "./schedules";
 import { handOffDeps } from "./session-handoff";
 import type { SessionIndex } from "./session-index";
@@ -169,8 +168,8 @@ import {
 } from "./session-mutations";
 import type { SessionSummaries } from "./session-summaries";
 import { SessionPullRequestParams, sessionPullRequest } from "./session-targets";
+import { AGENT_DESKTOP_MIN_VERSION } from "./setup/archives";
 import { bannersFailing, publishLanguage } from "./shell-host/electron/index";
-import type { MacPermissions } from "./shell-host/shell-calls";
 import { readClipboardText } from "./shell-host/shell-calls";
 import type { SidebarProjects } from "./sidebar-projects";
 import type { SidecarPool } from "./sidecar-pool";
@@ -214,8 +213,8 @@ export interface IpcDeps {
 	fileEditReports: FileEditReports;
 	/** Where every handler here registers (index.ts's one table). */
 	ipc: IpcRegistry;
-	/** Accessibility and Screen Recording for computer use on this Mac (null answers elsewhere). */
-	macPermissions: Pick<MacPermissions, "status" | "request">;
+	/** The two copies the core checks before asking the shell for macOS permissions. */
+	agentDesktop: { toolsDir: string; bundleDir: string };
 	sidecarPool: SidecarPool;
 	sessionIndex: SessionIndex;
 	/** This computer's models.yml, stats server and `omp bench`; a paired host serves its own. */
@@ -3073,13 +3072,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				return { bin: omp.runtime.bin, env: core().envSinceStart() };
 			},
 			revealRelay: ({ dir }: { dir: string }) => shell.showItemInFolder(dir),
-			macPermissionsStatus: () => deps.macPermissions.status(),
-			requestMacPermission: (call: CoreIpcPortCall) => {
-				const [payload] = (call.args ?? []) as [{ permission: MacPermission; paneOnly: boolean }];
-				return deps.macPermissions.request(payload.permission, payload.paneOnly);
-			},
 		},
-		{ prefsFile: prefsStore.path, locale: app.getLocale(), browserProbe: browserProbe(true) },
+		{
+			prefsFile: prefsStore.path,
+			locale: app.getLocale(),
+			browserProbe: browserProbe(true),
+			agentDesktop: { ...deps.agentDesktop, minimum: AGENT_DESKTOP_MIN_VERSION, cwd: process.cwd() },
+		},
 	);
 
 	// models.yml custom providers, account rotation, local engines, and credit spend route directly from
@@ -3165,13 +3164,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	const imageReads = new RemoteImageReads();
 	const notebooks = createNotebookIpc(deps.sidecarPool);
 
-	const pickDestination = async (caller: IpcCaller, defaultPath: string): Promise<string | null> => {
-		const win = caller.browserWindow;
-		if (!win || win.isDestroyed()) return null;
-		const chosen = await dialog.showSaveDialog(win, { defaultPath });
-		return chosen.canceled || !chosen.filePath ? null : chosen.filePath;
-	};
-
 	// The core owns local file IPC. Main supplies live page services and the paired-host transport.
 	const fileServices: PortHandlers = {
 		notebook: async (call: CoreIpcPortCall): Promise<NotebookResult> => {
@@ -3212,12 +3204,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				binary ? { timeoutMs: HOST_FS_READ_BINARY_TIMEOUT_MS, decode: decodeBinaryRead } : {},
 			);
 		},
-		// Only the OS trash call remains here. The core checked the real parent inside the workspace.
-		trash: (call: CoreIpcPortCall) => shell.trashItem(call.args?.[0] as string),
 		formatEnv: () => ownEnv(),
 		prepareSearch,
-		pickDestination: (call: CoreIpcPortCall) => pickDestination(callerFromPort(call), call.args?.[0] as string),
-		// The paired host's range stream and older one-frame fallback share this window's destination dialog.
+		// A paired download checks the source before the core asks the shell for a destination.
 		saveRemote: async (call: CoreIpcPortCall): Promise<IpcFsSaveCopyResult | IpcFsReadBinaryResult> => {
 			const caller = callerFromPort(call);
 			const [filePath, source] = call.args as [string, { device: string; tabId: string }];
@@ -3244,11 +3233,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			if (caller.win && isWebWindow(caller.win.webContents.id))
 				return readRemoteFile(remote, FS_BINARY_LOCAL_MAX_BYTES);
 			if (!caller.browserWindow) return { ok: false, error: "Only an Momo window on this computer can save a file" };
-			return saveCopy({
-				name: fileNameOf(filePath) || "file",
-				pickDestination: name => pickDestination(caller, name),
-				source: { kind: "remote", remote },
-			});
+			return saveHostCopy(caller.sender.id, filePath, remote);
 		},
 		uploadRemote: async (call: CoreIpcPortCall): Promise<IpcFsUploadToHostResult> => {
 			const caller = callerFromPort(call);

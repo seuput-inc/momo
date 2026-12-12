@@ -7,6 +7,7 @@ import { hub } from "./core/hub";
 import { CorePort } from "./core/ports";
 import { core } from "./core/process";
 import { existingLocalPath, isLauncherPath, openLocalPath, type PathTabs } from "./open-path";
+import { playShell } from "./preview/test-shell-port";
 import { DevicesRig } from "./remote/test-devices";
 import { itWithFileSymlinks } from "./test-symlinks";
 import { IPC_POLICY } from "./web/ipc-policy";
@@ -245,9 +246,8 @@ it("resolves the shown local tab from the restored pool and keeps another window
 	const id = hub().nextId();
 	const asks = vi.fn((method: string) => (method === "facts" ? { peer: { cwd: "/host/project" } } : null));
 	const remoteRead = vi.fn((call: CoreIpcPortCall) => call.args);
-	const trash = vi.fn((_call: CoreIpcPortCall) => null);
-	const pickDestination = vi.fn(() => null);
-	const port = new CorePort({ remoteRead, trash, pickDestination });
+	const native = vi.fn((_method: string, _args: Record<string, unknown>) => null);
+	const port = new CorePort({ remoteRead });
 	const own = path.join(dir, "own");
 	const other = path.join(dir, "other");
 	mkdirSync(own);
@@ -255,7 +255,7 @@ it("resolves the shown local tab from the restored pool and keeps another window
 	writeFileSync(path.join(own, "note"), "own");
 	writeFileSync(path.join(own, "clip.wav"), "sound");
 	writeFileSync(path.join(other, "note"), "other");
-	await core().call("ipc.start", { policy: IPC_POLICY, userData: dir });
+	const stopShell = await playShell(dir, native);
 	await core().call("fs.ipcPort", { port: port.id });
 	hub().open(id, "pool", {}, { ask: asks, item: () => {}, lost: () => {} });
 	try {
@@ -311,9 +311,10 @@ it("resolves the shown local tab from the restored pool and keeps another window
 			ok: false,
 			code: "file_not_found",
 		});
-		expect(pickDestination).not.toHaveBeenCalled();
+		expect(native).not.toHaveBeenCalled();
 		expect(await invoke(1, "fs:save-copy", [{ path: "note" }])).toEqual({ ok: false, cancelled: true });
-		expect(pickDestination).toHaveBeenCalledOnce();
+		expect(native.mock.calls).toEqual([["fs.saveDestination", { wc: 1, defaultPath: "note" }]]);
+		native.mockClear();
 		mkdirSync(path.join(own, "dest"));
 		const opId = "shared-move-receipt";
 		const mutate = (mutation: unknown) => invoke(1, "fs:mutate", [{ mutation }]);
@@ -327,11 +328,11 @@ it("resolves the shown local tab from the restored pool and keeps another window
 			ok: false,
 			code: "path_escapes_workspace",
 		});
-		expect(trash).not.toHaveBeenCalled();
+		expect(native).not.toHaveBeenCalled();
 		const trashed = await mutate({ op: "trash", path: "dest/note" });
 		expect(trashed).toMatchObject({ ok: true, path: "dest/note" });
 		expect(trashed).not.toHaveProperty("trashPath");
-		expect(trash.mock.calls[0][0].args).toEqual([path.join(own, "dest", "note")]);
+		expect(native.mock.calls).toEqual([["shell.trashItem", { path: path.join(own, "dest", "note") }]]);
 		const media = await invoke(1, "fs:media-stream", [{ path: "clip.wav" }]);
 		expect(media).toMatchObject({ ok: true, mime: "audio/wav", url: expect.stringMatching(/^momo-media:\/\//) });
 		expect(media).not.toHaveProperty("abs");
@@ -352,6 +353,7 @@ it("resolves the shown local tab from the restored pool and keeps another window
 		);
 		expect(asks.mock.calls.map(([method]) => method)).toEqual(["facts"]);
 	} finally {
+		stopShell();
 		hub().close(id);
 		port.close();
 	}

@@ -13,12 +13,13 @@
 // Off macOS only the handler's null answers run; the decisions stay compiled for their tests.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
 use crate::host::Call;
+use crate::wire::WireError;
 
 /// The pref that keeps what Momo asked macOS for on its own, once each: a person who declines is not asked again at
 /// the next launch (Settings › Device permissions keeps the state and the button).
@@ -247,11 +248,38 @@ impl Asker {
 /// This process's automatic passes, one at a time: focus events can come faster than agent-desktop answers.
 static ASKER: Mutex<Option<Asker>> = Mutex::new(None);
 
-fn agent_desktop_param(call: &Call) -> Option<PathBuf> {
-    call.params["agentDesktop"]
+fn agent_desktop_param(params: &Value) -> Option<&Path> {
+    params["agentDesktop"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
+        .map(Path::new)
+}
+
+/// Settings and a hosted tab use the same worker-side implementation. Only the launch path asks automatically.
+pub(crate) fn core_ask(method: &str, params: &Value) -> Result<Value, WireError> {
+    let permission = match method {
+        "macPermissions.status" => None,
+        "macPermissions.request" => Some(
+            params["permission"]
+                .as_str()
+                .filter(|p| ALL.contains(p))
+                .ok_or_else(|| WireError::invalid("Unknown macOS permission"))?,
+        ),
+        _ => return Err(WireError::new("unknown_method", method)),
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let exe = agent_desktop_param(params);
+        Ok(match permission {
+            Some(name) => request(&os::Os, name, params["paneOnly"] == true, exe),
+            None => status(&os::Os, exe),
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = permission;
+        Ok(Value::Null)
+    }
 }
 
 pub fn handle(call: Call) {
@@ -261,14 +289,6 @@ pub fn handle(call: Call) {
         "macPermissions.status" | "macPermissions.request" | "macPermissions.askMissing"
     ) {
         call.unsupported();
-        return;
-    }
-    if method == "macPermissions.request"
-        && !call.params["permission"]
-            .as_str()
-            .is_some_and(|p| ALL.contains(&p))
-    {
-        call.err("invalid", "Unknown macOS permission");
         return;
     }
     let spawned = std::thread::Builder::new()
@@ -282,40 +302,27 @@ pub fn handle(call: Call) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
 fn serve(call: Call) {
-    // No such grants off macOS: null for a status, nothing asked.
-    if call.method == "macPermissions.askMissing" {
-        call.ok(json!({"asked": []}));
-    } else {
-        call.ok(Value::Null);
+    if call.method != "macPermissions.askMissing" {
+        return match core_ask(&call.method, &call.params) {
+            Ok(value) => call.ok(value),
+            Err(error) => call.err(&error.code, error.message),
+        };
     }
-}
-
-#[cfg(target_os = "macos")]
-fn serve(call: Call) {
-    let mac = os::Os;
-    let exe = agent_desktop_param(&call);
-    let exe = exe.as_deref();
-    match call.method.as_str() {
-        "macPermissions.status" => call.ok(status(&mac, exe)),
-        "macPermissions.request" => {
-            let permission = call.str("permission").unwrap_or_default();
-            let pane_only = call.params["paneOnly"].as_bool() == Some(true);
-            call.ok(request(&mac, &permission, pane_only, exe));
-        }
-        _ => {
-            let Ok(mut slot) = ASKER.try_lock() else {
-                call.ok(json!({"asked": []}));
-                return;
-            };
-            match slot
-                .get_or_insert_with(Asker::default)
-                .ask_missing(&mac, exe)
-            {
-                Ok(asked) => call.ok(json!({"asked": asked})),
-                Err(error) => call.err("failed", error),
-            }
+    #[cfg(not(target_os = "macos"))]
+    call.ok(json!({"asked": []}));
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(mut slot) = ASKER.try_lock() else {
+            call.ok(json!({"asked": []}));
+            return;
+        };
+        match slot
+            .get_or_insert_with(Asker::default)
+            .ask_missing(&os::Os, agent_desktop_param(&call.params))
+        {
+            Ok(asked) => call.ok(json!({"asked": asked})),
+            Err(error) => call.err("failed", error),
         }
     }
 }

@@ -157,16 +157,41 @@ fn pick(managed: Option<Copy>, bundled: Option<Copy>, minimum: &str) -> Option<S
 }
 
 pub(super) async fn select(call: Call) -> Result<Reply, Fault> {
-    let p: Params = call.params()?;
+    Reply::json(&select_copy(call.params()?, &call.scope).await?)
+}
+
+/// As for a new session, recheck both copies on each permission request. A probe failure leaves
+/// the shell's native preflight available.
+pub(crate) async fn permission_executable(
+    sources: crate::prefs::ipc::DesktopSources,
+) -> Option<PathBuf> {
+    let params = Params {
+        bundle_dir: Some(sources.bundle_dir.into()),
+        platform: Platform::Darwin,
+        managed: Some(Managed::Probe {
+            path: crate::tools::setup::paths::managed_agent_desktop(false, &sources.tools_dir),
+            cwd: sources.cwd,
+            env: crate::run::spawn_env_base().await,
+        }),
+        minimum: sources.minimum,
+    };
+    select_copy(params, &Scope::detached())
+        .await
+        .ok()
+        .flatten()
+        .map(|s| s.copy.path)
+}
+
+async fn select_copy(p: Params, scope: &Scope) -> Result<Option<Selected>, Fault> {
     let bundle = match p.bundle_dir {
         Some(dir) => bundled(&dir, p.platform).await,
         None => None,
     };
     let copy = match p.managed {
-        Some(input) => managed(input, &call.scope).await?,
+        Some(input) => managed(input, scope).await?,
         None => None,
     };
-    Reply::json(&pick(copy, bundle, &p.minimum))
+    Ok(pick(copy, bundle, &p.minimum))
 }
 
 /// `pickAgentDesktop` in process (machine setup's detection): the copy a session runs, of the bundle in `bundle_dir`

@@ -21,6 +21,7 @@ use momo_base::relock::Relock;
 mod aimemory_os;
 mod bot_connectors;
 pub(crate) mod fs;
+mod mac_permissions;
 mod preview;
 mod procs;
 mod profiles;
@@ -65,6 +66,7 @@ fn local_read_window(ctx: &IpcContext) -> Option<i64> {
 
 pub fn register(registry: &mut Registry) {
     registry.add("pool.spawnWindow", windows::spawn);
+    fs::register(registry);
     resources::register(registry);
     preview::register(registry);
     rpc::register(registry);
@@ -635,11 +637,11 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "prefs:mac-permissions-request",
-        handler: crate::prefs::ipc::ipc_mac_permissions_request,
+        handler: mac_permissions::request,
     },
     Owned {
         channel: "prefs:mac-permissions-status",
-        handler: crate::prefs::ipc::ipc_mac_permissions_status,
+        handler: mac_permissions::status,
     },
     Owned {
         channel: "prefs:update-launch-profile",

@@ -1,6 +1,6 @@
 //! `fs.mutate`: the Files panel's writes inside a workspace. Create an empty file or a folder, rename an entry in
 //! place, move entries into another folder of the project, write an edited text file, or say what to move to the
-//! trash (main does that through Electron, on the path this answer validated). An existing target is `exists`, never
+//! trash (the shell moves the path this answer validated). An existing target is `exists`, never
 //! overwritten; a write whose file changed since the editor loaded it is `changed_on_disk` unless forced. A move
 //! answers each entry on its own, so the panel's undo moves back exactly the entries that moved (F02).
 
@@ -948,7 +948,7 @@ fn mutate_resolved(params: Params, bytes: Option<Vec<u8>>) -> Result<Reply, Faul
     match existing {
         Existing::Trash => {
             // The entry itself may be a link (it goes, not what it points to), but its folder is followed to where
-            // it really is, must lie in the project, and is the path main hands the trash: a folder swapped for a
+            // it really is, must lie in the project, and is the path handed to the trash: a folder swapped for a
             // link after this check is not followed out of the project (the review of 1 Dec 2026).
             let at = source.rfind(is_separator).map_or(0, |at| at + 1);
             let real_root = disk::realpath(&params.root).map_err(fs_fault)?;
