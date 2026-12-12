@@ -63,7 +63,7 @@ export default defineConfig({
 				test: {
 					// Main process, bridge and scripts: real subprocesses, sockets, PATH and
 					// env edits, so each file keeps its own process (`forks`).
-					name: "node",
+					name: "tooling",
 					setupFiles: ["./scripts/vitest-native.ts"],
 					sequence: { groupOrder: 1 },
 					// Starting a process costs several times more on Windows, and the git-driven tests
@@ -72,7 +72,7 @@ export default defineConfig({
 					testTimeout: process.platform === "win32" ? 20_000 : 5_000,
 					hookTimeout: process.platform === "win32" ? 20_000 : 10_000,
 					// `tmp/` is gitignored scratch (captures, a clone of another repository): never this repository's tests.
-					exclude: [...configDefaults.exclude, RENDERER, "tmp/**"],
+					exclude: [...configDefaults.exclude, RENDERER, "tmp/**", ".cache/**"],
 				},
 			},
 		],

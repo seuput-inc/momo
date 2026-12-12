@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
+import * as native from "./fixture/native-driver";
 import { captureTo, cssString, exitApp, launchApp, recordsOfType } from "./harness";
 
 // Two windows view one tab (the multi-viewer model the paired web devices use, here on two Electron windows through
@@ -38,7 +39,7 @@ async function idle(page: Page): Promise<void> {
 }
 
 function shown(): Promise<Shown[]> {
-	return app.evaluate(() => (globalThis as typeof globalThis & { __shown?: Shown[] }).__shown ?? []);
+	return native.notices(app);
 }
 
 test.beforeAll(async () => {
@@ -72,13 +73,7 @@ test.beforeAll(async () => {
 	await a.setViewportSize({ width: 1100, height: 760 });
 	// Count the desktop notifications main would show instead of showing them: everything above the dedupe in the
 	// SYSTEM_NOTIFY handler stays real.
-	await app.evaluate(({ Notification }) => {
-		const sink: Shown[] = [];
-		Reflect.set(globalThis, "__shown", sink);
-		Notification.prototype.show = function show(this: { title: string; body: string }) {
-			sink.push({ title: this.title, body: this.body });
-		};
-	});
+	await native.ask(app, "reset");
 });
 
 test.afterAll(async () => {
@@ -229,9 +224,7 @@ test("two windows view one tab: echo, first answer wins, drafts, one notificatio
 
 	// One notification for a run that finished while neither window had the focus.
 	for (const page of [a, b]) await page.evaluate(() => (document.hasFocus = () => false));
-	await app.evaluate(() => {
-		(globalThis as typeof globalThis & { __shown?: Shown[] }).__shown?.splice(0);
-	});
+	await native.ask(app, "reset");
 	await b.evaluate(() => window.omp.rpc.prompt("notify once"));
 	await expect.poll(async () => (await shown()).length, { timeout: 15_000 }).toBe(1);
 	await a.waitForTimeout(2500);

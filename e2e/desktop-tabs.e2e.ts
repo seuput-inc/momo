@@ -16,6 +16,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
+import * as native from "./fixture/native-driver";
 import { capture, exitApp, launchApp, pressShortcutUntilVisible, variants, watchExternalOpens } from "./harness";
 
 type Language = "en" | "ko";
@@ -160,10 +161,7 @@ for (const [language, theme] of variants(RUNS)) {
 		const { app, page, desktop, errors } = await launch(language, theme);
 		await countChimeNotes(page);
 		const opened = await watchExternalOpens(app);
-		const awake = () =>
-			app.evaluate(({ powerSaveBlocker }) =>
-				Array.from({ length: 64 }, (_, id) => powerSaveBlocker.isStarted(id)).some(Boolean),
-			);
+		const awake = () => native.ask<boolean>(app, "awake");
 
 		const settings = await openGeneralSettings(page);
 		const sound = settings.locator("#setting-gui-notificationSound");

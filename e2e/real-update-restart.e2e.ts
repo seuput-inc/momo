@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
+import * as native from "./fixture/native-driver";
 import { exitApp } from "./harness";
 import { realOmpProfile, spentIn } from "./real-omp";
 
@@ -131,7 +132,7 @@ function summary(agent: string): string {
 /** Launches the app on `desktop`; its main-process output goes to `main.log` beside the test's other outputs. */
 async function launch(desktop: string, env: Record<string, string>): Promise<{ app: ElectronApplication; page: Page }> {
 	const app = await electron.launch({
-		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"), `--user-data-dir=${desktop}`],
 		env,
 	});
 	const log = createWriteStream(test.info().outputPath("main.log"), { flags: "a" });
@@ -153,10 +154,7 @@ async function restartForUpdate(app: ElectronApplication): Promise<void> {
 	const child = app.process();
 	const exited = Promise.withResolvers<void>();
 	child.once("exit", () => exited.resolve());
-	await app.evaluate(({ app, dialog }) => {
-		dialog.showMessageBox = (async () => ({ response: 0, checkboxChecked: false })) as never;
-		setImmediate(() => app.quit());
-	});
+	await native.quit(app);
 	await exited.promise;
 }
 

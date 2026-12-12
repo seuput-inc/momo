@@ -7,7 +7,7 @@ throwaway, so nothing here protects a person's install: never run it on a machin
                    updater: OmpNsisUpdater.quitAndInstall() with no arguments is isSilent=false and the NSIS updater's
                    `install(false, autoRunAppAfterInstall=true)`, so doInstall builds `--updated --force-run
                    --package-file=<pending file>` (no /S, no /D=: electron-updater 6.8.12's NsisUpdater.js, pinned in shell-move.test.ts;
-                   the same on a restart and at quit: src/main/nsis-updater.ts, updater.ts quitAndInstall()).
+                   the same on a restart and at quit).
                    The file sits where the updater keeps it, %LOCALAPPDATA%\momo-updater\pending.
   -Mode feed       The published baseline app runs its own updater, so the app's real code path checks, downloads,
                    verifies and starts the setup and quits. With -FeedScript it asks feed.ts (a stand-in for api.github.com
@@ -16,7 +16,7 @@ throwaway, so nothing here protects a person's install: never run it on a machin
 
 Both: v0.131.0 is installed by its own setup with `/S` (silent, so the app does not start by itself), the candidate update runs, and the
 outcome a person sees is asserted: the uninstall entry and the installed exe say the candidate's version, app-started.json
-(written by the new app's Node main once its first page loaded) names it, the setup log has no `incomplete` or
+(written by the new app's shell once its first page loaded) names it, the setup log has no `incomplete` or
 `start-failed` line, no update-start-failed.json, no rollback in the update log, and userData is kept. Everything the
 setup and the apps left is copied into -Out (the job uploads it): the setup's %TEMP%\momo-setup.log, the setup's exit
 code (installer mode), processes every 3 s while waiting, the shortcuts, the uninstall entry, the install folder, the
@@ -129,7 +129,7 @@ function Show-Package {
 	$names = @(& $seven l -slt $archive.FullName | Where-Object { $_ -like 'Path = *' } | ForEach-Object { $_.Substring(7) })
 	Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 	Set-Content -LiteralPath (Join-Path $Out 'package-files.txt') -Value $names
-	foreach ($file in 'Momo.exe', 'libcef.dll', 'resources\node\node.exe', 'resources\app\out\main\index.js', 'resources\app\out\preload\tauri.js', 'resources\app\out\renderer\index.html', 'resources\app.asar') {
+	foreach ($file in 'Momo.exe', 'libcef.dll', 'resources\momo-bin\momo-core.exe', 'resources\node\node.exe', 'resources\app\out\main\index.js', 'resources\app\out\preload\tauri.js', 'resources\app\out\renderer\index.html', 'resources\app.asar') {
 		Evidence "the candidate package holds ${file}: $($names -contains $file)"
 	}
 }
@@ -366,17 +366,18 @@ try {
 		for ($i = 0; $i -lt 30 -and -not (Test-Log $updateLog '"event":"result"'); $i++) { Start-Sleep -Seconds 2 }
 	}
 	Add-Snapshot 'after'
-	# Up to 5 s for the installed app's Momo.exe and node.exe the checks below look for; at once when both run.
-	Wait-Until { $names = @(Get-Snapshot | Where-Object { $_.path -like "$installDir*" } | ForEach-Object { $_.name }); ($names -contains 'Momo.exe') -and ($names -contains 'node.exe') }
+	# Up to 5 s for the installed app's Momo.exe and momo-core.exe the checks below look for; at once when both run.
+	Wait-Until { $names = @(Get-Snapshot | Where-Object { $_.path -like "$installDir*" } | ForEach-Object { $_.name }); ($names -contains 'Momo.exe') -and ($names -contains 'momo-core.exe') }
 	Add-Snapshot 'after settled'
 
 	Write-Facts 'after' | Out-Null
 	$entry = Get-Entry
 	$setupText = if (Test-Path -LiteralPath $setupLog) { Get-Content -Raw -LiteralPath $setupLog } else { '' }
 	$runningApp = @(Get-Snapshot | Where-Object { $_.name -eq 'Momo.exe' -and $_.path -like "$installDir*" })
+	$runningCore = @(Get-Snapshot | Where-Object { $_.name -eq 'momo-core.exe' -and $_.path -like "$installDir*" })
 	$runningNode = @(Get-Snapshot | Where-Object { $_.name -eq 'node.exe' -and $_.path -like "$installDir*" })
 	$runningWebView = @(Get-Snapshot | Where-Object { $_.name -eq 'msedgewebview2.exe' })
-	Evidence "after: Momo.exe processes $($runningApp.Count), node.exe from the install $($runningNode.Count), msedgewebview2.exe $($runningWebView.Count)"
+	Evidence "after: Momo.exe processes $($runningApp.Count), momo-core.exe $($runningCore.Count), node.exe from the install $($runningNode.Count), msedgewebview2.exe $($runningWebView.Count)"
 	Evidence "after: uninstall entry $($entry.DisplayVersion), exe $((Get-ExeVersion) | ConvertTo-Json -Compress), shortcuts $((Get-Shortcuts) | ConvertTo-Json -Compress -Depth 3)"
 	Evidence "after: app-started.json $((Get-Content -Raw -LiteralPath (Join-Path $userData 'app-started.json') -ErrorAction SilentlyContinue))"
 	Evidence "after: setup log: $($setupText.Trim() -replace '\s*\r?\n\s*', ' | ')"
@@ -392,6 +393,10 @@ try {
 	Check (-not (Test-Path -LiteralPath (Join-Path $userData 'update-start-failed.json'))) 'no update-start-failed.json'
 	Check (-not (Test-Path -LiteralPath "$installDir.move-backup")) 'no .move-backup folder is left beside the install'
 	Check (Test-Path -LiteralPath $canary) 'userData is kept (the canary file written before the update is there)'
+	Check ($runningCore.Count -gt 0) 'momo-core.exe of the install is running after the update'
+	Check ($runningNode.Count -eq 0) 'the installed app runs without a Node process'
+	Check (-not (Test-Path -LiteralPath (Join-Path $installDir 'resources\node'))) 'the installed app carries no Node runtime'
+	Check (-not (Test-Path -LiteralPath (Join-Path $installDir 'resources\app\out\main'))) 'the installed app carries no main bundle'
 	Check ($runningApp.Count -gt 0) 'Momo.exe of the install is running after the update'
 	if ($Mode -eq 'installer') {
 		Check ($setupExit -eq 0) 'the setup exited 0'

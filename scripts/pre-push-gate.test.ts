@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { gitSync, initRepo } from "../src/main/local/git/test-repos";
+import { gitSync, initRepo } from "../e2e/fixture/test-repos";
 import {
 	gatePush,
 	isGated,

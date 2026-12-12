@@ -26,7 +26,6 @@ import mattPin from "../resources/momo-builtin/matt/matt-config.json" with { typ
 import ponytailPin from "../resources/momo-builtin/ponytail/ponytail-config.json" with { type: "json" };
 import agentDesktopPin from "./agent-desktop-pin.json" with { type: "json" };
 import { committedCrateList } from "./gen-crate-notices";
-import nodePin from "./node-runtime-pin.json" with { type: "json" };
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OUTPUT = join(ROOT, "THIRD_PARTY_NOTICES.txt");
@@ -439,7 +438,7 @@ function vendoredSections(): string {
 			"- resources/gui-bridge/modes/a2ui-schema.json",
 			"  <- specification/v1_0/json/agent_to_renderer.json and common_types.json, merged with the",
 			"     catalog into one schema by scripts/gen-a2ui-schema.ts",
-			"- src/main/fixtures/a2ui-spec-cases.json",
+			"- src/shared/a2ui-spec-cases.json",
 			"  <- specification/v1_0/test/cases/*.json (used as test fixtures only; not shipped)",
 			"",
 			'"A2UI" names the protocol only; its use implies no endorsement by Google LLC.',
@@ -476,13 +475,6 @@ function vendoredSections(): string {
 			"Momo's own Rust source is built into the binaries that ship inside the app under momo-bin/ (momo /",
 			"momo.exe, the command-line tool). They are Momo's, under the Apache License, Version 2.0 (LICENSE), and",
 			"statically link the Rust crates listed in section 4, each under its own license.",
-		].join("\n"),
-		[
-			`Node.js ${nodePin.version} (https://nodejs.org)`,
-			"The unmodified release binary (scripts/node-runtime-pin.json: nodejs.org's archive, checked against its",
-			"published SHA-256) ships as node/node (node/node.exe on Windows) and runs the app's TypeScript main. Node.js is",
-			"under the MIT License, with the licenses of the libraries it bundles (V8, OpenSSL, ICU, zlib, undici and",
-			"others); Node's complete LICENSE file ships beside the binary as node/LICENSE.",
 		].join("\n"),
 		[
 			`agent-desktop ${agentDesktopPin.version} (https://github.com/${agentDesktopPin.repo}, tag v${agentDesktopPin.version})`,
@@ -645,7 +637,7 @@ function vendoredSections(): string {
 			"",
 			"New task and worktree code adapted from the same Orca commit, with changes:",
 			"",
-			"- src/main/local/git/setup-draft.ts, from src/shared/workspace-setup/setup-script-import*.ts and",
+			"- resources/gui-bridge/stock-helper/setup-draft.ts, from src/shared/workspace-setup/setup-script-import*.ts and",
 			"  setup-script-package-manager-suggestion.ts (a setup-hook draft from another tool's config)",
 			"- native/momo/crates/base/src/git/sparse.rs and the sparse and parallel checkout of",
 			"  native/momo/crates/base/src/git/worktree.rs, from src/main/git/worktrees/creation/",
@@ -704,7 +696,7 @@ function vendoredSections(): string {
 			"",
 			"- src/shared/transcription-target.ts (the endpoint URL rules and the same-endpoint key rule), from",
 			"  src/shared/speech/openai-compatible-endpoint.ts",
-			"- src/main/transcription-target.ts and native/momo/crates/services/src/transcription.rs (one saved",
+			"- native/momo/crates/services/src/transcription.rs (one saved",
 			"  OpenAI-compatible service, its key in the OS keystore, the take sent by the core with a deadline",
 			"  and a cancel), from src/main/speech/cloud-transcription-target.ts",
 			"- src/renderer/components/settings/TranscriptionTargetRow.tsx (a settings row in place of a dialog),",
@@ -931,7 +923,7 @@ function vendoredSections(): string {
 			"  the evaluation and the run history), from src/shared/workspace-cleanup/workspace-cleanup-policy.ts,",
 			"  workspace-cleanup-evaluation.ts, workspace-cleanup-run.ts and src/main/workspaces/cleanup/",
 			"  workspace-cleanup-run-history.ts",
-			"- src/main/disk/cleanup-runner.ts, from src/main/workspaces/cleanup/workspace-cleanup-runner.ts",
+			"- The former src/main/disk/cleanup-runner.ts, from src/main/workspaces/cleanup/workspace-cleanup-runner.ts",
 			"- native/momo/crates/base/src/termhistory.rs (the sweep of a gone session's terminal history), from",
 			"  src/main/pty/history/terminal-history-gc.ts and terminal-history-session-folder-gc.ts",
 			"- native/momo/crates/base/src/disk/temp_sweep.rs, from src/main/ipc/runtime-transfers/",
@@ -941,7 +933,7 @@ function vendoredSections(): string {
 			"  workspace-cleanup-protection-section.tsx",
 			"- src/shared/idle-stop.ts and src/renderer/components/settings/IdleStopRow.tsx, from src/shared/native-chat/",
 			"  settings/native-chat-idle-stop.ts and src/renderer/src/components/settings/chat/NativeChatIdleStopSetting.tsx",
-			"- src/main/preview/memory-saver.ts, src/shared/preview-memory-saver.ts and src/renderer/components/settings/",
+			"- src/shared/preview-memory-saver.ts and src/renderer/components/settings/",
 			"  PreviewMemorySaverRows.tsx, from src/shared/browser/guest-lifecycle/browser-memory-saver.ts,",
 			"  src/main/browser/guest-lifecycle/browser-page-{idle-discard,idle-episode,urgent-discard,memory,",
 			"  memory-state}.ts, browser-memory-saver-settings-sync.ts and src/renderer/src/components/settings/browser/",
@@ -1062,8 +1054,7 @@ function generate(): { text: string; flagged: string[] } {
 		"scripts/generate-third-party-notices.ts from node_modules (bun run gen:licenses); do not",
 		"edit it by hand.",
 		"",
-		"The desktop shell uses Tauri 2 and the operating system's WebView. The TypeScript main runs on Node.js;",
-		"its complete license file, with those of the libraries it bundles, ships as node/LICENSE beside this file.",
+		"The desktop shell uses Tauri 2 and the operating system's WebView.",
 		"",
 		`${all.length} npm components, in ${groups.size + unlicensed.length} license texts.`,
 		"",

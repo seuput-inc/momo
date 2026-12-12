@@ -66,7 +66,7 @@ async function launch(root: string, language: string, theme: string, restore = f
 	const app = await electron.launch({
 		// A launch with a folder opens just that folder; a bare launch restores the saved session.
 		args: [
-			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
 			...(restore ? [] : [project]),
 			`--user-data-dir=${desktop}`,
 		],

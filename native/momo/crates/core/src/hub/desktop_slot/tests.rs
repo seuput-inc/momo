@@ -322,3 +322,38 @@ fn a_late_confirmation_survives_reopening_before_retry_is_due() {
         next["checkpoint"]
     );
 }
+
+#[test]
+fn native_slot_waits_for_the_matching_revoke_before_granting_the_next_spawn() {
+    let mut slot = super::Slot::desktop();
+    let acquire = |key: &str| Op::Acquire {
+        tab_id: key.into(),
+        request_id: "ask".into(),
+    };
+    let first = slot.apply_desktop(acquire("a:1")).unwrap();
+    let lease = first["holder"]["lease"].as_u64().unwrap();
+    let queued = slot.apply_desktop(acquire("b:1")).unwrap();
+    assert_eq!(queued["queue"], json!(["b:1"]));
+    let stop = slot
+        .apply_desktop(Op::Closed {
+            tab_id: "a:1".into(),
+        })
+        .unwrap();
+    assert_eq!(stop["effects"][0]["kind"], "revoke");
+    let attempt = stop["pending"].as_u64().unwrap();
+    let answer = |lease| Op::Answered {
+        lease,
+        attempt,
+        ok: true,
+    };
+    assert_eq!(
+        slot.apply_desktop(answer(lease + 1)).unwrap()["holder"]["tabId"],
+        "a:1"
+    );
+    let next = slot.apply_desktop(answer(lease)).unwrap();
+    assert_eq!(next["effects"], grants("b:1", &["ask"], true));
+    assert_eq!(
+        slot.apply_desktop(Op::Killed { lease }).unwrap()["holder"]["tabId"],
+        "b:1"
+    );
+}

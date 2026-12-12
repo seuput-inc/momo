@@ -1,9 +1,9 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { expect, test } from "@playwright/test";
-import type { ElectronApplication, Page } from "playwright";
+import type { Page } from "playwright";
+import { cpu } from "./fixture/webview-metrics";
 import { exitApp, launchApp } from "./harness";
 
 // What the running rows' working cue costs (the shared `LiveText`, components.css `.omp-live-text`): each running
@@ -17,18 +17,6 @@ import { exitApp, launchApp } from "./harness";
 // slides over a counter-moving copy 0.8-0.9 % GPU / 0.2 % renderer, 0 paints. The GPU share is the masked layer drawn
 // again every frame because its content moves inside the mask: without the mask 0.3 % GPU, the window's size barely
 // matters (100 % wide 0.8 %). Stepped (`steps(50)`, the masked layer drawn about 24 times a second): 0.5-0.6 % GPU.
-
-/** Mean CPU % of the renderer and GPU processes over a window, from Electron's own process metrics. */
-async function cpu(app: ElectronApplication, ms: number): Promise<{ renderer: number; gpu: number }> {
-	await app.evaluate(({ app: electronApp }) => electronApp.getAppMetrics());
-	await sleep(ms);
-	const metrics = await app.evaluate(({ app: electronApp }) =>
-		electronApp.getAppMetrics().map(metric => ({ type: metric.type, cpu: metric.cpu.percentCPUUsage })),
-	);
-	const sum = (type: string) =>
-		metrics.filter(metric => metric.type === type).reduce((n, metric) => n + metric.cpu, 0);
-	return { renderer: sum("Tab"), gpu: sum("GPU") };
-}
 
 test("three running rows add no visible renderer or GPU cost", async () => {
 	test.skip(process.env.MOMO_PERFORMANCE !== "1", "performance measurement: MOMO_PERFORMANCE=1");

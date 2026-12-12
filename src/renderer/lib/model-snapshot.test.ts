@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { CODEX_PROBE_TIMEOUT, codexPickerSequence, hasCodexProbe } from "../../main/test-codex-picker";
+import { CODEX_PROBE_TIMEOUT, codexPickerSequence, hasCodexProbe } from "../../../scripts/tooling/test-codex-picker";
 import type { ModelInfo } from "../../shared/rpc-types";
 import { createModelStore } from "../stores/model";
 import { seedModelStore, writeModelSnapshot } from "./model-snapshot";

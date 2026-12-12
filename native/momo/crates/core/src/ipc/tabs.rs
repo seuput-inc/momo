@@ -3,19 +3,15 @@
 //! `tab:seen-since-run`, `tab:reorder` (axis 1, #190) and `tab:get-all` (#198) read and change only what the core's
 //! pool owns, so the core answers them itself. `tab:set-view`, `tab:set-active` and `tab:get-session-owner` (#204)
 //! are the pool's too. It records the tabs seen in an accepted foreground view and tells main to retract banners.
-//! Page and agent opens use the same native pool as restore and close. Only an
-//! inspector test may intercept a restart.
+//! Page and agent opens use the same native pool as restore and close.
 
 mod opening;
 use opening::spawn;
 
 use serde_json::{Value, json};
 
-use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
 use crate::server::{Answer, Call, Registry, Reply};
-
-static RESTART_OVERRIDE: IpcPort = IpcPort::new("restart_unavailable", "Inspector disconnected");
 
 /// A delegated command may act on its selected window, but never owns a desktop sheet.
 /// Paired pages must still have a live window in the router.
@@ -69,11 +65,6 @@ pub(super) fn register(registry: &mut Registry) {
             })
         },
     );
-    if std::env::var("MOMO_TEST_NODE_INSPECT").as_deref() == Ok("1") {
-        registry.add("tabs.restartOverride", |call| {
-            RESTART_OVERRIDE.open_call(call)
-        });
-    }
     registry.add("tabs.agentClose", agent_close);
 }
 
@@ -466,18 +457,6 @@ fn launch_home(ctx: IpcContext, request: &Value, dedicated: bool, home: Value) -
         }
         Ok(opened)
     })
-}
-
-/// Inspector-only interception of the selected tab's restart. An absent override
-/// leaves the normal pool dispatch in charge.
-pub(super) async fn restart_overridden(
-    ctx: IpcContext,
-    args: Vec<Value>,
-) -> Result<bool, crate::server::Fault> {
-    if !RESTART_OVERRIDE.is_connected() {
-        return Ok(false);
-    }
-    Ok(RESTART_OVERRIDE.ask("restartOverride", ctx, args).await? == true)
 }
 
 pub(crate) async fn select_in_pool(

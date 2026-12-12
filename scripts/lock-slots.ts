@@ -318,7 +318,7 @@ export const HEAVY_HELD_ENV = "MOMO_HEAVY_HELD";
  * (`.github/actions/install`).
  */
 export async function availableHeavyBinary(env: NodeJS.ProcessEnv): Promise<string | undefined> {
-	const { nativeBinPath } = await import("../src/main/native-bin");
+	const { nativeBinPath } = await import("./tooling/native-bin");
 	const staged = nativeBinPath("momo");
 	if (fs.existsSync(staged)) return staged;
 	if (env.GITHUB_ACTIONS) return undefined;

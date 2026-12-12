@@ -85,7 +85,7 @@ test("a deleted session or project leaves every window's sidebar with no click",
 	let app: ElectronApplication | null = null;
 	try {
 		app = await electron.launch({
-			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"), `--user-data-dir=${desktop}`],
 			env,
 		});
 		const first = await app.firstWindow();

@@ -25,7 +25,7 @@ async function launch(
 	env: Record<string, string>,
 ): Promise<{ app: ElectronApplication; page: Page }> {
 	const app = await electron.launch({
-		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${userData}`],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"), `--user-data-dir=${userData}`],
 		env,
 	});
 	const page = await app.firstWindow();

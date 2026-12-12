@@ -111,7 +111,7 @@ for (const variant of VARIANTS) {
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],
@@ -229,7 +229,7 @@ for (const [language, theme] of [
 		const real = await realOmpProfile({ language, themeName: theme });
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
 				real.project,
 				`--user-data-dir=${real.desktop}`,
 			],

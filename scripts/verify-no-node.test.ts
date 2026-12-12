@@ -135,6 +135,15 @@ describe("verdict", () => {
 		expect(result.webview.map(row => row.pid)).toEqual([13]);
 	});
 
+	it("rejects Electron even when no standalone Node was sampled", () => {
+		for (const program of [
+			"Electron.exe",
+			"/Applications/Electron.app/Contents/MacOS/Electron",
+			"Electron Helper (GPU)",
+		]) {
+			expect(verdict([...traced, { pid: 20, ppid: 10, program }], 10, true, []).ok).toBe(false);
+		}
+	});
 	it("fails closed when the launcher was never sampled", () => {
 		expect(verdict([], 10, true, []).problems).toEqual(["the app (pid 10) was never observed"]);
 	});
@@ -275,7 +284,6 @@ describe("launch environment", () => {
 				MOMO_TEST_NODE_INSPECT: "1",
 				MOMO_TEST_USER_DATA_DIR: "/x/profile",
 				MOMO_TEST_WEBVIEW2_DEBUG_PORT: "9000",
-				MOMO_NATIVE_BOOT: "1",
 				MOMO_CLIENTS_TOKEN: "fixture",
 				MOMO_SHELL_TOKEN: "fixture",
 				MOMO_APP_ENTRY: "/x/out/main/index.js",
@@ -286,6 +294,6 @@ describe("launch environment", () => {
 			},
 			"win32",
 		);
-		expect(env).toEqual({ Path: "", HOME: "/Users/a", MOMO_PROFILE_TEST_ROOT: "/tmp/p", MOMO_NATIVE_BOOT: "1" });
+		expect(env).toEqual({ Path: "", HOME: "/Users/a", MOMO_PROFILE_TEST_ROOT: "/tmp/p" });
 	});
 });

@@ -3,11 +3,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { nativeBinPath } from "../src/main/native-bin";
-import { removeWhenFree } from "../src/main/test-folders";
 import { describeExit, run } from "./build-lock";
 import { type LockLogEntry, readLockLog } from "./lock-log";
 import { HEAVY_HELD_ENV, type HeavyStatus } from "./lock-slots";
+import { nativeBinPath } from "./tooling/native-bin";
+import { removeWhenFree } from "./tooling/test-folders";
 
 describe("run", () => {
 	it("delivers spaces, quotes, %PATH%, & and ^ to a native child unchanged", async () => {

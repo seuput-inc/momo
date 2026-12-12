@@ -233,7 +233,17 @@ pub(crate) fn lane_event(
         stream.events = desktop.is_none().then(|| events.clone());
     });
     match name {
-        "sidecar.frame" if data.get("desktopSpawnId").is_none() => {
+        "sidecar.frame" if data.get("desktopSpawnId").is_some() => {
+            if let Some((ctx, tab)) = desktop
+                && let Some(spawn) = data["desktopSpawnId"].as_u64()
+                && let Some(frame) = bin
+                    .as_deref()
+                    .and_then(|b| serde_json::from_slice::<Value>(b).ok())
+            {
+                super::desktop_slot::frame(ctx, tab, lane, spawn, &frame);
+            }
+        }
+        "sidecar.frame" => {
             let frame = bin
                 .as_deref()
                 .and_then(|raw| serde_json::from_slice::<Value>(raw).ok())

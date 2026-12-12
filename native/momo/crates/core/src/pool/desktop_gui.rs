@@ -1,0 +1,584 @@
+//! Desktop-only page commands. Both dispatch tables are closed; a page cannot name a
+//! core method, replace the Git runner, or select another lane's bridge.
+use super::{
+    desktop_launch,
+    state::{Ctx, R},
+};
+use crate::server::Fault;
+use serde_json::{Value, json};
+use std::time::Duration;
+
+fn bridge_method(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "prompt_origin_set" => "prompt_origin_set",
+        "typed_prompt" => "typed_prompt",
+        "next_prompt_set" => "next_prompt_set",
+        "next_prompt_shown" => "next_prompt_shown",
+        "abort_eval" => "composer.abort_eval",
+        "set_ultrafast_mode" => "composer.set_ultrafast",
+        "restore_interrupted" => "composer.restore_interrupted",
+        "get_context_inspect" => "context.inspect",
+        "get_context_entry" => "context.entry",
+        "get_jobs" => "composer.jobs",
+        "cancel_job" => "composer.cancel_job",
+        "share_session" => "composer.share",
+        "get_usage" => "usage",
+        "set_claude_key_enabled" => "claude_key_enabled",
+        "pin_provider_account" => "provider_account_pin",
+        "redeem_reset_pass" => "reset_pass_redeem",
+        "get_model_roles" => "model_roles",
+        "set_model_role" => "model_role_set",
+        "get_compaction_points" => "compaction_points",
+        "compaction_limits" => "compaction_limits",
+        "set_output_style" => "output_style_set",
+        "set_idle_compaction_draft" => "idle_maintenance_draft",
+        "set_next_prompt_draft" => "next_prompt_draft",
+        "refresh_next_prompt" => "next_prompt_refresh",
+        "cancel_next_prompt" => "next_prompt_cancel",
+        "complete_inline" => "next_prompt_inline",
+        "set_session_pinned" => "sessions.set_pinned",
+        "set_entry_label" => "sessions.set_entry_label",
+        "get_session_tree" => "sessions.tree",
+        "switch_leaf" => "sessions.switch_leaf",
+        "fork_from" => "sessions.fork_from",
+        "list_foreign_sessions" => "sessions.foreign_list",
+        "import_foreign_session" => "sessions.foreign_import",
+        "write_local_paste" => "sessions.write_local_paste",
+        "resolve_local_url" => "sessions.resolve_local_url",
+        "get_command_arg_completions" => "sessions.arg_completions",
+        "add_directory" => "workspace.add_directory",
+        "remove_directory" => "workspace.remove_directory",
+        "transcribe_audio" => "transcribe_audio",
+        "stt_prepare" => "stt_prepare",
+        "stt_warm" => "stt_warm",
+        "stt_stream_start" => "stt_stream_start",
+        "marketplace_action" => "marketplace_action",
+        "mcp_reauth" => "mcp_reauth",
+        "mcp_action" => "mcp_action",
+        "mcp_reload" => "mcp_reload",
+        "mcp_add" => "mcp_add",
+        "get_subagent_transcript" => "get_subagent_transcript",
+        "get_settings" => "settings_get",
+        "set_setting" => "settings_set",
+        "get_available_models" => "models_catalog",
+        "get_providers" => "providers",
+        "history_record" => "history_record",
+        "set_force_tool" => "composer.set_force_tool",
+        "clear_context" => "composer.clear_context",
+        "browser_relay_start" => "browser.relay_start",
+        "browser_relay_stop" => "browser.relay_stop",
+        "debug" => "debug",
+        "delete_plugin_setting" => "delete_plugin_setting",
+        "dictation_cleanup" => "dictation_cleanup",
+        "get_agent_authoring" => "get_agent_authoring",
+        "get_agent_definition" => "get_agent_definition",
+        "get_agent_definitions" => "get_agent_definitions",
+        "get_context_files" => "get_context_files",
+        "get_delegation" => "modes.get_delegation",
+        "get_gui_themes" => "get_gui_themes",
+        "get_hooks" => "get_hooks",
+        "get_marketplaces" => "get_marketplaces",
+        "get_mcp_servers" => "get_mcp_servers",
+        "get_plugin_detail" => "get_plugin_detail",
+        "get_plugins" => "get_plugins",
+        "get_prompt_templates" => "get_prompt_templates",
+        "get_security_dashboard" => "security_dashboard",
+        "get_security_scan" => "security_scan",
+        "get_skill_detail" => "get_skill_detail",
+        "get_skills" => "get_skills",
+        "get_ssh_hosts" => "ssh_hosts",
+        "get_theme_colors" => "get_theme_colors",
+        "guided_goal" => "modes.guided_goal",
+        "manage_skill" => "manage_skill",
+        "mcp_reauth_cancel" => "mcp_reauth_cancel",
+        "mcp_test" => "mcp_test",
+        "omfg" => "modes.omfg",
+        "project_ask_form" => "project_ask_form",
+        "read_image_blob" => "read_image_blob",
+        "revive_subagent" => "revive_subagent",
+        "security_cancel" => "security_cancel",
+        "security_set_disposition" => "security_set_disposition",
+        "security_start" => "security_start",
+        "set_agents_paused" => "modes.set_agents_paused",
+        "set_context_file_enabled" => "set_context_file_enabled",
+        "set_delegation" => "modes.set_delegation",
+        "set_hook_enabled" => "set_hook_enabled",
+        "set_plugin_enabled" => "set_plugin_enabled",
+        "set_plugin_features" => "set_plugin_features",
+        "set_plugin_setting" => "set_plugin_setting",
+        "set_skill_enabled" => "set_skill_enabled",
+        "ssh_manage" => "ssh_manage",
+        "ssh_test" => "ssh_test",
+        "stt_stream_audio" => "stt_stream_audio",
+        "stt_stream_cancel" => "stt_stream_cancel",
+        "stt_stream_stop" => "stt_stream_stop",
+        "synthesize_speech" => "synthesize_speech",
+        "tan" => "modes.tan",
+        _ => return None,
+    })
+}
+mod dictation;
+mod repository;
+mod session;
+mod session_extra;
+use repository::method as git_method;
+
+async fn stock(method: &'static str, params: Value) -> R<Value> {
+    let reply = desktop_launch::request(
+        "stock.request",
+        json!({"host":"desktop","method":method,"timeoutMs":30000}),
+        Some(serde_json::to_vec(&params).map_err(Fault::internal)?),
+    )
+    .await?;
+    serde_json::from_slice(reply.bin.as_deref().unwrap_or_default()).map_err(Fault::internal)
+}
+
+async fn setup_hook(command: &Value, cwd: &str) -> R<Value> {
+    let save = command["type"] == "worktree_setup_save";
+    let runner = crate::git::project::default_git_runner()
+        .await
+        .ok_or_else(|| Fault::new("git_missing", "Git is unavailable"))?;
+    let git = crate::git::run::Git::new(runner, crate::server::Scope::detached());
+    let root = match crate::git::read::primary_root(&git, cwd).await {
+        Ok(root) => root,
+        Err(_) if !save => return Ok(Value::Null),
+        Err(e) => return Err(e),
+    };
+    let script = if cfg!(windows) {
+        ".momo/worktree-setup.cmd"
+    } else {
+        ".momo/worktree-setup"
+    };
+    let dir = std::path::Path::new(&root).join(".momo");
+    let file = std::path::Path::new(&root).join(script);
+    if !save {
+        if tokio::fs::symlink_metadata(&file).await.is_ok() {
+            return Ok(Value::Null);
+        }
+        let mut draft = stock("git.setupDraft", json!({"root":root})).await?;
+        if draft.is_object() {
+            draft["script"] = json!(script);
+        }
+        return Ok(draft);
+    }
+    let text = command["text"]
+        .as_str()
+        .ok_or_else(|| Fault::invalid_params("Expected setup text"))?;
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(Fault::internal)?;
+    if !tokio::fs::symlink_metadata(&dir)
+        .await
+        .map_err(Fault::internal)?
+        .is_dir()
+    {
+        return Err(Fault::invalid_params("Expected .momo directory"));
+    }
+    let mut options = tokio::fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    options.mode(0o755);
+    let mut output = options.open(&file).await.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            Fault::new("setup_exists", format!("{script} already exists."))
+        } else {
+            Fault::internal(e)
+        }
+    })?;
+    use tokio::io::AsyncWriteExt;
+    output
+        .write_all(text.as_bytes())
+        .await
+        .map_err(Fault::internal)?;
+    output.flush().await.map_err(Fault::internal)?;
+    Ok(json!({"path":file}))
+}
+
+async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
+    let command = &item["command"];
+    let kind = command["type"].as_str().unwrap_or_default();
+    let (cwd, lane, omp, session) = ctx
+        .with(|pool| {
+            let entry = pool.entry(tab)?;
+            if entry.device.is_some() || entry.hosted_view {
+                return None;
+            }
+            Some((
+                entry.cwd.clone(),
+                entry.local_lane.clone(),
+                entry
+                    .backend
+                    .as_ref()
+                    .is_none_or(|b| b.kind() == crate::agent::BackendKind::Omp),
+                entry.session_id.clone(),
+            ))
+        })
+        .ok_or_else(super::no_desktop)?;
+    if matches!(
+        kind,
+        "transcribe_cancel" | "transcribe_audio" | "stt_prepare" | "stt_warm" | "stt_stream_start"
+    ) && let Some(data) = dictation::external(tab, kind, command).await?
+    {
+        return Ok(data);
+    }
+    if matches!(
+        kind,
+        "session_links" | "session_link_add" | "session_link_remove"
+    ) {
+        let mut cmd = command.clone();
+        let (file, profile) = ctx
+            .with(|pool| {
+                Some((
+                    pool.entry(tab)?.session_file.clone(),
+                    pool.desktop.as_ref()?.profile.clone(),
+                ))
+            })
+            .ok_or_else(super::no_desktop)?;
+        if cmd["all"] != true && cmd.get("sessionPath").is_none() {
+            cmd["sessionPath"] =
+                json!(file.ok_or_else(|| Fault::new("no_session", "Session has no saved file"))?);
+        }
+        let context = crate::ipc::IpcContext {
+            caller: crate::ipc::Caller {
+                key: tab.into(),
+                window: item["win"].as_i64(),
+                conn_id: None,
+                device_id: None,
+                schedule_reservation_id: None,
+                native_window: None,
+            },
+            user_data: Some(profile),
+        };
+        return crate::sessions::ipc::ipc_sessions_links(context, vec![json!({"command":cmd})])
+            .await?
+            .ok_or_else(super::no_desktop);
+    }
+    if matches!(kind, "get_session_ports" | "end_session_port") {
+        let (tag, exclude) = ctx
+            .with(|pool| {
+                let entry = pool.entry(tab)?;
+                let pid = entry.local_status.as_ref().and_then(|v| v["pid"].as_u64());
+                Some((
+                    entry.process_tag.clone()?,
+                    pid.into_iter().collect::<Vec<_>>(),
+                ))
+            })
+            .ok_or_else(super::no_desktop)?;
+        let mut p = json!({"env":crate::procs::SESSION_TAG_ENV,"tags":[tag],"exclude":exclude,"keepArg":crate::procs::STOCK_WORKER_ARG,"timeoutMs":10000});
+        let mut listeners = desktop_launch::probe("procs.ports", p.clone()).await?;
+        let rows = listeners
+            .as_array_mut()
+            .ok_or_else(|| Fault::internal("Missing port list"))?;
+        if kind == "get_session_ports" {
+            for row in rows {
+                if let Some(fields) = row.as_object_mut() {
+                    fields.remove("tag");
+                }
+            }
+            return Ok(listeners);
+        }
+        if !command["startedMs"].is_u64()
+            || !rows
+                .iter()
+                .any(|row| row["pid"] == command["pid"] && row["startedMs"] == command["startedMs"])
+        {
+            return Ok(json!({"ended":false}));
+        }
+        p["only"] = json!([{"pid":command["pid"],"startedMs":command["startedMs"]}]);
+        p["graceMs"] = json!(2000);
+        let report = desktop_launch::probe("procs.end", p).await?;
+        return Ok(
+            json!({"ended":report["ended"].as_array().is_some_and(|rows|rows.iter().any(|r|r["pid"]==command["pid"]))}),
+        );
+    }
+    if matches!(kind, "worktree_setup_draft" | "worktree_setup_save") {
+        let root = command["baseCwd"]
+            .as_str()
+            .or(cwd.as_deref())
+            .ok_or_else(super::no_desktop)?;
+        return setup_hook(command, root).await;
+    }
+    if kind == "get_model_release_dates" {
+        return desktop_launch::probe("models.releaseDates", json!({})).await;
+    }
+    if matches!(kind, "history_recent" | "history_search" | "history_record") {
+        let mut params = json!({});
+        for key in ["cwd", "limit", "query", "prompt"] {
+            if let Some(value) = command.get(key) {
+                params[key] = value.clone();
+            }
+        }
+        if !omp {
+            let method = match kind {
+                "history_recent" => "agent.historyRecent",
+                "history_search" => "agent.historySearch",
+                _ => {
+                    if let Some(id) = session {
+                        params["sessionId"] = json!(id);
+                    }
+                    "agent.historyRecord"
+                }
+            };
+            return desktop_launch::probe(method, params).await;
+        }
+        if kind != "history_record" {
+            let method = if kind == "history_recent" {
+                "history.recent"
+            } else {
+                "history.search"
+            };
+            return stock(method, params).await;
+        }
+    }
+    let timeout = Duration::from_millis(item["timeoutMs"].as_u64().unwrap_or(30000));
+    let events = || {
+        crate::stock::desktop()
+            .map(|(_, events)| events)
+            .ok_or_else(super::no_desktop)
+    };
+    let folder = || cwd.as_deref().ok_or_else(super::no_desktop);
+    let mut params = command.clone();
+    if let Some(fields) = params.as_object_mut() {
+        fields.remove("id");
+        fields.remove("type");
+    }
+    if let Some(result) = session::dispatch(
+        ctx,
+        tab,
+        kind,
+        command,
+        lane.as_ref(),
+        cwd.as_deref(),
+        timeout,
+    )
+    .await
+    {
+        return result;
+    }
+    match kind {
+        "get_context_entry" => params = json!({"id":command["entryId"]}),
+        "cancel_job" => params = json!({"id":command["jobId"]}),
+        "get_command_arg_completions" => params["cwd"] = json!(folder()?),
+        "resolve_local_url"
+            if !command["url"]
+                .as_str()
+                .is_some_and(|s| s.to_ascii_lowercase().starts_with("local:")) =>
+        {
+            return Err(Fault::invalid_params("Expected a local URL"));
+        }
+        "web_peek" => {
+            return desktop_launch::probe("webPeek.get", json!({"url":command["url"]})).await;
+        }
+        _ => {}
+    }
+    let method = match kind {
+        "get_saved_worktrees"
+        | "restore_saved_worktree"
+        | "get_orphan_worktrees"
+        | "remove_orphan_worktree" => {
+            return repository::stored(ctx, &events()?, folder()?, command).await;
+        }
+        "worktree_create" => {
+            return repository::create(
+                &events()?,
+                folder()?,
+                command,
+                super::desktop_autopilot::recorded_folders().await?,
+            )
+            .await;
+        }
+        "worktree_prepare" => return repository::prepare(&events()?, folder()?, command).await,
+        "worktree_name_suggest" => {
+            params = json!({"text":command["text"].as_str().unwrap_or_default().chars().take(4000).collect::<String>()});
+            "suggest_title"
+        }
+        "get_omp_update"
+        | "get_plugin_doctor"
+        | "get_agent_worktrees"
+        | "clear_agent_worktrees" => {
+            let runtime = desktop_launch::resolve(false).await?;
+            let bin = runtime["runtime"]["bin"]
+                .as_str()
+                .ok_or_else(super::no_desktop)?;
+            let method = match kind {
+                "get_omp_update" => "omp.checkUpdate",
+                "get_plugin_doctor" => "omp.pluginDoctor",
+                _ => "omp.worktrees",
+            };
+            return desktop_launch::probe(method,json!({"cwd":folder()?,"bin":bin,"env":crate::stock::desktop_env(),"action":if kind=="clear_agent_worktrees"{"clear"}else{"list"}})).await;
+        }
+        _ if git_method(kind).is_some() => {
+            let data =
+                repository::run(&events()?, git_method(kind).unwrap(), folder()?, command).await?;
+            match kind {
+                "pr_checkout" => {
+                    params = json!({"number":command["number"],"repo":data["repo"]});
+                    "git.pr_checkout"
+                }
+                "pr_draft" | "git_commit_message" => {
+                    let bridge = ctx
+                        .with(|pool| pool.desktop.as_ref().map(|desktop| desktop.bridge.clone()))
+                        .ok_or_else(super::no_desktop)?;
+                    let runtime = desktop_launch::resolve(false).await?;
+                    let bin = runtime["runtime"]["bin"]
+                        .as_str()
+                        .ok_or_else(super::no_desktop)?;
+                    return crate::omp::cli::draft(bin, &bridge, &data).await;
+                }
+                _ => return Ok(data),
+            }
+        }
+        _ => bridge_method(kind).ok_or_else(|| {
+            Fault::new("unsupported", format!("Unsupported desktop command {kind}"))
+        })?,
+    };
+    if !omp
+        && matches!(
+            kind,
+            "get_settings" | "set_setting" | "get_available_models" | "get_providers"
+        )
+    {
+        let message = match kind {
+            "get_settings" => json!({"type":kind,"paths":params["paths"]}),
+            "set_setting" => json!({"type":kind,"path":params["path"],"value":params["value"]}),
+            _ => json!({"type":kind}),
+        };
+        let response = lane
+            .ok_or_else(super::no_desktop)?
+            .command(crate::sidecar::LocalCommand::internal(message), timeout)
+            .await?
+            .ok_or_else(super::no_desktop)?;
+        if response["success"] == true {
+            return Ok(response["data"].clone());
+        }
+        return Err(Fault::new(
+            "command_failed",
+            response["error"]
+                .as_str()
+                .unwrap_or("Backend command failed"),
+        ));
+    }
+    let data = session::bridge(
+        lane.as_ref().ok_or_else(super::no_desktop)?,
+        method,
+        &params,
+        timeout,
+    )
+    .await?;
+    match kind {
+        "get_jobs" => Ok(json!({"rows":data})),
+        "clear_context" if data.is_null() => Err(Fault::new("busy", "Session is busy")),
+        "clear_context" => Ok(json!({"cleared":true,"droppedCount":data["droppedCount"]})),
+        _ => Ok(data),
+    }
+}
+
+pub(super) async fn page(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
+    let command = &item["command"];
+    let mut response = json!({"type":"response","command":command["type"]});
+    if let Some(id) = command.get("id") {
+        response["id"] = id.clone();
+    }
+    match run(ctx, tab, item).await {
+        Ok(data) => {
+            response["success"] = json!(true);
+            response["data"] = data;
+        }
+        Err(e) => {
+            response["success"] = json!(false);
+            response["error"] = json!(e.message);
+            response["code"] = json!(e.code);
+        }
+    }
+    Ok(response)
+}
+
+pub(super) fn repository_command(kind: &str) -> bool {
+    git_method(kind).is_some()
+        || matches!(
+            kind,
+            "get_saved_worktrees"
+                | "restore_saved_worktree"
+                | "get_orphan_worktrees"
+                | "remove_orphan_worktree"
+                | "worktree_create"
+                | "worktree_prepare"
+                | "worktree_name_suggest"
+                | "worktree_setup_save"
+                | "worktree_setup_draft"
+        )
+}
+
+#[test]
+fn the_page_names_commands_never_raw_bridge_or_git_methods() {
+    assert_eq!(
+        bridge_method("get_delegation"),
+        Some("modes.get_delegation")
+    );
+    assert_eq!(bridge_method("get_skills"), Some("get_skills"));
+    assert_eq!(git_method("get_git_changes"), Some("git.changes"));
+    assert_eq!(git_method("git.changes"), None);
+    assert_eq!(bridge_method("modes.get_delegation"), None);
+    assert_eq!(bridge_method("agent_control.worker"), None);
+}
+
+#[tokio::test]
+async fn saving_a_setup_draft_never_replaces_or_runs_the_hook() {
+    let repo = tempfile::tempdir().unwrap();
+    let path = repo.path();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let root = path.to_str().unwrap();
+    let command = json!({"type":"worktree_setup_save","text":"echo draft > executed"});
+    let saved = setup_hook(&command, root).await.unwrap();
+    let second = json!({"type":"worktree_setup_save","text":"overwrite"});
+    assert_eq!(
+        setup_hook(&second, root).await.unwrap_err().code,
+        "setup_exists"
+    );
+    assert_eq!(
+        std::fs::read_to_string(saved["path"].as_str().unwrap()).unwrap(),
+        command["text"]
+    );
+    assert!(!path.join("executed").exists());
+    assert!(
+        setup_hook(&json!({"type":"worktree_setup_draft"}), root)
+            .await
+            .unwrap()
+            .is_null()
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn repository_page_commands_have_native_handlers() {
+    let types = include_str!("../../../../../../src/shared/rpc-types.ts");
+    let mut checked = 0;
+    for kind in types
+        .split("type: \"")
+        .skip(1)
+        .filter_map(|part| part.split('"').next())
+    {
+        if kind == "worktree_lifecycle_settings" {
+            // Handled by GuiBridgeCommand on the lane.
+            continue;
+        }
+        if ["worktree_", "pr_", "get_git_", "git_"]
+            .iter()
+            .any(|prefix| kind.starts_with(prefix))
+        {
+            assert!(repository_command(kind), "missing page command {kind}");
+            if let Some(method) = git_method(kind) {
+                assert!(desktop_launch::registered(method), "{kind} needs {method}");
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked >= 50);
+}

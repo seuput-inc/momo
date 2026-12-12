@@ -2,9 +2,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { type Answer, type Mirror, startMirror } from "../src/main/setup/test-mirror";
 import agentDesktopPin from "./agent-desktop-pin.json" with { type: "json" };
 import { checkAsset, healthReport, type PinnedAsset, PORTABLE_GIT, pinnedAssets } from "./setup-assets-health";
+import { type Answer, type Mirror, startMirror } from "./tooling/setup/test-mirror";
 
 describe("PORTABLE_GIT", () => {
 	it("is the PortableGit machine setup pins in the core", () => {
@@ -188,7 +188,7 @@ describe("healthReport", () => {
 			[
 				"# Setup downloads health check failed",
 				"",
-				"Machine setup (src/main/setup/) downloads these on a user's first launch; a broken one means that install fails there.",
+				"Machine setup downloads these assets at first launch. A broken download prevents installation.",
 				"",
 				"- PortableGit 2.56.0.2 (arm64): answered 404 (https://example.test/git.7z.exe)",
 				"- GitHub CLI lookup (macOS arm64): GitHub lists no GitHub CLI release",

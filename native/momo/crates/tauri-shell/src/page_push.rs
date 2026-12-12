@@ -179,6 +179,8 @@ pub(super) fn enqueue(
     args: &[Value],
     submitted: Option<Submitted>,
 ) -> Result<(), WireError> {
+    #[cfg(feature = "test-automation")]
+    crate::test_driver::count(channel, None);
     let push = Push::new(id, channel, args, submitted);
     let should_schedule =
         admit_for_drain(&mut runtime().registry.lock().expect("registry"), id, push)?;

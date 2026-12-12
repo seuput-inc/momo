@@ -63,9 +63,9 @@ mod wsl_transport;
 pub use auto_title::{catalog_prompt_title, stamp_typed_title};
 pub use browser_rules::launch_browser;
 pub use frames::strip_vt_control_characters;
-pub use lane::Plan;
 pub use lane::{COMMAND_TIMEOUT, stock_session_tail};
 use lane::{Command, Msg, OpenParams};
+pub use lane::{DesktopProcessAction, Plan};
 pub use launch::{DesktopHost, LaunchInputs};
 pub use launch::{MAX_RESTART_ATTEMPTS, restart_delay};
 pub use process::omp_command;
@@ -612,6 +612,49 @@ impl LocalLane {
             })
             .map_err(|_| lane::disconnected())?;
         answer.await.map_err(|_| lane::disconnected())?
+    }
+
+    /// Desktop ownership follows an exact spawn, including across a tab restart.
+    pub async fn desktop_process(&self, spawn_id: u64, action: DesktopProcessAction) -> bool {
+        let (reply, answer) = oneshot::channel();
+        if self
+            .inbox
+            .send(Msg::Desktop(Command::DesktopProcess {
+                spawn_id,
+                action,
+                reply,
+            }))
+            .is_err()
+        {
+            return false;
+        }
+        answer.await.unwrap_or(false)
+    }
+
+    pub async fn desktop_effect(&self, spawn_id: u64, effect: &Value) -> bool {
+        let method = if effect["kind"] == "grant" {
+            "desktop_slot.grant"
+        } else {
+            "desktop_slot.revoke"
+        };
+        let Ok(params) = serde_json::value::to_raw_value(effect) else {
+            return false;
+        };
+        let (reply, answer) = oneshot::channel();
+        if self
+            .inbox
+            .send(Msg::Desktop(Command::Bridge {
+                spawn_id: Some(spawn_id),
+                method: method.into(),
+                params: Some(params),
+                timeout: Some(Duration::from_secs(15)),
+                reply,
+            }))
+            .is_err()
+        {
+            return false;
+        }
+        matches!(answer.await, Ok(Ok(_)))
     }
 
     pub async fn local_spawn(&self) -> Option<u64> {

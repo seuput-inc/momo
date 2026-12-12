@@ -1,5 +1,5 @@
 # What a macOS job needs before it packages the shell bundle with scripts/package-mac.ts (the keychain and move checks of
-# shell-batch-checks.yml): the dependencies, the staged shell and Node and CEF's licences, `out/`, the memory binary (cached,
+# shell-batch-checks.yml): the dependencies, the staged Tauri shell and its licences, `out/`, the memory binary (cached,
 # as release.yml's mac job), the pinned agent-desktop and Playwright's Chromium (the check scripts drive the released app's
 # page over CDP). Run it after actions/checkout and oven-sh/setup-bun.
 # The Windows setup of the move check (`move-win`) needs the same inputs with electron-builder's downloads cached and no
@@ -14,11 +14,8 @@ inputs:
   playwright:
     description: "'false' for a job that never drives a page through Playwright."
     default: "true"
-  runtime:
-    description: "Host runtime (tauri)."
-    default: "tauri"
   test-automation:
-    description: "runtime tauri: 'false' stages the release host (no embedded WebDriver); the Windows move check reads the moved profile from disk and must run the host a release ships."
+    description: "'false' stages the release host (no embedded WebDriver); the Windows move check reads the moved profile from disk and must run the host a release ships."
     default: "true"
 
 runs:
@@ -26,17 +23,14 @@ runs:
   steps:
       - uses: ./.github/actions/install
         with:
-          electron: ${{ inputs.runtime == 'tauri' && 'false' || 'true' }}
           native: "true"
           builder: ${{ inputs.builder }}
-      - if: inputs.runtime == 'tauri'
-        uses: ./.github/actions/tauri-shell
+      - uses: ./.github/actions/tauri-shell
         # The macOS move checks drive the updated page through the embedded WebDriver, which only a test build carries.
         with:
           test-automation: ${{ inputs.test-automation }}
       # The pinned, signed Brave runtime Preview browses with (resources/preview-browser.json); the Tauri bundle carries it.
-      - if: inputs.runtime == 'tauri'
-        uses: ./.github/actions/stage-preview-browser
+      - uses: ./.github/actions/stage-preview-browser
       - name: Build the app bundles
         run: |
           # The 7 GiB macOS runner hit V8's old-space limit while rendering chunks (run 45942367692).

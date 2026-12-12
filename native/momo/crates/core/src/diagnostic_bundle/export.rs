@@ -1,6 +1,6 @@
 //! Authorize, choose the destination, request a redacted archive on its owning tab, and release
 //! that exact tab's archive after publishing (or on any failure). The port never selects local files.
-use super::{BUNDLE_PORT, Params, REPORT, publish};
+use super::{Params, REPORT, publish};
 use crate::ipc::{IpcContext, shell_request};
 use crate::pool::{self, CommandTarget};
 use crate::remote::devices::tab::RemoteTab;
@@ -86,9 +86,6 @@ pub(super) async fn run(ctx: IpcContext, args: Vec<Value>) -> Result<Option<Valu
         }));
     };
     let outcome = export(&ctx, &req, &source).await;
-    if let Source::Mirror { id, .. } = source {
-        let _ = BUNDLE_PORT.ask_void("release", ctx, vec![id.into()]).await;
-    }
     Ok(Some(outcome.unwrap_or_else(|fault| {
         if matches!(
             fault.code.as_ref(),
@@ -104,7 +101,6 @@ pub(super) async fn run(ctx: IpcContext, args: Vec<Value>) -> Result<Option<Valu
 enum Source {
     Local(LocalLane),
     Peer { window: i64, tab: Arc<RemoteTab> },
-    Mirror { id: u64, remote: bool },
 }
 
 // Resolve the same owner as poolTabFor. Never re-resolve a tab ID after the save dialog.
@@ -129,17 +125,6 @@ async fn source(ctx: &IpcContext, req: &Value) -> Result<Option<Source>, Fault> 
             Some(CommandTarget::Peer(tab)) => return Ok(Some(Source::Peer { window, tab })),
             _ => {}
         }
-    }
-    // Only a hosted launch has a mirror for a tab that lacks a ready native command target.
-    if BUNDLE_PORT.is_connected() {
-        let opened = BUNDLE_PORT
-            .ask_value("openTab", ctx.clone(), vec![req.clone()])
-            .await?
-            .unwrap_or(Value::Null);
-        return Ok(opened["id"].as_u64().map(|id| Source::Mirror {
-            id,
-            remote: opened["remote"] == true,
-        }));
     }
     Ok(None)
 }
@@ -248,14 +233,6 @@ async fn export(ctx: &IpcContext, req: &Value, source: &Source) -> Result<Value,
             }
             json!({"archive":answer["data"]})
         }
-        Source::Mirror { id, .. } => BUNDLE_PORT
-            .ask_value(
-                "dump",
-                ctx.clone(),
-                vec![(*id).into(), req["anonymized"].clone()],
-            )
-            .await?
-            .unwrap_or(Value::Null),
     };
     let result = publish_dump(ctx, req, source, file, &dump).await;
     // Even a rejected or unreadable dump belongs to the peer that produced it.
@@ -320,16 +297,6 @@ async fn publish_dump(
                 .await?,
             )
         }
-        Source::Mirror { id, remote: true } => Some(
-            BUNDLE_PORT
-                .ask_value_bin(
-                    "readHost",
-                    ctx.clone(),
-                    vec![(*id).into(), json!(archive.path)],
-                    None,
-                )
-                .await?,
-        ),
         _ => None,
     };
     let bin = if let Some((read, bytes)) = remote {

@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use crate::ports::Port;
 use crate::server::{Answer, Call, Events, Fault, Reply, Scope};
 
-// Main's CorePort ids start at 1. The shell owns port zero for the life of its connection.
+// The shell owns port zero for the life of its connection.
 pub(super) static SHELL: LazyLock<watch::Sender<Option<Arc<Port<()>>>>> =
     LazyLock::new(|| watch::channel(None).0);
 

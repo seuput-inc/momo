@@ -182,7 +182,7 @@ declare global {
 /** `launchRemote` with the frame probe installed before the first document (a reload when the window beat it). */
 async function launchProbed(profile: RemoteProfile): Promise<RemoteInstance> {
 	const args = [
-		path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
+		path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
 		profile.project,
 		`--user-data-dir=${profile.desktop}`,
 	];

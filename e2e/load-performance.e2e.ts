@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, type Page, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron } from "playwright";
+import { ask } from "./fixture/native-driver";
 import { countIpc, measure, measureTree, PROBE, type Probe, type Ready } from "./frame-probe";
 import { exitApp, fixtureOmp } from "./harness";
 
@@ -14,70 +15,29 @@ import { exitApp, fixtureOmp } from "./harness";
 // task calls whose MOMO_LOAD_AGENTS subagents (default 3) stream replies and tool output at ~30 frames a
 // second. Then four 10 s windows: watching one tab with the window focused, the same with the window on screen
 // but unfocused (lib/cue-clock.ts), switching tabs (⌃⇥, timed to the shown pane) and scrolling, and the same with
-// MOMO_LOAD_BUSY busy loops (default: one per core) on the CPU. Per window: main's event-loop delay
-// (monitorEventLoopDelay), CPU per process, renderer frames and long tasks, IPC per channel, and the fake omps'
+// MOMO_LOAD_BUSY busy loops (default: one per core) on the CPU. Per window: the shell UI thread’s queue delay
+// (native UI posts), CPU per process, renderer frames and long tasks, IPC per channel, and the fake omps'
 // ticks (the load generator kept pace or not). MOMO_LOAD_AUDIT=1 turns it on; MOMO_BASELINE_DIR (a
 // checkout root with a built `out/`) adds an interleaved "before" subject; MOMO_LOAD_RUNS runs per subject
-// (default 1); MOMO_LOAD_OUT the JSON result file; MOMO_LOAD_MAIN_PROFILE (a directory) writes main's
-// CPU profile of each window. The renderer profile and trace come from measure()'s MOMO_LIVE_SESSION_PROFILE
+// (default 1); MOMO_LOAD_OUT the JSON result file. The renderer profile and trace come from measure()'s MOMO_LIVE_SESSION_PROFILE
 // and MOMO_LIVE_SESSION_TRACE. What-if knobs: MOMO_LOAD_CSS adds a stylesheet before the windows (e.g.
 // every animation paused), MOMO_LOAD_AWAY_SCRIPT runs a script in the page as it loses the focus.
 
 const TABS = 5;
 const WINDOW_S = 10;
 
-type LagHistogram = { reset(): void; percentile(p: number): number; max: number; mean: number; count: number };
-
-/** Main's event-loop delay histogram (perf_hooks), installed once per launch and reset per window. */
-async function installLag(app: ElectronApplication) {
-	await app.evaluate(() => {
-		const { monitorEventLoopDelay } = process.getBuiltinModule("node:perf_hooks");
-		const histogram = monitorEventLoopDelay({ resolution: 10 });
-		histogram.enable();
-		Reflect.set(globalThis, "momoLag", histogram);
-	});
-}
-
 async function readLag(app: ElectronApplication) {
-	return app.evaluate(() => {
-		// Installed by installLag above.
-		const histogram: LagHistogram = Reflect.get(globalThis, "momoLag");
-		// Nanoseconds; the 10 ms sampling resolution is included in every sample.
-		const ms = (ns: number) => Math.round(ns / 1e5) / 10;
-		return {
-			p50Ms: ms(histogram.percentile(50)),
-			p99Ms: ms(histogram.percentile(99)),
-			maxMs: ms(histogram.max),
-			meanMs: ms(histogram.mean),
-			samples: histogram.count,
-		};
-	});
+	const delays = (await ask<number[]>(app, "lag")).sort((a, b) => a - b);
+	if (!delays.length) throw new Error("Missing UI thread samples");
+	const percentile = (q: number) => delays[Math.ceil(q * delays.length) - 1];
+	return {
+		p50Ms: percentile(0.5),
+		p99Ms: percentile(0.99),
+		maxMs: delays.at(-1),
+		meanMs: delays.reduce((a, b) => a + b, 0) / delays.length,
+		samples: delays.length,
+	};
 }
-
-type ProfilerSession = { post(method: string, params?: object): Promise<{ profile?: object }>; disconnect(): void };
-
-async function startMainProfile(app: ElectronApplication) {
-	await app.evaluate(async () => {
-		const { Session } = process.getBuiltinModule("node:inspector/promises");
-		const session = new Session();
-		session.connect();
-		await session.post("Profiler.enable");
-		await session.post("Profiler.setSamplingInterval", { interval: 250 });
-		await session.post("Profiler.start");
-		Reflect.set(globalThis, "momoProfiler", session);
-	});
-}
-
-async function stopMainProfile(app: ElectronApplication): Promise<string> {
-	return app.evaluate(async () => {
-		// Started by startMainProfile above.
-		const session: ProfilerSession = Reflect.get(globalThis, "momoProfiler");
-		const { profile } = await session.post("Profiler.stop");
-		session.disconnect();
-		return JSON.stringify(profile);
-	});
-}
-
 /** `count` busy loops, one process each, until the returned stop is called. */
 function busyLoops(count: number) {
 	const children: ChildProcess[] = Array.from({ length: count }, () =>
@@ -116,7 +76,7 @@ test("five streaming tabs with subagents, with and without CPU pressure: the app
 	const runs = Number(process.env.MOMO_LOAD_RUNS ?? 1);
 	const busy = Number(process.env.MOMO_LOAD_BUSY ?? os.availableParallelism());
 	const agents = Number(process.env.MOMO_LOAD_AGENTS ?? 3);
-	const mainProfileDir = process.env.MOMO_LOAD_MAIN_PROFILE;
+
 	const subjects = [
 		{ name: "after", root: process.env.MOMO_CANDIDATE_DIR ?? process.cwd() },
 		...(process.env.MOMO_BASELINE_DIR ? [{ name: "before", root: process.env.MOMO_BASELINE_DIR }] : []),
@@ -147,7 +107,7 @@ test("five streaming tabs with subagents, with and without CPU pressure: the app
 			};
 			Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 			const app = await electron.launch({
-				args: [path.join(subject.root, "out/main/index.js"), project, `--user-data-dir=${desktop}`],
+				args: [path.join(subject.root, "out/renderer/index.html"), project, `--user-data-dir=${desktop}`],
 				env,
 			});
 			const errors: string[] = [];
@@ -220,7 +180,7 @@ test("five streaming tabs with subagents, with and without CPU pressure: the app
 					ok("work-output", await command(page, tabId, "fixture:work-output"));
 					ok("work-stream", await command(page, tabId, "fixture:work-stream"));
 				}
-				await installLag(app);
+
 				await delay(2000);
 				// What-if knob: MOMO_LOAD_CSS adds a stylesheet (e.g. every animation paused) so a window's cost can
 				// be attributed to it.
@@ -263,11 +223,7 @@ test("five streaming tabs with subagents, with and without CPU pressure: the app
 				const measureWindow = async (name: string, switching: boolean) => {
 					const label = `${subject.name}-${run}-${name}`;
 					const ticksBefore = await ticks(page, tabs);
-					if (mainProfileDir) await startMainProfile(app);
-					await app.evaluate(() => {
-						const histogram: LagHistogram = Reflect.get(globalThis, "momoLag");
-						histogram.reset();
-					});
+					await ask(app, "startLag");
 					const switchMs: number[] = [];
 					// Watching is measured without the frame-interval probe, whose callback every frame would keep
 					// the renderer and GPU drawing and hide what the app itself costs.
@@ -277,11 +233,6 @@ test("five streaming tabs with subagents, with and without CPU pressure: the app
 						}),
 					);
 					const lag = await readLag(app);
-					if (mainProfileDir) {
-						const profileJson = await stopMainProfile(app);
-						await fs.mkdir(mainProfileDir, { recursive: true });
-						await fs.writeFile(path.join(mainProfileDir, `${label}.main.cpuprofile`), profileJson);
-					}
 					const generated = (await ticks(page, tabs)) - ticksBefore;
 					const sorted = switchMs.toSorted((a, b) => a - b);
 					return {

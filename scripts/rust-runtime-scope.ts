@@ -5,7 +5,6 @@ import { resolve } from "node:path";
 import { withoutGitSelectors } from "../src/shared/git-env";
 
 const entries = {
-	node: ["src/main/index.ts"],
 	page: [
 		"src/preload/tauri.ts",
 		"src/renderer/public/pre-paint.js",
@@ -39,16 +38,13 @@ const remaining = process.argv.includes("--remaining");
 const inventory = remaining || process.argv.includes("--check-inventory");
 const paths = tracked.filter(path => /\.[cm]?[jt]sx?$/.test(path));
 const reach = new Map<string, string[]>(paths.map(path => [path, []]));
-// B4 removes the whole tree. A partial deletion must still fail on a missing main entry,
-// and the inventory below must still refuse stale rows after the cut.
-const hasMain = paths.some(path => path.startsWith("src/main/"));
+if (tracked.some(path => path.startsWith("src/main/"))) throw new Error("Desktop main must stay native");
 for (const [runtime, entrypoints] of Object.entries(entries)) {
-	if (runtime === "node" && !hasMain) continue;
 	if (inventory && (runtime === "page" || runtime === "stock")) continue;
 	const result = await Bun.build({
 		root: ".",
 		entrypoints,
-		target: runtime === "node" ? "node" : runtime === "page" ? "browser" : "bun",
+		target: runtime === "page" ? "browser" : "bun",
 		metafile: true,
 		packages: "external",
 		external: ["*?raw", "*?url", "*?inline", "*.css", "*.svg", "*.png", "*.wasm"],
@@ -56,9 +52,6 @@ for (const [runtime, entrypoints] of Object.entries(entries)) {
 			{
 				name: "momo-source-aliases",
 				setup(builder) {
-					builder.onResolve({ filter: /^electron$/ }, () => ({
-						path: resolve("src/main/shell-host/electron/index.ts"),
-					}));
 					builder.onResolve({ filter: /^@(shared|renderer)\// }, ({ path }) => ({
 						path: require.resolve(resolve(`src/${path.slice(1)}`)),
 					}));
@@ -74,7 +67,7 @@ for (const [runtime, entrypoints] of Object.entries(entries)) {
 }
 if (inventory) {
 	const dir = "docs/rust-inventory";
-	const expected = new Set(tracked.filter(path => path.startsWith("src/main/") || path.startsWith("src/preload/")));
+	const expected = new Set(tracked.filter(path => path.startsWith("src/preload/")));
 	for (const [path, runtimes] of reach) {
 		if (runtimes.length || path.startsWith("resources/gui-bridge/stock-helper/")) expected.add(path);
 	}

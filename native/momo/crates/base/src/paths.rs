@@ -19,7 +19,7 @@
 
 use std::path::{Path, PathBuf};
 
-// The roots main needs before the core answers, in a file the shell also compiles (`node_host.rs`).
+// Shared locations for bot homes and linked checkouts.
 mod roots;
 use roots::{BOTS, below};
 pub use roots::{

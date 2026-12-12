@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
 import windowBackground from "../src/shared/window-background.json" with { type: "json" };
+import * as native from "./fixture/native-driver";
 import { exitApp, fixtureOmp, pressShortcutUntilVisible, windowsDrawsMica } from "./harness";
 
 // A new window opens in the saved theme exactly like the first one, whatever the OS is set to:
@@ -60,7 +61,7 @@ for (const scheme of ["light", "dark"] as const) {
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],
@@ -75,15 +76,7 @@ for (const scheme of ["light", "dark"] as const) {
 			await expect
 				.poll(async () => (await first.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
 				.toBe("ready");
-			expect(
-				await app.evaluate(async ({ nativeTheme }) => ({
-					source: nativeTheme.themeSource,
-					// The shim mirrors no theme: it asks the shell (`theme.facts`, desktop.ts).
-					dark: await (
-						nativeTheme as unknown as { shouldUseDarkColorsAsync(): Promise<boolean> }
-					).shouldUseDarkColorsAsync(),
-				})),
-			).toEqual({ source: scheme, dark: scheme === "dark" });
+			expect(await native.theme(app)).toEqual({ source: scheme, dark: scheme === "dark" });
 			await expect.poll(() => surfaces(first).then(s => s.theme)).toBe(scheme);
 			await expect(first.locator(".omp-session-sidebar")).toBeVisible();
 			await expect(first.locator(".omp-workspace-main")).toBeVisible();
@@ -118,13 +111,11 @@ for (const scheme of ["light", "dark"] as const) {
 			await pressShortcutUntilVisible(second, "ControlOrMeta+Comma", settings);
 			await settings.locator('[data-settings-section="appearance"]').click();
 			await settings.locator(`[data-theme-mode="${other}"]`).click();
-			await expect.poll(() => app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)).toBe(other);
+			await expect.poll(() => native.theme(app).then(t => t.source)).toBe(other);
 			await expect.poll(() => surfaces(second).then(s => s.theme)).toBe(other);
 			await settings.locator('[data-theme-mode="system"]').click();
-			await expect.poll(() => app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)).toBe("system");
-			const osDark = await app.evaluate(({ nativeTheme }) =>
-				(nativeTheme as unknown as { shouldUseDarkColorsAsync(): Promise<boolean> }).shouldUseDarkColorsAsync(),
-			);
+			await expect.poll(() => native.theme(app).then(t => t.source)).toBe("system");
+			const osDark = await native.theme(app).then(t => t.dark);
 			const osScheme = osDark ? "dark" : "light";
 			await expect.poll(() => surfaces(second).then(s => s.theme)).toBe(osScheme);
 			// A set follows the OS between its halves: the half for the OS scheme shows.
@@ -135,7 +126,7 @@ for (const scheme of ["light", "dark"] as const) {
 			expect((await surfaces(second)).bg).toBe(paired.bg);
 			// A set kept on one half moves the native theme to that half's scheme.
 			await settings.locator('[data-theme-mode="light"]').click();
-			await expect.poll(() => app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)).toBe("light");
+			await expect.poll(() => native.theme(app).then(t => t.source)).toBe("light");
 			await expect.poll(() => surfaces(second).then(s => s.bg)).toBe("#fbf1c7");
 			expect(errors).toEqual([]);
 		} finally {

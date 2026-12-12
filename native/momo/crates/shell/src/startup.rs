@@ -1,5 +1,5 @@
 //! What the shell decides before any window exists, as pure functions: the user-data folder, the single-instance name, where
-//! the app and Node are, which of the shell's own arguments are Chromium switches, and how it was started.
+//! the app pages are, which of the shell's own arguments are Chromium switches, and how it was started.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 /// Test seam: a dry run keeps a relaunched app off the person's real profile with this.
 pub const USER_DATA_ENV: &str = "MOMO_TEST_USER_DATA_DIR";
 
-/// The running instance checks directories in its own cwd, as its Node child did. Keep the spelling:
+/// The running instance checks directories in its own cwd. Keep the spelling:
 /// main refuses relative paths rather than opening them against either launch's cwd.
 pub fn second_instance(argv: &[String]) -> serde_json::Value {
     let args = argv.get(1..).unwrap_or_default();
@@ -72,11 +72,11 @@ pub fn instance_hash(user_data: &Path) -> String {
 /// The longest unix socket path used (`sun_path` is 104 bytes on macOS, 108 on Linux, with the terminating NUL).
 const SOCKET_PATH_MAX: usize = 100;
 
-/// A unix socket for `tag`: `momo-<instance hash>-<tag>.sock` in `tmp` (the per-user temp folder), `/tmp` when that
+/// A unix socket named `momo-<instance hash>-shell.sock` in `tmp` (the per-user temp folder), `/tmp` when that
 /// would pass `sun_path`'s limit. Never under the profile, whose path can be long (the e2e profiles are); the hash is of the
 /// user-data path, so a second launch of the same profile computes the same name, and two profiles never share one.
-pub fn unix_socket_path(user_data: &Path, tmp: &Path, tag: &str) -> PathBuf {
-    let file = format!("momo-{}-{tag}.sock", instance_hash(user_data));
+fn unix_socket_path(user_data: &Path, tmp: &Path) -> PathBuf {
+    let file = format!("momo-{}-shell.sock", instance_hash(user_data));
     let beside = tmp.join(&file);
     if beside.as_os_str().len() <= SOCKET_PATH_MAX {
         return beside;
@@ -86,12 +86,7 @@ pub fn unix_socket_path(user_data: &Path, tmp: &Path, tag: &str) -> PathBuf {
 
 /// macOS: the unix socket a second launch hands its arguments to.
 pub fn socket_path(user_data: &Path) -> PathBuf {
-    unix_socket_path(user_data, &std::env::temp_dir(), "shell")
-}
-
-/// macOS: the unix socket Node connects to, one per shell process.
-pub fn host_socket_path(user_data: &Path, pid: u32) -> PathBuf {
-    unix_socket_path(user_data, &std::env::temp_dir(), &format!("host-{pid}"))
+    unix_socket_path(user_data, &std::env::temp_dir())
 }
 
 /// macOS: the app bundle of the executable `exe` inside it (`<bundle>/Contents/MacOS/<name>`). None for an
@@ -105,9 +100,7 @@ pub fn mac_bundle_path(exe: &Path) -> Option<PathBuf> {
     Some(contents.parent()?.to_path_buf())
 }
 
-/// The page script the shell injects into every app page, relative to an app folder. The shell recognises an app
-/// folder by this file, its own, never by Node's main bundle (`out/main/index.js`), so that bundle can leave the
-/// package without changing how the shell finds its pages (Phase F, H final).
+/// The preload script identifies a build and is injected into every app page.
 pub fn preload_script(build: &Path) -> PathBuf {
     build.join("preload").join("tauri.js")
 }
@@ -128,8 +121,7 @@ pub fn find_app_dir(start: &Path, exists: impl Fn(&Path) -> bool) -> Option<Path
 #[derive(Default)]
 pub struct LayoutEnv {
     pub app_dir: Option<PathBuf>,
-    /// An absolute Node main script: the e2e harness runs pinned snapshots (`<snapshot>/main/index.js`), whose pages
-    /// are that snapshot's.
+    /// A pinned E2E snapshot uses its own renderer/index.html and preload.
     pub app_entry: Option<PathBuf>,
 }
 
@@ -160,8 +152,7 @@ pub struct Layout {
     pub build: PathBuf,
 }
 
-/// The app's layout from the executable's folder, decided by the shell's own page assets only. Node's main bundle
-/// plays no part: the Node host reads its own entry (`tauri-shell` `node_host::Launch::prepare`) and is the only thing that needs it.
+/// The app's layout from the executable's folder, decided by the shell's own page assets only.
 pub fn layout(
     exe_dir: &Path,
     packaged_resources: &Path,
@@ -189,7 +180,7 @@ pub fn layout(
             .parent()
             .and_then(Path::parent)
             .map(Path::to_path_buf)
-            .ok_or("MOMO_APP_ENTRY has no build folder (<build>/main/index.js)")?,
+            .ok_or("MOMO_APP_ENTRY has no build folder (<build>/renderer/index.html)")?,
         None => app_dir.join("out"),
     };
     Ok(Layout {
@@ -229,7 +220,7 @@ pub fn is_plain_relative(rel: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_)))
 }
 
-/// Set by a shell on the shell it spawns for Node's `app.relaunch`, to its own pid; the new shell reads and removes it.
+/// Set by a shell on the shell it spawns for a relaunch, to its own pid; the new shell reads and removes it.
 pub const RELAUNCHED_BY_ENV: &str = "MOMO_RELAUNCHED_BY";
 
 /// Who started this shell, for the first line of its log.
@@ -247,7 +238,7 @@ pub struct Started<'a> {
     pub at_ms: u64,
 }
 
-/// The `shell.started` fields. `via`: `relaunch` (a previous shell started it for Node's `app.relaunch`),
+/// The `shell.started` fields. `via`: `relaunch` (a previous shell started it for a relaunch),
 /// `launchservices` (macOS opened the app: Finder, the Dock, `open`, a login item) or `process` (another program ran
 /// the executable; `parent` names it: Explorer, a terminal, an installer).
 pub fn started_line(started: &Started) -> serde_json::Value {
@@ -511,7 +502,7 @@ mod tests {
             LayoutEnv {
                 app_dir: Some(PathBuf::from("/repo")),
                 app_entry: Some(PathBuf::from(
-                    "/repo/.cache/out-snapshots/abc/main/index.js",
+                    "/repo/.cache/out-snapshots/abc/renderer/index.html",
                 )),
             },
             |_: &Path| false,
@@ -557,19 +548,16 @@ mod tests {
         let long = Path::new(
             "/var/folders/xx/yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy/T/momo-run-1234-abcdef/momo-smoke-abcdef/desktop",
         );
-        let path = unix_socket_path(long, tmp, "shell");
+        let path = unix_socket_path(long, tmp);
         assert!(path.starts_with(tmp));
         assert!(path.as_os_str().len() <= SOCKET_PATH_MAX);
-        assert_eq!(path, unix_socket_path(long, tmp, "shell"));
-        assert_ne!(path, unix_socket_path(Path::new("/other"), tmp, "shell"));
-        let host = unix_socket_path(long, tmp, "host-77");
-        assert_ne!(host, path, "the host socket is another file");
-        assert!(host.as_os_str().len() <= SOCKET_PATH_MAX);
+        assert_eq!(path, unix_socket_path(long, tmp));
+        assert_ne!(path, unix_socket_path(Path::new("/other"), tmp));
         // A temp folder that is itself long falls back to /tmp.
         let long_tmp = Path::new(
             "/var/folders/xx/yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy/T/with/a/very/long/path/of/its/own/that/is/too/much",
         );
-        let fallback = unix_socket_path(long, long_tmp, "shell");
+        let fallback = unix_socket_path(long, long_tmp);
         assert!(fallback.starts_with("/tmp"));
         assert!(fallback.as_os_str().len() <= SOCKET_PATH_MAX);
     }

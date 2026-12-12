@@ -41,7 +41,9 @@ mod native_sink;
 mod native_ui;
 mod netmap;
 mod network;
-mod node_host;
+#[cfg(feature = "test-automation")]
+mod test_driver;
+
 // Share the core's Node-compatible path join and external omp profile without linking the whole core.
 #[allow(dead_code)]
 #[path = "../../base/src/fs/path.rs"]
@@ -107,10 +109,10 @@ mod wire;
 use entry::shortcut;
 use native_services::diagnostic_logs::feedback_profile;
 use native_services::{power, screen, system};
-// These are the existing engine-independent Node wire, child lifetime and log authorities.
+// Local shell service requests and replies.
 pub mod host;
 /// On Windows, start OS page-in and Defender on-access scanning of the freshly unpacked `momo-core.exe` in
-/// parallel with Tauri and Node boot, before main's first `core.start` arrives.
+/// parallel with Tauri startup, before the desktop needs the core.
 #[cfg(windows)]
 fn warm_core_binary(resources: &Path, packaged: bool) {
     if !packaged {
@@ -194,7 +196,7 @@ static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 fn runtime() -> &'static Runtime {
     RUNTIME
         .get()
-        .expect("Tauri runtime initialized before Node")
+        .expect("Tauri runtime initialized before desktop services")
 }
 fn on_main_thread() -> bool {
     RUNTIME
@@ -644,17 +646,15 @@ fn page_load(wc: u64, url: &str, event: PageLoadEvent) {
         }
     }
 }
-/// The page painted: Node's `ready-to-show`, and the window's first show (app_window.rs).
+/// The page painted: schedule the window's first show (app_window.rs).
 fn ready_to_show(wc: u64, win: u64) {
     #[cfg(windows)]
     boot_paint::page_painted(wc);
-    if cores::native() {
-        log::log("desktop.page_loaded", json!({"wcId":wc}));
-    }
+    log::log("desktop.page_loaded", json!({"wcId":wc}));
     win_event(win, "ready-to-show");
     app_window::first_paint(wc);
 }
-/// The page's preload, or the shell's setup of the page, failed: Node's `preload-error`, and its runtime log line.
+/// The page's preload, or the shell's setup of the page, failed: record the failure.
 fn preload_error(wc: u64, path: &str, error: Value) {
     app_window::preload_failed(wc, path, &error);
     wc_event(wc, "preload-error", json!([path, error]));
@@ -1319,7 +1319,7 @@ fn wc_op(call: host::Call) {
         Ok(Some(Later::Evaluate(window, code))) => evaluate::run(&window, call, code),
     }
 }
-/// A `wc.op` on an app page: Node's, or an app menu role's (app_menu.rs).
+/// A `wc.op` on an app page: from a service or an app menu role (app_menu.rs).
 fn wc_apply(params: &Value) -> Result<Option<Later>, WireError> {
     let wc = number(params, "wcId")?;
     let window = window_for_wc(wc)?;
@@ -1410,7 +1410,7 @@ fn dispatch_ui(call: host::Call) {
         _ => None,
     };
     if let Some(wc) = closing {
-        // Node's own close (Electron's `close()`: a quit's, a failed spawn's, a test's) is the person's close: it saves
+        // A service-initiated close is the person's close: it saves
         // the geometry, and the last shown window may hide or ask for the quit instead (last_close.rs).
         if call.method == "win.op"
             && call.params["op"] == "close"
@@ -1426,10 +1426,8 @@ fn dispatch_ui(call: host::Call) {
         destroy_app(wc, Some(call));
         return;
     }
-    match call.method.as_str() {
-        "wc.op" => return wc_op(call),
-        "menu.testClick" => return app_menu::test_click(call),
-        _ => {}
+    if call.method == "wc.op" {
+        return wc_op(call);
     }
     let result = match call.method.as_str() {
         "app.init" => {
@@ -1478,7 +1476,6 @@ fn dispatch_ui(call: host::Call) {
             quit.terminate();
             drop(quit);
             call.ok(json!({}));
-            // The writer remains alive during node_host::stop, so Node receives this receipt before teardown.
             exit_after_preview(code, setup);
             return;
         }
@@ -1551,16 +1548,13 @@ fn quit_on_signal(signal: &'static str) {
         quit_chain::Admission::Approved,
     );
 }
-/// The orderly quit did not end the process in time, or a second signal came: Preview's browsers, the cores and Node
+/// The orderly quit did not end the process in time, or a second signal came: Preview's browsers, the cores
 /// end here, before the process does.
 #[cfg(unix)]
 fn end_on_signal(why: &'static str) {
     let groups = shell_preview::kill_process_groups();
     log::log("signal.forced", json!({"why":why,"previewGroups":groups}));
     cores::end_all();
-    if !cores::native() {
-        node_host::stop(Duration::from_secs(2));
-    }
     log::log("exit", json!({"code":1}));
     std::process::exit(1);
 }
@@ -1788,7 +1782,7 @@ async fn omp_ipc(
                         json!({"wcId":identity.wc,"step":step.name(),"attempt":attempt,"message":value["message"]}),
                     );
                 }
-                // Reveal the recovery page without settling Node's original app load promise.
+                // Reveal the recovery page without settling the original app load.
                 if let Some(win) = identity.win {
                     ready_to_show(identity.wc, win);
                 }
@@ -1808,6 +1802,10 @@ async fn omp_ipc(
             } else {
                 ipc_router::Dir::Send
             };
+            #[cfg(feature = "test-automation")]
+            if kind == "invoke" {
+                test_driver::count(channel, Some(&value["args"][0]));
+            }
             match ipc_router::route(dir, channel) {
                 ipc_router::Route::Refused(error) => {
                     drop(order);
@@ -1877,7 +1875,7 @@ async fn omp_ipc(
     }
 }
 
-/// `startup::RELAUNCHED_BY_ENV` as this shell was started with, removed so Node and what it starts never inherit it.
+/// `startup::RELAUNCHED_BY_ENV` as this shell was started with, removed so child processes never inherit it.
 #[allow(unsafe_code)]
 fn take_relaunch_marker() -> Option<String> {
     let value = std::env::var(startup::RELAUNCHED_BY_ENV).ok();
@@ -1992,8 +1990,6 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         }
     };
     open_start_log()?;
-    // The native router is every request's and event's sink from here on (`native_sink.rs`): its own methods in Rust,
-    // the rest to Node's host unchanged. Before any event or request, so it is the one the shell keeps.
     native_sink::install(feedback_profile.join("logs").join("gui-runtime.jsonl"));
     let exe_dir = exe.parent().ok_or("executable has no parent")?;
     let packaged_resources = if cfg!(target_os = "macos") {
@@ -2026,30 +2022,18 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     if dev_renderer.is_none() && !renderer.join("index.html").is_file() {
         return Err("React renderer is missing".into());
     }
-    // Select one desktop owner before binding any host sockets. A native launch never resolves the Node entry.
-    let node = if std::env::var("MOMO_NATIVE_BOOT").as_deref() == Ok("1") {
-        cores::configure(cores::Desktop {
-            binary: cores::core_binary(&resources, packaged),
-            cwd: std::env::current_dir()?,
-            user_data: user_data.clone(),
-            bridge: resources.join("gui-bridge"),
-            argv: args.clone(),
-            locale: args
-                .iter()
-                .find_map(|arg| arg.strip_prefix("--lang=").map(str::to_owned))
-                .or_else(|| std::env::var("LANG").ok())
-                .unwrap_or_else(|| "en".into()),
-        })?;
-        None
-    } else {
-        Some(node_host::Launch::prepare(
-            &app_dir,
-            packaged,
-            &resources,
-            &user_data,
-            &instance_name,
-        )?)
-    };
+    cores::configure(cores::Desktop {
+        binary: cores::core_binary(&resources, packaged),
+        cwd: std::env::current_dir()?,
+        user_data: user_data.clone(),
+        bridge: resources.join("gui-bridge"),
+        argv: args.clone(),
+        locale: args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("--lang=").map(str::to_owned))
+            .or_else(|| std::env::var("LANG").ok())
+            .unwrap_or_else(|| "en".into()),
+    })?;
     if let Some(origin) = &dev_renderer {
         registry::allow_dev_origin(origin);
     }
@@ -2092,7 +2076,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     let content_policy =
         assets::content_policy(Some(&media_origin)).map_err(std::io::Error::other)?;
     let builder = tauri::Builder::default();
-    // WebKit reports a page's content process ending here; Node reloads the page (page_watch).
+    // WebKit reports a page's content process ending here; the shell reloads the page (page_watch).
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(page_watch::content_process_ended);
     // macOS: IPC calls go through `window.ipc.postMessage`, not Tauri's stock `fetch` to ipc://localhost. WebKit logs
@@ -2225,11 +2209,9 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             *runtime().instance_thread.lock().expect("instance thread") = Some(instance_thread);
             page_watch::run();
             notification_popup::window::install();
-            if let Some(node) = node {
-                node.start(&args, facts)?;
-            } else {
-                entry::start_desktop()?;
-            }
+            entry::start_desktop()?;
+            app_menu::arm_test_click();
+#[cfg(feature="test-automation")] test_driver::start();
             #[cfg(unix)]
             termination::watch(quit_on_signal, end_on_signal);
             Ok(())
@@ -2251,7 +2233,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             }
         }
         RunEvent::Exit => {
-            // The geometry of a window the quit closed reaches the disk before the core and Node go.
+            // The geometry of a window the quit closed reaches the disk before the core exits.
             window_state::flush(Duration::from_secs(2));
             // The UI thread's toasts go before the process does (`toast::release_all`).
             #[cfg(windows)]
@@ -2259,11 +2241,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                 "toast.released",
                 json!({"held": crate::sys::toast::release_all()}),
             );
-            if cores::native() {
-                cores::end_all();
-            } else {
-                node_host::stop(Duration::from_secs(5));
-            }
+            cores::end_all();
         }
         #[cfg(target_os = "macos")]
         RunEvent::Opened { urls } => urls.iter().for_each(entry::opened_url),

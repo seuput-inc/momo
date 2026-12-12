@@ -1,4 +1,4 @@
-# Weekly check that every download machine setup (src/main/setup/) can start
+# Weekly check that every download machine setup (native/momo/crates/core/src/tools/setup/) can start
 # on a user's first launch still resolves and still matches its SHA-256: the
 # PortableGit pinned in plans.ts (x64, arm64) and the gh and Node.js archives
 # a Mac without Homebrew installs (archives.ts). scripts/setup-assets-health.ts

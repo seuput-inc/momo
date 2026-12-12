@@ -23,6 +23,10 @@ thread_local! {
 fn snapshot(source: ThemeSource) -> Value {
     let os = system::theme();
     let mut value = effective_theme(&os, source);
+    #[cfg(feature = "test-automation")]
+    {
+        value["source"] = json!(format!("{source:?}").to_lowercase());
+    }
     value["system"] = json!({
         "dark": os["dark"].as_bool().unwrap_or(false),
         "highContrast": os["highContrast"].as_bool().unwrap_or(false),

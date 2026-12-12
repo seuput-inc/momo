@@ -50,7 +50,7 @@
  * entry, `HKCU\Software\Classes\momo`, his shortcuts, the names at the top of `%APPDATA%\momo` and his running
  * processes; any difference fails the run loudly.
  *
- * Needs the Tauri host staged (`bun run build:tauri`), Node (`bun run build:node`), the Preview browser, `out/` (`bun run
+ * Needs the Tauri host staged (`bun run build:tauri`), the Preview browser, `out/` (`bun run
  * build`) and the other staged binaries, exactly as a package does (.github/actions/shell-mac-inputs, runtime `tauri`).
  */
 
@@ -405,7 +405,7 @@ async function verifyMoved(): Promise<void> {
 		existsSync(tokenFile) && createHash("sha256").update(readFileSync(tokenFile)).digest("hex") === seededTokenSha,
 		"Electron's safeStorage token file is kept byte for byte",
 	);
-	// The main (Node, through the shim) reads the same profile: its update log says what came of the move.
+	// The core reads the same profile: its update log says what came of the move.
 	let result = updateLines().find(line => line.message === "swap" && line.details?.event === "result");
 	for (let waited = 0; waited < 60 && !result; waited += 2) {
 		await sleep(2000);
@@ -426,8 +426,8 @@ async function verifyMoved(): Promise<void> {
 		"Momo.exe (the shell) runs from the test folder",
 	);
 	expect(
-		running.some(process_ => process_.path.toLowerCase().endsWith("\\resources\\node\\node.exe")),
-		"Node (resources/node/node.exe) runs the main",
+		running.some(process_ => process_.path.toLowerCase().endsWith("\\resources\\momo-bin\\momo-core.exe")),
+		"momo-core.exe runs from the test folder",
 	);
 
 	const entry = await regValues(TEST_UNINSTALL_KEY);
@@ -444,9 +444,12 @@ async function verifyMoved(): Promise<void> {
 	expect(
 		!existsSync(join(TEST_DIR, "libcef.dll")) &&
 			!existsSync(join(TEST_DIR, "resources", "app.asar")) &&
-			existsSync(join(TEST_DIR, "resources", "node", "node.exe")) &&
+			!existsSync(join(TEST_DIR, "resources", "node")) &&
+			!existsSync(join(TEST_DIR, "resources", "app", "out", "main")) &&
+			existsSync(join(TEST_DIR, "resources", "momo-bin", "momo-core.exe")) &&
+			existsSync(join(TEST_DIR, "resources", "app", "out", "renderer", "index.html")) &&
 			existsSync(join(TEST_DIR, "resources", "app", "out", "preload", "tauri.js")),
-		"the folder holds the Tauri app (node.exe, preload/tauri.js; no libcef.dll, no asar)",
+		"the folder holds only the native runtime and page assets",
 	);
 	expect(!existsSync(`${TEST_DIR}.move-backup`), "the backup of the old folder is gone");
 	const started = existsSync(join(profile, "app-started.json"))
@@ -455,7 +458,7 @@ async function verifyMoved(): Promise<void> {
 	evidence.appStarted = started;
 	expect(
 		started?.version === OFFERED_VERSION && typeof started.pid === "number",
-		`the main wrote app-started.json for ${OFFERED_VERSION} (the setup waited for it, then dropped the backup)`,
+		`the shell wrote app-started.json for ${OFFERED_VERSION} (the setup waited for it, then dropped the backup)`,
 		started,
 	);
 	expect(!setupLogText().includes("start-failed"), "the setup logged no start-failed", setupLogText().trim());
@@ -559,7 +562,7 @@ async function verifyRolledBack(reason: "swap" | "start", final: boolean): Promi
 	evidence.running = running;
 	expect(
 		running.some(process_ => process_.name.toLowerCase() === "momo") &&
-			!running.some(process_ => process_.path.toLowerCase().endsWith("\\resources\\node\\node.exe")),
+			!running.some(process_ => process_.path.toLowerCase().endsWith("\\resources\\momo-bin\\momo-core.exe")),
 		"the Electron app is running again from the test folder, with nothing of the shell left",
 		running,
 	);

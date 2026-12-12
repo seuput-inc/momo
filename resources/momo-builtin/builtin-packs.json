@@ -15,7 +15,7 @@
 			"versionFile": "pstack/plugin.json",
 			"sync": "sync:pstack",
 			"writes": ["LICENSES/MIT-pstack.txt", "resources/gui-bridge/modes/pstack-text.ts"],
-			"tests": ["src/main/pstack/pack-drift.test.ts", "src/main/bridge-pstack.test.ts"]
+			"tests": ["scripts/tooling/pstack/pack-drift.test.ts", "scripts/tooling/bridge-pstack.test.ts"]
 		},
 		{
 			"id": "ecc",
@@ -27,7 +27,7 @@
 			"versionFile": "pi/core/package.json",
 			"sync": "sync:ecc",
 			"writes": ["LICENSES/MIT-ecc.txt"],
-			"tests": ["src/main/ecc/pack-drift.test.ts", "src/main/ecc/ecc-stock.test.ts"]
+			"tests": ["scripts/tooling/ecc/pack-drift.test.ts", "scripts/tooling/ecc/ecc-stock.test.ts"]
 		},
 		{
 			"id": "ponytail",
@@ -40,7 +40,7 @@
 			"sync": "sync:ponytail",
 			"writes": ["LICENSES/MIT-ponytail.txt"],
 			"repoFiles": { "LICENSE": "LICENSES/MIT-ponytail.txt" },
-			"tests": ["src/main/ponytail/pack-drift.test.ts", "src/main/ponytail/ponytail-stock.test.ts"]
+			"tests": ["scripts/tooling/ponytail/pack-drift.test.ts", "scripts/tooling/ponytail/ponytail-stock.test.ts"]
 		},
 		{
 			"id": "interfaces",
@@ -53,7 +53,10 @@
 			"sync": "sync:interfaces",
 			"writes": ["LICENSES/MIT-interfaces.txt"],
 			"repoFiles": { "LICENSE": "LICENSES/MIT-interfaces.txt" },
-			"tests": ["src/main/interfaces/pack-drift.test.ts", "src/main/interfaces/interfaces-stock.test.ts"]
+			"tests": [
+				"scripts/tooling/interfaces/pack-drift.test.ts",
+				"scripts/tooling/interfaces/interfaces-stock.test.ts"
+			]
 		},
 		{
 			"id": "matt",

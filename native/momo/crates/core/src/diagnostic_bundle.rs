@@ -12,16 +12,10 @@ mod export;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
 use crate::server::{Fault, Registry, Scope};
 
 const REPORT: &str = "momo-diagnostics.txt";
-
-static BUNDLE_PORT: IpcPort = IpcPort::new(
-    "diagnostic_bundle_unavailable",
-    "Diagnostic bundle service is not connected",
-);
 
 struct Params {
     source: Option<PathBuf>,
@@ -32,9 +26,6 @@ struct Params {
 
 pub(crate) fn register(registry: &mut Registry) {
     crate::diagnostics::register(registry);
-    registry.add("diagnosticBundle.ipcPort", |call| {
-        BUNDLE_PORT.open_call(call)
-    });
 }
 
 /// Direct core IPC `diagnostics:build`.

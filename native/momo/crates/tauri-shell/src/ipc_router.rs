@@ -24,7 +24,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -72,7 +72,7 @@ static CORE: LazyLock<Channels> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../core/src/ipc/channels.json"))
         .expect("core/src/ipc/channels.json is the core channel table")
 });
-static HANDED_OVER: OnceLock<()> = OnceLock::new();
+
 /// Latest validated list of file basenames waiting for disk space (the core's `disk/full.rs`, passed on by main as
 /// `diskFull.state`), with the id of the one notice that says so while it is not empty.
 static DISK_FULL: LazyLock<Mutex<DiskFull>> = LazyLock::new(Mutex::default);
@@ -98,6 +98,7 @@ pub(crate) struct Context<'a> {
 /// `c<connId>`), its window (negative for a paired device's), a paired page's connection and its paired device id.
 pub(crate) enum Caller {
     Page(Identity),
+    #[cfg(test)]
     Main {
         key: String,
         window: Option<i64>,
@@ -109,6 +110,14 @@ pub(crate) enum Caller {
 }
 
 impl Caller {
+    pub(crate) fn page(&self) -> Option<&Identity> {
+        match self {
+            Self::Page(identity) => Some(identity),
+            #[cfg(test)]
+            Self::Main { .. } => None,
+        }
+    }
+
     fn describe(&self) -> Value {
         match self {
             Self::Page(Identity {
@@ -118,6 +127,7 @@ impl Caller {
             }) => {
                 json!({"window":win,"wcId":wc,"generation":generation})
             }
+            #[cfg(test)]
             Self::Main {
                 key,
                 window,
@@ -432,11 +442,6 @@ pub(crate) fn wrap_answer(value: Option<Value>) -> Value {
     }
 }
 
-/// Compatibility handshake until the shim goes. No ordinary page channel may target it.
-pub(crate) fn hand_over(params: &Value) -> Result<(), String> {
-    hand_over_to(&HANDED_OVER, params)
-}
-
 /// The policy `momo-core`'s `ipc.start` checks its served channels against (`IPC_POLICY`'s `dir` for each of them,
 /// `crates/core/src/ipc/mod.rs` `table_of`): `channels.json`'s directions. `ipc-policy.test.ts` holds `channels.json`
 /// to `IPC_POLICY`, so the shell needs nothing of main's to start a core's routes.
@@ -451,78 +456,6 @@ fn core_policy(core: &Channels) -> Value {
 /// launch, before any `core.start`.
 pub(crate) fn route_core(user_data: &Path) {
     core_ipc::set_policy(core_policy(&CORE), user_data);
-}
-
-fn hand_over_to(slot: &OnceLock<()>, params: &Value) -> Result<(), String> {
-    let main = Channels::deserialize(params).map_err(|error| error.to_string())?;
-    if let Some((dir, channel)) = main.entries().next() {
-        return Err(format!(
-            "Desktop channel {channel} ({}) must be served by the shell or core",
-            dir.name()
-        ));
-    }
-    slot.set(())
-        .map_err(|_| "main already handed over its IPC channels".to_owned())
-}
-
-/// A main-delegated `ipc.call` validated and, for `Route::Core`, already enqueued synchronously on
-/// the host receive thread in arrival order so only response waiting runs on `spawn_blocking`.
-pub(crate) enum StartedMainCall {
-    Native {
-        handler: Handler,
-        caller: Caller,
-        channel: String,
-    },
-    Core(PendingCoreCall),
-}
-
-/// `ipc.call {channel, dir, args, caller: {key, window, connId, deviceId?}}` from main: validates
-/// synchronously on the host receive thread and, for core-owned channels, enqueues onto `core_ipc`
-/// in arrival order before offloading response waiting to `spawn_blocking`.
-pub(crate) fn start_from_main(params: &Value) -> Result<StartedMainCall, Value> {
-    start_from_main_with(params, core_ipc::start_call)
-}
-
-pub(crate) fn start_from_main_with(
-    params: &Value,
-    enqueue_core: impl FnOnce(&Caller, Dir, &str, &Value) -> Result<core_ipc::PendingCall, Value>,
-) -> Result<StartedMainCall, Value> {
-    let invalid = |message: &str| json!({"code":"invalid","message":message});
-    let channel = params["channel"]
-        .as_str()
-        .ok_or_else(|| invalid("missing channel"))?;
-    let dir =
-        Dir::deserialize(&params["dir"]).map_err(|_| invalid("dir must be invoke or send"))?;
-    let caller = &params["caller"];
-    let key = caller["key"]
-        .as_str()
-        .ok_or_else(|| invalid("missing caller key"))?;
-    let caller = Caller::Main {
-        key: key.to_owned(),
-        window: caller["window"].as_i64(),
-        conn_id: caller["connId"].as_str().map(str::to_owned),
-        device_id: caller["deviceId"].as_str().map(str::to_owned),
-        schedule_reservation_id: caller["scheduleReservationId"].as_str().map(str::to_owned),
-        native_window: caller["nativeWindow"].as_bool(),
-    };
-    match route(dir, channel) {
-        Route::Native(handler) => Ok(StartedMainCall::Native {
-            handler,
-            caller,
-            channel: channel.to_owned(),
-        }),
-        Route::Core => Ok(StartedMainCall::Core(start_core_call_with(
-            &caller,
-            dir,
-            channel,
-            &params["args"],
-            enqueue_core,
-        ))),
-        Route::Refused(_) => Err(invalid(&format!(
-            "'{channel}' ({}) is not the shell's",
-            dir.name()
-        ))),
-    }
 }
 
 /// The shell-routed channels (shell-native + core-owned) for `hello`'s facts (`nativeIpc`), so main registers them for
@@ -583,22 +516,6 @@ mod tests {
         ] {
             assert!(matches!(owner(dir, channel), Route::Refused(_)));
         }
-    }
-
-    #[test]
-    fn hand_over_accepts_exactly_one_empty_channel_list() {
-        let slot = OnceLock::new();
-        for list in [
-            json!({"invoke":["prefs:get"],"send":[]}),
-            json!({"invoke":[],"send":["unknown"]}),
-            json!({"invoke":[]}),
-            json!({"invoke":[],"send":[],"policy":{}}),
-        ] {
-            assert!(hand_over_to(&slot, &list).is_err());
-        }
-        let empty = json!({"invoke":[],"send":[]});
-        hand_over_to(&slot, &empty).unwrap();
-        assert!(hand_over_to(&slot, &empty).is_err());
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::netmap;
 use serde_json::Value;
 
-use crate::host::{self, Call};
+use crate::host::Call;
 
 pub mod session;
 
@@ -36,14 +36,8 @@ fn resolve(call: Call) {
         Ok(_) => {}
     }
     // All modes use the OS resolver; no separate Chromium/DoH cache exists in this shell.
-    let call_id = call.id();
     let slot = Arc::new(Mutex::new(Some(call)));
-    let cancelled = slot.clone();
-    host::on_cancel(call_id, move || {
-        if let Some(call) = cancelled.lock().unwrap().take() {
-            call.err("cancelled", netmap::error_text(-3));
-        }
-    });
+
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     if let Err(error) = std::thread::Builder::new()
         .name("net-dns".into())
@@ -51,7 +45,6 @@ fn resolve(call: Call) {
             let _ = send.send(netmap::resolve_system(&name));
         })
     {
-        host::forget_cancel(call_id);
         if let Some(call) = slot.lock().unwrap().take() {
             call.err("failed", error.to_string());
         }
@@ -64,7 +57,6 @@ fn resolve(call: Call) {
             let result = receive
                 .recv_timeout(Duration::from_secs(15))
                 .unwrap_or(Err(-105));
-            host::forget_cancel(call_id);
             let call = waiting.lock().unwrap().take();
             if let Some(call) = call {
                 match result {
@@ -73,10 +65,8 @@ fn resolve(call: Call) {
                 }
             }
         })
+        && let Some(call) = slot.lock().unwrap().take()
     {
-        host::forget_cancel(call_id);
-        if let Some(call) = slot.lock().unwrap().take() {
-            call.err("failed", error.to_string());
-        }
+        call.err("failed", error.to_string());
     }
 }

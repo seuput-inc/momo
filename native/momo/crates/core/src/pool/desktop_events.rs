@@ -133,18 +133,45 @@ async fn feed_frame(ctx: &Ctx, tab: &str, lane: &str, spawn: Option<u64>, frame:
 }
 
 #[test]
-fn desktop_event_filter_matches_the_hosted_session() {
-    let source = include_str!("../../../../../../src/main/sidecar.ts");
-    let table = source
-        .split_once("const AGENT_EVENT_TYPES:")
-        .unwrap()
-        .1
-        .split_once("};")
-        .unwrap()
-        .0;
-    let events = table
-        .lines()
-        .filter_map(|line| line.trim().strip_suffix(": true,"))
-        .collect::<Vec<_>>();
-    assert_eq!(events, AGENT_EVENTS);
+fn agent_events_preserve_the_desktop_contract() {
+    assert_eq!(
+        AGENT_EVENTS,
+        &[
+            "agent_start",
+            "agent_end",
+            "turn_start",
+            "turn_end",
+            "message_start",
+            "message_update",
+            "message_end",
+            "tool_execution_start",
+            "tool_execution_update",
+            "tool_execution_end",
+            "auto_compaction_start",
+            "auto_compaction_end",
+            "manual_compaction_start",
+            "manual_compaction_end",
+            "auto_retry_start",
+            "auto_retry_end",
+            "retry_fallback_applied",
+            "retry_fallback_succeeded",
+            "model_changed",
+            "ttsr_triggered",
+            "todo_reminder",
+            "todo_auto_clear",
+            "irc_message",
+            "notice",
+            "thinking_level_changed",
+            "goal_updated",
+            "goal_time_limit_reached",
+            "autopilot_update",
+            "next_prompt_update",
+            "next_prompt_config",
+            "checkout_peers",
+            "queue_update",
+            "token_rate",
+            "model_request",
+            "read_group_metadata"
+        ]
+    );
 }

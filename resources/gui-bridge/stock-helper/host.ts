@@ -27,6 +27,11 @@ const methods: HelperMethods = terminalWorker
 	: worker === "extensions"
 		? (await import("./extensions")).methods
 		: {
+				"git.setupDraft": async params => {
+					const root = (params as { root: string }).root;
+					const { readSetupDraft } = await import("./setup-draft.js");
+					return readSetupDraft(root);
+				},
 				...sessions,
 				...models,
 				...search,

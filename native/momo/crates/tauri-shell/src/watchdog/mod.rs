@@ -1,13 +1,13 @@
-//! Observes Node without calling it or the UI thread, including while either is blocked.
+//! Observe the Tauri UI thread from an independent thread.
 mod engine;
 mod marker;
 mod sample;
 pub(crate) mod startup;
 
+use crate::lifecycle::EXITING;
 use crate::log::epoch_ms;
-use crate::{host::Call, lifecycle::EXITING};
 use engine::Engine;
-use serde::Deserialize;
+
 use serde_json::Value;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -19,18 +19,13 @@ use std::time::{Duration, Instant};
 const INTERVAL: Duration = Duration::from_secs(1);
 const MARKER: &str = "main-thread-hang.json";
 
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
 enum Signal {
-    Start { pid: std::num::NonZeroU32 },
     Heartbeat,
     Step { phase: String, step: String },
     Suspend,
     Resume,
     Shutdown,
 }
-
-// One authenticated Node connection and one main per shell lifetime. Shutdown is terminal.
 static SENDER: OnceLock<Sender<Signal>> = OnceLock::new();
 
 fn marker_path(profile: &Path) -> PathBuf {
@@ -41,32 +36,41 @@ pub(crate) fn consume_reports(profile: &Path) -> Value {
     marker::consume_reports(&marker_path(profile))
 }
 
-pub(crate) fn handle(mut call: Call, profile: &Path) {
-    let Ok(signal) = serde_json::from_value(std::mem::take(&mut call.params)) else {
-        return call.err("invalid", "invalid watchdog signal");
-    };
-    if let Signal::Start { pid } = signal {
-        if SENDER.get().is_none() {
-            let marker = marker_path(profile);
-            let (tx, rx) = mpsc::channel();
-            // The host socket has a single reader. Neither sampling nor file writes run on it.
-            if let Err(error) = std::thread::Builder::new()
-                .name("main-watchdog".into())
-                .spawn(move || watch(pid.get(), &marker, rx))
-            {
-                return call.err("failed", error.to_string());
-            }
-            let _ = SENDER.set(tx);
-        }
-    } else if let Some(tx) = SENDER.get() {
-        let _ = tx.send(signal);
-    }
-    call.ok(Value::Null);
+pub(crate) fn start(profile: &Path) -> io::Result<()> {
+    let (tx, rx) = mpsc::channel();
+    let marker = marker_path(profile);
+    std::thread::Builder::new()
+        .name("desktop-watchdog".into())
+        .spawn(move || watch(std::process::id(), &marker, rx))?;
+    SENDER
+        .set(tx)
+        .map_err(|_| io::Error::other("watchdog already started"))?;
+    heartbeat();
+    Ok(())
 }
 
-/// A step of main's the shell itself knows is starting or done (the quit chain's `teardown` and `settle`, `quit_chain.rs`):
-/// the same marker line Node's `markMainStep` writes, in the same order, since the shell marks a step before it sends
-/// it and its end when its answer arrives. A no-op until Node started the watchdog, as `markMainStep` is.
+fn signal(message: Signal) {
+    if let Some(tx) = SENDER.get() {
+        let _ = tx.send(message);
+    }
+}
+
+fn heartbeat() {
+    if !EXITING.load(Ordering::Acquire) {
+        signal(Signal::Heartbeat);
+        crate::ui::post_delayed(1000, heartbeat);
+    }
+}
+
+pub(crate) fn power(name: &str) {
+    match name {
+        "suspend" => signal(Signal::Suspend),
+        "resume" => signal(Signal::Resume),
+        "shutdown" => signal(Signal::Shutdown),
+        _ => {}
+    }
+}
+
 pub(crate) fn mark(phase: &str, step: &str) {
     if let Some(tx) = SENDER.get() {
         let _ = tx.send(Signal::Step {

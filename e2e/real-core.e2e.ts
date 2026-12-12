@@ -80,7 +80,7 @@ test("system omp persists settings and sessions and serves every stats route", a
 	const app = await electron.launch({
 		...(executablePath ? { executablePath } : {}),
 		args: [
-			...(executablePath ? [] : [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js")]),
+			...(executablePath ? [] : [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html")]),
 			project,
 			`--user-data-dir=${desktop}`,
 		],
@@ -442,7 +442,7 @@ test("system omp's browser sign-in: loopback callback, default browser, cancel t
 	const app = await electron.launch({
 		...(executablePath ? { executablePath } : {}),
 		args: [
-			...(executablePath ? [] : [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js")]),
+			...(executablePath ? [] : [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html")]),
 			project,
 			`--user-data-dir=${desktop}`,
 		],

@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { beforeAll, describe, expect, it } from "vitest";
-import { bunBin } from "../../../main/test-bun";
+import { bunBin } from "../../../../scripts/test-bun";
 import type { SettingEntry } from "../../../shared/rpc-types";
 import { conditionParent, isSettingVisible } from "./settings-schema-utils";
 

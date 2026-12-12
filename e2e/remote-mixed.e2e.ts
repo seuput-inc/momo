@@ -47,7 +47,7 @@ async function launch(profile: string, name: string, port: number, old: boolean)
 	const app = await electron.launch(
 		old && OLD
 			? // The older release's main on this checkout's Electron (the same major across these releases).
-				{ ...options, args: [path.join(OLD, "out/main/index.js"), ...options.args.slice(1)] }
+				{ ...options, args: [path.join(OLD, "out/renderer/index.html"), ...options.args.slice(1)] }
 			: options,
 	);
 	const page = await app.firstWindow();

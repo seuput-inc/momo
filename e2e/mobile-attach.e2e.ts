@@ -21,7 +21,7 @@
  * WebDriver (`launchNative`, scripts/tauri-native-smoke.ts) for the three things the phone side needs of it (wait for
  * the preload, turn Mobile web on, read its phase); the phone's browser is Playwright's WebKit there as everywhere.
  * Needs MOMO_TAURI_TEST_BINARY (a test-automation host, `bun run build:tauri -- --test-automation`) and the pinned Node
- * (`bun run build:node`); the host's logs and a failed launch's page diagnosis land in the test's output folder.
+ * (`bun run build:tauri`); the host's logs and a failed launch's page diagnosis land in the test's output folder.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -199,7 +199,10 @@ type Engine = (typeof ENGINES)[number];
 /** Windows: Playwright attaches to the host's WebView2 page. */
 async function launchWebView2Desktop(profile: Profile): Promise<Desktop> {
 	const app = await electron.launch({
-		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
+		args: [
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
+			`--user-data-dir=${profile.desktop}`,
+		],
 		env: profile.env,
 	});
 	try {

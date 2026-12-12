@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type TestInfo, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron, type Page } from "playwright";
+import * as native from "./fixture/native-driver";
 import { isPackaged, requestPageQuit, shellPid } from "./fixture/shell-launch";
 import { desktopWindowState, exitApp, fixtureOmp, setWindowMaximized, windowsDrawsMica } from "./harness";
 import {
@@ -186,18 +187,7 @@ async function quitAndCheck(app: ElectronApplication, how: QuitPath, profile: st
 	if (how === "update") {
 		await fs.mkdir(path.dirname(setup), { recursive: true });
 		await fs.copyFile(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "where.exe"), setup);
-		await app.evaluate((electron, setup) => {
-			setImmediate(() => {
-				const host = (
-					electron as unknown as {
-						updateHost: {
-							restartWithSetup(options: { file: string; silent: boolean; retryFailed: boolean }): Promise<void>;
-						};
-					}
-				).updateHost;
-				void host.restartWithSetup({ file: setup, silent: true, retryFailed: false });
-			});
-		}, setup);
+		await native.ask(app, "restartWithSetup", { file: setup });
 	} else {
 		await requestPageQuit(await app.firstWindow());
 	}
@@ -324,7 +314,7 @@ async function withPackagedApp(
 		const launchedApp = await electron.launch({
 			...(executable ? { executablePath: executable } : {}),
 			args: [
-				...(executable ? [] : [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js")]),
+				...(executable ? [] : [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html")]),
 				`--user-data-dir=${userData}`,
 			],
 			env,

@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
+import * as native from "./fixture/native-driver";
 import { capture, captureTo, exitApp, launchApp, recordsOfType } from "./harness";
 
 // What a tab does while another one is in front (v0.8.0): its blocking dialogs and
@@ -43,14 +44,7 @@ test.beforeEach(async () => {
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
 	// Capture desktop notifications in main instead of showing them.
-	await app.evaluate(({ ipcMain }) => {
-		const sink = globalThis as typeof globalThis & { __notifications?: Notification[] };
-		sink.__notifications = [];
-		ipcMain.removeHandler("system:notify");
-		ipcMain.handle("system:notify", (_event, payload: Notification) => {
-			sink.__notifications?.push({ title: payload.title, body: payload.body });
-		});
-	});
+	await native.ask(app, "reset");
 });
 
 test.afterEach(async () => {
@@ -135,9 +129,7 @@ async function switchTo(tabId: string): Promise<void> {
 }
 
 function notifications(): Promise<Notification[]> {
-	return app.evaluate(
-		() => (globalThis as typeof globalThis & { __notifications?: Notification[] }).__notifications ?? [],
-	);
+	return native.notices(app);
 }
 
 async function startRun(text: string): Promise<void> {

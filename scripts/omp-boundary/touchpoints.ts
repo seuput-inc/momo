@@ -52,14 +52,14 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "internal",
 		summary:
 			"Finds the omp executable: the MOMO_OMP override, then the login-shell PATH, then Bun, Homebrew and npm install locations; only a package install is run.",
-		files: ["src/main/omp-runtime.ts"],
+		files: ["scripts/tooling/omp-runtime.ts"],
 		stock: [
 			"omp executable on PATH",
 			"~/.bun/bin/omp (BUN_INSTALL)",
 			"/opt/homebrew/bin/omp, /usr/local/bin/omp",
 			"omp.cmd / omp.exe on Windows PATH",
 		],
-		tests: ["src/main/omp-runtime.test.ts"],
+		tests: ["scripts/tooling/omp-runtime.test.ts"],
 	},
 	{
 		id: "L02",
@@ -67,22 +67,22 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "internal",
 		summary:
 			"Reads the installed omp version from the symlink target's package.json instead of running `omp --version`, which depends on the package layout (name, bin dist/cli.js).",
-		files: ["src/main/omp-runtime.ts"],
+		files: ["scripts/tooling/omp-runtime.ts"],
 		stock: [
 			"@oh-my-pi/pi-coding-agent",
 			"<package>/package.json name and version",
 			"bin -> <package>/dist/cli.js layout",
 		],
-		tests: ["src/main/omp-runtime.test.ts"],
+		tests: ["scripts/tooling/omp-runtime.test.ts"],
 	},
 	{
 		id: "L03",
 		area: "launch",
 		contract: "public",
 		summary: "Version detection through `omp --version` and the minimum supported omp.",
-		files: ["src/main/omp-runtime.ts", "src/shared/omp-minimum.json"],
+		files: ["scripts/tooling/omp-runtime.ts", "src/shared/omp-minimum.json"],
 		stock: ["omp --version", "semver string output"],
-		tests: ["src/main/omp-runtime.test.ts"],
+		tests: ["scripts/tooling/omp-runtime.test.ts"],
 		changes: [
 			"725ca8af omp 18.18.9 removed estimateSkillsTokens; the context inspector moved to systemPromptSources and MIN_OMP_VERSION rose",
 		],
@@ -94,12 +94,12 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary:
 			"Tells a compiled (standalone) omp from a package install by its binary format (Mach-O, ELF, Windows PE .bun section, Bun shims); bridge imports do not resolve inside a standalone bundle.",
 		files: [
-			"src/main/omp-runtime.ts",
+			"scripts/tooling/omp-runtime.ts",
 			"native/momo/crates/core/src/tools/setup.rs",
 			"native/momo/crates/core/src/setup/launcher.rs",
 		],
 		stock: ["Mach-O / ELF / PE .bun section", "Bun shim and .bunx launcher"],
-		tests: ["src/main/omp-runtime.test.ts", "native/momo/crates/core/src/tools/setup/tests.rs"],
+		tests: ["native/momo/crates/core/src/tools/setup/tests.rs"],
 	},
 	{
 		id: "L05",
@@ -108,14 +108,13 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary:
 			"Reads omp's Bun floor from the package's `engines.bun` (>=X.Y.Z) to pick or refuse the Bun that runs it.",
 		files: [
-			"src/main/omp-runtime.ts",
+			"scripts/tooling/omp-runtime.ts",
 			"native/momo/crates/core/src/tools/setup/detect.rs",
 			"resources/gui-bridge/wsl/launch.ts",
 			"resources/gui-bridge/wsl/probe-tools.sh",
 		],
 		stock: ["@oh-my-pi/pi-coding-agent", "package.json engines.bun (>=X.Y.Z)"],
 		tests: [
-			"src/main/omp-runtime.test.ts",
 			"native/momo/crates/core/src/tools/setup/tests.rs",
 			"scripts/wsl-guest-launch.test.ts",
 			"scripts/wsl-probe-tools.test.ts",
@@ -130,14 +129,15 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		files: [
 			"native/momo/crates/agentctl/src/sidecar/lane.rs",
 			"native/momo/crates/agentctl/src/sidecar/launch.rs",
-			"src/main/sidecar.ts",
 			"resources/gui-bridge/wsl/launch.ts",
 		],
 		stock: ["omp://rpc.md", "--mode rpc-ui", "-e", "--session", "--session-dir", "--config", "--model", "--thinking"],
 		tests: [
-			"src/main/session-launch-parity.test.ts",
-			"src/main/sidecar.test.ts",
 			"scripts/matt-stock.test.ts",
+			"scripts/tooling/formal/formal-stock.test.ts",
+			"scripts/tooling/interfaces/interfaces-stock.test.ts",
+			"scripts/tooling/ecc/ecc-stock.test.ts",
+			"scripts/tooling/ponytail/ponytail-stock.test.ts",
 			"scripts/wsl-guest-launch.test.ts",
 		],
 	},
@@ -148,7 +148,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary: "New tabs start without auto-resume through a `--config` YAML overlay with `autoResume: false`.",
 		files: ["native/momo/crates/agentctl/src/sidecar/launch.rs", "resources/gui-bridge/fresh-launch.yml"],
 		stock: ["--config YAML overlay", "autoResume setting"],
-		tests: ["src/main/session-launch-parity.test.ts", "src/main/bridge-fallback-choice-stock.test.ts"],
+		tests: [],
 	},
 	{
 		id: "L08",
@@ -156,9 +156,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "public",
 		summary:
 			"Environment omp reads at start: PI_NO_PTY, PI_CODING_AGENT_DIR, PATH, BUN_INSTALL, OTEL_SDK_DISABLED (and the Windows Bun transpiler-cache setting).",
-		files: ["src/main/omp-runtime.ts", "src/main/sidecar.ts", "native/momo/crates/base/src/fs/path.rs"],
+		files: ["scripts/tooling/omp-runtime.ts", "native/momo/crates/base/src/fs/path.rs"],
 		stock: ["PI_NO_PTY", "PI_CODING_AGENT_DIR", "PATH", "BUN_INSTALL", "OTEL_SDK_DISABLED", "omp://rpc.md"],
-		tests: ["src/main/omp-runtime.test.ts", "src/main/omp-launch.test.ts"],
+		tests: ["scripts/tooling/omp-launch.test.ts"],
 	},
 	{
 		id: "L09",
@@ -166,9 +166,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "internal",
 		summary:
 			"Parses the human-readable output of `omp update --check` (`Current version:`, `New version available:`, `Already up to date`).",
-		files: ["src/main/omp-runtime.ts", "src/main/local/misc.ts", "native/momo/crates/core/src/tools/setup.rs"],
+		files: ["scripts/tooling/omp-runtime.ts", "native/momo/crates/core/src/tools/setup.rs"],
 		stock: ["omp update --check", "Current version:", "New version available:", "Already up to date"],
-		tests: ["src/main/omp-runtime.test.ts", "src/main/local/misc.test.ts"],
+		tests: ["scripts/tooling/omp-runtime.test.ts"],
 	},
 	{
 		id: "L10",
@@ -192,7 +192,6 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-natives* pinned in <BUN_INSTALL>/install/global/package.json",
 		],
 		tests: [
-			"src/main/tools/omp-install.test.ts",
 			"native/momo/crates/core/src/tools/setup/tests.rs",
 			"native/momo/crates/core/src/setup/tests.rs",
 			"native/momo/crates/core/src/tools/omp/tests.rs",
@@ -204,13 +203,13 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "internal",
 		summary:
 			"Lists and clears agent-managed worktrees under ~/.omp/wt through `omp worktree list --json` and `omp worktree clear --json`; stock decides what counts as orphaned and does the removal.",
-		files: ["native/momo/crates/core/src/omp/worktrees.rs", "src/main/agent-worktrees.ts"],
+		files: ["native/momo/crates/core/src/omp/worktrees.rs"],
 		stock: [
 			"omp worktree list --json",
 			"omp worktree clear --json",
 			"worktree kinds pr-checkout, task-isolation, empty, stray",
 		],
-		tests: ["src/main/agent-worktrees.test.ts"],
+		tests: ["scripts/tooling/omp-runtime.test.ts"],
 	},
 	{
 		id: "L12",
@@ -218,17 +217,13 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "internal",
 		summary:
 			"On Windows a worktree removal outlasts what stock leaves holding the folder as its working folder (omp 18's project broker for 3 s; omp 19's per-user daemon, started by the first session's omp, for as long as any omp is connected): an empty folder git already dropped is written down and removed by disk care later.",
-		files: [
-			"native/momo/crates/base/src/git/worktree.rs",
-			"native/momo/crates/base/src/git/left_behind.rs",
-			"src/main/worktree-orphans.ts",
-		],
+		files: ["native/momo/crates/base/src/git/worktree.rs", "native/momo/crates/base/src/git/left_behind.rs"],
 		stock: [
 			"__omp_worker_daemon (daemon/client.ts spawnDaemon, no cwd)",
 			"__omp_worker_daemon_broker (omp 18 launch/broker.ts)",
 			"omp ps --json",
 		],
-		tests: ["src/main/omp-daemon-folder-stock.test.ts"],
+		tests: [],
 	},
 	{
 		id: "L13",
@@ -236,7 +231,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "public",
 		summary:
 			"Momo is the one owner of omp updates: it reads stock's `update.auto` with `omp config get update.auto --json`, turns it off with `omp config set update.auto false --json` while it keeps omp current, and sets it back to true when the person turns that off (an `overriddenBy` in set's reply counts as not written).",
-		files: ["src/main/index.ts", "native/momo/crates/core/src/tools/omp/takeover.rs"],
+		files: ["native/momo/crates/core/src/tools/omp/takeover.rs"],
 		stock: [
 			"omp config get <key> --json",
 			"omp config set <key> <value> --json",
@@ -244,7 +239,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"omp://settings.md",
 		],
 		tests: [
-			"src/main/omp-config-stock.test.ts",
+			"scripts/tooling/omp-config-stock.test.ts",
 			"e2e/omp-auto-update.e2e.ts",
 			"native/momo/crates/core/src/tools/omp/tests.rs",
 		],
@@ -274,9 +269,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "public",
 		summary:
 			"Command routing: a command without a local handler goes to stock unchanged, with request id and response correlation. The GUI command union is not the stock command set.",
-		files: ["src/main/rpc-client.ts", "src/main/local/index.ts"],
+		files: ["native/momo/crates/core/src/ipc/mod.rs"],
 		stock: ["omp://rpc.md", "request id / response correlation"],
-		tests: ["src/main/local/index.test.ts"],
+		tests: [],
 	},
 	{
 		id: "Q03",
@@ -289,8 +284,6 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"native/momo/crates/agent/src/agent/omp_adapter.rs",
 			"native/momo/crates/agentctl/src/sidecar/chips.rs",
 			"native/momo/crates/agentctl/src/sidecar/queue_commands.rs",
-			"src/main/local/slash.ts",
-			"src/main/local/misc.ts",
 		],
 		stock: [
 			"omp://rpc.md#prompt",
@@ -303,7 +296,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"remove_queued_message",
 			"promote_queued_message",
 		],
-		tests: ["src/main/local/queue.test.ts", "native/momo/crates/agent/src/agent/omp_adapter.rs"],
+		tests: ["native/momo/crates/agent/src/agent/omp_adapter.rs"],
 	},
 	{
 		id: "Q04",
@@ -311,7 +304,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "public",
 		summary:
 			"State, model and thinking commands: get_state, get_available_commands/models, set_model, cycle_model, set_thinking_level, cycle_thinking_level, fast/slow, queue modes. Backward cycling, ultrafast and chosenModel are bridge additions, not stock fields.",
-		files: ["src/shared/rpc-types.ts", "src/main/local/composer.ts"],
+		files: ["src/shared/rpc-types.ts"],
 		stock: [
 			"omp://rpc.md#get_state",
 			"get_state",
@@ -323,7 +316,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"get_available_thinking_levels",
 			"cycle_thinking_level",
 		],
-		tests: ["src/main/local/composer.test.ts"],
+		tests: [],
 	},
 	{
 		id: "Q05",
@@ -333,8 +326,6 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Session and maintenance commands: new_session, switch_session (with the model pair), branch, fork, get_branch_messages, set_session_name, get_session_stats, compact, handoff, export_html, retry, bash.",
 		files: [
 			"src/shared/rpc-types.ts",
-			"src/main/local/sessions.ts",
-			"src/main/local/session-extras.ts",
 			"native/momo/crates/agentctl/src/sidecar/lane.rs",
 			"native/momo/crates/core/src/omp/rename.rs",
 		],
@@ -351,7 +342,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"handoff",
 			"export_html",
 		],
-		tests: ["src/main/local/sessions.test.ts", "src/main/local/session-files.test.ts"],
+		tests: [],
 	},
 	{
 		id: "Q06",
@@ -359,9 +350,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "public",
 		summary:
 			"Goal commands: goal get/create/resume/pause/drop; the default `goal.continuationModes` is completed by the bridge.",
-		files: ["src/main/local/modes.ts"],
+		files: ["resources/gui-bridge/thinking-default-core.ts"],
 		stock: ["omp://rpc.md#goal", "goal"],
-		tests: ["src/main/local/modes.test.ts", "src/main/bridge-saved-plan-stock.test.ts"],
+		tests: [],
 	},
 	{
 		id: "Q07",
@@ -369,7 +360,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "public",
 		summary:
 			"Subagent commands and frames: set_subagent_subscription, get_subagents, get_subagent_messages, cancel_subagent, steer_subagent, and the lifecycle/progress/event frames.",
-		files: ["src/main/local/extensions.ts", "src/shared/rpc-types.ts"],
+		files: ["src/shared/rpc-types.ts"],
 		stock: [
 			"omp://rpc.md#get_subagents",
 			"set_subagent_subscription",
@@ -378,7 +369,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"cancel_subagent",
 			"steer_subagent",
 		],
-		tests: ["src/main/local/subagent-journal-tail.test.ts"],
+		tests: [],
 	},
 	{
 		id: "Q08",
@@ -398,7 +389,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"host_tool_update",
 			"host_tool_result",
 		],
-		tests: ["src/main/tool-approval-stock.test.ts"],
+		tests: ["scripts/tooling/tool-approval-stock.test.ts"],
 	},
 	{
 		id: "Q09",
@@ -406,11 +397,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "public",
 		summary:
 			"Login, logout, side question and live voice commands: login, logout, get_logout_accounts, btw, btw_cancel, get_btw_history, live_start/stop/mute and their frames.",
-		files: [
-			"src/renderer/components/settings/accounts/AddAccountModalOmp.tsx",
-			"src/main/local/settings.ts",
-			"src/shared/rpc-types.ts",
-		],
+		files: ["src/renderer/components/settings/accounts/AddAccountModalOmp.tsx", "src/shared/rpc-types.ts"],
 		stock: [
 			"omp://rpc.md#login",
 			"login",
@@ -424,7 +411,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"live_stop",
 			"live_mute",
 		],
-		tests: ["src/main/local/settings.test.ts", "src/renderer/components/settings/accounts/AddAccountModal.test.tsx"],
+		tests: ["src/renderer/components/settings/accounts/AddAccountModal.test.tsx"],
 	},
 	{
 		id: "Q10",
@@ -435,7 +422,6 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		files: [
 			"native/momo/crates/agentctl/src/sidecar/lane.rs",
 			"src/renderer/hooks/use-rpc-events.ts",
-			"src/main/remote/link-events.ts",
 			"src/shared/rpc-types.ts",
 		],
 		stock: [
@@ -452,7 +438,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"session_info_update",
 			"config_update",
 		],
-		tests: ["src/main/remote/link-events-stock.test.ts"],
+		tests: [],
 	},
 	{
 		id: "B01",
@@ -462,7 +448,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Reaches the live main session through the root package: `pi.pi.AgentRegistry.global().get(MAIN_AGENT_ID).session` and `VERSION`; the access chain is internal even though the package root is documented.",
 		files: ["resources/gui-bridge/types.ts", "resources/gui-bridge/index.ts", "resources/gui-bridge/capabilities.ts"],
 		stock: ["@oh-my-pi/pi-coding-agent", "AgentRegistry.global().get(MAIN_AGENT_ID).session", "VERSION"],
-		tests: ["src/main/bridge-capabilities.test.ts"],
+		tests: ["scripts/tooling/bridge-capabilities.test.ts"],
 	},
 	{
 		id: "B02",
@@ -470,12 +456,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "internal",
 		summary:
 			"Compatibility probe and import rewriting: reads each LOADERS function's source for `omp-legacy-pi-bundled:` targets, and COPY_SAFE, HEAVY_COPIES and PRESENCE_ONLY decide which separate module copies are acceptable. Every in-omp stock import goes through a one-line `export * from` adapter under resources/gui-bridge/omp/, which omp rewrites like a direct import. `guard` refuses only the methods of the one action whose listed internals are missing; CORE_FEATURES alone start main's omp repair.",
-		files: [
-			"resources/gui-bridge/health.ts",
-			"resources/gui-bridge/capabilities.ts",
-			"src/main/bridge-health.ts",
-			"scripts/lint-omp-imports.mjs",
-		],
+		files: ["resources/gui-bridge/health.ts", "resources/gui-bridge/capabilities.ts", "scripts/lint-omp-imports.mjs"],
 		stock: [
 			"omp-legacy-pi-bundled:",
 			"LOADERS literal specifiers",
@@ -485,13 +466,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"legacy-pi-compat rewrite of export * from in extension files",
 		],
 		tests: [
-			"src/main/bridge-capabilities.test.ts",
-			"src/main/bridge-health.test.ts",
-			"src/main/bridge-capability-granular-stock.test.ts",
-			"src/main/bridge-guard.test.mjs",
-			"src/main/bridge-session-extras-guard.test.mjs",
-			"src/main/bridge-stock-settings-stock.test.ts",
 			"scripts/lint-omp-imports.test.mjs",
+			"scripts/tooling/bridge-capabilities.test.ts",
+			"scripts/tooling/bridge-capability-granular-stock.test.ts",
 		],
 	},
 	{
@@ -510,11 +487,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"registerTool",
 			"sendCustomMessage",
 		],
-		tests: [
-			"src/main/bridge-agent-mail-stock.test.ts",
-			"src/main/bridge-agent-send-stock.test.ts",
-			"src/main/bridge-first-use-stock.test.ts",
-		],
+		tests: ["scripts/tooling/bridge-agent-send-stock.test.ts", "scripts/tooling/bridge-first-use-stock.test.ts"],
 	},
 	{
 		id: "B04",
@@ -523,7 +496,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary: "Inserts prompt sections through the `before_agent_start` hook's `systemPrompt` override.",
 		files: ["resources/gui-bridge/prompt-sections.ts"],
 		stock: ["omp://extensions.md#before_agent_start", "before_agent_start systemPrompt"],
-		tests: ["src/main/bridge-first-use-stock.test.ts"],
+		tests: ["scripts/tooling/bridge-first-use-stock.test.ts"],
 	},
 	{
 		id: "B05",
@@ -539,9 +512,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"extensionRunner.createContext",
 		],
 		tests: [
-			"src/main/bridge-restore-request-stock.test.ts",
-			"src/main/bridge-restore-card-stock.test.ts",
-			"src/main/bridge-restore-subagents-stock.test.ts",
+			"scripts/tooling/bridge-restore-request-stock.test.ts",
+			"scripts/tooling/bridge-restore-card-stock.test.ts",
+			"scripts/tooling/bridge-restore-subagents-stock.test.ts",
 		],
 	},
 	{
@@ -575,10 +548,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"pi-agent-core agentPauseGate",
 		],
 		tests: [
-			"src/main/bridge-restore-subagents-stock.test.ts",
-			"src/main/bridge-jobs-tree-stock.test.ts",
-			"src/main/bridge-job-widgets-stock.test.ts",
-			"src/main/local/copy-targets.test.ts",
+			"scripts/tooling/copy-targets.test.ts",
+			"scripts/tooling/bridge-restore-subagents-stock.test.ts",
+			"scripts/tooling/bridge-job-widgets-stock.test.ts",
 		],
 		changes: [
 			"45b2d9fd omp 18.18.2 journaled an aborted tool result after session_exit; restore now reads the journal in either order",
@@ -597,7 +569,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/health.ts",
 		],
 		stock: ["@oh-my-pi/pi-coding-agent/export/share", "@oh-my-pi/pi-coding-agent/commands/settings"],
-		tests: ["src/main/bridge-capabilities.test.ts"],
+		tests: ["scripts/tooling/bridge-capabilities.test.ts"],
 	},
 	{
 		id: "B09",
@@ -616,7 +588,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"goals/guided-goal-interview.md",
 			"goal.enabled",
 		],
-		tests: ["src/main/bridge-goal-continuation-stock.test.ts"],
+		tests: [],
 	},
 	{
 		id: "B10",
@@ -639,7 +611,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-agent-core",
 			"system/omfg-user.md",
 		],
-		tests: ["src/main/bridge-capabilities.test.ts"],
+		tests: ["scripts/tooling/bridge-capabilities.test.ts"],
 	},
 	{
 		id: "B11",
@@ -660,10 +632,10 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		],
 		stock: ["omp://extensions.md#before_agent_start"],
 		tests: [
-			"src/main/bridge-first-use-stock.test.ts",
-			"src/main/ecc/ecc-stock.test.ts",
-			"src/main/formal/formal-stock.test.ts",
-			"src/main/interfaces/interfaces-stock.test.ts",
+			"scripts/tooling/bridge-first-use-stock.test.ts",
+			"scripts/tooling/ecc/ecc-stock.test.ts",
+			"scripts/tooling/formal/formal-stock.test.ts",
+			"scripts/tooling/interfaces/interfaces-stock.test.ts",
 		],
 	},
 	{
@@ -685,7 +657,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"tui.renderMermaid",
 			"tui.renderSvg",
 		],
-		tests: ["src/main/bridge-visuals.test.ts"],
+		tests: ["scripts/tooling/bridge-visuals.test.ts"],
 		changes: [
 			"4d86fe3d omp 18.21.0 added renderEmbeds to the Visuals opening conditional; the exact template lookup threw and the Mermaid/SVG guidance vanished",
 		],
@@ -712,7 +684,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"In-memory monkey patch: adds and removes hooks in the private `ExtensionAPI.extension.handlers` table so the context filter is off the request path while idle; the public `context` hook itself is separate.",
 		files: ["resources/gui-bridge/context-hook.ts", "resources/gui-bridge/capabilities.ts"],
 		stock: ["ExtensionAPI.extension.handlers", "context hook"],
-		tests: ["src/main/bridge-context-hook-stock.test.ts"],
+		tests: [],
 	},
 	{
 		id: "B15",
@@ -736,12 +708,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/config/registry",
 			"AgentSession.agent.streamFn, ModelRegistry.getApiKey, SessionManager.appendModelChange and appendCustomEntry",
 		],
-		tests: [
-			"src/main/bridge-account-rotation-stock.test.ts",
-			"src/main/bridge-usage-live-stock.test.ts",
-			"src/main/bridge-claude-api-route-stock.test.ts",
-			"src/main/bridge-claude-auto-thinking-stock.test.ts",
-		],
+		tests: [],
 	},
 	{
 		id: "B16",
@@ -754,8 +721,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/credit-spend-run.ts",
 			"resources/gui-bridge/capabilities.ts",
 			"resources/gui-bridge/health.ts",
-			"src/main/omp-launch.ts",
-			"src/main/ai-memory/core-asks.ts",
+			"native/momo/crates/core/src/pool/desktop_launch.rs",
 			"native/momo/crates/services/src/aimemory/service/native.rs",
 		],
 		stock: [
@@ -769,7 +735,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"omp --mode rpc -e <extension>",
 			"omp commit --dry-run",
 		],
-		tests: ["src/main/bridge-credit-spend-stock.test.ts", "src/main/omp-launch.test.ts"],
+		tests: ["native/momo/crates/agentctl/src/sidecar/launch.rs"],
 	},
 	{
 		id: "B17",
@@ -783,7 +749,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/health.ts",
 		],
 		stock: ["@oh-my-pi/pi-coding-agent/config/registry", "zod via @oh-my-pi/pi-coding-agent root"],
-		tests: ["src/main/bridge-autopilot-stock.test.ts"],
+		tests: ["scripts/tooling/bridge-autopilot-stock.test.ts"],
 		changes: [
 			"b24a69e1 omp 18.21.0 probes thinking on a fake model that does not declare reasoning; the fixture sets reasoning:false (fixture only)",
 			"46242a08 same 18.21.0 fake-model fixture fix (fixture only)",
@@ -805,7 +771,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"ComputerSupervisor.prototype.run",
 			"ComputerSupervisor.prototype.revokeControl",
 		],
-		tests: ["src/main/bridge-capabilities.test.ts"],
+		tests: ["scripts/tooling/bridge-capabilities.test.ts"],
 	},
 	{
 		id: "B19",
@@ -829,7 +795,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"providers.autoThinkingMaxEffort",
 			"launch.persist",
 		],
-		tests: ["src/main/bridge-omp-defaults-stock.test.ts", "src/main/bridge-goal-continuation-stock.test.ts"],
+		tests: [],
 		changes: [
 			"725ca8af omp 18.18.9 turns launch.persist on in a non-interactive host, so the service outlived the app; the stock runtime override is now recognised and held off",
 		],
@@ -852,7 +818,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"task.maxConcurrency",
 			"task.maxRecursionDepth",
 		],
-		tests: ["src/main/bridge-capabilities.test.ts"],
+		tests: ["scripts/tooling/bridge-capabilities.test.ts"],
 	},
 	{
 		id: "B21",
@@ -875,7 +841,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"browser.relay",
 			"browser.relayUrl",
 		],
-		tests: ["src/main/bridge-browser-relay.test.ts", "src/main/bridge-default-browser-relay-stock.test.ts"],
+		tests: [],
 	},
 	{
 		id: "B22",
@@ -896,7 +862,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"MCPManager.waitForStartup",
 			"prompts/system/computer-use.md",
 		],
-		tests: ["src/main/bridge-computer-use-mcp-stock.test.ts", "src/main/bridge-computer-use-stock.test.ts"],
+		tests: ["scripts/tooling/bridge-computer-use-stock.test.ts"],
 	},
 	{
 		id: "B23",
@@ -910,7 +876,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/health.ts",
 		],
 		stock: ["@oh-my-pi/pi-coding-agent/config/registry", "async.enabled", "async.widgets"],
-		tests: ["src/main/bridge-capabilities.test.ts"],
+		tests: ["scripts/tooling/bridge-capabilities.test.ts"],
 	},
 	{
 		id: "B24",
@@ -943,7 +909,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/mcp/settings",
 			"@oh-my-pi/pi-utils",
 		],
-		tests: ["src/main/bridge-mcp-stock.test.ts", "e2e/agent-studio-stock.e2e.ts"],
+		tests: ["e2e/agent-studio-stock.e2e.ts"],
 	},
 	{
 		id: "B25",
@@ -969,7 +935,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/extensibility/plugins/marketplace",
 			"@oh-my-pi/pi-utils",
 		],
-		tests: ["e2e/agent-studio-stock.e2e.ts", "src/main/ponytail/ponytail-stock.test.ts"],
+		tests: ["e2e/agent-studio-stock.e2e.ts", "scripts/tooling/ponytail/ponytail-stock.test.ts"],
 	},
 	{
 		id: "B26",
@@ -1001,10 +967,10 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/skillshare/manifest",
 		],
 		tests: [
-			"src/main/agents-md.test.ts",
-			"src/main/bridge-context-files.test.ts",
-			"src/main/bridge-prompt-template-args.test.ts",
 			"e2e/agent-studio-stock.e2e.ts",
+			"scripts/tooling/agents-md.test.ts",
+			"scripts/tooling/bridge-context-files.test.ts",
+			"scripts/tooling/bridge-prompt-template-args.test.ts",
 		],
 	},
 	{
@@ -1032,7 +998,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/task/discovery",
 			"@oh-my-pi/pi-coding-agent/tools/builtin-names",
 		],
-		tests: ["src/main/bridge-rebind.test.ts", "e2e/agent-studio-stock.e2e.ts"],
+		tests: ["e2e/agent-studio-stock.e2e.ts", "scripts/tooling/bridge-rebind.test.ts"],
 	},
 	{
 		id: "B28",
@@ -1046,7 +1012,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/health.ts",
 		],
 		stock: ["@oh-my-pi/pi-coding-agent", "getResolvedThemeColors"],
-		tests: ["src/main/bridge-capabilities.test.ts"],
+		tests: ["scripts/tooling/bridge-capabilities.test.ts"],
 	},
 	{
 		id: "B29",
@@ -1058,8 +1024,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/settings.ts",
 			"resources/gui-bridge/codex-picker.ts",
 			"resources/gui-bridge/codex-picker-contracts.ts",
-			"src/main/local/settings.ts",
-			"src/main/test-codex-picker.ts",
+			"scripts/tooling/test-codex-picker.ts",
 			"resources/gui-bridge/capabilities.ts",
 			"resources/gui-bridge/health.ts",
 		],
@@ -1076,11 +1041,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Model.accountAccess / AuthStorage.oauth.accounts / refreshDiscoverableProviders",
 			"AuthStorage.sessions.pin",
 		],
-		tests: [
-			"src/main/bridge-stock-settings-stock.test.ts",
-			"src/main/bridge-catalog-stock.test.ts",
-			"src/renderer/components/dialogs/ModelPicker.test.tsx",
-		],
+		tests: ["src/renderer/components/dialogs/ModelPicker.test.tsx"],
 	},
 	{
 		id: "B30",
@@ -1105,12 +1066,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"modelPresets",
 			"retry.fallbackChains",
 		],
-		tests: [
-			"src/main/bridge-model-roles-stock.test.ts",
-			"src/main/bridge-momo-roles-stock.test.ts",
-			"src/main/model-setup-review-stock.test.ts",
-			"src/renderer/components/settings/model-setup/model-setup-logic.test.ts",
-		],
+		tests: ["src/renderer/components/settings/model-setup/model-setup-logic.test.ts"],
 	},
 	{
 		id: "B31",
@@ -1136,13 +1092,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/slash-commands/helpers/active-oauth-account",
 			"AgentSession.settings.getAgentDir, ModelRegistry.getApiKey and refresh",
 		],
-		tests: [
-			"src/main/bridge-accounts-stock.test.ts",
-			"src/main/bridge-provider-logout-stock.test.ts",
-			"src/main/bridge-mcp-credentials-stock.test.ts",
-			"src/main/bridge-usage-live-stock.test.ts",
-			"src/main/models-config.test.ts",
-		],
+		tests: [],
 		changes: ["acfc2aab omp 18.18.2 changed logoutCredential's arguments; the provider disconnect threw a TypeError"],
 	},
 	{
@@ -1170,11 +1120,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"getAgentDir",
 			"AgentSession.getAvailableModels, SessionManager.ensureOnDisk and flush (WSL admission)",
 		],
-		tests: [
-			"src/main/model-setup-metering.test.ts",
-			"src/main/model-setup-review-stock.test.ts",
-			"scripts/wsl-admission.test.ts",
-		],
+		tests: ["scripts/wsl-admission.test.ts"],
 	},
 	{
 		id: "B33",
@@ -1201,7 +1147,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"stt.language",
 			"speech.voice",
 		],
-		tests: ["src/main/bridge-stt-language-stock.test.ts"],
+		tests: [],
 		changes: [
 			"8dff883f omp 18.21.0 moved voices to Phonon (new voices and speed options); translations and options followed",
 		],
@@ -1225,7 +1171,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-utils",
 			"security.enabled",
 		],
-		tests: ["src/main/bridge-security-stock.test.ts"],
+		tests: [],
 	},
 	{
 		id: "B35",
@@ -1242,7 +1188,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/ssh/utils",
 			"@oh-my-pi/pi-utils",
 		],
-		tests: ["src/main/bridge-ssh-diagnostics.test.ts"],
+		tests: ["scripts/tooling/bridge-ssh-diagnostics.test.ts"],
 	},
 	{
 		id: "B36",
@@ -1255,7 +1201,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/health.ts",
 		],
 		stock: ["@oh-my-pi/pi-coding-agent/tools/debug", "DebugTool.execute"],
-		tests: ["src/main/bridge-capabilities.test.ts"],
+		tests: ["scripts/tooling/bridge-capabilities.test.ts"],
 	},
 	{
 		id: "B37",
@@ -1288,13 +1234,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/session/session-loader",
 			"omp://session.md",
 		],
-		tests: [
-			"src/main/bridge-sessions.test.ts",
-			"src/main/bridge-session-pins.test.ts",
-			"src/main/bridge-attach-entry-ids.test.ts",
-			"src/main/bridge-image-refs-stock.test.ts",
-			"src/main/bridge-session-fork-stock.test.ts",
-		],
+		tests: [],
 	},
 	{
 		id: "B38",
@@ -1313,7 +1253,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/session/session-manager",
 			"@oh-my-pi/pi-utils",
 		],
-		tests: ["src/main/bridge-capabilities.test.ts"],
+		tests: ["scripts/tooling/bridge-capabilities.test.ts"],
 	},
 	{
 		id: "B39",
@@ -1337,7 +1277,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/mcp/manager",
 			"MCPManager.instance()",
 		],
-		tests: ["src/main/bridge-capabilities.test.ts"],
+		tests: ["scripts/tooling/bridge-capabilities.test.ts"],
 	},
 	{
 		id: "B40",
@@ -1355,7 +1295,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"HistoryStorage",
 			"shouldSkipHistory",
 		],
-		tests: ["src/main/bridge-input-history.test.ts"],
+		tests: ["src/renderer/lib/slash-command.test.ts"],
 	},
 	{
 		id: "B41",
@@ -1376,7 +1316,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/modes/controllers/input-controller",
 			"completeSimple",
 		],
-		tests: ["src/main/bridge-next-prompt-stock.test.ts", "src/main/bridge-next-prompt-real.test.ts"],
+		tests: [],
 	},
 	{
 		id: "B42",
@@ -1401,7 +1341,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-utils",
 			"system/title-system.md",
 		],
-		tests: ["src/main/bridge-auto-title-stock.test.ts", "src/main/session-store-enrichment.test.ts"],
+		tests: [],
 	},
 	{
 		id: "B43",
@@ -1424,7 +1364,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/judgment/standalone",
 			"nativeJudgmentImageBounds",
 		],
-		tests: ["src/main/bridge-judge-assist-stock.test.ts", "src/main/bridge-memory-judge-stock.test.ts"],
+		tests: [],
 	},
 	{
 		id: "B44",
@@ -1445,7 +1385,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/modes/view-model/overlays/model-browser",
 			"@oh-my-pi/pi-coding-agent/utils/render-utils",
 		],
-		tests: ["src/main/bridge-compaction-points-stock.test.ts", "src/main/bridge-idle-maintenance-stock.test.ts"],
+		tests: [],
 	},
 	{
 		id: "B45",
@@ -1462,7 +1402,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/capabilities.ts",
 		],
 		stock: ["AgentRegistry", "agent.state"],
-		tests: ["src/main/bridge-turn-origin-stock.test.ts", "src/main/bridge-turn-clock-stock.test.ts"],
+		tests: ["scripts/tooling/bridge-turn-origin-stock.test.ts", "scripts/tooling/bridge-turn-clock-stock.test.ts"],
 	},
 	{
 		id: "B46",
@@ -1483,7 +1423,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/config/model-resolver",
 			"model_change",
 		],
-		tests: ["src/main/bridge-fallback-choice-stock.test.ts"],
+		tests: [],
 		changes: [
 			"66bf3a1e a temporary retry fallback model was taken for the person's choice on the chip, in setup and on relaunch",
 		],
@@ -1506,7 +1446,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/tools/gh-pr-checkout",
 			"@oh-my-pi/pi-utils",
 		],
-		tests: ["src/main/local/git/stock-bridge.test.ts", "src/main/local/git/pr-create-stock.test.ts"],
+		tests: [],
 	},
 	{
 		id: "B48",
@@ -1527,7 +1467,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"codexResets.autoRedeem",
 			"claudeResets.autoRedeem",
 		],
-		tests: ["src/main/bridge-reset-redeem-stock.test.ts", "src/main/bridge-accounts-stock.test.ts"],
+		tests: [],
 	},
 	{
 		id: "B49",
@@ -1546,7 +1486,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/utils/render-utils",
 			"extensionRunner UI formDialog",
 		],
-		tests: ["src/main/bridge-ask-form-stock.test.ts"],
+		tests: [],
 	},
 	{
 		id: "B50",
@@ -1571,10 +1511,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"getActiveToolNames",
 		],
 		tests: [
-			"src/main/bridge-todo-reminder-stock.test.ts",
-			"src/main/bridge-todo-wait-stock.test.ts",
-			"src/main/bridge-todo-stale-stock.test.ts",
-			"src/main/bridge-todo-drift-stock.test.ts",
+			"scripts/tooling/bridge-todo-reminder-stock.test.ts",
+			"scripts/tooling/bridge-todo-wait-stock.test.ts",
+			"scripts/tooling/bridge-todo-stale-stock.test.ts",
 		],
 		changes: [
 			"41312bc8 omp 18.18.4 allows a todo append without a phase, so the refused-call fixture changed (fixture only)",
@@ -1592,7 +1531,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/capabilities.ts",
 		],
 		stock: ["omp://extensions.md#tool_call", "omp://extensions.md#tool_result"],
-		tests: ["src/main/bridge-waste-guards-stock.test.ts", "src/main/bridge-todo-compact-stock.test.ts"],
+		tests: ["scripts/tooling/bridge-waste-guards-stock.test.ts", "scripts/tooling/bridge-todo-compact-stock.test.ts"],
 	},
 	{
 		id: "B52",
@@ -1624,11 +1563,11 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Shell.prototype.run",
 		],
 		tests: [
-			"src/main/bridge-exit-drain-stock.test.ts",
-			"src/main/bridge-turn-stages-stock.test.ts",
-			"src/main/bridge-agent-mail-restart-stock.test.ts",
-			"src/main/bridge-restore-request-stock.test.ts",
-			"src/main/bridge-restore-card-stock.test.ts",
+			"scripts/tooling/bridge-exit-drain-stock.test.ts",
+			"scripts/tooling/bridge-turn-stages-stock.test.ts",
+			"scripts/tooling/bridge-agent-mail-restart-stock.test.ts",
+			"scripts/tooling/bridge-restore-request-stock.test.ts",
+			"scripts/tooling/bridge-restore-card-stock.test.ts",
 		],
 	},
 	{
@@ -1649,7 +1588,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"systemPromptSources",
 			"claimPromptSources",
 		],
-		tests: ["src/main/bridge-capabilities.test.ts"],
+		tests: ["scripts/tooling/bridge-capabilities.test.ts"],
 		changes: [
 			"725ca8af omp 18.18.9 deleted estimateSkillsTokens; the inspector moved to systemPromptSources and claimPromptSources",
 		],
@@ -1662,18 +1601,13 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Session dump: `/dump all` and `/dump anon` archives built from stock's session data, with secret redaction and wire limits.",
 		files: [
 			"resources/gui-bridge/session-dump.ts",
-			"src/main/local/session-dump.ts",
 			"native/momo/crates/core/src/diagnostic_bundle/export.rs",
 			"resources/gui-bridge/capabilities.ts",
 			"resources/gui-bridge/health.ts",
 			"resources/gui-bridge/omp/pi-utils/ar.ts",
 		],
 		stock: ["/dump all", "/dump anon", "@oh-my-pi/pi-utils/ar"],
-		tests: [
-			"src/main/bridge-dump-stock.test.ts",
-			"src/main/local/session-dump.test.ts",
-			"src/main/diagnostic-bundle.test.ts",
-		],
+		tests: [],
 	},
 	{
 		id: "B55",
@@ -1687,7 +1621,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/capabilities.ts",
 		],
 		stock: ["advisor.enabled", "advisor stats journal"],
-		tests: ["src/main/bridge-advisor-stats-stock.test.ts"],
+		tests: [],
 	},
 	{
 		id: "B56",
@@ -1705,7 +1639,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/internal-urls/url-scheme",
 			"@oh-my-pi/pi-coding-agent/tools/details/read",
 		],
-		tests: ["src/main/bridge-stream-metadata.test.ts"],
+		tests: [],
 	},
 	{
 		id: "B57",
@@ -1719,7 +1653,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/capabilities.ts",
 		],
 		stock: ["xd:// mount-notice template"],
-		tests: ["src/main/bridge-xdev-notice.test.ts"],
+		tests: ["scripts/tooling/bridge-xdev-notice.test.ts"],
 	},
 	{
 		id: "B58",
@@ -1733,7 +1667,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/capabilities.ts",
 		],
 		stock: ["omp://extensions.md#tool_call", "generate_image `model` argument"],
-		tests: ["src/main/bridge-image-subscription-stock.test.ts"],
+		tests: ["scripts/tooling/bridge-image-subscription-stock.test.ts"],
 	},
 	{
 		id: "B59",
@@ -1752,7 +1686,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"recap.enabled",
 			"recap.idleSeconds",
 		],
-		tests: ["src/main/bridge-idle-maintenance-stock.test.ts", "src/main/bridge-input-history.test.ts"],
+		tests: ["src/renderer/lib/slash-command.test.ts"],
 	},
 	{
 		id: "B60",
@@ -1762,7 +1696,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"On Windows the first bash of a project folder waits while stock's WaitTool (package index, over Settings.instance and a session owning nothing) connects the process's service broker client, so the first wait never connects while a shell job runs (a job running during that connection never runs another step).",
 		files: ["resources/gui-bridge/waste-guards.ts", "resources/gui-bridge/capabilities.ts"],
 		stock: ["WaitTool.execute", "launch/services.ts listServicesTolerant", "launch/client.ts daemonClientForProject"],
-		tests: ["src/main/bridge-waste-guards-stock.test.ts"],
+		tests: ["scripts/tooling/bridge-waste-guards-stock.test.ts"],
 	},
 	{
 		id: "B61",
@@ -1772,7 +1706,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"In-memory monkey patch: wraps an opted-in session's own `sessionManager.recordRecap` so a mojibake recap reply never reaches history.db, because stock journals the recap before `onRecap` and offers no hook between.",
 		files: ["resources/gui-bridge/idle-maintenance.ts", "resources/gui-bridge/capabilities.ts"],
 		stock: ["SessionManager.recordRecap", "session/idle-maintenance.ts #runRecap"],
-		tests: ["src/main/bridge-idle-maintenance-stock.test.ts"],
+		tests: [],
 	},
 	{
 		id: "B62",
@@ -1783,11 +1717,10 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		files: [
 			"resources/gui-bridge/agent-control.ts",
 			"resources/gui-bridge/capabilities.ts",
-			"src/main/local/agent-control.ts",
 			"native/momo/crates/agentctl/src/agentctl/service/messages.rs",
 		],
 		stock: ["AgentSession.prompt", "PromptOptions.streamingBehavior aside", "PromptOptions.onPromptAdmitted"],
-		tests: ["src/main/bridge-agent-send-stock.test.ts", "src/main/agent-control/service.test.ts"],
+		tests: ["scripts/tooling/bridge-agent-send-stock.test.ts"],
 	},
 	{
 		id: "B63",
@@ -1802,7 +1735,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"agent-loop.ts executeToolCalls checkAsideInterrupts",
 			"async/auto-background.ts raceJobSettlement",
 		],
-		tests: ["src/main/bridge-steer-now-stock.test.ts", "src/main/bridge-agent-mail.test.ts"],
+		tests: ["scripts/tooling/bridge-steer-now-stock.test.ts", "scripts/tooling/bridge-agent-mail.test.ts"],
 	},
 	{
 		id: "B64",
@@ -1829,7 +1762,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"BashTool session.asyncJobManager.register",
 			"tools/bash.ts #sessionSeed",
 		],
-		tests: ["src/main/bridge-restore-request-stock.test.ts", "src/main/bridge-restart.test.ts"],
+		tests: ["scripts/tooling/bridge-restore-request-stock.test.ts", "scripts/tooling/bridge-restart.test.ts"],
 	},
 	{
 		id: "B65",
@@ -1842,15 +1775,14 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/gh-guard-core.ts",
 			"resources/gui-bridge/gh-bin/gh",
 			"resources/gui-bridge/waste-guards.ts",
-			"src/main/omp-launch.ts",
-			"src/main/sidecar.ts",
+			"native/momo/crates/core/src/pool/desktop_launch.rs",
 		],
 		stock: [
 			"tools/bash.ts #sessionEnv PI_TOOL_CALL_ID",
 			"tools/gh-run-watch.ts run_watch",
 			"omp://extensions.md#tool_result",
 		],
-		tests: ["src/main/gh-guard-stock.test.ts", "src/main/gh-guard.test.ts"],
+		tests: ["scripts/tooling/gh-guard-stock.test.ts", "scripts/tooling/gh-guard.test.ts"],
 	},
 	{
 		id: "B66",
@@ -1872,9 +1804,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/utils/github",
 		],
 		tests: [
-			"src/main/bridge-ci-watch.test.ts",
-			"src/main/bridge-ci-watch-stock.test.ts",
-			"src/main/bridge-capabilities.test.ts",
+			"scripts/tooling/bridge-ci-watch.test.ts",
+			"scripts/tooling/bridge-ci-watch-stock.test.ts",
+			"scripts/tooling/bridge-capabilities.test.ts",
 		],
 	},
 	{
@@ -1885,7 +1817,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Formal-verification hint on a `/skill:<name>` turn: the hook's prompt is stock's `prompts/skills/user-invocation.md` rendering (the whole skill body, then a `User:` line), and the hint matches only the `User:` line; an unrecognized shape falls back to matching the whole text.",
 		files: ["resources/gui-bridge/modes/formal-hint-core.ts"],
 		stock: ["prompts/skills/user-invocation.md", "@oh-my-pi/pi-coding-agent/extensibility/skills"],
-		tests: ["src/main/interfaces/interfaces-stock.test.ts", "src/main/bridge-formal-hint.test.ts"],
+		tests: ["scripts/tooling/interfaces/interfaces-stock.test.ts", "scripts/tooling/bridge-formal-hint.test.ts"],
 	},
 	{
 		id: "B68",
@@ -1906,7 +1838,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-ai",
 			"tools/html-form/parse.ts parseHtmlForm",
 		],
-		tests: ["src/main/bridge-a2ui-stock.test.ts", "src/main/bridge-a2ui.test.ts"],
+		tests: ["scripts/tooling/bridge-a2ui-stock.test.ts", "scripts/tooling/bridge-a2ui.test.ts"],
 	},
 	{
 		id: "B69",
@@ -1931,11 +1863,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"EditTool.matcherPaths",
 			"resolveSyscallTarget",
 		],
-		tests: [
-			"src/main/bridge-agent-mail-stock.test.ts",
-			"src/main/bridge-mcp-stock.test.ts",
-			"src/main/bridge-capabilities.test.ts",
-		],
+		tests: ["scripts/tooling/bridge-capabilities.test.ts"],
 	},
 	{
 		id: "B70",
@@ -1955,7 +1883,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"tool_call",
 			"agent_end",
 		],
-		tests: ["src/main/bridge-turn-scope.test.ts", "src/main/local/host-only.test.ts"],
+		tests: ["scripts/tooling/bridge-turn-scope.test.ts"],
 	},
 	{
 		id: "H01",
@@ -1964,7 +1892,6 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary:
 			"Starts the stock-helper Bun worker against the resolved omp install (`OMP_PACKAGE_ROOT`, `Bun.resolveSync(specifier, <package>/package.json)`); a change of the install's stamp (mtime/size of omp's manifest, each `@oh-my-pi` package folder and manifest, the scope folder, the install's package.json and lockfile; read before the worker spawns) starts a new worker generation.",
 		files: [
-			"src/main/stock-helper.ts",
 			"resources/gui-bridge/stock-helper/host.ts",
 			"resources/gui-bridge/stock-helper/dispatch.ts",
 			"native/momo/crates/services/src/stock/mod.rs",
@@ -1974,7 +1901,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"<package>/package.json mtime and size",
 			"node_modules/@oh-my-pi/* folders and manifests, the install's package.json, bun.lock, bun.lockb",
 		],
-		tests: ["src/main/stock-helper.test.ts", "src/main/session-free-stock.test.ts"],
+		tests: ["scripts/tooling/session-free-stock.test.ts"],
 	},
 	{
 		id: "H02",
@@ -1994,13 +1921,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"listSessionsReadOnly",
 			"FileSessionStorage.deleteSessionWithArtifacts",
 		],
-		tests: [
-			"src/main/stock-helper-sessions.test.ts",
-			"src/main/session-index.test.ts",
-			"src/main/session-lists-report.test.ts",
-			"src/main/session-index-activity.test.ts",
-			"src/main/session-store-enrichment.test.ts",
-		],
+		tests: ["scripts/tooling/stock-helper-sessions.test.ts"],
 	},
 	{
 		id: "H03",
@@ -2016,7 +1937,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"loadSessionMessagesReadOnly",
 			"textContent",
 		],
-		tests: ["src/main/stock-helper-sessions.test.ts", "src/main/session-index-first-prompt.test.ts"],
+		tests: ["scripts/tooling/stock-helper-sessions.test.ts"],
 	},
 	{
 		id: "H04",
@@ -2048,11 +1969,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"replaceFileAtomically",
 			"withFileLock",
 		],
-		tests: [
-			"src/main/session-free-stock.test.ts",
-			"src/main/stock-helper-sessions.test.ts",
-			"src/main/bridge-session-pins.test.ts",
-		],
+		tests: ["scripts/tooling/session-free-stock.test.ts", "scripts/tooling/stock-helper-sessions.test.ts"],
 	},
 	{
 		id: "H05",
@@ -2066,7 +1983,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"HistoryStorage.getRecent",
 			"HistoryStorage.search",
 		],
-		tests: ["src/main/stock-helper-history.test.ts"],
+		tests: ["scripts/tooling/stock-helper-history.test.ts"],
 	},
 	{
 		id: "H06",
@@ -2082,7 +1999,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"discoverAuthStorage",
 			"isManagedMCPOAuthCredentialId",
 		],
-		tests: ["src/main/stock-helper-accounts.test.ts", "src/main/bridge-accounts-stock.test.ts"],
+		tests: ["scripts/tooling/stock-helper-accounts.test.ts"],
 	},
 	{
 		id: "H07",
@@ -2102,7 +2019,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"ModelsConfigSchema.get",
 			"ModelsConfigSchema.ir",
 		],
-		tests: ["src/main/models-config.test.ts", "src/main/stock-helper-accounts.test.ts"],
+		tests: ["scripts/tooling/stock-helper-accounts.test.ts"],
 	},
 	{
 		id: "H08",
@@ -2134,7 +2051,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/skillshare/manifest",
 			"PluginManager.upgrade",
 		],
-		tests: ["src/main/stock-helper-extensions.test.ts"],
+		tests: [],
 	},
 	{
 		id: "H10",
@@ -2143,7 +2060,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary: "Native file search through the search functions of `@oh-my-pi/pi-natives`.",
 		files: ["resources/gui-bridge/stock-helper/search.ts"],
 		stock: ["@oh-my-pi/pi-natives", "pi-natives search functions"],
-		tests: ["src/main/stock-helper.test.ts"],
+		tests: [],
 	},
 	{
 		id: "H11",
@@ -2155,7 +2072,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/stock-helper/terminal-service.ts",
 		],
 		stock: ["@oh-my-pi/pi-natives", "pi-natives terminal functions"],
-		tests: ["src/main/stock-helper.test.ts"],
+		tests: [],
 	},
 	{
 		id: "H12",
@@ -2174,7 +2091,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"ensureSupportedImageInput",
 			"resizeImage",
 		],
-		tests: ["src/main/stock-helper-images.test.ts"],
+		tests: ["scripts/tooling/stock-helper-images.test.ts"],
 	},
 	{
 		id: "H13",
@@ -2183,7 +2100,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary: "Memory journal facts: decodes the session journal read-only through stock's session-loader.",
 		files: ["resources/gui-bridge/stock-helper/memory.ts"],
 		stock: ["@oh-my-pi/pi-coding-agent/session/session-loader", "session journal entries"],
-		tests: ["src/main/stock-helper-memory.test.ts", "src/main/ai-memory/memory-capture-stock.test.ts"],
+		tests: ["scripts/tooling/stock-helper-memory.test.ts"],
 	},
 	{
 		id: "H14",
@@ -2191,12 +2108,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "internal",
 		summary:
 			"Independent Bun processes that load stock modules: the stats server (`@oh-my-pi/omp-stats` and its db, aggregator and live modules), the judge for stats and pi-catalog's provider-models for the boot catalog.",
-		files: [
-			"resources/gui-bridge/stats-host.ts",
-			"resources/gui-bridge/boot-model.ts",
-			"src/main/stats-server.ts",
-			"src/main/boot-model.ts",
-		],
+		files: ["resources/gui-bridge/stats-host.ts", "resources/gui-bridge/boot-model.ts"],
 		stock: [
 			"@oh-my-pi/omp-stats",
 			"@oh-my-pi/omp-stats/db",
@@ -2208,7 +2120,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"getTimeRangeConfig",
 			"statsLive",
 		],
-		tests: ["src/main/stats-host-stock.test.ts", "src/main/stats-host.test.ts", "src/main/boot-model.test.ts"],
+		tests: ["scripts/tooling/stats-host.test.ts"],
 	},
 	{
 		id: "H15",
@@ -2216,7 +2128,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "internal",
 		summary:
 			"A folder's omp data without a session, for a tab on another backend: read-only `Settings.loadReadOnly` with the settings registry, defs and pages, the skills, hooks, instruction files and MCP servers stock discovers there (discovery, capability ids, managed-skills provider, MCP config), and the security scans `SecurityStore.openForCwd` keeps for its repository.",
-		files: ["resources/gui-bridge/stock-helper/folder.ts", "src/main/local/agent-host.ts"],
+		files: ["resources/gui-bridge/stock-helper/folder.ts"],
 		stock: [
 			"@oh-my-pi/pi-utils",
 			"@oh-my-pi/pi-coding-agent/autolearn/managed-skills",
@@ -2235,7 +2147,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Settings.loadReadOnly",
 			"SecurityStore.openForCwd",
 		],
-		tests: ["src/main/stock-helper-folder.test.ts", "src/main/sidecar-backend.test.ts"],
+		tests: ["scripts/tooling/stock-helper-folder.test.ts"],
 	},
 	{
 		id: "H16",
@@ -2243,7 +2155,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "internal",
 		summary:
 			"MCP changes without a session, for a tab on another backend: stock's `addMCPServer`, the sign-in (`findMcpServerForAuth` + `reauthorizeMcpServer`, the browser through `openPath`), the auth state a row shows (`lookupMcpOAuthCredential`, `hasMcpAuthorizationHeader`) and a live test with `MCPManager.prepareConfig` (refreshes an expired token) and the MCP client.",
-		files: ["resources/gui-bridge/stock-helper/mcp.ts", "src/main/local/agent-host.ts"],
+		files: ["resources/gui-bridge/stock-helper/mcp.ts"],
 		stock: [
 			"@oh-my-pi/pi-utils",
 			"@oh-my-pi/pi-coding-agent/sdk",
@@ -2259,7 +2171,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"reauthorizeMcpServer",
 			"MCPManager.prepareConfig",
 		],
-		tests: ["src/main/stock-helper-mcp-stock.test.ts", "src/main/local/agent-host.test.ts"],
+		tests: ["scripts/tooling/stock-helper-mcp-stock.test.ts"],
 	},
 	{
 		id: "U01",
@@ -2267,11 +2179,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "internal",
 		summary:
 			"Settings UI schema: `orderedSettings()` with each setting's `.ui/.definition/.segments` and the TUI tab metadata, converted to the wire format without going through `omp config list --json`.",
-		files: [
-			"resources/gui-bridge/settings.ts",
-			"src/main/local/settings.ts",
-			"src/renderer/components/settings/SchemaSettingRow.tsx",
-		],
+		files: ["resources/gui-bridge/settings.ts", "src/renderer/components/settings/SchemaSettingRow.tsx"],
 		stock: ["orderedSettings", "setting .ui/.definition/.segments"],
 		tests: ["e2e/deep-audit.e2e.ts", "src/renderer/components/settings/schema-ko-stock.test.ts"],
 	},
@@ -2335,10 +2243,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Which stock model roles the UI shows, their group and order, and the fallback resolver order; a role is shown or explicitly hidden with a reason.",
 		files: ["resources/gui-bridge/model-role-contracts.ts", "src/renderer/components/settings/fallback-chains.ts"],
 		stock: ["stock role ids and metadata", "model resolver order"],
-		tests: [
-			"src/main/model-roles-stock-coverage.test.ts",
-			"src/renderer/components/settings/fallback-chains.test.ts",
-		],
+		tests: ["src/renderer/components/settings/fallback-chains.test.ts"],
 	},
 	{
 		id: "U07",
@@ -2372,9 +2277,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "public",
 		summary:
 			"The agent directory: `PI_CODING_AGENT_DIR` or `~/.omp/agent` (not a full named-profile or XDG resolver).",
-		files: ["src/main/agent-paths.ts", "native/momo/crates/base/src/fs/path.rs"],
+		files: ["native/momo/crates/base/src/fs/path.rs"],
 		stock: ["PI_CODING_AGENT_DIR", "~/.omp/agent"],
-		tests: ["src/main/omp-runtime.test.ts"],
+		tests: [],
 	},
 	{
 		id: "F02",
@@ -2399,12 +2304,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"models.yml providers",
 			"agent.db auth_credentials",
 		],
-		tests: [
-			"src/main/agent-power-migration.test.ts",
-			"native/momo/crates/agent/src/prefs/powers.rs",
-			"native/momo/crates/agent/src/accounts/omp_policy.rs",
-			"src/main/sidecar.test.ts",
-		],
+		tests: ["native/momo/crates/agent/src/prefs/powers.rs", "native/momo/crates/agent/src/accounts/omp_policy.rs"],
 	},
 	{
 		id: "F03",
@@ -2416,11 +2316,10 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"native/momo/crates/core/src/models/file/mod.rs",
 			"native/momo/crates/core/src/models/file/keys.rs",
 			"resources/gui-bridge/claude-key-models.ts",
-			"src/main/models-config.ts",
 			"resources/gui-bridge/stock-helper/models.ts",
 		],
 		stock: ["models.yml", "models.yaml"],
-		tests: ["src/main/models-config.test.ts", "native/momo/crates/core/src/models/file/tests.rs"],
+		tests: ["native/momo/crates/core/src/models/file/tests.rs"],
 	},
 	{
 		id: "F04",
@@ -2433,18 +2332,11 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"native/momo/crates/agentctl/src/wsl_copy/wire.rs",
 			"native/momo/crates/agentctl/src/sidecar/lane.rs",
 			"native/momo/crates/agent/src/agent/ipc.rs",
-			"src/main/session-index.ts",
 			"resources/gui-bridge/stock-helper/sessions.ts",
 			"resources/gui-bridge/wsl/checkpoint.ts",
 		],
 		stock: ["omp://session.md", "session JSONL entries"],
-		tests: [
-			"src/main/session-index.test.ts",
-			"src/main/session-index-activity.test.ts",
-			"src/main/session-index-first-prompt.test.ts",
-			"scripts/wsl-checkpoint.test.ts",
-			"native/momo/crates/agentctl/src/wsl_copy/tests.rs",
-		],
+		tests: ["scripts/wsl-checkpoint.test.ts", "native/momo/crates/agentctl/src/wsl_copy/tests.rs"],
 	},
 	{
 		id: "F05",
@@ -2469,9 +2361,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		],
 		stock: ["session_exit entry", "aborted assistant/tool result entries"],
 		tests: [
-			"src/main/bridge-restore-request-stock.test.ts",
-			"src/main/bridge-restore-card-stock.test.ts",
-			"src/main/bridge-restore-subagents-stock.test.ts",
+			"scripts/tooling/bridge-restore-request-stock.test.ts",
+			"scripts/tooling/bridge-restore-card-stock.test.ts",
+			"scripts/tooling/bridge-restore-subagents-stock.test.ts",
 		],
 		changes: ["45b2d9fd omp 18.18.2 changed the journal order of an aborted result and session_exit"],
 	},
@@ -2485,10 +2377,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/stock-helper/accounts.ts",
 			"resources/gui-bridge/stock-helper/history.ts",
 			"resources/gui-bridge/input-history.ts",
-			"src/main/local/settings.ts",
 		],
 		stock: ["agent.db", "history.db"],
-		tests: ["src/main/stock-helper-accounts.test.ts", "src/main/stock-helper-history.test.ts"],
+		tests: ["scripts/tooling/stock-helper-accounts.test.ts", "scripts/tooling/stock-helper-history.test.ts"],
 	},
 	{
 		id: "F08",
@@ -2506,7 +2397,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/stock-helper/extensions.ts",
 		],
 		stock: ["session pins file and lock", "blob store", "mcp.json", "plugin registries", "agent frontmatter"],
-		tests: ["src/main/bridge-session-pins.test.ts", "src/main/stock-helper-extensions.test.ts"],
+		tests: [],
 	},
 	{
 		id: "F09",
@@ -2514,9 +2405,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "internal",
 		summary:
 			"Tails omp's process log: `<agentDir>/../logs/omp.<local date>.<pid>.log` with JSON timestamp, level, pid and message.",
-		files: ["src/main/omp-log-tail.ts", "src/main/sidecar.ts", "native/momo/crates/core/src/omp/log_tail.rs"],
+		files: ["native/momo/crates/core/src/omp/log_tail.rs"],
 		stock: ["<agentDir>/../logs/omp.<date>.<pid>.log"],
-		tests: ["src/main/omp-log-tail.test.ts"],
+		tests: [],
 	},
 	{
 		id: "C01",
@@ -2543,7 +2434,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary: "Copy of stock `parse` in slash-commands/helpers: the `parseSlashCommand` grammar.",
 		files: ["src/renderer/lib/slash-command.ts"],
 		stock: ["@oh-my-pi/pi-coding-agent/slash-commands/helpers/parse"],
-		tests: ["src/main/bridge-input-history.test.ts"],
+		tests: ["src/renderer/lib/slash-command.test.ts"],
 	},
 	{
 		id: "C03",
@@ -2584,7 +2475,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		tests: [
 			"src/renderer/components/tools/ToolRegistry.test.tsx",
 			"src/renderer/lib/xdev.test.ts",
-			"src/main/xdev-stock.test.ts",
+			"scripts/tooling/xdev-stock.test.ts",
 		],
 	},
 	{
@@ -2598,7 +2489,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary: "Copy of stock autocomplete `emoji` and its `emojis.json` data.",
 		files: ["src/renderer/lib/emoji.ts"],
 		stock: ["@oh-my-pi/pi-coding-agent/autocomplete/emoji", "autocomplete/data/emojis.json"],
-		tests: ["src/renderer/lib/emoji.test.ts", "src/main/emoji-stock.test.ts"],
+		tests: ["src/renderer/lib/emoji.test.ts", "scripts/tooling/emoji-stock.test.ts"],
 	},
 	{
 		id: "C07",
@@ -2606,9 +2497,9 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "internal",
 		disposition: { kind: "registered", reason: "Ids are minted before omp starts." },
 		summary: "Copy of stock pi-utils `snowflake`: epoch, sequence and hex id.",
-		files: ["src/main/snowflake.ts"],
+		files: ["native/momo/crates/base/src/snowflake.rs"],
 		stock: ["@oh-my-pi/pi-utils/snowflake"],
-		tests: ["src/main/snowflake-stock.test.ts"],
+		tests: ["native/momo/crates/base/src/snowflake.rs"],
 	},
 	{
 		id: "C08",
@@ -2621,7 +2512,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary: "Copy of stock `session/history-storage` `HistoryStorage.normalizePrompt`, which is private.",
 		files: ["src/renderer/stores/input-history.ts"],
 		stock: ["@oh-my-pi/pi-coding-agent/session/history-storage"],
-		tests: ["src/renderer/stores/input-history.test.ts", "src/main/bridge-input-history.test.ts"],
+		tests: ["src/renderer/stores/input-history.test.ts", "src/renderer/lib/slash-command.test.ts"],
 	},
 	{
 		id: "C09",
@@ -2634,7 +2525,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary: "Copy of stock `cli/flag-tables`: which launch flags take a value.",
 		files: ["src/shared/launch-profile.ts"],
 		stock: ["@oh-my-pi/pi-coding-agent/cli/flag-tables"],
-		tests: ["src/renderer/lib/launch-profile.test.ts", "src/main/launch-profile-stock.test.ts"],
+		tests: ["src/renderer/lib/launch-profile.test.ts", "scripts/tooling/launch-profile-stock.test.ts"],
 	},
 	{
 		id: "C10",
@@ -2647,7 +2538,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary: "Copy of stock billing-cap classification and the retry-after reading.",
 		files: ["src/shared/quota-reset.ts"],
 		stock: ["@oh-my-pi/pi-ai/utils/retry-after"],
-		tests: ["src/main/quota-reset-stock.test.ts"],
+		tests: ["scripts/tooling/quota-reset-stock.test.ts"],
 	},
 	{
 		id: "C11",
@@ -2738,11 +2629,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/modes/controllers/composer-prediction-controller",
 			"prompts/system/computer-use.md",
 		],
-		tests: [
-			"src/main/bridge-next-prompt-stock.test.ts",
-			"src/main/stock-helper-extensions.test.ts",
-			"src/main/bridge-computer-use-stock.test.ts",
-		],
+		tests: ["scripts/tooling/bridge-computer-use-stock.test.ts"],
 	},
 	{
 		id: "C19",
@@ -2757,7 +2644,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Copy of the account-wide row filter of stock `omp usage` (`cli/usage-cli.ts`), which decides whether a usage read calls an account limited.",
 		files: ["resources/gui-bridge/usage-standing.ts"],
 		stock: ["@oh-my-pi/pi-coding-agent/cli/usage-cli"],
-		tests: ["src/main/bridge-usage-standing-stock.test.ts", "src/main/bridge-usage-standing.test.ts"],
+		tests: ["scripts/tooling/bridge-usage-standing-stock.test.ts", "scripts/tooling/bridge-usage-standing.test.ts"],
 	},
 	{
 		id: "C20",
@@ -2772,7 +2659,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Copy of the code and quote half of stock `/copy`'s `markdownBlocks` (`copy-selector`), over stock's markdown lexer tokens.",
 		files: ["resources/gui-bridge/copy-targets.ts"],
 		stock: ["@oh-my-pi/pi-coding-agent/ui/overlays/pickers/copy-selector"],
-		tests: ["src/main/local/copy-targets.test.ts"],
+		tests: ["scripts/tooling/copy-targets.test.ts"],
 	},
 	{
 		id: "C21",
@@ -2785,7 +2672,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		},
 		summary:
 			"Copy of stock glab's non-interactive environment (`utils/gitlab.ts` `GLAB_SPEC`) and of `assertGitlabHostTrustedForEnvToken`, whose glab config hosts are read from `glab auth status`.",
-		files: ["src/main/local/git/exec.ts", "native/momo/crates/base/src/glab/mod.rs"],
+		files: ["native/momo/crates/base/src/glab/mod.rs"],
 		stock: ["@oh-my-pi/pi-coding-agent/utils/gitlab", "@oh-my-pi/pi-coding-agent/tools/glab-mr"],
 		tests: [],
 	},

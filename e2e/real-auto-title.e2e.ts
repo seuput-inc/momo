@@ -94,7 +94,7 @@ for (const [index, { replyLanguage, prompt }] of CASES.entries()) {
 		Reflect.deleteProperty(env, "PI_NO_TITLE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],

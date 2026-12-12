@@ -8,11 +8,8 @@
 //! - `catalog`: the actions.
 //! - `orchestration`: `orchestration.get` / `orchestration.set` (Settings › Orchestration's roles and fallback).
 //! - `control`: `AppControl` (list, run, undo, sign-ins) and the context an action runs through.
-//! - `ports`: `AppPorts`, what the app answers the control with, and its form over a port to main.
+//! - `ports`: the app services available to a control action.
 //! - `wire`: the `app.*` requests.
-//!
-//! Main keeps `AppControl` (`app-control.ts`) as the typed client: it opens an instance over a `CorePort` whose
-//! snapshot is `AppState` and whose handlers answer the asks `PortPorts` makes.
 
 pub mod catalog;
 pub mod channels;

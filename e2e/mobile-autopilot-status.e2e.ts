@@ -31,7 +31,7 @@ test("a phone says a live run's state once: the strip, not the dock row or the R
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
-		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${ap.desktop}`],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"), `--user-data-dir=${ap.desktop}`],
 		env,
 	});
 	const browser = await chromium.launch();

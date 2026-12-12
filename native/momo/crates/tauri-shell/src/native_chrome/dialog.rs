@@ -13,7 +13,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use shell_core::dialog_spec::{DialogCancel, FileDialogSpec, MessageBoxSpec};
 
-use crate::host::{self, Call};
+use crate::host::Call;
 use crate::log::log;
 use crate::ui;
 
@@ -23,16 +23,16 @@ use shell_core::sys::dialogs as native;
 use shell_core::sys_mac::dialogs as native;
 
 pub fn handle(call: Call) {
+    #[cfg(feature = "test-automation")]
+    if let Some(v) = crate::test_driver::dialog(&call.method) {
+        return call.ok(v);
+    }
     match call.method.as_str() {
         "dialog.messageBox" => {
-            let id = call.id();
             let cancel = Arc::new(DialogCancel::default());
-            let on_cancel = cancel.clone();
-            host::on_cancel(id, move || on_cancel.cancel());
             run(call, move |owner, options| {
                 let spec = MessageBoxSpec::from_json(options);
                 let shown = native::message_box(owner, &spec, &cancel);
-                host::forget_cancel(id);
                 shown.map(
                     |r| json!({ "response": r.response, "checkboxChecked": r.checkbox_checked }),
                 )

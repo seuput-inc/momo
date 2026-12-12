@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard};
 use crate::notify_spec::ToastSpec;
 use serde_json::{Value, json};
 
-use crate::host::{self, Call};
+use crate::host::Call;
 use crate::notification_popup::window as popup;
 use crate::ui;
 
@@ -55,7 +55,7 @@ pub fn emit(id: u64, name: &'static str, reason: Option<String>) {
     if let Some(reason) = reason {
         data["reason"] = Value::String(reason);
     }
-    host::event("notification.event", data);
+    crate::native_sink::emit("notification.event", data);
 }
 
 /// Takes notification `id` down wherever it shows. UI thread.
