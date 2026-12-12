@@ -162,15 +162,54 @@ describe("ModelValueSelect", () => {
 		expect(rowFor("off-one").textContent).toContain("(disabled)");
 	});
 
+	it.each([false, true])("fits above a phone keyboard (compact=%s)", async compact => {
+		const viewport = Object.assign(document.createDocumentFragment(), {
+			offsetLeft: 0,
+			offsetTop: 0,
+			width: 320,
+			height: 844,
+		});
+		Reflect.set(window, "visualViewport", viewport);
+		try {
+			await openDropdown(
+				trigger => {
+					trigger.getBoundingClientRect = () => ({ top: 680, bottom: 710, right: 315 }) as DOMRect;
+				},
+				<ModelValueSelect compact={compact} kind="provider" onCommit={() => {}} value="" />,
+			);
+			const panel = document.querySelector('[role="listbox"]')?.parentElement;
+			expect(panel?.parentElement).toBe(document.body);
+			expect(panel?.style.width).toBe("304px");
+			expect(panel?.style.left).toBe("8px");
+			expect(panel?.style.top).toBe("388px");
+			viewport.height = 260;
+			viewport.offsetTop = 40;
+			await act(async () => {
+				viewport.dispatchEvent(new Event("resize"));
+			});
+			// The transcript behind the picker also scrolled to keep following its last message.
+			const transcript = document.createElement("div");
+			document.body.appendChild(transcript);
+			transcript.getBoundingClientRect = () => ({ top: 0, bottom: 130 }) as DOMRect;
+			await act(async () => {
+				transcript.dispatchEvent(new Event("scroll", { bubbles: true }));
+			});
+			expect(panel?.isConnected).toBe(true);
+			expect(panel?.style.top).toBe("48px");
+			expect(panel?.style.maxHeight).toBe("244px");
+		} finally {
+			Reflect.deleteProperty(window, "visualViewport");
+		}
+	});
+
 	it("follows its trigger through a scroll and closes once the trigger leaves the scroller", async () => {
 		Object.assign(window as unknown as Record<string, unknown>, { innerWidth: 1440, innerHeight: 900 });
 		let top = 400;
 		await openDropdown(trigger => {
 			trigger.getBoundingClientRect = () => ({ top, left: 100, bottom: top + 30, right: 400 }) as DOMRect;
 		});
-		const scroller = document.createElement("div");
+		const scroller = document.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!.parentElement!;
 		scroller.getBoundingClientRect = () => ({ top: 0, bottom: 800 }) as DOMRect;
-		document.body.appendChild(scroller);
 		const scroll = async () => {
 			await act(async () => {
 				scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
