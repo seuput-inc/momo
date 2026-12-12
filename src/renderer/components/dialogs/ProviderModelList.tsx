@@ -36,7 +36,6 @@ export function ProviderModelList(p: {
 	selectOption: (option: CoordinatorOption) => Promise<boolean>;
 	actions?: ReactNode;
 	onClose?: () => void;
-	notice?: ReactNode;
 	emptyState?: ReactNode;
 	footer?: ReactNode;
 }) {
@@ -222,7 +221,6 @@ export function ProviderModelList(p: {
 			{retiredSelection && (
 				<InlineNotice title={t("modelPicker.retired", { model: currentSelection.modelId })} tone="warning" />
 			)}
-			{p.notice}
 			<div
 				className="min-h-0 flex-1 overflow-y-auto p-1"
 				id={nav.listboxId}

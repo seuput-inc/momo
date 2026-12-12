@@ -59,6 +59,7 @@ import { useSessionStore } from "../../../stores/session";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useSettingsStore } from "../../../stores/settings";
 import { useTabsStore } from "../../../stores/tabs";
+import { pickerLevels } from "../../../stores/turn-selection";
 import { useUiStore } from "../../../stores/ui";
 import {
 	anchorFromEvent,
@@ -195,9 +196,10 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const t = useT();
 	const isStreaming = useSessionStore(s => s.isStreaming);
 	/** The person's model, also while a fallback answers in its place: the chip never shows the stand-in as picked. */
-	const model = useModelStore(chosenModelOf);
+	const pending = useModelStore(s => s.nextTurn?.target);
+	const model = useModelStore(s => s.nextTurn?.target?.model ?? chosenModelOf(s));
 	/** The model answering in its place while a fallback runs the session (`chosenModel` set); null otherwise. */
-	const standIn = useModelStore(s => (s.chosenModel ? s.model : null));
+	const standIn = useModelStore(s => (!s.nextTurn?.target && s.chosenModel ? s.model : null));
 	const settingUp = useFirstRunStore(s => s.phase !== "idle");
 	const openModelPicker = useUiStore(s => s.openModelPicker);
 	const openAccounts = useUiStore(s => s.openAccounts);
@@ -223,7 +225,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const activeCoordinator = useMemo(() => {
 		if (!localAccountsActive || !accountsLoaded || enabledRegistered.length === 0) return null;
 		const tabRef = activeTabId ? selectionByTab[activeTabId] : undefined;
-		const candidateRef = tabRef ?? defaultCoordinator ?? null;
+		const candidateRef = pending?.selection ?? tabRef ?? defaultCoordinator ?? null;
 		const matchedAccount =
 			(candidateRef ? enabledRegistered.find(account => account.id === candidateRef.accountId) : undefined) ??
 			enabledRegistered[0];
@@ -234,7 +236,15 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 					findAccountModel(matchedAccount.cachedModels, candidateRef.modelId))
 				: undefined) ?? matchedAccount.cachedModels[0];
 		return { account: matchedAccount, model: matchedModel ?? null };
-	}, [localAccountsActive, accountsLoaded, enabledRegistered, activeTabId, selectionByTab, defaultCoordinator]);
+	}, [
+		localAccountsActive,
+		accountsLoaded,
+		enabledRegistered,
+		activeTabId,
+		selectionByTab,
+		defaultCoordinator,
+		pending,
+	]);
 
 	/** Agent `stt.enabled` setting: microphone dictation button in the composer. */
 	const sttEnabled = useSettingsStore(s => s.sttEnabled);
@@ -247,7 +257,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const stopping = useComposerStore(s => s.stopping);
 	const thinkingName = useThinkingName();
 	const micPress = useMicPress(onMic, onMicDown, onMicUp);
-	const supportsThinking = useModelStore(s => s.availableThinkingLevels.length > 0);
+	const supportsThinking = useModelStore(s => pickerLevels(s).length > 0);
 	// While first-run setup runs or the accounts registry is still loading, never flash a stale
 	// host/OMP model; show the neutral prompt until the registry resolves.
 	const coordinatorIdentity = activeCoordinator ? accountDisplayIdentity(activeCoordinator.account, accounts, t) : "";
@@ -292,7 +302,9 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	// Accounts of one provider pool and rotate on their own, so the chip names the model and the thinking level only:
 	// no account label or email (#54).
 	const routeLabel = apiKeyRoute ? t("modelPicker.apiModel", { model: modelLabel }) : modelLabel;
-	const hasActiveModel = Boolean(!accountsPending && (activeCoordinator || (model && !settingUp && !accountsApi)));
+	const hasActiveModel = Boolean(
+		!accountsPending && (activeCoordinator || (model && !settingUp && !localAccountsActive)),
+	);
 	const thinking = useThinkingSelector();
 	const chipThinking = thinking === "auto" && supportsThinking ? t("input.thinking.name.auto") : thinkingName;
 	// The chat's speed tier rides the chip as a glyph and in its tooltip and name: Fast outline, Ultrafast filled.
@@ -359,7 +371,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 					]
 						.filter(Boolean)
 						.join(" · ")
-				: model && !accountsApi
+				: model && !localAccountsActive
 					? settingUp
 						? t("input.modelTooltip", { id: model.id })
 						: [

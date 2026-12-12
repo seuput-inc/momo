@@ -19,30 +19,29 @@
 
 import { Gauge, Zap } from "lucide-react";
 import { useId, useState } from "react";
-import type { RpcThinkingLevelState, ThinkingLevel } from "../../../../shared/rpc-types";
+import type { ThinkingLevel } from "../../../../shared/rpc-types";
 import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
 import { effortLabel, heldEffort, modelEffortOptions } from "../../../lib/thinking-label";
-import { type ModelStore, type SpeedMode, speedModeOf, speedModeOptions, useModelStore } from "../../../stores/model";
-import { useSessionStore } from "../../../stores/session";
-import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-runtime-context";
+import { type SpeedMode, speedModeOf, speedModeOptions, useModelStore } from "../../../stores/model";
+import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useTabsStore } from "../../../stores/tabs";
-import { toastError } from "../../../stores/toast";
+import {
+	applyEffort,
+	pickerEffort,
+	pickerLevels,
+	pickerNative,
+	queueTurnSelection,
+} from "../../../stores/turn-selection";
 import { SegmentedChoice } from "../../common";
 
 export type ThinkingSelector = ThinkingLevel | "auto";
 
 /** The selector the composer shows: what the user configured, else the effective level. */
 export function useThinkingSelector(): ThinkingSelector {
-	const thinkingLevel = useModelStore(s => s.thinkingLevel);
-	const configured = useModelStore(s => s.thinkingConfigured);
-	const adjustable = useModelStore(s => s.nativeBackend && s.availableThinkingLevels.length >= 2);
-	return configured ?? thinkingLevel ?? (adjustable ? "auto" : "off");
-}
-
-/** The level a lane holds as set: none (undefined) until one is picked, never defaulted to "off". */
-function usePickedThinkingLevel(): ThinkingSelector | undefined {
-	return useModelStore(s => s.thinkingConfigured ?? s.thinkingLevel);
+	const picked = useModelStore(pickerEffort);
+	const adjustable = useModelStore(s => pickerNative(s) && pickerLevels(s).length >= 2);
+	return picked ?? (adjustable ? "auto" : "off");
 }
 
 /** The model picker's effort row: its label over the radio row, nothing under it (the labels say each level). */
@@ -50,11 +49,11 @@ export function ThinkingLevelField() {
 	const t = useT();
 	const rpc = useTabRpc();
 	const tabId = useRuntimeTabId();
-	const modelStore = sessionRuntimeStore<ModelStore>(tabId, "model");
-	const available = useModelStore(s => s.availableThinkingLevels);
+
+	const available = useModelStore(pickerLevels);
 	const current = useThinkingSelector();
-	const picked = usePickedThinkingLevel();
-	const nativeBackend = useModelStore(s => s.nativeBackend);
+	const picked = useModelStore(pickerEffort);
+	const nativeBackend = useModelStore(pickerNative);
 	const labelId = useId();
 	const options = modelEffortOptions(available, nativeBackend);
 
@@ -68,36 +67,8 @@ export function ThinkingLevelField() {
 	}
 
 	const select = (level: ThinkingSelector) => {
-		const fallbackTabId = useTabsStore.getState().activeTabId;
-		const fallbackSessionId = useSessionStore.getState().sessionId;
-		void rpc
-			.setThinkingLevel(level)
-			.then(res => {
-				if (!res.success) {
-					toastError({ title: t("input.thinking.failed"), error: res });
-					return;
-				}
-				// The receipt is authoritative after model support / session-ceiling
-				// clamps. Apply it directly so a missed/batched event cannot leave the
-				// selector visually stuck on its previous value.
-				const state = res.data as RpcThinkingLevelState | undefined;
-				if (!state) return;
-				if (
-					!modelStore &&
-					(useTabsStore.getState().activeTabId !== fallbackTabId ||
-						useSessionStore.getState().sessionId !== fallbackSessionId)
-				)
-					return;
-				// A new pick starts over: auto names its effort again after the next turn.
-				(modelStore ?? useModelStore).setState({
-					thinkingLevel: state.thinkingLevel,
-					thinkingConfigured: state.thinkingConfigured,
-					thinkingAutoResolved: undefined,
-				});
-			})
-			.catch(error => {
-				toastError({ title: t("input.thinking.failed"), error });
-			});
+		const id = tabId ?? useTabsStore.getState().activeTabId;
+		if (!queueTurnSelection(id, { effort: level })) void applyEffort(id, rpc, level);
 	};
 
 	const selected = nativeBackend && available.length < 2 ? picked : current;
@@ -179,10 +150,10 @@ export function SpeedModeField() {
 export function useThinkingName(): string {
 	const t = useT();
 	const thinking = useThinkingSelector();
-	const picked = usePickedThinkingLevel();
-	const autoResolved = useModelStore(s => s.thinkingAutoResolved);
-	const available = useModelStore(s => s.availableThinkingLevels);
-	const nativeBackend = useModelStore(s => s.nativeBackend);
+	const picked = useModelStore(pickerEffort);
+	const autoResolved = useModelStore(s => (s.nextTurn ? undefined : s.thinkingAutoResolved));
+	const available = useModelStore(pickerLevels);
+	const nativeBackend = useModelStore(pickerNative);
 	if (available.length === 0) return t("input.thinking.name.off");
 	// A provider CLI's lane with no level picked runs at its CLI's default, never "off" (see ThinkingLevelField).
 	if (nativeBackend && available.length < 2 && !(picked && (available as readonly string[]).includes(picked)))
