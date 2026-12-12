@@ -111,7 +111,7 @@ export function IconButton({
 			disabled={inert && !explained}
 			onClickCapture={explained ? event => event.preventDefault() : rest.onClickCapture}
 		>
-			{loading ? <Spinner inheritColor size="sm" /> : icon}
+			{loading ? <Spinner inheritColor size={size === "lg" || size === "md" ? "md" : "sm"} /> : icon}
 		</button>
 	);
 	if (explained) {

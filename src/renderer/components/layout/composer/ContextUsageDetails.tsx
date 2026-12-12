@@ -1,8 +1,8 @@
 import { ArrowUpRight, BarChart3, GitFork, Minimize2, RotateCw } from "lucide-react";
-import { useEffect, useMemo } from "react";
+import { type ReactNode, useEffect, useMemo } from "react";
 import type { RpcContextReportResult } from "../../../../shared/rpc-types";
 import { buildCurrentCommandMenu } from "../../../lib/command-registry";
-import { type ContextTone, type ContextUsageView, promptCacheText } from "../../../lib/context-usage";
+import { type ContextUsageView, promptCacheText } from "../../../lib/context-usage";
 import { cx, formatTokens } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { openHandoffDialog } from "../../../stores/fork-handoff";
@@ -28,7 +28,7 @@ export default function ContextUsageDetails({
 	sheet,
 	view,
 	hasReading,
-	tone,
+	ring,
 	compactAt,
 	report,
 	measured,
@@ -41,7 +41,7 @@ export default function ContextUsageDetails({
 	sheet: boolean;
 	view: ContextUsageView;
 	hasReading: boolean;
-	tone: ContextTone;
+	ring: ReactNode;
 	compactAt?: number;
 	report?: RpcContextReportResult;
 	measured: boolean;
@@ -101,30 +101,28 @@ export default function ContextUsageDetails({
 
 	return (
 		<>
-			<div className={cx(sheet ? "pb-2" : "border-b border-(--sc-line) bg-(--sc-surface-sidebar) px-4 py-3")}>
-				<div className="flex items-baseline justify-between gap-3">
-					<span className="flex items-center text-sc-md font-medium text-(--sc-text)">
-						{t("contextUsage.title")}{" "}
-						{capacityKnown && (
-							<strong
-								className={cx(
-									"ml-1.5 rounded-full px-1.5 py-px font-mono text-sc-xs font-semibold tabular-nums",
-									tone === "danger"
-										? "bg-(--sc-danger-soft) text-(--sc-danger-on-soft)"
-										: tone === "warning"
-											? "bg-(--sc-warning-soft) text-(--sc-warning-on-soft)"
-											: "bg-(--sc-accent-soft) text-(--sc-accent-on-soft)",
-								)}
-							>{`${Math.round(percent)}%`}</strong>
-						)}
-					</span>
-					<span className="shrink-0 font-mono text-sc-sm font-semibold tabular-nums" data-context-figure>
-						{capacity ? `${reading} / ${formatTokens(capacity)}` : reading}
-					</span>
-				</div>
+			<div
+				className={cx(
+					"grid grid-cols-[auto_1fr_auto] items-center gap-x-3 tabular-nums",
+					sheet ? "pb-2" : "px-4 pt-4",
+				)}
+			>
+				<span className="col-start-2 row-start-1 text-sc-md font-semibold">{t("contextUsage.title")} </span>
+				{capacityKnown && (
+					<strong
+						data-context-meter
+						className="relative col-start-1 row-span-2 row-start-1 grid size-12 place-items-center text-sc-xs font-semibold"
+					>
+						{ring}
+						{`${Math.round(percent)}%`}
+					</strong>
+				)}
+				<span className="col-start-3 row-start-1 text-right text-sc-md font-semibold" data-context-figure>
+					{capacity ? `${reading} / ${formatTokens(capacity)}` : reading}
+				</span>
 				{/* What is left, said once, where touch and the keyboard read it too; the compaction point beside it. */}
 				{capacityKnown && (
-					<p className="mt-1 text-sc-xs text-(--sc-text-muted) tabular-nums" data-context-left>
+					<p className="col-span-2 col-start-2 row-start-2 text-sc-xs text-(--sc-text-muted)" data-context-left>
 						<span data-context-remaining>
 							{t("contextUsage.left", { tokens: formatTokens(remainingTokens) })}
 						</span>
@@ -177,16 +175,20 @@ export default function ContextUsageDetails({
 						</Button>
 					</div>
 				) : categories.length > 0 ? (
-					<div className={cx("mt-3", sheet ? "space-y-2" : "space-y-1.5")}>
+					<div className="mt-2 divide-y divide-(--sc-line) tabular-nums">
 						{categories.map(category => {
 							// A share of the window, held to it like the headline percent: an estimate past the window
 							// (a backend that measures nothing) never reads as "107%" beside "100%".
 							const share =
 								capacityKnown && contextWindow > 0
-									? Math.min(100, Math.max(1, Math.round((category.tokens / contextWindow) * 100)))
+									? Math.min(100, (category.tokens / contextWindow) * 100)
 									: null;
 							return (
-								<div className="flex items-center gap-2.5" key={category.key}>
+								<div
+									className="flex min-h-(--sc-control-sm) items-center gap-2.5"
+									data-context-category={category.key}
+									key={category.key}
+								>
 									<span
 										aria-hidden="true"
 										className="size-2 shrink-0 rounded-full"
@@ -195,12 +197,12 @@ export default function ContextUsageDetails({
 									<span className="min-w-0 flex-1 truncate text-sc-sm text-(--sc-text-secondary)">
 										{t(`contextUsage.category.${category.key}`)}
 									</span>
-									<span className="shrink-0 font-mono text-sc-sm font-medium text-(--sc-text) tabular-nums">
+									<span className="shrink-0 text-sc-sm font-medium text-(--sc-text)">
 										{approximateTokens(category.tokens)}
 									</span>
 									{share !== null && (
-										<span className="w-8 shrink-0 text-right font-mono text-sc-xs text-(--sc-text-subtle) tabular-nums">
-											{`${share}%`}
+										<span className="w-[5ch] shrink-0 text-right text-sc-xs text-(--sc-text-muted)">
+											{share < 1 ? "<1%" : `${Math.round(share)}%`}
 										</span>
 									)}
 								</div>
@@ -209,19 +211,21 @@ export default function ContextUsageDetails({
 					</div>
 				) : null}
 				{usage && (
-					<div className="mt-3 border-t border-(--sc-line) pt-2 text-sc-xs">
+					<div className="mt-2 border-t border-(--sc-line) pt-2 text-sc-xs">
 						<p className="mb-1 font-medium text-(--sc-text-secondary)">{t("contextUsage.lastRequest")}</p>
 						<dl className="grid grid-cols-2 gap-x-3 gap-y-1 tabular-nums">
 							{(["input", "output", "cacheRead", "cacheWrite"] as const).map(key => (
-								<div key={key} className="flex justify-between gap-1">
+								<div key={key} className="flex flex-wrap justify-between gap-x-1 text-(--sc-text-muted)">
 									<dt>{t(`stats.requests.detail.${key}`)}</dt>
-									<dd>{formatTokens(usage[key])}</dd>
+									<dd className="font-medium text-(--sc-text)">{formatTokens(usage[key])}</dd>
 								</div>
 							))}
 							{promptTokens > 0 && (
-								<div className="flex justify-between gap-1">
+								<div className="flex flex-wrap justify-between gap-x-1 text-(--sc-text-muted)">
 									<dt>{t("stats.col.cacheHitRate")}</dt>
-									<dd>{Math.round((100 * usage.cacheRead) / promptTokens)}%</dd>
+									<dd className="font-medium text-(--sc-text)">
+										{Math.round((100 * usage.cacheRead) / promptTokens)}%
+									</dd>
 								</div>
 							)}
 						</dl>

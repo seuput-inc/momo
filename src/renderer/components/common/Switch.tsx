@@ -28,8 +28,8 @@ const TRACK: Record<SwitchSize, string> = {
 
 /** One knob size per switch, drawn at its on size; off is the same knob scaled down about its center (no size transition). */
 const KNOB: Record<SwitchSize, { base: string; off: string; on: string }> = {
-	sm: { base: "size-3", off: "translate-x-[1px] scale-[0.667]", on: "translate-x-[12px] scale-100" },
-	md: { base: "size-3.5", off: "translate-x-[1px] scale-[0.714]", on: "translate-x-[14px] scale-100" },
+	sm: { base: "size-3", off: "translate-x-[1px] scale-[0.667]", on: "translate-x-[13px] scale-100" },
+	md: { base: "size-3.5", off: "translate-x-[1px] scale-[0.714]", on: "translate-x-[15px] scale-100" },
 };
 
 export interface SwitchProps
@@ -56,7 +56,8 @@ export function Switch({
 			aria-checked={checked}
 			aria-label={label}
 			className={cx(
-				"group/switch inline-flex h-[var(--sc-switch-box,var(--sc-hit-min))] shrink-0 items-center rounded-(--sc-radius-full) disabled:cursor-not-allowed disabled:opacity-50",
+				!disabled && "group/switch",
+				"inline-flex h-[var(--sc-switch-box,var(--sc-hit-min))] shrink-0 items-center rounded-(--sc-radius-full) disabled:cursor-not-allowed disabled:opacity-50",
 				className,
 			)}
 			disabled={disabled}
@@ -75,7 +76,7 @@ export function Switch({
 					TRACK[size],
 					checked
 						? "border-transparent bg-(--sc-accent) group-hover/switch:bg-(--sc-accent-hover)"
-						: "border-(--sc-line-strong) bg-(--sc-surface-input) group-hover/switch:border-(--sc-line-strong)",
+						: "border-(--sc-line-control) bg-(--sc-surface-input) group-hover/switch:border-(--sc-text-muted)",
 				)}
 			>
 				<span
