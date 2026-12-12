@@ -2,9 +2,17 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { packBinRefs, unpackBinRefs } from "./core/ports";
-import { stopCore } from "./core/process";
-import { normalizePrefsBinary, PrefsStore, parsePrefsGetPayload } from "./prefs-store";
+import { DELEGATION_MODES } from "../../resources/gui-bridge/modes/delegation-contracts";
+import { EXPERIENCE_LEVELS, isUserProfile } from "../../resources/gui-bridge/modes/user-profile-contracts";
+import { COMPUTER_USE_ENGINES } from "../shared/computer-use";
+import { CHROMIUM_BROWSER_IDS } from "../shared/default-browser";
+import { isPreviewHomePage, isPreviewSearch } from "../shared/preview-search";
+import { REPLY_LANGUAGE_CHOICES } from "../shared/reply-language";
+import { CorePort, packBinRefs, unpackBinRefs } from "./core/ports";
+import { core, stopCore } from "./core/process";
+import { normalizePrefsBinary, PrefsStore } from "./prefs-store";
+import { IPC_POLICY } from "./web/ipc-policy";
+import type { CoreIpcPortCall } from "./web/ipc-registry";
 
 const dir = mkdtempSync(join(tmpdir(), "prefs-store-"));
 let file = "";
@@ -119,18 +127,6 @@ describe("the preference files the core owns", () => {
 		expect(prefs.themeSource()).toBe("light");
 	});
 
-	it("rejects missing, null, array, or non-string prefs:get payloads instead of returning the whole store", () => {
-		expect(parsePrefsGetPayload({})).toEqual({});
-		expect(parsePrefsGetPayload({ key: undefined })).toEqual({});
-		expect(parsePrefsGetPayload({ key: "fontSize" })).toEqual({ key: "fontSize" });
-		for (const bad of [undefined, null, "fontSize", 42, [], ["fontSize"]]) {
-			expect(() => parsePrefsGetPayload(bad)).toThrow("[invalid_preference_key]");
-		}
-		for (const badKey of [null, 123, true, {}]) {
-			expect(() => parsePrefsGetPayload({ key: badKey })).toThrow("[invalid_preference_key]");
-		}
-	});
-
 	it("preserves binary prefs:set payloads in Node Buffer JSON shape instead of numeric-keyed objects", () => {
 		const plain = { key: "theme", value: { mode: "dark", tags: ["a", "b"] } };
 		expect(normalizePrefsBinary(plain)).toBe(plain);
@@ -171,4 +167,128 @@ describe("the preference files the core owns", () => {
 			],
 		});
 	});
+});
+
+it("commits page edits before the key-only notification and agrees with the page and bridge contracts", async () => {
+	const host = core();
+	const profile = mkdtempSync(join(dir, "page-"));
+	const prefs = new PrefsStore(join(profile, "prefs.json"));
+	const seen: unknown[] = [];
+	const models = new CorePort({
+		rotationSupport: () => true,
+		rotationApplied: (fact: { mode: string; lanes: string[] }) => {
+			seen.push([fact.mode, fact.lanes]);
+			return true;
+		},
+		creditSpendApplied: (fact: { enabled: boolean }) => {
+			seen.push(fact);
+		},
+	});
+	const port = new CorePort({
+		changed(call: CoreIpcPortCall) {
+			const effect = call.args?.[0] as { key: string };
+			prefs.invalidate(effect.key);
+			seen.push([effect, prefs.get(effect.key)]);
+		},
+	});
+	try {
+		await host.call("ipc.start", { policy: IPC_POLICY, userData: profile });
+		await host.call("models.ipcPort", { port: models.id });
+		await host.call("prefs.ipcPort", { port: port.id, prefsFile: prefs.path, locale: "en" });
+		const invoke = async (channel: string, payload: unknown) => {
+			const { value, bin } = packBinRefs([payload]);
+			return (
+				await host.call<{ value?: unknown }>(
+					"ipc.call",
+					{
+						channel,
+						dir: "invoke",
+						caller: { key: "w1", window: 1 },
+						args: value,
+					},
+					{ bin },
+				)
+			).result.value;
+		};
+		const set = (key: string, value: unknown) => invoke("prefs:set", { key, value });
+		for (const payload of [{}, { key: undefined }]) expect(await invoke("prefs:get", payload)).toEqual({});
+		for (const bad of [undefined, null, "fontSize", 42, [], ["fontSize"]]) {
+			await expect(invoke("prefs:get", bad)).rejects.toThrow("[invalid_preference_key]");
+		}
+		for (const key of [null, 123, true, {}]) {
+			await expect(invoke("prefs:get", { key })).rejects.toThrow("[invalid_preference_key]");
+		}
+		expect(prefs.get("blob")).toBeUndefined();
+		await set("blob", { bytes: new Uint8Array([7, 8, 9]), nested: [new Uint8Array(0)] });
+		const blob = { bytes: { type: "Buffer", data: [7, 8, 9] }, nested: [{ type: "Buffer", data: [] }] };
+		expect(seen).toEqual([[{ key: "blob" }, blob]]);
+		expect(await invoke("prefs:get", { key: "blob" })).toEqual(blob);
+		await set("blob", null);
+		expect(await invoke("prefs:get", { key: "blob" })).toBeNull();
+		await set("blob", undefined);
+		expect(await invoke("prefs:get", { key: "blob" })).toBeUndefined();
+		for (const [key, values] of Object.entries({
+			replyLanguage: ["auto", "off", ...REPLY_LANGUAGE_CHOICES],
+			defaultBrowser: ["auto", "ego", "builtin", ...CHROMIUM_BROWSER_IDS.map(id => `chromium:${id}`)],
+			computerUse: COMPUTER_USE_ENGINES,
+			delegationMode: DELEGATION_MODES,
+			autoTitle: [true, false],
+			autoTitleEvolve: [true],
+			nextPromptSuggestions: [false],
+			nextPromptInline: [true],
+			judgeAssist: [true],
+		})) {
+			for (const value of values) await set(key, value);
+			await expect(set(key, "invalid")).rejects.toThrow("[invalid_preference_key]");
+		}
+		const contract = async (key: string, check: (v: unknown) => boolean, cases: unknown[]) => {
+			for (const value of cases) {
+				if (check(value)) await set(key, value);
+				else await expect(set(key, value)).rejects.toThrow("[invalid_preference_key]");
+			}
+		};
+		await contract("userProfile", isUserProfile, [
+			...[null, ...EXPERIENCE_LEVELS].map(experience => ({ name: "이름", experience })),
+			{ name: "a\nb", experience: null },
+			{ name: "🌍".repeat(33), experience: null },
+			{ name: "missing" },
+		]);
+		await contract("previewHomePage", isPreviewHomePage, [
+			"",
+			"https://example.com/",
+			"https://example.com",
+			"file:///tmp",
+			null,
+		]);
+		await contract("previewSearch", isPreviewSearch, [
+			{ engine: "google" },
+			{ engine: "bing", template: "x" },
+			{ engine: "custom", template: "https://example.com/?q=%s" },
+			{ engine: "custom", template: "https://%s.example.com/" },
+			{ engine: "custom", template: "https://user@example.com/?q=%s" },
+		]);
+		// Both entry points use the same native writer. Live effects finish before the window hears the change.
+		seen.length = 0;
+		await set("accountRotation", "drain");
+		await set("creditSpend", true);
+		await set("localEngineDetect", false);
+		expect(seen).toEqual([
+			["drain", []],
+			[{ key: "accountRotation", machine: true }, "drain"],
+			{ enabled: true },
+			[{ key: "creditSpend", machine: true }, true],
+			[{ key: "localEngineDetect", machine: true }, false],
+		]);
+		expect(await invoke("account-rotation:get", undefined)).toEqual({ mode: "drain", evenSupported: true });
+		expect(await invoke("credit-spend:get", undefined)).toEqual({ enabled: true });
+		expect(await invoke("local-engines:get", undefined)).toEqual({ enabled: false });
+		const before = seen.length;
+		for (const key of ["sidebar", "creditSpend", "accountRotation", "terminalCommands", "localEngineDetect"]) {
+			await expect(set(key, "invalid")).rejects.toThrow("[invalid_preference_key]");
+		}
+		expect(seen).toHaveLength(before);
+	} finally {
+		port.close();
+		models.close();
+	}
 });

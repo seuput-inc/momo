@@ -1,7 +1,8 @@
 //! Direct core IPC handlers for models, provider config, account rotation, local engines, and credit spend
 //! (11 channels, H(c), routed `tauri-shell -> momo-core`).
 
-use super::{claude_route::is_claude_key_id, file};
+use super::{file, file::keys};
+use crate::accounts::RotationStrategy;
 use crate::fs::path::omp_agent_dir;
 use crate::prefs;
 use crate::remote::devices::{host_call, machine};
@@ -17,6 +18,11 @@ static PORT: IpcPort = IpcPort::new(
 );
 
 pub(crate) fn register(registry: &mut Registry) {
+    prefs::ipc::install_model_writers([
+        ("accountRotation", ipc_account_rotation_set),
+        ("creditSpend", ipc_credit_spend_set),
+        (super::detect::DETECT_PREF, ipc_local_engines_set),
+    ]);
     registry.add("models.ipcPort", |call| PORT.open_call(call));
 }
 
@@ -39,6 +45,7 @@ fn file_fault(fault: Fault) -> Fault {
         "provider_id_builtin"
         | "provider_builtin_delete"
         | "changed_on_disk"
+        | "source_unavailable"
         | "invalid_content" => fault.marked(),
         _ => fault,
     }
@@ -96,43 +103,51 @@ pub(crate) fn ipc_signed_in(ctx: IpcContext, _args: Vec<Value>) -> Handled {
     })
 }
 
-pub(crate) fn ipc_provider_upsert(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    Box::pin(async move {
-        let input = args.first().cloned().unwrap_or(Value::Null);
-        if let Some(host) = machine::device(args.get(1)) {
-            host_call::page_request(host, "host.models.upsert", json!({"input":input}), None)
+pub(super) async fn claude_offers(input: &Value, only: bool) -> Result<keys::Registration, Fault> {
+    PORT.connected()?
+        .ask("claudeOffers", &json!({"input":input, "onlyIfAbsent":only}))
+        .await
+        .map_err(Into::into)
+}
+
+pub(crate) fn ipc_provider_upsert(_ctx: IpcContext, args: Vec<Value>) -> Handled {
+    let mut args = args.into_iter();
+    let mut input = args.next().unwrap_or(Value::Null);
+    let device = args.next();
+    if let Some(host) = machine::device(device.as_ref()).map(str::to_owned) {
+        return Box::pin(async move {
+            host_call::page_request(&host, "host.models.upsert", json!({"input":input}), None)
                 .await?;
-        } else if input["id"].as_str().is_some_and(is_claude_key_id) {
-            return PORT.ask_void("upsertProvider", ctx, args).await;
-        } else {
-            if !input.is_object() {
-                return Err(Fault::new("port_error", "Invalid provider"));
-            }
-            let only = input["onlyIfAbsent"] == true;
-            if !file::upsert(&stock_lane()?, &omp_agent_dir(), &input, only)
-                .await
-                .map_err(file_fault)?
-                && only
-            {
-                return Err(Fault::new("changed_on_disk", "Provider already exists").marked());
-            }
+            Ok(None)
+        });
+    }
+    let intent = keys::Intent::start(input["id"].as_str());
+    Box::pin(async move {
+        let fields = input
+            .as_object_mut()
+            .ok_or_else(|| Fault::new("port_error", "Invalid provider"))?;
+        let only = fields.remove("onlyIfAbsent") == Some(Value::Bool(true));
+        if !keys::upsert(&stock_lane()?, &omp_agent_dir(), input, only, intent)
+            .await
+            .map_err(file_fault)?
+            && only
+        {
+            return Err(Fault::new("changed_on_disk", "Provider already exists").marked());
         }
         Ok(None)
     })
 }
 
-pub(crate) fn ipc_provider_delete(ctx: IpcContext, args: Vec<Value>) -> Handled {
+pub(crate) fn ipc_provider_delete(_ctx: IpcContext, args: Vec<Value>) -> Handled {
+    let host = machine::device(args.get(1)).map(str::to_owned);
+    let id = args.first().and_then(Value::as_str).map(str::to_owned);
+    let intent = keys::Intent::start(id.as_deref().filter(|_| host.is_none()));
     Box::pin(async move {
-        let id = args
-            .first()
-            .and_then(Value::as_str)
-            .ok_or_else(|| Fault::new("port_error", "Invalid provider"))?;
-        if let Some(host) = machine::device(args.get(1)) {
-            host_call::page_request(host, "host.models.delete", json!({"id":id}), None).await?;
-        } else if is_claude_key_id(id) {
-            return PORT.ask_void("deleteProvider", ctx, args).await;
+        let id = id.ok_or_else(|| Fault::new("port_error", "Invalid provider"))?;
+        if let Some(host) = host {
+            host_call::page_request(&host, "host.models.delete", json!({"id":id}), None).await?;
         } else {
-            file::delete(&stock_lane()?, &omp_agent_dir(), id)
+            keys::delete(&stock_lane()?, &omp_agent_dir(), &id, intent)
                 .await
                 .map_err(file_fault)?;
         }
@@ -176,6 +191,10 @@ pub(crate) fn ipc_override_set(_ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
+// After a write, keep the mirror and live effects ordered across windows.
+static ROTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static CREDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub(crate) fn ipc_account_rotation_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         if let Some(host) = machine::device(args.first()) {
@@ -183,7 +202,17 @@ pub(crate) fn ipc_account_rotation_get(ctx: IpcContext, args: Vec<Value>) -> Han
                 .await
                 .map(Some)
         } else {
-            PORT.ask_value("getAccountRotation", ctx, vec![]).await
+            let mode = prefs::ipc::with_file(ctx, |file| {
+                Ok(RotationStrategy::from_pref(
+                    prefs::get(file, "accountRotation")?.as_ref(),
+                ))
+            })
+            .await?;
+            let supported: Option<bool> =
+                PORT.connected()?.ask("rotationSupport", &json!({})).await?;
+            Ok(Some(
+                json!({"mode":mode.as_str(),"evenSupported":supported}),
+            ))
         }
     })
 }
@@ -202,8 +231,28 @@ pub(crate) fn ipc_account_rotation_set(ctx: IpcContext, args: Vec<Value>) -> Han
                 .await
                 .map(Some)
         } else {
-            PORT.ask_value("setAccountRotation", ctx, vec![json!(mode)])
-                .await
+            let _order = ROTATION.lock().await;
+            let port = PORT.connected()?;
+            let mode = RotationStrategy::from_pref(args.first()).as_str();
+            let dir = prefs::ipc::with_file(ctx, move |file| {
+                prefs::update(file, "accountRotation", |_| Some(json!(mode)))?;
+                Ok(std::path::Path::new(file)
+                    .parent()
+                    .map(std::path::Path::to_owned))
+            })
+            .await?;
+            let applied =
+                crate::pool::rotation::account_rotation(None, json!({"mode":mode,"userData":dir}))
+                    .await
+                    .unwrap_or_else(|fault| {
+                        eprintln!(
+                            "momo-core: could not apply account rotation to pool: {}",
+                            fault.message
+                        );
+                        json!({"mode":mode,"lanes":[]})
+                    });
+            let supported: Option<bool> = port.ask("rotationApplied", &applied).await?;
+            Ok(Some(json!({"mode":mode,"evenSupported":supported})))
         }
     })
 }
@@ -278,8 +327,15 @@ pub(crate) fn ipc_credit_spend_set(ctx: IpcContext, args: Vec<Value>) -> Handled
                 .await
                 .map(Some)
         } else {
-            PORT.ask_value("setCreditSpend", ctx, vec![enabled.into()])
-                .await
+            let _order = CREDIT.lock().await;
+            let port = PORT.connected()?;
+            prefs::ipc::with_file(ctx, move |file| {
+                prefs::update(file, "creditSpend", |_| Some(enabled.into())).map(drop)
+            })
+            .await?;
+            let state = json!({"enabled":enabled});
+            port.ask::<(), _>("creditSpendApplied", &state).await?;
+            Ok(Some(state))
         }
     })
 }
@@ -313,7 +369,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forwards_models_and_machine_settings_over_port() {
+    async fn stores_settings_before_asking_for_capability_and_live_effects() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
         PORT.replace(None);
 
@@ -358,46 +414,65 @@ mod tests {
         );
         assert!(frames.try_recv().is_err());
 
+        let mut local = ctx(Some(1), None);
+        local.user_data = Some(profile.path().to_owned());
+        let file = profile.path().join("prefs.json");
+        let file = file.to_str().unwrap();
+        prefs::set(file, "accountRotation", json!("even")).unwrap();
+        let read = tokio::spawn(ipc_account_rotation_get(local.clone(), vec![]));
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        assert_eq!(parsed["data"]["method"], "rotationSupport");
+        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
+        assert_eq!(
+            read.await.unwrap().unwrap(),
+            Some(json!({"mode":"drain","evenSupported":null}))
+        );
+
         let rot = tokio::spawn(ipc_account_rotation_set(
-            ctx(Some(1), None),
+            local.clone(),
             vec![json!("drain")],
         ));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "setAccountRotation");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"mode":"drain"}"#),
+        assert_eq!(parsed["data"]["method"], "rotationApplied");
+        assert_eq!(parsed["data"]["args"]["mode"], "drain");
+        assert_eq!(parsed["data"]["args"]["lanes"], json!([]));
+        assert_eq!(
+            prefs::get(file, "accountRotation").unwrap(),
+            Some(json!("drain"))
         );
-        assert_eq!(rot.await.unwrap().unwrap(), Some(json!({"mode": "drain"})));
+        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("true"));
+        assert_eq!(
+            rot.await.unwrap().unwrap(),
+            Some(json!({"mode": "drain","evenSupported":true}))
+        );
 
-        let dir = tempfile::tempdir().unwrap();
-        let mut local = ctx(Some(1), None);
-        local.user_data = Some(dir.path().to_owned());
         assert_eq!(
             ipc_local_engines_get(local.clone(), vec![]).await.unwrap(),
             Some(json!({"enabled":true}))
         );
         assert_eq!(
-            ipc_credit_spend_get(local, vec![]).await.unwrap(),
+            ipc_credit_spend_get(local.clone(), vec![]).await.unwrap(),
             Some(json!({"enabled":false}))
         );
 
-        let spend = tokio::spawn(ipc_credit_spend_set(ctx(Some(1), None), vec![json!(false)]));
+        let spend = tokio::spawn(ipc_credit_spend_set(local.clone(), vec![json!(true)]));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "setCreditSpend");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"enabled":false}"#),
-        );
+        assert_eq!(parsed["data"]["method"], "creditSpendApplied");
+        assert_eq!(parsed["data"]["args"], json!({"enabled":true}));
+        assert_eq!(prefs::get(file, "creditSpend").unwrap(), Some(json!(true)));
+        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(
             spend.await.unwrap().unwrap(),
-            Some(json!({"enabled": false}))
+            Some(json!({"enabled": true}))
         );
-
+        assert_eq!(
+            ipc_credit_spend_get(local, vec![]).await.unwrap(),
+            Some(json!({"enabled":true}))
+        );
+        prefs::flush(std::time::Duration::from_secs(5));
         PORT.replace(None);
     }
 }

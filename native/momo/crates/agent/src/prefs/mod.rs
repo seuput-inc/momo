@@ -31,6 +31,7 @@
 
 pub mod ipc;
 mod launch_profile;
+mod page;
 mod path;
 pub mod powers;
 mod retired;
