@@ -12,7 +12,10 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
 import { IPC_EVENTS, type RemoteState } from "../../shared/ipc-types";
 import type { SessionSummary } from "../../shared/session-summary";
+import { updateOwner } from "../app-update-test-rig";
 import type { HostBotsUpdate } from "../bots";
+import { hub } from "../core/hub";
+import { CorePort } from "../core/ports";
 import { core, stopCore } from "../core/process";
 import { advanceCoreTimers, fakeCoreTimers, realCoreTimers } from "../core/test-clock";
 import { PrefsStore } from "../prefs-store";
@@ -21,6 +24,7 @@ import { removeWhenFree } from "../test-folders";
 import { IPC_POLICY } from "../web/ipc-policy";
 import {
 	DEVICE_ORDER_EXCHANGE,
+	MachineResourcesSchema,
 	MOBILE_WEB_LINK_EVENT,
 	MODELS_CHANGED_EVENT,
 	OMP_UPDATE_EVENT,
@@ -92,6 +96,243 @@ async function eventsHandled(a: Computer, b: Computer, conn: HostConnection): Pr
 	conn.emit(SUMMARIES_EVENT, { base: "missed", version: "marker.2", set: [], remove: [] });
 	await vi.waitFor(() => expect(summariesPushed(a).length).toBeGreaterThan(before));
 }
+
+describe("paired machine requests served on the core's host link", () => {
+	async function paired(windowCreates = false) {
+		const { a, b, hostId } = await rig.connected();
+		await core().call("ipc.start", { policy: IPC_POLICY, userData: a.userData, windowCreates });
+		const invoke = async (channel: string, ...args: unknown[]) =>
+			(
+				await core().call<{ value?: unknown }>("ipc.call", {
+					channel,
+					dir: "invoke",
+					caller: { key: "w17", window: 17 },
+					args,
+				})
+			).result.value;
+		const request = (method: string, params: unknown) => a.devices.request(hostId, method, params);
+		onTestFinished(() => {
+			const forwarded = b.services.call.mock.calls.map(([, method]) => method);
+			expect(
+				forwarded.filter(name =>
+					/^(launchProfile|macPermissions|host\.(desktop|resources|cliTools|ompUpdate|bridgeHealth|accountRotation|creditSpend|localEngines|models|modelSetup\.pick|stats))\./.test(
+						name,
+					),
+				),
+			).toEqual([]);
+		});
+		return { a, b, hostId, invoke, request };
+	}
+
+	it("reads the host's appearance, checks and downloads there, and refuses a manual image or local build", async () => {
+		const { a, b, hostId, invoke, request } = await paired();
+		a.prefs.set("language", "en");
+		b.prefs.set("language", "ko");
+		b.prefs.set("themeName", "dark");
+		const info = { version: "1.0.0", mode: "manual" };
+		const owner = await updateOwner(
+			b.userData,
+			q => (q === "lookup" ? { info, installer: { file: { size: 128 } } } : null),
+			"manual",
+		);
+		try {
+			const update = (action: string) => invoke("host-desktop:update", action, hostId);
+			const desktop = { version: "0.1.0", appearance: { themeName: "dark", language: "ko" } };
+			expect(await invoke("host-desktop:get", hostId)).toMatchObject(desktop);
+			expect(await request("host.desktop.get", { device: "unknown" })).toMatchObject(desktop);
+			expect(await update("check")).toMatchObject({ update: { ...info, state: "available" } });
+			expect(await update("download")).toMatchObject({ update: { ...info, state: "downloaded" } });
+			await expect(update("install")).rejects.toThrow("[update_not_ready]");
+			await owner.call("stage", { ...info, state: "downloaded", mode: "relaunch", local: true });
+			await expect(update("restart-now")).rejects.toThrow("[update_not_ready]");
+		} finally {
+			owner.close();
+		}
+	});
+
+	it("scopes launch profiles and permission requests to the paired host", async () => {
+		const { hostId, invoke, request } = await paired(true);
+		const shell: unknown[] = [];
+		const off = core().on("port", (data, _bin, generation) => {
+			const { port, method, args, ask } = data as { port: number; method: string; args: unknown; ask: number };
+			if (port !== 0) return;
+			shell.push({ method, args });
+			void core().call("ports.answer", { port, ask, ok: true, value: null }, { generation });
+		});
+		try {
+			const cwd = "/workspace";
+			const host = { cwd, device: hostId };
+			const patch = { noRules: true };
+			expect(await invoke("prefs:update-launch-profile", { ...host, patch })).toEqual(patch);
+			expect(await invoke("prefs:get-launch-profile", host)).toEqual(patch);
+			expect(await invoke("prefs:get-launch-profile", { cwd })).toEqual({});
+			const ask = { permission: "microphone", paneOnly: true };
+			await expect(request("macPermissions.request", { permission: "unknown" })).rejects.toThrow(
+				"Unknown macOS permission",
+			);
+			expect(shell).toEqual([]);
+			expect(await invoke("prefs:mac-permissions-status", { device: hostId })).toBeNull();
+			expect(
+				await request("macPermissions.request", { ...ask, device: "outside", agentDesktop: "outside" }),
+			).toBeNull();
+			expect(shell).toEqual(
+				process.platform === "darwin"
+					? [
+							{ method: "macPermissions.status", args: {} },
+							{ method: "macPermissions.request", args: ask },
+						]
+					: [],
+			);
+		} finally {
+			off();
+		}
+	});
+
+	it("shares a resource summary by default and includes usage only when requested", async () => {
+		const { hostId, invoke, request } = await paired();
+		const id = hub().nextId();
+		const port = new CorePort({ workspaceFacts: () => ({ env: "MOMO_RESOURCE_USAGE_TEST_TAG" }) });
+		await core().call("procs.resourcesIpcPort", { port: port.id });
+		hub().open(id, "pool", {}, { item() {}, lost() {}, ask: () => ({}) });
+		try {
+			const summary = MachineResourcesSchema.parse(await request("host.resources.get", { cleanup: true }));
+			expect(summary).toMatchObject({ sessions: 0 });
+			expect(summary).not.toHaveProperty("usage");
+			const full = MachineResourcesSchema.parse(
+				await invoke("resources:read", { device: hostId, machine: true, detail: true }),
+			);
+			expect(full?.usage).toMatchObject({ sampledAtMs: full?.sampledAtMs, totalBytes: full?.momoBytes });
+		} finally {
+			hub().close(id);
+			port.close();
+		}
+	});
+
+	it("guards a busy host, postpones its countdown, and replies before the requested restart", async () => {
+		const { b, hostId, invoke } = await paired();
+		const owner = await updateOwner(b.userData, () => null);
+		try {
+			await core().call("clock.manual", { nowMs: 1000 });
+			core().push("remote.devices.configure", { devices: await b.devices.coreInstance(), runningPeers: ["peer"] });
+			const update = (action: string) => invoke("host-desktop:update", action, hostId);
+			const release = { state: "downloaded", mode: "automatic", version: "1.0.0" };
+			await owner.call("stage", release);
+			await owner.call("tick", { facts: { enabled: true, resumes: true, busy: true } });
+			expect(await owner.call("status")).toHaveProperty("restartAt");
+			await expect(update("install")).rejects.toThrow("[host_busy]");
+			expect(await update("postpone")).toMatchObject({ update: release });
+			expect(await owner.call("status")).not.toHaveProperty("restartAt");
+			await expect(update("restart-now")).rejects.toThrow("[host_busy]");
+			await owner.call("tick", { facts: { enabled: true, resumes: true, busy: false } });
+			expect(await update("restart-now")).toMatchObject({ update: { ...release, restartAt: expect.any(Number) } });
+			await core().call("clock.advance", { ms: 499 });
+			expect(await owner.call("status")).not.toHaveProperty("installing");
+			await core().call("clock.advance", { ms: 1 });
+			await vi.waitFor(async () => expect(await owner.call("status")).toMatchObject({ installing: true }));
+		} finally {
+			owner.close();
+		}
+	});
+
+	it("runs the same preference effects on the host and leaves the viewer's profile alone", async () => {
+		const { a, b, hostId, invoke, request } = await paired();
+		const creditSpendApplied = vi.fn();
+		const rotationApplied = vi.fn(() => true);
+		const changed = vi.fn();
+		const models = new CorePort({ rotationSupport: () => true, rotationApplied, creditSpendApplied });
+		const prefs = new CorePort({ changed });
+		const bridge = new CorePort({ getBridgeHealth: () => ({ results: [] }) });
+		try {
+			await core().call("models.ipcPort", { port: models.id });
+			await core().call("prefs.ipcPort", { port: prefs.id, prefsFile: b.prefs.path, locale: "en" });
+			await core().call("omp.bridgeHealthPort", { port: bridge.id });
+			expect(await invoke("credit-spend:set", true, hostId)).toEqual({ enabled: true });
+			expect(await invoke("credit-spend:get", hostId)).toEqual({ enabled: true });
+			expect(await invoke("credit-spend:get")).toEqual({ enabled: false });
+			expect(creditSpendApplied).toHaveBeenCalledOnce();
+			expect(await invoke("account-rotation:set", "drain", hostId)).toEqual({ mode: "drain", evenSupported: true });
+			expect(await invoke("account-rotation:get", hostId)).toMatchObject({ mode: "drain" });
+			expect(rotationApplied).toHaveBeenCalledOnce();
+			expect(await invoke("local-engines:set", false, hostId)).toEqual({ enabled: false });
+			expect(await invoke("local-engines:get", hostId)).toEqual({ enabled: false });
+			expect(await invoke("local-engines:get")).toEqual({ enabled: true });
+			expect(await invoke("model-setup:pick-set", "p/model", hostId)).toEqual({ pick: "p/model" });
+			await expect(request("host.modelSetup.pick.set", {})).rejects.toThrow("Invalid host.modelSetup.pick.set");
+			expect(await invoke("model-setup:pick-get", hostId)).toEqual({ pick: "p/model" });
+			expect(await invoke("model-setup:pick-get")).toEqual({ pick: null });
+			expect(await invoke("model-setup:pick-set", null, hostId)).toEqual({ pick: null });
+			await invoke("prefs:set", { key: "toolsAutoUpdate", value: false, device: hostId });
+			expect(changed).toHaveBeenCalledOnce();
+			b.prefs.invalidate("toolsAutoUpdate");
+			expect(b.prefs.get("toolsAutoUpdate")).toBe(false);
+			expect(a.prefs.has("toolsAutoUpdate")).toBe(false);
+			expect(await request("host.bridgeHealth.get", {})).toEqual({ results: [] });
+			expect(await request("host.stats.fetch", { path: "/report", device: "unknown" })).toMatchObject({
+				unavailable: true,
+				stopped: false,
+			});
+		} finally {
+			bridge.close();
+			prefs.close();
+			models.close();
+		}
+	});
+
+	it("answers an update request from the host's tools owner even when setup has no omp yet", async () => {
+		const { b, hostId, invoke } = await paired();
+		const id = hub().nextId();
+		// No setup pass, scheduled installs or network checks. The updater has no installation to update.
+		hub().open(
+			id,
+			"tools",
+			{
+				platform: "darwin",
+				arch: "arm64",
+				userData: b.userData,
+				toolsDir: path.join(b.userData, "tools"),
+				appVersion: "1.0.0",
+				testedOmp: "19.2.0",
+				automatic: false,
+				manual: true,
+				scheduled: { omp: false, cli: false, ext: false },
+			},
+			{ item() {}, ask: () => null, lost() {} },
+		);
+		try {
+			const state = { installed: null, scheduled: false, tested: "19.2.0" };
+			expect(await invoke("host-omp-update:get", hostId)).toMatchObject(state);
+			expect(await invoke("host-omp-update:now", hostId)).toMatchObject(state);
+		} finally {
+			hub().close(id);
+		}
+	});
+
+	it("refuses malformed machine writes and reads before the corresponding service runs", async () => {
+		const { request } = await paired();
+		const invalid: [string, object][] = [
+			["launchProfile.get", { cwd: "relative" }],
+			["launchProfile.update", { cwd: "/workspace", patch: 1 }],
+			["macPermissions.request", { permission: "microphone", paneOnly: "yes" }],
+			["host.resources.get", { detail: "yes" }],
+			["host.desktop.update", { action: "quit" }],
+			["host.accountRotation.set", { mode: "even" }],
+			["host.creditSpend.set", { enabled: 1 }],
+			["host.localEngines.set", { enabled: "false" }],
+			["host.modelSetup.pick.set", { pick: "missing-provider" }],
+			["host.models.upsert", { input: { id: "p", api: "api", baseUrl: "", models: [{}] } }],
+			["host.models.delete", { id: "" }],
+			["host.models.override", { provider: "p", modelId: "m", override: { thinking: { mode: "on", efforts: [] } } }],
+			["host.stats.fetch", { path: "/report", params: { n: 1 } }],
+			["host.cliTools.setAutoUpdate", { enabled: "yes" }],
+			["host.cliTools.run", { action: "install" }],
+			["host.cliTools.run", { action: "check", cli: "unknown" }],
+			["host.cliTools.run", { action: "delete", cli: "codex" }],
+		];
+		for (const [method, params] of invalid) {
+			await expect(request(method, params)).rejects.toThrow(`Invalid ${method} parameters`);
+		}
+	});
+});
 
 describe("computers of the tailnet", () => {
 	it("restores only open windows' tailnet watches after the core exits", async () => {
