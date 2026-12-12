@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { BOTS_COMMAND, BOTS_STATE, ITEMS_V2_CHANGED, ITEMS_V2_QUERY } from "../../shared/bots";
+import { BOTS_COMMAND, BOTS_STATE, ITEMS_V2_QUERY } from "../../shared/bots";
 import { IPC_COMMANDS, IPC_EVENTS } from "../../shared/ipc-types";
 import { WEB_DEVICES_CHANGED, WEB_DEVICES_LIST, WEB_PAIRING_REQUEST } from "../../shared/mobile-web";
 import { type AgentSessionEvent, modelNotStarted } from "../../shared/rpc-types";
@@ -986,45 +986,6 @@ describe("events", () => {
 		expect(other.socket.frames("evt")).toEqual([]);
 	});
 
-	it("keeps item feeds scoped to source and page, including changes during negotiation", async () => {
-		const r = await rig();
-		const other = await r.host.attach("dev1");
-		if (!other) throw new Error("second page did not attach");
-		const id = r.connection.connId;
-		const first = Promise.withResolvers<void>();
-		const reading = r.router.readItemsFeed(id, null, () => first.promise);
-		r.router.itemsV2Changed(null, false);
-		r.router.itemsV2Changed(null, true);
-		r.router.itemsV2Changed("other-host", false);
-		first.resolve();
-		await reading;
-		await r.host.flush();
-		expect(r.socket.frames("evt")).toEqual([
-			{ t: "evt", seq: 1, ch: ITEMS_V2_CHANGED, d: { device: null, reseed: true } },
-		]);
-		expect(other.socket.frames("evt")).toEqual([]);
-		const stale = Promise.withResolvers<string>();
-		const older = r.router.readItemsFeed(id, null, () => stale.promise);
-		const independent = r.router.readItemsFeed(other.connId, null, async () => "other seed");
-		await expect(r.router.readItemsFeed(id, null, async () => "new delta")).resolves.toBe("new delta");
-		await expect(independent).resolves.toBe("other seed");
-		stale.resolve("old seed");
-		await expect(older).rejects.toThrow("superseded");
-		const later = Promise.withResolvers<void>();
-		const pending = r.router.readItemsFeed(id, "other-host", () => later.promise);
-		await r.connection.dispose();
-		const replacement = await r.host.attach("dev1", id);
-		if (!replacement) throw new Error("page did not reconnect");
-		later.resolve();
-		await expect(pending).rejects.toThrow("superseded");
-		for (const device of [null, "other-host"]) r.router.itemsV2Changed(device, false);
-		await r.host.flush();
-		expect(replacement.socket.frames("evt")).toEqual([]);
-		expect(other.socket.frames("evt")).toEqual([
-			{ t: "evt", seq: 1, ch: ITEMS_V2_CHANGED, d: { device: null, reseed: false } },
-		]);
-	});
-
 	it("broadcasts the files waiting for disk space and their recovery to both pages", async () => {
 		const r = await rig();
 		const other = await r.host.attach("dev1");
@@ -1190,18 +1151,6 @@ describe("events", () => {
 		expect(r.socket.frames("evt")).toEqual([{ t: "evt", seq: 1, ch: IPC_EVENTS.REMOTE_STATE, d: state }]);
 	});
 
-	it("sends histories only to the page that requested v1, not other pages on the same device", async () => {
-		const r = await rig();
-		const modern = await r.host.attach("dev1");
-		if (!modern) throw new Error("Second page did not connect");
-		r.router.readLegacyItems(r.connection.connId, () => {});
-		await r.router.readItemsFeed(modern.connId, null, async () => "seed");
-		const state = { bots: [], items: [{ id: "one", events: [{ text: "old comment" }] }] };
-		r.router.legacyItemsChanged(state);
-		await r.host.flush();
-		expect(r.socket.frames("evt")).toEqual([{ t: "evt", seq: 1, ch: BOTS_STATE, d: state }]);
-		expect(modern.socket.frames("evt")).toEqual([]);
-	});
 	it("keeps the first requesting computer off paired pages in both bot state replies and pushes", async () => {
 		const r = await rig();
 		const state = { bots: [{ id: "a", legacyPeerRequest: "Work laptop" }, { id: "b" }], items: [] };

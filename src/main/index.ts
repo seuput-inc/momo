@@ -53,7 +53,6 @@ import {
 	sidebarViewOf,
 } from "../shared/agent-control";
 import { AI_MEMORY_TERMINAL_PREF } from "../shared/ai-memory";
-import { BOTS_STATE } from "../shared/bots";
 import type { CliToolsState } from "../shared/cli-tools";
 import { COMPUTER_USE_PREF } from "../shared/computer-use";
 import { CREDIT_SPEND_PREF, creditSpendEnabled } from "../shared/credit-spend";
@@ -142,7 +141,7 @@ import {
 import { sweepStaleTemps } from "./atomic-file";
 import type { Autopilot } from "./autopilot";
 import { askBackgroundWork } from "./background-work";
-import { ItemFeedViewers, onBotsState } from "./bots";
+import { onBotsState } from "./bots";
 import { type BridgeConnectResult, BridgeHealth } from "./bridge-health";
 import { connectCliTools } from "./cli-tools";
 import { answersWithin, ConnectivityMonitor, PROBE_TIMEOUT_MS, probeTarget, reaches } from "./connectivity";
@@ -2397,14 +2396,8 @@ const appStartup = app.whenReady().then(async () => {
 			return made.path;
 		},
 	});
-	const desktopItemFeeds = new ItemFeedViewers<number>();
-	onBotsState(state => {
-		for (const win of BrowserWindow.getAllWindows()) {
-			if (!win.isDestroyed() && desktopItemFeeds.wantsLegacy(win.webContents.id))
-				win.webContents.send(BOTS_STATE, state);
-		}
-		webHost?.router.legacyItemsChanged(state);
-	});
+	// The core pushes the whole legacy state to the windows and paired pages that read it (`routines/item_feeds.rs`).
+	onBotsState(state => core().push("routines.legacyItemsState", state));
 	scheduleService = new ScheduleService({
 		file: join(app.getPath("userData"), "schedules.json"),
 		logDir: join(app.getPath("userData"), "schedule-runs"),
@@ -2960,8 +2953,6 @@ const appStartup = app.whenReady().then(async () => {
 		logWatcher,
 		windowManager,
 		remoteDevices: devices,
-		itemsWebRouter: () => webHost?.router,
-		desktopItemFeeds,
 		setBotLaunchFor: botLaunchFor.resolve,
 		hostedTabs: hostServices,
 		summaries: sessionSummaries,

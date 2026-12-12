@@ -16,7 +16,9 @@ pub mod github;
 pub mod google;
 mod imap;
 pub mod ipc;
+pub mod item_feeds;
 pub mod runtime;
+pub mod sidebar_projects;
 pub mod slack_mirror;
 pub use momo_base::routines::text;
 #[cfg(test)]
@@ -110,7 +112,8 @@ struct ScanParams {
 pub fn register(registry: &mut Registry) {
     imap::register(registry);
     accounts::register(registry);
-    ipc::register(registry);
+    item_feeds::register(registry);
+    sidebar_projects::register(registry);
     // The computer woke or came back online: a bot's Slack socket waiting to reconnect goes at once.
     momo_base::handle!(registry, "routines.wake", |_call| async move {
         runtime::wake_sockets();

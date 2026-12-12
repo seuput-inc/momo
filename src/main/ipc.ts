@@ -39,7 +39,6 @@ import {
 	reviewFromDevice,
 } from "../shared/agent-control";
 import type { AutoCleanupReport } from "../shared/auto-cleanup";
-import { ITEMS_V2_CHANGED } from "../shared/bots";
 import { COMPUTER_USE_PREF, isComputerUseEngine } from "../shared/computer-use";
 import { CREDIT_SPEND_PREF } from "../shared/credit-spend";
 import {
@@ -100,7 +99,6 @@ import {
 	type IpcSessionLinksChanged,
 	type IpcSessionsChanged,
 } from "../shared/ipc-types";
-import { ItemsV2DeviceSchema, ItemsV2RequestSchema, parseItemsV2Reply } from "../shared/items-v2";
 import { LOCAL_ENGINE_DETECT_PREF } from "../shared/local-engines";
 import type { MacPermission } from "../shared/mac-permissions";
 import { isDeletableSessionPath, isNativeSessionId, type NativeSessionDeleteTarget } from "../shared/native-session";
@@ -120,7 +118,7 @@ import {
 import type { Schedule } from "../shared/schedules";
 import { hostedSummaries, type SummariesChanged } from "../shared/session-summary";
 import { SIDEBAR_PREFS_KEY, withoutWorkspaceLastUsed } from "../shared/sidebar-prefs";
-import { inForeignProject, sameProjectPath } from "../shared/sidebar-projects";
+import { inForeignProject, type SidebarProjectsRequest, sameProjectPath } from "../shared/sidebar-projects";
 import { SCRATCH_TERMINAL_TAB } from "../shared/terminal-types";
 import { isUiLanguage } from "../shared/ui-language";
 import { type AccountsCoreBridge, classifyFallbackTrigger } from "./accounts-bridge";
@@ -136,7 +134,7 @@ import { quitApproved, requestQuit } from "./app-quit";
 import { Autopilot, type AutopilotCommand, type AutopilotNotice } from "./autopilot";
 import { routeHostAutopilotNotice } from "./autopilot-notice-route";
 import { localBotChatOpener } from "./bot-chat-tab";
-import { type HostBots, type ItemFeedViewers, setBotQuietFolders, setBotsState } from "./bots";
+import { type HostBots, setBotQuietFolders, setBotsState } from "./bots";
 import {
 	CHECKOUT_PEERS_SWEEP_MS,
 	type CheckoutMember,
@@ -147,7 +145,7 @@ import {
 import { createControlBackend } from "./control-socket/backend";
 import { startControlSocket } from "./control-socket/index";
 import { CorePort, type PortHandlers } from "./core/ports";
-import { core } from "./core/process";
+import { CORE_EXITED, core } from "./core/process";
 import { defaultWorkspace } from "./default-workspace";
 import { deletedSessions } from "./deleted-sessions";
 import { DesktopSlotHost } from "./desktop-slot-host";
@@ -174,7 +172,7 @@ import { systemOmp } from "./omp-runtime";
 import { normalizePrefsBinary, parsePrefsGetPayload, prefsFile, type SidebarApplied } from "./prefs-store";
 import { servePreviewTabs } from "./preview/tabs";
 import { runVisualizeTool, VISUALIZE_TOOL } from "./preview/visuals";
-import { decodeBinaryRead, HOST_FS_READ_BINARY_TIMEOUT_MS, ProjectsCommandParams } from "./remote/app-protocol";
+import { decodeBinaryRead, HOST_FS_READ_BINARY_TIMEOUT_MS } from "./remote/app-protocol";
 import type { RemoteDevices } from "./remote/devices";
 import type { LocalHostServices } from "./remote/host-services";
 import { uploadToHost } from "./remote/host-upload";
@@ -224,7 +222,6 @@ import type { FileEditReports } from "./web/file-edit-reports";
 import { IPC_POLICY } from "./web/ipc-policy";
 import { type CoreIpcPortCall, callerFromCorePort, type IpcCaller, type IpcRegistry } from "./web/ipc-registry";
 import type { UploadStore } from "./web/uploads";
-import type { WsRouter } from "./web/ws-router";
 import type { SpawnWindow, WindowManager } from "./window";
 import { FS_BINARY_LOCAL_MAX_BYTES, mutateWorkspace, readWorkspaceBinary, resolveWorkspaceFile } from "./workspace-fs";
 import { prepareSearch } from "./workspace-search";
@@ -254,11 +251,7 @@ export interface IpcDeps {
 	windowManager: WindowManager;
 	/** Both remote roles: the paired hosts tabs may run on, and this computer as a host. */
 	remoteDevices: RemoteDevices;
-	itemsWebRouter: () =>
-		| Pick<WsRouter, "readItemsFeed" | "itemsV2Changed" | "hasLegacyItemReaders" | "readLegacyItems">
-		| undefined;
 	setBotLaunchFor(lookup: (cwd: string) => Promise<BotLaunch>): void;
-	desktopItemFeeds: ItemFeedViewers<number>;
 	/**
 	 * The tabs this computer runs for paired devices (LocalHostServices): this computer's windows open one of their
 	 * sessions as a view of that tab, never as a second omp on its file.
@@ -591,23 +584,19 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 	const { sidecarPool, sessionIndex, logWatcher, windowManager, remoteDevices } = deps;
-	const { desktopItemFeeds } = deps;
-	const itemWindows = new WeakSet<IpcCaller["sender"]>();
-	const trackItemWindow = (caller: IpcCaller) => {
-		if (itemWindows.has(caller.sender)) return;
-		itemWindows.add(caller.sender);
-		const id = caller.sender.id;
-		const forget = () => {
-			desktopItemFeeds.forget(id);
-			audienceChanged();
-		};
-		caller.sender.once("destroyed", forget);
-		caller.browserWindow?.webContents.on("did-start-loading", forget);
-	};
+	// The core keeps who reads the bot items (`routines/item_feeds.rs`): it hears each change, and each window that
+	// starts loading a page or closes, since its subscriptions (feed and legacy) belong to the page it had.
 	const itemsChanged = (device: string | null, reseed: boolean) => {
-		desktopItemFeeds.changed(device, reseed);
-		deps.itemsWebRouter()?.itemsV2Changed(device, reseed);
+		core().push("routines.itemsChanged", { device, reseed });
 	};
+	const watchItemViewer = (win: BrowserWindow) => {
+		const id = win.webContents.id;
+		const gone = () => core().push("routines.itemsViewerGone", { window: id });
+		win.webContents.on("did-start-loading", gone);
+		win.webContents.once("destroyed", gone);
+	};
+	for (const win of BrowserWindow.getAllWindows()) watchItemViewer(win);
+	app.on("browser-window-created", (_event, win) => watchItemViewer(win));
 	remoteDevices.onItemsV2Changed(itemsChanged);
 	/**
 	 * The person looked at the tab: its banners close here and on the phones, a pending summary forgets it, and the
@@ -2524,7 +2513,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		roomPost: post => agentControl.botsRoomPost(post),
 	};
 	let peerLegacy = false;
-	const localLegacy = () => desktopItemFeeds.hasLegacyReaders || !!deps.itemsWebRouter()?.hasLegacyItemReaders;
+	// Whether a window or paired page here reads the legacy state, as the core last said (`routines.itemsLegacyDemand`).
+	let localLegacyReaders = false;
+	const localLegacy = () => localLegacyReaders;
 	let localDemand: boolean | undefined = false;
 	let synced = Promise.resolve();
 	const syncAudience = () => {
@@ -2545,6 +2536,21 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	const audienceChanged = () => {
 		void syncAudience().catch(error => console.warn("[items] legacy audience:", error));
 	};
+	const legacyReaders = (active: boolean) => {
+		localLegacyReaders = active;
+		audienceChanged();
+	};
+	core().on("routines.itemsLegacyDemand", data => legacyReaders((data as { active?: unknown })?.active === true));
+	// A new core knows no reader until a page asks again; it tells this connection from now on.
+	const bindItemFeeds = () => {
+		void core()
+			.call<{ legacy: boolean }>("routines.itemFeeds", {})
+			.then(({ result }) => legacyReaders(result.legacy === true))
+			.catch(() => {});
+	};
+	bindItemFeeds();
+	core().on("ready", bindItemFeeds);
+	core().on(CORE_EXITED, () => legacyReaders(false));
 	remoteDevices.onLegacyBotsAudience(active => {
 		peerLegacy = active;
 		return agentControl.control.itemsLegacyAudience(localLegacy(), active);
@@ -3332,46 +3338,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			deps.machine.setAccountRotation(call.args?.[0] as AccountRotationMode),
 		setCreditSpend: (call: CoreIpcPortCall) => deps.machine.setCreditSpend(call.args?.[0] as boolean),
 	});
-	// Rust serves the schedules, bot journals, package and connector pickers, waits for main's openings and reads the
-	// active tab from its pool (`crates/agentctl/src/routines/ipc.rs`). Main keeps what lives with its windows and pages
-	// (the item feed subscriptions) and the sidebar's live projects.
-	bindCorePort("routines.ipcPort", {
-		readItemsFeed: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const [source, raw] = call.args ?? [];
-			const device = ItemsV2DeviceSchema.parse(source);
-			const request = ItemsV2RequestSchema.parse(raw);
-			const query = async () => parseItemsV2Reply(request, await agentControl.control.itemsQuery(device, request));
-			if (request.action !== "itemsFeed") throw new Error("Invalid item feed request");
-			if (caller.connId !== undefined) {
-				const router = deps.itemsWebRouter();
-				if (!router) throw new Error("The requesting page disconnected");
-				return router.readItemsFeed(caller.connId, device, query);
-			}
-			const win = caller.browserWindow;
-			if (!win || win.isDestroyed()) throw new Error("The requesting window closed");
-			const id = caller.sender.id;
-			trackItemWindow(caller);
-			return desktopItemFeeds.read(id, device, notice => win.webContents.send(ITEMS_V2_CHANGED, notice), query);
-		},
-		legacyItemsRead: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			if (caller.browserWindow) {
-				trackItemWindow(caller);
-				desktopItemFeeds.legacyRead(caller.sender.id);
-			} else if (caller.connId !== undefined) {
-				const router = deps.itemsWebRouter();
-				if (!router) throw new Error("The requesting page disconnected");
-				router.readLegacyItems(caller.connId, audienceChanged);
-			}
-			await syncAudience();
-		},
-		// The sidebar's project list of the machine a section shows: this computer's, or a paired host's own.
-		sidebarProjectsCommand: (call: CoreIpcPortCall) => {
-			const [request, device] = call.args ?? [];
-			const params = ProjectsCommandParams.parse({ request });
-			return machineFor(callerFromPort(call), device).sidebarProjects(params.request);
-		},
+	// `routines.ipcPort` is gone: the core keeps the item feed readers and pushes (`routines/item_feeds.rs`) and checks a
+	// sidebar project command, reading a paired host's list over its link (`routines/sidebar_projects.rs`). It asks main
+	// only for this computer's live list (session-derived sync, layout, profiles and pushes), with a checked request.
+	bindCorePort("sidebarProjects.ipcPort", {
+		command: (call: CoreIpcPortCall) => deps.machine.sidebarProjects(call.args?.[0] as SidebarProjectsRequest),
 	});
 
 	// `transcription-target:command` (Settings › Dictation's service and its key) is the core's
