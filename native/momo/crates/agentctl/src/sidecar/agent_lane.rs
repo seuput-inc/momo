@@ -2796,6 +2796,7 @@ impl AgentBackend {
             model,
             complete: true,
             total_tokens: self.session_tokens,
+            pending_tokens: self.output_rate.pending_tokens(),
             output_rate: phase
                 .as_deref()
                 .and_then(|_| self.output_rate.read(crate::clock::wall_ms())),
@@ -3148,6 +3149,13 @@ impl AgentBackend {
         if let AgentEvent::Usage { usage } = event {
             let prior = self.context_usage.reading;
             self.record_usage(usage);
+            // Parsers emit one billing delta per request (or one for the whole turn).
+            // Cost-only and context-window updates don't settle generated output.
+            let generated = context::total_tokens(self.backend, usage)
+                .saturating_sub(context::prompt_tokens_of(self.backend, usage));
+            if generated > 0 {
+                self.output_rate.commit(generated);
+            }
             if prior != self.context_usage.reading {
                 frames.push(json!({"type":"config_update","contextUsageChanged":true}));
             }
@@ -13612,7 +13620,7 @@ the task"
     }
 
     #[test]
-    fn item_rate_expires_without_inflating_reported_totals() {
+    fn item_rate_expires_and_replaces_provisional_output_over_generation_intervals() {
         use crate::agent::{DirectApiProvider, ProviderCliKind, types::TokenUsage};
         for backend in [
             BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
@@ -13634,23 +13642,116 @@ the task"
                 text: "abcd".into(),
                 block_index: Some(0),
             };
-            lane.translate_current(&delta, "tab", 1100);
+            lane.translate_current(
+                &AgentEvent::ThinkingDelta {
+                    text: "abcd".into(),
+                    block_index: Some(0),
+                },
+                "tab",
+                1100,
+            );
             lane.translate_current(&delta, "tab", 1600);
             assert_eq!(lane.output_rate.read(1600), Some((4.0, true)));
-            assert_eq!(lane.output_rate.read(3601), None);
+            // Time spent waiting for a poll must not dilute throughput.
+            assert_eq!(lane.output_rate.read(2000), Some((4.0, true)));
+            assert_eq!(lane.live_snapshot().pending_tokens, 2);
             assert_eq!(lane.live_snapshot().total_tokens, 0);
+            lane.translate_current(
+                &AgentEvent::ToolCallDelta {
+                    call_id: "call".into(),
+                    arguments_delta: Some("abcd".into()),
+                    output_delta: None,
+                },
+                "tab",
+                1850,
+            );
+            assert_eq!(lane.live_snapshot().pending_tokens, 3);
+            lane.translate_current(
+                &AgentEvent::ToolCallFinished {
+                    call_id: "call".into(),
+                    name: Some("bash".into()),
+                    output: Some("large tool output".repeat(500)),
+                    is_error: false,
+                },
+                "tab",
+                1900,
+            );
+            // No usage yet. The tool neither adds tokens nor loses the estimate.
+            assert_eq!(lane.live_snapshot().pending_tokens, 3);
+            lane.translate_current(&delta, "tab", 2800);
+            lane.translate_current(&delta, "tab", 3050);
+            assert_eq!(lane.output_rate.read(3050), Some((5.0, true)));
+            assert_eq!(lane.output_rate.read(5051), None);
+            lane.translate_current(&delta, "tab", 7000);
+            lane.translate_current(&delta, "tab", 7250);
+            assert_eq!(lane.output_rate.read(7250), Some((5.6, true)));
             lane.translate_current(
                 &AgentEvent::Usage {
                     usage: TokenUsage {
-                        input_tokens: 130,
-                        output_tokens: 40,
+                        context_tokens: Some(80_000),
                         ..Default::default()
                     },
                 },
                 "tab",
-                1700,
+                7300,
             );
-            assert_eq!(lane.live_snapshot().total_tokens, 170);
+            assert_eq!(lane.live_snapshot().pending_tokens, 7);
+            lane.translate_current(
+                &AgentEvent::Usage {
+                    usage: TokenUsage {
+                        input_tokens: 130,
+                        cache_read_tokens: 100,
+                        output_tokens: 40,
+                        reasoning_tokens: 5,
+                        ..Default::default()
+                    },
+                },
+                "tab",
+                7500,
+            );
+            // Codex already includes its cache and reasoning counts.
+            let (total, rate) = if backend == BackendId::ProviderCli(ProviderCliKind::Codex) {
+                (170, 32.0)
+            } else {
+                (275, 36.0)
+            };
+            assert_eq!(lane.output_rate.read(7500), Some((rate, false)));
+            assert_eq!(lane.live_snapshot().pending_tokens, 0);
+            assert_eq!(lane.live_snapshot().total_tokens, total);
+            lane.translate_current(
+                &AgentEvent::TurnFinished {
+                    turn_id: Some("turn".into()),
+                    reason: TurnFinishReason::Completed,
+                    resume_handle: None,
+                },
+                "tab",
+                7600,
+            );
+            assert_eq!(lane.output_rate.read(7600), None);
+            lane.translate_current(
+                &AgentEvent::TurnStarted {
+                    turn_id: Some("next".into()),
+                    model: None,
+                    resume_handle: None,
+                },
+                "tab",
+                8000,
+            );
+            lane.translate_current(&delta, "tab", 8100);
+            assert_eq!(lane.live_snapshot().total_tokens, total);
+            assert_eq!(lane.live_snapshot().pending_tokens, 1);
+            lane.translate_current(
+                &AgentEvent::Usage {
+                    usage: TokenUsage {
+                        output_tokens: 3,
+                        ..Default::default()
+                    },
+                },
+                "tab",
+                8500,
+            );
+            assert_eq!(lane.live_snapshot().total_tokens, total + 3);
+            assert_eq!(lane.live_snapshot().pending_tokens, 0);
         }
     }
 

@@ -901,8 +901,8 @@ describe("the bot Home's items in progress (#79)", () => {
 			expect(line?.querySelector("[data-row-hit]")?.textContent).toBe("#2 Tidy the changelog");
 
 			// Its plan progress, once the host reports it, takes the model's place and the clock ticks forward.
-			await act(async () => vi.advanceTimersByTimeAsync(2000));
-			expect(line?.querySelector("[data-inspector-item-elapsed]")?.textContent).toBe("3m 16s");
+			await act(async () => vi.advanceTimersByTimeAsync(1000));
+			expect(line?.querySelector("[data-inspector-item-elapsed]")?.textContent).toBe("3m 15s");
 			expect(line?.querySelector("[data-inspector-item-side]")?.textContent).toBe("1/2");
 
 			expect(line?.querySelector("[data-inspector-item-tokens]")?.textContent).toBe("159.4k");
@@ -945,12 +945,41 @@ describe("the bot Home's items in progress (#79)", () => {
 			const side = () => row(linked.id)?.querySelector("[data-inspector-item-side]")?.textContent;
 			expect(activity()).toBe("Bash · cargo test");
 			expect(side()).toBe(compactModelText(compactModelLabel({ provider: "anthropic", id: "claude-opus-5-5" })));
-			await act(async () => vi.advanceTimersByTimeAsync(2000));
+			await act(async () => vi.advanceTimersByTimeAsync(1000));
 			expect(activity()).toBe("Edit · main.rs");
 			expect(side()).toBe(compactModelText(compactModelLabel({ provider: "openai", id: "gpt-5.4" })));
 			expect(asks).toEqual([device ?? null, device ?? null]);
 		},
 	);
+
+	it("keeps the rate visible in compact rows and replaces provisional usage on the next botHome read", async () => {
+		vi.useFakeTimers();
+		useBotsStore.setState({ hostLive: () => true });
+		const readings = [
+			{ usageTotal: 2180, tokensPerSecond: 36.7, estimatedRate: true },
+			{ usageTotal: 2010, tokensPerSecond: 32 },
+		];
+		window.omp.bots.itemsV2 = async (_host, request) => {
+			if (request.action !== "botHome") throw new Error("unexpected read");
+			return parseItemsV2Reply(request, {
+				protocol: 2,
+				bot: bot.id,
+				workers: [],
+				live: [{ item: linked.id, ...readings.shift() }],
+				routines: [],
+				identity: { specialty: null, soulExists: true, memoryExists: true },
+			});
+		};
+		const row = await show(bot, [{ ...linked, usageTotal: 1900 }]);
+		const rate = () => row(linked.id)?.querySelector("[data-inspector-item-rate]");
+		const total = () => row(linked.id)?.querySelector("[data-inspector-item-tokens]")?.textContent;
+		expect(rate()?.classList.contains("hidden")).toBe(false);
+		expect(rate()?.textContent).toBe("~37 tok/s");
+		expect(total()).toBe("2.2k");
+		await act(async () => vi.advanceTimersByTimeAsync(1000));
+		expect(rate()?.textContent).toBe("32 tok/s");
+		expect(total()).toBe("2.0k");
+	});
 
 	it("hides zero readings and drops a stale rate while keeping the total during a retry", async () => {
 		vi.useFakeTimers();
@@ -970,10 +999,10 @@ describe("the bot Home's items in progress (#79)", () => {
 		const total = () => row(linked.id)?.querySelector("[data-inspector-item-tokens]")?.textContent;
 		expect(rate()).toBeUndefined();
 		expect(total()).toBeUndefined();
-		await act(async () => vi.advanceTimersByTimeAsync(2000));
+		await act(async () => vi.advanceTimersByTimeAsync(1000));
 		expect(rate()).toBe("~37 tok/s");
 		expect(total()).toBe("2.2k");
-		await act(async () => vi.advanceTimersByTimeAsync(2000));
+		await act(async () => vi.advanceTimersByTimeAsync(1000));
 		expect(rate()).toBeUndefined();
 		expect(total()).toBe("2.2k");
 	});
