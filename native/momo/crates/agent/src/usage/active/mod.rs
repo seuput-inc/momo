@@ -1,4 +1,4 @@
-//! The core's own usage reads (`usage:refresh`): for every enabled registered Claude Code, Codex and Antigravity
+//! The core's own usage reads (`usage:refresh`): for every enabled registered OMP, Claude Code, Codex and Antigravity
 //! account, one read of that provider's quota with the account's own sign-in, recorded in the book beside what the
 //! passive feeders (a turn's `rate_limit_event`, Codex's rate-limit notifications, stock's reports) record. It needs no
 //! tab: the status bar, the popover's refresh and Settings › Accounts read it on a host with no OMP tab at all.
@@ -27,6 +27,7 @@ pub mod claude_oauth;
 pub mod codex;
 pub mod codex_oauth;
 pub mod oauth;
+mod omp;
 #[cfg(test)]
 mod tests;
 
@@ -50,12 +51,12 @@ const FORCED_EVERY_MS: u64 = 10 * 1000;
 /// How long one provider read may take, the CLI's own deadline included.
 pub const READ_BOUND: std::time::Duration = std::time::Duration::from_secs(35);
 
-/// One account to read: its id, its CLI, the environment its sessions run with (the isolated home's variables,
+/// One account to read: its id, its backend, the environment its sessions run with (the isolated home's variables,
 /// empty for an account on this computer's own sign-in) and the `<userData>` whose settings (the proxy) apply.
 #[derive(Clone)]
 pub struct Target {
     pub account_id: String,
-    pub cli: ProviderCliKind,
+    pub backend: BackendId,
     pub env: BTreeMap<String, String>,
     pub user_data: PathBuf,
 }
@@ -64,7 +65,7 @@ impl std::fmt::Debug for Target {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Target")
             .field("account_id", &self.account_id)
-            .field("cli", &self.cli)
+            .field("backend", &self.backend)
             .field("env_keys", &self.env.keys().collect::<Vec<_>>())
             .finish()
     }
@@ -87,6 +88,8 @@ pub enum Hold {
 pub enum Outcome {
     /// The account's windows and plan.
     Reading(Reading),
+    /// One OMP profile can hold several provider sign-ins.
+    Stock { readings: Vec<Reading>, hold: Hold },
     /// The read failed; `auth` when the sign-in is gone and only signing in again brings usage back. `message` is a
     /// failure code (see the module doc); `hold` says when it is read again.
     Failed {
@@ -370,7 +373,7 @@ fn external_credentials_refreshed(
     }
 }
 
-/// The accounts a refresh reads: enabled, registered CLI accounts of a provider with a usage reader, whose sign-in is
+/// The accounts a refresh reads: enabled, registered OMP or CLI accounts of a provider with a usage reader, whose sign-in is
 /// not already known to be gone, unless `signed_out` (the person's refresh, after signing in again: a reading brings
 /// the account back) or newer usable credentials appeared on disk from an external CLI sign-in.
 pub fn targets(registry: &AccountRegistry, exclude: &[String], signed_out: bool) -> Vec<Target> {
@@ -380,21 +383,26 @@ pub fn targets(registry: &AccountRegistry, exclude: &[String], signed_out: bool)
     let now_ms = crate::clock::now_ms();
     list.accounts
         .into_iter()
-        .filter(|account| account.enabled && account.kind == AccountRuntimeKind::ProviderCli)
+        .filter(|account| account.enabled)
         .filter(|account| !exclude.contains(&account.id))
         .filter_map(|account| {
-            let BackendId::ProviderCli(cli) = account.backend else {
-                return None;
-            };
-            if !matches!(
-                cli,
-                ProviderCliKind::ClaudeCode | ProviderCliKind::Codex | ProviderCliKind::Antigravity
-            ) {
-                return None;
+            match (account.kind, account.backend) {
+                (AccountRuntimeKind::Omp, BackendId::Omp)
+                | (
+                    AccountRuntimeKind::ProviderCli,
+                    BackendId::ProviderCli(
+                        ProviderCliKind::ClaudeCode
+                        | ProviderCliKind::Codex
+                        | ProviderCliKind::Antigravity,
+                    ),
+                ) => {}
+                _ => return None,
             }
-            // The environment its sessions get: an isolated account's home, nothing for this computer's sign-in.
             let env = registry.resolve_session(&account.id).ok()?.isolated_env;
             if !signed_out && account.status == AccountStatus::NeedsAuth {
+                let BackendId::ProviderCli(cli) = account.backend else {
+                    return None;
+                };
                 if !external_credentials_refreshed(cli, &env, account.updated_at_ms, now_ms) {
                     return None;
                 }
@@ -402,7 +410,7 @@ pub fn targets(registry: &AccountRegistry, exclude: &[String], signed_out: bool)
             }
             Some(Target {
                 account_id: account.id,
-                cli,
+                backend: account.backend,
                 env,
                 user_data: registry.user_data().to_path_buf(),
             })
@@ -490,16 +498,23 @@ pub fn apply(
     now: u64,
 ) {
     match outcome {
+        Outcome::Stock { readings, .. } => {
+            if !readings.is_empty() {
+                registry.record_sign_in(&target.account_id, true);
+                book.ingest_stock(&target.account_id, readings, now);
+            }
+        }
         Outcome::Reading(reading) => {
             registry.record_sign_in(&target.account_id, true);
-            if let Some(plan_tier) = reading
-                .plan
-                .as_ref()
-                .and_then(super::normalize::account_tier)
+            if let BackendId::ProviderCli(cli) = target.backend
+                && let Some(plan_tier) = reading
+                    .plan
+                    .as_ref()
+                    .and_then(super::normalize::account_tier)
             {
                 registry.merge_identity(
                     &target.account_id,
-                    target.cli,
+                    cli,
                     crate::accounts::AccountIdentity {
                         plan_tier: Some(plan_tier),
                         ..Default::default()
@@ -532,12 +547,43 @@ where
     F: Fn(Target) -> Fut,
     Fut: Future<Output = Outcome> + Send + 'static,
 {
+    let mut exclude = options.exclude.clone();
+    exclude.extend(turned_off(registry.user_data()));
+    let candidates = targets(registry, &exclude, options.force);
+    refresh_targets(registry, book, candidates, options.force, read).await
+}
+
+/// Start the new account's first read after the registry has committed it. Share
+/// the same reader, pacing and completion signal with any open usage panel.
+pub fn after_login(registry: &Arc<AccountRegistry>, account_id: &str) {
+    let registry = registry.clone();
+    let id = account_id.to_owned();
+    tokio::spawn(async move {
+        let dir = registry.user_data();
+        let exclude = turned_off(dir);
+        let mut candidates = targets(&registry, &exclude, false);
+        candidates.retain(|target| target.account_id == id);
+        let book = super::book_for_dir(dir);
+        refresh_targets(&registry, &book, candidates, false, |target| {
+            read(registry.clone(), target)
+        })
+        .await;
+    });
+}
+
+async fn refresh_targets<F, Fut>(
+    registry: &AccountRegistry,
+    book: &UsageBook,
+    candidates: Vec<Target>,
+    force: bool,
+    read: F,
+) -> usize
+where
+    F: Fn(Target) -> Fut,
+    Fut: Future<Output = Outcome> + Send + 'static,
+{
     let user_data = registry.user_data().to_path_buf();
     let now = crate::clock::now_ms();
-    let mut exclude = options.exclude.clone();
-    exclude.extend(turned_off(&user_data));
-    let candidates = targets(registry, &exclude, options.force);
-
     let mut tasks = tokio::task::JoinSet::new();
     let mut joined_waiters = Vec::new();
 
@@ -550,7 +596,7 @@ where
                 joined_waiters.push(rx.clone());
                 continue;
             }
-            if !due(&user_data, &target, options.force, now) {
+            if !due(&user_data, &target, force, now) {
                 continue;
             }
             let (tx, rx) = tokio::sync::watch::channel(false);
@@ -571,11 +617,21 @@ where
         let Ok((target, outcome, guard)) = joined else {
             continue;
         };
+        // An empty profile can acquire its first credential during the add dialog.
+        // Don't make the first real read wait five minutes, or restore a removed profile.
+        if target.backend == BackendId::Omp
+            && (outcome == Outcome::Skipped
+                || !registry
+                    .get_account(&target.account_id)
+                    .is_some_and(|a| a.enabled && a.backend == BackendId::Omp))
+        {
+            continue;
+        }
         let (hold, transient_failure) = match &outcome {
             Outcome::Failed {
                 hold, auth: false, ..
             } => (*hold, matches!(hold, Hold::None)),
-            Outcome::Failed { hold, .. } => (*hold, false),
+            Outcome::Failed { hold, .. } | Outcome::Stock { hold, .. } => (*hold, false),
             _ => (Hold::None, false),
         };
         let at = crate::clock::now_ms();
@@ -596,11 +652,14 @@ where
 
 /// The production read of one account (`registry` lends an isolated Antigravity account its credential).
 pub async fn read(registry: Arc<AccountRegistry>, target: Target) -> Outcome {
-    match target.cli {
-        ProviderCliKind::ClaudeCode => claude::read(&target).await,
-        ProviderCliKind::Codex => codex::read(&target).await,
-        ProviderCliKind::Antigravity => antigravity::read(registry, &target).await,
-        ProviderCliKind::GenericPty => Outcome::Skipped,
+    match target.backend {
+        BackendId::Omp => omp::read(&registry, &target).await,
+        BackendId::ProviderCli(ProviderCliKind::ClaudeCode) => claude::read(&target).await,
+        BackendId::ProviderCli(ProviderCliKind::Codex) => codex::read(&target).await,
+        BackendId::ProviderCli(ProviderCliKind::Antigravity) => {
+            antigravity::read(registry, &target).await
+        }
+        _ => Outcome::Skipped,
     }
 }
 

@@ -27,16 +27,28 @@ pub(super) fn unregistered(dir: &Path) -> Vec<&'static str> {
     {
         missing.retain(|id| providers.get_mapping(*id).is_none());
     }
-    let db = dir.join("agent.db");
-    if !missing.is_empty() && regular(&db)
-        && !["agent.db-wal", "agent.db-shm", "agent.db-journal"].iter()
-            .any(|name| fs::symlink_metadata(dir.join(name)).is_ok_and(|m| !m.is_file()))
-        && let Ok(db) = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    if !missing.is_empty() && let Some(db) = profile_db(dir)
         && let Ok(mut active) = db.prepare("SELECT EXISTS(SELECT 1 FROM auth_credentials WHERE provider = ?1 AND disabled_cause IS NULL)")
     {
         missing.retain(|id| !active.query_row([id], |row| row.get::<_,bool>(0)).unwrap_or(false));
     }
     missing
+}
+
+/// Only the profile's own regular files may participate in SQLite reads. Never
+/// hold up account listing while a concurrent login has the database locked.
+pub(crate) fn profile_db(dir: &Path) -> Option<Connection> {
+    let path = dir.join("agent.db");
+    if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+        || ["agent.db-wal", "agent.db-shm", "agent.db-journal"]
+            .iter()
+            .any(|name| fs::symlink_metadata(dir.join(name)).is_ok_and(|m| !m.is_file()))
+    {
+        return None;
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    db.busy_timeout(Duration::ZERO).ok()?;
+    Some(db)
 }
 
 pub const GET: [&str; 4] = ["config", "get", "disabledProviders", "--json"];

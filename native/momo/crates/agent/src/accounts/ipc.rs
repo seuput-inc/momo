@@ -27,13 +27,16 @@ pub fn clear_main_events_for_test() {
     *MAIN_EVENTS.relock() = None;
 }
 
-/// Build snapshots only for a subscribed RPC client. The desktop reads the registry directly.
+/// Send the active profile's snapshot to desktop windows and any RPC subscriber.
 pub fn notify_accounts_changed(
     reg: &AccountRegistry,
     disabled_account_id: Option<&str>,
     removed_account_id: Option<&str>,
 ) {
-    let Some(events) = MAIN_EVENTS.relock().clone() else {
+    let events = MAIN_EVENTS.relock().clone();
+    let desktop =
+        super::is_profile_configured() && reg.user_data() == super::shared_registry().user_data();
+    if !desktop && events.is_none() {
         return;
     };
     let Ok(list) = reg.list() else {
@@ -50,7 +53,12 @@ pub fn notify_accounts_changed(
     if let Some(id) = removed_account_id {
         payload["removedAccountId"] = json!(id);
     }
-    events.send("accounts.changed", &payload);
+    if let Some(events) = events {
+        events.send("accounts.changed", &payload);
+    }
+    if desktop {
+        momo_base::ipc::pages::broadcast("accounts:changed", payload);
+    }
 }
 
 pub fn notify_orchestration_changed(reg: &AccountRegistry) {
@@ -97,26 +105,15 @@ use super::types::{
     SetTabSelectionRequest, SetTabSelectionResponse, UpdateAccountRequest,
 };
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct ProbeHostArgs {
-    #[serde(default = "default_true")]
+    // The wizard only displays installed badges. Only explicit version
+    // requests should launch four binaries, each with its own timeout.
+    #[serde(default)]
     probe_versions: bool,
     #[serde(default)]
     timeout_ms: Option<u64>,
-}
-
-impl Default for ProbeHostArgs {
-    fn default() -> Self {
-        Self {
-            probe_versions: true,
-            timeout_ms: Some(2_000),
-        }
-    }
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// Strictly parses `orchestration:update` payloads, supporting either a direct `OrchestrationConfig`
@@ -357,9 +354,15 @@ async fn cli_sign_in(
     }
     let request: AddCliStartRequest = serde_json::from_value(request)
         .map_err(|_| Fault::new("invalid_params", "Invalid CLI sign-in request."))?;
+    let importing = request.mode == super::CliAddMode::ImportHost;
     let response = reg.add_cli_start_for_caller(request, owner).await;
     if let Some(account) = &response.account {
-        reg.revalidate_catalogs(std::slice::from_ref(account));
+        // The interactive login's owner starts both jobs on completion, including
+        // when the CLI exits before this first reply.
+        if importing && response.status == "completed" {
+            reg.revalidate_catalogs(std::slice::from_ref(account));
+            crate::usage::active::after_login(&reg, &account.id);
+        }
         notify_accounts_changed(&reg, None, None);
     }
     Ok(response)
@@ -405,15 +408,26 @@ pub fn ipc_accounts_add_api(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
+fn add_omp(reg: &Arc<AccountRegistry>, req: AddOmpRequest) -> super::AccountMutationResponse {
+    let existing = req.mode == super::OmpAddMode::ExistingHost;
+    let response = reg.add_omp(req);
+    if let Some(account) = &response.account {
+        // A new isolated directory has no credentials yet. The wizard requests
+        // discovery when it finishes, so it cannot join a pre-login probe.
+        if existing {
+            reg.revalidate_catalogs(std::slice::from_ref(account));
+            crate::usage::active::after_login(reg, &account.id);
+        }
+        notify_accounts_changed(reg, None, None);
+    }
+    response
+}
+
 pub fn ipc_accounts_add_omp(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let req: AddOmpRequest = parse_required_arg(&args, "accounts:add-omp")?;
         let reg = registry_for(ctx.user_data.as_deref());
-        let response = reg.add_omp(req);
-        if let Some(account) = &response.account {
-            reg.revalidate_catalogs(std::slice::from_ref(account));
-            notify_accounts_changed(&reg, None, None);
-        }
+        let response = add_omp(&reg, req);
         to_ipc_value(&response)
     })
 }
@@ -457,6 +471,12 @@ async fn verify_request(
     req: VerifyRequest,
 ) -> super::AccountMutationResponse {
     if req.models_only {
+        if reg
+            .get_account(&req.id)
+            .is_some_and(|a| a.kind == super::AccountRuntimeKind::Omp && a.enabled)
+        {
+            crate::usage::active::after_login(reg, &req.id);
+        }
         let mut rx = reg.start_catalog(req.id.clone(), true);
         let result = rx
             .wait_for(|r| r.is_some())
@@ -701,11 +721,7 @@ fn rpc_accounts_add_omp(call: Call) -> Answer {
     Box::pin(async move {
         let req: AddOmpRequest = call.params()?;
         let reg = super::shared_registry();
-        let res = reg.add_omp(req);
-        if let Some(account) = &res.account {
-            reg.revalidate_catalogs(std::slice::from_ref(account));
-            notify_accounts_changed(&reg, None, None);
-        }
+        let res = add_omp(&reg, req);
         Reply::json(&res)
     })
 }

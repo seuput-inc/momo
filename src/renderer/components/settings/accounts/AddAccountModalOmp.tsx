@@ -25,6 +25,7 @@ import {
 import { tabReady } from "../../../stores/tab-ready-gate";
 import { ensureTabRuntime } from "../../../stores/tab-runtime";
 import { useTabsStore } from "../../../stores/tabs";
+import { useUsageOverviewStore } from "../../../stores/usage-overview";
 import { Banner, LinkButton } from "../../common";
 import { useProviderConnection } from "../providers/ClaudeConnection";
 import type { ProviderCatalog } from "../providers/ProviderList";
@@ -212,11 +213,19 @@ export function AddAccountOmpStep({
 	const finish = useCallback(
 		async (account: RegisteredAccount) => {
 			held.current.kept = true;
-			await release();
-			const latest = await loadAccounts(true).catch(() => [] as RegisteredAccount[]);
-			if (mounted.current) onAdded(latest.find(item => item.id === account.id) ?? account);
+			void release();
+			if (mounted.current) onAdded(account);
+			// The registry owns discovery after the temporary sign-in session closes.
+			// The account already has its curated models, even if this request fails.
+			const api = device === undefined ? window.omp.accounts : window.omp.accountTarget?.(device).accounts;
+			void api
+				?.verify({ id: account.id, modelsOnly: true })
+				.then(() => loadAccounts(true))
+				.catch(() => undefined);
+			const usage = useUsageOverviewStore.getState();
+			if (usage.device === device) void usage.autoRefresh();
 		},
-		[loadAccounts, onAdded, release],
+		[device, loadAccounts, onAdded, release],
 	);
 
 	/** A pick from the list: the account and its session come with the first one, then the sign-in starts in it. */
@@ -341,13 +350,7 @@ function OmpSignIn({
 	onPick: (providerId: string) => Promise<boolean>;
 	onConnected: () => Promise<void>;
 }) {
-	const refreshModels = useModelStore(state => state.refreshAvailableModels);
-	const connected = useCallback(async () => {
-		// The account's picker rows come from this read (main hands the session's catalog to the account registry).
-		await refreshModels(true).catch(() => undefined);
-		await onConnected();
-	}, [onConnected, refreshModels]);
-	const { login, claudePanel, retryLogin } = useProviderConnection(connected);
+	const { login, claudePanel, retryLogin } = useProviderConnection(onConnected);
 	const start = useRef(login.start);
 	start.current = login.start;
 	const startedTurn = useRef(0);

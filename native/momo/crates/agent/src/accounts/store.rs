@@ -862,6 +862,10 @@ impl AccountRegistry {
             })
             .cloned()
             .collect();
+        self.refresh_claude_identity(pending);
+    }
+
+    fn refresh_claude_identity(self: &Arc<Self>, pending: Vec<RegisteredAccount>) {
         if pending.is_empty() {
             return;
         }
@@ -888,7 +892,9 @@ impl AccountRegistry {
                         cli_profile_identity(kind, &bin, &dir, env.is_windows).await
                 {
                     reg.merge_identity(&snapshot.id, kind, identity, |a, _| {
-                        a.identity == snapshot.identity && a.updated_at_ms == snapshot.updated_at_ms
+                        a.identity.email == snapshot.identity.email
+                            && a.last_verified_at_ms == snapshot.last_verified_at_ms
+                            && a.updated_at_ms == snapshot.updated_at_ms
                     });
                 }
             }
@@ -1077,7 +1083,7 @@ impl AccountRegistry {
     }
 
     /// The provider directory is the probe's working directory. Every CLI inherits the OS home.
-    async fn catalog_cli_env(
+    pub(crate) async fn catalog_cli_env(
         &self,
         backend: BackendId,
         mut env: BTreeMap<String, String>,
@@ -1564,7 +1570,7 @@ impl AccountRegistry {
             .unwrap_or_else(DiscoveryEnv::from_host)
     }
 
-    fn effective_host_home(&self) -> Option<PathBuf> {
+    pub(crate) fn effective_host_home(&self) -> Option<PathBuf> {
         self.host_home_override
             .clone()
             .or_else(detect_host_home_dir)
@@ -2576,6 +2582,7 @@ impl AccountRegistry {
                         let mut auth_verified =
                             verify_no_symlink_escape(&registry.user_data, &bg_dir).is_ok();
                         let mut identity = None;
+                        let mut fetch_identity = false;
                         if auth_verified
                             && cli_kind == ProviderCliKind::Codex
                             && let Some(stage) = &bg_staging
@@ -2624,6 +2631,15 @@ impl AccountRegistry {
                             } else {
                                 auth_verified = false;
                             }
+                        } else if auth_verified
+                            && fresh
+                            && cli_kind == ProviderCliKind::ClaudeCode
+                            && let Some(proof) = fresh_claude_identity(&bg_dir).await
+                        {
+                            // A successful login in an empty, isolated profile just wrote a
+                            // usable OAuth grant. The CLI's display metadata can arrive later.
+                            identity = Some(proof);
+                            fetch_identity = true;
                         } else if auth_verified {
                             identity = cli_profile_identity(
                                 cli_kind,
@@ -2639,7 +2655,13 @@ impl AccountRegistry {
                         {
                             let _ = fs::remove_dir_all(stage);
                         }
-                        if auth_verified {
+                        if auth_verified
+                            && registry.mark_account_status(
+                                &bg_account_id,
+                                AccountStatus::Ready,
+                                identity,
+                            )
+                        {
                             crate::agent::backends::shared_server::notify_account_changed(
                                 &bg_account_id,
                             );
@@ -2654,11 +2676,11 @@ impl AccountRegistry {
                                     error: None,
                                 },
                             );
-                            registry.mark_account_status(
-                                &bg_account_id,
-                                AccountStatus::Ready,
-                                identity,
-                            );
+                            if fetch_identity
+                                && let Some(account) = registry.get_account(&bg_account_id)
+                            {
+                                registry.refresh_claude_identity(vec![account]);
+                            }
                         } else {
                             let message = "CLI sign-in finished without creating valid authentication credentials.".to_owned();
                             registry.record_terminal_login(
@@ -3583,10 +3605,10 @@ impl AccountRegistry {
         account_id: &str,
         status: AccountStatus,
         identity: Option<AccountIdentity>,
-    ) {
+    ) -> bool {
         let mut guard = self.state.relock();
         if self.ensure_accounts_loaded(&mut guard).is_err() {
-            return;
+            return false;
         }
         let Some(pos) = guard
             .accounts_doc
@@ -3594,7 +3616,7 @@ impl AccountRegistry {
             .iter()
             .position(|a| a.id == account_id)
         else {
-            return;
+            return false;
         };
         let now = now_unix_ms();
         let mut next_doc = guard.accounts_doc.clone();
@@ -3615,8 +3637,13 @@ impl AccountRegistry {
             super::ipc::notify_accounts_changed(self, None, None);
             if status == AccountStatus::Ready {
                 self.start_catalog(account_id.to_owned(), true);
+                if self.discovery_env_override.is_none() {
+                    crate::usage::active::after_login(self, account_id);
+                }
             }
+            return true;
         }
+        false
     }
 }
 
@@ -4027,6 +4054,38 @@ enum CliIdentityProbe {
     Transient(String),
 }
 
+/// Fast proof only for a newly created profile after the login CLI exited
+/// successfully. Existing profiles may still contain a previous user's grant.
+async fn fresh_claude_identity(dir: &Path) -> Option<AccountIdentity> {
+    use crate::usage::active::claude_oauth;
+    if !claude_files_safe(dir) {
+        return None;
+    }
+    let claude_oauth::StoredRaw::Found(raw) = claude_oauth::load_stored(Some(dir)).await else {
+        return None;
+    };
+    let credentials = &raw.credentials;
+    if credentials
+        .access_expires_ms
+        .is_some_and(|expires| expires <= now_unix_ms())
+    {
+        return None;
+    }
+    Some(AccountIdentity {
+        plan_tier: credentials
+            .plan
+            .as_ref()
+            .and_then(crate::usage::normalize::account_tier),
+        ..Default::default()
+    })
+}
+
+fn claude_files_safe(dir: &Path) -> bool {
+    [".credentials.json", ".claude.json", "config.json"]
+        .iter()
+        .all(|name| !fs::symlink_metadata(dir.join(name)).is_ok_and(|m| !m.is_file()))
+}
+
 async fn cli_profile_identity(
     kind: ProviderCliKind,
     binary: &Path,
@@ -4075,10 +4134,8 @@ async fn cli_profile_identity_probe(
     cmd.kill_on_drop(true);
     cmd.stderr(std::process::Stdio::null());
     if kind == ProviderCliKind::ClaudeCode {
-        for name in [".credentials.json", ".claude.json", "config.json"] {
-            if fs::symlink_metadata(dir.join(name)).is_ok_and(|m| !m.is_file()) {
-                return CliIdentityProbe::SignedOut;
-            }
+        if !claude_files_safe(dir) {
+            return CliIdentityProbe::SignedOut;
         }
         // CLAUDE_CONFIG_DIR selects the account. macOS Keychain discovery needs the login's HOME.
         let file = dir.join(".credentials.json");

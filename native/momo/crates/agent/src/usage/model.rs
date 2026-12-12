@@ -107,7 +107,7 @@ pub struct UsagePlan {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UsageSource {
-    /// Stock omp's usage readers, through a tab's bridge (`get_usage`).
+    /// Stock omp's usage readers, through `omp usage` or a tab's bridge (`get_usage`).
     OmpStock,
     /// Claude Code's `rate_limit_event` lines while a turn runs.
     ClaudeStream,
