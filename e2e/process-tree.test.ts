@@ -50,5 +50,12 @@ describe("processTree", () => {
 	it("is the root and everything below it, never a child older than its parent", () => {
 		const all = [proc(1, 0, 10), proc(2, 1, 20), proc(3, 2, 30), proc(4, 2, 5), proc(5, 9, 40)];
 		expect(pids(processTree(all, 1))).toEqual([1, 2, 3]);
+
+		// Teardown first narrows the Toolhelp snapshot before it reads creation times.
+		const snapshot = all.map(row => ({ ...row, created: "" }));
+		const candidates = pids(processTree(snapshot, 1));
+		expect(candidates).toEqual([1, 2, 3, 4]);
+		const timed = all.filter(row => candidates.includes(row.pid));
+		expect(pids(processTree(timed, 1))).toEqual([1, 2, 3]);
 	});
 });

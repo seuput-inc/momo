@@ -15,10 +15,12 @@ export interface WinProcess {
 /**
  * Every process, listed by `win-processes.ts` under bun through Toolhelp32 and `NtQueryInformationProcess`. WMI
  * (`Get-CimInstance Win32_Process`) answers "call cancelled" (0x80041032) while the machine is loaded, so no e2e
- * process check asks it; see docs/windows-dev.md.
+ * process check asks it; see docs/windows-dev.md. For teardown, request only the launcher's tree.
  */
-export function windowsProcesses(): WinProcess[] {
-	const json = execFileSync("bun", [path.join(import.meta.dirname, "win-processes.ts")], {
+export function windowsProcesses(launcher?: number): WinProcess[] {
+	const args = [path.join(import.meta.dirname, "win-processes.ts")];
+	if (launcher !== undefined) args.push(String(launcher));
+	const json = execFileSync("bun", args, {
 		encoding: "utf8",
 		maxBuffer: 64 * 1024 * 1024,
 		timeout: 30_000,
@@ -131,7 +133,7 @@ export const isAiMemoryService = (process: WinProcess) =>
  */
 export function processesBelow(launcher: number): WinProcess[] {
 	if (process.platform !== "win32") return [];
-	return processTree(windowsProcesses(), launcher).filter(
+	return processTree(windowsProcesses(launcher), launcher).filter(
 		entry => entry.pid !== launcher && !isAiMemoryService(entry),
 	);
 }

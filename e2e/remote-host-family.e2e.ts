@@ -14,6 +14,10 @@ import { parseAgentMessage } from "../src/shared/agent-control";
 import { controlToolCaller, cssString, exitApp, openedSessions, untilAnswered } from "./harness";
 import { connectHost, launchRemote, makeRemoteProfile, type RemoteInstance } from "./remote-harness";
 
+// Both WebViews keep painting during the turn. Run 48943308674 recorded 466 screencast
+// frames while the four-core runner saturated. Keep the action trace and DOM snapshots.
+if (process.platform === "win32") test.use({ trace: { mode: "retain-on-failure", screenshots: false } });
+
 const reopenChild =
 	"a paired device reopens an ordinary host's saved child under its exact parent after reconnect, not its namesake";
 test(reopenChild, { tag: "@smoke" }, async () => {
@@ -174,7 +178,9 @@ test(reopenChild, { tag: "@smoke" }, async () => {
 				.click();
 			const pane = b.locator(`[data-tab-id=${cssString(child)}]`);
 			await expect(pane).toHaveAttribute("data-active", "true");
-			await expect.poll(async () => (await hostTabs()).find(tab => tab.active)?.sessionPath).toBe(childSession);
+			await expect
+				.poll(async () => (await hostTabs()).find(tab => tab.active)?.sessionPath, { timeout: 60_000 })
+				.toBe(childSession);
 			await pane.getByRole("button", { name: "Stop", exact: true }).click();
 			await expect.poll(async () => (await hostTabs()).find(tab => tab.tabId === child)?.status).toBe("ready");
 			// Main's list says ready before the page has heard it, and ⌘W on a tab the page still sees running only arms
