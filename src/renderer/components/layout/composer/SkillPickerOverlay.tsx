@@ -5,6 +5,7 @@ import { cx, oneLine } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
 import { Kbd, LinkButton, OptionRow, SearchField } from "../../common";
+import { useMenuRoom } from "./use-menu-room";
 
 /**
  * Searchable skill picker opened from the composer's + menu: one line per
@@ -52,6 +53,7 @@ export function SkillPickerOverlay({ skills, onSelect, onManage, onClose, closin
 	const [query, setQuery] = useState("");
 	const [index, setIndex] = useState(0);
 	const overlayRef = useRef<HTMLDivElement>(null);
+	useMenuRoom(overlayRef);
 	const listRef = useRef<HTMLDivElement>(null);
 	const queryRef = useRef(query);
 	queryRef.current = query;
@@ -114,7 +116,7 @@ export function SkillPickerOverlay({ skills, onSelect, onManage, onClose, closin
 			aria-label={t("input.skills.title")}
 			aria-modal="false"
 			className={cx(
-				"absolute bottom-full left-0 z-(--sc-z-popover) mb-2 flex max-h-[60vh] w-[min(440px,100%)] flex-col overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) shadow-(--sc-shadow-md) [--sc-pop-origin:bottom_left]",
+				"omp-composer-menu absolute bottom-full left-0 z-(--sc-z-popover) mb-2 flex w-[min(440px,100%)] flex-col overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) shadow-(--sc-shadow-md) [--sc-pop-origin:bottom_left]",
 				closing ? "omp-pop-out" : "omp-pop-in",
 			)}
 			data-skill-picker

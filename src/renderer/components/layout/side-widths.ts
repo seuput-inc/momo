@@ -7,9 +7,8 @@
  *   rewrites it, and the chosen width comes back when there is room again. What is drawn is fitted at render.
  * - The sessions keep `SESSION_MIN_WIDTH` (Orca's 320 px non-sidebar area). While both sides fit beside that, the
  *   sessions take every narrowing of the window. Past it the panel gives way first, down to its minimum (220 px, 280
- *   under a finger), then the list,
- *   down to its own. Only when both are at their minimums do the sessions get less than 320 (Momo's 800 px window
- *   floor still leaves them 320 beside the 40 px rail and both minimums).
+ *   under a finger), then the list down to its own. Below both minima, use the list as a drawer. Where even the
+ *   panel alone cannot dock, switch between it and the session without unmounting either.
  * - A divider's limit says the same: the list may widen until the panel would be at its minimum, the panel until the
  *   sessions would be at theirs beside the list as drawn. Drag, keys, `aria-valuemax` and the drawn width all read it.
  * - Columns that never give way (the left rail, `leftFixed`) are counted before either side.
@@ -42,6 +41,9 @@ export interface SideInput {
 }
 
 export interface SideFit {
+	/** Below the docking thresholds the list opens on demand and the panel can take the main slot. */
+	listDrawer: boolean;
+	panelSolo: boolean;
 	/** The list's drawn width, null where it is not docked. */
 	list: number | null;
 	/** The panel's drawn width, null where it is not docked. */
@@ -64,8 +66,10 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
 export function fitSides({ window, leftFixed = 0, list, panel, panelMin = PANEL_MIN_WIDTH }: SideInput): SideFit {
 	const width = Number.isFinite(window) ? window : Number.POSITIVE_INFINITY;
 	const room = width - leftFixed - SESSION_MIN_WIDTH;
-	let shownList = list === null ? null : clamp(list, SIDEBAR_WIDTH.min, SIDEBAR_WIDTH.max);
-	let shownPanel = panel === null ? null : clamp(panel, panelMin, PANEL_MAX_WIDTH);
+	const panelSolo = panel !== null && room < panelMin;
+	const listDrawer = room < SIDEBAR_WIDTH.min + (panel === null ? 0 : panelMin);
+	let shownList = listDrawer || list === null ? null : clamp(list, SIDEBAR_WIDTH.min, SIDEBAR_WIDTH.max);
+	let shownPanel = panelSolo || panel === null ? null : clamp(panel, panelMin, PANEL_MAX_WIDTH);
 	let overflow = (shownList ?? 0) + (shownPanel ?? 0) - room;
 	if (overflow > 0 && shownPanel !== null) {
 		const give = Math.min(overflow, shownPanel - panelMin);
@@ -75,6 +79,8 @@ export function fitSides({ window, leftFixed = 0, list, panel, panelMin = PANEL_
 	if (overflow > 0 && shownList !== null) shownList -= Math.min(overflow, shownList - SIDEBAR_WIDTH.min);
 	const besideList = room - (shownList ?? 0);
 	return {
+		listDrawer,
+		panelSolo,
 		list: shownList,
 		panel: shownPanel,
 		listMax: clamp(room - (shownPanel === null ? 0 : panelMin), SIDEBAR_WIDTH.min, SIDEBAR_WIDTH.max),

@@ -751,6 +751,32 @@
  * caps prose surfaces, centers at large sizes and goes full-bleed with a
  * fluid gutter at small sizes.
  * ------------------------------------------------------------------------- */
+/* In a desktop window too narrow to dock even one side, switch views in
+   the same slot. Resizing never remounts a panel with an unsaved editor. */
+.omp-shell[data-panel-solo] {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	grid-template-rows: minmax(0, 1fr);
+}
+
+.omp-shell[data-panel-solo] > :is(.omp-workspace-main, .omp-inspector) {
+	grid-area: 1 / 2;
+}
+
+.omp-shell[data-panel-solo] > .omp-inspector {
+	width: auto !important;
+	z-index: var(--sc-z-sticky);
+}
+
+.omp-drawer[data-desktop-drawer] .omp-session-sidebar {
+	max-width: none;
+}
+
+.omp-drawer[data-desktop-drawer] {
+	top: var(--sc-topbar-h);
+	bottom: var(--sc-statusbar-h);
+}
+
 .omp-workspace-main {
 	container: omp-workspace / inline-size;
 	min-width: 0;

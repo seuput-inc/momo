@@ -30,6 +30,22 @@
 	min-height: 0;
 }
 
+/* The four editor menus share one pane-relative limit. In a short pane the panel
+   can overlap the field, keeping the toolbar accessible below it. */
+.omp-composer-menu {
+	max-height: min(60vh, var(--menu-room, 100cqh));
+}
+
+.omp-composer-menu[data-inside] {
+	bottom: var(--menu-inset);
+	margin-bottom: 0;
+}
+
+.omp-composer-menu [data-menu-footer] {
+	max-height: 40%;
+	overflow-y: auto;
+}
+
 /* Composer field state (Orca parity): keep elevation calm so moving focus
    into or out of the composer never flashes a heavy modal shadow; only the
    hairline firms slightly. The accent is reserved for a file drag. */
@@ -543,7 +559,7 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 }
 
 /* The ladder. Labels give way in order of how much the icon alone still says, by the TOOLBAR's width:
-   740 the Run chip (a count badge keeps two modes countable), 620 the Run chip's glyphs, 360 the model's effort,
+   660 the Run chip (a count badge keeps two modes countable), 620 the Run chip's glyphs, 360 the model's effort,
    320 the model name (last). Once the Run chip is its icon the row holds three icons, the model chip, the ring and
    Send (~420 px with the whole name and effort), so in between the name gives way by truncating, never all at once
    (the owner, 4 Dec 2026: "이정도 폭에도 모델명이랑 추론강도는 보여줘도 될꺼같은데"). */
@@ -552,7 +568,7 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 	min-width: 3em;
 }
 
-@container omp-toolbar (max-width: 740px) {
+@container omp-toolbar (max-width: 660px) {
 	.omp-composer-fold-2 {
 		padding-inline: 0.375rem;
 	}

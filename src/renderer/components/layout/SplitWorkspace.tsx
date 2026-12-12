@@ -41,7 +41,7 @@ import { RemoteTabBanner } from "../remote/RemoteTabBanner";
 import { InputArea } from "./composer/InputArea";
 import { useTabLive } from "./SessionLiveTitle";
 import { SidecarBanner } from "./SidecarBanner";
-import { DIVIDER_SIZE, setSessionRoom, splitGrid, useSessionRoom } from "./session-room";
+import { paneRoom, type SessionRoom, setSessionRoom, splitGrid, useSessionRoom } from "./session-room";
 import { useSplitDivider } from "./sidebar-chunk";
 import {
 	type PaneDrag,
@@ -301,30 +301,27 @@ export function SplitBranch({
 	node,
 	path,
 	renderPane,
-	width,
+	room,
 }: {
 	node: SplitNode;
 	path: ("first" | "second")[];
 	renderPane: (leaf: SplitLeaf) => ReactNode;
-	/** The width it is drawn at: the sessions' measured room for the whole split (unmeasured: any ratio fits). */
-	width: number;
+	room: SessionRoom;
 }) {
 	const root = useRef<HTMLDivElement>(null);
 	const Divider = useSplitDivider();
 	if ("tabId" in node) return renderPane(node);
-	// Each side's width by the tracks `splitGrid` draws: side by side, the width less the divider at the ratio;
-	// stacked, the whole width.
-	const side = (share: number) => (node.axis === "columns" ? (width - DIVIDER_SIZE) * share : width);
+	const side = (share: number) => paneRoom(room, node.axis, share);
 	return (
 		<div ref={root} className="grid min-h-0 min-w-0" style={splitGrid(node.axis, node.ratio)}>
-			<SplitBranch node={node.first} path={[...path, "first"]} renderPane={renderPane} width={side(node.ratio)} />
+			<SplitBranch node={node.first} path={[...path, "first"]} renderPane={renderPane} room={side(node.ratio)} />
 			{/* A split is shown only once the divider is here (`useSinglePane`); the bar only holds the track. */}
-			{Divider ? <Divider grid={root} node={node} path={path} width={width} /> : <div />}
+			{Divider ? <Divider grid={root} node={node} path={path} room={room} /> : <div />}
 			<SplitBranch
 				node={node.second}
 				path={[...path, "second"]}
 				renderPane={renderPane}
-				width={side(1 - node.ratio)}
+				room={side(1 - node.ratio)}
 			/>
 		</div>
 	);
@@ -383,10 +380,13 @@ export function useComposerKeptAcross(single: boolean, activeTabId?: string | nu
 	}, [single]);
 }
 
-/** The workspace's width is the sessions' room between the sides: whether a split's panes each get 320 px. */
+/** Measure the whole slot, including the fallback switcher, so the split returns at exactly the same size. */
 function measureSessionRoom(element: HTMLDivElement | null): (() => void) | undefined {
 	if (!element || typeof ResizeObserver === "undefined") return;
-	const observer = new ResizeObserver(() => setSessionRoom(element.getBoundingClientRect().width));
+	const observer = new ResizeObserver(() => {
+		const { width, height } = element.getBoundingClientRect();
+		setSessionRoom(width, height);
+	});
 	observer.observe(element);
 	return () => observer.disconnect();
 }
@@ -402,7 +402,7 @@ export function SplitWorkspace() {
 	const focusKey = useTabsStore(focusedPaneKey);
 	// What the window shows of it (the focused tab alone in a drawer shell): the sidebar marks the same panes selected.
 	const shownSplit = useShownSplit();
-	// One pane and the switcher: a drawer shell, or a window too narrow for every pane's 320 px (side-widths.ts).
+	// One pane and the switcher: a drawer shell, or a window too small for every pane (side-widths.ts).
 	const single = useSinglePane();
 	// A split holds a tab's views wherever the list docks; a phone or a portrait tablet shows its chats only, as before.
 	const paneViews = usePaneViewsActive();
@@ -572,33 +572,31 @@ export function SplitWorkspace() {
 				? combinedTitle(dragParts)
 				: null;
 	const workspace = (
-		<div
-			className="omp-split-workspace relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)]"
-			ref={measureSessionRoom}
-		>
-			<SplitBranch node={drawn} path={[]} renderPane={renderPane} width={room} />
+		<div className="omp-split-workspace relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)]">
+			<SplitBranch node={drawn} path={[]} renderPane={renderPane} room={room} />
 			{/* After the tree: each slot has placed its host before the content's own layout effects measure it. */}
 			{mounted.map(leaf => createPortal(content(leaf), hostFor(leafKey(leaf)), leafKey(leaf)))}
 			{dragLabel !== null && <DragChip title={dragLabel} />}
 		</div>
 	);
 	// One pane at a time, whatever split view the window holds: a switcher names the others.
-	if (!single || !split) return workspace;
-	const switcherLeaves = splitLeaves(split).filter(leaf => paneViews || !leaf.view);
-	const panes = paneViews ? switcherLeaves.map(leafKey) : splitTabIds(split);
+	const switcher = single && split;
+	const panes = !switcher ? [] : paneViews ? splitLeaves(switcher).map(leafKey) : splitTabIds(switcher);
 	const paneLabel = (key: string) => {
-		const leaf = findSplitLeaf(split, key) ?? { tabId: key };
+		const leaf = (split && findSplitLeaf(split, key)) ?? { tabId: key };
 		const parts = labelFor(leaf.tabId);
 		return parts && paneTitleParts(t, leaf, parts);
 	};
 	return (
-		<div className="flex min-h-0 min-w-0 flex-1 flex-col">
-			<PaneSwitcher
-				activeTabId={paneViews ? focusKey : activeTabId}
-				ids={panes}
-				labelFor={paneLabel}
-				onPick={id => void (paneViews ? useTabsStore.getState().focusPane(id) : switchTab(id))}
-			/>
+		<div className="flex min-h-0 min-w-0 flex-1 flex-col" ref={measureSessionRoom}>
+			{switcher && (
+				<PaneSwitcher
+					activeTabId={paneViews ? focusKey : activeTabId}
+					ids={panes}
+					labelFor={paneLabel}
+					onPick={id => void (paneViews ? useTabsStore.getState().focusPane(id) : switchTab(id))}
+				/>
+			)}
 			{workspace}
 		</div>
 	);

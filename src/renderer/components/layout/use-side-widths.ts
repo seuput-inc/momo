@@ -50,7 +50,7 @@ export function useWindowWidth(): number {
 export function useSideFit(own: { list?: number; panel?: number } = {}): SideFit {
 	const windowWidth = useWindowWidth();
 	const chosen = useChosenWidths();
-	const listShown = useUiStore(s => s.sidebarVisible);
+	const listShown = useUiStore(s => s.sidebarVisible && s.destination === "session");
 	const drawer = useDrawerMode();
 	const touch = useShellInput() === "touch";
 	const listDocked = listShown && !drawer;

@@ -21,6 +21,8 @@ import { useUiStore } from "../../stores/ui";
 import { BrandMark, IconButton } from "../common";
 import "./desktop-title-bar.css";
 import { PanelToggle } from "./PanelToggle";
+import { activateSessions } from "./sidebar/sidebar-rail";
+import { useSideFit } from "./use-side-widths";
 
 export function DesktopTitleBar({
 	layout,
@@ -34,7 +36,8 @@ export function DesktopTitleBar({
 	disabledContent?: boolean;
 }) {
 	const t = useT();
-	const sidebar = useUiStore(s => s.sidebarVisible);
+	const sidebar = useUiStore(s => s.sidebarVisible && s.destination === "session");
+	const { list } = useSideFit();
 	const session = useUiStore(s => s.destination === "session");
 	const panel = useUiStore(s => s.panelVisible);
 	const expanded = useUiStore(s => s.paneExpanded);
@@ -55,9 +58,9 @@ export function DesktopTitleBar({
 		<header className="desktop-title-bar drag-region" data-desktop-titlebar="">
 			<div className="contents" inert={disabledContent}>
 				<div
-					className="flex h-full min-w-max shrink-0 items-center gap-1 pr-2"
+					className="flex h-full items-center gap-1 pr-2"
 					data-titlebar-leading=""
-					style={{ paddingLeft: layout.leftInset || 6, width: sidebar ? "var(--boot-sidebar-w)" : undefined }}
+					style={{ paddingLeft: layout.leftInset || 6, width: list ?? undefined }}
 				>
 					{layout.identity === "app-menu" ? (
 						<>
@@ -90,7 +93,7 @@ export function DesktopTitleBar({
 						className="no-drag"
 						icon={<PanelLeft />}
 						label={t("titlebar.toggleSidebar")}
-						onClick={() => ui().toggleSidebar()}
+						onClick={activateSessions}
 						pressed={sidebar}
 						shortcut={actionKbd("sidebar.toggle", keys)}
 						size="sm"
