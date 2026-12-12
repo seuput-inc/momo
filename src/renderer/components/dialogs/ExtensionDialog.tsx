@@ -33,7 +33,7 @@ import type {
 	FormDataReply,
 } from "../../../shared/rpc-types";
 import { useExtensionUiResponder } from "../../hooks/use-extension-ui";
-import { AnsiText } from "../../lib/ansi";
+import { AnsiText, hasAnsi, parseAnsi } from "../../lib/ansi";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
@@ -124,6 +124,18 @@ function WidgetList({ widgets, className }: { widgets: Array<[string, string[]]>
 	);
 }
 
+// Ponytail can publish its terminal badge under a generic key such as "mode".
+function isPonytailStatus(key: string, text: string): boolean {
+	if (key.toLowerCase() === "ponytail") return true;
+	const prefix = text.slice(0, 256);
+	const label = hasAnsi(prefix)
+		? parseAnsi(prefix)
+				.map(segment => segment.text)
+				.join("")
+		: prefix;
+	return /^[^\p{L}\p{N}]*ponytail\s*:/iu.test(label);
+}
+
 function ExtensionSurfaces() {
 	const t = useT();
 	const above = useAskDock();
@@ -134,9 +146,10 @@ function ExtensionSurfaces() {
 	const widgets = Object.entries(widgetPanels).filter(([key]) => key !== NEXT_PROMPT_WIDGET);
 	const belowWidgets = below ? widgets.filter(([key]) => placements[key] === "belowEditor") : [];
 	const aboveWidgets = below ? widgets.filter(([key]) => placements[key] !== "belowEditor") : widgets;
-	const statusTexts = Object.keys(statuses)
-		.sort((a, b) => a.localeCompare(b))
-		.map(key => (statuses[key] ?? "").replace(/\s+/g, " ").trim())
+	const statusTexts = Object.entries(statuses)
+		.filter(([key, text]) => !isPonytailStatus(key, text))
+		.sort(([a], [b]) => a.localeCompare(b))
+		.map(([, text]) => text.replace(/\s+/g, " ").trim())
 		.filter(Boolean);
 	const aboveSurface = (
 		<WidgetList

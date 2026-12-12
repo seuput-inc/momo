@@ -1236,7 +1236,7 @@ describe("ExtensionDialog non-dialog mutations", () => {
 				id: "status-ansi",
 				method: "setStatus",
 				statusKey: "mode",
-				statusText: "\x1b[38;5;39m●\x1b[39m ponytail: \x1b[1mFULL\x1b[0m",
+				statusText: "\x1b[38;5;39m✓\x1b[39m \x1b[1m128 tests\x1b[0m",
 			},
 			{
 				type: "extension_ui_request",
@@ -1247,11 +1247,41 @@ describe("ExtensionDialog non-dialog mutations", () => {
 			},
 		);
 		const line = document.querySelector(".omp-below-editor-dock [data-extension-status]");
-		expect(line?.textContent).toBe("Indexer ready·● ponytail: FULL");
+		expect(line?.textContent).toBe("Indexer ready·✓ 128 tests");
 		expect(document.querySelector(".omp-ask-dock")?.textContent).toBe("");
 
 		await push({ type: "extension_ui_request", id: "status-clear", method: "setStatus", statusKey: "a-index" });
-		expect(document.querySelector("[data-extension-status]")?.textContent).toBe("● ponytail: FULL");
+		expect(document.querySelector("[data-extension-status]")?.textContent).toBe("✓ 128 tests");
+	});
+
+	it("hides Ponytail mode badges without leaving a row or hiding other extension statuses", async () => {
+		await mount({ withComposerDock: true });
+		await push(
+			{
+				type: "extension_ui_request",
+				id: "badge",
+				method: "setStatus",
+				statusKey: "mode",
+				statusText: "\x1b[38;5;39m○\x1b[39m 🐴 \x1b[1mponytail:\x1b[0m ⚡ FULL",
+			},
+			{
+				type: "extension_ui_request",
+				id: "level",
+				method: "setStatus",
+				statusKey: "ponytail",
+				statusText: "⚡ LITE",
+			},
+		);
+		expect(document.querySelector("[data-extension-status]")).toBeNull();
+
+		await push({
+			type: "extension_ui_request",
+			id: "index",
+			method: "setStatus",
+			statusKey: "index",
+			statusText: "Indexer ready",
+		});
+		expect(document.querySelector("[data-extension-status]")?.textContent).toBe("Indexer ready");
 	});
 
 	it("places widgets above or under the input box by their placement", async () => {
