@@ -1,4 +1,9 @@
-/** A shared composer submits follow-ups to the host with a matching typed prompt note. */
+/**
+ * A message a paired computer's tab sends into a session the HOST runs, while that session's turn runs, reaches the
+ * host's omp as a typed note (`typed_prompt`, steer: true) right before the stock steer, so the omp answers it first.
+ * The prompt that started the turn is noted too, with steer: false. Unit counterparts: `prompt-origin.test.ts`
+ * (`noteTypedPrompt`) and `host-services` (`#run`).
+ */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,7 +14,7 @@ import { connectHost, launchRemote, makeRemoteProfile, openHostFolder, type Remo
 const QUESTION = "어느정도 됐어?";
 const SENDS: Record<string, true> = { prompt: true, steer: true, follow_up: true, typed_prompt: true };
 
-test("a message a paired computer's tab sends into a running host turn is noted as a follow-up before delivery", async () => {
+test("a message a paired computer's tab sends into a running host turn is noted as a typed steer before the steer", async () => {
 	test.setTimeout(240_000);
 	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-answer-first-remote-")));
 	let host: RemoteInstance | undefined;
@@ -60,14 +65,13 @@ test("a message a paired computer's tab sends into a running host turn is noted 
 
 		const note = frames.findIndex(record => record.type === "typed_prompt" && record.text === QUESTION);
 		expect(note).toBeGreaterThan(first);
-		expect(frames[note]).toMatchObject({ steer: false });
-		// The next frame carries the queued text.
+		expect(frames[note]).toMatchObject({ steer: true });
+		// The very next send is the steer carrying the text: nothing between the note and it.
 		const joined = frames[note + 1];
 		expect(joined).toBeDefined();
 		expect(joined?.message).toBe(QUESTION);
-		const asFollowUp =
-			joined?.type === "follow_up" || (joined?.type === "prompt" && joined.streamingBehavior === "followUp");
-		expect(asFollowUp, JSON.stringify(joined)).toBe(true);
+		const asSteer = joined?.type === "steer" || (joined?.type === "prompt" && joined.streamingBehavior === "steer");
+		expect(asSteer, JSON.stringify(joined)).toBe(true);
 		expect(host.errors).toEqual([]);
 		expect(client.errors).toEqual([]);
 	} finally {

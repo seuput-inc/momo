@@ -363,7 +363,7 @@ export function InputArea() {
 	});
 	useComposerActionEvents(runtimeTabId, onPaletteAction);
 	// What the field's placeholder says, first match wins (RA-20): a question, approval or plan waits on the user, a queued
-	// message is being edited, the suggestion the user can take, then that a turn runs (Enter queues a follow-up), then idle.
+	// message is being edited, the suggestion the user can take, then that a turn runs (Enter steers the turn), then idle.
 	const placeholder =
 		status !== "ready" && status !== "starting"
 			? t("input.placeholder.connecting")

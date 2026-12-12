@@ -144,10 +144,10 @@ export function planComposerSubmit(input: {
 	images: ImageContent[];
 	isStreaming: boolean;
 	commands: AvailableCommand[];
-	rpc?: Pick<TabRpc, "compact" | "prompt" | "followUp">;
+	rpc?: Pick<TabRpc, "compact" | "prompt" | "steer">;
 	/**
 	 * Other devices may send to this tab (a shared tab, or a page on a phone), so this window's idea of
-	 * "running" can be a beat stale: a plain message goes as a prompt that queues a follow-up when busy,
+	 * "running" can be a beat stale: a plain message goes as a prompt that steers a run still going,
 	 * and the host, which holds the one authoritative run state, decides.
 	 */
 	hostDecides?: boolean;
@@ -199,11 +199,11 @@ export function planComposerSubmit(input: {
 	for (const name of unavailableSkillTokens(message, commands))
 		toast({ variant: "warning", message: translate("input.skills.off", { name }) });
 	if (!isSlashCommand && isStreaming && !input.hostDecides)
-		return { kind: "send", request: () => rpc.followUp(message, images) };
+		return { kind: "send", request: () => rpc.steer(message, images) };
 	// Only stock knows whether a goal or another sender started a turn since Enter.
 	return {
 		kind: "send",
-		request: () => (isSlashCommand ? rpc.prompt(message, images) : rpc.prompt(message, images, "followUp")),
+		request: () => (isSlashCommand ? rpc.prompt(message, images) : rpc.prompt(message, images, "steer")),
 	};
 }
 

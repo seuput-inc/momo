@@ -1,4 +1,6 @@
-/** A shared composer submits follow-ups to the host with a matching typed prompt note. */
+/**
+ * The phone asks stock to steer if busy. Only its second send interrupts a running turn and must be answered first.
+ */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -12,7 +14,7 @@ import { launchRemote, makeRemoteProfile, type RemoteInstance } from "./remote-h
 const QUESTION = "어느정도 됐어?";
 const SENDS: Record<string, true> = { prompt: true, steer: true, follow_up: true, typed_prompt: true };
 
-test("a message the phone sends into a running turn is noted as a follow-up before delivery", async () => {
+test("a message the phone sends into a running turn is noted as a typed steer before the steer", async () => {
 	test.setTimeout(180_000);
 	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-answer-first-phone-")));
 	let app: RemoteInstance | undefined;
@@ -79,19 +81,18 @@ test("a message the phone sends into a running turn is noted as a follow-up befo
 		expect(frames[first + 1]).toMatchObject({
 			type: "prompt",
 			message: "fixture running",
-			streamingBehavior: "followUp",
+			streamingBehavior: "steer",
 		});
 
 		const note = frames.findIndex(record => record.type === "typed_prompt" && record.text === QUESTION);
 		expect(note).toBeGreaterThan(first);
-		expect(frames[note]).toMatchObject({ steer: false });
-		// The next frame carries the queued text.
+		expect(frames[note]).toMatchObject({ steer: true });
+		// The very next send is the steer carrying the text: nothing between the note and it.
 		const joined = frames[note + 1];
 		expect(joined).toBeDefined();
 		expect(joined?.message).toBe(QUESTION);
-		const asFollowUp =
-			joined?.type === "follow_up" || (joined?.type === "prompt" && joined.streamingBehavior === "followUp");
-		expect(asFollowUp, JSON.stringify(joined)).toBe(true);
+		const asSteer = joined?.type === "steer" || (joined?.type === "prompt" && joined.streamingBehavior === "steer");
+		expect(asSteer, JSON.stringify(joined)).toBe(true);
 		expect(phoneErrors).toEqual([]);
 	} finally {
 		await browser?.close().catch(() => undefined);

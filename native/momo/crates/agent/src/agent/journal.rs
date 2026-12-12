@@ -20,6 +20,7 @@ use sha2::{Digest as _, Sha256};
 use super::backends::direct_api::{ConversationMessage, ConversationRole, RecordedToolCall};
 use super::types::{
     AgentError, AgentEvent, BackendId, ResumeHandle, TokenUsage, TurnAttachment, TurnFinishReason,
+    TurnInput,
 };
 
 /// Schema version emitted on the header line of every Direct API session journal.
@@ -1866,14 +1867,14 @@ impl PendingCliToolCall {
 }
 
 /// One step of the running turn, in the order the CLI reported it: an assistant message (its text and the tool calls
-/// that followed it), or a tool's result.
+/// that followed it), a tool result, or an instruction accepted while the turn was running.
 #[derive(Debug, Clone)]
 enum PendingCliItem {
     Assistant {
         text: String,
         calls: Vec<PendingCliToolCall>,
     },
-    Result(ConversationMessage),
+    Message(ConversationMessage),
 }
 
 /// Shared transcript recorder and [`JournalStore`] persister for Provider CLI adapters
@@ -1888,7 +1889,7 @@ enum PendingCliItem {
 /// records are what [`JournalStore::close_interrupted_turn`] rebuilds the turn's tool calls from when the session
 /// opens again.
 ///
-/// Every CLI runs a message sent during a turn as a new turn that replaces the running one: [`Self::record_user`]
+/// An in-place instruction ([`Self::record_steer`]) keeps the same generation. A new turn ([`Self::record_user`])
 /// closes the running turn (aborted) before it opens the new one, and anything the replaced turn's generation reports
 /// afterwards ([`Self::observe_event`]'s `turn_gen`) is dropped, never written into the new turn.
 pub struct CliTranscriptJournal {
@@ -2055,6 +2056,26 @@ impl CliTranscriptJournal {
         Ok(())
     }
 
+    /// The CLI took another instruction for this turn. Keep open calls and their argument buffers intact.
+    pub fn record_steer(&mut self, input: &TurnInput) -> Result<(), AgentError> {
+        if self.is_stale(input.turn_gen) {
+            return Ok(());
+        }
+        let message = ConversationMessage::user_with_attachments(
+            input.prompt.clone(),
+            input.attachments.clone(),
+        );
+        if self.turn_open {
+            self.pending.push(PendingCliItem::Message(message));
+            Ok(())
+        } else {
+            // The acknowledgement can cross the final event on the way back from the CLI.
+            self.history.push(message);
+            self.message_timestamps.push(now_unix_ms());
+            self.flush_to_disk()
+        }
+    }
+
     /// Deletes the journal of `native_id` (an id this transcript no longer uses).
     pub fn forget_native_id(&self, native_id: &str) -> Result<(), AgentError> {
         let Some(store) = &self.store else {
@@ -2218,12 +2239,12 @@ impl CliTranscriptJournal {
                 let output = output.clone().unwrap_or_default();
                 // A result reported twice is kept once.
                 if self.pending.iter().any(|item| {
-                    matches!(item, PendingCliItem::Result(m) if m.tool_call_id.as_deref() == Some(call_id.as_str()))
+                    matches!(item, PendingCliItem::Message(m) if m.tool_call_id.as_deref() == Some(call_id.as_str()))
                 }) {
                     return Ok(());
                 }
                 self.pending
-                    .push(PendingCliItem::Result(ConversationMessage::tool_result(
+                    .push(PendingCliItem::Message(ConversationMessage::tool_result(
                         call_id.clone(),
                         tool_name.clone(),
                         output.clone(),
@@ -2261,7 +2282,7 @@ impl CliTranscriptJournal {
             PendingCliItem::Assistant { calls, .. } => {
                 calls.iter_mut().find(|call| call.call_id == call_id)
             }
-            PendingCliItem::Result(_) => None,
+            PendingCliItem::Message(_) => None,
         })
     }
 
@@ -2333,7 +2354,7 @@ impl CliTranscriptJournal {
                         self.message_timestamps.push(now_unix_ms());
                     }
                 }
-                PendingCliItem::Result(message) => {
+                PendingCliItem::Message(message) => {
                     self.history.push(message);
                     self.message_timestamps.push(now_unix_ms());
                 }
@@ -3439,6 +3460,71 @@ mod tests {
             .unwrap();
         assert!(snapshot.open_turn.is_none(), "the recovered turn is closed");
         first
+    }
+
+    #[test]
+    fn steering_does_not_end_a_turn_or_forget_its_open_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let mut journal = open_cli(&store);
+        journal
+            .record_user("start", &[], Some("turn"), Some(2))
+            .unwrap();
+        let observe = |journal: &mut CliTranscriptJournal, event| {
+            journal.observe_event(&event, Some(2)).unwrap();
+        };
+        observe(
+            &mut journal,
+            AgentEvent::ToolCallStarted {
+                call_id: "call".into(),
+                name: "Read".into(),
+                arguments: Some(Box::new(json!({"file_path": "README.md"}))),
+            },
+        );
+        let mut input = TurnInput::text("stale");
+        input.turn_gen = Some(1);
+        journal.record_steer(&input).unwrap();
+        input.turn_gen = Some(2);
+        input.prompt = "check tests".into();
+        journal.record_steer(&input).unwrap();
+        observe(
+            &mut journal,
+            AgentEvent::ToolCallFinished {
+                call_id: "call".into(),
+                name: None,
+                output: Some("done".into()),
+                is_error: false,
+            },
+        );
+        observe(
+            &mut journal,
+            AgentEvent::TurnFinished {
+                turn_id: Some("turn".into()),
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            },
+        );
+        let history = reopen_twice(&store);
+        assert_eq!(history.len(), 4);
+        assert_eq!(history[2].content, "check tests");
+        assert_eq!(history[3].tool_name.as_deref(), Some("Read"));
+        assert_eq!(
+            call_ids(&history),
+            (vec!["call".to_string()], vec!["call".to_string()])
+        );
+        let records = lifecycle_records(&store, &cli_journal_id(crash_backend(), CRASH_NATIVE_ID));
+        assert!(matches!(
+            records.as_slice(),
+            [
+                TurnCheckpoint::InputAccepted { .. },
+                TurnCheckpoint::ToolStarted { .. },
+                TurnCheckpoint::ToolResult { .. },
+                TurnCheckpoint::Finished {
+                    outcome: TurnCheckpointOutcome::Completed,
+                    ..
+                },
+            ]
+        ));
     }
 
     #[test]

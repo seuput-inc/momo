@@ -409,13 +409,10 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		) : (
 			glyph
 		);
-	// While a turn runs Send queues a follow-up, and the button's tooltip says so; on the desktop it also says how to stop
-	// without losing the draft.
-	const sendTip = !isStreaming
-		? t("input.send")
-		: slot.stopHint && !touchInput
-			? `${t("input.send.tipFollowUp")} · ${t("input.send.stopHintDesktop")}`
-			: t("input.send.tipFollowUp");
+	// Only the explicit queue shorthand waits for the end of the turn.
+	const sendLane = isStreaming && slot.state === "send" ? (queued ? "followUp" : "steer") : undefined;
+	const action = !sendLane ? t("input.send") : t(queued ? "input.send.tipFollowUp" : "input.send.tipSteer");
+	const sendTip = sendLane && slot.stopHint && !touchInput ? `${action} · ${t("input.send.stopHintDesktop")}` : action;
 	/** Dictation: the desktop button, or on a phone the empty button's mic (1 tap); while Stop holds the button, the row. */
 	const micAtOldSpot = sttEnabled && (!phone || recording || slot.state === "stop");
 	const stopState = slot.state === "stop";
@@ -456,7 +453,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 							{...stopHintProps}
 							className="omp-composer-action relative"
 							data-send-editing={slot.state === "save" || undefined}
-							data-send-lane={isStreaming && !stopState ? "followUp" : undefined}
+							data-send-lane={sendLane}
 							data-send-state={slot.state}
 							disabled={stopState ? !routeReady : sendDisabled}
 							icon={

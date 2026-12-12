@@ -32,9 +32,9 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::codex_cli::{
-    ACCOUNT_READ_ID, APP_SERVER_HANDSHAKE_TIMEOUT, app_server_approval_response_frame,
-    app_server_initialize_frame, app_server_initialized_frame, app_server_refusal_frame,
-    describe_codex_exit, parse_jsonrpc_error,
+    ACCOUNT_READ_ID, APP_SERVER_HANDSHAKE_TIMEOUT, STEER_TIMEOUT,
+    app_server_approval_response_frame, app_server_initialize_frame, app_server_initialized_frame,
+    app_server_refusal_frame, describe_codex_exit, parse_jsonrpc_error,
 };
 use super::detect::{
     CliCommandSpec, build_tokio_command, finish_cli_child, spawn_bounded_stderr, spawn_cli_child,
@@ -44,7 +44,9 @@ use super::shared_server::{
     sanitize_shared_env, session_lease_fingerprint,
 };
 use crate::agent::parsers::codex_stream::{CodexServerRequest, codex_request_key};
-use crate::agent::types::{AgentError, AgentEvent, ApprovalDecision, ProviderCliKind, SessionSpec};
+use crate::agent::types::{
+    AgentError, AgentEvent, ApprovalDecision, BackendId, ProviderCliKind, SessionSpec,
+};
 
 static NEXT_SERVER_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_LEASE_ID: AtomicU64 = AtomicU64::new(1);
@@ -233,8 +235,34 @@ impl CodexSharedServer {
             self.rpc_waiters.relock().remove(&id);
             return Err(error);
         }
-        match tokio::time::timeout(APP_SERVER_HANDSHAKE_TIMEOUT, rx).await {
-            Ok(Ok(answer)) => answer,
+        let timeout = if method == "turn/steer" {
+            STEER_TIMEOUT
+        } else {
+            APP_SERVER_HANDSHAKE_TIMEOUT
+        };
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(answer)) => {
+                let mut response = answer?;
+                if let Some(error) = response.get("error").filter(|error| !error.is_null()) {
+                    // Only an unknown method or a turn that ended before arrival proves
+                    // the message was not taken. Never retry an ambiguous failure.
+                    if method == "turn/steer"
+                        && (error["code"] == -32601
+                            || (error["code"] == -32600
+                                && error["message"] == "no active turn to steer"))
+                    {
+                        return Err(AgentError::UnsupportedCapability {
+                            backend: BackendId::ProviderCli(ProviderCliKind::Codex),
+                            capability: "mid_turn_steer".to_owned(),
+                        });
+                    }
+                    let (code, message, _) = parse_jsonrpc_error(error);
+                    return Err(AgentError::Protocol {
+                        message: format!("{message} ({code})"),
+                    });
+                }
+                Ok(response.get_mut("result").map_or(Value::Null, Value::take))
+            }
             Ok(Err(_)) => Err(AgentError::Transport {
                 message: format!("codex app-server ended before answering {method}"),
             }),
@@ -524,16 +552,7 @@ impl CodexSharedServer {
             if let Some(rpc_id) = obj.get("id").and_then(Value::as_u64) {
                 let waiter = self.rpc_waiters.relock().remove(&rpc_id);
                 if let Some(waiter) = waiter {
-                    let answer = match obj.get("error").filter(|error| !error.is_null()) {
-                        Some(error) => {
-                            let (code, message, _) = parse_jsonrpc_error(error);
-                            Err(AgentError::Protocol {
-                                message: format!("{message} ({code})"),
-                            })
-                        }
-                        None => Ok(obj.get("result").cloned().unwrap_or(Value::Null)),
-                    };
-                    let _ = waiter.send(answer);
+                    let _ = waiter.send(Ok(value));
                     return;
                 }
                 let target = {
