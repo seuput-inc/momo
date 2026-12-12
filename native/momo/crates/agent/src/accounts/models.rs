@@ -1,5 +1,7 @@
 //! Curated model catalogs seeded onto newly registered accounts per [`BackendId`].
 
+use std::{fs, path::Path};
+
 use crate::agent::types::{BackendId, DirectApiProvider, ProviderCliKind};
 
 use super::types::AccountModelDescriptor;
@@ -661,9 +663,33 @@ pub(super) fn complete_claude_catalog(
     merge_same_model(models)
 }
 
+fn codex_cache_file(user_data: &Path, home: &Path) -> Option<fs::File> {
+    let path =
+        super::store::verify_no_symlink_escape(user_data, &home.join("models_cache.json")).ok()?;
+    if !fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    fs::File::open(path).ok()
+}
+
+/// Compare at the same millisecond precision as accounts.json. Catalog membership still comes
+/// from the account's visible model/list response, including its live reasoning and tier metadata.
+pub(super) fn codex_cache_newer(user_data: &Path, home: &Path, refreshed_at: Option<u64>) -> bool {
+    let Some(stamp) = refreshed_at else {
+        return false;
+    };
+    codex_cache_file(user_data, home)
+        .and_then(|file| file.metadata().ok()?.modified().ok())
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .is_some_and(|time| time.as_millis() > u128::from(stamp))
+}
+
 /// Codex writes the account's server catalog in its managed CODEX_HOME. Hidden models do not
 /// become picker rows and reasoning effort ("ultra") never implies a serving tier.
-pub(super) fn codex_cache_models(file: std::fs::File) -> Option<Vec<AccountModelDescriptor>> {
+pub(super) fn codex_cache_models(
+    user_data: &Path,
+    home: &Path,
+) -> Option<Vec<AccountModelDescriptor>> {
     use serde::Deserialize;
     use std::io::{BufReader, Read};
     #[derive(Deserialize)]
@@ -685,6 +711,7 @@ pub(super) fn codex_cache_models(file: std::fs::File) -> Option<Vec<AccountModel
         id: String,
     }
     const MAX_BYTES: u64 = 8 * 1024 * 1024;
+    let file = codex_cache_file(user_data, home)?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() || metadata.len() > MAX_BYTES {
         return None;

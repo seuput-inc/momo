@@ -852,6 +852,31 @@ fn orchestration_world(fake: &Fake) {
 }
 
 #[tokio::test]
+async fn refresh_models_starts_catalog_discovery_on_the_requested_computer() {
+    let fake = Fake::new();
+    let control = control(&fake);
+    fake.world()
+        .answers
+        .insert("accounts:verify".into(), json!({"scheduled": 2}));
+    for device in [Some("Studio"), Some("local"), None] {
+        let args = device.map_or(json!({}), |device| json!({"device": device}));
+        let result = control
+            .run("tab", Some(&json!("accounts.refresh_models")), Some(&args))
+            .await
+            .unwrap();
+        assert!(result.contains("2 account"), "{result}");
+        assert_eq!(
+            fake.world().accounts.last().unwrap(),
+            &(
+                device.map(str::to_owned),
+                "accounts:verify".to_owned(),
+                vec![json!({"refreshCatalogs": true})]
+            )
+        );
+    }
+}
+
+#[tokio::test]
 async fn orchestration_get_reads_the_roles_fallback_and_accounts_of_the_computer_asked() {
     let fake = Fake::new();
     orchestration_world(&fake);

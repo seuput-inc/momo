@@ -208,11 +208,25 @@ fn to_ipc_value<T: serde::Serialize>(value: &T) -> Result<Option<Value>, Fault> 
         .map_err(|err| Fault::new("internal", err.to_string()))
 }
 
+/// Queue the same per-account forced probes as Settings' model refresh. Discovery owns the jobs and
+/// publishes successful catalogs even when the requesting agent disconnects.
+fn force_catalogs(reg: &Arc<AccountRegistry>) -> Result<Value, Fault> {
+    let list = reg
+        .list()
+        .map_err(|err| Fault::new("corrupt_accounts_store", err))?;
+    Ok(json!({ "scheduled": reg.schedule_catalogs(&list.accounts, true) }))
+}
+
+fn requests_catalog_refresh(args: &[Value]) -> bool {
+    args == [json!({"refreshCatalogs": true})]
+}
+
 /// `momo_app`'s `orchestration.*` actions on this computer: the same `accounts:list`, `orchestration:get` and
 /// `orchestration:update` answers Settings › Orchestration reads, over the registry main's accounts bridge uses.
 pub fn agent_call(channel: &str, args: &[Value]) -> Result<Value, Fault> {
     let reg = super::shared_registry();
     let answer = match channel {
+        "accounts:verify" if requests_catalog_refresh(args) => return force_catalogs(&reg),
         "accounts:list" => {
             let list = reg
                 .list()
@@ -467,8 +481,11 @@ async fn verify_request(
 
 pub fn ipc_accounts_verify(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let req: VerifyRequest = parse_required_arg(&args, "accounts:verify")?;
         let reg = registry_for(ctx.user_data.as_deref());
+        if requests_catalog_refresh(&args) {
+            return force_catalogs(&reg).map(Some);
+        }
+        let req: VerifyRequest = parse_required_arg(&args, "accounts:verify")?;
         let response = verify_request(&reg, req).await;
         if response.account.is_some() {
             notify_accounts_changed(&reg, None, None);
@@ -867,6 +884,7 @@ fn rpc_accounts_subscribe(call: Call) -> Answer {
             ),
         };
         reg.revalidate_catalogs(&accounts.accounts);
+        reg.start_catalog_timer();
         let (orchestration, orchestration_error) = match reg.orchestration_get() {
             Ok(orch) => (orch, None),
             Err(err) => (
