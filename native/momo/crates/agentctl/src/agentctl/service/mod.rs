@@ -109,6 +109,21 @@ pub type Shared<T> = Flight<Result<T, Fail>>;
 
 /// Everything the TypeScript class held in fields, but the journals (their own fields of `Inner`). One lock: take it,
 /// read or change, drop it, never across an `await`.
+/// A child's finishing report its opener could not act on yet: the child's turn still ran when it was sent, or the
+/// opener's `momo_merge` was refused because it did (#447). The child's real idle wakes the opener once more.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettleOwed {
+    /// The opener told.
+    pub opener: String,
+    /// The dispatch the report answered.
+    pub dispatch: Option<String>,
+    /// The opener's last ended turn (`lastRun.id`) when the report was sent: an opener that has ended a turn since
+    /// read the report and rested.
+    pub opener_run: Option<u64>,
+    /// The opener tried to collect it (a `momo_merge`) and was refused while the child worked.
+    pub refused: bool,
+}
+
 #[derive(Default)]
 pub struct Mem {
     pub role_slots: HashMap<(Option<String>, String), u32>,
@@ -129,6 +144,9 @@ pub struct Mem {
     /// Per child tab, the dispatch and ended turn whose `done` report or fallback wakeup main sent for it
     /// (`#autoDoneFor`): `dN#turn`.
     pub auto_done_for: HashMap<String, String>,
+    /// Per child tab, a `done`/`review` report it sent its opener while its turn still ran (or a `momo_merge` the
+    /// opener was refused while it worked): the opener is woken once more when that turn really ends (#447).
+    pub settle_owed: HashMap<String, SettleOwed>,
     /// Per child tab, the turn (`lastRun.id`) it had last ended when its opener handed it its current dispatch: that
     /// ending belongs to an earlier dispatch, and is never told as this one's.
     pub dispatch_turn: HashMap<String, u64>,
@@ -648,6 +666,7 @@ impl AgentControl {
             mem.sweeping.remove(tab_id);
             mem.throwaway.remove(tab_id);
             mem.auto_done_for.remove(tab_id);
+            mem.settle_owed.remove(tab_id);
             mem.dispatch_turn.remove(tab_id);
             mem.closing.remove(tab_id);
             mem.reviewed.remove(tab_id);
