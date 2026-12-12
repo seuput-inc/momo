@@ -1,7 +1,11 @@
 //! Direct core IPC handlers for sessions and window-open channels
 //! (15 channels, H(c), routed `tauri-shell -> momo-core`).
 
-use std::sync::OnceLock;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use momo_base::relock::Relock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -16,6 +20,8 @@ static PORT: IpcPort = IpcPort::new(
     "sessions_unavailable",
     "Sessions IPC service is not connected",
 );
+
+static SESSIONS_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Lookup in the window pool, installed by the core. None means the caller requires main's
 /// window resolution. A JSON null means the active tab has no cwd on this device.
@@ -60,7 +66,19 @@ pub(super) fn register(registry: &mut Registry) {
             Reply::json(&images)
         })
     });
-    registry.add("sessions.ipcPort", |call| PORT.open_call(call));
+    registry.add("sessions.ipcPort", |call| {
+        Box::pin(async move {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Binding {
+                sessions_root: Option<PathBuf>,
+            }
+            let binding: Binding = call.params()?;
+            let reply = PORT.open_call(call).await?;
+            *SESSIONS_ROOT.relock() = binding.sessions_root;
+            Ok(reply)
+        })
+    });
 }
 
 pub fn ipc_board_open_window(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -160,6 +178,42 @@ pub fn ipc_sessions_messages(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 )
                 .await?,
             ));
+        }
+        if crate::wsl_copy::reference::parse_ref(path).is_some() {
+            return Err(Fault::new(
+                "wsl_session_unavailable",
+                "WSL session is not a stock session file",
+            ));
+        }
+        let root = SESSIONS_ROOT.relock().clone();
+        if let Some(root) = root
+            && std::path::Path::new(path).is_absolute()
+            && let Some((host, events)) = crate::stock::desktop()
+        {
+            // The stock reader checks real paths (including dangling links) against the bound
+            // index root before opening the file. Never take the root from a page argument.
+            let messages = crate::stock::request_in_process(
+                &events,
+                host,
+                "sessions.messages",
+                &json!({"sessionsRoot":root,"sessionPath":path}),
+                Duration::from_secs(30),
+            )
+            .await
+            .map_err(|fault| {
+                if fault.message == "Invalid session path" {
+                    Fault::new("invalid_session_path", fault.message)
+                } else if fault.code.starts_with("stock_") {
+                    Fault::new("port_error", fault.message)
+                } else {
+                    fault
+                }
+            })?;
+            return Ok(Some(if messages.is_array() {
+                messages
+            } else {
+                json!([])
+            }));
         }
         PORT.ask_value("messages", ctx, args).await
     })
@@ -476,6 +530,13 @@ mod tests {
             vec![json!({"sessionPath":"native-1","cwd":"relative"})],
         );
         assert_eq!(moved.await.unwrap_err().code, "not_absolute_path");
+        for path in [
+            "momo-wsl:0123456789abcdef0123456789abcdef",
+            "MOMO-WSL:../bad.jsonl",
+        ] {
+            let messages = ipc_sessions_messages(ctx(), vec![json!({"sessionPath":path})]);
+            assert_eq!(messages.await.unwrap_err().code, "wsl_session_unavailable");
+        }
         let messages = ipc_sessions_messages(ctx(), vec![json!({"device": "missing"})]);
         assert_eq!(
             messages.await.unwrap_err().message,

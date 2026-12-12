@@ -18,11 +18,11 @@
 
 import { X } from "lucide-react";
 import { type ReactNode, type RefObject, useId, useRef } from "react";
-import { createPortal } from "react-dom";
 import { useOverlayPresence } from "../../hooks/use-overlay-presence";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { IconButton } from "./IconButton";
+import { OverlayPortal } from "./OverlayPortal";
 import { useModalLayer } from "./use-modal-layer";
 import { useSheetDrag } from "./use-sheet-drag";
 
@@ -207,8 +207,8 @@ export function Sheet({
 	if (!mounted) return null;
 	const sideEdge = placement === "right" || placement === "left";
 	const geometry = PLACEMENT[placement];
-	return createPortal(
-		<div
+	return (
+		<OverlayPortal
 			className={cx(
 				"fixed inset-0 z-(--sc-z-dialog) flex bg-(--sc-overlay) backdrop-blur-[2px]",
 				geometry.overlay,
@@ -245,7 +245,6 @@ export function Sheet({
 					titleId={titleId}
 				/>
 			</div>
-		</div>,
-		document.body,
+		</OverlayPortal>
 	);
 }

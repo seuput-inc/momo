@@ -161,6 +161,50 @@ describe("Settings for a tab on a paired host", () => {
 		expect(Boolean(query("#setting-gui-macPermission-screen"))).toBe(platform === "darwin");
 	});
 
+	it.each(["accounts:add", "orchestration"])(
+		"offers only this device for %s from a paired web page",
+		async section => {
+			document.documentElement.dataset.platform = "web";
+			focusTab(HOST_ID);
+			const accountTarget = vi.fn();
+			const switchTab = vi.fn(async () => {});
+			const original = useTabsStore.getState().switchTab;
+			const { tabs } = useTabsStore.getState();
+			useTabsStore.setState({ tabs: [...tabs, { ...tabs[0], id: "local-tab", device: undefined }], switchTab });
+			Object.assign(window.omp, { accountTarget });
+			try {
+				await openSettings(section);
+				expect(accountTarget).not.toHaveBeenCalled();
+				expect(
+					query("[data-settings-device-switch], [data-settings-device-banner], [data-settings-section-scope]"),
+				).toBeNull();
+				expect(
+					query("[data-accounts-section], [data-orchestration-section], [data-add-account-button]"),
+				).toBeNull();
+				const local = query('[data-settings-device="local"]');
+				expect(local?.textContent).toContain("This device");
+				await act(async () => {
+					(local as unknown as HTMLElement).click();
+				});
+				expect(switchTab).toHaveBeenCalledExactlyOnceWith("local-tab");
+			} finally {
+				useTabsStore.setState({ switchTab: original });
+				Reflect.deleteProperty(window.omp, "accountTarget");
+			}
+		},
+	);
+
+	it("hides remote devices on web Accounts and restores them in General", async () => {
+		document.documentElement.dataset.platform = "web";
+		focusTab(undefined);
+		await openSettings("accounts");
+		expect(query("[data-settings-device-switch]")).toBeNull();
+		await act(async () => {
+			(query('[data-settings-section="general"]') as unknown as HTMLElement).click();
+		});
+		expect(query(`[data-settings-device="${HOST_ID}"]`)).not.toBeNull();
+	});
+
 	it("names the host and tags this device's app sections in the nav", async () => {
 		focusTab(HOST_ID);
 		await openSettings("appearance");

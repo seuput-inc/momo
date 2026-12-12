@@ -1208,6 +1208,75 @@ async fn local_lane_follows_open_replacement_and_exit_and_only_its_viewers_can_r
 }
 
 #[tokio::test]
+async fn pool_turns_reserve_the_visible_entry_and_refusals_drain_the_numbered_lane() {
+    use crate::server::{Call, Events, Scope};
+    let mut main = Main::start(opts()).await;
+    let id = Some(main.instance);
+    let lane = format!("turn-lane-{}", main.instance);
+    let mut sent = crate::sidecar::register_test_command_lane(&lane);
+    main.call(
+        "seed",
+        json!({"tabs":[{"tab":"turn","win":1,"kind":"agent","status":"ready",
+        "cwd":"/work","sessionFile":"/s/pool.jsonl","lane":lane}]}),
+    )
+    .await;
+    super::route(&lane);
+    let reserve = |win| super::reserve_turn(id, win, Some("turn".into()));
+    assert!(reserve(2).await.unwrap().is_none());
+    let first = reserve(1).await.unwrap().unwrap();
+    let second = reserve(1).await.unwrap().unwrap();
+    let running = json!({"path":"/s/pool.jsonl"});
+    assert_eq!(main.call("sessionRunning", running.clone()).await, true);
+    first.finish(false).await.unwrap();
+    assert_eq!(main.call("sessionRunning", running.clone()).await, true);
+
+    let (events, _hold, _) = Events::capture();
+    let submit = |turn: Value, seq, kind| {
+        super::submit_turn(Call {
+            params: serde_json::value::to_raw_value(&json!({"tab":lane,"seq":seq,"turn":turn,
+                "command":{"id":"gui-m-11","type":kind,"message":"hello"}}))
+            .unwrap(),
+            events: events.clone(),
+            bin: None,
+            scope: Scope::detached(),
+        })
+    };
+    assert_eq!(
+        submit(json!(first), 1, "prompt").await.err().unwrap().code,
+        "sidecar_not_connected"
+    );
+    assert_eq!(
+        submit(json!(second), 2, "get_state")
+            .await
+            .err()
+            .unwrap()
+            .code,
+        "invalid_params"
+    );
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        submit(json!(second), 3, "follow_up"),
+    )
+    .await
+    .expect("refused sequences must drain")
+    .unwrap();
+    assert_eq!(
+        sent.recv().await.unwrap(),
+        json!({"type":"follow_up","id":"gui-m-11","message":"hello"})
+    );
+    second.finish(false).await.unwrap();
+    assert_eq!(main.call("sessionRunning", running.clone()).await, true);
+    assert_eq!(
+        submit(json!(second), 4, "steer").await.err().unwrap().code,
+        "sidecar_not_connected"
+    );
+    second.finish(true).await.unwrap();
+    assert_eq!(main.call("sessionRunning", running).await, false);
+    assert!(sent.try_recv().is_err());
+    crate::sidecar::unregister_test_lane(&lane);
+}
+
+#[tokio::test]
 async fn local_folders_survive_sleep_changes_and_reseed_without_a_facts_callback() {
     let mut main = Main::start(opts()).await;
     main.answer = Box::new(|q, item| match q {
