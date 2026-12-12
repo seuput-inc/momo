@@ -98,7 +98,13 @@ type SharedArtifact = z.infer<typeof SharedArtifactAnswer>["artifact"];
 /** The one "approve new devices" switch, shared with Mobile web (`MOBILE_WEB_PREFS.confirmNewDevices`, written there). */
 const CONFIRM_KEY = "mobileWeb.confirmNewDevices";
 
-export interface RemoteDevicesDeps {
+export type RemoteDevicesDeps = (
+	| { nativeAccess: true }
+	| {
+			nativeAccess?: false;
+			confirm: (details: { name: string; login: string; ip: string; nodeName: string | null }) => Promise<boolean>;
+	  }
+) & {
 	userData: string;
 	/** This computer's remote identity, loaded by the core before the devices start (`loadIdentity`). */
 	identity: Identity;
@@ -134,8 +140,6 @@ export interface RemoteDevicesDeps {
 	adoptLogin: (login: string) => void;
 	/** Mobile web's blocks (by Tailscale node): a blocked node is refused here too. Null before they exist. */
 	blocks: () => WebBlocks | null;
-	/** Ask on this computer whether a new device may use it (only while "approve new devices" is on). */
-	confirm: (details: { name: string; login: string; ip: string; nodeName: string | null }) => Promise<boolean>;
 	/**
 	 * Tests only (an unpackaged build with `MOMO_TEST_REMOTE_LOOPBACK=1`): a loopback address counts as a tailnet
 	 * address, so two apps on one machine can share through the fake Tailscale CLI.
@@ -154,7 +158,7 @@ export interface RemoteDevicesDeps {
 	 * host's link client in the core asks which of them it deleted as the link comes up (`sessions.deleted`).
 	 */
 	heldSessions?: (device: string) => readonly string[];
-}
+};
 
 /** A failed read of a host's item feed is tried again while its link stays up: after 1, 2 and 4 seconds. */
 const BOTS_RETRY_MS = 1_000;
@@ -227,11 +231,15 @@ export class RemoteDevices {
 			prefsFile: path.join(deps.userData, "prefs.json"),
 			hostName: localHostName(),
 			tailnet: deps.tailnet,
-			policy: who => this.#policy(who),
-			admit: (visitor, name) =>
-				deps.prefs.get(CONFIRM_KEY) !== true
-					? Promise.resolve(true)
-					: deps.confirm({ name, login: visitor.login, ip: visitor.ip, nodeName: visitor.nodeName }),
+			...(deps.nativeAccess
+				? { nativeAccess: true }
+				: {
+						policy: who => this.#policy(who),
+						admit: (visitor, name) =>
+							deps.prefs.get(CONFIRM_KEY) !== true
+								? Promise.resolve(true)
+								: deps.confirm({ name, login: visitor.login, ip: visitor.ip, nodeName: visitor.nodeName }),
+					}),
 			loopback: deps.loopback === true,
 			traffic: deps.logLink !== undefined,
 			keepAwake: () => this.#keepAwake.policyId(),
@@ -381,8 +389,7 @@ export class RemoteDevices {
 	}
 
 	/**
-	 * Mobile web's allowed accounts and whether `who`'s node (or login) is blocked: what the core asks its gate and a
-	 * device's order exchange against (`remote.ask` `policy`), and what the synchronous checks below read.
+	 * The synchronous checks below read the same accounts and blocks as the core's gate.
 	 */
 	#policy(who: Visitor): { allowedUsers: readonly string[]; blocked: boolean } {
 		return { allowedUsers: this.#deps.allowedUsers(), blocked: Boolean(this.#deps.blocks()?.check(who)) };

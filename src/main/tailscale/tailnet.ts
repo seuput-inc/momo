@@ -3,9 +3,8 @@
  * (`status --json`: this machine's addresses, the other nodes) and who an address belongs to (`whois`). Works
  * whether or not Mobile web is on; never changes Tailscale. The caches (a status for 3 s, a successful whois for a
  * minute, one read shared by callers that ask together), the address test and the CLI runs are the core process's
- * (`native/momo/crates/remote/src/remote/tailnet.rs`); this file is its typed client. What stays here is the one
- * thing only main knows: where the Tailscale CLI is. The core asks (`remote.ask` `locate`) the first time it needs
- * it, and again while it finds none; main answers how to run it, as `cli.ts` hands it over with every request.
+ * (`native/momo/crates/remote/src/remote/tailnet.rs`). The core shares Mobile web's CLI lookup. A test can hand in
+ * its own fake CLI.
  */
 import { CORE_EXITED, CoreError, core } from "../core/process";
 import { onCoreAsk } from "../remote/core-asks";
@@ -19,7 +18,7 @@ export const WHOIS_CACHE_MS = 60_000;
 export const WHOIS_CACHE_MAX = 256;
 
 /**
- * How long a call to the core may take: a lookup of the CLI (main asked, which may run `plutil` and read the login
+ * How long a call to the core may take: a lookup of the CLI (which may run `plutil` and read the login
  * shell's PATH), then the CLI's own ceiling of 10 s, past the default of 30 s only when both are slow.
  */
 const CORE_WAIT_MS = 45_000;
@@ -27,11 +26,13 @@ const CORE_WAIT_MS = 45_000;
 /** Where sharing stands on this computer's Tailscale side. */
 export type TailnetPhase = "not-installed" | "not-running" | "needs-login" | "ready";
 
-export interface TailnetDeps {
-	locate: () => Promise<LocatedTailscale | null>;
+export type TailnetDeps = (
+	| { nativeAccess: true }
+	| { nativeAccess?: false; locate: () => Promise<LocatedTailscale | null> }
+) & {
 	/** This client's clock for the caches (a test moves it); the core's own when none is given. */
 	now?: () => number;
-}
+};
 
 /** How the core runs the CLI: what `cli.ts` hands every `tailscale.*` request. */
 interface CliRunner {
@@ -46,6 +47,7 @@ export class Tailnet {
 	/** Each instance the core holds, by its number: the core's `locate` asks name one. */
 	static readonly #live = new Map<number, Tailnet>();
 	static #routed = false;
+	static #injected = false;
 
 	readonly #deps: TailnetDeps;
 	#id: Promise<number> | null = null;
@@ -54,10 +56,20 @@ export class Tailnet {
 		this.#deps = deps;
 	}
 
-	/** Answers the core's `locate` asks for whichever instance asked; null (no Tailscale) when none can. */
+	/** The numbers die with the core. Each instance opens a new one when next used. */
 	static #route(): void {
 		if (Tailnet.#routed) return;
 		Tailnet.#routed = true;
+		core().on(CORE_EXITED, () => {
+			for (const tailnet of Tailnet.#live.values()) tailnet.#id = null;
+			Tailnet.#live.clear();
+		});
+	}
+
+	/** A test can provide a fake CLI. The app never registers a locator. */
+	static #routeInjectedLocator(): void {
+		if (Tailnet.#injected) return;
+		Tailnet.#injected = true;
 		onCoreAsk(
 			"locate",
 			ask => {
@@ -66,19 +78,15 @@ export class Tailnet {
 			},
 			null,
 		);
-		core().on(CORE_EXITED, () => {
-			// The numbers died with the core: each instance opens a new one when next used.
-			for (const tailnet of Tailnet.#live.values()) tailnet.#id = null;
-			Tailnet.#live.clear();
-		});
 	}
 
 	/** This instance's number in the core, opened on first use. */
 	coreId(): Promise<number> {
 		if (!this.#id) {
 			Tailnet.#route();
+			if (!this.#deps.nativeAccess) Tailnet.#routeInjectedLocator();
 			const opened = core()
-				.call<{ tailnet: number }>("remote.tailnet.open", {})
+				.call<{ tailnet: number }>("remote.tailnet.open", { nativeAccess: this.#deps.nativeAccess === true })
 				.then(answer => {
 					Tailnet.#live.set(answer.result.tailnet, this);
 					return answer.result.tailnet;
@@ -93,6 +101,7 @@ export class Tailnet {
 
 	/** How the core runs the CLI, or null when none is installed. */
 	async #locate(): Promise<CliRunner | null> {
+		if (this.#deps.nativeAccess) return null;
 		let located: LocatedTailscale | null;
 		try {
 			located = await this.#deps.locate();

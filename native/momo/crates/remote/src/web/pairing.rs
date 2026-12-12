@@ -9,9 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
-use super::devices::sanitize_grants;
+use super::deps::{PairingDetails, PairingOutcome};
+use super::devices::{DEFAULT_GRANTS, sanitize_grants};
 use crate::clock;
-use crate::server::{Answer, Call, Fault, Registry, Reply, at_once};
+use crate::server::{Answer, Call, Events, Fault, Registry, Reply, at_once};
 
 #[derive(Deserialize, Serialize)]
 struct Request {
@@ -32,7 +33,7 @@ struct Visit {
 struct Pending {
     visit: Visit,
     timer: clock::Timer,
-    answer: oneshot::Sender<Value>,
+    answer: oneshot::Sender<PairingOutcome>,
 }
 
 static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
@@ -51,28 +52,21 @@ fn take(host: u64, id: &str) -> Option<Pending> {
     Some(entry)
 }
 
-fn refused(reason: &str) -> Value {
-    json!({"approved": false, "reason": reason})
-}
-
-fn request(call: Call) -> Answer {
-    let visit: Visit = match call.params() {
-        Ok(visit) => visit,
-        Err(error) => return at_once(Err(error)),
-    };
+/// Register before notifying windows so an immediate desktop answer always finds its request.
+fn install(visit: Visit) -> Option<oneshot::Receiver<PairingOutcome>> {
     let host = visit.host;
     let id = visit.request.id.clone();
     let remaining = visit.deadline_ms.saturating_sub(clock::now_ms());
     if remaining == 0 {
-        return at_once(Reply::json(&refused("timeout")));
+        return None;
     }
-    let (answer, mut answered) = oneshot::channel();
+    let (answer, answered) = oneshot::channel();
     {
         let mut entries = pending();
         let timer_id = id.clone();
         let timer = clock::after(Duration::from_millis(remaining), move || {
             if let Some(p) = take(host, &timer_id) {
-                let _ = p.answer.send(refused("timeout"));
+                let _ = p.answer.send(PairingOutcome::Refused("timeout"));
             }
         });
         entries.push(Pending {
@@ -81,6 +75,22 @@ fn request(call: Call) -> Answer {
             answer,
         });
     }
+    Some(answered)
+}
+
+/// Tests inject a visit with a controlled clock and answer it on the wire.
+fn request(call: Call) -> Answer {
+    let visit: Visit = match call.params() {
+        Ok(visit) => visit,
+        Err(error) => return at_once(Err(error)),
+    };
+    let host = visit.host;
+    let id = visit.request.id.clone();
+    let Some(mut answered) = install(visit) else {
+        return at_once(Reply::json(
+            &json!({"approved": false, "reason": "timeout"}),
+        ));
+    };
     Box::pin(async move {
         let answer = tokio::select! {
             answer = &mut answered => answer,
@@ -89,8 +99,73 @@ fn request(call: Call) -> Answer {
                 answered.await
             }
         };
-        Reply::json(&answer.unwrap_or_else(|_| refused("declined")))
+        Reply::json(
+            &match answer.unwrap_or(PairingOutcome::Refused("declined")) {
+                PairingOutcome::Approved { grants } => json!({"approved":true, "grants":grants}),
+                PairingOutcome::Refused(reason) => json!({"approved":false, "reason":reason}),
+            },
+        )
     })
+}
+
+/// A dropped handshake or phone visit releases its prompt, too.
+struct Waiting(u64, String);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        drop(take(self.0, &self.1));
+    }
+}
+
+/// The two kinds of first contact share one 60 s desktop approval, including the first-answer rule.
+/// A test desktop receives only the prompt as an event and answers through the same queue.
+pub(crate) async fn confirm(
+    host: u64,
+    details: PairingDetails,
+    computer: bool,
+    test_desktop: Option<&Events>,
+) -> PairingOutcome {
+    let declined = PairingOutcome::Refused("declined");
+    let Some(id) = super::uuid() else {
+        return declined;
+    };
+    let deadline_ms = clock::now_ms().saturating_add(60_000);
+    let mut fields = Map::new();
+    if computer {
+        fields.insert("kind".into(), "computer".into());
+    }
+    fields.insert("name".into(), details.name.into());
+    fields.insert("userAgent".into(), details.user_agent.into());
+    fields.insert("tailscaleLogin".into(), details.tailscale_login.into());
+    fields.insert("ip".into(), details.ip.into());
+    fields.insert("expiresAt".into(), deadline_ms.into());
+    let request = Request {
+        id: id.clone(),
+        grants: DEFAULT_GRANTS.iter().map(|g| (*g).to_owned()).collect(),
+        details: fields,
+    };
+    let prompt = json!(request);
+    let Some(answered) = install(Visit {
+        host,
+        request,
+        deadline_ms,
+    }) else {
+        return PairingOutcome::Refused("timeout");
+    };
+    let _waiting = Waiting(host, id);
+    // Stop may have already drained this host while the phone waited for whois.
+    if !computer && !super::host::listening(host) {
+        return declined;
+    }
+    if let Some(events) = test_desktop {
+        events.send(
+            "web.pairing.requested",
+            &json!({"host":host,"request":prompt}),
+        );
+    } else {
+        momo_base::ipc::pages::broadcast("mobile-web:pairing-request", prompt);
+    }
+    answered.await.unwrap_or(declined)
 }
 
 #[derive(Deserialize)]
@@ -117,12 +192,14 @@ pub(super) fn answer(host: u64, id: &str, approve: bool, grants: Option<&[String
     };
     let expired = clock::now_ms() >= entry.visit.deadline_ms;
     let outcome = if expired {
-        refused("timeout")
+        PairingOutcome::Refused("timeout")
     } else if approve {
         let grants = grants.unwrap_or(&entry.visit.request.grants);
-        json!({"approved": true, "grants": sanitize_grants(grants)})
+        PairingOutcome::Approved {
+            grants: sanitize_grants(grants),
+        }
     } else {
-        refused("declined")
+        PairingOutcome::Refused("declined")
     };
     entry.answer.send(outcome).is_ok() && !expired
 }

@@ -1,95 +1,99 @@
-import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, normalize } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { NotebookResult } from "../shared/notebook-types";
+import { hub } from "./core/hub";
+import { core, stopCore } from "./core/process";
+import { IPC_POLICY } from "./web/ipc-policy";
 
-const call = vi.fn(async (_method: string, _params: unknown) => ({ result: { id: "nb-000000000000000000000001" } }));
-vi.mock("./core/process", () => ({
-	core: () => ({ call }),
-	CoreError: class CoreError extends Error {
-		constructor(
-			readonly code: string,
-			message: string,
-		) {
-			super(message);
-		}
-	},
-}));
+let root: string;
+let pool: number;
 
-const { createNotebookIpc, notebookPlace, validNotebookOperation } = await import("./notebook");
+beforeEach(async () => {
+	root = mkdtempSync(join(tmpdir(), "momo-notebook-ipc-"));
+	await core().call("ipc.start", { policy: IPC_POLICY, userData: root });
+	pool = hub().nextId();
+	hub().open(pool, "pool", {}, { ask: () => null, item: () => {}, lost: () => {} });
+	hub().call(pool, "seed", {
+		tabs: [
+			{ win: 7, tab: "local", cwd: root },
+			{ win: 7, tab: "other:local", cwd: root },
+			{ win: 7, tab: "peer", cwd: root, device: "remote" },
+		],
+	});
+});
 
-const ID = "nb-000000000000000000000001";
+afterEach(async () => {
+	hub().close(pool);
+	await stopCore();
+	rmSync(root, { recursive: true, force: true });
+});
 
-describe("notebook requests", () => {
-	it("takes only the operations a view sends", () => {
-		expect(validNotebookOperation({ action: "start", path: "a.ipynb" })).toBe(true);
-		expect(validNotebookOperation({ action: "execute", id: ID, run: 1, code: "1+1" })).toBe(true);
-		expect(validNotebookOperation({ action: "poll", id: ID, after: 0, waitMs: 1000 })).toBe(true);
-		expect(validNotebookOperation({ action: "execute", id: "../x", run: 1, code: "" })).toBe(false);
-		expect(validNotebookOperation({ action: "poll", id: ID, after: -1, waitMs: 0 })).toBe(false);
-		expect(validNotebookOperation({ action: "shell", id: ID })).toBe(false);
-		expect(validNotebookOperation({ action: "start", path: "" })).toBe(false);
+async function request(win: number, tab: unknown, operation: unknown): Promise<NotebookResult> {
+	const { result } = await core().call<{ value: NotebookResult }>("ipc.call", {
+		caller: { key: `w${win}`, window: win },
+		channel: "notebook:request",
+		dir: "invoke",
+		args: [tab, operation],
+	});
+	return result.value;
+}
+
+describe("notebook requests through the core", () => {
+	it("checks the operation before running anything on a remote, missing or unowned tab", async () => {
+		const start = { action: "start", path: join(root, "a.ipynb") };
+		for (const operation of [
+			{ action: "execute", id: "../x", run: 1, code: "" },
+			{ action: "poll", id: "nb-000000000000000000000001", after: -1, waitMs: 0 },
+			{ action: "shell" },
+			{ action: "start", path: "" },
+		])
+			expect(await request(7, "peer", operation)).toMatchObject({ ok: false, code: "invalid" });
+		expect(await request(7, "", start)).toMatchObject({ ok: false, code: "invalid" });
+		expect(await request(7, "peer", start)).toMatchObject({ ok: false, code: "remote" });
+		expect(await request(7, "missing", start)).toMatchObject({ ok: false, code: "no_workspace" });
+		expect(await request(8, "local", start)).toMatchObject({ ok: false, code: "no_workspace" });
+		expect(await request(7, "local", { ...start, path: "..\\other.ipynb" })).toMatchObject({
+			ok: false,
+			code: "no_workspace",
+		});
 	});
 
-	it("keeps a relative notebook inside the tab's folder", () => {
-		const root = path.resolve("/work/project");
-		expect(notebookPlace(root, "nb/a.ipynb")).toEqual({ root, path: path.join(root, "nb/a.ipynb") });
-		expect(notebookPlace(root, "../other/a.ipynb")).toBeNull();
-		expect(notebookPlace(null, "a.ipynb")).toBeNull();
-		// No tab of this computer: not even an absolute notebook runs.
-		expect(notebookPlace(null, path.resolve("/elsewhere/b.ipynb"))).toBeNull();
-		// An absolute notebook outside the folder looks for its environment beside itself.
-		const outside = path.resolve("/elsewhere/b.ipynb");
-		expect(notebookPlace(root, outside)).toEqual({ root: path.dirname(outside), path: outside });
-	});
-
-	it("starts a kernel for the page and tab, runs nothing for a paired host's tab, and stops it with the tab", async () => {
-		const pool: { onTabReleased: ((tabId: string, exited: Promise<void>) => void) | null } = { onTabReleased: null };
-		const ipc = createNotebookIpc(pool as never);
-		let destroyed: (() => void) | undefined;
-		const sender = { id: 7, once: (_event: "destroyed", listener: () => void) => (destroyed = listener) };
-		const root = path.resolve("/work/project");
-
-		expect(
-			await ipc.request(sender, "tab-1", { action: "start", path: "a.ipynb" }, { root, remote: true }),
-		).toMatchObject({ ok: false, code: "remote" });
-		expect(call).not.toHaveBeenCalled();
-
-		const started = await ipc.request(sender, "tab-1", { action: "start", path: "a.ipynb" }, { root, remote: false });
-		expect(started).toEqual({ ok: true, id: ID });
-		expect(call).toHaveBeenLastCalledWith(
-			"notebook.start",
-			expect.objectContaining({ owner: "7:tab-1", root, path: path.join(root, "a.ipynb") }),
-		);
-
-		pool.onTabReleased?.("tab-1", Promise.resolve());
-		expect(call).toHaveBeenLastCalledWith("notebook.stopOwner", { owner: "7:tab-1" });
-		// Released once: the page's end later finds nothing more of that tab, only the tab started since.
-		await ipc.request(sender, "tab-2", { action: "start", path: "a.ipynb" }, { root, remote: false });
-		call.mockClear();
-		destroyed?.();
-		expect(call).toHaveBeenCalledTimes(1);
-		expect(call).toHaveBeenCalledWith("notebook.stopOwner", { owner: "7:tab-2" });
-	});
-
-	it("watches a page's end once however many kernels its tabs start", async () => {
-		const ipc = createNotebookIpc({ onTabReleased: null } as never);
-		const once = vi.fn();
-		const sender = { id: 8, once };
-		const root = path.resolve("/work/project");
-		for (const tab of ["a", "b", "a", "c"])
-			await ipc.request(sender, tab, { action: "start", path: "a.ipynb" }, { root, remote: false });
-		expect(once).toHaveBeenCalledTimes(1);
-	});
-
-	it("starts nothing for a tab with no folder on this computer", async () => {
-		const ipc = createNotebookIpc({ onTabReleased: null } as never);
-		call.mockClear();
-		const answer = await ipc.request(
-			{ id: 9, once: vi.fn() },
-			"tab-x",
-			{ action: "start", path: path.resolve("/elsewhere/b.ipynb") },
-			{ root: null, remote: false },
-		);
-		expect(answer).toMatchObject({ ok: false, code: "no_workspace" });
-		expect(call).not.toHaveBeenCalled();
+	it("keeps each kernel with the asking page and tab, then forgets it on release or close", async () => {
+		// An interpreter that exits immediately leaves its final poll in the table until its owner goes.
+		const python = join(root, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+		mkdirSync(dirname(python), { recursive: true });
+		if (process.platform === "win32") copyFileSync(process.execPath, python);
+		else writeFileSync(python, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+		const start = async (tab: string) => {
+			const result = await request(7, tab, {
+				action: "start",
+				path: tab === "~scratch" ? join(root, "a.ipynb") : "a.ipynb",
+				owner: "8:local",
+				root: "..",
+				pathEnv: "ignored",
+			});
+			expect(result).toMatchObject({ ok: true, id: expect.stringMatching(/^nb-[0-9a-f]{24}$/) });
+			if (!result.ok || !result.id) throw new Error("Missing notebook id");
+			expect(normalize(result.python ?? "")).toBe(python);
+			return { action: "poll", id: result.id, after: 0, waitMs: 0 };
+		};
+		const first = await start("local");
+		// The released id is also a suffix of another tab id. Only the exact owner ends.
+		const next = await start("other:local");
+		// No pool tab owns the scratch notebook. Its window must end it independently.
+		const scratch = await start("~scratch");
+		const gone = { ok: false, code: "not_found" };
+		expect(await request(8, "local", first)).toMatchObject(gone);
+		expect(await request(7, "other:local", first)).toMatchObject(gone);
+		expect(await request(7, "local", first)).toMatchObject({ ok: true });
+		hub().call(pool, "releaseTab", { tab: "local" });
+		expect(await request(7, "local", first)).toMatchObject(gone);
+		expect(await request(7, "other:local", next)).toMatchObject({ ok: true });
+		expect(await request(7, "~scratch", scratch)).toMatchObject({ ok: true });
+		hub().call(pool, "windowClosed", { win: 7 });
+		expect(await request(7, "~scratch", scratch)).toMatchObject(gone);
+		expect(await request(7, "other:local", next)).toMatchObject(gone);
 	});
 });

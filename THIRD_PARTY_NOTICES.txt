@@ -6795,7 +6795,8 @@ Notebook code adapted from Orca (https://github.com/stablyai/orca,
 commit d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f), Copyright (c) 2026 Lovecast Inc., with changes
 (license text: LICENSES/MIT-orca.txt):
 
-- native/momo/crates/base/src/notebook/bridge.py and mod.rs, src/main/notebook.ts and src/renderer/
+- native/momo/crates/base/src/notebook/bridge.py, mod.rs and page.rs,
+  native/momo/crates/core/src/ipc/fs/notebook.rs and src/renderer/
   components/panels/viewers/notebook-kernel.ts, notebook-document.ts and NotebookEditor.tsx, from
   resources/notebook/kernel-bridge.py, src/main/notebook/notebook-kernel.ts and src/renderer/src/
   components/editor/notebook/kernel/ (IpynbKernelToolbar.tsx, ipynb-kernel-session.ts,

@@ -5,8 +5,8 @@
 //! the probes), listens as a host on this computer's tailnet addresses and rebinds when they change, decides who may
 //! connect (`gate`) and which device a node holds (`bind`), keeps each known host's link up (`client.rs`), matches
 //! code-paired hosts to nodes once, forgets code-paired devices after the grace period and holds the host's
-//! keep-awake policy. Main keeps what only it can say or do and is asked (`remote.ask`): Mobile web's allowed accounts
-//! and blocks (`policy`), the person's approval (`admit`), each device link's hello (`open`), and the requests and
+//! keep-awake policy. The gate reads Mobile web's policy and opens desktop approvals directly. Main still supplies
+//! each device link's hello (`remote.ask` `open`) and the requests and
 //! events a link does not handle itself (see `routes`). Main mirrors the records from `remote.devices.state` for its synchronous readers; a device's
 //! limits and counts are the quota's (`remote/quota.rs`), written through the same store.
 
@@ -160,6 +160,7 @@ pub struct Devices {
     /// Serialize first-contact commits, launching pinned clients and draining a removed host's feed.
     paired_hosts_change: tokio::sync::Mutex<()>,
     source: Source,
+    native_access: bool,
     keep_awake: Option<u64>,
     peers: Arc<Mutex<Store>>,
     hosts: Arc<Mutex<Store>>,
@@ -1258,6 +1259,8 @@ struct OpenParams {
     traffic_ms: Option<u64>,
     /// The core's tailnet instance (`remote.tailnet.open`); absent: main answers (`tailnet` asks).
     tailnet: Option<u64>,
+    #[serde(default)]
+    native_access: bool,
     /// The host's keep-awake policy (`keepAwake.open`), driven from here.
     keep_awake: Option<u64>,
     #[serde(default)]
@@ -1268,6 +1271,12 @@ struct OpenParams {
 
 async fn open(call: Call) -> Result<Reply, Fault> {
     let params: OpenParams = call.params()?;
+    if params.native_access && params.tailnet.is_none() {
+        return Err(Fault::new(
+            "no_tailnet",
+            "Computer sharing requires a native tailnet",
+        ));
+    }
     let identity = super::identity(&params.identity)?;
     let id = super::next_id();
     let order_file = params
@@ -1295,6 +1304,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         host_name: params.host_name,
         paired_hosts_change: tokio::sync::Mutex::const_new(()),
         source: params.tailnet.map_or(Source::Main, Source::Core),
+        native_access: params.native_access,
         keep_awake: params.keep_awake,
         peers: store::open(&params.user_data, Kind::Peers),
         hosts: store::open(&params.user_data, Kind::Hosts),

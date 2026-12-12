@@ -35,6 +35,13 @@ import { WEB_HOST_CHANNELS, type WebBlobOpenResult } from "../../shared/web-host
 import { WEB_BUILD_META, WEB_PERMISSIONS, WEB_PROTOCOL_VERSION, type WebServerFrame } from "../../shared/web-protocol";
 import type { WebPushStateResponse } from "../../shared/web-push";
 import { core, stopCore } from "../core/process";
+import { PrefsStore } from "../prefs-store";
+import { connectFirst, probeHost } from "../remote/client";
+import { loadIdentity } from "../remote/identity";
+import { SharingCore } from "../remote/sharing";
+import { mainEnv } from "../tailscale/cli";
+import { Tailnet } from "../tailscale/tailnet";
+import { defaultTailscaleScenario, fakeTailscaleCli } from "../tailscale/test-fake-tailscale";
 import type { TailnetPeer } from "../tailscale/whois";
 import { itWithFileSymlinks } from "../test-symlinks";
 import type { ClientWindow } from "./client-window";
@@ -707,6 +714,102 @@ describe("headers forged on the loopback", () => {
 });
 
 describe("desktop web settings", () => {
+	it("checks both gates and asks the desktop directly, including a computer while HTTP is off", async () => {
+		await host.stop();
+		host.disposeIpc();
+		host = new WebHost({ ...hostDeps, nativeAccess: true });
+		({ port } = await host.start({ port: 0 }));
+		host.server.configure({ publicPort: port, servePrefix: SECRET });
+		base = `http://127.0.0.1:${port}/${SECRET}`;
+		await invokeCore(WEB_DEVICES_LIST);
+		const prefs = new PrefsStore(join(userData, "prefs.json"));
+		const ip = "127.0.0.1";
+		const fake = await fakeTailscaleCli(
+			defaultTailscaleScenario({
+				login: LOGIN,
+				selfIps: [ip],
+				peers: [{ hostName: "laptop", os: "macOS", online: true, userId: 1001, ip, stableId: "nLAPTOP" }],
+			}),
+		)();
+		const service = { service: 123456, token: 1, platform: process.platform === "win32" ? "win32" : "darwin" };
+		const asks = vi.fn();
+		const unwatch = ["web.ask", "remote.ask"].map(event => core().on(event, asks));
+		const shown: WebPairingRequest[] = [];
+		unwatch.push(
+			core().on("pages.broadcast", event => {
+				const { channel, data } = event as { channel: string; data: WebPairingRequest };
+				if (channel === WEB_PAIRING_REQUEST) shown.push(data);
+			}),
+		);
+		let sharing: SharingCore | undefined;
+		try {
+			// A listener can rebind before its settings after a core exit. No account is allowed in the gap.
+			expect((await raw("/healthz")).status).toBe(403);
+			const env = mainEnv({ MOMO_TAILSCALE: fake.path });
+			const other = new PrefsStore(join(userData, "other", "prefs.json"));
+			other.set("mobileWeb.allowedUsers", [LOGIN]);
+			await core().call("mobileWeb.start", { ...service, desktopPrefs: other.path, env });
+			expect((await raw("/healthz")).status).toBe(403);
+			await core().call("mobileWeb.dispose", service);
+			prefs.set("mobileWeb.allowedUsers", [LOGIN]);
+			prefs.set("mobileWeb.confirmNewDevices", true);
+			await core().call("mobileWeb.start", { ...service, desktopPrefs: prefs.path, env });
+			sharing = await SharingCore.open({
+				identity: await loadIdentity(userData),
+				userData,
+				appVersion: "1.0.0",
+				hostName: "Studio",
+				port: 0,
+				loopback: true,
+				nativeAccess: true,
+				tailnet: new Tailnet({ nativeAccess: true }),
+			});
+			await sharing.setHost(true);
+			expect(sharing.snapshot.host.port).toBeGreaterThan(0);
+			const address = `${ip}:${sharing.snapshot.host.port}`;
+			expect((await probeHost(address)).ok).toBe(true);
+			prefs.set("mobileWeb.allowedUsers", ["other@example.com"]);
+			expect((await raw("/healthz")).status).toBe(403);
+			expect(await probeHost(address)).toEqual({ ok: false, code: "not_allowed" });
+			prefs.set("mobileWeb.allowedUsers", [null, "  ME@example.com  "]);
+			const blocked = host.blocks.add({ scope: "node", key: "nLAPTOP", name: "Laptop", tailscaleLogin: LOGIN });
+			expect(await probeHost(address)).toEqual({ ok: false, code: "blocked" });
+			host.blocks.remove(blocked.id);
+			const phone = pair();
+			await vi.waitFor(() => expect(shown).toHaveLength(1));
+			expect(shown[0]).toMatchObject({ name: "Test phone", tailscaleLogin: LOGIN, grants: WEB_PERMISSIONS });
+			await invokeCore(WEB_PAIRING_RESPOND, { id: shown[0]?.id, approve: true, grants: ["workspace"] });
+			expect(host.devices.get((await phone).deviceId)?.grants).toEqual(["workspace"]);
+			await host.stop();
+			const client = join(userData, "peer");
+			mkdirSync(client);
+			const contact = connectFirst({
+				identity: await loadIdentity(client),
+				address,
+				name: "Laptop",
+				appVersion: "1.0.0",
+				nodeId: "nSTUDIO",
+				userData: client,
+			});
+			const refused = expect(contact).rejects.toMatchObject({ code: "declined" });
+			await vi.waitFor(() => expect(shown).toHaveLength(2));
+			expect(shown[1]).toMatchObject({
+				kind: "computer",
+				name: "Laptop",
+				userAgent: "laptop",
+				tailscaleLogin: LOGIN,
+				ip,
+			});
+			await invokeCore(WEB_PAIRING_RESPOND, { id: shown[1]?.id, approve: false });
+			await refused;
+			expect(asks).not.toHaveBeenCalled();
+		} finally {
+			for (const dispose of unwatch) dispose();
+			await sharing?.dispose();
+			await core().call("mobileWeb.dispose", service);
+		}
+	});
+
 	it("applies desktop block and unblock decisions to the computer sharing gate before Node sees a notification", async () => {
 		const { deviceId } = await pair();
 		const visitor = { nodeId: "nPHONE1", login: LOGIN };

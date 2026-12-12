@@ -33,12 +33,14 @@ fn owner_key(win: i64, tab: &str) -> String {
 
 /// The pool released `tab` (closed, or its window closed): its terminals end, whichever window owned them.
 pub(crate) fn tab_released(tab: &str) {
+    super::fs::tab_released(tab);
     let suffix = format!(":{tab}");
     crate::terminal::local().release(|owner| owner.ends_with(&suffix));
 }
 
 /// Window `win` closed: its quick terminal and any tab terminals it still owned end.
 pub(crate) fn window_closed(win: i64) {
+    super::fs::window_closed(win);
     let prefix = format!("{win}:");
     crate::terminal::local().release(|owner| owner.starts_with(&prefix));
 }

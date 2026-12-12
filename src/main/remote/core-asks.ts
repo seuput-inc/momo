@@ -1,7 +1,7 @@
 /**
  * The core's questions to main (`remote.ask` `{call, kind, …}`, answered with `remote.answer {call, result}`): what
- * only main can say, such as Mobile web's allowed accounts and blocks, the person's approval of a new device, a
- * device link's hello, or where the Tailscale CLI is. Each kind has one handler; a kind nobody handles, or a handler
+ * only main can say, such as a device link's hello and held sessions. Tests can also inject their own tailnet or
+ * access policy. Each kind has one handler; a kind nobody handles, or a handler
  * that fails, gets that kind's refusal, so the core never waits on main for ever.
  */
 import { core } from "../core/process";

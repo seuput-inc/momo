@@ -2,8 +2,7 @@
  * Computer sharing's devices instance in the core (`crates/remote/src/remote/devices/`), as main holds it: the device
  * and host records, Tailscale's side, the host's listener and gate, and each known host's reconnecting client run
  * there. Main mirrors what the core tells (`remote.devices.state`) for its synchronous readers and answers what only
- * it can say (`policy`: Mobile web's allowed accounts and blocks; `admit`: the person's approval; `tailnet`: a test
- * rig's Tailscale). A device's limits and counts are the core's `quota` hub instance's (`peer-quota.ts`).
+ * it can say. Only an injected rig supplies its own `policy`, `admit` and `tailnet`. A device's limits and counts are the core's `quota` hub instance's (`peer-quota.ts`).
  */
 import { IPC_ERROR_CODES } from "../../shared/ipc-error-codes";
 import type { HostView, PeerView, RemoteHostState, RemoteTailnetPhase, TailnetComputer } from "../../shared/ipc-types";
@@ -40,10 +39,11 @@ export interface SharingOptions {
 	/** The computer's host name without `.local`: its name while it has neither a stored nor a tailnet one. */
 	hostName: string;
 	tailnet: TailnetAccess;
-	/** Mobile web's allowed accounts and whether a node (or its login) is blocked; asked at each connection. */
-	policy: (who: { nodeId: string; login: string }) => { allowedUsers: readonly string[]; blocked: boolean };
+	/** Only a test rig overrides Mobile web's policy and approval. */
+	nativeAccess?: boolean;
+	policy?: (who: { nodeId: string; login: string }) => { allowedUsers: readonly string[]; blocked: boolean };
 	/** Whether a new device may be recorded (the person's approval when they asked to be asked). */
-	admit: (visitor: TailnetVisitor, name: string) => Promise<boolean>;
+	admit?: (visitor: TailnetVisitor, name: string) => Promise<boolean>;
 	/** Tests only: loopback counts as a tailnet address (`MOMO_TEST_REMOTE_LOOPBACK`). */
 	loopback?: boolean;
 	/** First port tried; `MOMO_REMOTE_PORT` or 47821 otherwise (address.rs). */
@@ -160,6 +160,13 @@ function route(): void {
 		const { host, event, details } = data as { host: number; event: string; details: Record<string, unknown> };
 		instances.get(host)?.options.log?.(event, details);
 	});
+}
+
+let injected = false;
+
+function routeInjectedAccess(): void {
+	if (injected) return;
+	injected = true;
 	onCoreAsk("tailnet", async ask => {
 		const sharing = instances.get(ask.devices as number);
 		if (!sharing) return null;
@@ -173,7 +180,7 @@ function route(): void {
 		"policy",
 		ask => {
 			const sharing = instances.get(ask.devices as number);
-			return sharing ? sharing.options.policy({ nodeId: String(ask.nodeId), login: String(ask.login) }) : null;
+			return sharing?.options.policy?.({ nodeId: String(ask.nodeId), login: String(ask.login) }) ?? null;
 		},
 		null,
 	);
@@ -181,7 +188,7 @@ function route(): void {
 		"admit",
 		async ask => {
 			const sharing = instances.get(ask.devices as number);
-			if (!sharing) return false;
+			if (!sharing?.options.admit) return false;
 			return sharing.options.admit(ask.visitor as TailnetVisitor, String(ask.name ?? "")).catch(() => false);
 		},
 		false,
@@ -236,6 +243,7 @@ export class SharingCore {
 
 	static async open(options: SharingOptions): Promise<SharingCore> {
 		route();
+		if (!options.nativeAccess) routeInjectedAccess();
 		const sharing = new SharingCore(options);
 		await sharing.#opened;
 		return sharing;
@@ -275,6 +283,7 @@ export class SharingCore {
 			identity: options.identity.deviceId,
 			userData: options.userData,
 			appVersion: options.appVersion,
+			nativeAccess: options.nativeAccess === true,
 			...(options.prefsFile ? { prefsFile: options.prefsFile } : {}),
 			hostName: options.hostName,
 			loopback: this.#settings.loopback,

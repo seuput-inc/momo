@@ -10,7 +10,6 @@ use hyper::body::Incoming;
 use hyper::{HeaderMap, Request, Response};
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::auth::Policy;
 use super::body::Out;
 use super::devices::Device;
 
@@ -57,9 +56,8 @@ pub trait Desktop: Send + Sync {
     fn device_connected(&self, device: &Device);
     /// A device authentication failed three times within a minute; told once.
     fn unpaired_auth(&self, address: &str);
-    /// The published address, the serve secrets and the allowed logins as they stand now (Mobile web's service and
-    /// Settings own them), read for every request; `None` keeps the edge's own (`Edge::configure`).
-    fn policy(&self) -> BoxFuture<'_, Option<Policy>> {
+    /// Read the allowed logins for every request. Test edges with a fixed list use their own policy.
+    fn allowed_users(&self) -> BoxFuture<'_, Option<Vec<String>>> {
         Box::pin(async { None })
     }
 }

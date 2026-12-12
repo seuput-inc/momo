@@ -52,6 +52,16 @@ struct Active {
 
 static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
 
+/// Computer sharing uses the same approval queue even with the HTTP listener off.
+/// An old service must not consult a new profile or send it an approval.
+pub(crate) fn owner_host(dir: &std::path::Path, owner: &Events) -> Option<u64> {
+    ACTIVE
+        .relock()
+        .as_ref()
+        .filter(|a| a.settings.user_data == dir && a.owner.same_output(owner))
+        .map(|a| a.settings.host)
+}
+
 fn active() -> Result<Arc<Settings>, Fault> {
     ACTIVE
         .relock()

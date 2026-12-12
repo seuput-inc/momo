@@ -9,10 +9,8 @@
  * The synchronous hub reads and edits that same book for computer sharing and desktop Settings.
  */
 import type { WebBlockedInfo, WebBlockScope } from "../../shared/mobile-web";
-import { hub, sharedInstance } from "../core/hub";
-import { acquireChannel, releaseChannel, type StoresChannel } from "./web-stores-client";
-
-const blocks = sharedInstance("webBlocks");
+import { hub } from "../core/hub";
+import { acquireChannel, releaseChannel, type StoresChannel, webStores } from "./web-stores-client";
 
 /** Who a visitor is, as far as serve and whois say. */
 export interface Visitor {
@@ -57,7 +55,7 @@ export class WebBlocks {
 	}
 
 	#call<T>(method: string, args: object = {}): T {
-		return hub().callOnce<T>(blocks, method, { userData: this.#channel.userData, ...args });
+		return hub().callOnce<T>(webStores, method, { userData: this.#channel.userData, ...args });
 	}
 
 	list(): WebBlockedInfo[] {
