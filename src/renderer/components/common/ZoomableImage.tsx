@@ -130,8 +130,8 @@ export function ZoomableImage({
 	const tabId = useRuntimeTabId();
 	const [open, setOpen] = useState(false);
 	const [actualSize, setActualSize] = useState(false);
-	const pinch = usePinchView(viewport);
 	const imageButton = useRef<HTMLButtonElement>(null);
+	const pinch = usePinchView(viewport, imageButton);
 	const [index, setIndex] = useState(0);
 	const thumbRef = useRef<HTMLButtonElement>(null);
 	const viewerRef = useRef<HTMLDivElement>(null);
@@ -329,8 +329,13 @@ export function ZoomableImage({
 				)}
 				data-gallery-path={path}
 				data-zoomable-image
-				onClick={openViewer}
+				onClick={event => {
+					event.preventDefault();
+					event.stopPropagation();
+					openViewer();
+				}}
 				onContextMenu={event => {
+					event.stopPropagation();
 					event.preventDefault();
 					setMenuAt({ x: event.clientX, y: event.clientY });
 				}}
@@ -495,7 +500,7 @@ export function ZoomableImage({
 						{items.length > 1 && (
 							<>
 								<IconButton
-									className="absolute top-1/2 left-2 z-10 -translate-y-1/2 bg-(--sc-surface-popover) disabled:opacity-40"
+									className="absolute top-1/2 left-2 z-(--sc-z-sticky) -translate-y-1/2 bg-(--sc-surface-popover) disabled:opacity-40"
 									data-image-step="previous"
 									disabled={atFirst}
 									icon={<ChevronLeft />}
@@ -504,7 +509,7 @@ export function ZoomableImage({
 									size="sm"
 								/>
 								<IconButton
-									className="absolute top-1/2 right-2 z-10 -translate-y-1/2 bg-(--sc-surface-popover) disabled:opacity-40"
+									className="absolute top-1/2 right-2 z-(--sc-z-sticky) -translate-y-1/2 bg-(--sc-surface-popover) disabled:opacity-40"
 									data-image-step="next"
 									disabled={atLast}
 									icon={<ChevronRight />}

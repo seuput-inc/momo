@@ -211,6 +211,18 @@ button.omp-children-at-work-row:hover {
 	overflow: hidden;
 }
 
+/* Keep duration and sentence on the first line even in the settled one-line head.
+   Only complete meter figures can wrap below the clipping edge. */
+.omp-execution-group:not([data-state="running"]) .omp-execution-group-header .omp-summary-line {
+	flex-wrap: wrap;
+}
+
+.omp-summary-facts {
+	display: flex;
+	min-width: 0;
+	column-gap: inherit;
+}
+
 .omp-summary-line :is(.omp-execution-group-summary, .omp-output-meter) {
 	display: contents;
 }
@@ -224,6 +236,10 @@ button.omp-children-at-work-row:hover {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+.omp-output-meter > .omp-summary-part {
+	flex: none;
 }
 
 /* The time keeps the live clock's distance from the counts, and its whole figure: on a one-line head too narrow for
@@ -254,7 +270,6 @@ button.omp-children-at-work-row:hover {
 		margin: 0;
 	}
 	.omp-summary-line {
-		flex-wrap: nowrap;
 		justify-content: flex-start;
 	}
 }
@@ -696,7 +711,7 @@ button.omp-children-at-work-row:hover {
 
 .omp-work-frame[data-incoming] {
 	position: relative;
-	z-index: 1;
+	z-index: var(--sc-z-raised);
 	background: var(--sc-surface-elevated);
 }
 

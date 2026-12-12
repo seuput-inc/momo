@@ -1,7 +1,7 @@
 /**
  * The picture viewer's own zoom on a touch screen: a phone's page never zooms (`no-page-zoom.ts`), so the viewer
  * scales its picture itself. A view is `translate(x, y) scale(scale)` with the transform origin at the box's top left;
- * the picture fills the box at scale 1. Pure, so the gesture's math is tested without a browser.
+ * a contained picture is centered inside the box at scale 1. Pure, so the gesture's math is tested without a browser.
  */
 
 export interface PinchView {
@@ -18,6 +18,8 @@ export interface Point {
 export interface Box {
 	width: number;
 	height: number;
+	/** Natural width / height for an object-contain picture. Other content fills the box. */
+	aspect?: number;
 }
 
 export const FIT_VIEW: PinchView = { scale: 1, x: 0, y: 0 };
@@ -25,12 +27,19 @@ export const MAX_PINCH_SCALE = 8;
 /** How far a tap zooms in when the picture fits. */
 export const TAP_ZOOM_SCALE = 2.5;
 
-/** Keeps the scale in [1, max] and the scaled picture covering the box (no empty edge dragged into view). */
+/** Translation is relative to the top-left of the element, including its scaled letterbox margins. */
+function clampAxis(offset: number, size: number, picture: number, scale: number): number {
+	const center = ((1 - scale) * size) / 2;
+	const travel = Math.max(0, picture * scale - size) / 2;
+	return Math.min(center + travel, Math.max(center - travel, offset));
+}
+
 export function clampView(view: PinchView, box: Box): PinchView {
 	const scale = Math.min(MAX_PINCH_SCALE, Math.max(1, view.scale));
-	const x = Math.min(0, Math.max(box.width - box.width * scale, view.x));
-	const y = Math.min(0, Math.max(box.height - box.height * scale, view.y));
-	return { scale, x: x === 0 ? 0 : x, y: y === 0 ? 0 : y };
+	const { width, height, aspect } = box;
+	const x = clampAxis(view.x, width, aspect ? Math.min(width, height * aspect) : width, scale);
+	const y = clampAxis(view.y, height, aspect ? Math.min(height, width / aspect) : height, scale);
+	return { scale, x, y };
 }
 
 function midpoint(a: Point, b: Point): Point {
