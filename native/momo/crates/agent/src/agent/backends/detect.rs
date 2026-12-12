@@ -1131,6 +1131,34 @@ pub const BUILD_LIMITS: [&str; 8] = [
     "NODE_OPTIONS",
 ];
 
+const INCREMENTAL_SETTINGS: &[&str] = &[
+    "CARGO_INCREMENTAL",
+    "CARGO_BUILD_INCREMENTAL",
+    "CARGO_PROFILE_DEV_INCREMENTAL",
+    "CARGO_PROFILE_TEST_INCREMENTAL",
+];
+
+/// Short-lived worktrees otherwise keep a private copy of every incremental
+/// graph. Packaging and tests use relative target paths after Cargo releases
+/// its build lock, so binaries must stay private to each checkout.
+pub fn worktree_cargo_env(cwd: &Path, env: &mut BTreeMap<String, String>) {
+    let root = crate::paths::workspaces_root(&crate::paths::momo_home());
+    if cwd.starts_with(root)
+        && !env.keys().any(|key| {
+            INCREMENTAL_SETTINGS
+                .iter()
+                .any(|&name| key == name || cfg!(windows) && key.eq_ignore_ascii_case(name))
+        })
+    {
+        env.insert("CARGO_INCREMENTAL".into(), "0".into());
+    }
+}
+
+pub async fn with_workspace_tool_env(cwd: &Path, env: &mut BTreeMap<String, String>) {
+    with_host_tool_env(env).await;
+    worktree_cargo_env(cwd, env);
+}
+
 /// Finder does not inherit exports from shell startup. Main already caches that shell's environment.
 pub async fn with_host_tool_env(env: &mut BTreeMap<String, String>) {
     // The shell probe (4s) and the system proxy lookup (5s) run concurrently.
@@ -1152,6 +1180,7 @@ fn merge_host_tool_env(env: &mut BTreeMap<String, String>, host: BTreeMap<String
         };
         let runtime_setting = key.starts_with("LC_")
             || BUILD_LIMITS.contains(&key.as_str())
+            || INCREMENTAL_SETTINGS.contains(&key.as_str())
             || matches!(
                 key.as_str(),
                 "LANG"
@@ -1207,6 +1236,10 @@ fn merge_host_tool_env(env: &mut BTreeMap<String, String>, host: BTreeMap<String
                     | "XDG_DATA_HOME"
                     | "XDG_CACHE_HOME"
                     | "CARGO_HOME"
+                    | "CARGO_TARGET_DIR"
+                    | "CARGO_BUILD_TARGET_DIR"
+                    | "CARGO_BUILD_BUILD_DIR"
+                    | "CARGO_BUILD_DIR"
                     | "RUSTUP_HOME"
                     | "BUN_INSTALL"
                     | "DOCKER_CONFIG"
@@ -2212,9 +2245,39 @@ mod tests {
     }
 
     #[test]
+    fn isolated_builds_skip_incremental_graphs_but_keep_target_layout_and_overrides() {
+        let home = crate::paths::momo_home();
+        let cwd = crate::paths::workspaces_root(&home).join("repo/agent-123");
+        let mut env = BTreeMap::new();
+        worktree_cargo_env(&home.join("repo"), &mut env);
+        assert!(env.is_empty());
+        worktree_cargo_env(&cwd, &mut env);
+        assert_eq!(
+            env,
+            BTreeMap::from([("CARGO_INCREMENTAL".into(), "0".into())])
+        );
+        for key in [
+            "CARGO_INCREMENTAL",
+            "CARGO_BUILD_INCREMENTAL",
+            "CARGO_PROFILE_TEST_INCREMENTAL",
+        ] {
+            let mut explicit = BTreeMap::from([
+                (key.into(), "1".into()),
+                ("CARGO_TARGET_DIR".into(), "custom".into()),
+            ]);
+            let before = explicit.clone();
+            worktree_cargo_env(&cwd, &mut explicit);
+            assert_eq!(explicit, before);
+        }
+    }
+
+    #[test]
     fn login_shell_runtime_exports_reach_managed_cli_and_tool_environments() {
         let names = [
             "CARGO_BUILD_JOBS",
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_BUILD_DIR",
+            "CARGO_INCREMENTAL",
             "CMAKE_BUILD_PARALLEL_LEVEL",
             "RUST_TEST_THREADS",
             "LANG",

@@ -2,7 +2,7 @@
 use super::{Fault, R, Value, desktop_launch, json};
 use crate::{
     autopilot::checkout,
-    git::{project::default_git_runner, read, run::Git},
+    git::{branches, project::default_git_runner, read, run::Git, worktree},
     server::{Events, Scope},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -379,6 +379,228 @@ async fn real_folders(mut paths: Vec<String>) -> Vec<String> {
     paths
 }
 
+fn open_folders(ctx: &super::Ctx) -> Vec<String> {
+    ctx.with(|pool| {
+        pool.entries
+            .iter()
+            .filter(|e| e.device.is_none())
+            .filter_map(|e| e.cwd.clone())
+            .collect::<Vec<_>>()
+    })
+}
+
+async fn claim_removal(ctx: &super::Ctx, events: &Events, path: &Path) -> R<Removal> {
+    let processes = call(events, "disk.processFolders", json!({})).await?;
+    let folders = processes.as_array().ok_or_else(|| {
+        Fault::new(
+            "processes_unknown",
+            "Cannot check which programs use this checkout",
+        )
+    })?;
+    let in_use = folders
+        .iter()
+        .filter_map(Value::as_str)
+        .any(|s| Path::new(s).starts_with(path));
+    if in_use {
+        return Err(Fault::new("in_use", "This worktree is in use"));
+    }
+    claim_folder(ctx, path).await
+}
+
+async fn claim_folder(ctx: &super::Ctx, path: &Path) -> R<Removal> {
+    if !ctx.with(|p| {
+        p.desktop
+            .as_mut()
+            .is_some_and(|d| d.removing.insert(path.into()))
+    }) {
+        return Err(Fault::new("in_use", "This worktree is in use"));
+    }
+    let claim = Removal(ctx.clone(), path.into());
+    if real_folders(open_folders(ctx))
+        .await
+        .iter()
+        .any(|s| Path::new(s).starts_with(path))
+    {
+        return Err(Fault::new("in_use", "This worktree is in use"));
+    }
+    Ok(claim)
+}
+
+/// Desktop callbacks have no Node host to finish the operation. Keep the repository
+/// lock across the hooks, and the same admission fence as an orphan removal.
+pub(in crate::pool) async fn worker_worktree(
+    ctx: &super::Ctx,
+    method: &str,
+    args: &Value,
+) -> R<Value> {
+    let tree: branches::WorktreeRef =
+        serde_json::from_value(args["worktree"].clone()).map_err(Fault::invalid_params)?;
+    let runner = default_git_runner()
+        .await
+        .ok_or_else(|| Fault::new("git_missing", "Git is unavailable"))?;
+    let git = Git::new(runner, Scope::detached());
+    let primary = read::primary_root(&git, &tree.base_cwd).await?;
+    let _lock = checkout::lock(&primary).await;
+    let (repo, path) = worktree::registered_linked(&git, &tree.path).await?;
+    if repo != primary {
+        return Err(Fault::new(
+            "not_a_worktree",
+            "Worker checkout changed repositories",
+        ));
+    }
+    if method == "mergeBranch" {
+        let label = args["label"].as_str().unwrap_or_default();
+        return merge_worker(&git, &tree, label).await;
+    }
+    let (events, dir) = ctx
+        .with(|p| {
+            p.desktop
+                .as_ref()
+                .map(|d| (d.events.clone(), d.profile.join("disk-care")))
+        })
+        .ok_or_else(super::super::no_desktop)?;
+    // Windows has no process cwd inventory. Only the worker's own retirement
+    // after its session exit receipt can use Git's held-folder retry there.
+    let path = Path::new(&path);
+    let _claim = if cfg!(windows) && args["session"].is_string() {
+        claim_folder(ctx, path).await?
+    } else {
+        claim_removal(ctx, &events, path).await?
+    };
+    let saved = dir
+        .to_str()
+        .ok_or_else(|| Fault::internal("Invalid disk-care path"))?;
+    remove_worker(&git, &tree, Some(saved)).await
+}
+
+async fn merge_worker(git: &Git, tree: &branches::WorktreeRef, label: &str) -> R<Value> {
+    let base = match branches::merge_check(git, tree).await? {
+        branches::MergeCheck::Ready {
+            base_branch: Some(base),
+        } => base,
+        branches::MergeCheck::Ready { .. } => {
+            return Err(branches::branch_error("Detached parent checkout"));
+        }
+        branches::MergeCheck::Refused(reason) => return Ok(json!(reason)),
+    };
+    if let Some(hook) = checkout::merge_hook(git, &tree.base_cwd, &tree.path, false).await? {
+        if hook["ok"] != true {
+            return Ok(json!({"merged":false,"reason":"hook","hook":hook}));
+        }
+        // A hook can change either checkout while it runs.
+        match branches::merge_check(git, tree).await? {
+            branches::MergeCheck::Ready { base_branch } if base_branch.as_ref() == Some(&base) => {}
+            branches::MergeCheck::Ready { .. } => {
+                return Err(branches::branch_error("Parent branch changed"));
+            }
+            branches::MergeCheck::Refused(reason) => return Ok(json!(reason)),
+        }
+    }
+    let mut result = json!(branches::merge(git, tree, &base, label).await?);
+    if result["merged"] == true {
+        match checkout::merge_hook(git, &tree.base_cwd, &tree.path, true).await {
+            Ok(Some(report)) if report["ok"] != true => result["postMerge"] = report,
+            Err(error) => {
+                result["postMerge"] =
+                    json!({"script":".momo/worktree-post-merge","outputTail":error.message})
+            }
+            _ => {}
+        }
+    }
+    Ok(result)
+}
+
+async fn remove_worker(git: &Git, tree: &branches::WorktreeRef, saved: Option<&str>) -> R<Value> {
+    let landing = json!(branches::landing_facts(git, tree).await?);
+    if landing["clean"] != true || landing["landed"] != true {
+        return Ok(Value::Null);
+    }
+    if checkout::archive(git, &tree.base_cwd, &tree.path)
+        .await?
+        .is_some_and(|hook| hook["ok"] != true)
+    {
+        return Err(Fault::new("worktree_archive_failed", "Archive hook failed"));
+    }
+    Ok(json!(branches::remove_safe(git, tree, false, saved).await?))
+}
+
+/// A disk-care run owns the scope. Work on the pool thread so the claim blocks
+/// new tabs for exactly the lifetime of each checkout's examination.
+pub(crate) fn sweep_cargo(
+    scope: Scope,
+    cutoff: u64,
+) -> crate::server::Closing<'static, R<(u64, usize)>> {
+    use super::super::{DESKTOP, no_desktop, on_pool};
+    Box::pin(async move {
+        on_pool(Some(DESKTOP), move |ctx| {
+            Box::pin(async move {
+                let ctx = ctx.ok_or_else(no_desktop)?;
+                let events = ctx
+                    .with(|p| p.desktop.as_ref().map(|d| d.events.clone()))
+                    .ok_or_else(no_desktop)?;
+                let Some(runner) = default_git_runner().await else {
+                    return Ok((0, 0));
+                };
+                let git = Git::new(runner.clone(), scope.clone());
+                let home = momo_base::paths::momo_home();
+                let roots = workspace_roots(&home).await;
+                let repos = call(
+                    &events,
+                    "git.orphanRepositories",
+                    json!({"git":runner,"roots":roots}),
+                )
+                .await?;
+                let mut total = (0, 0);
+                for repo in repos
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    crate::disk::tree::live(&scope)?;
+                    let open = real_folders(open_folders(&ctx)).await;
+                    let found = call(
+                        &events,
+                        "git.orphanCandidates",
+                        json!({"git":runner,"primary":repo,"roots":roots,"open":open}),
+                    )
+                    .await?;
+                    for wt in found["candidates"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|row| row["path"].as_str())
+                    {
+                        crate::disk::tree::live(&scope)?;
+                        let _lock = checkout::lock(repo).await;
+                        let Ok(_claim) = claim_folder(&ctx, Path::new(wt)).await else {
+                            continue;
+                        };
+                        match crate::disk::drop_idle_cargo_targets(&git, repo, wt, cutoff, &scope)
+                            .await
+                        {
+                            Ok((bytes, count)) => {
+                                total.0 += bytes;
+                                total.1 += count;
+                            }
+                            Err(e) => {
+                                eprintln!("[disk-care] kept Cargo outputs in {wt}: {}", e.message)
+                            }
+                        }
+                    }
+                }
+                Ok(total)
+            })
+        })
+        .await?
+    })
+}
+
+async fn workspace_roots(home: &Path) -> Value {
+    json!({"workspaces":disk::real(momo_base::paths::workspaces_root(home)).await,
+           "legacy":disk::real(momo_base::paths::legacy_worktrees_root(home)).await})
+}
+
 pub(super) async fn stored(ctx: &super::Ctx, events: &Events, cwd: &str, c: &Value) -> R<Value> {
     let runner = default_git_runner()
         .await
@@ -405,7 +627,7 @@ pub(super) async fn stored(ctx: &super::Ctx, events: &Events, cwd: &str, c: &Val
     }
     let home = momo_base::paths::momo_home();
     let root = momo_base::paths::workspaces_root(&home);
-    let roots = json!({"workspaces":disk::real(&root).await,"legacy":disk::real(momo_base::paths::legacy_worktrees_root(&home)).await});
+    let roots = workspace_roots(&home).await;
     let only = if c["type"] == "remove_orphan_worktree" {
         Some(
             disk::real(
@@ -424,19 +646,10 @@ pub(super) async fn stored(ctx: &super::Ctx, events: &Events, cwd: &str, c: &Val
     } else {
         None
     };
-    let open = || {
-        ctx.with(|pool| {
-            pool.entries
-                .iter()
-                .filter(|e| e.device.is_none())
-                .filter_map(|e| e.cwd.clone())
-                .collect::<Vec<_>>()
-        })
-    };
     let found = call(
         events,
         "git.orphanCandidates",
-        json!({"git":runner,"primary":primary,"roots":roots,"only":only,"open":real_folders(open()).await}),
+        json!({"git":runner,"primary":primary,"roots":roots,"only":only,"open":real_folders(open_folders(ctx)).await}),
     )
     .await?;
     let rows = call(
@@ -459,34 +672,7 @@ pub(super) async fn stored(ctx: &super::Ctx, events: &Events, cwd: &str, c: &Val
     if !matches!(row["state"].as_str(), Some("landed" | "untouched")) {
         return Err(refused());
     }
-    let processes = call(events, "disk.processFolders", json!({})).await?;
-    let folders = processes.as_array().ok_or_else(|| {
-        Fault::new(
-            "processes_unknown",
-            "Cannot check which programs use this checkout",
-        )
-    })?;
-    let in_use = folders
-        .iter()
-        .filter_map(Value::as_str)
-        .any(|s| Path::new(s).starts_with(path));
-    if in_use
-        || !ctx.with(|p| {
-            p.desktop
-                .as_mut()
-                .is_some_and(|d| d.removing.insert(path.into()))
-        })
-    {
-        return Err(Fault::new("in_use", "This worktree is in use"));
-    }
-    let _claim = Removal(ctx.clone(), path.into());
-    if real_folders(open())
-        .await
-        .iter()
-        .any(|s| Path::new(s).starts_with(path))
-    {
-        return Err(Fault::new("in_use", "This worktree is in use"));
-    }
+    let _claim = claim_removal(ctx, events, path).await?;
     let answer=call(events,"git.removeOrphanWorktree",json!({"git":runner,"primary":primary,"path":path,"branch":row["branch"],"keepBranch":false,"savedDir":dir})).await?;
     if answer.is_null() {
         return Err(refused());
@@ -525,6 +711,49 @@ mod tests {
             );
         }
         dir
+    }
+
+    #[tokio::test]
+    async fn worker_merge_and_retirement_remove_nested_cargo_outputs_only_after_landing() {
+        use crate::git::{repo_at, sh};
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("repo");
+        let wt = root.path().join("worker");
+        repo_at(&base);
+        let tree = branches::WorktreeRef {
+            base_cwd: base.to_string_lossy().into_owned(),
+            branch: "momo/agent/worker".into(),
+            path: wt.to_string_lossy().into_owned(),
+        };
+        sh(&base, &["worktree", "add", "-qb", &tree.branch, &tree.path]);
+        fs::write(wt.join(".gitignore"), "target/\n.env\n").unwrap();
+        for folder in ["native/momo", "native/momo/crates/tauri-shell"] {
+            let dir = wt.join(folder);
+            fs::create_dir_all(dir.join("target/debug")).unwrap();
+            fs::write(dir.join("Cargo.toml"), "[workspace]").unwrap();
+            fs::write(dir.join("target/debug/app"), "binary").unwrap();
+        }
+        sh(&wt, &["add", "-A"]);
+        sh(&wt, &["commit", "-qm", "work"]);
+        let git = crate::git::run::test_support::git();
+        assert!(remove_worker(&git, &tree, None).await.unwrap().is_null());
+        assert_eq!(
+            merge_worker(&git, &tree, "worker").await.unwrap()["merged"],
+            true
+        );
+        fs::write(wt.join(".env"), "private").unwrap();
+        assert!(remove_worker(&git, &tree, None).await.unwrap().is_null());
+        assert!(wt.join("native/momo/target/debug/app").exists());
+        fs::remove_file(wt.join(".env")).unwrap();
+        assert_eq!(
+            remove_worker(&git, &tree, None).await.unwrap()["removal"],
+            "removed"
+        );
+        assert!(!wt.exists());
+        assert!(base.join("native/momo/Cargo.toml").is_file());
+        assert!(sh(&base, &["branch", "--list", &tree.branch]).is_empty());
+        assert!(!sh(&base, &["worktree", "list", "--porcelain"]).contains(&tree.path));
     }
 
     #[tokio::test]

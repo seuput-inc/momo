@@ -135,7 +135,7 @@ pub async fn files(git: &Git, worktree: &str) -> Result<Files, Fault> {
         }
     );
     let (listed, checked) = (listed?, checked?);
-    if listed.code != 0 {
+    if listed.code != 0 || listed.truncated {
         return Err(git_failure(format!(
             "git ls-files failed in {worktree}: {}",
             js_trim(&listed.stderr)
@@ -421,6 +421,94 @@ fn newest_under(target: &Path, left: &mut usize) -> Option<f64> {
     Some(newest)
 }
 
+/// The caller holds the repository lock and the pool's open-folder claim.
+/// Only an ignored, tagged Cargo cache beside a tracked manifest qualifies.
+/// A directory called target alone (or an untracked directory) proves nothing.
+pub async fn drop_idle_cargo_targets(
+    git: &Git,
+    primary: &str,
+    worktree: &str,
+    cutoff: u64,
+    scope: &Scope,
+) -> Result<(u64, usize), Fault> {
+    use super::saved::{Droppable, drop_entries};
+    use crate::git::worktree::registered_linked;
+    let (repo, real) = registered_linked(git, worktree).await?;
+    if repo != primary || real != worktree || in_progress(git, worktree).await?.is_some() {
+        return Ok((0, 0));
+    }
+    let files = files(git, worktree).await?;
+    let mut entries = Vec::new();
+    let mut ignored = Vec::new();
+    for entry in files.ignored {
+        let Some(rule) = entry.regenerable else {
+            ignored.push(entry.path);
+            continue;
+        };
+        if rule.reason == "cachedir-tag"
+            && let Some(prefix) = entry.path.strip_suffix("target/")
+            && (prefix.is_empty() || prefix.ends_with('/'))
+            && files.tracked.contains(&format!("{prefix}Cargo.toml"))
+        {
+            entries.push(Droppable {
+                path: entry.path,
+                reason: rule.reason,
+            });
+        }
+    }
+    if entries.is_empty() {
+        return Ok((0, 0));
+    }
+    let activity = Activity {
+        tracked: files.tracked,
+        untracked_files: files.untracked_files,
+        ignored,
+        sessions_root: crate::fs::path::omp_agent_dir().join("sessions"),
+        home: crate::paths::momo_home(),
+        temp: std::env::temp_dir(),
+    };
+    if last_activity(git, worktree, activity, scope)
+        .await?
+        .is_none_or(|time| time >= cutoff as f64)
+        || in_progress(git, worktree).await?.is_some()
+        || process_folders(scope)
+            .await?
+            .is_none_or(|dirs| dirs.iter().any(|dir| Path::new(dir).starts_with(worktree)))
+    {
+        return Ok((0, 0));
+    }
+    let list = git
+        .text(primary, &["worktree", "list", "--porcelain", "-z"])
+        .await?;
+    if super::cleanup::locked_paths(&list)
+        .iter()
+        .any(|p| super::cleanup::holds(p, worktree))
+    {
+        return Ok((0, 0));
+    }
+    let scope = scope.clone();
+    blocking(move || {
+        use regenerable::Source;
+        let disk = Disk { root: real.clone() };
+        entries.retain(|entry| {
+            let name = entry.path.trim_end_matches('/');
+            let target = under(&real, name);
+            target.canonicalize().is_ok_and(|p| p == target)
+                && target
+                    .join("CACHEDIR.TAG")
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file())
+                && target
+                    .metadata()
+                    .is_ok_and(|m| mtime_ms(&m) < cutoff as f64)
+                && disk.cache_dir_tagged(name)
+        });
+        let dropped = drop_entries(&real, entries, &scope)?;
+        Ok((dropped.iter().map(|entry| entry.bytes).sum(), dropped.len()))
+    })
+    .await?
+}
+
 /// The working folders of this user's running processes; none where this platform cannot tell (Windows), and every
 /// caller then keeps what it would have touched. Read from the kernel, never through a tool whose output depends on
 /// the locale: `lsof` without a UTF-8 locale (an app started from Finder) writes a folder named in Korean or with emoji
@@ -470,6 +558,51 @@ fn read_process_folders() -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn disk_care_drops_only_tagged_idle_cargo_targets_in_unlocked_linked_checkouts() {
+        use crate::git::{repo_at, run::test_support::git, sh};
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let main = root.join("main");
+        let tree = root.join("worker");
+        let primary = main.to_str().unwrap();
+        let cwd = tree.to_str().unwrap();
+        repo_at(&main);
+        sh(&main, &["worktree", "add", "-qb", "worker", cwd]);
+        fs::write(tree.join(".gitignore"), "target/\n").unwrap();
+        for folder in ["native/momo", "native/momo/crates/tauri-shell", "manual"] {
+            let dir = tree.join(folder);
+            fs::create_dir_all(dir.join("target/debug")).unwrap();
+            fs::write(dir.join("Cargo.toml"), "[workspace]").unwrap();
+            fs::write(dir.join("target/debug/app"), "output").unwrap();
+            if folder != "manual" {
+                fs::write(
+                    dir.join("target/CACHEDIR.TAG"),
+                    "Signature: 8a477f597d28d172789f06886806bc55\n",
+                )
+                .unwrap();
+            }
+        }
+        sh(&tree, &["add", "-A"]);
+        sh(&tree, &["commit", "-qm", "unmerged"]);
+        let git = git();
+        let scope = Scope::detached();
+        let sweep = |cutoff| drop_idle_cargo_targets(&git, primary, cwd, cutoff, &scope);
+        assert_eq!(sweep(0).await.unwrap(), (0, 0));
+        sh(&main, &["worktree", "lock", cwd]);
+        assert_eq!(sweep(u64::MAX).await.unwrap(), (0, 0));
+        sh(&main, &["worktree", "unlock", cwd]);
+        let (bytes, count) = sweep(u64::MAX).await.unwrap();
+        assert_eq!(count, 2);
+        assert!(bytes > 0);
+        assert!(!tree.join("native/momo/target").exists());
+        assert!(!tree.join("native/momo/crates/tauri-shell/target").exists());
+        assert!(tree.join("manual/target/debug/app").exists());
+        assert_eq!(sh(&tree, &["log", "-1", "--format=%s"]), "unmerged");
+    }
 
     const FOLDERS_ENV: &str = "MOMO_TEST_PROCESS_FOLDERS";
 

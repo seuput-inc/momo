@@ -167,9 +167,21 @@ impl AgentControl {
     /// branch is merged and it is clean. Called on tab activity and on a timer by
     /// `AgentControlRuntime`; one pass per caller at a time.
     pub async fn auto_close(&self, caller_tab_id: &str) -> R<()> {
+        self.sweep_children(caller_tab_id, None).await
+    }
+
+    /// Run the usual retirement checks immediately for this worker. A close failure
+    /// must never turn a committed merge or item update into a failed operation.
+    pub(super) async fn retire_worker(&self, caller: &ControlTab, child: &str) {
+        if let Err(error) = self.sweep_children(&caller.tab_id, Some(child)).await {
+            eprintln!("[auto-close] could not retire {child}: {}", error.message());
+        }
+    }
+
+    async fn sweep_children(&self, caller_tab_id: &str, only: Option<&str>) -> R<()> {
         let (tabs, caller) = {
             let state = self.host.state();
-            if !state.enabled || self.mem().sweeping.contains(caller_tab_id) {
+            if !state.enabled {
                 return Ok(());
             }
             let tabs = state.tabs(caller_tab_id);
@@ -184,8 +196,10 @@ impl AgentControl {
         if caller.session_path.as_deref().is_none_or(str::is_empty) {
             return Ok(());
         }
-        self.mem().sweeping.insert(caller_tab_id.to_owned());
-        let swept = self.auto_close_pass(&caller, &tabs).await;
+        if !self.mem().sweeping.insert(caller_tab_id.to_owned()) {
+            return Ok(());
+        }
+        let swept = self.auto_close_pass(&caller, &tabs, only).await;
         self.mem().sweeping.remove(caller_tab_id);
         swept
     }
@@ -237,13 +251,41 @@ impl AgentControl {
                 let fated =
                     self.fated(&tab, opener.as_ref().map(|(p, d)| (p.as_str(), d.as_str())));
                 self.fates().closed(fated, fate_by::ORPHAN);
+                // Closing the opener bypasses the ordinary retirement pass. Keep
+                // its orphan's saved session, but reclaim a finished checkout.
+                let item_open = self.items().worker_item_finished(
+                    tab.device.as_deref(),
+                    &tab.tab_id,
+                    &tab.former_ids,
+                    tab.session_path.as_deref(),
+                ) == Some(false);
+                if !item_open
+                    && !tab.restored
+                    && !tab.recovering()
+                    && tab.cut_off.is_none()
+                    && self.children_of(&tab.tab_id).is_empty()
+                    && self
+                        .branch_landing(&tab)
+                        .await
+                        .is_some_and(|b| b.has_work && b.landed && b.clean)
+                {
+                    self.remove_retired_worktree(&tab).await;
+                }
             }
         }
     }
 
-    async fn auto_close_pass(&self, caller: &ControlTab, tabs: &[ControlTab]) -> R<()> {
+    async fn auto_close_pass(
+        &self,
+        caller: &ControlTab,
+        tabs: &[ControlTab],
+        only: Option<&str>,
+    ) -> R<()> {
         let opener_idle = !caller.busy && !caller.resuming && !waits(caller);
         for tab in tabs {
+            if only.is_some_and(|id| id != tab.tab_id || tab.worktree.is_none()) {
+                continue;
+            }
             {
                 let state = self.host.state();
                 if !self
@@ -710,6 +752,30 @@ impl AgentControl {
         Ok(true)
     }
 
+    async fn branch_landing(&self, tab: &ControlTab) -> Option<BranchLanding> {
+        match &tab.worktree {
+            Some(worktree) => Some(
+                match self
+                    .host
+                    .landing(&worktree.reference(), tab.device.as_deref())
+                    .await
+                {
+                    Ok(landing) => BranchLanding {
+                        has_work: landing.has_work,
+                        landed: landing.landed,
+                        clean: landing.clean,
+                    },
+                    Err(_) => BranchLanding {
+                        has_work: false,
+                        landed: false,
+                        clean: false,
+                    },
+                },
+            ),
+            None => None,
+        }
+    }
+
     /// `#autoCloseFacts`.
     async fn auto_close_facts(
         &self,
@@ -773,27 +839,7 @@ impl AgentControl {
             .or_else(|| tab.last_run.as_ref().and_then(|run| run.reply.as_deref()))
             .or_else(|| ending.as_ref().and_then(|e| e.last.as_deref()))
             .filter(|_| !unreplied);
-        let branch = match &tab.worktree {
-            Some(worktree) => Some(
-                match self
-                    .host
-                    .landing(&worktree.reference(), tab.device.as_deref())
-                    .await
-                {
-                    Ok(landing) => BranchLanding {
-                        has_work: landing.has_work,
-                        landed: landing.landed,
-                        clean: landing.clean,
-                    },
-                    Err(_) => BranchLanding {
-                        has_work: false,
-                        landed: false,
-                        clean: false,
-                    },
-                },
-            ),
-            None => None,
-        };
+        let branch = self.branch_landing(tab).await;
         let stop_reason = tab
             .last_run
             .as_ref()
@@ -980,12 +1026,35 @@ impl AgentControl {
         ) {
             return Ok(());
         }
-        self.mem().closing.insert(tab.tab_id.clone());
+        if !self.mem().closing.insert(tab.tab_id.clone()) {
+            return Ok(());
+        }
         let done = self
             .auto_close_tab_closing(caller, tab, remove_worktree, cleanup)
             .await;
         self.mem().closing.remove(&tab.tab_id);
         done
+    }
+
+    async fn remove_retired_worktree(&self, tab: &ControlTab) -> bool {
+        let Some(tree) = &tab.worktree else {
+            return false;
+        };
+        match self
+            .host
+            .remove_safe_worktree(
+                &tree.reference(),
+                tab.device.as_deref(),
+                tab.session_path.as_deref(),
+            )
+            .await
+        {
+            Ok(removed) => removed.is_some(),
+            Err(error) => {
+                eprintln!("[auto-close] kept {}: {}", tree.path, error.message());
+                false
+            }
+        }
     }
 
     async fn auto_close_tab_closing(
@@ -1039,15 +1108,7 @@ impl AgentControl {
             return Ok(());
         }
         self.mem().throwaway.remove(&tab.tab_id);
-        let removed = match (&tab.worktree, remove_worktree) {
-            (Some(worktree), true) => matches!(
-                self.host
-                    .remove_safe_worktree(&worktree.reference(), tab.device.as_deref())
-                    .await,
-                Ok(Some(_))
-            ),
-            _ => false,
-        };
+        let removed = remove_worktree && self.remove_retired_worktree(tab).await;
         let path = tab.session_path.clone().unwrap_or_default();
         if path.is_empty() {
             return Ok(());

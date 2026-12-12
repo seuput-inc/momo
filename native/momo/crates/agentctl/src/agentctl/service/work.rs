@@ -666,6 +666,7 @@ impl AgentControl {
             mem.reviewed.insert(target.tab_id.clone(), turn);
             mem.collected.insert(target.tab_id.clone());
         }
+        self.retire_worker(caller, &target.tab_id).await;
         let post = match &outcome.post_merge {
             Some(hook) => format!(
                 " Post-merge hook {}; the merge stays. Output tail:\n{}\nLog: {}",

@@ -30,6 +30,7 @@ mod desktop_autopilot;
 mod desktop_control;
 mod desktop_events;
 mod desktop_gui;
+pub(crate) use desktop_gui::repository::sweep_cargo;
 mod desktop_launch;
 mod desktop_slot;
 pub(crate) use close_tab::{TabClose, ipc_close_tab};

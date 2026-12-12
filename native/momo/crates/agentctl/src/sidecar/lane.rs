@@ -4564,6 +4564,10 @@ impl Lane {
                         .get("MOMO_CLI_COMMAND")
                         .map(String::as_str),
                 );
+                crate::agent::backends::detect::worktree_cargo_env(
+                    std::path::Path::new(&start.cwd),
+                    &mut start.env,
+                );
                 start.env.remove("MOMO_ITEM_WORK");
                 let mut proof = None;
                 let assignment = self.items_file.as_deref().and_then(|file| {
