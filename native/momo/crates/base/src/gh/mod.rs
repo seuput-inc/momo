@@ -1,8 +1,8 @@
 //! gh, the GitHub CLI. The PR Center (`pr.rs`, was the logic of `src/main/local/git/pr.ts` and of `parse.ts`'s
 //! `parsePrUnifiedDiff`, `rollupChecks`, `rollupCounts`), the GitHub center (`center.rs`, was `github.ts`'s
 //! operations), the GitHub sign-in's gh and git runs (`auth.rs`, was `src/main/github-auth/cli.ts`) and a routine's
-//! GitHub reads (`routines/github.rs`) run their whole sequence of gh and git runs here, each one request. gh's other
-//! callers keep their logic in main (autopilot's release poll) and reach gh through the two contracts `exec.ts` had:
+//! GitHub reads (`routines/github.rs`) run their whole sequence of gh and git runs here, each one request. Desktop
+//! sessions and autopilot use the native runners. Main can still reach gh through the two contracts `exec.ts` had:
 //! `gh.run` (`gh()`: stdout as text, a failure on a non-zero exit or a cut output) and `gh.text` (`ghText()`: 30 s,
 //! every exit code answered).
 //!
@@ -313,7 +313,7 @@ impl Gh {
 
     /// The request's answer, no fault carrying a token; a request the gate refused or tripped is `gh_paused`
     /// whatever code its rules gave the failure, so the page and main read the wait.
-    fn answer(&self, outcome: Result<Reply, Fault>) -> Result<Reply, Fault> {
+    fn answer<T>(&self, outcome: Result<T, Fault>) -> Result<T, Fault> {
         outcome.map_err(|fault| {
             let paused =
                 self.paused_until.load(Ordering::SeqCst) != 0 && fault != Fault::cancelled();
@@ -338,6 +338,23 @@ pub struct Tools {
 }
 
 impl Tools {
+    async fn desktop(scope: Scope, background: bool) -> Self {
+        let (gh, git) = tokio::join!(
+            auth::natives::default_runner(),
+            crate::git::project::default_git_runner()
+        );
+        Self::new(
+            Runners {
+                gh,
+                git,
+                glab: None,
+                background,
+            },
+            scope,
+        )
+        .await
+    }
+
     /// The git runner's whole environment is read first (a `spawnEnv` runner's spawn environment): the other hosts'
     /// sign-ins are often the login shell's exports.
     async fn new(runners: Runners, scope: Scope) -> Tools {
@@ -358,6 +375,32 @@ impl Tools {
             .as_ref()
             .ok_or_else(|| Fault::new("git_missing", "git is not installed or not on PATH"))
     }
+}
+
+/// The session row has checked its branch as a GitHub positional word. This is
+/// `center::Op::PrForBranch`, including the background gate and token-safe faults.
+pub async fn session_pull_request(cwd: &str, branch: &str) -> Result<serde_json::Value, Fault> {
+    let tools = Tools::desktop(Scope::detached(), true).await;
+    let result = pr::for_branch(&tools, cwd, branch).await.and_then(to_value);
+    tools.gh.answer(result)
+}
+
+/// Autopilot's ship step through `gh.prCreate`, with the same repository guard,
+/// request budget and cancellation scope as the step's other Git operations.
+pub async fn create_pull_request(
+    cwd: &str,
+    input: serde_json::Value,
+    scope: Scope,
+) -> Result<serde_json::Value, Fault> {
+    let input = serde_json::from_value(input).map_err(Fault::invalid_params)?;
+    let tools = Tools::desktop(scope, false).await;
+    let result = match github_only(&tools, cwd).await {
+        Ok(()) => pr::create(&tools, cwd, &input, 110_000)
+            .await
+            .and_then(to_value),
+        Err(fault) => Err(fault),
+    };
+    tools.gh.answer(result)
 }
 
 /// A private file gh reads a text from: `<temp>/omp-pr-body-XXXXXX/body.md` (`withBodyFile`), removed with its folder
@@ -869,6 +912,14 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_session_read_requires_gh_before_probing_the_checkout() {
+        // The standalone crate has no desktop gh lookup installed. A missing gh must
+        // never look like a checkout that has no PR.
+        let missing = session_pull_request("/", "feature").await.unwrap_err();
+        assert_eq!(missing, Fault::new("gh_missing", MISSING));
+    }
+
+    #[tokio::test]
     async fn answers_gh_s_failures_as_the_typescript_threw_them() {
         let gh = gh_with_token(10_000, 1024).await;
         let silent = gh.call("/", &["exit 3", "b", "c"], Opts::default()).await;
@@ -936,7 +987,7 @@ mod tests {
             .call("/", &["x"], Opts::default())
             .await
             .unwrap_err();
-        let answered = |fault: Fault| gh.answer(Err(fault)).err().unwrap().message;
+        let answered = |fault: Fault| gh.answer::<Reply>(Err(fault)).err().unwrap().message;
         let messages = [
             answered(failed),
             answered(timed_out),
@@ -984,7 +1035,7 @@ mod tests {
             .call("/", &["pr", "list"], Opts::default())
             .await
             .unwrap_err();
-        let answered = gh.answer(Err(fault)).err().unwrap();
+        let answered = gh.answer::<Reply>(Err(fault)).err().unwrap();
         let until = crate::clock::iso(reset * 1_000);
         assert_eq!(answered.code, "gh_paused");
         assert_eq!(

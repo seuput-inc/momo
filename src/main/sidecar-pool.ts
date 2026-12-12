@@ -417,6 +417,10 @@ export class SidecarPool {
 	controlPort?: number;
 	/** Main-process persistence hook. The primary window installs this at startup. */
 	onWindowTabsChanged: ((win: ClientWindow, layout: PersistedTabLayout | null) => void) | null = null;
+	/** Raw visibility of the window or paired page. The pool decides which tabs have been seen. */
+	windowVisibility?: (win: ClientWindow) => { focused: boolean; minimized: boolean } | { visible: boolean };
+	/** Dismiss host and phone notifications after the pool records a visible view. */
+	onPageSeen?: (tab: string) => void;
 	/** The pool recorded a page Stop. Cancel the live failover and notify its Autopilot run before sending it. */
 	onPageAbort?: (tab: string) => void;
 	/** Some tab may have started or finished running a turn (keep-awake while working). */
@@ -495,6 +499,20 @@ export class SidecarPool {
 
 	#ensureOpen(): void {
 		if (!this.#id) this.#openInstance();
+	}
+
+	/** A replacement core receives the handles that survived it before main reconnects the tab port.
+	 * A hub call made even earlier already reopened the pool, so this check never seeds twice. */
+	watchCoreRestarts(): () => void {
+		return core().on("ready", (_data, _bin, generation) => {
+			if (generation !== core().generation || (this.#id && generation === this.#hub.generation)) return;
+			try {
+				// callOnce detects a stale hub and opens a replacement with its windows and tabs.
+				void this.size;
+			} catch (error) {
+				if (!isCoreShutdown(error) && !isHubGivenUp(error)) console.warn("Could not restore the tab pool", error);
+			}
+		});
 	}
 
 	/** The pool's instance in the core (opened if it was not): a device's tab there feeds it (`tabs.rs`). */
@@ -626,6 +644,9 @@ export class SidecarPool {
 	#item(item: HubItem): void {
 		this.#summaryRead = null;
 		switch (item.k) {
+			case "pageSeen":
+				for (const tab of item.tabs as string[]) this.onPageSeen?.(tab);
+				return;
 			case "workAnswer": {
 				const tab = item.tab as string;
 				recordWorkAnswer(this.#handles.get(tab)?.sidecar, tab, item.requestId as string, item.actor as string);
@@ -805,13 +826,8 @@ export class SidecarPool {
 						return true;
 					}
 					if (!targetBackend) return false;
-					// R6 P1-2: Never tear down an active turn in Main's sidecar on a non-rollback switchBackend.
-					if (
-						this.tabInventory().some(entry => entry.tabId === tab && entry.inFlight) ||
-						this.resumeFacts().some(fact => fact.tabId === tab && (fact.running || fact.awaitingUi))
-					) {
-						return false;
-					}
+					// The pool must still be idle immediately before teardown, even if a turn raced the switch.
+					if (this.#call<boolean>("selectionBusy", { tab })) return false;
 					if (
 						typeof item.accountId === "string" &&
 						item.accountId &&
@@ -887,7 +903,12 @@ export class SidecarPool {
 			case "window": {
 				const id = item.win as number;
 				const win = this.#windows.get(id);
-				return { destroyed: win ? win.isDestroyed() : true, web: isWebWindow(id) };
+				const destroyed = !win || win.isDestroyed();
+				return {
+					destroyed,
+					web: isWebWindow(id),
+					...(item.view === true && !destroyed && { ...this.windowVisibility?.(win), now: Date.now() }),
+				};
 			}
 			case "start":
 			case "restart": {

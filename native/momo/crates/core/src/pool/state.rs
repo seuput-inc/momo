@@ -68,6 +68,8 @@ pub(super) struct Entry {
     /// Opening a device tab is asynchronous. A guarded close waits on this entry's own handle.
     pub remote_handle: Option<tokio::sync::watch::Sender<Option<u64>>>,
     pub status: String,
+    /// Dropped at the end of this startup or when the tab disappears.
+    pub starting: Option<tokio::sync::watch::Sender<()>>,
     pub tracking: Tracking,
     /// A confirmed process exit has its own close fence even when it interrupted an unfinished turn.
     pub terminal_close: Option<(u64, Option<super::HostCloseTurn>)>,
@@ -178,6 +180,7 @@ impl Entry {
             owns_worktree: false,
             remote_handle: None,
             status,
+            starting: None,
             tracking: Tracking::default(),
             terminal_close: None,
             run_across_link: false,
@@ -234,6 +237,9 @@ impl Entry {
 
     /// Spawn, seed and the mirror's fenced status feed supply the same local facts.
     pub(super) fn sync_local_status(&mut self, facts: &Value) {
+        if !self.is_starting() {
+            self.starting = None;
+        }
         if self.device.is_none() && !self.hosted_view {
             if let Some(cwd) = facts["cwd"].as_str() {
                 self.cwd = Some(cwd.to_owned());
@@ -417,6 +423,8 @@ pub(super) struct Pool {
     pub split_by_window: OMap<i64, SplitLayout>,
     pub remembered_by_window: OMap<i64, Vec<SplitLayout>>,
     pub session_owners: OMap<String, Owner>,
+    /// Concurrent page reopens of a peer conversation share one owner check through acquisition.
+    pub opening_peer: HashMap<String, std::rc::Weak<tokio::sync::Mutex<()>>>,
     pub request_owners: OMap<String, u64>,
     /// Questions an agent's answer holds while its attachments go in, by request id → the claim.
     pub claims: HashMap<String, u64>,
@@ -576,6 +584,18 @@ impl Pool {
     pub(super) fn owner_entry(&self, device: Option<&str>, session_path: &str) -> Option<&Entry> {
         let (_, owner) = self.find_owner(device, session_path)?;
         self.entry(&owner.tab_id)
+    }
+
+    /// The account queue's last idle check. A run waiting for an answer can have no
+    /// streaming turn, and a turn preparing its prompt can have no process event yet.
+    pub(super) fn selection_busy(&self, entry: &Entry) -> bool {
+        !entry.hosted_view
+            && (entry.busy()
+                || entry.tracking.run.running
+                || self
+                    .request_owners
+                    .values()
+                    .any(|owner| *owner == entry.seq))
     }
 
     /// Tabs shown in window `win_id`, in acquisition order.

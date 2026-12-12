@@ -21,6 +21,23 @@ const GIT_MS: u64 = 30_000;
 const STOP_AFTER_SHIP_CANCELLED: &str =
     "The person cancelled 'ship, then stop': the run goes on as before.";
 
+/// A missing CLI, the background quota gate, a failed command or an unreadable
+/// answer leaves this release for the next poll.
+async fn release_status(cwd: &str, url: &str) -> Option<Value> {
+    let runner = momo_base::gh::auth::natives::default_runner().await?;
+    let gh = momo_base::gh::Gh::paced(Some(runner), super::steps::step_scope(), true).await;
+    let output = gh
+        .text(cwd, &["run", "view", url, "--json", "status,conclusion"])
+        .await
+        .ok()?;
+    if output.code != 0 {
+        return None;
+    }
+    let status: Value = serde_json::from_str(&output.stdout).ok()?;
+    status.get("status")?.as_str()?;
+    Some(status)
+}
+
 /// What a nudge asks the quiet run for, by why it went quiet: the agent is told the reason, so a run whose items are all
 /// blocked picks another instead of waiting on them again. Idea after OpenRig's reason-tagged wake messages.
 pub fn nudge_message(reason: &str) -> &'static str {
@@ -790,21 +807,21 @@ impl Coordinator {
         let reports = usage
             .as_ref()
             .and_then(|usage| usage.get("reports"))
-            .filter(|reports| reports.is_array())
-            .cloned()
-            .unwrap_or_else(|| json!([]));
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
         let provider = state
             .as_ref()
             .and_then(|state| state.get("model"))
-            .and_then(|model| text(model, "provider"))
-            .map(str::to_owned);
-        let reset_at: i64 = self
-            .port
-            .ask(
-                "quotaWait",
-                &json!({"reports": reports, "provider": provider, "now": now}),
-            )
-            .await?;
+            .and_then(|model| text(model, "provider"));
+        let wait = super::QUOTA_WAIT
+            .get()
+            .ok_or("The quota service is not running.")?;
+        let reset_at = wait(
+            reports,
+            provider,
+            now as f64,
+            self.contracts.quota_fallback_ms,
+        ) as i64;
         run.lock().quota_retries = 0;
         self.set_state(
             run,
@@ -1715,10 +1732,13 @@ impl Coordinator {
 
     async fn check_release(self: &Arc<Self>, run: &Arc<Run>, version: &str, url: &str) -> R<()> {
         let root = run.lock().root.clone();
-        let info: Option<Value> = self
-            .port
-            .ask("ghRun", &json!({"cwd": root, "url": url}))
-            .await?;
+        let info: Option<Value> = if self.gh_run_override {
+            self.port
+                .ask("ghRun", &json!({"cwd": root, "url": url}))
+                .await?
+        } else {
+            release_status(&root, url).await
+        };
         let Some(info) = info.filter(|info| text(info, "status") == Some("completed")) else {
             return Ok(());
         };

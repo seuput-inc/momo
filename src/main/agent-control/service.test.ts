@@ -32,6 +32,7 @@ import type { SessionSummary } from "../../shared/session-summary";
 import type { RpcTurnEdits } from "../../shared/turn-edits";
 import { deletedSessions, initDeletedSessions } from "../deleted-sessions";
 import { RpcTimeoutError } from "../rpc-client";
+import type { ScheduleService } from "../schedules";
 import type { Pace } from "../session-pace";
 import type { FileEdits } from "../web/file-edit-reports";
 import type { BranchEvidence, BranchFacts, LandingFacts, MergeOutcome, WorktreeRef, WorktreeRemoval } from "./branches";
@@ -46,7 +47,6 @@ import {
 	type ControlTab,
 	type ListedSession,
 	type OpenedChild,
-	type SchedulesHost,
 	type SentAnswer,
 	SessionFolderMissing,
 	type SpawnRequest,
@@ -91,6 +91,29 @@ interface FakeTab extends Omit<ControlTab, "closeTurn"> {
 }
 
 class FakeHost implements AgentControlHost {
+	readonly testServices: AgentControlHost["testServices"] = {
+		kind: "port",
+		handlers: {
+			"appPorts.getPref": () => null,
+			"schedules.command": ({ device, request }: { device?: string | null; request: SchedulesRequest }) =>
+				this.schedules(device ?? undefined)?.command(request),
+			"schedules.create": ({ device, draft }: { device?: string | null; draft: ScheduleDraft }) =>
+				this.schedules(device ?? undefined)?.create(draft),
+			branchFacts: ({ worktree, device }: { worktree: WorktreeRef; device?: string | null }) =>
+				this.branchFacts(worktree, device ?? undefined),
+			branchEvidence: ({
+				worktree,
+				diffChars,
+				device,
+			}: {
+				worktree: WorktreeRef;
+				diffChars: number;
+				device?: string | null;
+			}) => this.branchEvidence(worktree, diffChars, device ?? undefined),
+			landing: ({ worktree, device }: { worktree: WorktreeRef; device?: string | null }) =>
+				this.landing(worktree, device ?? undefined),
+		},
+	};
 	tabsById = new Map<string, FakeTab>();
 	sent: { tabId: string; command: RpcCommand }[] = [];
 	views: Omit<AgentControlViewEvent, "closeId">[] = [];
@@ -319,7 +342,7 @@ class FakeHost implements AgentControlHost {
 	/** The schedules this computer holds, as the service's `momo_schedule` lists them. */
 	scheduleRows: ScheduleRow[] = [];
 	/** The Schedules service (`command`, `create`) over `scheduleRows`; null = none on this computer. */
-	scheduleService: SchedulesHost | null = {
+	scheduleService: Pick<ScheduleService, "command" | "create"> | null = {
 		command: async request => this.#schedulesCommand(request),
 		create: async draft => {
 			const row: ScheduleRow = {
@@ -6802,7 +6825,6 @@ describe("an app action on another computer", () => {
 	/** The app's side of `momo_app`, as far as an action that only sends an RPC command needs it. */
 	const withApp = (host: FakeHost) => {
 		host.appPorts = {
-			getPref: () => undefined,
 			setPref: async () => {},
 			rpc: async () => ok(usage),
 			invoke: async () => undefined,

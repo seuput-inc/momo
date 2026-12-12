@@ -221,6 +221,16 @@ export class SessionIndex {
 		return (await core().call<string[]>("sessions.orphanedBotFolders", { bots: this.bots, folders })).result;
 	}
 
+	/** Only the app-owned index can select an IPC search cache or supply the single-window fallback folder. */
+	get ipcFacts() {
+		return {
+			index: this.#id,
+			defaultCwd: this.#cwd,
+			processCwd: process.cwd(),
+			sessionsRoot: resolve(this.#sessionsDir),
+		};
+	}
+
 	/** Sessions root watched by this index (plan files live in per-session artifact dirs beneath it). */
 	get sessionsDir(): string {
 		return this.#sessionsDir;
@@ -354,6 +364,13 @@ export class SessionIndex {
 	 */
 	async list(scope: "local" | "global", cwd?: string): Promise<SessionInfo[]> {
 		return this.visibleInScope((await this.listShared()).sessions, scope, cwd);
+	}
+
+	/** Compact projection for the core. A replacement core must repopulate its search allowlist first. */
+	async sessionFolders() {
+		if (this.#listedGeneration !== null && this.#listedGeneration !== core().generation) this.#share.stale();
+		const { sessions } = await this.listShared();
+		return sessions.map(({ cwd, path }) => ({ cwd, sessionPath: path }));
 	}
 
 	/** Every session, or null while none can be read (no usable omp yet): for a reader that drops what is absent. */

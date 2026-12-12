@@ -79,11 +79,7 @@ pub(super) fn cost_split_of(providers: &Map<String, Value>) -> CostSplit {
 
 impl AgentControl {
     pub(super) async fn stored_edits(&self, row: &StoredSession, cwd: &str) -> R<Value> {
-        let messages = self
-            .host
-            .port()
-            .ask_raw("storedMessages", &json!({ "session": row }))
-            .await?;
+        let messages = self.host.stored_messages_raw(row).await?;
         saved_edits(&messages, cwd).map_err(|error| Fail::Other {
             message: format!("storedMessages: main answered {error}"),
             code: Some("port_answer".into()),

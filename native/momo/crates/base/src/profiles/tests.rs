@@ -816,7 +816,8 @@ mod ipc_boundary {
         let fault = super::super::ipc::ipc_profiles_command(
             remote,
             vec![serde_json::json!({"action": "delete", "id": "p-x", "confirm": "p-x"})],
-            |_| async { panic!("a remote caller cannot inspect local sessions") },
+            |_, _| async { panic!("a remote caller cannot inspect local sessions") },
+            || async { panic!("a remote caller cannot refresh local profiles") },
         )
         .await
         .unwrap_err();
