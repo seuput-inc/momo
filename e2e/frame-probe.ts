@@ -4,6 +4,8 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import type { Page } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
+import { ask } from "./fixture/native-driver";
+import { processMetrics } from "./fixture/webview-metrics";
 
 const exec = promisify(execFile);
 
@@ -92,38 +94,9 @@ export interface Ready {
 	panel(state: string): boolean;
 }
 
-/**
- * Test-only wrapping at the IPC seam: count main → renderer sends and renderer
- * → main invokes per channel (and an RPC command's `type`), never their content.
- * measure() reports the counts per second.
- */
 export async function countIpc(app: ElectronApplication) {
-	await app.evaluate(({ BrowserWindow, ipcMain }) => {
-		const counts: Record<string, number> = {};
-		Reflect.set(globalThis, "momoIpcCounts", counts);
-		const contents = BrowserWindow.getAllWindows()[0]?.webContents;
-		if (!contents) throw new Error("No window to measure");
-		const send = contents.send.bind(contents);
-		contents.send = (channel: string, ...args: unknown[]) => {
-			counts[channel] = (counts[channel] ?? 0) + 1;
-			send(channel, ...args);
-		};
-		type Handler = (...args: unknown[]) => unknown;
-		const handlers = Reflect.get(ipcMain, "_invokeHandlers") as Map<string, Handler> | undefined;
-		if (!(handlers instanceof Map)) throw new Error("Electron IPC measurement seam unavailable");
-		for (const [channel, original] of handlers)
-			handlers.set(channel, (...args: unknown[]) => {
-				// RPC commands travel as `{ command }` (per tab) or bare.
-				const payload = args[1];
-				const command = Reflect.get(Object(payload), "command") ?? payload;
-				const type = Reflect.get(Object(command), "type");
-				const key = typeof type === "string" ? `invoke:${channel}:${type}` : `invoke:${channel}`;
-				counts[key] = (counts[key] ?? 0) + 1;
-				return original(...args);
-			});
-	});
+	await ask(app, "startIpc");
 }
-
 /** CPU seconds per process of the app's whole tree (omp, helpers, ssh, git included), from `ps`. */
 async function treeCpu(root: number): Promise<Map<number, { cpu: number; command: string }>> {
 	const { stdout } = await exec("ps", ["-A", "-o", "pid=,ppid=,time=,command="]);
@@ -219,18 +192,10 @@ export async function measureTree<T extends object>(root: number, during: () => 
 	};
 }
 
-interface Metrics {
-	type: string;
-	cpu: { cumulativeCPUUsage?: number };
-	memory: { workingSetSize: number };
-}
-
 async function sample(app: ElectronApplication, page: Page) {
-	const [{ metrics, ipc }, probe, now] = await Promise.all([
-		app.evaluate(({ app }) => ({
-			metrics: app.getAppMetrics() as unknown as Metrics[],
-			ipc: { ...(Reflect.get(globalThis, "momoIpcCounts") as Record<string, number> | undefined) },
-		})),
+	const [metrics, ipc, probe, now] = await Promise.all([
+		processMetrics(app),
+		ask<Record<string, number>>(app, "counts"),
 		page.evaluate(() => {
 			const perf = Reflect.get(window, "__ompPerf") as Probe;
 			return { commits: perf.commits, longtasks: perf.longtasks.length, frames: perf.frames.length };

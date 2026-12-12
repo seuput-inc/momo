@@ -1,17 +1,7 @@
-//! How a subsystem in the core reaches what main still owns: its state, read synchronously in the TypeScript, and its
-//! code (Electron, the pool, the windows). One port per live object main opened (`CorePort`, `src/main/core/ports.ts`).
-//!
-//! - The core asks with the event `port` `{port, ask, method, args}` and main answers with the request `ports.answer`
-//!   `{port, ask, ok: true, value}` or `{port, ask, ok: false, message, code?}`. A tell is the same event without `ask`:
-//!   nothing answers it, and it reaches main in the order the core sent it (one writer).
-//! - Main's state (what a TypeScript caller read synchronously) is a snapshot main takes at the moment it observes a
-//!   change and pushes (`ports.push {port, seq, state}`), and also hands with every answer (`state`, `seq`): a step
-//!   that resumes after an ask reads main as it was when main answered, never older. Answers and snapshots apply in
-//!   the order main wrote them (each in its request's synchronous part), and the numbers keep an older snapshot from
-//!   replacing a newer one. After a wait on the core's own clock a step asks for the state (`fresh`), as the
-//!   TypeScript read it after its timer.
-//! - `ports.held {port}` answers once the port closed (`ports.close`, or the subsystem dropped it); a core that dies
-//!   fails it, which is how main learns its port is gone.
+//! Ordered requests and state snapshots between the core and a connected owner.
+//! A `port` event with an ask id expects `ports.answer`. Notifications omit the id.
+//! The sequence on each snapshot prevents delayed answers from replacing newer
+//! state. Closing a port fails outstanding requests and resolves `ports.held`.
 
 use crate::relock::Relock;
 use std::collections::HashMap;
@@ -105,12 +95,9 @@ struct AskEvent<'a, A: Serialize> {
 impl<S: DeserializeOwned + Send + Sync + 'static> Port<S> {
     /// Opens port `id` (main's number) with the state main sent first.
     ///
-    /// Main numbers its ports once per process and never gives one number to two of its objects, so the same id
-    /// opened again on the same connection is main opening the same `CorePort` again after it lost track of the first
-    /// open: an open whose answer it never read (a timeout, a core busy at launch), a step after the open that failed,
-    /// or a retry after `no_instance`. The core's earlier port of that id is stale then: it is closed (what waits on
-    /// it fails, and what the subsystem tied to its end runs) and the new one takes its place, so the id never stays
-    /// refused for the rest of the process (#254). An id still open for another live connection is refused.
+    /// Reopening an id on the same connection retires the previous port and
+    /// fails its waiters. A retry after a lost answer can therefore recover
+    /// without taking an id from a different live connection (#254).
     pub fn open(events: &Events, id: u64, state: S) -> Result<Arc<Port<S>>, Fault> {
         let port = Arc::new(Port {
             id,

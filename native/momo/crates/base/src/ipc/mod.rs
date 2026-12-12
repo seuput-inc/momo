@@ -2,7 +2,6 @@
 //! a handler receives and answers, a port a channel forwards over, and the pushes to every desktop window (`pages`).
 
 pub mod pages;
-pub mod port;
 
 use std::path::PathBuf;
 use std::pin::Pin;

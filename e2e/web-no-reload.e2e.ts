@@ -38,7 +38,10 @@ const ENGINES: { name: string; type: BrowserType; device: (typeof devices)[strin
 const BUILD_A = path.resolve(process.env.MOMO_E2E_OUT ?? "out");
 
 async function launch(out: string, userData: string, env: Record<string, string>) {
-	const app = await electron.launch({ args: [path.join(out, "main/index.js"), `--user-data-dir=${userData}`], env });
+	const app = await electron.launch({
+		args: [path.join(out, "renderer/index.html"), `--user-data-dir=${userData}`],
+		env,
+	});
 	const page = await app.firstWindow();
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	return { app, page };

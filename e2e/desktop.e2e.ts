@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
+import * as native from "./fixture/native-driver";
 import { exitApp, launchApp, readClipboardText, readRecords, recordsOfType } from "./harness";
 
 let app: ElectronApplication;
@@ -59,7 +60,12 @@ test.beforeAll(async () => {
 		desktop: userData,
 		agent,
 		profile,
-		env: { MOMO_TEST_RECORD: record, MOMO_TEST_STATS_BINARY: "omp" },
+		env: {
+			MOMO_TEST_RECORD: record,
+			MOMO_TEST_STATS_BINARY: "omp",
+			MOMO_TEST_MENU_ACTION: "update",
+			MOMO_TEST_USER_DATA_DIR: userData,
+		},
 	});
 	page = await app.firstWindow();
 	page.on("pageerror", error => errors.push(error.message));
@@ -95,22 +101,17 @@ test("stock session identity, cycling in both directions, and /copy stay usable"
 	const modal = page.getByRole("dialog");
 	await expect(modal.getByRole("button", { name: "Fixture copy target", exact: true })).toBeVisible();
 	await modal.getByRole("button", { name: "Copy", exact: true }).click();
-	await expect.poll(() => readClipboardText(app)).toBe("Fixture copy target");
+	await expect.poll(() => readClipboardText()).toBe("Fixture copy target");
 	await expect(modal).toHaveCount(0);
 	expect(await recordsOfType(record, "composer.copy_targets")).toHaveLength(1);
 });
 
 test("Check for Updates… from the app menu reports in the sidebar without opening Settings", async () => {
-	// The shell's app menu (tauri-shell/src/app_menu.rs), chosen through main's test inspector as a person's click is.
-	await app.evaluate(async () => {
-		// What main defines under the test inspector (src/main/shell-host/electron/index.ts).
-		const menus: { click(menu: "app", label: string): Promise<unknown> } | undefined = Reflect.get(
-			globalThis,
-			"__momoMenus",
-		);
-		if (!menus) throw new Error("main exposes no __momoMenus");
-		await menus.click("app", "Check for Updates…");
-	});
+	const desktop = path.join(profile, "desktop");
+	await fs.writeFile(path.join(desktop, "menu-click.request"), "");
+	await expect
+		.poll(() => fs.readFile(path.join(desktop, "menu-click.result"), "utf8").catch(() => ""))
+		.toBe("Check for Updates…");
 	const card = page.locator("[data-sidebar-update]");
 	await expect(card).toBeVisible();
 	await expect(page.locator("[data-settings-page]")).toHaveCount(0);
@@ -352,23 +353,7 @@ test("narrow windows and 200 percent zoom keep settings and primary actions reac
 		// Minimum window size at 200% zoom: 400×300 CSS px.
 		[800, 600, 2],
 	]) {
-		const content = await app.evaluate(
-			({ BrowserWindow, screen }, dimensions) => {
-				const win = BrowserWindow.getAllWindows()[0];
-				// CI displays are ~1024×720: a window larger than the work area renders
-				// into a viewport the OS clips, so keep it on screen (and in place).
-				const { workArea } = screen.getPrimaryDisplay();
-				win.setBounds({
-					x: workArea.x,
-					y: workArea.y,
-					width: Math.min(dimensions.width, workArea.width),
-					height: Math.min(dimensions.height, workArea.height),
-				});
-				win.webContents.setZoomFactor(dimensions.zoom);
-				return win.getContentBounds();
-			},
-			{ width, height, zoom },
-		);
+		const content = await native.ask<{ width: number; height: number }>(app, "resize", { width, height, zoom });
 		// The page lays out the new size a moment later; checking before it does would test the previous size.
 		await expect
 			.poll(() =>
@@ -405,11 +390,7 @@ test("narrow windows and 200 percent zoom keep settings and primary actions reac
 		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 		await input.fill("");
 	}
-	await app.evaluate(({ BrowserWindow }) => {
-		const win = BrowserWindow.getAllWindows()[0];
-		win.webContents.setZoomFactor(1);
-		win.setSize(1400, 900);
-	});
+	await native.ask(app, "resize", { width: 1400, height: 900, zoom: 1 });
 });
 
 // Search reaches rows folded under Advanced (SettingsPage opens the disclosure); Escape on an edit, the row's

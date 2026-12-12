@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::json;
 use shell_core::desk_state::Msg;
 
-use crate::host::{self, Call};
+use crate::host::Call;
 
 #[cfg(windows)]
 use shell_core::sys::desk as native;
@@ -40,12 +40,12 @@ pub fn init() {
                 let now = native::online();
                 if now != last {
                     last = now;
-                    host::event("net.online", json!({ "online": now }));
+                    crate::native_sink::emit("net.online", json!({ "online": now }));
                 }
                 let now_away = crate::power::desktop_away();
                 if now_away != away {
                     away = now_away;
-                    host::event("power.desktopAway", json!({ "away": away }));
+                    crate::native_sink::emit("power.desktopAway", json!({ "away": away }));
                 }
             }
         });

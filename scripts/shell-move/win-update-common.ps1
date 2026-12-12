@@ -51,7 +51,7 @@ function Test-Log([string] $File, [string] $Pattern) {
 
 function Get-Snapshot {
 	Get-CimInstance Win32_Process | Where-Object {
-		$_.Name -in 'Momo.exe', 'node.exe', 'msedgewebview2.exe', 'momo-windows-setup.exe', 'Uninstall Momo.exe' -or
+		$_.Name -in 'Momo.exe', 'momo-core.exe', 'node.exe', 'msedgewebview2.exe', 'momo-windows-setup.exe', 'Uninstall Momo.exe' -or
 		($_.ExecutablePath -and $_.ExecutablePath -like "$installDir*")
 	} | ForEach-Object {
 		[ordered]@{ pid = $_.ProcessId; ppid = $_.ParentProcessId; name = $_.Name; path = $_.ExecutablePath }
@@ -78,7 +78,7 @@ function Save-Text([string] $Source, [string] $Name, [int] $Tail = 0) {
 	} catch { Say "note: could not copy ${Source}: $($_.Exception.Message)" }
 }
 
-# The update log's rows (src/main/updater.ts logUpdate: source app-update, message = area, details.event = step).
+# The update log's rows (source app-update, message = area, details.event = step).
 function Get-UpdateRows {
 	@(Get-Content -LiteralPath (Join-Path $userData 'logs\gui-runtime.jsonl') -ErrorAction SilentlyContinue |
 		ForEach-Object { try { $_ | ConvertFrom-Json } catch { $null } } | Where-Object { $_.source -eq 'app-update' })

@@ -208,7 +208,7 @@ async function launch(
 ): Promise<{ app: ElectronApplication; page: Page; spawnedAt: number }> {
 	const spawnedAt = Date.now();
 	const app = await electron.launch({
-		args: [path.join(root, "out/main/index.js"), `--user-data-dir=${profile.desktop}`],
+		args: [path.join(root, "out/renderer/index.html"), `--user-data-dir=${profile.desktop}`],
 		env: profile.env,
 	});
 	await app.context().addInitScript(LOADING_PROBE);

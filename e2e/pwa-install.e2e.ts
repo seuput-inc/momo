@@ -136,7 +136,10 @@ test("The page is installable: manifest, worker, no installability errors, the i
 	const browser = await chromium.launch();
 	try {
 		app = await electron.launch({
-			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
+			args: [
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
+				`--user-data-dir=${profile.desktop}`,
+			],
 			env: profile.env,
 		});
 		const desktop = await app.firstWindow();

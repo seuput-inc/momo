@@ -311,6 +311,7 @@ pub fn close_target() {
 
 /// Do not block setup: the core asks the UI thread to create each reserved WebView.
 pub(crate) fn start_desktop() -> std::io::Result<()> {
+    crate::native_services::watchdog::startup::desktop_started();
     let args: Vec<_> = std::env::args_os().collect();
     let (launch, state) = crate::launch_protection::LaunchProtection::start(
         &runtime().user_data,
@@ -325,6 +326,7 @@ pub(crate) fn start_desktop() -> std::io::Result<()> {
     // Declare both schemes here, then enable media only on the app partition.
     crate::init_app(&json!({
         "disableHardwareAcceleration":state["software"],
+        "switches":args.iter().filter_map(|arg|arg.to_str()?.strip_prefix("--").map(|name|[name])).collect::<Vec<_>>(),
         "schemes":[{"scheme":"momo-media"},{"scheme":"omp-visual"}],
     }))
     .map_err(std::io::Error::other)?;
@@ -368,7 +370,20 @@ fn open_initial_windows() -> Result<(), crate::wire::WireError> {
     receive
         .recv_timeout(DESKTOP_WAIT)
         .map_err(crate::failed)??;
+    let profile = &runtime().user_data;
+    let previous =
+        crate::native_services::diagnostic_logs::previous_run_end(profile, std::process::id());
+    let reports = crate::native_services::watchdog::consume_reports(profile);
+    crate::native_services::watchdog::start(profile).map_err(crate::failed)?;
     let launch = crate::cores::ensure_desktop()?;
+    if previous.is_object() {
+        crate::native_sink::write_runtime_line(previous);
+    }
+    if let Value::Array(reports) = reports {
+        for report in reports {
+            crate::native_sink::write_runtime_line(report);
+        }
+    }
     let lang = launch["language"]
         .as_str()
         .and_then(crate::labels::Lang::parse)
@@ -448,9 +463,7 @@ fn window_projects(pages: &[(u64, u64)]) -> Option<Vec<(u64, String)>> {
     }
     // A new core can answer a read part-way through restoring the windows. Do not
     // mistake an unregistered cwd for a different project and open a duplicate.
-    if crate::cores::native()
-        && let Err(error) = crate::cores::ensure_desktop()
-    {
+    if let Err(error) = crate::cores::ensure_desktop() {
         log::log(
             "entry.reconnect_failed",
             json!({"code":error.code,"error":error.message}),

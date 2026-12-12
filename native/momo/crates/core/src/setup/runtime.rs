@@ -234,7 +234,27 @@ enum ToolVersion<'a> {
     Broken { detail: &'a str },
 }
 
-/// A located tool's `--version`: `{kind: "present", version}` or `{kind: "broken", detail}`.
+// Node is an optional tool. Probing it with --version would launch it during
+// every desktop startup. Read the installed headers when the distributor ships them.
+fn node_version(header: &str) -> Option<String> {
+    let component = |name: &str| {
+        header.lines().find_map(|line| {
+            let mut parts = line.split_whitespace();
+            if parts.next()? != "#define" || parts.next()? != name {
+                return None;
+            }
+            parts.next()?.parse::<u32>().ok()
+        })
+    };
+    Some(format!(
+        "{}.{}.{}",
+        component("NODE_MAJOR_VERSION")?,
+        component("NODE_MINOR_VERSION")?,
+        component("NODE_PATCH_VERSION")?
+    ))
+}
+
+/// A located tool's version: `{kind: "present", version}` or `{kind: "broken", detail}`.
 pub(crate) async fn tool_version_of(
     bin: &str,
     cwd: &str,
@@ -267,6 +287,26 @@ pub(crate) async fn tool_version_of(
             "invalid_params",
             "Not a machine setup version probe",
         ));
+    }
+    if name.is_some_and(|n| n.eq_ignore_ascii_case("node.exe") || n == "node") {
+        let path = tokio::fs::canonicalize(bin)
+            .await
+            .map_err(Fault::internal)?;
+        let dir = path
+            .parent()
+            .ok_or_else(|| Fault::invalid_params("Expected a tool path"))?;
+        let prefix = if cfg!(windows) {
+            dir
+        } else {
+            dir.parent().unwrap_or(dir)
+        };
+        let version = tokio::fs::read_to_string(prefix.join("include/node/node_version.h"))
+            .await
+            .ok()
+            .and_then(|s| node_version(&s));
+        return reply(ToolVersion::Present {
+            version: version.as_deref(),
+        });
     }
     let detail = match version_output(bin, cwd, env, scope, VersionMode::ExecFile).await {
         Ok((true, out, _)) => {
@@ -510,4 +550,10 @@ mod tests {
         }
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[test]
+fn installed_node_metadata_needs_no_process() {
+    assert_eq!(node_version("#define NODE_MAJOR_VERSION 24\n#define NODE_MINOR_VERSION 11\n#define NODE_PATCH_VERSION 2").as_deref(),Some("24.11.2"));
+    assert_eq!(node_version("#define NODE_MAJOR_VERSION 22"), None);
 }

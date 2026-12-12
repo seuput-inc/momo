@@ -30,13 +30,13 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stopCore } from "../src/main/core/process";
-import { MIN_OMP_VERSION, resolveOmp, TESTED_OMP_VERSION } from "../src/main/omp-runtime";
-import { bunInstallDir, managedToolsDir, setupPlatform } from "../src/main/setup/paths";
 import type { OmpUpdateState } from "../src/shared/omp-update";
 import type { SetupState } from "../src/shared/setup";
 import { isNewer } from "../src/shared/version";
-import { electronOutside } from "./electron-outside";
+import { configureScriptProfile } from "./script-profile";
+import { stopCore } from "./tooling/core/process";
+import { MIN_OMP_VERSION, resolveOmp, TESTED_OMP_VERSION } from "./tooling/omp-runtime";
+import { bunInstallDir, managedToolsDir, setupPlatform } from "./tooling/setup/paths";
 
 const ROOT_ENV = "MOMO_UPDATE_LOCK_CHECK_ROOT";
 const PACKAGE = "@oh-my-pi/pi-coding-agent";
@@ -327,9 +327,8 @@ async function check(root: string): Promise<void> {
 		console.log(`✓ bun install -g put ${PACKAGE}@${older.version} at ${launcher}`);
 
 		let printed = 0;
-		electronOutside(join(root, "userData"), "0.0.0-lock-check");
-		// Dynamic: the client links runtime-log's `electron` import, which only resolves once electronOutside ran.
-		const { ToolsClient } = await import("../src/main/tools/client");
+		configureScriptProfile(join(root, "userData"), "0.0.0-lock-check");
+		const { ToolsClient } = await import("./tooling/tools/client");
 		const client = new ToolsClient({
 			opts: {
 				platform,

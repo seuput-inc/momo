@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { gitSync, initRepo, initRepoWithRemote } from "../src/main/local/git/test-repos";
+import { gitSync, initRepo, initRepoWithRemote } from "../e2e/fixture/test-repos";
 import { withoutGitSelectors } from "../src/shared/git-env";
 
 const SCRIPT = path.join(import.meta.dirname, "agent-commit.sh");

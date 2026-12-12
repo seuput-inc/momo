@@ -4,6 +4,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
+import { guardBun } from "./fixture/bun-guard";
 import { appLaunchOptions } from "./harness";
 
 export const keys = ["offline-probe-key-a", "offline-probe-key-b"];
@@ -140,7 +141,6 @@ export async function provider(refuse?: (res: ServerResponse) => void) {
 export async function guardProvider(project: string, env: NodeJS.ProcessEnv, origin: string) {
 	// Redirect only after stock chooses headers for the official host. Never contact the provider.
 	const preload = join(project, "guard.cjs");
-	await writeFile(join(project, "bunfig.toml"), 'preload = ["./guard.cjs"]\n');
 	await writeFile(
 		preload,
 		`
@@ -173,7 +173,8 @@ if (process.argv.includes("rpc-ui")) void send(origin + "/guard/" + process.pid)
 }
 `,
 	);
-	env.NODE_OPTIONS = `--require "${preload.replaceAll("\\", "/")}"`;
+
+	await guardBun(project, env, "guard.cjs", "__keyFixtureGuard");
 	env.PI_REQUEST_COMPRESSION = "0";
 }
 

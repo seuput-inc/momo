@@ -226,10 +226,6 @@ async fn triage(ctx: IpcContext, payload: &Value) -> Result<Value, Fault> {
 
 pub(super) fn notify(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        if let Some(result) = crate::prefs::ipc::inspect(&ctx, "system:notify", &args, None).await?
-        {
-            return Ok(result);
-        }
         let result = triage(ctx, args.first().unwrap_or(&Value::Null)).await?;
         if let Some(status) = delivery_status(result) {
             return Ok(Some(status));

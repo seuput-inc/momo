@@ -16,10 +16,7 @@ use shell_core::sys::dialogs as native;
 use shell_core::sys_mac::dialogs as native;
 
 fn window(caller: &Caller) -> Option<u64> {
-    match caller {
-        Caller::Page(identity) => identity.win,
-        Caller::Main { .. } => None,
-    }
+    caller.page().and_then(|identity| identity.win)
 }
 
 fn failed(message: String) -> Value {

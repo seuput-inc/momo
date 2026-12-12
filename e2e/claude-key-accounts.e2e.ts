@@ -13,9 +13,8 @@ test("two Claude keys share the subscription heading, list their own models and 
 	const { options, project } = await profile(false);
 	const fake = await provider();
 	await guardProvider(project, options.env, fake.origin);
-	const app = await electron.launch(options);
+	const app = await electron.launch({ ...options, cwd: project });
 	try {
-		expect(await app.evaluate(() => Reflect.get(globalThis, "__keyFixtureGuard"))).toBe(true);
 		const opened = await watchExternalOpens(app);
 		const page = await app.firstWindow();
 		await ready(page);
@@ -65,9 +64,8 @@ test("picking the shared model under each Claude key sends that session's turn w
 	const fake = await provider();
 	await guardProvider(project, options.env, fake.origin);
 	await seedKeyModels(agent);
-	const app = await electron.launch(options);
+	const app = await electron.launch({ ...options, cwd: project });
 	try {
-		expect(await app.evaluate(() => Reflect.get(globalThis, "__keyFixtureGuard"))).toBe(true);
 		const page = await app.firstWindow();
 		for (const n of [1, 2]) {
 			if (n === 2) {

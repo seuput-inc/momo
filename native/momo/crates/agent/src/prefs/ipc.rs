@@ -1,12 +1,11 @@
 //! Direct core IPC handlers for all `prefs:*` channels (9 channels, H(c), routed
 //! `tauri-shell -> momo-core`).
 //!
-//! The store owns reads and writes and emits each committed edit to the desktop mirror. The inspector
-//! can intercept get, set and launch profile edits before their normal paths, including on a paired host.
+//! The store owns reads and writes and emits each committed edit to the desktop mirror.
 //!
 //! Preference mutations (`prefs:set`, `prefs:update-launch-profile`, `prefs:update-sidebar`) enqueue
 //! synchronously onto a per-caller FIFO write lane before returning their async future, guaranteeing that
-//! back-to-back writes from the same window/connection execute and reach Node strictly in arrival order even
+//! back-to-back writes from the same window/connection execute strictly in arrival order even
 //! across independently spawned `Dir::Invoke` tasks.
 
 use super::page;
@@ -20,12 +19,8 @@ use momo_services::browsers;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::ipc::port::IpcPort;
 use crate::ipc::{BinOutcome, Handled, HandledBin, IpcContext};
 use crate::server::{Events, Fault, Registry, Reply};
-
-static INSPECTOR: IpcPort =
-    IpcPort::new("prefs_unavailable", "Preferences service is not connected");
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,9 +44,6 @@ pub fn register(registry: &mut Registry) {
             Reply::json(&())
         })
     });
-    if inspector_overrides() {
-        registry.add("prefs.inspectPort", |call| INSPECTOR.open_call(call));
-    }
 }
 
 fn profile_fact<T>(read: impl FnOnce(&Profile) -> T) -> Option<T> {
@@ -209,41 +201,8 @@ pub fn with_file<T: Send + 'static>(
     })
 }
 
-fn inspector_overrides() -> bool {
-    std::env::var("MOMO_TEST_NODE_INSPECT").as_deref() == Ok("1")
-}
-
-/// Only the test inspector can install an ipcMain.handle override. Fall through to the
-/// same native operation as production when none was installed, including for undefined results.
-pub async fn inspect(
-    ctx: &IpcContext,
-    channel: &str,
-    args: &[Value],
-    bin: Option<&[u8]>,
-) -> Result<Option<Option<Value>>, Fault> {
-    if !inspector_overrides() {
-        return Ok(None);
-    }
-    let (answer, _) = INSPECTOR
-        .ask_value_bin(
-            "inspect",
-            ctx.clone(),
-            vec![json!(channel), Value::Array(args.to_vec())],
-            bin.map(<[u8]>::to_vec),
-        )
-        .await?;
-    Ok(answer.as_ref().and_then(|r| {
-        r["defined"]
-            .as_bool()
-            .map(|defined| defined.then(|| r["value"].clone()))
-    }))
-}
-
 pub fn ipc_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        if let Some(result) = inspect(&ctx, "prefs:get", &args, None).await? {
-            return Ok(result);
-        }
         with_file(ctx, move |file| {
             let payload = args.first().and_then(Value::as_object).ok_or_else(|| {
                 Fault::new("invalid_preference_key", "Invalid preference request")
@@ -277,12 +236,6 @@ pub fn ipc_set(ctx: IpcContext, args: Vec<Value>, bin: Option<Vec<u8>>) -> Handl
     enqueue_write_bin(
         ctx.caller.key.clone(),
         Box::pin(async move {
-            if inspect(&ctx, "prefs:set", &args, bin.as_deref())
-                .await?
-                .is_some()
-            {
-                return Ok((None, None));
-            }
             let mut payload = args.into_iter().next().unwrap_or(Value::Null);
             let key = payload["key"]
                 .as_str()
@@ -396,12 +349,7 @@ pub fn ipc_get_launch_profile(ctx: IpcContext, args: Vec<Value>) -> Handled {
 pub fn ipc_update_launch_profile(ctx: IpcContext, args: Vec<Value>) -> Handled {
     enqueue_write(
         ctx.caller.key.clone(),
-        Box::pin(async move {
-            if let Some(answer) = inspect(&ctx, "prefs:update-launch-profile", &args, None).await? {
-                return Ok(answer);
-            }
-            launch_profile(ctx, args, true).await
-        }),
+        Box::pin(async move { launch_profile(ctx, args, true).await }),
     )
 }
 

@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
+import * as native from "./fixture/native-driver";
 import { exitApp, fixtureOmp, pressShortcutUntilVisible } from "./harness";
 import { screenshotBitmap } from "./screenshot-bitmap";
 import { selectInspectorView } from "./select-inspector-view";
@@ -56,7 +57,7 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 		// `--lang=de` stands for a system language whose locale file the package trims: Chromium alone would send
 		// German first; the Preview sends the system's own languages (tauri-shell sessions/policy.rs accept_languages).
 		args: [
-			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
 			project,
 			`--user-data-dir=${desktop}`,
 			"--lang=de",
@@ -75,7 +76,7 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 		await page.getByRole("combobox", { name: "Preview URL" }).fill(url);
 		await page.getByRole("combobox", { name: "Preview URL" }).press("Enter");
 		await expect(page.locator("[data-preview-status]")).toHaveText("Local preview fixture");
-		const preferred = await app.evaluate(({ app }) => app.getPreferredSystemLanguages());
+		const preferred = await native.ask<string[]>(app, "languages");
 		expect(preferred.length).toBeGreaterThan(0);
 		expect(
 			acceptLanguage
@@ -85,15 +86,7 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 		).toEqual(acceptLanguages(preferred).split(","));
 		// The shell owns the Preview and its view. Resolve the active page again for each operation
 		// through the Node inspector, including after a navigation or a view being hidden.
-		const inspect = (action: PreviewInspection) =>
-			app.evaluate(({ BrowserWindow }, request) => {
-				const probe: ((owner: number, action: PreviewInspection) => Promise<unknown>) | undefined = Reflect.get(
-					globalThis,
-					"__momoPreview",
-				);
-				if (!probe) throw new Error("Missing Preview test inspector");
-				return probe(BrowserWindow.getAllWindows()[0].webContents.id, request);
-			}, action);
+		const inspect = (action: PreviewInspection) => native.inspect(app, action);
 		const frame = async () => {
 			const png = await inspect({ run: "frame" });
 			if (png !== null && typeof png !== "string") throw new Error("Expected a Preview frame");
@@ -107,7 +100,7 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 		// Electron's isFocused is the window's own activation, not its focused webContents (`Widget::IsActive`,
 		// `-[NSWindow isKeyWindow]`): a test window (MOMO_HEADLESS) is setFocusable(false) and shown inactive.
 		expect(
-			await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFocused()),
+			await native.ask<boolean>(app, "focused"),
 			"the window was activated: the shell log's window.activation, window.inactive and window.webview_focus lines say by what",
 		).toBe(false);
 		// The application menu's edit commands (Cmd/Ctrl+A, C, V, X, Z) act on the Preview view that holds the window's
@@ -123,7 +116,7 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 		// The native view takes the keyboard focus: the window's focused page is the Preview page now.
 		await inspect({ run: "focus" });
 		// What the menu's Select All runs: the window's page is told to select all.
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.selectAll());
+		await page.keyboard.press("ControlOrMeta+a");
 		await inspect({ run: "text", text: "x" });
 		await expect.poll(fieldValue).toBe("x");
 		await page.getByRole("combobox", { name: "Preview URL" }).fill(url);

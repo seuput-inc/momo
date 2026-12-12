@@ -166,7 +166,7 @@ export async function deleteSessionsEndToEnd(profile: DeleteProfile, seedSession
 			],
 		}),
 	);
-	const args = [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`];
+	const args = [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"), `--user-data-dir=${desktop}`];
 	let app: ElectronApplication | undefined;
 	try {
 		app = await launch(args, profile.env);

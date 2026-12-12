@@ -16,6 +16,7 @@
  */
 import type { ElectronApplication, Page } from "@playwright/test";
 import { test } from "@playwright/test";
+import { pages } from "./fixture/native-driver";
 import type { PuppeteerPage } from "./preview-agent-fixture";
 
 /** The slice of puppeteer-core's CDPSession the probe uses (`CdpPage._client()`, internal to the installed puppeteer). */
@@ -112,60 +113,6 @@ function armPageEvents() {
 	}
 }
 
-/** Main-side listeners on the pages of `origin`, once per page; the log is `globalThis.clickProbe` of the main process. */
-function armMain(electron: { webContents: { getAllWebContents(): unknown[] } }, origin: string) {
-	const scope = globalThis as unknown as { clickProbe?: string[]; clickProbeArmed?: WeakSet<object> };
-	scope.clickProbe ??= [];
-	scope.clickProbeArmed ??= new WeakSet();
-	const log = scope.clickProbe;
-	const armed = scope.clickProbeArmed;
-	const stamp = () => Date.now() % 1_000_000;
-	interface Contents {
-		getURL(): string;
-		on(event: string, handler: (...args: unknown[]) => void): void;
-		getZoomFactor(): number;
-		getOwnerBrowserWindow?: () => {
-			on(event: string, handler: () => void): void;
-			getContentSize(): number[];
-		} | null;
-	}
-	for (const candidate of electron.webContents.getAllWebContents()) {
-		const contents = candidate as Contents;
-		if (!contents.getURL().startsWith(origin) || armed.has(contents)) continue;
-		armed.add(contents);
-		const owner = contents.getOwnerBrowserWindow?.() ?? null;
-		owner?.on("resize", () => {
-			log.push(
-				`${stamp()} main window resize content=${owner.getContentSize().join("x")} zoom=${contents.getZoomFactor()}`,
-			);
-		});
-		for (const event of [
-			"did-start-loading",
-			"did-stop-loading",
-			"did-start-navigation",
-			"did-navigate",
-			"did-fail-load",
-			"will-frame-navigate",
-			"render-process-gone",
-			"unresponsive",
-			"responsive",
-			"focus",
-			"blur",
-		]) {
-			contents.on(event, (...args: unknown[]) => {
-				const detail = args.map(arg => {
-					if (arg && typeof arg === "object" && "url" in arg) {
-						const { url, isMainFrame, isSameDocument } = arg as Record<string, unknown>;
-						return `${String(url)} main=${String(isMainFrame)} same=${String(isSameDocument)}`;
-					}
-					return typeof arg === "object" ? "" : String(arg);
-				});
-				log.push(`${stamp()} main ${event} ${detail.filter(Boolean).join(" ")}`.trim());
-			});
-		}
-	}
-}
-
 /** The phone page's own layout commands to the host (what sizes the streamed page), stamped on the main log's clock. */
 function armLayoutLog() {
 	const scope = window as unknown as {
@@ -185,36 +132,6 @@ function armLayoutLog() {
 /** The layout commands logged so far. */
 function readLayoutLog() {
 	return (window as unknown as { clickProbeLayout?: string[] }).clickProbeLayout ?? [];
-}
-
-/** The state of the page's `webContents` in its Electron main process. */
-function readMain(electron: { webContents: { getAllWebContents(): unknown[] } }, origin: string) {
-	interface Contents {
-		getURL(): string;
-		isLoading(): boolean;
-		isFocused(): boolean;
-		isDestroyed(): boolean;
-		getZoomFactor(): number;
-		debugger: { isAttached(): boolean };
-		getOwnerBrowserWindow?: () => { getBounds(): unknown; isVisible(): boolean; isFocused(): boolean } | null;
-	}
-	const scope = globalThis as unknown as { clickProbe?: string[] };
-	const pages = (electron.webContents.getAllWebContents() as Contents[])
-		.filter(contents => !contents.isDestroyed() && contents.getURL().startsWith(origin))
-		.map(contents => {
-			const owner = contents.getOwnerBrowserWindow?.() ?? null;
-			return {
-				url: contents.getURL(),
-				loading: contents.isLoading(),
-				focused: contents.isFocused(),
-				zoom: contents.getZoomFactor(),
-				debuggerAttached: contents.debugger.isAttached(),
-				window: owner
-					? { bounds: owner.getBounds(), visible: owner.isVisible(), focused: owner.isFocused() }
-					: null,
-			};
-		});
-	return { pages, events: (scope.clickProbe ?? []).slice(-16) };
 }
 
 /** What one agent click on `#next` did, from the agent's connection, the page and the main process that owns it. */
@@ -289,7 +206,9 @@ export class ClickProbe {
 
 	async #hookMain() {
 		try {
-			await this.#app.evaluate(armMain, this.#origin);
+			await pages(this.#app).then(items =>
+				this.#note(`before ${short(items.filter(p => p.url.startsWith(this.#origin)))}`),
+			);
 		} catch (error) {
 			this.#note(`main-process log not armed: ${error instanceof Error ? error.message : String(error)}`);
 		}
@@ -310,7 +229,9 @@ export class ClickProbe {
 	async #snapshot(label: string) {
 		const page = await this.#within("page", () => this.#page.evaluate(readPage));
 		this.#note(`${label} page ${short(page, 900)}`);
-		const main = await this.#within("main", () => this.#app.evaluate(readMain, this.#origin));
+		const main = await this.#within("main", () =>
+			pages(this.#app).then(items => items.filter(p => p.url.startsWith(this.#origin))),
+		);
 		this.#note(`${label} main ${short(main, 2400)}`);
 		const phone = this.#phone;
 		if (phone) {

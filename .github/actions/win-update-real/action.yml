@@ -1,5 +1,5 @@
 name: Verify an installed Windows app update
-description: Update the last Electron release on a disposable Windows runner and upload its setup and app evidence.
+description: Update the baseline Windows release on a disposable Windows runner and upload its setup and app evidence.
 inputs:
   mode:
     description: installer or feed
@@ -16,7 +16,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Download the last published Electron setup
+    - name: Download the baseline Windows setup
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}

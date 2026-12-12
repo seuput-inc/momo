@@ -1948,8 +1948,7 @@ mod tests {
     /// validator (`bridge-a2ui-stock.test.ts`): Momo's catalog stands in for the basic one the cases name.
     #[test]
     fn agrees_with_the_a2ui_v1_spec_cases() {
-        const CASES: &str =
-            include_str!("../../../../../../../src/main/fixtures/a2ui-spec-cases.json");
+        const CASES: &str = include_str!("../../../../../../../src/shared/a2ui-spec-cases.json");
         const BASIC: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
         let cases: Value = serde_json::from_str(&CASES.replace(BASIC, A2UI_CATALOG_ID)).unwrap();
         let cases = cases["cases"].as_array().unwrap();

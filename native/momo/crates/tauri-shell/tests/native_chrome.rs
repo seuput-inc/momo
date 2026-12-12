@@ -40,14 +40,12 @@ mod notification_popup {
     }
 }
 
-use std::io::{BufReader, Write};
-use std::sync::{LazyLock, Mutex, OnceLock, mpsc};
-use std::time::Duration;
-
-use conn::Listener;
 use serde_json::{Value, json};
-use wire::Incoming;
-
+use std::sync::{LazyLock, Mutex, mpsc};
+use std::time::Duration;
+mod native_sink {
+    pub fn emit(_: &str, _: serde_json::Value) {}
+}
 mod ui {
     use super::*;
     type Job = Box<dyn FnOnce() + Send>;
@@ -75,74 +73,21 @@ mod ui {
     }
 }
 
-fn request(mut call: host::Call) {
-    if call.method == "test.queued" {
-        let mut cancelled = call.cancellation();
-        ui::post(move || {
-            let received = cancelled.try_recv().is_ok();
-            call.ok(json!(received));
-            if !received {
-                // Answering an uncancelled request must release its registration as well.
-                assert_eq!(
-                    cancelled.try_recv(),
-                    Err(tokio::sync::oneshot::error::TryRecvError::Closed)
-                );
-            }
-        });
-        return;
-    }
+fn request(method: &str, params: Value, queued: bool) -> Result<Value, wire::WireError> {
+    let (tx, rx) = mpsc::channel();
+    let call = host::Call::local(method, params, move |reply| tx.send(reply).unwrap());
     if let Some(call) = native_chrome::dispatch(call) {
         call.unsupported();
     }
-}
-
-fn answer(reader: &mut BufReader<conn::Conn>, expected: u64) -> Result<Value, wire::WireError> {
-    match wire::read_frame(reader).unwrap().unwrap() {
-        Incoming::Answer { id, result, bin } => {
-            assert_eq!(id, expected);
-            assert!(bin.is_none());
-            result
-        }
-        other => panic!("expected answer, got {other:?}"),
+    if queued {
+        ui::next();
     }
+    rx.recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .map(|r| r.0)
 }
-
 #[test]
-fn native_requests_preserve_validation_gone_and_precancelled_answers() {
-    // A deterministic scheduler lets cancellation reach the real backend before its UI work starts.
-    #[cfg(windows)]
-    let name = format!(r"\\.\pipe\momo-chrome-test-{}", std::process::id());
-    #[cfg(unix)]
-    let name = std::env::temp_dir()
-        .join(format!("c{}", std::process::id()))
-        .to_string_lossy()
-        .into_owned();
-    let listener = Listener::bind(&name).unwrap();
-    let (closed_tx, closed_rx) = mpsc::channel();
-    static CLOSED: OnceLock<mpsc::Sender<()>> = OnceLock::new();
-    CLOSED.set(closed_tx).unwrap();
-    host::serve(
-        listener,
-        "test-token".into(),
-        json!({}),
-        host::Handlers {
-            request,
-            event: |_, _, _| {},
-            closed: || CLOSED.get().unwrap().send(()).unwrap(),
-        },
-    );
-    let mut client = conn::connect(&name).unwrap();
-    let mut reader = BufReader::new(client.try_clone().unwrap());
-    client
-        .write_all(&wire::request(
-            1,
-            "hello",
-            json!({"token":"test-token"}),
-            None,
-        ))
-        .unwrap();
-    assert_eq!(answer(&mut reader, 1).unwrap()["protocol"], 1);
-
+fn native_requests_preserve_validation_and_gone_answers() {
     for (id, method, params, code, queued) in [
         (2, "menu.popup", json!({}), "invalid", false),
         (
@@ -170,56 +115,26 @@ fn native_requests_preserve_validation_gone_and_precancelled_answers() {
         (5, "notification.close", json!({}), "invalid", false),
         (6, "dialog.unknown", json!({}), "unsupported", false),
     ] {
-        client
-            .write_all(&wire::request(id, method, params, None))
-            .unwrap();
-        if queued {
-            ui::next();
-        }
-        assert_eq!(answer(&mut reader, id).unwrap_err().code, code);
+        assert_eq!(
+            request(method, params, queued).unwrap_err().code,
+            code,
+            "case {id}"
+        );
     }
-
-    client
-        .write_all(&wire::request(
-            7,
-            "menu.popup",
-            json!({
-                "menuId":1,"template":[],"winId":1
-            }),
-            None,
-        ))
-        .unwrap();
-    ui::next();
-    assert_eq!(answer(&mut reader, 7).unwrap(), json!({"itemId":null}));
-
-    client.write_all(&wire::request(8, "dialog.messageBox", json!({
-        "winId":2,"options":{"buttons":["Continue","Back"],"cancelId":1,"checkboxChecked":true}
-    }), None)).unwrap();
-    client.write_all(&wire::cancel(8)).unwrap();
-    for id in [11, 12] {
-        client
-            .write_all(&wire::request(id, "test.queued", json!({}), None))
-            .unwrap();
-    }
-    client.write_all(&wire::cancel(11)).unwrap();
-    // The reader answers this only after it has processed both preceding cancellations.
-    client
-        .write_all(&wire::request(9, "test.barrier", json!({}), None))
-        .unwrap();
-    assert_eq!(answer(&mut reader, 9).unwrap_err().code, "unsupported");
-    ui::next();
     assert_eq!(
-        answer(&mut reader, 8).unwrap(),
-        json!({"response":1,"checkboxChecked":true})
+        request(
+            "menu.popup",
+            json!({"menuId":1,"template":[],"winId":1}),
+            true
+        )
+        .unwrap(),
+        json!({"itemId":null})
     );
-    for (id, cancelled) in [(11, true), (12, false)] {
-        ui::next();
-        assert_eq!(answer(&mut reader, id).unwrap(), json!(cancelled));
-    }
+}
 
-    drop(client);
-    drop(reader);
-    closed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    #[cfg(unix)]
-    std::fs::remove_file(name).unwrap();
+#[cfg(feature = "test-automation")]
+mod test_driver {
+    pub fn dialog(_: &str) -> Option<serde_json::Value> {
+        None
+    }
 }

@@ -77,7 +77,7 @@ pub(crate) enum Workspace {
 }
 
 pub(super) async fn workspace(ctx: &IpcContext, tab: Option<&str>) -> Result<Workspace, Fault> {
-    // Match callerFromCorePort: a paired connection cannot select a native BrowserWindow.
+    // A paired connection cannot select a native window.
     // A main-delegated caller explicitly routed to a window can still use its workspace.
     let Some(win) = ctx.caller.window.filter(|win| {
         *win != 0

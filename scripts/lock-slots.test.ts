@@ -3,8 +3,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { configureNativeBin, nativeBinPath } from "../src/main/native-bin";
-import { removeWhenFree } from "../src/main/test-folders";
 import {
 	acquireHeavy,
 	acquireHold as acquireOptionalHold,
@@ -21,6 +19,8 @@ import {
 	type SlotKind,
 	workersFor,
 } from "./lock-slots";
+import { configureNativeBin, nativeBinPath } from "./tooling/native-bin";
+import { removeWhenFree } from "./tooling/test-folders";
 import { workerBudget } from "./worker-budget";
 
 let polls = 0;

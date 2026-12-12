@@ -20,6 +20,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron } from "playwright";
 import { en } from "../src/renderer/locales/en";
 import { ko } from "../src/renderer/locales/ko";
+import { guardBun } from "./fixture/bun-guard";
 import {
 	appLaunchOptions,
 	exitApp,
@@ -94,11 +95,11 @@ globalThis.fetch = async (input, init) => {
 globalThis.__loginFixtureGuard = true;
 `,
 		);
-		options.env.NODE_OPTIONS = `--require "${preload.replaceAll("\\", "/")}"`;
+
+		await guardBun(project, options.env, "claude-list.cjs", "__loginFixtureGuard");
 	}
 	const reopen = async () => {
-		const app = await electron.launch(options);
-		if (firstRun) expect(await app.evaluate(() => Reflect.get(globalThis, "__loginFixtureGuard"))).toBe(true);
+		const app = await electron.launch({ ...options, cwd: project });
 		await (await app.firstWindow()).setViewportSize({ width: 1180, height: 860 });
 		return app;
 	};

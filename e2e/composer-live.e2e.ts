@@ -9,7 +9,8 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+import { cpu, gpuStatus } from "./fixture/webview-metrics";
 import { exitApp, launchApp, variants } from "./harness";
 
 type Language = "en" | "ko";
@@ -62,24 +63,12 @@ async function send(page: Page, text: string): Promise<void> {
 	await expect(input).toHaveValue("");
 }
 
-/** Mean CPU % of the renderer and GPU processes over a window, from Electron's own process metrics. */
-async function cpu(app: ElectronApplication, ms: number): Promise<{ renderer: number; gpu: number }> {
-	await app.evaluate(({ app: electronApp }) => electronApp.getAppMetrics());
-	await new Promise(resolve => setTimeout(resolve, ms));
-	const metrics = await app.evaluate(({ app: electronApp }) =>
-		electronApp.getAppMetrics().map(metric => ({ type: metric.type, cpu: metric.cpu.percentCPUUsage })),
-	);
-	const sum = (type: string) =>
-		metrics.filter(metric => metric.type === type).reduce((n, metric) => n + metric.cpu, 0);
-	return { renderer: sum("Tab"), gpu: sum("GPU") };
-}
 /**
  * Whether the app drew this window in its software-compositing form: the same `html[data-gpu]` signal the CSS reads.
  * Main sets it once the GPU process has reported (`getGPUInfo("complete")`), so wait for that, then give the
  * attribute a moment; a hardware window never gets it.
  */
-async function softwareMarked(app: ElectronApplication, page: Page): Promise<boolean> {
-	await app.evaluate(({ app: electronApp }) => electronApp.getGPUInfo("complete").catch(() => undefined));
+async function softwareMarked(page: Page): Promise<boolean> {
 	return page
 		.waitForFunction(() => document.documentElement.dataset.gpu === "software", undefined, { timeout: 3000 })
 		.then(() => true)
@@ -161,7 +150,7 @@ for (const language of variants(["en", "ko"] as const))
 
 				// The only motion is the sweep's band, one transform: nothing repaints per frame, and nothing else in the
 				// box loops.
-				const software = await softwareMarked(app, page);
+				const software = await softwareMarked(page);
 				const animated = await live.evaluate(sweep =>
 					(sweep.parentElement?.getAnimations({ subtree: true }) ?? [])
 						.filter(animation => animation.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY)
@@ -307,9 +296,7 @@ test("software compositing keeps every cue looping, held to ten frames a second 
 	// `--disable-gpu` is the same switch the crash fallback honours (main/gpu-fallback.ts): Chromium composites in software.
 	const { app, page, root } = await launch("en", "light", ["--disable-gpu"]);
 	try {
-		const status = await app.evaluate(({ app: electronApp }) =>
-			String(electronApp.getGPUFeatureStatus().gpu_compositing),
-		);
+		const status = await gpuStatus(app);
 		expect(status.startsWith("enabled")).toBe(false);
 		await expect(page.locator("html")).toHaveAttribute("data-gpu", "software");
 		await send(page, "fixture stream");

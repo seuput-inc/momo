@@ -44,6 +44,7 @@ pub(super) struct Entry {
     pub local_status: Option<Value>,
     /// The inbox of this exact local lane, from its open until replacement or disposal.
     pub local_lane: Option<crate::sidecar::LocalLane>,
+    pub process_tag: Option<String>,
     /// The owner window: it spawned the tab, persists it in its layout, and closing it releases the tab.
     pub win_id: i64,
     /// Paired host deviceId the tab runs on; none = this machine.
@@ -170,6 +171,7 @@ impl Entry {
             cwd: None,
             local_status: None,
             local_lane: None,
+            process_tag: None,
             win_id,
             device: None,
             viewers: Vec::new(),

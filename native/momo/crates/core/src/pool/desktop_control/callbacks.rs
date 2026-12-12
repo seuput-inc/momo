@@ -673,6 +673,14 @@ pub(in crate::pool) async fn command(
         ticket.finish(refused).await?;
         return result;
     }
+    if pool::desktop_gui::repository_command(&kind) {
+        return pool::desktop_gui::page(
+            ctx,
+            tab,
+            &json!({"command":request,"timeoutMs":timeout.as_millis(),"win":win}),
+        )
+        .await;
+    }
     if stock
         && (kind.starts_with("agent_control_")
             || matches!(

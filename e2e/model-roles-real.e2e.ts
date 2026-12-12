@@ -54,7 +54,11 @@ async function command<T>(page: Page, tabId: string, body: Record<string, unknow
 async function launchReal(prefs: Record<string, unknown> = {}) {
 	const { profile, project, desktop, agent, env } = await realOmpProfile(prefs);
 	const app = await electron.launch({
-		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
+		args: [
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
+			project,
+			`--user-data-dir=${desktop}`,
+		],
 		env,
 	});
 	const page = await app.firstWindow();

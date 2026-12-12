@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron } from "playwright";
+import * as native from "./fixture/native-driver";
 import { exitApp, fixtureOmp, pressShortcutUntilVisible, setWindowMaximized } from "./harness";
 import { capturer, type Finding, resize } from "./shell-capture";
 
@@ -117,7 +118,11 @@ async function launch(
 	else env.MOMO_OMP = await fixtureOmp(profile);
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
-		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
+		args: [
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
+			project,
+			`--user-data-dir=${desktop}`,
+		],
 		env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
 	});
 	const page = await app.firstWindow();
@@ -478,9 +483,7 @@ for (const [language, theme] of VARIANTS) {
 				[
 					"stats",
 					async () => {
-						await app.evaluate(({ BrowserWindow }) =>
-							BrowserWindow.getAllWindows()[0]?.webContents.send("menu:action", { action: "open-stats" }),
-						);
+						await native.ask(app, "open-stats");
 					},
 				],
 			];
@@ -615,12 +618,8 @@ for (const [language, theme] of VARIANTS) {
 					first,
 				);
 				// Open another project through the native folder dialog (stubbed in main).
-				await app.evaluate(({ dialog }, folder) => {
-					dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
-				}, projects[2]);
-				await app.evaluate(({ BrowserWindow }) =>
-					BrowserWindow.getAllWindows()[0]?.webContents.send("menu:action", { action: "open-project" }),
-				);
+				await native.dialog(app, "openDialog", { canceled: false, filePaths: [projects[2]] });
+				await native.ask(app, "open-project");
 				await page.waitForTimeout(1500);
 				await shoot("project-opened");
 				notes.push(

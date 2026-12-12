@@ -2665,6 +2665,18 @@ async fn persists_and_restores_per_tab_backend_and_resume_handle() {
         "direct:t-codex"
     );
 
+    // A native resume handle now claims its session file. The live tab
+    // prevents a second writer until it releases that ownership.
+    assert_eq!(layout["tabs"][0]["sessionPath"], "direct:t-codex");
+    assert_eq!(
+        main.call("restoreLayout", json!({"win": 2, "layout": layout}))
+            .await,
+        0
+    );
+    assert_eq!(
+        main.call("releaseTab", json!({"tab": "t-codex"})).await,
+        true
+    );
     // Restoring the layout in a fresh window passes both backend and resumeHandle to `spawn`.
     let restored_count = main
         .call("restoreLayout", json!({"win": 2, "layout": layout}))

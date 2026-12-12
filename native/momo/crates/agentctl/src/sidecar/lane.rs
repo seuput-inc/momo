@@ -290,6 +290,7 @@ pub(super) const PAGE_SEQUENCE: u64 = 1 << 63;
 
 pub enum Msg {
     Seq(u64, Command),
+    Desktop(Command),
     WslPrepared {
         seq: u64,
         generation: u64,
@@ -1813,6 +1814,7 @@ impl Lane {
     /// One message; true once the lane is over.
     fn handle(&mut self, message: Msg) -> bool {
         match message {
+            Msg::Desktop(command) => self.command(command),
             Msg::Seq(seq, command) => {
                 if let Some(pending) = &mut self.after_checkpoint {
                     pending.push((seq, command));

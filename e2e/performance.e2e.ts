@@ -37,7 +37,7 @@ test("bounded history rendering and input responsiveness across 5k, 20k and 50k 
 				Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 				const started = performance.now();
 				const app = await electron.launch({
-					args: [path.join(subject.root, "out/main/index.js"), project, `--user-data-dir=${desktop}`],
+					args: [path.join(subject.root, "out/renderer/index.html"), project, `--user-data-dir=${desktop}`],
 					env,
 				});
 				const page = await app.firstWindow();

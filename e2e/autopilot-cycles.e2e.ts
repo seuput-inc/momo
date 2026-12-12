@@ -29,6 +29,7 @@ import {
 	waitForRunTab,
 	waitForStatus,
 } from "./autopilot-harness";
+import * as native from "./fixture/native-driver";
 import { capture, captureTo, exitApp, variants } from "./harness";
 import { openWorkBoard } from "./work-rail";
 
@@ -185,15 +186,7 @@ test("Stop lets the cycle in flight finish, empties and closes the children, end
 	});
 	const { app, page } = await launchAp(profile);
 	try {
-		await app.evaluate(({ Notification }) => {
-			const sent: string[] = [];
-			(globalThis as { notices?: string[] }).notices = sent;
-			const original = Notification.prototype.show;
-			Notification.prototype.show = function (this: Electron.Notification) {
-				sent.push(`${this.title}|${this.body}`);
-				return original.call(this);
-			};
-		});
+		await native.ask(app, "reset");
 		const tabId = await startRun(page, await mainTab(page));
 		// Mid-cycle: two children run.
 		const running = await waitForStatus(
@@ -241,7 +234,7 @@ test("Stop lets the cycle in flight finish, empties and closes the children, end
 			expect.arrayContaining(["create", "pause", "drop"]),
 		);
 		// Exactly one notification for the end (stops and ends only; cycles are not announced by default).
-		const notices = await app.evaluate(() => (globalThis as { notices?: string[] }).notices ?? []);
+		const notices = await native.notices(app).then(items => items.map(n => `${n.title}|${n.body}`));
 		expect(notices.length).toBe(1);
 	} finally {
 		await exitApp(app);

@@ -201,13 +201,6 @@ async function phoneRoundTrip(
 	expect(session.status, session.body).toBe(200);
 	const { ticket } = JSON.parse(session.body) as { ticket: string };
 
-	// Main records what it throws, so a crash fails this test with its stack instead of a native error dialog
-	// (Electron shows one only while no other `uncaughtException` listener exists) holding main until a timeout.
-	await app.evaluate(() => {
-		const uncaught: string[] = [];
-		Reflect.set(globalThis, "mainUncaught", uncaught);
-		process.on("uncaughtException", error => uncaught.push(String(error.stack ?? error)));
-	});
 	const socket = new WebSocket(`ws://127.0.0.1:${port}${prefix}/ws`, ["momo.v1", `ticket.${ticket}`], {
 		headers: { ...headers, cookie },
 	});
@@ -219,9 +212,9 @@ async function phoneRoundTrip(
 		await expect.poll(() => frames[0]?.t).toBe("hello");
 		// Masked and over 32 bytes: the length at which ws unmasks through `bufferutil` when it believes it has it.
 		socket.send(JSON.stringify({ t: "inv", id: 1, ch: IPC_COMMANDS.SESSIONS_LIST, a: [{ scope: "global" }] }));
-		const answer = async () => {
-			const uncaught = await app.evaluate(() => Reflect.get(globalThis, "mainUncaught") as string[]);
-			return uncaught.length > 0 ? uncaught : frames.find(frame => frame.t === "res")?.id;
+		const answer = () => {
+			if (app.process().exitCode !== null) throw new Error("Desktop exited during the WebSocket request");
+			return frames.find(frame => frame.t === "res")?.id;
 		};
 		await expect.poll(answer, { timeout: 15_000 }).toBe(1);
 

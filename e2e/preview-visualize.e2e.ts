@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
+import * as native from "./fixture/native-driver";
 import { exitApp, fixtureOmp, variants } from "./harness";
 
 // The agent's gui_visualize tool (C135) shows a page from the project in the
@@ -74,7 +75,7 @@ for (const [language, theme] of variants([
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],
@@ -102,27 +103,9 @@ for (const [language, theme] of variants([
 			await composer.press("Enter");
 		};
 		/** Run in the visual's page (its main world), found by its omp-visual address. */
-		const inPage = (code: string) =>
-			app.evaluate(async ({ webContents }, source) => {
-				const contents = webContents.getAllWebContents().find(item => item.getURL().startsWith("omp-visual://"));
-				if (!contents) throw new Error("No visual page");
-				return contents.executeJavaScript(source, true);
-			}, code);
+		const inPage = (code: string) => native.visual(app).then(p => p.evaluate(code));
 		/** A real mouse click (trusted, through the page's input pipeline) on `selector`. */
-		const realClick = (selector: string) =>
-			app.evaluate(async ({ webContents }, target) => {
-				const contents = webContents.getAllWebContents().find(item => item.getURL().startsWith("omp-visual://"));
-				if (!contents) throw new Error("No visual page");
-				const box = (await contents.executeJavaScript(
-					`(() => { const r = document.querySelector(${JSON.stringify(target)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
-				)) as { x: number; y: number };
-				const factor = contents.getZoomFactor();
-				const x = Math.round(box.x * factor);
-				const y = Math.round(box.y * factor);
-				contents.sendInputEvent({ type: "mouseMove", x, y });
-				contents.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
-				contents.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
-			}, selector);
+		const realClick = (selector: string) => native.visual(app).then(p => p.click(selector));
 		try {
 			await shell.waitForFunction(() => window.omp?.rpc != null);
 			await expect

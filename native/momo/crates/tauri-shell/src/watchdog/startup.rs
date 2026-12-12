@@ -5,7 +5,7 @@
 //! - `runtime.startupMark {mark}` claims the mark for this launch of main and answers main's clock, `{elapsed}` in
 //!   milliseconds since the shell started Node (main's `performance.now()` counted from about then), or null when this
 //!   launch already wrote it. The shell outlives a core restart, so a reloaded page after one writes nothing again, as
-//!   main's checkpoint kept it. A new Node starts a new launch (`node_started`), as a new main started a new checkpoint.
+//!   main's checkpoint kept it. A new Node starts a new launch (`desktop_started`), as a new main started a new checkpoint.
 //! - `runtime.startupStep {phase, step, report}` moves the hang watchdog's step (`super::mark`, main's `markMainStep`)
 //!   and writes the core's report with main's context (`native_sink::write_runtime_line`), in that order, as main did.
 
@@ -42,8 +42,8 @@ impl Launch {
 
 static LAUNCH: Mutex<Option<Launch>> = Mutex::new(None);
 
-/// The shell started Node: main's clock and its written marks start again.
-pub(crate) fn node_started() {
+/// Begin a fresh clock for this desktop launch.
+pub(crate) fn desktop_started() {
     *LAUNCH.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(Launch::new(Instant::now()));
 }
 

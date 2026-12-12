@@ -27,7 +27,7 @@ describe("lint-surfaces --only", () => {
 		write("scripts/lint-duplicate-rules-allow.json", "[]\n");
 		write("scripts/lint-surface-fills.json", "{}");
 		symlinkSync(MODULES, path.join(repo, "node_modules"), "junction");
-		for (const dir of ["e2e", "src/main", "src/shared", "resources/gui-bridge"])
+		for (const dir of ["e2e", "src/preload", "src/shared", "resources/gui-bridge"])
 			mkdirSync(path.join(repo, dir), { recursive: true });
 		write("src/renderer/Bad.tsx", 'export const a = <p className="text-[12px]">x</p>;\n');
 		write("src/renderer/Good.tsx", 'export const a = <p className="text-sc-body">x</p>;\n');
@@ -96,7 +96,7 @@ describe("lint-surfaces --only", () => {
 	});
 	it("runs the duplicate rules on the whole tree whichever files it names", () => {
 		const rule = "export const SAME = /^same-rule-[a-z]+$/;\n";
-		write("src/main/a.ts", rule);
+		write("src/preload/a.ts", rule);
 		write("src/shared/b.ts", rule);
 		const result = run("--only", "src/renderer/Good.tsx");
 		expect(result.status).toBe(1);

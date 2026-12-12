@@ -1,6 +1,4 @@
-//! Momo's own roots under its home folder: the part of `paths.rs` main reads synchronously while it constructs its
-//! services. The Tauri shell compiles this file too (`node_host.rs`) and hands main the roots as its `momoPaths`
-//! launch fact, so the names have one source.
+//! Momo's own roots under its home folder, including older linked checkouts.
 
 use std::path::{Path, PathBuf};
 

@@ -55,11 +55,6 @@ pub(super) fn ipc_restart(ctx: IpcContext, args: Vec<Value>) -> Handled {
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        if std::env::var("MOMO_TEST_NODE_INSPECT").as_deref() == Ok("1")
-            && super::tabs::restart_overridden(ctx, args).await?
-        {
-            return Ok(None);
-        }
         if !crate::pool::ipc_restart(win, tab, session).await? {
             return Err(Fault::new("unknown_tab", "Unknown tab"));
         }

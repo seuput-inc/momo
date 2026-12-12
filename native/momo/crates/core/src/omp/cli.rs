@@ -100,10 +100,99 @@ pub(super) async fn rename(
     .await
 }
 
+/// Only the two fixed, noninteractive drafting operations may be requested by the page.
+pub(crate) async fn draft(
+    bin: &str,
+    bridge: &std::path::Path,
+    data: &serde_json::Value,
+) -> Result<serde_json::Value, Fault> {
+    use serde_json::{Value, json};
+    let profile = crate::accounts::shared_registry()
+        .user_data()
+        .join("prefs.json");
+    let credit = crate::prefs::get(&profile.to_string_lossy(), "creditSpend")? == Some(json!(true));
+    let mut env = crate::stock::desktop_env();
+    env.insert(
+        "MOMO_CREDIT_SPEND".into(),
+        if credit { "1" } else { "0" }.into(),
+    );
+    env.insert("PI_NOTIFICATIONS".into(), "off".into());
+    let launch = Launch {
+        bin: bin.into(),
+        env,
+        cwd: data["root"]
+            .as_str()
+            .ok_or_else(|| Fault::internal("Missing repository root"))?
+            .into(),
+    };
+    let policy = bridge.join("credit-spend-run.ts");
+    let guard = policy
+        .to_str()
+        .ok_or_else(|| Fault::internal("Invalid bridge path"))?;
+    let (output, code) = if let Some(prompt) = data["prompt"].as_str() {
+        (
+            execute(
+                &launch,
+                ["-p", "--no-session", "--tools=", "--no-lsp", "-e", guard],
+                Scope::detached(),
+                Duration::from_secs(170),
+                Input::Draft(prompt),
+            )
+            .await?,
+            "pr_draft_failed",
+        )
+    } else {
+        (
+            execute(
+                &launch,
+                [
+                    "commit",
+                    "--dry-run",
+                    "--legacy",
+                    "--no-changelog",
+                    "-e",
+                    guard,
+                ],
+                Scope::detached(),
+                Duration::from_secs(180),
+                Input::Report,
+            )
+            .await?,
+            "commit_message_failed",
+        )
+    };
+    if output.code != 0 {
+        return Err(output.failure(code, format_args!("draft")));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    if code == "commit_message_failed" {
+        if let Some(message) = text
+            .rsplit_once("Generated commit message:")
+            .map(|(_, s)| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(json!({"message":message}));
+        }
+    } else {
+        for (i, _) in text.match_indices('{') {
+            if let Some(Ok(row)) = serde_json::Deserializer::from_str(&text[i..])
+                .into_iter::<Value>()
+                .next()
+                && let (Some(title), Some(body)) = (row["title"].as_str(), row["body"].as_str())
+                && !title.trim().is_empty()
+            {
+                return Ok(json!({"title":title.trim(),"body":body.trim()}));
+            }
+        }
+    }
+    Err(Fault::new(code, "No draft in the model response"))
+}
+
 #[derive(Clone, Copy)]
 enum Input<'a> {
     Report,
     PluginList,
+    Draft(&'a str),
     Rename { frame: &'a str, default_model: bool },
 }
 
@@ -136,6 +225,7 @@ async fn execute<const N: usize>(
     };
     let text = match input {
         Input::PluginList => None,
+        Input::Draft(text) => Some(text),
         Input::Report => {
             cmd.env("NO_COLOR", "1").env("FORCE_COLOR", "0");
             None

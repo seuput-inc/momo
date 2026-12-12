@@ -130,7 +130,7 @@ export async function launch(
 		if (value !== undefined && key !== "ELECTRON_RUN_AS_NODE") env[key] = value;
 	const app = await electron.launch({
 		args: [
-			path.resolve("out/main/index.js"),
+			path.resolve("out/renderer/index.html"),
 			...(options.restore ? [] : [profile.project]),
 			`--user-data-dir=${profile.desktop}`,
 			`--force-device-scale-factor=${DEVICE_SCALE}`,

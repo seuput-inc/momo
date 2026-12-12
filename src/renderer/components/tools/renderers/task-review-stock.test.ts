@@ -10,7 +10,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { bunBin } from "../../../../main/test-bun";
+import { bunBin } from "../../../../../scripts/test-bun";
 
 const stockModules = path.join(os.homedir(), ".bun/install/global/node_modules");
 const stockRoot = path.join(stockModules, "@oh-my-pi/pi-coding-agent");

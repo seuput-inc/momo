@@ -5,7 +5,7 @@
 use crate::menu_model::{self, Item};
 use serde_json::{Value, json};
 
-use crate::host::{self, Call};
+use crate::host::Call;
 use crate::ui;
 
 #[cfg(windows)]
@@ -75,7 +75,7 @@ pub fn run_popup(
         return Ok(None);
     }
     let event = move |name: &'static str| {
-        host::event("menu.event", json!({ "menuId": menu_id, "name": name }))
+        crate::native_sink::emit("menu.event", json!({ "menuId": menu_id, "name": name }))
     };
     let chosen = platform::popup(
         owner,

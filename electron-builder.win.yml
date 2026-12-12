@@ -6,7 +6,7 @@ directories:
   buildResources: resources
   output: dist
 
-# Tauri 2 hosts the existing React page; Node still serves the main-process feature graph.
+# The Tauri shell hosts React and starts the bundled momo-core.
 # electron-builder retains the NSIS install/update identity and resources/ layout. afterExtract
 # names the staged executable electron.exe only while the packager renames it Momo.exe.
 electronDist: resources/momo-tauri/win32-x64
@@ -15,24 +15,19 @@ afterExtract: scripts/after-pack.cjs
 electronVersion: 2.12.6
 # No native add-on is rebuilt: the app's dependencies are bundled into out/ and node_modules is not packed.
 npmRebuild: false
-# The shell starts <resources>/node/node.exe on <resources>/app/out/main/index.js: a plain folder, not an archive
-# Node's own loader would have to be taught (Electron's asar patches are not there).
+# electron-builder validates an app entry even with a custom engine. Point it at the actual Tauri document.
+extraMetadata:
+  main: out/renderer/index.html
 asar: false
 files:
-  - out/**/*
+  - out/preload/tauri.js
+  - out/renderer/**/*
   - "!node_modules/**/*"
-  # scripts/build-cache.ts's reuse stamp; the app never reads it.
-  - "!out/.build-stamp.json"
-  # scripts/out-snapshot.ts's marker of the build a Playwright run last used; the app never reads it.
-  - "!out/.used"
 extraResources:
   - from: resources/gui-bridge
     to: gui-bridge
-  # Node LTS, the runtime of the TypeScript main that is left (scripts/node-runtime-pin.json: version and SHA-256
-  # per platform). bun run build:node fills the gitignored directory with node.exe, Node's LICENSE and its build
-  # record; scripts/after-pack.cjs checks them against the pin.
-  - from: resources/node/win32-x64
-    to: node
+  - from: out/stock-helper/setup-draft.js
+    to: gui-bridge/stock-helper/setup-draft.js
   # Momo's own Rust built from native/momo (the `momo` CLI) and its build record. bun run build:native
   # fills the gitignored directory; scripts/after-pack.cjs checks the binaries against the record.
   - from: .cache/momo-bin/win32-x64

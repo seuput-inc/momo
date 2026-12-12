@@ -36,13 +36,13 @@ interface Pack {
 	writes: string[];
 }
 
-const PACKAGING_TESTS = ["src/main/packaging-config.test.ts", "src/renderer/lib/command-registry-coverage.test.ts"];
+const PACKAGING_TESTS = ["scripts/verify-no-node.test.ts", "src/renderer/lib/command-registry-coverage.test.ts"];
 /**
  * The built-in formal-verification skill (resources/momo-builtin/formal) is no pack's, so no bump rewrites it; these
  * keep any pack's bump from undoing it: a rival skill, a link to the pstack skills it replaced, its routing dropped,
  * or stock no longer listing it next to the bumped pack (the stock test needs omp, which the bump job installs).
  */
-const FORMAL_TESTS = ["src/main/formal/pack-guard.test.ts", "src/main/formal/formal-stock.test.ts"];
+const FORMAL_TESTS = ["scripts/tooling/formal/pack-guard.test.ts", "scripts/tooling/formal/formal-stock.test.ts"];
 
 const BuiltinPackManifest = z.object({
 	version: z.literal(1),

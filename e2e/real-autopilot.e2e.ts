@@ -80,7 +80,7 @@ async function seededProfile() {
 async function launch(desktop: string, env: Record<string, string>, project?: string) {
 	const app = await electron.launch({
 		args: [
-			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
 			...(project ? [project] : []),
 			`--user-data-dir=${desktop}`,
 		],

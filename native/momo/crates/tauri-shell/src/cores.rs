@@ -1,8 +1,4 @@
 //! The shell owns the cores and their stdio, page pushes and private clients endpoints.
-//! Hosted launches ask for a core through `handle`. A native launch uses `start_own`
-//! and binds the desktop services itself, once per generation. The two launches keep
-//! separate generation ranges. See docs/rust-node-removal.md B3-67.
-
 use crate::{core_ipc, core_pages, log, wire::WireError};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -16,15 +12,6 @@ use std::time::{Duration, Instant};
 #[allow(dead_code)]
 #[path = "../../core/src/owner.rs"]
 pub(crate) mod owner;
-
-/// Where the cores' `core.ended` (and other non-start) events go after the shell has seen them: the asker's
-/// connection. Set once, before the first core can start.
-static FORWARD: OnceLock<fn(&str, Value)> = OnceLock::new();
-
-/// Sends the cores' events, after the shell's own handling, to `forward` (the asker of the cores). The first call wins.
-pub(crate) fn forward_events(forward: fn(&str, Value)) {
-    let _ = FORWARD.set(forward);
-}
 
 /// Spawns the cores asked for, holds their stdio and reports their end (`core.*` events). Each core's page pushes go
 /// into the windows' outboxes (`core_pages`), in its stdout's order.
@@ -45,9 +32,6 @@ pub(crate) fn owner() -> &'static Arc<owner::Owner> {
                     forget_place(generation);
                     own_ended(generation);
                 }
-                if let Some(forward) = FORWARD.get() {
-                    forward(event, data);
-                }
             }),
             Some(Arc::new(|page: owner::PageEvent| match page {
                 owner::PageEvent::Push(push) => {
@@ -63,16 +47,7 @@ pub(crate) fn owner() -> &'static Arc<owner::Owner> {
     &OWNER
 }
 
-/// Runs one owner request (`core.*`, PROTOCOL.md › 12a); `reply` gets its answer. `core.start` goes through `start`.
-/// False when the owner does not know `method` (`reply` is then dropped unanswered).
-pub(crate) fn handle(method: &str, params: &Value, reply: owner::Reply) -> bool {
-    if method == "core.start" {
-        return start(params, reply);
-    }
-    owner().handle(method, params, reply)
-}
-
-/// Starts a core (`core.start`'s `params`: its `generation`, program, args and `env`) from Rust, with or without Node.
+/// Starts a core (`core.start`'s `params`: its `generation`, program, args and `env`) from the shell.
 /// `core_ipc` hears the generation as starting before the owner spawns it; once `reply` has the owner's answer, a
 /// started core with a `MOMO_CLIENTS` endpoint and `MOMO_CLIENTS_TOKEN` is `core_ipc::started`, anything else
 /// `core_ipc::ended`. False when the owner does not take `core.start` (`reply` is then dropped unanswered).
@@ -102,17 +77,14 @@ pub(crate) fn start(params: &Value, reply: owner::Reply) -> bool {
 pub(crate) fn end_all() {
     STOPPING.store(true, Ordering::Release);
     owner().end_all();
-    if native()
-        && crate::RUNTIME
-            .get()
-            .is_some_and(|r| r.quit.lock().expect("quit").approved())
+    if crate::RUNTIME
+        .get()
+        .is_some_and(|r| r.quit.lock().expect("quit").approved())
     {
         crate::core_shell::install_on_quit();
     }
 }
 
-/// The generations the shell mints itself (`start_own`) count from here: main's count from 1, one per start, so while
-/// `node_host` still exists the two never name the same core.
 const OWN_GENERATIONS: u64 = 1 << 32;
 // Above main's (counted in u32 in any real run), and exact as a JavaScript number, which main and the page read.
 const _: () = assert!(OWN_GENERATIONS > u32::MAX as u64 && OWN_GENERATIONS < 1 << 53);
@@ -435,10 +407,6 @@ pub(crate) fn configure(desktop: Desktop) -> io::Result<()> {
         .map_err(|_| io::Error::other("desktop already configured"))
 }
 
-pub(crate) fn native() -> bool {
-    DESKTOP.get().is_some()
-}
-
 fn stopping() -> bool {
     STOPPING.load(Ordering::Acquire)
         || crate::RUNTIME
@@ -461,7 +429,7 @@ pub(crate) fn call(method: &'static str, params: Value) -> Result<Value, WireErr
 /// A broken clients connection must release its pool before the successor starts.
 /// The owner ignores a stop for an already ended generation.
 pub(crate) fn disconnected(generation: u64) {
-    if native() && generation >= OWN_GENERATIONS && !stopping() {
+    if generation >= OWN_GENERATIONS && !stopping() {
         owner().handle(
             "core.stop",
             &json!({"generation":generation}),
