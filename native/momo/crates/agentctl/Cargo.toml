@@ -36,7 +36,7 @@ momo-agent = { path = "../agent" }
 # The machine's build budget a worker's limits read (`agentctl/resources.rs`).
 momo-checks = { path = "../checks" }
 # Items commit a batch and its per-chat notices together. Use the same SQLite on both supported OSes.
-rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled"] }
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "io-std", "io-util", "sync", "process", "time", "macros", "net", "fs", "signal"] }
 serde = { version = "1", features = ["derive"] }
