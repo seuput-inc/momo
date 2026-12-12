@@ -212,13 +212,7 @@ fn the_settings_rows_and_the_rows_not_written_are_the_typescript_tables() {
         let host = host_pref(key).expect(key);
         assert_eq!(Some(host.get), want["get"].as_str());
         assert_eq!(Some(host.set), want["set"].as_str());
-        assert_eq!(
-            Some(host.field),
-            match key.as_str() {
-                "accountRotation" => Some("mode"),
-                _ => Some("enabled"),
-            }
-        );
+        assert_eq!(host.field, "mode");
     }
     assert!(host_pref("themeName").is_none());
 }

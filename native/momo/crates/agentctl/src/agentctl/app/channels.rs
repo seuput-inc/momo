@@ -167,14 +167,6 @@ pub static CHANNELS: &[(&str, Risk)] = &[
         "account-rotation:set",
         Risk::Tier(Sensitive, &["app.undo", "settings.rotation"]),
     ),
-    (
-        "local-engines:get",
-        Risk::Tier(Read, &["settings.get", "settings.localEngines"]),
-    ),
-    (
-        "local-engines:set",
-        Risk::Tier(Change, &["settings.localEngines"]),
-    ),
     ("credit-spend:get", Risk::Never(SPEND)),
     ("credit-spend:set", Risk::Never(SPEND)),
     ("sidecar:restart", Risk::Never(DENY)),
@@ -380,7 +372,6 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("live:frame", Risk::Never(PUSH)),
     ("btw:frame", Risk::Never(PUSH)),
     ("model-catalog:update", Risk::Never(PUSH)),
-    ("models-config:changed", Risk::Never(PUSH)),
     ("sessions:changed", Risk::Never(PUSH)),
     ("sessions:summaries-changed", Risk::Never(PUSH)),
     ("sessions:remote-opened-changed", Risk::Never(PUSH)),

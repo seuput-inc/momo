@@ -21,13 +21,9 @@
 //! `models.bootSelector {bin, version, port, fallback}` answers with the selector for an unauthenticated
 //! boot. For each `bin@version`, only the first request asks its port for `launch {script, cwd, env}`;
 //! a failed probe tells that port `warn` with the detail and caches `fallback`.
-//!
-//! `models.localEngines.*` keeps a models.yml provider for each local inference engine that answers (`detect.rs`).
 
 mod boot;
 mod claude_route;
-mod detect;
-mod engines;
 mod file;
 pub(crate) mod ipc;
 mod release_dates;
@@ -61,11 +57,9 @@ const EXIT_GRACE: Duration = Duration::from_secs(5);
 pub fn register(registry: &mut Registry) {
     file::register(registry);
     claude_route::register(registry);
-    detect::register(registry);
     ipc::register();
     registry.add("models.releaseDates", release_dates::handle);
     registry.add("models.bootSelector", boot::handle);
-    registry.add("models.probeLocalEngine", engines::handle);
     registry.add("models.setupRun", |call| Box::pin(setup_run(call)));
     registry.add("models.setupStop", |call| {
         Box::pin(async move { setup_stop(&call) })

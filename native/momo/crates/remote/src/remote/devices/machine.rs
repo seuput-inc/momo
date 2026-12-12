@@ -138,10 +138,7 @@ fn checked(method: &str, reply: &Value) -> Option<Value> {
         }),
         "host.ompUpdate.get" | "host.ompUpdate.now" => notices::omp_update(reply),
         "host.modelSetup.status" => STATUS.read(reply),
-        "host.creditSpend.get"
-        | "host.creditSpend.set"
-        | "host.localEngines.get"
-        | "host.localEngines.set" => object! {enabled: Bool}.read(reply),
+        "host.creditSpend.get" | "host.creditSpend.set" => object! {enabled: Bool}.read(reply),
         "host.accountRotation.get" | "host.accountRotation.set" => object! {
             mode: Choice(&["quota", "drain"]), evenSupported: Nullable(&Bool)
         }

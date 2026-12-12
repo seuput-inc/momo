@@ -8009,7 +8009,6 @@ export const ko: Record<string, string> = {
 	"settings.models.compareShow": "펼치기",
 	"settings.models.compareHide": "접기",
 	"settings.models.custom": "직접 추가한 엔드포인트",
-	"settings.models.localEngines": "로컬 추론 엔진 자동 탐지",
 	"modelOverrides.title": "모델 재정의",
 	"modelOverrides.add": "모델 재정의",
 	"modelOverrides.empty": "재정의한 모델이 없어요.",

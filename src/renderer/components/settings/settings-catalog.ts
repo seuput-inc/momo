@@ -603,14 +603,6 @@ const GUI_SEARCH_ROWS: readonly GuiSearchTuple[] = [
 		"settings-models-custom",
 	],
 	[
-		"localEngines",
-		"accounts",
-		"settings.models.localEngines",
-		"FreeToken colibri local inference engine detect loopback ollama 로컬 추론 엔진 자동 탐지 프리토큰 콜리브리",
-		"custom",
-		"setting-models-localEngines",
-	],
-	[
 		"modelOverrides",
 		"accounts",
 		"modelOverrides.title",

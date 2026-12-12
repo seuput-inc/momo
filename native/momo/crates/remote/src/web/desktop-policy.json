@@ -653,16 +653,6 @@
 			"permission": "accounts-admin",
 			"mode": "pass"
 		},
-		"local-engines:get": {
-			"dir": "invoke",
-			"permission": "workspace",
-			"mode": "pass"
-		},
-		"local-engines:set": {
-			"dir": "invoke",
-			"permission": "settings-write",
-			"mode": "pass"
-		},
 		"credit-spend:get": {
 			"dir": "invoke",
 			"permission": "workspace",
@@ -1501,10 +1491,6 @@
 			"mode": "pass"
 		},
 		"model-catalog:update": {
-			"dir": "push",
-			"mode": "pass"
-		},
-		"models-config:changed": {
 			"dir": "push",
 			"mode": "pass"
 		},

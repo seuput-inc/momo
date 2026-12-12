@@ -98,8 +98,6 @@
 		"host-omp-update:get",
 		"host-omp-update:now",
 		"image:to-model",
-		"local-engines:get",
-		"local-engines:set",
 		"log:snapshot",
 		"mail-accounts:command",
 		"mobile-web:blocks-list",

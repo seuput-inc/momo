@@ -97,6 +97,22 @@ fn a_change_is_read_back_at_once_and_reaches_the_file_in_conf_format() {
 }
 
 #[test]
+fn retired_preferences_do_not_interfere_with_loading_current_settings() {
+    let dir = temp();
+    let file = dir.path().join("prefs.json");
+    let saved = json!({
+        "localEngineDetect": false,
+        "localEngines": {"registered": ["old"], "removed": []},
+        "accountRotation": "drain",
+    });
+    std::fs::write(&file, saved.to_string()).unwrap();
+    assert_eq!(
+        get(file.to_str().unwrap(), "accountRotation").unwrap(),
+        Some(json!("drain"))
+    );
+}
+
+#[test]
 fn a_file_edited_on_disk_is_read_again() {
     let dir = temp();
     let file = dir.path().join("prefs.json");

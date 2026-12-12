@@ -487,14 +487,6 @@ const OWNED: &[Owned] = &[
         handler: fs::image_to_model,
     },
     Owned {
-        channel: "local-engines:get",
-        handler: crate::models::ipc::ipc_local_engines_get,
-    },
-    Owned {
-        channel: "local-engines:set",
-        handler: crate::models::ipc::ipc_local_engines_set,
-    },
-    Owned {
         channel: "log:snapshot",
         handler: crate::logs::ipc_snapshot,
     },
