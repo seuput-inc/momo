@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -200,13 +200,15 @@ it("reads an owned worktree's live policy on the lane before disposal", async ()
 		[
 			'import { createServer } from "node:net";',
 			'import { createInterface } from "node:readline";',
-			'import { existsSync, writeFileSync, watchFile, unwatchFile } from "node:fs";',
+			"const reading = Promise.withResolvers();",
+			"const answer = Promise.withResolvers();",
 			'createServer(socket => createInterface({input: socket}).on("line", async line => {',
 			"  const {id, method} = JSON.parse(line);",
-			'  if (method === "worktree_lifecycle_settings" && !existsSync("answer-policy")) {',
-			'    const answer = new Promise(resolve => watchFile("answer-policy", {interval: 20}, current => { if (current.size) resolve(); }));',
-			'    writeFileSync("policy-read", method);',
-			'    await answer; unwatchFile("answer-policy");',
+			'  if (method === "fixture.waitForPolicyRead") await reading.promise;',
+			'  if (method === "fixture.answerPolicy") answer.resolve();',
+			'  if (method === "worktree_lifecycle_settings") {',
+			"    reading.resolve();",
+			"    await answer.promise;",
 			"  }",
 			`  socket.write(JSON.stringify({id, ok: true, result: method === "worktree_lifecycle_settings" ? ${JSON.stringify(settings)} : {}}) + String.fromCharCode(10));`,
 			'})).listen(process.env.MOMO_BRIDGE, () => console.log(JSON.stringify({type: "ready", protocolVersion: 1, supportedProtocolVersions: [1]})));',
@@ -240,11 +242,10 @@ it("reads an owned worktree's live policy on the lane before disposal", async ()
 			pool.bindWorktree("local-policy", { name: "wt", branch: "wt", path: dir, baseCwd: dir, lifecycle: true }),
 		).toBe(true);
 		const cleanup = core().call("tabs.agentClose", { win: 1, tab: "local-policy", requireUnsaved: true });
-		await vi.waitFor(async () => {
-			expect(await readFile(join(dir, "policy-read"), "utf8")).toBe("worktree_lifecycle_settings");
-		});
+		// Hold the live read across the save. A file watcher can miss the reply if its first stat sees it already.
+		await sidecar.bridgeRequest("fixture.waitForPolicyRead");
 		pool.noteSessionFile("local-policy", join(dir, "saved.jsonl"));
-		await writeFile(join(dir, "answer-policy"), "ready");
+		await sidecar.bridgeRequest("fixture.answerPolicy");
 		expect((await cleanup).result).toBe(false);
 		expect(pool.sidecarOf("local-policy")).toBe(sidecar);
 		await vi.waitFor(() => expect(events).toEqual([["local-policy", settings]]));
