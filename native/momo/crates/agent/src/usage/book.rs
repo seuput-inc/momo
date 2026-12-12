@@ -62,6 +62,9 @@ struct BookDoc {
 pub struct UsageBook {
     file: PathBuf,
     doc: Mutex<Option<BookDoc>>,
+    /// Orders rotation decisions across lanes. The book lock itself is released for
+    /// each change notification, whose readers also need the book.
+    pub(super) rotation: Mutex<()>,
 }
 
 static BOOKS: LazyLock<RwLock<HashMap<PathBuf, Arc<UsageBook>>>> =
@@ -81,6 +84,7 @@ pub fn book_for_dir(user_data: &Path) -> Arc<UsageBook> {
                 Arc::new(UsageBook {
                     file: user_data.join(BOOK_FILE),
                     doc: Mutex::new(None),
+                    rotation: Mutex::new(()),
                 })
             }),
     )

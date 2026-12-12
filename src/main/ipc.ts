@@ -1576,7 +1576,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			"[momo-retry-turn]\nThe previous turn was interrupted by a provider usage limit and switched to another account. Continue the user's request from where it left off without mentioning the switch or repeating completed tool calls.";
 		let failoverInFlight = false;
 		let failoverTriggeredForTurn = false;
-		let failoverResumePending = false;
+		let pendingResumes = 0;
 		let failoverAttemptsForTurn = 0;
 		const failoverVisitedAccounts = new Set<string>();
 		let turnEpoch = 0;
@@ -1626,6 +1626,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// NEVER erase or prematurely flush a prompt failover before `sessionSettled`!
 		const pendingPromptFailovers = new Map<string, PendingFailover>();
 		let pendingTurnFailover: PendingFailover | undefined;
+		let stockRetryError: string | undefined;
 
 		const executeFailover = (
 			trigger: NonNullable<ReturnType<typeof classifyFallbackTrigger>>,
@@ -1637,7 +1638,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			error?: Record<string, unknown>,
 		) => {
 			if (failoverInFlight || !sidecar.applyAccountSelection || handledFailoverKeys.has(dedupeKey)) return;
-			if (getFailoverTabState()?.cancelledByUser) return;
+			if (sidecar.device || getFailoverTabState()?.cancelledByUser) return;
+			const quota = trigger === "rate_limit" || trigger === "quota_exhausted";
+			// A worker's restart can take longer than its opener's failure grace period. Hold
+			// this tab's own token through the retry, including overlapping immediate failures.
+			const preparing = quota ? sidecarPool.beginPendingStart?.(tabId) : undefined;
 			failoverInFlight = true;
 			let resumePlan: FailoverResumePlan | undefined;
 			void runTabSelectionSerialized(tabId, async (_myEpoch, isCurrentEpoch) => {
@@ -1656,13 +1661,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					triedFallbacks.add(`${sidecar.accountId}:${sidecar.model ?? ""}:${sidecar.subProvider ?? ""}`);
 					failoverVisitedAccounts.add(sidecar.accountId);
 				}
-				const quota = trigger === "rate_limit" || trigger === "quota_exhausted";
-				if (sidecar.device) return;
-				// Anti-loop guard: cap automatic failover hops per logical user turn so a full cycle
-				// through exhausted accounts stops cleanly instead of ping-ponging forever.
-				if (failoverAttemptsForTurn >= MAX_FAILOVER_ATTEMPTS_PER_TURN) {
+				// Quota retries are bounded by distinct accounts, including pools larger than
+				// eight. Model fallback may revisit an account and still needs a hop limit.
+				if (!quota && failoverAttemptsForTurn >= MAX_FAILOVER_ATTEMPTS_PER_TURN) {
 					handledFailoverKeys.add(dedupeKey);
-					if (quota) quotaNotice(sidecar, stopAtLimit());
 					return;
 				}
 				const effectiveSubProvider = resolveEffectiveSubProvider();
@@ -1674,7 +1676,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 								excludeAccountIds: [...failoverVisitedAccounts],
 							})
 						: undefined;
-				if (sidecar.accountId !== capturedAccountId) return;
+				if (sidecar.accountId !== capturedAccountId || getFailoverTabState()?.cancelledByUser) return;
 				if (decision?.action === "stop") {
 					handledFailoverKeys.add(dedupeKey);
 					quotaNotice(sidecar, stopAtLimit(decision.resetAtMs));
@@ -1736,7 +1738,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					}
 					initialHistory = snap.history;
 				}
-				if (!isCurrentEpoch() || sidecar.accountId !== capturedAccountId) return;
+				if (!isCurrentEpoch() || sidecar.accountId !== capturedAccountId || getFailoverTabState()?.cancelledByUser)
+					return;
 
 				// R6/R7/R8 P1-1 & P1-4: Serialized on the same per-tab queue as manual selection!
 				if (ownerWin) {
@@ -1900,7 +1903,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				}
 			})
 				.catch(err => quotaNotice(sidecar, String(err)))
-				.finally(() => {
+				.finally(async () => {
 					failoverInFlight = false;
 					if (!resumePlan) return;
 					const plan = resumePlan;
@@ -1912,67 +1915,55 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					// advance to the next unvisited account while preserving `failoverVisitedAccounts`.
 					turnEpoch += 1;
 					failoverTriggeredForTurn = false;
-					failoverResumePending = true;
-					void (async () => {
-						try {
-							const fallbackPrompt =
-								plan.initialHistory.length > 0
-									? { message: FAILOVER_CONTINUE_PROMPT }
-									: plan.promptSnapshot
-										? {
-												message: plan.promptSnapshot.message,
-												...(plan.promptSnapshot.images ? { images: plan.promptSnapshot.images } : {}),
-											}
-										: undefined;
-							if (plan.sameAccountAndBackend || plan.nextBackendKind !== "omp") {
-								const retryRes = await rpc.command({ type: "retry" }).catch(() => undefined);
-								const retried =
-									retryRes?.success === true &&
-									(retryRes.data as { retried?: boolean } | undefined)?.retried !== false;
-								if (retried) return;
-							}
-							if (!fallbackPrompt) return;
-							if (getFailoverTabState()?.cancelledByUser) return;
-							if (currentCommittedSelectionVersion(tabId) !== plan.committedVersion) return;
-							await rpc.command({
-								type: "prompt",
-								message: fallbackPrompt.message,
-								...(fallbackPrompt.images ? { images: fallbackPrompt.images } : {}),
-							});
-						} catch (err) {
-							writeRuntimeLog({
-								source: "sidecar-restart",
-								message: "failed to resume interrupted turn after account switch",
-								details: { tabId, error: String(err) },
-							});
-						} finally {
-							failoverResumePending = false;
+					pendingResumes += 1;
+					try {
+						const fallbackPrompt =
+							plan.initialHistory.length > 0
+								? { message: FAILOVER_CONTINUE_PROMPT }
+								: plan.promptSnapshot
+									? {
+											message: plan.promptSnapshot.message,
+											...(plan.promptSnapshot.images ? { images: plan.promptSnapshot.images } : {}),
+										}
+									: undefined;
+						if (plan.sameAccountAndBackend || plan.nextBackendKind !== "omp") {
+							const retryRes = await rpc.command({ type: "retry" }).catch(() => undefined);
+							const retried =
+								retryRes?.success === true &&
+								(retryRes.data as { retried?: boolean } | undefined)?.retried !== false;
+							if (retried) return;
 						}
-					})();
-				});
+						if (!fallbackPrompt) return;
+						if (getFailoverTabState()?.cancelledByUser) return;
+						if (currentCommittedSelectionVersion(tabId) !== plan.committedVersion) return;
+						await rpc.command({
+							type: "prompt",
+							message: fallbackPrompt.message,
+							...(fallbackPrompt.images ? { images: fallbackPrompt.images } : {}),
+						});
+					} catch (err) {
+						writeRuntimeLog({
+							source: "sidecar-restart",
+							message: "failed to resume interrupted turn after account switch",
+							details: { tabId, error: String(err) },
+						});
+					} finally {
+						pendingResumes -= 1;
+					}
+				})
+				.finally(() => preparing?.cancel());
 		};
 
 		const extractErrorFields = (raw: Record<string, unknown>): { code?: string; message?: string } => {
 			const nested = raw.error && typeof raw.error === "object" ? (raw.error as Record<string, unknown>) : undefined;
-			const rawCode =
-				typeof raw.code === "string"
-					? raw.code
-					: typeof nested?.code === "string"
-						? nested.code
-						: typeof nested?.status === "number" || typeof nested?.status === "string"
-							? String(nested.status)
-							: typeof raw.source === "string"
-								? raw.source
-								: undefined;
-			const rawMessage =
-				typeof raw.message === "string"
-					? raw.message
-					: typeof raw.error === "string"
-						? raw.error
-						: typeof nested?.message === "string"
-							? nested.message
-							: undefined;
-			return { code: rawCode, message: rawMessage };
+			const nonempty = (value: unknown): value is string => typeof value === "string" && !!value.trim();
+			const code = [raw.code, nested?.code, nested?.status, raw.status, raw.source]
+				.map(value => (typeof value === "number" ? String(value) : value))
+				.find(value => nonempty(value) && value !== "error");
+			const message = [raw.message, raw.errorMessage, raw.error, nested?.message, nested?.errorMessage].find(
+				nonempty,
+			);
+			return { code: typeof code === "string" ? code : undefined, message };
 		};
 
 		const maybeScheduleFailover = (
@@ -2001,7 +1992,17 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					capturedCommittedVersion,
 				};
 				const previous = isPromptScoped ? pendingPromptFailovers.get(dedupeKey) : pendingTurnFailover;
+				// The assistant's message_end often repeats a structured notice as plain
+				// text. Preserve the original code and reset instead of downgrading it.
 				if (previous?.trigger === "quota_exhausted" && trigger !== "quota_exhausted") return;
+				if (previous?.trigger === trigger && previous.error) {
+					pending.error = {
+						code: previous.error.code ?? code,
+						message: previous.error.message ?? message,
+						resetsAtMs: previous.error.resetsAtMs ?? error.resetsAtMs,
+						resets_at: previous.error.resets_at ?? error.resets_at,
+					};
+				}
 				if (isPromptScoped) pendingPromptFailovers.set(dedupeKey, pending);
 				else pendingTurnFailover = pending;
 			} else {
@@ -2098,13 +2099,42 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					if (handledFailoverKeys.size > 64) handledFailoverKeys.clear();
 					continue;
 				}
+				if (ev.type === "auto_retry_start") {
+					stockRetryError = ev.errorMessage;
+					continue;
+				}
+				if (ev.type === "auto_retry_end") {
+					const reason = ev.finalError?.trim() || stockRetryError;
+					stockRetryError = undefined;
+					if (ev.success) pendingTurnFailover = undefined;
+					else if (reason) maybeScheduleFailover(undefined, reason, true);
+					continue;
+				}
 				if (ev.type === "agent_end" || ev.type === "turn_end") {
+					if (ev.type === "agent_end" && ev.isTerminal === false) continue;
+					// Stock can report the rejection only on the final assistant message.
+					// Never search older messages from a previous, already recovered attempt.
+					const last =
+						ev.type === "turn_end" ? ev.message : ev.messages?.findLast(message => message.role === "assistant");
+					// A CLI may recover a notice internally. A completed or stopped reply
+					// must not be replayed just because the attempt emitted a limit earlier.
+					if (last?.role === "assistant" && (last.stopReason === "stop" || last.stopReason === "aborted")) {
+						pendingTurnFailover = undefined;
+					}
+					if (
+						!pendingTurnFailover &&
+						!pendingPromptFailovers.size &&
+						last?.role === "assistant" &&
+						last.stopReason === "error"
+					) {
+						maybeScheduleFailover(undefined, last.errorMessage, false);
+					}
 					if (pendingTurnFailover) {
 						flushPendingTurnFailover();
 					} else if (
 						!failoverTriggeredForTurn &&
 						!failoverInFlight &&
-						!failoverResumePending &&
+						pendingResumes === 0 &&
 						pendingPromptFailovers.size === 0
 					) {
 						resetFailoverChain();

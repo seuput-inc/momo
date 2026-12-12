@@ -240,6 +240,48 @@ impl DirectSseParser {
         };
 
         let mut events = Vec::new();
+        // A rejection may be the only frame, with neither a start nor a terminal event.
+        // Finish it here so a trailing [DONE] or EOF cannot turn it into a successful reply.
+        let ty = non_empty_str(obj, "type").or(frame.event.as_deref());
+        let error = value
+            .pointer("/response/error")
+            .or_else(|| obj.get("error"))
+            .filter(|e| !e.is_null());
+        if matches!(ty, Some("response.failed" | "error")) || error.is_some() {
+            let (code, message) = super::error_fields(error);
+            let code = code.or_else(|| non_empty_str(obj, "code"));
+            let (fallback, why) = match self.provider {
+                DirectApiProvider::Anthropic => ("anthropic_error", "Anthropic SSE error"),
+                DirectApiProvider::OpenAi => ("openai_error", "OpenAI SSE error"),
+                _ => ("api_error", "OpenAI-compatible API error"),
+            };
+            let message = message
+                .or_else(|| non_empty_str(obj, "message"))
+                .or(code)
+                .unwrap_or(why);
+            let code = code.unwrap_or(fallback);
+            events.push(AgentEvent::Error {
+                code: code.to_owned(),
+                message: message.to_owned(),
+                retryable: matches!(
+                    code,
+                    "rate_limit_exceeded"
+                        | "server_error"
+                        | "overloaded_error"
+                        | "rate_limit_error"
+                ),
+            });
+            if !self.turn_finished {
+                self.turn_finished = true;
+                self.flush_held_usage(&mut events);
+                events.push(AgentEvent::TurnFinished {
+                    turn_id: self.turn_id.clone(),
+                    reason: TurnFinishReason::Error,
+                    resume_handle: None,
+                });
+            }
+            return Ok(events);
+        }
         match self.provider {
             DirectApiProvider::Anthropic => {
                 self.handle_anthropic(frame.event.as_deref(), obj, &mut events);
@@ -484,36 +526,17 @@ impl DirectSseParser {
                     }
                 }
             }
-            Some("message_stop") => {
-                if !self.turn_finished {
-                    self.turn_finished = true;
-                    let fallback = if self.saw_tool_call {
-                        TurnFinishReason::ToolUse
-                    } else {
-                        TurnFinishReason::Completed
-                    };
-                    events.push(AgentEvent::TurnFinished {
-                        turn_id: self.turn_id.clone(),
-                        reason: self.stop_reason.unwrap_or(fallback),
-                        resume_handle: self.resume_handle().map(Box::new),
-                    });
-                }
-            }
-            Some("error") => {
-                let err_obj = obj.get("error").and_then(Value::as_object);
-                let code = err_obj
-                    .and_then(|err| non_empty_str(err, "type"))
-                    .unwrap_or("anthropic_error")
-                    .to_owned();
-                let message = err_obj
-                    .and_then(|err| non_empty_str(err, "message"))
-                    .unwrap_or("Anthropic SSE error")
-                    .to_owned();
-                let retryable = matches!(code.as_str(), "overloaded_error" | "rate_limit_error");
-                events.push(AgentEvent::Error {
-                    code,
-                    message,
-                    retryable,
+            Some("message_stop") if !self.turn_finished => {
+                self.turn_finished = true;
+                let fallback = if self.saw_tool_call {
+                    TurnFinishReason::ToolUse
+                } else {
+                    TurnFinishReason::Completed
+                };
+                events.push(AgentEvent::TurnFinished {
+                    turn_id: self.turn_id.clone(),
+                    reason: self.stop_reason.unwrap_or(fallback),
+                    resume_handle: self.resume_handle().map(Box::new),
                 });
             }
             _ => {}
@@ -656,59 +679,11 @@ impl DirectSseParser {
                     });
                 }
             }
-            Some("response.failed" | "error") => {
-                let err_obj = obj
-                    .get("response")
-                    .and_then(Value::as_object)
-                    .and_then(|resp| resp.get("error"))
-                    .or_else(|| obj.get("error"))
-                    .and_then(Value::as_object);
-                let code = err_obj
-                    .and_then(|err| non_empty_str(err, "code"))
-                    .or_else(|| non_empty_str(obj, "code"))
-                    .unwrap_or("openai_error")
-                    .to_owned();
-                let message = err_obj
-                    .and_then(|err| non_empty_str(err, "message"))
-                    .or_else(|| non_empty_str(obj, "message"))
-                    .unwrap_or("OpenAI SSE error")
-                    .to_owned();
-                let retryable = matches!(code.as_str(), "rate_limit_exceeded" | "server_error");
-                events.push(AgentEvent::Error {
-                    code,
-                    message,
-                    retryable,
-                });
-                if ev_type == Some("response.failed") && !self.turn_finished {
-                    self.turn_finished = true;
-                    events.push(AgentEvent::TurnFinished {
-                        turn_id: self.turn_id.clone(),
-                        reason: TurnFinishReason::Error,
-                        resume_handle: self.resume_handle().map(Box::new),
-                    });
-                }
-            }
             _ => {}
         }
     }
 
     fn handle_chat_completions(&mut self, obj: &Map<String, Value>, events: &mut Vec<AgentEvent>) {
-        if let Some(err_obj) = obj.get("error").and_then(Value::as_object) {
-            let code = non_empty_str(err_obj, "code")
-                .or_else(|| non_empty_str(err_obj, "type"))
-                .unwrap_or("api_error")
-                .to_owned();
-            let message = non_empty_str(err_obj, "message")
-                .unwrap_or("OpenAI-compatible API error")
-                .to_owned();
-            events.push(AgentEvent::Error {
-                code,
-                message,
-                retryable: false,
-            });
-            return;
-        }
-
         if !self.turn_started {
             self.turn_started = true;
             self.turn_id = non_empty_str(obj, "id").map(str::to_owned);
@@ -854,6 +829,32 @@ fn parse_openai_usage(usage: &Map<String, Value>) -> TokenUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_credit_rejection_alone_ends_the_request_as_failed_even_with_a_done_sentinel() {
+        for provider in [
+            DirectApiProvider::OpenAi,
+            DirectApiProvider::Anthropic,
+            DirectApiProvider::OpenRouter,
+            DirectApiProvider::Google,
+            DirectApiProvider::OpenAiCompatible,
+        ] {
+            let mut parser = DirectSseParser::new(provider);
+            let events = parser
+                .feed_str(concat!(
+                    r#"data: {"error":{"type":"insufficient_quota","message":""}}"#,
+                    "\n\ndata: [DONE]\n\n",
+                ))
+                .unwrap();
+            assert!(
+                matches!(events.as_slice(), [
+                AgentEvent::Error { code, message, .. },
+                AgentEvent::TurnFinished { reason: TurnFinishReason::Error, .. }
+            ] if code == "insufficient_quota" && message == code),
+                "{provider:?}: {events:?}"
+            );
+        }
+    }
 
     fn usages_of(provider: DirectApiProvider, stream: &str) -> Vec<TokenUsage> {
         let mut parser = DirectSseParser::new(provider);

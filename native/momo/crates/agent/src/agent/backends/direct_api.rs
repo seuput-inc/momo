@@ -1117,6 +1117,11 @@ impl RoundCollector {
 
     pub fn into_outcome(mut self) -> RoundOutcome {
         let mut tool_calls = Vec::new();
+        // A failed stream may have announced a tool before the provider rejected the
+        // request. Never execute partial arguments or mask the failure with another round.
+        if self.finish_reason == TurnFinishReason::Error {
+            self.tool_order.clear();
+        }
         for call_id in self.tool_order {
             let Some(pending) = self.pending_tools.remove(&call_id) else {
                 continue;
@@ -2980,12 +2985,10 @@ pub fn direct_turn_error_code(error: &AgentError) -> &'static str {
     } = error
     {
         let lower = message.to_ascii_lowercase();
-        if lower.contains("insufficient_quota")
-            || lower.contains("quota_exceeded")
-            || lower.contains("quota exceeded")
+        if *status == Some(402)
+            || crate::usage::rotation::account_exhausted("", message)
             || lower.contains("usage_limit")
             || lower.contains("usage limit")
-            || lower.contains("account_quota_exhausted")
             || lower.contains("resource_exhausted")
         {
             return "account_quota_exhausted";
@@ -3588,6 +3591,29 @@ pub mod tests {
                 .unwrap_or(true),
             "no journal of a throwaway session"
         );
+    }
+
+    #[tokio::test]
+    async fn a_rejected_round_never_dispatches_a_partially_streamed_tool() {
+        let stream = concat!(
+            r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"id","name":"echo","input":{}}}"#,
+            "\n\n",
+            r#"data: {"type":"error","error":{"type":"insufficient_quota","message":"Add credits to continue."}}"#,
+            "\n\n",
+        );
+        let mut parser = DirectSseParser::new(DirectApiProvider::Anthropic);
+        let (tx, mut rx) = mpsc::channel(8);
+        let outcome = drive_sse_round([stream.as_bytes().to_vec()], &mut parser, 0, &tx)
+            .await
+            .unwrap();
+        assert_eq!(outcome.finish_reason, TurnFinishReason::Error);
+        assert!(outcome.tool_calls.is_empty());
+        drop(tx);
+        let mut started = false;
+        while let Some(event) = rx.recv().await {
+            started |= matches!(event, AgentEvent::ToolCallStarted { .. });
+        }
+        assert!(started);
     }
 
     #[tokio::test]

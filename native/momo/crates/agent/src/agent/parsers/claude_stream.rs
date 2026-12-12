@@ -486,12 +486,9 @@ impl ClaudeStreamParser {
             }
             Some("error") => {
                 let err_obj = event.get("error").and_then(Value::as_object);
-                let raw_code = err_obj
-                    .and_then(|err| non_empty_str(err, "type"))
-                    .unwrap_or("stream_error");
-                let raw_message = err_obj
-                    .and_then(|err| non_empty_str(err, "message"))
-                    .unwrap_or("Claude stream error");
+                let (code, message) = super::error_fields(event.get("error"));
+                let raw_code = code.unwrap_or("stream_error");
+                let raw_message = message.or(code).unwrap_or("Claude stream error");
                 let resets = err_obj
                     .and_then(Self::extract_reset_ms)
                     .or_else(|| Self::extract_reset_ms(obj))
@@ -762,12 +759,20 @@ impl ClaudeStreamParser {
             .unwrap_or(false);
         let subtype = non_empty_str(obj, "subtype");
         if is_error {
+            let (error_code, message) = super::error_fields(obj.get("error"));
+            let errors = obj.get("errors").and_then(extract_text_content);
             let raw_message = non_empty_str(obj, "result")
-                .or_else(|| non_empty_str(obj, "error"))
+                .filter(|s| !s.trim().is_empty())
+                .or(message)
+                .or(errors.as_deref())
+                .or(error_code)
                 .unwrap_or("Claude turn failed");
             let resets = Self::extract_reset_ms(obj).or(self.last_rate_limit_resets_at_ms);
-            let (code, message) =
-                Self::normalize_limit_error(subtype.unwrap_or("result_error"), raw_message, resets);
+            let (code, message) = Self::normalize_limit_error(
+                error_code.or(subtype).unwrap_or("result_error"),
+                raw_message,
+                resets,
+            );
             events.push(AgentEvent::Error {
                 code,
                 message,
@@ -904,7 +909,7 @@ impl ClaudeStreamParser {
             || lower_msg.contains("api error: 429")
             || lower_msg.contains("http 429")
             || lower_msg.contains("status 429");
-        if is_quota_msg {
+        if is_quota_msg || crate::usage::rotation::account_exhausted(raw_code, raw_message) {
             (
                 "account_quota_exhausted".to_owned(),
                 Self::with_reset_tag(raw_message.to_owned(), resets_at_ms),
@@ -1509,6 +1514,17 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, AgentEvent::TurnFinished { .. }))
         );
+    }
+
+    #[test]
+    fn failed_result_reports_structured_errors_and_errors_arrays() {
+        for line in [
+            r#"{"type":"result","is_error":true,"result":"","errors":["Add credits to continue."]}"#,
+            r#"{"type":"result","is_error":true,"error":{"code":"insufficient_quota","message":"Add credits to continue."}}"#,
+        ] {
+            let events = ClaudeStreamParser::new().parse_line(line).unwrap();
+            assert!(events.iter().any(|e| matches!(e, AgentEvent::Error { message, .. } if message == "Add credits to continue.")));
+        }
     }
 
     #[test]

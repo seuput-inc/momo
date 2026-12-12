@@ -35,7 +35,7 @@ use super::detect::{
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{CliTranscriptJournal, JournalStore, TurnCheckpointOutcome};
 use crate::agent::parsers::codex_stream::{
-    CodexServerRequest, CodexStreamParser, codex_request_key,
+    CodexServerRequest, CodexStreamParser, codex_error_fields, codex_request_key,
 };
 use crate::agent::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalMode, BackendId,
@@ -1135,18 +1135,18 @@ fn extract_turn_id_from_line(raw_line: &str) -> Option<String> {
 
 pub(super) fn parse_jsonrpc_error(err: &Value) -> (String, String, bool) {
     if let Some(obj) = err.as_object() {
-        let code = match obj.get("code") {
-            Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_owned(),
-            Some(Value::Number(n)) => format!("rpc_error_{n}"),
+        let data = obj.get("data").filter(|data| data.is_object());
+        let (code, message) =
+            codex_error_fields(data.and_then(|data| data.get("error")).or(data), Some(obj));
+        let message = message.unwrap_or_else(|| {
+            code.unwrap_or("Codex app-server RPC request failed")
+                .to_owned()
+        });
+        let code = match (code, obj.get("code")) {
+            (Some(code), _) => code.to_owned(),
+            (_, Some(Value::Number(n))) => format!("rpc_error_{n}"),
             _ => "codex_rpc_error".to_owned(),
         };
-        let message = obj
-            .get("message")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Codex app-server RPC request failed")
-            .to_owned();
         let retryable = obj
             .get("retryable")
             .and_then(Value::as_bool)
@@ -1446,6 +1446,14 @@ impl AppServerTurnTracker {
     }
 }
 
+enum CodexStreamEnd {
+    Missing,
+    Sent,
+    /// A failed one-shot can put its only provider reason on stderr.
+    /// Deliver its terminal event after the bounded stderr drain.
+    ExecFailed(Box<AgentEvent>),
+}
+
 async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
     mut reader: R,
     parser: &mut CodexStreamParser,
@@ -1453,10 +1461,11 @@ async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
     mut on_raw_line: impl FnMut(&str) -> Vec<(Option<u64>, AgentEvent)>,
     mut turn_gen_for: impl FnMut(&str, &AgentEvent) -> Option<u64>,
     runtime: &CodexSessionRuntime,
-) -> Result<(Option<ResumeHandle>, bool), AgentError> {
+) -> Result<CodexStreamEnd, AgentError> {
     let mut line = String::new();
-    let mut saw_turn_finished = false;
+    let mut end = CodexStreamEnd::Missing;
     let mut synced_resume_id: Option<String> = None;
+    let exec = runtime.current_transport_mode() == CodexTransportMode::ExecJson;
     loop {
         line.clear();
         let read = reader.read_line(&mut line).await?;
@@ -1475,13 +1484,13 @@ async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
                     .map(Box::new);
             }
             if matches!(event, AgentEvent::TurnFinished { .. }) {
-                saw_turn_finished = true;
+                end = CodexStreamEnd::Sent;
             }
             if let Err(error) = runtime.observe_event(&event, event_gen) {
                 let _ = tx.send((event_gen, AgentEvent::failed(&error))).await;
             }
             if tx.send((event_gen, event)).await.is_err() {
-                return Ok((parser.resume_handle(), saw_turn_finished));
+                return Ok(end);
             }
         }
         match parser.parse_line(&line) {
@@ -1495,15 +1504,19 @@ async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
                     }
                 }
                 for event in events {
-                    if matches!(event, AgentEvent::TurnFinished { .. }) {
-                        saw_turn_finished = true;
+                    if let AgentEvent::TurnFinished { reason, .. } = &event {
+                        if exec && *reason == TurnFinishReason::Error {
+                            end = CodexStreamEnd::ExecFailed(Box::new(event));
+                            continue;
+                        }
+                        end = CodexStreamEnd::Sent;
                     }
                     let event_gen = turn_gen_for(&line, &event);
                     if let Err(error) = runtime.observe_event(&event, event_gen) {
                         let _ = tx.send((event_gen, AgentEvent::failed(&error))).await;
                     }
                     if tx.send((event_gen, event)).await.is_err() {
-                        return Ok((parser.resume_handle(), saw_turn_finished));
+                        return Ok(end);
                     }
                 }
             }
@@ -1514,7 +1527,7 @@ async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
             }
         }
     }
-    Ok((parser.resume_handle(), saw_turn_finished))
+    Ok(end)
 }
 
 /// An approval request `codex app-server` holds until the person answers it.
@@ -2571,10 +2584,18 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
                     {
                         let _ = tx_bg.send((exit_gen, AgentEvent::failed(&error))).await;
                     }
-                    if let Some(event) = exit_event {
-                        let _ = tx_bg.send((exit_gen, event)).await;
+                    if aborted_turns.is_empty()
+                        && let Some(event) = exit_event.as_ref()
+                    {
+                        let _ = tx_bg.send((exit_gen, event.clone())).await;
                     }
                     for (aborted_gen, aborted_turn_id) in aborted_turns {
+                        let error = exit_event.clone().unwrap_or_else(|| AgentEvent::Error {
+                            code: "codex_server_ended".to_owned(),
+                            message: "Codex app-server ended before the turn finished.".to_owned(),
+                            retryable: false,
+                        });
+                        let _ = tx_bg.send((aborted_gen, error)).await;
                         let ev = AgentEvent::TurnFinished {
                             turn_id: aborted_turn_id,
                             reason: TurnFinishReason::Error,
@@ -3001,7 +3022,7 @@ impl AgentAdapter for CodexCliAdapter {
                     let reader = BufReader::new(stdout);
                     let tx = runtime_bg.event_tx.clone();
                     let mut stream_interrupted = false;
-                    let mut saw_turn_finished = false;
+                    let mut end = CodexStreamEnd::Missing;
 
                     tokio::select! {
                         result = pump_codex_stream_inner(
@@ -3013,20 +3034,7 @@ impl AgentAdapter for CodexCliAdapter {
                             &runtime_bg,
                         ) => {
                             match result {
-                                Ok((Some(handle), finished)) => {
-                                    if let Err(error) = runtime_bg.set_resume_handle(handle) {
-                                        let _ = tx
-                                            .send((
-                                                my_gen,
-                                                AgentEvent::failed(&error),
-                                            ))
-                                            .await;
-                                    }
-                                    saw_turn_finished = finished;
-                                }
-                                Ok((None, finished)) => {
-                                    saw_turn_finished = finished;
-                                }
+                                Ok(outcome) => end = outcome,
                                 Err(error) => {
                                     let _ = tx
                                         .send((
@@ -3060,36 +3068,47 @@ impl AgentAdapter for CodexCliAdapter {
                     {
                         let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
                     }
-                    if interrupted {
-                        let ev = AgentEvent::TurnFinished {
-                            turn_id: input.turn_id,
-                            reason: TurnFinishReason::Interrupted,
-                            resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+                    if !interrupted {
+                        let error =
+                            if let Some(status) = exit_status.filter(|status| !status.success()) {
+                                Some(runtime_bg.exit_error("codex CLI", status, &stderr_tail))
+                            } else if matches!(end, CodexStreamEnd::Missing)
+                                || (matches!(end, CodexStreamEnd::ExecFailed(_))
+                                    && !stderr_tail.trim().is_empty())
+                            {
+                                Some(AgentEvent::Error {
+                                    code: "codex_stream_ended".to_owned(),
+                                    message: if stderr_tail.trim().is_empty() {
+                                        "Codex CLI ended before the turn finished.".to_owned()
+                                    } else {
+                                        stderr_tail
+                                    },
+                                    retryable: false,
+                                })
+                            } else {
+                                None
+                            };
+                        if let Some(error) = error {
+                            let _ = tx.send((my_gen, error)).await;
+                        }
+                    }
+                    if !matches!(end, CodexStreamEnd::Sent) {
+                        let ev = match end {
+                            CodexStreamEnd::ExecFailed(event) if !interrupted => *event,
+                            _ => AgentEvent::TurnFinished {
+                                turn_id: input.turn_id,
+                                reason: if interrupted {
+                                    TurnFinishReason::Interrupted
+                                } else {
+                                    TurnFinishReason::Error
+                                },
+                                resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+                            },
                         };
                         if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
                             let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
                         }
                         let _ = tx.send((my_gen, ev)).await;
-                    } else if let Some(status) = exit_status
-                        && !status.success()
-                    {
-                        let _ = tx
-                            .send((
-                                my_gen,
-                                runtime_bg.exit_error("codex CLI", status, &stderr_tail),
-                            ))
-                            .await;
-                        if !saw_turn_finished {
-                            let ev = AgentEvent::TurnFinished {
-                                turn_id: input.turn_id,
-                                reason: TurnFinishReason::Error,
-                                resume_handle: runtime_bg.current_resume_handle().map(Box::new),
-                            };
-                            if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
-                                let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
-                            }
-                            let _ = tx.send((my_gen, ev)).await;
-                        }
                     }
                     runtime_bg.active_cancel.finish(turn_gen);
                 });
@@ -5368,6 +5387,21 @@ after restart"
         assert!(matches!(stamped[5].1, AgentEvent::TurnFinished { .. }));
     }
 
+    #[test]
+    fn codex_turn_start_rpc_keeps_provider_error_in_data() {
+        let mut tracker = AppServerTurnTracker::default();
+        tracker.enqueue(10, Some(3), None);
+        let events = tracker.observe_raw_line(
+            r#"{"id":10,"error":{"code":-32603,"message":"Request failed","data":{"error":{"code":"insufficient_quota","message":"Your workspace is out of credits. Add credits to continue."}}}}"#,
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [(Some(3), AgentEvent::Error {code, message, ..}),
+             (Some(3), AgentEvent::TurnFinished {reason: TurnFinishReason::Error, ..})]
+            if code == "insufficient_quota" && message == "Your workspace is out of credits. Add credits to continue."
+        ));
+    }
+
     #[tokio::test]
     async fn app_server_surfaces_turn_start_rpc_error_and_terminates_streaming() {
         let (tx, mut rx) = mpsc::channel(32);
@@ -5386,7 +5420,7 @@ after restart"
         );
 
         let mut parser = CodexStreamParser::new();
-        let (_, saw_turn_finished) = pump_codex_stream_inner(
+        let end = pump_codex_stream_inner(
             BufReader::new(Cursor::new(wire)),
             &mut parser,
             &tx,
@@ -5396,7 +5430,7 @@ after restart"
         )
         .await
         .unwrap();
-        assert!(saw_turn_finished);
+        assert!(matches!(end, CodexStreamEnd::Sent));
         assert_eq!(runtime.exit_app_server_turn_gen(), None);
         drop(tx);
         drop(runtime);
@@ -5462,7 +5496,7 @@ after restart"
         );
 
         let mut parser = CodexStreamParser::new();
-        let (_, saw_turn_finished) = pump_codex_stream_inner(
+        let end = pump_codex_stream_inner(
             BufReader::new(Cursor::new(wire)),
             &mut parser,
             &tx,
@@ -5472,7 +5506,7 @@ after restart"
         )
         .await
         .unwrap();
-        assert!(saw_turn_finished);
+        assert!(matches!(end, CodexStreamEnd::Sent));
         assert_eq!(
             runtime.exit_app_server_turn_gen(),
             None,
@@ -5555,7 +5589,7 @@ after restart"
         );
 
         let mut parser = CodexStreamParser::new();
-        let (_, saw_turn_finished) = pump_codex_stream_inner(
+        let end = pump_codex_stream_inner(
             BufReader::new(Cursor::new(wire)),
             &mut parser,
             &tx,
@@ -5565,7 +5599,7 @@ after restart"
         )
         .await
         .unwrap();
-        assert!(saw_turn_finished);
+        assert!(matches!(end, CodexStreamEnd::Sent));
         {
             let guard = runtime.app_server_turns.relock();
             assert!(!guard.pending_rpcs.contains_key(&65));
@@ -6633,6 +6667,59 @@ url = "http://127.0.0.1:9/mcp"
         assert!(asked >= 1, "Codex asked nothing: {seen:?}");
         assert!(created, "approved mkdir did not run: {seen:?}");
         adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_exec_reports_stderr_credits_before_an_empty_failed_turn_ends() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("codex");
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codex-cli 0.172.0"; exit 0; fi
+cat >/dev/null
+echo '{"type":"turn.started","turn_id":"turn-1"}'
+echo '{"type":"turn.failed"}'
+echo "Your workspace is out of credits. Add credits to continue." >&2
+exit "$TEST_CODEX_EXIT"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let adapter = CodexCliAdapter::with_binary(bin);
+        for status in ["0", "1"] {
+            let mut spec = SessionSpec::new("tab-exec-credits", dir.path());
+            spec.approval_mode = ApprovalMode::ReadOnly;
+            spec.env.insert("TEST_CODEX_EXIT".into(), status.into());
+            let mut session = adapter.start(spec).await.unwrap();
+            let mut events = session.take_events().unwrap();
+            adapter
+                .send_turn(&session, TurnInput::text("work"))
+                .await
+                .unwrap();
+            let first = next_event(&mut events, |event| match event {
+                AgentEvent::Error { message, .. } => {
+                    message.contains("Your workspace is out of credits.")
+                }
+                AgentEvent::TurnFinished { .. } => true,
+                _ => false,
+            })
+            .await;
+            assert!(
+                matches!(first, AgentEvent::Error { .. }),
+                "worker missed stderr before the turn ended: {first:?}"
+            );
+            let end = next_event(&mut events, |event| {
+                matches!(event, AgentEvent::TurnFinished { .. })
+            })
+            .await;
+            assert!(
+                matches!(end, AgentEvent::TurnFinished {reason: TurnFinishReason::Error, turn_id: Some(id), ..} if id == "turn-1")
+            );
+            adapter.stop(&mut session).await.unwrap();
+        }
     }
 
     #[cfg(unix)]

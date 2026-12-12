@@ -12,7 +12,22 @@ import { ipcBackendsEqual } from "../shared/account-channels";
 import { classifyFallbackTrigger } from "./accounts-bridge";
 import * as selection from "./tab-account-selection";
 
-function loadFallbackHandler(inputs: Record<string, unknown>): void {
+function loadFallbackHandler(options: Record<string, unknown>): void {
+	const attach = { attachSidecar() {}, runRootOf: () => undefined };
+	const inputs = {
+		core: () => ({}),
+		mainT: (_key: string, _lang: unknown, args: { label: string }) => args.label,
+		autopilot: attach,
+		desktopSlot: attach,
+		ipcBackendsEqual,
+		classifyFallbackTrigger,
+		writeRuntimeLog: () => {},
+		runTabSelectionSerialized: selection.runTabSelectionSerialized,
+		currentCommittedSelectionVersion: selection.currentCommittedSelectionVersion,
+		bumpCommittedSelectionVersion: selection.bumpCommittedSelectionVersion,
+		readHistoryForSwitch: selection.readHistoryForSwitch,
+		...options,
+	};
 	const source = readFileSync(join(__dirname, "ipc.ts"), "utf8");
 	const start = source.indexOf("sidecarPool.onAcquire =");
 	const end = source.indexOf("// Sessions of this computer that share");
@@ -67,7 +82,6 @@ describe("auto-fallback history read", () => {
 			tabInventory: () => [],
 			onAcquire: null,
 		};
-		const attach = { attachSidecar() {} };
 		const quotaNotice = vi.fn();
 		const target = {
 			accountId: "acc_b",
@@ -79,13 +93,9 @@ describe("auto-fallback history read", () => {
 		};
 		const resolveAccountSelection = vi.fn(() => target);
 		loadFallbackHandler({
-			core: () => ({}),
-			mainT: (_key: string, _lang: unknown, args: { label: string }) => args.label,
 			quotaNotice,
 			stopAtLimit: () => "next reset",
 			sidecarPool,
-			autopilot: attach,
-			desktopSlot: attach,
 			deps: {
 				accountsBridge: {
 					quotaDecision: async () => ({
@@ -105,26 +115,15 @@ describe("auto-fallback history read", () => {
 					}),
 				},
 			},
-			ipcBackendsEqual,
-			classifyFallbackTrigger,
-			writeRuntimeLog: () => {},
-			runTabSelectionSerialized: selection.runTabSelectionSerialized,
-			currentCommittedSelectionVersion: selection.currentCommittedSelectionVersion,
-			bumpCommittedSelectionVersion: selection.bumpCommittedSelectionVersion,
-			readHistoryForSwitch: selection.readHistoryForSwitch,
 		});
 		sidecarPool.onAcquire?.("tab-r14-fallback", sidecar);
-		let release: () => void = () => {};
-		const blocker = selection.runTabSelectionSerialized(
-			"tab-r14-fallback",
-			() => new Promise<void>(resolve => (release = resolve)),
-		);
-		await new Promise(resolve => setTimeout(resolve, 1));
+		const gate = Promise.withResolvers<void>();
+		const blocker = selection.runTabSelectionSerialized("tab-r14-fallback", () => gate.promise);
 		const frame = { error: { code: scenario.code, message: scenario.message }, sessionSettled: true, id: "prompt1" };
 		sidecar.emit("promptResult", frame);
 		sidecar.emit("promptResult", frame);
 		sidecar.status = "error";
-		release();
+		gate.resolve();
 		await blocker;
 		await selection.runTabSelectionSerialized("tab-r14-fallback", () => {});
 		expect(snapshots).toBe(scenario.snapshots);
@@ -167,6 +166,14 @@ describe("auto-fallback history read", () => {
 			expectedFirstCmd: "retry",
 		},
 		{
+			name: "codex credit rejection",
+			backend: { kind: "provider_cli", provider: "codex" },
+			model: "gpt-6.3-astra",
+			subProvider: null,
+			error: { code: "turn_failed", message: "Your workspace is out of credits. Add credits to continue." },
+			expectedFirstCmd: "retry",
+		},
+		{
 			name: "antigravity",
 			backend: { kind: "provider_cli", provider: "antigravity" },
 			model: "gemini-4-neon",
@@ -192,6 +199,7 @@ describe("auto-fallback history read", () => {
 		},
 	])("auto-resumes interrupted turn after mid-turn quota switch on $name", async scenario => {
 		const tabId = `tab-resume-${scenario.name}`;
+		const submitted = Promise.withResolvers<void>();
 		const commands: Array<{ type: string; message?: string }> = [];
 		const quotaCalls: Array<{ accountId: string; provider?: string | null; options?: Record<string, unknown> }> = [];
 		const sidecar = Object.assign(new EventEmitter(), {
@@ -204,6 +212,7 @@ describe("auto-fallback history read", () => {
 			rpcClient: {
 				command: vi.fn(async (cmd: { type: string; message?: string }) => {
 					commands.push(cmd);
+					submitted.resolve();
 					if (cmd.type === "retry") return { success: true, data: { retried: true } };
 					return { success: true };
 				}),
@@ -225,16 +234,11 @@ describe("auto-fallback history read", () => {
 			noteTouched: vi.fn(),
 			onAcquire: null as ((tab: string, sidecar: unknown) => void) | null,
 		};
-		const attach = { attachSidecar() {}, runRootOf: () => undefined };
 		const quotaNotice = vi.fn();
 		loadFallbackHandler({
-			core: () => ({}),
-			mainT: (_key: string, _lang: unknown, args: { label: string }) => args.label,
 			quotaNotice,
 			stopAtLimit: () => "stopped",
 			sidecarPool,
-			autopilot: attach,
-			desktopSlot: attach,
 			deps: {
 				accountsBridge: {
 					hasEnabledBackend: () => false,
@@ -263,13 +267,6 @@ describe("auto-fallback history read", () => {
 					selectNextFallback: () => undefined,
 				},
 			},
-			ipcBackendsEqual,
-			classifyFallbackTrigger,
-			writeRuntimeLog: () => {},
-			runTabSelectionSerialized: selection.runTabSelectionSerialized,
-			currentCommittedSelectionVersion: selection.currentCommittedSelectionVersion,
-			bumpCommittedSelectionVersion: selection.bumpCommittedSelectionVersion,
-			readHistoryForSwitch: selection.readHistoryForSwitch,
 		});
 		sidecarPool.onAcquire?.(tabId, sidecar);
 		sidecar.emit("events", [
@@ -277,7 +274,7 @@ describe("auto-fallback history read", () => {
 			{ type: "notice", level: "error", ...scenario.error },
 			{ type: "agent_end", messages: [] },
 		]);
-		await new Promise(resolve => setTimeout(resolve, 20));
+		await submitted.promise;
 		expect(sidecar.accountId).toBe("acc_b");
 		expect(sidecar.waitForSwitchSettlement).toHaveBeenCalledTimes(1);
 		expect(sidecarPool.noteTouched).toHaveBeenCalledWith(tabId);
@@ -294,8 +291,154 @@ describe("auto-fallback history read", () => {
 		});
 	});
 
-	it("prevents infinite loop and ping-pong across multi-hop failover when every account hits limit", async () => {
-		const tabId = "tab-anti-loop";
+	it("keeps all four workers pending through a shared credit failure, retries once and stops when exhausted", async () => {
+		const reason = "Your workspace is out of credits. Add credits to continue.";
+		const model = "openai-codex/gpt-6.3-astra";
+		const backend = { kind: "omp" };
+		const preparing = new Map<string, Promise<void>>();
+		const sidecarPool = {
+			tabWindows: () => [],
+			tabInventory: () => [],
+			onAcquire: null as ((tab: string, sidecar: unknown) => void) | null,
+			beginPendingStart: (tab: string) => {
+				const ended = Promise.withResolvers<void>();
+				preparing.set(tab, ended.promise);
+				return {
+					cancel: () => {
+						preparing.delete(tab);
+						ended.resolve();
+					},
+				};
+			},
+		};
+		const quotaNotice = vi.fn();
+		const quotaDecision = vi.fn(
+			async (_core: unknown, accountId: string, _provider: unknown, _error: unknown, _options: unknown) =>
+				accountId === "empty"
+					? { action: "switch", accountId: "next", displayIdentity: "Next" }
+					: { action: "stop" },
+		);
+		loadFallbackHandler({
+			quotaNotice,
+			stopAtLimit: () => "all exhausted",
+			sidecarPool,
+			deps: {
+				accountsBridge: {
+					hasEnabledBackend: () => false,
+					quotaDecision,
+					resolveAccountSelection: ({ accountId }: { accountId: string }) => ({
+						accountId,
+						backend,
+						modelId: "gpt-6.3-astra",
+						modelSpec: model,
+						subProvider: "openai-codex",
+						env: {},
+					}),
+				},
+			},
+		});
+		const ready = Promise.withResolvers<void>();
+		const final = { role: "assistant", stopReason: "error", errorMessage: reason };
+		const failure = { type: "agent_end", messages: [final] };
+		const workers = Array.from({ length: 4 }, (_, i) => {
+			const tab = `credit-worker-${i}`;
+			const switching = Promise.withResolvers<void>();
+			const history = [{ role: "user", content: `worker task ${i}` }];
+			const sidecar = Object.assign(new EventEmitter(), {
+				accountId: "empty",
+				backend,
+				status: "ready",
+				model,
+				snapshotHistoryForSwitch: async () => ({ ok: true, history }),
+				applyAccountSelection: vi.fn((sel: { accountId: string }) => {
+					sidecar.accountId = sel.accountId;
+					return true;
+				}),
+				waitForSwitchSettlement: vi.fn(async () => {
+					switching.resolve();
+					await ready.promise;
+					return { ok: true };
+				}),
+				rpcClient: { command: vi.fn(async () => ({ success: true })) },
+			});
+			sidecarPool.onAcquire?.(tab, sidecar);
+			sidecar.emit("events", [
+				{ type: "agent_start" },
+				{ type: "notice", level: "error", message: reason },
+				{ type: "agent_end", messages: [{ role: "assistant", stopReason: i % 2 ? "aborted" : "stop" }] },
+			]);
+			expect(preparing.has(tab)).toBe(false);
+			sidecar.emit("events", [{ type: "agent_start" }]);
+			if (i === 0) {
+				sidecar.emit("promptResult", {
+					id: tab,
+					sessionSettled: false,
+					message: " ",
+					error: { code: "insufficient_quota", message: reason },
+				});
+				sidecar.emit("sessionSettled");
+			} else if (i === 1) {
+				sidecar.emit("events", [
+					{
+						type: "notice",
+						level: "error",
+						code: "insufficient_quota",
+						message: reason,
+						resetsAtMs: 1800000000000,
+					},
+					{ type: "message_end", message: final },
+					{ type: "notice", level: "error", message: "" },
+					{ type: "turn_end", message: final },
+					failure,
+				]);
+			} else if (i === 2) {
+				sidecar.emit("events", [
+					{ type: "auto_retry_start", errorMessage: reason },
+					{ type: "agent_end", messages: [], isTerminal: false },
+					{ type: "auto_retry_end", success: false, finalError: " " },
+				]);
+			} else {
+				sidecar.emit("events", [failure]);
+			}
+			return { sidecar, history, tab, switching };
+		});
+		await Promise.all(workers.map(worker => worker.switching.promise));
+		expect(new Set(preparing.keys())).toEqual(new Set(workers.map(worker => worker.tab)));
+		expect(quotaDecision).toHaveBeenCalledTimes(4);
+		for (const [, source, provider, error, options] of quotaDecision.mock.calls) {
+			expect(source).toBe("empty");
+			expect(provider).toBe("openai-codex");
+			expect(error).toMatchObject({ message: reason });
+			expect(options).toMatchObject({ phase: "error", model, excludeAccountIds: ["empty"] });
+		}
+		expect(quotaDecision.mock.calls.map(call => call[3])).toContainEqual(
+			expect.objectContaining({ code: "insufficient_quota", resetsAtMs: 1800000000000 }),
+		);
+		ready.resolve();
+		await Promise.all(preparing.values());
+		expect(preparing.size).toBe(0);
+		for (const { sidecar, history } of workers) {
+			expect(sidecar.applyAccountSelection).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ accountId: "next", initialHistory: history }),
+			);
+			expect(sidecar.rpcClient.command).toHaveBeenCalledExactlyOnceWith({
+				type: "prompt",
+				message: expect.stringContaining("[momo-retry-turn]"),
+			});
+			sidecar.emit("events", [{ type: "agent_start" }, failure]);
+		}
+		await Promise.all(preparing.values());
+		expect(preparing.size).toBe(0);
+		expect(quotaDecision).toHaveBeenCalledTimes(8);
+		for (const { sidecar } of workers) {
+			expect(quotaNotice).toHaveBeenCalledWith(sidecar, "all exhausted");
+			expect(sidecar.rpcClient.command).toHaveBeenCalledTimes(1);
+		}
+	});
+
+	it.each([3, 10])("visits all %i exhausted accounts exactly once even if the decision cycles", async size => {
+		const tabId = `tab-anti-loop-${size}`;
+		const accounts = Array.from({ length: size }, (_, i) => `acc_${String.fromCharCode(97 + i)}`);
 		const switches: string[] = [];
 		const resumes: string[] = [];
 		const sidecar = Object.assign(new EventEmitter(), {
@@ -339,21 +482,19 @@ describe("auto-fallback history read", () => {
 			noteTouched: vi.fn(),
 			onAcquire: null as ((tab: string, sidecar: unknown) => void) | null,
 		};
-		const attach = { attachSidecar() {}, runRootOf: () => undefined };
-		const quotaNotice = vi.fn();
+		const stopped = Promise.withResolvers<void>();
+		const quotaNotice = vi.fn((_sidecar: unknown, text: string) => {
+			if (text === "all-exhausted-stop") stopped.resolve();
+		});
 		const seenExcludes: string[][] = [];
 		loadFallbackHandler({
-			core: () => ({}),
-			mainT: (_key: string, _lang: unknown, args: { label: string }) => args.label,
 			quotaNotice,
 			stopAtLimit: () => "all-exhausted-stop",
 			sidecarPool,
-			autopilot: attach,
-			desktopSlot: attach,
 			deps: {
 				accountsBridge: {
 					hasEnabledBackend: () => false,
-					// Even if a buggy decision tried to ping-pong back to acc_a after acc_b -> acc_c, the guard must stop!
+					// A stale decision can select the first account again. Stop on that first repeat.
 					quotaDecision: async (
 						_core: unknown,
 						accountId: string,
@@ -362,9 +503,8 @@ describe("auto-fallback history read", () => {
 						options?: { excludeAccountIds?: string[] },
 					) => {
 						seenExcludes.push([...(options?.excludeAccountIds ?? [])]);
-						if (accountId === "acc_a") return { action: "switch", accountId: "acc_b", displayIdentity: "B" };
-						if (accountId === "acc_b") return { action: "switch", accountId: "acc_c", displayIdentity: "C" };
-						return { action: "switch", accountId: "acc_a", displayIdentity: "A" };
+						const next = accounts[(accounts.indexOf(accountId) + 1) % size];
+						return { action: "switch", accountId: next, displayIdentity: next };
 					},
 					resolveAccountSelection: (ref: { accountId: string }) => ({
 						accountId: ref.accountId,
@@ -377,13 +517,6 @@ describe("auto-fallback history read", () => {
 					selectNextFallback: () => undefined,
 				},
 			},
-			ipcBackendsEqual,
-			classifyFallbackTrigger,
-			writeRuntimeLog: () => {},
-			runTabSelectionSerialized: selection.runTabSelectionSerialized,
-			currentCommittedSelectionVersion: selection.currentCommittedSelectionVersion,
-			bumpCommittedSelectionVersion: selection.bumpCommittedSelectionVersion,
-			readHistoryForSwitch: selection.readHistoryForSwitch,
 		});
 		sidecarPool.onAcquire?.(tabId, sidecar);
 		sidecar.emit("events", [
@@ -391,10 +524,10 @@ describe("auto-fallback history read", () => {
 			{ type: "notice", level: "error", code: "account_quota_exhausted", message: "Account usage limit reached" },
 			{ type: "agent_end", messages: [] },
 		]);
-		await new Promise(resolve => setTimeout(resolve, 60));
-		expect(switches).toEqual(["acc_b", "acc_c"]);
-		expect(resumes).toEqual(["acc_b", "acc_c"]);
-		expect(seenExcludes).toEqual([["acc_a"], ["acc_a", "acc_b"], ["acc_a", "acc_b", "acc_c"]]);
+		await stopped.promise;
 		expect(quotaNotice).toHaveBeenCalledWith(sidecar, "all-exhausted-stop");
+		expect(switches).toEqual(accounts.slice(1));
+		expect(resumes).toEqual(accounts.slice(1));
+		expect(seenExcludes).toEqual(accounts.map((_, i) => accounts.slice(0, i + 1)));
 	});
 });

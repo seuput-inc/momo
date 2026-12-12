@@ -345,6 +345,8 @@ pub(crate) struct Tracking {
     /// Stock's auto-retry waiting for its next attempt: `errorMessage`, and the serial of its `auto_retry_start`.
     pub retry: Option<Retry>,
     pub(super) retry_blocked: bool,
+    /// A provider can give its reason before agent_end, then omit it on the final frame.
+    reported_error: Option<String>,
     /// The session's goal is active (stock's last `goal_updated`): between its turns a relaunch must resume it, since
     /// stock pauses an active goal when the session loads.
     pub goal_active: bool,
@@ -383,7 +385,15 @@ impl Tracking {
         }
     }
 
-    fn finish(&mut self, outcome: Value, host: Option<HostCloseTurn>, serial: &mut u64) {
+    fn finish(&mut self, mut outcome: Value, host: Option<HostCloseTurn>, serial: &mut u64) {
+        if let Some(error) = self.reported_error.take()
+            && outcome["stopReason"] == "error"
+            && outcome["errorMessage"]
+                .as_str()
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            outcome["errorMessage"] = Value::String(error);
+        }
         *serial += 1;
         self.observed = ObservedTurn::Finished {
             id: *serial,
@@ -465,13 +475,30 @@ impl Tracking {
                 self.stopped = false;
                 self.retry = None;
                 if self.run.saga.is_none() {
+                    self.reported_error = None;
                     self.retry_blocked = false;
                 }
             }
-            Some("message_end") if event["message"]["retryBlocked"] == true => {
-                self.retry_blocked = true;
+            Some("notice") if self.reported_error.is_none() => {
+                self.reported_error = event["message"].as_str().map(str::to_owned);
+            }
+            Some("message_end") => {
+                self.retry_blocked |= event["message"]["retryBlocked"] == true;
+                if let Some(text) = event["message"]["errorMessage"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    self.reported_error = Some(text.to_owned());
+                }
             }
             Some("auto_retry_start") => {
+                // Stock can omit finalError after its last retry. Retain the explicit
+                // account rejection that triggered rotation through the whole retry.
+                if let Some(text) = event["errorMessage"].as_str()
+                    && crate::usage::rotation::account_exhausted("", text)
+                {
+                    self.reported_error = Some(text.to_owned());
+                }
                 *serial += 1;
                 self.retry = Some(Retry {
                     error_message: event.get("errorMessage").cloned().unwrap_or(Value::Null),
@@ -745,6 +772,48 @@ mod tests {
             outcome["reply"],
             Value::from(format!("{}😀", "a".repeat(3998)))
         );
+    }
+
+    #[test]
+    fn failed_worker_keeps_the_message_error_only_for_its_own_turn() {
+        let mut tracking = Tracking::default();
+        let mut serial = 0;
+        let reason = "Your workspace is out of credits. Add credits to continue.";
+        let start = json!({"type":"agent_start"});
+        let failure = json!({"role":"assistant","stopReason":"error"});
+        let end = json!({"type":"agent_end","messages":[failure]});
+        for event in super::super::page::project_events(&[
+            start.clone(),
+            json!({"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":reason}}),
+            end.clone(),
+        ]) {
+            tracking.track(&event, 0, &mut serial, false);
+        }
+        assert_eq!(tracking.last_outcome().unwrap()["errorMessage"], reason);
+        tracking.track(&start, 1, &mut serial, false);
+        tracking.track(&end, 2, &mut serial, false);
+        assert!(tracking.last_outcome().unwrap()["errorMessage"].is_null());
+
+        for event in super::super::page::project_events(&[
+            start.clone(),
+            json!({"type":"notice","level":"error","message":reason}),
+            json!({"type":"notice","level":"error","message":"CLI exited"}),
+            end.clone(),
+        ]) {
+            tracking.track(&event, 3, &mut serial, false);
+        }
+        assert_eq!(tracking.last_outcome().unwrap()["errorMessage"], reason);
+
+        for event in [
+            start.clone(),
+            json!({"type":"auto_retry_start","attempt":1,"errorMessage":reason}),
+            start,
+            end,
+            json!({"type":"auto_retry_end","success":false}),
+        ] {
+            tracking.track(&event, 3, &mut serial, false);
+        }
+        assert_eq!(tracking.last_outcome().unwrap()["errorMessage"], reason);
     }
 
     #[test]

@@ -39,7 +39,9 @@ use crate::agent::journal::{
     CliTranscriptJournal, JournalStore, TurnCheckpointOutcome, is_pending_native_id,
     new_pending_handle,
 };
-use crate::agent::parsers::{extract_text_content, non_empty_str, value_as_u32, value_as_u64};
+use crate::agent::parsers::{
+    error_fields, extract_text_content, non_empty_str, value_as_u32, value_as_u64,
+};
 use crate::agent::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalKind, ApprovalMode,
     BackendId, InstalledBackend, ProviderCliKind, ResumeHandle, SessionLifecycleState, SessionSpec,
@@ -1358,14 +1360,7 @@ impl AntigravityStreamParser {
         let failed = non_empty_str(result, "status").is_some_and(|status| status != "SUCCESS")
             || finished_reason == Some("error");
         let reason = if failed {
-            let raw_message =
-                non_empty_str(result, "error").unwrap_or("Antigravity CLI turn failed");
-            let (code, message) = normalize_antigravity_error(
-                "antigravity_error",
-                None,
-                raw_message,
-                result.get("error_details").or_else(|| result.get("data")),
-            );
+            let (code, message) = stream_failure(result);
             events.push(AgentEvent::Error {
                 code,
                 message,
@@ -1601,15 +1596,7 @@ impl AntigravityStreamParser {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 if is_error {
-                    let raw_message = non_empty_str(obj, "error")
-                        .or_else(|| non_empty_str(obj, "message"))
-                        .unwrap_or("Antigravity CLI turn failed");
-                    let (code, message) = normalize_antigravity_error(
-                        "antigravity_error",
-                        None,
-                        raw_message,
-                        obj.get("data"),
-                    );
+                    let (code, message) = stream_failure(obj);
                     events.push(AgentEvent::Error {
                         code,
                         message,
@@ -1639,18 +1626,7 @@ impl AntigravityStreamParser {
                 });
             }
             "error" => {
-                let raw_code = non_empty_str(obj, "code").unwrap_or("antigravity_error");
-                let raw_message = non_empty_str(obj, "message")
-                    .or_else(|| non_empty_str(obj, "error"))
-                    .unwrap_or("Antigravity CLI error");
-                let (code, message) = normalize_antigravity_error(
-                    raw_code,
-                    obj.get("status_code")
-                        .or_else(|| obj.get("error_code"))
-                        .and_then(Value::as_i64),
-                    raw_message,
-                    obj.get("data"),
-                );
+                let (code, message) = stream_failure(obj);
                 let retryable = obj
                     .get("retryable")
                     .and_then(Value::as_bool)
@@ -2080,6 +2056,22 @@ impl AcpRpcFailure {
     }
 }
 
+fn stream_failure(obj: &Map<String, Value>) -> (String, String) {
+    let (code, message) = error_fields(obj.get("error"));
+    let code = code.or_else(|| non_empty_str(obj, "code"));
+    let message = message.or_else(|| non_empty_str(obj, "message")).or(code);
+    normalize_antigravity_error(
+        code.unwrap_or("antigravity_error"),
+        obj.get("status_code")
+            .or_else(|| obj.get("error_code"))
+            .and_then(Value::as_i64),
+        message.unwrap_or("Antigravity CLI turn failed"),
+        obj.get("error_details")
+            .or_else(|| obj.get("data"))
+            .or_else(|| obj.get("error")),
+    )
+}
+
 /// Normalizes Antigravity `RESOURCE_EXHAUSTED` / HTTP 429 / quota errors into the structured
 /// `account_quota_exhausted` error code so `usage::rotation::explicit` detects and cools down the
 /// exhausted quota pool cleanly.
@@ -2097,9 +2089,15 @@ pub fn normalize_antigravity_error(
     let data_code = data
         .and_then(|d| d.get("error_code").or_else(|| d.get("statusCode")))
         .and_then(Value::as_i64);
+    let (data_key, detail) = error_fields(data);
+    let raw_message = detail
+        .filter(|msg| crate::usage::rotation::account_exhausted("", msg))
+        .unwrap_or(raw_message);
     let lower_code = default_code.to_ascii_lowercase();
     let lower_msg = raw_message.to_ascii_lowercase();
-    let is_quota = rpc_code == Some(429)
+    let is_quota = crate::usage::rotation::account_exhausted(default_code, raw_message)
+        || data_key.is_some_and(|code| crate::usage::rotation::account_exhausted(code, ""))
+        || rpc_code == Some(429)
         || data_code == Some(429)
         || data_status == "RESOURCE_EXHAUSTED"
         || matches!(
@@ -5230,6 +5228,12 @@ mod tests {
     #[test]
     fn parser_rejects_non_object_and_malformed_json_and_handles_error_events() {
         let mut parser = AntigravityStreamParser::new();
+        let rejection = parser.parse_line(
+            r#"{"type":"error","error":{"code":"insufficient_quota","message":"Add credits to continue."}}"#,
+        ).unwrap();
+        assert!(
+            matches!(&rejection[0], AgentEvent::Error { message, .. } if message == "Add credits to continue.")
+        );
         assert!(parser.parse_line("   \n").unwrap().is_empty());
         assert_eq!(
             parser.parse_line("[1, 2, 3]").unwrap_err().code(),

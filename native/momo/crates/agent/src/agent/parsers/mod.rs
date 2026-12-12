@@ -15,6 +15,30 @@ pub fn non_empty_str<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a s
         .filter(|value| !value.is_empty())
 }
 
+/// A provider error can be the text itself or a structured rejection. Never stringify the
+/// entire frame (it may carry the request as well). Code-only rejections still have a reason.
+pub(super) fn error_fields(error: Option<&Value>) -> (Option<&str>, Option<&str>) {
+    let Some(error) = error else {
+        return (None, None);
+    };
+    let field = |key: &str| {
+        error
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let code = field("code")
+        .or_else(|| field("status"))
+        .or_else(|| field("type"));
+    let text = error
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| field("message"));
+    (code, text)
+}
+
 /// Reads an optional JSON unsigned integer, defaulting to `0`.
 pub fn value_as_u64(value: Option<&Value>) -> u64 {
     value.and_then(Value::as_u64).unwrap_or(0)
