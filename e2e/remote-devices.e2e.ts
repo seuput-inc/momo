@@ -5,7 +5,15 @@ import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
 import { writeLegacyIdentity } from "./fixture/test-legacy-peer";
-import { exitApp, fixtureOmp, launchApp, readRecords, walkRemotePicker, watchExternalOpens } from "./harness";
+import {
+	exitApp,
+	fixtureOmp,
+	launchApp,
+	readRecords,
+	startClaudeSubscription,
+	walkRemotePicker,
+	watchExternalOpens,
+} from "./harness";
 import {
 	availableHost,
 	freePort,
@@ -233,12 +241,7 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 		// here (`takenPort`), so A says so, and the redirect A's browser ends on is
 		// pasted back to B's omp.
 		const opened = await watchExternalOpens(client.app);
-		// Providers to connect sit behind "Add a provider" once one (the fixture) is connected.
-		await settings.getByRole("button", { name: "Add a provider" }).click();
-		const anthropic = settings.locator("[data-login-panel]");
-		await settings.locator('button[data-provider-connect="anthropic"]').click();
-		const methods = a.getByRole("dialog", { name: "How would you like to connect Claude?", exact: true });
-		await methods.getByRole("button", { name: "Sign in with your subscription", exact: true }).click();
+		const anthropic = await startClaudeSubscription(a, "Sign in with your subscription");
 		await expect(anthropic.locator("[data-remote-login-hint]")).toContainText(
 			`Port ${takenPort} is in use on this computer, so the browser can't come back by itself.`,
 		);
@@ -248,7 +251,7 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 		// B's callback port is taken on A's loopback, so the code paste starts open.
 		await anthropic.getByLabel("Authorization code or redirect address").fill(redirect);
 		await anthropic.getByRole("button", { name: "Connect", exact: true }).click();
-		await expect(a.getByText("Signed in to Claude")).toBeVisible();
+		await expect(a.getByText("Added OMP profile")).toBeVisible();
 		await expect(anthropic.locator("[data-remote-login-hint]")).toHaveCount(0);
 		const hostFrames = await readRecords(host.record);
 		expect(hostFrames).toContainEqual(expect.objectContaining({ type: "login", providerId: "anthropic" }));

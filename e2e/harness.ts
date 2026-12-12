@@ -202,6 +202,15 @@ export async function launchApp(options: LaunchOptions): Promise<ElectronApplica
 	return (await launchShell(await appLaunchOptions(options))) as unknown as ElectronApplication;
 }
 
+/** Settings › Accounts opens the provider picker and login in a separate OMP account dialog. */
+export async function startClaudeSubscription(page: Page, subscriptionLabel: string): Promise<Locator> {
+	await page.locator("[data-settings-page] [data-add-account-button]").click();
+	await page.locator('[data-wizard-category="omp"]').click();
+	await page.locator('[data-add-account-step="omp"] [data-provider-connect="anthropic"]').click();
+	await page.locator("[data-claude-connect]").getByRole("button", { name: subscriptionLabel, exact: true }).click();
+	return page.locator('[data-wizard-omp-login="anthropic"]');
+}
+
 /**
  * The URLs the app hands the system's handler (the default browser, the mail app) from now on, oldest first. The test
  * host records them instead of opening anything (`MOMO_TEST_OPEN_EXTERNAL`, which `launchShell` sets; tauri-shell

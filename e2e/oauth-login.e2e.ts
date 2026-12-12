@@ -26,6 +26,7 @@ import {
 	exitApp,
 	pressShortcutUntilVisible,
 	readRecords,
+	startClaudeSubscription,
 	variants,
 	watchExternalOpens,
 } from "./harness";
@@ -115,24 +116,11 @@ globalThis.__loginFixtureGuard = true;
 	return { app, page, record, errors, root, reopen, opened };
 }
 
-/** Settings › Models with the Anthropic row in view; returns the row. */
-async function openAnthropicRow(page: Page, language: Language) {
+async function openAccounts(page: Page) {
 	const settings = page.locator("[data-settings-page]");
 	await pressShortcutUntilVisible(page, "ControlOrMeta+Comma", settings);
 	await settings.locator('[data-settings-section="accounts"]').click();
-	// Providers to connect sit behind "Add a provider" once one (the fixture) is connected.
-	await settings.getByRole("button", { name: tr(language, "providers.add") }).click();
-	// The sign-in panel is one block under the list, whichever provider started it.
-	return settings.locator("[data-login-panel]");
-}
-
-/** Settings › Models with the Anthropic row's sign-in started; returns the row. */
-async function startSignIn(page: Page, language: Language) {
-	const anthropic = await openAnthropicRow(page, language);
-	await page.locator("[data-settings-page]").locator('button[data-provider-connect="anthropic"]').click();
-	await page.getByRole("button", { name: tr(language, "providers.featured.subscription"), exact: true }).click();
-	await expect(anthropic.locator("[data-login-progress]")).toHaveText(tr(language, "providerList.login.waiting"));
-	return anthropic;
+	return settings;
 }
 
 /** The browser half: open the launch page the panel opened and follow it back to omp's callback. */
@@ -284,7 +272,11 @@ for (const [language, theme] of variants([
 				path: test.info().outputPath(`oauth-${language}-${theme}-${name}.png`),
 			});
 		try {
-			const anthropic = await startSignIn(page, language);
+			await openAccounts(page);
+			const anthropic = await startClaudeSubscription(page, tr(language, "providers.featured.subscription"));
+			await expect(anthropic.locator("[data-login-progress]")).toHaveText(
+				tr(language, "providerList.login.waiting"),
+			);
 			// Stock's paste request reached the app, yet neither the panel nor the chat asks for it.
 			await expect.poll(async () => (await readRecords(record)).some(frame => frame.type === "login")).toBe(true);
 			const toggle = anthropic.getByRole("button", { name: tr(language, "providerList.login.pasteToggle") });
@@ -312,7 +304,11 @@ for (const [language, theme] of variants([
 			expect(launchUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/launch$/);
 			expect(await finishInBrowser(launchUrl ?? "", { code: "abc" })).toBe(200);
 
-			await expect(page.getByText(tr(language, "providers.loginSuccess", { provider: "Claude" }))).toBeVisible();
+			await expect(
+				page.getByText(
+					tr(language, "accounts.wizard.added", { label: tr(language, "accounts.storage.isolatedOmp") }),
+				),
+			).toBeVisible();
 			await expect(anthropic.locator("[data-login-progress]")).toHaveCount(0);
 			// The paste request stock left open was answered for it, and never became a chat card.
 			const frames = await readRecords(record);
@@ -334,6 +330,29 @@ for (const [language, theme] of variants([
 	});
 }
 
+/** Use a persistent tab for a login that must survive closing Settings and reloading the window. */
+async function startAgentSignIn(page: Page, record: string) {
+	const tabId = (await page.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.tabId;
+	expect(tabId).toBeDefined();
+	await page.evaluate(({ tabId, command }) => window.omp.rpc.commandForTab(tabId, { type: "bash", command }), {
+		tabId: tabId ?? "",
+		command: `fixture:host-tool:momo_app ${JSON.stringify({
+			action: "accounts.provider_sign_in",
+			args: { providerId: "anthropic" },
+		})}`,
+	});
+	await expect
+		.poll(
+			async () =>
+				(await readRecords(record))
+					.filter(frame => frame.type === "host_tool_result" && frame.recordedBy !== undefined)
+					.map(frame => frame.isError === true),
+			{ timeout: 10_000 },
+		)
+		.toEqual([false]);
+	return tabId;
+}
+
 /** Reload the window mid-sign-in: main still runs `login`, so it hands the sign-in back. */
 async function reloadMidSignIn(page: Page): Promise<void> {
 	await page.reload();
@@ -348,14 +367,15 @@ test("a reload mid-sign-in leaves no chat card and the panel shows the sign-in a
 	test.setTimeout(120_000);
 	const { app, page, record, errors, root, opened } = await launch("en", "light");
 	try {
-		await startSignIn(page, "en");
+		await startAgentSignIn(page, record);
+		await expect(page.locator("[data-login-panel] [data-login-progress]")).toBeVisible();
 		await expect.poll(opened).toHaveLength(1);
 		await page.keyboard.press("Escape");
 		await reloadMidSignIn(page);
 		await expect(page.locator("[data-prompt-card]")).toHaveCount(0);
 		await expect(page.getByText("Paste the authorization code")).toHaveCount(0);
 
-		const anthropic = await openAnthropicRow(page, "en");
+		const anthropic = (await openAccounts(page)).locator("[data-login-panel]");
 		await expect(anthropic.locator("[data-login-progress]")).toHaveText(en["providerList.login.inProgress"] ?? "");
 		await expect(anthropic.getByRole("button", { name: en["providerList.login.pasteToggle"] })).toHaveAttribute(
 			"aria-expanded",
@@ -393,24 +413,7 @@ test("an agent starts provider sign-in without waiting for authentication and sh
 	test.setTimeout(120_000);
 	const { app, page, record, errors, root } = await launch("en", "light");
 	try {
-		const tabId = (await page.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.tabId;
-		expect(tabId).toBeDefined();
-		await page.evaluate(({ tabId, command }) => window.omp.rpc.commandForTab(tabId, { type: "bash", command }), {
-			tabId: tabId ?? "",
-			command: `fixture:host-tool:momo_app ${JSON.stringify({
-				action: "accounts.provider_sign_in",
-				args: { providerId: "anthropic" },
-			})}`,
-		});
-		await expect
-			.poll(
-				async () =>
-					(await readRecords(record))
-						.filter(frame => frame.type === "host_tool_result" && frame.recordedBy !== undefined)
-						.map(frame => frame.isError === true),
-				{ timeout: 10_000 },
-			)
-			.toEqual([false]);
+		const tabId = await startAgentSignIn(page, record);
 		const panel = page.locator("[data-login-panel]");
 		await expect(panel.locator("[data-login-progress]")).toBeVisible();
 		await expect(page.locator("[data-prompt-card]")).toHaveCount(0);
