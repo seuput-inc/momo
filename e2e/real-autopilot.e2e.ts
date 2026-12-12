@@ -87,7 +87,7 @@ async function launch(desktop: string, env: Record<string, string>, project?: st
 		env,
 	});
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	return { app, page };
 }

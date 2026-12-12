@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
-import { type FakeImap, startFakeImap } from "../src/main/routines/fake-imap";
+import { type FakeImap, startFakeImap } from "./fixture/fake-imap";
 import {
 	controlToolCaller,
 	exitApp,

@@ -220,7 +220,7 @@ test("selecting a session row selects it and moves no row, an archived one's inc
 	);
 	app = await launchApp({ project, desktop, agent, profile: root, env: { MOMO_TEST_SESSION_FILES: "1" } });
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
 
@@ -274,7 +274,7 @@ test("a session another omp starts never moves into the row the pointer rests on
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));
 	app = await launchApp({ project, desktop, agent, profile: root, env: { MOMO_TEST_SESSION_FILES: "1" } });
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
 
@@ -629,7 +629,7 @@ test("a split's rows read selected only where the window shows the split: a desk
 	});
 	const electronApp = app;
 	const desk = await electronApp.firstWindow();
-	await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+	await desk.setViewportSize({ width: 1440, height: 900 });
 	await desk.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await desk.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
 	await desk.evaluate(() => window.omp.mobileWeb.command({ action: "enable" }));
@@ -724,20 +724,7 @@ test("a split's rows read selected only where the window shows the split: a desk
 		await expect(selected, "both panes of the split, widened again").toHaveCount(2, { timeout: 30_000 });
 	};
 	await runCases([
-		[
-			"c1 desktop window",
-			() =>
-				splitCase(
-					desk,
-					(width, height) =>
-						electronApp.evaluate(
-							({ BrowserWindow }, size) =>
-								BrowserWindow.getAllWindows()[0]?.setContentSize(size.width, size.height),
-							{ width, height },
-						),
-					false,
-				),
-		],
+		["c1 desktop window", () => splitCase(desk, (width, height) => desk.setViewportSize({ width, height }), false)],
 		["c2 phone page", () => splitCase(phone, (width, height) => phone.setViewportSize({ width, height }), true)],
 	]);
 });

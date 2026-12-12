@@ -41,7 +41,7 @@ async function launch(
 	// A wait is armed for a session with a file (stock writes one at the first reply): the fake writes it only on request.
 	const app = await launchApp({ project, desktop, agent, profile, env: { MOMO_TEST_SESSION_FILES: "1", ...env } });
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+	await page.setViewportSize({ width: 1280, height: 860 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect
 		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
@@ -70,8 +70,7 @@ for (const language of variants(["en", "ko"] as const))
 			try {
 				const errors: string[] = [];
 				page.on("pageerror", error => errors.push(error.message));
-				if (language === "en" && theme === "dark")
-					await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(720, 860));
+				if (language === "en" && theme === "dark") await page.setViewportSize({ width: 720, height: 860 });
 				await send(page, "fixture usage limit");
 
 				// The error names no wait: the provider's usage report says when the account resets.

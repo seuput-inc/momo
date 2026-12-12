@@ -179,7 +179,7 @@ test("an edit of a file the other session changed carries the overlap notice onc
 	// The board shows once the session has a todo list: it opens from the composer's work rail (#48), the side panel
 	// (open by itself on this wide window) closed first.
 	await page.evaluate(id => window.omp.rpc.commandForTab(id, { type: "bash", command: "fixture:todo" }), second);
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1600, 900));
+	await page.setViewportSize({ width: 1600, height: 900 });
 	await openWorkBoard(page);
 	const board = workBoardPanel(page);
 	const peers = board.locator("[data-board-session='peers']");

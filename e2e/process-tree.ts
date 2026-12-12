@@ -33,13 +33,12 @@ export const describeProcess = (process: WinProcess) =>
 	`${process.pid} (parent ${process.ppid}) ${process.name}: ${process.commandLine ?? process.exe ?? "?"}`;
 
 /**
- * The RPC cores of the app whose main is `mainPid`: the shell (main's parent) starts them without arguments. The MCP
+ * The RPC cores of the app whose shell is `shell`: this host starts them without arguments. The MCP
  * hub and supervisor use the same executable.
  */
-export function corePids(mainPid: number): number[] {
+export function corePids(shell: number): number[] {
 	if (process.platform === "win32") {
 		const all = windowsProcesses();
-		const shell = all.find(entry => entry.pid === mainPid)?.ppid;
 		return all
 			.filter(
 				entry =>
@@ -59,7 +58,6 @@ export function corePids(mainPid: number): number[] {
 			const match = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
 			return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), command: match[3] ?? "" }] : [];
 		});
-	const shell = rows.find(row => row.pid === mainPid)?.ppid;
 	return rows.filter(row => row.ppid === shell && row.command.endsWith("/momo-core")).map(row => row.pid);
 }
 

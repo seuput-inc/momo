@@ -146,15 +146,11 @@ test("the What's new card clears every composer: wide, narrow, split and with th
 	);
 	// Stock-shaped session files: dragging a session into a split needs saved sessions.
 	const app = await launchApp({ project, desktop, agent, profile: root, env: { MOMO_TEST_SESSION_FILES: "1" } });
-	const resize = (width: number, height: number) =>
-		app.evaluate(
-			({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setContentSize(size.width, size.height),
-			{ width, height },
-		);
+
 	const measured: string[] = [];
 	try {
 		const page = await app.firstWindow();
-		await resize(1440, 900);
+		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.waitForFunction(() => window.omp?.rpc != null);
 		await expect
 			.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
@@ -192,9 +188,9 @@ test("the What's new card clears every composer: wide, narrow, split and with th
 		};
 
 		await check("single 1440x900");
-		await resize(760, 640);
+		await page.setViewportSize({ width: 760, height: 640 });
 		await check("single 760x640");
-		await resize(1440, 900);
+		await page.setViewportSize({ width: 1440, height: 900 });
 
 		// Two saved sessions, the first dragged onto the right edge: two panes, each with its own composer.
 		const first = (await page.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.tabId;
@@ -234,9 +230,9 @@ test("the What's new card clears every composer: wide, narrow, split and with th
 		await page.mouse.up();
 		await expect(page.locator(".omp-session-pane")).toHaveCount(2);
 		await check("split 1440x900");
-		await resize(760, 640);
+		await page.setViewportSize({ width: 760, height: 640 });
 		await check("split 760x640");
-		await resize(1440, 900);
+		await page.setViewportSize({ width: 1440, height: 900 });
 
 		// The side panel is a sibling column: the card stays clear of it too.
 		await page.locator('[data-tour="panel"]').click();
@@ -277,10 +273,7 @@ for (const variant of VARIANTS)
 			const page = await app.firstWindow();
 			const errors: string[] = [];
 			page.on("pageerror", error => errors.push(error.message));
-			await app.evaluate(
-				({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows()[0]?.setContentSize(width, height),
-				variant.size,
-			);
+			await page.setViewportSize({ width: variant.size[0], height: variant.size[1] });
 			await page.waitForFunction(() => window.omp?.rpc != null);
 			const version = await page.evaluate(() => window.omp.updater.version());
 
@@ -376,14 +369,11 @@ for (const variant of VARIANTS)
 
 			// Wave-4 primitives (InlineNotice, Skeleton, CopyButton, progress-tone bars) on the style guide.
 			if (OUT) {
-				// The window refuses renderer navigation (will-navigate); main may load its own page.
-				await app.evaluate(async ({ BrowserWindow }) => {
-					const contents = BrowserWindow.getAllWindows()[0]?.webContents;
-					if (!contents) return;
-					contents.on("will-prevent-unload", event => event.preventDefault());
-					await contents.loadURL(`${contents.getURL().split("#")[0]}#/styleguide`);
-					contents.reload();
+				// The style guide is selected by the current document's hash at boot.
+				await page.evaluate(() => {
+					location.hash = "/styleguide";
 				});
+				await page.reload();
 				// The internal style guide is English-only; its own switch picks the variant's theme.
 				await page
 					.getByText(variant.theme === "dark" ? "Dark" : "Light", { exact: true })

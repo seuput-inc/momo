@@ -51,7 +51,7 @@ test("a drag across the sidebar's rows selects no text, and a rename field still
 	await seed(agent, "s-3", project, "Charlie plan", 1);
 	app = await launchApp({ project, desktop, agent, profile: root, env: { MOMO_TEST_SESSION_FILES: "1" } });
 	const page = await app.firstWindow();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+	await page.setViewportSize({ width: 1280, height: 860 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
 	const rows = page.locator("[data-session-group] .omp-sidebar-session-row");

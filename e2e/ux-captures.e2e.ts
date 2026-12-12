@@ -71,11 +71,8 @@ async function launch(
 	return { app, page };
 }
 
-async function resize(app: ElectronApplication, page: Page, width: number, height: number): Promise<void> {
-	await app.evaluate(
-		({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setContentSize(size.width, size.height),
-		{ width, height },
-	);
+async function resize(page: Page, width: number, height: number): Promise<void> {
+	await page.setViewportSize({ width, height });
 	await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
 }
 
@@ -108,7 +105,7 @@ for (const language of ["en", "ko"] as const)
 						return { top: scroller?.scrollTop, height: scroller?.scrollHeight, client: scroller?.clientHeight };
 					});
 					await expect(heading, JSON.stringify(state)).toBeInViewport({ ratio: 1 });
-					await resize(app, page, 1280, 860);
+					await resize(page, 1280, 860);
 					await shot("wide-00-first-run");
 					await setup.getByRole("button", { name: label.later, exact: true }).click();
 					await expect(setup).toHaveCount(0);
@@ -117,7 +114,7 @@ for (const language of ["en", "ko"] as const)
 					["wide", 1280],
 					["narrow", 820],
 				] as const) {
-					await resize(app, page, width, 860);
+					await resize(page, width, 860);
 					await expect(page.locator(".omp-composer-input").first()).toBeVisible();
 					await shot(`${mode}-01-session`);
 

@@ -118,7 +118,7 @@ async function launch(dirs: Dirs, restore = false): Promise<Launched> {
 	const page = await app.firstWindow();
 	// The window can load before the script is registered: then it is a renderer start of the same window.
 	if (!(await page.evaluate(() => window.__sm !== undefined))) await page.reload();
-	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+	await page.setViewportSize({ width: 1280, height: 860 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	return { app, page };
 }

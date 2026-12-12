@@ -1,6 +1,6 @@
 /**
  * B4's (#361) proof that a packaged Momo needs no Node (docs/rust-node-removal.md §3, "Packaging cut" and "Proof on
- * both packaged OSes"). Two checks, each its own command:
+ * both packaged OSes"). Run both checks with `package <Momo.app | Windows folder>`, or each separately:
  *
  *   bun scripts/verify-no-node.ts artifact <Momo.app | win-unpacked or installed folder>
  *     The package holds no Node executable (`node`, `node.exe`, `libnode`), no `node/` runtime folder in its
@@ -8,21 +8,20 @@
  *
  *   bun scripts/verify-no-node.ts launch <app executable> [--run-ms 20000] [--settle-ms 5000] [--sample-ms 50]
  *     Starts the app under a new, isolated profile (`--user-data-dir`) with every folder that holds a Node removed
- *     from `PATH` and no test Node override (`MOMO_TAURI_TEST_NODE`), samples the process table from before the start
- *     through the quit, then asks it to quit (SIGTERM on macOS, `taskkill` without `/F` on Windows). Fails when any
- *     descendant was Node, when the app did not end, or when a descendant outlived it (an orphan). Stock Bun and the
- *     OS WebView's helpers are told apart from Node and listed, not refused.
+ *     from `PATH` and no test Node override. Records descendants from launch through shutdown and checks the
+ *     shell's own log for a native page load and any Node start. Asks only the shell to quit (SIGTERM on macOS,
+ *     `taskkill` without `/F` or `/T` on Windows), so descendants left running fail the check.
  *
- * The process table is sampled (every `--sample-ms`), so a descendant that starts and ends between two samples is not
- * seen; the sample also reads each process's command line, so a Node started under another name (a renamed binary,
- * `ELECTRON_RUN_AS_NODE`) is not seen either unless its program is called `node`. An OS-level start trace (macOS
- * `eslogger exec`, Windows ETW) would close both; this script's verdict is the same for its records (`verdict`).
+ * Sampling can miss a short-lived or renamed executable outside the shell's own launches. A release requiring
+ * every process start still needs an OS trace (macOS eslogger exec, Windows ETW).
  */
 
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { windowsProcesses } from "../e2e/process-tree";
 
 export type Platform = "darwin" | "win32" | "linux";
 
@@ -32,11 +31,13 @@ export interface ProcessRow {
 	ppid: number;
 	/** The program's path or name, as the OS lists it. */
 	program: string;
+	/** Windows creation FILETIME, when available. */
+	created?: string;
 }
 
 export type ProcessKind = "node" | "bun" | "webview" | "other";
 
-const NODE_NAMES = new Set(["node", "node.exe"]);
+const NODE_NAMES = new Set(["node", "node.exe", "nodejs", "nodejs.exe"]);
 const BUN_NAMES = new Set(["bun", "bun.exe", "bunx", "bunx.exe"]);
 
 function baseName(program: string): string {
@@ -57,7 +58,7 @@ export function classify(program: string): ProcessKind {
 	return "other";
 }
 
-/** `ps -A -o pid=,ppid=,comm=` (POSIX) or `"<pid> <ppid> <name>"` lines (Windows' CIM query) as rows. */
+/** `ps -A -o pid=,ppid=,comm=` (POSIX) as rows. */
 export function parseProcessTable(listing: string): ProcessRow[] {
 	const rows: ProcessRow[] = [];
 	for (const line of listing.split(/\r?\n/)) {
@@ -70,53 +71,57 @@ export function parseProcessTable(listing: string): ProcessRow[] {
 
 /** The process table now. */
 export function sampleProcesses(platform: Platform = process.platform as Platform): ProcessRow[] {
-	const run =
-		platform === "win32"
-			? spawnSync(
-					"powershell",
-					[
-						"-NoProfile",
-						"-Command",
-						'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name)" }',
-					],
-					{ encoding: "utf8", windowsHide: true },
-				)
-			: spawnSync("ps", ["-A", "-o", "pid=,ppid=,comm="], { encoding: "utf8" });
-	if (run.status !== 0) throw new Error(`listing processes failed: ${run.stderr || run.error}`);
-	return parseProcessTable(run.stdout);
+	let rows: ProcessRow[];
+	if (platform === "win32") {
+		rows = windowsProcesses().map(({ pid, ppid, name, created }) => ({ pid, ppid, program: name, created }));
+	} else {
+		const run = spawnSync("ps", ["-A", "-o", "pid=,ppid=,comm="], { encoding: "utf8" });
+		if (run.status !== 0) throw new Error(`listing processes failed: ${run.stderr || run.error}`);
+		rows = parseProcessTable(run.stdout);
+	}
+	if (!rows.length) throw new Error("empty process table");
+	return rows;
 }
 
 /** Every process seen under one root across samples: a process belongs once its parent does when it is first seen. */
 export class ProcessTrace {
-	readonly seen = new Map<number, ProcessRow>();
+	readonly #owners = new Map<number, string>();
+	readonly #seen = new Map<string, ProcessRow>();
 
-	constructor(readonly root: number) {}
+	constructor(readonly root: number) {
+		this.#owners.set(root, "");
+	}
 
-	/** Adds the root's descendants in `rows` (one sample). A pid seen before keeps its first row. */
+	/** Keep every program that ran under a pid. A launcher can exec Node, then another program, without forking. */
 	add(rows: ProcessRow[]): void {
+		const current = new Map(rows.map(row => [row.pid, row]));
 		const children = new Map<number, ProcessRow[]>();
 		for (const row of rows) {
 			const list = children.get(row.ppid) ?? [];
 			list.push(row);
 			children.set(row.ppid, list);
 		}
-		const stack = [this.root, ...this.seen.keys()];
+		const stack = [...this.#owners.entries()];
 		const visited = new Set<number>();
-		for (const row of rows) if (row.pid === this.root && !this.seen.has(row.pid)) this.seen.set(row.pid, row);
-		while (stack.length > 0) {
-			const parent = stack.pop() as number;
+		for (const [parent, known] of stack) {
 			if (visited.has(parent)) continue;
+			const row = current.get(parent);
+			// A Windows pid handed to a new owner no longer identifies our process or its children.
+			// The new owner can still be reached independently via an app-owned parent in this sample.
+			if (known && row?.created && row.created !== known) continue;
 			visited.add(parent);
+			const created = known || row?.created || "";
+			this.#owners.set(parent, created);
+			if (row) this.#seen.set(`${row.pid}:${created}:${row.program}`, row);
 			for (const child of children.get(parent) ?? []) {
-				if (child.pid === parent) continue;
-				if (!this.seen.has(child.pid)) this.seen.set(child.pid, child);
-				stack.push(child.pid);
+				if (child.created && created && BigInt(child.created) < BigInt(created)) continue;
+				stack.push([child.pid, child.created ?? ""]);
 			}
 		}
 	}
 
 	rows(): ProcessRow[] {
-		return [...this.seen.values()];
+		return [...this.#seen.values()];
 	}
 }
 
@@ -137,9 +142,17 @@ export interface Verdict {
 export function verdict(traced: ProcessRow[], root: number, ended: boolean, after: ProcessRow[]): Verdict {
 	const of = (kind: ProcessKind) => traced.filter(row => classify(row.program) === kind);
 	const node = of("node");
-	const still = new Map(after.map(row => [row.pid, row.program]));
-	const orphans = traced.filter(row => row.pid !== root && still.get(row.pid) === row.program);
+	const still = new Map(after.map(row => [row.pid, row]));
+	const orphans = traced.filter(row => {
+		const current = still.get(row.pid);
+		return (
+			row.pid !== root &&
+			current?.program === row.program &&
+			(!row.created || !current.created || current.created === row.created)
+		);
+	});
 	const problems: string[] = [];
+	if (!traced.some(row => row.pid === root)) problems.push(`the app (pid ${root}) was never observed`);
 	for (const row of node) problems.push(`Node ran under the app: pid ${row.pid} (${row.program})`);
 	if (!ended) problems.push(`the app (pid ${root}) did not end after it was asked to quit`);
 	for (const row of orphans) problems.push(`left running after quit: pid ${row.pid} (${row.program})`);
@@ -148,15 +161,23 @@ export function verdict(traced: ProcessRow[], root: number, ended: boolean, afte
 
 /** The packaged app's resources folder: `Contents/Resources` of a `.app`, else `<folder>/resources`. */
 export function resourcesOf(app: string): string {
-	if (app.endsWith(".app") || fs.existsSync(path.join(app, "Contents", "Resources")))
+	if (app.toLowerCase().endsWith(".app") || fs.existsSync(path.join(app, "Contents", "Resources")))
 		return path.join(app, "Contents", "Resources");
 	return path.join(app, "resources");
+}
+
+/** On macOS the Momo launcher starts momo-shell in a separate process group and exits immediately.
+ * Trace the long-lived process directly so the quit and all samples refer to the same root. */
+export function executableOf(app: string): string {
+	return path.basename(resourcesOf(app)) === "Resources"
+		? path.join(app, "Contents", "MacOS", "momo-shell")
+		: path.join(app, "Momo.exe");
 }
 
 /** A file that is a Node executable or library, by name. */
 export function isNodeFile(name: string): boolean {
 	const lower = name.toLowerCase();
-	return NODE_NAMES.has(lower) || /^libnode(\.\d+)*\.(dylib|so|dll)(\.\d+)*$/.test(lower);
+	return NODE_NAMES.has(lower) || lower === "node.dll" || /^libnode(\.\d+)*(\.(dylib|so|dll)(\.\d+)*)?$/.test(lower);
 }
 
 /**
@@ -166,20 +187,24 @@ export function isNodeFile(name: string): boolean {
 export function artifactProblems(app: string): string[] {
 	if (!fs.existsSync(app)) return [`${app} does not exist`];
 	const resources = resourcesOf(app);
-	if (!fs.existsSync(resources)) return [`${app} has no resources folder (${resources})`];
+	if (!fs.statSync(resources, { throwIfNoEntry: false })?.isDirectory())
+		return [`${app} has no resources folder (${resources})`];
 	const problems: string[] = [];
-	if (fs.existsSync(path.join(resources, "node")))
-		problems.push(`Node's runtime folder is packed: ${path.join(resources, "node")}`);
+	const executables = [executableOf(app)];
+	if (path.basename(resources) === "Resources") executables.push(path.join(app, "Contents", "MacOS", "Momo"));
+	for (const executable of executables) {
+		if (!fs.statSync(executable, { throwIfNoEntry: false })?.isFile())
+			problems.push(`missing app executable: ${executable}`);
+	}
 	const walk = (dir: string) => {
 		for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
 			const full = path.join(dir, entry.name);
-			if (entry.isSymbolicLink()) {
-				if (isNodeFile(entry.name)) problems.push(`a Node executable is packed: ${full}`);
-				continue;
-			}
+			const name = entry.name.toLowerCase();
+			if (name === "node" && dir.toLowerCase() === resources.toLowerCase())
+				problems.push(`Node's runtime folder is packed: ${full}`);
+			if (name === "main" && path.basename(dir).toLowerCase() === "out")
+				problems.push(`the main bundle is packed: ${full}`);
 			if (entry.isDirectory()) {
-				if (entry.name === "main" && path.basename(dir) === "out")
-					problems.push(`the main bundle is packed: ${full}`);
 				walk(full);
 			} else if (isNodeFile(entry.name)) {
 				problems.push(`a Node executable is packed: ${full}`);
@@ -198,9 +223,10 @@ export function pathWithoutNode(
 ): string {
 	const separator = platform === "win32" ? ";" : ":";
 	const join = platform === "win32" ? path.win32.join : path.posix.join;
-	const names = platform === "win32" ? ["node.exe", "node"] : ["node"];
+	const names = platform === "win32" ? [...NODE_NAMES, "node.cmd", "node.bat"] : ["node", "nodejs"];
 	return (value ?? "")
 		.split(separator)
+		.map(dir => (platform === "win32" ? dir.trim().replace(/^"(.*)"$/, "$1") : dir))
 		.filter(dir => dir !== "" && !names.some(name => exists(join(dir, name))))
 		.join(separator);
 }
@@ -213,15 +239,14 @@ export function launchEnv(
 	const out: NodeJS.ProcessEnv = {};
 	for (const [key, value] of Object.entries(env)) {
 		if (
-			/^(MOMO_TAURI_TEST_NODE|MOMO_APP_ENTRY|MOMO_APP_DIR|MOMO_SOCKET|MOMO_HUB|MOMO_HUB_TOKEN|MOMO_CLIENTS|NODE_OPTIONS|ELECTRON_RUN_AS_NODE)$/i.test(
+			/^(MOMO_(NODE|TAURI_TEST_NODE|TEST_NODE_INSPECT|TEST_USER_DATA_DIR|TEST_WEBVIEW2_DEBUG_PORT|TEST_WEBDRIVER_PORT|APP_ENTRY|APP_DIR|CORE_BIN|SOCKET|HUB(_TOKEN)?|CLIENTS(_TOKEN)?|SHELL_(SOCKET|TOKEN))|NODE_OPTIONS|NODE_PATH|ELECTRON_RUN_AS_NODE)$/i.test(
 				key,
 			)
 		)
 			continue;
-		out[key] = value;
+		out[key] = key.toUpperCase() === "PATH" ? pathWithoutNode(value, platform) : value;
 	}
-	const pathKey = Object.keys(out).find(key => key.toUpperCase() === "PATH") ?? "PATH";
-	out[pathKey] = pathWithoutNode(out[pathKey], platform);
+	if (!Object.keys(out).some(key => key.toUpperCase() === "PATH")) out.PATH = "";
 	return out;
 }
 
@@ -233,41 +258,89 @@ interface LaunchOptions {
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+/** The shell records a Node launch even if the process exited between two snapshots. */
+export function shellProblems(log: string): string[] {
+	const problems: string[] = [];
+	let painted = false;
+	for (const line of log.split(/\r?\n/)) {
+		if (!line.trim()) continue;
+		const row = JSON.parse(line) as { event: string; pid?: number };
+		if (row.event === "desktop.page_loaded") painted = true;
+		if (row.event === "node.spawned") problems.push(`the shell started Node (pid ${row.pid})`);
+	}
+	if (!painted) problems.push("the shell did not load a native desktop page");
+	return problems;
+}
+
 /** Launches `executable`, traces it through its quit and returns the verdict. */
 export async function launchAndTrace(executable: string, options: LaunchOptions): Promise<Verdict> {
 	const platform = process.platform as Platform;
+	// Fail before starting the app if this machine cannot list processes.
+	sampleProcesses(platform);
 	const profile = fs.mkdtempSync(path.join(os.tmpdir(), "momo-no-node-"));
-	const child = spawn(executable, [`--user-data-dir=${profile}`], {
-		env: launchEnv(process.env, platform),
-		stdio: "ignore",
-		windowsHide: false,
-	});
-	const root = child.pid;
-	if (root === undefined) throw new Error(`${executable} did not start`);
-	let ended = false;
-	child.on("exit", () => {
-		ended = true;
-	});
-	const trace = new ProcessTrace(root);
-	const sampleFor = async (ms: number, stopWhenEnded: boolean) => {
-		const deadline = Date.now() + ms;
-		while (Date.now() < deadline && !(stopWhenEnded && ended)) {
-			trace.add(sampleProcesses(platform));
-			await sleep(options.sampleMs);
+	try {
+		// A normal Windows close must ask for quit, even when this machine has a tray.
+		fs.writeFileSync(path.join(profile, "prefs.json"), JSON.stringify({ closeToTray: false }));
+		const shell = executable.endsWith("/Contents/MacOS/Momo")
+			? path.join(path.dirname(executable), "momo-shell")
+			: executable;
+		const child = spawn(shell, [`--user-data-dir=${profile}`], {
+			env: {
+				...launchEnv(process.env, platform),
+				MOMO_TEST_MOMO_HOME: path.join(profile, "momo-home"),
+				MOMO_TEST_OPEN_EXTERNAL: path.join(profile, "opened-external.jsonl"),
+				MOMO_TEST_LAUNCHER_PID: String(process.pid),
+				MOMO_HEADLESS: "1",
+				PI_CODING_AGENT_DIR: path.join(profile, "agent"),
+				PI_CONFIG_DIR: path.relative(os.homedir(), profile),
+				OMP_PROFILE: "",
+				PI_PROFILE: "",
+			},
+			stdio: "ignore",
+			windowsHide: false,
+		});
+		await once(child, "spawn");
+		const root = child.pid;
+		if (root === undefined) throw new Error(`${executable} did not start`);
+		const ended = () => child.exitCode !== null || child.signalCode !== null;
+		const trace = new ProcessTrace(root);
+		const sampleFor = async (ms: number, stopWhenEnded: boolean) => {
+			const deadline = Date.now() + ms;
+			while (Date.now() < deadline && !(stopWhenEnded && ended())) {
+				trace.add(sampleProcesses(platform));
+				await sleep(options.sampleMs);
+			}
+		};
+		try {
+			await sampleFor(options.runMs, true);
+			const early = ended();
+			if (!early) {
+				if (platform === "win32") {
+					const quit = spawnSync("taskkill", ["/PID", String(root)], { windowsHide: true, timeout: 10_000 });
+					if (quit.status !== 0) throw new Error(`asking the app to quit failed: ${quit.stderr || quit.error}`);
+				} else child.kill("SIGTERM");
+				await sampleFor(30_000, true);
+			}
+			if (ended()) await sampleFor(options.settleMs, false);
+			const after = sampleProcesses(platform);
+			trace.add(after);
+			const result = verdict(trace.rows(), root, ended(), after);
+			if (early) result.problems.push("the app ended before it was asked to quit");
+			if (ended() && child.exitCode !== 0)
+				result.problems.push(`the app exited with ${child.signalCode ?? child.exitCode}`);
+			const log = path.join(profile, "tauri-shell.jsonl");
+			result.problems.push(...shellProblems(fs.existsSync(log) ? fs.readFileSync(log, "utf8") : ""));
+			return { ...result, ok: result.problems.length === 0 };
+		} finally {
+			if (!ended()) {
+				const exited = once(child, "exit");
+				child.kill("SIGKILL");
+				await exited;
+			}
 		}
-	};
-	await sampleFor(options.runMs, true);
-	if (!ended) {
-		if (platform === "win32") spawnSync("taskkill", ["/PID", String(root), "/T"], { windowsHide: true });
-		else child.kill("SIGTERM");
+	} finally {
+		fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
 	}
-	await sampleFor(30_000, true);
-	if (ended) await sleep(options.settleMs);
-	const after = sampleProcesses(platform);
-	const result = verdict(trace.rows(), root, ended, after);
-	if (!ended) child.kill("SIGKILL");
-	fs.rmSync(profile, { recursive: true, force: true });
-	return result;
 }
 
 function flag(args: string[], name: string, fallback: number): number {
@@ -280,14 +353,16 @@ function flag(args: string[], name: string, fallback: number): number {
 
 async function main(args: string[]): Promise<number> {
 	const [command, target] = args;
-	if (command === "artifact" && target) {
+	if ((command === "artifact" || command === "package") && target) {
 		const problems = artifactProblems(target);
 		for (const problem of problems) console.error(`✗ ${problem}`);
 		if (problems.length === 0) console.log(`✓ ${target} packs no Node executable and no main bundle`);
-		return problems.length === 0 ? 0 : 1;
+		if (problems.length) return 1;
+		if (command === "artifact") return 0;
 	}
-	if (command === "launch" && target) {
-		const result = await launchAndTrace(target, {
+	if ((command === "launch" || command === "package") && target) {
+		const executable = command === "package" ? executableOf(target) : target;
+		const result = await launchAndTrace(path.resolve(executable), {
 			runMs: flag(args, "--run-ms", 20_000),
 			settleMs: flag(args, "--settle-ms", 5_000),
 			sampleMs: flag(args, "--sample-ms", 50),
@@ -295,11 +370,11 @@ async function main(args: string[]): Promise<number> {
 		for (const row of result.bun) console.log(`  stock Bun: pid ${row.pid} (${row.program})`);
 		for (const row of result.webview) console.log(`  WebView helper: pid ${row.pid} (${row.program})`);
 		for (const problem of result.problems) console.error(`✗ ${problem}`);
-		if (result.ok) console.log(`✓ ${target} ran and quit without Node and left nothing running`);
+		if (result.ok) console.log(`✓ ${target} loaded and quit (Node processes observed: 0, orphans: 0)`);
 		return result.ok ? 0 : 1;
 	}
 	console.error(
-		"usage: bun scripts/verify-no-node.ts artifact <app> | launch <executable> [--run-ms N] [--settle-ms N] [--sample-ms N]",
+		"usage: bun scripts/verify-no-node.ts package <app> | artifact <app> | launch <executable> [--run-ms N] [--settle-ms N] [--sample-ms N]",
 	);
 	return 2;
 }

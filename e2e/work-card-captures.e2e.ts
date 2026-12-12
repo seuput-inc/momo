@@ -46,7 +46,7 @@ for (const fail of shots ? [false, true] : []) {
 			});
 			try {
 				const page = await app.firstWindow();
-				await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+				await page.setViewportSize({ width: 1440, height: 900 });
 				await expect
 					.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, {
 						timeout: 60_000,
@@ -71,11 +71,7 @@ for (const fail of shots ? [false, true] : []) {
 					/types|타입|command|명령/,
 				);
 				for (const size of SIZES) {
-					await app.evaluate(
-						({ BrowserWindow }, { width, height }) =>
-							BrowserWindow.getAllWindows()[0]?.setContentSize(width, height),
-						size,
-					);
+					await page.setViewportSize(size);
 					await page.waitForTimeout(400);
 					await page
 						.locator(".omp-execution-group")
@@ -88,16 +84,13 @@ for (const fail of shots ? [false, true] : []) {
 						});
 				}
 				// The finished card opened: the wide window only, the header toggles the steps.
-				await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+				await page.setViewportSize({ width: 1440, height: 900 });
 				await page.waitForTimeout(400);
 				const card = page.locator(".omp-execution-group").last();
 				await card.locator(".omp-execution-group-header").first().click();
 				// Taller than the window: grow it so no sticky bar covers the card's head.
 				const opened = await card.boundingBox();
-				await app.evaluate(
-					({ BrowserWindow }, height) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, height),
-					Math.ceil((opened?.height ?? 0) + 260),
-				);
+				await page.setViewportSize({ width: 1440, height: Math.ceil((opened?.height ?? 0) + 260) });
 				await card.scrollIntoViewIfNeeded();
 				await page.waitForTimeout(400);
 				await card.screenshot({
@@ -108,7 +101,7 @@ for (const fail of shots ? [false, true] : []) {
 				});
 				// The chip opens the steps at its own call (the build under test only: a before has no chips).
 				if (!process.env.MOMO_WORK_CARD_OUT) {
-					await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+					await page.setViewportSize({ width: 1440, height: 900 });
 					await card.locator(".omp-execution-group-header").first().click();
 					await expect(card.locator(".omp-execution-group-body")).toHaveCount(0);
 					await card.locator(fail ? '[data-work-finding="error"]' : '[data-work-finding="tests"]').click();

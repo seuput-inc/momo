@@ -14,8 +14,8 @@ import * as path from "node:path";
 import { type ElectronApplication, expect, type Page } from "@playwright/test";
 import { _electron as electron } from "playwright";
 import { assertAppBuilt } from "../scripts/e2e-app-entry";
-import { freePortRun } from "../src/main/remote/test-ports";
 import { type FixtureTailscale, fixtureTailscale } from "./fixture/fake-tailscale-install";
+import { freePortRun } from "./fixture/test-ports";
 import { E2E_GIT_IDENTITY, exitApp, fixtureOmp, walkRemotePicker } from "./harness";
 
 export type Language = "en" | "ko";
@@ -234,7 +234,7 @@ export async function launchRemote(
 		const page = await app.firstWindow();
 		const errors: string[] = [];
 		page.on("pageerror", error => errors.push(error.message));
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
+		await page.setViewportSize({ width: 1280, height: 860 });
 		await page.waitForFunction(() => window.omp?.remote != null);
 		if (options.ready !== false) {
 			await expect

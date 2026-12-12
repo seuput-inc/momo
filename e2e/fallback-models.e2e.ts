@@ -83,7 +83,7 @@ for (const language of variants(["en", "ko"] as const)) {
 			env: { MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1", MOMO_TEST_FALLBACK: "1" },
 		});
 		const page = await app.firstWindow();
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 1000));
+		await page.setViewportSize({ width: 1280, height: 1000 });
 		await page.waitForFunction(() => window.omp?.rpc != null);
 		await expect
 			.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
@@ -118,10 +118,7 @@ for (const language of variants(["en", "ko"] as const)) {
 		);
 
 		for (const [size, width, height] of SIZES) {
-			await app.evaluate(
-				({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]?.setContentSize(w, h),
-				[width, height],
-			);
+			await page.setViewportSize({ width, height });
 			await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
 			await again.scrollIntoViewIfNeeded();
 			await page.mouse.move(1, 1);

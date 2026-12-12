@@ -2,9 +2,9 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type Browser, chromium, devices, expect, type Page, test } from "@playwright/test";
-import { initRepo } from "../src/main/local/git/test-repos";
 import { BOTS_FOLDER } from "../src/shared/momo-paths";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
+import { initRepo } from "./fixture/test-repos";
 import { capture, controlToolCaller, cssString, exitApp, openedSessions, untilAnswered, variants } from "./harness";
 import { launchRemote, makeRemoteProfile, REMOTE_LOGIN, type RemoteInstance } from "./remote-harness";
 

@@ -99,9 +99,7 @@ globalThis.__loginFixtureGuard = true;
 	const reopen = async () => {
 		const app = await electron.launch(options);
 		if (firstRun) expect(await app.evaluate(() => Reflect.get(globalThis, "__loginFixtureGuard"))).toBe(true);
-		await app.evaluate(({ BrowserWindow }) => {
-			BrowserWindow.getAllWindows()[0]?.setContentSize(1180, 860);
-		});
+		await (await app.firstWindow()).setViewportSize({ width: 1180, height: 860 });
 		return app;
 	};
 	const app = await reopen();

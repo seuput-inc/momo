@@ -13,10 +13,7 @@ export interface Finding {
 }
 
 export async function resize(app: ElectronApplication, width: number, height: number): Promise<void> {
-	await app.evaluate(
-		({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setContentSize(size.width, size.height),
-		{ width, height },
-	);
+	await (await app.firstWindow()).setViewportSize({ width, height });
 }
 
 /** Text clipped without an ellipsis and controls overflowing their window. */

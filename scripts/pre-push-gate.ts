@@ -37,12 +37,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { processAlive } from "../src/main/process-alive";
 import { withoutGitSelectors } from "../src/shared/git-env";
 import { inputHash, rebuildReason } from "./build-cache";
 import { pinnedClippy } from "./cargo";
 import { biomeFiles, changedScope } from "./changed-scope";
 import { CAPTURED_TABLE_INPUT } from "./check-captured-tables";
+import { processAlive } from "./process-alive";
 
 const ZERO_SHA = /^0+$/;
 const SHA = /[0-9a-f]{40}/g;

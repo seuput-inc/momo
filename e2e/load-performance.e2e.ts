@@ -155,7 +155,7 @@ test("five streaming tabs with subagents, with and without CPU pressure: the app
 			try {
 				const page = await app.firstWindow();
 				page.on("pageerror", error => errors.push(error.message));
-				await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+				await page.setViewportSize({ width: 1440, height: 900 });
 				await page.waitForFunction(() => window.omp?.rpc != null);
 				await expect
 					.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, {
@@ -299,7 +299,7 @@ test("five streaming tabs with subagents, with and without CPU pressure: the app
 				};
 				// Watching with the window focused, then on screen but unfocused (the person in another app): the
 				// page is told it lost the focus as Chromium tells it (hasFocus, a blur event), then gets it back.
-				await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.focus());
+				await page.bringToFront();
 				const focused = await page.evaluate(() => document.hasFocus());
 				const watch = await measureWindow("watch", false);
 				await page.evaluate(() => {

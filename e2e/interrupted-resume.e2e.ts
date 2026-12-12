@@ -13,13 +13,15 @@
  * with Cancel instead of the failure card, and stock `retry` runs once an
  * `online` event arrives. Captures: light/dark × en/ko.
  */
+
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
-import { capture, exitApp, fixtureOmp, variants } from "./harness";
+import { desktopPid, shellPid } from "./fixture/shell-launch";
+import { capture, exitApp, fixtureOmp, quitApp, variants } from "./harness";
 import { corePids, survivors } from "./process-tree";
 
 type Language = "en" | "ko";
@@ -94,10 +96,7 @@ async function launch(
 		env: profile.env,
 	});
 	const page = await app.firstWindow();
-	await app.evaluate(
-		({ BrowserWindow }, height) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, height),
-		options.height ?? 860,
-	);
+	await page.setViewportSize({ width: 1280, height: options.height ?? 860 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	if (options.ready === false) return { app, page };
 	await expect
@@ -201,7 +200,7 @@ function isRunning(pid: number): boolean {
  * created" (error 32) before it ever opens a window.
  */
 async function crash(app: ElectronApplication, profile: Profile): Promise<void> {
-	const pid = await app.evaluate(() => process.pid);
+	const pid = await desktopPid(app);
 	process.kill(pid, "SIGKILL");
 	await expect.poll(() => isRunning(pid), { timeout: 20_000, message: "the killed app must be gone" }).toBe(false);
 	await expect
@@ -324,17 +323,8 @@ test("@smoke a normal quit asks nothing and continues the running turn on the ne
 		current = first.app;
 		const sessionPath = await startLongTurn(profile, first.page);
 
-		// Continue interrupted work is on: the quit asks nothing. A prompt would be answered "Keep working",
-		// so the app would not exit and the wait below would time out.
-		await first.app.evaluate(({ app, dialog }) => {
-			dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as never;
-			setImmediate(() => app.quit());
-		});
-		const child = first.app.process();
-		await new Promise<void>(resolve => {
-			if (child.exitCode !== null || child.signalCode !== null) resolve();
-			else child.once("exit", () => resolve());
-		});
+		// Continue interrupted work is on. A prompt would prevent this normal quit.
+		await quitApp(first.app);
 		current = undefined;
 		// Quitting must not have cleared what the turn was doing.
 		expect(await markers(profile)).toMatchObject([{ reason: "running" }]);
@@ -546,8 +536,8 @@ test("a turn running when the app's core dies continues on the next core", async
 		const { app, page } = await launch(profile);
 		current = app;
 		const sessionPath = await startLongTurn(profile, page);
-		const mainPid = await app.evaluate(() => process.pid);
-		const [core, ...others] = corePids(mainPid);
+		const hostPid = shellPid(app);
+		const [core, ...others] = corePids(hostPid);
 		expect(others).toEqual([]);
 		if (core === undefined) throw new Error("expected the app's core");
 		const omp = process.platform === "win32" ? undefined : ompPids(profile)[0];
@@ -556,7 +546,7 @@ test("a turn running when the app's core dies continues on the next core", async
 		await expect(page.getByText("Continued after the interruption.")).toBeVisible({ timeout: 90_000 });
 		await expect(page.locator(".omp-user-bubble")).toHaveText([/^fixture running with job/]);
 		await expect.poll(() => markers(profile), { timeout: 15_000 }).toEqual([]);
-		expect(corePids(mainPid)).not.toContain(core);
+		expect(corePids(hostPid)).not.toContain(core);
 		if (omp !== undefined) expect(ompPids(profile)).not.toContain(omp);
 		await expectOneSession(profile, page, sessionPath);
 		// The new core's resume continued the marker the loss left, through its tab (the relaunch's own path).

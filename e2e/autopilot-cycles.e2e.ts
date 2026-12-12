@@ -77,7 +77,7 @@ for (const language of variants(["en", "ko"] as const))
 
 				// The run's home is the work board, the composer work rail's (#48): in a window the side panel does not
 				// open in by itself, the composer's "show the run" expands it above the composer.
-				await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1000, 820));
+				await page.setViewportSize({ width: 1000, height: 820 });
 				await expect(page.getByRole("button", { name: TEXT[language].close })).toHaveCount(0);
 				await expect(page.locator("[data-work-chip]").first()).toContainText(TEXT[language].running);
 				await page.locator("[data-autopilot-chip-open]").click();
@@ -88,7 +88,7 @@ for (const language of variants(["en", "ko"] as const))
 
 				// On a wider window too (the side panel closed), the board is the run's: its head names the run and its
 				// state, then the cycles with their verify result and totals.
-				await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1700, 900));
+				await page.setViewportSize({ width: 1700, height: 900 });
 				const board = await openWorkBoard(page);
 				await expect(board.locator("[data-autopilot-state]")).toHaveAttribute("data-autopilot-state", "running");
 				await expect(board.locator("[data-board-autopilot-text]")).toContainText(TEXT[language].running);

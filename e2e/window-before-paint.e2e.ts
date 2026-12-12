@@ -18,7 +18,7 @@ import { expect, test } from "@playwright/test";
 import sharp from "sharp";
 import { RAIL_PX } from "../src/shared/boot-shell-geometry";
 import windowBackground from "../src/shared/window-background.json" with { type: "json" };
-import { exitApp, launchApp, readRecords } from "./harness";
+import { desktopWindowState, exitApp, launchApp, readRecords } from "./harness";
 import { screenshotBitmap } from "./screenshot-bitmap";
 
 const HOLD_MS = 8_000;
@@ -127,7 +127,7 @@ test("a window whose page paints late shows before it, and the late paint is mea
 		expect(shown, "the window showed before its page painted").toBeGreaterThanOrEqual(0);
 		expect(painted, "the paint after it was measured").toBeGreaterThan(shown);
 		expect(records[painted]?.ms).toBeGreaterThanOrEqual(HOLD_MS);
-		expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible())).toBe(true);
+		expect((await desktopWindowState({ app, desktop })).visible).toBe(true);
 	} finally {
 		await exitApp(app);
 	}

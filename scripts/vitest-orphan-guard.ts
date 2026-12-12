@@ -9,12 +9,12 @@
  *
  * `exitWhenParentGone` is wired from `vitest.setup.ts`, so every worker of both projects carries it: a `threads`
  * worker's parent is the runner's own parent, which dies with the run too. `exitWhenGone` is what a test's own
- * long-lived fake (a fake omp, an idle stand-in) runs, through `DIES_WITH_TEST` in `src/main/test-fake-omp.ts`: two
+ * long-lived fake (a fake omp, an idle stand-in) runs, through `DIES_WITH_TEST` in `e2e/fixture/test-fake-omp.ts`: two
  * fake omps that ignore SIGTERM were alive under launchd 33 hours after the worker that started them died (9 Nov
  * 2026). Plain Node, no Vitest import: the tests drive it in child processes.
  */
 
-import { processAlive } from "../src/main/process-alive.ts";
+import { processAlive } from "./process-alive.ts";
 
 /** How often a worker looks for its parent. */
 export const ORPHAN_CHECK_MS = 2_000;

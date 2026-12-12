@@ -66,7 +66,6 @@ import {
 	transcriptPageMessages,
 	transcriptRunStart,
 } from "../../resources/gui-bridge/transcript-page";
-import { GuiBridgeClient } from "../../src/main/bridge-client";
 import { STRESS_PROMPT, stressReplyText } from "../../src/renderer/dev-harness/fixture";
 import { blockedAccountUsage, creditAccountUsage } from "../../src/renderer/dev-harness/fixture-usage";
 import { REPLY_SHOWCASE } from "../../src/renderer/dev-harness/reply-showcase";
@@ -80,6 +79,7 @@ import type {
 import { recordHistory } from "../history-store-fixture";
 import { tinyPdf } from "../tiny-pdf";
 import { createAutopilotFake } from "./autopilot";
+import { bridgeRequest, removeBridgeAddress } from "./bridge";
 import { createCheckoutFake } from "./checkout-peers";
 import { fixtureEnv } from "./fixture-env";
 import { NARRATION_TEXT, STEER_ANSWER, STEER_REASONING, STEER_TEXT } from "./narration";
@@ -1727,16 +1727,10 @@ export function runRpcUi(): void {
 	const stockRelay = async (method: "browser.relay_start" | "browser.relay_stop") => {
 		const address = process.env.OMP_E2E_STOCK_RELAY;
 		if (!address) throw new Error("OMP_E2E_STOCK_RELAY is not set");
-		const client = new GuiBridgeClient(address);
-		try {
-			await client.connect();
-			const result = await client.request<{ url?: string }>(method);
-			if (result.url && process.env.OMP_E2E_RELAY_FILE)
-				fs.writeFileSync(process.env.OMP_E2E_RELAY_FILE, JSON.stringify({ url: result.url }));
-			return result;
-		} finally {
-			client.close();
-		}
+		const result = await bridgeRequest<{ url?: string }>(address, method);
+		if (result.url && process.env.OMP_E2E_RELAY_FILE)
+			fs.writeFileSync(process.env.OMP_E2E_RELAY_FILE, JSON.stringify({ url: result.url }));
+		return result;
 	};
 	/** `prompt_origin_set` calls whose prompt has not been sent yet. */
 	const pendingOrigins: Array<{ deviceId: string; name: string; text: string }> = [];
@@ -7901,7 +7895,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 	// Like the real extension: inert unless loaded and handed an address, and listening before `ready`.
 	const bridgeAddress = process.env.MOMO_BRIDGE;
 	if (extension && bridgeAddress) {
-		fs.rmSync(bridgeAddress, { force: true });
+		removeBridgeAddress(bridgeAddress);
 		const server = net.createServer(socket => {
 			bridgeClients.add(socket);
 			emitNextPromptConfig();
@@ -7920,7 +7914,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 		});
 		// The bridge must never be what keeps the process alive.
 		server.unref();
-		process.once("exit", () => fs.rmSync(bridgeAddress, { force: true }));
+		process.once("exit", () => removeBridgeAddress(bridgeAddress));
 		server.listen(bridgeAddress, begin);
 	} else begin();
 }

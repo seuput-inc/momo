@@ -94,48 +94,25 @@ test("isolated real-session switch timing, transcript bytes and renderer heap", 
 				const group = page.locator(`button[title=${JSON.stringify(header.cwd)}][aria-expanded]`);
 				await expect(group).toBeVisible({ timeout: 30_000 });
 				if ((await group.getAttribute("aria-expanded")) === "false") await group.click();
-				// Test-only wrapping at the IPC seam counts actual delivered responses,
-				// including commandForTab. No production instrumentation or text logs.
-				await app.evaluate(({ ipcMain }) => {
-					type Handler = (...args: unknown[]) => unknown;
-					const handlers = Reflect.get(ipcMain, "_invokeHandlers") as Map<string, Handler> | undefined;
-					if (!(handlers instanceof Map)) throw new Error("Electron IPC measurement seam unavailable");
-					const metrics = { bytes: 0, pages: 0, messages: 0 };
-					Reflect.set(globalThis, "momoTranscriptBenchmark", metrics);
-					for (const channel of ["rpc:command", "rpc:command-for-tab"]) {
-						const original = handlers.get(channel);
-						if (!original) throw new Error(`Missing IPC handler ${channel}`);
-						handlers.set(channel, async (...args: unknown[]) => {
-							const response = await original(...args);
-							const command = args
-								.map(value =>
-									typeof value === "object" && value !== null && "command" in value ? value.command : value,
-								)
-								.find(
-									value =>
-										typeof value === "object" &&
-										value !== null &&
-										"type" in value &&
-										(value.type === "get_transcript_page" || value.type === "get_transcript"),
-								);
-							if (command) {
-								metrics.bytes += Buffer.byteLength(JSON.stringify(response), "utf8");
-								metrics.pages++;
-								const data =
-									typeof response === "object" && response !== null && "data" in response
-										? response.data
-										: undefined;
-								if (
-									typeof data === "object" &&
-									data !== null &&
-									"messages" in data &&
-									Array.isArray(data.messages)
-								)
-									metrics.messages += data.messages.length;
-							}
-							return response;
-						});
-					}
+				// Count the JSON bytes delivered to this page through both RPC entry points.
+				const metrics = await page.evaluateHandle(() => {
+					const totals = { bytes: 0, pages: 0, messages: 0 };
+					const rpc = window.omp.rpc;
+					const { command, commandForTab } = rpc;
+					const record = async (kind: string, reply: ReturnType<typeof command>) => {
+						const response = await reply;
+						if (kind === "get_transcript_page" || kind === "get_transcript") {
+							totals.bytes += new TextEncoder().encode(JSON.stringify(response)).length;
+							totals.pages++;
+							const data = "data" in response ? response.data : undefined;
+							if (data && typeof data === "object" && "messages" in data && Array.isArray(data.messages))
+								totals.messages += data.messages.length;
+						}
+						return response;
+					};
+					rpc.command = (cmd, timeout) => record(cmd.type, command(cmd, timeout));
+					rpc.commandForTab = (tab, cmd, timeout) => record(cmd.type, commandForTab(tab, cmd, timeout));
+					return totals;
 				});
 				const row = page.locator(`[data-session-path=${JSON.stringify(copied)}]`);
 				await expect(row).toBeVisible({ timeout: 60_000 });
@@ -165,14 +142,7 @@ test("isolated real-session switch timing, transcript bytes and renderer heap", 
 				const rawHeap = await cdp.send("Runtime.getHeapUsage");
 				await cdp.send("HeapProfiler.collectGarbage");
 				const retainedHeap = await cdp.send("Runtime.getHeapUsage");
-				const transfer = await app.evaluate(
-					() =>
-						Reflect.get(globalThis, "momoTranscriptBenchmark") as {
-							bytes: number;
-							pages: number;
-							messages: number;
-						},
-				);
+				const transfer = await metrics.jsonValue();
 				expect(transfer.pages).toBeGreaterThan(0);
 				expect(transfer.bytes).toBeGreaterThan(0);
 				expect(transfer.messages).toBeGreaterThan(0);

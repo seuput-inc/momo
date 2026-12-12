@@ -48,10 +48,7 @@ async function launch(variant: Variant) {
 	});
 	const page = await app.firstWindow();
 	const [width, height] = variant.size;
-	await app.evaluate(
-		({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setContentSize(size[0], size[1]),
-		[width, height],
-	);
+	await page.setViewportSize({ width, height });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect
 		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })

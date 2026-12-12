@@ -2,7 +2,6 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import type { ElectronApplication } from "playwright";
 import { exitApp, launchApp, pressShortcutUntilVisible } from "./harness";
 
 /** Distance from the bottom that still counts as "riding the live edge". Row
@@ -14,7 +13,7 @@ const LIVE_EDGE_PX = 200;
  * nothing left to chase, so it must sit flush with the bottom. */
 const SETTLED_EDGE_PX = 24;
 
-async function withFollowApp(body: (app: ElectronApplication, page: Page) => Promise<void>): Promise<void> {
+async function withFollowApp(body: (page: Page) => Promise<void>): Promise<void> {
 	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-follow-"));
 	const desktop = path.join(profile, "desktop"),
 		agent = path.join(profile, "agent"),
@@ -35,8 +34,8 @@ async function withFollowApp(body: (app: ElectronApplication, page: Page) => Pro
 	});
 	try {
 		const page = await app.firstWindow();
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
-		await body(app, page);
+		await page.setViewportSize({ width: 1280, height: 860 });
+		await body(page);
 	} finally {
 		await exitApp(app);
 		await fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -161,7 +160,7 @@ function followProbe(page: Page) {
 
 test("a bottom-pinned transcript rides the stream, and 'jump to latest' re-engages it", async () => {
 	test.setTimeout(150_000);
-	await withFollowApp(async (_app, page) => {
+	await withFollowApp(async page => {
 		const errors: string[] = [];
 		page.on("pageerror", error => errors.push(error.message));
 		const { input, gap, height, jump, jumpOffered, send, abort, scrollUp, ridesTheStream, holdsPosition } =
@@ -212,7 +211,7 @@ test("a bottom-pinned transcript rides the stream, and 'jump to latest' re-engag
 // never reach past the rows into the scroll height: a pinned view rides that extra
 // height, and when the rise ends it drops back and the whole transcript jumps.
 test("a row's entrance leaves a pinned transcript's scroll height to the rows", async () => {
-	await withFollowApp(async (_app, page) => {
+	await withFollowApp(async page => {
 		const errors: string[] = [];
 		page.on("pageerror", error => errors.push(error.message));
 		const { input, gap } = followProbe(page);
@@ -288,7 +287,7 @@ test("a row's entrance leaves a pinned transcript's scroll height to the rows", 
 
 test("viewport resizes from the dock and composer never stop a pinned transcript following", async () => {
 	test.setTimeout(150_000);
-	await withFollowApp(async (_app, page) => {
+	await withFollowApp(async page => {
 		const errors: string[] = [];
 		page.on("pageerror", error => errors.push(error.message));
 		const { input, gap, viewport, jumpOffered, send, abort, fixture, scrollUp, ridesTheStream } = followProbe(page);
@@ -376,10 +375,9 @@ test("viewport resizes from the dock and composer never stop a pinned transcript
 // gave it back: past the third line the last reply sat under the composer (DI-2).
 test("a draft growing line by line keeps a pinned transcript's last row above the composer in every frame", async () => {
 	test.setTimeout(150_000);
-	await withFollowApp(async (app, page) => {
+	await withFollowApp(async page => {
 		const errors: string[] = [];
 		page.on("pageerror", error => errors.push(error.message));
-		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 860));
 		const { input, gap, viewport, jumpOffered, scrollUp } = followProbe(page);
 		await expect(input).toBeVisible({ timeout: 60_000 });
 		for (let turn = 0; turn < 3; turn++) {
