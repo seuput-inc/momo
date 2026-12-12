@@ -113,6 +113,7 @@ import type { RestoredTabAccountSpec } from "./sidecar-factory";
 import type { RunReading } from "./sidecar-run-state";
 import { type BotChatSpawn, type SidecarLike, VIEW_ENDED_EVENT } from "./sidecar-types";
 import { nextSnowflake } from "./snowflake";
+import { bumpCommittedSelectionVersion, runTabSelectionSerialized } from "./tab-account-selection";
 import { MAX_FORMER_TAB_IDS, type PersistedTabLayout, TAB_LAYOUT_VERSION } from "./tab-layout";
 import { MovesInFlight, type ResumeFact } from "./turn-resume";
 import { recordTurnStop, type TurnStopBy } from "./turn-stop-log";
@@ -138,6 +139,20 @@ export type SidecarFactory = (
 	resumeHandle?: unknown,
 	restoredAccount?: RestoredTabAccountSpec,
 ) => SidecarLike;
+
+/** Only the pool supplies this resolved binding. The page never sees its isolated environment. */
+function mirrorSelection(item: HubItem) {
+	if (typeof item.accountId !== "string" || !item.accountId || !item.backend) return undefined;
+	return {
+		accountId: item.accountId,
+		backend: item.backend as IpcAgentBackendId,
+		model: typeof item.modelId === "string" && item.modelId ? item.modelId : null,
+		subProvider: typeof item.subProvider === "string" ? item.subProvider : null,
+		...(item.isolatedEnv && typeof item.isolatedEnv === "object"
+			? { env: item.isolatedEnv as Record<string, string> }
+			: {}),
+	};
+}
 
 function forwardToWindow(win: ClientWindow, channel: string, data: unknown): void {
 	if (!win.isDestroyed()) win.webContents.send(channel, data);
@@ -513,8 +528,11 @@ export class SidecarPool {
 		if (!this.#id) this.#openInstance();
 	}
 
-	/** A replacement core receives the handles that survived it before main reconnects the tab port.
-	 * A hub call made even earlier already reopened the pool, so this check never seeds twice. */
+	/** Runtime handles for a pool-initiated acquire. */
+	viewHosted?: (path: string) => SidecarLike | null;
+	lookupWindow?: (id: number) => ClientWindow | undefined;
+
+	/** Seed a replacement core once. A hub call that already reopened it wins. */
 	watchCoreRestarts(): () => void {
 		return core().on("ready", (_data, _bin, generation) => {
 			if (generation !== core().generation || (this.#id && generation === this.#hub.generation)) return;
@@ -656,6 +674,16 @@ export class SidecarPool {
 	#item(item: HubItem): void {
 		this.#summaryRead = null;
 		switch (item.k) {
+			case "selectionCommitted": {
+				const tab = item.tab as string;
+				const sidecar = this.#live(tab)?.sidecar;
+				if (!sidecar || item.lane !== (sidecar.laneId ?? null)) return;
+				const selection = mirrorSelection(item);
+				// A ready lane changed its model in place. Keep the options for its next restart.
+				if (item.liveModel === true && selection) sidecar.applyAccountSelection?.({ ...selection, reopen: false });
+				bumpCommittedSelectionVersion(tab);
+				return;
+			}
 			case "pageSeen":
 				for (const tab of item.tabs as string[]) this.onPageSeen?.(tab);
 				return;
@@ -812,7 +840,11 @@ export class SidecarPool {
 				const acquire = this.#acquiring.get(tab);
 				if (acquire) return this.#prepareMirror(item, tab, acquire);
 				// Layout restores originate in the core. A nested close can cancel their factory too.
-				const pending: PendingAcquire = { phase: "pending" };
+				const pending: PendingAcquire = {
+					phase: "pending",
+					botChat: (item.botChat as BotChatSpawn | null) ?? undefined,
+					localFile: !item.device && typeof item.sessionPath === "string" ? item.sessionPath : undefined,
+				};
 				this.#acquiring.set(tab, pending);
 				try {
 					return this.#prepareMirror(item, tab, pending);
@@ -821,67 +853,59 @@ export class SidecarPool {
 				}
 			}
 			case "switchBackend": {
-				const handle = this.#handles.get(tab);
-				if (
-					handle &&
-					!handle.gone &&
-					!handle.hosted &&
-					!handle.device &&
-					typeof handle.sidecar.switchBackend === "function"
-				) {
-					const targetBackend = item.backend as IpcAgentBackendId | null | undefined;
-					if (item.rollback === true) {
-						if (
-							typeof item.accountId === "string" &&
-							item.accountId &&
-							targetBackend &&
-							typeof handle.sidecar.applyAccountSelection === "function"
-						) {
-							handle.sidecar.applyAccountSelection({
-								accountId: item.accountId,
-								backend: targetBackend,
-								model: typeof item.modelId === "string" && item.modelId ? item.modelId : null,
-								subProvider: typeof item.subProvider === "string" ? item.subProvider : null,
-							});
-						} else if (typeof item.invalidateAccountId === "string" && item.invalidateAccountId) {
-							handle.sidecar.invalidateAccount?.(item.invalidateAccountId);
-							if (targetBackend) handle.sidecar.switchBackend(targetBackend);
-						} else if (targetBackend) {
-							handle.sidecar.switchBackend(targetBackend);
-						}
-						return true;
-					}
-					if (!targetBackend) return false;
-					// The pool must still be idle immediately before teardown, even if a turn raced the switch.
-					if (this.#call<boolean>("selectionBusy", { tab })) return false;
-					if (
-						typeof item.accountId === "string" &&
-						item.accountId &&
-						typeof handle.sidecar.applyAccountSelection === "function"
-					) {
-						// R10 P1-4: Check actual `applyAccountSelection` return value instead of returning `true` blindly!
-						const applied = handle.sidecar.applyAccountSelection({
-							accountId: item.accountId,
-							backend: targetBackend,
-							model: typeof item.modelId === "string" && item.modelId ? item.modelId : null,
-							subProvider: typeof item.subProvider === "string" ? item.subProvider : null,
-							...(item.isolatedEnv && typeof item.isolatedEnv === "object"
-								? { env: item.isolatedEnv as Record<string, string> }
-								: {}),
-						});
-						if (!applied) return false;
-						if (item.sync === false && typeof handle.sidecar.waitForSwitchSettlement === "function") {
-							return handle.sidecar.waitForSwitchSettlement().then(settled => settled.ok);
-						}
-						return true;
-					}
-					handle.sidecar.switchBackend(targetBackend);
-					if (item.sync === false && typeof handle.sidecar.waitForSwitchSettlement === "function") {
-						return handle.sidecar.waitForSwitchSettlement().then(settled => settled.ok);
+				const handle = this.#live(tab);
+				if (!handle || handle.hosted || handle.device || !handle.sidecar.switchBackend) return false;
+				const sidecar = handle.sidecar;
+				const backend = item.backend as IpcAgentBackendId | null | undefined;
+				const selection = mirrorSelection(item);
+				const current = () =>
+					this.#live(tab) === handle &&
+					(!("expectedLane" in item) || (sidecar.laneId ?? null) === item.expectedLane);
+				const history = item.initialHistory as Array<{ role: string; content: string }> | null | undefined;
+				if (item.rollback === true) {
+					if (!current()) return false;
+					if (selection && sidecar.applyAccountSelection) {
+						sidecar.applyAccountSelection({ ...selection, ...(history && { initialHistory: history }) });
+					} else if (typeof item.invalidateAccountId === "string" && item.invalidateAccountId) {
+						sidecar.invalidateAccount?.(item.invalidateAccountId);
+						if (history?.length) sidecar.setPendingInitialHistory?.(history);
+						if (backend && !("expectedLane" in item)) sidecar.switchBackend?.(backend);
+					} else if (backend) {
+						sidecar.switchBackend?.(backend);
 					}
 					return true;
 				}
-				return false;
+				if (!backend) return false;
+				const launch = (initialHistory?: Array<{ role: string; content: string }>) => {
+					if (!current() || this.#call<boolean>("selectionBusy", { tab })) return false;
+					if ("expectedLane" in item && (!selection || !sidecar.applyAccountSelection)) return false;
+					if (selection && sidecar.applyAccountSelection) {
+						if (item.preserveSession === true) sidecar.setPendingInitialHistory?.([]);
+						return sidecar.applyAccountSelection({
+							...selection,
+							...(initialHistory && { initialHistory }),
+							...(item.preserveSession === true && { preserveSession: true }),
+						});
+					}
+					sidecar.switchBackend?.(backend);
+					return true;
+				};
+				// Existing synchronous hub clients expect an immediate receipt. A page switch
+				// carries its old lane id and the pool waits on the new lane's status itself.
+				if (!("expectedLane" in item)) return launch();
+				return runTabSelectionSerialized(tab, async () => {
+					if (!current()) return false;
+					// An invalidated account may still be finishing its read. A WSL
+					// guest also uses the mirror's own guest connection for this read.
+					const saved = history === null ? await sidecar.snapshotHistoryForSwitch?.() : undefined;
+					if (saved && !saved.ok) return saved;
+					if (history === null && !saved) return false;
+					return {
+						switched: launch(history ?? saved?.history),
+						lane: sidecar.laneId ?? null,
+						history: saved?.history,
+					};
+				});
 			}
 			case "acquired": {
 				const handle = this.#handles.get(tab);
@@ -928,7 +952,8 @@ export class SidecarPool {
 			}
 			case "window": {
 				const id = item.win as number;
-				const win = this.#windows.get(id);
+				const win = this.#windows.get(id) ?? this.lookupWindow?.(id);
+				if (win && !win.isDestroyed()) this.#windowId(win);
 				const destroyed = !win || win.isDestroyed();
 				return {
 					destroyed,
@@ -1083,8 +1108,20 @@ export class SidecarPool {
 	}
 
 	#prepareMirror(item: HubItem, tab: string, acquire: PendingAcquire) {
-		const win = this.#windows.get(item.win as number);
+		const id = item.win as number;
+		const win = this.#windows.get(id) ?? this.lookupWindow?.(id);
 		if (!win || win.isDestroyed()) throw new Error("The window of the new tab is gone");
+		this.#windowId(win);
+		if (item.hosted === true) {
+			const view = this.viewHosted?.(item.ownerRef as string);
+			if (!view) return null;
+			this.#hold(tab, view, win, undefined, true);
+			return {
+				kind: view.kind,
+				status: view.status,
+				reading: view instanceof HostedTabView ? view.runReading() : null,
+			};
+		}
 		const device = (item.device as string | null) ?? undefined;
 		const prior = this.#handles.get(tab);
 		if (prior) {
@@ -2329,6 +2366,8 @@ export class SidecarPool {
 		return this.#call<
 			Array<{
 				tabId: string;
+				ownerRef: string;
+				stamp: number;
 				sessionPath?: string;
 				journalId?: string;
 				openedBySession?: string | null;

@@ -23,8 +23,7 @@ pub fn install() {
         has_live_lane: crate::sidecar::has_live_lane,
         is_lane_busy: |tab| Box::pin(crate::sidecar::is_lane_busy(tab)),
         set_tab_selection: |tab, selection| Box::pin(set_tab_selection(tab, selection)),
-        tabs_connected: crate::hooks::tabs_connected,
-        forward_set_selection: crate::hooks::forward_set_selection,
+        select_in_pool: crate::hooks::select_in_pool,
         open_session: crate::sessions::open_checked,
         session_deleted: |path| crate::sessions::deleted::has(path, None),
     });

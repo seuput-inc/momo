@@ -16,7 +16,7 @@ use crate::server::{Call, Fault, Reply};
 use crate::stock::request_in_process;
 
 #[derive(Deserialize)]
-struct Params {
+pub(super) struct Params {
     index: String,
     host: String,
     root: PathBuf,
@@ -146,7 +146,13 @@ impl Cache {
 }
 
 pub(super) async fn listed(call: Call) -> Result<Reply, Fault> {
-    let mut params: Params = call.params()?;
+    patches(&call.events, call.params()?).await
+}
+
+pub(super) async fn patches(
+    events: &crate::server::Events,
+    mut params: Params,
+) -> Result<Reply, Fault> {
     let cache = Arc::clone(
         &INDEXES
             .relock()
@@ -171,7 +177,7 @@ pub(super) async fn listed(call: Call) -> Result<Reply, Fault> {
                 .collect(),
         );
         let answer = request_in_process(
-            &call.events,
+            events,
             &params.host,
             "sessions.parseDates",
             &groups,

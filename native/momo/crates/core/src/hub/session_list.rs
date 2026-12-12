@@ -53,6 +53,7 @@ impl Default for Checkpoint {
 
 struct List {
     out: Out,
+    page: Option<String>,
     epoch: String,
     state: Checkpoint,
     copy: Catalog,
@@ -63,6 +64,7 @@ struct List {
 #[derive(Deserialize)]
 struct Open {
     epoch: String,
+    page: Option<String>,
     checkpoint: Option<Checkpoint>,
     copy: Option<Catalog>,
     dates: Option<Vec<i64>>,
@@ -74,6 +76,7 @@ fn open(id: u64, raw: &RawValue, out: Out) -> Result<(), Fault> {
     let dates = date_map(&copy.sessions, args.dates);
     let list = List {
         out,
+        page: args.page,
         epoch: args.epoch,
         state: args.checkpoint.unwrap_or_default(),
         copy,
@@ -81,6 +84,88 @@ fn open(id: u64, raw: &RawValue, out: Out) -> Result<(), Fault> {
     };
     LISTS.with_borrow_mut(|lists| lists.insert(id, list));
     Ok(())
+}
+
+/// A page and the peer service read one edition. A read that took a trip to
+/// disk or over the link must still belong to that edition's instance when
+/// it comes back. Both the ordinary hub and page paths use List::read for
+/// admission and List::publish for numbering and change delivery.
+pub(super) fn publication(key: &str, write: Option<Value>) -> Result<Value, Fault> {
+    LISTS.with_borrow_mut(|lists| {
+        let newest = lists
+            .iter_mut()
+            .filter(|(_, list)| list.page.as_deref() == Some(key))
+            .max_by_key(|(id, _)| **id);
+        let Some((&id, list)) = newest else {
+            return if write.is_some() {
+                Err(changed())
+            } else {
+                Ok(Value::Null)
+            };
+        };
+        if let Some(write) = write {
+            list.accept(id, key.starts_with("peer:"), write)?;
+        }
+        Ok(list.snapshot(id))
+    })
+}
+
+impl List {
+    fn accept(&mut self, id: u64, host: bool, mut write: Value) -> Result<(), Fault> {
+        let generation = write["generation"].as_i64().ok_or_else(changed)?;
+        if write["id"] != id || (host && generation != self.state.generation) {
+            return Err(changed());
+        }
+        // A scan of this generation can also finish in the local watcher.
+        if generation <= self.state.fresh {
+            return Ok(());
+        }
+        let data = write["catalog"].take();
+        let host_version = data["hostVersion"].as_str().map(str::to_owned);
+        let catalog: Catalog = serde_json::from_value(data).map_err(Fault::internal)?;
+        let dates = host.then(|| {
+            catalog
+                .sessions
+                .iter()
+                .map(|row| {
+                    row["modified"]
+                        .as_str()
+                        .and_then(|s| {
+                            crate::schedules::rules::date_parse(s, &crate::schedules::rules::Local)
+                        })
+                        .unwrap_or_default()
+                })
+                .collect()
+        });
+        let stale = self.read(Publish {
+            catalog,
+            host,
+            host_version,
+            dates,
+            generation: Some(generation),
+        })?;
+        if stale {
+            self.stale(true);
+        }
+        Ok(())
+    }
+
+    fn snapshot(&self, id: u64) -> Value {
+        let mut result = json!({
+            "id":id, "generation":self.state.generation, "fresh":self.state.fresh==self.state.generation
+        });
+        if self.state.serial > 0 {
+            result["copy"] = json!({"version":self.version(),"sessions":self.copy.sessions});
+            if let Some(sources) = &self.copy.sources {
+                result["copy"]["sources"] = sources.clone();
+            }
+        }
+        result
+    }
+}
+
+fn changed() -> Fault {
+    Fault::new("connection_changed", "Session list connection changed")
 }
 
 fn date_map(rows: &[Value], dates: Option<Vec<i64>>) -> HashMap<String, i64> {
@@ -147,6 +232,10 @@ fn call(id: u64, method: &str, raw: &RawValue) -> Outcome {
 impl List {
     fn step(&mut self, method: &str, raw: &RawValue) -> Result<Value, Fault> {
         match method {
+            "expose" => {
+                self.page = params(raw)?;
+                Ok(Value::Null)
+            }
             "stale" => {
                 #[derive(Deserialize)]
                 struct Stale {

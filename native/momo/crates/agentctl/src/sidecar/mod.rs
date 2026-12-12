@@ -340,6 +340,8 @@ pub struct LocalLane {
     inbox: mpsc::UnboundedSender<Msg>,
 }
 
+pub use lane::omp_model_selector;
+
 pub fn local_lane(id: &str) -> Option<LocalLane> {
     inbox_of(id).map(|inbox| LocalLane { inbox })
 }
@@ -400,8 +402,40 @@ impl LocalLane {
             return false;
         }
         self.shutdown();
+        self.exit_confirmed(id).await
+    }
+
+    /// A pool release already placed a numbered dispose behind earlier commands.
+    pub async fn exit_confirmed(&self, id: &str) -> bool {
         self.inbox.closed().await;
         TABS.relock().closed.get(id) == Some(&true)
+    }
+
+    pub async fn stop_session(&self) -> LocalResult {
+        self.command(
+            LocalCommand(serde_json::json!({"type":"abort_and_restore_queue"}), None),
+            COMMAND_TIMEOUT,
+        )
+        .await
+    }
+
+    pub async fn rename_session(&self, path: &str, name: &str) -> Result<(), Fault> {
+        let command =
+            serde_json::json!({"type":"set_session_name", "sessionPath":path, "name":name});
+        let answer = self
+            .command(LocalCommand(command, None), COMMAND_TIMEOUT)
+            .await?
+            .ok_or_else(|| Fault::new("session_starting", "Session is still starting"))?;
+        if answer["success"] != true {
+            return Err(Fault::new(
+                "port_error",
+                answer["error"]
+                    .as_str()
+                    .unwrap_or("Session rename failed")
+                    .to_owned(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -556,6 +590,13 @@ impl LocalLane {
     pub async fn local_spawn(&self) -> Option<u64> {
         let (reply, result) = oneshot::channel();
         self.inbox.send(Msg::LocalSpawn(reply)).ok()?;
+        result.await.ok().flatten()
+    }
+
+    /// Revalidate the bot grant held by this exact lane, including a revoked or switched chat.
+    pub async fn current_bot(&self) -> Option<String> {
+        let (reply, result) = oneshot::channel();
+        self.inbox.send(Msg::CurrentBot(reply)).ok()?;
         result.await.ok().flatten()
     }
 

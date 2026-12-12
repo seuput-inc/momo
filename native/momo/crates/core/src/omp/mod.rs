@@ -85,6 +85,31 @@ struct Entry {
     started: Option<f64>,
 }
 
+/// A sleeping tab and an unowned journal use the same one-shot stock command.
+pub(crate) async fn rename_stored_session(path: &str, name: &str) -> Result<(), Fault> {
+    let (_, events) = crate::stock::desktop().ok_or_else(|| {
+        Fault::new(
+            "sessions_unavailable",
+            "Stock session storage is not connected",
+        )
+    })?;
+    let params = serde_json::json!({
+        "bin": crate::tools::ipc::system_omp().await?.bin,
+        "env": crate::stock::desktop_env(),
+        "cwd": std::env::temp_dir(),
+        "sessionPath": path,
+        "name": name
+    });
+    rename::run(crate::server::Call {
+        params: serde_json::value::to_raw_value(&params).map_err(Fault::internal)?,
+        bin: None,
+        events,
+        scope: Scope::detached(),
+    })
+    .await
+    .map(|_| ())
+}
+
 pub fn register(registry: &mut Registry) {
     ipc::register();
     registry.add("omp.worktrees", |call| Box::pin(worktrees::run(call)));

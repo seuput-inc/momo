@@ -1,6 +1,5 @@
 /**
- * Shared atomic per-tab account & model selection handler wired to Rust Core's
- * `tabs.ipcPort.setSelection` (`crates/core/src/ipc/tabs.rs:forward_set_selection`).
+ * Account and model selection for account failover and agent-control clients.
  *
  * Registers ZERO page IPC channels — Rust `momo-core` (`Route::Core`) is the sole
  * authoritative owner of `tabs:set-selection` and all `accounts:*` / `orchestration:*` channels.
@@ -38,11 +37,11 @@ export interface ResolvedAccountSelection {
 	effort?: string;
 }
 
-/** Payload forwarded by Rust Core's `tabs.ipcPort.setSelection` (`crates/agent/src/accounts/ipc.rs`). */
-export interface TabPortSelectionPayload extends AccountsTabSelectionRequest {
-	/** Resolved authoritative backend supplied by Rust Core `forward_set_selection`. */
+/** A resolved account change on a main-owned sidecar. */
+export interface ResolvedSelectionRequest extends AccountsTabSelectionRequest {
+	/** Resolved authoritative backend supplied by the account registry. */
 	backend?: IpcAgentBackendId;
-	/** Resolved authoritative isolated env supplied by Rust Core `forward_set_selection`. */
+	/** Resolved authoritative isolated env supplied by the account registry. */
 	isolatedEnv?: Record<string, string>;
 }
 
@@ -226,7 +225,7 @@ function restoreSidecarSelection(
  */
 export async function applyTabAccountSelection(
 	caller: Pick<IpcCaller, "win">,
-	request: TabPortSelectionPayload | undefined,
+	request: ResolvedSelectionRequest | undefined,
 	deps: {
 		sidecarPool: TabSelectionPool;
 		expectedBinding?: { accountId: string; version: number };
@@ -260,7 +259,7 @@ export async function applyTabAccountSelection(
 
 async function applyTabAccountSelectionInner(
 	caller: Pick<IpcCaller, "win">,
-	request: TabPortSelectionPayload,
+	request: ResolvedSelectionRequest,
 	deps: {
 		sidecarPool: TabSelectionPool;
 		resolveAccountSelection?: (ref: {

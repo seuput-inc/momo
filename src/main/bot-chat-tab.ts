@@ -1,3 +1,5 @@
+/** Reference fixture for the simulated managers in sidecar-pool.test.ts.
+ * Production acquires a bot through the core pool in pool/windows.rs. */
 import { z } from "zod";
 import type { IpcSpawnTabResult } from "../shared/ipc-types";
 import type { AgentControlRuntime } from "./agent-control/host";
