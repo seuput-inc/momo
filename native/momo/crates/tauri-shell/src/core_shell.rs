@@ -557,9 +557,6 @@ fn confirm_restart(work: &Value) -> bool {
 }
 
 pub(crate) fn update(method: &str, p: &Value) -> Result<Value, WireError> {
-    if !crate::cores::native() {
-        return Err(crate::unsupported(method));
-    }
     match method {
         "update.storedToken" | "update.saveToken" | "update.clearToken" | "update.tokenInfo" => {
             token(method, p)

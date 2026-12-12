@@ -133,7 +133,11 @@ async function launch(name: string, prefs: Record<string, unknown>, options: Lau
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
-		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
+		args: [
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
+			project,
+			`--user-data-dir=${desktop}`,
+		],
 		env,
 	});
 	const page = await app.firstWindow();

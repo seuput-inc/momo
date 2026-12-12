@@ -3,7 +3,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { CODEX_PROBE_TIMEOUT, codexPickerSequence, hasCodexProbe } from "../../../main/test-codex-picker";
+import { CODEX_PROBE_TIMEOUT, codexPickerSequence, hasCodexProbe } from "../../../../scripts/tooling/test-codex-picker";
 import type { AvailableModelsResult, ModelInfo, ModelReleaseDatesResult } from "../../../shared/rpc-types";
 import { REMOTE_STATE } from "../../dev-harness/fixture-settings";
 import { PHONE_QUERY } from "../../hooks/shell-queries";

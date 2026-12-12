@@ -15,7 +15,7 @@
 
 ; Before the new folder is checked: log what the setup saw of its environment (the old app's updater started it with its
 ; own environment: what it passed through is what the setup logs) and, with OMP_MOVE_FAIL=swap, make the unpack
-; incomplete on purpose by deleting Node's executable, so the check fails and the old app must come back.
+; incomplete on purpose by deleting the core executable, so the check fails and the old app must come back.
 !macro ompMoveTestBeforeCheck
   ReadEnvStr $R9 OMP_MOVE_LOG
   ${if} $R9 != ""
@@ -29,7 +29,7 @@
   ${endif}
   ReadEnvStr $R5 OMP_MOVE_FAIL
   ${if} $R5 == "swap"
-    Delete "$INSTDIR\resources\node\node.exe"
+    Delete "$INSTDIR\resources\momo-bin\momo-core.exe"
   ${endif}
 !macroend
 
@@ -39,7 +39,7 @@
 ; read the person's profile. It sits in %TEMP%, not in the install folder, because the same launcher starts the old app
 ; again when the move is undone (the released Electron takes its profile from --user-data-dir only, so the launcher names it),
 ; and the folder it lives in is then the old one. With OMP_MOVE_FAIL=start it sets MOMO_TEST_SHELL_FAIL_START=1, the
-; shell's seam that exits 1 after its native start and before Node (the new app never comes up). Every app it starts
+; shell's seam that exits 1 after its native start and before starting the core (the new app never comes up). Every app it starts
 ; also gets api.github.com mapped to a closed port: the old Electron it brings back would otherwise ask the real GitHub, find the
 ; real latest release and start its own setup (a window of the real installer, 21:17 in run 43500402418).
 !define RELEASED_GUI_NAMESPACE "OMP_GUI"

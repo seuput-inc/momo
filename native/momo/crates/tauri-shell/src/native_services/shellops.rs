@@ -19,6 +19,10 @@ pub(crate) fn trash(params: &Value) -> Result<Value, WireError> {
     let path = params["path"]
         .as_str()
         .ok_or_else(|| WireError::invalid("shell.trashItem needs a path"))?;
+    #[cfg(feature = "test-automation")]
+    if crate::test_driver::trash(path)? {
+        return Ok(json!({}));
+    }
     native::trash_item(path).map_err(crate::failed)?;
     Ok(json!({}))
 }

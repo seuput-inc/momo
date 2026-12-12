@@ -15,8 +15,7 @@ function put(file: string, text: string): void {
 
 /** A built checkout: inputs, out/ and a stamp for both. */
 function built(env = ENV): string {
-	put("out/main/index.js", "main();\n");
-	put("out/preload/index.cjs", "preload();\n");
+	put("out/preload/tauri.js", "preload();\n");
 	put("out/renderer/index.html", "<html></html>\n");
 	const hash = inputHash(root, env);
 	writeStamp(root, hash);
@@ -33,8 +32,8 @@ beforeEach(() => {
 	put("tsconfig.json", "{}\n");
 	put("scripts/check-main-bundle.ts", "check();\n");
 	put("scripts/process-alive.ts", "export const processAlive = () => true;\n");
-	put("src/main/index.ts", "export const a = 1;\n");
-	put("src/main/index.test.ts", "test();\n");
+	put("src/preload/index.ts", "export const a = 1;\n");
+	put("src/preload/index.test.ts", "test();\n");
 	put("src/renderer/App.tsx", 'export const App = () => <div className="p-2" />;\n');
 	put("src/renderer/App.test.tsx", 'render(<div className="p-4" />);\n');
 	put("resources/gui-bridge/index.ts", "bridge();\n");
@@ -52,7 +51,7 @@ describe("build cache", () => {
 	});
 
 	it.each([
-		"src/main/index.ts",
+		"src/preload/index.ts",
 		"src/renderer/App.tsx",
 		// Tailwind scans renderer tests for class names.
 		"src/renderer/App.test.tsx",
@@ -85,16 +84,15 @@ describe("build cache", () => {
 	it("ignores files no build reads", () => {
 		built();
 		put("README.md", "other docs\n");
-		put("src/main/index.test.ts", "other test();\n");
+		put("src/preload/index.test.ts", "other test();\n");
 		put("e2e/smoke.e2e.ts", "e2e();\n");
 		expect(reason()).toBeUndefined();
 	});
 
-	it("ignores the binaries packaging stages under resources/ (the shell, Node, CEF's licences, memory, agent-desktop)", () => {
+	it("ignores the binaries packaging stages under resources/ (the shell, CEF's licences, memory, agent-desktop)", () => {
 		built();
 		for (const dir of [
 			"momo-shell/win32-x64",
-			"node/win32-x64",
 			"shell-licenses/win32-x64",
 			"ai-memory-bin/win32-x64",
 			"momo-bin/win32-x64",
@@ -114,8 +112,8 @@ describe("build cache", () => {
 		put("out/renderer/extra.js", "extra();\n");
 		expect(reason()).toBe("out/renderer/extra.js was added after the build");
 		built();
-		put("out/main/index.js", "patched();\n");
-		expect(reason()).toBe("out/main/index.js changed after the build");
+		put("out/preload/tauri.js", "patched();\n");
+		expect(reason()).toBe("out/preload/tauri.js changed after the build");
 	});
 
 	it("rebuilds without out/ or without a stamp", () => {
@@ -152,10 +150,10 @@ describe("isBuildInput", () => {
 	it("says yes for every file this checkout's build hashes, and no for a test or doc outside them", () => {
 		const root = path.resolve(__dirname, "..");
 		for (const file of inputFiles(root)) expect(isBuildInput(file), file).toBe(true);
-		expect(isBuildInput("src/main/ipc.test.ts")).toBe(false);
+		expect(isBuildInput("src/preload/ipc.test.ts")).toBe(false);
 		expect(isBuildInput("AGENTS.md")).toBe(false);
 		expect(isBuildInput("e2e/smoke.e2e.ts")).toBe(false);
-		for (const dir of ["momo-shell", "node", "shell-licenses"])
+		for (const dir of ["momo-shell", "shell-licenses"])
 			expect(isBuildInput(`resources/${dir}/win32-x64/x`), dir).toBe(false);
 	});
 });

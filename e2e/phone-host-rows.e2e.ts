@@ -102,7 +102,11 @@ const workerState = (page: Page) =>
 /** Launch on `out` (a build other than the run's); with `project`, open it and wait for the tab, as a first launch. */
 async function launchOn(out: string, profile: RemoteProfile, project?: string): Promise<RemoteInstance> {
 	const app = await electron.launch({
-		args: [path.join(out, "main/index.js"), ...(project ? [project] : []), `--user-data-dir=${profile.desktop}`],
+		args: [
+			path.join(out, "renderer/index.html"),
+			...(project ? [project] : []),
+			`--user-data-dir=${profile.desktop}`,
+		],
 		env: profile.env,
 	});
 	const page = await app.firstWindow();

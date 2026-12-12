@@ -90,9 +90,11 @@ jobs:
       - if: runner.os == 'Windows'
         name: Put bun's cache on the workspace volume
         run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
-      # Tests import electron and e2e launches it: the shared install fetches the binary.
       - uses: ./.github/actions/install
-      # An e2e spec launches the Tauri host (WebView2) and the pinned Node (the tauri-shell action: a cached build),
+        with:
+          native: "true"
+          policy: "true"
+      # An e2e spec launches the Tauri host (WebView2) (the tauri-shell action: a cached build),
       # built with test-automation: only that build leaves WebView2's DevTools port open for Playwright.
       - if: endsWith(inputs.spec, '.e2e.ts')
         uses: ./.github/actions/tauri-shell

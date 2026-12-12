@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
+import * as native from "./fixture/native-driver";
 import { exitApp, fixtureOmp, openPanelView } from "./harness";
 
 // Security #3: a visual's page (C135) reads what its folder serves and must not
@@ -219,22 +220,16 @@ test("a visual's page sends nothing off its own origin; a clicked link opens onl
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
-		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
+		args: [
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
+			project,
+			`--user-data-dir=${desktop}`,
+		],
 		env,
 	});
 	const shell = await app.firstWindow();
 	/** Run in the visual's page (its main world), found by its omp-visual address. */
-	const inPage = (code: string, address?: string) =>
-		app.evaluate(
-			async ({ webContents }, { source, address }) => {
-				const contents = webContents
-					.getAllWebContents()
-					.find(item => (address ? item.getURL() === address : item.getURL().startsWith("omp-visual://")));
-				if (!contents) throw new Error("No visual page");
-				return contents.executeJavaScript(source, true);
-			},
-			{ source: code, address },
-		);
+	const inPage = (code: string, address?: string) => native.visual(app, address).then(p => p.evaluate(code));
 	try {
 		await shell.waitForFunction(() => window.omp?.rpc != null);
 		await expect
@@ -271,7 +266,7 @@ test("a visual's page sends nothing off its own origin; a clicked link opens onl
 		await sleep(5000);
 		expect(listener.hits).toEqual([]);
 		// The visual is still there, with its own assets.
-		const urls = await app.evaluate(({ webContents }) => webContents.getAllWebContents().map(item => item.getURL()));
+		const urls = await native.pages(app).then(pages => pages.map(p => p.url));
 		expect(
 			urls.filter(url => url.startsWith("omp-visual://")),
 			`actual live URLs after denied navigation: ${JSON.stringify(urls)}`,
@@ -282,19 +277,7 @@ test("a visual's page sends nothing off its own origin; a clicked link opens onl
 		expect(await inPage("getComputedStyle(document.getElementById('title')).color")).toBe("rgb(51, 102, 255)");
 
 		// A real click on its link: refused (its ping too), and offered with the whole address.
-		await app.evaluate(async ({ webContents }) => {
-			const contents = webContents.getAllWebContents().find(item => item.getURL().startsWith("omp-visual://"));
-			if (!contents) throw new Error("No visual page");
-			const box = (await contents.executeJavaScript(
-				"(() => { const r = document.getElementById('link').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()",
-			)) as { x: number; y: number };
-			const factor = contents.getZoomFactor();
-			const x = Math.round(box.x * factor);
-			const y = Math.round(box.y * factor);
-			contents.sendInputEvent({ type: "mouseMove", x, y });
-			contents.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
-			contents.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
-		});
+		await native.visual(app).then(p => p.click("#link"));
 		const offer = aside.locator("[data-preview-link]");
 		await expect(offer).toHaveAttribute("data-preview-link", `${origin}/link?d=secret`);
 		await expect(offer).toContainText(`${origin}/link?d=secret`);
@@ -314,17 +297,9 @@ test("a visual's page sends nothing off its own origin; a clicked link opens onl
 		await expect(shell.locator("[data-preview-status]")).toHaveText(APPROVED_LINK_TITLE);
 		// Its live web contents hold that address, finished loading, before any cookie is set through it.
 		await expect
-			.poll(
-				() =>
-					app.evaluate(
-						({ webContents }, link) =>
-							webContents
-								.getAllWebContents()
-								.some(item => !item.isDestroyed() && item.getURL() === link && !item.isLoading()),
-						approvedLink,
-					),
-				{ message: "live web tab on the approved link, loaded" },
-			)
+			.poll(() => native.pages(app).then(pages => pages.some(p => p.url === approvedLink && !p.loading)), {
+				message: "live web tab on the approved link, loaded",
+			})
 			.toBe(true);
 		expect(await inPage("location.href")).toMatch(/egress\.html$/);
 
@@ -338,13 +313,7 @@ test("a visual's page sends nothing off its own origin; a clicked link opens onl
 		);
 		await composer.press("Enter");
 		await expect(shell.locator("[data-preview-status]")).toHaveText("Peer visual");
-		const peer = await app.evaluate(({ webContents }, canonical) => {
-			const pages = webContents.getAllWebContents();
-			const first = pages.find(item => item.getURL() === canonical);
-			const second = pages.find(item => item.getURL().startsWith("omp-visual://") && item.getURL() !== canonical);
-			if (!first || !second) throw new Error("The two visual pages are not live together");
-			return { canonical: second.getURL(), sameSession: second.session === first.session };
-		}, originalVisual);
+		const peer = await native.peer(app, originalVisual);
 		expect(peer.sameSession).toBe(true);
 		const peerHref = await inPage("location.href", peer.canonical);
 		if (typeof peerHref !== "string") throw new Error("Peer visual reported no document URL");
@@ -357,30 +326,7 @@ test("a visual's page sends nothing off its own origin; a clicked link opens onl
 		expect(peerAddress.origin).not.toBe(firstAddress.origin);
 		expect(peerAddress.hostname.split(".").slice(2)).toEqual(firstAddress.hostname.split(".").slice(2));
 		expect(await inPage("location.origin", peer.canonical)).toBe(peerAddress.origin);
-		const webCookies = await app.evaluate(
-			async ({ webContents }, { webUrl, visualUrl }) => {
-				const web = webContents
-					.getAllWebContents()
-					.find(contents => !contents.isDestroyed() && contents.getURL() === webUrl && !contents.isLoading());
-				if (!web)
-					throw new Error(
-						`No approved web tab in the visual's window; live URLs: ${JSON.stringify(webContents.getAllWebContents().map(contents => contents.getURL()))}`,
-					);
-				web.debugger.attach("1.3");
-				try {
-					await web.debugger.sendCommand("Network.setCookie", {
-						name: "web_partition",
-						value: "web",
-						url: visualUrl,
-						path: "/",
-					});
-					return await web.debugger.sendCommand("Network.getCookies", { urls: [visualUrl] });
-				} finally {
-					web.debugger.detach();
-				}
-			},
-			{ webUrl: approvedLink, visualUrl: firstHref },
-		);
+		const webCookies = await native.cookies(app, approvedLink, firstHref);
 		expect(webCookies).toMatchObject({
 			cookies: expect.arrayContaining([expect.objectContaining({ name: "web_partition", value: "web" })]),
 		});

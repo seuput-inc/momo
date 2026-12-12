@@ -1,30 +1,4 @@
-//! The shell's outbound bus (H final, docs/rust-node-removal.md §3): every event a native service sends (`emit`:
-//! `wc.event`, `win.state`, …) and every request it makes (`request`,
-//! `request_blocking`, `cancel_request`: `app.quitHook`, …) leaves through this module,
-//! never through `node_host` or `crate::host`. They write to the installed `EventSink`/`RequestSink` (plain function
-//! pointers in a once-only `OnceLock`, so a call costs what the direct `host::*` call did and keeps its wire, ids and
-//! order), `EventSink::HOST`/`RequestSink::HOST` (Node's host socket, defined in `node_host`) unless `set_event_sink`/
-//! `set_request_sink` installed another before the first event or request. Deleting `node_host` then deletes those two
-//! `HOST` values and the fallback below, not a line in the callers.
-//!
-//! The installed sinks are the native router (`install`, at startup before the first event or request). A method or
-//! event with a native handler in `ROUTES` is answered or consumed in Rust — or, for a partially ported method or
-//! event, returns `RequestRoute::Fallback` / `EventRoute::Fallback` for payloads that still need Node's state; every
-//! other one falls through to `RequestSink::HOST`/`EventSink::HOST` unchanged, so Node keeps its wire, ids, order and
-//! cancel semantics. Fully native now: `window.notice` (every kind; `resources` reads the tab counts from the core's
-//! pool, `pool.quitRisk`), `app.closeToTrayNoticeShown` (stored through the core's `prefs.update`, which tells
-//! main's prefs copies `changed`), `tray.update` and `tray.runUpdate` (the core's updater owner: `appUpdate.tray`,
-//! `appUpdate.run`), all over the shell's own core connection (`core_ipc`), and `system.folderPrompt`
-//! (the one Full Disk Access notice: the watch stops, `folderAccessNoticeShown` is stored the same way). The `node_owned` ledger
-//! below names the Node state each other outbound name still reads (full or partial), and the `NATIVE` list the names
-//! that no longer reach Node, so every port here has its own equivalence test.
-//!
-//! Natively answered requests get ids with `NATIVE_ID` set, which Node's host never hands out (its ids count up from
-//! 1, 0 meaning `gone`): `cancel_request` drops those (the native handler already answered or owns its cancel) and
-//! passes every other id, 0 included, to the host as before. The cancels Node sends of its own requests are not
-//! outbound at all: `host::on_cancel`/`forget_cancel` keep them in `host` directly, never through this module, so
-//! nothing here is Node's side of the wire.
-
+//! Dispatch shell events and requests to native services.
 use crate::log;
 use crate::wire::WireError;
 use serde_json::{Value, json};
@@ -34,83 +8,48 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// Where `emit` writes: JSON events only (the binary form went with `net.chunk`, H final's twenty-second unit, and its
-/// sink slot with the twenty-third). Plain function pointers, so an event keeps its order (one thread's
-/// events reach the sink in the order they were emitted; the sink keeps that order on the wire).
-#[derive(Clone, Copy)]
-pub(crate) struct EventSink {
-    /// What the sink is, for the log line and tests (`host` for Node's, `native` for the router).
-    pub(crate) name: &'static str,
-    pub(crate) event: fn(&str, Value),
-}
-
-static EVENT_SINK: OnceLock<EventSink> = OnceLock::new();
-
-/// Installs the sink every later `emit` writes to. Once only, and only before the first event (which fixes
-/// `EventSink::HOST`): otherwise it is handed back unchanged.
-fn set_event_sink(sink: EventSink) -> Result<(), EventSink> {
-    EVENT_SINK.set(sink)?;
-    log::log("node_host.eventSink", json!({"sink": sink.name}));
-    Ok(())
-}
-
-/// The installed sink, `EventSink::HOST` when none was.
-fn event_sink() -> &'static EventSink {
-    sink_in(&EVENT_SINK)
-}
-
-fn sink_in(cell: &OnceLock<EventSink>) -> &EventSink {
-    cell.get_or_init(|| EventSink::HOST)
-}
-
-/// Sends an event (no answer): the shell's one event exit, through the installed `EventSink`. Node's host sink drops
-/// it before Node connected.
 pub(crate) fn emit(name: &str, data: Value) {
-    (event_sink().event)(name, data);
+    if let Some(handler) = ROUTES.event(name) {
+        handler(data);
+    }
 }
 
 /// A request's answer handler: runs once with the answer (or `gone`). Answers to the shell's requests are JSON only.
 pub(crate) type Answer = Box<dyn FnOnce(Result<Value, WireError>) + Send>;
 
-/// Where `request`/`request_blocking`/`cancel_request` go: the `EventSink` pattern for requests. Plain function pointers (the closures boxed once, as `host` stores
-/// them anyway), so a request keeps the wire, ids, order and cancel semantics the direct `host::*` calls had.
-#[derive(Clone, Copy)]
-pub(crate) struct RequestSink {
-    /// What the sink is, for the log line and tests (`host` for Node's, `native` for the router).
-    pub(crate) name: &'static str,
-    pub(crate) request: fn(&str, Value, Option<&[u8]>, Answer) -> u64,
-    pub(crate) request_blocking: fn(&str, Value, Duration) -> Result<Value, WireError>,
-    pub(crate) cancel_request: fn(u64),
+#[cfg(test)]
+struct EventSink {
+    event: fn(&str, Value),
 }
-
-static REQUEST_SINK: OnceLock<RequestSink> = OnceLock::new();
-
-/// Installs the sink every later request and cancel goes through. Once only, and only before the first of them (which
-/// fixes `RequestSink::HOST`): otherwise it is handed back unchanged.
-fn set_request_sink(sink: RequestSink) -> Result<(), RequestSink> {
-    REQUEST_SINK.set(sink)?;
-    log::log("node_host.requestSink", json!({"sink": sink.name}));
-    Ok(())
+struct RequestSink {
+    request: fn(&str, Value, Option<&[u8]>, Answer) -> u64,
+    request_blocking: fn(&str, Value, Duration) -> Result<Value, WireError>,
+    #[cfg(test)]
+    cancel_request: fn(u64),
 }
-
-/// The installed request sink, `RequestSink::HOST` when none was.
-fn requests() -> &'static RequestSink {
-    request_sink_in(&REQUEST_SINK)
-}
-
-fn request_sink_in(cell: &OnceLock<RequestSink>) -> &RequestSink {
-    cell.get_or_init(|| RequestSink::HOST)
-}
-
-/// A request through the installed `RequestSink`; `callback` runs once with its answer, at once with `gone` before
-/// Node connected (id 0 then). Returns the request's id.
+const UNSUPPORTED: RequestSink = RequestSink {
+    request: |method, _, _, answer| {
+        answer(Err(crate::unsupported(method)));
+        0
+    },
+    request_blocking: |method, _, _| Err(crate::unsupported(method)),
+    #[cfg(test)]
+    cancel_request: |_| {},
+};
 pub(crate) fn request(
     method: &str,
     params: Value,
     bin: Option<&[u8]>,
     callback: impl FnOnce(Result<Value, WireError>) + Send + 'static,
 ) -> u64 {
-    (requests().request)(method, params, bin, Box::new(callback))
+    route_request_in(
+        &ROUTES,
+        &UNSUPPORTED,
+        method,
+        params,
+        bin,
+        Box::new(callback),
+    )
 }
 
 /// A request answered on this thread within `timeout`, else `Err(timeout)` and cancelled. Never from the host reader
@@ -120,7 +59,7 @@ pub(crate) fn request_blocking(
     params: Value,
     timeout: Duration,
 ) -> Result<Value, WireError> {
-    (requests().request_blocking)(method, params, timeout)
+    route_request_blocking_in(&ROUTES, &UNSUPPORTED, method, params, timeout)
 }
 
 /// What a native request handler decides for a call.
@@ -473,6 +412,7 @@ pub(crate) fn page_error_report(caller: &crate::ipc_router::Caller, report: &Val
     use crate::ipc_router::Caller;
     let window = match caller {
         Caller::Page(identity) => i64::try_from(identity.wc).ok(),
+        #[cfg(test)]
         Caller::Main { window, .. } => *window,
     };
     let mut context = runtime_log_context();
@@ -679,26 +619,16 @@ pub(crate) fn desktop_link(url: &str) {
 }
 
 fn quit_hook(params: Value, answer: Answer) -> RequestRoute {
-    if crate::cores::native() {
-        crate::quit_chain::native_hook(params, answer)
-    } else {
-        RequestRoute::Fallback(params, answer)
-    }
+    crate::quit_chain::native_hook(params, answer)
 }
 
 fn spawn_window(params: Value, answer: Answer) -> RequestRoute {
-    if !crate::cores::native() {
-        return RequestRoute::Fallback(params, answer);
-    }
     // This blocking call runs on the serial entry thread. UI work goes back to the event loop.
     answer(crate::window_create::spawn(params));
     RequestRoute::Handled
 }
 
 fn restore_cwds(params: Value, answer: Answer) -> RequestRoute {
-    if !crate::cores::native() {
-        return RequestRoute::Fallback(params, answer);
-    }
     answer(
         crate::cores::ensure_desktop().and_then(|_| crate::cores::call("pool.windowCwds", params)),
     );
@@ -707,7 +637,7 @@ fn restore_cwds(params: Value, answer: Answer) -> RequestRoute {
 
 fn navigate(params: Value, answer: Answer) -> RequestRoute {
     match crate::preview::tabs::navigate(params, answer) {
-        RequestRoute::Fallback(_, reply) if crate::cores::native() => {
+        RequestRoute::Fallback(_, reply) => {
             reply(Ok(json!({"prevent":true})));
             RequestRoute::Handled
         }
@@ -717,7 +647,7 @@ fn navigate(params: Value, answer: Answer) -> RequestRoute {
 
 fn window_open(params: Value, answer: Answer) -> RequestRoute {
     match crate::preview::tabs::window_open(params, answer) {
-        RequestRoute::Fallback(params, reply) if crate::cores::native() => {
+        RequestRoute::Fallback(params, reply) => {
             reply(Ok(json!({"action":"deny"})));
             // Only an app window can open an external link. A late Preview event has no owner.
             if let (Some(wc), Some(url)) = (params["wcId"].as_u64(), params["url"].as_str())
@@ -739,7 +669,7 @@ fn window_open(params: Value, answer: Answer) -> RequestRoute {
 
 fn login(params: Value, answer: Answer) -> RequestRoute {
     match crate::preview::tabs::login(params, answer) {
-        RequestRoute::Fallback(_, reply) if crate::cores::native() => {
+        RequestRoute::Fallback(_, reply) => {
             reply(Ok(Value::Null));
             RequestRoute::Handled
         }
@@ -830,12 +760,14 @@ fn route_request_blocking_in(
     }
 }
 
+#[cfg(test)]
 fn route_cancel_in(fallback: &RequestSink, id: u64) {
     if id & NATIVE_ID == 0 {
         (fallback.cancel_request)(id);
     }
 }
 
+#[cfg(test)]
 fn route_event_in(routes: &Routes, fallback: &EventSink, name: &str, data: Value) {
     let data = match routes.event(name) {
         Some(handler) => match handler(data) {
@@ -847,64 +779,8 @@ fn route_event_in(routes: &Routes, fallback: &EventSink, name: &str, data: Value
     (fallback.event)(name, data);
 }
 
-fn routed_request(method: &str, params: Value, bin: Option<&[u8]>, answer: Answer) -> u64 {
-    route_request_in(&ROUTES, &RequestSink::HOST, method, params, bin, answer)
-}
-
-fn routed_request_blocking(
-    method: &str,
-    params: Value,
-    timeout: Duration,
-) -> Result<Value, WireError> {
-    route_request_blocking_in(&ROUTES, &RequestSink::HOST, method, params, timeout)
-}
-
-fn routed_cancel_request(id: u64) {
-    route_cancel_in(&RequestSink::HOST, id);
-}
-
-fn routed_event(name: &str, data: Value) {
-    if crate::cores::native() {
-        // The optional compatibility mirror has no listener on a native launch.
-        if let Some(handler) = ROUTES.event(name) {
-            handler(data);
-        }
-    } else {
-        route_event_in(&ROUTES, &EventSink::HOST, name, data);
-    }
-}
-
-/// The router as a request sink: `ROUTES`' methods in Rust, the rest through the host.
-const REQUESTS: RequestSink = RequestSink {
-    name: "native",
-    request: routed_request,
-    request_blocking: routed_request_blocking,
-    cancel_request: routed_cancel_request,
-};
-
-/// The router as an event sink: `ROUTES`' events in Rust, the rest to the host.
-const EVENTS: EventSink = EventSink {
-    name: "native",
-    event: routed_event,
-};
-
-/// Installs the router as the request and event sink, with `runtime_log` (the profile's `gui-runtime.jsonl`) for the
-/// crash dialog. Called once at startup, before any event or request; a sink already fixed (`HOST` after an early
-/// event) is kept and logged, which only means nothing is routed natively.
 pub(crate) fn install(runtime_log: PathBuf) {
     let _ = RUNTIME_LOG_PATH.set(runtime_log.to_string_lossy().into_owned());
-    if let Err(kept) = set_request_sink(REQUESTS) {
-        log::log(
-            "native_sink.kept",
-            json!({"kind": "request", "sink": kept.name}),
-        );
-    }
-    if let Err(kept) = set_event_sink(EVENTS) {
-        log::log(
-            "native_sink.kept",
-            json!({"kind": "event", "sink": kept.name}),
-        );
-    }
 }
 
 #[cfg(test)]
@@ -952,16 +828,12 @@ mod tests {
     }
 
     const HOST_REQUESTS: RequestSink = RequestSink {
-        name: "host",
         request: host_request,
         request_blocking: host_blocking,
         cancel_request: |id| see(Seen::HostCancel(id)),
     };
 
-    const HOST_EVENTS: EventSink = EventSink {
-        name: "host",
-        event: host_event,
-    };
+    const HOST_EVENTS: EventSink = EventSink { event: host_event };
 
     fn native_ping(params: Value, answer: Answer) -> RequestRoute {
         see(Seen::NativeRequest(params.clone()));
@@ -1152,8 +1024,6 @@ mod tests {
         assert!(ROUTES.event("app.closeToTrayNoticeShown").is_some());
         assert!(ROUTES.event("system.folderPrompt").is_some());
         assert!(ROUTES.event("tray.runUpdate").is_some());
-        assert_eq!(REQUESTS.name, "native");
-        assert_eq!(EVENTS.name, "native");
     }
 
     static LANG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -2089,428 +1959,5 @@ mod tests {
         assert_ne!(a, b);
         assert_ne!(a & NATIVE_ID, 0);
         assert_ne!(b & NATIVE_ID, 0);
-    }
-}
-
-/// The sinks themselves: the default, the once-only install and the unchanged pass-through (moved from `node_host`).
-#[cfg(test)]
-mod sink_tests {
-    use super::*;
-    use std::cell::RefCell;
-
-    /// One event a sink got: its name and JSON.
-    type Seen = (String, Value);
-
-    thread_local! {
-        static SEEN: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
-    }
-
-    fn record(name: &str, data: Value) {
-        SEEN.with(|s| s.borrow_mut().push((name.into(), data)));
-    }
-
-    const RECORDER: EventSink = EventSink {
-        name: "recorder",
-        event: record,
-    };
-
-    #[test]
-    fn without_an_installed_sink_events_go_to_nodes_host() {
-        let cell = OnceLock::new();
-        assert_eq!(sink_in(&cell).name, "host");
-        // The first event fixed the sink: a later one is refused and handed back.
-        assert_eq!(cell.set(RECORDER).unwrap_err().name, "recorder");
-        assert_eq!(sink_in(&cell).name, "host");
-    }
-
-    #[test]
-    fn an_installed_sink_gets_every_event_unchanged_and_in_order() {
-        let cell = OnceLock::new();
-        assert!(cell.set(RECORDER).is_ok());
-        let sink = sink_in(&cell);
-        assert_eq!(sink.name, "recorder");
-        (sink.event)("wc.event", json!({"wcId": 3, "name": "focus", "args": []}));
-        (sink.event)("win.state", json!({"winId": 1}));
-        let seen = SEEN.with(|s| s.take());
-        assert_eq!(
-            seen,
-            vec![
-                (
-                    "wc.event".to_string(),
-                    json!({"wcId": 3, "name": "focus", "args": []}),
-                ),
-                ("win.state".to_string(), json!({"winId": 1})),
-            ]
-        );
-    }
-
-    /// What a request sink was asked, in order.
-    #[derive(Debug, PartialEq)]
-    enum Asked {
-        Request(String, Value, Option<Vec<u8>>),
-        Blocking(String, Value, Duration),
-        Cancel(u64),
-    }
-
-    thread_local! {
-        static ASKED: RefCell<Vec<Asked>> = const { RefCell::new(Vec::new()) };
-    }
-
-    fn ask(asked: Asked) {
-        ASKED.with(|a| a.borrow_mut().push(asked));
-    }
-
-    fn fake_request(method: &str, params: Value, bin: Option<&[u8]>, answer: Answer) -> u64 {
-        ask(Asked::Request(
-            method.into(),
-            params,
-            bin.map(<[u8]>::to_vec),
-        ));
-        answer(Ok(json!({"answered": method})));
-        7
-    }
-
-    fn fake_request_blocking(
-        method: &str,
-        params: Value,
-        timeout: Duration,
-    ) -> Result<Value, WireError> {
-        ask(Asked::Blocking(method.into(), params, timeout));
-        Err(WireError::new("timeout", "not answered"))
-    }
-
-    const RESPONDER: RequestSink = RequestSink {
-        name: "responder",
-        request: fake_request,
-        request_blocking: fake_request_blocking,
-        cancel_request: |id| ask(Asked::Cancel(id)),
-    };
-
-    #[test]
-    fn without_an_installed_request_sink_requests_go_to_nodes_host() {
-        let cell = OnceLock::new();
-        let sink = request_sink_in(&cell);
-        assert_eq!(sink.name, "host");
-        assert!(std::ptr::fn_addr_eq(
-            sink.request_blocking,
-            RequestSink::HOST.request_blocking
-        ));
-        assert!(std::ptr::fn_addr_eq(
-            sink.cancel_request,
-            RequestSink::HOST.cancel_request
-        ));
-        // The first request fixed the sink: a later one is refused and handed back.
-        assert_eq!(cell.set(RESPONDER).unwrap_err().name, "responder");
-        assert_eq!(request_sink_in(&cell).name, "host");
-    }
-
-    #[test]
-    fn an_installed_request_sink_gets_every_request_and_cancel_unchanged_and_in_order() {
-        let cell = OnceLock::new();
-        assert!(cell.set(RESPONDER).is_ok());
-        let sink = request_sink_in(&cell);
-        assert_eq!(sink.name, "responder");
-
-        let (tx, rx) = std::sync::mpsc::channel();
-        let id = (sink.request)(
-            "app.quitHook",
-            json!({"phase": "before"}),
-            Some(&[1, 2]),
-            Box::new(move |result| {
-                let _ = tx.send(result.map_err(|e| e.code));
-            }),
-        );
-        assert_eq!(id, 7);
-        assert_eq!(
-            rx.try_recv().unwrap(),
-            Ok(json!({"answered": "app.quitHook"}))
-        );
-        let blocking = (sink.request_blocking)("tray.update", json!({}), Duration::from_secs(3));
-        assert_eq!(blocking.unwrap_err().code, "timeout");
-        (sink.cancel_request)(id);
-
-        let asked = ASKED.with(|a| a.take());
-        assert_eq!(
-            asked,
-            vec![
-                Asked::Request(
-                    "app.quitHook".into(),
-                    json!({"phase": "before"}),
-                    Some(vec![1, 2])
-                ),
-                Asked::Blocking("tray.update".into(), json!({}), Duration::from_secs(3)),
-                Asked::Cancel(7),
-            ]
-        );
-    }
-}
-
-/// The ledger of outbound methods and events whose handling still depends on Node state (the `client.handle`/
-/// `client.on` in `src/main/shell-host/electron/*`). Each entry is either `All` (every call falls through to Node) or
-/// `Partial` (some payloads are routed natively in `ROUTES`, while the rest fall back to Node for the state named here).
-/// The test below keeps this ledger plus `NATIVE` (the fully ported names) equal to the set the shell's sources send, so
-/// every new outbound name or port into `ROUTES` has to declare its state explicitly.
-#[cfg(test)]
-mod node_owned {
-    use super::ROUTES;
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::path::Path;
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-    enum Kind {
-        Request,
-        Event,
-    }
-    use Kind::{Event, Request};
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum Scope {
-        /// Every call of this name still goes to Node.
-        All,
-        /// Some payloads are handled natively in `ROUTES`; the rest still fall back to Node.
-        Partial,
-    }
-    use Scope::{All, Partial};
-
-    /// (name, kind, scope, the Node state its handler still reads).
-    const LEDGER: &[(&str, Kind, Scope, &str)] = &[
-        (
-            "app.quitHook",
-            Request,
-            Partial,
-            "Only a hosted launch still has the shim quit listeners.",
-        ),
-        (
-            "session.restoreWindowCwds",
-            Request,
-            Partial,
-            "A hosted pool is restored by its owner. The native desktop rebinds its own pool.",
-        ),
-        (
-            "session.spawnWindow",
-            Request,
-            Partial,
-            "Only a hosted launch owns window and tab mirrors in main.",
-        ),
-        (
-            "wc.login",
-            Request,
-            Partial,
-            "Preview pages are the shell's tab table's (preview/tabs, B3-50); other WebContents' login listeners stay main's.",
-        ),
-        (
-            "wc.navigate",
-            Request,
-            Partial,
-            "Preview pages are the shell's tab table's (preview/tabs, B3-50); other WebContents keep their listeners.",
-        ),
-        (
-            "wc.windowOpen",
-            Request,
-            Partial,
-            "Preview pages are the shell's tab table's (preview/tabs, B3-50); other WebContents keep their window-open handlers.",
-        ),
-        (
-            "previewTabs.viewerState",
-            Event,
-            All,
-            "The stream e2e fixture has no core router and delivers the viewer's Preview state itself.",
-        ),
-        (
-            "session.download",
-            Event,
-            Partial,
-            "Preview pages' downloads are the shell's tab table's (preview/tabs, B3-50); other sessions' will-download listeners stay main's.",
-        ),
-        (
-            "wc.cdp.detached",
-            Event,
-            Partial,
-            "web-contents.ts clears other WebContents' debugger attachments; a page the agent's relay holds is the shell's (preview/tabs/agent.rs).",
-        ),
-        (
-            "wc.cdp.message",
-            Event,
-            Partial,
-            "Other WebContents debuggers keep their message listeners. A page the agent's relay holds is the shell's (preview/tabs/agent.rs): local relay events go from the shell to the core socket, a paired tab's prepared frames and Target checkpoint stay in the shell.",
-        ),
-        (
-            "wc.event",
-            Event,
-            Partial,
-            "web-contents.ts settles load promises and destroys page mirrors; a Preview page's events are the shell's tab table's (preview/tabs, B3-50).",
-        ),
-        (
-            "wc.paint",
-            Event,
-            All,
-            "web-contents.ts: the offscreen WebContents' paint listeners",
-        ),
-        (
-            "wc.state",
-            Event,
-            Partial,
-            "web-contents.ts: the WebContents mirror; a Preview page's state is the shell's tab table's.",
-        ),
-        (
-            "win.event",
-            Event,
-            Partial,
-            "browser-window.ts: the BrowserWindow mirror and its listeners (the shell's Preview tab table also hears its owners' resize and close).",
-        ),
-        (
-            "win.state",
-            Event,
-            Partial,
-            "browser-window.ts: the BrowserWindow mirror (the shell's Preview tab table also reads its owners' content size).",
-        ),
-    ];
-
-    /// The names the shell still sends that never reach Node: handled whole in `ROUTES` (each port's equivalence tests
-    /// are above).
-    const NATIVE: &[(&str, Kind)] = &[
-        ("window.notice", Request),
-        ("tray.update", Request),
-        ("app.childProcessGone", Event),
-        ("app.closeToTrayNoticeShown", Event),
-        ("system.folderPrompt", Event),
-        ("tray.runUpdate", Event),
-        ("window.log", Event),
-    ];
-
-    /// The calls that send a name, and what they send.
-    const SENDERS: &[(&str, Kind)] = &[
-        ("native_sink::emit(", Event),
-        ("native_sink::request(", Request),
-        ("native_sink::request_blocking(", Request),
-        // entry.rs's one wrapper of `request_blocking` (its method is the wrapper's argument).
-        ("ask_desktop(", Request),
-    ];
-
-    fn sources(dir: &Path, out: &mut Vec<(String, String)>) {
-        for entry in std::fs::read_dir(dir).expect("src") {
-            let path = entry.expect("src entry").path();
-            if path.is_dir() {
-                sources(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs")
-                && !path.ends_with("native_sink.rs")
-            {
-                let text = std::fs::read_to_string(&path).expect("source");
-                out.push((path.display().to_string(), text));
-            }
-        }
-    }
-
-    /// Every name the sources send, with its kind; and the call sites whose name is not a literal.
-    fn sent() -> (BTreeSet<(String, Kind)>, Vec<String>) {
-        let mut files = Vec::new();
-        sources(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut files,
-        );
-        let mut names = BTreeSet::new();
-        let mut dynamic = Vec::new();
-        for (path, text) in &files {
-            for (sender, kind) in SENDERS {
-                for (at, _) in text.match_indices(sender) {
-                    let rest = text[at + sender.len()..].trim_start();
-                    match rest.strip_prefix('"').and_then(|r| r.split_once('"')) {
-                        Some((name, _)) => {
-                            names.insert((name.to_owned(), *kind));
-                        }
-                        None => dynamic.push(format!(
-                            "{path}: {sender}{}",
-                            rest.split(',').next().unwrap_or_default()
-                        )),
-                    }
-                }
-            }
-        }
-        (names, dynamic)
-    }
-
-    #[test]
-    fn the_ledger_is_exactly_what_the_shell_sends() {
-        let (sent, dynamic) = sent();
-        let ledger: BTreeSet<(String, Kind)> = LEDGER
-            .iter()
-            .map(|(name, kind, _, _)| (name.to_string(), *kind))
-            .collect();
-        assert_eq!(ledger.len(), LEDGER.len(), "a name is in the ledger twice");
-        let native: BTreeSet<(String, Kind)> = NATIVE
-            .iter()
-            .map(|(name, kind)| (name.to_string(), *kind))
-            .collect();
-        assert!(
-            ledger.is_disjoint(&native),
-            "a name is both Node-owned and native"
-        );
-        let known: BTreeSet<(String, Kind)> = ledger.union(&native).cloned().collect();
-        let unlisted: Vec<_> = sent.difference(&known).collect();
-        let stale: Vec<_> = known.difference(&sent).collect();
-        assert!(
-            unlisted.is_empty(),
-            "sent but not in the ledger: {unlisted:?}"
-        );
-        assert!(stale.is_empty(), "in the ledger but never sent: {stale:?}");
-        // The only non-literal names are entry.rs's wrapper passing its own argument on (covered by `ask_desktop(`).
-        assert!(
-            dynamic.len() == 2 && dynamic.iter().all(|site| site.contains("entry.rs")),
-            "an outbound name the ledger cannot see: {dynamic:?}"
-        );
-    }
-
-    #[test]
-    fn every_ledger_entry_names_its_node_state_and_matches_routes() {
-        let mut kinds = BTreeMap::new();
-        let mut partial = 0usize;
-        for (name, kind, scope, reads) in LEDGER {
-            assert!(!reads.is_empty(), "{name} does not say what it reads");
-            kinds.insert(*name, *kind);
-            let routed = match kind {
-                Request => ROUTES.request(name).is_some(),
-                Event => ROUTES.event(name).is_some(),
-            };
-            match scope {
-                All => assert!(
-                    !routed,
-                    "{name} is routed natively but marked Scope::All in the ledger"
-                ),
-                Partial => {
-                    partial += 1;
-                    assert!(
-                        routed,
-                        "{name} is marked Scope::Partial in the ledger but not routed in ROUTES"
-                    );
-                }
-            }
-        }
-        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 6);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 9);
-        assert_eq!(partial, 13);
-        for (name, kind) in NATIVE {
-            let routed = match kind {
-                Request => ROUTES.request(name).is_some(),
-                Event => ROUTES.event(name).is_some(),
-            };
-            assert!(routed, "{name} is listed native but not routed in ROUTES");
-        }
-        // Every route is a ledger `Partial` or a `NATIVE` name.
-        for (name, _) in ROUTES.requests {
-            assert!(
-                NATIVE.contains(&(name, Request))
-                    || LEDGER
-                        .iter()
-                        .any(|(n, k, sc, _)| n == name && *k == Request && *sc == Partial)
-            );
-        }
-        for (name, _) in ROUTES.events {
-            assert!(
-                NATIVE.contains(&(name, Event))
-                    || LEDGER
-                        .iter()
-                        .any(|(n, k, sc, _)| n == name && *k == Event && *sc == Partial)
-            );
-        }
     }
 }

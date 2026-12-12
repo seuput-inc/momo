@@ -3,9 +3,9 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { expect, it } from "vitest";
+import { gitSync, initRepo } from "../e2e/fixture/test-repos";
 import pin from "../resources/momo-builtin/matt/matt-config.json";
 import manifest from "../resources/momo-builtin/matt/matt-manifest.json";
-import { gitSync, initRepo } from "../src/main/local/git/test-repos";
 import { syncMatt } from "./sync-matt";
 
 const ROOT = join(__dirname, "..");

@@ -45,7 +45,7 @@ test("a phone opening a session after its turn ended shows the suggestion it had
 	const browser = await chromium.launch();
 	try {
 		app = await electron.launch({
-			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"), `--user-data-dir=${desktop}`],
 			env,
 		});
 		const desk = await app.firstWindow();

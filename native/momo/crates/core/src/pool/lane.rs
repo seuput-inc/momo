@@ -176,6 +176,11 @@ impl Ctx {
             return;
         };
         super::page::forget_lane(self.out.id(), &entry.tab_id, &id);
+        // dispose_lane runs inside a mutable pool borrow, including teardown.
+        // Apply the close on the next hub turn, pinned to the detached lane.
+        let ctx = self.clone();
+        let detached = id.clone();
+        super::spawn(async move { super::desktop_slot::closed(&ctx, &detached) });
         let Some(stop) = stop else {
             // Even a failed mirror callback must release the detached entry's own process.
             if let Some(lane) = entry.local_lane.take() {

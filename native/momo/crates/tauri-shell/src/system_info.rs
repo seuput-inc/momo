@@ -19,7 +19,7 @@ pub(crate) struct Fixed {
 impl Fixed {
     /// `facts`: `hello`'s facts (`locale.preferredLanguages` first, `locale.appLocale` last, as main's
     /// `deviceLanguage()` read `app.getPreferredSystemLanguages()` and `app.getLocale()`).
-    pub(crate) fn from_facts(facts: &Value, packaged: bool) -> Self {
+    pub(crate) fn from_facts(facts: &Value, _packaged: bool) -> Self {
         let locale = &facts["locale"];
         let preferred: Vec<&str> = locale["preferredLanguages"]
             .as_array()
@@ -27,8 +27,8 @@ impl Fixed {
             .unwrap_or_default();
         Self {
             device_language: device_language_tag(&preferred, locale["appLocale"].as_str()),
-            // A packaged app runs the pinned Node in its resources; a checkout's run, whichever `node` it found.
-            node: if packaged { pinned_node() } else { "?" },
+            // Preserve the system:info wire field for existing pages.
+            node: "none",
         }
     }
 }
@@ -113,16 +113,6 @@ fn node_arch() -> &'static str {
         "x86" => "ia32",
         other => other,
     }
-}
-
-fn pinned_node() -> &'static str {
-    static PIN: LazyLock<String> = LazyLock::new(|| {
-        serde_json::from_str::<Value>(include_str!("../../../../../scripts/node-runtime-pin.json"))
-            .ok()
-            .and_then(|pin| pin["version"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| "?".into())
-    });
-    &PIN
 }
 
 /// Node's `os.release()`: the kernel release on macOS (`25.2.0`), `major.minor.build` on Windows (`10.0.26100`).
@@ -515,14 +505,10 @@ mod tests {
             false,
         );
         assert_eq!(fixed.device_language.as_deref(), Some("zh-Hant"));
-        assert_eq!(fixed.node, "?");
+        assert_eq!(fixed.node, "none");
         let fixed = Fixed::from_facts(&json!({}), true);
         assert_eq!(fixed.device_language, None);
-        assert!(
-            fixed.node.split('.').all(|n| n.parse::<u32>().is_ok()),
-            "{}",
-            fixed.node
-        );
+        assert_eq!(fixed.node, "none");
     }
 
     #[test]

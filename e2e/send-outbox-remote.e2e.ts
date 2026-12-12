@@ -15,6 +15,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { dispatchMark } from "../resources/gui-bridge/agent-control-contracts";
+import * as native from "./fixture/native-driver";
 import { controlToolCaller, exitApp, readRecords } from "./harness";
 import {
 	connectHost,
@@ -47,10 +48,7 @@ async function quit(app: ElectronApplication): Promise<void> {
 	const exited = Promise.withResolvers<void>();
 	if (child.exitCode !== null || child.signalCode !== null) exited.resolve();
 	else child.once("exit", () => exited.resolve());
-	await app.evaluate(({ app, dialog }) => {
-		dialog.showMessageBox = (async () => ({ response: 0, checkboxChecked: false })) as never;
-		setImmediate(() => app.quit());
-	});
+	await native.quit(app);
 	await exited.promise;
 }
 

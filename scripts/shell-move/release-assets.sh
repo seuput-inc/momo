@@ -3,7 +3,7 @@
 # (shell-batch-checks.yml only=release-verify: release-assets-mac on macos-15, release-assets-win on windows-latest).
 # Downloads the asset with `gh release download` (needs GH_TOKEN) and checks:
 #  - the release: published (not a draft or pre-release), exactly the two assets, the tag's version in the
-#    `<!-- momo-update {...} -->` metadata the updater reads (src/main/update-release.ts), and GitHub's own size and
+#    `<!-- momo-update {...} -->` metadata the updater reads, and GitHub's own size and
 #    SHA-256 digest of the asset;
 #  - the metadata against the bytes: size and SHA-512 (base64, as electron-updater writes it), the Mac's minimumSystemVersion
 #    against src/shared/app-compatibility.json at the tag (release.yml `publish` › Append update metadata);
@@ -94,7 +94,7 @@ verify_mac() {
   openssl x509 -inform DER -in "$OUT/certs/codesign0" -noout -subject 2>/dev/null | grep -q "CN *= *$cn"; check $? "its common name is \"$cn\" (mac-signing.json)"
   evidence "codesign -dvv: $(codesign -dvv "$app" 2>&1 | grep -E 'Identifier|Format|flags|Authority|TeamIdentifier|Timestamp|Signature' | tr '\n' '|' | cut -c1-500)"
   codesign --verify --strict -R "=identifier \"ai-memory\" and certificate root = H\"$pin\"" "$app/Contents/Resources/ai-memory-bin/ai-memory"; check $? "ai-memory carries its own requirement (identifier ai-memory, the pinned certificate root)"
-  for nested in Contents/Resources/ai-memory-bin/ai-memory Contents/Resources/agent-desktop-bin/agent-desktop Contents/Resources/agent-desktop-bin/agent-desktop-macos-helper Contents/Resources/momo-bin/momo Contents/Resources/momo-bin/momo-core Contents/Resources/node/node; do
+  for nested in Contents/Resources/ai-memory-bin/ai-memory Contents/Resources/agent-desktop-bin/agent-desktop Contents/Resources/agent-desktop-bin/agent-desktop-macos-helper Contents/Resources/momo-bin/momo Contents/Resources/momo-bin/momo-core; do
     codesign --verify --strict --verbose=2 "$app/$nested"; check $? "codesign --verify --strict: $nested"
   done
 
@@ -126,7 +126,7 @@ verify_mac() {
   done
   grep -c -E 'tauri-plugin-wdio-webdriver|tauri_plugin_wdio_webdriver|wdio-webdriver|wdio_webdriver' "$host" | grep -qx 0; check $? "the host binary holds no WebDriver plugin string"
   [ ! -e "$app/Contents/Frameworks/Chromium Embedded Framework.framework" ] && ! compgen -G "$app/Contents/Frameworks/Momo Helper*.app" >/dev/null; check $? "no CEF framework and no CEF helper app in the package"
-  [ -f "$app/Contents/Resources/gui-bridge/index.ts" ] && [ -f "$app/Contents/Resources/app/out/main/index.js" ] && [ -f "$app/Contents/Resources/app/out/preload/tauri.js" ]; check $? "gui-bridge, the main bundle and the Tauri preload are in the package"
+  [ -f "$app/Contents/Resources/gui-bridge/index.ts" ] && [ -f "$app/Contents/Resources/app/out/renderer/index.html" ] && [ -f "$app/Contents/Resources/app/out/preload/tauri.js" ]; check $? "gui-bridge, the renderer and the Tauri preload are in the package"
   local pbbin; pbbin=$app/Contents/Resources/preview-browser/$(jq -er .binary "$app/Contents/Resources/preview-browser/runtime.json")
   codesign --verify --strict --verbose=2 "$pbbin"; check $? "Preview's browser runtime keeps its vendor signature ($(basename "$pbbin"))"
 }

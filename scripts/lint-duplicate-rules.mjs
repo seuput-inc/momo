@@ -10,7 +10,7 @@
  *    match (`(?:…)`, `(?<name>…)`, unquantified groups without `|`); shorter than 10 characters is no rule.
  *  - an exported constant (string, number or regex literal) whose name and value are both exported by another side.
  *
- * Sides: src/main, src/renderer, src/shared, resources/gui-bridge; tests, benches, fixtures and test rigs are out.
+ * Sides: src/preload, src/renderer, src/shared, resources/gui-bridge; tests, benches, fixtures and test rigs are out.
  * Known duplicates stay in `lint-duplicate-rules-allow.json`, each with its reason; an entry that no longer
  * matches fails too, so the list only shrinks. The fix for a new one is to import the one copy: src/ may import from
  * resources/gui-bridge (contracts) and src/shared; the bridge imports neither.
@@ -22,7 +22,7 @@ import ts from "@typescript/typescript6";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 export const SIDES = /** @type {const} */ ({
-	main: "src/main",
+	preload: "src/preload",
 	renderer: "src/renderer",
 	shared: "src/shared",
 	bridge: "resources/gui-bridge",

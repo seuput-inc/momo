@@ -10,7 +10,7 @@ fn port(
         return Ok(None);
     };
     if inspect != Some("1") {
-        return Err("Native WebDriver requires the explicit Node test inspector".into());
+        return Err("Native WebDriver requires the explicit test opt-in".into());
     }
     let profile = test_profile
         .ok_or("Native WebDriver requires an explicit private test profile")?
@@ -106,7 +106,7 @@ pub fn install(
 ) -> Result<tauri::Builder<tauri::Wry>, String> {
     debug_port(std::env::var(DEBUG_PORT_ENV).ok().as_deref())?;
     let requested = std::env::var("MOMO_TEST_WEBDRIVER_PORT").ok();
-    let inspect = std::env::var("MOMO_TEST_NODE_INSPECT").ok();
+    let inspect = std::env::var("MOMO_TEST_WEBDRIVER_ENABLED").ok();
     let profile = std::env::var_os("MOMO_TEST_USER_DATA_DIR");
     match port(
         requested.as_deref(),
@@ -237,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn driver_requires_test_inspector_and_the_exact_existing_profile() {
+    fn driver_requires_explicit_opt_in_and_the_exact_existing_profile() {
         let profile = std::env::temp_dir().canonicalize().unwrap();
         assert!(port(Some("4445"), None, Some(&profile), &profile).is_err());
         assert!(port(Some("4445"), Some("1"), None, &profile).is_err());

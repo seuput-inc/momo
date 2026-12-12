@@ -33,7 +33,7 @@ struct Timing {
     retry_ms: u64,
 }
 
-struct Slot {
+pub(crate) struct Slot {
     timing: Timing,
     latest_now: u64,
     state: Checkpoint,
@@ -172,7 +172,7 @@ struct Step {
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
-enum Op {
+pub(crate) enum Op {
     Acquire { tab_id: String, request_id: String },
     Touch { tab_id: String },
     Release { tab_id: String },
@@ -206,6 +206,24 @@ fn grant(tab_id: &str, request: String, waited: bool) -> Value {
 }
 
 impl Slot {
+    pub(crate) fn desktop() -> Self {
+        Self {
+            timing: Timing {
+                lease_ms: 120_000,
+                revoke_timeout_ms: 10_000,
+                retry_ms: 5_000,
+            },
+            latest_now: MAX_SAFE - 120_000,
+            state: Checkpoint::default(),
+        }
+    }
+    pub(crate) fn apply_desktop(&mut self, op: Op) -> Result<Value, Fault> {
+        self.step(Step {
+            now: momo_base::clock::now_ms(),
+            wall: momo_base::clock::wall_ms() as i64,
+            op,
+        })
+    }
     fn step(&mut self, Step { now, wall, op }: Step) -> Result<Value, Fault> {
         if now > self.latest_now || wall.unsigned_abs() > MAX_SAFE {
             return Err(Fault::new("invalid_params", "Invalid desktop slot clock"));

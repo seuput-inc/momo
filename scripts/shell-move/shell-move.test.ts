@@ -102,7 +102,7 @@ describe("resources/installer.nsh and the test seams", () => {
 	const shipping = read("resources/installer.nsh");
 	const seams = read("scripts/shell-move/move-test.nsh");
 
-	it("keeps the old folder until the new one is complete, and checks the shell, Node and the main", () => {
+	it("keeps the old folder until the new one is complete, and checks the shell, core and page", () => {
 		expect(shipping).toContain("!macro customCheckAppRunning");
 		// electron-builder includes getProcessInfo.nsh (and declares $pid) only while it has no such macro of ours to use.
 		expect(shipping).toMatch(/^!include "getProcessInfo\.nsh"\nVar pid$/m);
@@ -112,9 +112,16 @@ describe("resources/installer.nsh and the test seams", () => {
 		);
 		expect(shipping).toContain('Rename "$INSTDIR" "$ompBackup"');
 		expect(shipping).toContain("!macro customInstall");
-		for (const needed of ["resources\\node\\node.exe", "resources\\app\\out\\main\\index.js"]) {
+		for (const needed of [
+			"resources\\momo-bin\\momo-core.exe",
+			"resources\\app\\out\\preload\\tauri.js",
+			"resources\\app\\out\\renderer\\index.html",
+		]) {
 			expect(shipping, needed).toContain(`$INSTDIR\\${needed}`);
 		}
+		expect(seams).toContain('Delete "$INSTDIR\\resources\\momo-bin\\momo-core.exe"');
+		expect(shipping).not.toContain("resources\\node\\node.exe");
+		expect(shipping).not.toContain("resources\\app\\out\\main");
 		// A failed check restores the old folder and its uninstall entry's values and fails the setup.
 		expect(shipping).toMatch(
 			/!macro ompRestoreOldFolder[\s\S]*Rename "\$ompBackup" "\$INSTDIR"[\s\S]*SetErrorLevel 2\n\s+Quit/,
@@ -333,7 +340,7 @@ describe("win-update-real.ps1", () => {
 		expect(script).toMatch(
 			/Wait-Until \{ -not @\(Get-Process -Name 'momo-windows-setup', 'WerFault', 'WerFaultSecure'/,
 		);
-		expect(script).toMatch(/Wait-Until \{[^\n]*'Momo\.exe'[^\n]*'node\.exe'/);
+		expect(script).toMatch(/Wait-Until \{[^\n]*'Momo\.exe'[^\n]*'momo-core\.exe'/);
 	});
 });
 

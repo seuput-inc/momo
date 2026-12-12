@@ -1,7 +1,7 @@
 //! Preview IPC checks the caller's window and tab before opening a local file, resolving visual views,
 //! or forwarding a port on the tab's paired computer. The shell owns profile mutations.
 //!
-//! - **`preview:open-file`.** The calling window (`local_read_window`, main's `callerFromCorePort` window) must show the
+//! - **`preview:open-file`.** The calling window (`local_read_window`) must show the
 //!   tab, and the tab must be this computer's (`pool::ipc_workspace`, the pool's own cwd since #400). The file opens as
 //!   a visual of the tab through the agent's own `open` (`momo_base::visuals::open_file`, `visual.tool`'s checks,
 //!   limits and line of opens), and the window hears `preview:visual` through the core's page pushes

@@ -12,6 +12,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
+import * as native from "./fixture/native-driver";
 import { exitApp, fixtureOmp, readRecords } from "./harness";
 
 interface Profile {
@@ -51,7 +52,10 @@ async function makeProfile(prefs: Record<string, unknown> = {}): Promise<Profile
 /** No argv folder, so a relaunch restores the saved layout. */
 async function launch(profile: Profile): Promise<{ app: ElectronApplication; page: Page }> {
 	const app = await electron.launch({
-		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
+		args: [
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
+			`--user-data-dir=${profile.desktop}`,
+		],
 		env: profile.env,
 	});
 	const page = await app.firstWindow();
@@ -68,11 +72,7 @@ async function quit(app: ElectronApplication): Promise<void> {
 		if (child.exitCode !== null || child.signalCode !== null) resolve();
 		else child.once("exit", () => resolve());
 	});
-	await app.evaluate(({ app, dialog }) => {
-		// "Quit anyway" on the card that asks while turns run and interrupted work does not continue after a relaunch.
-		dialog.showMessageBox = (async () => ({ response: 0, checkboxChecked: false })) as never;
-		setImmediate(() => app.quit());
-	});
+	await native.quit(app);
 	await exited;
 }
 

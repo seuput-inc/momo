@@ -10,7 +10,7 @@ pub use momo_base::hub::*;
 pub(crate) mod bridge_health;
 pub(crate) mod desktop;
 pub(crate) use desktop::call_desktop;
-mod desktop_slot;
+pub(crate) mod desktop_slot;
 pub(crate) mod listen;
 mod notification_batch;
 mod probe;

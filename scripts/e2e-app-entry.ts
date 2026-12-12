@@ -4,17 +4,14 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 export function appEntry(env: NodeJS.ProcessEnv = process.env): string {
-	return path.resolve(
-		env.MOMO_E2E_OUT ?? "out",
-		env.MOMO_NATIVE_BOOT === "1" ? "renderer/index.html" : "main/index.js",
-	);
+	return path.resolve(env.MOMO_E2E_OUT ?? "out", "renderer/index.html");
 }
 
 /** Throws, naming the missing file and how to build, when the app entry does not exist. Returns the entry. */
 export function assertAppBuilt(env: NodeJS.ProcessEnv = process.env): string {
 	const entry = appEntry(env);
 	const required = [entry];
-	if (env.MOMO_NATIVE_BOOT === "1") required.push(path.resolve(path.dirname(entry), "../preload/tauri.js"));
+	required.push(path.resolve(path.dirname(entry), "../preload/tauri.js"));
 	for (const file of required) {
 		if (fs.statSync(file, { throwIfNoEntry: false })?.isFile()) continue;
 		throw new Error(

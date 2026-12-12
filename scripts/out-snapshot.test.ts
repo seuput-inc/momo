@@ -7,10 +7,10 @@ import { pinSnapshot, pruneSnapshots, publishSnapshot, stampHash } from "./out-s
 const HASH = "0123456789abcdef0123456789abcdef";
 let root: string;
 
-function built(hash = HASH, main = "main();\n"): void {
+function built(hash = HASH, preload = "preload();\n"): void {
 	fs.rmSync(path.join(root, "out"), { recursive: true, force: true });
-	fs.mkdirSync(path.join(root, "out/main"), { recursive: true });
-	fs.writeFileSync(path.join(root, "out/main/index.js"), main);
+	fs.mkdirSync(path.join(root, "out/preload"), { recursive: true });
+	fs.writeFileSync(path.join(root, "out/preload/tauri.js"), preload);
 	fs.writeFileSync(path.join(root, "out/.build-stamp.json"), JSON.stringify({ hash, out: {} }));
 }
 
@@ -37,13 +37,13 @@ describe("out snapshots", () => {
 		built();
 		const dest = publishSnapshot(root);
 		expect(dest).toBe(path.join(root, ".cache/out-snapshots/out-0123456789ab"));
-		expect(fs.readFileSync(path.join(root, ".cache/out-snapshots/out-0123456789ab/main/index.js"), "utf8")).toBe(
-			"main();\n",
+		expect(fs.readFileSync(path.join(root, ".cache/out-snapshots/out-0123456789ab/preload/tauri.js"), "utf8")).toBe(
+			"preload();\n",
 		);
 		built("fedcba9876543210fedcba9876543210", "patched();\n");
 		expect(publishSnapshot(root)).toBe(path.join(root, ".cache/out-snapshots/out-fedcba987654"));
-		expect(fs.readFileSync(path.join(dest ?? "", "main/index.js"), "utf8")).toBe("main();\n");
-		expect(fs.readFileSync(path.join(root, "out/main/index.js"), "utf8")).toBe("patched();\n");
+		expect(fs.readFileSync(path.join(dest ?? "", "preload/tauri.js"), "utf8")).toBe("preload();\n");
+		expect(fs.readFileSync(path.join(root, "out/preload/tauri.js"), "utf8")).toBe("patched();\n");
 	});
 
 	it("publishes nothing without a build stamp", () => {

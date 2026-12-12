@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::json;
 use shell_core::desk_state::{BlockerKind, Blockers, Msg};
 
-use crate::host::{self, Call};
+use crate::host::Call;
 use crate::system;
 
 /// Idle seconds after which a desktop counts as away (Orca's threshold).
@@ -30,9 +30,14 @@ thread_local! {
 static LOCKED: AtomicBool = AtomicBool::new(false);
 
 fn event(name: &str) {
-    host::event("power.event", json!({ "name": name }));
+    crate::native_services::watchdog::power(name);
+    crate::native_sink::emit("power.event", json!({ "name": name }));
 }
 
+#[cfg(feature = "test-automation")]
+pub fn blocked() -> bool {
+    BLOCKERS.with(|b| b.borrow().wanted().0)
+}
 fn away(locked: bool, idle_seconds: Option<u64>) -> Option<bool> {
     if locked {
         return Some(true);
@@ -75,7 +80,7 @@ pub fn message(msg: Msg) {
         Msg::PowerStatus => {
             let battery = system::on_battery();
             if ON_BATTERY.replace(battery) != battery {
-                host::event(
+                crate::native_sink::emit(
                     "power.event",
                     json!({ "name": if battery { "on-battery" } else { "on-ac" }, "onBattery": battery }),
                 );

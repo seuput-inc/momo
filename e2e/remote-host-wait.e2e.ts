@@ -11,6 +11,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
+import * as native from "./fixture/native-driver";
 import { capture, cssString, exitApp, readRecords } from "./harness";
 import {
 	connectHost,
@@ -48,17 +49,8 @@ test("a host's window says when a paired device's session waits on that device w
 		await a.evaluate(() => window.omp.remote.setDeviceName("PC-A"));
 		const deviceId = await connectHost(b, a, "PC-B");
 		// Observe show() before the headless shell adapter suppresses OS delivery.
-		await host.app.evaluate(({ Notification }) => {
-			const shown: Array<{ title: string; body: string }> = [];
-			Reflect.set(globalThis, "__shownNotifications", shown);
-			Notification.prototype.show = function show(this: { title: string; body: string }) {
-				shown.push({ title: this.title, body: this.body });
-			};
-		});
-		const notifications = () =>
-			host?.app.evaluate(
-				() => Reflect.get(globalThis, "__shownNotifications") as Array<{ title: string; body: string }>,
-			);
+		await native.ask(host.app, "reset");
+		const notifications = () => host && native.notices(host.app);
 
 		await openHostFolder(a, deviceId, hostProfile.project);
 		const input = a.locator("textarea").first();

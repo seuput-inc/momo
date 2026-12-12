@@ -27,23 +27,58 @@ static PROBES: LazyLock<Registry> = LazyLock::new(|| {
     crate::models::register(&mut registry);
     crate::omp::register(&mut registry);
     crate::stock::register(&mut registry);
+    crate::git::register(&mut registry);
+    crate::gh::register(&mut registry);
+    crate::glab::register(&mut registry);
+    crate::web_peek::register(&mut registry);
+    crate::transcription_target::register(&mut registry);
+    crate::remotebytes::register(&mut registry);
+    crate::sidecar::register(&mut registry);
+    crate::fs::register(&mut registry);
+    crate::archive::register(&mut registry);
+    crate::ext::register(&mut registry);
+    crate::procs::register(&mut registry);
+    crate::disk::register(&mut registry);
+    crate::agent::prompt_history::register(&mut registry);
     registry
 });
 
-async fn request(method: &'static str, params: Value, bin: Option<Vec<u8>>) -> R<Reply> {
-    let handler = PROBES.get(method).ok_or_else(|| Fault::internal(method))?;
+#[cfg(test)]
+pub(super) fn registered(method: &str) -> bool {
+    PROBES.get(method).is_some()
+}
+
+pub(super) async fn request(method: &'static str, params: Value, bin: Option<Vec<u8>>) -> R<Reply> {
     let (_, events) = crate::stock::desktop()
         .ok_or_else(|| Fault::new("no_instance", "The desktop is not connected"))?;
+    request_with(events, method, params, bin).await
+}
+pub(super) async fn request_with(
+    events: Events,
+    method: &'static str,
+    params: Value,
+    bin: Option<Vec<u8>>,
+) -> R<Reply> {
+    scoped(events, method, params, bin, Scope::detached()).await
+}
+pub(super) async fn scoped(
+    events: Events,
+    method: &'static str,
+    params: Value,
+    bin: Option<Vec<u8>>,
+    scope: Scope,
+) -> R<Reply> {
+    let handler = PROBES.get(method).ok_or_else(|| Fault::internal(method))?;
     handler(Call {
         params: serde_json::value::to_raw_value(&params).map_err(Fault::internal)?,
-        scope: Scope::detached(),
+        scope,
         events,
         bin,
     })
     .await
 }
 
-async fn probe(method: &'static str, params: Value) -> R<Value> {
+pub(super) async fn probe(method: &'static str, params: Value) -> R<Value> {
     let result = request(method, params, None).await?;
     serde_json::from_str(result.result.get()).map_err(Fault::internal)
 }
@@ -174,15 +209,22 @@ async fn installed(enabled: bool) -> R<Value> {
 }
 
 struct Host {
+    tag: String,
     bridge: PathBuf,
     prefs: String,
     effort: Option<String>,
     bot: bool,
 }
 
-pub(super) fn open(launch: PoolLaunch, events: Events, bridge: PathBuf) -> R<(LocalLane, Answer)> {
+pub(super) fn open(
+    launch: PoolLaunch,
+    events: Events,
+    bridge: PathBuf,
+    tag: String,
+) -> R<(LocalLane, Answer)> {
     let (file, effort, bot) = launch.desktop_inputs();
     let host = Host {
+        tag,
         bridge,
         bot,
         prefs: file
@@ -441,6 +483,7 @@ impl Host {
         flags.extend(memory);
         flags.extend(tail);
         session.insert("MOMO_BRIDGE".into(), address);
+        session.insert(crate::procs::SESSION_TAG_ENV.into(), self.tag.clone());
         session.insert(
             "MOMO_GH_GUARD".into(),
             self.bridge.join("gh-bin").to_string_lossy().into_owned(),

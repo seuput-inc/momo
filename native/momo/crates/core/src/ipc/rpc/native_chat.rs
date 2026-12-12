@@ -186,6 +186,23 @@ async fn chat(profile: &Path) {
                 .unwrap();
                 assert_eq!(pilot["success"], true, "{pilot}");
                 assert_eq!(pilot["id"], "status");
+                // Exercise the same pageGui path as a renderer, including a
+                // window-scoped read and a checkout command on the active tab.
+                for kind in ["get_desktop_slot", "get_git_status"] {
+                    let answer = super::ipc_command(
+                        page(),
+                        vec![json!({"command":{"type":kind,"id":"read"}})],
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                    assert_eq!(answer["success"], true, "{answer}");
+                    assert_eq!(answer["id"], "read");
+                    assert_eq!(answer["command"], kind);
+                    if kind == "get_desktop_slot" {
+                        assert_eq!(answer["data"], json!({"holder":null,"queue":[]}));
+                    }
+                }
                 let reply = super::ipc_command(
                     page(),
                     vec![json!({"command":{"type":"prompt","message":"Hello","id":"p"}})],

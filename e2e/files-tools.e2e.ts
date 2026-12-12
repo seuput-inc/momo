@@ -7,8 +7,8 @@ import { _electron as electron } from "playwright";
 import { exitApp, fixtureOmp, variants } from "./harness";
 
 // Files panel writes and live state on the fake omp: git marks (C39), new file
-// and folder (C34), rename (C35), Move to Trash with confirm (C36; main's
-// shell.trashItem is swapped for a plain remove so the test never touches the
+// and folder (C34), rename (C35), Move to Trash with confirm (C36; the
+// test shell moves the fixture into its private profile so the test never touches the
 // user's Trash), drag into the composer as an @mention (C42), and an open file
 // that reloads when it changes on disk and says so when it disappears (C18),
 // and the viewer's Edit with ⌘S and an outside change while editing (C2).
@@ -102,13 +102,14 @@ for (const [language, theme] of variants([
 		const env = {
 			...process.env,
 			MOMO_HEADLESS: "1",
+			MOMO_TEST_TRASH: "1",
 			PI_CODING_AGENT_DIR: agent,
 			MOMO_OMP: bin,
 		};
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],
@@ -128,11 +129,6 @@ for (const [language, theme] of variants([
 			await expect
 				.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
 				.toBe("ready");
-			await app.evaluate(({ shell }) => {
-				// This body runs serialized in the app's main process, where only built-ins are reachable.
-				const { rm } = process.getBuiltinModule("node:fs/promises");
-				shell.trashItem = (target: string) => rm(target, { recursive: true, force: true });
-			});
 			const aside = page.locator("aside[data-docked]");
 			await page.getByRole("button", { name: label.sidePanel, exact: true }).click();
 			await expect(aside).toBeVisible();

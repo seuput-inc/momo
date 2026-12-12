@@ -371,13 +371,48 @@ fn hit(hit: Hit) {
     }
 }
 
-/// `menu.testClick {menu: "app" | "tray", label}`: the test inspector's click (`MOMO_TEST_NODE_INSPECT=1`, Node's
-/// `__momoMenus`) on the item named `label`, chosen as a person chooses it. scripts/mac-launch-check.sh quits from
-/// both menus with it and e2e/desktop.e2e.ts checks for updates. UI thread.
-pub fn test_click(call: Call) {
-    if std::env::var("MOMO_TEST_NODE_INSPECT").as_deref() != Ok("1") {
-        return call.unsupported();
+/// One preselected test action. Only the launch environment chooses the action and
+/// the profile. The test creates a marker once it is ready for the menu click.
+pub(crate) fn arm_test_click() {
+    let Ok(action) = std::env::var("MOMO_TEST_MENU_ACTION") else {
+        return;
+    };
+    let (menu, label) = match action.as_str() {
+        "app" => ("app", "Quit Momo"),
+        "tray" => ("tray", "Quit"),
+        "update" if cfg!(feature = "test-automation") => ("app", "Check for Updates…"),
+        _ => return,
+    };
+    let profile = &runtime().user_data;
+    if std::env::var_os("MOMO_TEST_USER_DATA_DIR").as_deref() != Some(profile.as_os_str()) {
+        return;
     }
+    let marker = profile.join("menu-click.request");
+    let receipt = profile.join("menu-click.result");
+    std::thread::spawn(move || {
+        for _ in 0..1800 {
+            if marker.is_file() {
+                crate::ui::run(move || {
+                    test_click(Call::local(
+                        "menu.testClick",
+                        json!({"menu":menu,"label":label}),
+                        move |reply| {
+                            let result = match reply {
+                                Ok(_) => label.to_owned(),
+                                Err(e) => e.message,
+                            };
+                            let _ = std::fs::write(receipt, result);
+                        },
+                    ))
+                });
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    });
+}
+
+fn test_click(call: Call) {
     let label = call.str("label").unwrap_or_default();
     match call.params["menu"].as_str() {
         Some("app") => {

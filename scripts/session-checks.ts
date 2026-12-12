@@ -20,7 +20,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { testCounts } from "../resources/gui-bridge/command-verdict-core";
-import { checkRun, pace, unionSeconds } from "../src/main/session-pace";
+import { checkRun, pace, unionSeconds } from "./tooling/session-pace";
 
 const SESSIONS = path.join(os.homedir(), ".omp", "agent", "sessions");
 const OUTPUT_KEEP = 400_000;

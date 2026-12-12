@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { en } from "../src/renderer/locales/en";
+import * as native from "./fixture/native-driver";
 import { exitApp, launchApp, readRecords, setWindowMaximized } from "./harness";
 
 type Point = { x: number; y: number };
@@ -81,10 +82,7 @@ test("@smoke Windows title bar returns native hit codes for the rendered control
 	const app = await launchApp({ project, desktop, agent, profile });
 	try {
 		const page = await app.firstWindow();
-		const { id, wcId } = await app.evaluate(({ BrowserWindow }) => {
-			const [win] = BrowserWindow.getAllWindows();
-			return { id: win.id, wcId: win.webContents.id };
-		});
+		const { id, wcId } = await native.first(app);
 		const records = await readRecords(path.join(desktop, "tauri-shell.jsonl"));
 		const hwnd = Number(records.find(r => r.event === "window.boot_shell" && r.wcId === wcId)?.hwnd);
 		const pid = app.process().pid;
@@ -141,9 +139,9 @@ test("@smoke Windows title bar returns native hit codes for the rendered control
 		await observe("maximized");
 		await setWindowMaximized(page, false);
 		const restored = await observe("restored", normal);
-		await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.setFullScreen(true), id);
+		await native.ask(app, "setFullScreen", { winId: id, on: true });
 		await observe("fullscreen", restored);
-		await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.setFullScreen(false), id);
+		await native.ask(app, "setFullScreen", { winId: id, on: false });
 		const back = await observe("normal");
 
 		// Mouse clicks on the shaped MomoTitleBarInput child HWND must actually operate the window.
@@ -171,7 +169,7 @@ test("@smoke Windows title bar returns native hit codes for the rendered control
 
 		expect(clickCaption(unmaximizedDom, "minimize")).toEqual({ ht: HT.minimize, captured: true });
 		await expect.poll(placement).toBe("minimized");
-		await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.restore(), id);
+		await native.ask(app, "restore", { winId: id });
 		const afterMin = await observe("normal");
 
 		// With a second shown window, clicking Close destroys only the target window.
@@ -182,9 +180,7 @@ test("@smoke Windows title bar returns native hit codes for the rendered control
 		await expect(other.locator("[data-desktop-titlebar]")).toBeVisible();
 		expect(clickCaption(afterMin, "close")).toEqual({ ht: HT.close, captured: true });
 		await expect.poll(() => page.isClosed()).toBe(true);
-		await expect
-			.poll(() => app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id) === null, id))
-			.toBe(true);
+		await expect.poll(() => native.ask<boolean>(app, "closed", { winId: id })).toBe(true);
 		await expect(other.locator("[data-desktop-titlebar]")).toBeVisible();
 	} finally {
 		await exitApp(app);

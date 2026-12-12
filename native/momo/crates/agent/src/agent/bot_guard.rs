@@ -452,7 +452,7 @@ mod tests {
     #[test]
     fn coordinator_queries_with_quoted_patterns_and_remote_syncs_run() {
         for command in [
-            r#"grep -n "bindCorePort(" src/main/ipc.ts"#,
+            r#"grep -n "start_desktop(" native/momo/crates/agentctl/src/sessions/ipc.rs"#,
             r#"grep -rn "fn (a|b)" src | head -n 20"#,
             r#"rg -n "a|b" src && git status -sb"#,
             "git -C /tmp/yuyu-mos fetch origin test main && gh pr view 12 --json state,title",
@@ -470,7 +470,7 @@ mod tests {
     fn single_quotes_only_protect_patterns_on_posix_shells() {
         // cmd.exe does not quote a pipe or parentheses inside single quotes.
         for command in [
-            "grep -n 'bindCorePort(' /Volumes/BACKUP/github/momo/src/main/ipc.ts",
+            "grep -n 'start_desktop(' /Volumes/BACKUP/github/momo/native/momo/crates/agentctl/src/sessions/ipc.rs",
             r"rg -n 'fn \w+\(' native | wc -l",
             "rg -n 'a|b' src && git status -sb",
             "gh pr list --json number,title --jq '.[] | .title'",

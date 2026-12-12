@@ -70,7 +70,7 @@ test("long real session with a live work card: open, scroll, idle and streaming 
 			};
 			Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 			const app = await electron.launch({
-				args: [path.join(subject.root, "out/main/index.js"), project, `--user-data-dir=${desktop}`],
+				args: [path.join(subject.root, "out/renderer/index.html"), project, `--user-data-dir=${desktop}`],
 				env,
 			});
 			const errors: string[] = [];

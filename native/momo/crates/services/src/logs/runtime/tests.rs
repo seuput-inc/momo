@@ -221,24 +221,78 @@ fn the_method_writes_only_a_runtime_log() {
     assert_eq!(lines(&file).len(), 1);
 }
 
-/// The sources are main's `RUNTIME_ERROR_SOURCE_TABLE`, in its order.
 #[test]
-fn the_sources_are_mains() {
-    let ts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src/main/runtime-log-core.ts");
-    let text = fs::read_to_string(ts).unwrap();
-    let table = text
-        .split_once("RUNTIME_ERROR_SOURCE_TABLE: Record<RuntimeErrorSource, true> = {")
-        .unwrap()
-        .1
-        .split_once("};")
-        .unwrap()
-        .0;
-    let names: Vec<&str> = table
-        .lines()
-        .filter_map(|line| line.trim().strip_suffix(": true,"))
-        .map(|name| name.trim_matches('"'))
-        .collect();
-    assert_eq!(names, SOURCES);
+fn sources_preserve_the_desktop_contract() {
+    assert_eq!(
+        SOURCES,
+        &[
+            "react-render",
+            "react-uncaught",
+            "react-recoverable",
+            "window-error",
+            "unhandled-rejection",
+            "renderer-console",
+            "renderer-load",
+            "preload",
+            "renderer-process",
+            "renderer-unresponsive",
+            "application-resources",
+            "child-process",
+            "main-uncaught",
+            "main-unhandled-rejection",
+            "error-toast",
+            "background-task",
+            "core-shutdown",
+            "startup-timing",
+            "turn-resume",
+            "hub",
+            "core-loss",
+            "tab-layout",
+            "autopilot",
+            "app-update",
+            "omp-update",
+            "ai-memory",
+            "disk-care",
+            "main-thread-hang",
+            "web-reload",
+            "remote-tab",
+            "session-delete",
+            "session-handoff",
+            "turn-stop",
+            "credit-spend",
+            "remote-link",
+            "gpu-fallback",
+            "launch-guard",
+            "app-quit",
+            "user-data-migration",
+            "setup",
+            "keep-awake",
+            "remote",
+            "memory-sync",
+            "settle-watch",
+            "sidecar-restart",
+            "omp-slow-start",
+            "omp-start-input",
+            "process-priority",
+            "omp-reap",
+            "session-processes",
+            "session-owner",
+            "bridge-health",
+            "goal-time-limit",
+            "turn-stages",
+            "chain-stall",
+            "console-window",
+            "slow-step",
+            "turn-wait",
+            "machine-state",
+            "routines",
+            "memory",
+            "sidebar",
+            "notify",
+            "transcript-seed",
+            "unknown"
+        ]
+    );
 }
 
 #[test]

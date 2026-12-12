@@ -51,6 +51,9 @@ jobs:
         run: bun scripts/skill-packs.ts check --github-output
       - if: steps.check.outputs.outdated != ''
         uses: ./.github/actions/install
+        with:
+          native: "true"
+          policy: "true"
       # ECC's stock test builds a real omp session; without omp it would skip.
       - if: steps.check.outputs.outdated != ''
         uses: ./.github/actions/install-omp

@@ -1,3 +1,13 @@
+# Native desktop boot
+
+The shell starts the desktop through `entry::start_desktop` and owns each generation of `momo-core`. A packaged launch needs `app/out/preload/tauri.js`, `app/out/renderer/index.html` and the core under `momo-bin`. A development launch uses the same route. The installed omp and its Bun helpers still run separately. The build bundles the setup draft reader and its YAML dependency into `out/stock-helper/setup-draft.js`. Both installers stage that file beside the existing Bun worker. Machine setup reads Node version headers when present and does not execute Node to obtain its version. Build and test clients in `scripts/tooling` are outside the app.
+
+Run `bun scripts/rust-runtime-scope.ts --check-inventory` to check the preload and installed-stock boundaries. The remaining mixed rows describe code in Bun workers and the bridge. For each installed platform, run `bun scripts/verify-no-node.ts package <path>` on the app bundle or installation directory. This samples descendants, checks the page-load log and checks shutdown. It cannot prove the absence of very short-lived processes. Use `bun scripts/e2e-native-inventory.ts --require-native` for the separate Playwright migration gate.
+
+## Historical migration ledger
+
+The following notes describe the implementation at each landing. References to the old main tree, Node boot option and former inventory tables are historical.
+
 # Removing the packaged Node main (phase F)
 
 Plan of 24 Nov 2026 for the last step of `.momo/rules/native-rust.md` › Order 4: the packaged Tauri app starts, serves and quits with no Node process on macOS and Windows. Counts are from `docs/rust-inventory/*.tsv` at d9c634351; the slices change as rows land.

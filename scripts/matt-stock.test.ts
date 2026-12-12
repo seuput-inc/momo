@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import config from "../resources/momo-builtin/matt/matt-config.json";
-import { stockFixtureEnv, stockSource, stopOmpDaemon } from "../src/main/test-bridge-probe";
-import { removeWhenFree } from "../src/main/test-folders";
+import { stockFixtureEnv, stockSource, stopOmpDaemon } from "./tooling/test-bridge-probe";
+import { removeWhenFree } from "./tooling/test-folders";
 
 interface Probe {
 	usedTokens: number;
@@ -27,7 +27,7 @@ function probe(home: string, mounted: string[]): Probe {
 	mkdirSync(cwd, { recursive: true });
 	const output = execFileSync(
 		"bun",
-		[path.join(__dirname, "../src/main/formal/stock-probe.ts"), path.resolve(sdk!, "../.."), cwd, ...mounted],
+		[path.join(__dirname, "tooling/formal/stock-probe.ts"), path.resolve(sdk!, "../.."), cwd, ...mounted],
 		{
 			cwd,
 			env: { ...stockFixtureEnv(home), STOCK_PROBE_READ: url },

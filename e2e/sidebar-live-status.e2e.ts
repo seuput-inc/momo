@@ -110,7 +110,7 @@ test("a session no window shows keeps its sidebar row current: subagents, run st
 	// No folder argument: a relaunch restores the saved layout.
 	const launch = async () => {
 		const app = await electron.launch({
-			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"), `--user-data-dir=${desktop}`],
 			env,
 		});
 		const page = await app.firstWindow();
@@ -314,7 +314,7 @@ test("a hidden session's row counts the subagents its agent starts after its omp
 	let app: ElectronApplication | null = null;
 	try {
 		app = await electron.launch({
-			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"), `--user-data-dir=${desktop}`],
 			env,
 		});
 		const desk = await app.firstWindow();

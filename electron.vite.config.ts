@@ -5,57 +5,8 @@ import { normalizePath, type Plugin, type Rollup } from "vite";
 import { precompressPlugin } from "./scripts/precompress-plugin";
 import { pwaPlugin } from "./scripts/pwa-plugin";
 
-/**
- * Main runs under Node, as a child of the Rust shell (docs: native-rust › Ledger › S): the `electron` it imports is
- * `src/main/shell-host/electron`, which speaks the host
- * protocol to the shell. It is bundled like any other module, so there is no `electron` left to resolve at runtime.
- */
-const ELECTRON_SHIM = resolve(__dirname, "src/main/shell-host/electron/index.ts");
-
-/**
- * electron-vite's main and preload presets list `electron` (and `electron/*`) as external; this drops them again so
- * the alias to the shim wins (Rollup asks `external` before any resolver runs).
- */
-function bundleElectronShim(): Plugin {
-	const isElectron = (entry: unknown): boolean =>
-		entry === "electron" || (entry instanceof RegExp && entry.source.startsWith("^electron"));
-	return {
-		name: "momo:bundle-electron-shim",
-		enforce: "post",
-		config(config) {
-			const external = config.build?.rollupOptions?.external;
-			if (!Array.isArray(external) || !config.build?.rollupOptions) return;
-			config.build.rollupOptions.external = external.filter(entry => !isElectron(entry));
-		},
-	};
-}
-
 /** The classic-script wrapper every preload gets: an IIFE, so its top-level names never join the page's scope. */
 const PRELOAD_OUTPUT = { format: "cjs", banner: "(() => {", footer: "})();" } as const;
-
-/**
- * Main-process packages bundled into out/main/index.js so packaged apps need no node_modules.
- * Anything the main entry imports that is NOT listed here stays a bare `import` in the
- * bundle, and the installed app only resolves it if the packaged app happened to carry
- * that package — in this nested checkout bun hoists most deps to the monorepo root, so a
- * traversal misses them and the app dies at launch with ERR_MODULE_NOT_FOUND.
- */
-const MAIN_BUNDLED_DEPS = ["jszip", "ws", "yaml", "zod"];
-
-/**
- * Optional native addons of bundled packages, switched off at build time. Vite resolves an optional peer
- * dependency that is not installed (ws's `bufferutil` and `utf-8-validate`) to an empty object instead of a
- * `require` that throws, so ws's `try { require("bufferutil") } catch {}` took that object for the addon and the
- * first masked frame a paired phone sent crashed v0.34.0's main process (`bufferUtil.unmask is not a function`).
- * ws's own documented switches make those branches dead code, so no stand-in is bundled and ws runs its pure-JS
- * masking and Node's `buffer.isUtf8`: the code the unbundled tests run, since neither addon is installed.
- * scripts/check-main-bundle.ts refuses any such stand-in in out/main and runs a WebSocket round trip through
- * the bundled ws.
- */
-const MAIN_DEFINES = {
-	"process.env.WS_NO_BUFFER_UTIL": JSON.stringify("1"),
-	"process.env.WS_NO_UTF_8_VALIDATE": JSON.stringify("1"),
-};
 
 /**
  * Heavy renderer vendor libs split out of the eager main chunk. Patterns match
@@ -315,21 +266,6 @@ function woff2OnlyFonts(): Plugin {
 }
 
 export default defineConfig({
-	main: {
-		esbuild: KEEP_NAMES,
-		define: MAIN_DEFINES,
-		resolve: { alias: { electron: ELECTRON_SHIM } },
-		plugins: [bundleElectronShim()],
-		build: {
-			// Main also runs in Node during packaging checks, not in the installed Electron SDK.
-			target: "node22",
-			externalizeDeps: { exclude: MAIN_BUNDLED_DEPS },
-			minify: "esbuild",
-			rollupOptions: {
-				input: { index: resolve(__dirname, "src/main/index.ts") },
-			},
-		},
-	},
 	// `window.omp` for the Tauri host's pages: one classic script (`tauri.js`, from src/preload/tauri.ts) the host
 	// injects before any page script. electron-vite accepts only `cjs` and `es` for a preload; a `cjs` bundle with no
 	// imports and no exports is a plain script, and the banner and footer make it an IIFE so its top-level names never

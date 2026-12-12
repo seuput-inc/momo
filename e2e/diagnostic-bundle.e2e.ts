@@ -9,6 +9,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import JSZip from "jszip";
+import * as native from "./fixture/native-driver";
 import { exitApp, launchApp } from "./harness";
 
 async function members(file: string): Promise<string[]> {
@@ -68,10 +69,7 @@ test("the session row menu saves a diagnostic bundle, anonymized with Alt", asyn
 		await input.press("Enter");
 		await expect(page.getByText("Local fixture reply")).toHaveCount(1, { timeout: 30_000 });
 
-		const chooseTarget = (target: string) =>
-			app.evaluate(({ dialog }, file) => {
-				dialog.showSaveDialog = (async () => ({ canceled: false, filePath: file })) as typeof dialog.showSaveDialog;
-			}, target);
+		const chooseTarget = (target: string) => native.save(app, target);
 		const openMenu = async () => {
 			await page.locator(".omp-sidebar-session-row").first().click({ button: "right" });
 			await expect(page.getByRole("menu")).toBeVisible();

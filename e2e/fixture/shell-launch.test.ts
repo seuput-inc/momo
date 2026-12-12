@@ -12,8 +12,6 @@ import {
 	configureBoot,
 	copyShellDiagnostics,
 	ensureIsolatedLocalAppData,
-	evaluateExpression,
-	inspectorUrl,
 	isAppPageUrl,
 	isPackaged,
 	leavesTheApp,
@@ -38,14 +36,13 @@ describe("native automation without a main inspector", () => {
 	} as unknown as Page;
 	const browser = { contexts: () => [{ pages: () => [page] }] } as unknown as Browser;
 
-	it("quits through the page and refuses hosted probes immediately", async () => {
+	it("quits through the page without an inspector", async () => {
 		const quit = vi.fn();
 		vi.stubGlobal("window", { omp: { app: { quit } } });
-		const app = new ShellApplication(new ChildProcess(), undefined, browser, 12345);
+		const app = new ShellApplication(new ChildProcess(), browser, 12345);
 		await app.requestExit();
 		expect(quit).toHaveBeenCalledOnce();
-		const hosted = app.evaluate.bind(app);
-		await expect(hosted(() => 0)).rejects.toThrow("hosted main inspector");
+		expect("evaluate" in app).toBe(false);
 	});
 
 	it("uses the running shell's own version line and rejects missing evidence", async () => {
@@ -131,34 +128,17 @@ describe("the shell launcher's pure parts", () => {
 
 	it("selects a native snapshot without setting up a Node child or inspector", () => {
 		const env: NodeJS.ProcessEnv = {
-			MOMO_NATIVE_BOOT: "1",
 			MOMO_NODE: "node",
 			MOMO_TAURI_TEST_NODE: "other",
 			MOMO_TEST_NODE_INSPECT: "1",
 		};
 		const build = path.resolve("/repo/.cache/out-snapshots/out-123");
-		expect(configureBoot(env, path.join(build, "main/index.js"))).toBe(true);
+		configureBoot(env, path.join(build, "renderer/index.html"));
 		expect(env).toEqual({
-			MOMO_NATIVE_BOOT: "1",
 			MOMO_APP_DIR: path.resolve("/repo"),
 			MOMO_APP_ENTRY: path.join(build, "renderer/index.html"),
 		});
-		const hosted: NodeJS.ProcessEnv = { MOMO_NODE: "pinned" };
-		expect(configureBoot(hosted, path.join(build, "main/index.js"))).toBe(false);
-		expect(hosted).toMatchObject({
-			MOMO_NODE: "pinned",
-			MOMO_TEST_NODE_INSPECT: "1",
-			MOMO_APP_ENTRY: path.join(build, "main/index.js"),
-		});
 	});
-	it("reads Node's inspector url from the host's stderr", () => {
-		const stderr =
-			"Debugger listening on ws://127.0.0.1:51234/0a1b-2c\nFor help, see: https://nodejs.org/en/docs/inspector\n";
-		expect(inspectorUrl(stderr)).toBe("ws://127.0.0.1:51234/0a1b-2c");
-		expect(inspectorUrl("Debugger listening on ws://127.0.0.1:5")).toBe("ws://127.0.0.1:5");
-		expect(inspectorUrl("nothing yet")).toBeUndefined();
-	});
-
 	it("recognises the app's pages on both engines' origins", () => {
 		expect(isAppPageUrl("app://momo/index.html")).toBe(true);
 		expect(isAppPageUrl("http://app.localhost/?window=1")).toBe(true);
@@ -206,30 +186,6 @@ describe("the shell launcher's pure parts", () => {
 		expect(() => assertTestAutomationHost(exe)).toThrow('"unrecorded"');
 		writeFileSync(path.join(dir, "momo-tauri.build.json"), JSON.stringify({ features: ["test-automation"] }));
 		expect(() => assertTestAutomationHost(exe)).not.toThrow();
-	});
-
-	it("evaluates fn(electron, arg) with an undefined arg spelled as undefined", async () => {
-		const run = (expression: string, electron: unknown) =>
-			new Function("globalThis", `return ${expression}`)({ __momoElectron: electron });
-		const electron = { app: { name: "x" } };
-		expect(
-			await run(
-				evaluateExpression(({ app }: { app: { name: string } }, n: number) => `${app.name}${n}`, 2),
-				electron,
-			),
-		).toBe("x2");
-		expect(
-			await run(
-				evaluateExpression((_e: unknown, arg: unknown) => arg === undefined, undefined),
-				electron,
-			),
-		).toBe(true);
-		await expect(
-			run(
-				evaluateExpression(() => 1, undefined),
-				undefined,
-			),
-		).rejects.toThrow("__momoElectron");
 	});
 
 	it("creates AppData\\Local inside an isolated Windows USERPROFILE so WebView2 158+ binds its debug port", () => {

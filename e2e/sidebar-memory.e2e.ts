@@ -106,7 +106,7 @@ async function open(dirs: Dirs, restore: boolean): Promise<ElectronApplication> 
 		if (value !== undefined && key !== "ELECTRON_RUN_AS_NODE") launchEnv[key] = value;
 	}
 	return electron.launch({
-		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${dirs.desktop}`],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"), `--user-data-dir=${dirs.desktop}`],
 		env: launchEnv,
 	});
 }

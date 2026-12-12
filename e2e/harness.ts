@@ -223,16 +223,20 @@ export async function watchExternalOpens(app: ElectronApplication): Promise<() =
 	return async () => (await read()).slice(before);
 }
 
-/**
- * The system clipboard's text, read in main. Electron's `clipboard.readText()` is synchronous; the shell cannot answer
- * one (main asks it over a socket), so the shim's module has `readTextAsync()` for it.
- */
-export function readClipboardText(app: ElectronApplication): Promise<string> {
-	return app.evaluate(({ clipboard }) =>
-		(clipboard as unknown as { readTextAsync(): Promise<string> }).readTextAsync(),
+/** Read the OS clipboard independently of the WebView. */
+export async function readClipboardText(): Promise<string> {
+	if (process.platform === "darwin") return execFileSync("/usr/bin/pbpaste", { encoding: "utf8" });
+	return execFileSync(
+		"powershell.exe",
+		[
+			"-NoProfile",
+			"-NonInteractive",
+			"-Command",
+			"[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Console]::Write((Get-Clipboard -Raw))",
+		],
+		{ encoding: "utf8" },
 	);
 }
-
 /**
  * Machine setup's back-off ledger (`<userData>/setup-state.json`, the core's `tools/setup/ledger.rs`) with three automatic misses
  * today for each of `items`, so the launch leaves them alone ("Paused after failed attempts"). Each miss names

@@ -1,13 +1,5 @@
 [
 	{
-		"rule": "/\\[[a-z_]+\\] /",
-		"files": [
-			"src/main/remote/devices.ts",
-			"src/shared/ipc-error-codes.ts"
-		],
-		"reason": "Known duplicate: remote/devices.ts tests for the `[code] ` marker src/shared/ipc-error-codes.ts owns (CODED_MESSAGE); merge by exporting a predicate from ipc-error-codes."
-	},
-	{
 		"rule": "/^ {0,3}(`{3,}|~{3,})/",
 		"files": [
 			"src/renderer/components/tools/media/chat-media.ts",
@@ -15,14 +7,6 @@
 			"src/shared/file-mentions.ts"
 		],
 		"reason": "Known duplicate: CommonMark's fence opener in chat-media.ts, list-continue.ts and src/shared/file-mentions.ts; merge into one shared export."
-	},
-	{
-		"rule": "/^([01]\\d|2[0-3]):[0-5]\\d$/",
-		"files": [
-			"src/main/agent-control/tools.ts",
-			"src/shared/schedules.ts"
-		],
-		"reason": "Known duplicate: momo_schedule's daily_at check in agent-control/tools.ts restates src/shared/schedules.ts TIME; merge by importing it."
 	},
 	{
 		"rule": "/key|token|secret|password/i",

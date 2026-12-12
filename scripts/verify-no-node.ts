@@ -35,7 +35,7 @@ export interface ProcessRow {
 	created?: string;
 }
 
-export type ProcessKind = "node" | "bun" | "webview" | "other";
+export type ProcessKind = "electron" | "node" | "bun" | "webview" | "other";
 
 const NODE_NAMES = new Set(["node", "node.exe", "nodejs", "nodejs.exe"]);
 const BUN_NAMES = new Set(["bun", "bun.exe", "bunx", "bunx.exe"]);
@@ -51,6 +51,13 @@ function baseName(program: string): string {
  */
 export function classify(program: string): ProcessKind {
 	const name = baseName(program);
+	if (
+		name === "electron" ||
+		name === "electron.exe" ||
+		name === "electron helper" ||
+		name.startsWith("electron helper (")
+	)
+		return "electron";
 	if (NODE_NAMES.has(name)) return "node";
 	if (BUN_NAMES.has(name)) return "bun";
 	if (name.startsWith("com.apple.webkit.") || name === "msedgewebview2.exe" || /^webkit\w*process$/.test(name))
@@ -153,6 +160,7 @@ export function verdict(traced: ProcessRow[], root: number, ended: boolean, afte
 	});
 	const problems: string[] = [];
 	if (!traced.some(row => row.pid === root)) problems.push(`the app (pid ${root}) was never observed`);
+	for (const row of of("electron")) problems.push(`Electron ran under the app: pid ${row.pid} (${row.program})`);
 	for (const row of node) problems.push(`Node ran under the app: pid ${row.pid} (${row.program})`);
 	if (!ended) problems.push(`the app (pid ${root}) did not end after it was asked to quit`);
 	for (const row of orphans) problems.push(`left running after quit: pid ${row.pid} (${row.program})`);
@@ -204,6 +212,8 @@ export function artifactProblems(app: string): string[] {
 				problems.push(`Node's runtime folder is packed: ${full}`);
 			if (name === "main" && path.basename(dir).toLowerCase() === "out")
 				problems.push(`the main bundle is packed: ${full}`);
+			if (classify(name) === "electron" || name === "electron framework.framework")
+				problems.push(`Electron is packed: ${full}`);
 			if (entry.isDirectory()) {
 				walk(full);
 			} else if (isNodeFile(entry.name)) {
@@ -239,7 +249,7 @@ export function launchEnv(
 	const out: NodeJS.ProcessEnv = {};
 	for (const [key, value] of Object.entries(env)) {
 		if (
-			/^(MOMO_(NODE|TAURI_TEST_NODE|TEST_NODE_INSPECT|TEST_USER_DATA_DIR|TEST_WEBVIEW2_DEBUG_PORT|TEST_WEBDRIVER_PORT|APP_ENTRY|APP_DIR|CORE_BIN|SOCKET|HUB(_TOKEN)?|CLIENTS(_TOKEN)?|SHELL_(SOCKET|TOKEN))|NODE_OPTIONS|NODE_PATH|ELECTRON_RUN_AS_NODE)$/i.test(
+			/^(MOMO_(NODE|TAURI_TEST_NODE|TEST_NODE_INSPECT|TEST_DRIVER|TEST_MENU_ACTION|TEST_WEBDRIVER_ENABLED|TEST_USER_DATA_DIR|TEST_WEBVIEW2_DEBUG_PORT|TEST_WEBDRIVER_PORT|APP_ENTRY|APP_DIR|CORE_BIN|SOCKET|HUB(_TOKEN)?|CLIENTS(_TOKEN)?|SHELL_(SOCKET|TOKEN))|NODE_OPTIONS|NODE_PATH|ELECTRON_RUN_AS_NODE)$/i.test(
 				key,
 			)
 		)
@@ -370,7 +380,7 @@ async function main(args: string[]): Promise<number> {
 		for (const row of result.bun) console.log(`  stock Bun: pid ${row.pid} (${row.program})`);
 		for (const row of result.webview) console.log(`  WebView helper: pid ${row.pid} (${row.program})`);
 		for (const problem of result.problems) console.error(`✗ ${problem}`);
-		if (result.ok) console.log(`✓ ${target} loaded and quit (Node processes observed: 0, orphans: 0)`);
+		if (result.ok) console.log(`✓ ${target} loaded and quit (Node/Electron processes observed: 0, orphans: 0)`);
 		return result.ok ? 0 : 1;
 	}
 	console.error(

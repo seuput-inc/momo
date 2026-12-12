@@ -2,7 +2,7 @@
 //!
 //! Each `momo-core` generation started by main exposes its client listener (`MOMO_CLIENTS` /
 //! `MOMO_CLIENTS_TOKEN`). Once `core.start` reports the core is ready and the shell has set its own policy for the
-//! core's channels (`ipc_router::route_core`, at launch, from `channels.json`), the shell opens one `client: "shell"` connection to that core, sends `ipc.start {policy, userData}`,
+//! core's channels (`ipc_router::route_core`, at launch, from `channels.json`), the shell opens one `client: "main"` connection to that core, sends `ipc.start {policy, userData}`,
 //! and routes every core-owned page call (`Route::Core`) directly through that single writer stream: desktop calls from
 //! `omp_ipc` (`w<wcId>`) and main-delegated calls from `ipc.call` (`c<connId>` / `w<id>`).
 //!
@@ -407,14 +407,6 @@ impl CoreIpc {
         fail_phase(previous, core_exited("momo-core ended"));
     }
 
-    /// Main's core-owner connection ended: fail every waiting call cleanly.
-    pub(crate) fn reset(&self) {
-        let mut inner = self.lock();
-        let previous = std::mem::replace(&mut inner.phase, Phase::Idle);
-        drop(inner);
-        fail_phase(previous, core_exited("momo-core owner ended"));
-    }
-
     /// Enqueues `channel` onto the running `momo-core` synchronously (preserving exact arrival order)
     /// without blocking for the reply. Call `PendingCall::wait` off the UI thread for the answer.
     pub(crate) fn start_call(
@@ -584,11 +576,7 @@ impl CoreIpc {
         let mut reader = BufReader::new(read_half);
 
         // Without a separate main connection this stream also owns disk-full events and service cleanup.
-        let client = if crate::cores::native() {
-            "main"
-        } else {
-            "shell"
-        };
+        let client = "main";
         let hello = json!({"token": endpoint.token, "client": client}).to_string();
         if write_line(&mut write_half, &hello, &mut stop).await != Step::Continue {
             self.ended(generation);
@@ -1005,13 +993,7 @@ fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
             crate::quit_chain::remove(params)
         }),
         "desktop.quit" => (AskThread::Ui, |_, params| {
-            // Hosted command quits enter already approved (app-quit.ts requestQuit).
-            // Native desktops still run the shell's own risk check.
-            let admission = if crate::cores::native() {
-                crate::quit_chain::Admission::Ask
-            } else {
-                crate::quit_chain::Admission::Approved
-            };
+            let admission = crate::quit_chain::Admission::Ask;
             crate::quit_chain::asked("command", params, admission);
             Ok(Value::Null)
         }),
@@ -1079,15 +1061,17 @@ impl CoreIpc {
     fn deliver_event(self: &Arc<Self>, generation: u64, frame: &Value) {
         let data = &frame["data"];
         match frame["event"].as_str() {
-            Some("desktop.snapshot" | "desktop.cwd") if crate::cores::native() => {
+            Some("desktop.snapshot" | "desktop.cwd") if crate::RUNTIME.get().is_some() => {
                 if matches!(self.lock().phase, Phase::Ready {generation: active,..} if active==generation)
                 {
                     crate::window_create::update(data);
                 }
             }
-            Some("diskFull.state") if crate::cores::native() => {
+            Some("diskFull.state") => {
                 crate::ipc_router::set_disk_full(data);
-                crate::page_push::disk_full_state(data.clone());
+                if crate::RUNTIME.get().is_some() {
+                    crate::page_push::disk_full_state(data.clone());
+                }
             }
             Some("prefs.changed") => crate::last_close::prefs_changed(data),
             // Service state can arrive before any document exists, including a UI-free launch.
@@ -1329,6 +1313,7 @@ fn caller_json(caller: &Caller) -> Value {
             "connId": Value::Null,
             "deviceId": Value::Null,
         }),
+        #[cfg(test)]
         Caller::Main {
             key,
             window,
@@ -1376,10 +1361,6 @@ pub(crate) fn started(generation: u64, address: String, token: String) {
 
 pub(crate) fn ended(generation: u64) {
     GLOBAL.ended(generation);
-}
-
-pub(crate) fn reset() {
-    GLOBAL.reset();
 }
 
 /// `CoreIpc::call_method` on the running core.
@@ -1776,7 +1757,7 @@ mod tests {
             let mut out = conn.try_clone().unwrap();
             let mut reader = StdBufReader::new(conn);
             let hello = read_std_frame(&mut reader).unwrap().unwrap();
-            assert_eq!(hello, json!({"token": "tok-1", "client": "shell"}));
+            assert_eq!(hello, json!({"token": "tok-1", "client": "main"}));
             writeln!(
                 out,
                 "{}",
@@ -2269,24 +2250,21 @@ mod tests {
             // loop in arrival order, offloading only `pending.wait()` to `spawn_blocking`.
             let mut waiters = Vec::with_capacity(COUNT);
             for seq in 0..COUNT {
-                let params = json!({
-                    "channel": "prefs:set",
-                    "dir": "invoke",
-                    "args": [{"key": "theme", "value": seq}],
-                    "caller": {
-                        "key": "c7",
-                        "window": null,
-                        "connId": "7",
-                        "deviceId": "phone-1"
-                    }
-                });
-                let started = crate::ipc_router::start_from_main_with(&params, |c, d, ch, a| {
-                    ipc.start_call(c, d, ch, a)
-                })
-                .unwrap();
-                let crate::ipc_router::StartedMainCall::Core(pending) = started else {
-                    panic!("expected prefs:set to route to core");
-                };
+                let pending = ipc
+                    .start_call(
+                        &Caller::Main {
+                            key: "c7".into(),
+                            window: None,
+                            conn_id: Some("7".into()),
+                            device_id: Some("phone-1".into()),
+                            schedule_reservation_id: None,
+                            native_window: None,
+                        },
+                        Dir::Invoke,
+                        "prefs:set",
+                        &json!([{"key":"theme","value":seq}]),
+                    )
+                    .unwrap();
                 waiters.push(tokio::task::spawn_blocking(move || pending.wait()));
             }
             for waiter in waiters.into_iter().rev() {

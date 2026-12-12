@@ -1,5 +1,5 @@
-name: Momo's Tauri shell and Node
-description: Stage the actual system-WebView host, original rollback launcher and pinned Node services.
+name: Momo's Tauri shell
+description: Stage the actual system-WebView host and original rollback launcher.
 
 inputs:
   test-automation:
@@ -59,6 +59,3 @@ runs:
         FLAG=""
         if [ "$TEST_AUTOMATION" = "true" ]; then FLAG="--test-automation"; fi
         bun run build:tauri -- --check $FLAG
-    - name: Fetch the pinned Node
-      shell: bash
-      run: bun run build:node

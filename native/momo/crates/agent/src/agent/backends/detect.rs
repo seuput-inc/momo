@@ -1756,6 +1756,63 @@ pub async fn finish_cli_child(
     (interrupted, exit_status, stderr_tail)
 }
 
+/// npm links the CLI name to its package entry point. Reading the matching
+/// manifest avoids launching a Node interpreter just to populate the picker.
+pub async fn npm_cli_version(program: &Path) -> Option<String> {
+    let real = tokio::fs::canonicalize(program).await.ok()?;
+    let (root, name) = match real.file_name()?.to_str()? {
+        "codex.js" if real.parent()?.file_name()? == "bin" => {
+            (real.parent()?.parent()?.to_owned(), "@openai/codex")
+        }
+        "cli.js" => (real.parent()?.to_owned(), "@anthropic-ai/claude-code"),
+        "codex.cmd" | "claude.cmd" if cfg!(windows) => {
+            let name = if real.file_name()? == "codex.cmd" {
+                "@openai/codex"
+            } else {
+                "@anthropic-ai/claude-code"
+            };
+            if !tokio::fs::read_to_string(&real)
+                .await
+                .ok()?
+                .replace('\\', "/")
+                .contains(name)
+            {
+                return None;
+            }
+            (real.parent()?.join("node_modules").join(name), name)
+        }
+        _ => return None,
+    };
+    let bytes = tokio::fs::read(root.join("package.json")).await.ok()?;
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    if manifest["name"] != name {
+        return None;
+    }
+    let version = manifest["version"].as_str()?;
+    if version.is_empty()
+        || !version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+    {
+        return None;
+    }
+    Some(version.to_owned())
+}
+
+#[tokio::test]
+async fn npm_codex_version_comes_from_its_own_manifest_without_running_js() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("bin");
+    std::fs::create_dir(&dir).unwrap();
+    let entry = dir.join("codex.js");
+    std::fs::write(&entry, "throw new Error('do not run')").unwrap();
+    let file = temp.path().join("package.json");
+    std::fs::write(&file, r#"{"name":"other","version":"1.0.0"}"#).unwrap();
+    assert_eq!(npm_cli_version(&entry).await, None);
+    std::fs::write(&file, r#"{"name":"@openai/codex","version":"1.0.0"}"#).unwrap();
+    assert_eq!(npm_cli_version(&entry).await.as_deref(), Some("1.0.0"));
+}
+
 /// Runs `spec` (a `--version` call) with `env` and a strict timeout, returning the first
 /// non-empty output line, or why it gave none.
 pub async fn run_version_probe(
@@ -1763,6 +1820,11 @@ pub async fn run_version_probe(
     env: &BTreeMap<String, String>,
     timeout: Duration,
 ) -> Result<Option<String>, VersionProbeError> {
+    if spec.args == ["--version"]
+        && let Some(version) = npm_cli_version(&spec.program).await
+    {
+        return Ok(Some(version));
+    }
     let mut cmd = build_tokio_command(spec, None, env, &[]);
     cmd.stdin(Stdio::null());
     match tokio::time::timeout(timeout, cmd.output()).await {

@@ -1,7 +1,7 @@
 // Publish an accepted work tip, then retire its remote copy. --published is for a publisher that already succeeded.
 import { execFileSync } from "node:child_process";
-import { core, shutdownCore } from "../src/main/core/process";
 import { withoutGitSelectors } from "../src/shared/git-env";
+import { core, shutdownCore } from "./tooling/core/process";
 
 const args = process.argv.slice(2);
 const published = args[0] === "--published";

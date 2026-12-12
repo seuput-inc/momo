@@ -17,9 +17,14 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
+      # This checkout supplies the archived tag's actions and its own packages.
+      - run: bun install --frozen-lockfile
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
       - uses: ./.github/actions/install
         with:
-          electron: "false"
+          packages: "false"
+          policy: "false"
           native: "true"
       - uses: ./.github/actions/tauri-shell
         with:
@@ -33,9 +38,7 @@ jobs:
           name: legacy-runtime
           path: |
             out/
-            resources/node/win32-x64/
-            resources/momo-bin/win32-x64/
-            resources/momo-tauri/win32-x64/
+            resources/*/win32-x64/**
           retention-days: 1
           if-no-files-found: error
       - if: inputs.tag == 'v0.153.0'
@@ -61,7 +64,6 @@ jobs:
         env:
           MOMO_E2E_OUT: ${{ github.workspace }}/out
           MOMO_E2E_SHELL: ${{ github.workspace }}/resources/momo-tauri/win32-x64/momo-shell.exe
-          MOMO_NODE: ${{ github.workspace }}/resources/node/win32-x64/node.exe
           MOMO_SHIPPED_CAPTURES: ${{ runner.temp }}/shipped
           MOMO_SHIPPED_TAG: ${{ inputs.tag }}
           MOMO_SHIPPED_LEGACY: ${{ github.workspace }}/legacy

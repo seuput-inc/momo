@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { type ChildProcessByStdio, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createWriteStream } from "node:fs";
-import { access, chmod, copyFile, mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import * as path from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -212,32 +212,11 @@ export async function launchNative(prefix = "native-smoke-", launch: NativeLaunc
 		...options.env,
 		MOMO_APP_DIR: appDirOfEntry(entry),
 		MOMO_APP_ENTRY: path.resolve(entry),
-		MOMO_TEST_NODE_INSPECT: "1",
+		MOMO_TEST_WEBDRIVER_ENABLED: "1",
 		MOMO_TEST_USER_DATA_DIR: desktop,
 		MOMO_TEST_WEBDRIVER_PORT: String(port),
 	};
-	// A packaged app brings its own pinned Node (MOMO_TAURI_TEST_NODE: <Resources>/node/node); otherwise the staged one.
-	if (env.MOMO_NATIVE_BOOT === "1") {
-		// automation::install still requires the explicit test gate above, even with no inspector to attach to.
-		Reflect.deleteProperty(env, "MOMO_NODE");
-		Reflect.deleteProperty(env, "MOMO_TAURI_TEST_NODE");
-	} else {
-		const pinnedNode = process.env.MOMO_TAURI_TEST_NODE
-			? path.resolve(process.env.MOMO_TAURI_TEST_NODE)
-			: path.resolve(
-					"resources/node",
-					`${process.platform}-${process.arch}`,
-					process.platform === "win32" ? "node.exe" : "node",
-				);
-		assert(
-			await access(pinnedNode).then(
-				() => true,
-				() => false,
-			),
-			"The original pinned Node runtime must be staged",
-		);
-		env.MOMO_NODE = pinnedNode;
-	}
+	Reflect.deleteProperty(env, "MOMO_NODE");
 	const child = spawn(binary, options.args, { env, stdio: ["pipe", "pipe", "pipe"] });
 	// Ending the app's stdin after it died must not be an uncaught EPIPE.
 	child.stdin.on("error", () => undefined);
@@ -403,7 +382,7 @@ async function main(): Promise<void> {
 			exited,
 		);
 		const settings = object(await driver.evaluate("window.omp.rpc.getSettings(['compaction.enabled'])"));
-		assert.equal(settings.success, true, "The actual Node/stock bridge did not answer");
+		assert.equal(settings.success, true, "The actual native settings service did not answer");
 		const textarea = await driver.element("textarea");
 		const firstTab = await driver.evaluate("window.omp.tabs.list().then(t=>t[0]?.tabId)");
 		await driver.chord("t");

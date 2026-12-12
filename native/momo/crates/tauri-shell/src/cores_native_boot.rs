@@ -1,4 +1,4 @@
-//! B4's (#361) Node-free core boot, before `node_host` is deleted: the real `momo-core` started by `cores::start_own`
+//! B4's (#361) Node-free core boot, with the default desktop: the real `momo-core` started by `cores::start_own`
 //! (the shell's generation, private clients endpoint and environment), `core_ipc` connecting with `IPC_POLICY`'s
 //! directions (`ipc_router::route_core`) and `<userData>`, a core channel answered from that profile, no Node anywhere
 //! in the core's process tree, and `cores::end_all` leaving no core, no endpoint folder and no running generation.
@@ -415,7 +415,6 @@ fn native_core_boot_loads_windows_recovers_their_projects_and_quits() {
         .env("MOMO_APP_DIR", &root)
         .env("MOMO_TEST_MOMO_HOME", &root)
         .env("MOMO_TEST_USER_DATA_DIR", &profile)
-        .env("MOMO_NATIVE_BOOT", "1")
         .env("MOMO_HEADLESS", "1")
         .env_remove("MOMO_APP_ENTRY")
         .env_remove("ELECTRON_RENDERER_URL")

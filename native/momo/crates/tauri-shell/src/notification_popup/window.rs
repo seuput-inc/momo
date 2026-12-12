@@ -468,6 +468,8 @@ fn gate() -> Result<(), String> {
 /// `notification.show`: the popup's, or the OS banner through this module's `banner`, so every show and failure
 /// passes `emit`. UI thread.
 pub(crate) fn show(spec: &ToastSpec) {
+    #[cfg(feature = "test-automation")]
+    crate::test_driver::notice(&spec.title, &spec.body);
     let (route, reason) = super::route(host(), muted(), gate);
     log(
         "notification.route",

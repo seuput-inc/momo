@@ -18,11 +18,11 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stopCore } from "../src/main/core/process";
-import { type LookupOptions, resolveAgentDesktopRelease, resolveArchiveRelease } from "../src/main/setup/archives";
-import { downloadVerified } from "../src/main/setup/download";
 import agentDesktopPin from "./agent-desktop-pin.json" with { type: "json" };
 import { ensureNative } from "./build-native";
+import { stopCore } from "./tooling/core/process";
+import { type LookupOptions, resolveAgentDesktopRelease, resolveArchiveRelease } from "./tooling/setup/archives";
+import { downloadVerified } from "./tooling/setup/download";
 
 export interface PinnedAsset {
 	label: string;
@@ -150,7 +150,7 @@ export function healthReport(
 	return [
 		"# Setup downloads health check failed",
 		"",
-		"Machine setup (src/main/setup/) downloads these on a user's first launch; a broken one means that install fails there.",
+		"Machine setup downloads these assets at first launch. A broken download prevents installation.",
 		"",
 		...broken,
 		...lookupFailures.map(failure => `- ${failure}`),

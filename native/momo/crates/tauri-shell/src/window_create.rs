@@ -83,9 +83,6 @@ pub(crate) fn update(data: &Value) {
 }
 
 pub(crate) fn closed(wc: u64) {
-    if !crate::cores::native() {
-        return;
-    }
     WINDOWS.lock().expect("desktop windows").remove(&wc);
     let _ = crate::core_ipc::call_method("worktree.promptWithdraw", json!({"win":wc}));
     let _ = crate::core_ipc::call_method(

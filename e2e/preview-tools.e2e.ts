@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
+import * as native from "./fixture/native-driver";
 import { exitApp, fixtureOmp, openPanelView, variants } from "./harness";
 
 // Preview page tools: a bare host in the address bar, console problems, zoom,
@@ -100,7 +101,7 @@ for (const [language, theme] of variants([
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "renderer/index.html"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],
@@ -116,34 +117,21 @@ for (const [language, theme] of variants([
 		};
 		/** Act on the preview page's own webContents in main: the page starts a download, or its renderer is crashed. */
 		const child = (op: "zoom" | "download" | "crash" | "document") =>
-			app.evaluate(
-				async ({ webContents }, source) => {
-					const contents = webContents
-						.getAllWebContents()
-						.find(candidate => candidate.getURL().startsWith(`http://${source.host}/`));
-					if (!contents) throw new Error("No preview page");
-					if (source.op === "document") return Number(await contents.executeJavaScript("performance.timeOrigin"));
-					if (source.op === "download")
-						await contents.executeJavaScript(
-							"(() => { const a = document.createElement('a'); a.href = '/file.zip'; document.body.append(a); a.click(); })()",
+			native
+				.preview(app, p => p.url.startsWith(`http://${host}/`))
+				.then(async p => {
+					if (op === "document") return Number(await p.evaluate("performance.timeOrigin"));
+					if (op === "download")
+						await p.evaluate(
+							"(()=>{const a=document.createElement('a');a.href='/file.zip';document.body.append(a);a.click()})()",
 						);
-					else if (source.op === "crash") {
-						contents.debugger.attach("1.3");
-						await contents.debugger.sendCommand("Page.crash").catch(() => {});
-						contents.debugger.detach();
-					}
-					return contents.getZoomFactor();
-				},
-				{ host, op },
-			);
+					if (op === "crash") await p.command("Page.crash").catch(() => {});
+					return p.zoom;
+				});
 		const pageLayout = () =>
-			app.evaluate(async ({ webContents }, source) => {
-				const contents = webContents
-					.getAllWebContents()
-					.find(candidate => candidate.getURL().startsWith(`http://${source}/`));
-				if (!contents) throw new Error("No preview page");
-				return contents.executeJavaScript("({width:innerWidth,title:document.title})");
-			}, host);
+			native
+				.preview(app, p => p.url.startsWith(`http://${host}/`))
+				.then(p => p.evaluate("({width:innerWidth,title:document.title})"));
 		const page = await app.firstWindow();
 		try {
 			await page.waitForFunction(() => window.omp?.rpc != null);
@@ -217,12 +205,7 @@ for (const [language, theme] of variants([
 			await expect(notice).toHaveCount(0);
 
 			// C142: Save as PDF writes the printed page where the save dialog points.
-			await app.evaluate(({ dialog }, target) => {
-				dialog.showSaveDialog = (async () => ({
-					canceled: false,
-					filePath: target,
-				})) as typeof dialog.showSaveDialog;
-			}, pdf);
+			await native.save(app, pdf);
 			await options.click();
 			await page.getByRole("menuitem", { name: label.savePdf, exact: true }).click();
 			await expect(page.getByRole("status").filter({ hasText: label.saved }).first()).toBeVisible();
@@ -247,13 +230,9 @@ for (const [language, theme] of variants([
 			await addressBar.fill(`${host}/popup`);
 			await addressBar.press("Enter");
 			await expect(status).toHaveText("Popup source");
-			await app.evaluate(async ({ webContents }, source) => {
-				const contents = webContents
-					.getAllWebContents()
-					.find(candidate => candidate.getURL() === `http://${source}/popup`);
-				if (!contents) throw new Error("No popup source page");
-				await contents.executeJavaScript("document.getElementById('go').click()", true);
-			}, host);
+			await native
+				.preview(app, p => p.url === `http://${host}/popup`)
+				.then(p => p.evaluate("document.getElementById('go').click()"));
 			const strip = aside.getByRole("tablist", { name: label.tabs, exact: true });
 			await expect(strip.locator("[data-preview-tab]")).toHaveCount(2);
 			await expect(status).toHaveText("Second page");

@@ -10,7 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelSetupFacts } from "../../../../../resources/gui-bridge/model-setup-contracts";
-import { bunBin } from "../../../../main/test-bun";
+import { bunBin } from "../../../../../scripts/test-bun";
 import type { ModelSetupPlan } from "../../../../shared/model-setup";
 import { baseSelector, type PlanRow } from "../../../../shared/role-plan";
 import type { ModelRoleCandidate, ModelRoleEntry, UsageReport } from "../../../../shared/rpc-types";

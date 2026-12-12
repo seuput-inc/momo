@@ -366,6 +366,15 @@ pub struct Service {
     stop: Mutex<Option<oneshot::Sender<()>>>,
     joined: Mutex<Option<oneshot::Receiver<Result<(), String>>>>,
 }
+#[cfg(feature = "test-automation")]
+pub(crate) fn test_partition(wc: u64) -> Option<String> {
+    runtime()
+        .preview
+        .pages
+        .entry(wc)
+        .ok()
+        .map(|e| e.partition.clone())
+}
 impl Service {
     pub fn new(
         resources: std::path::PathBuf,

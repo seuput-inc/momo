@@ -1,4 +1,4 @@
-# vitest against one exact omp, on the code of one ref: four Ubuntu shards (node
+# vitest against one exact omp, on the code of one ref: four Ubuntu shards (tooling
 # and renderer, two each) and the Windows `test:platform` run, every job with
 # that omp installed. Called by omp-latest.yml, once per target (this ref, and
 # the newest release's tag), so the call's result is that target's verdict
@@ -47,10 +47,10 @@ on:
         value: ${{ jobs.check.outputs.omp }}
       check:
         description: "The result of the Ubuntu shards"
-        value: ${{ jobs.check.result }}
+        value: ${{ jobs.results.outputs.check }}
       windows:
         description: "The result of the Windows job"
-        value: ${{ jobs.windows.result }}
+        value: ${{ jobs.results.outputs.windows }}
 
 permissions:
   contents: read
@@ -69,18 +69,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: node 1/2
-            id: node-1
-            args: --project=node --shard=1/2
-          - name: node 2/2
-            id: node-2
-            args: --project=node --shard=2/2
+          - name: tooling 1/2
+            id: tooling-1
+            command: bun run test:platform --shard=1/2
+          - name: tooling 2/2
+            id: tooling-2
+            command: bun run test:platform --shard=2/2
           - name: renderer 1/2
             id: renderer-1
-            args: --project=renderer --shard=1/2
+            command: bunx vitest run --project=renderer --shard=1/2
           - name: renderer 2/2
             id: renderer-2
-            args: --project=renderer --shard=2/2
+            command: bunx vitest run --project=renderer --shard=2/2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,13 +90,14 @@ jobs:
           bun-version: 1.4.4
       - uses: ./.github/actions/install
         with:
-          native: ${{ startsWith(matrix.args, '--project=renderer') && 'false' || 'true' }}
+          policy: "true"
+          native: ${{ startsWith(matrix.id, 'renderer-') && 'false' || 'true' }}
       - id: omp
         uses: ./.github/actions/install-omp
         with:
           version: ${{ inputs.omp }}
       - id: vitest
-        run: bunx vitest run ${{ matrix.args }} ${{ inputs.report && '--reporter=default --reporter=github-actions --reporter=json --outputFile.json=vitest-report.json' || '' }}
+        run: ${{ matrix.command }} ${{ inputs.report && '--reporter=default --reporter=github-actions --reporter=json --outputFile.json=vitest-report.json' || '' }}
       - if: ${{ !cancelled() && inputs.report }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,6 +145,9 @@ jobs:
       - name: Put bun's cache on the workspace volume
         run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
       - uses: ./.github/actions/install
+        with:
+          native: "true"
+          policy: "true"
       - uses: ./.github/actions/install-omp
         with:
           version: ${{ inputs.omp }}
@@ -175,3 +179,19 @@ jobs:
         run: bash scripts/ci-failure.sh
         env:
           GH_TOKEN: ${{ github.token }}
+
+  results:
+    if: always()
+    needs: [check, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      check: ${{ needs.check.result }}
+      windows: ${{ needs.windows.result }}
+    steps:
+      - name: Summarize compatibility checks
+        env:
+          CHECK: ${{ needs.check.result }}
+          WINDOWS: ${{ needs.windows.result }}
+        run: echo "Ubuntu $CHECK · Windows $WINDOWS" >> "$GITHUB_STEP_SUMMARY"

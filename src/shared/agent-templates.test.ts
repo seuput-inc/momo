@@ -2,8 +2,14 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { ROLE_ORDER } from "../../resources/gui-bridge/model-role-contracts";
 import { MOMO_ROLE_IDS } from "../../resources/gui-bridge/momo-role-contracts";
+import { nativeAgentTemplates } from "../../scripts/native-agent-templates";
 import { AGENT_THINKING_LEVELS, agentNameError, serializeAgentMarkdown, splitFrontmatter } from "./agent-definition";
 import { AGENT_TEMPLATES, templateDraft } from "./agent-templates";
+import bundled from "./native-agent-templates.json";
+
+it("keeps the native template bundle current (bun scripts/native-agent-templates.ts)", () => {
+	expect(bundled).toEqual(nativeAgentTemplates);
+});
 
 /** omp 18.7 `BUILTIN_TOOL_NAMES` (tools/builtin-names.ts); templates must only name real tools. */
 const OMP_BUILTIN_TOOLS = new Set([
