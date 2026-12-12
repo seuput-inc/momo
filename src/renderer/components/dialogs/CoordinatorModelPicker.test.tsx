@@ -900,6 +900,68 @@ describe("CoordinatorModelPicker", () => {
 		}
 	});
 
+	it("loads live effort with the paired catalog and ignores both replies from a retired connection", async () => {
+		const tab = "reconnected-picker";
+		const device = "studio";
+		const link = (state: "online" | "offline") =>
+			useRemoteStore.setState({
+				state: { hosts: [{ deviceId: device, name: "Studio", state }] } as ReturnType<
+					typeof useRemoteStore.getState
+				>["state"],
+			});
+		const oldCatalog = Promise.withResolvers<unknown>();
+		const oldState = Promise.withResolvers<unknown>();
+		const account = ACCOUNTS[1];
+		const list = vi
+			.fn()
+			.mockReturnValueOnce(oldCatalog.promise)
+			.mockResolvedValue({ accounts: [account], revision: 1 });
+		const commandForTab = vi
+			.fn()
+			.mockReturnValueOnce(oldState.promise)
+			.mockResolvedValue({
+				success: true,
+				data: {
+					model: account.cachedModels[0],
+					accountId: account.id,
+					backend: account.backend,
+					availableThinkingLevels: ["medium", "high"],
+					thinkingConfigured: "high",
+				},
+			});
+		Reflect.set(window, "omp", { accountTarget: () => ({ accounts: { list } }), rpc: { commandForTab } });
+		link("online");
+		useTabsStore.setState({
+			activeTabId: tab,
+			tabs: [{ id: tab, device, cwd: "/repo", kind: "agent", status: "ready", unreadDone: false }],
+		});
+		ensureTabRuntime(tab);
+		setFocusedSessionRuntime(tab);
+		try {
+			useUiStore.setState({ modelPickerOpen: true });
+			await mount(tab);
+			expect(list).toHaveBeenCalledTimes(1);
+			expect(commandForTab).toHaveBeenCalledWith(tab, { type: "get_state", brief: true }, undefined);
+			await act(async () => link("offline"));
+			await act(async () => link("online"));
+			await vi.waitFor(() => expect(document.querySelector('[data-thinking-option="high"]')).not.toBeNull());
+			await act(async () => {
+				oldCatalog.resolve({ accounts: [ACCOUNTS[0]], revision: 99 });
+				oldState.resolve({
+					success: true,
+					data: { accountId: ACCOUNTS[0].id, model: ACCOUNTS[0].cachedModels[0] },
+				});
+			});
+			expect(document.body.textContent).toContain(account.cachedModels[0].name);
+			expect(useModelStore.getState().accountId).toBe(account.id);
+			expect(useModelStore.getState().thinkingConfigured).toBe("high");
+		} finally {
+			setFocusedSessionRuntime(null);
+			useRemoteStore.getState().reset();
+			useTabsStore.getState().reset();
+		}
+	});
+
 	it.each([false, true])(
 		"verifies a remote cross-provider handoff before applying effort (streaming=%s)",
 		async streaming => {

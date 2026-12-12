@@ -245,6 +245,20 @@ impl Services {
 
     async fn listen(self: Arc<Self>, mut receiver: mpsc::UnboundedReceiver<crate::wire::Frame>) {
         let mut pending = JoinSet::new();
+        // Reading peer quotas can finish out of order. One reader coalesces link changes
+        // and discards snapshots invalidated while the disk read was in flight.
+        let (remote_changed, mut changes) = tokio::sync::watch::channel(());
+        let services = self.clone();
+        pending.spawn(async move {
+            while changes.changed().await.is_ok() {
+                if let Some(owner) = services.links()
+                    && let Ok(state) = owner.settings_state().await
+                    && matches!(changes.has_changed(), Ok(false))
+                {
+                    broadcast("remote:state", state);
+                }
+            }
+        });
         let mut web_url = Value::Null;
         loop {
             let frame = tokio::select! {
@@ -302,13 +316,7 @@ impl Services {
                 "remote.devices.state" | "remote.client.state" => {
                     self.devices_state(&mut pending);
                     self.bots_state(&mut pending);
-                    if let Some(owner) = self.links() {
-                        pending.spawn(async move {
-                            if let Ok(state) = owner.settings_state().await {
-                                broadcast("remote:state", state);
-                            }
-                        });
-                    }
+                    remote_changed.send_replace(());
                 }
                 "web.call" => self.web_call(&mut pending, data, bin),
                 "web.resync" => self.resync(&mut pending, data),
@@ -430,6 +438,40 @@ mod peer_tests {
             "{state}"
         );
         assert_eq!(state["result"]["id"], "state-1");
+        // A paired selection belongs to the mapped host tab. A nonexistent account is
+        // refused by the registry, never forwarded to the live lane as stock set_model.
+        let switched = wire
+            .request(
+                "tab.command",
+                json!({"rtab":"r1","command":{
+                    "type":"set_model","id":"pick-1","accountId":"removed-account",
+                    "modelId":"model","tabId":"spoofed-tab"
+                }}),
+            )
+            .await;
+        assert_eq!(switched["result"]["id"], "pick-1");
+        assert_eq!(switched["result"]["success"], false, "{switched}");
+        assert_eq!(switched["result"]["code"], "switch_failed");
+        assert_ne!(switched["result"]["error"], "tab_not_found");
+        assert!(seen.try_recv().is_err());
+        // These GUI requests must reach the mapped adapter once. The native
+        // lane owns the result, including thinking, without an OMP bridge.
+        for command in [
+            json!({"type":"set_fast_mode","enabled":true}),
+            json!({"type":"set_ultrafast_mode","enabled":false}),
+            json!({"type":"set_thinking_level","level":"high"}),
+            json!({"type":"set_model","modelId":"next"}),
+        ] {
+            let mut request = command.clone();
+            request["id"] = json!("setting");
+            request["tabId"] = json!("spoofed-tab");
+            let answer = wire
+                .request("tab.command", json!({"rtab":"r1","command":request}))
+                .await;
+            assert_eq!(answer["result"]["success"], true, "{answer}");
+            assert_eq!(answer["result"]["id"], "setting");
+            assert_eq!(seen.try_recv().unwrap(), command);
+        }
         let duplicate = wire
             .request(
                 "tab.open",

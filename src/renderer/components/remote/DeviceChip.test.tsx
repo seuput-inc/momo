@@ -12,7 +12,7 @@ import type { HostView, RemoteState } from "../../../shared/ipc-types";
 import { LINK_NOTICE_GRACE_MS } from "../../../shared/link-notice";
 import { autoDeviceColor } from "../../lib/device-color";
 import { I18nProvider, translate } from "../../lib/i18n";
-import { useRemoteStore } from "../../stores/remote";
+import { loadRemoteState, useRemoteStore } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { useSidebarFolds } from "../../stores/sidebar-folds";
@@ -91,6 +91,37 @@ afterEach(async () => {
 });
 
 describe("remote tab chip", () => {
+	it("ignores a pre-disconnect online read even if it arrives before the newer offline read", async () => {
+		const host = { deviceId: "dev-studio", name: "Studio" };
+		const offline = remoteState([{ ...host, state: "offline" }]);
+		const online = remoteState([{ ...host, state: "online" }]);
+		const first = Promise.withResolvers<RemoteState>();
+		const second = Promise.withResolvers<RemoteState>();
+		const api = Reflect.get(window, "omp");
+		const previous = api.remote;
+		api.remote = {
+			...previous,
+			getState: vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise),
+		};
+		try {
+			useRemoteStore.getState().apply(offline);
+			const since = useRemoteStore.getState().downSince;
+			const old = loadRemoteState();
+			const latest = loadRemoteState();
+			first.resolve(online);
+			await old;
+			expect(useRemoteStore.getState().state).toBe(offline);
+			expect(useRemoteStore.getState().downSince).toBe(since);
+			useRemoteStore.getState().apply(online);
+			second.resolve(offline);
+			await latest;
+			expect(useRemoteStore.getState().state).toBe(online);
+			expect(useRemoteStore.getState().downSince).toEqual({});
+		} finally {
+			api.remote = previous;
+		}
+	});
+
 	it("names the host in the title bar of a remote tab", async () => {
 		useRemoteStore.getState().apply(remoteState([{ deviceId: "dev-studio", name: "studio", state: "online" }]));
 		seedTab("dev-studio");

@@ -47,12 +47,25 @@ async function verifyReplacedModelApplied(
 }
 
 export function CoordinatorModelPicker() {
-	const t = useT();
 	const runtimeTabId = useRuntimeTabId();
 	const activeTabId = useTabsStore(s => s.activeTabId);
 	const effectiveTabId = runtimeTabId ?? activeTabId ?? "tab-active";
 	const device = useTabsStore(s => s.tabs.find(tab => tab.id === effectiveTabId)?.device);
-	const hostName = useHostView(device)?.name ?? t("remote.tab.unknownDevice");
+	const link = useHostView(device)?.state;
+	// A target owns its account revision history. Do not let the previous connection's
+	// outstanding replies populate a newly connected host, even if its id is unchanged.
+	return <Picker key={JSON.stringify([device, link])} device={device} effectiveTabId={effectiveTabId} />;
+}
+
+function Picker({ device, effectiveTabId }: { device: string | undefined; effectiveTabId: string }) {
+	const t = useT();
+	const host = useHostView(device);
+	const hostName = host?.name ?? t("remote.tab.unknownDevice");
+	const offline = host !== undefined && host.state !== "online";
+	const ready = useTabsStore(s => {
+		const status = s.tabs.find(tab => tab.id === effectiveTabId)?.status;
+		return status === "ready" || status === "running";
+	});
 	const rpc = useTabRpc();
 	const { accountsStore, orchestrationStore, api } = useAccountTarget(device);
 
@@ -75,10 +88,22 @@ export function CoordinatorModelPicker() {
 	const [switchingKey, setSwitchingKey] = useState<string | null>(null);
 
 	useEffect(() => {
-		if (!open) return;
+		if (!open || offline) return;
 		void loadAccounts(true, true);
 		if (!device) void loadOrchestration(false);
-	}, [open, loadAccounts, loadOrchestration, device]);
+	}, [open, loadAccounts, loadOrchestration, device, offline]);
+
+	// A paired tab can be ready before its transcript has hydrated. Fetch the small
+	// live selection alongside its catalog, without waiting for the rest of the chat.
+	const missingModelState = !supportsThinking && liveModel?.reasoning !== false;
+	useEffect(() => {
+		if (!device || offline || !open || !ready || !missingModelState || switchingKey) return;
+		let current = true;
+		void refreshModelState(effectiveTabId, () => current);
+		return () => {
+			current = false;
+		};
+	}, [device, effectiveTabId, open, ready, missingModelState, switchingKey, offline]);
 
 	const activeAccounts = useMemo(() => enabledAccounts(accounts), [accounts]);
 	const currentSelection = useMemo(() => {
@@ -214,7 +239,9 @@ export function CoordinatorModelPicker() {
 					currentSelection={pending ?? currentSelection}
 					device={device}
 					emptyState={
-						device && (!api || error || !loaded) ? (
+						device && offline ? (
+							<EmptyState size="sm" title={t("remote.tab.reconnecting", { name: hostName })} />
+						) : device && (!api || error || !loaded) ? (
 							<AccountTargetNotice error={error} name={hostName} retry={() => void loadAccounts(true)} />
 						) : error ? (
 							<RetryNotice

@@ -134,9 +134,17 @@ async fn queue(ctx: &Ctx, win: i64, tab: &str) -> R<tokio::sync::OwnedMutexGuard
 /// Resolve against the pool's registry at dispatch and commit so a removed
 /// account cannot be revived.
 pub(crate) async fn set_selection(win: i64, payload: Value) -> R<Value> {
+    Ok(match set_selection_in(None, win, payload).await? {
+        Ok(()) => json!({"ok":true,"error":null}),
+        Err(err) => json!({"ok":false,"error":err.message}),
+    })
+}
+
+/// Preserve the distinction between a dispatch error and a rejected selection.
+pub(super) async fn set_selection_in(pool: Option<u64>, win: i64, payload: Value) -> R<R<()>> {
     let request: SetTabSelectionRequest =
         serde_json::from_value(payload).map_err(Fault::invalid_params)?;
-    let result = super::on_pool(None, move |ctx| {
+    super::on_pool(pool, move |ctx| {
         Box::pin(async move {
             let ctx = ctx.ok_or_else(missing)?;
             let tab = &request.tab_id;
@@ -156,11 +164,7 @@ pub(crate) async fn set_selection(win: i64, payload: Value) -> R<Value> {
                 .await
         })
     })
-    .await?;
-    Ok(match result {
-        Ok(()) => json!({"ok":true,"error":null}),
-        Err(err) => json!({"ok":false,"error":err.message}),
-    })
+    .await
 }
 
 pub(crate) async fn switch_backend(win: i64, tab: String, backend: BackendId) -> R<bool> {

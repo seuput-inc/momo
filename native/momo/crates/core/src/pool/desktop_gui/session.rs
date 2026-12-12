@@ -49,6 +49,9 @@ pub(super) fn adapter_request(kind: &str, c: &Value) -> Option<Value> {
         "regenerate_session_title" | "restore_interrupted" | "retry" => &[],
         "get_context_inspect" => &["entries"],
         "get_context_entry" => &["entryId"],
+        // Model controls have the same public fields as stock. The native adapter
+        // already returns the committed effort and tier, without a composer bridge.
+        "set_model" | "set_fast_mode" | "set_thinking_level" => return stock_command(kind, c),
         "set_ultrafast_mode" => &["enabled"],
         "next_prompt_set" => &["suggestions", "inline"],
         "next_prompt_shown" => &["shown"],
@@ -86,6 +89,15 @@ pub(super) fn data(response: Value) -> R<Value> {
     ))
 }
 
+/// The pool and lane both exist. A declined command is a lane admission
+/// failure (unavailable during a switch or unsupported on this backend).
+pub(super) fn command_declined() -> Fault {
+    Fault::new(
+        "sidecar_not_ready",
+        "The session cannot accept this command right now.",
+    )
+}
+
 pub(super) struct Session<'a> {
     lane: &'a LocalLane,
     timeout: Duration,
@@ -96,7 +108,7 @@ impl Session<'_> {
             .lane
             .command(LocalCommand::internal(command), self.timeout)
             .await?
-            .ok_or_else(super::super::no_desktop)?;
+            .ok_or_else(command_declined)?;
         data(response)
     }
     pub(super) async fn ask(&self, method: &str, params: Value) -> R<Value> {
@@ -500,6 +512,18 @@ fn stock_only_receives_the_contract_fields() {
         ),
         Some(json!({"type":"get_context_entry","entryId":"row"}))
     );
+    for (kind, key, value) in [
+        ("set_fast_mode", "enabled", json!(true)),
+        ("set_ultrafast_mode", "enabled", json!(false)),
+        ("set_thinking_level", "level", json!("high")),
+        ("set_model", "modelId", json!("model")),
+    ] {
+        let page = json!({"type":kind,(key):value,"id":"page","itemTab":"other","args":["extra"]});
+        assert_eq!(
+            adapter_request(kind, &page),
+            Some(json!({"type":kind,(key):value}))
+        );
+    }
     assert!(adapter_request("agent_control_worker", &json!({})).is_none());
     assert!(stock_command("prompt", &json!({})).is_none());
     assert!(stock_command("agent_control_worker", &json!({})).is_none());

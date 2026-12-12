@@ -213,7 +213,10 @@ export async function refreshSessionModes(tabId: string): Promise<void> {
 }
 
 /** Re-sync the model-derived stores after a model switch, ignoring event churn. */
-export async function refreshModelState(tabId = useTabsStore.getState().activeTabId): Promise<void> {
+export async function refreshModelState(
+	tabId = useTabsStore.getState().activeTabId,
+	current?: HydrationGuard,
+): Promise<void> {
 	if (!tabId) return;
 	const runtime = isTabClosed(tabId) ? sessionRuntime(tabId) : ensureTabRuntime(tabId);
 	if (!runtime) return;
@@ -222,6 +225,7 @@ export async function refreshModelState(tabId = useTabsStore.getState().activeTa
 	const sameProcess = currentSessionProcess(tabId);
 	try {
 		const res = await runtime.command({ type: "get_state", brief: true });
+		if (current && !current()) return;
 		if (!sameProcess() || session?.getState().sessionId !== before?.sessionId || !res.success || res.data == null)
 			return;
 		const state = withLatestUsage(res.data as RpcSessionState, session?.getState(), before?.nativeUsageUpdate);

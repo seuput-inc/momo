@@ -199,6 +199,22 @@ async fn setup_hook(command: &Value, cwd: &str) -> R<Value> {
 async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
     let command = &item["command"];
     let kind = command["type"].as_str().unwrap_or_default();
+    let disconnected = || Fault::new("sidecar_not_connected", "The session is not connected");
+    // Page-only model controls bypass ipc_command_target. During restart, wait
+    // on the exact same tab/lane fence as a state read before taking the target.
+    if matches!(
+        kind,
+        "set_model"
+            | "set_fast_mode"
+            | "set_ultrafast_mode"
+            | "set_slow_mode"
+            | "set_thinking_level"
+    ) && let Some(starting) = ctx.with(|pool| pool.entry_mut(tab)?.command_start())
+    {
+        starting
+            .settle(ctx, item["win"].as_i64().ok_or_else(disconnected)?)
+            .await?;
+    }
     let (cwd, lane, omp, session) = ctx
         .with(|pool| {
             let entry = pool.entry(tab)?;
@@ -215,7 +231,7 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
                 entry.session_id.clone(),
             ))
         })
-        .ok_or_else(super::no_desktop)?;
+        .ok_or_else(disconnected)?;
     if matches!(
         kind,
         "transcribe_cancel" | "transcribe_audio" | "stt_prepare" | "stt_warm" | "stt_stream_start"
@@ -347,7 +363,7 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
     if !omp && let Some(request) = session::adapter_request(kind, command) {
         let response = lane
             .as_ref()
-            .ok_or_else(super::no_desktop)?
+            .ok_or_else(disconnected)?
             .turn_target()
             .await?
             .adapter_command(crate::sidecar::LocalCommand::internal(request), timeout)
@@ -456,14 +472,14 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
             _ => json!({"type":kind}),
         };
         let response = lane
-            .ok_or_else(super::no_desktop)?
+            .ok_or_else(disconnected)?
             .command(crate::sidecar::LocalCommand::internal(message), timeout)
             .await?
-            .ok_or_else(super::no_desktop)?;
+            .ok_or_else(session::command_declined)?;
         return session::data(response);
     }
     let data = session::bridge(
-        lane.as_ref().ok_or_else(super::no_desktop)?,
+        lane.as_ref().ok_or_else(disconnected)?,
         method,
         &params,
         timeout,

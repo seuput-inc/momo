@@ -729,6 +729,43 @@ fn gate(key: &Key) -> Rc<tokio::sync::Mutex<()>> {
     })
 }
 
+/// Use the same account switch as a window of the host, including a tab that has
+/// no lane until its first account is selected. Never select against another pool.
+pub(crate) async fn select_model(win: i64, tab: &str, command: &Value) -> R<()> {
+    let field = |key: &str| command[key].as_str().filter(|s| !s.trim().is_empty());
+    let (Some(account), Some(model)) = (field("accountId"), field("modelId")) else {
+        return Err(invalid());
+    };
+    let request = json!({
+        "tabId":tab, "accountId":account, "modelId":model,
+        "subProvider":command["subProvider"],
+    });
+    super::selection::set_selection_in(Some(DESKTOP), win, request).await?
+}
+
+/// The host can accept the first account on an otherwise commandless tab.
+/// Keep turns and unrelated commands behind the normal ready check.
+pub(crate) async fn waiting_account_target(
+    win: i64,
+    tab: String,
+) -> R<Option<super::CommandTarget>> {
+    on_pool(Some(DESKTOP), move |ctx| {
+        Box::pin(async move {
+            ctx?.with(|pool| {
+                let entry = pool
+                    .entry(&tab)
+                    .filter(|e| e.shown_in(win) && !e.hosted_view && e.device.is_some())?;
+                let peer = entry.remote_tab()?;
+                (peer.takes_commands()
+                    && !peer.offline()
+                    && peer.status_payload()["needsAccount"] == true)
+                    .then_some(super::CommandTarget::Peer(peer))
+            })
+        })
+    })
+    .await
+}
+
 pub(crate) async fn request(
     events: Events,
     host: String,
@@ -953,7 +990,28 @@ async fn serve(
             // login waits for an answer on the same tab. Never serialize reads,
             // prompts, Stop or an extension response behind another RPC.
             drop(guard);
-            let result = crate::ipc::rpc::from_peer(caller, win, request, wire.key).await;
+            let mut result = crate::ipc::rpc::from_peer(caller, win, request, wire.key).await;
+            // Stock does not know the host's registered account. A ready replacement
+            // can overtake a state read, so only decorate the lane that answered.
+            if cmd["type"] == "get_state"
+                && let Ok(response) = &mut result
+                && response["success"] == true
+                && let Some(state) = response["data"].as_object_mut()
+            {
+                ctx.with(|p| {
+                    if let Some(e) = p.entry(&tab)
+                        && let Some(current) = &e.local_lane
+                        && lane().is_ok_and(|original| current.same_lane(original))
+                    {
+                        if let Some(account) = &e.account_id {
+                            state.entry("accountId").or_insert_with(|| json!(account));
+                        }
+                        if let Some(backend) = e.backend {
+                            state.entry("backend").or_insert_with(|| json!(backend));
+                        }
+                    }
+                });
+            }
             if let Some(provider) = provider {
                 sign_in(&ctx, &tab, false, provider);
             }
@@ -1028,9 +1086,11 @@ pub(crate) async fn test_owner(
             )
             .unwrap();
             let ctx = super::ctx_of(DESKTOP).unwrap();
+            let backend =
+                crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
             let seen = crate::sidecar::register_test_command_lane_with_state(
                 "paired-holder",
-                Some(json!({"sessionFile":"/test/held.jsonl"})),
+                Some(json!({"sessionFile":"/test/held.jsonl","backend":backend})),
             );
             ctx.with(|p| {
                 let mut entry = super::state::Entry::new(
@@ -1042,6 +1102,7 @@ pub(crate) async fn test_owner(
                 );
                 entry.local_status = Some(json!({"status":"ready"}));
                 entry.cwd = Some(profile.to_string_lossy().into_owned());
+                entry.backend = Some(backend);
                 entry.local_lane = crate::sidecar::local_lane("paired-holder");
                 p.windows.entry(7).or_default();
                 p.desktop = Some(super::Desktop {

@@ -1106,7 +1106,11 @@ pub fn register_test_command_lane_with_state(
         while let Some(msg) = rx.recv().await {
             match msg {
                 Msg::TurnTarget(reply) => {
-                    let _ = reply.send(Ok((1, 1, None, true)));
+                    let omp = state
+                        .as_ref()
+                        .and_then(|v| v["backend"]["kind"].as_str())
+                        .is_none_or(|kind| kind == "omp");
+                    let _ = reply.send(Ok((1, 1, None, omp)));
                 }
                 Msg::LocalCommand { command, reply, .. }
                     if command.0["type"] == "get_state" && state.is_some() =>

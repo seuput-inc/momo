@@ -32,6 +32,7 @@ export interface RemoteStore {
 }
 
 const EMPTY_HOSTS: readonly HostView[] = [];
+let latestRead = 0;
 
 export const useRemoteStore = create<RemoteStore>()((set, get) => ({
 	state: null,
@@ -53,7 +54,10 @@ export const useRemoteStore = create<RemoteStore>()((set, get) => ({
 		}));
 	},
 	setLoadError: error => set({ loadError: error }),
-	reset: () => set({ state: null, awaitingReconnectState: false, loadError: null, revision: 0, downSince: {} }),
+	reset: () => {
+		latestRead++;
+		set({ state: null, awaitingReconnectState: false, loadError: null, revision: 0, downSince: {} });
+	},
 }));
 
 /** Session-path matching options for `device` (undefined = this computer), derived from the paired host's OS. */
@@ -63,16 +67,17 @@ export function sessionPathOptionsForDevice(device?: string): SessionPathMatchOp
 	return sessionPathOptionsForPlatform(platform);
 }
 
-/** Read the whole state from main; a push that lands meanwhile wins over the reply. */
+/** Only the latest read may settle. A push or a disconnect invalidates even that read. */
 export async function loadRemoteState(): Promise<boolean> {
-	const store = useRemoteStore.getState();
-	const revision = store.revision;
+	const read = ++latestRead;
+	const revision = useRemoteStore.getState().revision;
+	const current = () => read === latestRead && useRemoteStore.getState().revision === revision;
 	try {
 		const state = await window.omp.remote.getState();
-		if (useRemoteStore.getState().revision === revision) useRemoteStore.getState().apply(state);
+		if (current()) useRemoteStore.getState().apply(state);
 		return true;
 	} catch (error) {
-		if (useRemoteStore.getState().revision === revision) useRemoteStore.getState().setLoadError(error);
+		if (current()) useRemoteStore.getState().setLoadError(error);
 		return false;
 	}
 }
@@ -80,9 +85,13 @@ export async function loadRemoteState(): Promise<boolean> {
 /** Boot wiring (App): the first read plus the `remote:state` subscription, once per window. */
 export function useRemoteStateSync(): void {
 	useEffect(() => {
-		const unsubscribe = window.omp.remote.onState(state => useRemoteStore.getState().apply(state));
+		let connected = true;
+		const unsubscribe = window.omp.remote.onState(state => {
+			if (connected) useRemoteStore.getState().apply(state);
+		});
 		const offLink = webRuntime()?.onConnectionState(link => {
-			if (link !== "open") {
+			connected = link === "open";
+			if (!connected) {
 				useRemoteStore.setState(s => ({ awaitingReconnectState: true, revision: s.revision + 1 }));
 			} else if (useRemoteStore.getState().awaitingReconnectState) {
 				void loadRemoteState();
