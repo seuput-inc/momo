@@ -70,6 +70,37 @@ fn save(current: Option<&Value>, device_id: &str, layout: Option<&Value>) -> Opt
     Some(Value::Object(all))
 }
 
+/// Native windows use the same pairing check and serialized preferences as the hosted path.
+fn desktop(profile: &Path, action: Action) -> Result<Value, Fault> {
+    call(Request {
+        file: profile.join("prefs.json").to_string_lossy().into_owned(),
+        user_data: profile.to_string_lossy().into_owned(),
+        action,
+    })
+}
+
+pub fn read_desktop(profile: &Path, device: &str) -> Result<Value, Fault> {
+    let mut current = desktop(profile, Action::Read)?;
+    if current["prune"] == true {
+        desktop(profile, Action::Prune)?;
+    }
+    Ok(current["layouts"]
+        .get_mut(device)
+        .map(Value::take)
+        .unwrap_or_default())
+}
+
+pub fn save_desktop(profile: &Path, device_id: String, layout: &Value) -> Result<(), Fault> {
+    desktop(
+        profile,
+        Action::Save {
+            device_id,
+            layout: (!layout.is_null()).then(|| layout.clone()),
+        },
+    )
+    .map(drop)
+}
+
 pub(super) fn call(request: Request) -> Result<Value, Fault> {
     let dir = Path::new(&request.user_data);
     if dir.join("prefs.json") != Path::new(&request.file) {

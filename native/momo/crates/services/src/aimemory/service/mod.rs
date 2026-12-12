@@ -158,6 +158,7 @@ struct Deps {
     uid: u32,
     /// Main stands in for the OS service (a test, the e2e's pid file): `unit` asks.
     unit_asks: bool,
+    test_unit_pid_file: Option<PathBuf>,
     /// Main checks the macOS signature itself (a test): `codeRequirement` asks.
     code_requirement_asks: bool,
     bun_check: bool,
@@ -299,7 +300,7 @@ pub fn current_service() -> Option<Arc<Service>> {
 
 /// Peer sync may use only this connection's ready service. Read its phase and address together
 /// so a stop or replacement cannot make a round use the default server.
-pub(crate) fn ready_server(events: &Events) -> Option<Server> {
+pub fn ready_server(events: &Events) -> Option<Server> {
     let service = current_service()?;
     if !service.events.same_output(events) {
         return None;
@@ -762,6 +763,9 @@ fn open(call: &Call) -> Result<Reply, Fault> {
         quality,
     } = call.params()?;
     let unit = (!deps.unit_asks).then(|| {
+        if let Some(file) = &deps.test_unit_pid_file {
+            return unit::Unit::test_pid(file.clone());
+        }
         if deps.platform == "win32" {
             unit::Unit::logon(unit::system())
         } else {

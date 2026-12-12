@@ -1,0 +1,122 @@
+[
+	[
+		"https://user:password@example.invalid/path",
+		"https://<secret>@example.invalid/path"
+	],
+	[
+		"-----BEGIN PRIVATE KEY-----\nhidden\n-----END PRIVATE KEY----- post",
+		"<secret> post"
+	],
+	[
+		"-----BEGIN RSA PRIVATE KEY-----\ntruncated",
+		"<secret>"
+	],
+	[
+		"eyJabcde.abcde.abcde",
+		"<token>"
+	],
+	[
+		"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"<token>"
+	],
+	[
+		"github_pat_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"<token>"
+	],
+	[
+		"sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"<token>"
+	],
+	[
+		"xoxb-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"<token>"
+	],
+	[
+		"AIzaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"<token>"
+	],
+	[
+		"AKIAQQQQQQQQQQQQQQQQ",
+		"<token>"
+	],
+	[
+		"Bearer 8f14e45fceea167a",
+		"Bearer <token>"
+	],
+	[
+		"Authorization: Bearer a1b2ccdd",
+		"Authorization: <secret> <token>"
+	],
+	[
+		"OPENAI_API_KEY=fake-value refreshToken = 'a b c'",
+		"OPENAI_API_KEY=<secret> refreshToken = <secret>"
+	],
+	[
+		"{\"client_secret\":\"abc def\",\"a\":1}",
+		"{\"client_secret\":<secret>,\"a\":1}"
+	],
+	[
+		"{\"message\":\"got \\\"token\\\":\\\"abcd1234\\\" back\"}",
+		"{\"message\":\"got \\\"token\\\":<secret>\\\" back\"}"
+	],
+	[
+		"token=<token> password= tokens=bar TokenID=abc",
+		"token=<token> password= <secret> TokenID=<secret>"
+	],
+	[
+		"totalTokens: 23 key=true hasToken=false token: null",
+		"totalTokens: 23 key=true hasToken=false token: null"
+	],
+	[
+		"token=abc123def&other=value",
+		"token=<secret>&other=value"
+	],
+	[
+		"abcde0123456789fabcde0123456789fabcde0123456789f",
+		"<token>"
+	],
+	[
+		"aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6kL9n rest",
+		"<token> rest"
+	],
+	[
+		"name@example.invalid git@example.invalid",
+		"<email> git@example.invalid"
+	],
+	[
+		"host.test.ts.net:80 ts.net 100.64.0.1,100.127.255.254",
+		"<tailnet-host>:80 ts.net <tailnet-ip>,<tailnet-ip>"
+	],
+	[
+		"10.0.0.1 172.31.0.1 192.168.1.1:1234",
+		"<lan-ip> <lan-ip> <lan-ip>:1234"
+	],
+	[
+		"10.0.22631.4890 127.0.0.1 10.1.2.3.4 v10.2.4.3 192.168.999.1",
+		"10.0.22631.4890 127.0.0.1 10.1.2.3.4 v10.2.4.3 192.168.999.1"
+	],
+	[
+		"fd7a:115c:a1e0::1 FD12:3456:789a::1 fe80::1ff:fe23:4567:890a%en0",
+		"<tailnet-ip> <lan-ip> <lan-ip>"
+	],
+	[
+		"/Users/example/ws /home/example/ws /Users/Shared/x /home/Guest/x /Users/Shared2/x",
+		"~/ws ~/ws /Users/Shared/x /home/Guest/x ~/x"
+	],
+	[
+		"C:\\Users\\Jane Doe\\Desktop C:\\Users\\Public\\Desktop D:/Users/테스트/proj",
+		"~\\Desktop C:\\Users\\Public\\Desktop ~/proj"
+	],
+	[
+		"opened C:\\Users\\example in the editor",
+		"opened ~ in the editor"
+	],
+	[
+		"{\"cwd\":\"D:\\\\Users\\\\Jane Doe\\\\work\"}",
+		"{\"cwd\":\"~\\\\work\"}"
+	],
+	[
+		"0.35.1 550e8400-e29b-41d4-a716-446655440000 abcdef12",
+		"0.35.1 550e8400-e29b-41d4-a716-446655440000 abcdef12"
+	]
+]

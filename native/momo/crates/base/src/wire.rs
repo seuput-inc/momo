@@ -144,6 +144,11 @@ fn line<T: Serialize>(value: &T) -> Vec<u8> {
 }
 
 impl Frame {
+    /// An in-process desktop owner consumes its services' events without a socket.
+    pub fn into_parts(self) -> (Vec<u8>, Option<Vec<u8>>) {
+        (self.head, self.bin)
+    }
+
     /// The frame's JSON line and its `bin` tail (tests).
     #[cfg(any(test, feature = "test-support"))]
     pub fn parts(&self) -> (&[u8], Option<&[u8]>) {

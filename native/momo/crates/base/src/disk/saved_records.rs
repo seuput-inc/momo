@@ -297,7 +297,12 @@ pub async fn saved_folder(
         "momo-worktree-setup.log",
     )
     .await?
-        && let Err(error) = setup_hook(&record, found).await
+        && let Err(error) = setup_worktree_hook(
+            &record.repo,
+            &record.path,
+            serde_json::to_value(found).map_err(Fault::internal)?,
+        )
+        .await
     {
         // A failed setup is non-fatal. Its log belongs to the supervisor.
         eprintln!("momo-core: worktree setup failed: {error}");
@@ -308,17 +313,20 @@ pub async fn saved_folder(
 
 /// The same bounded supervisor as a new worktree. Hold its stdin until it exits,
 /// so a shutdown or cancelled future also stops the hook's whole process tree.
-async fn setup_hook(record: &Record, found: seed::Hook) -> io::Result<()> {
-    let found = serde_json::to_value(found)?;
+pub async fn setup_worktree_hook(
+    primary: &str,
+    worktree: &str,
+    found: serde_json::Value,
+) -> io::Result<()> {
     let parent = |key: &str| {
         found[key]
             .as_str()
             .and_then(|path| Path::new(path).parent())
             .ok_or_else(|| io::Error::other("Missing worktree hook path"))
     };
-    let from_primary = parent("script")?.parent() == Some(Path::new(&record.repo));
+    let from_primary = parent("script")?.parent() == Some(Path::new(primary));
     let spec = json!({"worktreeHook":{
-        "kind":"setup", "primary":record.repo, "worktree":record.path,
+        "kind":"setup", "primary":primary, "worktree":worktree,
         "fromPrimary":from_primary, "logDir":parent("logPath")?,
         "deadlineMs":crate::clock::wall_ms() + 120_000,
     }});
@@ -326,7 +334,7 @@ async fn setup_hook(record: &Record, found: seed::Hook) -> io::Result<()> {
     let mut command = tokio::process::Command::new(&exe);
     command
         .arg("--supervise")
-        .current_dir(&record.path)
+        .current_dir(worktree)
         .env_clear()
         .envs(crate::run::spawn_env_base().await)
         .env("MOMO_SETUP_SPEC", spec.to_string())

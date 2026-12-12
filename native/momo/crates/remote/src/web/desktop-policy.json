@@ -1,0 +1,2187 @@
+{
+	"host": {
+		"LIST_DIRS": "web:host.listDirs",
+		"SAVE": "web:host.save",
+		"OPEN": "web:host.open",
+		"REVEAL": "web:host.reveal",
+		"OPEN_EXTERNAL": "web:host.openExternal",
+		"BLOB_OPEN": "web:blob.open",
+		"BLOB_RELEASE": "web:blob.release",
+		"MODELS_CONFIG_READ": "web:models.config.read",
+		"MODELS_CONFIG_WRITE": "web:models.config.write"
+	},
+	"device": {
+		"UI_PREFS_GET": "web:device.uiPrefs.get",
+		"UI_PREFS_SET": "web:device.uiPrefs.set"
+	},
+	"webChannels": {
+		"web:host.listDirs": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"heavy": true
+		},
+		"web:host.save": {
+			"dir": "invoke",
+			"permission": "workspace"
+		},
+		"web:host.open": {
+			"dir": "invoke",
+			"permission": "desktop-control"
+		},
+		"web:host.reveal": {
+			"dir": "invoke",
+			"permission": "desktop-control"
+		},
+		"web:host.openExternal": {
+			"dir": "invoke",
+			"permission": "desktop-control"
+		},
+		"web:blob.open": {
+			"dir": "invoke",
+			"permission": "workspace"
+		},
+		"web:blob.release": {
+			"dir": "send",
+			"permission": "workspace"
+		},
+		"web:models.config.read": {
+			"dir": "invoke",
+			"permission": "settings-write"
+		},
+		"web:models.config.write": {
+			"dir": "invoke",
+			"permission": "settings-write"
+		},
+		"web:device.uiPrefs.get": {
+			"dir": "invoke",
+			"permission": "device-self"
+		},
+		"web:device.uiPrefs.set": {
+			"dir": "invoke",
+			"permission": "device-self"
+		}
+	},
+	"channels": {
+		"botsCommand": "bots:command",
+		"itemsQuery": "bots:itemsV2",
+		"schedulesCommand": "schedules:command",
+		"batch": "rpc:events",
+		"diskFull": "disk-full:state",
+		"streams": [
+			"rpc:events",
+			"subagent:frames",
+			"live:frame",
+			"btw:frame",
+			"log:line",
+			"command:output"
+		],
+		"heavy": [
+			"fs:search",
+			"fs:read-binary",
+			"fs:list",
+			"remote:list-dirs"
+		],
+		"prefsSet": "prefs:set",
+		"spawnTab": "tab:spawn",
+		"sidebarCommand": "sidebar-projects:command",
+		"sectionOrder": "remote:set-device-section-order",
+		"rpc": [
+			"rpc:command",
+			"rpc:command-for-tab"
+		],
+		"fileEditReport": "tab:file-edit-report",
+		"desktopOnly": [
+			"mobile-web:devices-changed",
+			"mobile-web:device-connected",
+			"mobile-web:pairing-request"
+		],
+		"workspaceOnly": [
+			"sidebar-projects:state",
+			"remote:state"
+		],
+		"tabList": "tab:list-changed",
+		"pictures": [
+			"rpc:events",
+			"subagent:frames"
+		]
+	},
+	"rpcPermissions": {
+		"marketplace_action": "extensions-admin",
+		"set_plugin_enabled": "extensions-admin",
+		"set_plugin_features": "extensions-admin",
+		"plugin_ui_consent": "extensions-admin"
+	},
+	"hostOnly": [
+		"agent_control_a2ui_form",
+		"next_prompt_set",
+		"next_prompt_shown"
+	],
+	"protocol": 5,
+	"features": {
+		"push": true,
+		"preview": true,
+		"upload": true,
+		"passkey": false
+	},
+	"policy": {
+		"runtime:error-report": {
+			"dir": "send",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"runtime:log-path": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"runtime:log-tail": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"diagnostics:build": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"runtime:startup-mark": {
+			"dir": "send",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"log:snapshot": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"app:quit": {
+			"dir": "send",
+			"permission": "host-admin",
+			"mode": "web",
+			"web": "Restart or quit from a confirmation sheet that counts the running turns"
+		},
+		"app:remove-from-computer": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "web",
+			"web": "Never asked: a phone never removes Momo from its host (the row shows on a desktop window only; the shim refuses)"
+		},
+		"bridge-health:take": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"bridge-health:get": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"disk-full:get": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"control-socket:failure": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"rpc:command": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"rpc:command-for-tab": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"extension-ui:respond": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"extension-ui:submit-work-question": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"extension-ui:open": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"extension-ui:state": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sessions:list": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sessions:delete": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sessions:stop": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sessions:rename": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sessions:search": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sessions:messages": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sessions:move": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sessions:hand-off": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sessions:targets": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sessions:artwork": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sessions:pull-request": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sessions:links": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sessions:dump-bundle": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "The save sheet's folder browser picks where on the computer the zip goes; the computer writes it there"
+		},
+		"session:open-new-window": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "Open as a new tab on this device (a web page is one window)"
+		},
+		"board:open-window": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "A page is one window: the board shows no such button there, and the page answers false"
+		},
+		"resources:read": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"resources:end-process": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"resources:give-back": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"resources:act": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"session:consume-pending": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "The session a link or notification named rides the page's own URL"
+		},
+		"tab:spawn": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"tab:open-bot-chat": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "boundary"
+		},
+		"tab:close": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"tab:file-edit-report": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "core"
+		},
+		"tab:agent-close-answer": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"tab:set-active": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"tab:set-backend": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"tab:set-view": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"tab:reorder": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"tab:get-all": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"tab:seen-since-run": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"tab:get-session-owner": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sessions:summaries": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sessions:remote-opened": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sessions:held": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"worktree-lifecycle:prompts-get": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"worktree-lifecycle:answer": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"project-origin:get": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"resume:cancel-wait": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"resume:stop": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"resume:continue": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"resume:dismiss": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"connectivity:report": {
+			"dir": "send",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "Not sent: the phone's link is not the host's; the page shows its own reconnect banner"
+		},
+		"stats:fetch": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"bench:run": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"bench:abort": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"model-setup:run": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"model-setup:status": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"model-setup:abort": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"model-setup:pick-get": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"model-setup:pick-set": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"system:info": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"system:open-external": {
+			"dir": "invoke",
+			"permission": "desktop-control",
+			"mode": "web",
+			"web": "Open on the phone; 'Open on computer' calls this handler"
+		},
+		"system:open-path": {
+			"dir": "invoke",
+			"permission": "desktop-control",
+			"mode": "web",
+			"web": "Action sheet: view on the phone, download, or open on the computer through this handler"
+		},
+		"system:reveal-path": {
+			"dir": "invoke",
+			"permission": "desktop-control",
+			"mode": "web",
+			"web": "Go to the file in the Files panel; 'Show on computer' calls this handler"
+		},
+		"system:save-dialog": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "Save to the phone, or pick a host folder in the in-app browser"
+		},
+		"system:save-image": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "Save or share on the phone, or pick a host folder in the in-app browser"
+		},
+		"system:open-dialog": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "In-app host folder and file browser; files from the phone upload"
+		},
+		"system:notify": {
+			"dir": "invoke",
+			"permission": "device-self",
+			"mode": "web",
+			"web": "In-page toast or the service worker's notification; the host's OS notification only on request"
+		},
+		"system:desktop-away": {
+			"dir": "invoke",
+			"permission": "device-self",
+			"mode": "web",
+			"web": "Never asked: a page's own visibility is its presence (the shim answers null)"
+		},
+		"system:notify-test": {
+			"dir": "invoke",
+			"permission": "device-self",
+			"mode": "web",
+			"web": "Never asked: a page tests its own push (WEB_PUSH_TEST); the shim answers unsupported"
+		},
+		"system:notify-settings": {
+			"dir": "invoke",
+			"permission": "device-self",
+			"mode": "web",
+			"web": "Never asked: the host's system settings are not the phone's (the shim does nothing)"
+		},
+		"web-push:test": {
+			"dir": "invoke",
+			"permission": "device-self",
+			"mode": "pass"
+		},
+		"tray:state-push": {
+			"dir": "send",
+			"permission": "device-self",
+			"mode": "web",
+			"web": "App badge and document title"
+		},
+		"progress:set": {
+			"dir": "send",
+			"permission": "device-self",
+			"mode": "web",
+			"web": "Top progress bar and app badge"
+		},
+		"editor:open-external": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "Full-screen in-app editor; 'Edit on computer' calls this handler"
+		},
+		"prefs:get": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "Secret keys removed; the page's shim reads this device's appearance and layout keys (shared/device-prefs.ts) from web:device.uiPrefs.get instead of the host's and overlays them"
+		},
+		"prefs:set": {
+			"dir": "invoke",
+			"permission": "settings-write",
+			"mode": "web",
+			"web": "Appearance and layout keys (shared/device-prefs.ts) are written by the page's shim to web:device.uiPrefs.set and never reach here; other keys write here and push PREFS_CHANGED, except `sidebar`, which only PREFS_UPDATE_SIDEBAR changes"
+		},
+		"prefs:update-sidebar": {
+			"dir": "invoke",
+			"permission": "settings-write",
+			"mode": "web",
+			"web": "The page keeps session sort and Hide sleeping in this device's uiPrefs; manual order, pins and other sidebar changes still go to the host"
+		},
+		"prefs:get-launch-profile": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"prefs:default-browser-status": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"prefs:default-browser-install-relay": {
+			"dir": "invoke",
+			"permission": "desktop-control",
+			"mode": "pass"
+		},
+		"prefs:mac-permissions-status": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"prefs:mac-permissions-request": {
+			"dir": "invoke",
+			"permission": "desktop-control",
+			"mode": "pass"
+		},
+		"prefs:update-launch-profile": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"models:providers-list": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"models:signed-in": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"models:provider-upsert": {
+			"dir": "invoke",
+			"permission": "settings-write",
+			"mode": "pass"
+		},
+		"models:provider-delete": {
+			"dir": "invoke",
+			"permission": "settings-write",
+			"mode": "pass"
+		},
+		"models:override-set": {
+			"dir": "invoke",
+			"permission": "settings-write",
+			"mode": "pass"
+		},
+		"models:config-open": {
+			"dir": "invoke",
+			"permission": "settings-write",
+			"mode": "web",
+			"web": "In-app YAML editor checked by the models.yml parser; 'Open on computer' calls this handler"
+		},
+		"account-rotation:get": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"account-rotation:set": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"local-engines:get": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"local-engines:set": {
+			"dir": "invoke",
+			"permission": "settings-write",
+			"mode": "pass"
+		},
+		"credit-spend:get": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"credit-spend:set": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"sidecar:restart": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sidecar:status-get": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sidecar:select-project": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "In-app host folder browser, then SIDECAR_SET_PROJECT"
+		},
+		"sidecar:set-project": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"wsl-host:project-get": {
+			"dir": "invoke",
+			"permission": "pairing-admin",
+			"mode": "boundary"
+		},
+		"wsl-host:project-set": {
+			"dir": "invoke",
+			"permission": "pairing-admin",
+			"mode": "boundary"
+		},
+		"sidecar:default-workspace": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"fs:list": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"fs:read": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"fs:stat": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"fs:mutate": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"fs:format": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"fs:search": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"fs:read-image": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"fs:read-binary": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "Large files come over a /blob URL with range requests"
+		},
+		"fs:media-stream": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "A /blob URL with range requests"
+		},
+		"fs:media-release": {
+			"dir": "send",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "Releases the /blob URL"
+		},
+		"fs:upload-to-host": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "The page uploads the file to this computer first (POST /upload); the router reads it back and sends it on"
+		},
+		"draft-pictures:put": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"draft-pictures:read": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"draft-pictures:remove": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"image:to-model": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"fs:reveal-copy": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "Nothing to show: the phone's copy is in its own browser's downloads"
+		},
+		"fs:save-copy": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "A web window gets the file's bytes (a paired host's in parts, up to 100 MB) behind a /blob URL; the phone's browser saves or shares them"
+		},
+		"terminal:shells": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"terminal:request": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "Long-polled output with the mobile key bar and a size lease"
+		},
+		"notebook:request": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"preview:command": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "An offscreen page streamed as frames, with touch and keyboard input"
+		},
+		"preview:save-pdf": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "Save to the phone, or pick a host folder in the in-app browser"
+		},
+		"preview:page": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "Runs on the streamed offscreen page"
+		},
+		"preview:visuals": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"preview:history": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"preview:open-file": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"preview:host-port": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"preview:device": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"preview:profiles": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "boundary"
+		},
+		"preview:stream-poll": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "Acknowledges the last JPEG frame and waits for the next; nothing is sent before the ack, at most 12 a second"
+		},
+		"preview:stream-input": {
+			"dir": "send",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "Taps, scrolls, drags, pinch, keys and committed text become mouse, wheel and key events on the offscreen page"
+		},
+		"preview:stream-dialog": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "The phone answers the page's alert, confirm or prompt"
+		},
+		"preview:stream-copy": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "The page's selected text for the phone's own clipboard"
+		},
+		"preview:stream-pdf": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "web",
+			"web": "The page as a PDF for the phone to keep"
+		},
+		"updater:check": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"updater:download": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"updater:apply": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "web",
+			"web": "Confirmation sheet on the phone, then a reconnect after the restart"
+		},
+		"updater:postpone": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"updater:installMode": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"updater:getStatus": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"updater:version": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"updater:authInfo": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"updater:authTest": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"updater:authSave": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"updater:authClear": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"updater:localBuild": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "boundary"
+		},
+		"setup:get-state": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"setup:retry": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"setup:cancel": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"setup:git-aslr": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"omp-update:get-state": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"omp-update:now": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"host-omp-update:get": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"host-omp-update:now": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"disk-care:get-state": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"disk-care:run": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"host-desktop:get": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"host-desktop:update": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"cli-update:get-state": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"cli-update:now": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"cli-tools:get-state": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"cli-tools:install": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"cli-tools:check": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"cli-tools:update": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"ai-memory:get-state": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"ai-memory:retry": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"ai-memory:purge": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"ai-memory:set-terminal": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"ai-memory:open-web": {
+			"dir": "invoke",
+			"permission": "desktop-control",
+			"mode": "pass"
+		},
+		"ai-memory:copy-web-password": {
+			"dir": "invoke",
+			"permission": "desktop-control",
+			"mode": "pass"
+		},
+		"ai-memory:reveal-data": {
+			"dir": "invoke",
+			"permission": "desktop-control",
+			"mode": "pass"
+		},
+		"ai-memory:projects": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"ai-memory:search": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"ai-memory:recent": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"ai-memory:handoffs": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"ai-memory:read-page": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"ai-memory:overview": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"ai-memory:pages": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"ai-memory:sessions": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"ai-memory:observations": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"ai-memory:profile": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"ai-memory:lint": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"ai-memory:sweep": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"ai-memory:write-page": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"ai-memory:delete-page": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"ai-memory:restore-page": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"ai-memory:care": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"ai-memory:care-undo": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"ai-memory:feedback": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"ai-memory:cancel-handoff": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"extension-update:get-state": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"extension-update:now": {
+			"dir": "invoke",
+			"permission": "extensions-admin",
+			"mode": "pass"
+		},
+		"schedules:command": {
+			"dir": "invoke",
+			"permission": "extensions-admin",
+			"mode": "pass"
+		},
+		"bots:command": {
+			"dir": "invoke",
+			"permission": "extensions-admin",
+			"mode": "pass"
+		},
+		"bots:itemsV2": {
+			"dir": "invoke",
+			"permission": "extensions-admin",
+			"mode": "pass"
+		},
+		"bots:itemsChange": {
+			"dir": "invoke",
+			"permission": "extensions-admin",
+			"mode": "pass"
+		},
+		"bot-connectors:command": {
+			"dir": "invoke",
+			"permission": "extensions-admin",
+			"mode": "pass"
+		},
+		"mail-accounts:command": {
+			"dir": "invoke",
+			"permission": "extensions-admin",
+			"mode": "pass"
+		},
+		"trackers:command": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"trackers:accounts": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"transcription-target:command": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"schedules:log": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"sidebar-projects:command": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"profiles:command": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "boundary"
+		},
+		"vms:command": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "boundary"
+		},
+		"ssh-tools:command": {
+			"dir": "invoke",
+			"permission": "extensions-admin",
+			"mode": "pass"
+		},
+		"ssh-tools:agent": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"ssh-tools:prompts": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"mobile-web:get-state": {
+			"dir": "invoke",
+			"permission": "device-self",
+			"mode": "pass"
+		},
+		"mobile-web:command": {
+			"dir": "invoke",
+			"permission": "pairing-admin",
+			"mode": "pass"
+		},
+		"mobile-web:devices-list": {
+			"dir": "invoke",
+			"permission": "pairing-admin",
+			"mode": "pass"
+		},
+		"mobile-web:devices-revoke": {
+			"dir": "invoke",
+			"permission": "pairing-admin",
+			"mode": "pass"
+		},
+		"mobile-web:devices-rename": {
+			"dir": "invoke",
+			"permission": "pairing-admin",
+			"mode": "pass"
+		},
+		"mobile-web:devices-set-grants": {
+			"dir": "invoke",
+			"permission": "pairing-admin",
+			"mode": "pass"
+		},
+		"mobile-web:devices-set-limits": {
+			"dir": "invoke",
+			"permission": "pairing-admin",
+			"mode": "pass"
+		},
+		"mobile-web:blocks-list": {
+			"dir": "invoke",
+			"permission": "pairing-admin",
+			"mode": "pass"
+		},
+		"mobile-web:blocks-remove": {
+			"dir": "invoke",
+			"permission": "pairing-admin",
+			"mode": "pass"
+		},
+		"mobile-web:pairing-respond": {
+			"dir": "invoke",
+			"permission": "pairing-admin",
+			"mode": "pass"
+		},
+		"github-auth:refresh": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"github-auth:login-start": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"github-auth:login-open": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"github-auth:login-cancel": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"github-auth:logout": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"github-auth:switch": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"github-auth:fill-identity": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"github-auth:product-star": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"remote:get-state": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"remote:set-device-section-order": {
+			"dir": "invoke",
+			"permission": "settings-write",
+			"mode": "pass"
+		},
+		"remote:set-host-enabled": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "web",
+			"web": "Turning it on waits for a confirmation on the computer"
+		},
+		"remote:set-device-name": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"remote:revoke-peer": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"remote:block-peer": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"remote:set-peer-limits": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"remote:rename-host": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"remote:rename-peer": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"remote:watch-tailnet": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"remote:connect": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "web",
+			"web": "Waits for a confirmation on the computer"
+		},
+		"remote:tailscale-action": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"remote:dismiss-forgotten": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"remote:remove-host": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
+		"remote:list-dirs": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"rpc:events": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"worktree:wait": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"sidecar:status": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"tab:status": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"tab:list-changed": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"extension-ui:request": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"sign-in:ended": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"sign-in:relay": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"subagent:frames": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"commands:update": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"config:update": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"prompt:result": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"command:output": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"session-info:update": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"extension:error": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"live:frame": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"btw:frame": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"model-catalog:update": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"models-config:changed": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"sessions:changed": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"sessions:summaries-changed": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"sessions:remote-opened-changed": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"sessions:held-changed": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"sessions:links-changed": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"log:line": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"menu:action": {
+			"dir": "push",
+			"mode": "client",
+			"web": "The More sheet and the command palette raise the same actions on the page"
+		},
+		"deep-link": {
+			"dir": "push",
+			"mode": "client",
+			"web": "momo:// links and the page's #/open URL route on the page"
+		},
+		"notification:click": {
+			"dir": "push",
+			"mode": "client",
+			"web": "The service worker's notification click opens the page at the tab"
+		},
+		"updater:status": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"bridge-health:changed": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"disk-full:state": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"fs:changed": {
+			"dir": "push",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"remote:state": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"remote:tailnet": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"worktree-lifecycle:prompts": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"worktree-lifecycle:notice": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"setup:state": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"model-wait:together": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"omp-update:state": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"omp-update:updated": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"host-omp-update:state": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"disk-care:state": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"host-schedules:state": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"sidebar-projects:state": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"profiles:changed": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"vms:changed": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"cli-update:state": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"cli-tools:state": {
+			"dir": "push",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"ai-memory:state": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"extension-update:state": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"github-auth:state": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"prefs:changed": {
+			"dir": "push",
+			"mode": "transform",
+			"web": "The page's shim drops the keys this device keeps for itself (shared/device-prefs.ts)"
+		},
+		"preview:state": {
+			"dir": "push",
+			"mode": "transform",
+			"web": "The streamed page's state for this device"
+		},
+		"preview:visual": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"schedules:state": {
+			"dir": "push",
+			"mode": "pass",
+			"permission": "extensions-admin"
+		},
+		"bots:state": {
+			"dir": "push",
+			"permission": "extensions-admin",
+			"mode": "pass"
+		},
+		"bots:itemsV2Changed": {
+			"dir": "push",
+			"permission": "extensions-admin",
+			"mode": "pass"
+		},
+		"ssh-tools:state": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"ssh-tools:prompt": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"mobile-web:state": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"mobile-web:devices-changed": {
+			"dir": "push",
+			"mode": "transform",
+			"web": "Sent to desktop windows only"
+		},
+		"mobile-web:device-connected": {
+			"dir": "push",
+			"mode": "transform",
+			"web": "Sent to desktop windows only"
+		},
+		"mobile-web:pairing-request": {
+			"dir": "push",
+			"mode": "transform",
+			"web": "Sent to desktop windows only"
+		},
+		"agent-control:view": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"agent-control:app": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"agent-control:review": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"agent:list-backends": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"agent:detect-backends": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"agent:resolve-backend": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"agent:health-check": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"remote:accounts": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "boundary"
+		},
+		"accounts:list": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"accounts:probe-host": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"accounts:add-cli-start": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"accounts:add-cli-cancel": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"accounts:cli-login-status": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"accounts:add-api": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"accounts:add-omp": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"accounts:update": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"accounts:verify": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"accounts:remove": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"orchestration:get": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"orchestration:update": {
+			"dir": "invoke",
+			"permission": "settings-write",
+			"mode": "pass"
+		},
+		"tabs:set-selection": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"accounts:changed": {
+			"dir": "push",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"orchestration:changed": {
+			"dir": "push",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"usage:overview": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"usage:history": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"usage:refresh": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		}
+	},
+	"buildMeta": "omp-build",
+	"presets": {
+		"full": [
+			"workspace",
+			"settings-write",
+			"accounts-admin",
+			"extensions-admin",
+			"host-admin",
+			"desktop-control",
+			"device-self",
+			"pairing-admin"
+		],
+		"no-desktop": [
+			"workspace",
+			"settings-write",
+			"accounts-admin",
+			"extensions-admin",
+			"host-admin",
+			"device-self",
+			"pairing-admin"
+		],
+		"chat-view": [
+			"workspace",
+			"device-self"
+		]
+	},
+	"title": {
+		"en": "Momo",
+		"ko": "Momo"
+	},
+	"body": {
+		"en": "Test notification",
+		"ko": "테스트 알림"
+	},
+	"modelCommands": [
+		"prompt",
+		"abort_and_prompt",
+		"steer",
+		"follow_up",
+		"steer_subagent",
+		"btw",
+		"compact",
+		"retry",
+		"handoff",
+		"security_validate",
+		"omfg",
+		"tan",
+		"restore_interrupted",
+		"security_start",
+		"guided_goal",
+		"transcribe_audio",
+		"stt_stream_start",
+		"dictation_cleanup",
+		"synthesize_speech",
+		"live_start",
+		"pr_draft",
+		"git_commit_message",
+		"complete_inline",
+		"refresh_next_prompt",
+		"regenerate_session_title",
+		"judge_preview_check",
+		"agent_control_judge",
+		"agent_control_mail",
+		"agent_control_item_mail",
+		"agent_control_aside",
+		"worktree_name_suggest"
+	],
+	"freeCommands": [
+		"judge_available",
+		"agent_control_confirm",
+		"agent_control_a2ui_form",
+		"agent_control_note",
+		"agent_control_worker",
+		"agent_control_bot",
+		"agent_control_turn",
+		"agent_turn_scope",
+		"agent_control_sent",
+		"agent_control_attachment",
+		"agent_control_answer",
+		"autopilot_bridge",
+		"agent_control_review",
+		"agent_control_family_edits",
+		"abort",
+		"abort_and_restore_queue",
+		"abort_bash",
+		"abort_eval",
+		"abort_maintenance",
+		"abort_retry",
+		"abort_subagent",
+		"add_directory",
+		"bash",
+		"branch",
+		"browser_relay_start",
+		"browser_relay_stop",
+		"btw_cancel",
+		"cancel_job",
+		"cancel_next_prompt",
+		"clear_agent_worktrees",
+		"clear_context",
+		"compaction_limits",
+		"cycle_model",
+		"cycle_thinking_level",
+		"debug",
+		"delete_agent_file",
+		"delete_plugin_setting",
+		"dequeue",
+		"discard_session_archive",
+		"dump_session_archive",
+		"eval",
+		"end_session_port",
+		"export_html",
+		"fork",
+		"fork_from",
+		"fresh",
+		"get_active_tools",
+		"get_agent_authoring",
+		"get_agent_definition",
+		"get_agent_definitions",
+		"get_agent_worktrees",
+		"get_available_commands",
+		"get_available_models",
+		"get_branch_messages",
+		"get_btw_history",
+		"get_command_arg_completions",
+		"get_compaction_points",
+		"get_context_entry",
+		"get_context_files",
+		"get_context_inspect",
+		"get_context_report",
+		"get_copy_targets",
+		"get_autopilot",
+		"get_checkout_peers",
+		"autopilot_branch_status",
+		"get_desktop_slot",
+		"desktop_slot_stop",
+		"desktop_slot_retry",
+		"desktop_slot_kill",
+		"desktop_slot_bridge",
+		"session_links",
+		"session_link_add",
+		"session_link_remove",
+		"get_advisor_stats",
+		"get_delegation",
+		"get_directories",
+		"get_force_tool",
+		"get_git_changes",
+		"get_git_blame",
+		"get_git_compare",
+		"get_git_diff",
+		"get_git_submodule",
+		"get_git_submodule_diff",
+		"get_git_fingerprint",
+		"get_git_image",
+		"get_git_unlanded",
+		"get_nested_repos",
+		"get_turn_edits",
+		"get_git_status",
+		"get_goal",
+		"get_gui_themes",
+		"get_hooks",
+		"get_jobs",
+		"get_last_link",
+		"get_login_providers",
+		"get_marketplaces",
+		"get_mcp_servers",
+		"get_model_release_dates",
+		"get_model_role_metadata",
+		"get_model_roles",
+		"get_model_setup_facts",
+		"get_next_prompt",
+		"get_omp_update",
+		"get_orphan_worktrees",
+		"get_session_mcp",
+		"get_saved_worktrees",
+		"get_plugin_detail",
+		"get_plugin_ui",
+		"get_plugin_doctor",
+		"get_plugins",
+		"get_prompt_templates",
+		"get_provider_accounts",
+		"pin_provider_account",
+		"set_claude_key_enabled",
+		"get_providers",
+		"get_queue",
+		"get_recent_models",
+		"get_security_dashboard",
+		"get_security_scan",
+		"get_session_stats",
+		"get_session_ports",
+		"get_session_tree",
+		"get_settings",
+		"get_settings_schema",
+		"get_skill_detail",
+		"get_skills",
+		"get_ssh_hosts",
+		"get_session_spend",
+		"get_state",
+		"get_last_assistant_text",
+		"get_messages",
+		"get_subagent_messages",
+		"get_subagent_transcript",
+		"get_subagents",
+		"get_theme_colors",
+		"get_transcript",
+		"get_transcript_page",
+		"get_usage",
+		"git_branch",
+		"git_branches",
+		"git_commit",
+		"git_commit_detail",
+		"git_commit_diff",
+		"git_discard",
+		"git_history_action",
+		"git_set_base",
+		"git_last_commit_message",
+		"git_log",
+		"git_operation",
+		"git_rebase_onto",
+		"git_resolve_conflict",
+		"git_remote",
+		"git_stage",
+		"git_stash",
+		"git_undo_commit",
+		"git_unstage",
+		"github",
+		"gitlab",
+		"history_recent",
+		"history_record",
+		"history_search",
+		"import_foreign_session",
+		"install_agent_templates",
+		"list_foreign_sessions",
+		"live_mute",
+		"live_stop",
+		"login",
+		"login_cancel",
+		"logout",
+		"manage_skill",
+		"marketplace_action",
+		"mcp_action",
+		"mcp_add",
+		"mcp_reauth",
+		"mcp_reauth_cancel",
+		"mcp_reload",
+		"mcp_test",
+		"move_session",
+		"negotiate_protocol",
+		"new_session",
+		"next_prompt_set",
+		"next_prompt_shown",
+		"plugin_ui_consent",
+		"pr_checkout",
+		"pr_comment",
+		"pr_comments",
+		"pr_create",
+		"pr_diff",
+		"pr_edit",
+		"pr_get",
+		"pr_list",
+		"pr_merge",
+		"pr_repo",
+		"pr_review",
+		"preview_share_session",
+		"promote_queued_message",
+		"prompt_origin_set",
+		"project_ask_form",
+		"queue_clear",
+		"queue_edit",
+		"queue_hold",
+		"queue_move",
+		"queue_remove",
+		"queue_take_held",
+		"read_agent_file",
+		"read_image_blob",
+		"read_plugin_ui_surface",
+		"redeem_reset_pass",
+		"reload_plugins",
+		"remove_directory",
+		"remove_orphan_worktree",
+		"restore_saved_worktree",
+		"remove_queued_message",
+		"resolve_local_url",
+		"revive_subagent",
+		"security_cancel",
+		"security_set_disposition",
+		"set_agents_paused",
+		"set_ask_dialog",
+		"set_auto_compaction",
+		"set_auto_retry",
+		"set_context_file_enabled",
+		"set_delegation",
+		"set_entry_label",
+		"set_event_filter",
+		"set_fast_mode",
+		"set_follow_up_mode",
+		"set_force_tool",
+		"set_hook_enabled",
+		"set_host_tools",
+		"set_idle_compaction_draft",
+		"set_interrupt_mode",
+		"set_model",
+		"set_claude_api_auto_model",
+		"set_model_role",
+		"set_next_prompt_children",
+		"set_next_prompt_draft",
+		"set_output_style",
+		"set_plan_mode",
+		"set_plugin_enabled",
+		"set_plugin_features",
+		"set_plugin_setting",
+		"set_prewalk",
+		"set_session_name",
+		"set_session_pinned",
+		"set_setting",
+		"set_skill_enabled",
+		"set_slow_mode",
+		"set_steering_mode",
+		"set_subagent_subscription",
+		"set_thinking_level",
+		"set_todos",
+		"set_ultrafast_mode",
+		"shake_context",
+		"share_session",
+		"ssh_manage",
+		"ssh_test",
+		"standing_sections_set",
+		"stt_prepare",
+		"stt_stream_audio",
+		"stt_stream_cancel",
+		"stt_stream_stop",
+		"stt_warm",
+		"switch_session",
+		"transcribe_cancel",
+		"typed_prompt",
+		"web_peek",
+		"worktree_create",
+		"worktree_lifecycle_settings",
+		"worktree_prefetch",
+		"worktree_prepare",
+		"worktree_remove",
+		"worktree_removal_preview",
+		"worktree_rename_branch",
+		"worktree_setup_draft",
+		"worktree_setup_save",
+		"worktree_sparse_presets",
+		"write_agent_file",
+		"write_local_paste"
+	],
+	"ipc": {
+		"BENCH_RUN": "bench:run",
+		"MODEL_SETUP_RUN": "model-setup:run",
+		"FS_MEDIA_RELEASE": "fs:media-release",
+		"FS_MEDIA_STREAM": "fs:media-stream",
+		"FS_READ_BINARY": "fs:read-binary",
+		"FS_SAVE_COPY": "fs:save-copy",
+		"FS_UPLOAD_TO_HOST": "fs:upload-to-host",
+		"PREFS_GET": "prefs:get",
+		"SESSIONS_MESSAGES": "sessions:messages"
+	}
+}

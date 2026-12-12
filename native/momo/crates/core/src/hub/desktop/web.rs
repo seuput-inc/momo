@@ -1,0 +1,387 @@
+//! One paired-device book, attribution policy and Tailscale binding per shell profile.
+//! The HTTP listener exists only when Mobile web asks for it. The devices gate and
+//! settings page must also work while serving is off.
+use super::*;
+use std::collections::HashMap;
+use std::time::Duration;
+
+pub(super) fn config() -> &'static Value {
+    static CONFIG: OnceLock<Value> = OnceLock::new();
+    CONFIG.get_or_init(|| {
+        serde_json::from_str(include_str!(
+            "../../../../remote/src/web/desktop-policy.json"
+        ))
+        .expect("paired page policy")
+    })
+}
+
+#[derive(Default)]
+pub(super) struct Host {
+    registration: tokio::sync::Mutex<()>,
+    windows: Mutex<HashMap<String, i64>>,
+    publication: tokio::sync::Mutex<Option<Value>>,
+    awake: OnceLock<u64>,
+    tailnet: OnceLock<u64>,
+    sweep: Mutex<Option<JoinHandle<()>>>,
+}
+
+pub(crate) const WEB_LAYOUT: u64 = 5;
+
+pub(crate) fn save_web_layout(win: i64, layout: &Value) -> R<()> {
+    let svc = ACTIVE.relock().as_ref().map(|d| d.services.clone());
+    if let Some(svc) = svc {
+        let device = svc
+            .web
+            .windows
+            .relock()
+            .iter()
+            .find_map(|(k, v)| (*v == win).then(|| k.clone()));
+        if let Some(device) = device {
+            crate::web::layouts::save_desktop(&svc.profile, device, layout)?;
+        }
+    }
+    Ok(())
+}
+
+async fn checked_layout(profile: PathBuf, device: &str) -> R<Value> {
+    let value = crate::web::layouts::read_desktop(&profile, device)?;
+    if value.is_null() {
+        return Ok(value);
+    }
+    let bots = json!({"root":momo_base::paths::bots_root(&momo_base::paths::momo_home()),"file":profile.join("bots.json")});
+    let params = to_raw_value(&json!({"value":value,"bots":bots})).map_err(Fault::internal)?;
+    let (send, recv) = tokio::sync::oneshot::channel();
+    super::super::post(move || {
+        super::super::spawn(async move {
+            let result = match (crate::pool::layout::KIND.call)(WEB_LAYOUT, "sanitize", &params) {
+                super::super::Outcome::Now(result) => result,
+                super::super::Outcome::Later(work) => work.await,
+            };
+            let _ = send.send(result);
+        })
+    });
+    Ok(recv.await.map_err(Fault::internal)??["layout"].take())
+}
+
+impl Host {
+    pub(super) fn window(&self, device: &Value) -> Option<i64> {
+        self.windows.relock().get(device.as_str()?).copied()
+    }
+}
+
+async fn pool(method: &'static str, params: Value) -> R<Value> {
+    let (send, recv) = tokio::sync::oneshot::channel();
+    super::super::post(move || {
+        super::super::spawn(async move {
+            let _ = send.send(crate::tools::run_pool(method, params).await);
+        })
+    });
+    recv.await.map_err(Fault::internal)?
+}
+
+// GUI launches on macOS usually inherit no shell HOSTNAME variable.
+async fn computer_name() -> String {
+    let mut name = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    if name.is_empty()
+        && let Ok(output) = tokio::process::Command::new("/bin/hostname").output().await
+        && output.status.success()
+    {
+        name = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    }
+    if name.to_ascii_lowercase().ends_with(".local") {
+        name.truncate(name.len() - 6);
+    }
+    if name.is_empty() {
+        "Momo".to_owned()
+    } else {
+        name
+    }
+}
+
+impl Services {
+    fn mobile_params(&self) -> Value {
+        json!({"platform":match self.opts["platform"].as_str(){Some("win32")=>"win32",Some("darwin")=>"darwin",_=>"other"},
+            "service":1,"token":1,"desktopPrefs":self.profile.join("prefs.json")})
+    }
+    pub(super) async fn open_web(&self) -> R<String> {
+        let cfg = config();
+        let user = json!({"userData":self.profile});
+        self.call("web.devices.open", user.clone()).await?;
+        let lang = if self.opts["locale"]
+            .as_str()
+            .is_some_and(|l| l.starts_with("ko"))
+        {
+            "ko"
+        } else {
+            "en"
+        };
+        self.call(
+            "web.settings.open",
+            json!({"host":1,"userData":self.profile,"presets":cfg["presets"],
+            "testPush":{"fallback":lang,"title":cfg["title"],"body":cfg["body"]}}),
+        )
+        .await?;
+        let mut mobile = self.mobile_params();
+        mobile["env"] = json!(crate::tools::ipc::spawn_env_map(false).await);
+        self.call("mobileWeb.start", mobile).await?;
+        let identity = self.call("remote.identity", user.clone()).await?;
+        let id = identity["deviceId"]
+            .as_str()
+            .ok_or_else(|| Fault::internal("Missing device identity"))?;
+        let tailnet = self
+            .call("remote.tailnet.open", json!({"nativeAccess":true}))
+            .await?;
+        if let Some(id) = tailnet["tailnet"].as_u64() {
+            let _ = self.web.tailnet.set(id);
+        }
+        let awake = self.call("keepAwake.open", json!({})).await?;
+        if let Some(policy) = awake["policy"].as_u64() {
+            let _ = self.web.awake.set(policy);
+        }
+        let prefs = self.profile.join("prefs.json");
+        let name = computer_name().await;
+        let opened=self.call("remote.devices.open",json!({
+            "identity":id,"appVersion":self.opts["appVersion"],"userData":self.profile,
+            "prefsFile":prefs,"hostName":name,
+            "nativeAccess":true,"tailnet":tailnet["tailnet"],"keepAwake":awake["policy"],
+            "keepAwakeEnabled":crate::prefs::get(&prefs.to_string_lossy(),"keepAwakeWhileWorking")?!=Some(Value::Bool(false)),
+            "portSetting":std::env::var("MOMO_REMOTE_PORT").ok()
+        })).await?;
+        let devices = opened["devices"]
+            .as_u64()
+            .ok_or_else(|| Fault::internal("Missing devices service"))?;
+        let _ = self.devices.set(devices);
+        if let Some(owner) = crate::remote::devices::instance(devices) {
+            owner.bind_desktop(peer_request);
+        }
+        let scope = self.scope.clone();
+        let events = self.events.clone();
+        *self.web.sweep.relock() = Some(tokio::spawn(async move {
+            let mut every = tokio::time::interval(Duration::from_secs(3600));
+            loop {
+                tokio::select! {
+                    biased;
+                    _=scope.on_cancel()=>break,
+                    _=every.tick()=>{let _=dispatch("web.uploads.sweep",user.clone(),events.clone()).await;}
+                }
+            }
+        }));
+        Ok(id.to_owned())
+    }
+
+    pub(super) async fn stop_web(&self) {
+        let sweep = self.web.sweep.relock().take();
+        if let Some(sweep) = sweep {
+            let _ = sweep.await;
+        }
+        if let Some(&id) = self.web.tailnet.get() {
+            crate::remote::tailnet::close_desktop(id);
+        }
+        let _ = self.call("mobileWeb.dispose", self.mobile_params()).await;
+        let _guard = self.web.publication.lock().await;
+        let _ = self.call("web.stop", json!({"host":1})).await;
+        self.push("web.settings.close", json!({"host":1}), None);
+        if let Some(id) = self.web.awake.get() {
+            let _ = self.call("keepAwake.dispose", json!({"policy":id})).await;
+        }
+        let _register = self.web.registration.lock().await;
+        let windows = std::mem::take(&mut *self.web.windows.relock());
+        for (_, win) in windows {
+            self.push("web.window", json!({"win":win}), None);
+        }
+    }
+
+    pub(super) async fn mobile(&self, data: &Value) -> R<Value> {
+        let op = data["op"].as_str().unwrap_or_default();
+        match op {
+            "serverStart" | "serverConfigure" | "serverStop" => {
+                let mut address = self.web.publication.lock().await;
+                if self.scope.cancelled() {
+                    return Err(Fault::cancelled());
+                }
+                if op == "serverStop" {
+                    *address = None;
+                    return self.call("web.stop", json!({"host":1})).await;
+                }
+                if op == "serverConfigure" {
+                    let policy = json!({"host":data["host"],"publicPort":data["publicPort"],"secure":data["secure"],"servePrefix":data["servePrefix"]});
+                    self.push("web.configure", json!({"host":1,"address":policy}), None);
+                    *address = Some(policy);
+                    return Ok(Value::Null);
+                }
+                let mut params = json!({"host":1,"userData":self.profile,"nativeAccess":true,"port":47831,
+                    "staticRoot":self.opts["staticRoot"],"buildMeta":config()["buildMeta"],"router":config(),"address":*address});
+                let secret = self
+                    .call("web.secret", json!({"userData":self.profile}))
+                    .await?;
+                let started = match self.call("web.start", params.clone()).await {
+                    Err(f) if f.code == "EADDRINUSE" => {
+                        params["port"] = json!(0);
+                        self.call("web.start", params).await
+                    }
+                    result => result,
+                }?;
+                // A request bearing the secret that arrives before Serve has
+                // confirmed its address gets a retryable response.
+                if address.is_none() {
+                    let policy = json!({"host":"127.0.0.1","publicPort":started["port"],"secure":false,"servePrefix":null,"pendingPrefix":secret["secret"]});
+                    self.push("web.configure", json!({"host":1,"address":policy}), None);
+                    *address = Some(policy);
+                }
+                Ok(started)
+            }
+            "serveSecret" => Ok(self
+                .call("web.secret", json!({"userData":self.profile}))
+                .await?["secret"]
+                .take()),
+            "openSystemSettings" | "openExternal" => {
+                let url = if op == "openExternal" {
+                    data["url"].clone()
+                } else if cfg!(windows) {
+                    json!("ms-settings:network-vpn")
+                } else {
+                    json!("x-apple.systempreferences:com.apple.preference.security")
+                };
+                crate::ipc::shell_request("shell.openExternal", &json!({"url":url})).await
+            }
+            "install" => crate::tools::install_tailscale().await,
+            "cancelInstall" => {
+                crate::tools::cancel_tailscale();
+                Ok(Value::Null)
+            }
+            _ => Err(Fault::invalid_params("Unknown Mobile web operation")),
+        }
+    }
+
+    pub(super) async fn hook(&self, data: &Value) -> R<Value> {
+        if data["kind"] != "hook" {
+            return Err(Fault::invalid_params("Unknown web edge operation"));
+        }
+        self.call("schedules.webhook",json!({"service":"desktop","id":data["id"],"bearer":data["bearer"],"headers":data["headers"],"body":data["body"]})).await
+    }
+
+    pub(super) async fn remote(&self, data: &Value) -> R<Value> {
+        match data["kind"].as_str() {
+            Some("open") if data["host"].as_u64() == self.devices.get().copied() => {
+                Ok(json!({"hello":{
+                "platform":self.opts["platform"],"home":std::env::home_dir().unwrap_or_default(),
+                "sep":std::path::MAIN_SEPARATOR_STR,"ompVersion":crate::stock::desktop_env().get("OMP_VERSION")}}))
+            }
+            _ => Err(Fault::invalid_params("Unknown remote operation")),
+        }
+    }
+
+    pub(super) fn resync(self: &Arc<Self>, pending: &mut JoinSet<()>, data: Value) {
+        let svc = self.clone();
+        pending.spawn(async move {
+            let Some(device) = data["device"].as_str() else {
+                return;
+            };
+            let _register = svc.web.registration.lock().await;
+            if svc.scope.cancelled() {
+                return;
+            }
+            let win = if let Some(win) = svc.web.window(&data["device"]) {
+                win
+            } else {
+                let layout = checked_layout(svc.profile.clone(), device)
+                    .await
+                    .unwrap_or_default();
+                let win = -(svc.web.windows.relock().len() as i64) - 1;
+                svc.push(
+                    "web.window",
+                    json!({"host":1,"win":win,"device":device}),
+                    None,
+                );
+                let cwd = layout["cwd"]
+                    .as_str()
+                    .map(PathBuf::from)
+                    .or_else(std::env::home_dir)
+                    .unwrap_or_default();
+                if pool("setWindowCwd", json!({"win":win,"cwd":cwd,"register":true}))
+                    .await
+                    .ok()
+                    == Some(Value::Bool(true))
+                {
+                    svc.web.windows.relock().insert(device.to_owned(), win);
+                    if layout.is_object() {
+                        let _ = pool("restoreLayout", json!({"win":win,"layout":layout})).await;
+                    }
+                }
+                win
+            };
+            let _ = pool("resnapshot", json!({"win":win})).await;
+            svc.push("web.resynced", data, None);
+        });
+    }
+}
+
+fn peer_request(
+    events: Events,
+    id: String,
+    peer: String,
+    method: String,
+    params: Value,
+) -> crate::server::Closing<'static, R<Value>> {
+    Box::pin(async move {
+        let (rpc, args) = match method.as_str() {
+            crate::remote::devices::host_view::MOBILE_WEB_LINK_METHOD => {
+                return Ok(json!({"url":crate::tailscale::mobile_state()?["url"]}));
+            }
+            "host.schedules.command" => {
+                let mut request =
+                    json!({"service":"desktop","origin":peer,"request":params["request"]});
+                if matches!(
+                    params["request"]["action"].as_str(),
+                    Some("runNow" | "sampleCall")
+                ) {
+                    let mut bytes = [0u8; 16];
+                    crate::sys::random(&mut bytes).map_err(Fault::io)?;
+                    request["reservationId"] = json!(
+                        params["requestId"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| crate::hex(&bytes))
+                    );
+                }
+                ("schedules.command", request)
+            }
+            "host.schedules.create" => (
+                "schedules.create",
+                json!({"service":"desktop","origin":peer,"draft":params["draft"]}),
+            ),
+            "host.schedules.log" => (
+                "schedules.log",
+                json!({"service":"desktop","run":params["runId"]}),
+            ),
+            _ => {
+                let rpc = match method.as_str() {
+                    "host.memory.pull" => "memsync.servePull",
+                    "host.memory.push" => "memsync.servePush",
+                    "host.memory.conclusions.pull" => "memsync.serveConclusionPull",
+                    "host.memory.conclusions.push" => "memsync.serveConclusionPush",
+                    _ => return Err(Fault::invalid_params("Unknown peer operation")),
+                };
+                let server = crate::aimemory::service::ready_server(&events)
+                    .map(|s| json!({"url":s.url,"dataDir":s.data_dir}));
+                (
+                    rpc,
+                    json!({"self":id,"peer":peer,"params":params,"server":server}),
+                )
+            }
+        };
+        dispatch(rpc, args, events).await
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn packaged_config_deserializes_as_the_listener_policy() {
+        let _: crate::web::router::Config =
+            serde_json::from_value(super::config().clone()).unwrap();
+    }
+}

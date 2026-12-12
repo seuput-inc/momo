@@ -333,6 +333,11 @@ fn open(locator: Option<Events>) -> u64 {
     id
 }
 
+/// Release the desktop's CLI cache and in-flight lookups after its devices disconnect.
+pub fn close_desktop(id: u64) {
+    instances().remove(&id);
+}
+
 /// The status document (`TailscaleStatus` as main's `status.ts` types it), or none.
 pub async fn status(tailnet: u64, now: Option<u64>) -> Option<Value> {
     instance(tailnet)?.status(now).await
