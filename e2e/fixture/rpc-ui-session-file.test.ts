@@ -132,6 +132,24 @@ async function roles(file: string): Promise<Array<string | undefined>> {
 }
 
 describe("fake omp session file", () => {
+	it("returns the active conversation for an account switch, including a fresh sign-in tab", async () => {
+		const { agent, cwd, stored } = await profile();
+		const fake = await start(agent, cwd, []);
+		fake.send({ type: "get_messages", id: "empty" });
+		expect(await fake.next(frame => frame.id === "empty")).toMatchObject({
+			success: true,
+			data: { messages: [] },
+		});
+
+		fake.send({ type: "switch_session", sessionPath: stored, id: "resume" });
+		expect(await fake.next(frame => frame.id === "resume")).toMatchObject({ success: true });
+		fake.send({ type: "get_messages", id: "history" });
+		expect(await fake.next(frame => frame.id === "history")).toMatchObject({
+			success: true,
+			data: { messages: [{ role: "user", content: "Move the checkout page" }] },
+		});
+	});
+
 	it("writes a turn on a session opened with --session into that file, under its own header", async () => {
 		const { agent, cwd, stored } = await profile();
 		const fake = await start(agent, cwd, ["--session", stored]);

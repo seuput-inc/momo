@@ -194,6 +194,8 @@ export function runRpcUi(): void {
 		}
 		return branch.reverse();
 	};
+	const messagesOf = (source: readonly Entry[]) =>
+		source.flatMap(entry => (entry.type === "message" ? [entry.message as AgentMessage] : []));
 	const stockEntries = (source: readonly Entry[]) =>
 		source.map(entry =>
 			entry.type === "message" && (entry.message as AgentMessage).role === "custom"
@@ -297,7 +299,7 @@ export function runRpcUi(): void {
 	 * (its abort record) reaches the journal: the v0.41.0 update restart's journal.
 	 */
 	const recordSessionExit = () => {
-		const messages = entries.flatMap(entry => (entry.type === "message" ? [entry.message as AgentMessage] : []));
+		const messages = messagesOf(entries);
 		const answered = new Set(
 			messages.flatMap(message => (message.role === "toolResult" ? [message.toolCallId] : [])),
 		);
@@ -2830,9 +2832,7 @@ export function runRpcUi(): void {
 		session_dump_redacted: (params, reply) => {
 			const output = params.output;
 			if (typeof output !== "string") throw new Error("missing dump output");
-			const messages = activeBranch().flatMap(entry =>
-				entry.type === "message" ? [entry.message as AgentMessage] : [],
-			);
+			const messages = messagesOf(activeBranch());
 			if (messages.length === 0) return null;
 			const anonymized = params.anonymized === true;
 			const zip = new JSZip();
@@ -6392,6 +6392,10 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 				if (ended) write({ type: "model_changed" });
 				break;
 			}
+			// Switching to the sign-in account snapshots the current tab, even when it is brand new.
+			case "get_messages":
+				ok({ messages: messagesOf(activeBranch()) });
+				break;
 			case "get_entries": {
 				const leafId = activeLeafId;
 				if (command.since === undefined) {
