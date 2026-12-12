@@ -1,7 +1,7 @@
 /**
  * Builds a full theme (every `--sc-*` token of THEME_TOKEN_KEYS, the terminal's
  * ANSI 16, the chart series and the focus ring) from one compact palette. A
- * theme author states the surfaces, the text tiers, the accent, the four status
+ * theme author states the surfaces, the text tiers, the accent, the status
  * colors, the syntax roles and the terminal colors; everything derived from them
  * (washes, rails, buttons, badges, panels, shadows) follows one rule here, so
  * every theme, Momo Light and Dark included, makes a diff line or a toast the
@@ -22,6 +22,7 @@ export interface ThemePalette {
 	sidebar: string;
 	elevated: string;
 	popover: string;
+	modal?: string;
 	input: string;
 	text: string;
 	textSecondary: string;
@@ -30,6 +31,8 @@ export interface ThemePalette {
 	/** Decorative dividers and card edges. */
 	border: string;
 	borderMuted: string;
+	lineOpacity?: readonly [normal: number, strong: number];
+	selected?: string;
 	/** Unfilled control boundary, at least 3:1 on the surfaces. */
 	borderStrong: string;
 	accent: string;
@@ -49,6 +52,8 @@ export interface ThemePalette {
 	unread?: string;
 	/** Work under way (Orca's working yellow: the sidebar's working spinner, the composer's glow); the warning when absent. */
 	working?: string;
+	queued?: string;
+	blocked?: string;
 	/** Ink on an error-filled button. */
 	onError: string;
 	/** Inline `code` in prose. */
@@ -112,11 +117,13 @@ export function buildTheme(p: ThemePalette) {
 	const dark = p.scheme === "dark";
 	const neutral = dark ? "#ffffff" : "#000000";
 	const wash = dark ? 0.12 : 0.1;
+	const [normal, strong] = p.lineOpacity ?? [0.08, dark ? 0.14 : 0.13];
+	const line = withAlpha(neutral, normal);
 	const tokens = {
 		"--sc-accent": p.accent,
 		"--sc-accent-hover": p.accentBright,
-		"--sc-line": withAlpha(neutral, 0.08),
-		"--sc-line-strong": withAlpha(neutral, dark ? 0.14 : 0.13),
+		"--sc-line": line,
+		"--sc-line-strong": withAlpha(neutral, strong),
 		"--sc-line-control": p.borderStrong,
 		"--sc-success": p.success,
 		"--sc-danger": p.error,
@@ -125,15 +132,18 @@ export function buildTheme(p: ThemePalette) {
 		"--sc-attention": p.attention ?? p.warning,
 		"--sc-unread": p.unread ?? p.info,
 		"--sc-working": p.working ?? p.warning,
+		"--sc-queued": p.queued ?? p.info,
+		"--sc-blocked": p.blocked ?? p.warning,
 		"--sc-text": p.text,
 		"--sc-text-secondary": p.textSecondary,
 		"--sc-surface-canvas": p.canvas,
 		"--sc-surface-elevated": p.elevated,
 		"--sc-surface-rail": p.rail,
 		"--sc-surface-popover": p.popover,
-		"--sc-selected": withAlpha(neutral, dark ? 0.08 : 0.06),
+		"--sc-surface-modal": p.modal ?? p.popover,
+		"--sc-selected": p.selected ?? withAlpha(neutral, dark ? 0.08 : 0.06),
 		"--sc-user-msg-bg": p.elevated,
-		"--sc-user-msg-border": withAlpha(neutral, 0.08),
+		"--sc-user-msg-border": line,
 		"--sc-custom-msg-bg": p.elevated,
 		"--sc-tool-pending-bg": p.elevated,
 		"--sc-tool-error-bg": withAlpha(p.error, dark ? 0.07 : 0.06),
@@ -146,10 +156,10 @@ export function buildTheme(p: ThemePalette) {
 		"--sc-md-link-url": p.muted,
 		"--sc-md-code": p.inlineCode,
 		"--sc-md-code-block": p.text,
-		"--sc-md-code-block-border": withAlpha(neutral, 0.08),
+		"--sc-md-code-block-border": line,
 		"--sc-md-quote": p.textSecondary,
 		"--sc-md-quote-border": mix(p.border, p.borderStrong, 0.4),
-		"--sc-md-hr": withAlpha(neutral, 0.08),
+		"--sc-md-hr": line,
 		"--sc-md-list-bullet": p.muted,
 		"--sc-diff-added": p.success,
 		"--sc-diff-added-bg": p.diffAddedBg ?? withAlpha(p.success, wash),
@@ -193,15 +203,17 @@ export function buildTheme(p: ThemePalette) {
 		"--sc-selection": p.selection ?? withAlpha(p.accent, 0.24),
 		"--sc-scrollbar-thumb": mix(p.canvas, p.borderStrong, 0.6),
 		"--sc-scrollbar-track": "transparent",
-		// Orca's three elevations (main.css, ui/menu-surface.ts, ui/dialog.tsx): a hairline lift, a floating menu, a dialog
-		// with a top highlight.
-		"--sc-shadow-sm": dark ? `0 1px 2px rgba(${p.shadow}, 0.3)` : `0 1px 2px rgba(${p.shadow}, 0.05)`,
+		// Card, popover and dialog shadows include their top edge so utility classes use the same light.
+		"--sc-highlight": dark ? "inset 0 1px 0 rgb(255 255 255 / 5%)" : "inset 0 1px 0 rgb(255 255 255 / 75%)",
+		"--sc-shadow-sm": dark
+			? `0 1px 2px rgba(${p.shadow}, 0.3), var(--sc-highlight)`
+			: `0 1px 2px rgba(${p.shadow}, 0.06), var(--sc-highlight)`,
 		"--sc-shadow-md": dark
-			? `0 12px 32px rgba(${p.shadow}, 0.45)`
-			: `0 1px 2px rgba(${p.shadow}, 0.04), 0 8px 24px rgba(${p.shadow}, 0.08)`,
+			? `0 16px 40px rgba(${p.shadow}, 0.5), 0 3px 10px rgba(${p.shadow}, 0.25), var(--sc-highlight)`
+			: `0 16px 40px rgba(${p.shadow}, 0.1), 0 3px 10px rgba(${p.shadow}, 0.06), var(--sc-highlight)`,
 		"--sc-shadow-lg": dark
-			? `0 20px 60px rgba(${p.shadow}, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08)`
-			: `0 20px 60px rgba(${p.shadow}, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08)`,
+			? `0 20px 60px rgba(${p.shadow}, 0.55), inset 0 1px 0 rgb(255 255 255 / 8%)`
+			: `0 20px 60px rgba(${p.shadow}, 0.16), var(--sc-highlight)`,
 	};
 	return {
 		label: p.label,

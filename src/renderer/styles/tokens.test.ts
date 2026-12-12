@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DARK, LIGHT } from "../../../scripts/brand-svgs";
 import windowBackground from "../../shared/window-background.json" with { type: "json" };
-import { flatten } from "../lib/theme-color";
+import { contrastRatio, flatten, hexToRgb, luminance, mix, withAlpha } from "../lib/theme-color";
 import { CHAT_TEXT_MIX, STATUS_ON_SOFT_MIX, USAGE_ALERT_FILL, USAGE_PLAIN_FILL } from "../lib/theme-contrast";
 import { THEME_TOKEN_KEYS, THEMES } from "../lib/themes";
 
@@ -40,10 +40,6 @@ const PALETTES: Record<Scheme, Record<string, string>> = {
 	light: declarations("theme-light.css", ':root[data-theme="light"]'),
 	dark: declarations("theme-dark.css", ':root[data-theme="dark"]'),
 };
-
-function hexToRgb(hex: string): [number, number, number] {
-	return [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
-}
 
 /** Fully resolve a declared value: var() chains and alpha color-mix with transparent. */
 function resolve(value: string, lookup: (name: string) => string | undefined): string {
@@ -72,18 +68,6 @@ function themeValue(scheme: Scheme, name: string): string {
 	return resolve(tokens[name], key => tokens[key]).toLowerCase();
 }
 
-function luminance(hex: string): number {
-	return hexToRgb(hex).reduce((sum, channel, i) => {
-		const c = channel / 255;
-		return sum + [0.2126, 0.7152, 0.0722][i] * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-	}, 0);
-}
-
-function contrast(a: string, b: string): number {
-	const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
-	return (hi + 0.05) / (lo + 0.05);
-}
-
 describe.each(["light", "dark"] as const)("momo %s palette", scheme => {
 	const sc = (token: string) => cssValue(scheme, `--sc-${token}`);
 
@@ -94,12 +78,20 @@ describe.each(["light", "dark"] as const)("momo %s palette", scheme => {
 		expect(drift).toEqual([]);
 	});
 
+	it("raises each surface and keeps the modal control edge at 3.6:1", () => {
+		const levels = ["canvas", "rail", "sidebar", "elevated", "popover", "modal"].map(name =>
+			luminance(sc(`surface-${name}`)),
+		);
+		for (let i = 1; i < levels.length; i++) expect(levels[i]).toBeGreaterThan(levels[i - 1]);
+		expect(contrastRatio(sc("line-control"), sc("surface-modal"))).toBeGreaterThanOrEqual(3.6);
+	});
+
 	it("keeps the three chrome tones distinct and quiet text readable on a selected sidebar row", () => {
 		const surfaces = ["surface-canvas", "surface-rail", "surface-sidebar"].map(sc);
 		expect(new Set(surfaces).size).toBe(3);
 		const selected = flatten(sc("selected"), sc("surface-sidebar"));
-		expect(contrast(sc("text-subtle"), selected)).toBeGreaterThanOrEqual(4.5);
-		expect(contrast(sc("line-control"), sc("surface-popover"))).toBeGreaterThanOrEqual(3);
+		expect(contrastRatio(sc("text-subtle"), selected)).toBeGreaterThanOrEqual(4.5);
+		expect(contrastRatio(sc("line-control"), sc("surface-popover"))).toBeGreaterThanOrEqual(3);
 	});
 
 	it("is the colour the Tauri host paints a window in before its page has painted", () => {
@@ -122,6 +114,7 @@ describe.each(["light", "dark"] as const)("momo %s palette", scheme => {
 			"surface-elevated",
 			"surface-rail",
 			"surface-popover",
+			"surface-modal",
 			"surface-input",
 		]) {
 			for (const text of [
@@ -134,21 +127,36 @@ describe.each(["light", "dark"] as const)("momo %s palette", scheme => {
 				"warning",
 				"danger",
 				"info",
+				"queued",
+				"blocked",
+				"attention",
+				"working",
+				"unread",
 			]) {
-				expect(contrast(sc(text), sc(surface)), `${text} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+				expect(contrastRatio(sc(text), sc(surface)), `${text} on ${surface}`).toBeGreaterThanOrEqual(4.5);
 			}
 		}
-		expect(contrast(sc("accent-fg"), sc("accent")), "accent-fg on accent").toBeGreaterThanOrEqual(4.5);
-		expect(contrast(sc("accent-fg"), sc("accent-hover")), "accent-fg on accent-hover").toBeGreaterThanOrEqual(4.5);
-		expect(contrast(sc("danger-fg"), sc("danger")), "danger-fg on danger").toBeGreaterThanOrEqual(4.5);
+		expect(contrastRatio(sc("accent-fg"), sc("accent")), "accent-fg on accent").toBeGreaterThanOrEqual(4.5);
+		expect(contrastRatio(sc("accent-fg"), sc("accent-hover")), "accent-fg on accent-hover").toBeGreaterThanOrEqual(
+			4.5,
+		);
+		expect(contrastRatio(sc("danger-fg"), sc("danger")), "danger-fg on danger").toBeGreaterThanOrEqual(4.5);
 	});
 
 	it("keeps interactive boundaries and the focus ring at 3:1", () => {
-		for (const surface of ["surface-canvas", "surface-sidebar", "surface-popover", "surface-input"]) {
-			expect(contrast(sc("line-control"), sc(surface)), `border on ${surface}`).toBeGreaterThanOrEqual(3);
-			expect(contrast(sc("accent"), sc(surface)), `focus ring on ${surface}`).toBeGreaterThanOrEqual(3);
+		for (const surface of [
+			"surface-canvas",
+			"surface-sidebar",
+			"surface-popover",
+			"surface-modal",
+			"surface-input",
+		]) {
+			expect(contrastRatio(sc("line-control"), sc(surface)), `border on ${surface}`).toBeGreaterThanOrEqual(3);
+			expect(contrastRatio(sc("accent"), sc(surface)), `focus ring on ${surface}`).toBeGreaterThanOrEqual(3);
 		}
-		expect(contrast(sc("text-muted"), sc("surface-input")), "switch knob (off) on field").toBeGreaterThanOrEqual(3);
+		expect(contrastRatio(sc("text-muted"), sc("surface-input")), "switch knob (off) on field").toBeGreaterThanOrEqual(
+			3,
+		);
 	});
 });
 
@@ -172,13 +180,37 @@ describe("hairline and spinner clock tokens", () => {
 	});
 });
 
+const SOFT_STATUSES = [
+	"accent",
+	"success",
+	"warning",
+	"danger",
+	"info",
+	"attention",
+	"working",
+	"queued",
+	"blocked",
+	"unread",
+] as const;
+
 describe("status text on a soft wash", () => {
 	it("leans toward the text color as far as the contrast pairs measure", () => {
 		const status = Math.round((1 - STATUS_ON_SOFT_MIX) * 100);
-		for (const name of ["accent", "success", "warning", "danger", "info", "attention"])
+		for (const name of SOFT_STATUSES)
 			expect(SHARED[`--sc-${name}-on-soft`]).toBe(
 				`color-mix(in srgb, var(--sc-${name}) ${status}%, var(--sc-text))`,
 			);
+	});
+
+	it("keeps status badges readable on every modal surface", () => {
+		for (const { tokens, label } of Object.values(THEMES)) {
+			for (const status of SOFT_STATUSES) {
+				const color = tokens[`--sc-${status}`];
+				const ink = mix(color, tokens["--sc-text"], STATUS_ON_SOFT_MIX);
+				const wash = flatten(withAlpha(color, 0.12), tokens["--sc-surface-modal"]);
+				expect(contrastRatio(ink, wash), `${label} ${status}`).toBeGreaterThanOrEqual(4.5);
+			}
+		}
 	});
 
 	it("sets an answer's reading text at the share the contrast pairs measure", () => {
@@ -194,7 +226,7 @@ describe("status text on a soft wash", () => {
 });
 
 describe("status text on its own soft wash", () => {
-	const STATUSES = "accent|success|warning|danger|info|attention";
+	const STATUSES = SOFT_STATUSES.join("|");
 	// A glyph needs 3:1, which the bare status color holds on its wash; only text needs the -on-soft color.
 	const ICON_ONLY = new Set([".omp-composer-mic[data-recording],\n.omp-composer-mic[data-recording]:hover"]);
 

@@ -84,7 +84,7 @@
 .omp-hl {
 	background: var(--sc-accent-soft);
 	color: var(--sc-accent-hover);
-	border-radius: 3px;
+	border-radius: var(--sc-radius-xs);
 	padding: 0 2px;
 	font-weight: 600;
 }
@@ -677,6 +677,11 @@
 	}
 }
 
+/* Floating glass already receives its highlight from the shadow token. */
+.omp-floating {
+	box-shadow: var(--sc-shadow-md);
+}
+
 /* ---------------------------------------------------------------------------
  * Dialog geometry — scale with the window while keeping each dialog archetype
  * readable. `dvh` prevents controls from falling below the visible desktop
@@ -686,6 +691,7 @@
  * --sc-caption-band), which the overlay keeps clear above the panel.
  * ------------------------------------------------------------------------- */
 .omp-dialog-panel {
+	background-color: var(--sc-surface-modal);
 	--sc-dialog-room: calc(100dvh - 2rem - var(--sc-caption-band));
 	min-width: 0;
 	max-width: calc(100vw - 2rem);
@@ -1328,7 +1334,7 @@
    prose behind the circular button never bleed through, lifted by a crisp hairline border and subtle elevation. */
 [data-jump-to-latest] {
 	background: var(--sc-surface-popover);
-	box-shadow: var(--sc-shadow-sm), var(--sc-shadow-md);
+	box-shadow: var(--sc-shadow-md);
 }
 
 [data-jump-to-latest]:hover {
@@ -3621,7 +3627,7 @@ html[data-input="touch"]
 	width: 12px;
 	height: 12px;
 	flex-shrink: 0;
-	border-radius: 9999px;
+	border-radius: var(--sc-radius-full);
 	border: 1px solid var(--sc-line-strong);
 }
 .omp-menu-swatch[data-device-color] {

@@ -150,7 +150,7 @@ button.omp-children-at-work-row:hover {
 	width: 6px;
 	height: 6px;
 	flex: none;
-	border-radius: 999px;
+	border-radius: var(--sc-radius-full);
 	background: var(--sc-info);
 }
 
@@ -378,11 +378,11 @@ button.omp-children-at-work-row:hover {
 }
 
 .omp-work-status[data-state="running"]::before {
-	background: var(--sc-accent);
+	background: var(--sc-working);
 }
 
 .omp-work-status[data-state="pending"]::before {
-	border: 1.5px solid var(--sc-text-subtle);
+	border: 1.5px solid var(--sc-queued);
 }
 
 .omp-work-status[data-state="complete"] {
@@ -402,7 +402,7 @@ button.omp-children-at-work-row:hover {
 	position: absolute;
 	inset: 0;
 	border-radius: var(--sc-radius-full);
-	background: var(--sc-accent);
+	background: var(--sc-working);
 	opacity: 0;
 	animation: omp-work-ring calc(var(--sc-motion-loop) * 5) var(--sc-ease-standard) infinite;
 }
@@ -439,7 +439,8 @@ button.omp-children-at-work-row:hover {
 	padding: var(--sc-space-1) var(--sc-space-2);
 	border: var(--sc-hairline) solid transparent;
 	border-radius: var(--sc-radius-md);
-	background: var(--sc-surface-sidebar);
+	background: var(--sc-surface-elevated);
+	box-shadow: var(--sc-highlight);
 	font-size: var(--sc-font-sm);
 	text-align: start;
 	transition:
