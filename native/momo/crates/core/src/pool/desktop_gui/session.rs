@@ -249,6 +249,18 @@ pub(super) async fn dispatch(
         lane: lane?,
         timeout,
     };
+    if kind == "eval" && c["language"].as_str().is_some_and(|v| v != "python") {
+        return Some(Err(Fault::invalid_params(
+            "Interactive eval requires Python",
+        )));
+    }
+    // Shell and eval lines never emit agent_start. Keep the tab as soon as
+    // the person submits one, even if they switch away before it answers.
+    if matches!(kind, "bash" | "eval")
+        && let Err(error) = ctx.note_unstarted(tab, false).await
+    {
+        return Some(Err(error));
+    }
     if let Some(command) = stock_command(kind, c) {
         return Some(async{
             if kind=="set_session_name" && let Some(path)=c["sessionPath"].as_str() &&
@@ -351,9 +363,6 @@ pub(super) async fn dispatch(
         }
         "eval" => {
             async {
-                if c["language"].as_str().is_some_and(|v| v != "python") {
-                    return Err(Fault::invalid_params("Interactive eval requires Python"));
-                }
                 let mut result = s
                     .ask(
                         "composer.eval",
@@ -372,7 +381,7 @@ pub(super) async fn dispatch(
 }
 
 #[tokio::test]
-async fn only_a_committed_session_change_on_the_current_lane_updates_unstarted() {
+async fn session_changes_and_typed_lines_update_unstarted_on_the_current_lane() {
     let ctx = Ctx {
         out: crate::hub::Out::of(7),
         pool: Default::default(),
@@ -380,7 +389,7 @@ async fn only_a_committed_session_change_on_the_current_lane_updates_unstarted()
         frames: Default::default(),
     };
     let name = "desktop-session-change";
-    let task = crate::sidecar::register_test_live_lane(name, Default::default());
+    let (task, mut requests) = crate::sidecar::register_test_bridge_lane(name);
     let lane = crate::sidecar::local_lane(name).unwrap();
     crate::sidecar::unregister_test_lane(name);
     let mut entry =
@@ -405,6 +414,40 @@ async fn only_a_committed_session_change_on_the_current_lane_updates_unstarted()
             .unwrap();
         let status = ctx.with(|pool| pool.tab_status(&pool.entries[0], "/work"));
         assert_eq!(status.get("unstarted").is_some(), expected, "{kind}");
+    }
+    // These inputs go through the bridge, outside the ordinary stock bash command.
+    for (kind, command, expected) in [
+        ("eval", json!({"language":"ruby","code":"1"}), None),
+        ("eval", json!({"code":"1"}), Some("composer.eval")),
+        (
+            "bash",
+            json!({"excluded":true,"command":"echo hi"}),
+            Some("composer.bash_excluded"),
+        ),
+    ] {
+        ctx.with(|pool| pool.entries[0].unstarted = true);
+        let result = dispatch(
+            &ctx,
+            "tab",
+            kind,
+            &command,
+            Some(&lane),
+            None,
+            session.timeout,
+        )
+        .await
+        .unwrap();
+        if let Some(method) = expected {
+            result.unwrap();
+            assert_eq!(requests.try_recv().unwrap().0, method);
+        } else {
+            assert!(result.is_err());
+            assert!(requests.try_recv().is_err());
+        }
+        assert_eq!(
+            ctx.with(|pool| pool.entries[0].unstarted),
+            expected.is_none()
+        );
     }
     ctx.with(|pool| pool.entries[0].local_lane = None);
     session

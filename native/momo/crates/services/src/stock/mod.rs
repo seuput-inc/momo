@@ -14,7 +14,7 @@
 //! - `stock`: everything else, one serial lane (the worker's own queue; a few read-only probes answer beside it).
 //!
 //! Machine setup admits the app's requests and names the installed omp. Before its first detection,
-//! `stock.launch` asks main for the shared profile-aware resolution. Isolated test hosts can supply
+//! the desktop shares the first tab's profile-aware probe. Isolated hosts use `stock.launch` to supply
 //! their own launch. The core builds the app worker's environment and stamps the package at launch.
 //!
 //! Each request has its own timeout (main names it), armed before any worker starts. It fails only that request; the
@@ -35,7 +35,7 @@
 //! group on POSIX.
 
 mod host;
-pub use host::{Installation, desktop, desktop_env, observe_install, set_package_env};
+pub use host::{Installation, desktop, desktop_env, observe_install, set_runtime};
 mod install_stamp;
 mod lease;
 mod login_pty;
@@ -875,8 +875,8 @@ impl Lane {
             // never taken for the answer to this one.
             let launch = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             self.launching = Some(launch);
-            if let Some(omp) = host::detected(&self.host, false) {
-                self.start_installed(launch, omp);
+            if let Some(start) = host::desktop_start(&self.host, self.worker, false) {
+                self.start_desktop(launch, start);
                 return;
             }
             let ask = LaunchAsk {
@@ -939,10 +939,10 @@ impl Lane {
         self.waiting.clear();
     }
 
-    fn start_installed(&self, launch: u64, omp: host::Installed) {
-        let (inbox, worker) = (self.inbox.clone(), self.worker);
+    fn start_desktop(&self, launch: u64, start: host::Start) {
+        let inbox = self.inbox.clone();
         tokio::spawn(async move {
-            let how = host::launch(omp, worker).await;
+            let how = start.await;
             let _ = inbox.send(Msg::Launched { launch, how });
         });
     }
@@ -955,9 +955,9 @@ impl Lane {
         if how
             .as_ref()
             .is_err_and(|fault| fault.code == "omp_unavailable")
-            && let Some(omp) = host::detected(&self.host, true)
+            && let Some(start) = host::desktop_start(&self.host, self.worker, true)
         {
-            self.start_installed(launch, omp);
+            self.start_desktop(launch, start);
             return;
         }
         self.launching = None;
@@ -1282,7 +1282,7 @@ fn place_json(
 
 /// One request to a worker of `host`, made from inside the core (`stock.request`'s lane machinery, the same lanes and
 /// the same messages): `params` is the request's JSON, the answer the worker's result (`null` for none). A worker is
-/// started, if none runs, by asking main through `events` as for any request. It fails at `timeout` with
+/// started, if none runs, through the same path as a wire request. It fails at `timeout` with
 /// `stock_timeout`; a caller that drops the future withdraws the request as a `cancel` frame does.
 pub async fn request_in_process(
     events: &Events,

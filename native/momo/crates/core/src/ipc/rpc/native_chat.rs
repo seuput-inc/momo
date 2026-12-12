@@ -203,6 +203,24 @@ async fn chat(profile: &Path) {
                         assert_eq!(answer["data"], json!({"holder":null,"queue":[]}));
                     }
                 }
+                // A shell line is the first input in the remote-devices flow.
+                // No agent_start follows it, and switching tabs drops an unstarted tab.
+                if !stock {
+                    let tabs = crate::pool::ipc_tabs_for_window(None, 9).await.unwrap();
+                    assert_eq!(tabs[0]["unstarted"], true, "{tabs}");
+                    let line = super::ipc_command_for_tab(
+                        page(),
+                        vec![json!({"tabId":tabs[0]["tabId"],"command":{"type":"bash","command":"echo local"}})],
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                    assert_eq!(line["success"], true, "{line}");
+                    let updated = crate::pool::ipc_tabs_for_window(None, 9).await.unwrap();
+                    assert_eq!(updated[0]["tabId"], tabs[0]["tabId"]);
+                    assert!(updated[0].get("unstarted").is_none(), "{updated}");
+                    assert_eq!(updated[0]["placeholder"], false, "{updated}");
+                }
                 let reply = super::ipc_command(
                     page(),
                     vec![json!({"command":{"type":"prompt","message":"Hello","id":"p"}})],
