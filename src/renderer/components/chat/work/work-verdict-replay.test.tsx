@@ -51,11 +51,13 @@ function cardLine(container: HTMLElement): string {
 	const card = container.querySelector(".omp-execution-group");
 	const state = card?.getAttribute("data-state") ?? "-";
 	const red = card?.getAttribute("data-verdict") === "failed" ? "RED" : "ok";
-	// The toggle's name is the words it shows, then every fact after "Steps: ": the facts are the verdict.
-	const head = (container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label") ?? "").replace(
-		/^.*?Steps: /,
-		"",
-	);
+	// When a verdict replaces the timed headline, the toggle announces the duration up front.
+	// Keep it last in the snapshot whichever part of the accessible name carries it.
+	const toggle = container.querySelector(".omp-execution-group-header");
+	const label = toggle?.getAttribute("aria-label") ?? "";
+	const leadingTime = toggle?.querySelector(".omp-execution-group-duration")?.textContent;
+	if (leadingTime) expect(label.startsWith(`${leadingTime} · `)).toBe(true);
+	const head = [label.replace(/^.*?Steps: /, ""), leadingTime].filter(Boolean).join(" · ");
 	const findings = [...container.querySelectorAll("[data-work-finding]")].map(
 		node =>
 			`${node.getAttribute("data-work-finding")}=${(node.getAttribute("aria-label") ?? node.textContent ?? "").replace(/\s+/g, " ").trim()}`,

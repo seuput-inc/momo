@@ -4,6 +4,7 @@
 //! snapshot lookups, the waiters over pushed snapshots and the call pipeline against a fake main.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
@@ -533,8 +534,7 @@ fn every_synchronous_read_is_a_lookup_in_one_snapshot() {
     assert!(none.tabs("outside:cli#1").is_none());
 }
 
-fn port_for(
-    id: u64,
+pub(super) fn port_for(
     state: Value,
 ) -> (
     Arc<Port<HostState>>,
@@ -545,16 +545,31 @@ fn port_for(
     let events = crate::server::test_events(&tx);
     // The writer holds the sender weakly through `Events`: keep it for the test's life.
     std::mem::forget(tx);
+    // All test connections share the port registry. Keep these IDs above the fixed IDs
+    // used by other modules, including tests that deliberately reopen the same port.
+    static NEXT_PORT: AtomicU64 = AtomicU64::new(1 << 32);
+    let id = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
     let port =
         Port::<HostState>::open(&events, id, serde_json::from_value(state).unwrap()).unwrap();
     (port, BufReader::new(reader).lines())
 }
 
 #[tokio::test]
+async fn independent_main_connections_can_hold_the_same_host_state_at_once() {
+    let state = state_json(&[("a", "w1")]);
+    let (one, _first) = port_for(state.clone());
+    let (two, _second) = port_for(state);
+    assert_ne!(one.id(), two.id());
+    one.close();
+    assert!(!two.is_closed());
+    two.close();
+}
+
+#[tokio::test]
 async fn desktop_reads_the_live_profile_and_its_schedules_without_a_port() {
     let profile = tempfile::tempdir().unwrap();
     let prefs = profile.path().join("prefs.json");
-    let (port, _lines) = port_for(7_141, json!({ "prefsFile": prefs }));
+    let (port, _lines) = port_for(json!({ "prefsFile": prefs }));
     port.close(); // Any unexpected ask fails immediately.
     let host = super::host::Host::new(
         port,
@@ -592,7 +607,7 @@ async fn desktop_reads_the_live_profile_and_its_schedules_without_a_port() {
 
 #[tokio::test]
 async fn a_waiter_sees_a_state_that_held_between_two_pushes() {
-    let (port, _lines) = port_for(7_101, state_json(&[("a", "w1")]));
+    let (port, _lines) = port_for(state_json(&[("a", "w1")]));
     let host = super::host::Host::new(port.clone(), Caps::default());
     let waiter = {
         let host = host.clone();
@@ -623,7 +638,7 @@ async fn a_waiter_sees_a_state_that_held_between_two_pushes() {
 
 #[tokio::test(start_paused = true)]
 async fn a_wait_that_finds_nothing_ends_with_a_fresh_read() {
-    let (port, mut lines) = port_for(7_102, state_json(&[("a", "w1")]));
+    let (port, mut lines) = port_for(state_json(&[("a", "w1")]));
     let host = super::host::Host::new(port.clone(), Caps::default());
     let waiting = tokio::spawn({
         let host = host.clone();
@@ -645,10 +660,10 @@ async fn a_wait_that_finds_nothing_ends_with_a_fresh_read() {
 
 // ---- the pipeline against a fake main ------------------------------------------------------------------------------------
 
-type Asked = Arc<Mutex<Vec<(String, Value)>>>;
+pub(super) type Asked = Arc<Mutex<Vec<(String, Value)>>>;
 
 /// Plays main: answers each ask with `reply(method, args)` and records it.
-fn play_main(
+pub(super) fn play_main(
     port: Arc<Port<HostState>>,
     mut lines: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
     reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
@@ -685,12 +700,11 @@ fn session_tab(id: &str, path: &str) -> Value {
 }
 
 fn rig(
-    id: u64,
     state: Value,
     files: Files,
     reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
 ) -> (AgentControl, Asked) {
-    let (port, lines) = port_for(id, state);
+    let (port, lines) = port_for(state);
     let asked = play_main(port.clone(), lines, reply);
     (
         AgentControl::new(
@@ -717,7 +731,7 @@ fn state_with(tabs: Vec<Value>, windows: &[(&str, &str)]) -> Value {
 async fn a_call_is_refused_while_the_tools_are_off_or_the_tab_is_gone() {
     let mut off = state_with(vec![session_tab("a", "/s/x_1.jsonl")], &[("a", "w")]);
     off["enabled"] = json!(false);
-    let (control, asked) = rig(7_201, off, Files::default(), plain_main);
+    let (control, asked) = rig(off, Files::default(), plain_main);
     let outcome = control.run("a", "momo_sessions", json!({}), None).await;
     assert_eq!(
         outcome.text,
@@ -725,7 +739,7 @@ async fn a_call_is_refused_while_the_tools_are_off_or_the_tab_is_gone() {
     );
     assert!(outcome.is_error && asked.lock().unwrap().is_empty());
     control.host.port().close();
-    let (control, _) = rig(7_202, state_with(vec![], &[]), Files::default(), plain_main);
+    let (control, _) = rig(state_with(vec![], &[]), Files::default(), plain_main);
     assert_eq!(
         control
             .run("a", "momo_sessions", json!({}), None)
@@ -741,20 +755,15 @@ async fn a_call_is_refused_while_the_tools_are_off_or_the_tab_is_gone() {
 #[tokio::test]
 async fn an_invalid_call_is_answered_with_main_s_validation_and_a_valid_one_runs_its_family_body() {
     let state = state_with(vec![session_tab("a", "/s/x_1.jsonl")], &[("a", "w")]);
-    let (control, asked) = rig(
-        7_203,
-        state,
-        Files::default(),
-        |method, args| match method {
-            "args.parse"
-                if args["tool"] == "momo_notify"
-                    && args["args"].as_object().is_some_and(Map::is_empty) =>
-            {
-                Ok(json!({ "ok": false, "error": "title: Required" }))
-            }
-            other => plain_main(other, args),
-        },
-    );
+    let (control, asked) = rig(state, Files::default(), |method, args| match method {
+        "args.parse"
+            if args["tool"] == "momo_notify"
+                && args["args"].as_object().is_some_and(Map::is_empty) =>
+        {
+            Ok(json!({ "ok": false, "error": "title: Required" }))
+        }
+        other => plain_main(other, args),
+    });
     let bad = control.run("a", "momo_notify", json!({}), None).await;
     assert_eq!(
         bad.text,
@@ -790,7 +799,7 @@ async fn an_invalid_call_is_answered_with_main_s_validation_and_a_valid_one_runs
 #[tokio::test]
 async fn schedule_action_checks_refuse_before_any_host_effect() {
     let state = state_with(vec![session_tab("a", "/s/x_1.jsonl")], &[("a", "w")]);
-    let (control, asked) = rig(7_250, state, Files::default(), plain_main);
+    let (control, asked) = rig(state, Files::default(), plain_main);
     for (args, reason) in [
         (
             json!({"action":"list","prompt":"p","in_minutes":2}),
@@ -826,7 +835,7 @@ async fn a_call_that_changes_something_runs_once_under_its_id() {
         calls: Some(JournalFile { file: None }),
         ..Files::default()
     };
-    let (control, asked) = rig(7_204, state, files, plain_main);
+    let (control, asked) = rig(state, files, plain_main);
     let call = || {
         Some(super::CallId {
             id: "call-1".into(),
@@ -892,7 +901,7 @@ async fn a_resent_call_with_no_record_is_reconciled_never_run() {
         calls: Some(JournalFile { file: None }),
         ..Files::default()
     };
-    let (control, asked) = rig(7_205, state, files, plain_main);
+    let (control, asked) = rig(state, files, plain_main);
     let call = Some(super::CallId {
         id: "call-9".into(),
         resent: true,
@@ -942,7 +951,7 @@ async fn a_name_finds_a_session_every_way_the_tools_read_one() {
     );
     state["closedChildren"] = json!([{ "path": "/s/2026_gone-1.jsonl", "openedBySession": "/s/2026_sid-cccc.jsonl", "title": "Old child", "cwd": "/w", "tabIds": ["tab-closed"], "closedAt": 5.0 }]);
     state["deleted"] = json!({ "byId": { "dead-id": 9.0 } });
-    let (control, _) = rig(7_206, state, Files::default(), plain_main);
+    let (control, _) = rig(state, Files::default(), plain_main);
     let tabs = control.host.state().tabs("caller").unwrap();
     let id = |name: &'static str| {
         let control = control.clone();
@@ -989,7 +998,7 @@ async fn a_closed_tab_s_id_keeps_naming_its_session_and_a_delete_says_so() {
         vec![session_tab("caller", "/s/2026_sid-cccc.jsonl")],
         &[("caller", "w")],
     );
-    let (control, _) = rig(7_207, state, Files::default(), plain_main);
+    let (control, _) = rig(state, Files::default(), plain_main);
     control.released(
         "tab-gone",
         Some(&ReleasedSession {
@@ -1030,12 +1039,7 @@ async fn a_closed_tab_s_id_keeps_naming_its_session_and_a_delete_says_so() {
 async fn a_device_is_found_by_id_name_or_a_unique_part_and_waited_for_while_it_connects() {
     let mut state = state_with(vec![], &[]);
     state["devices"] = json!([{ "id": "d1", "name": "Mac mini", "state": "connecting" }, { "id": "d2", "name": "Macbook", "state": "online" }]);
-    let (control, _) = rig(
-        7_208,
-        state.clone(),
-        Files { ..Files::default() },
-        plain_main,
-    );
+    let (control, _) = rig(state.clone(), Files { ..Files::default() }, plain_main);
     assert!(control.device("local").unwrap().is_none());
     assert_eq!(control.device("d2").unwrap().unwrap().name, "Macbook");
     assert_eq!(control.device("MAC MINI").unwrap().unwrap().id, "d1");
@@ -1059,7 +1063,7 @@ async fn a_device_is_found_by_id_name_or_a_unique_part_and_waited_for_while_it_c
         link_poll_ms: 10,
         ..Tuning::default()
     };
-    let (port, lines) = port_for(7_209, state_json(&[]));
+    let (port, lines) = port_for(state_json(&[]));
     let _asked = play_main(port.clone(), lines, plain_main);
     let impatient = AgentControl::new(
         port,
@@ -1133,7 +1137,7 @@ async fn momo_a2ui_validates_enforces_policies_and_completes_display_and_interac
         &[("main-tab", "win-1"), ("worker-tab", "win-1")],
     );
 
-    let (control, _asked) = rig(7_250, state, Files::default(), |method, args| {
+    let (control, _asked) = rig(state, Files::default(), |method, args| {
         if method == "command" {
             let cmd_type = args["command"]["type"].as_str().unwrap_or("");
             if cmd_type == "get_messages" {
@@ -1241,7 +1245,7 @@ async fn momo_a2ui_is_offered_and_runs_with_the_control_tools_off() {
     main_tab["backend"] = json!({ "kind": "provider_cli", "provider": "antigravity" });
     let mut off = state_with(vec![main_tab], &[("main-tab", "win-1")]);
     off["enabled"] = json!(false);
-    let (control, _asked) = rig(7_251, off, Files::default(), |method, args| {
+    let (control, _asked) = rig(off, Files::default(), |method, args| {
         if method == "command" && args["command"]["type"] == "get_messages" {
             return Ok(json!({ "type": "response", "success": true, "data": { "messages": [] } }));
         }

@@ -8,14 +8,11 @@
  * untouched empty tab is replaced instead of left behind).
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync, writeFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, type Mock, onTestFinished, vi } from "vitest";
-import { SIDEBAR_PROJECTS_SYNC_DELAY_MS, SidebarProjects } from "../../../../main/sidebar-projects";
 import { type AgentReviewItem, wrapAgentMessage } from "../../../../shared/agent-control";
 import type { Bot } from "../../../../shared/bots";
 import { codedError } from "../../../../shared/ipc-error-codes";
@@ -5113,6 +5110,14 @@ describe("Sidebar device sections", () => {
 		return omp;
 	}
 
+	// Main's sidebar-projects.test.ts verifies how the core builds these lists. Deliver them over the page's API.
+	async function pushHostProjects(omp: MockOmp, state: SidebarProjectsState): Promise<void> {
+		const device = "dev-studio";
+		omp.sidebarProjects.lists[device] = state;
+		const listen = omp.sidebarProjects.onState.mock.calls[0]![0];
+		await act(async () => listen({ device, state }));
+	}
+
 	it("looks exactly as before while no host is paired", async () => {
 		const omp = installWithRemote();
 		seedStores();
@@ -6165,8 +6170,7 @@ describe("Sidebar device sections", () => {
 		await fire(row(), "onContextMenu");
 		expect(menuItemLabels()).not.toContain("Pin to top");
 		const pushed = { ...stale, layout: { ...emptyLayout, archivedSessions: [path] } };
-		const listen = omp.sidebarProjects.onState.mock.calls[0]![0];
-		await act(async () => listen({ device: key, state: pushed }));
+		await pushHostProjects(omp, pushed);
 		await act(async () => waiting.resolve(stale));
 		expect(container.querySelector(`[data-sidebar-archived="${key}"]`)?.textContent).toContain("Archived (1)");
 		expect(row()).toBeNull();
@@ -6343,34 +6347,20 @@ describe("Sidebar device sections", () => {
 			}),
 		});
 		onTestFinished(resetSessionTargetsForTest);
-		const host = new SidebarProjects({
-			read: () => ({ projects: [{ path: project, addedAt: 1 }] }),
-			write: () => {},
-			sessions: async () => [],
-			defaultWorkspace: () => "/Users/kim/momo/chats",
-			projectOf: async () => project,
-			worktreeKindOf: async () => "agent",
-			autopilotRunOf: async () => null,
-			exists: async () => true,
-			onState: state => omp.sidebarProjects.onState.mock.calls[0]?.[0]({ device: "dev-studio", state }),
-		});
-		onTestFinished(() => host.dispose());
 		omp.sessions.list.mockImplementation(async (_scope, device) => (device === "dev-studio" ? rows : LIST));
-		omp.sidebarProjects.lists["dev-studio"] = await host.command({ action: "get" });
+		const initial = { projects: [{ path: project, addedAt: 1 }], removed: [], worktrees: {} };
+		omp.sidebarProjects.lists["dev-studio"] = initial;
 		seedStores();
 		pairHost("online");
 		await mount(<Sidebar />);
 
 		// The project list was read first. Publishing the catalog brings its folder facts to this open view.
-		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-		try {
-			await act(async () => {
-				host.observeOwnerSessions(rows);
-				await vi.advanceTimersByTimeAsync(SIDEBAR_PROJECTS_SYNC_DELAY_MS);
-			});
-		} finally {
-			vi.useRealTimers();
-		}
+		expect(container.querySelector('[data-sidebar-device="dev-studio"]')?.textContent).not.toContain("Saved work");
+		await pushHostProjects(omp, {
+			...initial,
+			worktrees: { [history.cwd]: project, [live.cwd]: project },
+			worktreeKinds: { [history.cwd]: "agent", [live.cwd]: "agent" },
+		});
 		const groups = container.querySelectorAll('[data-sidebar-device="dev-studio"] [data-device-group]');
 		expect([...groups].map(group => group.getAttribute("data-device-group"))).toEqual([project]);
 		expect(groups[0]?.textContent).toContain("Live work");
@@ -6494,7 +6484,7 @@ describe("Sidebar device sections", () => {
 	// `gui-f-07-e-contracts-…` and `gui-f-05-work-time-…` groups the Mac's own sidebar did not. Their worktrees had
 	// been removed: the Mac's list kept a folder removed while it ran as still there, and after a relaunch named it
 	// gone with no project, so a session of it a tab still held became a project of its own on the device. The host's
-	// real list feeds the device here, as `host.projects.command` does over the link.
+	// list can name the missing folders on the first read or push them to an already open device.
 	it.each([
 		["went while it ran", true],
 		["were gone before its first pass (a relaunch)", false],
@@ -6503,13 +6493,7 @@ describe("Sidebar device sections", () => {
 		async (_history, seenAlive) => {
 			const omp = installWithRemote();
 			const APP = "/Users/kim/code/app";
-			// The host's `~/momo/workspaces/app`, marked as the app's (`.momo-repo`): a removed worktree's project is read there.
-			const home = mkdtempSync(join(tmpdir(), "sidebar-host-home-"));
-			onTestFinished(() => rmSync(home, { recursive: true, force: true }));
-			const workspace = join(home, "momo", "workspaces", "app");
-			mkdirSync(workspace, { recursive: true });
-			writeFileSync(join(workspace, ".momo-repo"), `${APP}\n`);
-			const wt = (name: string) => join(workspace, name);
+			const wt = (name: string) => `/Users/kim/momo/workspaces/app/${name}`;
 			const row = (name: string, title: string, extra: Partial<SessionInfo> = {}) =>
 				session(`/Users/kim/.omp/agent/sessions/${name}/one.jsonl`, wt(name), {
 					title,
@@ -6518,32 +6502,23 @@ describe("Sidebar device sections", () => {
 				});
 			// A tab here the person uses holds f-04, a window there holds f-05 (`heldOnHost`); f-07's tab here was restored
 			// by this computer's relaunch and never shown (asleep: the host never saw it), nothing holds f-06.
-			const hostSessions = [
-				...REMOTE,
+			const worktreeSessions = [
 				row("f-07-e-contracts", "전자계약 테스트 수정"),
 				row("f-05-work-time", "F-05 출퇴근 기록", { heldOnHost: true }),
 				row("f-06-payslips", "급여명세서 잠김 수정"),
 				row("f-04-feedback", "피드백 화면"),
 			];
 			omp.sessions.list.mockImplementation(async (_scope, device) =>
-				device === "dev-studio" ? hostSessions : LIST,
+				device === "dev-studio" ? [...REMOTE, ...worktreeSessions] : LIST,
 			);
-			const removed = new Set<string>();
-			const host = new SidebarProjects({
-				read: () => ({ projects: [{ path: APP, addedAt: 1 }], removed: [] }),
-				write: () => {},
-				sessions: async () => hostSessions,
-				defaultWorkspace: () => "/Users/kim/.omp/work",
-				projectOf: async cwd => (removed.has(cwd) ? null : cwd.startsWith(workspace) ? APP : cwd),
-				exists: async path => !removed.has(path),
-				onState: () => {},
-			});
-			if (seenAlive) await host.sync();
-			for (const name of ["f-07-e-contracts", "f-05-work-time", "f-06-payslips", "f-04-feedback"])
-				removed.add(wt(name));
-			// A relaunched host's first pass meets the folders gone; one that ran on has only the device's read since.
-			if (!seenAlive) await host.sync();
-			omp.sidebarProjects.lists["dev-studio"] = await host.command({ action: "get" });
+			const gone = worktreeSessions.map(row => row.cwd);
+			const before: SidebarProjectsState = {
+				projects: [{ path: APP, addedAt: 1 }],
+				removed: [],
+				worktrees: Object.fromEntries(gone.map(cwd => [cwd, APP])),
+			};
+			const after = { ...before, gone };
+			omp.sidebarProjects.lists["dev-studio"] = seenAlive ? before : after;
 			seedStores();
 			useTabsStore.setState(state => ({
 				tabs: [
@@ -6572,6 +6547,10 @@ describe("Sidebar device sections", () => {
 			await mount(<Sidebar />);
 
 			const section = container.querySelector('[data-sidebar-device="dev-studio"]');
+			if (seenAlive) {
+				expect(section?.textContent).toContain("급여명세서 잠김 수정");
+				await pushHostProjects(omp, after);
+			}
 			// No removed worktree is a project there.
 			expect(
 				[...(section?.querySelectorAll("[data-device-group]") ?? [])].map(group =>
