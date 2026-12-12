@@ -31,7 +31,7 @@ const SURFACES = [
 	"--sc-surface-elevated",
 	"--sc-surface-popover",
 	"--sc-surface-sidebar",
-	"--sc-surface-sidebar",
+	"--sc-surface-modal",
 ] as const;
 
 const names = Object.keys(THEMES) as ThemeName[];

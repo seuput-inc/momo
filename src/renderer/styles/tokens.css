@@ -87,8 +87,8 @@
 	--sc-radius-xs: 4px; /* kbd, inline code, checkbox */
 	--sc-radius-sm: 6px; /* small controls (28px), menu items */
 	--sc-radius-md: 8px; /* controls (32px), fields, list rows */
-	--sc-radius-lg: 10px; /* cards, popovers, menus, toasts */
-	--sc-radius-xl: 14px; /* dialogs, sheets, composer */
+	--sc-radius-lg: 12px; /* cards, popovers, menus, toasts */
+	--sc-radius-xl: 16px; /* dialogs, sheets, composer */
 	--sc-radius-full: 9999px; /* pills, switches, avatars */
 
 	/* ── Controls & icons ─────────────────────────────────────────────── */
@@ -183,6 +183,12 @@
 	--sc-z-toast: 70;
 	--sc-z-tooltip: 80;
 
+	/* Defaults for palettes without a separate modal surface or state colors. */
+	--sc-surface-modal: var(--sc-surface-popover);
+	--sc-queued: var(--sc-info);
+	--sc-blocked: var(--sc-warning);
+	--sc-highlight: inset 0 0 0 transparent;
+
 	/* ── Focus ────────────────────────────────────────────────────────── */
 	--sc-focus-ring: var(--sc-accent);
 	--sc-focus-width: 2px;
@@ -202,6 +208,10 @@
 	--sc-danger-soft: color-mix(in srgb, var(--sc-danger) 12%, transparent);
 	--sc-info-soft: color-mix(in srgb, var(--sc-info) 12%, transparent);
 	--sc-attention-soft: color-mix(in srgb, var(--sc-attention) 12%, transparent);
+	--sc-working-soft: color-mix(in srgb, var(--sc-working) 12%, transparent);
+	--sc-queued-soft: color-mix(in srgb, var(--sc-queued) 12%, transparent);
+	--sc-blocked-soft: color-mix(in srgb, var(--sc-blocked) 12%, transparent);
+	--sc-unread-soft: color-mix(in srgb, var(--sc-unread) 12%, transparent);
 	/* A status color as text on its own soft wash (badges, chips): a third toward the text color, so small type on the
 	   wash holds 4.5:1 over every surface, the sidebar's selected row included (lib/theme-contrast.ts STATUS_ON_SOFT_MIX). */
 	--sc-accent-on-soft: color-mix(in srgb, var(--sc-accent) 65%, var(--sc-text));
@@ -210,6 +220,10 @@
 	--sc-danger-on-soft: color-mix(in srgb, var(--sc-danger) 65%, var(--sc-text));
 	--sc-info-on-soft: color-mix(in srgb, var(--sc-info) 65%, var(--sc-text));
 	--sc-attention-on-soft: color-mix(in srgb, var(--sc-attention) 65%, var(--sc-text));
+	--sc-working-on-soft: color-mix(in srgb, var(--sc-working) 65%, var(--sc-text));
+	--sc-queued-on-soft: color-mix(in srgb, var(--sc-queued) 65%, var(--sc-text));
+	--sc-blocked-on-soft: color-mix(in srgb, var(--sc-blocked) 65%, var(--sc-text));
+	--sc-unread-on-soft: color-mix(in srgb, var(--sc-unread) 65%, var(--sc-text));
 	/* An answer's reading text: Orca's chat body, 88 % of the text over the page (lib/theme-contrast.ts CHAT_TEXT_MIX). */
 	--sc-chat-text: color-mix(in srgb, var(--sc-text) 88%, var(--sc-surface-canvas));
 	/* How opaque a floating surface's glass is (global.css `.omp-floating`): the Momo themes' `floating`, written
@@ -287,7 +301,7 @@
    Code, inline code and composer surfaces also step slightly stronger on near-black dark canvases. */
 :root[data-theme="dark"] {
 	--sc-shadow-notice:
-		0 18px 48px -8px rgb(0 0 0 / 0.7), 0 4px 12px rgb(0 0 0 / 0.35), inset 0 1px 0 rgb(255 255 255 / 0.08);
+		0 18px 48px -8px rgb(0 0 0 / 0.7), 0 4px 12px rgb(0 0 0 / 0.35), var(--sc-highlight);
 
 	--sc-inline-code-bg: color-mix(in srgb, var(--sc-text) 6%, var(--sc-surface-canvas));
 

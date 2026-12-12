@@ -1,5 +1,4 @@
-/* momo Light — default light palette, built from `momoLight` (lib/theme-palettes.ts: Orca's near-monochrome
-   neutrals). applyThemeByName() writes the built map inline when the theme is picked by name; this file paints the
+/* momo Light — default light palette, built from `momoLight` (lib/theme-palettes.ts). applyThemeByName() writes the built map inline when the theme is picked by name; this file paints the
    same values before any script runs (styles/tokens.test.ts keeps the two equal).
    Scales and shared transcript defaults live in tokens.css. */
 
@@ -8,58 +7,62 @@
 
 	/* ── momo palette (--sc-*) ─────────────────────────────────────── */
 	/* Surfaces */
-	--sc-surface-canvas: #ffffff;
-	--sc-surface-rail: #ececec;
-	--sc-surface-sidebar: #f4f4f4;
-	--sc-surface-elevated: #ffffff;
-	--sc-surface-popover: #ffffff;
+	--sc-surface-canvas: #edf0f5;
+	--sc-surface-rail: #f0f3f8;
+	--sc-surface-sidebar: #f4f6fa;
+	--sc-surface-elevated: #f8f9fc;
+	--sc-surface-popover: #fcfcfe;
+	--sc-surface-modal: #ffffff;
 	--sc-surface-input: #ffffff;
 	--sc-overlay: rgba(0, 0, 0, 0.4);
 	/* Text */
-	--sc-text: #0a0a0a;
-	--sc-text-secondary: #404040;
-	--sc-text-muted: #5c5c5c;
-	--sc-text-subtle: #666666;
+	--sc-text: #191c24;
+	--sc-text-secondary: #343a49;
+	--sc-text-muted: #505767;
+	--sc-text-subtle: #5d6474;
 	/* Lines */
-	--sc-line: rgba(0, 0, 0, 0.08);
-	--sc-line-strong: rgba(0, 0, 0, 0.13);
+	--sc-line: rgba(0, 0, 0, 0.09);
+	--sc-line-strong: rgba(0, 0, 0, 0.16);
 	--sc-hover: rgba(0, 0, 0, 0.04);
-	--sc-selected: rgba(0, 0, 0, 0.06);
+	--sc-selected: rgba(165, 55, 41, 0.09);
 	--sc-pressed: rgba(0, 0, 0, 0.09);
-	--sc-line-control: #858585;
-	/* Accent: near the text color, so a primary button, a switch and a selection read black on white */
-	--sc-accent: #171717;
-	--sc-accent-hover: #333333;
-	--sc-accent-fg: #fafafa;
+	--sc-line-control: #71798b;
+	/* Accent: coral with white ink */
+	--sc-accent: #a53729;
+	--sc-accent-hover: #932d17;
+	--sc-accent-fg: #ffffff;
 	/* Status */
-	--sc-success: #147638;
-	--sc-warning: #935f00;
-	--sc-danger: #c8102e;
+	--sc-success: #116743;
+	--sc-warning: #984606;
+	--sc-danger: #b5273f;
 	--sc-danger-fg: #ffffff;
-	--sc-info: #0a5cc2;
+	--sc-info: #235bad;
 	/* A session waiting on the person, an unseen finish and work under way: hues of their own, never the accent */
-	--sc-attention: #b83c0b;
-	--sc-unread: #2563eb;
-	--sc-working: #a16207;
-	/* Elevation: Orca's three levels (a hairline lift, a floating menu, a dialog with a top highlight) */
-	--sc-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
-	--sc-shadow-md: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.08);
-	--sc-shadow-lg: 0 20px 60px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+	--sc-attention: #9c460a;
+	--sc-unread: #255eb8;
+	--sc-queued: #235bad;
+	--sc-blocked: #7041b2;
+	--sc-working: #845600;
+	/* Elevation: card, popover and modal */
+	--sc-highlight: inset 0 1px 0 rgb(255 255 255 / 75%);
+	--sc-shadow-sm: 0 1px 2px rgba(26, 33, 48, 0.06), var(--sc-highlight);
+	--sc-shadow-md: 0 16px 40px rgba(26, 33, 48, 0.1), 0 3px 10px rgba(26, 33, 48, 0.06), var(--sc-highlight);
+	--sc-shadow-lg: 0 20px 60px rgba(26, 33, 48, 0.16), var(--sc-highlight);
 
 	/* ── Domain tokens with a light-specific value; the rest live in tokens.css ── */
-	--sc-selection: rgba(10, 10, 10, 0.16);
+	--sc-selection: rgba(165, 55, 41, 0.24);
 	--sc-user-msg-bg: var(--sc-surface-elevated);
-	--sc-tool-error-bg: rgba(200, 16, 46, 0.06);
-	--sc-md-code: #0a0a0a;
-	--sc-md-quote-border: #bfbfbf;
+	--sc-tool-error-bg: rgba(181, 39, 63, 0.06);
+	--sc-md-code: #191c24;
+	--sc-md-quote-border: #b2b6c0;
 	--sc-md-link: #0a56b4;
 	--sc-link: #0a56b4;
-	--sc-diff-added-bg: rgba(20, 118, 56, 0.1);
-	--sc-diff-removed-bg: rgba(200, 16, 46, 0.1);
+	--sc-diff-added-bg: rgba(17, 103, 67, 0.1);
+	--sc-diff-removed-bg: rgba(181, 39, 63, 0.1);
 	--sc-syntax-keyword: #4646c0;
 	--sc-syntax-function: #0f6b75;
 	--sc-syntax-string: #865100;
 	--sc-syntax-number: #a3365c;
 	--sc-syntax-type: #2b6b3a;
-	--sc-scrollbar-thumb: #b6b6b6;
+	--sc-scrollbar-thumb: #a3a9b5;
 }

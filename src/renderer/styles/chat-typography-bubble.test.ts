@@ -60,16 +60,17 @@ describe("inline code chip line-height rhythm", () => {
 describe("mobile user message bubble proportions", () => {
 	it("pairs the 12 px phone card radius with 6 px / 12 px padding and beats tight-density specificity", () => {
 		const phoneVars = block(mobile, 'html[data-shell="phone"]');
-		const phoneRadiusLg = tokenPx(phoneVars, "--sc-radius-lg");
-		const phoneRadiusXl = tokenPx(phoneVars, "--sc-radius-xl");
-		const desktopRadiusXl = tokenPx(tokens, "--sc-radius-xl");
+		expect(phoneVars).not.toMatch(/--sc-radius-(?:lg|xl):/);
+		const phoneRadiusLg = tokenPx(tokens, "--sc-radius-lg");
+		const phoneRadiusXl = tokenPx(tokens, "--sc-radius-xl");
+
 		const padY = tokenPx(tokens, "--sc-space-1-5");
 		const padX = tokenPx(tokens, "--sc-space-3");
 
 		expect(phoneRadiusLg).toBe(12);
-		expect(phoneRadiusLg).toBeLessThan(desktopRadiusXl);
+		expect(phoneRadiusXl).toBe(16);
 		expect(phoneRadiusLg).toBeLessThan(phoneRadiusXl);
-		// Horizontal padding matches the corner radius 1:1 (same proportion as desktop's 14 px / 14 px).
+		// Horizontal padding matches the corner radius 1:1.
 		expect(padX).toBe(phoneRadiusLg);
 		// A 1-line bubble (13 px * 1.55 = 20.15 px text + 2 * 6 px pad + 2 px border = 34.15 px) stays > 2 * radius
 		// so short prompts read as crisp rounded rectangles rather than pills.
