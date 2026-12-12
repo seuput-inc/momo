@@ -2,13 +2,13 @@
  * What moves a bot's face, loaded on demand by `BotFace` (adapted from momobot's `app/src/lib/agents/avatar-motion.ts`,
  * `useAvatarPresence` and its shared pointer and visibility watchers, MIT; LICENSES/MIT-momobot.txt). Every glance has
  * a cause: its bot's state (looking up to its own side while thinking), a pointer passing close (followed a little,
- * only while it is free or waiting on the person; a pause there turns the head), a press (a squash and a bounce). A
- * run that ends well gets a short cheer.
+ * only while it is free or waiting on the person; a pause there turns the head), a press (a small squash). A run
+ * that ends well gets a short smile of the eyes.
  *
  * Nothing runs on a clock while the face rests: a resting face has no timer and asks for no animation frame. A busy
  * face blinks at its own seeded rhythm; that is the only scheduled thing, and it stops with the run. A face off
- * screen, in a hidden window or under reduced motion lets go of its timers, its pointer watch and its frames; reduced
- * motion also shows the rest pose.
+ * screen, in a hidden window or under reduced motion lets go of its timers, its pointer watch and its frames, and
+ * shows its state's eyes in one cut.
  */
 import { type FacePresence, hashSeed, seededStream } from "./bot-face";
 import { type AvatarLook, createAvatarRig } from "./bot-face-rig";
@@ -175,7 +175,8 @@ export function attachBotFace(node: HTMLElement, seed: string, presence: FacePre
 		const followsPointer = pointer !== null && FOLLOWS_POINTER[shown];
 		node.toggleAttribute("data-face-tracking", followsPointer);
 		if (reduced?.matches) {
-			rig.update("idle", FORWARD, true);
+			// No motion, but the state still reads: its eyes land in one cut, looking straight ahead.
+			rig.update(shown, FORWARD, true);
 			return;
 		}
 		const look =

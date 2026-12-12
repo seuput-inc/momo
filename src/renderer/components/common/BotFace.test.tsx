@@ -78,15 +78,26 @@ describe("a bot's face", () => {
 		expect(page.querySelector('[data-bot-mark="needsYou"]')).not.toBeNull();
 	});
 
-	it("holds the rest pose under reduced motion, whatever its bot is doing", async () => {
+	it("is two eyes on matte clay: no mouth, cheeks, glossy highlight or sparkle", async () => {
+		const page = await mount(<BotFace seed="bot-1" presence="happy" />);
+		const face = page.querySelector("[data-bot-face]") as HTMLElement;
+		expect(face.querySelectorAll("[data-face-part]")).toHaveLength(5);
+		expect(face.querySelectorAll("path")).toHaveLength(4);
+		const css = readFileSync(new URL("../../styles/bot-face.css", import.meta.url), "utf8");
+		expect(`${face.innerHTML}${css}`).not.toMatch(/mouth|cheek|spark|flash|pink/);
+	});
+
+	it("shows its state's eyes in one cut under reduced motion, without a frame", async () => {
 		reducedMotion(true);
 		const page = await mount(<BotFace seed="bot-1" />);
 		const node = page.querySelector("[data-bot-face]") as HTMLElement;
 		const motion = attachBotFace(node, "bot-1", "troubled");
+		const still = (presence: "troubled" | "thinking") =>
+			faceDrawing(faceTraits("bot-1"), presencePose(presence, { x: 0, y: 0 }));
+		expect(part(node, "left")?.getAttribute("d")).toBe(still("troubled").left.path);
 		motion.update("thinking");
-		const rest = faceDrawing(faceTraits("bot-1"), REST_FACE_POSE);
-		expect(part(node, "body")?.getAttribute("d")).toBe(rest.body);
-		expect(part(node, "left")?.getAttribute("d")).toBe(rest.left.path);
+		expect(part(node, "body")?.getAttribute("d")).toBe(still("thinking").body);
+		expect(part(node, "left")?.getAttribute("d")).toBe(still("thinking").left.path);
 		expect(activeFaceCount()).toBe(0);
 		expect(node.dataset.faceLive).toBeUndefined();
 		motion.dispose();
