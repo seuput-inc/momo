@@ -3,6 +3,7 @@
 //! The link's [`host_router`] (`LinkOptions.router`, `host.rs`) takes a request whose method is one of these, answers
 //! it on the same link and leaves every other frame to main:
 //!
+//! - Paired machine settings and updates (`host_machine.rs`), using this host's local handlers.
 //! - `sidebar.deviceOrder.exchange`: the device's sidebar ranks merged and the merged rows answered, while the device
 //!   may use this computer (`section_order.rs`, `remote_blocked` otherwise).
 //! - `peer.name`: the device named itself; its record takes the name and the instance tells its state
@@ -13,13 +14,16 @@
 //! A name that is not a device name is refused `invalid_name`; an instance that is gone refuses the request.
 
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
+use momo_base::relock::Relock;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::super::codec::scan;
+use super::super::codec::{CodecError, MAX_FRAME_BYTES, scan};
 use super::super::link::{Command, Router};
+use super::host_machine;
 use super::schedules::Method as ScheduleMethod;
 use super::section_order::EXCHANGE;
 use super::{Devices, instance};
@@ -30,11 +34,12 @@ pub(super) const PEER_NAME: &str = "peer.name";
 pub(super) const HOST_RENAME: &str = "host.rename";
 
 /// A request the core answers on a host link.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy)]
 enum Route {
     Exchange,
     PeerName,
     HostRename,
+    Machine(&'static host_machine::Binding),
 }
 
 impl Route {
@@ -43,12 +48,13 @@ impl Route {
             EXCHANGE => Some(Self::Exchange),
             PEER_NAME => Some(Self::PeerName),
             HOST_RENAME => Some(Self::HostRename),
-            _ => None,
+            _ => host_machine::lookup(method).map(Self::Machine),
         }
     }
 
     async fn serve(self, devices: &Devices, link: u64, params: &Value) -> Result<Value, Fault> {
         match self {
+            Self::Machine(service) => host_machine::serve(devices, link, service, params).await,
             Self::Exchange => devices.serve_exchange(link, params).await,
             Self::PeerName => devices.serve_peer_name(link, params).map(|()| Value::Null),
             Self::HostRename => devices
@@ -62,19 +68,12 @@ impl Route {
     fn unavailable(self) -> Fault {
         match self {
             Self::Exchange => super::section_order::refused(),
-            Self::PeerName | Self::HostRename => Fault::new(
+            Self::PeerName | Self::HostRename | Self::Machine(_) => Fault::new(
                 "remote_unavailable",
                 "Remote devices service is not connected",
             ),
         }
     }
-}
-
-#[derive(Deserialize)]
-struct Request {
-    id: u64,
-    #[serde(default)]
-    params: Value,
 }
 
 #[derive(Deserialize)]
@@ -111,9 +110,51 @@ fn check_schedule(frame: &mut Vec<u8>, method: ScheduleMethod) {
     frame.splice(start..start + raw.len(), checked);
 }
 
-/// What host link `link` of instance `devices` reads before main: the requests above, answered on the link.
+/// WireRequest and WireCancel use nonnegative JS safe integers. Older peers send no epoch.
+fn request_id(frame: scan::Value<'_>) -> Option<u64> {
+    let id = frame.get("id")?.number()?;
+    (id.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&id)).then_some(id as u64)
+}
+
+fn request(frame: &[u8]) -> Option<(u64, Value)> {
+    let root = scan::Value::root(frame)?;
+    let id = request_id(root)?;
+    if let Some(epoch) = root.get("epoch") {
+        let epoch: String = serde_json::from_slice(epoch.raw()).ok()?;
+        if !super::notices::is_uuid(&epoch) {
+            return None;
+        }
+    }
+    let params = serde_json::from_slice(root.get("params")?.raw()).ok()?;
+    Some((id, params))
+}
+
+fn reply(id: u64, answer: Result<Value, Fault>) -> Vec<u8> {
+    let error = |code: &str, message: &str| json!({"t": "res", "id": id, "ok": false, "error": {"code": code, "message": message}});
+    let frame = match answer {
+        Ok(result) => json!({"t": "res", "id": id, "ok": true, "result": result}),
+        Err(fault) => error(&fault.code, &fault.message),
+    };
+    let bytes = serde_json::to_vec(&frame).expect("JSON response");
+    if bytes.len() <= MAX_FRAME_BYTES {
+        return bytes;
+    }
+    let message = CodecError::FrameTooLarge(bytes.len()).to_string();
+    serde_json::to_vec(&error("too_large", &message)).expect("JSON error")
+}
+
+/// What host link `link` of instance `devices` reads before main. As in RemoteHost, a cancel
+/// withdraws the reply but never interrupts a write. Pending IDs belong only to this link.
 pub fn host_router(devices: u64, link: u64) -> Router {
+    let pending = Arc::new(Mutex::new(HashMap::new()));
     Arc::new(move |kind, json| {
+        if kind == "cancel"
+            && let Some(id) = scan::Value::root(json).and_then(request_id)
+            && let Some(cancelled) = pending.relock().get_mut(&id)
+        {
+            *cancelled = true;
+            return true;
+        }
         let Some(method) = method_of(kind, json) else {
             return false;
         };
@@ -124,26 +165,28 @@ pub fn host_router(devices: u64, link: u64) -> Router {
         let Some(route) = Route::of(&method) else {
             return false;
         };
-        let Ok(request) = serde_json::from_slice::<Request>(json) else {
+        let Some((id, params)) = request(json) else {
             return false;
         };
+        let pending = Arc::clone(&pending);
+        {
+            let mut entries = pending.relock();
+            if entries.contains_key(&id) {
+                return true;
+            }
+            entries.insert(id, false);
+        }
         tokio::spawn(async move {
             let answer = match instance(devices) {
-                Some(devices) => route.serve(&devices, link, &request.params).await,
+                Some(devices) => route.serve(&devices, link, &params).await,
                 None => Err(route.unavailable()),
             };
-            let reply = match answer {
-                Ok(result) => json!({"t": "res", "id": request.id, "ok": true, "result": result}),
-                Err(fault) => json!({
-                    "t": "res",
-                    "id": request.id,
-                    "ok": false,
-                    "error": {"code": fault.code, "message": fault.message},
-                }),
-            };
+            if pending.relock().remove(&id) != Some(false) {
+                return;
+            }
             let held = super::super::state().links.get(&link).cloned();
-            if let (Some(held), Ok(bytes)) = (held, serde_json::to_vec(&reply)) {
-                held.command(Command::Send(bytes));
+            if let Some(held) = held {
+                held.command(Command::Send(reply(id, answer)));
             }
         });
         true
@@ -155,6 +198,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_large_report_returns_an_error_on_the_link_instead_of_closing_it() {
+        let frame = reply(4, Ok(Value::String("x".repeat(MAX_FRAME_BYTES))));
+        let response: Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(response["id"], 4);
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "too_large");
+    }
+
+    #[test]
+    fn checks_request_numbers_and_epochs_before_starting_work() {
+        assert_eq!(request(br#"{"id":2.0,"params":{}}"#), Some((2, json!({}))));
+        assert_eq!(
+            request(br#"{"id":0,"epoch":"12345678-1234-4321-89ab-123456789abc","params":null}"#),
+            Some((0, Value::Null))
+        );
+        for invalid in [
+            json!(-1),
+            json!(0.5),
+            json!("1"),
+            json!(9_007_199_254_740_992_u64),
+        ] {
+            assert!(request(json!({"id":invalid,"params":{}}).to_string().as_bytes()).is_none());
+        }
+        assert!(request(br#"{"id":2,"epoch":"bad","params":{}}"#).is_none());
+        assert!(request(br#"{"id":2,"epoch":null,"params":{}}"#).is_none());
+    }
+
+    #[tokio::test]
+    async fn only_the_link_answering_a_request_takes_its_cancel() {
+        let router = host_router(0, 0);
+        let mut request = br#"{"t":"req","id":1,"method":"peer.name","params":{}}"#.to_vec();
+        let mut cancel = br#"{"t":"cancel","id":1}"#.to_vec();
+        assert!(router("req", &mut request));
+        assert!(!host_router(0, 1)("cancel", &mut cancel));
+        assert!(router("cancel", &mut cancel));
+        assert!(!router("cancel", &mut br#"{"t":"cancel","id":2}"#.to_vec()));
+    }
+
+    #[test]
     fn a_host_link_takes_only_the_requests_the_core_answers() {
         let frame = |kind: &str, method: &str| {
             json!({"t": kind, "id": 1, "method": method, "event": method}).to_string()
@@ -164,12 +246,12 @@ mod tests {
                 .as_deref()
                 .and_then(Route::of)
         };
-        assert_eq!(route("req", EXCHANGE), Some(Route::Exchange));
-        assert_eq!(route("req", PEER_NAME), Some(Route::PeerName));
-        assert_eq!(route("req", HOST_RENAME), Some(Route::HostRename));
-        assert_eq!(route("req", "tab.open"), None);
-        assert_eq!(route("evt", EXCHANGE), None);
-        assert_eq!(route("evt", PEER_NAME), None);
+        assert!(matches!(route("req", EXCHANGE), Some(Route::Exchange)));
+        assert!(matches!(route("req", PEER_NAME), Some(Route::PeerName)));
+        assert!(matches!(route("req", HOST_RENAME), Some(Route::HostRename)));
+        assert!(route("req", "tab.open").is_none());
+        assert!(route("evt", EXCHANGE).is_none());
+        assert!(route("evt", PEER_NAME).is_none());
 
         let router = host_router(0, 0);
         assert!(!router("req", &mut frame("req", "tab.open").into_bytes()));

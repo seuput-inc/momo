@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::app_update::page_call;
 use crate::prefs;
-use crate::remote::devices::machine;
+use crate::remote::devices::{host_machine, machine};
 use crate::tools::ipc as tools;
 use serde_json::{Value, json};
 
@@ -22,9 +22,108 @@ static BRIDGE_HEALTH_PORT: IpcPort = IpcPort::new(
 );
 
 pub(crate) fn register(registry: &mut Registry) {
+    use crate::agent::cli_manager::ipc as cli;
+    use crate::models::ipc as models;
+    use crate::stats::ipc as stats;
+    use host_machine::Input::*;
+
+    // Only these methods run on the authenticated host link. The projection supplies no
+    // destination argument, so the page handler always takes its local branch.
+    host_machine::install(&[
+        ("host.desktop.get", Read, ipc_host_desktop_get),
+        (
+            "host.desktop.update",
+            Field("action"),
+            ipc_host_desktop_update,
+        ),
+        ("host.ompUpdate.get", Read, ipc_host_omp_update_get),
+        ("host.ompUpdate.now", Read, ipc_host_omp_update_now),
+        ("host.bridgeHealth.get", Read, ipc_bridge_health_get),
+        ("host.resources.get", Resources, crate::ipc::resources::read),
+        (
+            "launchProfile.get",
+            Launch,
+            prefs::ipc::ipc_get_launch_profile,
+        ),
+        (
+            "launchProfile.update",
+            LaunchUpdate,
+            prefs::ipc::ipc_update_launch_profile,
+        ),
+        (
+            "macPermissions.status",
+            Read,
+            crate::ipc::mac_permissions::status,
+        ),
+        (
+            "macPermissions.request",
+            Permission,
+            crate::ipc::mac_permissions::request,
+        ),
+        ("host.cliTools.get", Read, cli::ipc_get_state),
+        ("host.cliTools.run", Cli, run_cli),
+        (
+            "host.cliTools.setAutoUpdate",
+            ToolsAutoUpdate,
+            tools_auto_update,
+        ),
+        (
+            "host.accountRotation.get",
+            Read,
+            models::ipc_account_rotation_get,
+        ),
+        (
+            "host.accountRotation.set",
+            Field("mode"),
+            models::ipc_account_rotation_set,
+        ),
+        ("host.creditSpend.get", Read, models::ipc_credit_spend_get),
+        (
+            "host.creditSpend.set",
+            Field("enabled"),
+            models::ipc_credit_spend_set,
+        ),
+        ("host.localEngines.get", Read, models::ipc_local_engines_get),
+        (
+            "host.localEngines.set",
+            Field("enabled"),
+            models::ipc_local_engines_set,
+        ),
+        ("host.models.list", Read, models::ipc_providers_list),
+        ("host.models.upsert", Provider, models::ipc_provider_upsert),
+        ("host.models.delete", Delete, models::ipc_provider_delete),
+        ("host.models.override", Override, models::ipc_override_set),
+        (
+            "host.modelSetup.pick.get",
+            Read,
+            stats::ipc_model_setup_pick_get,
+        ),
+        (
+            "host.modelSetup.pick.set",
+            Field("pick"),
+            stats::ipc_model_setup_pick_set,
+        ),
+        ("host.stats.fetch", Stats, stats::ipc_stats_fetch),
+    ]);
     registry.add("omp.bridgeHealthPort", |call| {
         BRIDGE_HEALTH_PORT.open_call(call)
     });
+}
+
+fn run_cli(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    use crate::agent::cli_manager::ipc as cli;
+    let mut args = args.into_iter();
+    match args.next().as_ref().and_then(Value::as_str) {
+        Some("check") => cli::ipc_check(ctx, args.collect()),
+        Some("install") => cli::ipc_install(ctx, args.collect()),
+        Some("update") => cli::ipc_update(ctx, args.collect()),
+        _ => Box::pin(async { Err(Fault::new("invalid_params", "Unknown CLI action")) }),
+    }
+}
+
+fn tools_auto_update(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    let write = prefs::ipc::ipc_set(ctx, args, None);
+    Box::pin(async move { write.await.map(|(value, _)| value) })
 }
 
 fn peer_or(
@@ -41,7 +140,7 @@ fn peer_or(
     }
 }
 
-/// An install answers first, then restarts: the restart closes a paired device's link (main's `INSTALL_DELAY_MS`).
+/// An install answers first, then restarts: the restart closes a paired device's link.
 const INSTALL_DELAY: Duration = Duration::from_millis(500);
 
 /// This computer's `HostDesktopState`: the running version, the updater's status, and the theme and language.
@@ -103,14 +202,20 @@ async fn desktop_update(ctx: IpcContext, action: &str) -> Result<Value, Fault> {
             if !(action == "restart-now" && notice) && desktop_busy().await? {
                 return Err(Fault::new("host_busy", "Work is running on this computer").marked());
             }
-            tokio::spawn(async {
-                tokio::time::sleep(INSTALL_DELAY).await;
-                if let Ok(status) = page_call("status", Value::Null).await
-                    && status["local"] != true
-                {
-                    let _ = page_call("begin", json!({"trigger": "user click"})).await;
-                }
+            let state = desktop_state(ctx).await?;
+            crate::clock::after(INSTALL_DELAY, move || {
+                tokio::spawn(async move {
+                    // Recheck on the updater's own thread. A local build may have been staged
+                    // while the reply was leaving. Only a click on this computer may install it.
+                    if let Ok(current) = page_call("status", Value::Null).await
+                        && restartable(&current)
+                        && current["version"] == status["version"]
+                    {
+                        let _ = page_call("apply", json!({"device": true})).await;
+                    }
+                });
             });
+            return Ok(state);
         }
     }
     desktop_state(ctx).await

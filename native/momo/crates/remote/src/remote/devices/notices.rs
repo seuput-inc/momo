@@ -302,7 +302,7 @@ fn hex(text: &str, len: usize) -> bool {
 
 /// An RFC 9562 UUID as zod's `uuid()` takes one: 8-4-4-4-12 hex digits of version 1 to 8 and variant 10, or the nil or
 /// max UUID.
-fn is_uuid(id: &str) -> bool {
+pub(super) fn is_uuid(id: &str) -> bool {
     if id == "00000000-0000-0000-0000-000000000000" || id == "ffffffff-ffff-ffff-ffff-ffffffffffff"
     {
         return true;

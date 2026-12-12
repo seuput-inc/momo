@@ -29,12 +29,10 @@
  * Host-level calls: session listing/search/kind/delete/rename against this
  * machine's session index, the workspace fs reads (same confinement and caps
  * as the local handlers; the file viewer's `host.fs.readBinary` is capped to
- * fit one link frame), the folder picker listing, the default workspace and
- * launch profiles. Session index changes are pushed as `sessions.changed`.
- * The other `host.*` calls are what a device's Settings, Usage and Stats show for a
- * tab here: this machine's models.yml providers, stats server, `omp bench`, model
- * setup research and account-rotation pref (machine-services.ts), one benchmark and
- * one research run per device, aborted when it drops.
+ * fit one link frame), the folder picker listing and the default workspace.
+ * Session index changes are pushed as `sessions.changed`. The authenticated Rust link
+ * serves settings, launch profiles, resources and updates (devices/host_machine.rs).
+ * Benchmarks and model research still need this peer's quota and tab folder.
  */
 import { hash, randomUUID } from "node:crypto";
 import { isAbsolute, relative } from "node:path";
@@ -51,20 +49,16 @@ import {
 	resolveSessionPathWithinRoot,
 } from "../../../resources/gui-bridge/stock-helper/session-path";
 import { ipcBackendsEqual, pairedAccountRequest } from "../../shared/account-channels";
-import { ACCOUNT_ROTATION_MODES } from "../../shared/account-rotation";
 import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import { AGENT_CARD_PREFIX, type AgentReviewResult, reviewUnmerged } from "../../shared/agent-control";
 import { BOT_CREATE_REFUSED, type SharedBotsDelta } from "../../shared/bots";
-import { CLI_TOOL_ACTIONS, CLI_TOOL_IDS } from "../../shared/cli-tools";
 import { codedError, ipcErrorCode, isIpcErrorCode } from "../../shared/ipc-error-codes";
-import {
-	HOST_UPDATE_ACTIONS,
-	type IpcAgentBackendId,
-	type IpcCutOff,
-	type IpcScheduledRetry,
-	type RemoteOpenedTab,
-	type ResourceUsage,
-	type SessionInfo,
+import type {
+	IpcAgentBackendId,
+	IpcCutOff,
+	IpcScheduledRetry,
+	RemoteOpenedTab,
+	SessionInfo,
 } from "../../shared/ipc-types";
 import {
 	ItemChangeRequestSchema,
@@ -72,9 +66,7 @@ import {
 	ItemsV2RequestSchema,
 	parseItemsV2Reply,
 } from "../../shared/items-v2";
-import { MAC_PERMISSIONS } from "../../shared/mac-permissions";
-import { machineResources } from "../../shared/machine-resources";
-import { ModelSetupRequestSchema, ModelSetupResearchPickSchema } from "../../shared/model-setup";
+import { ModelSetupRequestSchema } from "../../shared/model-setup";
 import {
 	isDeletableSessionPath,
 	isNativeSessionId,
@@ -133,7 +125,6 @@ import type { MachineServices } from "../machine-services";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "../native-session-delete";
 import { noteOmpExit } from "../omp-exits";
 import { ompRestartDecision } from "../omp-restart";
-import type { PrefsStore } from "../prefs-store";
 import type { DesktopPresence } from "../presence";
 import { nextRpcRequestId, type PendingStartGuard, promptDidNotInvokeAgent, RpcTimeoutError } from "../rpc-client";
 import type { SessionIndex } from "../session-index";
@@ -156,7 +147,6 @@ import {
 	sessionPullRequest,
 	sessionTargets,
 } from "../session-targets";
-import type { MacPermissions } from "../shell-host/shell-calls";
 import type { SidecarSessionIdentity } from "../sidecar";
 import { type SidecarPool, STOP_SESSION_WAIT_MS } from "../sidecar-pool";
 import {
@@ -213,7 +203,6 @@ import {
 	BOTS_ROOM_EVENT,
 	BotsCommandParams,
 	BotsHomeParams,
-	CustomProviderInputSchema,
 	encodeBinaryRead,
 	GIT_METHODS,
 	HostCloseTurnSchema,
@@ -239,7 +228,6 @@ import {
 	MOBILE_WEB_LINK_METHOD,
 	MODEL_WAIT_EVENT,
 	MODELS_CHANGED_EVENT,
-	ModelOverrideInputSchema,
 	OMP_UPDATE_EVENT,
 	openTitleText,
 	PORT_TUNNEL_METHODS,
@@ -473,13 +461,8 @@ export interface HostServicesDeps {
 	renameStoredSession: (sessionPath: string, name: string) => Promise<void>;
 	/** The GUI-owned Work workspace, created on demand. */
 	defaultWorkspace: () => string | Promise<string>;
-	/** This machine's launch profiles: its spawns read them (the core's `launchProfile`/`updateLaunchProfile`). */
-	launchProfiles: Pick<PrefsStore, "launchProfile" | "updateLaunchProfile">;
-	macPermissions: Pick<MacPermissions, "status" | "request">;
-	/** This machine's models.yml, stats server and `omp bench`. */
+	/** Per-device runs, schedules and sidebar projects. */
 	machine: MachineServices;
-	/** What this computer's work holds now (`ResourceUsageService.workspaces`); null when the core cannot answer. */
-	resources?: () => Promise<ResourceUsage | null>;
 	/** This computer's bots for its devices (`host.bots.*`): null until the control tools exist. */
 	bots?: () => HostBots | null;
 	/**
@@ -886,25 +869,8 @@ const FsReadImageParams = z.object({
 const FsMutateParams = z.object({ ...FsRoot, mutation: z.unknown() });
 const FsSearchParams = z.object({ ...FsRoot, request: z.unknown() });
 const ListDirsParams = z.object({ path: z.string().optional(), query: z.string().max(255).optional() });
-const MacPermissionRequestParams = z.object({ permission: z.enum(MAC_PERMISSIONS), paneOnly: z.boolean().optional() });
-const LaunchProfileGetParams = z.object({ cwd: AbsolutePath });
-const LaunchProfileUpdateParams = z.object({ cwd: AbsolutePath, patch: z.record(z.string(), z.unknown()) });
-const ModelsUpsertParams = z.object({ input: CustomProviderInputSchema });
-const ModelsDeleteParams = z.object({ id: z.string().min(1) });
-const ModelsOverrideParams = z.object({
-	provider: z.string().min(1).max(200),
-	modelId: z.string().min(1).max(400),
-	override: ModelOverrideInputSchema.nullable(),
-});
-const StatsFetchParams = z.object({
-	path: z.string().min(1).max(512),
-	params: z.record(z.string(), z.string()).optional(),
-});
 const BenchRunParams = z.object({ ...FsRoot, options: BenchmarkOptionsSchema });
 const ModelSetupRunParams = z.object({ request: ModelSetupRequestSchema });
-const AccountRotationSetParams = z.object({ mode: z.enum(ACCOUNT_ROTATION_MODES) });
-const EnabledParams = z.object({ enabled: z.boolean() });
-const ResourcesGetParams = z.object({ detail: z.boolean().optional() });
 const TerminalParams = z.object({ rtab: Rtab, operation: z.object({ action: z.string() }).passthrough() });
 const TerminalReadParams = z.object({
 	rtab: Rtab,
@@ -916,11 +882,6 @@ const TerminalReadParams = z.object({
 		lines: z.number().int().min(1).max(MAX_TERMINAL_READ_LINES),
 	}),
 });
-const DesktopUpdateParams = z.object({ action: z.enum(HOST_UPDATE_ACTIONS) });
-/** Install and update name one CLI; a check without one checks every CLI. */
-const CliToolsRunParams = z
-	.object({ action: z.enum(CLI_TOOL_ACTIONS), cli: z.enum(CLI_TOOL_IDS).optional() })
-	.refine(p => p.action === "check" || p.cli !== undefined, { message: "Unknown CLI" });
 /** A session's worktree binding (`IpcTabWorktree`), as the device's agent names it for `host.git.*`. */
 const GitWorktree = z.object({
 	path: AbsolutePath,
@@ -1011,7 +972,7 @@ export class LocalHostServices implements HostServices {
 			}
 		},
 	});
-	/** Live connections that have talked to us; `sessions.changed` goes to each. */
+	/** Authenticated connections. Each receives `sessions.changed`. */
 	readonly #conns = new Set<HostConnection>();
 	readonly #itemsReaders = new Set<HostConnection>();
 	readonly #legacyBotReaders = new Set<HostConnection>();
@@ -1719,6 +1680,16 @@ export class LocalHostServices implements HostServices {
 		return tab.sessionFile ? (this.#deps.localTabs.sessionOwner(tab.sessionFile)?.tabId ?? null) : null;
 	}
 
+	/** A link receives pushes even when the core answers all its machine requests. */
+	connected(conn: HostConnection): void {
+		if (!this.#conns.has(conn)) {
+			this.#conns.add(conn);
+			const counts = this.#deps.localTabs.modelWaitLocal?.();
+			if (counts && Object.keys(counts).length > 0) emitSafely(conn, MODEL_WAIT_EVENT, { counts });
+		}
+		this.#connOf.set(conn.peer.deviceId, conn);
+	}
+
 	async call(
 		peer: PeerInfo,
 		method: string,
@@ -1727,13 +1698,7 @@ export class LocalHostServices implements HostServices {
 		signal?: AbortSignal,
 		requestId?: string,
 	): Promise<unknown> {
-		if (!this.#conns.has(conn)) {
-			this.#conns.add(conn);
-			const counts = this.#deps.localTabs.modelWaitLocal?.();
-			if (counts && Object.keys(counts).length > 0) emitSafely(conn, MODEL_WAIT_EVENT, { counts });
-			this.#connOf.set(peer.deviceId, conn);
-		}
-		this.#connOf.set(peer.deviceId, conn);
+		this.connected(conn);
 		switch (method) {
 			case "host.item.fence":
 				await this.#itemReceipt(peer, conn, "capability", { op: "ready" });
@@ -2324,35 +2289,6 @@ export class LocalHostServices implements HostServices {
 			}
 			case "workspace.default":
 				return this.#deps.defaultWorkspace();
-			case "macPermissions.status":
-				return this.#deps.macPermissions.status();
-			case "macPermissions.request": {
-				const { permission, paneOnly } = parse(MacPermissionRequestParams, method, params);
-				return this.#deps.macPermissions.request(permission, paneOnly);
-			}
-			case "launchProfile.get":
-				return this.#deps.launchProfiles.launchProfile(parse(LaunchProfileGetParams, method, params).cwd);
-			case "launchProfile.update": {
-				const { cwd, patch } = parse(LaunchProfileUpdateParams, method, params);
-				return this.#deps.launchProfiles.updateLaunchProfile(cwd, patch);
-			}
-			case "host.models.list":
-				return this.#deps.machine.listProviders();
-			case "host.models.upsert":
-				await this.#deps.machine.upsertProvider(parse(ModelsUpsertParams, method, params).input);
-				return null;
-			case "host.models.delete":
-				await this.#deps.machine.deleteProvider(parse(ModelsDeleteParams, method, params).id);
-				return null;
-			case "host.models.override": {
-				const { provider, modelId, override } = parse(ModelsOverrideParams, method, params);
-				await this.#deps.machine.setModelOverride(provider, modelId, override);
-				return null;
-			}
-			case "host.stats.fetch": {
-				const { path, params: query } = parse(StatsFetchParams, method, params);
-				return this.#deps.machine.fetchStats(path, query);
-			}
 			case "host.bench.run": {
 				const { rtab, cwd, options } = parse(BenchRunParams, method, params);
 				const root = this.#fsRoot(peer, rtab, cwd) ?? (await this.#deps.defaultWorkspace());
@@ -2381,43 +2317,8 @@ export class LocalHostServices implements HostServices {
 				return this.#deps.machine.modelSetupStatus(benchCaller(peer.deviceId));
 			case "host.modelSetup.abort":
 				return this.#deps.machine.abortModelSetup(benchCaller(peer.deviceId));
-			case "host.modelSetup.pick.get":
-				return this.#deps.machine.modelSetupResearchPick();
-			case "host.modelSetup.pick.set":
-				return this.#deps.machine.setModelSetupResearchPick(
-					parse(ModelSetupResearchPickSchema, method, params).pick,
-				);
 			case "host.accounts":
 				return servePairedAccounts(peer.deviceId, params);
-			case "host.accountRotation.get":
-				return this.#deps.machine.accountRotation();
-			case "host.accountRotation.set":
-				return this.#deps.machine.setAccountRotation(parse(AccountRotationSetParams, method, params).mode);
-			case "host.creditSpend.get":
-				return this.#deps.machine.creditSpend();
-			case "host.creditSpend.set":
-				return this.#deps.machine.setCreditSpend(parse(EnabledParams, method, params).enabled);
-			case "host.localEngines.get":
-				return this.#deps.machine.localEngineDetect();
-			case "host.localEngines.set":
-				return this.#deps.machine.setLocalEngineDetect(parse(EnabledParams, method, params).enabled);
-			case "host.desktop.get":
-				return this.#deps.machine.desktop();
-			case "host.desktop.update":
-				return this.#deps.machine.desktopUpdate(parse(DesktopUpdateParams, method, params).action);
-			case "host.cliTools.get":
-				return this.#deps.machine.cliTools();
-			case "host.cliTools.setAutoUpdate":
-				await this.#deps.machine.setToolsAutoUpdate(parse(EnabledParams, method, params).enabled);
-				return null;
-			case "host.cliTools.run": {
-				const { action, cli } = parse(CliToolsRunParams, method, params);
-				return this.#deps.machine.runCliTools(action, cli);
-			}
-			case "host.ompUpdate.get":
-				return this.#deps.machine.ompUpdate();
-			case "host.ompUpdate.now":
-				return this.#deps.machine.startOmpUpdate();
 			// Settings › Schedules and `momo_schedule` of a device: this computer's own service checks the draft
 			// (folder, interval, time) and runs the schedule here, while this Momo is open. A schedule the device
 			// saves is the device's: each of its runs, timed or run now, counts against its daily model limit here.
@@ -2516,13 +2417,6 @@ export class LocalHostServices implements HostServices {
 			}
 			case "host.projects.command":
 				return this.#deps.machine.sidebarProjects(parse(ProjectsCommandParams, method, params).request);
-			case "host.bridgeHealth.get":
-				return this.#deps.machine.bridgeHealth();
-			// The Resources popover of a device: this computer's row, and with `detail` its whole reading. Read only.
-			case "host.resources.get": {
-				const usage = await this.#deps.resources?.();
-				return usage ? machineResources(usage, parse(ResourcesGetParams, method, params).detail === true) : null;
-			}
 			// Agent control of a session this computer runs for the device: the git it would run on its own checkout.
 			case GIT_METHODS.facts:
 				return branchFacts(parse(GitWorktreeParams, method, params).worktree);

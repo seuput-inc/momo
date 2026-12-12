@@ -8,6 +8,8 @@ use Shape::*;
 pub(super) type Fields = &'static [(&'static str, Shape)];
 
 pub(super) enum Shape {
+    /// An arbitrary JSON member of a provider request body or launch profile patch.
+    Json,
     Text(usize, usize),
     Bool,
     True,
@@ -31,6 +33,7 @@ impl Shape {
     fn project(&self, raw: scan::Value<'_>, out: &mut Vec<u8>) -> Option<()> {
         let bytes = raw.raw();
         match self {
+            Self::Json => {}
             Text(min, max) => {
                 if bytes.first() != Some(&b'"') {
                     return None;
