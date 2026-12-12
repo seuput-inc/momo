@@ -1261,8 +1261,7 @@ async fn page_commands_wait_on_the_original_start_and_refuse_detached_viewers() 
 }
 
 #[tokio::test]
-async fn pool_turns_reserve_the_visible_entry_and_refusals_drain_the_numbered_lane() {
-    use crate::server::{Call, Events, Scope};
+async fn pool_turns_protect_only_the_visible_entry_and_send_once() {
     let mut main = Main::start(opts()).await;
     let id = Some(main.instance);
     let lane = format!("turn-lane-{}", main.instance);
@@ -1283,44 +1282,44 @@ async fn pool_turns_reserve_the_visible_entry_and_refusals_drain_the_numbered_la
     first.finish(false).await.unwrap();
     assert_eq!(main.call("sessionRunning", running.clone()).await, true);
 
-    let (events, _hold, _) = Events::capture();
-    let submit = |turn: Value, seq, kind| {
-        super::submit_turn(Call {
-            params: serde_json::value::to_raw_value(&json!({"tab":lane,"seq":seq,"turn":turn,
-                "command":{"id":"gui-m-11","type":kind,"message":"hello"}}))
-            .unwrap(),
-            events: events.clone(),
-            bin: None,
-            scope: Scope::detached(),
-        })
-    };
+    let command =
+        |kind| json!({"type":kind,"id":"untrusted","message":"hello","deliveryId":"held-1"});
+    let timeout = std::time::Duration::from_secs(2);
     assert_eq!(
-        submit(json!(first), 1, "prompt").await.err().unwrap().code,
+        first
+            .send(command("prompt"), timeout, None, None)
+            .await
+            .unwrap_err()
+            .code,
         "sidecar_not_connected"
     );
     assert_eq!(
-        submit(json!(second), 2, "get_state")
+        second
+            .send(command("get_state"), timeout, None, None)
             .await
-            .err()
-            .unwrap()
+            .unwrap_err()
             .code,
         "invalid_params"
     );
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        submit(json!(second), 3, "follow_up"),
-    )
-    .await
-    .expect("refused sequences must drain")
-    .unwrap();
+    let response = second
+        .send(command("follow_up"), timeout, None, None)
+        .await
+        .unwrap();
+    let sent_command = sent.recv().await.unwrap();
+    assert_eq!(sent_command["id"], response["id"]);
+    assert!(response["id"].as_str().unwrap().starts_with("gui-m-page-"));
     assert_eq!(
-        sent.recv().await.unwrap(),
-        json!({"type":"follow_up","id":"gui-m-11","message":"hello"})
+        sent_command,
+        json!({"type":"follow_up","id":response["id"],"message":"hello"})
     );
     second.finish(false).await.unwrap();
     assert_eq!(main.call("sessionRunning", running.clone()).await, true);
     assert_eq!(
-        submit(json!(second), 4, "steer").await.err().unwrap().code,
+        second
+            .send(command("steer"), timeout, None, None)
+            .await
+            .unwrap_err()
+            .code,
         "sidecar_not_connected"
     );
     second.finish(true).await.unwrap();

@@ -1,7 +1,7 @@
 //! Open the reserved entry's local lane with the mirror's resolved launch inputs.
 //! The connection stays attached until exit, just like a standalone or hosted lane.
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::state::{Ctx, Entry};
@@ -92,7 +92,7 @@ impl Starting {
                 .entry(&self.tab)
                 .filter(|e| {
                     e.seq == self.seq
-                        && e.page.lane == self.lane
+                        && (self.lane.is_none() || e.page.lane == self.lane)
                         && e.shown_in(win)
                         && e.device.is_none()
                         && !e.hosted_view
@@ -111,136 +111,6 @@ impl Starting {
             }
         })
     }
-}
-
-/// A local page's turn is protected from close and delete before main starts its async
-/// quota, attachment and typed-message checks. The ticket never travels through the page.
-#[derive(Clone, Deserialize, Serialize)]
-pub(crate) struct TurnTicket {
-    pool: u64,
-    win: i64,
-    pub tab: String,
-    token: u64,
-}
-
-pub(crate) async fn reserve_turn(
-    id: Option<u64>,
-    win: i64,
-    tab: Option<String>,
-) -> Result<Option<TurnTicket>, Fault> {
-    super::on_pool(id, move |ctx| {
-        Box::pin(async move {
-            let Some(ctx) = ctx else { return Ok(None) };
-            let reserved = ctx.with(|pool| {
-                let entry = Ctx::entry_for_window(pool, win, tab.as_deref())?;
-                if entry.device.is_some()
-                    || entry.hosted_view
-                    || entry.local_lane.is_none()
-                    || (entry.status != "ready" && !entry.is_starting())
-                {
-                    return None;
-                }
-                let tab = entry.tab_id.clone();
-                let entry = pool.entry_mut(&tab)?;
-                let token = entry.tracking.run.begin_pending_start();
-                let ticket = TurnTicket {
-                    pool: ctx.out.id(),
-                    win,
-                    tab,
-                    token,
-                };
-                Some((ticket, entry.command_start()))
-            });
-            let Some((ticket, startup)) = reserved else {
-                return Ok(None);
-            };
-            if let Some(startup) = startup
-                && let Err(error) = startup.settle(&ctx, win).await
-            {
-                ticket.clear(&ctx, true);
-                return Err(error);
-            }
-            Ok(Some(ticket))
-        })
-    })
-    .await?
-}
-
-/// A cancelled caller must not clear a turn that already reached the lane. A known
-/// refusal (including a slash command handled without an agent) releases its own token.
-impl TurnTicket {
-    pub async fn finish(&self, refused: bool) -> Result<(), Fault> {
-        let ticket = self.clone();
-        super::on_pool(Some(self.pool), move |ctx| {
-            Box::pin(async move {
-                if let Some(ctx) = ctx {
-                    ticket.clear(&ctx, refused);
-                }
-            })
-        })
-        .await
-    }
-
-    fn clear(&self, ctx: &Ctx, refused: bool) {
-        ctx.with(|pool| {
-            if let Some(entry) = pool.entry_mut(&self.tab) {
-                let run = &mut entry.tracking.run;
-                if run
-                    .pending_starts
-                    .get(&self.token)
-                    .is_some_and(|start| refused || !start.dispatched)
-                {
-                    run.cancel_pending_start(self.token);
-                }
-            }
-        });
-    }
-}
-
-pub(crate) fn submit_turn(call: Call) -> Answer {
-    Box::pin(async move {
-        #[derive(Deserialize)]
-        struct Owner {
-            turn: TurnTicket,
-        }
-        let mut command = crate::sidecar::PoolTurn::parse(&call)?;
-        let Owner { turn } = call.params()?;
-        let scope = call.scope.clone();
-        let command = super::on_pool(Some(turn.pool), move |ctx| {
-            Box::pin(async move {
-                if scope.cancelled() {
-                    return Err(Fault::cancelled());
-                }
-                let refused = || Fault::new("sidecar_not_connected", "Sidecar disconnected");
-                let ctx = ctx.ok_or_else(refused)?;
-                ctx.with(|pool| {
-                    let entry = pool
-                        .entry_mut(&turn.tab)
-                        .filter(|e| {
-                            e.shown_in(turn.win)
-                                && e.device.is_none()
-                                && !e.hosted_view
-                                && e.page.lane.as_deref() == Some(command.lane_id())
-                                && e.tracking
-                                    .run
-                                    .pending_starts
-                                    .get(&turn.token)
-                                    .is_some_and(|start| !start.dispatched)
-                        })
-                        .ok_or_else(refused)?;
-                    let lane = entry.local_lane.as_ref().ok_or_else(refused)?;
-                    entry
-                        .tracking
-                        .run
-                        .dispatch_pending_start(turn.token, Some(command.request_id.clone()));
-                    command.submit(lane);
-                    Ok::<_, Fault>(command)
-                })
-            })
-        })
-        .await??;
-        command.answered(call.scope).await
-    })
 }
 
 /// A desktop restart addresses the selected entry, including a hosted view or paired tab.

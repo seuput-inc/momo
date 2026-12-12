@@ -423,6 +423,18 @@ export class SidecarPool {
 	onPageSeen?: (tab: string) => void;
 	/** The pool recorded a page Stop. Cancel the live failover and notify its Autopilot run before sending it. */
 	onPageAbort?: (tab: string) => void;
+	/** Observers of a turn prepared by the core. Neither sends the message. */
+	onPageTurn?: (tab: string, command: RpcCommand, typed: boolean, session?: string) => void;
+	onTurnSwitched?: (sidecar: SidecarLike, label: string) => void;
+	quotaStopped?: (reset?: number | null) => string;
+	pageGui?: (
+		win: ClientWindow,
+		tab: string | null,
+		sidecar: SidecarLike | null,
+		command: RpcCommand,
+		timeout: number,
+		forTab: boolean,
+	) => Promise<RpcResponse>;
 	/** Some tab may have started or finished running a turn (keep-awake while working). */
 	onRunningChange: (() => void) | null = null;
 	/** Whether the tab's relaunch continuation is still owed (`TurnResume.relaunchContinuation`): an omp update waits. */
@@ -708,6 +720,20 @@ export class SidecarPool {
 				this.#listenWindowClose(id);
 				return;
 			}
+			case "pageTurn":
+				this.onPageTurn?.(
+					item.tab as string,
+					item.command as RpcCommand,
+					item.typed === true,
+					(item.session as string | null) ?? undefined,
+				);
+				if (item.typed) this.onRunningChange?.();
+				return;
+			case "turnSwitched": {
+				const sidecar = this.#handles.get(item.tab as string)?.sidecar;
+				if (sidecar) this.onTurnSwitched?.(sidecar, item.label as string);
+				return;
+			}
 			case "desktopWindowCwd": {
 				const id = item.win as number;
 				if (this.#windows.has(id)) this.#windowCwdSeeds.set(id, item.cwd as string);
@@ -953,6 +979,26 @@ export class SidecarPool {
 				const frame = item.frame as object;
 				if (handle.hosted && typeof item.actor === "string") hostedAnswerActor.set(frame, item.actor);
 				return handle.sidecar.sendSideChannel(frame) ?? null;
+			}
+			case "quotaStopped":
+				return this.quotaStopped?.(item.reset as number | null) ?? null;
+			case "hostedTurn":
+			case "pageGui": {
+				const win = this.#windows.get(item.win as number);
+				const handle = this.#handles.get(tab);
+				const command = item.command as RpcCommand;
+				const turn = command.type === "prompt" || command.type === "follow_up" || command.type === "steer";
+				if (!win || (turn && (q !== "hostedTurn" || !handle?.hosted))) return null;
+				return (
+					this.pageGui?.(
+						win,
+						tab ?? null,
+						handle?.sidecar ?? null,
+						command,
+						item.timeoutMs as number,
+						item.forTab === true,
+					) ?? null
+				);
 			}
 			case "rpc":
 				return this.#handles.get(tab)?.sidecar.rpcClient?.command(item.command as RpcCommand) ?? null;

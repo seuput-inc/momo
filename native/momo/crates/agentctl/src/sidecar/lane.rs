@@ -287,6 +287,10 @@ pub struct Stopped {
     pub done: Vec<watch::Receiver<bool>>,
 }
 
+type TurnSnapshot = (u64, u64, Option<Bridge>);
+
+pub(super) const PAGE_SEQUENCE: u64 = 1 << 63;
+
 pub enum Msg {
     Seq(u64, Command),
     WslPrepared {
@@ -514,6 +518,15 @@ pub enum Msg {
         params: Option<Box<RawValue>>,
         timeout: Duration,
         reply: BridgeReply,
+    },
+    TurnTarget(oneshot::Sender<Result<TurnSnapshot, Fault>>),
+    SubmitTurn {
+        generation: u64,
+        spawn: u64,
+        seq: u64,
+        command: Box<RawValue>,
+        receipt: StockReply,
+        reply: LocalReply,
     },
     LocalSpawn(oneshot::Sender<Option<u64>>),
     LocalCommand {
@@ -1163,6 +1176,8 @@ pub struct Lane {
     held_counter: u64,
     run_messages: RunMessageBuffer,
     barriers: Vec<Barrier>,
+    /// Page answers use the same ordered answer site as numbered mirror calls.
+    page_turns: std::cell::RefCell<BTreeMap<u64, LocalReply>>,
     running: Option<Running>,
     #[cfg(any(test, feature = "test-support"))]
     guest_probe: Option<Probe>,
@@ -1325,6 +1340,7 @@ impl Lane {
             held_counter: 0,
             run_messages: RunMessageBuffer::default(),
             barriers: Vec::new(),
+            page_turns: Default::default(),
             running: None,
             #[cfg(any(test, feature = "test-support"))]
             guest_probe: None,
@@ -1460,6 +1476,14 @@ impl Lane {
 
     // ---- events ---------------------------------------------------------------------------------------------------
 
+    fn turn_target(&self) -> Result<TurnSnapshot, Fault> {
+        if self.disposed || self.quit || self.status != "ready" || self.after_checkpoint.is_some() {
+            return Err(Fault::new("sidecar_not_connected", "Sidecar disconnected"));
+        }
+        let bridge = self.running.as_ref().map(|r| r.bridge.clone());
+        Ok((self.generation, self.spawn_counter, bridge))
+    }
+
     /// A page command that bypasses the GUI dispatcher requires a live, unreserved native stock process.
     fn local_command_spawn(&self) -> Option<u64> {
         if self.disposed
@@ -1522,6 +1546,18 @@ impl Lane {
     /// The answer to the command main numbered `seq`: omp's response line (none for a barrier), sent in order with the
     /// frames, also by a tab that is over (`quiet`): the call waits for it.
     fn answer_event(&self, seq: u64, response: Option<Vec<u8>>) {
+        if seq & PAGE_SEQUENCE != 0 {
+            if let Some(reply) = self.page_turns.borrow_mut().remove(&seq) {
+                let result = response
+                    .map(|bytes| {
+                        serde_json::from_slice(&super::stream::without_bookkeeping(bytes))
+                            .map_err(Fault::invalid_params)
+                    })
+                    .transpose();
+                self.answer_page(reply, result);
+            }
+            return;
+        }
         // A routed lane's answer is stamped on the hub, after the batch it closes left.
         let data = json!({ "tab": self.tab, "cmd": self.applied, "seq": seq, "pushed": crate::pages::pushed() });
         super::tap(&self.tab, "sidecar.answer", &data, response.as_deref());
@@ -2254,6 +2290,35 @@ impl Lane {
                 timeout: Some(timeout),
                 reply,
             }),
+            Msg::TurnTarget(reply) => {
+                let _ = reply.send(self.turn_target());
+            }
+            Msg::SubmitTurn {
+                generation,
+                spawn,
+                seq,
+                command,
+                receipt,
+                reply,
+            } => {
+                if !receipt.is_closed() {
+                    match self.turn_target() {
+                        Ok((current, process, _)) if generation == current && spawn == process => {
+                            self.page_turns.borrow_mut().insert(seq, reply);
+                            // The page waiter owns the deadline. Letting the
+                            // inner stock timer drop the receipt first would report
+                            // a disconnect and prematurely release the start guard.
+                            self.stock(seq, &command, None, receipt);
+                        }
+                        _ => {
+                            let _ = receipt.send(Err(Fault::new(
+                                "sidecar_not_connected",
+                                "Sidecar disconnected",
+                            )));
+                        }
+                    }
+                }
+            }
             Msg::LocalSpawn(reply) => {
                 let _ = reply.send(self.local_command_spawn());
             }
@@ -2273,7 +2338,12 @@ impl Lane {
                     && self.after_checkpoint.is_none()
                     && matches!(
                         kind,
-                        "get_queue" | "get_transcript" | "get_messages" | "get_last_assistant_text"
+                        "get_state"
+                            | "get_queue"
+                            | "get_transcript"
+                            | "get_transcript_page"
+                            | "get_messages"
+                            | "get_last_assistant_text"
                     )
                 {
                     // These reads are immediate in the adapter's queue and transcript dispatcher.
@@ -2321,10 +2391,19 @@ impl Lane {
             }
             Msg::GuiAnswer(reply, response) => self.barrier(Barrier::Page(reply, response)),
             Msg::ForgetClosedCommands => {
+                self.page_turns
+                    .borrow_mut()
+                    .retain(|_, reply| !reply.is_closed());
                 if let Some(running) = self.running.as_mut() {
-                    running.pending.retain(|pending| !matches!(
-                        &pending.waiter, Waiter::Caller(StockCaller::Local(reply, _)) if reply.is_closed()
-                    ));
+                    running.pending.retain(|pending| match &pending.waiter {
+                        Waiter::Caller(StockCaller::Local(reply, _)) => !reply.is_closed(),
+                        Waiter::Caller(StockCaller::Main(seq, reply))
+                            if seq & PAGE_SEQUENCE != 0 =>
+                        {
+                            !reply.is_closed()
+                        }
+                        _ => true,
+                    });
                 }
             }
             Msg::IsBusy(reply) => {
@@ -6712,6 +6791,7 @@ mod codex_r10_lane_tests {
             held_counter: 0,
             run_messages: RunMessageBuffer::default(),
             barriers: Vec::new(),
+            page_turns: Default::default(),
             running: None,
             guest_probe: None,
             wsl_project: None,

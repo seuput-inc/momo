@@ -139,7 +139,7 @@ fn slash(params: &SlashParams) -> Result<String, Fault> {
 /// What the bridge is told of a prompt, steer or follow-up a person typed: its text, and whether it joins the running
 /// turn (`streamingBehavior` says what stock does *if* busy; `running` is the tab's state as the caller sampled it).
 /// Null for anything else: an agent's wrapped message, a retry, a command without text.
-fn typed_note(command: &Value, running: bool) -> Value {
+pub fn typed_note(command: &Value, running: bool) -> Value {
     let kind = command["type"].as_str().unwrap_or("");
     let Some(text) = command["message"].as_str() else {
         return Value::Null;

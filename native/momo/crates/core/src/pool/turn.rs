@@ -1,0 +1,545 @@
+//! Page turns stay on the pool and the selected lane, including the startup
+//! wait and the preparation interval before the first agent event.
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::state::{Ctx, Entry};
+use crate::server::Fault;
+use crate::usage::rotation::{self, Request, RotationPhase};
+
+/// Native boot has no SidecarPool to supply IPC_EVENTS and FRAME_TABLES.
+/// Extension requests still go through the pool's ownership and answer routing.
+pub(super) fn desktop_options(profile: &std::path::Path) -> Value {
+    json!({
+        "accountsDir": profile,
+        "channels": {
+            "TAB_STATUS": "tab:status",
+            "SIDECAR_STATUS": "sidecar:status",
+            "TAB_LIST_CHANGED": "tab:list-changed",
+            "EVENTS_BATCH": "rpc:events",
+            "EXTENSION_UI": "extension-ui:request",
+            "SIGN_IN_ENDED": "sign-in:ended",
+            "SIGN_IN_RELAY": "sign-in:relay",
+            "SUBAGENT_FRAMES": "subagent:frames",
+            "COMMANDS_UPDATE": "commands:update",
+            "CONFIG_UPDATE": "config:update",
+            "PROMPT_RESULT": "prompt:result",
+            "COMMAND_OUTPUT": "command:output",
+            "SESSION_INFO_UPDATE": "session-info:update",
+            "EXTENSION_ERROR": "extension:error",
+            "LIVE_FRAME": "live:frame",
+            "BTW_FRAME": "btw:frame",
+            "MODEL_CATALOG_UPDATE": "model-catalog:update"
+        },
+        "frames": {
+            "subagent": ["subagent_lifecycle", "subagent_progress", "subagent_event"],
+            "forward": {
+                "available_commands_update": "COMMANDS_UPDATE",
+                "config_update": "CONFIG_UPDATE",
+                "prompt_result": "PROMPT_RESULT",
+                "command_output": "COMMAND_OUTPUT",
+                "session_info_update": "SESSION_INFO_UPDATE",
+                "extension_error": "EXTENSION_ERROR",
+                "live_phase": "LIVE_FRAME",
+                "live_levels": "LIVE_FRAME",
+                "live_transcript": "LIVE_FRAME",
+                "live_end": "LIVE_FRAME",
+                "btw_delta": "BTW_FRAME",
+                "btw_record": "BTW_FRAME",
+                "model_catalog_update": "MODEL_CATALOG_UPDATE"
+            }
+        }
+    })
+}
+
+#[test]
+fn desktop_routes_agent_batches_and_stock_results_to_the_page_channels() {
+    let options = desktop_options(std::path::Path::new("profile"));
+    let channels = &options["channels"];
+    let frames: super::page::FrameTables =
+        serde_json::from_value(options["frames"].clone()).unwrap();
+    let ipc = include_str!("../../../../../../src/shared/ipc-types.ts");
+    for (key, name) in channels.as_object().unwrap() {
+        assert!(ipc.contains(&format!("{key}: {name},")), "{key} = {name}");
+    }
+    for key in frames.forward.values() {
+        assert!(channels[key].is_string(), "missing channel for {key}");
+    }
+    assert_eq!(channels["EVENTS_BATCH"], "rpc:events");
+    assert_eq!(channels["EXTENSION_UI"], "extension-ui:request");
+    assert_eq!(channels["SUBAGENT_FRAMES"], "subagent:frames");
+    assert!(frames.subagent.contains("subagent_event"));
+    assert_eq!(frames.forward["prompt_result"], "PROMPT_RESULT");
+    assert_eq!(frames.forward["command_output"], "COMMAND_OUTPUT");
+    assert!(!frames.forward.contains_key("extension_ui_request"));
+}
+
+/// A local page's turn is protected from close and delete before the core starts its async
+/// quota, attachment and typed-message checks. The ticket never travels through the page.
+#[derive(Clone)]
+pub(crate) struct TurnTicket {
+    pool: u64,
+    win: i64,
+    pub tab: String,
+    token: u64,
+}
+
+pub(crate) enum PageTarget {
+    Local(String),
+    Hosted(String),
+    Peer(String),
+    Turn(TurnTicket),
+}
+
+/// Resolve the active or explicitly visible tab and protect a local submission
+/// together, before any wait. No second lookup can redirect a turn to another tab.
+pub(crate) async fn page_target(
+    id: Option<u64>,
+    win: i64,
+    tab: Option<String>,
+    turn: Option<Value>,
+) -> Result<Option<PageTarget>, Fault> {
+    super::on_pool(id, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = ctx else { return Ok(None) };
+            let selected = ctx.with(|pool| {
+                let entry = Ctx::entry_for_window(pool, win, tab.as_deref())?;
+                let tab = entry.tab_id.clone();
+                if entry.hosted_view {
+                    return Some((PageTarget::Hosted(tab), None));
+                }
+                if entry.device.is_some() {
+                    return Some((PageTarget::Peer(tab), None));
+                }
+                if turn.is_none() {
+                    return Some((PageTarget::Local(tab), None));
+                }
+                if !entry.is_starting() && (entry.local_lane.is_none() || entry.status != "ready") {
+                    return None;
+                }
+                let entry = pool.entry_mut(&tab)?;
+                let token = entry.tracking.run.begin_pending_start();
+                let ticket = TurnTicket {
+                    pool: ctx.out.id(),
+                    win,
+                    tab,
+                    token,
+                };
+                Some((PageTarget::Turn(ticket), entry.command_start()))
+            });
+            let Some((target, startup)) = selected else {
+                return Ok(None);
+            };
+            if let (PageTarget::Turn(ticket), Some(startup)) = (&target, startup)
+                && let Err(error) = startup.settle(&ctx, win).await
+            {
+                ticket.clear(&ctx, true);
+                return Err(error);
+            }
+            if let (PageTarget::Peer(tab), Some(command)) = (&target, turn.as_ref()) {
+                // A remote tab still belongs to the person typing here. Its
+                // host performs the local quota and bridge checks.
+                let typed = ctx.with(|pool| {
+                    let entry = pool.entry_mut(tab)?;
+                    let peer = entry.remote_tab()?;
+                    if peer.offline() || !peer.takes_commands() {
+                        return None;
+                    }
+                    let typed = !crate::sidecar::typed_note(command, entry.busy()).is_null();
+                    if typed {
+                        entry.prompted += 1;
+                    }
+                    Some(typed)
+                });
+                if let Some(typed) = typed {
+                    ctx.push(&json!({"k":"pageTurn","tab":tab,"command":command,"typed":typed}));
+                    ctx.note_unstarted(tab, false).await?;
+                }
+            }
+            Ok(Some(target))
+        })
+    })
+    .await?
+}
+
+#[cfg(test)]
+pub(crate) async fn reserve_turn(
+    id: Option<u64>,
+    win: i64,
+    tab: Option<String>,
+) -> Result<Option<TurnTicket>, Fault> {
+    Ok(
+        match page_target(id, win, tab, Some(json!({"type":"prompt"}))).await? {
+            Some(PageTarget::Turn(ticket)) => Some(ticket),
+            _ => None,
+        },
+    )
+}
+
+/// A cancelled caller must not clear a turn that already reached the lane. A known
+/// refusal (including a slash command handled without an agent) releases its own token.
+impl TurnTicket {
+    pub async fn finish(&self, refused: bool) -> Result<(), Fault> {
+        let ticket = self.clone();
+        super::on_pool(Some(self.pool), move |ctx| {
+            Box::pin(async move {
+                if let Some(ctx) = ctx {
+                    ticket.clear(&ctx, refused);
+                }
+            })
+        })
+        .await
+    }
+
+    fn clear(&self, ctx: &Ctx, refused: bool) {
+        ctx.with(|pool| {
+            if let Some(entry) = pool.entry_mut(&self.tab) {
+                let run = &mut entry.tracking.run;
+                if run
+                    .pending_starts
+                    .get(&self.token)
+                    .is_some_and(|start| refused || !start.dispatched)
+                {
+                    run.cancel_pending_start(self.token);
+                }
+            }
+        });
+    }
+}
+
+fn disconnected() -> Fault {
+    Fault::new("sidecar_not_connected", "Sidecar not connected")
+}
+
+impl TurnTicket {
+    fn owns(&self, entry: &Entry) -> bool {
+        entry.shown_in(self.win)
+            && entry.device.is_none()
+            && !entry.hosted_view
+            && entry
+                .tracking
+                .run
+                .pending_starts
+                .get(&self.token)
+                .is_some_and(|start| !start.dispatched)
+    }
+
+    /// Pick from the same account registry and usage book as an error failover.
+    /// A concurrent manual selection wins, even when it switched away and back.
+    async fn quota(&self, ctx: &Ctx) -> Result<(), Fault> {
+        let Some((registry, mut request, omp, version)) = ctx.with(|pool| {
+            let entry = pool
+                .entry(&self.tab)
+                .filter(|entry| self.owns(entry) && !entry.busy())?;
+            let request = Request {
+                account_id: entry.account_id.clone()?,
+                provider: entry.sub_provider.clone(),
+                model: entry.model_id.clone(),
+                phase: Some(RotationPhase::TurnStart),
+                ..Request::default()
+            };
+            Some((
+                pool.accounts_override.clone(),
+                request,
+                entry.backend == Some(crate::agent::BackendId::Omp),
+                entry.switch_gen,
+            ))
+        }) else {
+            return Ok(());
+        };
+        let (decision, request) = tokio::task::spawn_blocking(move || {
+            let registry = registry.unwrap_or_else(crate::accounts::shared_registry);
+            if omp
+                && request.provider.as_deref().is_none_or(str::is_empty)
+                && let Some(model) = request
+                    .model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                request.provider = model
+                    .split_once('/')
+                    .filter(|(prefix, _)| !prefix.is_empty())
+                    .map(|(prefix, _)| prefix.to_owned())
+                    .or_else(|| {
+                        let account = registry.get_account(&request.account_id)?;
+                        let row = account
+                            .cached_models
+                            .into_iter()
+                            .find(|row| row.answers_to(model))?;
+                        Some(row.sub_provider.unwrap_or(row.provider))
+                    });
+            }
+            rotation::registered(&registry, &request).map(|decision| (decision, request))
+        })
+        .await
+        .map_err(Fault::internal)??;
+        if !ctx.with(|pool| {
+            pool.entry(&self.tab).is_some_and(|e| {
+                self.owns(e)
+                    && !e.switching_backend
+                    && e.switch_gen == version
+                    && e.account_id.as_ref() == Some(&request.account_id)
+            })
+        }) {
+            return Err(disconnected());
+        }
+        if decision["action"] == "stay" {
+            return Ok(());
+        }
+        if decision["action"] == "switch"
+            && let Some(account) = decision["accountId"].as_str()
+            && let Some(model) = decision["modelId"].as_str().or(request.model.as_deref())
+        {
+            let provider = if decision["modelId"].is_string() {
+                decision["subProvider"].as_str()
+            } else {
+                request.provider.as_deref()
+            };
+            if ctx
+                .set_tab_selection(self.win, &self.tab, account, model, provider)
+                .await?
+            {
+                ctx.push(&json!({"k":"turnSwitched","tab":self.tab,"label":decision["label"]}));
+                return Ok(());
+            }
+        }
+        let localized = ctx
+            .ask("quotaStopped", json!({"reset":decision["resetAtMs"]}))
+            .await
+            .ok();
+        Err(Fault::new(
+            "preflight_rejected",
+            localized
+                .as_ref()
+                .and_then(Value::as_str)
+                .unwrap_or("This account has reached its usage limit.")
+                .to_owned(),
+        ))
+    }
+
+    pub async fn send(
+        &self,
+        command: Value,
+        timeout: Duration,
+        user_data: Option<PathBuf>,
+        device: Option<String>,
+    ) -> Result<Value, Fault> {
+        let ticket = self.clone();
+        super::on_pool(Some(self.pool), move |ctx| {
+            Box::pin(async move {
+                let ctx = ctx.ok_or_else(disconnected)?;
+                ticket
+                    .prepare(&ctx, command, timeout, user_data, device)
+                    .await
+            })
+        })
+        .await?
+    }
+
+    async fn prepare(
+        &self,
+        ctx: &Ctx,
+        mut command: Value,
+        timeout: Duration,
+        user_data: Option<PathBuf>,
+        device: Option<String>,
+    ) -> Result<Value, Fault> {
+        let kind = command["type"].as_str().unwrap_or_default();
+        if !matches!(kind, "prompt" | "steer" | "follow_up") {
+            return Err(Fault::invalid_params("Expected a turn submission"));
+        }
+        if kind == "prompt" {
+            self.quota(ctx).await?;
+        }
+        let (lane, cwd) = ctx
+            .with(|pool| {
+                let entry = pool
+                    .entry(&self.tab)
+                    .filter(|e| self.owns(e) && e.status == "ready")?;
+                Some((
+                    entry.local_lane.clone()?,
+                    entry.cwd.clone().unwrap_or_default(),
+                ))
+            })
+            .ok_or_else(disconnected)?;
+        let target = lane.turn_target().await?;
+        let text = command["message"].as_str().unwrap_or_default();
+        if let Some(dir) = user_data.as_deref() {
+            let gone = super::turn_uploads::missing(dir, &cwd, text).await;
+            if !gone.is_empty() {
+                return Err(Fault::new("attachment_gone", gone.join(", ")));
+            }
+        }
+        let valid = |e: &&mut Entry| {
+            self.owns(e)
+                && e.status == "ready"
+                && e.local_lane.as_ref().is_some_and(|l| l.same_lane(&lane))
+        };
+        let (note, session) = ctx
+            .with(|pool| {
+                let entry = pool.entry_mut(&self.tab).filter(valid)?;
+                let note = crate::sidecar::typed_note(&command, entry.busy());
+                if !note.is_null() {
+                    entry.prompted += 1;
+                }
+                Some((note, entry.session_file.clone()))
+            })
+            .ok_or_else(disconnected)?;
+        // The mirror's failover snapshot, control tools and bot thread observe
+        // this turn. They never acknowledge or submit it.
+        ctx.push(&json!({"k":"pageTurn","tab":self.tab,"session":session,"command":command,"typed":!note.is_null()}));
+        ctx.note_unstarted(&self.tab, false).await?;
+        if let Some(bridge) = target.bridge.as_ref().filter(|b| b.connected()) {
+            let origin = match (device, user_data.as_deref()) {
+                (Some(id), Some(dir)) => crate::web::store::stores(dir)
+                    .devices
+                    .get(&id)
+                    .map(|d| json!({"deviceId":d.device_id,"name":d.name})),
+                (None, _) if std::env::var("MOMO_TEST_VIEWER_WINDOWS").as_deref() == Ok("1") => {
+                    Some(
+                        json!({"deviceId":format!("window-{}",self.win),"name":format!("Window {}",self.win)}),
+                    )
+                }
+                _ => None,
+            };
+            if let Some(origin) = origin {
+                let params = serde_json::value::to_raw_value(&json!({"origin":origin,"text":text}))
+                    .map_err(Fault::internal)?;
+                let _ = bridge
+                    .request(
+                        "prompt_origin_set",
+                        Some(params),
+                        Some(crate::sidecar::COMMAND_TIMEOUT),
+                    )
+                    .await;
+            }
+            if !note.is_null() {
+                let params = serde_json::value::to_raw_value(&note).map_err(Fault::internal)?;
+                let _ = bridge
+                    .request(
+                        "typed_prompt",
+                        Some(params),
+                        Some(Duration::from_millis(500)),
+                    )
+                    .await;
+            }
+        }
+        let id = format!("gui-m-page-{}", self.token);
+        command["id"] = json!(id);
+        command.as_object_mut().unwrap().remove("deliveryId");
+        ctx.with(|pool| {
+            let entry = pool
+                .entry_mut(&self.tab)
+                .filter(valid)
+                .ok_or_else(disconnected)?;
+            entry
+                .tracking
+                .run
+                .dispatch_pending_start(self.token, Some(id));
+            Ok::<_, Fault>(())
+        })?;
+        target.submit(self.token, command, timeout).await
+    }
+}
+
+/// Host services still bound to a mirror (login, desktop slot, Autopilot,
+/// session changes and hosted views) use the pool's collaborator. This branch
+/// cannot submit a local turn, even if a tab was replaced during a wait.
+pub(crate) async fn page_service(
+    win: i64,
+    tab: Option<String>,
+    command: Value,
+    timeout: Duration,
+    for_tab: bool,
+) -> Result<Value, Fault> {
+    super::on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let unavailable = || Fault::new("rpc_unavailable", "GUI service is not connected");
+            let ctx = ctx.ok_or_else(unavailable)?;
+            let turn = matches!(
+                command["type"].as_str(),
+                Some("prompt" | "steer" | "follow_up")
+            );
+            if let Some(tab) = tab.as_deref() {
+                let valid = ctx.with(|pool| {
+                    pool.entry(tab)
+                        .is_some_and(|e| e.shown_in(win) && (!turn || e.hosted_view))
+                });
+                if !valid {
+                    return Err(disconnected());
+                }
+            } else if turn {
+                return Err(disconnected());
+            }
+            let service = if turn { "hostedTurn" } else { "pageGui" };
+            let request = json!({
+                "win":win, "tab":tab, "command":command,
+                "timeoutMs":timeout.as_millis(), "forTab":for_tab
+            });
+            let answer = ctx.out.ask_later(service, &request).await?;
+            if answer.is_null() {
+                Err(unavailable())
+            } else {
+                Ok(answer)
+            }
+        })
+    })
+    .await?
+}
+
+/// Register the session as soon as the page learns its path. The desktop
+/// owns its cwd directly, while a mirrored lane also updates its manager.
+pub(crate) async fn page_state(
+    win: i64,
+    tab: String,
+    lane: crate::sidecar::LocalLane,
+    cwd: Option<String>,
+    file: Option<String>,
+) -> Result<(Option<String>, bool), Fault> {
+    super::on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let ctx = ctx.ok_or_else(disconnected)?;
+            let (previous, chat, desktop) = ctx
+                .with(|pool| {
+                    let entry = pool.entry(&tab).filter(|e| {
+                        e.shown_in(win) && e.local_lane.as_ref().is_some_and(|l| l.same_lane(&lane))
+                    })?;
+                    Some((
+                        entry.cwd.clone(),
+                        entry.kind == "chat",
+                        pool.desktop.is_some(),
+                    ))
+                })
+                .ok_or_else(disconnected)?;
+            ctx.note_session_file(&tab, file.as_deref()).await?;
+            if let Some(cwd) = cwd
+                .as_deref()
+                .filter(|cwd| !cwd.is_empty() && previous.as_deref() != Some(*cwd))
+            {
+                let adopted = if desktop {
+                    ctx.with(|pool| {
+                        let entry = pool
+                            .entry_mut(&tab)
+                            .filter(|e| e.local_lane.as_ref().is_some_and(|l| l.same_lane(&lane)))
+                            .ok_or_else(disconnected)?;
+                        entry.cwd = Some(cwd.to_owned());
+                        Ok::<_, Fault>(())
+                    })?;
+                    ctx.forward_status(&tab).await?;
+                    ctx.notify_window_tabs_changed(win).await?;
+                    true
+                } else {
+                    ctx.adopt_session_cwd(&tab, cwd).await?
+                };
+                if adopted {
+                    ctx.change_window_cwd(win, cwd);
+                }
+            }
+            Ok((cwd.or(previous), chat))
+        })
+    })
+    .await?
+}

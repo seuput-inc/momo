@@ -320,15 +320,33 @@ describe("SidecarManager", () => {
 			import { createInterface } from "node:readline";
 			console.log(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }));
 			let cycles = 0;
+			let turns = 0;
 			let autoRetry = true;
 			createInterface({ input: process.stdin }).on("line", line => {
-				const { type, id, enabled, origin } = JSON.parse(line);
+				const { type, id, enabled, origin, deliveryId, message } = JSON.parse(line);
+				if (["prompt", "steer", "follow_up"].includes(type)) {
+					const data = { turns: ++turns, deliveryId, agentInvoked: false };
+					if (message === "use tool") {
+						for (const event of [
+							{ type: "agent_start" },
+							{ type: "tool_execution_start", toolCallId: "t", toolName: "read", args: {} },
+							{ type: "tool_execution_end", toolCallId: "t", toolName: "read", result: { content: [] }, isError: false },
+							{ type: "message_end", message: { role: "assistant", content: "ok", timestamp: 1 } },
+							{ type: "agent_end", messages: [] }
+						]) console.log(JSON.stringify(event));
+						data.agentInvoked = true;
+					}
+					console.log(JSON.stringify({ type: "response", id, command: type, success: message !== "reject", data }));
+					return;
+				}
 				if (type === "cycle_thinking_level") {
 					cycles++;
 					return; // Applied, but the caller never hears the answer.
 				}
 				if (type === "set_auto_retry") autoRetry = enabled;
-				const data = type === "abort" ? { stripped: origin === undefined } : type === "get_messages" ? { messages: ${JSON.stringify(messages)} }
+				const data = type === "get_state" ? { sessionId: "fake-chat", thinkingLevel:"high", systemPrompt:"hidden", dumpTools:[] }
+					: type === "get_available_thinking_levels" ? { levels: ["off", "high"] }
+					: type === "abort" ? { stripped: origin === undefined } : type === "get_messages" ? { messages: ${JSON.stringify(messages)} }
 					: type === "get_last_assistant_text" ? { text: String(autoRetry) + "/" + cycles } : {};
 				console.log(JSON.stringify({ type: "response", id, command: type, success: true, data }));
 			});
@@ -366,6 +384,61 @@ describe("SidecarManager", () => {
 			const ready = waitForReady(sidecar);
 			expect(pool.acquire(cwd, win, tab)).toBe(sidecar);
 			await ready;
+			const state = await invoke(IPC_COMMANDS.RPC_COMMAND, 51, [
+				{ command: { type: "get_state", id: "state", brief: true } },
+			]);
+			expect(state).toMatchObject({
+				success: true,
+				id: "state",
+				data: { sessionId: "fake-chat", cwd, availableThinkingLevels: ["high"], thinkingConfigured: "high" },
+			});
+			expect(state).not.toHaveProperty("data.systemPrompt");
+			expect(state).not.toHaveProperty("data.dumpTools");
+			const events: string[] = [];
+			sidecar.on("events", (batch: Array<{ type: string }>) => events.push(...batch.map(e => e.type)));
+			const turn = (id: string, type: string, message: string, deliveryId?: string) =>
+				invoke(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, 51, [{ tabId: tab, command: { type, id, message, deliveryId } }]);
+			const missing = path.join(testAccountsDir, "web-uploads", "file with spaces.txt");
+			await expect(turn("missing", "prompt", `@"${missing}"`)).resolves.toMatchObject({
+				code: "attachment_gone",
+				id: "missing",
+				success: false,
+				error: "file with spaces.txt",
+			});
+			for (const id of ["first", "replay"]) {
+				await expect(turn(id, "prompt", "use tool", "once-per-page-test")).resolves.toEqual({
+					type: "response",
+					command: "prompt",
+					id,
+					success: true,
+					data: { turns: 1, agentInvoked: true },
+				});
+			}
+			await vi.waitFor(() =>
+				expect(events).toEqual(
+					expect.arrayContaining(["tool_execution_start", "tool_execution_end", "message_end"]),
+				),
+			);
+			await expect(turn("s", "steer", "steering")).resolves.toMatchObject({
+				id: "s",
+				success: true,
+				data: { turns: 2 },
+			});
+			await expect(turn("f", "follow_up", "queued")).resolves.toMatchObject({
+				id: "f",
+				success: true,
+				data: { turns: 3 },
+			});
+			await expect(turn("r", "prompt", "reject", "retry-after-refusal")).resolves.toMatchObject({
+				id: "r",
+				success: false,
+				data: { turns: 4 },
+			});
+			await expect(turn("r2", "prompt", "retry", "retry-after-refusal")).resolves.toMatchObject({
+				id: "r2",
+				success: true,
+				data: { turns: 5 },
+			});
 			const command = { type: "get_messages", id: "page-read" };
 			const read = {
 				type: "response",
@@ -412,8 +485,9 @@ describe("SidecarManager", () => {
 			});
 			await expect(
 				invoke(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, 52, [{ tabId: tab, command: { ...set, enabled: true } }]),
-			).rejects.toMatchObject({
-				code: "rpc_unavailable",
+			).resolves.toMatchObject({
+				success: false,
+				code: "sidecar_not_connected",
 			});
 			await expect(
 				invoke(IPC_COMMANDS.RPC_COMMAND, 51, [{ command: { type: "abort", origin: { surface: "esc" } } }]),
