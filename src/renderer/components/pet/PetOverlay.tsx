@@ -169,7 +169,7 @@ function Pet() {
 		<>
 			<div
 				aria-label={t(`pet.state.${state}`)}
-				className="omp-pet no-drag fixed z-40 size-16 cursor-grab touch-none select-none data-dragging:cursor-grabbing"
+				className="omp-pet no-drag fixed z-(--sc-z-widget) size-16 cursor-grab touch-none select-none data-dragging:cursor-grabbing"
 				data-dragging={dragged ? "" : undefined}
 				data-pet-state={state}
 				onContextMenu={event => setMenu(anchorFromEvent(event))}

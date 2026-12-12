@@ -177,6 +177,7 @@
 	--sc-z-raised: 1;
 	--sc-z-sticky: 10;
 	--sc-z-drawer: 30;
+	--sc-z-widget: 40; /* floating widgets and desktop pet, below dialogs */
 	--sc-z-dialog: 50;
 	--sc-z-popover: 60; /* menus, popovers, select-like dropdowns */
 	--sc-z-toast: 70;

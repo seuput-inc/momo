@@ -94,12 +94,15 @@ describe("ZoomableImage", () => {
 		const target = viewer()?.querySelector<HTMLElement>("[data-image-viewer]");
 		if (!target) throw new Error("missing image");
 		Object.assign(target, { getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 300 }) });
+		const image = target.querySelector("img");
+		if (!image) throw new Error("missing picture");
+		Object.defineProperties(image, { naturalWidth: { value: 1200 }, naturalHeight: { value: 300 } });
 		await click(viewer()?.querySelector('[aria-label="Zoom in"]') ?? null);
 		expect(target.querySelector("img")?.style.transform).toBe("translate(-100px, -75px) scale(1.5)");
 		const pointer = (type: string, x: number) =>
 			act(async () => {
 				const e = new Event(type, { bubbles: true });
-				Object.assign(e, { pointerId: 1, pointerType: "mouse", button: 0, clientX: x, clientY: 150 });
+				Object.assign(e, { pointerId: 1, pointerType: "mouse", button: 0, clientX: x, clientY: x });
 				target.dispatchEvent(e);
 			});
 		await pointer("pointerdown", 150);

@@ -349,7 +349,7 @@ describe("crossfade layers", () => {
 		expect(layers.map(layer => layer.hasAttribute("data-incoming"))).toEqual([true, false]);
 		expect(fade?.querySelector("[data-outgoing]")?.textContent).toBe("a");
 		const incoming = rule(".omp-work-frame[data-incoming]");
-		expect(incoming).toContain("z-index: 1");
+		expect(incoming).toContain("z-index: var(--sc-z-raised)");
 		expect(incoming).toContain("background:");
 		await act(async () => vi.advanceTimersByTime(220));
 		expect(fade?.querySelector("[data-outgoing]")).toBeNull();

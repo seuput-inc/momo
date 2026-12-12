@@ -59,6 +59,7 @@ export function ButtonView({ node, props, inline }: ViewProps & { inline?: boole
 	return (
 		<Button
 			className="self-start"
+			wrap
 			data-a2ui-pressed={pressed ? "" : undefined}
 			disabled={inert || errors.length > 0 || !action}
 			disabledReason={reason}
@@ -244,6 +245,7 @@ export function ChoicePickerView({ props }: ViewProps) {
 					aria-describedby={error ? noteId : undefined}
 					aria-invalid={error ? true : undefined}
 					aria-labelledby={label ? labelId : undefined}
+					data-a2ui-choices={props.displayStyle === "chips" ? "chips" : "rows"}
 					className={props.displayStyle === "chips" ? "flex flex-wrap gap-2" : "flex flex-col gap-1.5"}
 					role={single && props.displayStyle !== "chips" ? "radiogroup" : "group"}
 				>
@@ -263,7 +265,7 @@ export function ChoicePickerView({ props }: ViewProps) {
 						}
 						const Control = single ? Radio : Checkbox;
 						return (
-							<label className="flex items-center gap-2 text-sc-md" key={option.value}>
+							<label data-check-label className="flex items-center gap-2 text-sc-md" key={option.value}>
 								<Control
 									checked={on}
 									disabled={disabled}

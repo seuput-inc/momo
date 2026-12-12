@@ -28,6 +28,7 @@ import { isTopmostDialog, registerDialogLayer } from "./dialog-layer";
 import { OverlayPortal } from "./OverlayPortal";
 import { POPOVER_FOCUSABLE, tabOutOfPopover } from "./popover-focus";
 import { SheetHandle } from "./Sheet";
+import { useModalLayer } from "./use-modal-layer";
 
 export type PopoverPlacement = "bottom-start" | "bottom-end" | "top-start" | "top-end";
 
@@ -95,7 +96,8 @@ export function Popover({
 	const touch = useShellInput() === "touch";
 	// The system back gesture dismisses it on any touch screen, as it does a touch ContextMenu: on a tablet (where it
 	// stays a popover) back otherwise left the page, or closed the installed app.
-	useBackLayer(open && (sheet || touch), onClose);
+	useModalLayer(open && sheet, panelRef, onClose);
+	useBackLayer(open && !sheet && touch, onClose);
 
 	useLayoutEffect(() => {
 		if (sheet) {
@@ -135,10 +137,8 @@ export function Popover({
 
 	useEffect(() => {
 		if (!open) return;
-		const panel = panelRef.current;
-		const unregisterLayer = registerDialogLayer(panel);
-		(panel?.querySelector<HTMLElement>(POPOVER_FOCUSABLE) ?? panel)?.focus();
 		const onDown = (event: PointerEvent) => {
+			const panel = panelRef.current;
 			if (!isTopmostDialog(panel)) return;
 			const target = event.target as globalThis.Node | null;
 			if (panel?.contains(target) || anchorRef.current?.contains(target)) return;
@@ -146,11 +146,19 @@ export function Popover({
 			if (target instanceof Element && target.closest('[role="menu"]')) return;
 			onCloseRef.current();
 		};
+		document.addEventListener("pointerdown", onDown);
+		return () => document.removeEventListener("pointerdown", onDown);
+	}, [open, anchorRef]);
+
+	useEffect(() => {
+		if (!open || sheet) return;
+		const panel = panelRef.current;
+		const unregisterLayer = registerDialogLayer(panel);
+		(panel?.querySelector<HTMLElement>(POPOVER_FOCUSABLE) ?? panel)?.focus();
 		const onKey = (event: KeyboardEvent) => {
 			if (isImeKeyEvent(event) || !isTopmostDialog(panel)) return;
 			if (event.key === "Tab") {
-				// A phone's sheet is modal and its own back layer handles leaving it.
-				if (!sheet && panel && tabOutOfPopover(event, panel, anchorRef.current)) onCloseRef.current();
+				if (panel && tabOutOfPopover(event, panel, anchorRef.current)) onCloseRef.current();
 				return;
 			}
 			if (event.key !== "Escape") return;
@@ -158,10 +166,8 @@ export function Popover({
 			event.stopImmediatePropagation();
 			onCloseRef.current();
 		};
-		document.addEventListener("pointerdown", onDown);
 		document.addEventListener("keydown", onKey, true);
 		return () => {
-			document.removeEventListener("pointerdown", onDown);
 			document.removeEventListener("keydown", onKey, true);
 			const hadFocus = panel?.contains(document.activeElement) ?? false;
 			unregisterLayer();

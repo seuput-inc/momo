@@ -13,7 +13,7 @@
  * selection that `accept` refuses (empty, outside the parts that may be quoted) offers nothing.
  */
 import { Copy } from "lucide-react";
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { copyText } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -76,7 +76,7 @@ export function SelectionActions({
 	const t = useT();
 	/** The offered selection, and where it opens relative to the selection's box (so it follows the text's scroll). */
 	const [offer, setOffer] = useState<{ text: string; range: Range; dx: number; dy: number } | null>(null);
-	const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
+	const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
 	const barRef = useRef<HTMLDivElement>(null);
 	const acceptRef = useRef(accept);
 	acceptRef.current = accept;
@@ -159,11 +159,11 @@ export function SelectionActions({
 		};
 	}, [enabled, rootRef]);
 
-	// Where the bar sits: its left edge at the anchor, 6 px above it; again on every scroll inside the page.
-	useEffect(() => {
+	// Keep the anchor while visible. The toolbar is unmounted outside the scroller.
+	useLayoutEffect(() => {
 		const root = rootRef.current;
 		if (!offer || !root) {
-			setPlace(null);
+			setAnchor(null);
 			return;
 		}
 		const measure = () => {
@@ -171,34 +171,34 @@ export function SelectionActions({
 			const x = now.left + offer.dx;
 			const y = now.top + offer.dy;
 			const box = root.getBoundingClientRect();
-			// Hidden while the anchor is scrolled out of the surface's box (Orca's hideWhenDetached).
-			if (y < box.top || y > box.bottom) {
-				setPlace(null);
-				return;
-			}
-			const width = barRef.current?.offsetWidth ?? 0;
-			setPlace({ left: Math.max(8, Math.min(x, window.innerWidth - width - 8)), top: Math.max(8, y - 6) });
+			setAnchor(x < box.left || x > box.right || y < box.top || y > box.bottom ? null : { x, y });
 		};
 		measure();
-		// Once the bar is drawn its width is known: keep it inside the window's right edge.
-		const frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(measure) : undefined;
 		document.addEventListener("scroll", measure, { capture: true, passive: true });
-		return () => {
-			if (frame !== undefined) cancelAnimationFrame(frame);
-			document.removeEventListener("scroll", measure, { capture: true });
-		};
+		return () => document.removeEventListener("scroll", measure, { capture: true });
 	}, [offer, rootRef]);
 
-	if (!offer || !place || actions.length === 0) return null;
+	// Measure the layout box after every mount (including a scroll back into view), before paint.
+	useLayoutEffect(() => {
+		const bar = barRef.current;
+		if (!anchor || !bar) return;
+		const { offsetWidth: width = 0, offsetHeight: height = 0 } = bar;
+		const margin = 8;
+		const above = anchor.y - height - 6;
+		const top = above < margin ? anchor.y + 6 : above;
+		bar.style.left = `${Math.max(margin, Math.min(anchor.x, window.innerWidth - width - margin))}px`;
+		bar.style.top = `${Math.max(margin, Math.min(top, window.innerHeight - height - margin))}px`;
+	});
+
+	if (!offer || !anchor || actions.length === 0) return null;
 	return createPortal(
 		<div
-			className="omp-floating omp-pop-in no-drag fixed z-(--sc-z-popover) flex -translate-y-full gap-0.5 rounded-(--sc-radius-md) border border-(--sc-line) p-0.5"
+			className="omp-floating omp-pop-in no-drag fixed z-(--sc-z-popover) flex w-max max-w-[calc(100vw-1rem)] flex-wrap gap-0.5 rounded-(--sc-radius-md) border border-(--sc-line) p-0.5"
 			data-selection-actions
 			onMouseDown={event => event.preventDefault()}
 			ref={barRef}
 			aria-label={t("selectionActions.label")}
 			role="toolbar"
-			style={{ left: place.left, top: place.top }}
 		>
 			{actions.map(action => (
 				<Button

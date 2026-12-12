@@ -94,15 +94,28 @@ export function withoutPress<T extends Partial<Record<PressHandler, unknown>>>(p
 }
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
-	sm: "h-(--sc-button-sm) gap-1.5 rounded-(--sc-radius-sm) px-2.5 text-sc-sm [&>svg]:size-(--sc-icon-sm)",
-	md: "h-(--sc-button-md) gap-2 rounded-(--sc-radius-md) px-3 text-sc-md [&>svg]:size-(--sc-icon-sm)",
-	lg: "h-(--sc-button-lg) gap-2 rounded-(--sc-radius-md) px-4 text-sc-md [&>svg]:size-(--sc-icon-md)",
+	sm: "gap-1.5 rounded-(--sc-radius-sm) px-2.5 text-sc-sm [&>svg]:size-(--sc-icon-sm)",
+	md: "gap-2 rounded-(--sc-radius-md) px-3 text-sc-md [&>svg]:size-(--sc-icon-sm)",
+	lg: "gap-2 rounded-(--sc-radius-md) px-4 text-sc-md [&>svg]:size-(--sc-icon-md)",
+};
+
+const HEIGHT = {
+	sm: "h-(--sc-button-sm)",
+	md: "h-(--sc-button-md)",
+	lg: "h-(--sc-button-lg)",
+};
+const MIN_HEIGHT = {
+	sm: "min-h-(--sc-button-sm)",
+	md: "min-h-(--sc-button-md)",
+	lg: "min-h-(--sc-button-lg)",
 };
 
 /** Native button props, `ref` included (React 19) so Popover/Tooltip anchors can point at a Button. */
 export interface ButtonProps extends ComponentProps<"button"> {
 	variant?: ButtonVariant;
 	size?: ButtonSize;
+	/** Let an unbounded label wrap within the available width, keeping the usual height as a floor. */
+	wrap?: boolean;
 	/** Icon rendered before the label (lucide element); sized by the button. */
 	icon?: ReactNode;
 	/** Icon rendered after the label. */
@@ -116,6 +129,7 @@ export interface ButtonProps extends ComponentProps<"button"> {
 export function Button({
 	variant = "secondary",
 	size = "md",
+	wrap = false,
 	icon,
 	trailingIcon,
 	loading,
@@ -133,9 +147,11 @@ export function Button({
 		<button
 			type={type ?? "button"}
 			className={cx(
-				"omp-pressable inline-flex shrink-0 select-none items-center justify-center border font-medium whitespace-nowrap [&>svg]:shrink-0",
+				"omp-pressable inline-flex shrink-0 select-none items-center justify-center border font-medium [&>svg]:shrink-0",
 				buttonPaint(variant, inert),
 				SIZE_CLASSES[size],
+				wrap ? MIN_HEIGHT[size] : HEIGHT[size],
+				wrap ? "max-w-full min-w-0 py-0.5 whitespace-normal wrap-anywhere break-keep" : "whitespace-nowrap",
 				className,
 			)}
 			{...(explained ? withoutPress(rest) : rest)}

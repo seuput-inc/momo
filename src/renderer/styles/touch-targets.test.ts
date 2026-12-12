@@ -592,6 +592,17 @@ describe("chip rows and closable tabs on touch", () => {
 
 describe("the side panel's title row on touch", () => {
 	it("stays over the view under it (Files' toolbar took close's bottom at 834)", () => {
-		expect(rule('html[data-input="touch"] .omp-panel-topbar')).toMatch(/position:\s*relative;[^}]*z-index:\s*1/);
+		expect(rule('html[data-input="touch"] .omp-panel-topbar')).toMatch(
+			/position:\s*relative;[^}]*z-index:\s*var\(--sc-z-raised\)/,
+		);
 	});
+});
+
+it("bounds the A2UI chip reach on both axes and gives check and radio labels a full touch row", () => {
+	const chips = rule('html[data-input="touch"] [data-a2ui-choices="chips"]');
+	expect(chips).toContain("gap: var(--hit-gap-y) var(--hit-gap-x)");
+	for (const axis of ["x", "y"]) expect(chips).toContain(`--hit-gap-${axis}: var(--sc-space-3)`);
+	const rows = rule('html[data-input="touch"] [data-a2ui-surface] [data-check-label]');
+	expect(rows).toContain("min-height: var(--sc-row-touch)");
+	expect(rows).toContain("--hit-gap-y: var(--sc-space-1-5)");
 });
