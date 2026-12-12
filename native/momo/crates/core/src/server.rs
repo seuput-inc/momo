@@ -60,6 +60,7 @@ pub fn registry() -> Registry {
     crate::accounts::register(&mut registry);
     crate::agent::ipc::register(&mut registry);
     crate::agent::cli_manager::ipc::register(&mut registry);
+    crate::tools::runner::install_memory();
     crate::aimemory::register(&mut registry);
     crate::app_update::register(&mut registry);
     crate::archive::register(&mut registry);
@@ -75,7 +76,11 @@ pub fn registry() -> Registry {
     crate::fs::register(&mut registry);
     crate::git::register(&mut registry);
     crate::gh::register(&mut registry);
-    registry.add("gh.authPort", |call| {
+    registry.add("gh.authClose", |call| {
+        crate::gh::auth::close(&call.events);
+        at_once(Reply::json(&()))
+    });
+    registry.add("gh.authBind", |call| {
         at_once(crate::gh::auth::bind(call, || {
             crate::hub::post(|| {
                 if let Some(tools) = crate::tools::active_instance() {
@@ -193,6 +198,7 @@ async fn close_first(ending: &Events) -> Closing<'_, ()> {
     crate::schedules::close_all(ending).await;
     crate::aimemory::service::close_all(ending);
     crate::stats::close_all(ending).await;
+    crate::gh::auth::close(ending);
     crate::stock::close_all(ending).await;
     crate::sidecar::close_all(ending).await;
     crate::ports::close_all(ending);
@@ -209,6 +215,7 @@ async fn close_again(ending: &Events) {
     crate::ssh::close_all(ending);
     crate::schedules::close_all(ending).await;
     crate::aimemory::service::close_all(ending);
+    crate::gh::auth::close(ending);
     crate::stock::close_all(ending).await;
     crate::sidecar::close_all(ending).await;
     crate::ports::close_all(ending);

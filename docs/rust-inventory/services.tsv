@@ -23,11 +23,11 @@ src/main/ai-memory/ambiguous-names.ts	native-client	Registers the client callbac
 src/main/ai-memory/backfill.test.ts	exception	Tests which journal replies become redacted conclusions and how the pass maps them to projects.
 src/main/ai-memory/backfill.ts	native-client	Sends journal and prompt callbacks plus cursor state to care.backfill and copies back the returned memo.
 src/main/ai-memory/care.test.ts	exception	Tests which care unit runs per tick, when unfinished units resume and when failed units retry.
-src/main/ai-memory/care.ts	mixed	Native readiness starts care after five minutes and schedules the repeat. The client supplies current per-tick host settings and exposes summary and undo to the page.
+src/main/ai-memory/care.ts	native-client	Native care schedules work with settings bound at open and checks current judge and credit preferences. The client exposes summary and undo.
 src/main/ai-memory/client.test.ts	exception	Exercises memory configuration, token reads and HTTP results against controlled server responses.
 src/main/ai-memory/client.ts	mixed	aimemory owns HTTP, including health checks. §1.3: server() reads current URL/dataDir synchronously for each caller; token/status/health also report when the core itself is unreachable, which only its caller can observe.
 src/main/ai-memory/core-asks.test.ts	exception	Checks the omp launch environment and arguments before and after configuring model spending.
-src/main/ai-memory/core-asks.ts	mixed	Core reads journal and prompt facts through the stock worker. Main supplies the installed omp, its own variables since the core started (the core lays its spawn environment, omp's folders on PATH and telemetry off under them), credit preferences, current settings and a launch-wide repair claim; injected test drivers answer explicitly requested fake asks.
+src/main/ai-memory/core-asks.ts	mixed	The core resolves omp, applies the credit switch and reads stock journal and prompt facts for scheduled work. Main holds the launch-wide repair claim, standalone judge settings and injected test drivers.
 src/main/ai-memory/curate.test.ts	exception	Tests which page a curation judgment retires, including its successor and skipped projects.
 src/main/ai-memory/curate.ts	native-client	Passes page, judge and rules callbacks, limits and dry-run options to care.curate and returns its report.
 src/main/ai-memory/distill-model.test.ts	exception	Checks the smol invocation, prompt input, result accounting and command failure behavior.
@@ -44,12 +44,12 @@ src/main/ai-memory/recall-terms.test.ts	exception	Tests incremental term counts,
 src/main/ai-memory/retitle.test.ts	exception	Checks session naming, dry runs and idempotence when retitling pages.
 src/main/ai-memory/retitle.ts	native-client	Sends the client callbacks, locale and dry-run flag to upkeep.retitle and returns the report.
 src/main/ai-memory/service.test.ts	exception	Tests staging and setup of the bundled server, ownership of its extension root and startup ordering.
-src/main/ai-memory/service.ts	mixed	The core owns readiness and maintenance clocks. Main starts each ai-memory command under the setup supervisor (setup --yes isolated, Windows handles outside core's lifetime) and reports its end; pass::ran_of classifies it. The yaml reader distinguishes an absent list from an explicit empty list; Rust applies precedence. Receivers: shared setup supervisor and host config reader. The launch host reopens the service after core loss.
+src/main/ai-memory/service.ts	mixed	Rust supervises desktop commands and owns readiness, maintenance and profile preferences. Main supplies the first-tab gate, disabledExtensions YAML reads, state mirror and test drivers.
 src/main/ai-memory/staging.ts	exception	Declares the macOS staging directory key and the signing requirement derived from the pinned certificate; it does not stage or verify a binary.
 src/main/ai-memory/sync.test.ts	exception	Exercises paired memory stores, including no-op repeat rounds and preserving concurrently changed host pages.
-src/main/ai-memory/sync.ts	mixed	The core owns sync rounds and cursors. §1.3(d): the stock bridge shares the same conclusion redactor; do not fork its privacy rules in Rust. Receiver: remote-web for the RemoteDevices host-link request.
+src/main/ai-memory/sync.ts	mixed	Rust owns the paired request, rounds and cursors. Main supplies live sync state and the shared redactor used by the stock bridge.
 src/main/ai-memory/upkeep.test.ts	exception	Checks learning from paused conversations and which pages upkeep writes or skips.
-src/main/ai-memory/upkeep.ts	mixed	Native readiness schedules repair and upkeep and cancels pending ticks on pause. The repair claim belongs to this app launch, not to a replaceable core; the client reads current host settings.
+src/main/ai-memory/upkeep.ts	mixed	Native readiness schedules repair and upkeep from settings bound at open. Main keeps the once-per-launch repair claim across core replacements.
 src/main/control-socket/backend.ts	native-client	The backend supplies already-visible host facts at the pool event and forwards outside calls. The core projects socket state both for a resolved target and for numbered updates.
 src/main/control-socket/cli-install.test.ts	exception	Checks launcher contents, PATH updates and when a packaged install may replace a launcher.
 src/main/control-socket/cli-install.ts	native-client	control.installCli writes the launchers; the startup adapter supplies the local platform and bin directories, appends the latter to the host PATH, and logs a failed install without stopping app startup.
@@ -74,9 +74,9 @@ src/main/core/process.ts	port	Spawns and stops momo-core, frames binary and JSON
 src/main/core/reopen.ts	port	Retries a failed core open while wanted, backing off from one second to thirty seconds.
 src/main/core/test-clock.ts	exception	Advances the Rust manual clock and Vitest timers together for deterministic tests.
 src/main/disk/caches.ts	mixed	disk.locateCaches, cacheHolds and clearCache own lookup policy, limits and tool execution; with spawnEnv the core reads Bun's folders from its spawn environment and finds bun and npm along that PATH (momo_base::run::find_on_path, installed by momo-core). Node supplies only ps and its working folder; a test still names stand-in tools. Receiver: the disk-care runner with its remaining host.
-src/main/disk/care.ts	mixed	disk.readRunState/saveRunState restore and atomically persist completed runs; disk-care:get-state and disk-care:run route directly tauri-shell -> momo-core via H(c) (crates/base/src/disk/mod.rs over disk.carePort). The Resources cleanup action still enters DiskCare for the removal claim. DiskCare synchronously publishes running, joins concurrent callers, and reads live removal claims and the shell HTTP cache during a pass. Receiver: disk runner with the tab and shell owners (§1.3c).
+src/main/disk/care.ts	mixed	Rust owns launch, daily and pressure checks, snapshots and run state. Main joins active runs and supplies removal claims, scratch and HTTP cache access.
 src/main/disk/cleanup-runner.test.ts	exception	Runs the automatic cleanup runner against temporary Git repositories and the real core: preview-only until the first preview is seen, the upgrade floor, protections, an unreadable session list, global Off with project overrides, and a tab opened between plan and removal.
-src/main/disk/cleanup-runner.ts	mixed	The core owns the rules, disk.cleanupPlan, cleanup.json and the one strict removal (disk/rules.rs, disk/removal.rs). Main keeps the schedule (start delay, hourly, settings debounce, Run rules now joining a run) and the facts only it has (open tabs, live sessions, pins, session activity, routine runs) and removes each match through DiskCare.removeWorkspace under the repository lock and removal claim. Receiver: the disk runner with the tab and session owners (§1.3c).
+src/main/disk/cleanup-runner.ts	mixed	Rust reads the policy, builds reports and plans removals. Main keeps the automatic rule schedule, live facts and locked removals through DiskCare.
 src/main/disk/disk-care-artifacts.test.ts	exception	Tests removal of regenerable dependencies and build outputs while preserving hand-made directories.
 src/main/disk/disk-care-caches.test.ts	exception	Exercises cache size thresholds, clearing and disabled Bun caches.
 src/main/disk/disk-care-fixture.ts	exception	Builds temporary Git repositories, worktrees and files and installs setup and teardown hooks for disk-care tests.
@@ -125,12 +125,13 @@ src/main/formal/tlc-parse.test.ts	exception	Test coverage for TLC output statist
 src/main/formal/toolchain.test.ts	exception	Test coverage for toolchain asset pins and installation.
 src/main/formal/verify-all.test.ts	exception	Test coverage for verification manifest and example handling.
 src/main/github-auth/cli.ts	native-client	Forwards account checks, Git identity, logout, switching and repository star operations to gh.authCheck, gh.authIdentity, gh.authLogout, gh.authSwitch and gh.star.
-src/main/github-auth/ipc.ts	native-client	Opens the GitHub connection card service with the stock PTY launcher and the core-exit reset. The core finds gh and a usable git (tools.findBin, xcode-select stub check), builds ghRunner and the login environment, installs gh through setup.installForConnection and pushes github-auth:state itself (crates/base/src/gh/auth/natives.rs).
+src/main/github-auth/ipc.ts	native-client	Connects the GitHub card to gh.authBind. Rust owns tool discovery, optional installation, the login PTY and page commands.
 src/main/github-auth/pty.test.ts	tooling	Exercises login handles through the real core and stock terminal worker with a recording PtySession.
-src/main/github-auth/pty.ts	native-client	Forwards login handle operations to gh.loginPtyCreate/Read/Write/Kill in the creating core generation. The core owns the scrollback cursor and retirement; stock owns the PTY.
+src/main/github-auth/pty.ts	tooling	Test client for the core's stock login PTY handles and pipe fixture contracts.
 src/main/github-auth/service.test.ts	exception	Exercises signed-out, unavailable and authenticated gh states and login flows against a fake executable.
-src/main/github-auth/service.ts	native-client	Forwards connection-card actions to gh.authService. Its CorePort answers only the login terminal (spawn/read/enter/kill in the stock helper, whose lifecycle and omp gate main owns); with the tests fakes (mainTools) it also answers tools, resolveGh, installGh and hears changed and cancelGhInstall.
+src/main/github-auth/service.ts	native-client	Binds and closes the desktop GitHub card. The core runs the login through stock's terminal worker directly and pushes state. Main resets the mirror after core loss.
 src/main/github-auth/test-fake-gh.ts	exception	Writes a fake gh executable and seeds account records for sign-in tests.
+src/main/github-auth/test-service.ts	tooling	Fake GitHub account service with injectable tools and a pipe terminal.
 src/main/interfaces/interfaces-stock.test.ts	exception	Test coverage for stock SDK discovery, visibility and prompt cost of the interface skills.
 src/main/interfaces/pack-drift.test.ts	exception	Test coverage for the interface skills pack pin, file integrity and sync refusals.
 src/main/local/agent-control.ts	mixed	sidecar.guiBridge reads checkout peers on the requesting spawn. Stock reads attachments and journals mail. Zod enforces path XOR image index and the shared encoded image limit before sending; agent_control_turn projects person === true (§1.3b,d).

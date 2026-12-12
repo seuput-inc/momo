@@ -5,6 +5,7 @@
  */
 import type { BridgeHealthReport, BridgeHealthWarning } from "../shared/ipc-types";
 import { hub } from "./core/hub";
+import { core } from "./core/process";
 import type { BridgeClient } from "./local/types";
 import type { RuntimeLogReport } from "./runtime-log-core";
 
@@ -16,6 +17,8 @@ export type BridgeConnectResult =
 /** An omp this computer runs (its SidecarManager): counted per version while its process lives. */
 export interface LocalOmp {
 	readonly processAlive: boolean;
+	readonly laneId?: string;
+	readonly pid?: number;
 }
 
 export interface BridgeHealthOptions {
@@ -56,6 +59,7 @@ export class BridgeHealth {
 	readonly #log: (report: RuntimeLogReport) => void;
 	readonly #now: () => number;
 	#id: number | null = null;
+	#desktop = false;
 	/** Last acknowledged state, passed back unchanged when the core restarts during this app launch. */
 	#checkpoint: Checkpoint | null = null;
 
@@ -70,16 +74,32 @@ export class BridgeHealth {
 		this.#now = now;
 	}
 
+	/** Attach the desktop instance at startup and restore its checkpoint after a lost core. */
+	bindIpc(): () => void {
+		this.#desktop = true;
+		const connect = () => {
+			try {
+				this.#instance();
+			} catch (error) {
+				console.warn("[bridge-health] could not attach desktop", error);
+			}
+		};
+		connect();
+		return core().on("ready", connect);
+	}
+
 	/** Settles once the live probe (if claimed) has answered. */
 	async observe(result: BridgeConnectResult, local?: LocalOmp): Promise<void> {
 		const { ompVersion, connected } = result;
-		if (local) this.#omps.set(local, ompVersion);
+		if (local && !this.#desktop) this.#omps.set(local, ompVersion);
 		try {
 			const begin = this.#change<(Checkpointed & { claim: Claim }) | null>({
 				op: "begin",
 				ompVersion,
 				connected,
 				local: local !== undefined,
+				lane: local?.laneId,
+				pid: local?.pid,
 			});
 			if (!begin) return;
 
@@ -139,9 +159,12 @@ export class BridgeHealth {
 	#change<T extends Checkpointed | null>(step: object): T {
 		const reply = this.#step<T>(step);
 		// The hub can dispatch another sidecar's bridge event while waiting for this call's answer.
-		const checkpoint = reply?.checkpoint;
-		if (checkpoint && checkpoint.revision > (this.#checkpoint?.revision ?? 0)) this.#checkpoint = checkpoint;
+		this.#remember(reply?.checkpoint);
 		return reply;
+	}
+
+	#remember(checkpoint?: Checkpoint): void {
+		if (checkpoint && checkpoint.revision > (this.#checkpoint?.revision ?? 0)) this.#checkpoint = checkpoint;
 	}
 
 	#instance(): number {
@@ -152,9 +175,11 @@ export class BridgeHealth {
 			hub().open(
 				id,
 				"bridgeHealth",
-				{ checkpoint: this.#checkpoint },
+				{ checkpoint: this.#checkpoint, desktop: this.#desktop },
 				{
-					item: () => {},
+					item: item => {
+						if (item.k === "checkpoint") this.#remember(item.checkpoint as Checkpoint);
+					},
 					ask: q => {
 						throw new Error(`bridgeHealth has no question ${q}`);
 					},

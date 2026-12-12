@@ -86,7 +86,7 @@ struct Entry {
 }
 
 pub fn register(registry: &mut Registry) {
-    ipc::register(registry);
+    ipc::register();
     registry.add("omp.worktrees", |call| Box::pin(worktrees::run(call)));
     registry.add("omp.renameStoredSession", |call| {
         Box::pin(rename::run(call))

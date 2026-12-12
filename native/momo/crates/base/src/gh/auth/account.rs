@@ -45,8 +45,8 @@ impl Runs {
 
 impl Service {
     async fn runs(&self, git: bool) -> Result<Runs, Fault> {
-        let tools = if self.config.main_tools {
-            self.port.ask("tools", &json!({ "git": git })).await?
+        let tools = if let Some(port) = &self.port {
+            port.ask("tools", &json!({ "git": git })).await?
         } else {
             let git = async { if git { natives::find_git().await } else { None } };
             let (gh, git) = tokio::join!(natives::find_gh(), git);
@@ -103,6 +103,12 @@ impl Service {
     }
 
     pub(super) async fn fill_identity(&self) {
+        // A manual click can arrive as soon as login succeeds, while the automatic
+        // fill still holds git's config lock. Both callers share the completed state.
+        let Ok(_writer) = self.identity.try_lock() else {
+            drop(self.identity.lock().await);
+            return;
+        };
         self.act("identity", async {
             self.patch(json!(self.runs(true).await?.filled().await?));
             Ok(())

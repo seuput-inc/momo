@@ -13,13 +13,9 @@
 //! Main opens one service (`aimemory.service.open`, named by main) and is its typed client
 //! (`src/main/ai-memory/service.ts`). What only main has the core asks for with the event `aimemory.service.ask`
 //! `{service, ask, what, …}`, answered by the request `aimemory.service.answer` `{ask, value}` or `{ask, error}`:
-//! - `run` `{bin, args, env, isolated}` → `{code, output, cancelled}` or `{error, output, cancelled}`: an `ai-memory`
-//!   command under the setup supervisor main starts (`setup --yes` isolated: the service host outlives the app and
-//!   must hold no handle of it), told back as it ended; `pass::ran_of` decides what that came to.
-//!   `aimemory.service.cancel` `{ask}` stops it.
-//! - `agentDir`, `terminalPref`, `persistTerminal {enabled}`, `bunPresent`, `beforeStart`, `spawnEnv`,
-//!   `disabledLists {files}` (each config's `disabledExtensions`, read with main's YAML reader), and the test seams
-//!   `codeRequirement {file}` and `unit {op}`.
+//! - `beforeStart` and `disabledLists {files}` (config overlays use main's YAML reader).
+//! - All commands use the installer supervisor directly. Windows' isolated launcher is supplied once at open.
+//! - Tests can also stand in for the agent dir, prefs, Bun, environment, commands, signature and OS unit.
 //!
 //! Events: `aimemory.service.state` `{state}` on every change (main keeps the copy its synchronous readers
 //! read), `aimemory.service.log` `{message, details}` (main writes `gui-runtime.jsonl`: one writer per file),
@@ -35,6 +31,7 @@
 //! vitest's fake timers drive the real core.
 
 mod binary;
+pub mod native;
 mod pass;
 mod quality;
 mod root;
@@ -145,6 +142,8 @@ pub struct State {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Deps {
+    /// Omitted by tests with their own prefs, supervisor and spawn environment.
+    desktop: Option<native::Desktop>,
     platform: String,
     arch: String,
     automatic: bool,

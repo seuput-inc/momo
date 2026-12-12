@@ -15,7 +15,7 @@ import { UNQUEUED_METHODS as HISTORY_UNQUEUED, methods as history } from "./hist
 import { methods as images } from "./images";
 import { UNQUEUED_METHODS as MCP_UNQUEUED, methods as mcp } from "./mcp";
 import { methods as memory } from "./memory";
-import { methods as models } from "./models";
+import { UNQUEUED_METHODS as MODELS_UNQUEUED, methods as models } from "./models";
 import { methods as search } from "./search";
 import { UNQUEUED_METHODS as SESSIONS_UNQUEUED, methods as sessions } from "./sessions";
 import { disposeTerminals, methods as terminals } from "./terminals";
@@ -52,6 +52,6 @@ input.on(
 			? true
 			: worker === "extensions"
 				? false
-				: { ...SESSIONS_UNQUEUED, ...HISTORY_UNQUEUED, ...MCP_UNQUEUED },
+				: { ...SESSIONS_UNQUEUED, ...HISTORY_UNQUEUED, ...MCP_UNQUEUED, ...MODELS_UNQUEUED },
 	),
 );

@@ -11,7 +11,7 @@
 
 mod cache;
 mod cache_policy;
-mod cleanup;
+pub mod cleanup;
 pub mod deferred;
 pub mod full;
 use crate::relock::Relock;
@@ -26,7 +26,7 @@ pub use cleanup::saved_branch;
 #[cfg(test)]
 pub use removal::tests as removal_tests_support;
 pub use removal::{Expected, remove_clean};
-mod rules;
+pub mod rules;
 mod run_state;
 mod saved;
 mod saved_records;
@@ -34,13 +34,15 @@ pub mod saves;
 mod scratch;
 pub use scratch::owners::KIND as SCRATCH_OWNERS;
 mod sizes;
-mod space;
+pub mod space;
 mod temp_sweep;
 pub mod tree;
 mod usage;
 
 use crate::{handle, with_git};
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -285,44 +287,161 @@ pub fn register(registry: &mut Registry) {
     });
     with_git!(registry, "disk.restoreCheckout", CheckoutParams { git, record }
         => saved::checkout(&git, record));
-    handle!(registry, "disk.carePort", |call| async move {
-        let CarePortParams { port } = call.params()?;
-        let opened = Port::open(&call.events, port, Value::Null)?;
-        if let Some(prev) = CARE_PORT.relock().replace(opened) {
-            prev.close();
-        }
-        Reply::json(&())
+    handle!(registry, "disk.volumeFreeBytes", |call| async move {
+        Reply::json(&volume_free_bytes(call.params()?).await?)
+    });
+    // Install the port before the first run's state push can follow the open.
+    registry.add("disk.carePort", |call| {
+        crate::server::at_once(bind_care(call))
     });
 }
 
 #[derive(Deserialize)]
 struct CarePortParams {
     port: u64,
+    state: Value,
+    now: u64,
+    pressure: Option<Pressure>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pressure {
+    folders: Vec<PathBuf>,
+    below_bytes: u64,
+}
+
+async fn volume_free_bytes(folders: Vec<PathBuf>) -> Result<Option<u64>, Fault> {
+    blocking(move || {
+        folders
+            .iter()
+            .filter_map(|f| momo_checks::disk_space(f).map(|(bytes, _)| bytes))
+            .min()
+    })
+    .await
 }
 
 static CARE_PORT: LazyLock<Mutex<Option<Arc<Port<Value>>>>> = LazyLock::new(Default::default);
 
-async fn ask_care(method: &str) -> Result<Option<Value>, Fault> {
-    let port = CARE_PORT.relock().clone();
-    let Some(port) = port else {
-        return Err(Fault::new(
-            "disk_care_unavailable",
-            "Disk care service is not connected",
-        ));
-    };
-    let val: Value = port.ask(method, &json!({})).await?;
-    Ok(Some(val))
+const FIRST_DELAY_MS: u64 = 2 * 60_000;
+const DAILY_MS: u64 = 24 * 60 * 60_000;
+const LAUNCH_THROTTLE_MS: u64 = 20 * 60 * 60_000;
+const PRESSURE_CHECK_MS: u64 = 5 * 60_000;
+const PRESSURE_RERUN_MS: u64 = 30 * 60_000;
+
+fn can_check_pressure(state: &Value, now: u64) -> bool {
+    state["running"] != true
+        && state["lastRun"]["endedAt"]
+            .as_u64()
+            .is_none_or(|ended| now.saturating_sub(ended) >= PRESSURE_RERUN_MS)
 }
 
-/// Direct core IPC `disk-care:get-state`.
-/// Uses `"getState"` (not `"state"`, which `CorePort` reserves for snapshot refreshes).
+/// A recent run skips the launch sweep and keeps the next day's due time.
+fn first_run(ended: Option<u64>, now: u64) -> (&'static str, u64) {
+    match ended {
+        Some(at) if now.saturating_sub(at) < LAUNCH_THROTTLE_MS => (
+            "daily",
+            at.saturating_add(DAILY_MS)
+                .saturating_sub(now)
+                .max(FIRST_DELAY_MS),
+        ),
+        _ => ("launch", FIRST_DELAY_MS),
+    }
+}
+
+fn bind_care(call: crate::server::Call) -> Result<Reply, Fault> {
+    let CarePortParams {
+        port,
+        state,
+        now,
+        pressure,
+    } = call.params()?;
+    let mut slot = CARE_PORT.relock();
+    if slot
+        .as_ref()
+        .is_some_and(|open| open.id() == port && open.serves(&call.events))
+    {
+        return Reply::json(&());
+    }
+    let automatic = state["automatic"] == true;
+    let (trigger, delay) = first_run(state["lastRun"]["endedAt"].as_u64(), now);
+    let opened = Port::open(&call.events, port, state)?;
+    if let Some(prev) = slot.replace(opened.clone()) {
+        prev.close();
+    }
+    if automatic {
+        let at = crate::clock::now_ms();
+        tokio::spawn(ticks(opened.clone(), trigger, at.saturating_add(delay)));
+        if let Some(pressure) = pressure {
+            tokio::spawn(pressure_checks(
+                opened,
+                pressure,
+                at.saturating_add(PRESSURE_CHECK_MS),
+            ));
+        }
+    }
+    Reply::json(&())
+}
+
+async fn wait_for_run(port: &Port<Value>, due: u64) -> bool {
+    let delay = due.saturating_sub(crate::clock::now_ms());
+    tokio::select! {
+        biased;
+        _ = port.until_closed() => false,
+        _ = crate::clock::sleep(Duration::from_millis(delay)), if delay > 0 => true,
+        _ = std::future::ready(()), if delay == 0 => true,
+    }
+}
+
+/// The daily interval counts from the end even on failure.
+async fn ticks(port: Arc<Port<Value>>, mut trigger: &'static str, mut due: u64) {
+    while wait_for_run(&port, due).await {
+        let _ = port
+            .ask::<Value, _>("run", &json!({"trigger":trigger}))
+            .await;
+        trigger = "daily";
+        due = crate::clock::now_ms().saturating_add(DAILY_MS);
+    }
+}
+
+/// Check the volumes here. Only an actual pressure run needs the host's live claims.
+async fn pressure_checks(port: Arc<Port<Value>>, pressure: Pressure, mut due: u64) {
+    while wait_for_run(&port, due).await {
+        if can_check_pressure(&port.state(), crate::clock::now_ms())
+            && let Ok(Some(free)) = volume_free_bytes(pressure.folders.clone()).await
+            && free < pressure.below_bytes
+            && can_check_pressure(&port.state(), crate::clock::now_ms())
+        {
+            port.tell("run", &json!({"trigger":"pressure","freeBytes":free}));
+        }
+        due = crate::clock::now_ms().saturating_add(PRESSURE_CHECK_MS);
+    }
+}
+
+fn care_port() -> Result<Arc<Port<Value>>, Fault> {
+    CARE_PORT
+        .relock()
+        .clone()
+        .filter(|p| !p.is_closed())
+        .ok_or_else(|| {
+            Fault::new(
+                "disk_care_unavailable",
+                "Disk care service is not connected",
+            )
+        })
+}
+
+/// The window reads the state pushed at startup and at each run edge without a callback.
 pub fn ipc_get_state(_ctx: IpcContext, _args: Vec<Value>) -> Handled {
-    Box::pin(async move { ask_care("getState").await })
+    Box::pin(async move { Ok(Some(care_port()?.state().as_ref().clone())) })
 }
 
-/// Direct core IPC `disk-care:run`.
 pub fn ipc_run(_ctx: IpcContext, _args: Vec<Value>) -> Handled {
-    Box::pin(async move { ask_care("run").await })
+    Box::pin(async move {
+        Ok(Some(
+            care_port()?.ask("run", &json!({"trigger":"user"})).await?,
+        ))
+    })
 }
 
 #[cfg(test)]
@@ -346,8 +465,29 @@ mod ipc_tests {
         }
     }
 
+    #[test]
+    fn schedules_first_run_at_launch_or_a_day_after_a_recent_run() {
+        let now = DAILY_MS;
+        assert_eq!(first_run(None, now), ("launch", FIRST_DELAY_MS));
+        assert_eq!(
+            first_run(Some(now - LAUNCH_THROTTLE_MS), now),
+            ("launch", FIRST_DELAY_MS)
+        );
+        assert_eq!(first_run(Some(now - 1), now), ("daily", DAILY_MS - 1));
+    }
+
+    #[test]
+    fn pressure_skips_running_and_recent_sweeps() {
+        let now = DAILY_MS;
+        assert!(!can_check_pressure(&json!({"running":true}), now));
+        assert!(can_check_pressure(&json!({"running":false}), now));
+        let state = json!({"lastRun":{"endedAt":now}});
+        assert!(!can_check_pressure(&state, now + PRESSURE_RERUN_MS - 1));
+        assert!(can_check_pressure(&state, now + PRESSURE_RERUN_MS));
+    }
+
     #[tokio::test]
-    async fn ipc_disk_care_forwards_get_state_and_run_over_port() {
+    async fn ipc_disk_care_reads_pushed_state_and_forwards_only_run() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
         if let Some(prev) = CARE_PORT.lock().unwrap().take() {
             prev.close();
@@ -359,25 +499,18 @@ mod ipc_tests {
         let port = Port::open(&events, 91_001, Value::Null).unwrap();
         *CARE_PORT.lock().unwrap() = Some(Arc::clone(&port));
 
-        let get_state = tokio::spawn(ipc_get_state(ctx(), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["event"], "port");
-        assert_eq!(parsed["data"]["method"], "getState");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"running":false}"#),
-        );
+        crate::ports::apply_state(&port, 1, r#"{"running":false}"#).unwrap();
         assert_eq!(
-            get_state.await.unwrap().unwrap(),
-            Some(json!({"running": false}))
+            ipc_get_state(ctx(), vec![]).await.unwrap(),
+            Some(json!({"running":false}))
         );
+        assert!(frames.try_recv().is_err());
 
         let run = tokio::spawn(ipc_run(ctx(), vec![]));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
         assert_eq!(parsed["data"]["method"], "run");
+        assert_eq!(parsed["data"]["args"], json!({"trigger":"user"}));
         apply_answer(
             &port,
             parsed["data"]["ask"].as_u64().unwrap(),

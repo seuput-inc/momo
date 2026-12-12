@@ -1,8 +1,7 @@
 //! Direct core IPC handlers for paired-host updates (`host-desktop:*`, `host-omp-update:*`) and bridge health
 //! (`bridge-health:get`, `bridge-health:take`) (6 channels, H(c), routed `tauri-shell -> momo-core`).
 //!
-//! This computer's desktop state and its updater actions are the core's own (`app_update`, the prefs file). Main is
-//! asked only for the bridge self-check it keeps. The pool and device service supply the restart guard.
+//! The app updater, preference store and bridge health hub serve local and paired requests directly.
 
 use std::time::Duration;
 
@@ -12,20 +11,33 @@ use crate::remote::devices::{host_machine, machine};
 use crate::tools::ipc as tools;
 use serde_json::{Value, json};
 
-use crate::ipc::port::IpcPort;
+use crate::hub::bridge_health::{DesktopStep, desktop};
 use crate::ipc::{Handled, IpcContext};
-use crate::server::{Fault, Registry};
+use crate::server::Fault;
 
-static BRIDGE_HEALTH_PORT: IpcPort = IpcPort::new(
-    "bridge_health_unavailable",
-    "Bridge health service is not connected",
-);
-
-pub(crate) fn register(registry: &mut Registry) {
+pub(crate) fn register() {
     use crate::agent::cli_manager::ipc as cli;
     use crate::models::ipc as models;
     use crate::stats::ipc as stats;
     use host_machine::Input::*;
+
+    prefs::ipc::install_relay(prefs::ipc::Relay {
+        omp: || {
+            Box::pin(async {
+                let omp = tools::system_omp()
+                    .await
+                    .map_err(|error| Fault::new("port_error", error.message))?;
+                Ok(json!({"bin":omp.bin,"env":crate::stock::desktop_env()}))
+            })
+        },
+        reveal: |dir| {
+            Box::pin(async move {
+                crate::ipc::shell_request::<Value>("shell.revealPath", &json!({"path":dir}))
+                    .await
+                    .map(drop)
+            })
+        },
+    });
 
     // Only these methods run on the authenticated host link. The projection supplies no
     // destination argument, so the page handler always takes its local branch.
@@ -105,9 +117,6 @@ pub(crate) fn register(registry: &mut Registry) {
         ),
         ("host.stats.fetch", Stats, stats::ipc_stats_fetch),
     ]);
-    registry.add("omp.bridgeHealthPort", |call| {
-        BRIDGE_HEALTH_PORT.open_call(call)
-    });
 }
 
 fn run_cli(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -168,15 +177,15 @@ fn restartable(status: &Value) -> bool {
 }
 
 async fn desktop_busy() -> Result<bool, Fault> {
-    match (
+    Ok(restart_blocked(
         crate::remote::devices::host_restart_busy(),
         crate::pool::desktop_working().await?,
-    ) {
-        (Some(true), _) | (_, Some(true)) => Ok(true),
-        (Some(false), Some(false)) => Ok(false),
-        // Main's quit guard can still see live turns while its pool or peer state is being restored.
-        _ => crate::procs::ipc::desktop_busy().await,
-    }
+    ))
+}
+
+/// A missing inventory during recovery is no proof that every turn has finished.
+fn restart_blocked(peers: Option<bool>, local: Option<bool>) -> bool {
+    peers != Some(false) || local != Some(false)
 }
 
 /// A paired device drives this computer's updater. Install restarts Momo here without a dialog nobody at the device
@@ -261,26 +270,29 @@ pub(crate) fn ipc_host_omp_update_now(ctx: IpcContext, args: Vec<Value>) -> Hand
     })
 }
 
-pub(crate) fn ipc_bridge_health_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
+pub(crate) async fn supports(omp_version: String, feature: &'static str) -> Option<bool> {
+    desktop(DesktopStep::Supports(omp_version, feature))
+        .await
+        .ok()?
+        .as_bool()
+}
+
+pub(crate) fn ipc_bridge_health_get(_ctx: IpcContext, args: Vec<Value>) -> Handled {
     peer_or(args.first(), "host.bridgeHealth.get", json!({}), || {
-        BRIDGE_HEALTH_PORT.ask_value("getBridgeHealth", ctx, vec![])
+        Box::pin(async { desktop(DesktopStep::Report).await.map(Some) })
     })
 }
 
-pub(crate) fn ipc_bridge_health_take(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    BRIDGE_HEALTH_PORT.ask_value("takeWarnings", ctx, args)
+pub(crate) fn ipc_bridge_health_take(_ctx: IpcContext, _args: Vec<Value>) -> Handled {
+    Box::pin(async { desktop(DesktopStep::Take).await.map(Some) })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use serde_json::json;
 
     use super::*;
     use crate::ipc::Caller;
-    use crate::ports::{Port, apply_answer};
-    use crate::server::Events;
 
     fn ctx(window: Option<i64>) -> IpcContext {
         IpcContext {
@@ -293,6 +305,16 @@ mod tests {
                 native_window: None,
             },
             user_data: None,
+        }
+    }
+
+    #[test]
+    fn both_turn_inventories_must_be_ready_and_idle_for_a_restart() {
+        assert!(!restart_blocked(Some(false), Some(false)));
+        for busy in [None, Some(true)] {
+            assert!(restart_blocked(busy, Some(false)));
+            assert!(restart_blocked(Some(false), busy));
+            assert!(restart_blocked(busy, busy));
         }
     }
 
@@ -312,31 +334,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forwards_host_updates_and_bridge_health_over_ports() {
+    async fn serves_host_updates_and_bridge_health_without_a_port() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
-        BRIDGE_HEALTH_PORT.replace(None);
-
-        assert_eq!(
-            ipc_bridge_health_get(ctx(Some(1)), vec![])
-                .await
-                .err()
-                .unwrap()
-                .code,
-            "bridge_health_unavailable"
-        );
-        assert_eq!(
-            ipc_bridge_health_take(ctx(Some(1)), vec![])
-                .await
-                .err()
-                .unwrap()
-                .code,
-            "bridge_health_unavailable"
-        );
-
-        let (events, _tx, mut frames) = Events::capture();
-        let health_port = Port::open(&events, 92_005, Value::Null).unwrap();
-        BRIDGE_HEALTH_PORT.replace(Some(Arc::clone(&health_port)));
-
         assert_eq!(
             ipc_host_desktop_update(ctx(Some(3)), vec![json!("reboot")])
                 .await
@@ -360,34 +359,14 @@ mod tests {
             "remote_unknown_device"
         );
 
-        let get_health = tokio::spawn(ipc_bridge_health_get(ctx(Some(3)), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "getBridgeHealth");
-        apply_answer(
-            &health_port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"results":[]}"#),
+        assert_eq!(
+            ipc_bridge_health_get(ctx(Some(3)), vec![]).await.unwrap(),
+            Some(json!({"results":[]}))
         );
         assert_eq!(
-            get_health.await.unwrap().unwrap(),
-            Some(json!({"results": []}))
+            ipc_bridge_health_take(ctx(Some(3)), vec![]).await.unwrap(),
+            Some(json!([]))
         );
-
-        let take = tokio::spawn(ipc_bridge_health_take(ctx(Some(3)), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "takeWarnings");
-        apply_answer(
-            &health_port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"[{"kind":"unavailable"}]"#),
-        );
-        assert_eq!(
-            take.await.unwrap().unwrap(),
-            Some(json!([{"kind": "unavailable"}]))
-        );
-
-        BRIDGE_HEALTH_PORT.replace(None);
+        assert_eq!(supports("unknown".into(), "accountRotation").await, None);
     }
 }

@@ -8,17 +8,12 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { ROLE_GROUPS } from "../../resources/gui-bridge/model-role-contracts";
 import type { ModelSetupRequest } from "../shared/model-setup";
 import { MODEL_NOT_STARTED } from "../shared/rpc-types";
-import { CorePort } from "./core/ports";
 import { core } from "./core/process";
-import {
-	abortModelSetup,
-	finishModelSetup,
-	modelSetupStatus,
-	prepareModelSetup,
-	runModelSetup,
-} from "./model-setup-runner";
+import { runnerProfile } from "./machine-services-fixture";
+import { abortModelSetup, modelSetupStatus, runModelSetup } from "./model-setup-runner";
 import { RM_TEMP, writeFakeOmp } from "./test-fake-omp";
 
 const REQUEST: ModelSetupRequest = {
@@ -34,19 +29,15 @@ const REQUEST: ModelSetupRequest = {
 };
 
 const CALLER = "window:42";
-let port: CorePort | undefined;
+let closeProfile: (() => void) | undefined;
 
 async function bindResearch(bin: string | Promise<string>): Promise<void> {
-	port = new CorePort({
-		launch: async () => ({ bin: await bin, env: process.env }),
-		modelPrepare: ({ args }: { args: unknown[] }) => prepareModelSetup(args[0]),
-		modelFinish: ({ args }: { args: [ModelSetupRequest, string] }) => finishModelSetup(...args),
-	});
-	await core().call("stats.runnerFacts", { port: port.id });
+	closeProfile = await runnerProfile(() => bin);
 }
 
 afterEach(() => {
-	port?.close();
+	closeProfile?.();
+	closeProfile = undefined;
 });
 
 const PLAN = {
@@ -119,7 +110,9 @@ describe("ModelSetupRunner", { timeout: 30_000 }, () => {
 				),
 			);
 			await bindResearch(bin);
-			const result = runModelSetup(CALLER, REQUEST);
+			// Supply every role out of order to pin the core's grouping to Settings.
+			const roles = ROLE_GROUPS.flatMap(group => group.roles.map(id => ({ id, name: id }))).reverse();
+			const result = runModelSetup(CALLER, { ...REQUEST, roles });
 			await expect
 				.poll(async () => (await modelSetupStatus(CALLER)).activity, { timeout: 15_000 })
 				.toEqual({
@@ -168,6 +161,10 @@ describe("ModelSetupRunner", { timeout: 30_000 }, () => {
 			});
 			expect(frames[1]).toMatchObject({ id: "model-setup", type: "prompt" });
 			expect(frames[1].message).toContain("openai/gpt-5.2");
+			const groups = String(frames[1].message).split("## Task")[0].split("### ").slice(1);
+			expect(groups.map(group => Array.from(group.matchAll(/^- (\S+) \(/gm), match => match[1]))).toEqual(
+				ROLE_GROUPS.map(group => group.roles),
+			);
 		} finally {
 			await fs.rm(dir, RM_TEMP);
 		}

@@ -1,6 +1,6 @@
 //! The report shared by Copy diagnostics and the diagnostic ZIP. The shell reads its OS,
-//! display and protected log files. Main supplies its live peer links, Node version and failure
-//! counter, and applies the stock bridge's one redactor before anything reaches a caller.
+//! display and protected log files. The core reads peer versions. Main mirrors its Node version and
+//! failure count, and applies the stock bridge's one redactor before anything reaches a caller.
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -14,7 +14,23 @@ static HOST: IpcPort = IpcPort::new(
 );
 
 pub(crate) fn register(registry: &mut Registry) {
-    registry.add("diagnostics.ipcPort", |call| HOST.open_call(call));
+    #[derive(Deserialize)]
+    struct Binding {
+        port: u64,
+        state: Value,
+    }
+    registry.add("diagnostics.redactor", |call| {
+        Box::pin(async move {
+            let Binding { port, state } = call.params()?;
+            if !HOST
+                .connected()
+                .is_ok_and(|p| p.id() == port && p.serves(&call.events))
+            {
+                HOST.replace(Some(crate::ports::Port::open(&call.events, port, state)?));
+            }
+            crate::server::Reply::json(&Value::Null)
+        })
+    });
 }
 
 #[derive(Deserialize)]
@@ -52,13 +68,36 @@ struct Display {
 struct Host {
     node: String,
     cut_off_callers: u64,
+    #[serde(skip)]
     paired: Paired,
 }
 
-#[derive(Deserialize)]
+#[derive(Default)]
 struct Paired {
     hosts: Vec<String>,
     devices: Vec<String>,
+}
+
+// Only public versions of connected computers belong in a report. Never include
+// names, device IDs, addresses or offline clients' stale versions.
+fn paired(state: &Value) -> Paired {
+    let versions = |rows: &Value, key: &str, online: Value| {
+        rows.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row[key] == online)
+            .filter_map(|row| {
+                row["appVersion"]
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned)
+            })
+            .collect()
+    };
+    Paired {
+        hosts: versions(&state["hosts"], "state", json!("online")),
+        devices: versions(&state["host"]["peers"], "online", json!(true)),
+    }
 }
 
 fn clipped_detail(text: &str) -> String {
@@ -245,9 +284,12 @@ fn lines(generated: &str, facts: Shell, host: Host, setup: Option<Value>) -> Vec
 pub(crate) fn build(ctx: IpcContext, _args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let generated = momo_base::clock::iso(momo_base::clock::wall_ms());
-        let raw = HOST.ask_value("hostFacts", ctx.clone(), vec![]).await?;
-        let host: Host =
-            serde_json::from_value(raw.unwrap_or(Value::Null)).map_err(Fault::invalid_params)?;
+        let mut host =
+            Host::deserialize(&*HOST.connected()?.state()).map_err(Fault::invalid_params)?;
+        // A diagnostic must still work during setup or if the device service is unavailable.
+        if let Ok(Some(state)) = crate::remote::ipc_get_state(ctx.clone(), vec![]).await {
+            host.paired = paired(&state);
+        }
         let shell: Shell = crate::ipc::shell_request("diagnostics.facts", &Value::Null).await?;
         let setup = match crate::tools::ipc::ipc_setup_get_state(ctx.clone(), vec![]).await {
             Err(e) if e.code == "closed" => None,
@@ -283,9 +325,15 @@ mod tests {
         })).unwrap()
     }
     fn host() -> Host {
-        serde_json::from_value(json!({"node":"22.16.0", "cutOffCallers":3,
-            "paired":{"hosts":["0.52.7", "0.50.0"],"devices":[]}}))
-        .unwrap()
+        Host {
+            node: "22.16.0".into(),
+            cut_off_callers: 3,
+            paired: paired(&json!({
+                "hosts":[{"state":"online","appVersion":"0.52.7"},{"state":"offline","appVersion":"0.51.0"},
+                         {"state":"online","appVersion":"0.50.0"},{"state":"online","appVersion":""}],
+                "host":{"peers":[{"online":false,"appVersion":"0.52.1"},{"online":true}]}
+            })),
+        }
     }
 
     /// Exercise the page entry with distinct shell/main outputs. The shell only sees a fixed
@@ -315,9 +363,13 @@ mod tests {
         )
         .await
         .unwrap();
-        send("diagnostics.ipcPort", &main, json!({"port":93_103}))
-            .await
-            .unwrap();
+        send(
+            "diagnostics.redactor",
+            &main,
+            json!({"port":93_103,"state":{"node":"24","cutOffCallers":0}}),
+        )
+        .await
+        .unwrap();
         let page = tokio::spawn(send(
             "ipc.call",
             &shell,
@@ -331,17 +383,6 @@ mod tests {
             assert_eq!(frame["data"]["method"], name);
             frame["data"].clone()
         };
-        let first = ask(main_frames.recv().await.unwrap(), "hostFacts");
-        assert_eq!(first["args"]["args"], json!([]));
-        send(
-            "ports.answer",
-            &main,
-            json!({"port":93_103,"ask":first["ask"],"ok":true,"value":{
-                "node":"24","paired":{"hosts":[],"devices":[]},"cutOffCallers":0
-            }}),
-        )
-        .await
-        .unwrap();
         let native = ask(shell_frames.recv().await.unwrap(), "diagnostics.facts");
         assert_eq!(native["port"], 0);
         assert!(native["args"].is_null());

@@ -3,9 +3,9 @@ import type { IpcBenchmarkRunOptions } from "../shared/ipc-types";
 import { MODEL_NOT_STARTED } from "../shared/rpc-types";
 import type { ScheduleDraft, SchedulesState } from "../shared/schedules";
 import { BENCHMARK_TIMEOUT_MS } from "./benchmark-runner";
-import { CorePort } from "./core/ports";
 import { core } from "./core/process";
 import { type HostRequest, LocalMachine, machineFor, RemoteMachine } from "./machine-services";
+import { runnerProfile } from "./machine-services-fixture";
 import { LINK_SLACK_MS } from "./remote/app-protocol";
 import { DevicesRig } from "./remote/test-devices";
 import { IPC_POLICY } from "./web/ipc-policy";
@@ -14,17 +14,8 @@ const OPTIONS: IpcBenchmarkRunOptions = { models: ["anthropic/x"], profile: "cha
 
 function localMachine() {
 	return new LocalMachine({
-		benchmarkOmp: async () => ({ ok: false, error: "omp missing" }),
-		benchmarkEnv: async () => ({}),
-		modelSetupEnv: async () => ({}),
-		accountRotation: {
-			read: () => undefined,
-			write: () => {},
-			applied: () => {},
-			evenSupported: async () => true,
-		},
+		accountRotation: { applied: () => {} },
 		creditSpend: { applied: () => {} },
-		desktopBusy: () => false,
 		schedules: () => null,
 		sidebarProjects: () => null,
 	});
@@ -103,20 +94,31 @@ describe("machineFor", () => {
 	});
 });
 
-let factsPort: CorePort | undefined;
-async function bindRunnerFacts(machine: LocalMachine): Promise<void> {
-	factsPort = new CorePort(machine.runnerFacts());
-	await core().call("stats.runnerFacts", { port: factsPort.id });
-}
+let closeProfile: (() => void) | undefined;
 afterEach(() => {
-	factsPort?.close();
-	factsPort = undefined;
+	closeProfile?.();
+	closeProfile = undefined;
 });
 
 describe("LocalMachine", () => {
+	it("refuses a disabled profile before asking for a launcher", async () => {
+		let asked = false;
+		closeProfile = await runnerProfile(() => {
+			asked = true;
+			return null;
+		}, false);
+		const result = await localMachine().runBenchmark("window:1", OPTIONS, "/tmp");
+		expect(result).toMatchObject({
+			success: false,
+			error: "No enabled omp account in this profile.",
+			[MODEL_NOT_STARTED]: true,
+		});
+		expect(asked).toBe(false);
+	});
+
 	it("needs a workspace and a usable omp to benchmark", async () => {
 		const machine = localMachine();
-		await bindRunnerFacts(machine);
+		closeProfile = await runnerProfile(() => null);
 		await expect(machine.runBenchmark("window:1", OPTIONS, null)).resolves.toEqual({
 			success: false,
 			error: "No active workspace",
@@ -131,7 +133,7 @@ describe("LocalMachine", () => {
 
 	it("reserves the caller before resolving omp and refunds a run withdrawn during preparation", async () => {
 		const machine = localMachine();
-		await bindRunnerFacts(machine);
+		closeProfile = await runnerProfile(() => null);
 		const first = machine.runBenchmark("peer", OPTIONS, "/tmp");
 		const busy = machine.runBenchmark("peer", OPTIONS, "/tmp");
 		const stopped = machine.abortBenchmark("peer");

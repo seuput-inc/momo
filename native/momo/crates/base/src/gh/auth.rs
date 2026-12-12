@@ -17,6 +17,7 @@
 mod account;
 pub mod natives;
 mod service;
+pub use service::{LoginPty, install_login_pty};
 mod transcript;
 
 use crate::handle;
@@ -487,6 +488,9 @@ pub fn register(registry: &mut Registry) {
             method,
             args,
         } = call.params()?;
+        if !config.main_tools {
+            return Err(Fault::invalid_params("Expected a test service"));
+        }
         let service = service::connect(&call.events, config)?;
         Reply::json(&service.action(&method, args).await?)
     });
@@ -520,19 +524,44 @@ pub fn register(registry: &mut Registry) {
 static PRIMARY: Mutex<Option<Arc<service::Service>>> = Mutex::new(None);
 
 pub fn bind(call: Call, cancel_install: fn()) -> Result<Reply, Fault> {
-    let current = service::connect(&call.events, call.params()?)?;
+    let config: service::Config = call.params()?;
+    let mut primary = PRIMARY.relock();
+    if !config.main_tools
+        && primary
+            .as_ref()
+            .is_some_and(|s| s.port.is_none() && s.owner.same_output(&call.events))
+    {
+        return Reply::json(&());
+    }
+    let current = service::connect(&call.events, config)?;
     let _ = current.cancel_install.set(cancel_install);
-    if let Some(old) = PRIMARY.relock().replace(current.clone())
+    let old = primary.replace(current.clone());
+    drop(primary);
+    if let Some(old) = old
         && !Arc::ptr_eq(&old, &current)
     {
         old.cancel();
-        old.port.close();
+        if let Some(port) = &old.port {
+            port.close();
+        }
     }
     Reply::json(&())
 }
 
+pub fn close(events: &crate::server::Events) {
+    let old = PRIMARY
+        .relock()
+        .take_if(|s| !s.owner.reaches_another(events));
+    if let Some(service) = old {
+        service.cancel();
+    }
+}
+
 fn auth_action(method: &'static str, args: Value) -> Handled {
-    let current = PRIMARY.relock().clone().filter(|s| !s.port.is_closed());
+    let current = PRIMARY
+        .relock()
+        .clone()
+        .filter(|s| s.port.as_ref().is_none_or(|p| !p.is_closed()));
     Box::pin(async move {
         let service = current.ok_or_else(|| {
             Fault::new(
@@ -848,7 +877,7 @@ mod tests {
             }
             assert_eq!(event["data"]["method"], "resolveGh");
             crate::ports::apply_answer(
-                &current.port,
+                current.port.as_ref().unwrap(),
                 event["data"]["ask"].as_u64().unwrap(),
                 Ok("null"),
             );
@@ -864,7 +893,7 @@ mod tests {
                 format!("Not a signed-in GitHub account: {label}")
             );
         }
-        current.port.close();
+        current.port.as_ref().unwrap().close();
         assert!(ipc_login_cancel(ctx(), vec![]).await.is_err());
         *PRIMARY.relock() = None;
     }
@@ -874,7 +903,7 @@ mod tests {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
         let (events, _tx, mut frames) = crate::server::Events::capture();
         // No natives installed (this crate alone): no gh is found, and setup cannot install one.
-        let config = json!({"port":91004,"repo":"example/project","install":false});
+        let config = json!({"repo":"example/project","install":false});
         let current = service::connect(&events, serde_json::from_value(config).unwrap()).unwrap();
         let state = current.action("startLogin", Value::Null).await.unwrap();
         assert_eq!(
@@ -886,6 +915,6 @@ mod tests {
             let event: Value = serde_json::from_slice(frame.parts().0).unwrap();
             assert_ne!(event["event"], "port", "{event}");
         }
-        current.port.close();
+        assert!(current.port.is_none());
     }
 }

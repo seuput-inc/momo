@@ -3,9 +3,12 @@
  * this computer knows; a disk measurement runs once at a time, the kept one is read from disk once, and a failed one
  * says why while the kept answer stays.
  */
+import { promises as fs } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import hostReading from "../../native/momo/crates/agent/src/procs/host-reading.json";
-import type { ResourceUsage, SpaceSnapshot } from "../shared/ipc-types";
+import type { CleanupScan, ResourceUsage, SpaceSnapshot, SpaceState } from "../shared/ipc-types";
 import { machineResources } from "../shared/machine-resources";
 import { hub } from "./core/hub";
 import { CorePort } from "./core/ports";
@@ -95,7 +98,7 @@ function snapshot(paths: string[]): SpaceSnapshot {
 	};
 }
 
-function service(call: (method: string, params: unknown) => Promise<unknown>) {
+function service() {
 	const log = vi.fn();
 	const targets = vi.fn(async () => [{ id: "/r", path: "/r", main: true }]);
 	const usage = new ResourceUsageService({
@@ -116,35 +119,35 @@ function service(call: (method: string, params: unknown) => Promise<unknown>) {
 		removalWork: vi.fn(),
 		archiveHookRefusal: vi.fn(async () => null),
 		ownedTags: () => ["c".repeat(32)],
-		ompPidOf: tag => (tag === "a".repeat(32) ? 41 : undefined),
 		sleepWorkspace: vi.fn(),
-		liveTags: () => ["a".repeat(32)],
 		autoCleanup: {
+			reportFacts: vi.fn(),
 			report: vi.fn(),
 			setRules: vi.fn(),
 			setProject: vi.fn(),
 			run: vi.fn(),
 			previewSeen: vi.fn(),
 		},
-		call: async <T>(method: string, params: unknown) => (await call(method, params)) as T,
 	});
 	return { usage, log, targets };
 }
 
 describe("Resources IPC", () => {
-	it("uses only host ownership facts for End all and a selected session", async () => {
-		const { usage } = service(async () => null);
-		expect(usage.endFacts()).toEqual({ live: ["a".repeat(32)], owned: ["c".repeat(32)] });
-		expect(usage.endFacts("a".repeat(32))).toEqual({ live: ["a".repeat(32)], ompPid: 41 });
-	});
-
 	it("routes disk reads, drops untrusted fields and refuses paired cleanup and close requests before asking main", async () => {
-		const read = vi.fn(() => null);
-		const space = vi.fn(({ args }: { args: unknown[] }) => ({ snapshot: null, scanning: args[0] }));
-		const cleanup = vi.fn(({ args }: { args: unknown[] }) => args[0]);
+		const userData = await fs.mkdtemp(join(tmpdir(), "resources-"));
+		const workspaceFacts = vi.fn(() => ({ sessions: [], owned: [] }));
+		const targets = vi.fn(() => ({ worktrees: [{ id: "/r", path: "/r", main: true }] }));
+		const cleanupContext = vi.fn(() => ({ live: [], pinned: [], recent: [], open: [] }));
+		const cleanupRuntime = () => ({
+			file: join(userData, "disk-care", "cleanup.json"),
+			running: false,
+			automatic: true,
+			nextRunAt: 12000,
+			knownProjects: [],
+		});
 		const act = vi.fn(() => null);
-		const port = new CorePort({ read, space, cleanup, act, autoCleanup: () => ({ runs: [] }) });
-		await core().call("ipc.start", { policy: IPC_POLICY });
+		const port = new CorePort({ workspaceFacts, targets, cleanupContext, act, cleanupRuntime });
+		await core().call("ipc.start", { policy: IPC_POLICY, userData });
 		await core().call("procs.resourcesIpcPort", { port: port.id });
 		try {
 			const invoke = async (channel: string, value: unknown, page = false) =>
@@ -156,27 +159,23 @@ describe("Resources IPC", () => {
 						args: [value],
 					})
 				).result.value;
-			expect(await invoke("resources:read", { space: true, scan: true })).toEqual({
-				snapshot: null,
-				scanning: true,
-			});
 			expect(await invoke("resources:read", { space: true })).toEqual({ snapshot: null, scanning: false });
-			expect(await invoke("resources:read", { space: "yes" })).toBeNull();
-			expect(read).toHaveBeenCalledOnce();
-			expect(await invoke("resources:read", { autoCleanup: true })).toEqual({ runs: [] });
-			expect(
-				await invoke("resources:read", {
-					cleanup: true,
-					visible: [1, "/r"],
-					dirtyEditors: false,
-					pinned: ["/other"],
-				}),
-			).toEqual({
-				cleanup: true,
-				visible: ["/r"],
-				dirtyEditors: [],
-				keepIgnored: true,
+			expect(await invoke("resources:read", { space: "yes" })).toEqual([]);
+			expect(workspaceFacts).toHaveBeenCalledOnce();
+			expect(await invoke("resources:read", { autoCleanup: true })).toMatchObject({
+				runs: [],
+				previewSeen: false,
+				nextRunAt: 12000,
 			});
+			const scan = (await invoke("resources:read", {
+				cleanup: true,
+				visible: [1, "/r"],
+				dirtyEditors: false,
+				pinned: ["/r"],
+			})) as CleanupScan;
+			expect(scan.candidates[0].blockers).toContain("active-workspace");
+			expect(scan.candidates[0].blockers).not.toContain("pinned");
+			expect(scan.candidates[0].blockers).not.toContain("dirty-editor-buffer");
 			for (const kind of ["cleanupRunNow", "cleanupPreviewSeen", "cleanupProject", "cleanupRules", "closePty"]) {
 				expect(await invoke("resources:act", { kind }, true)).toMatchObject({
 					kind: "failed",
@@ -192,6 +191,7 @@ describe("Resources IPC", () => {
 			expect(act).not.toHaveBeenCalled();
 		} finally {
 			port.close();
+			await fs.rm(userData, { recursive: true, force: true });
 		}
 	});
 
@@ -210,13 +210,16 @@ describe("Resources IPC", () => {
 
 it("uses the pool for session rows and gives back only a quiet local tab", async () => {
 	const id = hub().nextId();
-	const read = vi.fn(() => [{ ompPid: 41 }, { ompPid: 42 }, {}]);
+	const targets = vi.fn(() => ({ worktrees: [{ id: "/work", path: "/work", main: true }] }));
 	const workspaceFacts = vi.fn(() => ({
 		env: "MOMO_RESOURCE_USAGE_TEST_TAG",
+		owned: ["a".repeat(32)],
+		profile: "/test",
+		projects: ["/work"],
 		sessions: [{ tag: "a".repeat(32), cwd: "/work", ompPid: process.pid }],
 		tabs: [{ tabId: "hosted", label: "Chat (for peer)", pid: process.pid }],
 	}));
-	const port = new CorePort({ read, workspaceFacts });
+	const port = new CorePort({ targets, workspaceFacts });
 	const sleep = vi.fn(() => true);
 	await core().call("ipc.start", { policy: IPC_POLICY });
 	await core().call("procs.resourcesIpcPort", { port: port.id });
@@ -259,11 +262,6 @@ it("uses the pool for session rows and gives back only a quiet local tab", async
 					args,
 				})
 			).result.value;
-		expect(await invoke("resources:read")).toEqual([
-			{ ompPid: 41, tabId: "shown", quiet: false },
-			{ ompPid: 42 },
-			{},
-		]);
 		expect(await invoke("resources:read", { machine: true, device: "unknown" })).toBeNull();
 		expect(workspaceFacts).not.toHaveBeenCalled();
 		const machine = (await invoke("resources:read", { machine: true, detail: true })) as { usage: ResourceUsage };
@@ -283,7 +281,7 @@ it("uses the pool for session rows and gives back only a quiet local tab", async
 		expect(sleep).not.toHaveBeenCalled();
 		expect(await invoke("resources:give-back", "idle")).toBe("released");
 		expect(sleep).toHaveBeenCalledOnce();
-		expect(read).toHaveBeenCalledOnce();
+		expect(targets).toHaveBeenCalledOnce();
 	} finally {
 		hub().close(id);
 		port.close();
@@ -291,71 +289,76 @@ it("uses the pool for session rows and gives back only a quiet local tab", async
 });
 
 describe("ResourceUsageService", () => {
-	it("passes hosted labels, live tags, workspaces and the app's pid to the pool", async () => {
-		const call = vi.fn(async (method: string) => (method === "disk.spaceSnapshot" ? snapshot(["/r", "/r-wt"]) : {}));
-		const { usage } = service(call);
-		await usage.space(false);
-		await usage.workspaces();
-		const [method, params] = call.mock.calls.at(-1) as unknown as [string, Record<string, unknown>];
-		expect(method).toBe("procs.workspaceFootprints");
-		expect(params.appPid).toBe(7);
-		expect(params.tabs).toEqual([{ tabId: "h1", pid: 41, label: "Fix the test (for host)" }]);
-		expect(params.sessions).toEqual([
+	it("returns live owners and hosted labels synchronously without discovering worktrees", async () => {
+		const { usage, targets } = service();
+		const facts = usage.workspaceFacts();
+		expect(facts.appPid).toBe(7);
+		expect(facts.tabs).toEqual([{ tabId: "h1", pid: 41, label: "Fix the test (for host)" }]);
+		expect(facts.sessions).toEqual([
 			{ tag: "a".repeat(32), cwd: "/r/src", ompPid: 41 },
 			{ tag: "b".repeat(32), cwd: "/elsewhere" },
 		]);
-		expect((params.workspaces as Array<{ path: string }>).map(w => w.path)).toEqual([
-			"/r",
-			"/r-wt",
-			"/projects/plain",
-		]);
-	});
-
-	it("answers null when the core cannot read the processes", async () => {
-		const { usage } = service(async () => {
-			throw new Error("core gone");
+		expect(facts.owned).toEqual(["c".repeat(32)]);
+		expect(targets).not.toHaveBeenCalled();
+		expect(await usage.targets()).toMatchObject({
+			worktrees: [{ path: "/r" }],
+			history: { ompSessions: "/agent/sessions" },
 		});
-		expect(await usage.workspaces()).toBeNull();
 	});
 
-	it("reads the kept measurement once and runs one measurement at a time", async () => {
+	it("keeps the last good snapshot during a shared scan and after a failure", async () => {
+		const userData = await fs.mkdtemp(join(tmpdir(), "resource-storage-"));
+		const file = join(userData, "disk-care", "space.json");
+		const worktree = join(userData, "work");
+		await fs.mkdir(join(userData, "disk-care"));
+		await fs.mkdir(worktree);
+		await fs.writeFile(join(worktree, "file"), "hello");
+		await fs.writeFile(file, JSON.stringify(snapshot(["/old"])));
 		const { promise: gate, resolve: open } = Promise.withResolvers<void>();
-		const call = vi.fn(async (method: string) => {
-			if (method === "disk.spaceSnapshot") return snapshot(["/old"]);
+		let fail = false;
+		const targets = vi.fn(async () => {
 			await gate;
-			return snapshot(["/r"]);
+			if (fail) throw new Error("walk timed out");
+			return {
+				worktrees: [{ id: worktree, path: worktree, main: true }],
+				history: { home: userData, journals: join(userData, "journals"), ompSessions: join(userData, "sessions") },
+			};
 		});
-		const { usage, targets } = service(call);
-		const first = await usage.space(true);
-		expect(first).toMatchObject({ scanning: true });
-		expect(first.snapshot?.analysis.worktrees[0].path).toBe("/old");
-		await usage.space(true);
-		await usage.space(false);
-		open();
-		await usage.settled();
-		expect(targets).toHaveBeenCalledTimes(1);
-		expect(call.mock.calls.filter(([method]) => method === "disk.spaceScan")).toHaveLength(1);
-		expect(call.mock.calls.filter(([method]) => method === "disk.spaceSnapshot")).toHaveLength(1);
-		const scan = call.mock.calls.find(([method]) => method === "disk.spaceScan") as unknown as [
-			string,
-			Record<string, unknown>,
-		];
-		expect(scan[1].snapshot).toMatch(/[\\/]profile[\\/]disk-care[\\/]space\.json$/);
-		expect(scan[1].history).toEqual({ ompSessions: "/agent/sessions" });
-		const after = await usage.space(false);
-		expect(after).toEqual({ snapshot: snapshot(["/r"]), scanning: false });
-	});
-
-	it("says why a measurement failed and keeps the last answer", async () => {
-		const { usage, log } = service(async method => {
-			if (method === "disk.spaceSnapshot") return snapshot(["/old"]);
-			throw new Error("walk timed out");
-		});
-		await usage.space(true);
-		await usage.settled();
-		const state = await usage.space(false);
-		expect(state.error).toBe("walk timed out");
-		expect(state.snapshot?.analysis.worktrees[0].path).toBe("/old");
-		expect(log).toHaveBeenCalledWith("space failed", { error: "walk timed out" });
+		const port = new CorePort({ targets });
+		const read = async (scan = false) =>
+			(
+				await core().call<{ value: SpaceState }>("ipc.call", {
+					caller: { key: "w1", window: 1 },
+					dir: "invoke",
+					channel: "resources:read",
+					args: [{ space: true, scan }],
+				})
+			).result.value;
+		try {
+			await core().call("ipc.start", { policy: IPC_POLICY, userData });
+			await core().call("procs.resourcesIpcPort", { port: port.id });
+			const first = await read(true);
+			expect(first.scanning).toBe(true);
+			expect(first.snapshot?.analysis.worktrees[0].path).toBe("/old");
+			await fs.rm(file);
+			expect(await read(true)).toEqual(first);
+			expect(await read()).toEqual(first);
+			open();
+			await vi.waitFor(async () => expect((await read()).scanning).toBe(false));
+			expect(targets).toHaveBeenCalledTimes(1);
+			const after = await read();
+			expect(after.snapshot?.analysis.worktrees[0].path).toBe(worktree);
+			expect(JSON.parse(await fs.readFile(file, "utf8"))).toEqual(after.snapshot);
+			const sizes = await core().call<[string, number][]>("procs.measuredSizes", { profile: userData });
+			expect(sizes.result).toEqual([[worktree, after.snapshot?.analysis.worktrees[0].sizeBytes]]);
+			fail = true;
+			expect((await read(true)).scanning).toBe(true);
+			await vi.waitFor(async () => expect((await read()).scanning).toBe(false));
+			expect(await read()).toEqual({ ...after, error: "walk timed out" });
+		} finally {
+			open();
+			port.close();
+			await fs.rm(userData, { recursive: true, force: true });
+		}
 	});
 });

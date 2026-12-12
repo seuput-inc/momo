@@ -1,7 +1,7 @@
 //! Direct core IPC handlers for all `prefs:*` channels (9 channels, H(c), routed
 //! `tauri-shell -> momo-core`).
 //!
-//! The store owns reads and writes. Main applies the live effects after a commit. The inspector
+//! The store owns reads and writes and emits each committed edit to the desktop mirror. The inspector
 //! can intercept get, set and launch profile edits before their normal paths, including on a paired host.
 //!
 //! Preference mutations (`prefs:set`, `prefs:update-launch-profile`, `prefs:update-sidebar`) enqueue
@@ -22,9 +22,10 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::ipc::port::IpcPort;
 use crate::ipc::{BinOutcome, Handled, HandledBin, IpcContext};
-use crate::server::{Events, Fault, Registry};
+use crate::server::{Events, Fault, Registry, Reply};
 
-static PORT: IpcPort = IpcPort::new("prefs_unavailable", "Preferences service is not connected");
+static INSPECTOR: IpcPort =
+    IpcPort::new("prefs_unavailable", "Preferences service is not connected");
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,22 +42,41 @@ struct Profile {
 static PROFILE: Mutex<Option<(Events, Profile)>> = Mutex::new(None);
 
 pub fn register(registry: &mut Registry) {
-    registry.add("prefs.ipcPort", |call| {
+    registry.add("prefs.bind", |call| {
         Box::pin(async move {
             let profile = call.params::<Profile>()?;
-            let owner = call.events.clone();
-            let reply = PORT.open_call(call).await?;
-            *PROFILE.relock() = Some((owner, profile));
-            Ok(reply)
+            *PROFILE.relock() = Some((call.events, profile));
+            Reply::json(&())
         })
     });
+    if inspector_overrides() {
+        registry.add("prefs.inspectPort", |call| INSPECTOR.open_call(call));
+    }
 }
 
 fn profile_fact<T>(read: impl FnOnce(&Profile) -> T) -> Option<T> {
-    let port = PORT.connected().ok()?;
     let profile = PROFILE.relock();
     let (owner, facts) = profile.as_ref()?;
-    port.serves(owner).then(|| read(facts))
+    owner.same_output(owner).then(|| read(facts))
+}
+
+/// Window and sidecar mirrors receive edits in commit order. A writer with an explicit profile
+/// works before the desktop binds and does not wait on a round trip back through main.
+pub fn profile_events() -> Option<Events> {
+    PROFILE.relock().as_ref().map(|(owner, _)| owner.clone())
+}
+
+fn publish(event: &str, data: Value) {
+    if let Some(owner) = profile_events() {
+        owner.send(event, &data);
+    }
+}
+
+fn changed(ctx: &IpcContext, effect: Value) {
+    publish(
+        "prefs.changed",
+        json!({"window":ctx.caller.window,"effect":effect}),
+    );
 }
 
 /// Resolve the UI language from the stored choice, then the shell's app locale (mainT).
@@ -204,7 +224,7 @@ async fn inspect(
     if !inspector_overrides() {
         return Ok(None);
     }
-    let (answer, _) = PORT
+    let (answer, _) = INSPECTOR
         .ask_value_bin(
             "inspect",
             ctx.clone(),
@@ -291,7 +311,6 @@ pub fn ipc_set(ctx: IpcContext, args: Vec<Value>, bin: Option<Vec<u8>>) -> Handl
                 page::buffers(value, &bin);
             }
             page::check(&key, value.as_ref())?;
-            PORT.connected()?;
             let effect = if let Some((_, write)) = MODEL_WRITERS
                 .get()
                 .and_then(|writers| writers.iter().find(|(k, _)| *k == key))
@@ -307,7 +326,7 @@ pub fn ipc_set(ctx: IpcContext, args: Vec<Value>, bin: Option<Vec<u8>>) -> Handl
                 with_file(ctx.clone(), move |file| page::store(file, &key, value)).await?;
                 effect
             };
-            PORT.ask_void("changed", ctx, vec![effect]).await?;
+            changed(&ctx, effect);
             Ok((None, None))
         }),
     )
@@ -323,13 +342,13 @@ pub fn ipc_update_sidebar(ctx: IpcContext, args: Vec<Value>) -> Handled {
             } else {
                 "window"
             };
-            PORT.connected()?;
             let applied = with_file(ctx.clone(), move |file| {
                 super::sidebar::update(file, args.first().unwrap_or(&Value::Null), from)
                     .map(|change| change.page_effects())
             })
             .await?;
-            PORT.ask_void("changed", ctx, vec![applied]).await
+            changed(&ctx, applied);
+            Ok(None)
         }),
     )
 }
@@ -397,12 +416,23 @@ pub fn ipc_default_browser_status(_: IpcContext, _: Vec<Value>) -> Handled {
         let answer = browsers::status(browser_probe()?).await?;
         let result: Value = serde_json::from_str(answer.result.get()).map_err(Fault::internal)?;
         if result["changed"] == true {
-            PORT.connected()?
-                .ask::<(), _>("browserChanged", &json!({}))
-                .await?;
+            publish("prefs.browserChanged", Value::Null);
         }
         Ok(Some(result["status"].clone()))
     })
+}
+
+// The application layer supplies the profile-aware omp resolver and the shell's file manager.
+type RelayFuture<T> = crate::hooks::Boxed<'static, Result<T, Fault>>;
+pub struct Relay {
+    pub omp: fn() -> RelayFuture<Value>,
+    pub reveal: fn(String) -> RelayFuture<()>,
+}
+
+static RELAY: OnceLock<Relay> = OnceLock::new();
+
+pub fn install_relay(relay: Relay) {
+    let _ = RELAY.set(relay);
 }
 
 pub fn ipc_default_browser_install_relay(_: IpcContext, args: Vec<Value>) -> Handled {
@@ -418,8 +448,10 @@ pub fn ipc_default_browser_install_relay(_: IpcContext, args: Vec<Value>) -> Han
             .into_iter()
             .find(|browser| browser.id == id)
             .ok_or_else(missing)?;
-        let port = PORT.connected()?;
-        let omp: Value = port.ask("relayOmp", &json!({})).await?;
+        let relay = RELAY
+            .get()
+            .ok_or_else(|| Fault::new("prefs_unavailable", "Browser relay is not connected"))?;
+        let omp = (relay.omp)().await?;
         let native: Vec<browsers::Id> =
             serde_json::from_value(facts["nativeHostBrowsers"].clone()).map_err(Fault::internal)?;
         if !native.contains(&id) {
@@ -437,11 +469,10 @@ pub fn ipc_default_browser_install_relay(_: IpcContext, args: Vec<Value>) -> Han
         .map_err(Fault::internal)?;
         let scope = crate::server::Scope::detached();
         let dir = browsers::install(params, scope.clone()).await?;
-        let result = json!({"dir":dir});
         // The instructions remain usable through the revealed folder even if opening the browser fails.
-        port.ask::<(), _>("revealRelay", &result).await?;
+        (relay.reveal)(dir.clone()).await?;
         browsers::open_extensions(browser, scope).await?;
-        Ok(Some(result))
+        Ok(Some(json!({"dir":dir})))
     })
 }
 
@@ -462,19 +493,17 @@ pub fn desktop_sources() -> Option<DesktopSources> {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::Arc;
 
     use serde_json::json;
 
     use super::*;
-    use crate::ports::{Port, apply_answer};
     use crate::server::Events;
     use crate::test_ipc_context as ctx;
 
     #[tokio::test]
-    async fn forwards_prefs_channels_over_port() {
+    async fn publishes_commits_and_browser_changes_without_a_port() {
         let _guard = crate::TEST_LOCK.lock().await;
-        PORT.replace(None);
+        *PROFILE.relock() = None;
 
         assert_eq!(
             ipc_get_launch_profile(ctx(Some(1), None), vec![])
@@ -495,9 +524,9 @@ mod tests {
         };
         let mut registry = Registry::default();
         register(&mut registry);
-        registry.get("prefs.ipcPort").unwrap()(crate::server::Call {
+        registry.get("prefs.bind").unwrap()(crate::server::Call {
             params: serde_json::value::to_raw_value(
-                &json!({"port":93002,"prefsFile":file,"locale":"ko-KR","browserProbe":{
+                &json!({"prefsFile":file,"locale":"ko-KR","browserProbe":{
                     "nativeHostBrowsers":["chrome"],
                     "probe":{
                         "places":{"platform":"darwin","home":dir.path(),"appDirs":[dir.path()],"programDirs":[],"localAppData":dir.path()},
@@ -514,7 +543,6 @@ mod tests {
         })
         .await
         .unwrap();
-        let port = PORT.connected().unwrap();
         assert_eq!(
             ipc_get(ctx(Some(2), None), vec![json!({"key":"missing"})])
                 .await
@@ -557,8 +585,7 @@ mod tests {
         let refresh = tokio::spawn(status());
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "browserChanged");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
+        assert_eq!(parsed["event"], "prefs.browserChanged");
         let installed = refresh.await.unwrap().unwrap().unwrap();
         assert_eq!(installed["browsers"][0]["id"], "chrome");
         assert_eq!(status().await.unwrap(), Some(installed));
@@ -571,8 +598,7 @@ mod tests {
         ));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "changed");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
+        assert_eq!(parsed["event"], "prefs.changed");
         assert_eq!(set_val.await.unwrap().unwrap(), (None, None));
         assert_eq!(
             super::super::get(&file, "fontSize").unwrap(),
@@ -588,13 +614,10 @@ mod tests {
         ));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["event"], "port");
-        assert_eq!(parsed["data"]["method"], "changed");
-        assert_eq!(parsed["data"]["args"]["args"][0]["key"], "sidebar");
-        assert_eq!(parsed["data"]["args"]["args"][0]["refreshProjects"], false);
-        assert_eq!(parsed["data"]["args"]["caller"]["window"], -4);
-        assert_eq!(parsed["data"]["args"]["caller"]["connId"], "conn-p");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
+        assert_eq!(parsed["event"], "prefs.changed");
+        assert_eq!(parsed["data"]["effect"]["key"], "sidebar");
+        assert_eq!(parsed["data"]["effect"]["refreshProjects"], false);
+        assert_eq!(parsed["data"]["window"], -4);
         assert_eq!(sidebar.await.unwrap().unwrap(), None);
 
         assert_eq!(
@@ -614,7 +637,7 @@ mod tests {
         );
         super::super::flush(std::time::Duration::from_secs(5));
 
-        PORT.replace(None);
+        *PROFILE.relock() = None;
     }
 
     #[tokio::test]
@@ -648,11 +671,18 @@ mod tests {
     #[tokio::test]
     async fn writes_store_binary_tails_before_notifying_in_caller_order() {
         let _guard = crate::TEST_LOCK.lock().await;
-        PORT.replace(None);
+        *PROFILE.relock() = None;
 
         let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 93_008, Value::Null).unwrap();
-        PORT.replace(Some(Arc::clone(&port)));
+        *PROFILE.relock() = Some((
+            events,
+            Profile {
+                prefs_file: String::new(),
+                locale: "en".into(),
+                browser_probe: Value::Null,
+                agent_desktop: None,
+            },
+        ));
 
         let dir = tempfile::tempdir().unwrap();
         let file = resolve_prefs_file(dir.path()).unwrap();
@@ -661,7 +691,7 @@ mod tests {
             ..ctx(Some(window), None)
         };
         // Enqueue three back-to-back writes from the same window (`w9`) without awaiting any of them, plus one from a
-        // separate window (`w10`). Even if we poll the later futures first, `w9`'s writes must hit the port strictly
+        // separate window (`w10`). Even if we poll the later futures first, `w9`'s writes must emit changes strictly
         // in arrival order (1 -> 2 -> 3), while `w10` is independent.
         let first = ipc_set(
             caller(9),
@@ -692,70 +722,46 @@ mod tests {
         let h1 = tokio::spawn(first);
         let ho = tokio::spawn(other_win);
 
-        // Collect the two concurrently admitted frames: one from `w9` (must be `first`) and one from `w10`.
-        let mut admitted = Vec::new();
-        admitted.push(frames.recv().await.unwrap());
-        admitted.push(frames.recv().await.unwrap());
-        tokio::task::yield_now().await;
-        // Neither `second` nor `third` may be dispatched before `first` settles.
-        assert!(frames.try_recv().is_err());
-
-        let mut ask_first = None;
-        let mut ask_other = None;
-        for frame in admitted {
-            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-            let window = parsed["data"]["args"]["caller"]["window"].as_i64();
-            let ask = parsed["data"]["ask"].as_u64().unwrap();
-            if window == Some(9) {
-                assert_eq!(parsed["data"]["method"], "changed");
-                assert_eq!(parsed["data"]["args"]["args"][0], json!({"key":"theme"}));
-                assert_eq!(
-                    super::super::get(&file, "theme").unwrap(),
-                    Some(json!("first"))
-                );
-                assert_eq!(super::super::get(&file, "blob").unwrap(), None);
-                ask_first = Some(ask);
-            } else {
-                assert_eq!(window, Some(10));
-                assert_eq!(parsed["data"]["args"]["args"][0]["key"], "other");
-                ask_other = Some(ask);
-            }
-        }
-        apply_answer(&port, ask_other.unwrap(), Ok("null"));
-        assert_eq!(ho.await.unwrap().unwrap(), (None, None));
-
-        // Settling `first` releases `second` (the raw bytes stay in the core), still holding `third`.
-        apply_answer(&port, ask_first.unwrap(), Ok("null"));
+        assert_eq!(h3.await.unwrap().unwrap(), Some(json!({"noRules": true})));
+        assert_eq!(h2.await.unwrap().unwrap(), (None, None));
         assert_eq!(h1.await.unwrap().unwrap(), (None, None));
-
-        let frame2 = frames.recv().await.unwrap();
-        tokio::task::yield_now().await;
-        assert!(frames.try_recv().is_err());
-        let (head2, bin2) = frame2.parts();
-        let parsed2: Value = serde_json::from_slice(head2).unwrap();
-        assert_eq!(parsed2["data"]["method"], "changed");
-        assert_eq!(parsed2["data"]["args"]["args"][0]["key"], "blob");
-        assert_eq!(bin2, None);
+        assert_eq!(ho.await.unwrap().unwrap(), (None, None));
+        let mut by_window = HashMap::<i64, Vec<Value>>::new();
+        for _ in 0..3 {
+            let frame = frames.try_recv().unwrap();
+            let (head, bin) = frame.parts();
+            assert!(bin.is_none());
+            let parsed: Value = serde_json::from_slice(head).unwrap();
+            assert_eq!(parsed["event"], "prefs.changed");
+            let window = parsed["data"]["window"].as_i64().unwrap();
+            by_window
+                .entry(window)
+                .or_default()
+                .push(parsed["data"]["effect"].clone());
+        }
+        assert_eq!(
+            by_window[&9],
+            vec![json!({"key":"theme"}), json!({"key":"blob"})]
+        );
+        assert_eq!(by_window[&10], vec![json!({"key":"other"})]);
+        assert_eq!(
+            super::super::get(&file, "theme").unwrap(),
+            Some(json!("first"))
+        );
         assert_eq!(
             super::super::get(&file, "blob").unwrap(),
             Some(json!({"type":"Buffer","data":[7,8,9]}))
         );
-        assert!(!h3.is_finished());
-        apply_answer(&port, parsed2["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(h2.await.unwrap().unwrap(), (None, None));
-
-        // Settling `second` releases `third`.
-        assert_eq!(h3.await.unwrap().unwrap(), Some(json!({"noRules": true})));
         assert!(frames.try_recv().is_err());
         super::super::flush(std::time::Duration::from_secs(5));
 
-        PORT.replace(None);
+        *PROFILE.relock() = None;
     }
 
     #[tokio::test]
     async fn local_get_launch_profile_reads_prefs_directly_and_resolves_relative_user_data() {
         let _guard = crate::TEST_LOCK.lock().await;
-        PORT.replace(None);
+        *PROFILE.relock() = None;
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("prefs.json").to_string_lossy().into_owned();

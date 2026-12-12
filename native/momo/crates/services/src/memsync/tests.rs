@@ -679,6 +679,7 @@ impl SyncHarness {
             "method": "memsync.sync",
             "params": {
                 "sync": self.sync_id,
+                "testLink": true,
                 "stateFile": self.state_file,
                 "started": false,
                 "host": "host-peer",
@@ -2553,4 +2554,26 @@ async fn upgrading_from_legacy_sync_json_performs_one_time_rescan_and_recovers_s
     );
     assert!(harness.device.state.lock().unwrap().writes.is_empty());
     harness.dispose().await;
+}
+
+#[tokio::test]
+async fn desktop_sync_calls_the_native_link_and_preserves_the_host_error_marker() {
+    let (events, _sender, mut frames) = crate::server::Events::capture();
+    let link = super::Link {
+        events,
+        host: "memory-unpaired",
+        sync: 1,
+        test_link: false,
+    };
+    let fault = link
+        .request("host.memory.pull", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(fault.code, "remote_unknown_device");
+    assert!(
+        fault.message.contains("[remote_unknown_device]"),
+        "{}",
+        fault.message
+    );
+    assert!(frames.try_recv().is_err(), "a native request reached main");
 }
