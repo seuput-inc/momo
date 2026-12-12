@@ -3,7 +3,7 @@
 
 use super::{Kind, Out, Outcome, params, session_rows};
 use crate::remote::devices::notices::older_version;
-use crate::server::Fault;
+use crate::server::{Events, Fault};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -51,8 +51,13 @@ impl Default for Checkpoint {
     }
 }
 
+enum Target {
+    Hub(Out),
+    Desktop(Events),
+}
+
 struct List {
-    out: Out,
+    out: Target,
     page: Option<String>,
     epoch: String,
     state: Checkpoint,
@@ -75,7 +80,7 @@ fn open(id: u64, raw: &RawValue, out: Out) -> Result<(), Fault> {
     let copy = args.copy.unwrap_or_default();
     let dates = date_map(&copy.sessions, args.dates);
     let list = List {
-        out,
+        out: Target::Hub(out),
         page: args.page,
         epoch: args.epoch,
         state: args.checkpoint.unwrap_or_default(),
@@ -84,6 +89,93 @@ fn open(id: u64, raw: &RawValue, out: Out) -> Result<(), Fault> {
     };
     LISTS.with_borrow_mut(|lists| lists.insert(id, list));
     Ok(())
+}
+
+/// Bind the same publication controller to the native event pump. A different
+/// link gets a new instance, so even a read in flight across reconnect cannot
+/// publish into its successor. Private IDs never intersect the JS-safe range.
+pub(super) fn attach(key: String, events: Events) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    let id = NEXT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    detach(&key);
+    LISTS.with_borrow_mut(|lists| {
+        lists.insert(
+            id,
+            List {
+                page: Some(key),
+                epoch: crate::web::uploads::uuid(),
+                out: Target::Desktop(events),
+                state: Checkpoint::default(),
+                copy: Catalog::default(),
+                dates: HashMap::new(),
+            },
+        )
+    });
+}
+
+pub(super) fn detach(key: &str) {
+    LISTS.with_borrow_mut(|lists| {
+        lists.retain(|_, l| !matches!(l.out, Target::Desktop(_)) || l.page.as_deref() != Some(key))
+    });
+}
+
+fn desktop(key: &str, action: impl FnOnce(&mut List)) {
+    LISTS.with_borrow_mut(|lists| {
+        if let Some(list) = lists
+            .values_mut()
+            .find(|l| matches!(l.out, Target::Desktop(_)) && l.page.as_deref() == Some(key))
+        {
+            action(list);
+        }
+    });
+}
+
+pub(super) fn invalidate(key: &str, notify: bool) {
+    desktop(key, |list| list.stale(notify));
+}
+
+/// Validate only the fields used to apply and order host rows. Foreign owner
+/// rows must be filtered just as they are on a complete paged read.
+pub(super) fn remote_change(device: &str, data: Value) {
+    let mut delta = serde_json::from_value::<Delta>(data).ok().filter(|d| {
+        d.set
+            .iter()
+            .all(|row| row["path"].is_string() && row["modified"].is_string())
+            && d.sources.as_ref().is_none_or(|s| {
+                ["stock", "live", "native"]
+                    .iter()
+                    .all(|key| s[*key].is_boolean())
+            })
+    });
+    let dates = delta.as_mut().map(|d| {
+        d.set
+            .retain(|row| row["ownerDeviceId"].is_null() || row["ownerDeviceId"] == device);
+        for row in &mut d.set {
+            row["device"] = json!(device);
+        }
+        row_dates(&d.set)
+    });
+    // A gap invalidates the generation even if its read has not returned yet.
+    desktop(&format!("peer:{device}"), |list| {
+        list.host_changed(Change {
+            delta,
+            dates,
+            reading: false,
+        })
+    });
+}
+
+fn row_dates(rows: &[Value]) -> Vec<i64> {
+    rows.iter()
+        .map(|row| {
+            row["modified"]
+                .as_str()
+                .and_then(|s| {
+                    crate::schedules::rules::date_parse(s, &crate::schedules::rules::Local)
+                })
+                .unwrap_or_default()
+        })
+        .collect()
 }
 
 /// A page and the peer service read one edition. A read that took a trip to
@@ -123,20 +215,7 @@ impl List {
         let data = write["catalog"].take();
         let host_version = data["hostVersion"].as_str().map(str::to_owned);
         let catalog: Catalog = serde_json::from_value(data).map_err(Fault::internal)?;
-        let dates = host.then(|| {
-            catalog
-                .sessions
-                .iter()
-                .map(|row| {
-                    row["modified"]
-                        .as_str()
-                        .and_then(|s| {
-                            crate::schedules::rules::date_parse(s, &crate::schedules::rules::Local)
-                        })
-                        .unwrap_or_default()
-                })
-                .collect()
-        });
+        let dates = host.then(|| row_dates(&catalog.sessions));
         let stale = self.read(Publish {
             catalog,
             host,
@@ -271,13 +350,63 @@ impl List {
 
     fn stale(&mut self, notify: bool) {
         self.state.generation += 1;
-        self.out
-            .push(&json!({"k": "state", "checkpoint": self.state, "gap": notify}));
+        match &self.out {
+            Target::Hub(out) => {
+                out.push(&json!({"k":"state","checkpoint": self.state, "gap": notify}))
+            }
+            Target::Desktop(events) if notify => {
+                events.send("desktop.sessionList", &json!({"key":self.page}));
+            }
+            _ => {}
+        }
     }
 
     fn tell(&self, publication: Option<Value>) {
-        self.out
-            .push(&json!({"k":"state", "checkpoint":self.state, "publication":publication}));
+        match &self.out {
+            Target::Hub(out) => {
+                out.push(&json!({"k":"state", "checkpoint":self.state, "publication":publication}))
+            }
+            Target::Desktop(events) => {
+                let Some(key) = self.page.as_deref().filter(|p| !p.starts_with("index:")) else {
+                    return;
+                };
+                let Some(change) = publication else { return };
+                // The hub wire indexes unchanged rows. The renderer and the
+                // network only need the new row bodies and removed paths.
+                let mut notice = json!({"key":key});
+                if change["base"].is_string() {
+                    let rows: Vec<_> = change["set"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|i| self.copy.sessions.get(i.as_u64()? as usize))
+                        .collect();
+                    let mut delta = json!({"base":change["base"],"version":change["version"],"set":rows,"remove":change["remove"]});
+                    if let Some(sources) = &self.copy.sources {
+                        delta["sources"] = sources.clone();
+                    }
+                    notice["delta"] = delta;
+                }
+                if let Some(device) = key.strip_prefix("peer:") {
+                    let refs: Vec<_> = self
+                        .copy
+                        .sessions
+                        .iter()
+                        .filter(|row| row["ownerDeviceId"] == device)
+                        .filter_map(|row| row["sessionRef"].as_str())
+                        .collect();
+                    crate::remote::devices::tabs::set_listed(
+                        device,
+                        refs.into_iter().map(str::to_owned),
+                    );
+                }
+                // The initial answer is already headed to the reader.
+                // A bare push here could invalidate it before it arrives.
+                if notice.get("delta").is_some() {
+                    events.send("desktop.sessionList", &notice);
+                }
+            }
+        }
     }
 
     fn version(&self) -> String {
@@ -404,6 +533,66 @@ impl List {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_peer_rejects_late_read_gaps_foreign_rows_and_previous_link_results() {
+        let (events, _frames, _rx) = Events::capture();
+        let key = "peer:sync-host";
+        attach(key.into(), events.clone());
+        let snapshot = || publication(key, None).unwrap();
+        let answer = |at: &Value, version: &str, rows: Value| {
+            publication(
+                key,
+                Some(json!({"id":at["id"],"generation":at["generation"],
+                "catalog":{"hostVersion":version,"sessions":rows}})),
+            )
+        };
+        let rows = json!([{"path":"deleted","modified":"2026-12-09","device":"sync-host"}]);
+        let first = answer(&snapshot(), "host.1", rows.clone()).unwrap();
+        assert_eq!(first["fresh"], true);
+        invalidate(key, false);
+        let pending = snapshot();
+        remote_change(
+            "sync-host",
+            json!({"base":"host.1","version":"host.2","set":[
+            {"path":"child","modified":"2026-12-10","openedBySession":"parent","ownerDeviceId":"sync-host"},
+            {"path":"foreign","modified":"2026-12-09","ownerDeviceId":"other"}],"remove":["deleted"]}),
+        );
+        let after = snapshot();
+        assert_eq!(
+            after["fresh"], false,
+            "a delta must not clear an outstanding invalidation"
+        );
+        assert_ne!(first["copy"]["version"], after["copy"]["version"]);
+        let accepted = answer(&pending, "host.1", rows.clone()).unwrap();
+        assert_eq!(accepted["fresh"], true);
+        assert_eq!(
+            accepted["copy"], after["copy"],
+            "a late read cannot revive a deleted session"
+        );
+        let kept = &accepted["copy"]["sessions"];
+        assert_eq!(kept.as_array().unwrap().len(), 1);
+        assert_eq!(kept[0]["device"], "sync-host");
+        assert_eq!(kept[0]["openedBySession"], "parent");
+        remote_change(
+            "sync-host",
+            json!({"base":"host.3","version":"host.4","set":[],"remove":["child"]}),
+        );
+        let missed = snapshot();
+        assert_eq!(missed["fresh"], false);
+        assert_eq!(missed["copy"], accepted["copy"]);
+        attach(key.into(), events);
+        assert_eq!(
+            answer(&missed, "host.4", rows).unwrap_err().code,
+            "connection_changed"
+        );
+        let back = answer(&snapshot(), "new-epoch.1", json!([])).unwrap();
+        assert_eq!(back["fresh"], true);
+        assert_eq!(back["copy"]["sessions"], json!([]));
+        remote_change("sync-host", Value::Null);
+        assert_eq!(snapshot()["fresh"], false);
+        detach(key);
+    }
 
     #[test]
     fn host_rows_use_the_pages_date_values_and_utf16_path_order() {

@@ -893,6 +893,18 @@ async fn hands_the_hosts_refusals_of_a_session_to_the_pool_never_an_error_tab() 
     assert_eq!(r.out.events("sessionDeleted"), vec![json!("/s/gone.jsonl")]);
     assert!(!r.out.status_names().contains(&"error".to_owned()));
 
+    // Native hosts can send a bare error code without the legacy Electron prefix.
+    let r = rig();
+    r.link
+        .handle("tab.open", fail("session_deleted", "Session was deleted"));
+    r.tab.restart(None, Some("/s/removed.jsonl".into()));
+    settle().await;
+    assert_eq!(
+        r.out.events("sessionDeleted"),
+        vec![json!("/s/removed.jsonl")]
+    );
+    assert!(!r.out.status_names().contains(&"error".to_owned()));
+
     // view_ended: it ends as a view does.
     let r = rig();
     r.link.handle(

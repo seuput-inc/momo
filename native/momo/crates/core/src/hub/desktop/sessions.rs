@@ -1,0 +1,470 @@
+//! The desktop owns one stock index and owner edition and one numbered copy
+//! per connected host. All reads and changes meet on the hub's existing list
+//! and roster machines, so a page read cannot consume another peer's delta.
+use super::*;
+use crate::hub::{self, session_list, session_summaries};
+use crate::ipc::{Caller, IpcContext};
+use crate::remote::devices::{self, host_view, notices};
+use crate::sessions::ipc::{self, peer};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+const ROSTER: u64 = 8;
+const OWNER: &str = "owner";
+const INDEX: &str = "index:desktop";
+
+#[derive(Default)]
+pub(super) struct State {
+    links: Mutex<HashMap<String, (u64, u64)>>,
+    opened: Mutex<Value>,
+    held: Mutex<Value>,
+    armed: AtomicBool,
+    refresh: tokio::sync::Mutex<()>,
+}
+
+pub(crate) fn sessions_changed() {
+    if let Some(svc) = active() {
+        svc.events.send("desktop.sessionFacts", &Value::Null);
+    }
+}
+
+pub(super) async fn request(
+    events: Events,
+    peer_id: String,
+    method: String,
+    params: Value,
+) -> R<Value> {
+    let svc = active()
+        .filter(|svc| svc.events.same_output(&events))
+        .ok_or_else(Fault::cancelled)?;
+    if svc
+        .links()
+        .and_then(|links| links.paired_name(&peer_id))
+        .is_none()
+    {
+        return Err(Fault::cancelled());
+    }
+    let ctx = svc.session_context(Some(peer_id));
+    match method.as_str() {
+        notices::SUMMARIES_METHOD => svc.publish_summaries().await,
+        host_view::REMOTE_OPENED_METHOD => {
+            Ok(json!({"tabs":crate::pool::ipc_remote_opened(None).await?}))
+        }
+        _ => peer::request(ctx, &method, params).await,
+    }
+}
+
+fn summary_push(_: u64, data: Value) {
+    let Some(svc) = active() else { return };
+    let change = &data["delta"];
+    if change.is_object() {
+        svc.announce_sessions(notices::SUMMARIES_EVENT, change.clone());
+        broadcast("sessions:summaries-changed", json!({"change":change}));
+    } else if data["checkpoint"]["copy"].is_object() {
+        broadcast(
+            "sessions:summaries-changed",
+            json!({"change":data["checkpoint"]["copy"]}),
+        );
+    }
+}
+
+impl Services {
+    pub(super) fn session_context(&self, device: Option<String>) -> IpcContext {
+        IpcContext {
+            caller: Caller {
+                key: "desktop.sessions".into(),
+                window: None,
+                conn_id: None,
+                device_id: device,
+                schedule_reservation_id: None,
+                native_window: Some(false),
+            },
+            user_data: Some(self.profile.clone()),
+        }
+    }
+
+    pub(super) fn open_sessions(&self, device: &str) {
+        let events = self.events.clone();
+        peer::bind(device, events.clone());
+        hub::post(move || {
+            session_list::attach(INDEX.into(), events.clone());
+            session_list::attach(OWNER.into(), events.clone());
+            let owner = hub::Local {
+                ask: |_, _, _| {
+                    Box::pin(async { Err(Fault::internal("Unexpected roster request")) })
+                },
+                push: summary_push,
+            };
+            if let Err(error) = hub::open_local(
+                &session_summaries::KIND,
+                ROSTER,
+                &json!({"epoch":crate::web::uploads::uuid(),"debounce":300}),
+                owner,
+            ) {
+                eprintln!(
+                    "momo-core: could not open session summaries: {}",
+                    error.message
+                );
+            }
+            // A window may have read a cold list before its profile was bound.
+            broadcast("sessions:changed", json!({}));
+            events.send("desktop.sessionFacts", &Value::Null);
+        });
+    }
+
+    fn announce_sessions(&self, event: &str, data: Value) {
+        if let Some(links) = self.links() {
+            links.announce(|_| true, event, data);
+        }
+    }
+
+    async fn publish_summaries(&self) -> R<Value> {
+        let _lock = self.sessions.refresh.lock().await;
+        let facts = ipc::summary_facts(self.session_context(None)).await?;
+        let sources: Vec<_> = facts
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| json!({"facts":row}))
+            .collect();
+        let params =
+            to_raw_value(&json!({"sources":sources,"events":[]})).map_err(Fault::internal)?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        hub::post(move || {
+            let result = match (session_summaries::KIND.call)(ROSTER, "publish", &params) {
+                hub::Outcome::Now(result) => result.map(|_| session_summaries::current(None)),
+                _ => Err(Fault::internal(
+                    "Unexpected asynchronous roster publication",
+                )),
+            };
+            let _ = tx.send(result);
+        });
+        rx.await.map_err(Fault::internal)?
+    }
+
+    fn changed(self: &Arc<Self>, pending: &mut JoinSet<()>, stock: bool) {
+        hub::post(move || {
+            if stock {
+                session_list::invalidate(INDEX, false);
+            }
+            session_list::invalidate(OWNER, false);
+        });
+        if self.sessions.armed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let svc = self.clone();
+        pending.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            svc.sessions.armed.store(false, Ordering::Release);
+            let _ = svc.publish_summaries().await;
+            if let Ok(tabs) = crate::pool::ipc_remote_opened(None).await
+                && replace(&svc.sessions.opened, &tabs)
+            {
+                svc.announce_sessions(host_view::REMOTE_OPENED_EVENT, json!({"tabs":tabs}));
+                broadcast("sessions:remote-opened-changed", tabs);
+            }
+            if let Ok(held) = crate::pool::ipc_held_sessions(None).await
+                && replace(&svc.sessions.held, &held)
+            {
+                broadcast("sessions:held-changed", held);
+            }
+            if ipc::ipc_sessions_list(
+                svc.session_context(None),
+                vec![json!({"scope":"global","versioned":true})],
+            )
+            .await
+            .is_err()
+            {
+                // A failed scan may be temporary. No recipient may keep a
+                // version that appears current when the source is unknown.
+                svc.announce_sessions(notices::SESSIONS_CHANGED_EVENT, Value::Null);
+                broadcast("sessions:changed", json!({}));
+            }
+        });
+    }
+
+    pub(super) fn session_event(
+        self: &Arc<Self>,
+        pending: &mut JoinSet<()>,
+        name: &str,
+        data: &Value,
+    ) {
+        match name {
+            "sessions.changed" | "sessions.nativeChanged" | "sessions.watching"
+                if data["index"] == "desktop" =>
+            {
+                self.changed(pending, name != "sessions.nativeChanged");
+                if name == "sessions.watching" && data["watching"] == true {
+                    let events = self.events.clone();
+                    pending.spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        events.send("sessions.changed", &json!({"index":"desktop"}));
+                    });
+                }
+            }
+            "desktop.sessionFacts" => self.changed(pending, false),
+            "desktop.sessionList" => self.list_event(data),
+            "sessions.linksChanged" => {
+                self.announce_sessions(notices::SESSION_LINKS_EVENT, Value::Null);
+                broadcast("sessions:links-changed", json!({}));
+            }
+            "sessions.deleted" if data["device"].is_null() => {
+                self.announce_sessions(
+                    notices::SESSIONS_DELETED_EVENT,
+                    json!({"paths":[data["sessionPath"]],"backend":data["backend"]}),
+                );
+                self.changed(pending, true);
+            }
+            "sessions.hostStale" => {
+                if let Some(device) = data["device"].as_str() {
+                    let key = format!("peer:{device}");
+                    hub::post(move || session_list::invalidate(&key, true));
+                }
+            }
+            "remote.client.state" => self.link_event(data),
+            "remote.client.notice" => self.client_notice(pending, data),
+            _ => {}
+        }
+    }
+
+    fn list_event(&self, data: &Value) {
+        let Some(key) = data["key"].as_str() else {
+            return;
+        };
+        let mut notice = json!({});
+        if let Some(change) = data.get("delta") {
+            notice["list"] = change.clone();
+        }
+        if let Some(device) = key.strip_prefix("peer:") {
+            notice["device"] = json!(device);
+        } else if key == OWNER {
+            let delta = &data["delta"];
+            let slim = serde_json::to_vec(delta).is_ok_and(|bytes| bytes.len() <= peer::PAGE_BYTES);
+            self.announce_sessions(
+                notices::SESSIONS_CHANGED_EVENT,
+                if slim { delta.clone() } else { Value::Null },
+            );
+        }
+        broadcast("sessions:changed", notice);
+    }
+
+    fn link_event(&self, data: &Value) {
+        let (Some(id), Some(device)) = (data["client"].as_u64(), data["host"]["deviceId"].as_str())
+        else {
+            return;
+        };
+        let mut links = self.sessions.links.relock();
+        let key = format!("peer:{device}");
+        if let Some(link) = data["link"].as_u64().filter(|_| data["state"] == "online") {
+            if links.insert(device.to_owned(), (id, link)) == Some((id, link)) {
+                return;
+            }
+            let events = self.events.clone();
+            hub::post(move || session_list::attach(key, events));
+        } else {
+            if links.get(device).is_none_or(|(client, _)| *client != id) {
+                return;
+            }
+            links.remove(device);
+            hub::post(move || session_list::detach(&key));
+            devices::tabs::set_listed(device, vec![]);
+            broadcast(
+                "sessions:summaries-changed",
+                json!({"device":device,"change":{"version":"offline","sessions":[]}}),
+            );
+        }
+        broadcast("sessions:changed", json!({"device":device}));
+    }
+
+    fn client_notice(&self, pending: &mut JoinSet<()>, notice: &Value) {
+        let Some(client) = notice["client"].as_u64().and_then(devices::client_of) else {
+            return;
+        };
+        let device = client.device_id.clone();
+        if self
+            .sessions
+            .links
+            .relock()
+            .get(&device)
+            .is_none_or(|(id, _)| *id != client.id)
+        {
+            return;
+        }
+        let data = &notice["data"];
+        match notice["kind"].as_str() {
+            Some("summaries") => broadcast(
+                "sessions:summaries-changed",
+                json!({"device":device,"change":data}),
+            ),
+            Some("projects") => {
+                if let Ok(state) = crate::routines::sidebar_projects::state(data) {
+                    broadcast(
+                        "sidebar-projects:state",
+                        json!({"device":device,"state":state}),
+                    );
+                }
+            }
+            Some("sessionLinks") => broadcast("sessions:links-changed", json!({"device":device})),
+            Some("sessionsChanged") => {
+                let change = data.clone();
+                hub::post(move || session_list::remote_change(&device, change));
+            }
+            Some("sessionsDeleted") => {
+                let args = json!({"device":device,"paths":data["paths"],"backend":data["backend"]});
+                hub::post(move || session_list::invalidate(&format!("peer:{device}"), true));
+                pending.spawn(async move {
+                    let _ = web::pool("closeHostDeletedSessions", args).await;
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+fn replace(state: &Mutex<Value>, next: &Value) -> bool {
+    let mut prior = state.relock();
+    if *prior == *next {
+        return false;
+    }
+    *prior = next.clone();
+    true
+}
+
+/// The loopback tests use the same private output and desktop event pump as
+/// the service under test. The caller holds the process-wide IPC test lock.
+#[cfg(test)]
+pub(super) struct Fixture;
+
+#[cfg(test)]
+impl Fixture {
+    pub(super) fn new(
+        profile: &Path,
+        events: Events,
+        frames: mpsc::UnboundedSender<crate::wire::Frame>,
+        rx: mpsc::UnboundedReceiver<crate::wire::Frame>,
+        id: u64,
+    ) -> Self {
+        let services = Services::new(events, profile.to_owned(), json!({}), &frames);
+        services.devices.set(id).unwrap();
+        let pump = tokio::spawn(services.clone().listen(rx));
+        let desktop = Desktop {
+            services,
+            _frames: frames,
+            pump,
+        };
+        assert!(ACTIVE.relock().replace(desktop).is_none());
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if let Some(desktop) = ACTIVE.relock().take() {
+            desktop.services.scope.cancel();
+            desktop.pump.abort();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::devices::routes::Loopback;
+
+    async fn publish(events: Events, rows: Value) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        hub::post(move || {
+            if session_list::publication(OWNER, None).unwrap().is_null() {
+                session_list::attach(OWNER.into(), events);
+            }
+            session_list::invalidate(OWNER, false);
+            let edition = session_list::publication(OWNER, None).unwrap();
+            let write = json!({"id":edition["id"],"generation":edition["generation"],
+                "catalog":{"sessions":rows,"sources":{"stock":true,"live":true,"native":true}}});
+            session_list::publication(OWNER, Some(write)).unwrap();
+            let _ = tx.send(());
+        });
+        rx.await.unwrap();
+    }
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            hub::post(|| session_list::detach(OWNER));
+        }
+    }
+
+    #[tokio::test]
+    async fn paired_list_publishes_changes_and_reconnect_reads_only_the_current_owner_edition() {
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        crate::server::registry();
+        let dir = tempfile::tempdir().unwrap();
+        let _reset = Reset;
+        let query = json!({"scope":"global","versioned":true,"page":{"offset":0}});
+        let deleted = dir
+            .path()
+            .join("unrelated.jsonl")
+            .to_string_lossy()
+            .into_owned();
+        let (host, version) = {
+            let (events, frames, rx) = Events::capture();
+            let mut wire = Loopback::open(dir.path(), events.clone(), web::peer_request).await;
+            let _owner = Fixture::new(dir.path(), events.clone(), frames, rx, wire.id);
+            let child = json!({"ownerDeviceId":wire.host,"path":"child","sessionRef":"child",
+                "openedBySession":"parent","modified":"2026-12-10","title":"Same name","heldOnHost":true});
+            let namesake = json!({"ownerDeviceId":wire.host,"path":deleted,"modified":"2026-12-09","title":"Same name"});
+            publish(events.clone(), json!([child, namesake])).await;
+            let first = wire.request("sessions.list", query.clone()).await;
+            assert_eq!(first["ok"], true, "{first}");
+            let first = &first["result"];
+            assert_eq!(first["sessions"], json!([child, namesake]));
+            assert_eq!(first["offset"], 0);
+            let same = wire.request("sessions.list", query.clone()).await;
+            assert_eq!(same["result"], *first);
+            let mut closed = child;
+            closed.as_object_mut().unwrap().remove("heldOnHost");
+            closed["personClosedChild"] = json!(true);
+            publish(events, json!([closed])).await;
+            let change = wire.event(notices::SESSIONS_CHANGED_EVENT).await;
+            assert_eq!(change["base"], first["version"]);
+            assert_ne!(change["base"], change["version"]);
+            assert_eq!(change["set"], json!([closed]));
+            assert_eq!(change["remove"], json!([deleted]));
+            let invalid = wire
+                .request("sessions.list", json!({"device":"third","scope":"global"}))
+                .await;
+            assert_eq!(invalid["ok"], false);
+            (wire.host.clone(), change["version"].clone())
+        };
+        let (events, frames, rx) = Events::capture();
+        let mut wire = Loopback::open(dir.path(), events.clone(), web::peer_request).await;
+        let _owner = Fixture::new(dir.path(), events.clone(), frames, rx, wire.id);
+        assert_eq!(wire.host, host);
+        let whole = wire.request("sessions.list", query).await;
+        let whole = &whole["result"];
+        assert_eq!(whole["version"], version);
+        assert_eq!(whole["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(whole["sessions"][0]["ownerDeviceId"], host);
+        assert_eq!(whole["sessions"][0]["openedBySession"], "parent");
+        assert_eq!(whole["sessions"][0]["personClosedChild"], true);
+        let opened = wire.request("sessions.remoteOpened", json!({})).await;
+        assert_eq!(opened["result"]["tabs"], json!([]));
+        for (method, args) in [
+            ("sessions.targets", json!({"sessions":[]})),
+            ("sessions.artwork", json!({"roots":[]})),
+        ] {
+            assert_eq!(wire.request(method, args).await["result"], json!({}));
+        }
+        crate::sessions::deleted::add_of(&deleted, None, None);
+        let removed = wire
+            .request("sessions.deleted", json!({"paths":[deleted, "child"]}))
+            .await;
+        crate::sessions::deleted::clear(&deleted);
+        assert_eq!(removed["result"]["paths"], json!([deleted]));
+        events.send("sessions.deleted", &json!({"sessionPath":deleted}));
+        let notice = wire.event(notices::SESSIONS_DELETED_EVENT).await;
+        assert_eq!(notice["paths"], removed["result"]["paths"]);
+    }
+}

@@ -29,7 +29,7 @@ pub(super) struct Slim {
     tool_args: bool,
     pub deflate: bool,
     pub deflate_context: bool,
-    session_lists: bool,
+    pub session_lists: bool,
 }
 
 pub(super) fn parse(value: &Value) -> Option<Hello<'_>> {

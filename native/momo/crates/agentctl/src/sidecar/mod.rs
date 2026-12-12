@@ -362,11 +362,19 @@ impl LocalLane {
     }
 
     pub fn restart(&self, id: &str, seq: u64, session: Option<String>) {
+        self.restart_in(id, seq, None, session);
+    }
+
+    pub fn adopt_cwd(&self, cwd: String) {
+        let _ = self.inbox.send(Msg::Desktop(Command::Cwd(cwd)));
+    }
+
+    pub fn restart_in(&self, id: &str, seq: u64, cwd: Option<String>, session: Option<String>) {
         self.enqueue(
             id,
             seq,
             Command::Restart {
-                cwd: None,
+                cwd,
                 resume_session_path: session,
             },
         );
@@ -972,6 +980,14 @@ pub fn register_test_live_lane(
 /// An ordered lane for pool admission tests. Report every delivered command and settle its receipt.
 #[cfg(any(test, feature = "test-support"))]
 pub fn register_test_command_lane(tab: &str) -> mpsc::UnboundedReceiver<Value> {
+    register_test_command_lane_with_state(tab, None)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn register_test_command_lane_with_state(
+    tab: &str,
+    state: Option<Value>,
+) -> mpsc::UnboundedReceiver<Value> {
     let (inbox, mut rx) = mpsc::unbounded_channel();
     let (seen, requests) = mpsc::unbounded_channel();
     tokio::spawn(async move {
@@ -979,6 +995,11 @@ pub fn register_test_command_lane(tab: &str) -> mpsc::UnboundedReceiver<Value> {
             match msg {
                 Msg::TurnTarget(reply) => {
                     let _ = reply.send(Ok((1, 1, None)));
+                }
+                Msg::LocalCommand { command, reply, .. }
+                    if command.0["type"] == "get_state" && state.is_some() =>
+                {
+                    let _=reply.send(Ok(Some(serde_json::json!({"type":"response","command":"get_state","success":true,"data":state}))));
                 }
                 Msg::SubmitTurn {
                     command,

@@ -295,7 +295,11 @@ impl Ctx {
         Ok(true)
     }
 
-    fn open_gate(&self, device: Option<&str>, path: &str) -> std::rc::Rc<tokio::sync::Mutex<()>> {
+    pub(super) fn open_gate(
+        &self,
+        device: Option<&str>,
+        path: &str,
+    ) -> std::rc::Rc<tokio::sync::Mutex<()>> {
         self.with(|pool| {
             let key = super::state::owner_key(device, path);
             pool.opening_peer.retain(|_, gate| gate.strong_count() > 0);
@@ -812,12 +816,12 @@ impl Ctx {
                 if let Some((text, source)) = &saved_title {
                     binding.insert("sessionTitle".into(), json!({"text":text,"source":source}));
                 }
-                let restored_account = (!binding.is_empty()).then(|| {
-                    if let Some(route) = args.worker_route {
-                        binding.insert("workerRoute".into(), route);
-                    }
-                    binding
-                });
+                // A fresh worker on a peer has a route, but no local account
+                // or role. The host selects its account from that route.
+                if let Some(route) = args.worker_route {
+                    binding.insert("workerRoute".into(), route);
+                }
+                let restored_account = (!binding.is_empty()).then_some(binding);
                 let Ok(spawned) = self
                     .ask(
                         "spawn",
@@ -889,7 +893,9 @@ impl Ctx {
                         })
                         .or_else(|| serde_json::from_value(spawned["resumeHandle"].clone()).ok());
                     if spawned["openingRemote"] == true {
-                        entry.remote_handle = Some(tokio::sync::watch::Sender::new(None));
+                        entry.remote_handle = Some(tokio::sync::watch::Sender::new(
+                            spawned["remoteHandle"].as_u64(),
+                        ));
                     }
                     entry.bot_chat_port = args
                         .bot_chat

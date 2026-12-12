@@ -73,6 +73,31 @@ pub async fn stored_folder(ctx: &IpcContext, path: &str) -> Result<Value, Fault>
     )
 }
 
+/// Restore only the folder recorded for a saved stock session. Both desktop
+/// opens and paired folder probes use this profile's disk-care records.
+pub async fn restore_folder(
+    ctx: &IpcContext,
+    file: &str,
+    info: &mut Value,
+    restore: bool,
+) -> Result<(), Fault> {
+    if info["missing"] == true
+        && let Some(folder) = info["folder"].as_str().map(str::to_owned)
+        && let Some(profile) = ctx.user_data.as_ref()
+        && crate::wsl_copy::reference::parse_ref(file).is_none()
+    {
+        let saved =
+            momo_base::disk::saved_folder(profile.join("disk-care"), folder.clone(), restore).await;
+        match saved {
+            Err(error) if restore => return Err(error),
+            Ok(Some(saved)) => info["saved"] = saved,
+            _ => {}
+        }
+        info["missing"] = json!(!tokio::fs::metadata(&folder).await.is_ok_and(|d| d.is_dir()));
+    }
+    Ok(())
+}
+
 /// A bot grant needs a *confirmed free* journal lease. A malformed header, a
 /// worker failure or a missing worker all leave the current tab in place.
 pub async fn stock_occupied(path: &str) -> bool {

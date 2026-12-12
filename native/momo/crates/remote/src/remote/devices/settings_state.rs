@@ -43,6 +43,36 @@ pub(super) fn host_state(
 }
 
 impl Devices {
+    /// Only the public identity and the live link generation. Bot mirrors should
+    /// never have to read the quota journals or copy the devices' credentials.
+    pub fn paired_hosts(&self) -> Vec<(String, String, Option<u64>)> {
+        let records = self.hosts.relock().list();
+        records
+            .iter()
+            .filter_map(|host| {
+                let device = host["deviceId"].as_str()?;
+                let client = self.inner().clients.get(device).cloned();
+                let name = client.as_ref().map_or_else(
+                    || host["name"].as_str().unwrap_or(device).to_owned(),
+                    |client| client.host_name(),
+                );
+                let link = client
+                    .filter(|c| c.state() == super::client::LinkState::Online)
+                    .and_then(|c| c.current_link());
+                Some((device.to_owned(), name, link))
+            })
+            .collect()
+    }
+
+    pub fn paired_name(&self, peer: &str) -> Option<String> {
+        let row = self.peers.relock().get(peer)?;
+        Some(row["name"].as_str().unwrap_or(peer).to_owned())
+    }
+
+    pub fn connected_links(&self) -> Vec<u64> {
+        self.inner().host.links.iter().map(|link| link.id).collect()
+    }
+
     pub fn settings_host(&self, host: &Map<String, Value>) -> Value {
         let id = host["deviceId"].as_str().unwrap_or_default();
         let client = self.inner().clients.get(id).cloned();

@@ -99,7 +99,7 @@ fn session_path(row: &Value) -> &str {
     row["path"].as_str().unwrap_or_default()
 }
 
-fn sort(rows: &mut [Value]) {
+pub(super) fn sort(rows: &mut [Value]) {
     rows.sort_by_cached_key(|row| {
         let at = row["modified"]
             .as_str()
@@ -200,7 +200,13 @@ fn labelled(index: &Binding, mut rows: Vec<Value>) -> Result<Vec<Value>, Fault> 
         }
         kept.push(row.take());
     }
-    if let Some(port) = index.control_port
+    Ok(kept)
+}
+
+/// A child closes or rejoins its parent without writing to its journal.
+/// Always project these facts on the owner edition, outside the stock cache.
+pub(super) fn families(control_port: Option<u64>, rows: &mut [Value]) {
+    if let Some(port) = control_port
         && let Ok(control) = crate::agentctl::service::instance(port)
     {
         let restored = control
@@ -214,7 +220,7 @@ fn labelled(index: &Binding, mut rows: Vec<Value>) -> Result<Vec<Value>, Fault> 
             .into_iter()
             .map(|(path, opener, at)| (path, (opener, at)))
             .collect::<HashMap<_, _>>();
-        for row in &mut kept {
+        for row in rows {
             if row["kind"] == "chat" {
                 continue;
             }
@@ -237,7 +243,6 @@ fn labelled(index: &Binding, mut rows: Vec<Value>) -> Result<Vec<Value>, Fault> 
             }
         }
     }
-    Ok(kept)
 }
 
 async fn scan_stock(index: Binding) -> Result<Vec<Value>, Fault> {
@@ -443,7 +448,7 @@ async fn read(key: &str, run: impl Future<Output = Result<Value, Fault>>) -> Res
     Ok(copy.clone())
 }
 
-async fn stock_rows(ctx: &IpcContext, index: &Binding) -> Result<Value, Fault> {
+pub(super) async fn stock_rows(ctx: &IpcContext, index: &Binding) -> Result<Value, Fault> {
     let name = index
         .index
         .as_ref()
@@ -591,7 +596,7 @@ pub(super) async fn list_known(ctx: IpcContext, folders: bool) -> Result<Value, 
     Ok(json!({"sessions":sessions,"owners":owners,"scratch":scratch,"bindings":bindings}))
 }
 
-async fn pool_facts(ctx: IpcContext) -> Result<Value, Fault> {
+pub(super) async fn pool_facts(ctx: IpcContext) -> Result<Value, Fault> {
     pool_action(ctx, json!({"action":"listingFacts"})).await
 }
 
@@ -635,7 +640,7 @@ fn attach_lanes(facts: &mut Value) -> Vec<Value> {
     lanes
 }
 
-fn decorate(rows: &mut [Value], facts: &Value) {
+pub(super) fn decorate(rows: &mut [Value], facts: &Value) {
     let hosted = hosted();
     let mut held: HashSet<&str> = facts["held"]
         .as_array()
@@ -732,8 +737,12 @@ async fn owner_catalog_from(
             stock.1 = Value::Array(rows);
         }
     }
-    let params = json!({"profile":profile,"bots":bots,"device":device,"stockReady":stock.0,"stock":stock.1,"lanes":lanes});
+    let mut params = json!({"profile":profile,"bots":bots,"device":device,"stockReady":stock.0,"stock":stock.1,"lanes":lanes});
+    let control_port = index.control_port;
     blocking(move || {
+        if let Some(rows) = params["stock"].as_array_mut() {
+            families(control_port, rows);
+        }
         let mut result = reply(catalog::list(
             serde_json::from_value(params).map_err(Fault::internal)?,
         )?)?;
@@ -789,6 +798,10 @@ pub(super) async fn summaries(ctx: IpcContext, device: Option<&str>) -> Result<V
     if !copy.is_null() {
         return Ok(copy);
     }
+    publication("summaries", Some(summary_facts(ctx).await?)).await
+}
+
+pub async fn summary_facts(ctx: IpcContext) -> Result<Value, Fault> {
     let mut facts = pool_facts(ctx).await?;
     let mut rows = facts["summaries"]
         .as_array_mut()
@@ -801,7 +814,7 @@ pub(super) async fn summaries(ctx: IpcContext, device: Option<&str>) -> Result<V
                 json!(format!("tab:{}", row["tabId"].as_str().unwrap_or_default()));
         }
     }
-    publication("summaries", Some(Value::Array(rows))).await
+    Ok(Value::Array(rows))
 }
 
 #[cfg(test)]

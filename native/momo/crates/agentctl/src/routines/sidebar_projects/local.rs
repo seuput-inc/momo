@@ -23,6 +23,8 @@ struct Open {
     file: String,
     roots: Roots,
     list: List,
+    #[serde(skip)]
+    publish: Option<fn(&Events, &Value)>,
 }
 
 struct Service {
@@ -63,6 +65,7 @@ pub fn start_desktop(
     file: String,
     chats: Vec<String>,
     bots_root: Option<String>,
+    publish: fn(&Events, &Value),
 ) -> Result<(), Fault> {
     let list = prefs::get(&file, KEY)?
         .and_then(|v| serde_json::from_value(v).ok())
@@ -73,6 +76,7 @@ pub fn start_desktop(
             file,
             roots: Roots { chats, bots_root },
             list,
+            publish: Some(publish),
         },
         events,
     );
@@ -256,6 +260,9 @@ impl Service {
             state["layout"] = layout.clone();
         }
         let profiles = released.filter(|r| !r.released.is_empty()).map(|r| r.state);
+        if changed && let Some(publish) = self.open.publish {
+            publish(&self.events, &state);
+        }
         if changed || !applied["change"].is_null() || profiles.is_some() {
             self.events.send(
                 "sidebarProjects.changed",
@@ -362,6 +369,7 @@ mod tests {
                 file: file.clone(),
                 roots: Roots::default(),
                 list: List::default(),
+                publish: None,
             },
             events,
         );

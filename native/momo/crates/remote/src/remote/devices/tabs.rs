@@ -92,6 +92,7 @@ struct Words {
 struct Entry {
     tab: Arc<RemoteTab>,
     client: Arc<Client>,
+    book: Option<u64>,
     rtab: String,
     keep_on_host: Arc<AtomicBool>,
     words: Arc<Mutex<Words>>,
@@ -142,6 +143,27 @@ impl TabLink for ClientLink {
 }
 
 // ---- the link's side -----------------------------------------------------------------------------------------------
+
+/// A tab can outlive removal and a fresh pairing. Rebind it before dialing,
+/// and never attach a tab from another profile that knows the same host.
+pub(super) fn relink(book: u64, client: &Arc<Client>) {
+    let waiting: Vec<_> = tabs()
+        .entries
+        .values_mut()
+        .filter(|e| {
+            e.book == Some(book)
+                && e.client.device_id == client.device_id
+                && e.client.id != client.id
+        })
+        .map(|entry| {
+            entry.client = client.clone();
+            entry.tab.clone()
+        })
+        .collect();
+    for tab in waiting {
+        tab.relink(Arc::new(ClientLink(client.clone())));
+    }
+}
 
 /// A `tab.event` frame's data from client `client`'s link (`TabEventMessage`), on the link's task.
 pub fn link_event(client: u64, data: &Value) {
@@ -206,7 +228,7 @@ struct Delivery {
     name: &'static str,
     arg: Value,
     events: Option<Vec<Value>>,
-    out: Events,
+    out: Option<Events>,
     handle: u64,
     me: Weak<RemoteTab>,
 }
@@ -215,7 +237,7 @@ struct TabSink {
     handle: u64,
     pool: u64,
     tab: String,
-    out: Events,
+    out: Option<Events>,
     /// Event name → the `IPC_EVENTS` key a shown tab forwards it on (`FORWARDED_TAB_EVENTS`).
     forward: HashMap<String, String>,
     me: Mutex<Weak<RemoteTab>>,
@@ -225,7 +247,8 @@ impl Sink for TabSink {
     fn emit(&self, out: Out) {
         match out {
             Out::Log { step, details } => {
-                self.out.send(
+                let Some(out) = &self.out else { return };
+                out.send(
                     "remote.tab.log",
                     &json!({"tab": self.handle, "step": step, "details": details}),
                 );
@@ -612,6 +635,9 @@ async fn drain(handle: u64) {
             let next = queue.items.pop_front();
             if next.is_none() {
                 queue.running = false;
+                if !tabs().entries.contains_key(&handle) {
+                    queues.remove(&handle);
+                }
             }
             next
         });
@@ -619,6 +645,10 @@ async fn drain(handle: u64) {
             return;
         };
         for (event, payload, from_link) in &delivery.feeds {
+            if delivery.out.is_none() && !tabs().entries.contains_key(&handle) {
+                // The tab id may already name a replacement in the desktop.
+                break;
+            }
             crate::hooks::feed_remote(delivery.pool, &delivery.tab, event, payload, *from_link)
                 .await;
         }
@@ -628,6 +658,7 @@ async fn drain(handle: u64) {
 
 /// Main hears what the pool read, with the tab's state after it.
 fn tell_main(delivery: Delivery) {
+    let Some(out) = delivery.out else { return };
     if delivery.name == "none" {
         return;
     }
@@ -647,7 +678,7 @@ fn tell_main(delivery: Delivery) {
         None => delivery.arg,
     };
     let state = delivery.me.upgrade().map(|tab| snapshot(&tab));
-    delivery.out.send(
+    out.send(
         "remote.tab.out",
         &json!({"tab": delivery.handle, "name": delivery.name, "arg": arg, "state": state}),
     );
@@ -735,6 +766,140 @@ async fn open(call: Call) -> Result<Reply, Fault> {
     let params: OpenParams = call.params()?;
     let client = super::client_of(params.client)
         .ok_or_else(|| Fault::new("remote_unknown_device", "The device is not paired"))?;
+    let known = Arc::new(params.known_codes.iter().cloned().collect());
+    let handle = attach(params, client, known, Owner::Mirror(call.events));
+    Reply::json(&json!({"tab":handle}))
+}
+
+/// A paired host may return an error code this version cannot interpret. Read the
+/// page's own allow-list, including only literal entries of IPC_ERROR_CODES.
+pub fn known_codes() -> Vec<&'static str> {
+    include_str!("../../../../../../../src/shared/ipc-error-codes.ts")
+        .split_once("export const IPC_ERROR_CODES = [")
+        .and_then(|(_, body)| body.split_once("] as const;"))
+        .expect("IPC_ERROR_CODES array")
+        .0
+        .lines()
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix('"')?
+                .split_once('"')
+                .map(|(code, _)| code)
+        })
+        .collect()
+}
+
+/// The same event names are used in both directions of a native desktop link.
+const FORWARDED: [(&str, &str); 9] = [
+    ("liveFrame", "LIVE_FRAME"),
+    ("btwFrame", "BTW_FRAME"),
+    ("modelCatalogUpdate", "MODEL_CATALOG_UPDATE"),
+    ("commandsUpdate", "COMMANDS_UPDATE"),
+    ("configUpdate", "CONFIG_UPDATE"),
+    ("promptResult", "PROMPT_RESULT"),
+    ("commandOutput", "COMMAND_OUTPUT"),
+    ("sessionInfoUpdate", "SESSION_INFO_UPDATE"),
+    ("extensionError", "EXTENSION_ERROR"),
+];
+
+pub fn forwarded_event(key: &str) -> Option<&'static str> {
+    FORWARDED
+        .into_iter()
+        .find_map(|(name, channel)| (channel == key).then_some(name))
+}
+
+impl super::Devices {
+    pub fn local_device_id(&self) -> &str {
+        &self.identity.device_id
+    }
+
+    /// The desktop has no mirror to open the tab. Resolve the pinned client in
+    /// this profile, never another device book or a client named by the page.
+    pub fn open_paired_tab(
+        &self,
+        pool: u64,
+        spawn: &Value,
+        labels: &Value,
+        lang: &str,
+    ) -> Result<u64, Fault> {
+        let field = |name: &str| {
+            spawn[name]
+                .as_str()
+                .ok_or_else(|| Fault::invalid_params(format!("Missing {name}")))
+        };
+        let device = field("device")?;
+        let (client, known) = super::host_call::paired_in(self, device)?;
+        let tab = field("tab")?.to_owned();
+        let host = client.host_name();
+        let label = |key: &str| {
+            labels[key][lang]
+                .as_str()
+                .unwrap_or_default()
+                .replace("{device}", &host)
+        };
+        let backend = spawn.get("backend").filter(|v| !v.is_null()).cloned();
+        let resume_handle = spawn
+            .get("resumeHandle")
+            .filter(|v| !v.is_null() && backend.as_ref().is_some_and(|b| b["kind"] != "omp"))
+            .cloned();
+        let saved = &spawn["restoredAccount"];
+        let params = OpenParams {
+            client: client.id,
+            rtab: tab.clone(),
+            cwd: field("cwd")?.to_owned(),
+            kind: field("kind")?.to_owned(),
+            fresh: spawn["fresh"] == true,
+            backend,
+            resume_handle,
+            session_title: saved.get("sessionTitle").cloned(),
+            worker_route: saved.get("workerRoute").cloned(),
+            pool,
+            tab,
+            forward: FORWARDED
+                .into_iter()
+                .map(|(event, key)| (event.into(), key.into()))
+                .collect(),
+            known_codes: Vec::new(),
+            // MAX_RPC_COMMAND_TIMEOUT_MS from src/shared/rpc-client.ts.
+            max_command_timeout_ms: 21 * 60_000,
+            words: Words {
+                offline: label("remote.offline"),
+                unanswered: label("remote.tabUnanswered"),
+                sign_in_failure: Some(
+                    json!({"title":label("remote.signInRelay.title"),"message":label("remote.signInRelay.failed")}),
+                ),
+            },
+            bytes: Some(BytesParams {
+                transcripts: self.user_data.join("remote-transcripts"),
+                transcripts_limit: 128 * 1024 * 1024,
+                blobs: self.user_data.join("remote-image-blobs"),
+                blobs_limit: 256 * 1024 * 1024,
+            }),
+            sign_in: Some(SignInParams {
+                port: std::env::var("MOMO_TEST_SIGN_IN_RELAY_PORT")
+                    .ok()
+                    .and_then(|s| s.parse().ok()),
+            }),
+        };
+        Ok(attach(params, client, known, Owner::Desktop(self.id)))
+    }
+}
+
+enum Owner {
+    Desktop(u64),
+    Mirror(Events),
+}
+
+fn attach(
+    params: OpenParams,
+    client: Arc<Client>,
+    known_codes: Arc<HashSet<String>>,
+    owner: Owner,
+) -> u64 {
+    let (book, out) = match owner {
+        Owner::Desktop(book) => (Some(book), None),
+        Owner::Mirror(out) => (None, Some(out)),
+    };
     // Opened again under an id the host was still to be told to close: that tab is live.
     closes_of(client.id).cancel(&params.rtab);
     let handle = {
@@ -774,7 +939,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         unanswered_message: Arc::new(move || unanswered.relock().unanswered.clone()),
         keep_on_host: Arc::new(move || keep.load(Ordering::SeqCst)),
         max_command_timeout_ms: params.max_command_timeout_ms,
-        known_codes: Arc::new(params.known_codes.into_iter().collect()),
+        known_codes,
         bytes: params.bytes.map(|bytes| TabBytes {
             transcripts: bytes.transcripts,
             transcripts_limit: bytes.transcripts_limit,
@@ -796,7 +961,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         handle,
         pool: params.pool,
         tab: params.tab,
-        out: call.events.clone(),
+        out,
         forward: params.forward,
         me: Mutex::new(Weak::new()),
     });
@@ -807,12 +972,13 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         Entry {
             tab,
             client,
+            book,
             rtab: params.rtab,
             keep_on_host,
             words,
         },
     );
-    Reply::json(&json!({"tab": handle}))
+    handle
 }
 
 #[derive(Deserialize)]
@@ -915,14 +1081,22 @@ fn on_tab(push: &PushCall, act: impl FnOnce(TabParams, Arc<RemoteTab>)) {
 }
 
 fn dispose(push: PushCall) {
-    on_tab(&push, |params, tab| {
-        if let Some(entry) = tabs().entries.get(&params.tab) {
-            entry
-                .keep_on_host
-                .store(params.keep_on_host, Ordering::SeqCst);
-        }
-        tab.dispose();
-    });
+    if let Ok(params) = serde_json::from_str::<TabParams>(push.params.get()) {
+        dispose_handle(params.tab, params.keep_on_host);
+    }
+}
+
+/// A desktop shutting down relinquishes its view and keeps work on the host.
+pub fn dispose_handle(handle: u64, keep_on_host: bool) {
+    let tab = {
+        let tabs = tabs();
+        let Some(entry) = tabs.entries.get(&handle) else {
+            return;
+        };
+        entry.keep_on_host.store(keep_on_host, Ordering::SeqCst);
+        entry.tab.clone()
+    };
+    tab.dispose();
 }
 
 #[derive(Deserialize)]
@@ -935,9 +1109,14 @@ fn listed(push: PushCall) {
     let Ok(params) = serde_json::from_str::<ListedParams>(push.params.get()) else {
         return;
     };
+    set_listed(&params.device, params.refs);
+}
+
+/// Only files the host listed may be sent back as a catalog sessionRef.
+pub fn set_listed(device: &str, refs: impl IntoIterator<Item = String>) {
     tabs()
         .listed
-        .insert(params.device, params.refs.into_iter().collect());
+        .insert(device.to_owned(), refs.into_iter().collect());
 }
 
 #[derive(Deserialize)]

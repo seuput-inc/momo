@@ -22,7 +22,7 @@ fn member(list: &Value, item: &Value) -> bool {
     list.as_array().is_some_and(|values| values.contains(item))
 }
 
-fn uses_model(command: &Value) -> bool {
+pub(crate) fn uses_model(command: &Value) -> bool {
     let kind = &command["type"];
     match kind.as_str() {
         Some("switch_leaf") => command["summarize"] == true,

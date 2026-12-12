@@ -135,6 +135,7 @@ pub(super) struct Entry {
     pub sign_ins: i64,
     pub sign_in_providers: Vec<String>,
     pub sign_in_link: Option<Value>,
+    pub sign_in_callback: Option<crate::remotebytes::signin::Callback>,
     pub host_sign_ins: Option<Vec<String>>,
     pub sign_in_relay: Option<Value>,
     /// The windows whose full channel is wired (none = no window shows the tab).
@@ -231,6 +232,7 @@ impl Entry {
             sign_ins: 0,
             sign_in_providers: Vec::new(),
             sign_in_link: None,
+            sign_in_callback: None,
             host_sign_ins: None,
             sign_in_relay: None,
             full: None,

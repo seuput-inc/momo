@@ -304,7 +304,7 @@ impl Ctx {
                 return Begin::Unknown;
             };
             let (seq, tab_id) = (entry.seq, entry.tab_id.clone());
-            if self.out.id() == super::DESKTOP && entry.device.is_none() {
+            if self.out.id() == super::DESKTOP {
                 if pool.request_owners.get(&id.to_owned()) != Some(&seq)
                     || (proxy.is_none() && responder.is_some_and(|win| !entry.shown_in(win)))
                 {
@@ -373,7 +373,11 @@ impl Ctx {
         }
         let (id, choice) = (id.to_string(), describe_answer(&frame));
         // Capture the sender before yielding. A replacement can reuse the same tab and request id.
-        let native = (ctx.out.id() == super::DESKTOP)
+        let native = ctx.out.id() == super::DESKTOP;
+        let peer = native
+            .then(|| ctx.with(|p| p.by_seq(seq)?.remote_tab()))
+            .flatten();
+        let local = (native && peer.is_none())
             .then(|| super::desktop_events::answer_target(&ctx, &tab, &frame));
         super::spawn(async move {
             // The holder's answer ends its claim whether or not it was delivered (the question reopens to anyone).
@@ -391,10 +395,11 @@ impl Ctx {
                 None if submitted => "person".to_owned(),
                 None => "unknown".to_owned(),
             };
-            let delivered = match native {
-                Some(Ok((lane, spawn))) => lane.side_channel(frame.clone(), spawn).await,
-                Some(Err(error)) => Err(error),
-                None => ctx
+            let delivered = match (peer, local) {
+                (Some(peer), _) => super::desktop_paired::answer(peer, frame.clone()).await,
+                (_, Some(Ok((lane, spawn)))) => lane.side_channel(frame.clone(), spawn).await,
+                (_, Some(Err(error))) => Err(error),
+                (_, None) => ctx
                     .out
                     .ask_later(
                         "sideChannelLater",

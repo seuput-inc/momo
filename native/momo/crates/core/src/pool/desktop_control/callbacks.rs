@@ -71,10 +71,14 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
         "state" => {}
         "wakeDone" => crate::hub::desktop::wake_done(args),
         "reach" => return reach(ctx, args["sessionPath"].as_str().ok_or_else(gone)?).await,
-        // The bot registry owns quiet folders in this process. Only page updates cross
-        // a window boundary, and they never leave the desktop's local windows.
+        // The bot registry owns quiet folders in this process. Only subscribed
+        // windows or paired computers hear the corresponding feed.
         "botQuietFolders" => {}
-        "botsChanged" | "itemsV2Changed" | "sessionFatesChanged" => {
+        "botsShared" | "botsRoomPostTo" | "botsChanged" | "itemsV2Changed" => {
+            return Ok(crate::hub::desktop::bots::notify(method, args));
+        }
+        "sessionFatesChanged" => {
+            crate::hub::desktop::sessions_changed();
             let wins = ctx.with(|p| {
                 p.windows
                     .keys()
@@ -82,12 +86,7 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
                     .filter(|w| *w > 0)
                     .collect::<Vec<_>>()
             });
-            let (channel, data) = match method {
-                "botsChanged" => ("bots:state", args["state"].clone()),
-                "itemsV2Changed" => ("bots:itemsV2Changed", json!({"device":null,"reseed":false})),
-                _ => ("sessions:changed", json!({})),
-            };
-            crate::pages::send(&wins, channel, &data);
+            crate::pages::send(&wins, "sessions:changed", &json!({}));
         }
         "nextPromptChildren" => {
             if backend(ctx, tab)? == crate::agent::BackendId::Omp {

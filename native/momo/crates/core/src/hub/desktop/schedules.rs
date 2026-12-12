@@ -40,7 +40,7 @@ impl Charge {
 /// AgentControl and the scheduler use separate event streams. Accept only
 /// completions from the shell generation that opened this desktop.
 pub(crate) fn wake_done(args: &Value) {
-    let svc = ACTIVE.relock().as_ref().map(|d| d.services.clone());
+    let svc = active();
     if let Some(svc) = svc
         && let Some(control) = svc.control()
     {
@@ -778,7 +778,7 @@ impl Services {
 }
 
 impl Services {
-    fn control(&self) -> Option<AgentControl> {
+    pub(super) fn control(&self) -> Option<AgentControl> {
         let port = crate::agentctl::service::desktop::PORT;
         let control = crate::agentctl::service::instance(port).ok()?;
         control.host.port().serves(&self.shell).then_some(control)

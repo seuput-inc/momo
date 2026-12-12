@@ -65,3 +65,6 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 momo-base = { path = "../base", features = ["test-support"] }
 # `test-util`: waits and timeouts are tested on a paused clock.
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "sync", "test-util"] }
+
+[features]
+test-support = ["momo-base/test-support"]

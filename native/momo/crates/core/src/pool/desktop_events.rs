@@ -68,6 +68,12 @@ pub(super) fn answer_target(
 /// Never put a blocking question or a ready receipt on a lossy event tap.
 pub(super) fn frame(ctx: &Ctx, tab: &str, lane: &str, data: &Value, frame: &Value) {
     super::desktop_autopilot::frame(tab, frame);
+    if frame["type"] == "session_info_update" {
+        crate::hub::desktop::sessions_changed();
+    }
+    if frame["type"] == "session_settled" {
+        super::peer::emit(tab, "sessionSettled", frame);
+    }
     match frame["type"].as_str() {
         Some("host_tool_call") => super::desktop_control::host_call(ctx, tab, lane, data, frame),
         Some(
@@ -98,6 +104,10 @@ async fn feed_frame(ctx: &Ctx, tab: &str, lane: &str, spawn: Option<u64>, frame:
             let kinds = crate::remote::devices::tabs::kinds_of(&frame);
             let payload = json!({"request":frame,"kinds":kinds,"laneSpawn":spawn});
             ctx.feed(tab, "extensionUi", &payload, false).await?;
+            // The pool releases ask/form to device views only after bot routing.
+            if !matches!(frame["method"].as_str(), Some("ask" | "form")) {
+                super::peer::emit(tab, "extensionUi", &frame);
+            }
             if kinds["blocking"] == true
                 && let Some(id) = frame["id"].as_str()
                 && ctx.with(|pool| {

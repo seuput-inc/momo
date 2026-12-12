@@ -885,6 +885,21 @@ pub(super) fn edit(Edit { lookup, action }: Edit) -> Result<(), Fault> {
     }
 }
 
+#[derive(Deserialize)]
+pub(super) struct AgentRows {
+    #[serde(flatten)]
+    scope: Scope,
+    #[serde(flatten)]
+    filter: AgentFilter,
+}
+
+pub(super) fn agent_rows(AgentRows { scope, filter }: AgentRows) -> Result<Vec<Value>, Fault> {
+    let profile = scope.profile.clone();
+    let (audience, store) = Audience::load(scope)?;
+    let native = native_rows(&profile, &audience, &store, Some(&filter));
+    Ok(native.rows.into_values().collect())
+}
+
 pub(super) fn register(registry: &mut Registry) {
     registry.add("sessions.deleteNativeJournal", |call| {
         Box::pin(super::blocking(move || {
@@ -903,20 +918,9 @@ pub(super) fn register(registry: &mut Registry) {
             Reply::json(&Value::Null)
         }))
     });
-    #[derive(Deserialize)]
-    struct AgentRows {
-        #[serde(flatten)]
-        scope: Scope,
-        #[serde(flatten)]
-        filter: AgentFilter,
-    }
     registry.add("sessions.agentNativeRows", |call| {
         Box::pin(super::blocking(move || {
-            let AgentRows { scope, filter } = call.params()?;
-            let profile = scope.profile.clone();
-            let (audience, store) = Audience::load(scope)?;
-            let native = native_rows(&profile, &audience, &store, Some(&filter));
-            Reply::json(&native.rows.into_values().collect::<Vec<_>>())
+            Reply::json(&agent_rows(call.params()?)?)
         }))
     });
     registry.add("sessions.ownerCatalog", |call| {

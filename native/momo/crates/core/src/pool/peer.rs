@@ -1,0 +1,1102 @@
+//! Computer-to-computer views. A device gets an opaque reference to a local
+//! pool entry, never a window selector, lane id or another device's rtab.
+//! The pool owns process lifetime, file exclusivity, questions and run state.
+use super::{Ctx, DESKTOP, R, no_desktop, on_pool, windows::Acquire};
+use crate::remote::{self, devices::routes::WireRequest};
+use crate::server::{Events, Fault, Scope};
+use serde_json::{Value, json};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::Duration,
+};
+
+// Outside both the desktop and web window spaces. Never published or persisted.
+pub(super) const HOST: i64 = i64::MIN;
+const GRACE: Duration = Duration::from_secs(600);
+type Key = (String, String);
+struct View {
+    tab: String,
+    id: u64,
+    link: Option<u64>,
+    owner: bool,
+    scope: Scope,
+    shown: bool,
+    observing: bool,
+    former: Vec<String>,
+    omp: String,
+    turn: u64,
+    finished: bool,
+    run: super::run::RunState,
+}
+#[derive(Default)]
+struct Book {
+    views: HashMap<Key, View>,
+    ended: HashSet<Key>,
+    gates: HashMap<Key, std::rc::Weak<tokio::sync::Mutex<()>>>,
+}
+thread_local! { static TABS: RefCell<Book> = RefCell::default(); }
+
+pub(super) fn reset() {
+    TABS.with_borrow_mut(|b| *b = Book::default());
+}
+
+impl View {
+    fn emit(&self, rtab: &str, name: &str, arg: &Value) {
+        if let Some(link) = self.link {
+            remote::host_event(link, self.id, rtab, name, arg);
+        }
+    }
+    fn host_turn(&self) -> Option<Value> {
+        (self.owner && self.finished).then(|| json!({"omp":self.omp, "turn":self.turn}))
+    }
+    fn detach(&mut self) {
+        self.scope.cancel();
+        self.observing = false;
+        if let Some(link) = self.link.take() {
+            remote::drop_view(link, self.id);
+        }
+    }
+}
+impl Drop for View {
+    fn drop(&mut self) {
+        self.detach();
+        crate::terminal::local().release(|owner| owner == format!("peer:{}", self.id));
+    }
+}
+
+pub(super) fn ended(tab: &str) {
+    TABS.with_borrow_mut(|book| {
+        book.views.retain(|key, v| {
+            if v.tab != tab {
+                return true;
+            }
+            if v.link.is_none() && !v.owner {
+                book.ended.insert(key.clone());
+            }
+            v.emit(&key.1, "viewEnded", &Value::Null);
+            false
+        });
+    });
+}
+
+pub(super) fn push(item: &Value) {
+    if item["k"] == "emitView"
+        && let Some(event) = item["event"].as_str()
+    {
+        TABS.with_borrow(|book| {
+            for ((_, rtab), v) in &book.views {
+                if item["view"] == v.id && item["tab"] == v.tab {
+                    v.emit(rtab, event, &item["arg"]);
+                }
+            }
+        });
+    }
+}
+
+pub(super) fn emit(tab: &str, name: &str, arg: &Value) {
+    TABS.with_borrow(|book| {
+        for ((_, rtab), v) in &book.views {
+            if v.tab == tab {
+                v.emit(rtab, name, arg);
+            }
+        }
+    });
+}
+
+fn missing() -> Fault {
+    Fault::new("unknown_tab", "This tab is not open on this connection")
+}
+fn blocked() -> Fault {
+    Fault::new(
+        "remote_blocked",
+        "This operation is not available to this device",
+    )
+}
+fn invalid() -> Fault {
+    Fault::invalid_params("Invalid remote tab request")
+}
+
+fn lookup(key: &Key, link: u64) -> R<(String, u64, bool)> {
+    TABS.with_borrow(|book| {
+        book.views
+            .get(key)
+            .filter(|v| v.link == Some(link))
+            .map(|v| (v.tab.clone(), v.id, v.owner))
+            .ok_or_else(missing)
+    })
+}
+
+// A revoked device can already be offline, with only grace-period holders left.
+pub(crate) fn revoked(peer: String) {
+    crate::hub::post(move || {
+        let keys = TABS.with_borrow_mut(|b| {
+            b.ended.retain(|(device, _)| device != &peer);
+            b.views
+                .keys()
+                .filter(|(device, _)| device == &peer)
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        for key in keys {
+            super::spawn(async move {
+                let gate = gate(&key);
+                let _guard = gate.lock().await;
+                if let Some(ctx) = super::ctx_of(DESKTOP) {
+                    let _ = close(&ctx, &key).await;
+                }
+            });
+        }
+    });
+}
+
+pub(crate) fn disconnected(link: u64, revoked: bool) {
+    crate::hub::post(move || {
+        let held = TABS.with_borrow_mut(|b| {
+            b.views
+                .iter_mut()
+                .filter_map(|(key, v)| {
+                    if v.link != Some(link) {
+                        return None;
+                    }
+                    v.detach();
+                    Some((key.clone(), v.id))
+                })
+                .collect::<Vec<_>>()
+        });
+        for (key, id) in held {
+            super::spawn(async move {
+                loop {
+                    if !revoked {
+                        tokio::time::sleep(GRACE).await;
+                    }
+                    let Some(ctx) = super::ctx_of(DESKTOP) else {
+                        return;
+                    };
+                    let Some(tab) = TABS.with_borrow(|b| {
+                        b.views
+                            .get(&key)
+                            .filter(|v| v.id == id && v.link.is_none())
+                            .map(|v| v.tab.clone())
+                    }) else {
+                        return;
+                    };
+                    if revoked || !held_open(&ctx, &tab, id) {
+                        let _ = close(&ctx, &key).await;
+                        return;
+                    }
+                }
+            });
+        }
+    });
+}
+
+fn held_open(ctx: &Ctx, tab: &str, id: u64) -> bool {
+    ctx.with(|p| {
+        p.entry(tab).is_some_and(|e| {
+            e.busy()
+                || e.reject_close_busy()
+                || e.awaiting_connection
+                || e.scheduled_retry.is_some()
+                || e.cut_off.is_some()
+                || e.resuming
+                || e.is_starting()
+                || e.tracking.retry.is_some()
+                || e.tracking.run.saga.is_some()
+                || e.sign_ins > 0
+                || !e.viewers.is_empty()
+                || e.device_views.iter().any(|other| *other != id)
+                || p.request_owners.iter().any(|(_, seq)| *seq == e.seq)
+        })
+    })
+}
+
+async fn close(ctx: &Ctx, key: &Key) -> R<()> {
+    if let Some(v) = TABS.with_borrow_mut(|b| b.views.remove(key)) {
+        if v.owner {
+            ctx.release(&v.tab).await?;
+        } else {
+            ctx.device_view_left(&v.tab, v.id).await?;
+        }
+    }
+    Ok(())
+}
+
+fn kept(ctx: &Ctx, device: &str) -> Value {
+    let mut tabs = Vec::new();
+    TABS.with_borrow(|book| {
+        for ((peer, rtab), view) in &book.views {
+            if peer != device
+                || view.link.is_some()
+                || !view.owner
+                || !held_open(ctx, &view.tab, view.id)
+            {
+                continue;
+            }
+            ctx.with(|pool| {
+                let Some(entry) = pool.entry(&view.tab) else {
+                    return;
+                };
+                let Some(file) = &entry.session_file else {
+                    return;
+                };
+                let state = if entry.awaiting_connection {
+                    "waiting"
+                } else if pool.request_owners.iter().any(|(_, seq)| *seq == entry.seq) {
+                    "asking"
+                } else if entry.busy() {
+                    "running"
+                } else {
+                    "settling"
+                };
+                tabs.push(json!({
+                    "rtab":rtab, "formerRtabs":view.former, "sessionPath":file,
+                    "cwd":entry.cwd, "kind":entry.kind, "state":state
+                }));
+            });
+        }
+    });
+    json!({"tabs":tabs})
+}
+
+fn observe(ctx: &Ctx, tab: &str) {
+    if let Some(lane) = ctx.with(|p| p.entry(tab)?.local_lane.clone()) {
+        TABS.with_borrow_mut(|b| {
+            for ((peer, _), v) in &mut b.views {
+                if v.owner && v.tab == tab && v.link.is_some() && !v.observing {
+                    v.observing = true;
+                    crate::hub::desktop::bots::observe(peer, lane.clone(), v.scope.clone());
+                }
+            }
+        });
+    }
+}
+
+pub(super) fn spawned(tab: &str) {
+    let omp = crate::web::uploads::uuid();
+    TABS.with_borrow_mut(|book| {
+        for v in book.views.values_mut().filter(|v| v.tab == tab) {
+            v.omp = omp.clone();
+            v.turn = 0;
+            v.finished = true;
+            v.run = Default::default();
+        }
+    });
+}
+
+pub(super) fn status(ctx: &Ctx, tab: &str, payload: &Value) {
+    send_status(ctx, tab, payload, None);
+}
+
+fn send_status(ctx: &Ctx, tab: &str, payload: &Value, only: Option<u64>) {
+    let Some(arg) = ctx.with(|p| {
+        let e = p.entry(tab)?;
+        if e.device_views.is_empty() {
+            return None;
+        }
+        let mut state = payload["status"].as_str().unwrap_or(&e.status);
+        let mut detail = payload.clone();
+        if state == "waiting" {
+            state = "error";
+            detail["needsAccount"] = json!(true);
+        }
+        for name in ["sessionHeld", "slow", "queued", "needsAccount"] {
+            if detail[name] != true
+                && let Some(map) = detail.as_object_mut()
+            {
+                map.remove(name);
+            }
+        }
+        let arg = json!({"status":state,"statusPayload":detail,"cwd":e.cwd,"kind":e.kind,
+            "processAlive":matches!(state,"ready"|"starting"|"restarting")});
+        Some(arg)
+    }) else {
+        return;
+    };
+    TABS.with_borrow(|book| {
+        for ((_, rtab), view) in &book.views {
+            if view.tab == tab && only.is_none_or(|id| id == view.id) {
+                let mut payload = arg.clone();
+                payload["omp"] = json!(view.omp);
+                if let Some(turn) = view.host_turn() {
+                    payload["hostTurn"] = turn;
+                }
+                view.emit(rtab, "status", &payload);
+            }
+        }
+    });
+    if arg["status"] == "ready" {
+        observe(ctx, tab);
+    }
+}
+
+async fn directory(cwd: &str) -> R<String> {
+    if !std::path::Path::new(cwd).is_absolute() {
+        return Err(invalid());
+    }
+    crate::hub::desktop::call_desktop("fs.directory", json!({"path":cwd}))
+        .await?
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(invalid)
+}
+
+fn session_path<'a>(p: &'a Value, host: &str) -> R<Option<&'a str>> {
+    let read = |key: &str| {
+        p.get(key)
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| !s.is_empty() && !s.contains('\0'))
+                    .ok_or_else(invalid)
+            })
+            .transpose()
+    };
+    let file = read("sessionPath")?;
+    if let Some(reference) = read("sessionRef")? {
+        if p["ownerDeviceId"] != host || file.is_some_and(|s| s != reference) {
+            return Err(blocked());
+        }
+        return Ok(Some(reference));
+    }
+    Ok(file)
+}
+
+fn check_deleted(path: Option<&str>) -> R<()> {
+    if path.is_some_and(|file| {
+        crate::sessions::deleted::has_of(file, None, None)
+            || crate::sessions::deleted::mutating(file, None)
+    }) {
+        return Err(Fault::new("session_deleted", "Session was deleted"));
+    }
+    Ok(())
+}
+
+async fn open(
+    ctx: &Ctx,
+    host: &str,
+    key: &Key,
+    link: u64,
+    params: &Value,
+    caller: &crate::ipc::IpcContext,
+) -> R<Value> {
+    if params.get("ownerDeviceId").is_some_and(|v| v != host) {
+        return Err(blocked());
+    }
+    if params
+        .get("kind")
+        .is_some_and(|v| v != "agent" && v != "chat")
+        || params.get("fresh").is_some_and(|v| !v.is_boolean())
+        || params
+            .get("cwd")
+            .is_some_and(|v| v.as_str().is_none_or(|s| s.contains('\0')))
+    {
+        return Err(invalid());
+    }
+    if let Some(route) = params.get("workerRoute")
+        && (route["slot"]
+            .as_u64()
+            .is_none_or(|slot| slot > 9_007_199_254_740_991)
+            || route
+                .get("nature")
+                .is_some_and(|nature| nature != "complex" && nature != "light")
+            || route.get("role").is_some_and(|role| {
+                !matches!(
+                    role.as_str(),
+                    Some("defaultCoordinator" | "worker" | "review" | "fastHelper" | "design")
+                )
+            }))
+    {
+        return Err(invalid());
+    }
+    let path = session_path(params, host)?;
+    let gate = path.map(|file| ctx.open_gate(None, file));
+    let _file_gate = if let Some(gate) = &gate {
+        Some(gate.lock().await)
+    } else {
+        None
+    };
+    check_deleted(path)?;
+    let mut target = path.and_then(|s| ctx.view_target(s).as_str().map(str::to_owned));
+    let existing = TABS.with_borrow_mut(|b| -> R<_> {
+        if b.ended.remove(key) {
+            return Err(Fault::new(
+                "view_ended",
+                "The host window closed this session",
+            ));
+        }
+        if !b.views.contains_key(key)
+            && let Some(tab) = &target
+            && let Some(old) = b
+                .views
+                .iter()
+                .find(|((peer, _), v)| peer == &key.0 && &v.tab == tab)
+                .map(|(k, _)| k.clone())
+        {
+            if b.views[&old].link.is_some() {
+                return Err(Fault::new(
+                    "session_open_in_tab",
+                    "Session is already open on this device",
+                ));
+            }
+            if let Some(mut view) = b.views.remove(&old) {
+                view.former.push(old.1);
+                b.views.insert(key.clone(), view);
+            }
+        }
+        let Some(v) = b.views.get_mut(key) else {
+            return Ok(None);
+        };
+        if v.link.is_some_and(|old| old > link) {
+            return Err(missing());
+        }
+        if v.link != Some(link) {
+            v.detach();
+            v.scope = Scope::detached();
+            v.link = Some(link);
+        }
+        Ok(Some((v.tab.clone(), v.id, v.owner)))
+    })?;
+    let (tab, id, owner) = if let Some(existing) = existing {
+        existing
+    } else {
+        let id = remote::next_id();
+        let owner = target.is_none();
+        if owner {
+            let tab = format!("hosted-{id}");
+            let mut file = path.map(str::to_string);
+            let mut kind = params["kind"].as_str().unwrap_or("agent").to_string();
+            let mut cwd = params["cwd"].as_str().unwrap_or_default().to_string();
+            let mut launch = params.clone();
+            if let Some(reference) = path {
+                if reference.starts_with("momo-live:") || reference.starts_with("momo-journal:") {
+                    let row = crate::sessions::ipc::catalog_row(caller.clone(), reference).await?;
+                    if let Some(live) = row["ownerTabId"]
+                        .as_str()
+                        .filter(|_| row["liveRef"].is_string())
+                    {
+                        target = Some(live.to_string());
+                    } else {
+                        file = Some(row["path"].as_str().ok_or_else(missing)?.to_string());
+                    }
+                }
+                if let Some(saved) = file.as_deref().filter(|s| s.starts_with("momo-journal:")) {
+                    let restored = crate::sessions::ipc::native_resume(caller, saved).await?;
+                    launch["backend"] = restored["backend"].clone();
+                    launch["resumeHandle"] = restored["resumeHandle"].clone();
+                    file = Some(
+                        launch["resumeHandle"]["nativeId"]
+                            .as_str()
+                            .ok_or_else(invalid)?
+                            .to_string(),
+                    );
+                }
+            }
+            if target.is_none() {
+                let backend = launch
+                    .get("backend")
+                    .map(|b| serde_json::from_value(b.clone()).map_err(|_| invalid()))
+                    .transpose()?;
+                let resume_handle =
+                    crate::ipc::tabs::opening::resume(&launch, file.as_deref(), backend)?;
+                if let Some(handle) = &resume_handle {
+                    if let Some(folder) = &handle.cwd {
+                        cwd = folder.to_string_lossy().into_owned();
+                    }
+                } else if let Some(file) = file.as_deref() {
+                    let info = crate::sessions::ipc::stored_folder(caller, file).await?;
+                    if info["missing"] == true && info["kind"] != "chat" {
+                        return Err(Fault::new(
+                            "session_folder_missing",
+                            "The folder this session belongs in no longer exists",
+                        ));
+                    }
+                    if let Some(folder) = info["folder"].as_str().filter(|_| info["kind"] != "chat")
+                    {
+                        cwd = folder.to_owned();
+                    }
+                    if let Some(k) = info["kind"].as_str() {
+                        kind = k.to_owned();
+                    }
+                }
+                if cwd.is_empty() {
+                    let workspace = crate::hub::desktop::call_desktop(
+                        "fs.defaultWorkspace",
+                        json!({"home":momo_base::paths::momo_home(),"create":true}),
+                    )
+                    .await?;
+                    cwd = workspace.as_str().ok_or_else(invalid)?.to_string();
+                }
+                let cwd = directory(&cwd).await?;
+                // A deletion or link close can win while stock reads the session header.
+                if !remote::has_link(link) {
+                    return Err(missing());
+                }
+                check_deleted(path)?;
+                ctx.with(|p| {
+                    p.windows.entry(HOST).or_default();
+                });
+                let fresh = params["fresh"] == true && file.is_none();
+                let title = remote::devices::tab::saved_title(
+                    params.get("sessionTitle"),
+                    params.get("sessionTitleSource"),
+                );
+                let restored = title
+                    .as_ref()
+                    .map(|(text, source)| json!({"title":text,"titleSource":source}));
+                let args = Acquire {
+                    win: HOST,
+                    tab: tab.clone(),
+                    cwd,
+                    kind,
+                    fresh,
+                    title: title.map(|(text, _)| text),
+                    session_path: file,
+                    defer_start: true,
+                    backend,
+                    resume_handle,
+                    worker_route: params.get("workerRoute").filter(|_| fresh).cloned(),
+                    ..Default::default()
+                };
+                if !ctx.acquire(args, restored.as_ref()).await?.0 {
+                    return Err(Fault::new(
+                        "session_open_in_tab",
+                        "Could not acquire the session on this host",
+                    ));
+                }
+            }
+        }
+        let owner = target.is_none();
+        let tab = target.unwrap_or_else(|| format!("hosted-{id}"));
+        if !ctx.with(|p| {
+            p.entry(&tab)
+                .is_some_and(|e| e.device.is_none() && !e.hosted_view)
+        }) {
+            return Err(missing());
+        }
+        TABS.with_borrow_mut(|b| {
+            b.views.insert(
+                key.clone(),
+                View {
+                    tab: tab.clone(),
+                    id,
+                    link: Some(link),
+                    owner,
+                    scope: Scope::detached(),
+                    shown: true,
+                    observing: false,
+                    former: vec![],
+                    omp: crate::web::uploads::uuid(),
+                    turn: 0,
+                    finished: true,
+                    run: Default::default(),
+                },
+            )
+        });
+        ctx.device_view_added(&tab, id).await?;
+        (tab, id, owner)
+    };
+    let (cwd, kind, state, session, active) = ctx
+        .with(|p| {
+            let e = p.entry(&tab)?;
+            let status = e
+                .local_status
+                .clone()
+                .unwrap_or_else(|| json!({"status":e.status}));
+            let mut session = json!({});
+            if let Some(file) = &e.session_file {
+                session["sessionFile"] = json!(file);
+            }
+            if let Some(s) = &e.session_id {
+                session["sessionId"] = json!(s);
+            }
+            if let Some(title) = e.title.as_ref().and_then(|t| t.as_ref()) {
+                session["sessionName"] = json!(title);
+            }
+            Some((
+                e.cwd.clone()?,
+                e.kind.clone(),
+                status,
+                session,
+                e.sign_in_providers.clone(),
+            ))
+        })
+        .ok_or_else(missing)?;
+    let mut snapshot = ctx.device_snapshot(&tab);
+    let attached = state["status"] != "asleep";
+    let send = |name: &str, data: &Value| remote::host_event(link, id, &key.1, name, data);
+    if attached {
+        if let Some(turn) = TABS.with_borrow(|book| book.views.get(key).and_then(View::host_turn)) {
+            snapshot["run"]["hostTurn"] = turn;
+            if let Some(outcome) = ctx.with(|p| p.entry(&tab)?.tracking.last_outcome().cloned()) {
+                snapshot["run"]["lastRun"] = outcome;
+            }
+        }
+        send("run", &snapshot["run"]);
+        send_status(ctx, &tab, &state, Some(id));
+        send("session", &session);
+    }
+    send("signIn", &json!({"active":active}));
+    if attached {
+        send("openAsks", &snapshot["asks"]);
+    }
+    send(
+        "awaitingConnection",
+        &json!(snapshot["awaitingConnection"] == true),
+    );
+    send("scheduledRetry", &snapshot["scheduledRetry"]);
+    send("cutOff", &snapshot["cutOff"]);
+    Ok(json!({"cwd":cwd,"kind":kind,"attached":attached,"viewing":!owner}))
+}
+
+// Only the holder stamps a terminal attempt. Feed the same RunState as
+// the desktop, since the pool projects the local batch on the next hub tick.
+pub(super) fn batch(ctx: &Ctx, tab: &str, mut events: Vec<Value>) -> Vec<Value> {
+    if !ctx.with(|p| p.entry(tab).is_some_and(|e| !e.device_views.is_empty())) {
+        return events;
+    }
+    let mut stamped = Vec::new();
+    let driver = TABS.with_borrow_mut(|book| {
+        let mut driver = None;
+        for ((peer, _), view) in &mut book.views {
+            if view.tab != tab {
+                continue;
+            }
+            if !view.owner {
+                if view.link.is_some() {
+                    driver.get_or_insert(peer.clone());
+                }
+                continue;
+            }
+            driver = Some(peer.clone());
+            for (index, event) in events.iter_mut().enumerate() {
+                if event["type"] == "agent_start" {
+                    view.finished = false;
+                }
+                if view.run.apply(event, momo_base::clock::now_ms() as i64)
+                    && event["isTerminal"] != false
+                {
+                    view.turn += 1;
+                    view.finished = true;
+                    event["hostTurn"] = view.host_turn().unwrap();
+                    stamped.push(index);
+                }
+            }
+            break;
+        }
+        driver
+    });
+    let frame = Value::Array(events);
+    emit(tab, "events", &frame);
+    let tokens = remote::quota::reply_tokens(&frame);
+    if tokens > 0
+        && let Some(peer) = driver
+        && let Some(profile) = ctx.with(|p| p.desktop.as_ref().map(|d| d.profile.clone()))
+    {
+        tokio::task::spawn_blocking(move || {
+            let _ =
+                remote::quota::record_tokens(&profile, remote::quota::Which::Peers, &peer, tokens);
+        });
+    }
+    let Value::Array(mut events) = frame else {
+        unreachable!()
+    };
+    for index in stamped {
+        if let Some(event) = events[index].as_object_mut() {
+            event.remove("hostTurn");
+        }
+    }
+    events
+}
+
+fn sign_in(ctx: &Ctx, tab: &str, active: bool, provider: &str) {
+    ctx.note_sign_in(tab, active, Some((provider.to_owned(), None)));
+    let providers = ctx
+        .with(|p| p.entry(tab).map(|e| e.sign_in_providers.clone()))
+        .unwrap_or_default();
+    emit(tab, "signIn", &json!({"active":providers}));
+}
+
+fn gate(key: &Key) -> Rc<tokio::sync::Mutex<()>> {
+    TABS.with_borrow_mut(|b| {
+        b.gates.retain(|_, v| v.strong_count() > 0);
+        let slot = b.gates.entry(key.clone()).or_default();
+        slot.upgrade().unwrap_or_else(|| {
+            let gate = Rc::new(tokio::sync::Mutex::new(()));
+            *slot = Rc::downgrade(&gate);
+            gate
+        })
+    })
+}
+
+pub(crate) async fn request(
+    events: Events,
+    host: String,
+    peer: String,
+    method: String,
+    params: Value,
+    wire: WireRequest,
+) -> R<Value> {
+    on_pool(Some(DESKTOP), move |ctx| {
+        Box::pin(async move {
+            serve(
+                ctx.ok_or_else(no_desktop)?,
+                events,
+                host,
+                peer,
+                method,
+                params,
+                wire,
+            )
+            .await
+        })
+    })
+    .await?
+}
+
+async fn serve(
+    ctx: Ctx,
+    events: Events,
+    host: String,
+    peer: String,
+    method: String,
+    params: Value,
+    wire: WireRequest,
+) -> R<Value> {
+    let profile = ctx
+        .with(|p| p.desktop.as_ref().map(|d| d.profile.clone()))
+        .ok_or_else(no_desktop)?;
+    if !remote::has_link(wire.link) || !crate::hub::desktop::owns_peer(&events, &profile) {
+        return Err(missing());
+    }
+    if method == "tabs.kept" {
+        return Ok(kept(&ctx, &peer));
+    }
+    let rtab = params["rtab"]
+        .as_str()
+        .filter(|s| (1..=128).contains(&s.encode_utf16().count()))
+        .ok_or_else(invalid)?;
+    if rtab.starts_with("item-") {
+        return Err(blocked());
+    }
+    let caller = crate::ipc::IpcContext {
+        user_data: Some(profile),
+        caller: crate::ipc::Caller {
+            key: format!("peer:{peer}"),
+            device_id: Some(peer.clone()),
+            window: None,
+            conn_id: None,
+            native_window: Some(false),
+            schedule_reservation_id: None,
+        },
+    };
+    let key = (peer, rtab.to_owned());
+    let gate = gate(&key);
+    let guard = gate.lock().await;
+    if !remote::has_link(wire.link) {
+        return Err(missing());
+    }
+    if method == "tab.open" {
+        let result = open(&ctx, &host, &key, wire.link, &params, &caller).await;
+        if !remote::has_link(wire.link) {
+            disconnected(wire.link, false);
+        }
+        return result;
+    }
+    let closing = matches!(method.as_str(), "tab.close" | "tab.closeIfIdle");
+    let conditional = method == "tab.closeIfIdle"
+        || params["rejectIfBusy"] == true
+        || params.get("expectedTurn").is_some();
+    let found = lookup(&key, wire.link);
+    if closing && found.is_err() && !TABS.with_borrow(|b| b.views.contains_key(&key)) {
+        return Ok(if conditional {
+            json!(true)
+        } else {
+            Value::Null
+        });
+    }
+    let (tab, id, owner) = found?;
+    if closing {
+        if conditional && owner && held_open(&ctx, &tab, id) {
+            return Ok(json!(false));
+        }
+        if let Some(turn) = params.get("expectedTurn")
+            && TABS
+                .with_borrow(|b| b.views.get(&key).and_then(View::host_turn))
+                .as_ref()
+                != Some(turn)
+        {
+            return Ok(json!(false));
+        }
+        close(&ctx, &key).await?;
+        return Ok(if conditional {
+            json!(true)
+        } else {
+            Value::Null
+        });
+    }
+    let (win, lane, session, cwd) = ctx
+        .with(|p| {
+            let e = p
+                .entry(&tab)
+                .filter(|e| e.device.is_none() && !e.hosted_view && e.device_views.contains(&id))?;
+            Some((
+                e.win_id,
+                e.local_lane.clone(),
+                e.session_file.clone(),
+                e.cwd.clone(),
+            ))
+        })
+        .ok_or_else(missing)?;
+    let lane = || lane.as_ref().ok_or_else(missing);
+    match method.as_str() {
+        "tab.start" => {
+            ctx.ensure_started(&tab).await?;
+            if let Some(failure) = ctx.with(|p| p.entry(&tab)?.failure.clone()) {
+                status(
+                    &ctx,
+                    &tab,
+                    &json!({"status":"error","failure":failure,"needsAccount":failure["code"]=="needs_account"}),
+                );
+            }
+        }
+        "tab.shown" => {
+            let shown = params["shown"].as_bool().ok_or_else(invalid)?;
+            let visible = TABS.with_borrow_mut(|b| {
+                if let Some(view) = b.views.get_mut(&key) {
+                    view.shown = shown;
+                }
+                b.views
+                    .values()
+                    .any(|v| v.tab == tab && v.link.is_some() && v.shown)
+            });
+            if win == HOST
+                && let Ok(lane) = lane()
+            {
+                let lane = lane.clone();
+                super::spawn(async move {
+                    let _ = lane
+                        .command(
+                            crate::sidecar::LocalCommand::internal(
+                                json!({"type":"next_prompt_shown","shown":visible}),
+                            ),
+                            crate::sidecar::COMMAND_TIMEOUT,
+                        )
+                        .await;
+                });
+            }
+        }
+        "tab.restart" | "tab.adoptCwd" if owner => {
+            if params
+                .get("sessionPath")
+                .is_some_and(|v| v.as_str() != session.as_deref())
+            {
+                return Err(blocked());
+            }
+            let folder = match params.get("cwd") {
+                Some(v) => Some(directory(v.as_str().ok_or_else(invalid)?).await?),
+                None => None,
+            };
+            if method == "tab.restart" {
+                let seq = ctx
+                    .ask("restart", json!({"tab":tab}))
+                    .await?
+                    .as_u64()
+                    .ok_or_else(missing)?;
+                lane()?.restart_in(&tab, seq, folder, session);
+            } else {
+                let folder = folder.ok_or_else(invalid)?;
+                lane()?.adopt_cwd(folder.clone());
+                ctx.with(|p| {
+                    if let Some(e) = p.entry_mut(&tab) {
+                        e.cwd = Some(folder)
+                    }
+                });
+            }
+        }
+        "tab.sideChannel" => {
+            let frame = &params["frame"];
+            if frame["type"] != "extension_ui_response" || !frame["id"].is_string() {
+                return Err(blocked());
+            }
+            drop(guard);
+            ctx.answer_from_device(&tab, frame, id).await?;
+        }
+        "tab.command" => {
+            let cmd = &params["command"];
+            if !cmd["type"].as_str().is_some_and(|s| !s.is_empty()) {
+                return Err(invalid());
+            }
+            let request = json!({"tabId":tab,"command":cmd,"timeoutMs":params["timeoutMs"]});
+            if cmd["type"] == "login_cancel"
+                && !ctx.with(|p| {
+                    p.entry(&tab).is_some_and(|e| {
+                        e.sign_ins > 0
+                            && e.sign_in_link.as_ref().is_some_and(|link| {
+                                link["url"].is_string() && link["url"] == cmd["url"]
+                            })
+                    })
+                })
+            {
+                return Err(blocked());
+            }
+            let provider = if cmd["type"] == "login" {
+                let provider = cmd["providerId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(invalid)?;
+                sign_in(&ctx, &tab, true, provider);
+                Some(provider)
+            } else {
+                None
+            };
+            // login waits for an answer on the same tab. Never serialize reads,
+            // prompts, Stop or an extension response behind another RPC.
+            drop(guard);
+            let result = crate::ipc::rpc::from_peer(caller, win, request, wire.key).await;
+            if let Some(provider) = provider {
+                sign_in(&ctx, &tab, false, provider);
+            }
+            return result;
+        }
+        "tab.cancelWait" | "tab.continueCut" | "tab.dismissCut" => {
+            return super::desktop_resume::peer_step(&ctx, &method[4..], &tab).await;
+        }
+        "tab.syncImageGeneration" => {
+            drop(guard);
+            lane()?
+                .bridge(
+                    "image_generation_sync",
+                    &json!({}),
+                    crate::sidecar::COMMAND_TIMEOUT,
+                )
+                .await?;
+        }
+        "host.signIn.callback" => {
+            drop(guard);
+            return super::desktop_paired::sign_in_callback(&ctx, &tab, &params).await;
+        }
+        "terminal.request" => {
+            let op = &params["operation"];
+            if !crate::ipc::terminal::valid_page_operation(op)
+                || op.get("ssh").is_some()
+                || op.get("program").is_some()
+            {
+                return Err(invalid());
+            }
+            let terminals = crate::terminal::local();
+            let owner = format!("peer:{id}");
+            let binding = terminals.bind(&owner);
+            let local = crate::terminal::Local {
+                owner,
+                cwd: cwd.ok_or_else(missing)?,
+                session,
+                env: crate::ipc::terminal::control_env(),
+                viewer: win,
+            };
+            drop(guard);
+            return terminals
+                .request(
+                    local,
+                    op.clone(),
+                    binding,
+                    momo_base::clock::now_ms() as i64,
+                )
+                .await;
+        }
+        _ => return Err(blocked()),
+    }
+    Ok(Value::Null)
+}
+
+#[cfg(test)]
+pub(crate) async fn test_owner(
+    events: Events,
+    profile: std::path::PathBuf,
+) -> tokio::sync::mpsc::UnboundedReceiver<Value> {
+    on_pool(Some(DESKTOP), move |_| {
+        Box::pin(async move {
+            let owner = crate::hub::Local {
+                ask: super::desktop_ask,
+                push: super::desktop_push,
+            };
+            crate::hub::open_local(
+                &super::KIND,
+                DESKTOP,
+                &super::turn::desktop_options(&profile),
+                owner,
+            )
+            .unwrap();
+            let ctx = super::ctx_of(DESKTOP).unwrap();
+            let seen = crate::sidecar::register_test_command_lane_with_state(
+                "paired-holder",
+                Some(json!({"sessionFile":"/test/held.jsonl"})),
+            );
+            ctx.with(|p| {
+                let mut entry = super::state::Entry::new(
+                    p.next_seq(),
+                    "paired-holder".into(),
+                    7,
+                    "agent".into(),
+                    "ready".into(),
+                );
+                entry.local_status = Some(json!({"status":"ready"}));
+                entry.cwd = Some(profile.to_string_lossy().into_owned());
+                entry.local_lane = crate::sidecar::local_lane("paired-holder");
+                p.windows.entry(7).or_default();
+                p.desktop = Some(super::Desktop {
+                    slot: super::desktop_slot::Host::new(),
+                    events,
+                    inputs: json!({"prefs":profile.join("prefs.json")}),
+                    profile,
+                    bridge: Default::default(),
+                    published: vec![7],
+                    saving: false,
+                    next: Default::default(),
+                    paired: Default::default(),
+                    removing: Default::default(),
+                });
+                p.entries.push(entry);
+            });
+            ctx.register_session_file("paired-holder", "/test/held.jsonl")
+                .await
+                .unwrap();
+            seen
+        })
+    })
+    .await
+    .unwrap()
+}
+#[cfg(test)]
+pub(crate) async fn test_finish(peer: String, rtab: String) {
+    on_pool(Some(DESKTOP), move |ctx| {
+        Box::pin(async move {
+            let ctx = ctx.unwrap();
+            let tab = TABS.with_borrow(|b| b.views[&(peer, rtab)].tab.clone());
+            spawned(&tab);
+            status(&ctx, &tab, &json!({"status":"ready"}));
+            let events = vec![
+                json!({"type":"agent_start"}),
+                json!({"type":"agent_end","messages":[]}),
+            ];
+            let local = batch(&ctx, &tab, events);
+            assert!(local[1].get("hostTurn").is_none());
+        })
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(test)]
+pub(crate) async fn test_close() {
+    on_pool(Some(DESKTOP), |ctx| {
+        Box::pin(async move {
+            let ctx = ctx.unwrap();
+            assert!(ctx.with(|p| p.entry("paired-holder").unwrap().device_views.is_empty()));
+            crate::sidecar::unregister_test_lane("paired-holder");
+            super::close(DESKTOP);
+        })
+    })
+    .await
+    .unwrap()
+}

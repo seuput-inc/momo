@@ -42,7 +42,7 @@ fn direct_id(path: &str) -> bool {
         })
 }
 
-fn resume(
+pub(crate) fn resume(
     payload: &Value,
     path: Option<&str>,
     backend: Option<BackendId>,
@@ -191,25 +191,8 @@ pub(super) fn spawn(ctx: IpcContext, mut payload: Value, home: bool) -> Handled 
                             request.chat_home = Some(folder);
                         }
                     } else {
-                        if info["missing"] == true
-                            && let Some(profile) = ctx.user_data.as_ref()
-                            && crate::wsl_copy::reference::parse_ref(file).is_none()
-                        {
-                            let saved = momo_base::disk::saved_folder(
-                                profile.join("disk-care"),
-                                folder.clone(),
-                                request.restore_saved,
-                            )
-                            .await;
-                            match saved {
-                                Err(error) if request.restore_saved => return Err(error),
-                                Ok(Some(saved)) => info["saved"] = saved,
-                                _ => {}
-                            }
-                            info["missing"] = json!(
-                                !tokio::fs::metadata(&folder).await.is_ok_and(|d| d.is_dir())
-                            );
-                        }
+                        sessions::restore_folder(&ctx, file, &mut info, request.restore_saved)
+                            .await?;
                         if info["missing"] == true {
                             let mut refusal =
                                 json!({"tabId":null,"refusal":"folder-missing","folder":folder});

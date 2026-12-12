@@ -437,7 +437,13 @@ impl HostSide for Asks {
         };
         self.opened.store(true, Ordering::SeqCst);
         Some(Opened {
-            name: super::devices::opened(self.host, self.link, hello.name, hello.app_version)?,
+            name: super::devices::opened(
+                self.host,
+                self.link,
+                hello.name,
+                hello.app_version,
+                hello.slim.session_lists,
+            )?,
             hello: fields,
             deflate: hello.slim.deflate,
             context: hello.slim.deflate_context,

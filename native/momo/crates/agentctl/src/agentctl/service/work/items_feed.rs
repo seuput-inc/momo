@@ -26,6 +26,8 @@ use crate::agentctl::journal::items::{ItemRecord, Items, STATUSES, parse_iso};
 use crate::agentctl::journal::looks::OPEN_FOR_MS;
 
 const MAX_SAFE: u64 = (1 << 53) - 1;
+pub const PEER_QUERY: &str = "host.bots.itemsV2";
+pub const PEER_CHANGE: &str = "host.bots.itemsChange";
 /// Bound simultaneous session reads while returning a line for every running worker.
 pub(super) const LIVE_BATCH: usize = 8;
 
@@ -199,7 +201,7 @@ impl<'a> Query<'a> {
     }
 }
 
-fn validate_change(r: &Value) -> R<()> {
+pub fn validate_change(r: &Value) -> R<()> {
     match r["action"].as_str() {
         Some("itemsOpened") => {
             keys(r, &["action", "id"])?;
@@ -632,17 +634,34 @@ impl AgentControl {
             return self.answer_items_v2(query, false).await;
         }
         let device = text(&device, 256)?;
-        if self.host.state().device(device).is_none() && self.across().copies.host(device).is_none()
-        {
-            return fail("Select a paired computer by its id.");
-        }
-        let answer: Value = self
-            .host
-            .ask(
-                "remoteItemsQuery",
-                json!({"device":device,"request":request}),
-            )
-            .await?;
+        let answer: Value = if self.host.native_services() {
+            if matches!(query, Query::Feed(_))
+                && let Some(cached) = {
+                    let across = self.across();
+                    across
+                        .copies
+                        .host(device)
+                        .filter(|copy| !copy.online)
+                        .and_then(|_| across.copies.cached(device, false))
+                }
+                && let Some(feed) = cached.get("feed")
+            {
+                return Ok(feed.clone());
+            }
+            self.host.peer(device, PEER_QUERY, request, None).await?
+        } else {
+            if self.host.state().device(device).is_none()
+                && self.across().copies.host(device).is_none()
+            {
+                return fail("Select a paired computer by its id.");
+            }
+            self.host
+                .ask(
+                    "remoteItemsQuery",
+                    json!({"device":device,"request":request}),
+                )
+                .await?
+        };
         if answer["protocol"] != 2 {
             return fail("The paired computer did not answer the protocol 2 item query.");
         }
@@ -886,7 +905,13 @@ impl AgentControl {
         }
         let device = text(&device, 256)?;
         validate_change(&request)?;
-        {
+        let result: Value = if self.host.native_services() {
+            // The live link authenticates the host and refuses an offline mutation
+            // before sending it. Never retry an unacknowledged change via the port.
+            self.host
+                .peer(device, PEER_CHANGE, request.clone(), Some(60_000))
+                .await?
+        } else {
             let state = self.host.state();
             let Some(peer) = state.device(device) else {
                 return fail("Select a paired computer by its id.");
@@ -897,14 +922,13 @@ impl AgentControl {
                     peer.name
                 ));
             }
-        }
-        let result: Value = self
-            .host
-            .ask(
-                "remoteItemsChange",
-                json!({"device": device, "request": request}),
-            )
-            .await?;
+            self.host
+                .ask(
+                    "remoteItemsChange",
+                    json!({"device": device, "request": request}),
+                )
+                .await?
+        };
         keys(&result, &["refused", "itemBatchResult"])?;
         if result
             .get("refused")

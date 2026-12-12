@@ -132,7 +132,7 @@ fn invalid() -> Fault {
 }
 
 /// Every terminal is told where the control socket is, a phone page's tab's too, as its omp is (`controlEnv`).
-fn control_env() -> Map<String, Value> {
+pub(crate) fn control_env() -> Map<String, Value> {
     let name = if cfg!(windows) { "momo.exe" } else { "momo" };
     let cli = std::env::current_exe()
         .ok()
@@ -291,7 +291,7 @@ static OPERATIONS: std::sync::LazyLock<Operations> = std::sync::LazyLock::new(||
         .expect("terminal operations schema")
 });
 
-fn valid_page_operation(op: &Value) -> bool {
+pub(crate) fn valid_page_operation(op: &Value) -> bool {
     op["action"]
         .as_str()
         .and_then(|action| OPERATIONS.actions.get(action))

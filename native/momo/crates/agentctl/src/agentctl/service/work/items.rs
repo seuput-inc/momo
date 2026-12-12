@@ -50,6 +50,16 @@ const OPTIONS_MAX: usize = 8;
 /// The owner's answer named a question the bot has since replaced (`BotsState.refused`).
 pub const QUESTION_CHANGED: &str = "question_changed";
 
+/// The peer's quota receipt and the item journal must agree on what counts
+/// as the same answer, including long ids and Unicode whitespace.
+pub fn item_request_key(request: &Value) -> Option<String> {
+    request["requestId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| cut(id, 200))
+}
+
 // `mailCommand.content` in src/main/local/agent-control.ts counts UTF-16 code units.
 const MAIL_UNITS_MAX: usize = 200_000;
 const MAIL_TOO_LONG: &str =
@@ -1570,7 +1580,7 @@ impl AgentControl {
         let comment = text_of("comment", TEXT_MAX);
         let note = text_of("note", TEXT_MAX);
         let wait = text_of("wait", WAIT_MAX);
-        let request_id = text_of("requestId", 200);
+        let request_id = item_request_key(request);
         let asked_status = request
             .get("status")
             .and_then(Value::as_str)

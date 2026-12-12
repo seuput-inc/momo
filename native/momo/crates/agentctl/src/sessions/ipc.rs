@@ -16,12 +16,14 @@ use crate::agentctl::service::js;
 mod lifecycle;
 mod listing;
 mod opening;
+pub mod peer;
 use crate::ipc::{Handled, IpcContext};
 use crate::server::{Events, Fault, Registry, Reply, Scope};
 pub use listing::{
     Identity, catalog_row, hosted_lanes, hosted_opening, install_publications, label_lane,
+    summary_facts,
 };
-pub use opening::{bot_launch, native_resume, stock_occupied, stored_folder};
+pub use opening::{bot_launch, native_resume, restore_folder, stock_occupied, stored_folder};
 
 /// Inputs supplied by the desktop index, never by a page.
 #[derive(Clone, Default, Deserialize)]
@@ -459,37 +461,48 @@ pub fn ipc_sessions_messages(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 .await?,
             ));
         }
-        // Only the hosted-tab registry owns transient live aliases. It supplies
-        // a path, never transcript contents and never the trusted storage root.
-        let live;
-        let path = if path.starts_with("momo-live:") {
-            live = listing::catalog_lane(ctx.clone(), path).await?;
-            &live
-        } else {
-            path
+        messages(ctx, path, vec![]).await.map(Some)
+    })
+}
+
+async fn messages(ctx: IpcContext, path: &str, hidden: Vec<String>) -> Result<Value, Fault> {
+    // Only the hosted-tab registry owns transient live aliases. It supplies
+    // a path, never transcript contents and never the trusted storage root.
+    let live;
+    let path = if path.starts_with("momo-live:") {
+        live = listing::catalog_lane(ctx.clone(), path).await?;
+        &live
+    } else {
+        path
+    };
+    if hidden.iter().any(|hidden| hidden == path) {
+        return Err(Fault::new(
+            "session_hidden",
+            "The user hid that session from agents.",
+        ));
+    }
+    require_file(path)?;
+    let index = binding();
+    if path.starts_with("momo-journal:") {
+        let (Some(profile), Some(bots)) = (&ctx.user_data, index.bots) else {
+            return Err(Fault::new(
+                "sessions_unavailable",
+                "Native session journal root unavailable",
+            ));
         };
-        require_file(path)?;
-        let index = binding();
-        if path.starts_with("momo-journal:") {
-            let (Some(profile), Some(bots)) = (&ctx.user_data, index.bots) else {
-                return Err(Fault::new(
-                    "sessions_unavailable",
-                    "Native session journal root unavailable",
-                ));
-            };
-            let input =
-                serde_json::from_value(json!({"profile":profile,"bots":bots,"sessionRef":path}))
-                    .map_err(Fault::invalid_params)?;
-            let messages = super::blocking(move || super::catalog::history(input)).await?;
-            return Ok(Some(Value::Array(messages)));
-        }
-        let path = index.stock_path(path)?;
-        let messages = stock(&index, "sessions.messages", &path, None).await?;
-        Ok(Some(if messages.is_array() {
-            messages
-        } else {
-            json!([])
-        }))
+        let input = serde_json::from_value(
+            json!({"profile":profile,"bots":bots,"sessionRef":path, "hidden":hidden}),
+        )
+        .map_err(Fault::invalid_params)?;
+        let messages = super::blocking(move || super::catalog::history(input)).await?;
+        return Ok(Value::Array(messages));
+    }
+    let path = index.stock_path(path)?;
+    let messages = stock(&index, "sessions.messages", &path, None).await?;
+    Ok(if messages.is_array() {
+        messages
+    } else {
+        json!([])
     })
 }
 
@@ -653,33 +666,7 @@ pub fn ipc_sessions_search(ctx: IpcContext, args: Vec<Value>) -> Handled {
             let cwd = local_cwd(ctx.clone(), payload)
                 .await?
                 .map(|p| index.resolve(&p));
-            let paths = session_folders(ctx)
-                .await?
-                .into_iter()
-                .filter(|row| {
-                    cwd.as_ref()
-                        .is_none_or(|cwd| index.resolve(&row.cwd) == *cwd)
-                })
-                .map(|row| row.session_path)
-                .collect();
-            let name = index
-                .index
-                .ok_or_else(|| Fault::new("sessions_unavailable", "No session index"))?;
-            let hits = super::search_listed(
-                super::SearchParams {
-                    index: name,
-                    paths,
-                    query: super::snippet::Query::Text(query.to_owned()),
-                },
-                Scope::detached(),
-            )
-            .await?;
-            // The snippet may end between UTF-16 units. This IPC route carries
-            // a Value, while the helper's own wire can carry raw JSON escapes.
-            let text = serde_json::to_string(&hits).map_err(Fault::internal)?;
-            return serde_json::from_str(&momo_base::json::whole_surrogates(&text))
-                .map(Some)
-                .map_err(Fault::internal);
+            return search_local(ctx, query, index, cwd, &[]).await.map(Some);
         };
         let scope = if payload["scope"] == "local" {
             "local"
@@ -703,6 +690,42 @@ pub fn ipc_sessions_search(ctx: IpcContext, args: Vec<Value>) -> Handled {
             .collect();
         Ok(Some(Value::Array(hits)))
     })
+}
+
+async fn search_local(
+    ctx: IpcContext,
+    query: &str,
+    index: Binding,
+    cwd: Option<String>,
+    hidden: &[String],
+) -> Result<Value, Fault> {
+    let paths = session_folders(ctx)
+        .await?
+        .into_iter()
+        .filter(|row| {
+            !hidden.contains(&row.session_path)
+                && cwd
+                    .as_ref()
+                    .is_none_or(|cwd| index.resolve(&row.cwd) == *cwd)
+        })
+        .map(|row| row.session_path)
+        .collect();
+    let name = index
+        .index
+        .ok_or_else(|| Fault::new("sessions_unavailable", "No session index"))?;
+    let hits = super::search_listed(
+        super::SearchParams {
+            index: name,
+            paths,
+            query: super::snippet::Query::Text(query.to_owned()),
+        },
+        Scope::detached(),
+    )
+    .await?;
+    // The snippet may end between UTF-16 units. This IPC route carries
+    // a Value, while the helper's own wire can carry raw JSON escapes.
+    let text = serde_json::to_string(&hits).map_err(Fault::internal)?;
+    serde_json::from_str(&momo_base::json::whole_surrogates(&text)).map_err(Fault::internal)
 }
 
 pub fn ipc_sessions_stop(ctx: IpcContext, args: Vec<Value>) -> Handled {

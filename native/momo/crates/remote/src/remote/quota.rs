@@ -413,6 +413,16 @@ pub fn refund(dir: &Path, which: Which, device: &str, id: &str) -> Result<Value,
     Quota::new(which, dir).run(device, Action::Refund { id }, &today())
 }
 
+pub fn reply_tokens(events: &Value) -> u64 {
+    events
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|event| event["type"] == "message_end" && event["message"]["role"] == "assistant")
+        .filter_map(|event| event["message"]["usage"]["totalTokens"].as_u64())
+        .fold(0, u64::saturating_add)
+}
+
 pub fn record_tokens(dir: &Path, which: Which, device: &str, tokens: u64) -> Result<Value, Fault> {
     Quota::new(which, dir).run(
         device,

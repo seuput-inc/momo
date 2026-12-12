@@ -31,7 +31,7 @@ fn command(ctx: IpcContext, args: Vec<Value>, for_tab: bool) -> Handled {
         return Box::pin(async move { Ok(Some(answer)) });
     }
     let Some(delivery) = ledger::delivery_id(&payload["command"]) else {
-        return dispatch(ctx, payload, for_tab);
+        return dispatch(ctx, payload, for_tab, None);
     };
     // The page may send a held prompt again with a new request id: each try is answered under its own id.
     let page_id = payload["command"].get("id").cloned();
@@ -39,7 +39,7 @@ fn command(ctx: IpcContext, args: Vec<Value>, for_tab: bool) -> Handled {
         &ledger::DESKTOP,
         ctx.user_data.clone().as_deref(),
         &delivery,
-        dispatch(ctx, payload, for_tab),
+        dispatch(ctx, payload, for_tab, None),
     );
     Box::pin(async move {
         let mut response = answer.await?;
@@ -125,14 +125,86 @@ async fn local_turn(
     Ok(Some(response))
 }
 
-fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool) -> Handled {
+// A host view is already resolved to a local pool owner. The wire cannot
+// supply a window, override the peer id, or direct the call to a different tab.
+pub(crate) async fn from_peer(
+    ctx: IpcContext,
+    win: i64,
+    mut payload: Value,
+    request_id: String,
+) -> Result<Value, Fault> {
+    let blocked = || {
+        Fault::new(
+            "remote_blocked",
+            "Only the computer running this tab can issue that command",
+        )
+    };
+    let cmd = &mut payload["command"];
+    if !peer_command(cmd)
+        || matches!(
+            cmd["type"].as_str(),
+            Some(
+                "plugin_ui_consent"
+                    | "get_desktop_slot"
+                    | "desktop_slot_stop"
+                    | "desktop_slot_retry"
+                    | "desktop_slot_kill"
+            )
+        )
+        || crate::hub::desktop::host_only(&cmd["type"])
+        || cmd.get("forAgentsSession").is_some()
+    {
+        return Err(blocked());
+    }
+    if let Some(response) = refused(cmd) {
+        return Ok(response);
+    }
+    let device = ctx.caller.device_id.clone().ok_or_else(blocked)?;
+    let profile = ctx.user_data.clone().ok_or_else(blocked)?;
+    let held = ledger::delivery_id(cmd).map(|id| {
+        format!(
+            "delivery:{}",
+            crate::sha256_hex(json!([device, id]).to_string().as_bytes())
+        )
+    });
+    let original = cmd.get("id").cloned();
+    let charge = held.clone().unwrap_or_else(|| format!("tab:{request_id}"));
+    let metered = crate::hub::desktop::uses_model(cmd);
+    let dir = profile.clone();
+    let submit = async move {
+        if metered {
+            crate::hub::desktop::bots::reserve(&dir, &device, &charge, false)?;
+        }
+        dispatch(ctx, payload, true, Some(win)).await
+    };
+    let mut response = if let Some(id) = held {
+        ledger::deliver_once(&ledger::DESKTOP, Some(&profile), &id, submit).await?
+    } else {
+        submit.await?
+    }
+    .unwrap_or_default();
+    if let Some(obj) = response.as_object_mut() {
+        if let Some(id) = original {
+            obj.insert("id".into(), id);
+        } else {
+            obj.remove("id");
+        }
+    }
+    Ok(response)
+}
+
+fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) -> Handled {
     let turn = matches!(
         payload["command"]["type"].as_str(),
         Some("prompt" | "steer" | "follow_up")
     );
     let answer = async move {
         let requested = &payload["command"];
-        let Some((win, tab, timeout)) = local_target(&ctx, &payload, for_tab) else {
+        let target = match owner {
+            Some(win) => checked_target(win, &payload, for_tab),
+            None => local_target(&ctx, &payload, for_tab),
+        };
+        let Some((win, tab, timeout)) = target else {
             return Ok(Some(if super::tabs::pool_window(&ctx).is_none() {
                 failure(requested, "no_window", "No window")
             } else {
@@ -173,7 +245,14 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool) -> Handled {
             Ok(Some(PageTarget::Hosted(tab))) => (tab, false, true),
             Ok(Some(PageTarget::Peer(tab))) => (tab, true, false),
         };
-        let result = if let Some(command) = LocalCommand::page_abort(requested) {
+        if peer && !peer_command(requested) {
+            return Ok(Some(failure(
+                requested,
+                "forbidden",
+                "This command cannot be sent by a window.",
+            )));
+        }
+        let result = if !peer && let Some(command) = LocalCommand::page_abort(requested) {
             let stop = json!({
                 "command":"abort", "origin": requested["origin"], "window":win,
                 "webDevice": ctx.caller.device_id,
@@ -183,7 +262,7 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool) -> Handled {
         } else {
             let local = LocalCommand::from_page(requested);
             let state = !peer && state::state_read(requested);
-            if !hosted && (turn || state || local.is_some() || peer_read(requested)) {
+            if !hosted && (peer || turn || state || local.is_some() || peer_read(requested)) {
                 match crate::pool::ipc_command_target(None, win, Some(tab.clone())).await {
                     Err(fault) => return startup_failure(requested, fault),
                     Ok(Some(CommandTarget::Local(tab, lane))) if state => {
@@ -207,7 +286,7 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool) -> Handled {
                             }
                         })));
                     }
-                    Ok(None) if turn => {
+                    Ok(None) if turn || peer => {
                         return Ok(Some(failure(
                             requested,
                             "remote_offline",
@@ -251,6 +330,30 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool) -> Handled {
     }
 }
 
+/// Native peer tabs own GUI commands too. Keep routed item messages and reserved
+/// request ids off the page path even if a newer host accepts them.
+fn peer_command(command: &Value) -> bool {
+    if command.get("itemTab").is_some()
+        || command.get("itemFirst").is_some()
+        || command
+            .get("id")
+            .is_some_and(|id| id.as_str().is_none_or(|s| s.starts_with("gui-m-")))
+    {
+        return false;
+    }
+    match command["type"].as_str() {
+        None | Some("agent_control_item_mail") => false,
+        Some("abort") => LocalCommand::page_abort(command).is_some(),
+        Some(
+            "get_transcript_page"
+            | "get_subagent_messages"
+            | "get_subagent_transcript"
+            | "read_image_blob",
+        ) => peer_read(command),
+        Some(_) => true,
+    }
+}
+
 /// These reads need GUI dispatch on this computer, but a paired tab's native transport
 /// already owns its journal, delta decoding and image references. No item-routing flags.
 fn peer_read(command: &Value) -> bool {
@@ -288,7 +391,14 @@ fn local_target<'a>(
     payload: &'a Value,
     for_tab: bool,
 ) -> Option<(i64, Option<&'a str>, Duration)> {
-    let win = super::tabs::pool_window(ctx)?;
+    checked_target(super::tabs::pool_window(ctx)?, payload, for_tab)
+}
+
+fn checked_target(
+    win: i64,
+    payload: &Value,
+    for_tab: bool,
+) -> Option<(i64, Option<&str>, Duration)> {
     let tab = if for_tab {
         Some(payload["tabId"].as_str().filter(|tab| !tab.is_empty())?)
     } else {
@@ -658,6 +768,23 @@ mod tests {
             },
             user_data: None,
         }
+    }
+
+    #[test]
+    fn paired_gui_and_state_commands_must_not_select_an_internal_route() {
+        for kind in ["get_state", "get_providers", "login", "prompt", "abort"] {
+            let request = json!({"type":kind,"id":"page-1"});
+            assert!(peer_command(&request));
+            for key in ["itemFirst", "itemTab", "id"] {
+                let mut forged = request.clone();
+                forged[key] = json!("gui-m-1");
+                assert!(!peer_command(&forged));
+            }
+        }
+        assert!(!peer_command(&json!({"type":"agent_control_item_mail"})));
+        assert!(!peer_command(
+            &json!({"type":"read_image_blob","origin":"forged"})
+        ));
     }
 
     #[test]

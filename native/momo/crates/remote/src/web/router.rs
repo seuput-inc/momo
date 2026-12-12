@@ -735,15 +735,7 @@ pub fn note_driver(host: u64, device: &str, tab: String, profile: &std::path::Pa
     }
 }
 
-fn reply_tokens(events: &Value) -> u64 {
-    events
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|event| event["type"] == "message_end" && event["message"]["role"] == "assistant")
-        .filter_map(|event| event["message"]["usage"]["totalTokens"].as_u64())
-        .fold(0, u64::saturating_add)
-}
+use crate::remote::quota::reply_tokens;
 
 pub fn deliver_window(win: i64, ch: &str, text: Vec<u8>) {
     let named = WINDOWS.relock().get(&win).cloned();

@@ -30,8 +30,11 @@ mod desktop_autopilot;
 mod desktop_control;
 mod desktop_events;
 mod desktop_gui;
+pub(crate) mod peer;
 pub(crate) use desktop_gui::repository::sweep_cargo;
 mod desktop_launch;
+mod desktop_paired;
+pub(crate) use desktop_paired::connect_restored_tabs;
 mod desktop_resume;
 mod desktop_slot;
 pub(crate) use close_tab::{TabClose, ipc_close_tab};
@@ -584,10 +587,18 @@ fn reconnect_reads_only_the_current_pools_own_sessions_on_that_host() {
 }
 
 fn close(id: u64) {
+    if id == DESKTOP {
+        peer::reset();
+    }
     if let Some(ctx) = POOLS.with(|pools| pools.borrow_mut().remove(&id)) {
         // A close waiting for a remote handle holds this pool alive; wake it when its hub is gone.
         ctx.with(|pool| {
-            for entry in &mut pool.entries {
+            for entry in pool.entries.iter_mut().chain(&mut pool.detached) {
+                if id == DESKTOP
+                    && let Some(handle) = entry.remote_handle.as_ref().and_then(|s| *s.borrow())
+                {
+                    crate::remote::devices::tabs::dispose_handle(handle, true);
+                }
                 entry.remote_handle = None;
                 entry.starting = None;
             }
@@ -644,7 +655,7 @@ pub(super) struct Desktop {
     published: Vec<i64>,
     saving: bool,
     next: HashMap<String, u64>,
-    paired_folders: HashMap<String, Value>,
+    paired: desktop_paired::Paired,
 }
 
 pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFuture<R<Value>> {
@@ -655,11 +666,24 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
         }
         let ctx = ctx_of(id).ok_or_else(no_desktop)?;
         let tab = item["tab"].as_str().unwrap_or_default();
+        if matches!(
+            q.as_str(),
+            "rpc" | "start" | "restart" | "dispose" | "adoptCwd"
+        ) && ctx.with(|pool| pool.entry_any(tab).is_some_and(|e| e.device.is_some()))
+        {
+            return desktop_paired::ask(&ctx, tab, &q, &item).await;
+        }
+        if matches!(
+            q.as_str(),
+            "onWindowTabsChanged" | "onRunningChange" | "announce" | "onSessionFilesChanged"
+        ) {
+            crate::hub::desktop::sessions_changed();
+        }
         match q.as_str() {
             "window" => {
                 let win = item["win"].as_i64().unwrap_or_default();
                 let web = crate::web::router::names(win);
-                if !web && item["view"] == true {
+                if win != peer::HOST && !web && item["view"] == true {
                     return crate::ipc::shell_request("win.facts", &item).await;
                 }
                 Ok(json!({"web":web,"destroyed":!ctx.with(|pool|pool.windows.contains_key(&win))}))
@@ -669,6 +693,11 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
                     && pool.find_owner(item["device"].as_str(),path).is_some())
             }))),
             "spawn" => ctx.desktop_lane(&item),
+            "sideChannel" => {
+                let (lane,spawn)=desktop_events::answer_target(&ctx,tab,&item["frame"])?;
+                lane.side_channel(item["frame"].clone(),spawn).await?;
+                Ok(Value::Null)
+            }
             "restartFacts" => Ok(ctx.with(|pool| pool.entry(tab)
                 .map(|e|json!({"status":e.status, "resuming":e.resuming}))
                 .unwrap_or_default())),
@@ -688,7 +717,11 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
                 let mut rows = serde_json::Map::new();
                 for tab in item["tabs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                     if let Some(entry) = pool.entry_any(tab) {
-                        let folder = entry.cwd.clone().map(Value::from).or_else(|| pool.desktop.as_ref()?.paired_folders.get(tab).cloned());
+                        if let Some(peer)=entry.remote_tab(){
+                            rows.insert(tab.to_owned(),desktop_paired::facts(entry,&peer));
+                            continue;
+                        }
+                        let folder = entry.cwd.clone().map(Value::from).or_else(|| pool.desktop.as_ref()?.paired.folder(tab));
                         rows.insert(tab.to_owned(),json!({"cwd":folder, "status":entry.status, "botChatId":entry.bot_chat_id,
                             "statusPayload":entry.local_status,"laneTab":entry.page.lane,
                             "rpc":entry.local_lane.is_some() && entry.status=="ready",
@@ -704,7 +737,6 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
                     .unwrap_or_else(||tab.to_owned());
                 let desktop = pool.desktop.as_mut().ok_or_else(no_desktop)?;
                 if q == "dispose" {
-                    desktop.paired_folders.remove(tab);
                     let seq = desktop.next.remove(tab);
                     return Ok(json!({"lane":lane,"seq":seq,"stdinGraceMs":2000}));
                 }
@@ -754,7 +786,8 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
                 sessions_changed();
                 Ok(Value::Null)
             }
-            "endViews" | "selfDevice" => Ok(Value::Null),
+            "endViews" => { peer::ended(tab); Ok(Value::Null) }
+            "selfDevice" => Ok(ctx.with(|p|p.desktop.as_ref().map(|d|d.paired.identity()).unwrap_or_default())),
             _ => Err(Fault::new("unsupported", format!("No desktop owner for {q}"))),
         }
     })
@@ -766,6 +799,8 @@ fn no_desktop() -> Fault {
 
 fn desktop_push(id: u64, item: Value) {
     desktop_control::push(id, &item);
+    desktop_paired::push(id, &item);
+    peer::push(&item);
     if item["k"] == "command"
         && let Some(tab) = item["tab"].as_str()
         && let Some(lane) =
@@ -800,17 +835,13 @@ impl Ctx {
         if !self.with(|pool| pool.windows.contains_key(&win)) {
             return Err(Fault::new("window_closed", "The desktop window closed"));
         }
-        // Never reinterpret a paired path as a local one. Until the link binds, the
-        // descriptor participates in layout and held-file accounting on its original host.
         if item["device"].is_string() {
-            self.with(|pool| {
-                if let Some(desktop) = &mut pool.desktop {
-                    desktop
-                        .paired_folders
-                        .insert(tab.into(), item["cwd"].clone());
-                }
+            return self.with(|pool| {
+                pool.desktop
+                    .as_mut()
+                    .ok_or_else(no_desktop)?
+                    .paired_lane(tab, item)
             });
-            return Ok(json!({"status":"awaiting_connection","cwd":item["cwd"]}));
         }
         let (events, prefs, profile, bridge) = self.with(|pool| {
             let desktop = pool.desktop.as_ref().ok_or_else(no_desktop)?;
@@ -985,6 +1016,7 @@ async fn open_desktop_pool(
                 .into_owned(),
         ],
         bots["root"].as_str().map(str::to_owned),
+        crate::hub::desktop::projects_changed,
     )?;
     crate::sessions::ipc::start_desktop(events.clone(), &profile, &cwd, bots.clone());
     let bridge = std::path::PathBuf::from(
@@ -1001,12 +1033,12 @@ async fn open_desktop_pool(
             events: events.clone(),
             profile: profile.clone(),
             bridge,
-            inputs: json!({"prefs":prefs,"bots":bots,"argv":argv,"processCwd":cwd,
+            inputs: json!({"prefs":prefs,"bots":bots,"argv":argv,"processCwd":cwd,"locale":tools["locale"],
                     "home":std::env::home_dir().unwrap_or_else(||home.clone()),"momoHome":home}),
             published: Vec::new(),
             saving: false,
             next: HashMap::new(),
-            paired_folders: HashMap::new(),
+            paired: Default::default(),
         });
     });
     desktop_autopilot::open()?;

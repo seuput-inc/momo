@@ -317,3 +317,87 @@ fn passes_on_only_a_known_tab_event_with_its_argument() {
     }
     assert!(TAB_EVENT_NAMES.contains(&"viewEnded") && TAB_EVENT_NAMES.contains(&"status"));
 }
+
+#[tokio::test]
+async fn native_tab_binds_only_a_pinned_host_and_drops_its_events_on_close() {
+    use crate::remote::devices;
+    use crate::server::Scope;
+    let dir = tempfile::tempdir().unwrap();
+    let (events, _keep, _frames) = Events::capture();
+    let call = |params: Value| Call {
+        params: serde_json::value::to_raw_value(&params).unwrap(),
+        bin: None,
+        scope: Scope::detached(),
+        events: events.clone(),
+    };
+    let decode = |reply: Reply| serde_json::from_str::<Value>(reply.result.get()).unwrap();
+    let identity = decode(
+        crate::remote::load_identity(call(json!({"userData":dir.path()})))
+            .await
+            .unwrap(),
+    );
+    let codes = known_codes();
+    for code in [
+        "session_deleted",
+        "session_folder_missing",
+        "session_open_in_tab",
+        "view_ended",
+        "remote_limit_reached",
+    ] {
+        assert!(codes.contains(&code), "page missing {code}");
+    }
+    let opened = decode(
+        devices::open(call(json!({
+            "identity":identity["deviceId"], "userData":dir.path(),"appVersion":"1.0.0",
+            "knownCodes":codes
+        })))
+        .await
+        .unwrap(),
+    );
+    let devices = devices::instance(opened["devices"].as_u64().unwrap()).unwrap();
+    let peer = "native-tab-pinned-host";
+    let spawn =
+        json!({"tab":"saved-child","device":peer,"cwd":"/work","kind":"agent","fresh":false});
+    let attach = || devices.open_paired_tab(0, &spawn, &Value::Null, "en");
+    assert_eq!(attach().unwrap_err().code, "remote_unknown_device");
+    let link = || {
+        devices.link_host(
+            json!({"deviceId":peer,"name":"Studio"})
+                .as_object()
+                .unwrap()
+                .clone(),
+            &Map::new(),
+            false,
+        )
+    };
+    link();
+    let client = devices.inner().clients[peer].id;
+    let handle = attach().unwrap();
+    let tab = entry_tab(handle).unwrap();
+    assert_eq!(tab.device(), peer);
+    assert_eq!(tab.rtab(), "saved-child");
+    assert!(!tab.takes_commands());
+    let event = json!({"rtab":"saved-child","name":"status","arg":{"status":"ready","statusPayload":{},"kind":"agent","cwd":"/real/work","processAlive":true,"omp":"a"}});
+    link_event(u64::MAX, &event);
+    assert_eq!(tab.status(), "asleep");
+    link_event(client, &event);
+    assert_eq!(tab.status(), "ready");
+    assert_eq!(tab.cwd(), "/real/work");
+    devices.unlink(peer);
+    link();
+    let next = devices.inner().clients[peer].id;
+    assert_ne!(next, client);
+    let mut event = event;
+    event["arg"]["cwd"] = json!("/after/reconnect");
+    link_event(client, &event);
+    assert_eq!(tab.cwd(), "/real/work");
+    link_event(next, &event);
+    assert_eq!(tab.cwd(), "/after/reconnect");
+    tab.dispose();
+    assert!(entry_tab(handle).is_err());
+    let mut late = event;
+    late["arg"]["status"] = json!("error");
+    link_event(next, &late);
+    assert_eq!(tab.status(), "ready");
+    devices.dispose().await;
+}
