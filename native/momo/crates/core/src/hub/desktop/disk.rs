@@ -5,7 +5,7 @@ use crate::server::Closing;
 use std::path::PathBuf;
 
 pub(super) fn bind() {
-    crate::disk::bind_desktop(sessions, |channel, view| {
+    crate::disk::bind_desktop(sessions, crate::pool::sweep_cargo, |channel, view| {
         crate::pages::send(&crate::web::router::paired_windows(), channel, view);
     });
 }

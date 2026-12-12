@@ -377,6 +377,12 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
             }
             return Ok(data);
         }
+        "mergeBranch" | "removeSafeWorktree" if args["device"].is_null() => {
+            if let Some(path) = args["session"].as_str() {
+                pool::windows_lifecycle::exited(DESKTOP, path, None).await?;
+            }
+            return pool::desktop_gui::repository::worker_worktree(ctx, method, args).await;
+        }
         "discardWorktree" if args["device"].is_null() => {
             return discard(ctx, &args["worktree"]).await;
         }

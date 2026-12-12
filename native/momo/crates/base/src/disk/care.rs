@@ -18,7 +18,9 @@ const PRESSURE_FREE_BYTES: u64 = 12 * 1024 * 1024 * 1024;
 const CHANNEL: &str = "disk-care:state";
 type Receipt = watch::Receiver<Option<Result<Value, Fault>>>;
 type SessionFiles = fn(PathBuf) -> crate::server::Closing<'static, Option<Vec<String>>>;
+type CargoSweep = fn(Scope, u64) -> crate::server::Closing<'static, Result<(u64, usize), Fault>>;
 struct DesktopHooks {
+    cargo: CargoSweep,
     sessions: SessionFiles,
     paired: fn(&str, &Value),
 }
@@ -26,8 +28,12 @@ static HOOKS: OnceLock<DesktopHooks> = OnceLock::new();
 
 /// Install the higher layer's live index projection. A missing or unavailable
 /// index keeps every terminal's history.
-pub fn bind_desktop(sessions: SessionFiles, paired: fn(&str, &Value)) {
-    let _ = HOOKS.set(DesktopHooks { sessions, paired });
+pub fn bind_desktop(sessions: SessionFiles, cargo: CargoSweep, paired: fn(&str, &Value)) {
+    let _ = HOOKS.set(DesktopHooks {
+        sessions,
+        cargo,
+        paired,
+    });
 }
 
 fn broadcast(view: Value) {
@@ -205,6 +211,29 @@ impl Desktop {
         let mut tally = Tally::default();
         let checks = self.automatic && !self.isolated;
         if checks {
+            // Match src/shared/disk-care.ts. Under pressure, reclaim idle builds
+            // before the heavy command admission floor is reached.
+            if let Some(hooks) = HOOKS.get()
+                && !cfg!(windows)
+            {
+                let hours = if trigger == "pressure" { 2 } else { 3 * 24 };
+                let cutoff = started.saturating_sub(hours * 3_600_000);
+                let sweep = tokio::select! {
+                    _ = self.scope.on_cancel() => return Err(Fault::cancelled()),
+                    result = (hooks.cargo)(self.scope.clone(), cutoff) => result,
+                };
+                match sweep {
+                    Ok((bytes, count)) if count > 0 => {
+                        self.report("artifacts", json!({"bytes":bytes,"count":count}));
+                        tally.add("artifacts", bytes, count);
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        tally.failed += 1;
+                        self.report("failed", json!({"step":"artifacts","error":e.message}));
+                    }
+                }
+            }
             let profile = self.profile.clone();
             let scope = self.scope.clone();
             let (inputs, temp) = blocking(move || {

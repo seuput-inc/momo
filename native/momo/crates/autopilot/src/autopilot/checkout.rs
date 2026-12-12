@@ -320,6 +320,25 @@ pub async fn archive(git: &Git, primary: &str, tree: &str) -> Result<Option<Valu
     .await
 }
 
+pub async fn merge_hook(
+    git: &Git,
+    primary: &str,
+    tree: &str,
+    post: bool,
+) -> Result<Option<Value>, Fault> {
+    let kind = if post { "post-merge" } else { "pre-merge" };
+    let suffix = if cfg!(windows) { ".cmd" } else { "" };
+    hook_report(
+        git,
+        primary,
+        tree,
+        &format!(".momo/worktree-{kind}{suffix}"),
+        kind,
+        &format!("momo-worktree-{kind}.log"),
+    )
+    .await
+}
+
 async fn hook_report(
     git: &Git,
     primary: &str,
@@ -342,7 +361,7 @@ async fn hook_report(
     let mut supervisor = Command::new(binary);
     supervisor
         .arg("--supervise")
-        .current_dir(tree)
+        .current_dir(if kind == "post-merge" { primary } else { tree })
         .env_clear()
         .envs(crate::run::spawn_env_base().await)
         .env("MOMO_SETUP_SPEC", spec.to_string())

@@ -533,10 +533,15 @@ impl AgentControl {
     /// `#dropWorktree`: a deleted child's worktree and branch go only when nothing would be lost (clean tree,
     /// untracked files included, branch tip in the parent's HEAD or upstream); otherwise both stay and the answer says
     /// what is unlanded. The answer ends with what became of the branch's copy on `origin`.
-    async fn drop_worktree(&self, worktree: &WorktreeRef, device: Option<&str>) -> String {
+    async fn drop_worktree(
+        &self,
+        worktree: &WorktreeRef,
+        device: Option<&str>,
+        session: Option<&str>,
+    ) -> String {
         let removal = self
             .host
-            .remove_safe_worktree(worktree, device)
+            .remove_safe_worktree(worktree, device, session)
             .await
             .ok()
             .flatten();
@@ -793,8 +798,12 @@ impl AgentControl {
             return Ok(match (&target.worktree, own) {
                 (Some(worktree), true) => format!(
                     "{done} {}",
-                    self.drop_worktree(&worktree.reference(), target.device.as_deref())
-                        .await
+                    self.drop_worktree(
+                        &worktree.reference(),
+                        target.device.as_deref(),
+                        target.session_path.as_deref()
+                    )
+                    .await
                 ),
                 _ => done,
             });
