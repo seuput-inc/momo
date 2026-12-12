@@ -149,14 +149,10 @@ const APPROVAL_TITLE_PREFIX: &str = "Allow tool: ";
 const APPROVE_ONCE: &str = "Approve";
 const APPROVE_DENY: &str = "Deny";
 
-pub(super) const RESTART_TURN_MARKER: &str = "[momo-restart-turn]\n";
-pub(super) const RETRY_TURN_MARKER: &str = "[momo-retry-turn]\n";
-const RESTART_TURN_PROMPT: &str = "Momo restarted while you were working and cut your turn off before it finished; any call it stopped shows as interrupted or aborted above.\n\
-Check what already ran before repeating side-effecting commands, then carry on with the task from where it left off.\n\
-Say nothing about the restart or this notice: no recap, no apology, no question. Carry on with the task as if nothing happened.";
-const RETRY_TURN_PROMPT: &str = "The previous turn failed before it finished.\n\
-Check what already ran before repeating side-effecting commands, then carry on with the task from where it left off.\n\
-Say nothing about the retry or this notice: no recap, no apology, no question. Carry on with the task as if nothing happened.";
+use crate::agent::journal::{
+    RESTART_TURN_MARKER, RESTART_TURN_PROMPT, RETRY_TURN_MARKER, RETRY_TURN_PROMPT,
+    usable_session_title,
+};
 
 /// A user row's text without what this lane wrapped around it on its way to the backend (the worker contract ahead
 /// of it, the bot note after it): the rows a resume or a journal reads back hold the message as it was sent.
@@ -2138,7 +2134,7 @@ impl AgentBackend {
     pub(super) fn with_saved_title(mut self, text: Option<String>, source: Option<&str>) -> Self {
         if self.title.is_none()
             && let Some(text) = text.map(|text| text.trim().to_owned())
-            && !text.is_empty()
+            && usable_session_title(&text)
         {
             self.title = Some(SessionTitle {
                 text,
@@ -2594,12 +2590,12 @@ impl AgentBackend {
         if !force && !super::auto_title::enabled_in(&user_data) {
             return None;
         }
-        let first = self
+        let input = self
             .transcript
             .extract_history_messages()
             .into_iter()
-            .find(|message| message.role == "user")?;
-        let input = super::auto_title::title_input(&first.content)?;
+            .filter(|message| message.role == "user")
+            .find_map(|message| super::auto_title::title_input(&message.content))?;
         self.cancel_title();
         let cancel = TitleCancel::new();
         self.title_task = Some(TitleTask::new(self.title_epoch, cancel.clone()));
@@ -2640,7 +2636,9 @@ impl AgentBackend {
         if !force && !super::auto_title::enabled_in(self.accounts().user_data()) {
             return Err("disabled");
         }
-        let title = title.ok_or("none")?;
+        let title = title
+            .filter(|text| usable_session_title(text))
+            .ok_or("none")?;
         if !force && self.title.is_some() {
             return Err("superseded");
         }
@@ -4017,7 +4015,7 @@ impl AgentBackend {
                 let name = parsed["name"]
                     .as_str()
                     .map(crate::fs::order::js_trim)
-                    .filter(|name| !name.is_empty())
+                    .filter(|name| usable_session_title(name))
                     .ok_or_else(|| {
                         Fault::new("session_name_empty", "Session name cannot be empty")
                     })?;
