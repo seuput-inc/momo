@@ -94,6 +94,121 @@ const SAMPLE_ACCOUNTS: RegisteredAccount[] = [
 ];
 
 describe("OrchestrationSection", () => {
+	it.each(["local", "paired", "phone"])("shows saved roles before a live catalog refresh on %s", async view => {
+		const device = view === "paired" ? "windows" : undefined;
+		if (view === "phone") {
+			Reflect.set(window, "location", { search: "?shell=phone&input=touch" });
+			resetShellModeForTests();
+		}
+		const config = emptyOrchestrationConfig();
+		config.worker = { accountId: "old_codex", modelId: "codex-cli/gpt-6.3-astra" };
+		config.review = { accountId: "acct_claude", modelId: "claude-fable-5-2", subProvider: "claude-code" };
+		const accounts: RegisteredAccount[] = [
+			{ ...SAMPLE_ACCOUNTS[1], modelsSource: "fallback", cachedModels: [] },
+			{
+				...SAMPLE_ACCOUNTS[0],
+				cachedModels: [
+					{
+						id: "claude-fable-5-2",
+						name: "claude-fable-5-2",
+						provider: "anthropic",
+						reasoningEfforts: [],
+						speedModes: [],
+					},
+				],
+			},
+		];
+		const update = vi.fn(async ({ config }: { config: OrchestrationConfig }) => ({ ok: true, config, revision: 2 }));
+		const target = {
+			accounts: { list: async () => ({ accounts, revision: 1 }) },
+			orchestration: { get: async () => ({ config, revision: 1 }), update },
+		};
+		Reflect.set(window, "omp", device ? { accounts: target.accounts, accountTarget: () => target } : target);
+		await mount(<OrchestrationSection device={device} />);
+		for (const [role, name] of [
+			["worker", "GPT-6.3-Astra"],
+			["review", "Fable 5.2"],
+		]) {
+			const row = container?.querySelector(`[data-orchestration-role="${role}"]`);
+			expect(row?.querySelector("[data-role-model]")?.textContent).toBe(name);
+			expect(row?.querySelector("select")?.value).toBe("auto");
+			expect([...row!.querySelectorAll("[data-role-speed-option]")].map(button => button.textContent)).toEqual([
+				"Standard",
+				"Fast",
+			]);
+		}
+		expect(update).not.toHaveBeenCalled();
+		expect(accounts[0].cachedModels).toEqual([]);
+		await act(async () => container?.querySelector<HTMLButtonElement>('[data-role-speed-option="fast"]')?.click());
+		expect(update.mock.calls[0][0].config.worker).toEqual({ ...config.worker, speed: "fast" });
+	});
+
+	it("fills individual gaps from enabled matching providers and defers to a refreshed role model", async () => {
+		const config = emptyOrchestrationConfig();
+		config.worker = { accountId: "removed", modelId: "new-model", subProvider: "codex-cli", effort: "high" };
+		config.review = { accountId: "acct_codex", modelId: "gpt-6.3-astra" };
+		config.design = { accountId: "peer", modelId: "gpt-6.3-astra" };
+		const live = {
+			id: "new-model",
+			provider: "openai-codex",
+			name: "New Model",
+			reasoningEfforts: ["low", "high"],
+		};
+		const accounts: RegisteredAccount[] = [
+			{
+				...SAMPLE_ACCOUNTS[0],
+				cachedModels: [{ ...live, name: "Other vendor", provider: "anthropic", speedModes: [] }],
+			},
+			{
+				...SAMPLE_ACCOUNTS[1],
+				id: "off",
+				enabled: false,
+				cachedModels: [{ ...live, name: "Inactive", speedModes: [] }],
+			},
+			{
+				...SAMPLE_ACCOUNTS[1],
+				cachedModels: [
+					{ ...live, speedModes: ["fast"] },
+					{
+						id: "gpt-6.3-astra",
+						name: "",
+						provider: "openai",
+						reasoningEfforts: ["medium"],
+						speedModes: ["ultrafast"],
+					},
+				],
+			},
+			{
+				...SAMPLE_ACCOUNTS[1],
+				id: "peer",
+				cachedModels: [
+					{
+						id: "gpt-6.3-astra",
+						name: "Updated Astra",
+						serviceTiers: ["flex"],
+						provider: "openai-codex",
+						reasoningEfforts: ["low", "high"],
+					},
+				],
+			},
+		];
+		Reflect.set(window, "omp", {
+			accounts: { list: async () => ({ accounts, revision: 1 }) },
+			orchestration: { get: async () => ({ config, revision: 1 }) },
+		});
+		await mount(<OrchestrationSection />);
+		const worker = container?.querySelector('[data-orchestration-role="worker"]');
+		expect(worker?.querySelector("[data-role-model]")?.textContent).toBe("New Model");
+		expect(worker?.querySelector("select")?.value).toBe("high");
+		expect(worker?.querySelector('[data-role-speed-option="fast"]')).toBeTruthy();
+		const review = container?.querySelector('[data-orchestration-role="review"]');
+		expect(review?.querySelector("[data-role-model]")?.textContent).toBe("Updated Astra");
+		expect(review?.querySelector("select")?.value).toBe("medium");
+		expect(review?.querySelector('[data-role-speed-option="ultrafast"]')).toBeTruthy();
+		expect(review?.querySelector('[data-role-speed-option="fast"]')).toBeNull();
+		expect(container?.querySelector('[data-orchestration-role="design"] [data-role-speed-option]')).toBeNull();
+	});
+
 	it("R13: a mounted save answered by a retired Core leaves the current save active, with no toast", async () => {
 		const config = emptyOrchestrationConfig();
 		config.fallback.enabled = true;
