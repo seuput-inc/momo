@@ -1690,6 +1690,11 @@ async fn all_12_ipc_handlers_round_trip_wire_contract() {
     let listed = ipc_accounts_list(ctx(), vec![]).await.unwrap().unwrap();
     assert_eq!(listed["accounts"], json!([]));
     assert_eq!(listed["revision"], 0);
+    let refresh = ipc_accounts_verify(ctx(), vec![json!({"refreshCatalogs": true})])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(refresh, json!({"scheduled": 0}));
 
     // 2. accounts:probe-host (passive)
     let probed = ipc_accounts_probe_host(ctx(), vec![json!({"probeVersions": false})])
@@ -4518,6 +4523,81 @@ read -r req && echo '{"type":"control_response","response":{"request_id":"catalo
         );
         assert_eq!(registry.get_account(id).unwrap(), account);
     }
+}
+
+/// A fresh snapshot and an unchanged CLI version used to suppress this probe indefinitely between picker opens.
+#[cfg(unix)]
+#[tokio::test]
+async fn newer_codex_cache_revalidates_a_live_catalog_before_its_ttl() {
+    let profile = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let mut env = empty_discovery_env();
+    env.path_dirs.push(bin.path().into());
+    let reg = Arc::new(isolated_registry(profile.path()).with_discovery_env(env));
+    let home = profile.path().join("accounts/codex/fixture");
+    fs::create_dir_all(&home).unwrap();
+    let refreshed = crate::agent::journal::now_unix_ms() - 5_000;
+    fs::write(reg.accounts_file(), json!({"version":2,"revision":1,"accounts":[{
+        "id":"fixture","kind":"provider_cli","backend":{"kind":"provider_cli","provider":"codex"},
+        "label":"Codex","enabled":true,"status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1,
+        "storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":"codex/fixture","env_var":"CODEX_HOME"},
+        "modelsSource":"live","modelsCliVersion":"1.5.21","modelsRefreshedAt":refreshed,
+        "cachedModels":[{"id":"previous","name":"Previous","provider":"openai-codex"}]
+    }]}).to_string()).unwrap();
+    let cache = home.join("models_cache.json");
+    fs::write(&cache, r#"{"models":[{"slug":"gpt-6.3-astra","display_name":"Astra","visibility":"list","context_window":200000}]}"#).unwrap();
+    create_fake_cli_bin(
+        bin.path(),
+        "codex",
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then echo 1.5.21; exit 0; fi
+test "$1" = app-server || exit 2
+read -r req && echo '{"id":1,"result":{}}'
+read -r notice && read -r req && echo '{"id":2,"result":{"data":[{"id":"gpt-6.3-astra","model":"gpt-6.3-astra","displayName":"Astra"}],"nextCursor":null}}'
+"#,
+    );
+    let set_modified = |ms| {
+        fs::File::options()
+            .write(true)
+            .open(&cache)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(ms))
+            .unwrap()
+    };
+    set_modified(refreshed);
+    let mut job = reg.start_catalog("fixture".into(), false);
+    assert_eq!(*job.wait_for(Option::is_some).await.unwrap(), Some(Ok(())));
+    assert_eq!(
+        reg.get_account("fixture").unwrap().cached_models[0].id,
+        "previous"
+    );
+
+    // Advance only Tokio's timer. The successful live probe is still fresh on the wall clock.
+    tokio::time::pause();
+    reg.start_catalog_timer();
+    tokio::task::yield_now().await;
+    set_modified(refreshed + 1000);
+    tokio::time::advance(Duration::from_secs(15 * 60)).await;
+    tokio::time::resume();
+    let account = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let account = reg.get_account("fixture").unwrap();
+            if account.catalog.models_refreshed_at != Some(refreshed) {
+                break account;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("background model discovery");
+    assert_eq!(account.cached_models.len(), 1);
+    assert_eq!(account.cached_models[0].id, "gpt-6.3-astra");
+    assert_eq!(account.cached_models[0].context_window, Some(200_000));
+    assert!(account.catalog.models_refreshed_at.unwrap() > refreshed);
+    assert_eq!(
+        isolated_registry(profile.path()).get_account("fixture"),
+        Some(account)
+    );
 }
 
 #[tokio::test]
