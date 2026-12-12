@@ -551,6 +551,46 @@ fn port_for(
 }
 
 #[tokio::test]
+async fn desktop_reads_the_live_profile_and_its_schedules_without_a_port() {
+    let profile = tempfile::tempdir().unwrap();
+    let prefs = profile.path().join("prefs.json");
+    let (port, _lines) = port_for(7_141, json!({ "prefsFile": prefs }));
+    port.close(); // Any unexpected ask fails immediately.
+    let host = super::host::Host::new(
+        port,
+        Caps {
+            services: super::host::Services::Desktop,
+            ..Caps::default()
+        },
+    );
+    assert_eq!(host.app_get_pref("autoTitle").await.unwrap(), None);
+    crate::prefs::set(prefs.to_str().unwrap(), "autoTitle", json!(false)).unwrap();
+    assert_eq!(
+        host.app_get_pref("autoTitle").await.unwrap(),
+        Some(json!(false))
+    );
+
+    let service =
+        crate::schedules::open_for_test(&profile.path().join("schedules.json"), &json!({}));
+    let draft = serde_json::from_value(json!({
+        "name": "Read build results", "prompt": "Read the results", "cwd": profile.path(),
+        "frequency": { "kind": "interval", "minutes": 15 }
+    }))
+    .unwrap();
+    let made = host.schedules_create(None, &draft).await.unwrap();
+    assert_eq!(made.state.schedules[0].id, made.id);
+    let remove = json!({ "action": "delete", "id": made.id });
+    let peer_failure = host
+        .schedules_command(Some("not-paired"), &remove)
+        .await
+        .unwrap_err();
+    assert!(peer_failure.has_code("remote_unknown_device"));
+    let deleted = host.schedules_command(None, &remove).await.unwrap();
+    assert!(deleted.schedules.is_empty());
+    crate::schedules::close_for_test(&service);
+}
+
+#[tokio::test]
 async fn a_waiter_sees_a_state_that_held_between_two_pushes() {
     let (port, _lines) = port_for(7_101, state_json(&[("a", "w1")]));
     let host = super::host::Host::new(port.clone(), Caps::default());

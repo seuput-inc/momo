@@ -227,6 +227,41 @@ impl Ctx {
         }
     }
 
+    /// The pool owns both the view and the seen-since-run clock. Read only foreground
+    /// facts from the live handle, then dismiss notifications for still-visible panes.
+    pub(super) async fn observe_view(&self, win: i64, shown: &[String]) -> R<()> {
+        let window = self
+            .ask("window", json!({"win": win, "view": true}))
+            .await?;
+        let looking = if win < 0 {
+            window["visible"] == true
+        } else {
+            window["focused"] == true && window["minimized"] == false
+        };
+        if !looking || window["destroyed"] == true {
+            return Ok(());
+        }
+        let tabs = self.with(|pool| {
+            if let Some(now) = window["now"].as_i64() {
+                pool.now = now;
+            }
+            pool.visible_by_window
+                .get(&win)
+                .into_iter()
+                .flatten()
+                .filter(|tab| shown.contains(tab))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        if !tabs.is_empty() {
+            for tab in &tabs {
+                self.tab_seen(tab);
+            }
+            self.push(&json!({"k": "pageSeen", "tabs": tabs}));
+        }
+        Ok(())
+    }
+
     /// The person looked at the tab.
     pub(super) fn tab_seen(&self, tab: &str) {
         self.with(|pool| {

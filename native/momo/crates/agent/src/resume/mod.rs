@@ -20,7 +20,7 @@ mod jsre;
 mod machine;
 mod probe;
 mod text;
-pub use text::{is_billing_cap, is_limit_error, retry_after_ms};
+pub use text::{is_billing_cap, is_limit_error, quota_wait_until, retry_after_ms};
 mod util;
 
 use facts::{Fact, MarkerData};

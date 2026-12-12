@@ -976,6 +976,21 @@ The authenticated host link in `momo-remote` answers 26 machine requests before 
 
 Main registers the connection for pushes at hello, including links whose first request stays in Rust. It retains hosted tabs, metered benchmark and research runs, schedules and services that depend on main's live state. `devices.test.ts` exercises host settings, refusals, update timing and notification effects through paired sockets. Rust tests cover input projection, malformed envelopes and per-link cancellation.
 
+### Stage 2 B3-64 · Sessions, pool, RPC, profiles and agent control (#470)
+
+The page still uses the same commands. The core selects a window's tab and project from the pool, and the desktop binds the session index, storage root and fallback folders when the connection opens. A page cannot choose another index or search files outside the stock list.
+
+| Area | Direct Rust work | Remaining desktop boundary |
+| --- | --- | --- |
+| Profiles | Removed both ends of `profiles.ipcPort`. The transfer guard matches session folders and worktrees, then checks pending and active turns in the pool. A committed change refreshes the serialized sidebar state, signals the host index and broadcasts to windows. | The shared session index supplies folder and file pairs. |
+| Sessions | Removed `move`, `pullRequest`, `links`, `search` and `messages` from `sessions.ipcPort`. The core uses the stock worker, journal, GitHub runner, link store and search index directly. It scopes lists, resolves hand-off destinations, checks new-window ownership and renames paired sessions through a live tab or the host. | `listKnown`, `list` and `summaries` share live publications with peer devices. `catalogLane` resolves only transient live aliases. Local `stop` and `rename`, shared `delete` and `handOff` retain hosted tab locks and exit or transfer barriers. `openNewWindow` and `openBoardWindow` need window focus and creation. |
+| Tabs | Removed `recoverPool` and `lookedAt`. Pool recovery follows core readiness. The pool checks selection, handles eligible paired opens and resolves bot homes before choosing a dedicated lease or ordinary open. | `spawn` still covers stock catalog reads, restores, hosted views, worker routes, resume handles and windows awaiting registration. `switchSidecar` and `setSelection` use the live account queue, history and rollback. `openBotChat` owns the local desktop lease. `restartOverride` is inspector-only. |
+| RPC | The pool holds the original target through startup, reserves turns and routes 26 more GUI commands through the stock lane, including queue operations, direct bridge calls and transcript reads. | `rpc.ipcPort.command` still prepares accounts, attachments and input history, serves state and localized pages, and handles commands requiring live desktop services. |
+| Agent control | Rust calls stock for bot homes, reads preferences, runs local and paired Git checks, routes paired bot requests, item fences, artifact chunks, messages and pace, and invokes local and paired schedules. | Tool argument schemas, local live sessions, worker commands, approval and notification UI, worktree hooks, shared app settings and window operations still use desktop services. |
+| Autopilot | The coordinator resolves Git, opens pull requests, checks release runs and computes quota waits. Injected runners and probes remain available to tests. | The desktop binds parent tabs, windows and worktree operations and delivers notifications. |
+
+The window work in #473 includes focus, opening and closing windows, view and lease lifetimes and the desktop bindings above. The remaining shared list, hosted mutation, transfer and live command services must move together with their other callers before Node can be removed. `session-index-ipc.test.ts` exercises a profile transfer, scoped list and search, and link changes over the real core connection.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.

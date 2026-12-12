@@ -22,6 +22,7 @@ pub mod ipc;
 mod journal;
 mod journal_wait;
 pub mod kinds;
+mod links;
 mod pace;
 mod raw;
 pub use momo_base::sessions::rules;
@@ -171,15 +172,8 @@ pub fn register(registry: &mut Registry) {
         Box::pin(blocking(move || pace::read(call.params()?)))
     });
     registry.add_push("sessions.forgetText", |push| {
-        if let Ok(change) = serde_json::from_str::<ChangedPaths>(push.params.get())
-            && let Some(index) = INDEXES.relock().get_mut(&change.index)
-        {
-            for path in change.paths {
-                index.search.invalidate(Path::new(&path));
-                if let Some((_, listed)) = &mut index.searchable {
-                    listed.remove(&path);
-                }
-            }
+        if let Ok(change) = serde_json::from_str::<ChangedPaths>(push.params.get()) {
+            forget_text(change);
         }
     });
     registry.add("sessions.kind", |call| {
@@ -469,6 +463,17 @@ struct ChangedPaths {
     paths: Vec<String>,
 }
 
+fn forget_text(change: ChangedPaths) {
+    if let Some(index) = INDEXES.relock().get_mut(&change.index) {
+        for path in change.paths {
+            index.search.invalidate(Path::new(&path));
+            if let Some((_, listed)) = &mut index.searchable {
+                listed.remove(&path);
+            }
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct SearchParams {
     index: String,
@@ -477,7 +482,14 @@ struct SearchParams {
 }
 
 async fn search(call: Call) -> Result<Reply, Fault> {
-    let mut params: SearchParams = call.params()?;
+    let hits = search_listed(call.params()?, call.scope).await?;
+    Reply::json(&hits)
+}
+
+async fn search_listed(
+    mut params: SearchParams,
+    scope: crate::server::Scope,
+) -> Result<Vec<search::Hit>, Fault> {
     let (cache, root) = {
         let indexes = INDEXES.relock();
         let Some(Index {
@@ -486,7 +498,7 @@ async fn search(call: Call) -> Result<Reply, Fault> {
             ..
         }) = indexes.get(&params.index)
         else {
-            return Reply::json(&[(); 0]);
+            return Ok(Vec::new());
         };
         params.paths.retain(|path| allowed.contains(path));
         (Arc::clone(search), root.clone())
@@ -494,8 +506,8 @@ async fn search(call: Call) -> Result<Reply, Fault> {
     // A caller that gives up (a paired device past its deadline) cancels it: the batch in flight is dropped
     // unanswered and no further file is read.
     tokio::select! {
-        hits = cache.search(&root, params.paths, &params.query) => Reply::json(&hits),
-        () = call.scope.on_cancel() => Err(Fault::cancelled()),
+        hits = cache.search(&root, params.paths, &params.query) => Ok(hits),
+        () = scope.on_cancel() => Err(Fault::cancelled()),
     }
 }
 

@@ -257,6 +257,10 @@ pub struct PrInput {
 
 /// What a ship queue needs of whoever owns it (the run, or a parity suite's stand-ins).
 pub trait Hooks: Send + Sync {
+    /// The standalone ship parity harness can hold a runner to exercise a stalled step.
+    fn git(&self) -> Fut<Result<Git, Fault>> {
+        Box::pin(super::git_from())
+    }
     /// Journal a ref move the audit must allow (`modes.autopilot_ship_action`).
     fn journal(&self, action: Value) -> Fut<Result<(), String>>;
     /// The queue changed: broadcast it.
@@ -662,7 +666,7 @@ impl ShipRunner {
                 pushed: None,
                 land: None,
             };
-            let done = match self.git().await {
+            let done = match self.hooks.git().await {
                 Ok(git) => self.run_item(&git, &target, &item, &mut result).await,
                 Err(fault) => Err(fault.into()),
             };
@@ -730,10 +734,6 @@ impl ShipRunner {
             _ => {}
         }
         Ok(())
-    }
-
-    async fn git(&self) -> Result<Git, Fault> {
-        super::git_from(&self.port).await
     }
 
     fn item(&self, id: &str) -> QueueItem {

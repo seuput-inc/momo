@@ -855,22 +855,25 @@ async fn command(call: Call) -> Result<Reply, Fault> {
     Reply::json(&apply_command(&service, now, params).await?)
 }
 
-/// The page uses the same open engine (and quota waiters) as the scheduler's wire client. While main is still opening
-/// the journal (a launch, a core restart) the command waits for it, as main's opening lane queued it before (was
-/// `routines.ipcPort.openingScheduleCommand`); past [`OPENING_WAIT`] it is refused.
+/// Pages and agents share the open engine and its quota waiters. On launch or core restart
+/// both can queue behind journal opening for up to [`OPENING_WAIT`].
+async fn local_service(user_data: &Path) -> Result<Arc<Service>, Fault> {
+    let file = user_data.join("schedules.json");
+    opened_service(&file, OPENING_WAIT).await.ok_or_else(|| {
+        Fault::new(
+            "routines_unavailable",
+            "Scheduled runs are not available yet",
+        )
+    })
+}
+
 pub(crate) async fn local_command(
     user_data: &Path,
     request: Value,
     host_window: bool,
     reservation_id: Option<String>,
 ) -> Result<Value, Fault> {
-    let file = user_data.join("schedules.json");
-    let service = opened_service(&file, OPENING_WAIT).await.ok_or_else(|| {
-        Fault::new(
-            "routines_unavailable",
-            "Scheduled runs are not available yet",
-        )
-    })?;
+    let service = local_service(user_data).await?;
     let now = service.at(None);
     apply_command(
         &service,
@@ -943,11 +946,29 @@ async fn apply_command(
 
 fn create(call: &Call) -> Result<Reply, Fault> {
     let (service, now, params): (_, _, CreateParams) = asked(call)?;
-    let created = service.with(|engine| {
-        let id = engine.create(&params.draft, params.origin.as_deref(), now)?;
-        Ok::<_, Fault>(serde_json::json!({ "id": id, "state": engine.state() }))
-    })?;
-    Reply::json(&created)
+    Reply::json(&apply_create(
+        &service,
+        &params.draft,
+        params.origin.as_deref(),
+        now,
+    )?)
+}
+
+pub(crate) async fn local_create(user_data: &Path, draft: &Value) -> Result<Value, Fault> {
+    let service = local_service(user_data).await?;
+    apply_create(&service, draft, None, service.at(None))
+}
+
+fn apply_create(
+    service: &Service,
+    draft: &Value,
+    origin: Option<&str>,
+    now: i64,
+) -> Result<Value, Fault> {
+    service.with(|engine| {
+        let id = engine.create(draft, origin, now)?;
+        Ok(serde_json::json!({ "id": id, "state": engine.state() }))
+    })
 }
 
 fn reserved(call: &Call) -> Result<Reply, Fault> {

@@ -28,6 +28,7 @@ pub struct Contracts {
     pub objective: String,
     pub guide_file: String,
     pub guide_commit_max_bytes: usize,
+    pub quota_fallback_ms: f64,
     pub child_tag: String,
     pub default_ship_policy: Value,
     pub no_limits: Value,
@@ -148,6 +149,8 @@ pub struct Coordinator {
     pub contracts: Contracts,
     /// Main brings its own `probeRepo` (a parity suite's stand-in): ask it instead of looking at the folder.
     pub probe_override: bool,
+    pub gh_run_override: bool,
+    pub pr_create_override: bool,
     pub runs: Mutex<HashMap<String, Arc<Run>>>,
     pub child_runs: Mutex<HashMap<String, ChildRun>>,
     /// A run's start waiting for its new tab's omp, by tab: it ends the wait with an error when the tab is released or the
@@ -288,6 +291,10 @@ struct OpenParams {
     tuning: Tuning,
     #[serde(default, rename = "probeOverride")]
     probe_override: bool,
+    #[serde(default, rename = "ghRunOverride")]
+    gh_run_override: bool,
+    #[serde(default, rename = "prCreateOverride")]
+    pr_create_override: bool,
 }
 
 fn done() -> Answer {
@@ -313,6 +320,8 @@ fn open(call: Call) -> Answer {
         tuning: params.tuning,
         contracts: params.contracts,
         probe_override: params.probe_override,
+        gh_run_override: params.gh_run_override,
+        pr_create_override: params.pr_create_override,
         runs: Mutex::default(),
         child_runs: Mutex::default(),
         start_waits: Mutex::default(),
@@ -636,7 +645,7 @@ impl Coordinator {
     }
 
     pub async fn git(&self) -> R<Git> {
-        Ok(git_from(&self.port).await?)
+        Ok(git_from().await?)
     }
 
     /// The text main shows for `key` in this computer's language.
@@ -1062,11 +1071,21 @@ impl Hooks for RunHooks {
                 url: String,
                 number: i64,
             }
-            let created: Created = co
-                .port
-                .ask("prCreate", &json!({"cwd": cwd, "input": input}))
+            let created: Created = if co.pr_create_override {
+                co.port
+                    .ask("prCreate", &json!({"cwd": cwd, "input": input}))
+                    .await
+                    .map_err(|error| error.message)?
+            } else {
+                let result = momo_base::gh::create_pull_request(
+                    &cwd,
+                    json!(input),
+                    super::steps::step_scope(),
+                )
                 .await
                 .map_err(|error| error.message)?;
+                serde_json::from_value(result).map_err(|error| error.to_string())?
+            };
             Ok((created.url, created.number))
         })
     }

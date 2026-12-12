@@ -1,5 +1,5 @@
-//! The Schedules service as `momo_schedule` sees it (`ScheduleSource`, built in `host.ts` over `SchedulesApi`):
-//! rows, save, update, enable, run now and kept runs, over main's two asks `schedules.command` and `schedules.create`.
+//! The Schedules service as `momo_schedule` sees it. Each request goes to the local open
+//! schedules engine or to the paired host that owns the schedule.
 
 use serde_json::json;
 

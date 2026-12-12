@@ -3,8 +3,8 @@
 //! - Every **synchronous read** of the TypeScript host is a lookup in `HostState`, main's snapshot (3a's pattern):
 //!   main pushes it when it observes a change and every answer carries it. A step that read several of them in one
 //!   synchronous block reads ONE `Arc<HostState>` (`Host::state()`) for the whole block.
-//! - Every **async method** is an ask with the TypeScript method's name; every **synchronous method with an effect**
-//!   (`start`, `setTask`, `view`, `notify`, `reviewChanged`, `recordClosed`) is a tell.
+//! - The desktop services in `host_services` run in process. Remaining methods over main are asks, and synchronous effects
+//!   (`start`, `setTask`, `view`, `notify`, `reviewChanged`, `recordClosed`) are tells.
 //! - `observe` is `Port::changes()`: a waiter sees every snapshot main pushed, in order (`Host::wait_for`), not only
 //!   the latest, so a state that held between two of main's steps is still seen.
 
@@ -33,6 +33,9 @@ use crate::ports::Port;
 
 #[path = "host_prefs.rs"]
 mod host_prefs;
+#[path = "host_services.rs"]
+mod host_services;
+pub use host_services::Services;
 #[path = "host_tabs.rs"]
 mod host_tabs;
 
@@ -312,6 +315,7 @@ impl<'de> Deserialize<'de> for HostState {
         if let Some(file) = state.prefs_file.take() {
             host_prefs::apply(&mut state, &file)
                 .map_err(|err| serde::de::Error::custom(err.message))?;
+            state.prefs_file = Some(file);
         }
         // Where an asleep tab's session runs on its paired host, from that host's summaries in the same snapshot.
         let opens: Vec<Option<OpenElsewhere>> = state
@@ -638,6 +642,7 @@ impl HostState {
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Caps {
+    pub services: Services,
     pub review_changed: bool,
     pub session_pace: bool,
     pub sent_marks: bool,
@@ -1001,11 +1006,16 @@ impl Host {
     /// `botHome {device, name}`: the home chat file of the bot `name` on paired host `device`, which refuses unless this
     /// computer is in that bot's reach.
     pub async fn bot_home(&self, device: &str, name: &str, from_bot: bool) -> R<String> {
-        let mut params = json!({ "device": device, "name": name });
+        let mut params = json!({ "name": name });
         if from_bot {
             params["fromBot"] = Value::Bool(true);
         }
-        let answer: Value = self.ask("botHome", params).await?;
+        let answer: Value = if self.native_services() {
+            self.peer(device, "host.bots.home", params, None).await?
+        } else {
+            params["device"] = device.into();
+            self.ask("botHome", params).await?
+        };
         match answer.get("path").and_then(Value::as_str) {
             Some(path) => Ok(path.to_owned()),
             None => Err(Fail::other(
@@ -1017,6 +1027,17 @@ impl Host {
     /// `botsCommand {device, request}`: the owner's change to a bot or item of paired host `device`, which that host
     /// makes (`host.bots.command`); it answers its copy after it (`{version, state, refused?}`), or the file asked for.
     pub async fn bots_on(&self, device: &str, request: &Value) -> R<Value> {
+        if self.native_services() {
+            // An item answer reaches its bot's chat on the host before the host replies.
+            return self
+                .peer(
+                    device,
+                    "host.bots.command",
+                    json!({"request":request}),
+                    Some(60_000),
+                )
+                .await;
+        }
         self.ask(
             "botsCommand",
             json!({ "device": device, "request": request }),
@@ -1294,47 +1315,22 @@ impl Host {
         Ok(self.state().stored_rows(device, query, rows))
     }
 
-    /// `storedMessages(session)`: a saved session's transcript, read-only.
-    pub async fn stored_messages(&self, session: &StoredSession) -> R<Vec<AgentMessage>> {
-        self.ask("storedMessages", json!({ "session": session }))
-            .await
-    }
-
     /// `sessionPace(session)`: how a session spent its time, as `session-pace.ts` reads it; None when unreadable.
     /// Always None where main has no pace (`caps.sessionPace` false).
     pub async fn session_pace(&self, path: &str, device: Option<&str>) -> R<Option<Value>> {
         if !self.caps.session_pace {
             return Ok(None);
         }
+        if self.native_services()
+            && let Some(device) = device
+        {
+            return Ok(self
+                .peer(device, "sessions.pace", json!({"sessionPath":path}), None)
+                .await
+                .unwrap_or(None));
+        }
         self.ask("sessionPace", json!({ "path": path, "device": device }))
             .await
-    }
-
-    /// `branchFacts(worktree, device)`.
-    pub async fn branch_facts(
-        &self,
-        worktree: &WorktreeRef,
-        device: Option<&str>,
-    ) -> R<BranchFacts> {
-        self.ask(
-            "branchFacts",
-            json!({ "worktree": worktree, "device": device }),
-        )
-        .await
-    }
-
-    /// `branchEvidence(worktree, diffChars, device)`.
-    pub async fn branch_evidence(
-        &self,
-        worktree: &WorktreeRef,
-        diff_chars: usize,
-        device: Option<&str>,
-    ) -> R<BranchEvidence> {
-        self.ask(
-            "branchEvidence",
-            json!({ "worktree": worktree, "diffChars": diff_chars, "device": device }),
-        )
-        .await
     }
 
     /// `mergeBranch(worktree, label, device)`.
@@ -1349,12 +1345,6 @@ impl Host {
             json!({ "worktree": worktree, "label": label, "device": device }),
         )
         .await
-    }
-
-    /// `landing(worktree, device)`.
-    pub async fn landing(&self, worktree: &WorktreeRef, device: Option<&str>) -> R<LandingFacts> {
-        self.ask("landing", json!({ "worktree": worktree, "device": device }))
-            .await
     }
 
     /// `removeSafeWorktree(worktree, device)`.
@@ -1437,40 +1427,6 @@ impl Host {
     pub async fn autopilot_stop(&self, tab_id: &str, now: bool) -> R<super::types::RunStatus> {
         self.ask("autopilot.stop", json!({ "tabId": tab_id, "now": now }))
             .await
-    }
-
-    /// The Schedules service of `device` (None: this computer): `command(request)` of `SchedulesApi`, the one entry
-    /// both this computer's service and a paired host's (`host.schedules.command`) answer.
-    pub async fn schedules_command(
-        &self,
-        device: Option<&str>,
-        request: &Value,
-    ) -> R<SchedulesState> {
-        self.ask(
-            "schedules.command",
-            json!({ "device": device, "request": request }),
-        )
-        .await
-    }
-
-    /// `create(draft)`: the new id comes from the save itself.
-    pub async fn schedules_create(
-        &self,
-        device: Option<&str>,
-        draft: &ScheduleDraft,
-    ) -> R<ScheduleCreated> {
-        self.ask(
-            "schedules.create",
-            json!({ "device": device, "draft": draft }),
-        )
-        .await
-    }
-
-    // ---- appPorts (`momo_app`'s ports, as `AppControl` reads them) --------------------------------------------------
-
-    /// `appPorts.getPref(key)`: a stored preference's value on this computer; None when nothing is stored.
-    pub async fn app_get_pref(&self, key: &str) -> R<Option<Value>> {
-        self.ask("appPorts.getPref", json!({ "key": key })).await
     }
 
     /// `appPorts.setPref(tabId, key, value)`: through `PREFS_SET` in the caller's window.

@@ -1070,7 +1070,7 @@ mod tests {
             "bridge": constants["bridge"],
             "objective": "o",
             "guideFile": "AUTOPILOT.md",
-            "guideCommitMaxBytes": 262144,
+            "quotaFallbackMs": 900_000, "guideCommitMaxBytes": 262144,
             "childTag": "autopilot-child",
             "defaultShipPolicy": constants["defaultShipPolicy"],
             "noLimits": constants["noLimits"],

@@ -1,7 +1,7 @@
 //! Direct core IPC handlers for `rpc:command`, `rpc:command-for-tab`, `extension-ui:respond`,
 //! `extension-ui:open`, `extension-ui:state`, and `extension-ui:submit-work-question`
-//! The pool owns request routing, replay and plain stock commands of a ready local lane. Main handles commands that need its
-//! dispatcher (including startup waits, GUI-side handlers and session bookkeeping).
+//! The pool owns routing, startup waits, replay, stock commands, the live queue and direct GUI reads.
+//! Main handles commands that need the session mirror, account choices or host services.
 //! A held prompt's `deliveryId` is settled here once per id ([`ledger`], formerly main's `delivery-ledger.ts` for these
 //! two channels), whichever of the lane or main's dispatcher answers it.
 
@@ -63,6 +63,7 @@ fn command(ctx: IpcContext, args: Vec<Value>, for_tab: bool) -> Handled {
 /// prompt keeps its `deliveryId` here, so main still passes it on to a paired host's tab, whose host keeps that ledger.
 fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool) -> Handled {
     Box::pin(async move {
+        let mut pinned = None;
         if let Some((win, tab, timeout)) = local_target(&ctx, &payload, for_tab) {
             let tab = tab.map(str::to_owned);
             let requested = &payload["command"];
@@ -72,10 +73,14 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool) -> Handled {
             ) {
                 // Once admission starts, a disappearing page must not strand a preparing token.
                 return tokio::spawn(async move {
-                    let Some(ticket) = crate::pool::reserve_turn(None, win, tab).await? else {
-                        return PORT
-                            .ask_value("command", ctx, vec![payload, json!(for_tab)])
-                            .await;
+                    let ticket = match crate::pool::reserve_turn(None, win, tab).await {
+                        Ok(Some(ticket)) => ticket,
+                        Ok(None) => {
+                            return PORT
+                                .ask_value("command", ctx, vec![payload, json!(for_tab)])
+                                .await;
+                        }
+                        Err(fault) => return startup_failure(&payload["command"], fault),
                     };
                     let mut local = payload;
                     if local["command"]["type"] == "prompt"
@@ -90,6 +95,7 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool) -> Handled {
                             vec![
                                 local,
                                 json!(for_tab),
+                                json!(ticket.tab),
                                 json!(ticket),
                                 json!(timeout.as_millis() as u64),
                             ],
@@ -112,15 +118,20 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool) -> Handled {
                 crate::pool::ipc_abort(win, tab, stop, command, timeout).await
             } else {
                 let local = LocalCommand::from_page(requested);
-                if (local.is_some() || peer_read(requested))
-                    && let Some(target) = crate::pool::ipc_command_target(None, win, tab).await?
-                {
-                    match (target, local) {
-                        (CommandTarget::Local(lane), Some(command)) => {
-                            lane.command(command, timeout).await
+                if local.is_some() || peer_read(requested) {
+                    match crate::pool::ipc_command_target(None, win, tab).await {
+                        Err(fault) => return startup_failure(requested, fault),
+                        Ok(None) => Ok(None),
+                        Ok(Some(CommandTarget::Local(tab, lane))) => {
+                            // A declined command still names the original tab, even if
+                            // startup outlasted the window's active selection.
+                            pinned = Some(tab);
+                            match local {
+                                Some(command) => lane.command(command, timeout).await,
+                                None => Ok(None),
+                            }
                         }
-                        (CommandTarget::Local(_), None) => Ok(None),
-                        (CommandTarget::Peer(peer), _) => {
+                        Ok(Some(CommandTarget::Peer(peer))) => {
                             // Leave an omitted deadline to the host. Once sent, even a lost
                             // answer belongs to this handle and must never be resubmitted.
                             let wanted = payload["timeoutMs"].as_f64();
@@ -148,8 +159,9 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool) -> Handled {
                 Ok(None) => {}
             }
         }
-        PORT.ask_value("command", ctx, vec![payload, Value::Bool(for_tab)])
-            .await
+        let mut args = vec![payload, Value::Bool(for_tab)];
+        args.extend(pinned.map(Value::from));
+        PORT.ask_value("command", ctx, args).await
     })
 }
 
@@ -206,6 +218,20 @@ fn local_target<'a>(
         }
     };
     Some((win, tab, timeout))
+}
+
+/// A startup failure is a known refusal. The command was never sent.
+fn startup_failure(command: &Value, fault: Fault) -> Result<Option<Value>, Fault> {
+    if !matches!(
+        fault.code.as_ref(),
+        "sidecar_not_connected" | "sidecar_not_ready"
+    ) {
+        return Err(fault);
+    }
+    let code = fault.code.clone();
+    let mut frame = delivery_failure(command, fault);
+    frame["code"] = Value::from(code.as_ref());
+    Ok(Some(frame))
 }
 
 /// The dispatched command gets the same failure frame as dispatchRpcCommand, with its original optional page id.

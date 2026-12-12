@@ -17,6 +17,31 @@ fn key(c: char) -> String {
     c.to_string().repeat(32)
 }
 
+#[test]
+fn host_parts_have_a_nullable_hash_and_safe_identifiers() {
+    let mut part = json!({
+        "item": ITEM, "generation": 1, "effectKey": key('a'),
+        "size": 4, "offset": 2, "dataBase64": "YWI="
+    });
+    let valid = |part: &Value| {
+        serde_json::from_value::<HostChunk>(part.clone())
+            .is_ok_and(|chunk| chunk.validate().is_ok())
+    };
+    assert!(!valid(&part));
+    part["sha256"] = Value::Null;
+    assert!(valid(&part));
+    for (field, bad) in [
+        ("sha256", json!("bad-hash")),
+        ("generation", json!(9_007_199_254_740_992_u64)),
+        ("effectKey", json!(key('A'))),
+        ("item", json!("💡".repeat(101))),
+    ] {
+        let mut invalid = part.clone();
+        invalid[field] = bad;
+        assert!(!valid(&invalid));
+    }
+}
+
 fn sha(bytes: &[u8]) -> String {
     crate::hex(&Sha256::digest(bytes))
 }
