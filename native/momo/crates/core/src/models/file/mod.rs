@@ -17,6 +17,7 @@
 //! Edits run one at a time (one lock), and one whose file changed on disk since it was read writes nothing. The swap
 //! is atomic and lands on a symlink's target, keeping the target's mode (a new file is 0600: it can hold API keys).
 
+pub(super) mod keys;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -50,21 +51,24 @@ pub fn register(registry: &mut Registry) {
         Box::pin(async move { Reply::json(&list(&lane(&call)?, &dir(&call)?).await?) })
     });
     registry.add("models.upsert", |call| {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            input: Value,
+            #[serde(default)]
+            only_if_absent: bool,
+        }
+        let params = call.params::<Params>();
+        let intent = keys::Intent::start(params.as_ref().ok().and_then(|p| p.input["id"].as_str()));
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Params {
-                input: Value,
-                #[serde(default)]
-                only_if_absent: bool,
-            }
-            let params: Params = call.params()?;
+            let params = params?;
             Reply::json(
-                &upsert(
+                &keys::upsert(
                     &lane(&call)?,
                     &dir(&call)?,
-                    &params.input,
+                    params.input,
                     params.only_if_absent,
+                    intent,
                 )
                 .await?,
             )
@@ -106,13 +110,14 @@ pub fn register(registry: &mut Registry) {
         })
     });
     registry.add("models.delete", |call| {
+        #[derive(Deserialize)]
+        struct Params {
+            id: String,
+        }
+        let params = call.params::<Params>();
+        let intent = keys::Intent::start(params.as_ref().ok().map(|p| p.id.as_str()));
         Box::pin(async move {
-            #[derive(Deserialize)]
-            struct Params {
-                id: String,
-            }
-            let params: Params = call.params()?;
-            delete(&lane(&call)?, &dir(&call)?, &params.id).await?;
+            keys::delete(&lane(&call)?, &dir(&call)?, &params?.id, intent).await?;
             Reply::json(&Value::Null)
         })
     });
@@ -396,6 +401,16 @@ pub(super) async fn upsert(
     input: &Value,
     only_if_absent: bool,
 ) -> Result<bool, Fault> {
+    save_provider(stock, dir, input, only_if_absent, false).await
+}
+
+async fn save_provider(
+    stock: &impl Stock,
+    dir: &Path,
+    input: &Value,
+    only_if_absent: bool,
+    seed_models: bool,
+) -> Result<bool, Fault> {
     let _edit = EDITS.lock().await;
     let roster = stock.roster().await?;
     let id = input.get("id").and_then(Value::as_str).unwrap_or_default();
@@ -410,6 +425,29 @@ pub(super) async fn upsert(
     if only_if_absent && existing.is_some() {
         return Ok(false);
     }
+    // Confirmed Claude models retain stock's context window, reasoning and tool metadata,
+    // with the provider's current name and any reported limit taking precedence.
+    let mut seeded;
+    let input = if seed_models {
+        seeded = input.clone();
+        if let Some(rows) = seeded["models"].as_array_mut() {
+            for row in rows {
+                if let Some(seed) = roster
+                    .anthropic_models
+                    .iter()
+                    .find(|seed| seed["id"] == row["id"])
+                    && let (Some(mut model), Value::Object(fields)) =
+                        (seed.as_object().cloned(), &mut *row)
+                {
+                    model.append(fields);
+                    *row = Value::Object(model);
+                }
+            }
+        }
+        &seeded
+    } else {
+        input
+    };
     let entry = view::provider_entry(existing.as_ref(), input);
     let intended = with_provider(&loaded.raw, id, Some(entry));
     save(stock, &loaded, Some(&intended)).await?;

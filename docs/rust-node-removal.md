@@ -902,6 +902,18 @@ B3-53 left one method on `preview.hostIpcPort`. Both ends of that port are delet
 
 Covered by `remote::devices::client` and `remotebytes::ports` tests, the shell’s `preview::tabs::agent` tests and the paired `devices.test.ts` and `host-services.test.ts` suites.
 
+### Stage 2 B3-58 · Provider edits, profile transfers and page preferences (#458)
+
+The three ports below still have live callers. The page and host paths for a dedicated Claude key now share one intent per provider in `core/src/models/file/keys.rs`. A replacement or deletion supersedes a pending lookup. Once an edit starts, the file write and stock receipt finish together before another key edit can start. The receipt gets the fingerprint and confirmed model IDs.
+
+| Port | Work moved into the core since B3-52 | Remaining main dependencies |
+| --- | --- | --- |
+| `models.ipcPort` | Provider upsert and deletion, model metadata from the stock roster, receipt ordering, local rotation reads and writes, the pool and orchestration update, and credit spend writes. The same writers handle the corresponding page preferences. | `probeEnv` reads changes since startup. `claudeOffers` uses the bridge’s entitlement probe. `rotationSupport` reads bridge health. `rotationApplied` and `creditSpendApplied` update the mirror, logs and live tabs, including hosted tabs. |
+| `profiles.ipcPort` | The core selects the transferred project’s worktrees and sessions, including normalized descendants and exact worktree owners, before the pool checks them together. | `transferFacts` supplies the live sidebar map and indexed sessions grouped by folder with the sidebar’s lexical path keys. `profilesChanged` acknowledges the sidebar refresh and paired session invalidation before the core broadcasts. |
+| `prefs.ipcPort` | Validation, binary value conversion, storage and launch profile updates run in the per-caller write queue. Browser status and relay installation reuse the browser service and its cache. | `changed` invalidates cached reads and updates windows, logs, the sidebar and live sessions. `browserChanged`, `relayOmp` and `revealRelay` cover live tabs, the current omp launch environment and the shell reveal. `macPermissionsStatus` and `requestMacPermission` use the desktop shell. Only a test inspector asks `inspect` for an override. |
+
+The preference tests check the page and bridge contracts through real IPC, including deletion, null and binary values. Native tests cover ordered notifications, browser snapshot changes, stale key intents and project boundaries. The installed-stock tests exercise model file and receipt changes together.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.

@@ -34,7 +34,7 @@ mod model_wait;
 mod omap;
 mod page;
 mod persist;
-mod rotation;
+pub(crate) mod rotation;
 mod routes;
 pub mod rules;
 mod run;

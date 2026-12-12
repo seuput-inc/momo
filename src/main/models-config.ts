@@ -4,8 +4,6 @@
  * stock parse and normalize every text it reads or writes, runs one edit at a time and writes atomically. This module
  * hands it the agent folder and the stock helper's lanes.
  */
-import { createHash } from "node:crypto";
-import { isClaudeKeyProvider } from "../../resources/gui-bridge/claude-key-id";
 import {
 	type ClaudeKeyAdditions,
 	isClaudeKeyAccount,
@@ -53,68 +51,26 @@ async function claudeSeeds(): Promise<Map<string, CustomProviderModelInput>> {
 	return new Map(anthropicModels.map(model => [model.id, model]));
 }
 
-// A slow GET may finish after a replacement or deletion. Only the current intent can start a
-// write, and a config write already started must finish its receipt before the next write.
-const keyIntents = new Map<string, symbol>();
-let keyWrites = Promise.resolve();
-async function editKeyProvider<T>(
-	id: string,
-	prepared: Promise<T> | T,
-	commit: (value: T) => Promise<void>,
-): Promise<void> {
-	const intent = Symbol();
-	keyIntents.set(id, intent);
-	try {
-		const value = await prepared;
-		const write = keyWrites.then(() => {
-			if (keyIntents.get(id) !== intent) throw codedError("changed_on_disk", "Provider changed");
-			return commit(value);
-		});
-		keyWrites = write.catch(() => {});
-		await write;
-	} finally {
-		if (keyIntents.get(id) === intent) keyIntents.delete(id);
-	}
-}
-
-async function confirmedRegistration(input: CustomProviderInput) {
-	const key = input.apiKey?.trim() ?? "";
-	const offered = await offeredClaudeModels(input.baseUrl, key).catch(() => {
+/** The entitlement probe is shared with the live bridge. The core owns intent ordering,
+ * stock metadata, the file edit and its receipt across all callers. */
+export async function claudeOffers({ input, onlyIfAbsent }: { input: CustomProviderInput; onlyIfAbsent: boolean }) {
+	if (input.clearApiKey || !isClaudeKeyAccount(input)) return { action: "forget" };
+	if (!onlyIfAbsent && !input.apiKey) return { action: "keep" };
+	const offered = await offeredClaudeModels(input.baseUrl, input.apiKey?.trim() ?? "").catch(() => {
 		throw codedError("source_unavailable", "Claude model list unavailable");
 	});
-	if (!offered.size) throw codedError("source_unavailable", "Claude returned no available models");
-	const confirmedAt = Date.now();
-	const seeds = await claudeSeeds();
-	input.models = Array.from(offered, ([id, model]) => ({ ...seeds.get(id), id, ...model }));
-	return { confirmedAt, fingerprint: createHash("sha256").update(key).digest("hex"), models: [...offered.keys()] };
+	return { action: "register", models: Array.from(offered, ([id, model]) => ({ id, ...model })) };
 }
 
 /** Insert or update a custom provider. Keeps the stored apiKey unless the input re-supplies one or sets `clearApiKey`. */
 export async function upsertModelsProvider({ onlyIfAbsent, ...input }: CustomProviderInput): Promise<void> {
-	const dir = agentDir();
-	const save = async () => {
-		const wrote = await call<boolean>("models.upsert", { dir, input, onlyIfAbsent });
-		if (!wrote && onlyIfAbsent) throw codedError("changed_on_disk", "Provider already exists");
-	};
-	if (!isClaudeKeyProvider(input.id)) return save();
-	const provider = input.id;
-	const forget = input.clearApiKey || !isClaudeKeyAccount(input);
-	const receipt = !forget && (onlyIfAbsent || input.apiKey) ? confirmedRegistration(input) : undefined;
-	return editKeyProvider(provider, receipt, async registration => {
-		await save();
-		if (registration) await stockHelperRequest("models.keyReceiptRegister", { dir, provider, ...registration });
-		else if (forget) await stockHelperRequest("models.keyReceiptForget", { dir, provider });
-	});
+	const wrote = await call<boolean>("models.upsert", { input, onlyIfAbsent });
+	if (!wrote && onlyIfAbsent) throw codedError("changed_on_disk", "Provider already exists");
 }
 
 /** Delete a custom provider entry (built-ins cannot be removed here). */
 export async function deleteModelsProvider(id: string): Promise<void> {
-	if (!isClaudeKeyProvider(id)) return call("models.delete", { id });
-	const dir = agentDir();
-	await editKeyProvider(id, undefined, async () => {
-		await call("models.delete", { dir, id });
-		await stockHelperRequest("models.keyReceiptForget", { dir, provider: id });
-	});
+	await call("models.delete", { id });
 }
 
 /** Write (or with `null`, remove) one model's `modelOverrides` entry under any provider, built-in ones included. */

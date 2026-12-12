@@ -13,6 +13,7 @@ mod relay;
 mod status;
 
 pub use ego::installed_now as ego_installed_now;
+pub use relay::{InstallParams, install};
 
 use momo_base::handle;
 use std::path::PathBuf;
@@ -122,7 +123,7 @@ struct Places {
 }
 
 #[derive(Deserialize)]
-struct FindParams {
+pub struct FindParams {
     places: Places,
     /// In `auto` order.
     browsers: Vec<Named>,
@@ -131,9 +132,9 @@ struct FindParams {
 /// A browser found on disk: what the launch needs.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Found {
-    id: Id,
-    name: String,
+pub struct Found {
+    pub id: Id,
+    pub name: String,
     /// The `.app` bundle (macOS) or the exe (Windows).
     app: String,
     data_dir: String,
@@ -246,11 +247,31 @@ async fn open(params: OpenParams, scope: Scope) -> Result<(), Fault> {
     Ok(())
 }
 
+/// The same probes and OS launch for the in-process settings caller and the desktop client.
+pub async fn installed(params: FindParams) -> Result<Vec<Found>, Fault> {
+    blocking(move || find(params)).await
+}
+
+pub async fn status(params: serde_json::Value) -> Result<Reply, Fault> {
+    status::read(serde_json::from_value(params).map_err(Fault::invalid_params)?).await
+}
+
+pub async fn open_extensions(browser: Found, scope: Scope) -> Result<(), Fault> {
+    open(
+        OpenParams {
+            app: browser.app,
+            url: browser.extensions_url,
+        },
+        scope,
+    )
+    .await
+}
+
 pub fn register(registry: &mut Registry) {
     ego::register(registry);
     handle!(registry, "browsers.find", |call| async move {
         let params: FindParams = call.params()?;
-        Reply::json(&blocking(move || find(params)).await?)
+        Reply::json(&installed(params).await?)
     });
     registry.add("browsers.status", |call| {
         Box::pin(async move { status::read(call.params()?).await })

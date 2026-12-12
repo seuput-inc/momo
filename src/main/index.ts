@@ -1521,8 +1521,8 @@ const appStartup = app.whenReady().then(async () => {
 		}),
 		creditSpend: {
 			read: () => prefsStore().get(CREDIT_SPEND_PREF),
-			write: enabled => {
-				prefsStore().set(CREDIT_SPEND_PREF, enabled);
+			write: enabled => prefsStore().set(CREDIT_SPEND_PREF, enabled),
+			applied: enabled => {
 				// When it changed: a usage read or a spent credit is judged by the switch at that time.
 				writeRuntimeLog({ source: "credit-spend", message: enabled ? "on" : "off" });
 				// Tabs on a paired host follow the host's own pref.
