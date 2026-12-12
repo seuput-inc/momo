@@ -405,6 +405,7 @@ const HOST_POLL: Duration = Duration::from_millis(100);
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JudgeConfig {
+    #[serde(default)]
     pub enabled: bool,
     pub host_file: String,
     pub cwd: String,
@@ -673,10 +674,10 @@ pub async fn chain_judges(steps: Vec<Step<'_>>) -> Result<Option<PairJudgment>, 
     Ok(None)
 }
 
-/// `omp`'s launch as main answers it, or none when there is no omp that can run (or main answered another shape).
+/// The desktop's launch or a standalone judge's executable. No usable omp leaves only the code rule.
 pub async fn launch_of(asker: &Asker) -> Result<Option<OmpLaunch>, Fault> {
-    match asker.ask("omp", json!({})).await {
-        Ok(value) => Ok(serde_json::from_value(value).ok()),
+    match asker.launch().await {
+        Ok(launch) => Ok(Some(launch)),
         Err(fault) if is_cancelled(&fault) => Err(fault),
         Err(_) => Ok(None),
     }

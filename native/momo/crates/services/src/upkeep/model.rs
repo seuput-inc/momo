@@ -354,13 +354,7 @@ impl Model {
     pub async fn call(&self, message: &Message) -> Result<ModelResult, Fault> {
         match self {
             Model::Omp(asker, cwd) => {
-                let launch = asker.ask("omp", json!({})).await?;
-                let launch: OmpLaunch = serde_json::from_value(launch).map_err(|error| {
-                    Fault::new(
-                        "memory_main",
-                        format!("omp answered another shape than a launch: {error}"),
-                    )
-                })?;
+                let launch = asker.launch().await?;
                 run_smol(&launch, message, cwd).await
             }
             Model::Main(asker) => {

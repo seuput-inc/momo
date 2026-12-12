@@ -4,8 +4,8 @@
 //! session events stream as JSON lines; the terminal `prompt_result` ends the run, and the last assistant
 //! `message_end` carries the reply (`stream`).
 //!
-//! `stats::model_setup` uses the typed `ResearchLaunch` for each caller's run. The shared TypeScript contract
-//! validates the request, builds the prompt and parses the plan (`src/shared/model-setup.ts`). The core lays the
+//! `stats::model_setup` validates the request, builds the prompt and parses the plan. Each caller's
+//! run uses the typed `ResearchLaunch`. The core lays the
 //! launch's own variables over the stock omp environment with `omp_run_env`.
 //!
 //! `models.setupRun` answers once the omp started. From then on the run reports by events and `models.setupStop`
@@ -62,7 +62,7 @@ pub fn register(registry: &mut Registry) {
     file::register(registry);
     claude_route::register(registry);
     detect::register(registry);
-    ipc::register(registry);
+    ipc::register();
     registry.add("models.releaseDates", release_dates::handle);
     registry.add("models.bootSelector", boot::handle);
     registry.add("models.probeLocalEngine", engines::handle);

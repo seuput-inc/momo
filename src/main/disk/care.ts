@@ -21,7 +21,7 @@
  *    setup command's log a day old), by the exact names Momo makes.
  *
  * Disk pressure: while free space on Momo's volume is under `DISK_CARE_PRESSURE_FREE_BYTES` (checked every
- * `PRESSURE_CHECK_MS`), a `pressure` run starts at once (at most one per `PRESSURE_RERUN_MS`), and any run that starts
+ * five minutes by the core), a `pressure` run starts at once (at most one per half hour), and any run that starts
  * under it treats a worktree idle `DISK_CARE_PRESSURE_IDLE_MS` as idle. Parallel builds' `target/` folders otherwise
  * filled a small disk for days and held every heavy command under its free-space floor.
  *
@@ -35,7 +35,6 @@
  * line in gui-runtime.jsonl.
  */
 
-import { statfs } from "node:fs/promises";
 import * as path from "node:path";
 import {
 	DISK_CARE_ARTIFACT_IDLE_DAYS,
@@ -76,15 +75,7 @@ import {
 } from "./worktree-facts";
 
 const DAY_MS = 24 * 60 * 60_000;
-export const DISK_CARE_FIRST_DELAY_MS = 2 * 60_000;
-export const DISK_CARE_INTERVAL_MS = DAY_MS;
-/** A launch within this long of the last run's end does not run again; the daily timer comes due instead. */
-const LAUNCH_THROTTLE_MS = 20 * 60 * 60_000;
 export const HTTP_CACHE_MAX_BYTES = 256 * 1024 * 1024;
-/** How often free space is read for a `pressure` run. */
-export const PRESSURE_CHECK_MS = 5 * 60_000;
-/** A `pressure` run waits this long after the end of the last run of any kind. */
-export const PRESSURE_RERUN_MS = 30 * 60_000;
 /** A removal's whole move-aside, unregister and delete (a big `node_modules` takes a while to delete). */
 const SLOW_REMOVAL_MS = 10 * 60_000;
 
@@ -139,22 +130,16 @@ export interface DiskCareDeps extends OrphanDeps {
 	tempSweep?: boolean;
 	/** Steps 7 and 8 run only once the person has seen the automatic cleanup's first preview (nothing on upgrade). */
 	sweepsAllowed?: () => Promise<boolean>;
-	/** Free bytes on the volume of Momo's worktrees and data; null when it cannot be read. Absent: no pressure runs. */
-	freeBytes?: () => Promise<number | null>;
+	/** Volumes holding worktrees and app data. Absent: no pressure runs. */
+	volumes?: string[];
 	/** Test seams. */
+	freeBytes?: () => Promise<number | null>;
 	processFolders?: () => Promise<string[] | null>;
 }
 
 /** The least free space (bytes an unprivileged process may write) of the volumes holding `folders`; null if none reads. */
 export async function volumeFreeBytes(folders: readonly string[]): Promise<number | null> {
-	let least: number | null = null;
-	for (const folder of folders) {
-		const stats = await statfs(folder).catch(() => null);
-		if (!stats) continue;
-		const free = Number(stats.bavail) * Number(stats.bsize);
-		if (least === null || free < least) least = free;
-	}
-	return least;
+	return (await core().call<number | null>("disk.volumeFreeBytes", folders)).result;
 }
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -175,8 +160,8 @@ class RunTally {
 export class DiskCare {
 	readonly #deps: DiskCareDeps;
 	readonly #now: () => number;
-	#timer: NodeJS.Timeout | undefined;
-	#pressureTimer: NodeJS.Timeout | undefined;
+	#port?: CorePort<DiskCareState>;
+	#offReady?: () => void;
 	#running: Promise<DiskCareState> | null = null;
 	#stopped = false;
 	#usage: DiskUsage | null = null;
@@ -281,41 +266,44 @@ export class DiskCare {
 			{ profile: this.#deps.userData },
 			60_000,
 		).catch(() => ({ usage: null, lastRun: null }));
+		if (this.#stopped) return;
 		this.#usage = kept.usage;
 		this.#lastRun = kept.lastRun;
-		if (!this.#deps.automatic) return;
-		if (this.#deps.freeBytes) {
-			clearInterval(this.#pressureTimer);
-			this.#pressureTimer = setInterval(() => void this.checkPressure(), PRESSURE_CHECK_MS);
-			this.#pressureTimer.unref?.();
-		}
-		const since = this.#lastRun ? this.#now() - this.#lastRun.endedAt : Number.POSITIVE_INFINITY;
-		const recent = since < LAUNCH_THROTTLE_MS;
-		this.#schedule(
-			recent ? Math.max(DISK_CARE_FIRST_DELAY_MS, DISK_CARE_INTERVAL_MS - since) : DISK_CARE_FIRST_DELAY_MS,
-			recent ? "daily" : "launch",
+		this.#offReady?.();
+		this.#port?.close();
+		const port = new CorePort(
+			{
+				run: ({ trigger, freeBytes }: { trigger: DiskCareTrigger; freeBytes?: number }) => {
+					if (this.#stopped) return null;
+					if (trigger === "pressure") this.#deps.log("pressure", { freeBytes });
+					return this.run(trigger);
+				},
+			},
+			() => this.state(),
 		);
+		this.#port = port;
+		const connect = () =>
+			core()
+				.call("disk.carePort", {
+					port: port.id,
+					...port.first(),
+					now: this.#now(),
+					pressure: this.#deps.volumes && {
+						folders: this.#deps.volumes,
+						belowBytes: DISK_CARE_PRESSURE_FREE_BYTES,
+					},
+				})
+				.catch(() => {});
+		this.#offReady = core().on("ready", connect);
+		await connect();
 	}
 
 	stop(): void {
 		this.#stopped = true;
-		clearTimeout(this.#timer);
-		this.#timer = undefined;
-		clearInterval(this.#pressureTimer);
-		this.#pressureTimer = undefined;
-	}
-
-	/**
-	 * Starts a `pressure` run when free space is under `DISK_CARE_PRESSURE_FREE_BYTES`, no run is going and the last
-	 * ended over `PRESSURE_RERUN_MS` ago. Resolves with that run's state, or null when none started.
-	 */
-	async checkPressure(): Promise<DiskCareState | null> {
-		if (this.#stopped || this.#running || !this.#deps.freeBytes) return null;
-		if (this.#lastRun && this.#now() - this.#lastRun.endedAt < PRESSURE_RERUN_MS) return null;
-		const free = await this.#deps.freeBytes().catch(() => null);
-		if (free === null || free >= DISK_CARE_PRESSURE_FREE_BYTES || this.#running) return null;
-		this.#deps.log("pressure", { freeBytes: free });
-		return this.run("pressure");
+		this.#offReady?.();
+		this.#offReady = undefined;
+		this.#port?.close();
+		this.#port = undefined;
 	}
 
 	/** One run now; joins one already going. Resolves with the state once it ended. */
@@ -323,22 +311,16 @@ export class DiskCare {
 		if (this.#running) return this.#running;
 		const running = this.#run(trigger).finally(() => {
 			this.#running = null;
-			this.#deps.broadcast(this.state());
+			this.#publish();
 		});
 		this.#running = running;
-		this.#deps.broadcast(this.state());
+		this.#publish();
 		return running;
 	}
 
-	#schedule(ms: number, trigger: DiskCareTrigger): void {
-		clearTimeout(this.#timer);
-		if (this.#stopped) return;
-		this.#timer = setTimeout(() => {
-			// The next run is due whatever became of this one.
-			const next = () => this.#schedule(DISK_CARE_INTERVAL_MS, "daily");
-			this.run(trigger).then(next, next);
-		}, ms);
-		this.#timer.unref?.();
+	#publish(): void {
+		this.#port?.push();
+		this.#deps.broadcast(this.state());
 	}
 
 	async #run(trigger: DiskCareTrigger): Promise<DiskCareState> {
@@ -353,7 +335,10 @@ export class DiskCare {
 			}
 		};
 		const folders = await (this.#deps.processFolders ?? processWorkingFolders)();
-		const free = (await this.#deps.freeBytes?.().catch(() => null)) ?? null;
+		const { freeBytes, volumes } = this.#deps;
+		const free = await (freeBytes ? freeBytes() : volumes ? volumeFreeBytes(volumes) : Promise.resolve(null)).catch(
+			() => null,
+		);
 		const idleMs =
 			free !== null && free < DISK_CARE_PRESSURE_FREE_BYTES
 				? DISK_CARE_PRESSURE_IDLE_MS
@@ -552,19 +537,4 @@ export class DiskCare {
 			}
 		}
 	}
-}
-
-/** IPC for the renderer: `disk-care:get-state` and `disk-care:run` route directly from tauri-shell to momo-core. */
-export function registerDiskCareIpc(care: Pick<DiskCare, "state" | "run">): void {
-	const port = new CorePort({
-		getState: () => care.state(),
-		run: () => care.run("user"),
-	});
-	const connect = () => {
-		void core()
-			.call("disk.carePort", { port: port.id })
-			.catch(() => {});
-	};
-	connect();
-	core().on("ready", connect);
 }

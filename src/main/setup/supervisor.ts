@@ -80,7 +80,7 @@ export function quoteWindowsArg(arg: string): string {
  * would hold them, and the app's own pipes to the supervisor, open for as long as it runs. The command comes from
  * `MOMO_ISOLATED` (`{application, commandLine, log}` JSON), which the command's own environment leaves out.
  */
-const ISOLATED_LAUNCHER = `
+export const ISOLATED_LAUNCHER = `
 const { writeSync } = require("node:fs");
 const { dlopen, FFIType: T, ptr } = require("bun:ffi");
 const spec = JSON.parse(process.env.MOMO_ISOLATED);

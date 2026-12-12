@@ -51,7 +51,6 @@ import {
 	localClosedOpeners,
 	parseClosedChildren,
 } from "../shared/agent-control";
-import { AI_MEMORY_TERMINAL_PREF } from "../shared/ai-memory";
 import { COMPUTER_USE_PREF } from "../shared/computer-use";
 import { CREDIT_SPEND_PREF, creditSpendEnabled } from "../shared/credit-spend";
 import { DEFAULT_BROWSER_PREF } from "../shared/default-browser";
@@ -104,19 +103,11 @@ import { agentDesktopToRun } from "./agent-desktop";
 import { agentDir } from "./agent-paths";
 import { MemoryCare } from "./ai-memory/care";
 import { AiMemoryClient } from "./ai-memory/client";
-import { configureModelRuns, ompLaunch } from "./ai-memory/core-asks";
+import { configureModelRuns } from "./ai-memory/core-asks";
 import { AiMemoryService, pidFileControl } from "./ai-memory/service";
 import { MemorySync, serveConclusionPull, serveConclusionPush, servePull, servePush } from "./ai-memory/sync";
 import { MemoryUpkeep } from "./ai-memory/upkeep";
-import {
-	confirmQuit,
-	installQuitGuard,
-	quitApproved,
-	quitRisk,
-	requestQuit,
-	setQuitResumes,
-	startQuitLog,
-} from "./app-quit";
+import { confirmQuit, installQuitGuard, quitApproved, requestQuit, setQuitResumes, startQuitLog } from "./app-quit";
 import {
 	appAutoUpdatePrefChanged,
 	appVersion,
@@ -135,7 +126,6 @@ import { answersWithin, ConnectivityMonitor, PROBE_TIMEOUT_MS, probeTarget, reac
 import { CONSOLE_POLL_MS, ConsoleWindowWatch, listConsoleWindows } from "./console-window-watch";
 import { installCliLaunchers, removeCliLaunchers } from "./control-socket/cli-install";
 import { takeHubMinute } from "./core/hub";
-import { CorePort } from "./core/ports";
 import { CORE_EXITED, core, isCoreShutdown, shutdownCore } from "./core/process";
 import { defaultWorkspace } from "./default-workspace";
 import { initDeletedSessions } from "./deleted-sessions";
@@ -143,7 +133,7 @@ import type { DesktopSlotHost } from "./desktop-slot-host";
 import { poolTabFor, registerDiagnosticBundleIpc } from "./diagnostic-bundle";
 import { registerDiagnosticsIpc } from "./diagnostics";
 import { systemCacheTools } from "./disk/caches";
-import { DiskCare, registerDiskCareIpc, volumeFreeBytes } from "./disk/care";
+import { DiskCare } from "./disk/care";
 import { CleanupRunner, worktreeProvenance } from "./disk/cleanup-runner";
 import { SavedWorktreeStore, setSavedWorktreeStore } from "./disk/saved-worktrees";
 import { ScratchCare } from "./disk/scratch";
@@ -184,12 +174,9 @@ import { creditSpendRun } from "./omp-launch";
 import { OMP_PIDS_FILE, OmpProcesses } from "./omp-processes";
 import {
 	installedOmpForProfile,
-	ompOwnEnv,
 	ompPackageRoot,
-	ompRunEnv,
 	refreshSystemOmp,
 	setOmpAccountCheck,
-	spawnEnvOver,
 	systemOmp,
 	TESTED_OMP_VERSION,
 } from "./omp-runtime";
@@ -533,6 +520,8 @@ let connectivityMonitor: ConnectivityMonitor | null = null;
 /** The 3 s link sampling of `connectivityMonitor`. */
 let connectivityPoll: ReturnType<typeof setInterval> | null = null;
 
+let diagnosticsIpc: ReturnType<typeof registerDiagnosticsIpc> | undefined;
+
 function installMainRuntimeLogging(): void {
 	// A console line to a stdout/stderr whose reader is gone (the terminal or test runner that started this copy
 	// closed) fails with EPIPE on the stream, or EIO once the terminal itself went away; with no listener that is an
@@ -543,7 +532,10 @@ function installMainRuntimeLogging(): void {
 			if (code !== "EPIPE" && code !== "EIO") throw error;
 		});
 	}
-	installMainFailureLogging(process, report => writeRuntimeLog(report));
+	installMainFailureLogging(process, report => {
+		writeRuntimeLog(report);
+		if (report.source === "hub") diagnosticsIpc?.push();
+	});
 }
 
 /**
@@ -923,23 +915,9 @@ const appStartup = app.whenReady().then(async () => {
 	const ipc = new IpcRegistry(ipcMain);
 	// Before any window opens: the shell serves a page only the channels it, the core (H(c)), or main owns.
 	await ipc.routeShell(shellIpc, IPC_POLICY);
-	const readBridgeHealth = () => {
-		const state = tools?.state().omp;
-		const report = bridgeHealth.report();
-		return state?.held ? { ...report, held: { ...state.held, installed: state.installed ?? null } } : report;
-	};
-	const bridgeHealthPort = new CorePort({
-		getBridgeHealth: readBridgeHealth,
-		takeWarnings: () => bridgeHealth.take(),
-	});
-	const connectBridgeHealthPort = () => {
-		void core()
-			.call("omp.bridgeHealthPort", { port: bridgeHealthPort.id })
-			.catch(() => {});
-	};
-	connectBridgeHealthPort();
-	core().on("ready", connectBridgeHealthPort);
-	app.once("will-quit", () => bridgeHealthPort.close());
+	// The same hub that claims a live probe serves Settings and the paired host.
+	const unbindBridgeHealth = bridgeHealth.bindIpc();
+	app.once("will-quit", unbindBridgeHealth);
 	// The first local tab boots alone: the stats server and machine setup's optional installs (gh, Node;
 	// winget on Windows) wait until a tab's session is ready, or FIRST_TAB_GRACE_MS when none comes (only
 	// paired-host tabs, an omp that cannot start). Measured by e2e/first-run-no-omp.e2e.ts.
@@ -1405,25 +1383,12 @@ const appStartup = app.whenReady().then(async () => {
 				}),
 		});
 	const machine = new LocalMachine({
-		benchmarkOmp: systemOmp,
-		// The core lays both omps' environments out (`tools.ompRunEnv`, `models.setupRun`): main sends only its own.
-		benchmarkEnv: async bin => ompRunEnv(bin, await resolveProxyEnvForSpawn()),
-		modelSetupEnv: async () => ompOwnEnv(await resolveProxyEnvForSpawn()),
-		// The quit guard covers local and hosted tabs while the core restores its pool or peers.
-		desktopBusy: () => quitRisk().workingTabs > 0 || hostServices.runningPeers().length > 0,
 		schedules: () => scheduleService,
 		sidebarProjects: () => sidebarProjects,
 		accountRotation: accountRotationDeps({
-			prefs: { get: key => prefsStore().get(key), set: (key, value) => prefsStore().set(key, value) },
 			tabs: () => sidecarPool.allSidecars(),
 			hostedTabsChanged: () => devices.hostAccountRotationChanged(),
-			applyInCore: coreAccountRotation(app.getPath("userData")),
-			// The core keeps the orchestration's rotationStrategy on it (`pool.accountRotation`); main's mirror follows here.
 			onModeChange: mode => accountsBridge.setRotationMode(mode),
-			evenSupported: async () => {
-				const omp = await systemOmp();
-				return omp.ok ? bridgeHealth.supports(omp.runtime.version, "accountRotation") : null;
-			},
 		}),
 		creditSpend: {
 			applied: enabled => {
@@ -2012,18 +1977,8 @@ const appStartup = app.whenReady().then(async () => {
 			}
 		},
 	});
-	const diagnosticsIpc = registerDiagnosticsIpc(() => {
-		const state = devices.state();
-		return {
-			node: process.versions.node,
-			cutOffCallers: cutOffCallers(),
-			paired: {
-				hosts: state.hosts.flatMap(host => (host.state === "online" && host.appVersion ? [host.appVersion] : [])),
-				devices: state.host.peers.flatMap(peer => (peer.online && peer.appVersion ? [peer.appVersion] : [])),
-			},
-		};
-	});
-	app.once("will-quit", () => diagnosticsIpc.close());
+	diagnosticsIpc = registerDiagnosticsIpc(() => ({ node: process.versions.node, cutOffCallers: cutOffCallers() }));
+	app.once("will-quit", () => diagnosticsIpc?.close());
 	const diagnosticBundleIpc = registerDiagnosticBundleIpc(
 		{
 			tabFor: poolTabFor(sidecarPool),
@@ -2066,29 +2021,27 @@ const appStartup = app.whenReady().then(async () => {
 		// e2e runs shorten the automatic re-runs of a failed wiring pass with the same seam as the scheduled turn retry.
 		...(process.env.MOMO_RETRY_DELAYS_MS ? { retryDelaysMs: retryDelays(process.env.MOMO_RETRY_DELAYS_MS) } : {}),
 		home: homedir(),
-		agentDir,
+		agentDir: agentDir(),
+		prefsFile: prefs.path,
 		rootDir: join(app.getPath("userData"), "ai-memory", "omp-ext"),
 		recallFile: memoryRecallFile,
-		terminalPref: () => {
-			const stored = prefs.get(AI_MEMORY_TERMINAL_PREF);
-			return typeof stored === "boolean" ? stored : undefined;
-		},
-		persistTerminal: enabled => prefs.set(AI_MEMORY_TERMINAL_PREF, enabled),
 		...(aiMemoryUnitPidFile ? { unit: pidFileControl(aiMemoryUnitPidFile) } : {}),
-		spawnEnv: () => spawnEnvOver(),
 		beforeStart: afterFirstTab,
-		// Windows starts `setup` through Bun; on a fresh machine the setup may still be installing it, and the setup's
-		// state (its `onState` above) runs the wiring again once Bun is there.
-		...(platform === "win32"
-			? {
-					bunPresent: async () =>
-						(await core().call<string | null>("tools.findBin", { names: ["bun.exe"], bun: true })).result !==
-						null,
-				}
-			: {}),
 		quality: () => {
 			if (!aiMemoryCare || !aiMemoryUpkeep) throw new Error("Memory quality clients are not initialized");
-			return { care: aiMemoryCare.service, upkeep: aiMemoryUpkeep.service, recallTermsFile };
+			// The core reads both preferences at use time. Unbridged model calls need the credit extension in either case.
+			const desktopModel = {
+				prefsFile: prefs.path,
+				allow: creditSpendRun(bridgeDir, true),
+				deny: creditSpendRun(bridgeDir, false),
+			};
+			return {
+				care: aiMemoryCare.service,
+				upkeep: aiMemoryUpkeep.service,
+				recallTermsFile,
+				careSettings: { ...aiMemoryCare.settings(), desktopModel },
+				upkeepSettings: { ...aiMemoryUpkeep.settings(), desktopModel },
+			};
 		},
 		onState: state => {
 			for (const win of BrowserWindow.getAllWindows()) {
@@ -2111,25 +2064,22 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	aiMemoryUpkeep = new MemoryUpkeep({
 		client: memoryClient,
-		omp: ompLaunch,
 		modelCwd: join(app.getPath("temp"), "momo-memory-upkeep"),
 		stateFile: join(app.getPath("userData"), "ai-memory", "upkeep.json"),
 		log: (message, details) => writeRuntimeLog({ source: "ai-memory", message: `upkeep-${message}`, details }),
 	});
 	// Memory's own care (src/main/ai-memory/care.ts): after each update and then daily it fills in older conversations'
 	// conclusions, hides pages a newer one repeats or contradicts and pages naming files that are gone; quiet but for the
-	// runtime log and one line in Settings › Memory › Maintenance with Undo. The core runs the units; main hands every
-	// tick the sessions folder, this computer's device id, how to judge (the judge switch is read per tick) and git's rules.
+	// runtime log and one line in Settings › Memory › Maintenance with Undo. The core checks git and the judge switch
+	// at each tick. The sessions folder and device id are fixed for this launch.
 	aiMemoryCare = new MemoryCare({
 		client: memoryClient,
 		sessionsDir: sessionIndex.sessionsDir,
 		origin: () => devices.deviceId,
 		judge: {
-			enabled: () => judgeAssistEnabled(prefs.get(JUDGE_ASSIST_PREF)),
 			hostFile: join(bridgeDir, "memory-judge-host.ts"),
 			cwd: join(app.getPath("temp"), "momo-memory-upkeep"),
 		},
-		omp: ompLaunch,
 		version: app.getVersion(),
 		stateFile: join(app.getPath("userData"), "ai-memory", "care.json"),
 		log: (message, details) => writeRuntimeLog({ source: "ai-memory", message, details }),
@@ -2153,7 +2103,6 @@ const appStartup = app.whenReady().then(async () => {
 	aiMemorySync = new MemorySync({
 		...memoryHost,
 		onlineHosts: () => devices.onlineHosts(),
-		request: (host, method, params, timeoutMs) => devices.request(host, method, params, timeoutMs),
 		stateFile: join(app.getPath("userData"), "ai-memory", "sync.json"),
 		log: (message, details) => writeRuntimeLog({ source: "memory-sync", message, details }),
 		// e2e: the memory-sync spec waits seconds, not minutes.
@@ -2669,7 +2618,7 @@ const appStartup = app.whenReady().then(async () => {
 		httpCachePath: () => defaultSessionCachePath() ?? join(app.getPath("userData"), "Cache"),
 		cacheTools: systemCacheTools(),
 		// Momo's worktrees (`~/momo/workspaces`) and its data: under pressure a run starts at once (disk/care.ts).
-		freeBytes: () => volumeFreeBytes([homedir(), app.getPath("userData")]),
+		volumes: [homedir(), app.getPath("userData")],
 		scratch: {
 			root: scratchCare.root,
 			sweep: async () => {
@@ -2701,7 +2650,6 @@ const appStartup = app.whenReady().then(async () => {
 		},
 	});
 	diskCare = care;
-	registerDiskCareIpc(care);
 	// The Resources popover shares the host's process, terminal and workspace registries.
 	const resourceUsage = new ResourceUsageService({
 		terminalHost: stockHelperHost,
@@ -2745,10 +2693,10 @@ const appStartup = app.whenReady().then(async () => {
 		archiveHookRefusal: (primary, worktree) => archiveHookRefusal(primary, worktree),
 		savedDir: () => savedWorktrees.dir,
 		ownedTags: () => sessionProcesses.owners().map(owner => owner.tag),
-		ompPidOf: tag => sessionProcesses.liveMeta().find(meta => meta.tag === tag)?.ompPid,
+		logContext: runtimeLogContext(),
 		sleepWorkspace: path => sidecarPool.sleepWorkspace(path),
-		liveTags: () => sessionProcesses.liveMeta().map(session => session.tag),
 		autoCleanup: {
+			reportFacts: () => runner.reportFacts(),
 			report: () => runner.report(),
 			setRules: rules => runner.setRules(rules),
 			setProject: (repo, policy) => runner.setProject(repo, policy),
@@ -2852,17 +2800,7 @@ const appStartup = app.whenReady().then(async () => {
 			attachHere: (name, bytes) => hostUploads().attachHere(name, bytes),
 			goneIn: (text, cwd) => hostUploads().goneIn(text, cwd),
 		},
-		resources: {
-			use: () => sessionProcesses.use(),
-			endProcess: (ompPid, pid, startedMs) => sessionProcesses.endProcess(ompPid, pid, startedMs),
-			workspaceFacts: () => resourceUsage.workspaceFacts(),
-			endFacts: tag => resourceUsage.endFacts(tag),
-			ended: counts => diskCareLog("ended", counts),
-			space: scan => resourceUsage.space(scan),
-			cleanup: view => resourceUsage.cleanup(view),
-			autoCleanup: () => resourceUsage.autoCleanup(),
-			act: action => resourceUsage.act(action),
-		},
+		resources: resourceUsage,
 		schedules: () => scheduleService,
 		sidebarProjects,
 		// `webHost` is created below: the prompt origins read it when a prompt is sent, never at registration.

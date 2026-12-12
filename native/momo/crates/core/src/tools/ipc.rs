@@ -12,6 +12,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
+pub(crate) use super::setup::SystemOmp;
 use super::{Tools, active_instance, call_tools, cli, ext, omp, setup};
 use crate::control::js::string_of_value;
 use crate::hub::{self, Outcome};
@@ -52,29 +53,86 @@ async fn on_hub<T: Send + 'static>(
         .map_err(|_| Fault::new("internal", "The hub thread ended before answering"))
 }
 
-/// Setup's gh item installed now for a GitHub sign-in that found gh missing (`installForConnection`, no back-off):
-/// answers the item's `SetupItemState` once the attempt ended.
-pub(crate) async fn install_gh_for_connection() -> Result<Value, Fault> {
+async fn with_tools<T: Send + 'static>(
+    work: impl FnOnce(Rc<Tools>) -> hub::LocalFuture<Result<T, Fault>> + Send + 'static,
+) -> Result<T, Fault> {
     let (tx, rx) = oneshot::channel();
     hub::post(move || {
         let Some(tools) = active_instance() else {
             let _ = tx.send(Err(not_open()));
             return;
         };
-        let raw = raw_json(&json!({ "item": "gh" }));
-        match call_tools(&tools, "setup.installForConnection", &raw) {
-            Outcome::Now(result) => {
-                let _ = tx.send(result);
-            }
-            Outcome::Later(future) => {
-                hub::spawn(async move {
-                    let _ = tx.send(future.await);
-                });
-            }
-        }
+        let result = work(tools);
+        hub::spawn(async move {
+            let _ = tx.send(result.await);
+        });
     });
     rx.await
         .map_err(|_| Fault::new("internal", "The hub thread ended before answering"))?
+}
+
+/// Setup's gh item installed now for a GitHub sign-in that found gh missing (`installForConnection`, no back-off):
+/// answers the item's `SetupItemState` once the attempt ended.
+pub(crate) async fn install_gh_for_connection() -> Result<Value, Fault> {
+    with_tools(|tools| {
+        let raw = raw_json(&json!({ "item": "gh" }));
+        match call_tools(&tools, "setup.installForConnection", &raw) {
+            Outcome::Now(result) => Box::pin(std::future::ready(result)),
+            Outcome::Later(future) => future,
+        }
+    })
+    .await
+}
+
+/// Like the tabs' systemOmp: never run a package for a profile without an enabled omp account.
+/// While setup has no verified runtime, join the same profile-aware probe as its first detection.
+pub(crate) async fn system_omp() -> Result<SystemOmp, Fault> {
+    with_tools(|tools| {
+        Box::pin(async move {
+            let dir = std::path::PathBuf::from(&tools.opts.user_data);
+            if !omp_enabled(Some(dir)).await? {
+                tools.setup.borrow_mut().verified_omp = None;
+                return Err(Fault::new(
+                    "omp_unavailable",
+                    "No enabled omp account in this profile.",
+                ));
+            }
+            if let Some(runtime) = tools.setup.borrow().verified_omp.clone() {
+                return Ok(runtime);
+            }
+            let answer = tools.ask("ompResolution", json!({"fresh":false})).await?;
+            SystemOmp::from_resolution(&answer)
+        })
+    })
+    .await
+}
+
+pub(crate) async fn omp_enabled(user_data: Option<std::path::PathBuf>) -> Result<bool, Fault> {
+    crate::server::on_pool(
+        move || {
+            let accounts = user_data
+                .as_deref()
+                .map(crate::accounts::registry_for_dir)
+                .unwrap_or_else(crate::accounts::shared_registry);
+            accounts.has_enabled_account_for(crate::agent::types::BackendId::Omp)
+        },
+        "Reading enabled omp accounts panicked",
+    )
+    .await
+}
+
+/// The extra variables laid over the spawn environment by `omp_run_env`. The configured
+/// proxy wins over the desktop's variables, just as for the tabs' launcher.
+pub(crate) async fn omp_own_env() -> setup::Env {
+    let mut env = crate::stock::desktop_env();
+    if let Ok(proxy) = with_tools(|tools| Box::pin(async move { Ok(tools.proxy().await) })).await {
+        for (key, value) in proxy.env {
+            if let Value::String(value) = value {
+                env.insert(key, value);
+            }
+        }
+    }
+    env
 }
 
 /// The spawn environment (`tools/env.rs`: the core's variables, the managed tools, the login shell's), optionally

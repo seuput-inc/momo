@@ -7,7 +7,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use momo_base::hub::*;
 
-mod bridge_health;
+pub(crate) mod bridge_health;
 mod desktop_slot;
 pub(crate) mod listen;
 mod notification_batch;

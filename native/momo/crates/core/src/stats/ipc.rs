@@ -130,7 +130,6 @@ pub(crate) fn ipc_bench_run(ctx: IpcContext, args: Vec<Value>) -> Handled {
         caller,
         input,
         local_cwd(paired_runs::window(&ctx)),
-        runners::launch("benchmark"),
         Scope::detached(),
     );
     Box::pin(async move { work.await.map(|(value, _)| Some(value)) })
@@ -178,14 +177,7 @@ const PICK: &str = "modelSetupResearchPick";
 
 /// The page's Selector (model-setup.ts): up to 200 UTF-16 units, provider/id, no JS whitespace.
 fn selector(value: &Value) -> Option<&str> {
-    let text = value.as_str()?;
-    let (provider, id) = text.split_once('/')?;
-    (!provider.is_empty()
-        && !provider.starts_with('-')
-        && !id.is_empty()
-        && text.encode_utf16().count() <= 200
-        && !text.chars().any(crate::fs::order::is_js_space))
-    .then_some(text)
+    value.as_str().filter(|text| model_setup::selector(text))
 }
 
 fn research_pick(ctx: IpcContext, args: Vec<Value>, write: bool) -> Handled {

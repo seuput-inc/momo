@@ -132,6 +132,36 @@ fn discard(grant: &Grant) -> Result<bool, Fault> {
     }
 }
 
+/// A native dump holds the private receipt in the core until publication finishes.
+/// Cancelling the request (even while the reservation is being made) releases it too.
+pub struct Temporary(Grant);
+
+impl Temporary {
+    pub async fn reserve() -> Result<Self, Fault> {
+        tokio::task::spawn_blocking(|| prepare().map(Self))
+            .await
+            .map_err(Fault::internal)?
+    }
+
+    pub fn path(&self) -> &str {
+        &self.0.path
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let grant = Grant {
+            path: std::mem::take(&mut self.0.path),
+            receipt: std::mem::take(&mut self.0.receipt),
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(move || discard(&grant));
+        } else {
+            let _ = discard(&grant);
+        }
+    }
+}
+
 pub fn register(registry: &mut Registry) {
     handle!(registry, "archive.prepare", |call| async move {
         tokio::task::spawn_blocking(move || {
@@ -156,6 +186,21 @@ pub fn register(registry: &mut Registry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dropping_a_native_dump_removes_its_reservation() {
+        let grant = Temporary::reserve().await.unwrap();
+        let dir = Path::new(grant.path()).parent().unwrap().to_owned();
+        assert!(dir.is_dir());
+        drop(grant);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while dir.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
 
     #[test]
     fn only_the_recorded_file_and_receipt_can_be_consumed() {

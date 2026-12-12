@@ -28,3 +28,11 @@ use momo_base::user_app;
 use momo_base::wire;
 use momo_base::{disk, fs, git, hex, http, ipc, json, run, server, sys, termhistory, trackers, vt};
 use momo_remote::remote;
+
+/// JavaScript's Unicode `\p{L}`, used by the model research language field.
+/// `char::is_alphabetic` also accepts letter numbers and some combining marks.
+pub fn is_letter(c: char) -> bool {
+    use icu_properties::CodePointMapData;
+    use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
+    GeneralCategoryGroup::Letter.contains(CodePointMapData::<GeneralCategory>::new().get(c))
+}

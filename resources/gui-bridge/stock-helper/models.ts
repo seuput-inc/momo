@@ -1,4 +1,5 @@
 /** Main-side worker: stock models.yml schemas/catalog need Bun, not Electron's Node runtime. */
+import { isClaudeKeyAccount, offeredClaudeModels } from "../claude-key-models";
 import { availableLoginProviders } from "../login-providers";
 import { ompModuleFile } from "../omp-package";
 
@@ -49,7 +50,17 @@ function literals(ir: unknown): string[] {
 	}
 	return [];
 }
+// Read-only entitlement checks can wait on a provider. Never block a deletion behind that read.
+export const UNQUEUED_METHODS = { "models.claudeOffers": true } as const;
+
 export const methods: Record<string, (params: unknown) => Promise<unknown>> = {
+	"models.claudeOffers": async params => {
+		const input = params as Parameters<typeof isClaudeKeyAccount>[0] & { apiKey?: string; onlyIfAbsent: boolean };
+		if (!isClaudeKeyAccount(input)) return { action: "forget" };
+		if (!input.onlyIfAbsent && !input.apiKey) return { action: "keep" };
+		const offered = await offeredClaudeModels(input.baseUrl, input.apiKey?.trim() ?? "");
+		return { action: "register", models: Array.from(offered, ([id, model]) => ({ id, ...model })) };
+	},
 	// This method table is also loaded in Node tests; only the Bun worker may load bun:sqlite.
 	"models.keyReceiptRegister": async params => {
 		const { dir, provider, fingerprint, confirmedAt, models } = params as {

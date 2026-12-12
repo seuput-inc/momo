@@ -105,7 +105,7 @@ export interface CleanupRunnerDeps {
 	context(): Promise<Record<string, unknown>>;
 	facts(): Promise<CleanupRuleFacts>;
 	/** Last measured size per folder, when known. */
-	sizes(): Map<string, number>;
+	sizes(): Map<string, number> | Promise<Map<string, number>>;
 	/** The one removal (`DiskCare.removeWorkspace`). */
 	remove(request: RemovalRequest, blocked: () => Promise<string[]>): Promise<RemovedWorkspace>;
 	/** Each project the sidebar lists, keyed by its repository's main checkout (what the rules match by). */
@@ -213,23 +213,19 @@ export class CleanupRunner {
 		return running;
 	}
 
-	/** What Settings shows. */
-	async report(): Promise<AutoCleanupReport> {
-		const state = await this.#state();
-		const on = anyAutoCleanupRuleOn(state.rules);
-		const preview = state.previewSeen ? null : (state.runs.find(run => run.preview) ?? null);
+	/** Only facts the live runner knows. The core reads and projects its own policy file. */
+	async reportFacts() {
 		return {
-			rules: state.rules,
-			projects: state.projects,
-			runs: state.runs,
+			file: this.#deps.file,
 			running: this.#running !== null,
-			nextRunAt: on && this.#deps.automatic ? this.#nextRunAt : null,
+			nextRunAt: this.#nextRunAt,
 			automatic: this.#deps.automatic,
-			previewPending: preview,
-			upgradeAt: state.upgradeAt,
 			knownProjects: await this.#deps.knownProjects(),
-			previewSeen: Boolean(state.previewSeen),
 		};
+	}
+
+	async report(): Promise<AutoCleanupReport> {
+		return coreHeld("disk.cleanupReport", await this.reportFacts(), STATE_TIMEOUT_MS);
 	}
 
 	async setRules(rules: AutoCleanupRules): Promise<void> {
@@ -289,7 +285,7 @@ export class CleanupRunner {
 			const targets = await this.#deps.targets();
 			const plan = await this.#plan(targets);
 			preview = plan.preview;
-			const sizes = this.#deps.sizes();
+			const sizes = await this.#deps.sizes();
 			const base = (row: PlanRow): Omit<AutoCleanupRunRow, "outcome"> => ({
 				path: row.path,
 				...(row.repoName ? { repoName: row.repoName } : {}),

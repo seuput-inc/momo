@@ -5,7 +5,7 @@
  * host's own pref and get nothing.
  */
 import { describe, expect, it, vi } from "vitest";
-import { ACCOUNT_ROTATION_PREF, type AccountRotationMode } from "../shared/account-rotation";
+import type { AccountRotationMode } from "../shared/account-rotation";
 import { accountRotationDeps, pushAccountRotation } from "./account-rotation";
 
 function tab(laneId?: string, device?: string) {
@@ -20,39 +20,27 @@ function tab(laneId?: string, device?: string) {
 }
 
 describe("accountRotationDeps", () => {
-	it("stores a change, has the core apply it, and pushes it only where the core did not reach", async () => {
-		const store = new Map<string, unknown>();
+	it("mirrors the committed mode and pushes it only where the core did not reach", () => {
 		const pooled = tab("lane-a");
 		const unpooled = tab();
 		const remote = tab(undefined, "host-b");
 		const seen: AccountRotationMode[] = [];
 		let hosted = 0;
-		const applyInCore = vi.fn(async () => ({ lanes: ["lane-a"] }));
 		const deps = accountRotationDeps({
-			prefs: { get: key => store.get(key), set: (key, value) => store.set(key, value) },
 			tabs: () => [pooled, unpooled, remote],
 			hostedTabsChanged: () => {
 				hosted++;
 			},
-			applyInCore,
-			evenSupported: async () => true,
 			onModeChange: mode => seen.push(mode),
 		});
 
-		expect(deps.read()).toBeUndefined();
-		await deps.write("drain");
-		expect(store.get(ACCOUNT_ROTATION_PREF)).toBe("drain");
-		expect(deps.read()).toBe("drain");
+		deps.applied("drain", ["lane-a"]);
 		expect(seen).toEqual(["drain"]);
-		expect(applyInCore).toHaveBeenCalledWith("drain");
 		expect([pooled.syncs, unpooled.syncs, remote.syncs, hosted]).toEqual([0, 1, 0, 1]);
-		await expect(deps.evenSupported()).resolves.toBe(true);
 
-		deps.applied("quota", ["lane-a"]);
+		deps.applied("quota", []);
 		expect(seen).toEqual(["drain", "quota"]);
-		expect([pooled.syncs, unpooled.syncs, remote.syncs, hosted]).toEqual([0, 2, 0, 2]);
-		expect(applyInCore).toHaveBeenCalledOnce();
-		expect(store.get(ACCOUNT_ROTATION_PREF)).toBe("drain");
+		expect([pooled.syncs, unpooled.syncs, remote.syncs, hosted]).toEqual([1, 2, 0, 2]);
 	});
 });
 

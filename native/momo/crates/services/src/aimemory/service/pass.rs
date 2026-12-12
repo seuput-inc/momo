@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
 use super::binary::{self, BuiltAsset};
+use super::native;
 use super::root::{self, Ran};
 use super::terminal::{self, Wiring as TerminalWiring};
 use super::text;
@@ -76,6 +77,8 @@ impl Drop for SetupScratch {
     }
 }
 
+const TERMINAL_PREF: &str = "aiMemoryTerminal";
+
 impl Service {
     fn client(&self) -> std::sync::Arc<Client> {
         let state = self.state();
@@ -122,14 +125,36 @@ impl Service {
     }
 
     async fn agent_dir(&self) -> Result<PathBuf, Failure> {
+        if let Some(desktop) = &self.deps.desktop {
+            return Ok(PathBuf::from(&desktop.agent_dir));
+        }
         match self.ask("agentDir", false, Value::Null).await? {
             Value::String(dir) => Ok(PathBuf::from(dir)),
             _ => Err(Failure::step("omp's agent dir is not known")),
         }
     }
 
+    async fn persist_terminal(&self, enabled: bool) -> Result<(), Failure> {
+        if let Some(desktop) = &self.deps.desktop {
+            return (native::get()?.set_pref)(
+                &desktop.prefs_file,
+                TERMINAL_PREF,
+                Value::Bool(enabled),
+            )
+            .map_err(|error| Failure::step(error.message));
+        }
+        self.ask("persistTerminal", false, json!({ "enabled": enabled }))
+            .await
+            .map(drop)
+    }
+
     /// `AI_MEMORY_TERMINAL_PREF`: none until the person (or the one-time migration) decided.
     async fn terminal_pref(&self) -> Result<Option<bool>, Failure> {
+        if let Some(desktop) = &self.deps.desktop {
+            return (native::get()?.pref)(&desktop.prefs_file, TERMINAL_PREF)
+                .map(|value| value.and_then(|v| v.as_bool()))
+                .map_err(|error| Failure::step(error.message));
+        }
         Ok(self
             .ask("terminalPref", false, Value::Null)
             .await?
@@ -255,14 +280,12 @@ impl Service {
                 };
                 self.inner().resolved = Some(resolved.clone());
                 self.setup(&resolved.bin, true).await?;
-                self.ask("persistTerminal", false, json!({ "enabled": true }))
-                    .await?;
+                self.persist_terminal(true).await?;
             } else {
                 let agent_dir = self.agent_dir().await?;
                 terminal::remove_wiring(&agent_dir)
                     .map_err(|error| io_failure(&error, "open", &agent_dir))?;
-                self.ask("persistTerminal", false, json!({ "enabled": false }))
-                    .await?;
+                self.persist_terminal(false).await?;
             }
             Ok::<(), Failure>(())
         }
@@ -435,9 +458,17 @@ impl Service {
     async fn resolve(&self) -> Result<Resolved, Failure> {
         let deps = &self.deps;
         if let Some(bin) = &deps.binary_override {
-            let env = match self.ask("spawnEnv", false, Value::Null).await? {
-                Value::Object(env) => env,
-                _ => Map::new(),
+            let env = if deps.desktop.is_some() {
+                (native::get()?.spawn_env)()
+                    .await
+                    .into_iter()
+                    .map(|(name, value)| (name, Value::String(value)))
+                    .collect()
+            } else {
+                match self.ask("spawnEnv", false, Value::Null).await? {
+                    Value::Object(env) => env,
+                    _ => Map::new(),
+                }
             };
             return Ok(Resolved {
                 bin: bin.clone(),
@@ -501,8 +532,7 @@ impl Service {
         Ok(staged.to_string_lossy().into_owned())
     }
 
-    /// `ai-memory <args>` under the setup supervisor main starts (an isolated one outlives the app and must hold no
-    /// handle of it); `env` over main's environment. Main answers how the supervisor ended (`ran_of`).
+    /// Dropping a command closes the supervisor's stop pipe, including on a stalled step or service close.
     async fn run(
         &self,
         bin: &str,
@@ -510,6 +540,28 @@ impl Service {
         env: Option<Value>,
         isolated: bool,
     ) -> Result<Ran, Failure> {
+        if let Some(desktop) = &self.deps.desktop {
+            let native = native::get()?;
+            let mut vars = (native.spawn_env)().await;
+            if let Some(Value::Object(env)) = env {
+                for (name, value) in env {
+                    if let Value::String(value) = value {
+                        vars.insert(name, value);
+                    }
+                }
+            }
+            let result = (native.run)(native::Command {
+                bin: bin.to_owned(),
+                args: args.to_owned(),
+                env: vars,
+                home: self.deps.home.clone(),
+                isolated,
+                isolated_launcher: desktop.isolated_launcher.clone(),
+            })
+            .await
+            .unwrap_or_else(|error| json!({ "error": error }));
+            return ran_of(&result, bin);
+        }
         let mut params = json!({ "bin": bin, "args": args, "isolated": isolated });
         if let Some(env) = env {
             params["env"] = env;
@@ -636,7 +688,9 @@ impl Service {
 
     async fn wire(self: &Arc<Self>) -> Result<(), Failure> {
         self.inner().awaiting_bun = false;
-        let bun_present = if self.deps.bun_check {
+        let bun_present = if self.deps.desktop.is_some() {
+            self.deps.platform != "win32" || (native::get()?.find_bun)().await
+        } else if self.deps.bun_check {
             self.ask("bunPresent", false, Value::Null).await?.as_bool() == Some(true)
         } else {
             true
@@ -717,8 +771,7 @@ impl Service {
                     .map_err(|error| io_failure(&error, "open", &agent_dir))?;
                 wired = terminal::read_wiring(&agent_dir);
             }
-            self.ask("persistTerminal", false, json!({ "enabled": false }))
-                .await?;
+            self.persist_terminal(false).await?;
         }
         // Keep a connected terminal omp pointed at the binary in use (an app update stages a new version).
         let terminal_wired =
@@ -1027,7 +1080,7 @@ impl Service {
     }
 }
 
-/// What main's run of the supervisor came to (`#run` of `src/main/ai-memory/service.ts`), was `SetupRunner`'s outcome:
+/// The supervisor's outcome (`SetupRunner`'s contract):
 /// `{error}` when the supervisor did not start, else `{code, output, cancelled}`. A cancel is never a failure; exit
 /// 127 is the supervisor's (or a shell's) "could not start the command", told by the output's last line.
 pub(super) fn ran_of(answered: &Value, bin: &str) -> Result<Ran, Failure> {

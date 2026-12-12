@@ -36,12 +36,10 @@ import {
 	privacyPaneUrl,
 	reviewFromDevice,
 } from "../shared/agent-control";
-import type { AutoCleanupReport } from "../shared/auto-cleanup";
 import { CREDIT_SPEND_PREF } from "../shared/credit-spend";
 import { DEFAULT_BROWSER_PREF } from "../shared/default-browser";
 import { codedError, ipcErrorCode } from "../shared/ipc-error-codes";
 import type {
-	CleanupScan,
 	IpcNotifyPayload,
 	IpcNotifyResult,
 	IpcPrefsChangedPayload,
@@ -54,11 +52,7 @@ import type {
 	IpcSetTabBackendPayload,
 	IpcSpawnTabPayload,
 	NotificationClickPayload,
-	ResourcesActionResult,
-	ResourcesCleanupView,
 	SessionKind,
-	SessionUse,
-	SpaceState,
 } from "../shared/ipc-types";
 import {
 	IPC_COMMANDS,
@@ -119,12 +113,10 @@ import { onSessionLinksChanged } from "./local/session-links";
 import { ompAccountCatalog } from "./local/settings";
 import type { LogWatcher } from "./log-watcher";
 import type { LocalMachine } from "./machine-services";
-import { claudeOffers } from "./models-config";
 import { botStorage } from "./momo-paths";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-session-delete";
 import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice } from "./notification-batch";
 import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
-import { systemOmp } from "./omp-runtime";
 import { normalizePrefsBinary, prefsFile, type SidebarApplied } from "./prefs-store";
 import { runVisualizeTool, VISUALIZE_TOOL } from "./preview/visuals";
 import type { RemoteDevices } from "./remote/devices";
@@ -249,22 +241,7 @@ export interface IpcDeps {
 	 */
 	uploads?: Pick<UploadStore, "attachHere" | "goneIn">;
 	/** All sessions › Resources: what each live session holds, a process's Stop, and the status bar's workspace and disk views. */
-	resources?: {
-		use(): Promise<SessionUse[] | null>;
-		endProcess(ompPid: number, pid: number, startedMs: number): Promise<boolean>;
-		/** Memory per workspace and chat (read only). */
-		workspaceFacts: ResourceUsageService["workspaceFacts"];
-		endFacts: ResourceUsageService["endFacts"];
-		ended(counts: Record<string, unknown>): void;
-		/** Disk space per workspace: the kept measurement; `scan` starts one (read only). */
-		space(scan: boolean): Promise<SpaceState>;
-		/** Which workspaces could go and what keeps each (reads only). */
-		cleanup(view: ResourcesCleanupView): Promise<CleanupScan | null>;
-		/** Automatic cleanup's rules and runs (Settings › This computer). */
-		autoCleanup(): Promise<AutoCleanupReport | null>;
-		/** A manual action the core checked for this caller. */
-		act(action: LocalResourceAction): Promise<ResourcesActionResult>;
-	};
+	resources?: Pick<ResourceUsageService, "workspaceFacts" | "targets" | "cleanupContext" | "cleanupRuntime" | "act">;
 	/** A preference was written through PREFS_SET (main-side effects such as keep-awake). */
 	onPrefChanged?: (key: string) => void;
 	/** Read-through Rust Core accounts & orchestration bridge (zero page IPC handlers in main). */
@@ -2606,24 +2583,15 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		controlPort: agentControl.control.controlPort,
 	});
 
-	// The core joins readings to its local tabs and handles Give back. Project discovery, hosted tabs,
-	// disk care and the live tag ledger used by End process still have owners in main.
+	// The core owns process sampling, target checks, workspace attribution and disk scans.
+	// Only the live owner and project registries and the guarded workspace actions need main.
 	bindCorePort("procs.resourcesIpcPort", {
-		read: () => deps.resources?.use() ?? null,
 		workspaceFacts: () => deps.resources?.workspaceFacts() ?? null,
-		endFacts: (call: CoreIpcPortCall) => deps.resources?.endFacts(call.args?.[0] as string | undefined) ?? null,
-		ended: (call: CoreIpcPortCall) => deps.resources?.ended(call.args?.[0] as Record<string, unknown>),
-		space: (call: CoreIpcPortCall) =>
-			deps.resources?.space(call.args?.[0] === true) ?? { snapshot: null, scanning: false },
-		cleanup: (call: CoreIpcPortCall) => deps.resources?.cleanup(call.args?.[0] as ResourcesCleanupView) ?? null,
-		autoCleanup: () => deps.resources?.autoCleanup() ?? null,
+		targets: () => deps.resources?.targets() ?? null,
+		cleanupContext: () => deps.resources?.cleanupContext() ?? null,
+		cleanupRuntime: () => deps.resources?.cleanupRuntime() ?? null,
 		act: (call: CoreIpcPortCall) =>
 			deps.resources?.act(call.args?.[0] as LocalResourceAction) ?? { kind: "failed", message: "Nothing to do." },
-		endProcess: async (call: CoreIpcPortCall) => {
-			const [target] = (call.args ?? []) as [{ ompPid: number; pid: number; startedMs: number }];
-			const { ompPid, pid, startedMs } = target;
-			return (await deps.resources?.endProcess(ompPid, pid, startedMs)) ?? false;
-		},
 	});
 
 	// ========================================================================
@@ -2733,7 +2701,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 
-	bindCorePort("stats.runnerFacts", deps.machine.runnerFacts());
 	windowManager.subscribeWindowClosed(window => {
 		const host = core();
 		if (host.generation)
@@ -2770,7 +2737,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// The system and app-quit/remove channels route directly from tauri-shell to momo-core
 	// (`crates/agent/src/procs/ipc.rs`); `system:open-external` is the shell's own (`tauri-shell/src/external_open.rs`).
 	bindCorePort("procs.systemIpcPort", {
-		desktopBusy: () => deps.machine.desktopBusy(),
 		// Renderer-initiated quit (the `quit` command). Straight to the guard, never
 		// `window.close()`: closing the focused window only hides the rest of the
 		// session behind it.
@@ -2858,9 +2824,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			for (const sidecar of sidecarPool.allSidecars()) if (!sidecar.device) sidecar.syncHostTools();
 		deps.onPrefChanged?.(key);
 	};
-	bindCorePort(
-		"prefs.ipcPort",
-		{
+	// Only the test inspector can replace a page call. Production writes publish
+	// changes to the live mirrors and need no Node port.
+	if (process.env.MOMO_TEST_NODE_INSPECT === "1") {
+		bindCorePort("prefs.inspectPort", {
 			// A test's ipcMain.handle override may itself return undefined. Null means no override.
 			inspect: async (call: CoreIpcPortCall) => {
 				const [channel, args] = call.args as [string, unknown[]];
@@ -2873,53 +2840,54 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				);
 				return value === fallback ? null : wrapOptionalValue(value);
 			},
-			changed: (call: CoreIpcPortCall) => {
-				const caller = callerFromPort(call);
-				const { key, value, machine, log, refreshProjects } = call.args![0] as {
-					key: string;
-					value?: unknown;
-					machine?: boolean;
-					log?: SidebarApplied["log"];
-					refreshProjects?: boolean;
-				};
-				prefsStore.invalidate(key);
-				if (key === SIDEBAR_PREFS_KEY) {
-					if (log) writeRuntimeLog(log);
-					if (refreshProjects) deps.sidebarProjects?.layoutChanged();
-				} else if (!machine) syncPreference(key, value);
-				prefChanged(caller.win, key);
-			},
-			browserChanged: syncDefaultBrowserEverywhere,
-			relayOmp: async () => {
-				const omp = await systemOmp();
-				if (!omp.ok) throw new Error(omp.error);
-				return { bin: omp.runtime.bin, env: core().envSinceStart() };
-			},
-			revealRelay: ({ dir }: { dir: string }) => shell.showItemInFolder(dir),
-		},
-		{
-			prefsFile: prefsStore.path,
-			locale: app.getLocale(),
-			browserProbe: browserProbe(true),
-			agentDesktop: { ...deps.agentDesktop, minimum: AGENT_DESKTOP_MIN_VERSION, cwd: process.cwd() },
-		},
-	);
+		});
+	}
+	core().on("prefs.changed", (data, _bin, generation) => {
+		if (generation !== core().generation) return;
+		const { window, effect } = data as {
+			window: number | null;
+			effect: {
+				key: string;
+				value?: unknown;
+				machine?: boolean;
+				log?: SidebarApplied["log"];
+				refreshProjects?: boolean;
+			};
+		};
+		const { key, value, machine, log, refreshProjects } = effect;
+		prefsStore.invalidate(key);
+		if (key === SIDEBAR_PREFS_KEY) {
+			if (log) writeRuntimeLog(log);
+			if (refreshProjects) deps.sidebarProjects?.layoutChanged();
+		} else if (!machine) syncPreference(key, value);
+		prefChanged(callerFromPort({ caller: { window } }).win, key);
+	});
+	core().on("prefs.browserChanged", syncDefaultBrowserEverywhere);
+	const bindPreferences = () => {
+		void core()
+			.call("prefs.bind", {
+				prefsFile: prefsStore.path,
+				locale: app.getLocale(),
+				browserProbe: browserProbe(true),
+				agentDesktop: { ...deps.agentDesktop, minimum: AGENT_DESKTOP_MIN_VERSION, cwd: process.cwd() },
+			})
+			.catch(() => {});
+	};
+	bindPreferences();
+	core().on("ready", bindPreferences);
 
-	// models.yml custom providers, account rotation, local engines, and credit spend route directly from
-	// tauri-shell to momo-core (`crates/core/src/models/ipc.rs`).
-	bindCorePort("models.ipcPort", {
-		probeEnv: () => core().envSinceStart(),
-		claudeOffers,
-		rotationSupport: () => deps.machine.rotationSupport(),
-		rotationApplied: ({ mode, lanes }: { mode: AccountRotationMode; lanes: string[] }) => {
-			prefsStore.invalidate(ACCOUNT_ROTATION_PREF);
-			deps.machine.rotationApplied(mode, lanes);
-			return deps.machine.rotationSupport();
-		},
-		creditSpendApplied: ({ enabled }: { enabled: boolean }) => {
-			prefsStore.invalidate(CREDIT_SPEND_PREF);
-			deps.machine.creditSpendApplied(enabled);
-		},
+	// The core owns the commands, including paired-host writes. Mirror the committed
+	// values for live tabs still held here, in order with the core's prefs events.
+	core().on("models.rotationChanged", (data, _bin, generation) => {
+		if (generation !== core().generation) return;
+		const { mode, lanes } = data as { mode: AccountRotationMode; lanes: string[] };
+		prefsStore.invalidate(ACCOUNT_ROTATION_PREF);
+		deps.machine.rotationApplied(mode, lanes);
+	});
+	core().on("models.creditSpendChanged", (data, _bin, generation) => {
+		if (generation !== core().generation) return;
+		prefsStore.invalidate(CREDIT_SPEND_PREF);
+		deps.machine.creditSpendApplied((data as { enabled: boolean }).enabled);
 	});
 
 	// `transcription-target:command` (Settings › Dictation's service and its key) is the core's

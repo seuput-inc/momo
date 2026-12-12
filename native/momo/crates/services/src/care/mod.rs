@@ -39,8 +39,7 @@ use crate::upkeep::store::Store;
 #[serde(rename_all = "camelCase")]
 pub struct Common {
     pub service: String,
-    /// The kinds main answers (`client`, `facts`, `journal`, `model`, `rules`, `judge`, `unit`; production asks only
-    /// `omp`).
+    /// The kinds a stand-alone request or test answers.
     #[serde(default)]
     pub asks: Vec<String>,
     #[serde(default)]
@@ -262,6 +261,7 @@ fn json_reply<T: serde::Serialize>(value: &T) -> Result<Reply, Fault> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TickParams {
+    desktop_model: Option<crate::aimemory::service::native::ModelSettings>,
     state_file: String,
     version: String,
     /// A test's own units; else the three of `units.rs`.
@@ -297,7 +297,13 @@ pub async fn scheduled_tick(
     let invalid = |error: serde_json::Error| Fault::invalid_params(error);
     let mut common = Common::deserialize(settings).map_err(invalid)?;
     common.server = server;
-    let params = TickParams::deserialize(settings).map_err(invalid)?;
+    let mut params = TickParams::deserialize(settings).map_err(invalid)?;
+    if let Some(model) = &params.desktop_model {
+        if let Some(judge) = &mut params.judge {
+            judge.enabled = model.judge_enabled()?;
+        }
+        params.git = crate::git::project::default_git_runner().await;
+    }
     run_tick(common, params, events, scope).await.map(drop)
 }
 
@@ -309,7 +315,9 @@ async fn run_tick(
 ) -> Result<Option<String>, Fault> {
     let service = engine::service(&common.service);
     let name = common.service.clone();
-    let ctx = Arc::new(Ctx::new(common, events));
+    let mut context = Ctx::new(common, events);
+    context.asker = context.asker.with_model(params.desktop_model);
+    let ctx = Arc::new(context);
     let (asked, units) = match params.units {
         Some(units) => (true, units),
         None => (false, units::production()),

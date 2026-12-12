@@ -16,8 +16,8 @@ use serde::Deserialize;
 use super::{EndParams, Pinned, Report, Row, SESSION_TAG_ENV, check_env, check_tag, end, scan};
 use crate::server::{Fault, Scope};
 
-const GRACE_MS: u64 = 5_000;
-const TIMEOUT_MS: u64 = 20_000;
+pub(super) const GRACE_MS: u64 = 5_000;
+pub(super) const TIMEOUT_MS: u64 = 20_000;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,14 +54,11 @@ struct AllParams {
     owned: Vec<String>,
 }
 
-/// Only main supplies the ownership ledger. The request supplies the selected tag and confirmation.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// The caller's selected tag has already been checked against the profile's ownership ledger.
 pub(super) struct Owners {
-    live: Vec<String>,
-    #[serde(default)]
-    owned: Vec<String>,
-    omp_pid: Option<u32>,
+    pub live: Vec<String>,
+    pub owned: Vec<String>,
+    pub omp_pid: Option<u32>,
 }
 
 pub(super) async fn end_confirmed(

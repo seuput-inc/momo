@@ -1,5 +1,5 @@
-//! Window IPC and paired-host services share one caller-keyed runtime. Main supplies the
-//! profile's selected omp and the research contract shared with the renderer.
+//! Window IPC and paired-host services share one caller-keyed runtime. The same machine
+//! setup resolution, profile gate and spawn overlay apply to both research and benchmarks.
 use std::collections::BTreeMap;
 use std::future::ready;
 
@@ -7,38 +7,17 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{benchmark, model_setup};
-use crate::ipc::port::IpcPort;
 use crate::server::{Answer, Call, Fault, Registry, Reply, at_once};
 
-static FACTS: IpcPort = IpcPort::new("stats_unavailable", "Runner launch facts are unavailable");
-
-pub(super) async fn facts(method: &'static str, args: Vec<Value>) -> Result<Value, Fault> {
-    Ok(FACTS
-        .connected()?
-        .ask(method, &json!({"args":args}))
-        .await?)
-}
-
-#[derive(Deserialize)]
-pub(super) struct LaunchFacts {
+pub(super) struct Launch {
     pub(super) bin: String,
     pub(super) env: BTreeMap<String, String>,
 }
 
-pub(super) async fn launch(kind: &'static str) -> Result<Result<LaunchFacts, String>, Fault> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Resolution {
-        Ready(LaunchFacts),
-        Missing { error: String },
-    }
-    let reply = facts("launch", vec![json!(kind)]).await?;
-    Ok(
-        match serde_json::from_value(reply).map_err(Fault::internal)? {
-            Resolution::Ready(launch) => Ok(launch),
-            Resolution::Missing { error } => Err(error),
-        },
-    )
+pub(super) async fn launch() -> Result<Launch, Fault> {
+    let bin = crate::tools::ipc::system_omp().await?.bin;
+    let env = crate::tools::ipc::omp_own_env().await;
+    Ok(Launch { bin, env })
 }
 
 #[derive(Deserialize)]
@@ -72,7 +51,6 @@ fn run_benchmark(call: Call) -> Answer {
         p.caller,
         p.options,
         ready(Ok(p.cwd)),
-        launch("benchmark"),
         call.scope,
     ))
 }
@@ -91,7 +69,6 @@ fn run_model_setup(call: Call) -> Answer {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("stats.runnerFacts", |call| FACTS.open_call(call));
     registry.add("stats.runBenchmark", run_benchmark);
     registry.add("stats.runModelSetup", run_model_setup);
     registry.add("stats.abortBenchmark", |call| {
