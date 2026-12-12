@@ -75,6 +75,14 @@ describe("AccountModelSelect", () => {
 						accounts={[
 							{ ...agy, identity: { email: "first@example.test" } },
 							{ ...agy, id: "second", identity: { email: "second@example.test" } },
+							{
+								...agy,
+								id: "api",
+								kind: "direct_api",
+								backend: { kind: "direct_api", provider: "google" },
+								storage: { kind: "encrypted_secret" },
+								cachedModels: [agy.cachedModels[0]],
+							},
 							{ ...agy, id: "single", backend: { kind: "provider_cli", provider: "codex" } },
 						]}
 						ariaLabel="Worker"
@@ -90,12 +98,16 @@ describe("AccountModelSelect", () => {
 		expect(trigger.textContent).toContain("Gemini 4 Neon");
 		await act(async () => trigger.click());
 		expect([...document.querySelectorAll("[data-model-provider-tab]")].map(tab => tab.textContent)).toEqual([
-			"Antigravity",
-			"Codex",
+			"Google",
+			"OpenAI",
 		]);
-		expect([...document.querySelectorAll("[data-model-option]")].map(option => option.textContent)).toEqual([
-			"Gemini 4 Neon",
-			"Gemini 4 Carbon",
+		const rows = [...document.querySelectorAll("[data-model-option]")];
+		expect(
+			rows.map(row => [row.getAttribute("data-model-id"), row.querySelector("[data-model-route]")?.textContent]),
+		).toEqual([
+			["gemini-4-neon", "Antigravity"],
+			["gemini-4-carbon", "Antigravity"],
+			["gemini-4-neon", "Gemini · API"],
 		]);
 		expect(onChange).not.toHaveBeenCalled();
 		expect(document.querySelector("[data-model-picker-account]")).toBeNull();

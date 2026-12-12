@@ -60,6 +60,7 @@ import {
 	compactModelText,
 	groupModelsByProvider,
 	modelTextAmong,
+	stockModelCompany,
 } from "../settings/providers/provider-marks";
 import { applyDefaultModel } from "./default-model";
 
@@ -392,9 +393,10 @@ function ModelStep() {
 	const ordered = useMemo(() => {
 		// Grouped by provider as every model list (each row names its provider), the provider just connected first.
 		const groups = groupModelsByProvider(candidates, catalog.providers);
+		const company = connectedProvider && stockModelCompany(connectedProvider);
 		return [
-			...groups.filter(group => group.provider === connectedProvider),
-			...groups.filter(group => group.provider !== connectedProvider),
+			...groups.filter(group => group.provider === company),
+			...groups.filter(group => group.provider !== company),
 		].flatMap(group => group.models);
 	}, [candidates, catalog.providers, connectedProvider]);
 	const providerName = (id: string) => catalog.providers.find(provider => provider.id === id)?.name ?? id;

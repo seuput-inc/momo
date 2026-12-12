@@ -36,22 +36,13 @@ import { AccountTargetNotice, type AccountTargetProps, useAccountTarget } from "
 import { OwnedSchemaSettings } from "../OwnedSchemaSettings";
 import { ProviderMark } from "../providers/ProviderMark";
 import { type CredentialRow, ProvidersSection } from "../providers/ProvidersSection";
-import { compareProviderNames, providerBrand } from "../providers/provider-marks";
+import { accountProviderName, compareProviderNames } from "../providers/provider-marks";
 import { SettingsRow, SettingsSection } from "../SettingsLayout";
 import { AccountCard } from "./AccountCard";
 import { AddAccountModal } from "./AddAccountModal";
 
 registerAccountOps(accountOps);
 registerOrchestrationOps(accountOps);
-
-function providerName(id: string): string {
-	if (id === "google-vertex") return "Vertex AI";
-	if (id === "antigravity-cli") return "Antigravity";
-	if (id === "openai_compatible") return "OpenAI-Compatible";
-	if (id === "generic_pty") return "PTY";
-	const brand = providerBrand({ id, name: id });
-	return brand.mark === id || ["google", "openai", "anthropic"].includes(id) ? brand.company : id;
-}
 
 export function AccountsSection({ sub, device, deviceName }: AccountTargetProps) {
 	const {
@@ -227,7 +218,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 		</>
 	);
 	const renderAccounts = (credentials: CredentialRow[]) => {
-		const heading = (key: string) => (key === "omp" ? t("providers.other.title") : providerName(key));
+		const heading = (key: string) => (key === "omp" ? t("providers.other.title") : accountProviderName(key));
 		const grouped = groupAccountsByProvider(
 			accounts,
 			entries,
@@ -242,7 +233,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 			const existing = rows.get(key);
 			if (existing) existing.push(credential);
 			else rows.set(key, [credential]);
-			if (!grouped.has(key)) grouped.set(key, []);
+			if (!grouped.has(key)) grouped.set(key, new Map());
 		}
 		return (
 			<div id="settings-accounts-list">
@@ -328,18 +319,19 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 										key={key}
 									>
 										<div className="divide-y divide-(--sc-line)">
-											{members
+											{[...members]
 												.sort(
-													(a, b) =>
+													([a], [b]) =>
 														compareProviderNames(
 															accountDisplayIdentity(a, accounts, t),
 															accountDisplayIdentity(b, accounts, t),
 														) || compareProviderNames(a.id, b.id),
 												)
-												.map(account => (
+												.map(([account, routes]) => (
 													<AccountCard
 														account={account}
 														provider={key}
+														routes={routes}
 														usage={{
 															entries: scopedEntries,
 															accounts,
@@ -379,7 +371,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 		<div className="settings-group-stack flex flex-col gap-6" data-accounts-section="true" id="settings-accounts">
 			{showOmpProviders ? (
 				<ProvidersSection
-					accountList={accountsApiAvailable ? { actions, render: renderAccounts } : undefined}
+					accountList={accountsApiAvailable ? { actions, render: renderAccounts } : null}
 					advancedSettings={
 						<>
 							<OwnedSchemaSettings section="accounts" />

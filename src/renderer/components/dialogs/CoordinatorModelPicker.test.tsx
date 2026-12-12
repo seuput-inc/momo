@@ -509,7 +509,7 @@ describe("CoordinatorModelPicker", () => {
 			await act(async () => {});
 
 			const rows = [...document.body.querySelectorAll("[data-model-option]")] as HTMLElement[];
-			expect(rows.map(row => row.textContent)).toEqual([
+			expect(rows.map(row => row.querySelector(".truncate")?.textContent)).toEqual([
 				"Gemini 4 Neon",
 				"Gemini 4 Carbon",
 				"Orchestrator (Carbon)",
@@ -600,7 +600,7 @@ describe("CoordinatorModelPicker", () => {
 		await act(async () => {});
 
 		const rows = [...document.body.querySelectorAll("[data-model-option]")] as HTMLElement[];
-		const names = rows.map(row => row.textContent);
+		const names = rows.map(row => row.querySelector(".truncate")?.textContent);
 		expect(names).toEqual([
 			"Opus 5.5",
 			"Fable 5.2",
@@ -678,7 +678,7 @@ describe("CoordinatorModelPicker", () => {
 		}
 	});
 
-	it("splits OMP by sub-provider into tabs wearing the OMP mark, each listing its own rows", async () => {
+	it("groups OMP and native accounts by provider while selecting the exact route", async () => {
 		const setSelection = vi.fn(async () => ({ ok: true, error: null }));
 		const sonnet = { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "omp", contextWindow: 200_000 };
 		const ompAccount: RegisteredAccount = {
@@ -725,32 +725,27 @@ describe("CoordinatorModelPicker", () => {
 		await act(async () => {});
 
 		const tabs = [...document.body.querySelectorAll("[data-model-provider-tabs] [role=tab]")] as HTMLElement[];
-		expect(tabs.map(tab => tab.getAttribute("data-tab-id"))).toEqual([
-			"provider_cli:claude_code",
-			"omp:anthropic",
-			"omp:bedrock",
-			"omp:google",
-			"omp:openai",
-		]);
+		expect(tabs.map(tab => tab.getAttribute("data-tab-id"))).toEqual(["anthropic", "bedrock", "google", "openai"]);
 		expect(tabs.map(tab => tab.querySelector(".truncate")?.textContent)).toEqual([
-			"Claude",
-			"OMP · Anthropic",
-			"OMP · Bedrock",
-			"OMP · Google",
-			"OMP · OpenAI",
+			"Anthropic",
+			"Bedrock",
+			"Google",
+			"OpenAI",
 		]);
-		// Every OMP tab wears the OMP mark over its provider's; the Claude Code tab does not.
-		expect(tabs.map(tab => Boolean(tab.querySelector("[data-omp-badge]")))).toEqual([false, true, true, true, true]);
 		const selected = () =>
 			document.body.querySelector("[data-model-provider-tabs] [aria-selected=true]")?.getAttribute("data-tab-id");
-		expect(selected()).toBe("omp:bedrock");
+		expect(selected()).toBe("bedrock");
 		let options = [...document.body.querySelectorAll("[data-model-option]")] as HTMLElement[];
 		expect(options.map(option => option.getAttribute("data-model-sub-provider"))).toEqual(["bedrock"]);
 		expect(options[0]?.getAttribute("aria-selected")).toBe("true");
 
-		await act(async () => document.body.querySelector<HTMLElement>('[data-tab-id="omp:anthropic"]')?.click());
+		await act(async () => document.body.querySelector<HTMLElement>('[data-tab-id="anthropic"]')?.click());
 		options = [...document.body.querySelectorAll("[data-model-option]")] as HTMLElement[];
-		expect(options.map(option => option.getAttribute("data-model-sub-provider"))).toEqual(["anthropic"]);
+		expect(options.map(option => option.getAttribute("data-model-sub-provider"))).toEqual(["anthropic", null]);
+		expect(options.map(option => option.querySelector("[data-model-route]")?.textContent)).toEqual([
+			"Claude · OMP",
+			"Claude",
+		]);
 		expect(options[0]?.getAttribute("aria-selected")).toBe("false");
 		await act(async () => options[0]?.click());
 		expect(setSelection).toHaveBeenCalledWith({
@@ -805,7 +800,7 @@ describe("CoordinatorModelPicker", () => {
 		await act(async () => {});
 
 		const options = [...document.body.querySelectorAll("[data-model-option]")] as HTMLElement[];
-		const texts = options.map(option => option.textContent?.replace(/\d+K$/, ""));
+		const texts = options.map(option => option.querySelector(".truncate")?.parentElement?.textContent);
 		// Item 197 keeps both concrete ids: a pinned snapshot is still a choice, told apart by its date.
 		expect(texts).toEqual([
 			"Claude Opus 4.5",
@@ -1305,7 +1300,7 @@ describe("CoordinatorModelPicker", () => {
 					accountId: codex.id,
 					modelId: codex.cachedModels[0].id,
 				});
-				expect(tabNames()).toEqual(["Antigravity", "Claude", "Codex"]);
+				expect(tabNames()).toEqual(["Anthropic", "Google", "OpenAI"]);
 				expect(document.querySelector('[data-model-id="gemini-4-neon"]')?.getAttribute("aria-selected")).toBe(
 					"true",
 				);
@@ -1320,41 +1315,39 @@ describe("CoordinatorModelPicker", () => {
 		});
 		it("opens on the model in use's provider, lists only its models and switches by click and ←/→", async () => {
 			await open([agy, ACCOUNTS[0], ACCOUNTS[1], codex], { accountId: "acct_work", modelId: "claude-opus-4-6" });
-			expect(tabNames()).toEqual(["Antigravity", "Claude", "Codex"]);
-			expect(selectedTab()).toBe("provider_cli:claude_code");
+			expect(tabNames()).toEqual(["Anthropic", "Google", "OpenAI"]);
+			expect(selectedTab()).toBe("anthropic");
 			// Two Claude accounts share the tab: one list, no account headers, the one in use's models first.
 			expect(rowNames()).toEqual(["Claude Opus 4.6", "Claude Sonnet 4.6"]);
 			expect(groupHeaders()).toEqual([]);
 
-			await act(async () =>
-				document.body.querySelector<HTMLElement>('[data-tab-id="provider_cli:antigravity"]')?.click(),
-			);
-			expect(selectedTab()).toBe("provider_cli:antigravity");
+			await act(async () => document.body.querySelector<HTMLElement>('[data-tab-id="google"]')?.click());
+			expect(selectedTab()).toBe("google");
 			expect(rowNames()).toEqual(["Gemini 4 Neon", "Gemini 4 Carbon"]);
 			// One account in the tab: no header over its rows.
 			expect(groupHeaders()).toEqual([]);
 
-			await key("ArrowLeft");
-			expect(selectedTab()).toBe("provider_cli:codex");
-			expect(rowNames()).toEqual(["GPT-6.2 Sol"]);
 			await key("ArrowRight");
-			expect(selectedTab()).toBe("provider_cli:antigravity");
+			expect(selectedTab()).toBe("openai");
+			expect(rowNames()).toEqual(["GPT-6.2 Sol"]);
+			await key("ArrowLeft");
+			expect(selectedTab()).toBe("google");
 		});
 
 		it("searches every provider whatever tab is chosen, and a tab click clears the search", async () => {
 			await open([agy, ACCOUNTS[0], codex], { accountId: "acct_agy", modelId: "gemini-4-neon" });
-			expect(selectedTab()).toBe("provider_cli:antigravity");
+			expect(selectedTab()).toBe("google");
 			await typeQuery("sol");
 			expect(rowNames()).toEqual(["GPT-6.2 Sol"]);
 			expect(selectedTab()).toBeUndefined();
 			await typeQuery("4");
-			expect(rowNames()).toEqual(["Gemini 4 Neon", "Gemini 4 Carbon", "Claude Sonnet 4.6"]);
-			await act(async () => document.body.querySelector<HTMLElement>('[data-tab-id="provider_cli:codex"]')?.click());
+			expect(rowNames()).toEqual(["Claude Sonnet 4.6", "Gemini 4 Neon", "Gemini 4 Carbon"]);
+			await act(async () => document.body.querySelector<HTMLElement>('[data-tab-id="openai"]')?.click());
 			expect((document.body.querySelector("input") as HTMLInputElement).value).toBe("");
 			expect(rowNames()).toEqual(["GPT-6.2 Sol"]);
 		});
 
-		it("shows no tab strip, badge, key hint or id line for one provider", async () => {
+		it("shows no tab strip, key hint or id line for one provider", async () => {
 			await open([ACCOUNTS[0]], { accountId: "acct_personal", modelId: "claude-sonnet-4-6" });
 			expect(document.body.querySelector("[data-model-provider-tabs]")).toBeNull();
 			expect(groupHeaders()).toEqual([]);
@@ -1451,6 +1444,55 @@ describe("CoordinatorModelPicker", () => {
 			const usage = (entries: object[], device?: string) =>
 				useUsageOverviewStore.setState({ device, overview: { entries } as never });
 
+			it("keeps Antigravity, OMP and API routes for the same ID under Google, including Claude via Antigravity", async () => {
+				const neon = agy.cachedModels[0];
+				const api = { ...ACCOUNTS[2], enabled: true, cachedModels: [neon] };
+				const omp: RegisteredAccount = {
+					...personal,
+					id: "omp",
+					kind: "omp",
+					backend: { kind: "omp" },
+					storage: { kind: "omp_profile", isolated: true },
+					cachedModels: [
+						{ ...neon, subProvider: "google-ai-ultra" },
+						{ ...neon, subProvider: "google" },
+					],
+				};
+				await openWith([codex, api, omp, personal, { ...agy, cachedModels: [neon, SONNET] }], {
+					accountId: agy.id,
+					modelId: neon.id,
+				});
+				expect(tabNames()).toEqual(["Anthropic", "Google", "OpenAI"]);
+				expect(selectedTab()).toBe("google");
+				expect(rowNames()).toEqual([neon.name, SONNET.name, neon.name, neon.name, neon.name]);
+				const labels = () => [...document.querySelectorAll("[data-model-route]")].map(el => el.textContent);
+				expect(labels()).toEqual([
+					"Antigravity",
+					"Antigravity",
+					"Gemini · API",
+					"Gemini Ultra · OMP",
+					"Gemini · OMP",
+				]);
+				expect(
+					[...document.querySelectorAll("[data-model-option][aria-selected=true]")].map(el =>
+						el.getAttribute("data-model-account-id"),
+					),
+				).toEqual([agy.id]);
+				await typeQuery("Antigravity");
+				expect(rowNames()).toEqual([neon.name, SONNET.name]);
+				await typeQuery("Gemini API");
+				expect(labels()).toEqual(["Gemini · API"]);
+				await typeQuery("Gemini · OMP");
+				expect(labels()).toEqual(["Gemini · OMP"]);
+				await clickRow(neon.name);
+				expect(setSelection).toHaveBeenCalledWith({
+					tabId: "tab-accounts",
+					accountId: omp.id,
+					modelId: neon.id,
+					subProvider: "google",
+				});
+			});
+
 			it("lists each model once, with no account headers and no manual account selector bar", async () => {
 				await openWith([personal, work]);
 				expect(rowNames()).toEqual(["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]);
@@ -1521,7 +1563,7 @@ describe("CoordinatorModelPicker", () => {
 					document.body
 						.querySelector("[data-model-provider-tabs] [aria-selected=true]")
 						?.getAttribute("data-tab-id"),
-				).toBe("omp:anthropic");
+				).toBe("anthropic");
 				await clickRow("Sonnet 5.5");
 				expect(setSelection.mock.calls.map(([call]) => [call.accountId, call.subProvider])).toEqual([
 					["omp_b", "anthropic"],
@@ -1614,7 +1656,7 @@ describe("CoordinatorModelPicker", () => {
 				await typeQuery("2");
 				// Claude's match once, then Codex's, each under its provider.
 				expect(rowNames()).toEqual(["Fable 5.2", "GPT-6.2 Sol"]);
-				expect(groupHeaders()).toEqual(["Claude", "Codex"]);
+				expect(groupHeaders()).toEqual(["Anthropic", "OpenAI"]);
 			});
 
 			it("shows no manual account selector even with four or more accounts", async () => {
@@ -1646,9 +1688,7 @@ describe("CoordinatorModelPicker", () => {
 				await key("ArrowDown");
 				await key("ArrowDown");
 				expect(active()).toMatch(/-option-2$/);
-				await act(async () =>
-					document.body.querySelector<HTMLElement>('[data-tab-id="provider_cli:claude_code"]')?.click(),
-				);
+				await act(async () => document.body.querySelector<HTMLElement>('[data-tab-id="anthropic"]')?.click());
 				expect(active()).toMatch(/-option-2$/);
 			});
 		});

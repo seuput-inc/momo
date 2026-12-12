@@ -4,43 +4,39 @@
  */
 
 import { ipcBackendDisplayName, ipcBackendKey } from "../../../shared/account-channels";
-import { type AccountModelDescriptor, accountDisplayIdentity, type RegisteredAccount } from "../../../shared/accounts";
+import {
+	type AccountModelDescriptor,
+	accountDisplayIdentity,
+	accountListProvider,
+	type RegisteredAccount,
+} from "../../../shared/accounts";
 import type { AccountModelRef } from "../../../shared/orchestration";
 import type { UsageEntry, UsageWindowInfo } from "../../../shared/usage-overview";
 
-import { compareProviderNames } from "../settings/providers/provider-marks";
+import {
+	accountProviderName,
+	accountRouteLabel,
+	compareProviderNames,
+	stockRouteLabel,
+} from "../settings/providers/provider-marks";
 
-const PROVIDER_TAB_NAMES: Record<string, string> = {
-	claude_code: "Claude",
-	codex: "Codex",
-	antigravity: "Antigravity",
-	anthropic: "Claude API",
-	open_ai: "OpenAI API",
-	google: "Gemini API",
-	open_router: "OpenRouter",
-};
-const OMP_PROVIDER_NAMES: Record<string, string> = {
-	anthropic: "Anthropic",
-	openai: "OpenAI",
-	"openai-codex": "ChatGPT",
-	google: "Google",
-	"google-ai-ultra": "Gemini",
-	"google-gemini-cli": "Gemini",
-	"google-vertex": "Vertex",
-	openrouter: "OpenRouter",
-	bedrock: "Bedrock",
-	"amazon-bedrock": "Bedrock",
-	xai: "xAI",
-	"xai-oauth": "Grok",
-};
-
-export const ompSubProvider = (model: AccountModelDescriptor) => model.subProvider ?? model.provider;
+const ompSubProvider = (model: AccountModelDescriptor) => model.subProvider ?? model.provider;
 const endpointOf = (account: RegisteredAccount) => account.customBaseUrl?.trim().replace(/\/+$/, "") || undefined;
 
-export function modelTabOf(account: RegisteredAccount, model: AccountModelDescriptor): string {
-	const base = account.backend.kind === "omp" ? `omp:${ompSubProvider(model)}` : ipcBackendKey(account.backend);
+// A tab groups by company, even if the account serves another company's models.
+// A custom endpoint remains an explicit destination with its own tab.
+export function modelTabOf(account: RegisteredAccount, provider?: string | null): string {
 	const endpoint = endpointOf(account);
-	return endpoint ? `${base}@${endpoint}` : base;
+	if (!endpoint) return accountListProvider(account.backend, provider);
+	const base = account.backend.kind === "omp" ? `omp:${provider}` : ipcBackendKey(account.backend);
+	return `${base}@${endpoint}`;
+}
+
+function routeLabel(account: RegisteredAccount, model: AccountModelDescriptor) {
+	const product =
+		account.backend.kind === "omp" ? stockRouteLabel(ompSubProvider(model)) : accountRouteLabel(account.backend);
+	if (account.kind === "provider_cli" || product === "OMP") return product;
+	return `${product} · ${account.kind === "omp" ? "OMP" : "API"}`;
 }
 
 function placeOf(endpoint: string, path: boolean): string {
@@ -56,7 +52,6 @@ export interface PickerTab {
 	id: string;
 	label: string;
 	account: RegisteredAccount;
-	subProvider?: string;
 	accounts: RegisteredAccount[];
 }
 
@@ -67,22 +62,14 @@ export function providerTabsOf(
 	const byId = new Map<string, PickerTab>();
 	for (const account of accounts) {
 		for (const model of account.cachedModels) {
-			const id = modelTabOf(account, model);
+			const id = modelTabOf(account, ompSubProvider(model));
 			const existing = byId.get(id);
 			if (existing) {
 				if (!existing.accounts.includes(account)) existing.accounts.push(account);
 				continue;
 			}
-			const { backend } = account;
-			const sub = backend.kind === "omp" ? ompSubProvider(model) : undefined;
-			const label =
-				backend.kind === "omp"
-					? (() => {
-							const key = ompSubProvider(model);
-							return `OMP · ${OMP_PROVIDER_NAMES[key] ?? key.charAt(0).toUpperCase() + key.slice(1)}`;
-						})()
-					: (PROVIDER_TAB_NAMES[backend.provider] ?? ipcBackendDisplayName(backend));
-			byId.set(id, { id, label, account, subProvider: sub, accounts: [account] });
+			const label = endpointOf(account) ? ipcBackendDisplayName(account.backend) : accountProviderName(id);
+			byId.set(id, { id, label, account, accounts: [account] });
 		}
 	}
 	const tabs = [...byId.values()];
@@ -117,11 +104,20 @@ export function startingSelection(
 }
 
 export const isReady = (account: RegisteredAccount) => account.status.state === "ready";
-export const rowKeyOf = (tab: string, model: AccountModelDescriptor) => `${tab}|${model.id}`;
+// Equal model IDs can use different credentials and effort ladders under the same tab.
+export const rowKeyOf = (account: RegisteredAccount, model: AccountModelDescriptor) =>
+	JSON.stringify([
+		ipcBackendKey(account.backend),
+		endpointOf(account),
+		account.kind === "omp" ? ompSubProvider(model) : null,
+		model.id,
+	]);
 
 export interface PickerRow {
 	key: string;
 	tab: string;
+	label: string;
+	subProvider?: string;
 	model: AccountModelDescriptor;
 	accounts: RegisteredAccount[];
 }
@@ -137,22 +133,29 @@ export function pickerRows(
 	for (const tab of tabs) {
 		for (const account of accounts) {
 			if (!tab.accounts.includes(account)) continue;
-			const haystack = `${tab.label} ${accountDisplayIdentity(account, accounts, t)}`.toLowerCase();
+			const haystack = `${tab.label} ${accountDisplayIdentity(account, accounts, t)} ${ipcBackendDisplayName(account.backend)}`;
 			for (const model of account.cachedModels) {
-				if (modelTabOf(account, model) !== tab.id) continue;
-				if (
-					q &&
-					![haystack, model.id, model.name, model.provider, model.subProvider].some(v =>
-						v?.toLowerCase().includes(q),
+				if (modelTabOf(account, ompSubProvider(model)) !== tab.id) continue;
+				const label = routeLabel(account, model);
+				const subProvider = account.kind === "omp" ? ompSubProvider(model) : undefined;
+				if (q) {
+					// Preserve searches for the previous tab names, including “Gemini API” and “OMP · ChatGPT”.
+					const aliases = subProvider
+						? [`OMP · ${tab.label}`, `OMP · ${subProvider === "openai-codex" ? "ChatGPT" : label}`]
+						: [label.replace(" · ", " ")];
+					if (
+						![haystack, label, model.id, model.name, model.provider, model.subProvider, ...aliases].some(value =>
+							value?.toLowerCase().includes(q),
+						)
 					)
-				)
-					continue;
-				const key = rowKeyOf(tab.id, model);
+						continue;
+				}
+				const key = rowKeyOf(account, model);
 				const row = byKey.get(key);
 				if (row) {
 					if (!row.accounts.includes(account)) row.accounts.push(account);
 				} else {
-					byKey.set(key, { key, tab: tab.id, model, accounts: [account] });
+					byKey.set(key, { key, tab: tab.id, label, subProvider, model, accounts: [account] });
 				}
 			}
 		}

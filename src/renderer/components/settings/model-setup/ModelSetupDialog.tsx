@@ -32,7 +32,7 @@ import {
 } from "../../common";
 import { ModelLabel } from "../ModelLabel";
 import { ModelValueSelect, modelValueGroups } from "../ModelValueSelect";
-import { compactModelLabels, groupModelsByProvider } from "../providers/provider-marks";
+import { compactModelLabels, groupModelsByProvider, stockModelService } from "../providers/provider-marks";
 import { modelRoleName } from "../schema-i18n";
 import type { Translate } from "../shared";
 import {
@@ -223,7 +223,6 @@ export function ModelSetupDialog() {
 		[optionRefs, providers, labels],
 	);
 
-	const providerName = (id: string) => providers.find(provider => provider.id === id)?.name ?? id;
 	// `hint` is stock's name for a model outside the offered list (an image model, a role's fallback).
 	const viewOf = (selector: string | undefined, hint?: string) =>
 		selector
@@ -354,7 +353,9 @@ export function ModelSetupDialog() {
 			...group,
 			models: group.models.filter(option =>
 				query.trim()
-					? `${option.label} ${option.selector}`.toLowerCase().includes(query.trim().toLowerCase())
+					? `${option.label} ${option.selector} ${stockModelService(option.provider) ?? ""}`
+							.toLowerCase()
+							.includes(query.trim().toLowerCase())
 					: true,
 			),
 		}))
@@ -482,9 +483,9 @@ export function ModelSetupDialog() {
 												<span
 													className="shrink-0 truncate pt-1 text-sc-xs font-medium tracking-wide text-(--sc-text-muted) uppercase @md:w-24"
 													id={`model-setup-provider-${group.provider}`}
-													title={providerName(group.provider)}
+													title={group.name}
 												>
-													{providerName(group.provider)}
+													{group.name}
 												</span>
 												<div className="flex min-w-0 flex-1 flex-wrap gap-x-1">
 													{group.models.map(option => (
@@ -726,6 +727,7 @@ function ModelCheckbox(p: {
 	onChange: (checked: boolean) => void;
 }) {
 	const t = useT();
+	const service = stockModelService(p.option.provider);
 	return (
 		<label
 			className={cx(
@@ -742,6 +744,7 @@ function ModelCheckbox(p: {
 				onChange={e => p.onChange(e.target.checked)}
 			/>
 			<ModelLabel label={p.view.label} provider={p.view.provider} />
+			{service && <Badge size="xs">{service}</Badge>}
 			{p.isDefault && <Badge variant="success">{t("modelSetup.pick.default")}</Badge>}
 			{p.option.billing === "metered" && (
 				<Badge className="shrink-0" variant="muted">

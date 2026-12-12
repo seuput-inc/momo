@@ -40,7 +40,15 @@ import {
 import { KeyQueryFailure } from "../common/KeyQueryFailure";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import { MIN_SERVING_CONTEXT, modelDisplayName } from "../settings/providers/provider-catalog";
-import { compactModelLabels, compareProviderNames, groupModelsByProvider } from "../settings/providers/provider-marks";
+import {
+	compactModelLabels,
+	compareProviderNames,
+	groupModelsByProvider,
+	stockModelCompany,
+	stockModelHeading,
+	stockModelService,
+	stockRouteLabel,
+} from "../settings/providers/provider-marks";
 import {
 	DEFAULT_SKELETON_WIDTHS,
 	ModelEffortRows,
@@ -237,26 +245,20 @@ function LegacyOmpModelPicker() {
 	);
 	const providerTabs = useMemo(
 		() =>
-			[...new Set(Array.from(connected, modelProviderGroup))]
+			[...new Set(Array.from(connected, stockModelCompany))]
 				.map(id => {
-					const api = id === "anthropic-api-key";
-					const auth = catalogProviders.find(p => p.id === id)?.authKind;
-					const label = api
-						? t("modelPicker.claudeApi")
-						: id === "anthropic" && auth === "oauth"
-							? t("modelPicker.claudeSubscription")
-							: (nameByProvider.get(id) ?? id);
+					const label = stockModelHeading(id, nameByProvider.get(id));
+					const keyOnly = catalogProviders
+						.filter(p => connected.has(p.id) && stockModelCompany(p.id) === id)
+						.every(p => p.authKind === "apikey" || modelProviderGroup(p.id) === "anthropic-api-key");
 					return {
 						id,
 						label,
 						tooltip: label,
 						leading: (
 							<span aria-hidden className="relative">
-								<ProviderMark
-									className="size-(--sc-icon-md)"
-									provider={{ id: api ? "anthropic" : id, name: label }}
-								/>
-								{(api || auth === "apikey") && (
+								<ProviderMark className="size-(--sc-icon-md)" provider={{ id, name: label }} />
+								{keyOnly && (
 									<KeyRound className="absolute -right-1.5 -bottom-1 size-(--sc-icon-sm) rounded-(--sc-radius-sm) bg-(--sc-surface-popover)" />
 								)}
 							</span>
@@ -264,13 +266,13 @@ function LegacyOmpModelPicker() {
 					};
 				})
 				.sort((a, b) => compareProviderNames(a.label, b.label) || compareProviderNames(a.id, b.id)),
-		[catalogProviders, connected, nameByProvider, t],
+		[catalogProviders, connected, nameByProvider],
 	);
 	const activeGroup =
-		providerTabs.find(tab => tab.id === (pickedGroup ?? (current && modelProviderGroup(current.provider))))?.id ??
+		providerTabs.find(tab => tab.id === (pickedGroup ?? (current && stockModelCompany(current.provider))))?.id ??
 		providerTabs[0]?.id;
 	const visibleFailures =
-		activeGroup === "anthropic-api-key" ? [...failedKeys.values()].filter(s => connected.has(s.provider)) : [];
+		activeGroup === "anthropic" ? [...failedKeys.values()].filter(s => connected.has(s.provider)) : [];
 	const labels = useMemo(() => compactModelLabels(availableModels), [availableModels]);
 
 	const groups = useMemo((): PickerGroup[] => {
@@ -278,17 +280,22 @@ function LegacyOmpModelPicker() {
 		const filtered = availableModels.filter(
 			m =>
 				connected.has(m.provider) &&
-				modelProviderGroup(m.provider) === activeGroup &&
+				stockModelCompany(m.provider) === activeGroup &&
 				(!q ||
-					[m.id, m.provider, nameByProvider.get(m.provider), m.name, m.description].some(v =>
-						v?.toLowerCase().includes(q),
-					)),
+					[
+						m.id,
+						m.provider,
+						stockRouteLabel(m.provider),
+						nameByProvider.get(m.provider),
+						m.name,
+						m.description,
+					].some(v => v?.toLowerCase().includes(q))),
 		);
 		const relOf = (id: string) => {
 			const rel = releaseDates.get(id);
 			return typeof rel === "number" && Number.isFinite(rel) ? rel : -Infinity;
 		};
-		const byProvider = groupModelsByProvider(filtered, catalogProviders).map(
+		const byProvider = groupModelsByProvider(filtered, catalogProviders, "route").map(
 			({ provider, models }): PickerGroup => ({
 				id: provider,
 				provider,
@@ -297,12 +304,16 @@ function LegacyOmpModelPicker() {
 			}),
 		);
 		let auto: PickerGroup | undefined;
-		if (activeGroup === "anthropic-api-key" && byProvider.length > 1) {
+		if (activeGroup === "anthropic" && byProvider.length > 1) {
 			const first = new Map<string, ModelInfo>();
 			const shared = new Map<string, ModelInfo>();
 			for (const g of byProvider) {
 				for (const m of g.models) {
-					if (m.pickerAvailability !== "account-verified") continue;
+					if (
+						modelProviderGroup(m.provider) !== "anthropic-api-key" ||
+						m.pickerAvailability !== "account-verified"
+					)
+						continue;
 					const prev = first.get(m.id);
 					if (!prev) first.set(m.id, m);
 					else if (prev.provider !== m.provider) shared.set(m.id, prev);
@@ -615,7 +626,9 @@ function LegacyOmpModelPicker() {
 											)
 										}
 										className={
-											groups.length === 1 && provider !== "openrouter" && activeGroup !== "anthropic-api-key"
+											groups.length === 1 &&
+											provider !== "openrouter" &&
+											modelProviderGroup(provider ?? "") !== "anthropic-api-key"
 												? "[&>[data-option-group-header]]:hidden"
 												: undefined
 										}
@@ -638,6 +651,7 @@ function LegacyOmpModelPicker() {
 													name: modelDisplayName(model),
 												};
 												const apiKey = modelProviderGroup(model.provider) === "anthropic-api-key";
+												const service = !apiKey && stockModelService(model.provider);
 												const baseSuffix = auto
 													? undefined
 													: apiKey
@@ -649,6 +663,11 @@ function LegacyOmpModelPicker() {
 													<ModelOptionRow
 														badges={
 															<>
+																{service && (
+																	<Badge data-model-route size="xs">
+																		{service}
+																	</Badge>
+																)}
 																{model.isRecommended && (
 																	<Badge variant="accent">{t("modelPicker.badge.recommended")}</Badge>
 																)}

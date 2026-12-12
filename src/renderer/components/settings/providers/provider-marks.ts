@@ -11,6 +11,9 @@
  * instead of silently drawing a letter.
  */
 
+import { isClaudeKeyProvider } from "../../../../../resources/gui-bridge/claude-key-id";
+import { accountListProvider, accountProviderKey } from "../../../../shared/account-provider";
+import type { BackendId } from "../../../../shared/agent-backends";
 import alibabacloud from "../../../assets/provider-marks/alibabacloud.svg?raw";
 import anthropic from "../../../assets/provider-marks/anthropic.svg?raw";
 import antigravity from "../../../assets/provider-marks/antigravity.svg?raw";
@@ -259,6 +262,41 @@ export function providerBrand(provider: { id: string; name: string }): ProviderB
 	return known ? { company: known.company, mark: known.mark } : { company: provider.name, mark: null };
 }
 
+/** A heading for the registry and the model picker. Custom endpoints keep their own name. */
+export function accountProviderName(id: string): string {
+	if (id === "google-vertex") return "Vertex AI";
+	if (id === "openai_compatible") return "OpenAI-Compatible";
+	if (id === "generic_pty") return "PTY";
+	if (id === "bedrock" || id === "amazon-bedrock") return "Bedrock";
+	if (id === "omp") return "OMP";
+	const brand = providerBrand({ id, name: id });
+	return brand.mark === id || id === "google" ? brand.company : id;
+}
+
+/** The service on a row is determined by its connection, independent of the model's author. */
+export function accountRouteLabel(backend: BackendId, provider?: string | null): string {
+	const id = backend.kind === "omp" ? provider : backend.provider;
+	switch (id) {
+		case "google-ai-ultra":
+			return "Gemini Ultra";
+		case "google-gemini-cli":
+			return "Gemini CLI";
+		case "codex":
+		case "openai-codex":
+			return "Codex";
+		case "openai-codex-device":
+			return "Codex Device";
+		case "xai-oauth":
+			return "Grok";
+	}
+	const key = accountProviderKey(backend, provider);
+	if (key === "antigravity-cli") return "Antigravity";
+	if (key === "google") return "Gemini";
+	if (key === "anthropic") return "Claude";
+	if (isClaudeKeyProvider(key)) return "Claude API";
+	return accountProviderName(key);
+}
+
 /**
  * The model family a symbol stands for, where it is not the company's own name: the mark says it already, so a chip
  * beside the mark can leave it out. Only names the vendors print on their own models (Anthropic's Claude, Google's
@@ -412,6 +450,26 @@ export interface ProviderModels<T> {
 	models: T[];
 }
 
+export function stockModelCompany(provider: string) {
+	return accountListProvider({ kind: "omp" }, provider);
+}
+
+export function stockModelHeading(id: string, fallback?: string) {
+	return ["anthropic", "google", "openai"].includes(id) ? accountProviderName(id) : (fallback ?? id);
+}
+
+export function stockRouteLabel(provider: string) {
+	const service = accountRouteLabel({ kind: "omp" }, provider);
+	// Numbered keys are distinct routes even when they return exactly the same model IDs.
+	return isClaudeKeyProvider(provider) ? `${service} #${provider.split("-")[3] ?? "1"}` : service;
+}
+
+/** A short service label where a company heading alone would conceal the route. */
+export function stockModelService(provider: string) {
+	const company = stockModelCompany(provider);
+	return company === "google" || company !== provider ? stockRouteLabel(provider) : undefined;
+}
+
 /**
  * The rows of every model list: one group per provider under its display name (`providers`, else its id), providers
  * in `sortProvidersByName` order, each provider's models in the order given. Stock's catalog appends a model a
@@ -421,17 +479,22 @@ export interface ProviderModels<T> {
 export function groupModelsByProvider<T extends { provider: string }>(
 	models: readonly T[],
 	providers: readonly { id: string; name: string }[],
+	groupBy: "company" | "route" = "company",
 ): ProviderModels<T>[] {
 	const byProvider = new Map<string, T[]>();
 	for (const model of models) {
-		const list = byProvider.get(model.provider);
+		const key = groupBy === "route" ? model.provider : stockModelCompany(model.provider);
+		const list = byProvider.get(key);
 		if (list) list.push(model);
-		else byProvider.set(model.provider, [model]);
+		else byProvider.set(key, [model]);
 	}
 	const names = new Map(providers.map(provider => [provider.id, provider.name]));
-	return sortProvidersByName([...byProvider.keys()].map(id => ({ id, name: names.get(id) ?? id }))).map(
-		({ id, name }) => ({ provider: id, name, models: byProvider.get(id) ?? [] }),
-	);
+	return sortProvidersByName(
+		[...byProvider.keys()].map(id => ({
+			id,
+			name: groupBy === "route" ? (names.get(id) ?? id) : stockModelHeading(id, names.get(id)),
+		})),
+	).map(({ id, name }) => ({ provider: id, name, models: byProvider.get(id) ?? [] }));
 }
 
 export interface MarkArt {

@@ -1,6 +1,7 @@
 import { CircleDashed, FileCode2, KeyRound, LogOut, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useState } from "react";
 import { CLAUDE_API_URL, isClaudeKeyAccount } from "../../../../../resources/gui-bridge/claude-key-models";
+import { accountListProvider } from "../../../../shared/account-provider";
 import type { CustomProviderView } from "../../../../shared/ipc-types";
 import type { ProviderAccountsResult, ProviderInfo } from "../../../../shared/rpc-types";
 import { useUsage } from "../../../hooks/use-usage-reports";
@@ -43,6 +44,7 @@ import { ProviderPicker } from "./ProviderPicker";
 import { providerDiscoveryErrors } from "./provider-catalog";
 import { buildProviderGroups, listsAccounts, type ProviderGroup, shortProviderName } from "./provider-groups";
 import { modelCountLabel, refreshCatalogOrWarn, useDeviceSetting } from "./provider-helpers";
+import { accountProviderName, accountRouteLabel } from "./provider-marks";
 import { RotationModeControl } from "./RotationModeControl";
 
 function focusTarget(container: HTMLElement | null | undefined, focusButton: boolean) {
@@ -97,10 +99,14 @@ function ConnectedProviderRows(p: {
 	const state = useProviderAccounts(provider.id, listsAccounts(provider) && p.sidecarReady, p.revision, p.usagePolls);
 	const result = provider.authenticated ? state.result : null;
 	useEffect(() => p.onAccounts(provider.id, result), [p.onAccounts, provider.id, result]);
+	const backend = { kind: "omp" } as const;
+	const route = accountRouteLabel(backend, provider.id);
+	const showRoute = p.embedded && route !== accountProviderName(accountListProvider(backend, provider.id));
 	if (p.group.kind === "accounts") {
 		return (
 			<ProviderAccountRows
 				adding={p.login.state.running || p.login.busy}
+				route={showRoute ? route : undefined}
 				embedded={p.embedded}
 				group={p.group}
 				keyName={p.keyName}
@@ -160,7 +166,7 @@ function ConnectedProviderRows(p: {
 				.join(" · ")}
 			detailTitle={provider.baseUrl}
 			embedded={p.embedded}
-			group={p.group}
+			group={showRoute ? { ...p.group, shortName: route } : p.group}
 			menu={menu}
 			onAdd={claudeApi ? () => void p.login.start("anthropic") : undefined}
 		/>
@@ -284,7 +290,8 @@ export function ProvidersSection({
 	pollMs?: number;
 	advancedSettings?: ReactNode;
 	modelSettings?: ReactNode;
-	accountList?: {
+	/** Settings owns adding accounts through its dialog. A legacy host has no registry to embed. */
+	accountList?: null | {
 		actions: (refresh: () => Promise<unknown>) => ReactNode;
 		render: (rows: CredentialRow[]) => ReactNode;
 	};
@@ -293,6 +300,7 @@ export function ProvidersSection({
 	const tabRpc = useTabRpc();
 	const device = useFocusedTabDevice();
 	const pickerId = useId();
+	const standalone = accountList === undefined;
 	const catalog = useProviderCatalog({ pollMs });
 	const discoveryStates = useModelStore(state => state.discoveryStates);
 	const refreshProviders = useModelStore(state => state.refreshProviders);
@@ -351,7 +359,7 @@ export function ProvidersSection({
 		if (providers.length === 0 && !catalog.error) return;
 		const provider = providers.find(row => row.id === providerFocus.id);
 		const folded = !(pickerOpen ?? !providers.some(row => row.authenticated));
-		if (provider && !provider.authenticated && provider.loginAvailable && folded) {
+		if (standalone && provider && !provider.authenticated && provider.loginAvailable && folded) {
 			setPickerOpen(true);
 			return;
 		}
@@ -367,9 +375,10 @@ export function ProvidersSection({
 					item.dataset.featuredProvider ??
 					item.dataset.providerConnect) === providerFocus.id,
 		);
-		focusTarget(card ?? section, Boolean(card));
+		const target = card ?? section?.querySelector<HTMLElement>("[data-add-account-button]");
+		focusTarget(target ?? section, Boolean(target));
 		clearProviderFocus();
-	}, [providerFocus, providerForm, providers, catalog.error, pickerOpen, clearProviderFocus]);
+	}, [providerFocus, providerForm, providers, catalog.error, pickerOpen, clearProviderFocus, standalone]);
 
 	const logout = (provider: ProviderInfo) => {
 		logoutConfirm.cancel();
@@ -436,7 +445,7 @@ export function ProvidersSection({
 	const connected = groups.map(group => group.provider);
 	const configById = new Map(catalog.customConfigs.map(config => [config.id, config]));
 	const providerNames = new Map(providers.map(provider => [provider.id, provider.name]));
-	const showPicker = pickerOpen ?? connected.length === 0;
+	const showPicker = standalone && (pickerOpen ?? connected.length === 0);
 	const loginProvider = providers.find(row => row.id === login.state.providerId);
 	const loginName = loginProvider ? shortProviderName(loginProvider) : (login.state.providerId ?? "");
 
@@ -541,7 +550,7 @@ export function ProvidersSection({
 					</div>
 				)}
 
-				{connected.length > 0 && (
+				{standalone && connected.length > 0 && (
 					<Button
 						aria-controls={pickerId}
 						aria-expanded={showPicker}

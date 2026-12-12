@@ -206,7 +206,7 @@ describe("ModelRolesSection", () => {
 		expect(listbox).not.toBeNull();
 		expect(
 			[...(listbox?.querySelectorAll('[role="group"]') ?? [])].map(group => group.getAttribute("aria-label")),
-		).toEqual(["anthropic", "openai"]);
+		).toEqual(["Anthropic", "OpenAI"]);
 		// Rows read mark + compact name; the selector is the row's tooltip, never text beside the name.
 		expect(listbox?.textContent).toContain("Claude");
 		expect(listbox?.textContent).not.toContain("openai/gpt");

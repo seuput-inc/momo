@@ -149,12 +149,37 @@ afterEach(async () => {
 
 it("orders stock tabs by the displayed provider name regardless of catalog order", async () => {
 	useModelStore.setState({
-		providers: connectedRows(MODELS).map(p => ({ ...p, name: p.id === "openai" ? "alpha" : "Zeta" })),
+		providers: connectedRows([
+			{ provider: "z", id: "z" },
+			{ provider: "a", id: "a" },
+		]).map(p => ({ ...p, name: p.id === "z" ? "alpha" : "Zeta" })),
 	});
 	await mount();
 	expect(
 		Array.from(document.querySelectorAll('[role="tab"][data-tab-id]'), tab => tab.getAttribute("data-tab-id")),
-	).toEqual(["openai", "anthropic"]);
+	).toEqual(["z", "a"]);
+});
+
+it("groups stock services under their company and selects the exact route for a shared ID", async () => {
+	const models = ["google", "openai-codex", "google-antigravity", "anthropic", "google-gemini-cli", "openai"].map(
+		provider => ({ provider, id: "same", name: "Shared" }),
+	);
+	useModelStore.setState({ model: models[2] });
+	await mount(models);
+	expect(Array.from(document.querySelectorAll("[role=tab]"), tab => tab.textContent)).toEqual([
+		"Anthropic",
+		"Google",
+		"OpenAI",
+	]);
+	expect(Array.from(document.querySelectorAll("[data-model-route]"), el => el.textContent)).toEqual([
+		"Gemini",
+		"Antigravity",
+		"Gemini CLI",
+	]);
+	const row = document.querySelector<HTMLElement>('[data-model-group="google"] [role="option"]');
+	expect(row).toBeTruthy();
+	await act(async () => row?.click());
+	expect(setModel).toHaveBeenLastCalledWith("google", "same");
 });
 
 it("reads and refreshes the paired Antigravity account catalog and switches on its tab", async () => {
@@ -342,8 +367,8 @@ describe("ModelPicker account availability", () => {
 		const alternate = { provider: "openai", id: "fixture-private", name: "API route" };
 		recent = { selectors: ["openai-codex/fixture-private", "openai/fixture-private"] };
 		await mount([...states.a, alternate]);
-		await switchProvider("openai-codex");
-		expect(rows("recent")).toEqual([expect.stringContaining("fixture-private")]);
+		await switchProvider("openai");
+		expect(rows("recent")).toEqual([expect.stringContaining("fixture-private"), "API route"]);
 		const show = async (models: ModelInfo[]) =>
 			act(async () => useModelStore.setState({ availableModels: [...models, alternate] }));
 		await show(states.firstFailure);
@@ -352,12 +377,12 @@ describe("ModelPicker account availability", () => {
 		expect(rows("recent")).toEqual(["API route"]);
 		expect(document.body.textContent).toContain(notice);
 		await show(states.mixed);
-		await switchProvider("openai-codex");
-		expect(rows("recent")).toEqual([expect.stringContaining("fixture-private")]);
+		await switchProvider("openai");
+		expect(rows("recent")).toEqual([expect.stringContaining("fixture-private"), "API route"]);
 		for (const models of [states.b, states.limited]) {
 			await show(models);
 			expect(rows("openai-codex")).toEqual([expect.stringContaining("fixture-common")]);
-			expect(rows("recent")).toEqual([]);
+			expect(rows("recent")).toEqual(["API route"]);
 			expect(document.body.textContent).not.toContain(notice);
 		}
 		expect(states.extraReads).toBe(0);
@@ -387,17 +412,16 @@ describe("ModelPicker account availability", () => {
 		await act(async () =>
 			read.resolve({ models: [supported, api], generation: 1, discoveryStates: [], refreshPending: false }),
 		);
-		await switchProvider("openai-codex");
-		expect(rows("openai-codex")).toEqual(["Supported"]);
+		await switchProvider("openai");
+		expect(rows("openai-codex")).toEqual(["SupportedCodex"]);
 	});
 
 	it("keeps supported and API routes, excludes unconfirmed Recent rows, and restores a verified row after retry", async () => {
 		recent = { selectors: ["openai-codex/shared", "openai/shared"] };
 		await mount([supported, withheld, api]);
-		await switchProvider("openai-codex");
-		expect(rows("openai-codex")).toEqual(["Supported"]);
-		expect(rows("recent")).toEqual([]);
 		await switchProvider("openai");
+		expect(rows("openai-codex")).toEqual(["SupportedCodex"]);
+
 		expect(rows("recent")).toEqual(["API route"]);
 		expect(rows("openai")).toEqual(["API route"]);
 		expect(document.body.textContent).toContain(notice);
@@ -414,8 +438,8 @@ describe("ModelPicker account availability", () => {
 				availableModels: [supported, { ...withheld, pickerAvailability: "account-verified" }, api],
 			}),
 		);
-		await switchProvider("openai-codex");
-		expect(rows("recent")).toEqual(["Withheld"]);
+		await switchProvider("openai");
+		expect(rows("recent")).toEqual(["WithheldCodex", "API route"]);
 		expect(document.body.textContent).not.toContain(notice);
 	});
 
@@ -428,6 +452,18 @@ describe("ModelPicker account availability", () => {
 });
 
 describe("ModelPicker pick", () => {
+	it("does not treat a subscription as a second API key for auto selection", async () => {
+		await mount(
+			["anthropic", "anthropic-api-key"].map(provider => ({
+				provider,
+				id: "shared",
+				pickerAvailability: "account-verified",
+			})),
+		);
+		expect(rows("claude-api-auto")).toEqual([]);
+		expect(rows("anthropic-api-key")).toHaveLength(1);
+		expect(rows("anthropic")).toHaveLength(1);
+	});
 	it("offers auto first only for models shared by connected keys; explicit routes stay selectable", async () => {
 		const a = "anthropic-api-key";
 		const b = `${a}-2`;
@@ -463,18 +499,16 @@ describe("ModelPicker pick", () => {
 		});
 		await mount(models);
 		const tabs = () => Array.from(document.querySelectorAll('[role="tab"]'));
-		expect(tabs().map(tab => tab.getAttribute("data-tab-id"))).toEqual(
-			ids.filter(id => id !== "anthropic-api-key-2" && id !== "signed-out"),
-		);
+		expect(tabs().map(tab => tab.getAttribute("data-tab-id"))).toEqual(["anthropic", "openai"]);
 		const active = () =>
 			tabs()
 				.find(tab => tab.getAttribute("aria-selected") === "true")
 				?.getAttribute("data-tab-id");
-		expect(active()).toBe("openai-codex");
+		expect(active()).toBe("openai");
 		for (const route of [models[0], models[2]]) {
-			const group = route === models[0] ? "anthropic" : "anthropic-api-key";
+			const group = "anthropic";
 			await switchProvider(group);
-			if (group === "anthropic-api-key") {
+			if (route === models[2]) {
 				const list = document.querySelector('[role="listbox"]');
 				expect(list?.textContent).toContain("Studio");
 				expect(list?.textContent).toContain("API key 2");
