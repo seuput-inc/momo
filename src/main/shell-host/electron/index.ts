@@ -20,6 +20,7 @@ import type { MacPermissionsHost, PreviewProfileHost, PreviewStreamHost, UpdateH
 import { decodeBin, encodeBin } from "./binary-json";
 import type { BrowserWindowOptions, DesktopWindowRequest } from "./browser-window";
 import { createElectron } from "./create";
+import { inspectPreview } from "./inspect-preview";
 
 const socketPath = process.env.MOMO_SHELL_SOCKET;
 const token = process.env.MOMO_SHELL_TOKEN;
@@ -232,6 +233,7 @@ export function readPreviousRunEnd(): Promise<RuntimeLogReport | null> {
 // scripts/mac-menu-quit.ts quits from both, e2e/desktop.e2e.ts checks for updates.
 if (process.env.MOMO_TEST_NODE_INSPECT === "1") {
 	Object.defineProperty(globalThis, "__momoElectron", { value: { ...electron, updateHost }, configurable: true });
+	Object.defineProperty(globalThis, "__momoPreview", { value: inspectPreview.bind(null, client), configurable: true });
 	Object.defineProperty(globalThis, "__momoMenus", {
 		configurable: true,
 		value: { click: (menu: "app" | "tray", label: string) => client.call("menu.testClick", { menu, label }) },

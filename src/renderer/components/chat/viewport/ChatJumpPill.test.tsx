@@ -80,7 +80,7 @@ describe("ChatJumpPill", () => {
 		const start = stylesheet.indexOf("\n[data-jump-to-latest] {");
 		const block = start < 0 ? "" : stylesheet.slice(start, stylesheet.indexOf("}", start));
 		expect(block).toContain("background: var(--sc-surface-popover)");
-		expect(block).toContain("box-shadow: var(--sc-shadow-sm), var(--sc-shadow-md)");
+		expect(block).toContain("box-shadow: var(--sc-shadow-md);");
 	});
 });
 

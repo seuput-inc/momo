@@ -11,6 +11,7 @@ import { Answered, HostError, ShellClient } from "../client";
 import { duplexPair } from "../duplex-pair";
 import type { HostFacts } from "../facts";
 import { createElectron, type ElectronShim } from "./create";
+import { inspectPreview } from "./inspect-preview";
 
 const holder = vi.hoisted(() => ({ electron: null as Record<string, unknown> | null }));
 // `IpcRegistry` imports `BrowserWindow` from "electron": it gets the shim under test.
@@ -940,6 +941,40 @@ describe("webContents", () => {
 			{ wcId: webContents.id, event: { type: "keyDown", keyCode: "Left" } },
 		]);
 		expect(cdp.at(-1)).toMatchObject({ method: "Input.insertText", params: { text: "한" } });
+	});
+
+	it("inspects the shell's active Preview without a Node child and distinguishes a hidden frame from a lost page", async () => {
+		const owner = new electron.BrowserWindow({}).webContents.id;
+		let page = 2 ** 40 + 2;
+		shell.handle("previewTabs.pageTarget", params => {
+			expect(params).toEqual({ owner, purpose: "savePdf" });
+			return { page };
+		});
+		expect(electron.webContents.fromId(page)).toBeUndefined();
+		fake.answers.set("wc.op", () => ({ result: "Fixture" }));
+		expect(await inspectPreview(node, owner, { run: "eval", code: "document.title" })).toBe("Fixture");
+		expect(fake.callsOf("wc.op").at(-1)?.params).toMatchObject({ wcId: page, op: "executeJavaScript" });
+		page += 2;
+		await inspectPreview(node, owner, { run: "focus" });
+		await inspectPreview(node, owner, { run: "text", text: "abc" });
+		expect(fake.callsOf("wc.op").at(-1)?.params).toMatchObject({ wcId: page, op: "focus" });
+		expect(fake.callsOf("wc.cdp.send").at(-1)?.params).toEqual({
+			wcId: page,
+			method: "Input.insertText",
+			params: { text: "abc" },
+		});
+		let failure = "";
+		shell.handle("wc.frame", params => {
+			expect(params).toEqual({ wcId: page, format: "png" });
+			if (failure) throw new HostError(failure, failure);
+			return new Answered({ width: 1, height: 1 }, PNG_1X1);
+		});
+		const frame = () => inspectPreview(node, owner, { run: "frame" });
+		expect(await frame()).toBe(PNG_1X1.toString("base64"));
+		failure = "empty";
+		expect(await frame()).toBeNull();
+		failure = "gone";
+		await expect(frame()).rejects.toMatchObject({ code: "gone" });
 	});
 
 	it("delivers a click's move, press and release, then typed text, in the order they were sent however late the shell answers", async () => {
