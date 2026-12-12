@@ -6,6 +6,7 @@ import {
 	type OrchestrationRoleKey,
 	roleModels,
 } from "../../../../shared/orchestration";
+import { useShellInput } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { IconButton } from "../../common";
@@ -34,6 +35,8 @@ export function RoleModelPool({
 	onChange: (models: AccountModelRef[]) => void;
 }) {
 	const t = useT();
+	// Touch icons draw at 32 px and reach 6 px beyond each edge, including across wrapped lines.
+	const gap = useShellInput() === "touch" ? "gap-3 [--hit-gap-x:12px] [--hit-gap-y:12px]" : "gap-1";
 	const label = t(`orchestration.role.${role}.title`);
 	const models = roleModels(config, role);
 	const keys = models.map(model => roleModelKey(accounts, model));
@@ -60,7 +63,7 @@ export function RoleModelPool({
 	// One line per model: [model ▾] [effort ▾] [speed] [×], the last one ending in [+]; it wraps only when narrow.
 	return (
 		<div
-			className={cx("flex min-w-0 flex-col gap-1", align === "start" ? "items-start" : "items-end")}
+			className={cx("flex min-w-0 flex-col", gap, align === "start" ? "items-start" : "items-end")}
 			data-orchestration-role={role}
 		>
 			{(models.length > 0 ? models : [null]).map((value, index) => {
@@ -69,7 +72,8 @@ export function RoleModelPool({
 				return (
 					<div
 						className={cx(
-							"flex max-w-full flex-wrap items-center gap-1",
+							"flex max-w-full flex-wrap items-center",
+							gap,
 							align === "start" ? "justify-start" : "justify-end",
 						)}
 						data-role-model-row={index}

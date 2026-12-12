@@ -5,6 +5,8 @@
 
 import { GUI_DISPLAY_BOOL_FIELDS, GUI_DISPLAY_BOOL_PATHS } from "../../lib/display-preferences";
 import { PLATFORM } from "../../lib/keymap";
+import { chromePlatform } from "../../lib/window-chrome";
+import { webRuntime } from "../../web/runtime";
 
 export const SETTINGS_SECTION_IDS = [
 	"general",
@@ -180,6 +182,11 @@ export function agentSettingsGroup(entry: { path: string; tab?: string; group?: 
 	return "messages";
 }
 
+/** The pet belongs to desktop windows, including a desktop viewing a paired host. */
+export function showDesktopPetSetting() {
+	return chromePlatform() !== "web" && webRuntime() === null;
+}
+
 export interface GuiSearchItem {
 	/** Row id suffix: the row renders as `setting-gui-<id>`. */
 	id: string;
@@ -189,6 +196,7 @@ export interface GuiSearchItem {
 	labelKey: string;
 	/** Extra match terms (wire names, other-language synonyms). */
 	aliases: string;
+	visible?: () => boolean;
 }
 
 type GuiSearchTuple = readonly [
@@ -198,6 +206,7 @@ type GuiSearchTuple = readonly [
 	aliases: string,
 	sub?: string,
 	rowId?: string,
+	visible?: () => boolean,
 ];
 
 const GUI_SEARCH_ROWS: readonly GuiSearchTuple[] = [
@@ -435,6 +444,9 @@ const GUI_SEARCH_ROWS: readonly GuiSearchTuple[] = [
 		"appearance",
 		"settings.gui.desktopPet",
 		"desktopPet pet sprite mascot companion 펫 캐릭터 스프라이트",
+		undefined,
+		undefined,
+		showDesktopPetSetting,
 	],
 	[
 		"transcriptDetail",
@@ -633,7 +645,8 @@ const GUI_SEARCH_ROWS: readonly GuiSearchTuple[] = [
 
 /** Search metadata for renderer-owned settings; points at existing rows, never a second store. */
 export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = GUI_SEARCH_ROWS.map(
-	([id, section, labelKey, aliases, sub, rowId]) => ({
+	([id, section, labelKey, aliases, sub, rowId, visible]) => ({
+		...(visible ? { visible } : {}),
 		id,
 		section,
 		labelKey,

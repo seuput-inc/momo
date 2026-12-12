@@ -131,6 +131,7 @@ export function searchSettings({
 		});
 	}
 	for (const item of GUI_SEARCH_ITEMS) {
+		if (item.visible && !item.visible()) continue;
 		if (item.rowId && entries.some(entry => CUSTOM_SCHEMA_EDITORS[entry.path]?.rowId === item.rowId)) continue;
 		candidates.push({
 			key: `gui:${item.id}`,

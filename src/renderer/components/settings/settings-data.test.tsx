@@ -10,6 +10,7 @@ import { createSessionRpcClient } from "../../../shared/rpc-client";
 import type { RpcCommand, RpcResponse } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
 import { useSessionStore } from "../../stores/session";
+import { useTabsStore } from "../../stores/tabs";
 import { type SettingsData, useSettingsDataLoader } from "./settings-data";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -27,6 +28,7 @@ let root: Root | undefined;
 afterEach(async () => {
 	if (root) await act(async () => root?.unmount());
 	root = undefined;
+	useTabsStore.getState().reset();
 	useSessionStore.getState().reset();
 });
 
@@ -42,6 +44,74 @@ async function settle(): Promise<void> {
 }
 
 describe("useSettingsDataLoader", () => {
+	it("locks a switched tab until its values arrive and rejects old saves, config pushes and reads", async () => {
+		const first = Promise.withResolvers<RpcResponse>();
+		const second = Promise.withResolvers<RpcResponse>();
+		const third = Promise.withResolvers<RpcResponse>();
+		const stale = Promise.withResolvers<RpcResponse>();
+		const revisit = Promise.withResolvers<RpcResponse>();
+		const reads = [first, second, third, stale, revisit];
+		let push: () => void = () => {};
+		const rpc = createSessionRpcClient(async command => {
+			if (command.type === "get_settings_schema")
+				return response(command.type, { tabs: [], entries: [{ path: PATH, value: 0 }] });
+			return reads.shift()!.promise;
+		});
+		Object.assign(window, {
+			omp: {
+				rpc,
+				events: {
+					onConfigUpdate: (listener: () => void) => {
+						push = listener;
+						return () => {};
+					},
+				},
+			},
+		});
+		useSessionStore.setState({ status: "ready" });
+		useTabsStore.setState({ activeTabId: "first" });
+		let data!: SettingsData;
+		function Probe() {
+			data = useSettingsDataLoader();
+			return null;
+		}
+		root = createRoot(document.createElement("div"));
+		await act(async () =>
+			root?.render(
+				<I18nProvider>
+					<Probe />
+				</I18nProvider>,
+			),
+		);
+		const settings = (value: number) =>
+			response("get_settings", { values: { [PATH]: value }, advisorActive: value === 1 });
+		await act(async () => first.resolve(settings(1)));
+		expect(data.values[PATH]).toBe(1);
+		const saveFirst = data.onCommitted;
+		await act(async () => push());
+		await act(async () => useTabsStore.setState({ activeTabId: "second" }));
+		expect(data).toMatchObject({ schema: null, values: {}, loadState: "loading", advisorActive: undefined });
+		await act(async () => third.resolve(settings(2)));
+		await act(async () => {
+			saveFirst(PATH, 99);
+			second.resolve(settings(1));
+		});
+		expect(data.loadState).toBe("ready");
+		expect(data.values[PATH]).toBe(2);
+		expect(data.advisorActive).toBe(false);
+
+		await act(async () => useTabsStore.setState({ activeTabId: "third" }));
+		await act(async () => useTabsStore.setState({ activeTabId: "first" }));
+		expect(data.loadState).toBe("loading");
+		expect(data.schema).toBeNull();
+		await act(async () => revisit.resolve(settings(4)));
+		await act(async () => {
+			stale.resolve(settings(3));
+			saveFirst(PATH, 100);
+		});
+		expect(data.values[PATH]).toBe(4);
+	});
+
 	it("ignores a refresh that answers after the user's own save", async () => {
 		let stored = 8192;
 		const held: Array<() => void> = [];

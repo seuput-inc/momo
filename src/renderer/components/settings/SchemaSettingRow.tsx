@@ -1,6 +1,7 @@
 import { Check, ChevronRight, Eye, EyeOff } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import type { SettingEntry, SettingProvenance } from "../../../shared/rpc-types";
+import { useTabPollKey } from "../../hooks/use-tab-poll";
 import { useLang, useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { toastError } from "../../stores/toast";
@@ -71,7 +72,12 @@ export const RISKY_SETTINGS: Readonly<Record<string, { value: boolean; warning: 
 	"bash.gitGuard": { value: false, warning: "settings.risk.gitGuard" },
 };
 
-function SchemaSettingRow({
+export function SchemaSettingRow(props: React.ComponentProps<typeof SettingEditor>) {
+	const tabKey = useTabPollKey();
+	return <SettingEditor key={`${tabKey}\n${props.entry.path}`} {...props} />;
+}
+
+function SettingEditor({
 	entry,
 	value,
 	onCommitted,
@@ -574,5 +580,3 @@ function SchemaSettingRow({
 		/>
 	);
 }
-
-export { SchemaSettingRow };

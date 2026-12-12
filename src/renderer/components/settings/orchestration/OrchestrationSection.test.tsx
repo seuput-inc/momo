@@ -8,6 +8,7 @@ import {
 	type OrchestrationConfig,
 	type OrchestrationUpdateResponse,
 } from "../../../../shared/orchestration";
+import { resetShellModeForTests } from "../../../hooks/use-shell-mode";
 import { I18nProvider } from "../../../lib/i18n";
 import { useAccountsStore } from "../../../stores/accounts";
 import { useOrchestrationStore } from "../../../stores/orchestration";
@@ -39,6 +40,8 @@ afterEach(async () => {
 	container = null;
 	document.body.innerHTML = "";
 	Reflect.deleteProperty(window, "omp");
+	Reflect.deleteProperty(window, "location");
+	resetShellModeForTests();
 	useAccountsStore.getState().reset();
 	useOrchestrationStore.getState().reset();
 });
@@ -137,6 +140,28 @@ describe("OrchestrationSection", () => {
 			cta?.click();
 		});
 		expect(navigate).toHaveBeenCalledWith("accounts");
+	});
+
+	it("reserves the full touch reach between model actions and adjacent fallback buttons", async () => {
+		Reflect.set(window, "location", { search: "?shell=phone&input=touch" });
+		resetShellModeForTests();
+		const config = emptyOrchestrationConfig();
+		config.worker = { accountId: "acct_codex", modelId: "gpt-5.4", subProvider: null };
+		config.fallback.defaultChain = [config.worker];
+		Reflect.set(window, "omp", {
+			accounts: { list: async () => ({ accounts: SAMPLE_ACCOUNTS, revision: 1 }) },
+			orchestration: { get: async () => ({ config, revision: 1 }) },
+		});
+		await mount(<OrchestrationSection />);
+		expect(
+			container
+				?.querySelector("[data-role-model-remove]")
+				?.closest("[data-role-model-row]")
+				?.classList.contains("gap-3"),
+		).toBe(true);
+		const buttons = container?.querySelectorAll("[data-fallback-step] button");
+		expect(buttons).toHaveLength(3);
+		expect(buttons?.[0].parentElement?.classList.contains("gap-3")).toBe(true);
 	});
 
 	it("edits inherited roles without overwriting the composer model, and persists failover triggers", async () => {

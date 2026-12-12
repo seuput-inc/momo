@@ -31,7 +31,7 @@ import { refreshAccountModels } from "../../../stores/refresh-account-models";
 import { useTabsStore } from "../../../stores/tabs";
 import { toast, toastError } from "../../../stores/toast";
 import { useUsageOverviewStore } from "../../../stores/usage-overview";
-import { Banner, Button, EmptyState, IconButton, SegmentedChoice, SkeletonRows } from "../../common";
+import { Button, EmptyState, IconButton, SegmentedChoice, SkeletonRows } from "../../common";
 import { AccountTargetNotice, type AccountTargetProps, useAccountTarget } from "../accounts/account-target";
 import { OwnedSchemaSettings } from "../OwnedSchemaSettings";
 import { ProviderMark } from "../providers/ProviderMark";
@@ -105,7 +105,14 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 	const reloadOrchestration = useOrchestrationStore(state => state.load);
 	const config = useOrchestrationStore(state => state.config);
 	const save = useOrchestrationStore(state => state.save);
-	const canSave = useOrchestrationStore(state => state.loaded && !state.saving);
+	const rotationLoaded = useOrchestrationStore(state => state.loaded);
+	const rotationError = useOrchestrationStore(state => state.error);
+	const rotationBusy = useOrchestrationStore(state => state.loading || state.saving);
+	const canSave = loaded && !loading && !error && rotationLoaded && !rotationBusy && !rotationError;
+	const retry = () => {
+		if (error) void load(true);
+		if (rotationError) void reloadOrchestration(true);
+	};
 	useUsageOverviewFeed(!device && accounts.length > 0 && Boolean(window.omp?.usage?.overview));
 
 	const [refreshing, setRefreshing] = useState(false);
@@ -162,13 +169,11 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 			if (res.ok) {
 				void reloadOrchestration(true);
 				const clearedCount = res.clearedRoles?.length ?? 0;
+				const removed = t("accounts.removed", { label: accountDisplayIdentity(account, accounts, t) });
 				toast({
 					variant: "info",
-					title: t("accounts.removed", { label: accountDisplayIdentity(account, accounts, t) }),
-					message:
-						clearedCount > 0
-							? t("accounts.removedClearedRoles", { count: clearedCount })
-							: t("accounts.removed", { label: accountDisplayIdentity(account, accounts, t) }),
+					title: clearedCount > 0 ? removed : undefined,
+					message: clearedCount > 0 ? t("accounts.removedClearedRoles", { count: clearedCount }) : removed,
 				});
 			} else {
 				toastError({ title: t("accounts.error.removeFailed"), error: res.error ?? "" });
@@ -193,7 +198,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 	const showOmpProviders = hasOmpAccount || (!device && !accountsApiAvailable);
 
 	if (device && (!window.omp.accountTarget || error || !loaded))
-		return <AccountTargetNotice name={deviceName ?? device} error={error} retry={() => void load(true)} />;
+		return <AccountTargetNotice name={deviceName ?? device} error={error} retry={retry} />;
 
 	const actions = (refreshProviders?: () => Promise<unknown>) => (
 		<>
@@ -240,18 +245,8 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 		}
 		return (
 			<div id="settings-accounts-list">
-				{error && (
-					<Banner
-						actions={
-							<Button onClick={() => void load(true)} size="sm" variant="secondary">
-								{t("common.retry")}
-							</Button>
-						}
-						live
-						variant="danger"
-					>
-						{error}
-					</Banner>
+				{(error || rotationError) && (
+					<AccountTargetNotice name={deviceName ?? device} error={error ?? rotationError} retry={retry} />
 				)}
 
 				<SettingsSection>
@@ -280,31 +275,33 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 									value: strategy,
 									label: t(`providers.rotation.${strategy}`),
 								}))}
-								value={parseAccountRotationPref(config.rotationStrategy)}
+								value={rotationLoaded ? parseAccountRotationPref(config.rotationStrategy) : null}
 							/>
 						}
 					/>
 				</SettingsSection>
 
-				{loading && !loaded ? (
+				{!loaded && !error ? (
 					<SkeletonRows className="py-2" label={t("accounts.loading")} widths={[60, 48, 56]} />
 				) : grouped.size === 0 ? (
-					<div>
-						<EmptyState
-							actions={
-								<Button
-									data-add-account-empty-cta
-									icon={<UserPlus />}
-									onClick={() => setWizardOpen(true)}
-									variant="secondary"
-								>
-									{t("accounts.add")}
-								</Button>
-							}
-							size="md"
-							title={t("accounts.empty.title")}
-						/>
-					</div>
+					!error && (
+						<div>
+							<EmptyState
+								actions={
+									<Button
+										data-add-account-empty-cta
+										icon={<UserPlus />}
+										onClick={() => setWizardOpen(true)}
+										variant="secondary"
+									>
+										{t("accounts.add")}
+									</Button>
+								}
+								size="md"
+								title={t("accounts.empty.title")}
+							/>
+						</div>
+					)
 				) : (
 					<div className="settings-group-stack flex flex-col gap-3 py-2">
 						{Array.from(grouped, ([key, members]) => {
@@ -382,7 +379,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 					}
 				/>
 			) : (
-				<SettingsSection actions={actions()} title={t("accounts.section.title")}>
+				<SettingsSection actions={accounts.length > 0 ? actions() : undefined} title={t("accounts.section.title")}>
 					{renderAccounts([])}
 				</SettingsSection>
 			)}

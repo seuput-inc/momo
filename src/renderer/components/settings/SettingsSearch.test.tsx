@@ -6,6 +6,7 @@ import { I18nProvider, translate } from "../../lib/i18n";
 import { useSessionStore } from "../../stores/session";
 import { useUiStore } from "../../stores/ui";
 import { SettingsPage } from "./SettingsPage";
+import { resolveSettingsTarget } from "./settings-catalog";
 import { searchSettings } from "./settings-search";
 
 const { document, window, Event, CustomEvent, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -63,6 +64,63 @@ describe("settings search", () => {
 			}).map(result => result.key);
 		expect(keys()).toContain("section:advanced");
 		expect(keys(["advanced"])).not.toContain("section:advanced");
+	});
+
+	it("reveals nested disclosures when the deep-linked row mounts after the first frame", async () => {
+		expect(resolveSettingsTarget("models:compare")).toEqual({ section: "orchestration", sub: "compare" });
+		vi.stubGlobal("MutationObserver", window.MutationObserver);
+		let resize!: () => void;
+		const disconnect = vi.fn();
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				constructor(callback: () => void) {
+					resize = callback;
+				}
+				observe() {}
+				disconnect = disconnect;
+			},
+		);
+		vi.stubGlobal("requestAnimationFrame", (callback: () => void) => {
+			callback();
+			return 0;
+		});
+		try {
+			useSessionStore.setState({ status: "starting" });
+			useUiStore.setState({ settingsTab: "advanced:setting-late" });
+			root = createRoot(document.body as unknown as globalThis.Element);
+			await act(async () =>
+				root?.render(
+					<I18nProvider>
+						<SettingsPage />
+					</I18nProvider>,
+				),
+			);
+			const outer = document.createElement("details");
+			outer.innerHTML = '<details><div id="setting-late"></div></details>';
+			const content = document.querySelector<HTMLElement>(".settings-content")!;
+			content.scrollTop = 0;
+			let rowTop = 250;
+			Object.assign(outer.querySelector("#setting-late")!, {
+				getBoundingClientRect: () => ({ top: rowTop - content.scrollTop }),
+			});
+			await act(async () => {
+				content.querySelector(".settings-column")!.append(outer);
+			});
+			expect(outer.hasAttribute("open")).toBe(true);
+			expect(outer.querySelector("details")?.hasAttribute("open")).toBe(true);
+			expect(outer.querySelector("[data-settings-target-highlight]")?.id).toBe("setting-late");
+			expect(content.scrollTop).toBe(250);
+			rowTop = 800;
+			resize();
+			expect(content.scrollTop).toBe(800);
+			content.scrollTop = 400;
+			resize();
+			expect(disconnect).toHaveBeenCalled();
+			expect(content.scrollTop).toBe(400);
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("selects no nav row while results replace the section", async () => {
