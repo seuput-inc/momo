@@ -960,6 +960,16 @@ fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
             AskThread::Blocking,
             crate::native_services::watchdog::startup::run,
         ),
+        // A large move, a save sheet and a permission prompt can each wait on the OS.
+        "shell.trashItem" => (AskThread::Blocking, |_, params| {
+            crate::native_services::shellops::trash(params)
+        }),
+        "fs.saveDestination" => (AskThread::Blocking, |_, params| {
+            crate::page_dialogs::copy_destination(params)
+        }),
+        "macPermissions.status" | "macPermissions.request" => {
+            (AskThread::Blocking, crate::mac_permissions::core_ask)
+        }
         "diagnostics.facts" => (AskThread::Blocking, |_, _| {
             Ok(crate::native_services::diagnostic_logs::facts())
         }),
@@ -1422,6 +1432,10 @@ mod tests {
             assert_eq!(thread(method), Some(AskThread::Ui), "{method}");
         }
         for method in [
+            "shell.trashItem",
+            "fs.saveDestination",
+            "macPermissions.status",
+            "macPermissions.request",
             "diagnostics.facts",
             "diagnosticBundle.destination",
             "sidecar.pickFolder",
@@ -1437,8 +1451,28 @@ mod tests {
         ] {
             assert_eq!(thread(method), Some(AskThread::Blocking), "{method}");
         }
-        assert_eq!(thread("shell.trashItem"), None);
+        assert_eq!(thread("macPermissions.askMissing"), None);
         assert_eq!(thread(""), None);
+    }
+
+    #[test]
+    fn malformed_file_and_permission_asks_do_not_touch_the_os() {
+        for method in [
+            "shell.trashItem",
+            "fs.saveDestination",
+            "macPermissions.request",
+        ] {
+            let (_, run) = port_ask(method).unwrap();
+            assert_eq!(run(method, &json!({})).unwrap_err().code, "invalid");
+        }
+        let (.., save) = port_ask("fs.saveDestination").unwrap();
+        assert_eq!(
+            save(
+                "fs.saveDestination",
+                &json!({"wc":-4, "defaultPath":"file"})
+            ),
+            Ok(Value::Null)
+        );
     }
 
     #[test]

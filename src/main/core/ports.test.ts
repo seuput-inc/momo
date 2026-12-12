@@ -8,8 +8,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { nativeBinPath } from "../native-bin";
 import { IPC_POLICY } from "../web/ipc-policy";
-import type { CoreIpcPortCall } from "../web/ipc-registry";
-import { CorePort, packBinRefs, unpackBinRefs } from "./ports";
+import { packBinRefs, unpackBinRefs } from "./ports";
 import { CoreProcess } from "./process";
 
 const TEST_POLICY = {
@@ -72,10 +71,8 @@ describe("packBinRefs / unpackBinRefs", () => {
 
 describe("CorePort + momo-core binary IPC round-trip", () => {
 	const cores: CoreProcess[] = [];
-	const ports: CorePort[] = [];
 
 	afterEach(async () => {
-		for (const port of ports.splice(0)) port.close();
 		await Promise.all(cores.splice(0).map(core => core.stop()));
 	});
 
@@ -93,20 +90,16 @@ describe("CorePort + momo-core binary IPC round-trip", () => {
 		const image = join(folder, "image.png");
 		writeFileSync(image, new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]));
 		const core = startCore();
-		await core.call("ipc.start", { policy: TEST_POLICY, testChannels: true, userData: folder });
+		await core.call("ipc.start", { policy: TEST_POLICY, testChannels: true, userData: folder, windowCreates: true });
 		const copy = join(folder, "saved.png");
-		const port = new CorePort(
-			{
-				pickDestination: (call: CoreIpcPortCall) => {
-					expect(call.args).toEqual(["image.png"]);
-					return copy;
-				},
-			},
-			undefined,
-			core,
+		const asks: unknown[] = [];
+		onTestFinished(
+			core.on("port", (data, _bin, generation) => {
+				const { port, method, args, ask } = data as { port: number; method: string; args: unknown; ask: number };
+				asks.push({ port, method, args });
+				void core.call("ports.answer", { port, ask, ok: true, value: copy }, { generation });
+			}),
 		);
-		ports.push(port);
-		await core.call("fs.ipcPort", { port: port.id });
 
 		const caller = { key: "w1", window: 1, connId: null, deviceId: null };
 
@@ -153,6 +146,7 @@ describe("CorePort + momo-core binary IPC round-trip", () => {
 			dir: "invoke",
 			args: [{ path: image }],
 		});
+		expect(asks).toEqual([{ port: 0, method: "fs.saveDestination", args: { wc: 1, defaultPath: "image.png" } }]);
 		expect(saveRes.result.value).toEqual({ ok: true, savedTo: copy });
 		expect(readFileSync(copy)).toEqual(readFileSync(image));
 		// A local attachment goes from the raw IPC tail directly into this profile's upload store.
