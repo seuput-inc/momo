@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use crate::ipc::IpcContext;
 use crate::server::{Events, Fault, Scope};
 use crate::setup::wsl::Distribution;
-use momo_agent::hooks::{Boxed, ForwardSelection};
+use momo_agent::hooks::{Boxed, PoolSelection};
 
 /// The WSL registration a project at `cwd` under `profile` chose, when it is ready.
 pub type WslTarget = for<'a> fn(
@@ -40,10 +40,8 @@ pub struct Hooks {
     pub record_exit: for<'a> fn(file: &'a str, pid: u32) -> Boxed<'a, Result<(), Fault>>,
     /// The host tools' environment (`tools::ipc::spawn_env_map`).
     pub spawn_env_map: fn(with_proxy: bool) -> Boxed<'static, BTreeMap<String, String>>,
-    /// Whether the page's tabs port is connected (`ipc::tabs::is_connected`).
-    pub tabs_connected: fn() -> bool,
-    /// Asks the page's tabs to take a selection (`ipc::tabs::forward_set_selection`).
-    pub forward_set_selection: ForwardSelection,
+    /// Asks the page's tabs to take a selection (`ipc::tabs::select_in_pool`).
+    pub select_in_pool: PoolSelection,
     /// WSL registration `id` when its guest tools are ready (`setup::wsl::admissible`).
     pub wsl_admissible:
         for<'a> fn(id: &'a str, scope: &'a Scope) -> Boxed<'a, Result<Distribution, Fault>>,
@@ -127,18 +125,13 @@ pub fn spawn_env_map(with_proxy: bool) -> Boxed<'static, BTreeMap<String, String
     }
 }
 
-/// [`Hooks::tabs_connected`]; not without hooks.
-pub fn tabs_connected() -> bool {
-    hooks().is_some_and(|hooks| (hooks.tabs_connected)())
-}
-
-/// [`Hooks::forward_set_selection`]; no tab takes it without hooks.
-pub fn forward_set_selection(
+/// [`Hooks::select_in_pool`]; no tab takes it without hooks.
+pub fn select_in_pool(
     ctx: IpcContext,
     payload: Value,
 ) -> Boxed<'static, Result<Option<Value>, Fault>> {
     match hooks() {
-        Some(hooks) => (hooks.forward_set_selection)(ctx, payload),
+        Some(hooks) => (hooks.select_in_pool)(ctx, payload),
         None => Box::pin(async { Ok(None) }),
     }
 }

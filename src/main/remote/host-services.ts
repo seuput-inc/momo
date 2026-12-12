@@ -449,6 +449,7 @@ export interface HostServicesDeps {
 				| "listStored"
 				| "searchStored"
 				| "ownerCatalog"
+				| "onOwnerCatalog"
 				| "nativeResume"
 				| "visibleInScope"
 				| "editNativeJournal"
@@ -1034,6 +1035,9 @@ export class LocalHostServices implements HostServices {
 	 * `sessions.changed` to a device that reads the whole list again.
 	 */
 	readonly #refs = new WeakMap<SidecarLike, { ownerRef: string; stamp: number; file?: string }>();
+	readonly #offSessionEvents: Array<() => void> = [];
+	#lastHosted = "";
+	#localOpeners: [string, string][] = [];
 	onOwnerListChange: SessionListShare["onChange"] = null;
 	readonly #deviceList = new SessionListShare(async () => {
 		const { sessionIndex, ownerDevice } = this.#deps;
@@ -1079,7 +1083,7 @@ export class LocalHostServices implements HostServices {
 						{
 							local: fact.tabId,
 							hosted: undefined as HostTab | undefined,
-							lane: { ...fact, ...this.#identity(sidecar, fact.sessionPath) },
+							lane: fact,
 						},
 					]
 				: [];
@@ -1089,19 +1093,71 @@ export class LocalHostServices implements HostServices {
 			.map(tab => ({
 				local: undefined,
 				hosted: tab,
-				lane: {
-					...this.#identity(tab.sidecar, tab.sessionFile),
-					tabId: tab.resumeId,
-					sessionPath: tab.sessionFile,
-					cwd: tab.sidecar.cwd,
-					kind: tab.sidecar.kind,
-					backend: tab.sidecar.backend,
-					title: tab.title ?? undefined,
-					status: tab.run.running ? "running" : tab.sidecar.status,
-				},
+				lane: this.#hostedLane(tab),
 			}));
 		return [...local, ...hosted];
 	}
+
+	#hostedLane(tab: HostTab) {
+		return {
+			...this.#identity(tab.sidecar, tab.sessionFile),
+			tabId: tab.resumeId,
+			sessionPath: tab.sessionFile,
+			cwd: tab.sidecar.cwd,
+			kind: tab.sidecar.kind,
+			backend: tab.sidecar.backend,
+			title: tab.title ?? undefined,
+			status: tab.run.running ? "running" : tab.sidecar.status,
+		};
+	}
+
+	// Only facts of the hosted runners that are absent from the native
+	// window pool. A page never supplies a lane id or a resume handle.
+	#publishHosted = () => {
+		if (!this.#deps.ownerDevice || !core().generation) return;
+		const owned = [...this.#tabs.values()].filter(tab => !tab.viewing);
+		const facts = {
+			lanes: owned.map(tab => ({
+				...this.#hostedLane(tab),
+				lane: tab.sidecar.laneId,
+				catalog: !tab.itemTab && tab.catalogStarted === true,
+				resumeHandle: tab.sidecar.resumeHandle,
+				busy: runBusy(tab.run) || !!tab.awaitingStarts?.size,
+				processAlive: tab.sidecar.processAlive,
+			})),
+			openers: this.#localOpeners,
+			exiting: [...this.#exiting.keys()],
+			problems: Object.fromEntries([...this.#childProblems.values()].flatMap(problems => [...problems])),
+			opening: [...this.#opening.values()].flatMap(opens =>
+				[...opens].flatMap(row => (row.sessionPath ? [row.sessionPath] : [])),
+			),
+		};
+		const snapshot = JSON.stringify(facts);
+		if (this.#lastHosted === snapshot) return;
+		this.#lastHosted = snapshot;
+		core().push("sessions.hosted", facts);
+	};
+
+	#bindSessions = () => {
+		this.#deviceList.expose("owner");
+		this.#lastHosted = "";
+		this.#publishHosted();
+	};
+
+	#sessionDeleted = (data: unknown) => {
+		const { device, sessionPath, backend } = data as {
+			device?: string;
+			sessionPath: string;
+			backend?: IpcAgentBackendId;
+		};
+		if (device || !sessionPath) return;
+		void this.closeSessionTabs(sessionPath, backend)
+			.then(notify => {
+				notify();
+				this.sessionsChanged();
+			})
+			.catch(error => console.warn("[sessions] hosted close:", error));
+	};
 
 	async catalogLane(ref: string) {
 		this.#deviceList.stale();
@@ -1137,6 +1193,19 @@ export class LocalHostServices implements HostServices {
 		this.#graceMs = deps.graceMs ?? HOST_TAB_GRACE_MS;
 		this.#kept = deps.keptCallsFile ? new KeptCalls(deps.keptCallsFile) : null;
 		this.#runs = new HostRuns(deps.runChargesFile);
+		if (deps.ownerDevice) {
+			this.#deviceList.onPublication = list => deps.sessionIndex.onOwnerCatalog?.(list.sessions);
+			this.#offSessionEvents.push(
+				core().on("ready", this.#bindSessions),
+				core().on("sessions.deleted", this.#sessionDeleted),
+				core().on("sessions.hostedStopped", data => this.noteStopped((data as { tabId: string }).tabId)),
+				core().on("sessions.hostedClosed", data => {
+					const { tabId } = data as { tabId: string };
+					for (const [key, tab] of this.#tabs) if (!tab.viewing && tab.resumeId === tabId) this.#closeTab(key);
+				}),
+			);
+			if (core().generation) this.#bindSessions();
+		}
 		this.#deviceList.onChange = delta => {
 			this.onOwnerListChange?.(delta);
 			const slim = delta && Buffer.byteLength(JSON.stringify(delta)) <= 1024 * 1024 ? delta : null;
@@ -1209,7 +1278,10 @@ export class LocalHostServices implements HostServices {
 		if (problems.size > 0) this.#childProblems.set(sessionPath, problems);
 		else this.#childProblems.delete(sessionPath);
 		// A device reads the list again only when told: a child's landing check ends after its file last changed.
-		if (JSON.stringify([...problems]) !== before) this.sessionsChanged();
+		if (JSON.stringify([...problems]) !== before) {
+			this.#publishHosted();
+			this.sessionsChanged();
+		}
 		for (const tab of this.#tabs.values())
 			if (tab.viewing === "window" && tab.sessionFile === sessionPath) this.#emit(tab, AGENT_REVIEW_EVENT, review);
 	}
@@ -1536,7 +1608,7 @@ export class LocalHostServices implements HostServices {
 			start: () => this.#start(tab),
 			answer: frame => this.#answer(tab, frame, "host", view),
 			stopped: () => this.noteStopped(tab.resumeId),
-			prompting: () => expectHostStart(tab),
+			prompting: () => expectHostStart(tab, this.#publishHosted),
 			cancelWait: () => this.#resume?.cancelWait(tab.resumeId),
 			// A device's tab here has no cut-off row: the resume offers only a window's own tab (interrupted-work.md).
 			cutOff: () => {},
@@ -2507,6 +2579,10 @@ export class LocalHostServices implements HostServices {
 	 * their last read said, since no journal moved.
 	 */
 	listingChanged(): void {
+		if (this.#deps.ownerDevice) {
+			this.#localOpeners = [...(this.#deps.sessionOpeners?.() ?? [])];
+			this.#publishHosted();
+		}
 		const windows = this.windowHeldSessions();
 		this.#windowHeldChanged(windows);
 		const held = this.#heldSessions(windows);
@@ -2872,7 +2948,11 @@ export class LocalHostServices implements HostServices {
 			if (key.startsWith(this.#key(deviceId, ""))) this.#closedNative.delete(key);
 	}
 
-	disposeAll(): void {
+	disposeAll(options?: { keepIndex: true }): void {
+		if (!options?.keepIndex) {
+			for (const off of this.#offSessionEvents.splice(0)) off();
+			if (this.#deps.ownerDevice && core().generation) this.#deviceList.expose(undefined);
+		}
 		this.#endedViews.clear();
 		for (const key of [...this.#tabs.keys()]) this.#closeTab(key);
 		clearTimeout(this.#sessionsTimer);
@@ -3167,6 +3247,7 @@ export class LocalHostServices implements HostServices {
 			const opens = this.#opening.get(key) ?? new Set<{ sessionPath?: string }>();
 			opens.add(params);
 			this.#opening.set(key, opens);
+			this.#publishHosted();
 			try {
 				const row = await this.#itemReceipt(peer, conn, params.rtab, { op: "read" });
 				const bound = z.object({ session: z.string().nullable() }).parse(row).session;
@@ -3175,6 +3256,7 @@ export class LocalHostServices implements HostServices {
 				if (this.#closedWhileOpening.has(key)) throw codedError("unknown_tab", "The device closed this tab.");
 			} finally {
 				opens.delete(params);
+				this.#publishHosted();
 				if (opens.size === 0) {
 					this.#opening.delete(key);
 					this.#closedWhileOpening.delete(key);
@@ -3327,6 +3409,7 @@ export class LocalHostServices implements HostServices {
 		const opens = this.#opening.get(key) ?? new Set<{ sessionPath?: string }>();
 		opens.add(params);
 		this.#opening.set(key, opens);
+		this.#publishHosted();
 		let cwd: string;
 		let kind: "agent" | "chat";
 		try {
@@ -3366,6 +3449,7 @@ export class LocalHostServices implements HostServices {
 			}
 		} finally {
 			opens.delete(params);
+			this.#publishHosted();
 			if (opens.size === 0) this.#opening.delete(key);
 		}
 		this.#checkOpenSession(params.sessionPath);
@@ -3695,6 +3779,7 @@ export class LocalHostServices implements HostServices {
 			hostCalls: new Map(),
 			origin,
 			views: new Set(),
+			viewing: view?.of,
 			answered: new Map(),
 			askClaims: new Map(),
 		};
@@ -3711,7 +3796,6 @@ export class LocalHostServices implements HostServices {
 		// An older device never says whether it shows the tab: count it as shown (its own `tab.shown` follows the open).
 		sidecar.setShown?.(DEVICE_VIEWER, true);
 		if (view) {
-			tab.viewing = view.of;
 			// The window's omp may hold asks already: the device's tab gets them as its open set.
 			sidecar.on("openAsks", (asks: ExtensionUIRequest[]) => {
 				for (const ask of asks) tab.asks.set(ask.id, { request: ask });
@@ -3756,6 +3840,8 @@ export class LocalHostServices implements HostServices {
 			if (frame.title !== undefined) tab.title = frame.title ?? undefined;
 			if (frame.autoTitle !== undefined) tab.autoTitle = frame.autoTitle ?? undefined;
 		});
+		for (const name of ["status", "session", "sessionInfoUpdate", "resumeHandle"])
+			sidecar.on(name, this.#publishHosted);
 		for (const name of [
 			"status",
 			"session",
@@ -3858,6 +3944,7 @@ export class LocalHostServices implements HostServices {
 			const was = runBusy(tab.run);
 			const news = apply();
 			const busy = runBusy(tab.run);
+			if (busy !== was || news) this.#publishHosted();
 			if (busy !== was) {
 				this.#runningChanged();
 				this.#scheduleOmpRestart(tab);
@@ -3881,7 +3968,10 @@ export class LocalHostServices implements HostServices {
 				});
 		});
 		sidecar.on("promptResult", (frame: PromptResultFrame) => {
-			if (frame.agentInvoked === false) clearOneDispatchedStart(tab, frame.id);
+			if (frame.agentInvoked === false) {
+				clearOneDispatchedStart(tab, frame.id);
+				this.#publishHosted();
+			}
 			const settled = frame.sessionSettled;
 			if (typeof settled === "boolean")
 				change(() => {
@@ -4261,7 +4351,7 @@ export class LocalHostServices implements HostServices {
 			beforeSend();
 		}
 		const isPromptSubmission = command.type === "prompt" || command.type === "follow_up" || command.type === "steer";
-		const hostStart = isPromptSubmission ? expectHostStart(runs ?? tab) : undefined;
+		const hostStart = isPromptSubmission ? expectHostStart(runs ?? tab, this.#publishHosted) : undefined;
 		const localStart =
 			isPromptSubmission && viewed ? this.#deps.localTabs.beginPendingStart?.(viewed.tabId) : undefined;
 		let keepPending = false;
@@ -4817,7 +4907,10 @@ export class LocalHostServices implements HostServices {
 			const all = pending ? Promise.all([pending, exited]).then(() => undefined) : exited;
 			this.#exiting.set(sessionFile, all);
 			void all.finally(() => {
-				if (this.#exiting.get(sessionFile) === all) this.#exiting.delete(sessionFile);
+				if (this.#exiting.get(sessionFile) === all) {
+					this.#exiting.delete(sessionFile);
+					this.#publishHosted();
+				}
 			});
 		}
 		void this.#forgetRelay(key);
@@ -4859,11 +4952,12 @@ function clearOneDispatchedStart(tab: HostTab, requestId?: string): void {
 }
 
 /** Two-phase pending-start guard: preparing tokens survive sibling omp events; a rejected/no-agent send releases only itself. */
-function expectHostStart(tab: HostTab): PendingStartGuard {
+function expectHostStart(tab: HostTab, changed: () => void): PendingStartGuard {
 	tab.awaitingStarts ??= new Map();
 	const starts = tab.awaitingStarts;
 	const ticket = Symbol();
 	starts.set(ticket, { dispatched: false });
+	changed();
 	let dispatched = false;
 	let done = false;
 	return {
@@ -4874,6 +4968,7 @@ function expectHostStart(tab: HostTab): PendingStartGuard {
 			if (tab.run.turn) {
 				starts.delete(ticket);
 				if (tab.awaitingStarts === starts && starts.size === 0) tab.awaitingStarts = undefined;
+				changed();
 				done = true;
 				return;
 			}
@@ -4889,6 +4984,7 @@ function expectHostStart(tab: HostTab): PendingStartGuard {
 			done = true;
 			starts.delete(ticket);
 			if (tab.awaitingStarts === starts && starts.size === 0) tab.awaitingStarts = undefined;
+			changed();
 		},
 	};
 }

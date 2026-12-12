@@ -41,12 +41,16 @@ pub(crate) async fn rename_peer(path: String, device: String, name: String) -> R
             if ctx.session_owner_is_live(&path, Some(&device)).await? {
                 let starting = || Fault::new("session_starting", "Session is still starting");
                 let tab = ctx.ready_owner(&path, Some(&device)).ok_or_else(starting)?;
-                let reply = ctx
-                    .owner_command(
-                        &tab,
-                        &json!({"type":"set_session_name","name":name,"sessionPath":path}),
+                let remote = ctx
+                    .with(|pool| pool.entry(&tab).and_then(Entry::remote_tab))
+                    .ok_or_else(starting)?;
+                let reply = remote
+                    .command(
+                        json!({"type":"set_session_name","name":name,"sessionPath":path}),
+                        None,
                     )
-                    .await?;
+                    .await
+                    .map_err(|error| Fault::new(error.code, error.message))?;
                 if reply.is_null() {
                     return Err(starting());
                 }
@@ -105,12 +109,7 @@ impl Ctx {
             tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
             ctx.stop_timeout(token);
         });
-        self.note_stopped(&tab).await?;
-        self.push(&json!({"k": "turnStop", "tab": tab, "command": "abort_and_restore_queue", "by": "session-delete"}));
-        // Its queued messages go too: they would start the next turn on a session about to be deleted.
-        self.push(
-            &json!({"k": "command", "tab": tab, "command": {"type": "abort_and_restore_queue"}}),
-        );
+        self.signal_stop(&tab, None).await?;
         let done = self.with(|pool| {
             let settled = stop_settled(pool, &tab, seq);
             if settled {
@@ -120,6 +119,26 @@ impl Ctx {
         });
         if done {
             self.settle_ok(token, Value::Null);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn signal_stop(
+        &self,
+        tab: &str,
+        lane: Option<crate::sidecar::LocalLane>,
+    ) -> R<()> {
+        self.note_stopped(tab).await?;
+        self.push(&json!({"k": "turnStop", "tab": tab, "command": "abort_and_restore_queue", "by": "session-delete"}));
+        // Its queued messages go too: they would start the next turn on a session about to be deleted.
+        if let Some(lane) = lane {
+            super::spawn(async move {
+                let _ = lane.stop_session().await;
+            });
+        } else {
+            self.push(
+                &json!({"k": "command", "tab": tab, "command": {"type": "abort_and_restore_queue"}}),
+            );
         }
         Ok(())
     }
@@ -149,6 +168,24 @@ impl Ctx {
         path: &str,
         device: Option<&str>,
     ) -> R<()> {
+        let Some(key) = self.close_owner(path, device).await? else {
+            self.settle_ok(token, Value::from(false));
+            return Ok(());
+        };
+        let ctx = self.clone();
+        super::spawn(async move {
+            let waited = ctx.out.ask_later("exiting", &json!({"key": key})).await;
+            match waited {
+                Ok(_) => ctx.settle_ok(token, Value::from(true)),
+                Err(error) => ctx.settle_err(token, Some(&error.code), &error.message),
+            }
+        });
+        Ok(())
+    }
+
+    /// Close the session's tab in whichever window owns it. Both the mirror and a
+    /// direct IPC request must wait for the returned key's process before deleting.
+    pub(super) async fn close_owner(&self, path: &str, device: Option<&str>) -> R<Option<String>> {
         let fallback_key = owner_key(device, path);
         let found = self.with(|pool| {
             pool.find_owner(device, path)
@@ -165,13 +202,11 @@ impl Ctx {
         });
         let key = if let Some((matched_key, tab, win, busy)) = found {
             if busy {
-                self.settle_ok(token, Value::from(false));
-                return Ok(());
+                return Ok(None);
             }
             if self.release_entry(&tab, None, None, true).await?.is_none() {
                 if self.with(|pool| pool.entry(&tab).is_some_and(Entry::reject_close_busy)) {
-                    self.settle_ok(token, Value::from(false));
-                    return Ok(());
+                    return Ok(None);
                 }
             } else {
                 self.notify_window_tabs_changed(win).await?;
@@ -182,15 +217,7 @@ impl Ctx {
         } else {
             fallback_key
         };
-        let ctx = self.clone();
-        super::spawn(async move {
-            let waited = ctx.out.ask_later("exiting", &json!({"key": key})).await;
-            match waited {
-                Ok(_) => ctx.settle_ok(token, Value::from(true)),
-                Err(error) => ctx.settle_err(token, Some(&error.code), &error.message),
-            }
-        });
-        Ok(())
+        Ok(Some(key))
     }
 
     /// `routeSideChannel`: route a renderer side-channel response to the sidecar that raised the request (F-UI-ORIGIN),
@@ -443,7 +470,7 @@ impl Ctx {
         Ok(())
     }
 
-    fn ready_owner(&self, path: &str, device: Option<&str>) -> Option<String> {
+    pub(super) fn ready_owner(&self, path: &str, device: Option<&str>) -> Option<String> {
         self.with(|pool| {
             pool.owner_entry(device, path)
                 .filter(|entry| entry.status == "ready")

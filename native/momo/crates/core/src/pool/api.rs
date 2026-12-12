@@ -38,9 +38,9 @@ impl BackendSwitch {
 
 /// The enabled account a backend switch binds (`backend_plan`).
 pub(super) struct TargetAccount {
-    account_id: String,
-    model_id: Option<String>,
-    sub_provider: Option<String>,
+    pub(super) account_id: String,
+    pub(super) model_id: Option<String>,
+    pub(super) sub_provider: Option<String>,
     isolated_env: std::collections::BTreeMap<String, String>,
 }
 
@@ -1691,17 +1691,22 @@ impl Ctx {
                 .collect::<Vec<_>>()
         });
         let facts = self.summary_facts_all(&tabs).await?;
-        Ok(Value::Array(facts.as_array().into_iter().flatten().filter_map(|f| {
+        let rows = facts.as_array().into_iter().flatten().filter_map(|f| {
             let tab = f["tabId"].as_str()?;
             self.with(|pool| {
-                let e = pool.entry(tab)?;
+                let e = pool.entry_mut(tab)?;
                 if e.device.is_some() || e.hosted_view || e.unstarted || e.placeholder { return None; }
-                Some(json!({"tabId":tab,"sessionPath":e.session_file,"cwd":f["cwd"],"kind":e.kind,
-                    "title":f["title"],"status":f["status"],"backend":e.backend,
+                let (owner,stamp) = crate::sessions::ipc::label_lane(&mut e.catalog_identity,e.session_file.as_deref());
+                let e=pool.entry(tab)?;
+                Some(json!({
+                    "ownerRef":owner,"stamp":stamp,"tabId":tab,"sessionPath":e.session_file,
+                    "cwd":f["cwd"],"kind":e.kind,"title":f["title"],"status":f["status"],"backend":e.backend,
                     "journalId":e.resume_handle.as_ref().filter(|h| Some(h.backend) == e.backend).and_then(|h| h.journal_id()),
-                    "openedBySession": Self::local_entry_opener(pool, e)}))
+                    "openedBySession": Self::local_entry_opener(pool, e)
+                }))
             })
-        }).collect()))
+        }).collect();
+        Ok(Value::Array(rows))
     }
 
     /// One summary source's facts now (null once its tab is gone); `ask` is the one `summary_sources` found.
@@ -3030,6 +3035,7 @@ impl Ctx {
                                     serde_json::from_value::<crate::agent::ResumeHandle>(v.clone())
                                         .ok()
                                 }),
+                            bot_chat: None,
                             worker_route: None,
                             role: tab
                                 .get("role")

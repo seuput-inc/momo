@@ -1,20 +1,22 @@
 //! The records of worktrees an earlier Momo saved, with their private archives: listed, found and restored (the record
-//! and archive go once every archived file came back). Nothing adds a record any more. Main runs the repository hook
-//! before finishing a restore.
+//! and archive go once every archived file came back). Nothing adds a record any more.
 
 use crate::handle;
 use crate::relock::Relock;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{saved, tree};
 use crate::fs::disk::{linked, spelled};
 use crate::git::read::{blocking, resolve};
+use crate::git::{run::Git, seed};
 use crate::server::{Fault, Registry, Reply, Scope};
 
 #[derive(Deserialize, Serialize)]
@@ -225,6 +227,124 @@ fn finish_restore(p: Restore, scope: &Scope) -> Result<Restored, Fault> {
     Ok(Restored { restored, skipped })
 }
 
+/// A stored session opens only in the folder its header names. A missing one can
+/// offer exactly this saved record, or put it back on an explicit restore request.
+/// The caller checks the directory again before opening the session.
+pub async fn saved_folder(
+    dir: PathBuf,
+    folder: String,
+    restore: bool,
+) -> Result<Option<Value>, Fault> {
+    let lookup = Find {
+        dir: dir.clone(),
+        cwd: std::env::current_dir().map_err(Fault::io)?,
+        lookup: Lookup::Folder(folder),
+    };
+    let Some(row) = blocking(move || find(lookup, &Scope::detached())).await?? else {
+        return Ok(None);
+    };
+    if !restore {
+        return Ok(Some(
+            json!({"id":row["id"],"branch":row["branch"],"removedAt":row["removedAt"]}),
+        ));
+    }
+    let checkout = serde_json::from_value(row.clone()).map_err(Fault::invalid_params)?;
+    let record: Record = serde_json::from_value(row).map_err(Fault::invalid_params)?;
+    // The same guard as Lookup::Id, before any checkout or repository script.
+    archive_path(&dir, &record.id)?;
+    let runner = crate::git::project::default_git_runner()
+        .await
+        .ok_or_else(|| {
+            Fault::new(
+                "git_missing",
+                "Could not find git to restore the saved worktree.",
+            )
+        })?;
+    let scope = Scope::detached();
+    let git = Git::new(runner.clone(), scope.clone());
+    let checked =
+        serde_json::to_value(saved::checkout(&git, checkout).await?).map_err(Fault::internal)?;
+    let root = serde_json::from_value(checked["root"].clone()).map_err(Fault::internal)?;
+    let limits = seed::Limits {
+        budget: Duration::from_millis(runner.timeout_ms),
+        pretend_clones: None,
+    };
+    if let Err(error) = seed::seed(
+        Git::new(runner, scope.clone()),
+        scope.clone(),
+        record.repo.clone(),
+        record.path.clone(),
+        limits,
+    )
+    .await
+        && matches!(
+            error.code.as_ref(),
+            "worktree_admission" | "cancelled" | "timeout"
+        )
+    {
+        return Err(error);
+    }
+    let script = if cfg!(windows) {
+        ".momo/worktree-setup.cmd"
+    } else {
+        ".momo/worktree-setup"
+    };
+    if let Some(found) = seed::hook(
+        &git,
+        &record.repo,
+        &record.path,
+        script,
+        "momo-worktree-setup.log",
+    )
+    .await?
+        && let Err(error) = setup_hook(&record, found).await
+    {
+        // A failed setup is non-fatal. Its log belongs to the supervisor.
+        eprintln!("momo-core: worktree setup failed: {error}");
+    }
+    blocking(move || finish_restore(Restore { dir, record, root }, &scope)).await??;
+    Ok(None)
+}
+
+/// The same bounded supervisor as a new worktree. Hold its stdin until it exits,
+/// so a shutdown or cancelled future also stops the hook's whole process tree.
+async fn setup_hook(record: &Record, found: seed::Hook) -> io::Result<()> {
+    let found = serde_json::to_value(found)?;
+    let parent = |key: &str| {
+        found[key]
+            .as_str()
+            .and_then(|path| Path::new(path).parent())
+            .ok_or_else(|| io::Error::other("Missing worktree hook path"))
+    };
+    let from_primary = parent("script")?.parent() == Some(Path::new(&record.repo));
+    let spec = json!({"worktreeHook":{
+        "kind":"setup", "primary":record.repo, "worktree":record.path,
+        "fromPrimary":from_primary, "logDir":parent("logPath")?,
+        "deadlineMs":crate::clock::wall_ms() + 120_000,
+    }});
+    let exe = std::env::current_exe()?;
+    let mut command = tokio::process::Command::new(&exe);
+    command
+        .arg("--supervise")
+        .current_dir(&record.path)
+        .env_clear()
+        .envs(crate::run::spawn_env_base().await)
+        .env("MOMO_SETUP_SPEC", spec.to_string())
+        .env(
+            "MOMO_SETUP_CLI",
+            exe.with_file_name(if cfg!(windows) { "momo.exe" } else { "momo" }),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    let mut child = command.spawn()?;
+    let _keep_open = child.stdin.take();
+    child.wait().await?;
+    Ok(())
+}
+
 pub(super) fn register(registry: &mut Registry) {
     handle!(registry, "disk.savedWorktrees", |call| async move {
         let p = call.params()?;
@@ -243,6 +363,58 @@ pub(super) fn register(registry: &mut Registry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_session_offers_only_its_own_folder_and_restores_on_request() {
+        let dir = crate::fs::disk::make_temp_dir("momo-session-restore-").unwrap();
+        let repo = dir.join("repo");
+        crate::git::repo_at(&repo);
+        let folder = dir.join("work");
+        let scope = Scope::detached();
+        let record = Record {
+            id: "saved".into(),
+            path: folder.to_string_lossy().into_owned(),
+            repo: repo.to_string_lossy().into_owned(),
+            branch: None,
+            head: crate::git::sh(&repo, &["rev-parse", "HEAD"]),
+            saved_branch: None,
+            staged: None,
+            removed_at: 10,
+            archived_files: 0,
+            archived_bytes: 0,
+        };
+        change(&dir, Change::Add(&record), &scope).unwrap();
+        assert_eq!(
+            saved_folder(dir.clone(), record.repo.clone(), true)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            saved_folder(dir.clone(), record.path.clone(), false)
+                .await
+                .unwrap(),
+            Some(json!({"id":"saved","branch":null,"removedAt":10}))
+        );
+        assert!(!folder.exists());
+        fs::write(repo.join(".worktreeinclude"), "config.local\n").unwrap();
+        fs::write(repo.join(".gitignore"), "config.local\n").unwrap();
+        fs::write(repo.join("config.local"), "settings").unwrap();
+        assert_eq!(
+            saved_folder(dir.clone(), record.path, true).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            fs::read_to_string(folder.join("README.md")).unwrap(),
+            "hello\n"
+        );
+        assert_eq!(
+            fs::read_to_string(folder.join("config.local")).unwrap(),
+            "settings"
+        );
+        assert!(records(&dir.join("saved.json")).unwrap().is_empty());
+        tree::remove(&dir, false, &scope).unwrap();
+    }
 
     #[test]
     fn a_replaced_checkout_after_seeding_keeps_the_record_and_archive() {
