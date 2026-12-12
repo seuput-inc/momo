@@ -77,6 +77,8 @@
 
 mod cli;
 mod clock;
+mod desktop;
+pub(crate) use desktop::{close_desktop, desktop_log, open_desktop, run_pool};
 pub(crate) mod env;
 mod ext;
 pub(crate) mod ipc;
@@ -166,6 +168,8 @@ pub struct Opts {
     /// every newer omp.
     #[serde(default)]
     pub tested_omp: String,
+    #[serde(default)]
+    pub bridge_dir: Option<String>,
     pub automatic: bool,
     pub scheduled: Scheduled,
     #[serde(default)]
@@ -578,6 +582,19 @@ pub(super) fn active_instance() -> Option<Rc<Tools>> {
             .max_by_key(|(id, _)| *id)
             .map(|(_, tools)| Rc::clone(tools))
     })
+}
+
+/// The mobile web service is outside the hub. Both actions use setup's one queue.
+pub(crate) async fn install_tailscale() -> Result<Value, Fault> {
+    ipc::install_for_connection("tailscale").await
+}
+
+pub(crate) fn cancel_tailscale() {
+    hub::post(|| {
+        if let Some(tools) = active_instance() {
+            tools.queue.cancel();
+        }
+    });
 }
 
 #[cfg(test)]

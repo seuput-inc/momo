@@ -1,35 +1,42 @@
 //! The report shared by Copy diagnostics and the diagnostic ZIP. The shell reads its OS,
-//! display and protected log files. The core reads peer versions. Main mirrors its Node version and
-//! failure count, and applies the stock bridge's one redactor before anything reaches a caller.
+//! display and protected log files. The core reads peer versions, redacts full log entries before
+//! clipping them, then redacts the joined report, including secrets spanning several lines.
+mod redact;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
 use crate::server::{Fault, Registry};
+use momo_base::relock::Relock;
+use std::sync::Mutex;
 
-static HOST: IpcPort = IpcPort::new(
-    "diagnostics_unavailable",
-    "Diagnostics service is not connected",
-);
+/// In particular, unredacted conclusions never leave the core.
+pub(crate) async fn redact(texts: &[&str]) -> Result<Vec<String>, Fault> {
+    let texts: Vec<_> = texts.iter().map(|s| s.to_string()).collect();
+    tokio::task::spawn_blocking(move || texts.iter().map(|text| redact::text(text)).collect())
+        .await
+        .map_err(|_| redaction_failure())
+}
+
+fn redaction_failure() -> Fault {
+    Fault::new(
+        "redaction_failed",
+        "The diagnostics redactor did not return text",
+    )
+}
+
+// Only a hosted launch has these counters. No log text or credentials cross
+// this boundary. Discard a detached launcher's contribution on its next read.
+static HOST: Mutex<Option<(crate::server::Events, Host)>> = Mutex::new(None);
 
 pub(crate) fn register(registry: &mut Registry) {
-    #[derive(Deserialize)]
-    struct Binding {
-        port: u64,
-        state: Value,
-    }
-    registry.add("diagnostics.redactor", |call| {
-        Box::pin(async move {
-            let Binding { port, state } = call.params()?;
-            if !HOST
-                .connected()
-                .is_ok_and(|p| p.id() == port && p.serves(&call.events))
-            {
-                HOST.replace(Some(crate::ports::Port::open(&call.events, port, state)?));
-            }
+    registry.add("diagnostics.hostFacts", |call| {
+        crate::server::at_once((|| {
+            let facts: Host = call.params()?;
+            *HOST.relock() = Some((call.events, facts));
             crate::server::Reply::json(&Value::Null)
-        })
+        })())
     });
 }
 
@@ -65,6 +72,7 @@ struct Display {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default, Clone)]
 struct Host {
     node: String,
     cut_off_callers: u64,
@@ -72,7 +80,7 @@ struct Host {
     paired: Paired,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Paired {
     hosts: Vec<String>,
     devices: Vec<String>,
@@ -208,10 +216,14 @@ fn lines(generated: &str, facts: Shell, host: Host, setup: Option<Value>) -> Vec
         "## Versions".into(),
         format!("Momo: {}{dev}", s.app_version),
         format!("omp: {omp}"),
-        format!(
-            "Shell: {}, Chrome {}, Node {}",
-            s.electron, s.chrome, host.node
-        ),
+        if host.node.is_empty() {
+            format!("Shell: {}, Chrome {}", s.electron, s.chrome)
+        } else {
+            format!(
+                "Shell: {}, Chrome {}, Node {}",
+                s.electron, s.chrome, host.node
+            )
+        },
         format!(
             "OS: {} {} (kernel {}), {}",
             s.platform, s.os_version, s.os_release, s.arch
@@ -284,8 +296,12 @@ fn lines(generated: &str, facts: Shell, host: Host, setup: Option<Value>) -> Vec
 pub(crate) fn build(ctx: IpcContext, _args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let generated = momo_base::clock::iso(momo_base::clock::wall_ms());
-        let mut host =
-            Host::deserialize(&*HOST.connected()?.state()).map_err(Fault::invalid_params)?;
+        let mut host = HOST
+            .relock()
+            .as_ref()
+            .filter(|(events, _)| events.same_output(events))
+            .map(|(_, facts)| facts.clone())
+            .unwrap_or_default();
         // A diagnostic must still work during setup or if the device service is unavailable.
         if let Ok(Some(state)) = crate::remote::ipc_get_state(ctx.clone(), vec![]).await {
             host.paired = paired(&state);
@@ -295,20 +311,11 @@ pub(crate) fn build(ctx: IpcContext, _args: Vec<Value>) -> Handled {
             Err(e) if e.code == "closed" => None,
             result => result?,
         };
-        let result = HOST
-            .ask_value(
-                "redact",
-                ctx,
-                vec![Value::Array(lines(&generated, shell, host, setup))],
-            )
-            .await?;
-        match result {
-            report @ Some(Value::String(_)) => Ok(report),
-            _ => Err(Fault::new(
-                "diagnostics_unavailable",
-                "The diagnostics redactor did not return text",
-            )),
-        }
+        let lines = lines(&generated, shell, host, setup);
+        let report = tokio::task::spawn_blocking(move || redact::report(&lines))
+            .await
+            .map_err(|_| redaction_failure())?;
+        Ok(Some(Value::String(report)))
     })
 }
 
@@ -337,10 +344,9 @@ mod tests {
     }
 
     /// Exercise the page entry with distinct shell/main outputs. The shell only sees a fixed
-    /// request (the page's args never choose a path). Main never hands a partially redacted
-    /// report back to the page when its redactor fails.
+    /// request (the page's args never choose a path). Raw logs never reach the hosted client.
     #[tokio::test]
-    async fn a_redaction_failure_propagates_without_returning_the_shell_log() {
+    async fn the_report_is_redacted_before_leaving_the_core() {
         use crate::server::{Call, Events, Scope};
         use serde_json::value::to_raw_value;
 
@@ -364,9 +370,9 @@ mod tests {
         .await
         .unwrap();
         send(
-            "diagnostics.redactor",
+            "diagnostics.hostFacts",
             &main,
-            json!({"port":93_103,"state":{"node":"24","cutOffCallers":0}}),
+            json!({"node":"24","cutOffCallers":0}),
         )
         .await
         .unwrap();
@@ -390,27 +396,15 @@ mod tests {
             "system":{"appVersion":"1","packaged":true,"electron":"shell","chrome":"?","platform":"darwin",
                 "arch":"arm64","osRelease":"25","osVersion":"26","language":"ko"},
             "display":{"rendering":"hardware","reducedMotion":false},
-            "logLines":["private marker"], "probeLines":[]
+            "logLines":["token=private-marker"], "probeLines":[]
         }})).await.unwrap();
-        let redact = ask(main_frames.recv().await.unwrap(), "redact");
-        assert!(
-            redact["args"]["args"][0]
-                .as_array()
-                .unwrap()
-                .contains(&json!({"log":"private marker"}))
-        );
-        send(
-            "ports.answer",
-            &main,
-            json!({"port":93_103,"ask":redact["ask"],"ok":false,"code":"redaction_failed",
-            "message":"Redaction failed"}),
-        )
-        .await
-        .unwrap();
-        let fault = page.await.unwrap().err().unwrap();
-        assert_eq!(fault.code, "redaction_failed");
-        assert_eq!(fault.message, "Redaction failed");
-        HOST.replace(None);
+        let answer = page.await.unwrap().unwrap();
+        let report: Value = serde_json::from_str(answer.result.get()).unwrap();
+        let text = report["value"].as_str().unwrap();
+        assert!(text.contains("token=<secret>"));
+        assert!(!text.contains("private-marker"));
+        assert!(main_frames.try_recv().is_err());
+        *HOST.relock() = None;
         crate::ports::close_all(&shell);
     }
 

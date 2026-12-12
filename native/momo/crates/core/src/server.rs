@@ -83,17 +83,9 @@ pub fn registry() -> Registry {
     registry.add("desktop.teardown", |call| {
         // The shell keeps this connection (including its port and the terminal worker) alive
         // through window closes and the last flush. Do not run the connection's EOF cleanup here.
-        let (stopped, receipt) = tokio::sync::oneshot::channel();
-        crate::hub::post(move || {
-            if let Some(tools) = crate::tools::active_instance() {
-                tools.close();
-            }
-            let _ = stopped.send(());
-        });
         Box::pin(async move {
             let closing = close_background(&call.events).await;
             closing.await?;
-            receipt.await.map_err(Fault::internal)?;
             Reply::json(&())
         })
     });
@@ -199,6 +191,7 @@ pub fn registry() -> Registry {
     });
     crate::autopilot::register(&mut registry);
     crate::ports::register(&mut registry);
+    crate::hub::desktop::install(&registry);
     registry
 }
 
@@ -244,6 +237,7 @@ where
 /// Stop the connection's producers and commit its schedule journal. An orderly native quit
 /// joins the lid restoration and MCP host during settle. EOF joins them after in-flight calls.
 async fn close_background(ending: &Events) -> Closing<'_, Result<(), Fault>> {
+    crate::hub::desktop::close(ending).await;
     crate::git::admission::close_all(ending);
     crate::logs::close_all(ending);
     let lid_closed = crate::keepawake::close_connection(ending);
@@ -276,6 +270,7 @@ async fn close_first(ending: &Events) -> Closing<'_, ()> {
 
 /// Checked again as each request in flight ends, including one that was still binding a listener when the input ended.
 async fn close_again(ending: &Events) {
+    crate::hub::desktop::close(ending).await;
     crate::control::close_all(ending).await;
     crate::ssh::close_all(ending);
     crate::schedules::close_all(ending).await;

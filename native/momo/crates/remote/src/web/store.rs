@@ -389,6 +389,31 @@ impl FileDevices {
         self.state.relock().book.get(device_id).cloned()
     }
 
+    /// Two pages can change different keys at the same time. Merge and enforce
+    /// the per-device limit under the same lock as revocation and persistence.
+    pub fn set_ui_pref(&self, id: &str, key: &str, value: Option<Value>) -> Result<bool, Fault> {
+        self.apply(None, |book| {
+            let Some(device) = book.get(id) else {
+                return (Ok(false), Effect::default());
+            };
+            let mut prefs = device.ui_prefs.clone();
+            match value {
+                Some(value) => prefs[key] = value,
+                None => {
+                    prefs.as_object_mut().expect("uiPrefs object").remove(key);
+                }
+            }
+            if prefs.to_string().encode_utf16().count() > 64 * 1024 {
+                return (
+                    Err(Fault::new("invalid_content", "Preferences are too large")),
+                    Effect::default(),
+                );
+            }
+            let (changed, effect) = book.set_ui_prefs(id, prefs);
+            (Ok(changed), effect)
+        })
+    }
+
     /// A device cannot be revoked between quota admission and publishing its committed usage to main.
     pub fn edit_quota<T>(
         &self,

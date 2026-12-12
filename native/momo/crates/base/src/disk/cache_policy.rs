@@ -19,7 +19,7 @@ use crate::run::Runner;
 use crate::server::{Call, Fault, Reply, Scope};
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
-enum Part {
+pub(super) enum Part {
     #[serde(rename = "bunCache")]
     Install,
     #[serde(rename = "bunTranspilerCache")]
@@ -30,11 +30,11 @@ enum Part {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Cache {
-    part: Part,
-    action: &'static str,
-    max_bytes: u64,
-    check_processes: bool,
+pub(super) struct Cache {
+    pub part: Part,
+    pub action: &'static str,
+    pub max_bytes: u64,
+    pub check_processes: bool,
 }
 
 const GB: u64 = 1024 * 1024 * 1024;
@@ -247,18 +247,35 @@ fn spawn_tool(name: &str, env: &BTreeMap<String, String>, platform: &str) -> Opt
 }
 
 #[derive(Serialize)]
-struct Located<'a> {
-    cache: &'a Cache,
-    dir: &'a str,
+pub(super) struct Located {
+    pub cache: &'static Cache,
+    pub dir: String,
 }
 
 pub async fn locate(call: Call) -> Result<Reply, Fault> {
+    Reply::json(&locations(call.params()?, &call.scope).await?)
+}
+
+pub(super) async fn system_caches(cwd: String, scope: &Scope) -> Result<Vec<Located>, Fault> {
+    locations(
+        Locate {
+            cwd,
+            bun: None,
+            npm: None,
+            spawn_env: true,
+        },
+        scope,
+    )
+    .await
+}
+
+async fn locations(params: Locate, scope: &Scope) -> Result<Vec<Located>, Fault> {
     let Locate {
         cwd,
         mut bun,
         mut npm,
         spawn_env,
-    } = call.params()?;
+    } = params;
     if spawn_env {
         let env = crate::run::spawn_env_base().await;
         let platform = crate::run::host_platform();
@@ -268,12 +285,12 @@ pub async fn locate(call: Call) -> Result<Reply, Fault> {
     let bun = bun.map(|bun| bun.dirs(&cwd));
     let npm = match npm {
         Some(npm) => npm
-            .run(&["config", "get", "cache"], &call.scope)
+            .run(&["config", "get", "cache"], scope)
             .await?
             .and_then(|out| npm_dir(&out)),
         None => None,
     };
-    let located: Vec<_> = CACHES
+    Ok(CACHES
         .iter()
         .filter_map(|cache| {
             let dir = match cache.part {
@@ -281,10 +298,12 @@ pub async fn locate(call: Call) -> Result<Reply, Fault> {
                 Part::Transpiler => bun.as_ref()?.1.as_ref()?,
                 Part::Npm => npm.as_ref()?,
             };
-            Some(Located { cache, dir })
+            Some(Located {
+                cache,
+                dir: dir.to_owned(),
+            })
         })
-        .collect();
-    Reply::json(&located)
+        .collect())
 }
 
 fn line_start(prefix: &str) -> bool {
@@ -349,7 +368,7 @@ struct Processes {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Holds {
+pub(super) struct Holds {
     #[serde(skip_serializing_if = "Option::is_none")]
     bun_cache: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -358,8 +377,36 @@ struct Holds {
 
 pub async fn holds(call: Call) -> Result<Reply, Fault> {
     let Processes { ps } = call.params()?;
+    Reply::json(&process_holds(ps, &call.scope).await?)
+}
+
+impl Holds {
+    pub(super) fn reason(&self, part: Part) -> Option<&'static str> {
+        match part {
+            Part::Install => self.bun_cache,
+            Part::Transpiler => None,
+            Part::Npm => self.npm_cache,
+        }
+    }
+}
+
+pub(super) async fn system_holds(scope: &Scope) -> Result<Holds, Fault> {
+    let ps = (!cfg!(windows)).then(|| Tool {
+        bin: "ps".into(),
+        cwd: std::env::home_dir()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        env: std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .collect(),
+    });
+    process_holds(ps, scope).await
+}
+
+async fn process_holds(ps: Option<Tool>, scope: &Scope) -> Result<Holds, Fault> {
     let output = match ps {
-        Some(ps) => ps.run(&["-axo", "command="], &call.scope).await?,
+        Some(ps) => ps.run(&["-axo", "command="], scope).await?,
         None => None,
     };
     let holds = match output {
@@ -375,7 +422,7 @@ pub async fn holds(call: Call) -> Result<Reply, Fault> {
             npm_cache: Some("process check unavailable"),
         },
     };
-    Reply::json(&holds)
+    Ok(holds)
 }
 
 #[derive(Deserialize)]
@@ -390,12 +437,32 @@ struct Clear {
 }
 
 pub async fn clear(call: Call) -> Result<Reply, Fault> {
+    Reply::json(&clear_cache(call.params()?, call.scope).await?)
+}
+
+pub(super) async fn clear_system(
+    located: &Located,
+    scope: Scope,
+) -> Result<Option<&'static str>, Fault> {
+    clear_cache(
+        Clear {
+            part: located.cache.part,
+            dir: located.dir.clone(),
+            bun: None,
+            spawn_env: true,
+        },
+        scope,
+    )
+    .await
+}
+
+async fn clear_cache(params: Clear, scope: Scope) -> Result<Option<&'static str>, Fault> {
     let Clear {
         part,
         dir,
         mut bun,
         spawn_env,
-    } = call.params()?;
+    } = params;
     if spawn_env && matches!(part, Part::Install) {
         let env = crate::run::spawn_env_base().await;
         bun = spawn_tool("bun", &env, crate::run::host_platform());
@@ -403,24 +470,19 @@ pub async fn clear(call: Call) -> Result<Reply, Fault> {
     let kind = match part {
         Part::Install => {
             let Some(bun) = bun else {
-                return Reply::json(&"bun was not found");
+                return Ok(Some("bun was not found"));
             };
             // Bun has no age option, and removes its temporary bunx trees as well as the install cache.
-            if bun
-                .run(&["pm", "cache", "rm"], &call.scope)
-                .await?
-                .is_none()
-            {
+            if bun.run(&["pm", "cache", "rm"], &scope).await?.is_none() {
                 return Err(Fault::new("cache_failed", "bun pm cache rm failed"));
             }
-            return Reply::json(&());
+            return Ok(None);
         }
         Part::Npm => cache::Kind::Npm,
         Part::Transpiler => cache::Kind::BunTranspiler,
     };
-    let scope = call.scope;
     let cleared = blocking(move || cache::clear(kind, &dir, &scope)).await??;
-    Reply::json(&(cleared.removed == 0 && cleared.left > 0).then_some("its files are held open"))
+    Ok((cleared.removed == 0 && cleared.left > 0).then_some("its files are held open"))
 }
 
 #[cfg(test)]

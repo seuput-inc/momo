@@ -623,6 +623,8 @@ struct State {
     ended: VecDeque<Ended>,
     pushes: HashMap<String, u64>,
     heavy: HashMap<String, usize>,
+    /// Tab -> last web device that reserved a model command on that tab.
+    drivers: HashMap<String, (String, std::path::PathBuf)>,
     calls: HashMap<u64, Pending>,
     /// Each live connection's latest Files-edit report (C2): under the lock that ends connections.
     file_edits: FileEditReports,
@@ -722,6 +724,27 @@ pub fn names(win: i64) -> bool {
         .is_some_and(|(host, _)| host_of(*host).is_some())
 }
 
+/// Native calls own their token accounting too. Hosted pages have no entry
+/// here and their quota remains driven by the hosted event observer.
+pub fn note_driver(host: u64, device: &str, tab: String, profile: &std::path::Path) {
+    if let Some(router) = host_of(host) {
+        router
+            .state()
+            .drivers
+            .insert(tab, (device.to_owned(), profile.to_owned()));
+    }
+}
+
+fn reply_tokens(events: &Value) -> u64 {
+    events
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|event| event["type"] == "message_end" && event["message"]["role"] == "assistant")
+        .filter_map(|event| event["message"]["usage"]["totalTokens"].as_u64())
+        .fold(0, u64::saturating_add)
+}
+
 pub fn deliver_window(win: i64, ch: &str, text: Vec<u8>) {
     let named = WINDOWS.relock().get(&win).cloned();
     let Some((host, device)) = named else {
@@ -730,6 +753,28 @@ pub fn deliver_window(win: i64, ch: &str, text: Vec<u8>) {
     let Some(router) = host_of(host) else {
         return;
     };
+    let driven = ch == router.config.channels.batch && !router.state().drivers.is_empty();
+    if driven
+        && std::str::from_utf8(&text).is_ok_and(|s| s.contains("totalTokens"))
+        && let Ok(batch) = serde_json::from_slice::<Value>(&text)
+        && let Some(tab) = batch["tabId"].as_str()
+        && let Some((driver, profile)) = router.state().drivers.get(tab).cloned()
+        && driver == device
+    {
+        let tokens = reply_tokens(&batch["payload"]);
+        if tokens > 0
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn_blocking(move || {
+                let _ = crate::remote::quota::record_tokens(
+                    &profile,
+                    crate::remote::quota::Which::Web,
+                    &driver,
+                    tokens,
+                );
+            });
+        }
+    }
     let text = router.lift_pictures(&device, ch, text);
     let params = DeliverParams {
         host,
@@ -820,6 +865,52 @@ fn lift_images(value: &mut Value, key: Option<&str>, swap: &mut PictureSwap<'_>)
         }
         _ => {}
     }
+}
+
+/// The same device and tab ownership for a transcript reply and its live pushes.
+pub fn lift_reply(
+    blobs: &super::blobs::BlobStore,
+    device: &str,
+    tab: Option<&str>,
+    value: &mut Value,
+    now: i64,
+) -> bool {
+    let mut lifted = false;
+    lift_images(value, None, &mut |record, data| {
+        if data.len() < PAGE_IMAGE_MIN_CHARS {
+            return None;
+        }
+        let mime = record
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .unwrap_or("image/png");
+        if !image_mime(mime) {
+            return None;
+        }
+        let bytes = base64_bytes(data)?;
+        let token = super::blobs::mint();
+        blobs.add(
+            now,
+            &token,
+            super::blobs::NewBlob {
+                device,
+                picture_tab: tab.map(Box::from),
+                source: super::blobs::Source::Bytes(bytes.into()),
+                mime,
+                name: "picture",
+                download: false,
+            },
+        );
+        let mut swapped = record.clone();
+        swapped.insert("data".into(), json!(""));
+        swapped.insert(
+            "blobUrl".into(),
+            json!(format!("{}{token}", super::blobs::URL_PREFIX)),
+        );
+        lifted = true;
+        Some(Value::Object(swapped))
+    });
+    lifted
 }
 
 /// `isImagePosition`: only these journal positions carry pictures on the links.
@@ -1235,42 +1326,7 @@ impl Host {
         let tab = (value["payload"].is_array())
             .then(|| value["tabId"].as_str().map(str::to_owned))
             .flatten();
-        let now = self.now();
-        let mut lifted = false;
-        lift_images(&mut value, None, &mut |record, data| {
-            if data.len() < PAGE_IMAGE_MIN_CHARS {
-                return None;
-            }
-            let mime = record
-                .get("mimeType")
-                .and_then(Value::as_str)
-                .unwrap_or("image/png");
-            if !image_mime(mime) {
-                return None;
-            }
-            let bytes = base64_bytes(data)?;
-            let token = super::blobs::mint();
-            self.blobs.add(
-                now,
-                &token,
-                super::blobs::NewBlob {
-                    device,
-                    picture_tab: tab.as_deref().map(Box::from),
-                    source: super::blobs::Source::Bytes(bytes.into()),
-                    mime,
-                    name: "picture",
-                    download: false,
-                },
-            );
-            let mut swapped = record.clone();
-            swapped.insert("data".into(), json!(""));
-            swapped.insert(
-                "blobUrl".into(),
-                json!(format!("{}{token}", super::blobs::URL_PREFIX)),
-            );
-            lifted = true;
-            Some(Value::Object(swapped))
-        });
+        let lifted = lift_reply(&self.blobs, device, tab.as_deref(), &mut value, self.now());
         if !lifted {
             return text;
         }
@@ -1321,6 +1377,9 @@ impl Host {
             && ch == channels.tab_list
             && let Some(tabs) = data.as_deref().and_then(listed_tabs)
         {
+            self.state()
+                .drivers
+                .retain(|tab, (owner, _)| *owner != device || tabs.contains(tab));
             self.blobs.tabs_changed(&device, &tabs);
         }
         let pushed = (!missed).then(|| Pushed::new(ch, data));
@@ -2361,6 +2420,17 @@ mod test_hooks {
         registry.add("web.router.test", |call| Box::pin(op(call)));
         registry.add("web.router.test.pageSend", |call| Box::pin(page_send(call)));
     }
+}
+
+#[test]
+fn only_completed_assistant_messages_add_to_the_web_devices_total() {
+    let events = json!([
+        {"type":"message_update","message":{"role":"assistant","usage":{"totalTokens":80}}},
+        {"type":"message_end","message":{"role":"user","usage":{"totalTokens":30}}},
+        {"type":"message_end","message":{"role":"assistant","usage":{"totalTokens":10}}},
+        {"type":"message_end","message":{"role":"assistant","usage":{"totalTokens":8}}},
+    ]);
+    assert_eq!(reply_tokens(&events), 18);
 }
 
 #[cfg(test)]

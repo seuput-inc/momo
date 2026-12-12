@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::sizes::{Work, bytes};
 use crate::git::read::{blocking, resolve};
-use crate::server::{Call, Fault, Reply};
+use crate::server::{Call, Fault, Reply, Scope};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,7 +78,71 @@ struct Answer {
 }
 
 pub(super) async fn handle(call: Call) -> Result<Reply, Fault> {
-    let params: Params = call.params()?;
+    Reply::json(&measure(call.params()?, &call.scope).await?)
+}
+
+pub(super) async fn desktop(
+    profile: &Path,
+    reading: u64,
+    cwd: String,
+    caches: &[super::cache_policy::Located],
+    isolated: bool,
+    checks: bool,
+    scope: &Scope,
+) -> Result<serde_json::Value, Fault> {
+    use super::cache_policy::Part as Cache;
+    let text = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+    // A test profile names its own roots. Never walk the real agent store or workspaces
+    // when a test supplied only --user-data-dir.
+    let home = if isolated
+        && std::env::var_os("MOMO_TEST_MOMO_HOME").is_none_or(|value| value.is_empty())
+    {
+        profile.to_owned()
+    } else {
+        crate::paths::momo_home()
+    };
+    let agent = if isolated
+        && std::env::var_os("PI_CODING_AGENT_DIR").is_none_or(|value| value.is_empty())
+    {
+        home.join(".omp/agent")
+    } else {
+        crate::fs::path::omp_agent_dir()
+    };
+    let scratch = if isolated {
+        Some(profile.join("scratch"))
+    } else {
+        let root = if cfg!(windows) {
+            std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
+        } else {
+            Some(home.join(".cache"))
+        };
+        root.map(|root| root.join("momo/scratch"))
+    };
+    let params = Params {
+        reading: Some(reading),
+        cwd,
+        worktrees: text(crate::paths::workspaces_root(&home)),
+        sessions: text(agent.join("sessions")),
+        omp: text(home.join(".omp")),
+        app_data: text(profile.to_owned()),
+        scratch: scratch.map(text),
+        checks,
+        caches: caches
+            .iter()
+            .map(|item| Target {
+                id: match item.cache.part {
+                    Cache::Install => Part::BunCache,
+                    Cache::Transpiler => Part::BunTranspilerCache,
+                    Cache::Npm => Part::NpmCache,
+                },
+                path: item.dir.clone(),
+            })
+            .collect(),
+    };
+    serde_json::to_value(measure(params, scope).await?.usage).map_err(Fault::internal)
+}
+
+async fn measure(params: Params, scope: &Scope) -> Result<Answer, Fault> {
     let omp_path = |name: &str| {
         Path::new(&params.omp)
             .join(name)
@@ -112,7 +176,7 @@ pub(super) async fn handle(call: Call) -> Result<Reply, Fault> {
     targets.extend(params.caches);
 
     let walks = targets.into_iter().map(|target| {
-        let scope = call.scope.clone();
+        let scope = scope.clone();
         let path = resolve(&params.cwd, &target.path);
         let reading = params.reading;
         blocking(move || {
@@ -163,7 +227,7 @@ pub(super) async fn handle(call: Call) -> Result<Reply, Fault> {
         work.readdir += measured.readdir;
         parts.push(row);
     }
-    Reply::json(&Answer {
+    Ok(Answer {
         usage: Usage {
             measured_at: crate::clock::now_ms(),
             total,

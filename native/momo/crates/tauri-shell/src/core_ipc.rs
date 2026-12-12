@@ -1018,6 +1018,9 @@ fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
         "win.create" => (AskThread::Ui, |_, params| {
             crate::window_create::create(params).map(Value::Bool)
         }),
+        method if crate::core_shell::update_asks(method) => {
+            (AskThread::Blocking, crate::core_shell::update)
+        }
         method if crate::core_shell::asks(method) => (AskThread::Ui, crate::core_shell::run),
         // Waits on the Preview queue (and a folder dialog for `pickExtension`): never the UI thread.
         method if crate::preview::profiles::core_asks(method) => {
@@ -1047,6 +1050,16 @@ fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
             (AskThread::Blocking, crate::mac_permissions::core_ask)
         }
         "diagnostics.facts" => (AskThread::Blocking, |_, _| {
+            // The standalone core boot test has no Tauri display or runtime log.
+            #[cfg(test)]
+            if crate::RUNTIME.get().is_none() {
+                return Ok(json!({
+                    "system":{"appVersion":"1","packaged":false,"electron":"shell","chrome":"?","platform":"test",
+                        "arch":"test","osRelease":"test","osVersion":"test","language":"en"},
+                    "display":{"rendering":"hardware","reducedMotion":false},
+                    "logLines":["token=private-marker"],"probeLines":[]
+                }));
+            }
             Ok(crate::native_services::diagnostic_logs::facts())
         }),
         "sidecar.pickFolder" => (AskThread::Blocking, |_, params| {
@@ -1077,7 +1090,10 @@ impl CoreIpc {
                 crate::page_push::disk_full_state(data.clone());
             }
             Some("prefs.changed") => crate::last_close::prefs_changed(data),
-            Some("pages.broadcast") => crate::page_push::core_broadcast(data),
+            // Service state can arrive before any document exists, including a UI-free launch.
+            Some("pages.broadcast") if crate::RUNTIME.get().is_some() => {
+                crate::page_push::core_broadcast(data)
+            }
             // The relay socket the shell's agent opened (`remotebytes.relayOpen`): a frame or its end.
             Some("remotebytes.relay") => crate::preview::tabs::relay_event(data),
             Some("port") if data["port"] == 0 => {

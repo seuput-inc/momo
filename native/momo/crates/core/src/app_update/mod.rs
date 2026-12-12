@@ -4,6 +4,8 @@ mod background_work;
 pub(crate) mod cache;
 mod cache_lock;
 mod check;
+mod desktop;
+pub(crate) use desktop::{close_desktop, desktop_progress, open_desktop};
 mod local;
 mod scheduler;
 #[cfg(test)]
@@ -39,6 +41,7 @@ thread_local! {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Options {
+    desktop: Option<Value>,
     local: Option<Value>,
     version: String,
     #[serde(default)]
@@ -243,6 +246,9 @@ impl App {
                 let Some(app) = weak.upgrade().filter(|app| app.out.open()) else {
                     break;
                 };
+                if app.opts.desktop.is_some() && !desktop::before_tick(&app).await {
+                    continue;
+                }
                 app.tick(clock::now_ms(), None);
             }
         });
@@ -253,7 +259,9 @@ impl App {
                 let Some(app) = weak.upgrade().filter(|app| app.out.open()) else {
                     break;
                 };
-                app.check(false);
+                if app.opts.desktop.is_none() || app.opts.check_enabled {
+                    app.check(false);
+                }
                 drop(app);
                 clock::sleep(Duration::from_secs(300)).await;
             }
@@ -302,7 +310,9 @@ fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
 fn close(id: u64) {
     LIVE.with(|live| {
         let mut live = live.borrow_mut();
-        live.remove(&id);
+        if let Some(app) = live.remove(&id) {
+            app.stop_pruning.send_replace(true);
+        }
         OWNER.send_replace(live.keys().max().copied());
     });
 }

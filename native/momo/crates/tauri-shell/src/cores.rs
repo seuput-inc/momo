@@ -102,6 +102,13 @@ pub(crate) fn start(params: &Value, reply: owner::Reply) -> bool {
 pub(crate) fn end_all() {
     STOPPING.store(true, Ordering::Release);
     owner().end_all();
+    if native()
+        && crate::RUNTIME
+            .get()
+            .is_some_and(|r| r.quit.lock().expect("quit").approved())
+    {
+        crate::core_shell::install_on_quit();
+    }
 }
 
 /// The generations the shell mints itself (`start_own`) count from here: main's count from 1, one per start, so while
@@ -463,6 +470,75 @@ pub(crate) fn disconnected(generation: u64) {
     }
 }
 
+/// Use the same launch gates on a reconnect. A checkout never installs or schedules
+/// updates unless it has an explicit test installer, and safe mode keeps Retry available.
+fn service_options(
+    d: &Desktop,
+    packaged: bool,
+    safe: bool,
+    version: &str,
+    get: impl Fn(&str) -> Option<String>,
+) -> Value {
+    let env = |key: &str| get(key).filter(|s| !s.is_empty());
+    let enabled = |key: &str| env(key).as_deref() == Some("1");
+    let installer = env("MOMO_TEST_INSTALLER");
+    let unattended = packaged && !enabled("MOMO_HEADLESS");
+    let scheduled = |flag: &str| {
+        if installer.is_some() {
+            enabled(flag)
+        } else {
+            unattended
+        }
+    };
+    let bundle = |name: &str| {
+        let root = d.bridge.with_file_name(name);
+        if packaged {
+            root
+        } else {
+            root.join(format!("{}-{}", node_platform(), node_arch()))
+        }
+    };
+    let binary = env("MOMO_AI_MEMORY_BIN");
+    let download = installer
+        .as_ref()
+        .and_then(|_| env("MOMO_TEST_DOWNLOAD"))
+        .map(
+            |url| json!({"url":url,"sha256":env("MOMO_TEST_DOWNLOAD_SHA256").unwrap_or_default()}),
+        );
+    let tested: Value =
+        serde_json::from_str(include_str!("../../../../../src/shared/omp-tested.json"))
+            .expect("tested omp");
+    let mut opts = json!({
+        "platform":node_platform(),"arch":node_arch(),"appVersion":version,"testedOmp":tested["version"],
+        "toolsDir":d.user_data.join("tools"),"userData":d.user_data,"cwd":d.cwd,"locale":d.locale,
+        "builtinDir":d.bridge.with_file_name("momo-builtin"),"bridgeDir":d.bridge,
+        "packaged":packaged,"automatic":!safe && (unattended || installer.is_some()),
+        "scheduled":{"omp":scheduled("MOMO_TEST_OMP_UPDATES"),"cli":scheduled("MOMO_TEST_CLI_UPDATES"),
+        "ext":scheduled("MOMO_TEST_EXT_UPDATES"),"cliTools":scheduled("MOMO_TEST_CLI_TOOLS")},
+        "testInstaller":installer,"testDownload":download,
+        "testOmpCompat":if packaged {None} else {env("MOMO_TEST_OMP_COMPAT")},
+        "agentDesktopBundle":if packaged {None} else {env("MOMO_TEST_AGENT_DESKTOP_BUNDLE").map(PathBuf::from)}.unwrap_or_else(||bundle("agent-desktop-bin")),
+        "bunInstall":env("BUN_INSTALL").map(PathBuf::from).unwrap_or_else(||std::env::home_dir().unwrap_or_default().join(".bun")),
+        "agentDir":crate::node_path::omp_agent_dir(),"memoryBundle":bundle("ai-memory-bin"),"memoryAutomatic":!safe && (unattended || binary.is_some()),
+        "memoryBinary":binary,"diskAutomatic":unattended,
+        "isolated":d.argv.iter().any(|arg|arg=="--user-data-dir" || arg.starts_with("--user-data-dir=")),
+        "staticRoot":crate::RUNTIME.get().map(|r|&r.renderer),
+    });
+    if cfg!(windows) {
+        opts["systemRoot"] = json!(env("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()));
+        opts["driveCwds"] = Value::Object(
+            std::env::vars_os()
+                .filter_map(|(k, v)| {
+                    let k = k.into_string().ok()?;
+                    (k.len() == 3 && k.starts_with('=') && k.ends_with(':') && !v.is_empty())
+                        .then(|| (k, json!(v.to_string_lossy())))
+                })
+                .collect(),
+        );
+    }
+    opts
+}
+
 fn bind(d: &Desktop, recovering: bool) -> Result<Value, WireError> {
     use crate::labels::{Lang, text};
     call(
@@ -486,21 +562,24 @@ fn bind(d: &Desktop, recovering: bool) -> Result<Value, WireError> {
     )?;
     call(
         "gh.authBind",
-        json!({"repo":"seuput-inc/momo","install":false}),
+        json!({"repo":"seuput-inc/momo","install":true}),
     )?;
     let windows = crate::window_create::snapshots();
-    // Bind the setup supervisor for native page commands. Automatic installs and scheduled
-    // updates remain the hosted launch's responsibility until the installer cutover.
     let version = crate::RUNTIME
         .get()
         .map(|r| crate::ipc_router::app_version(&r.app_package))
         .unwrap_or_default();
-    let tools = json!({
-        "platform":node_platform(),"arch":node_arch(),"appVersion":version,
-        "toolsDir":d.user_data.join("tools"),"userData":d.user_data,"cwd":d.cwd,"locale":d.locale,
-        "builtinDir":d.bridge.with_file_name("momo-builtin"),
-        "automatic":false,"scheduled":{"omp":false,"cli":false,"ext":false}
-    });
+    let safe = crate::LAUNCH
+        .get()
+        .is_some_and(|l| l.lock().expect("launch protection").safe());
+    let mut tools = service_options(
+        d,
+        crate::RUNTIME.get().is_some_and(|r| r.packaged),
+        safe,
+        &version,
+        |key| std::env::var(key).ok(),
+    );
+    tools["appUpdate"] = crate::core_shell::update_options();
     let mut result = call(
         "desktop.start",
         json!({"argv":d.argv,"windows":windows,"recovering":recovering,"tools":tools}),
@@ -607,6 +686,50 @@ mod native_core_boot;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_services_observe_packaging_safe_mode_and_explicit_test_timers() {
+        let inputs = Desktop {
+            binary: "momo-core".into(),
+            cwd: "project".into(),
+            user_data: "profile".into(),
+            bridge: "resources/gui-bridge".into(),
+            argv: vec![],
+            locale: "en".into(),
+        };
+        let opts = |packaged, safe, flags: &[&str]| {
+            service_options(&inputs, packaged, safe, "1.2.3", |name| {
+                flags.contains(&name).then(|| "1".into())
+            })
+        };
+        for (packaged, safe, flags, automatic, timers) in [
+            (false, false, &[][..], false, false),
+            (true, false, &[], true, true),
+            (true, true, &[], false, true),
+            (true, false, &["MOMO_HEADLESS"], false, false),
+        ] {
+            let o = opts(packaged, safe, flags);
+            assert_eq!(o["automatic"], automatic);
+            assert_eq!(o["memoryAutomatic"], automatic);
+            assert!(
+                o["scheduled"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .all(|v| v == timers)
+            );
+        }
+        let test = opts(
+            false,
+            false,
+            &["MOMO_TEST_INSTALLER", "MOMO_TEST_CLI_TOOLS"],
+        );
+        assert_eq!(test["automatic"], true);
+        assert_eq!(
+            test["scheduled"],
+            json!({"omp":false,"cli":false,"cliTools":true,"ext":false})
+        );
+    }
 
     fn clients() -> Place {
         Place {

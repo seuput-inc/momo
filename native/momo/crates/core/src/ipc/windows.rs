@@ -90,15 +90,16 @@ pub(super) fn register(registry: &mut crate::server::Registry) {
                 .user_data
                 .clone()
                 .ok_or_else(|| Fault::new("no_profile", "Desktop IPC must start first"))?;
-            let launch = crate::pool::start_desktop(
-                call.events,
-                profile,
+            let mut launch = crate::pool::start_desktop(
+                call.events.clone(),
+                profile.clone(),
                 p.argv,
                 p.windows,
                 p.recovering,
-                p.tools,
+                p.tools.clone(),
             )
             .await?;
+            launch["services"] = crate::hub::desktop::start(call.events, profile, p.tools).await?;
             Reply::json(&launch)
         })
     });

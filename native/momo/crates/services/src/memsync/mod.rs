@@ -532,6 +532,19 @@ async fn sync_call(call: Call) -> Result<Reply, Fault> {
     Reply::json(&report)
 }
 
+/// Only report a live timer registered to this generation's connection.
+pub fn started(sync: u64, events: &Events) -> bool {
+    SYNCS.relock().get(&sync).is_some_and(|svc| {
+        svc.events.relock().same_output(events)
+            && svc
+                .inner
+                .relock()
+                .timer
+                .as_ref()
+                .is_some_and(|timer| !timer.is_finished())
+    })
+}
+
 /// `start()`: the timer of the five-minute rounds, nothing run yet.
 async fn start(call: Call) -> Result<Reply, Fault> {
     let p: SyncParams = params(&call.params)?;
