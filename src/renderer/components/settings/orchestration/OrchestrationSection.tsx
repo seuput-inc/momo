@@ -14,6 +14,7 @@ import {
 	type FallbackConfig,
 	type FallbackTrigger,
 } from "../../../../shared/orchestration";
+import { useShellMode } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { effortLabel } from "../../../lib/thinking-label";
@@ -23,7 +24,7 @@ import { registerOrchestrationOps } from "../../../stores/orchestration";
 import { toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { BackendMark } from "../../agent-backends/BackendMark";
-import { Badge, Banner, Button, Collapse, DisclosureButton, LinkButton, SkeletonRows, Switch } from "../../common";
+import { Badge, Button, Collapse, DisclosureButton, LinkButton, SkeletonRows, Switch } from "../../common";
 import { AccountModelSelect } from "../accounts/AccountModelSelect";
 import { AccountTargetNotice, type AccountTargetProps, useAccountTarget } from "../accounts/account-target";
 import { FallbackModelsSection } from "../FallbackModelsSection";
@@ -72,6 +73,7 @@ function ChainEditor({
 	addAriaLabel: string;
 }) {
 	const t = useT();
+	const phone = useShellMode() === "phone";
 	const [pendingRef, setPendingRef] = useState<AccountModelRef | null>(null);
 	const accountById = useMemo(() => new Map(accounts.map(account => [account.id, account])), [accounts]);
 	const existingKeys = useMemo(() => new Set(chain.map(ref => roleModelKey(accounts, ref))), [accounts, chain]);
@@ -93,7 +95,7 @@ function ChainEditor({
 						const { model, effort } = roleModelEffort(accounts, ref);
 						return (
 							<div
-								className="flex items-center gap-2.5 px-3 py-2"
+								className={cx("flex items-center py-2", phone ? "gap-1.5 px-2" : "gap-2.5 px-3")}
 								data-fallback-step={index}
 								key={accountModelRefKey(ref)}
 							>
@@ -312,7 +314,7 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 		if (!res.ok) toastError({ title: t("orchestration.error.saveFailed"), error: res.error ?? "" });
 	};
 
-	if (device && (!window.omp.accountTarget || error || accountsError || !loaded || !accountsLoaded))
+	if (accountsError || (device && (!window.omp.accountTarget || error || !loaded || !accountsLoaded)))
 		return (
 			<AccountTargetNotice
 				error={error || accountsError}
@@ -343,7 +345,7 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 						{compareOpen ? t("settings.models.compareHide") : t("settings.models.compareShow")}
 					</Button>
 				}
-				id="settings-models-compare"
+				id="settings-orchestration-compare"
 				title={t("settings.models.compare")}
 			>
 				<div id={compareId}>
@@ -353,7 +355,7 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 		</>
 	) : null;
 
-	const disabled = saving || !loaded || Boolean(error);
+	const disabled = saving || loading || !loaded || !accountsLoaded || Boolean(error);
 	return (
 		<div
 			className="settings-group-stack flex flex-col gap-6"
@@ -362,19 +364,7 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 		>
 			{accountsApiAvailable && (
 				<>
-					{error && (
-						<Banner
-							actions={
-								<Button onClick={() => void loadOrchestration(true)} size="sm" variant="secondary">
-									{t("common.retry")}
-								</Button>
-							}
-							live
-							variant="danger"
-						>
-							{error}
-						</Banner>
-					)}
+					{error && <AccountTargetNotice error={error} retry={() => void loadOrchestration(true)} />}
 
 					{loading && !loaded ? (
 						<SkeletonRows className="py-2" label={t("orchestration.loading")} widths={[60, 52, 64]} />

@@ -246,20 +246,45 @@ export function SettingsPage() {
 						(section === "tools" ? "settings-tools-extensions" : `settings-${section}-${sub}`))
 				: null);
 		if (!id || query) return;
-		const frame = requestAnimationFrame(() => {
+		const content = contentRef.current;
+		if (!content) return;
+		// Lazy sections and account-dependent rows can mount after both the frame and the schema read.
+		let observer: MutationObserver | undefined;
+		let layout: ResizeObserver | undefined;
+		const reveal = () => {
 			const target = document.getElementById(id);
-			const content = contentRef.current;
-			if (!target || !content) return;
+			if (!target || !content.contains(target)) {
+				if (!observer && typeof MutationObserver !== "undefined") {
+					observer = new MutationObserver(reveal);
+					observer.observe(content, { childList: true, subtree: true });
+				}
+				return;
+			}
+			observer?.disconnect();
 			// A row folded under Advanced: open its disclosure first, or the scroll lands on nothing.
 			for (let node = target.parentElement; node; node = node.parentElement)
 				if (node.tagName === "DETAILS") node.setAttribute("open", "");
 			// scrollIntoView also scrolls the overflow-hidden app root, lifting every pane off the bottom.
-			const box = target.getBoundingClientRect();
-			const top = content.scrollTop + box.top - content.getBoundingClientRect().top;
-			const offset = focusRowId
-				? (content.clientHeight - box.height) / 2
-				: Number.parseFloat(getComputedStyle(target).scrollMarginTop) || 0;
-			content.scrollTop = top - offset;
+			const position = () => {
+				const box = target.getBoundingClientRect();
+				const top = content.scrollTop + box.top - content.getBoundingClientRect().top;
+				const offset = focusRowId
+					? (content.clientHeight - box.height) / 2
+					: Number.parseFloat(getComputedStyle(target).scrollMarginTop) || 0;
+				content.scrollTop = top - offset;
+				return content.scrollTop;
+			};
+			let placedAt = position();
+			// Model roles can fill in above Compare after Advanced opens. Follow that layout
+			// while the highlight is visible, unless the person has scrolled away.
+			const column = target.closest(".settings-column");
+			if (column && typeof ResizeObserver !== "undefined") {
+				layout = new ResizeObserver(() => {
+					if (content.scrollTop !== placedAt || !content.contains(target)) layout?.disconnect();
+					else placedAt = position();
+				});
+				layout.observe(column);
+			}
 			if (focusRowId) {
 				// The focus lands a frame later; if the user already started typing
 				// somewhere (a new search), taking focus would send their keystrokes
@@ -281,12 +306,18 @@ export function SettingsPage() {
 			void target.offsetWidth;
 			target.dataset.settingsTargetHighlight = "";
 			const clearHighlight = () => {
+				layout?.disconnect();
 				delete target.dataset.settingsTargetHighlight;
 			};
 			target.addEventListener("animationend", clearHighlight, { once: true });
-		});
-		return () => cancelAnimationFrame(frame);
-	}, [focusRowId, section, sub, query, data.loadState]);
+		};
+		const frame = requestAnimationFrame(reveal);
+		return () => {
+			cancelAnimationFrame(frame);
+			layout?.disconnect();
+			observer?.disconnect();
+		};
+	}, [focusRowId, section, sub, query, data.loadState, detailOpen]);
 
 	// Other settings holds only the stock settings no other section owns: an omp that has none leaves an empty page,
 	// so neither the list nor the search offers it (the page itself stays reachable while it is the open one).

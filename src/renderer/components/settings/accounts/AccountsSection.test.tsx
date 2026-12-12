@@ -4,10 +4,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RegisteredAccount } from "../../../../shared/accounts";
 import type { OrchestrationConfig } from "../../../../shared/orchestration";
-import { I18nProvider, loadLocale, setLanguageOverride } from "../../../lib/i18n";
+import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../../lib/i18n";
 import { useAccountsStore } from "../../../stores/accounts";
 import { useOrchestrationStore } from "../../../stores/orchestration";
 import { useTabsStore } from "../../../stores/tabs";
+import { useToastStore } from "../../../stores/toast";
 import { useUsageOverviewStore } from "../../../stores/usage-overview";
 import { cliEntry, overviewOf, usageWindow } from "../../../test-support/usage-overview";
 import { SettingsNavigationProvider } from "../settings-navigation";
@@ -63,6 +64,7 @@ afterEach(async () => {
 	useOrchestrationStore.getState().reset();
 	useUsageOverviewStore.getState().reset();
 	useTabsStore.setState(initialTabs);
+	useToastStore.setState({ toasts: [] });
 });
 
 function mount(node: React.ReactNode) {
@@ -79,6 +81,42 @@ function mount(node: React.ReactNode) {
 }
 
 describe("AccountsSection", () => {
+	it.each(["accounts", "orchestration"])(
+		"locks rotation on a failed %s read and retries the failed source",
+		async source => {
+			const config = { ...useOrchestrationStore.getState().config, rotationStrategy: "drain" };
+			const list = vi.fn(async () => ({ accounts: [], revision: 1 }));
+			const get = vi.fn(async () => ({ config, revision: 2 }));
+			const update = vi.fn();
+			const failed = source === "accounts" ? list : get;
+			failed.mockRejectedValueOnce(new Error("read failed"));
+			Reflect.set(window, "omp", { accounts: { list }, orchestration: { get, update } });
+			await mount(<AccountsSection />);
+			expect(container?.textContent).toContain("read failed");
+			const drain = () => container!.querySelector<HTMLButtonElement>('[data-account-rotation-strategy="drain"]')!;
+			expect(drain().disabled).toBe(true);
+			if (source === "accounts") {
+				expect(useAccountsStore.getState().loaded).toBe(false);
+				expect(container?.textContent).not.toContain("No accounts connected");
+				expect(container?.querySelector("[data-add-account-empty-cta]")).toBeNull();
+			} else {
+				expect(useOrchestrationStore.getState().loaded).toBe(false);
+				expect(container?.querySelector('#settings-account-rotation [aria-checked="true"]')).toBeNull();
+			}
+			await act(async () => drain().click());
+			expect(update).not.toHaveBeenCalled();
+			const retry = [...container!.querySelectorAll("button")].find(
+				button => button.textContent === translate("common.retry"),
+			);
+			await act(async () => retry!.click());
+			expect(failed).toHaveBeenCalledTimes(2);
+			expect(container?.textContent).not.toContain("read failed");
+			expect(drain().disabled).toBe(false);
+			expect(drain().getAttribute("aria-checked")).toBe("true");
+			expect(container?.textContent).toContain("No accounts connected");
+		},
+	);
+
 	it("refuses changes on an older host without falling back to local accounts", async () => {
 		const list = vi.fn();
 		Reflect.set(window, "omp", {
@@ -290,6 +328,7 @@ describe("AccountsSection", () => {
 
 		const addBtn = container?.querySelector("[data-add-account-empty-cta]") as HTMLButtonElement | null;
 		expect(addBtn).not.toBeNull();
+		expect(container?.querySelectorAll("[data-add-account-button], [data-add-account-empty-cta]")).toHaveLength(1);
 		await act(async () => {
 			addBtn?.click();
 		});
@@ -567,6 +606,20 @@ describe("AccountsSection", () => {
 			container?.querySelector('[data-account-card="acct_2"] [role=progressbar]')?.getAttribute("aria-valuenow"),
 		).toBe("0.4");
 		expect(container?.querySelector('[data-account-card="acct_3"] [data-account-usage]')).toBeNull();
+		const remove = translate("accounts.action.remove");
+		await act(async () =>
+			container!
+				.querySelector<HTMLButtonElement>(`[data-account-card="acct_3"] button[aria-label="${remove}"]`)!
+				.click(),
+		);
+		const confirm = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+			button => button.textContent === remove,
+		);
+		await act(async () => confirm!.click());
+		const notice = useToastStore.getState().toasts.at(-1);
+		expect(notice?.variant).toBe("info");
+		expect(notice?.message).toBeTruthy();
+		expect(notice?.title).toBeUndefined();
 	});
 
 	it("handles pending CLI sign-in with authUrl and Cancel calling accounts:add-cli-cancel", async () => {

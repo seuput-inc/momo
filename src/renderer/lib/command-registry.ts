@@ -703,7 +703,7 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 		sub("advisor dump", "/advisor dump"),
 	]);
 	win("model-roles", "model", () => ctx.openSettings("models:roles"));
-	win("model-compare", "model", () => ctx.openSettings("models:compare"), { aliases: ["compare"] });
+	win("model-compare", "model", () => ctx.openSettings("orchestration:compare"), { aliases: ["compare"] });
 	win("benchmark", "model", ctx.openBenchmark, { aliases: ["bench", "performance"] });
 
 	// ═══════════════════════════════════════════════════════════════════

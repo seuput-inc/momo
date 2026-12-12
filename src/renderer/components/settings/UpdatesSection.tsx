@@ -302,7 +302,7 @@ export function UpdatesSection() {
 			</>
 		) : status.state === "downloaded" && status.installing ? (
 			<Spinner label={t("updater.card.installing", { version: status.version })} size="sm" />
-		) : status.state === "downloaded" ? (
+		) : status.state === "downloaded" && status.restartAt !== undefined ? null : status.state === "downloaded" ? (
 			<>
 				<Button
 					icon={status.mode === "manual" ? <FolderOpen /> : <RotateCcw />}
@@ -379,7 +379,7 @@ export function UpdatesSection() {
 								</div>
 							)}
 						</div>
-						<div className="flex shrink-0 items-center justify-end gap-1.5">{heroAction}</div>
+						{heroAction && <div className="flex shrink-0 items-center justify-end gap-1.5">{heroAction}</div>}
 					</div>
 					{hasHeroDetail && (
 						<div className="mt-2.5 border-t border-(--sc-line) pt-2">

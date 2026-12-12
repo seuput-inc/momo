@@ -188,8 +188,9 @@ export function Tabs({
 	});
 
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+		// Manual activation leaves selection in place while the focus moves across the strip.
+		const focused = (event.target as HTMLElement).closest?.("[role=tab]")?.getAttribute(itemIdAttr);
 		if (event.key === "Delete") {
-			const focused = (event.target as HTMLElement).closest?.("[role=tab]")?.getAttribute(itemIdAttr);
 			const tab = tabs.find(item => item.id === (focused ?? activeId));
 			if (!tab?.onClose || tab.disabled) return;
 			event.preventDefault();
@@ -203,7 +204,7 @@ export function Tabs({
 		const enabled = tabs.filter(tab => !tab.disabled);
 		if (enabled.length === 0) return;
 		event.preventDefault();
-		const current = enabled.findIndex(tab => tab.id === activeId);
+		const current = enabled.findIndex(tab => tab.id === (focused ?? activeId));
 		let next: number;
 		if (event.key === "Home") next = 0;
 		else if (event.key === "End") next = enabled.length - 1;

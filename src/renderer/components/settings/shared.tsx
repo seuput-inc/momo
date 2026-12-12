@@ -19,6 +19,7 @@ import { ROLE_ORDER } from "../../../../resources/gui-bridge/model-role-contract
 import type { ModelRoleEntry, ModelRolesResult, RpcResponse, SettingProvenance } from "../../../shared/rpc-types";
 import type { UiLanguage } from "../../../shared/ui-language";
 import { useActiveTabRouteReady } from "../../hooks/use-active-tab-route";
+import { useShellInput } from "../../hooks/use-shell-mode";
 import { saveGuiPreference } from "../../lib/display-preferences";
 import { copyText, copyTextWhenRead, cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -708,8 +709,12 @@ export function OrderedItemControls(p: {
 	removeAttrs?: Record<string, string | boolean | undefined>;
 	className?: string;
 }) {
+	const touch = useShellInput() === "touch";
 	return (
-		<span {...p.containerAttrs} className={cx("flex shrink-0 items-center gap-0.5", p.className)}>
+		<span
+			{...p.containerAttrs}
+			className={cx("flex shrink-0 items-center", touch ? "gap-3" : "gap-0.5", p.className)}
+		>
 			<IconButton
 				disabled={p.disabled || p.index === 0}
 				icon={<ArrowUp />}

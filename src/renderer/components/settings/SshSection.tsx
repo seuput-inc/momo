@@ -7,6 +7,7 @@ import type {
 	RpcSshHostsResult,
 	RpcSshTestResult,
 } from "../../../shared/rpc-types";
+import { useTabPollKey } from "../../hooks/use-tab-poll";
 import { errorDetail } from "../../lib/error-detail";
 import { useT } from "../../lib/i18n";
 import { sshDiagnostics } from "../../lib/ssh-diagnostics";
@@ -68,6 +69,10 @@ const targetText = (host: RpcSshHostInfo) =>
 	`${host.username ? `${host.username}@` : ""}${host.host}:${host.port ?? 22}`;
 
 export function SshSection() {
+	return <SshHosts key={useTabPollKey()} />;
+}
+
+function SshHosts() {
 	const tabRpc = useTabRpc();
 	const t = useT();
 	const sidecarReady = useSessionStore(state => state.status) === "ready";
@@ -85,10 +90,12 @@ export function SshSection() {
 	const [tests, setTests] = useState<Record<string, RpcSshTestResult>>({});
 	const [logOpen, setLogOpen] = useState(false);
 
+	const generation = useRef(0);
 	const patchDraft = (patch: Partial<HostDraft>) => setDraft(current => ({ ...current, ...patch }));
 
 	const load = useCallback(
 		async (preferred?: { name: string; scope: RpcSshHostInfo["scope"] }) => {
+			const request = ++generation.current;
 			if (!sidecarReady) {
 				setData(undefined);
 				setError(undefined);
@@ -99,6 +106,7 @@ export function SshSection() {
 			setLoading(true);
 			try {
 				const response = await tabRpc.getSshHosts();
+				if (request !== generation.current) return;
 				if (!response.success) return setLoadError(response.error);
 				const next = response.data as RpcSshHostsResult;
 				setData(next);
@@ -111,9 +119,9 @@ export function SshSection() {
 				setError(undefined);
 				setLoadError(undefined);
 			} catch (cause) {
-				setLoadError(errorDetail(cause));
+				if (request === generation.current) setLoadError(errorDetail(cause));
 			} finally {
-				setLoading(false);
+				if (request === generation.current) setLoading(false);
 			}
 		},
 		[sidecarReady, t, tabRpc.getSshHosts],
@@ -121,6 +129,9 @@ export function SshSection() {
 
 	useEffect(() => {
 		void load();
+		return () => {
+			generation.current++;
+		};
 	}, [load]);
 
 	const reachable = useMemo(
@@ -155,13 +166,15 @@ export function SshSection() {
 		onSuccess: (data: unknown) => Promise<void> | void,
 	) =>
 		sshAction.run(kind, async () => {
+			const request = generation.current;
 			if (kind !== "delete") setError(undefined);
 			try {
 				const response = await call();
+				if (request !== generation.current) return;
 				if (!response.success) setError(response.error);
 				else await onSuccess(response.data);
 			} catch (cause) {
-				setError(errorDetail(cause));
+				if (request === generation.current) setError(errorDetail(cause));
 			}
 		});
 
@@ -232,10 +245,17 @@ export function SshSection() {
 	const detailHealth = hostHealth(selected, tests[draft.name]);
 	const testResult = tests[draft.name];
 	const hostCount = data?.hosts.length ?? 0;
-	const editing = creating || selected !== undefined;
-	const empty = !loading && !loadError && hostCount === 0;
+	const editing = data && (creating || selected !== undefined);
+	const ready = sidecarReady && data !== undefined && !loading && !loadError;
+	const empty = ready && hostCount === 0;
 	const addButton = (
-		<Button disabled={!sidecarReady} disabledReason={notConnectedTitle} icon={<Plus />} onClick={addHost} size="sm">
+		<Button
+			disabled={!ready || busyKind !== null}
+			disabledReason={notConnectedTitle}
+			icon={<Plus />}
+			onClick={addHost}
+			size="sm"
+		>
 			{t("ssh.add")}
 		</Button>
 	);
@@ -260,7 +280,7 @@ export function SshSection() {
 	const refreshButton = (
 		<IconButton
 			className="ms-auto"
-			disabled={!sidecarReady || loading}
+			disabled={!sidecarReady || loading || busyKind !== null}
 			icon={<RefreshCw />}
 			label={t("common.refresh")}
 			onClick={() => void load()}

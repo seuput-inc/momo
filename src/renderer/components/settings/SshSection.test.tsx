@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RpcResponse, RpcSshHostInfo, RpcSshHostsResult } from "../../../shared/rpc-types";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { useSessionStore } from "../../stores/session";
+import { useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
 import { SshSection } from "./SshSection";
 
@@ -104,6 +105,7 @@ afterEach(async () => {
 		});
 	}
 	roots.length = 0;
+	useTabsStore.getState().reset();
 	while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
 	useToastStore.setState({ toasts: [] });
 	getSshHosts.mockReset();
@@ -114,6 +116,26 @@ afterEach(async () => {
 });
 
 describe("SshSection", () => {
+	it("locks Add and discards the old tab's SSH draft and late test of a same-named host", async () => {
+		const pendingTest = Promise.withResolvers<RpcResponse>();
+		const pendingRead = Promise.withResolvers<RpcResponse>();
+		sshTest.mockReturnValueOnce(pendingTest.promise);
+		await mount();
+		await act(async () => buttonWithLabel(translate("ssh.test"))!.click());
+		expect(sshTest).toHaveBeenCalledTimes(1);
+		getSshHosts.mockReturnValueOnce(pendingRead.promise);
+		await act(async () => useTabsStore.setState({ activeTabId: "other" }));
+		expect(buttonWithLabel(translate("ssh.add"))?.disabled).toBe(true);
+		expect(document.querySelector("aside")).toBeNull();
+		await act(async () =>
+			pendingRead.resolve(ok("get_ssh_hosts", hostsResult([host({ name: "builder", host: "new.example.com" })]))),
+		);
+		await act(async () => pendingTest.resolve(ok("ssh_test", { name: "builder", ok: true })));
+		expect(detailHeaderText()).toContain("new.example.com");
+		expect(detailHeaderText()).toContain(translate("ssh.health.unknown"));
+		expect(buttonWithLabel(translate("ssh.test"))?.disabled).toBe(false);
+	});
+
 	it("asks before deleting a saved host", async () => {
 		await mount();
 
