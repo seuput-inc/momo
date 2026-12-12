@@ -162,7 +162,9 @@ export function createAvatarRig(node: HTMLElement, seed: string, personality: Pe
 		if (!found) throw new Error(`Missing bot face part: ${name}`);
 		return found;
 	};
-	const character = part("character");
+	const head = node.querySelector<HTMLElement>(".omp-face-head");
+	if (!head) throw new Error("Missing bot face head");
+	const expression = part("expression");
 	const body = part("body");
 	const clip = part("clip");
 	const left = part("left");
@@ -174,7 +176,8 @@ export function createAvatarRig(node: HTMLElement, seed: string, personality: Pe
 	};
 	const draw = () => {
 		const drawing = faceDrawing(traits, dynamics.pose);
-		set(character, "transform", drawing.transform);
+		head.style.transform = drawing.transform;
+		set(expression, "transform", drawing.expression);
 		set(body, "d", drawing.body);
 		set(clip, "d", drawing.body);
 		set(left, "d", drawing.left.path);

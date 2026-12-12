@@ -166,9 +166,9 @@ export function faceDrawing(traits: FaceTraits, pose: FacePose) {
 		const blink = clamp(left ? pose.blinkLeft : pose.blinkRight, 0, 1);
 		const curve = left ? pose.leftCurve : pose.rightCurve;
 		// Features travel over a round surface: the far eye narrows and approaches the silhouette.
-		const angle = (side * traits.eyeGap * pose.eyeSpread) / 12.5 + pose.yaw * 0.27 + pose.gazeX * 0.19;
+		const angle = (side * traits.eyeGap * pose.eyeSpread) / 12.5 + pose.yaw * 0.17 + pose.gazeX * 0.19;
 		const x = Math.sin(angle) * 12.5;
-		const y = traits.eyeY + pose.pitch * 2 + pose.gazeY * 1.4 + (1 - Math.cos(angle)) * pose.pitch;
+		const y = traits.eyeY + pose.pitch * 1.35 + pose.gazeY * 1.4 + (1 - Math.cos(angle)) * pose.pitch;
 		const width =
 			traits.eyeWidth *
 			Math.cos(angle) *
@@ -183,7 +183,9 @@ export function faceDrawing(traits: FaceTraits, pose: FacePose) {
 	};
 	return {
 		body: bodyPath(traits, pose),
-		transform: `translate(${round(16 + pose.x)} ${round(16 + pose.y)}) rotate(${round(pose.roll)})`,
+		// The shared CSS head carries part of the eye travel through depth parallax.
+		transform: `translate(${round((pose.x * 100) / FACE_VIEWBOX)}%, ${round((pose.y * 100) / FACE_VIEWBOX)}%) rotateZ(${round(pose.roll)}deg) rotateX(${round(-pose.pitch * 10)}deg) rotateY(${round(pose.yaw * 13)}deg)`,
+		expression: `translate(${round(pose.yaw * 2.4 + pose.gazeX * 1.35)} ${round(pose.pitch * 1.6 + pose.gazeY * 1.25)})`,
 		left: eye(-1),
 		right: eye(1),
 	};
