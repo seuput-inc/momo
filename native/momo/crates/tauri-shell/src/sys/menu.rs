@@ -363,6 +363,24 @@ fn fire(vk: u16, held: Mods, repeat: bool) -> Option<Option<Hit>> {
     })
 }
 
+/// CDP key presses go straight to WebView2, bypassing WH_GETMESSAGE. Exercise
+/// the installed accelerator and its real handler without sending global keys.
+#[cfg(feature = "test-automation")]
+pub fn test_select_all() -> Result<(), &'static str> {
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    let hit = fire(b'A'.into(), ctrl, false)
+        .flatten()
+        .ok_or("Ctrl+A is not bound in the application menu")?;
+    let on_hit = ON_HIT
+        .with(Cell::get)
+        .ok_or("no application menu handler")?;
+    on_hit(hit);
+    Ok(())
+}
+
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 && wparam == PM_REMOVE as WPARAM && lparam != 0 {
         // SAFETY: for WH_GETMESSAGE with code >= 0, lParam points at the MSG GetMessage/PeekMessage is returning.

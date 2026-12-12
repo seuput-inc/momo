@@ -142,6 +142,11 @@ fn resized(call: Call, target: Value, started: std::time::Instant) {
 fn read(p: &Value, method: &str) -> Result<Value, WireError> {
     let registry = || runtime().registry.lock().unwrap();
     match method {
+        #[cfg(windows)]
+        "menu.selectAll" => {
+            crate::sys::menu::test_select_all().map_err(failed)?;
+            return Ok(Value::Null);
+        }
         "open-stats" | "open-project" => {
             crate::entry::menu_action(method);
             return Ok(Value::Null);

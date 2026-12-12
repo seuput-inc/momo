@@ -84,8 +84,7 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 				?.split(",")
 				.map(part => part.split(";")[0]),
 		).toEqual(acceptLanguages(preferred).split(","));
-		// The shell owns the Preview and its view. Resolve the active page again for each operation
-		// through the Node inspector, including after a navigation or a view being hidden.
+		// Resolve the shell's active Preview again after a navigation or a view being hidden.
 		const inspect = (action: PreviewInspection) => native.inspect(app, action);
 		const frame = async () => {
 			const png = await inspect({ run: "frame" });
@@ -115,8 +114,17 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 		await expect.poll(fieldValue).toBe("abc");
 		// The native view takes the keyboard focus: the window's focused page is the Preview page now.
 		await inspect({ run: "focus" });
-		// What the menu's Select All runs: the window's page is told to select all.
-		await page.keyboard.press("ControlOrMeta+a");
+		// CDP keys target WebView2 directly. Send Ctrl+A through the native menu's installed binding.
+		if (process.platform === "win32") await native.ask(app, "menu.selectAll");
+		else await page.keyboard.press("ControlOrMeta+a");
+		await expect
+			.poll(() =>
+				inspect({
+					run: "eval",
+					code: "[document.activeElement.selectionStart, document.activeElement.selectionEnd]",
+				}),
+			)
+			.toEqual([0, 3]);
 		await inspect({ run: "text", text: "x" });
 		await expect.poll(fieldValue).toBe("x");
 		await page.getByRole("combobox", { name: "Preview URL" }).fill(url);

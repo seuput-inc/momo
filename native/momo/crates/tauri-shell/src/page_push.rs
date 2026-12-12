@@ -24,6 +24,13 @@ const CORE_BROADCASTS: &[&str] = &[
     "mobile-web:pairing-request",
     "remote:state",
     "remote:tailnet",
+    // The desktop hub publishes both local and paired session changes through this path.
+    "sessions:changed",
+    "sessions:summaries-changed",
+    "sessions:remote-opened-changed",
+    "sessions:held-changed",
+    "sessions:links-changed",
+    "sidebar-projects:state",
     "schedules:state",
     "ai-memory:state",
     "disk-care:state",
@@ -486,6 +493,32 @@ mod tests {
     }
 
     #[test]
+    fn session_changes_reach_the_page_with_their_local_or_paired_scope() {
+        let (_, id) = document();
+        for change in [
+            json!({}),
+            json!({"list":{"base":"a.1","version":"a.2","set":[
+                {"path":"local.jsonl","title":"Alpha"}
+            ],"remove":[]}}),
+            json!({"device":"host"}),
+            json!({"device":"host","list":{"base":"b.2","version":"b.3","set":[
+                {"path":"child.jsonl","openedBySession":"parent.jsonl","title":"Redesign the header"},
+                {"path":"independent.jsonl","title":"Redesign the header"}
+            ],"remove":[]}}),
+        ] {
+            let event = json!({"channel":"sessions:changed","data":change});
+            let (channel, args) = core_broadcast_args(&event).expect("desktop session change");
+            assert_eq!(
+                delivered(Push::new(id, channel, &args, None)),
+                (
+                    id.generation,
+                    json!({"channel":"sessions:changed","args":[change]})
+                )
+            );
+        }
+    }
+
+    #[test]
     fn core_broadcasts_pass_only_their_channels_with_one_argument() {
         let devices = json!([{"id": "phone"}]);
         assert_eq!(
@@ -510,6 +543,11 @@ mod tests {
             "mobile-web:pairing-request",
             "remote:state",
             "remote:tailnet",
+            "sessions:summaries-changed",
+            "sessions:remote-opened-changed",
+            "sessions:held-changed",
+            "sessions:links-changed",
+            "sidebar-projects:state",
             "schedules:state",
             "ai-memory:state",
             "disk-care:state",
@@ -526,6 +564,8 @@ mod tests {
             );
         }
         for refused in [
+            json!({"channel": "sessions:list", "data": {}}),
+            json!({"channel": "sidebar-projects:command", "data": {}}),
             json!({"channel": "mobile-web:pairing-respond", "data": {}}),
             json!({"channel": "disk-full:state", "data": {}}),
             json!({"channel": 3, "data": {}}),

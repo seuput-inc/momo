@@ -452,8 +452,7 @@ fn open_documentation() {
     }
 }
 
-/// The role's work on the focused app window, through the same `win.op`/`wc.op` Node's calls took, so Node's mirror
-/// hears it; nothing without a focused window, as Electron's role did nothing then.
+/// A menu accelerator acts only on the focused app window.
 fn focused_role(role: &'static str) {
     let Some((win, window)) = entry::app_windows()
         .into_iter()
@@ -474,10 +473,21 @@ fn window_role(role: &'static str, win: u64, window: &tauri::WebviewWindow) {
     else {
         return;
     };
-    let wc_op = |op: &str, args| crate::wc_apply(&json!({"wcId":wc,"op":op,"args":args})).map(drop);
-    let win_op =
-        |op: &str, args| crate::win_op(&json!({"winId":win,"op":op,"args":args})).map(drop);
-    let result = match role {
+    // Use the same dispatch as other shell callers. A window's edit commands must
+    // reach Preview's queue, where the focused child is resolved in input order.
+    let dispatch = |method: &str, params| {
+        crate::dispatch_ui(Call::local(method, params, move |reply| {
+            if let Err(error) = reply {
+                log::log(
+                    "menu.role_failed",
+                    json!({"role":role,"winId":win,"error":error.message}),
+                );
+            }
+        }));
+    };
+    let wc_op = |op: &str, args| dispatch("wc.op", json!({"wcId":wc,"op":op,"args":args}));
+    let win_op = |op: &str, args| dispatch("win.op", json!({"winId":win,"op":op,"args":args}));
+    match role {
         "toggleDevTools" if window.is_devtools_open() => wc_op("closeDevTools", json!({})),
         "toggleDevTools" => wc_op("openDevTools", json!({})),
         "forceReload" => wc_op("reloadIgnoringCache", json!({})),
@@ -491,12 +501,6 @@ fn window_role(role: &'static str, win: u64, window: &tauri::WebviewWindow) {
         "minimize" => win_op("minimize", json!({})),
         // reload and the edit commands keep their names.
         other => wc_op(other, json!({})),
-    };
-    if let Err(error) = result {
-        log::log(
-            "menu.role_failed",
-            json!({"role":role,"winId":win,"error":error.message}),
-        );
     }
 }
 
@@ -673,6 +677,32 @@ mod tests {
             Some("Control+Shift+I")
         );
         assert_eq!(accelerator(&mac, "Quit Momo").as_deref(), Some("Command+Q"));
+    }
+
+    #[test]
+    fn windows_edit_shortcuts_resolve_to_the_window_edit_roles() {
+        use crate::accelerator::Mods;
+        use crate::menu_model::{collect_bindings, find_binding};
+
+        let (items, choices) = built(Lang::En, false);
+        let mut bindings = Vec::new();
+        collect_bindings(&items, false, &mut bindings);
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        for (key, role) in [
+            (b'A', "selectAll"),
+            (b'C', "copy"),
+            (b'X', "cut"),
+            (b'V', "paste"),
+            (b'Z', "undo"),
+            (b'Y', "redo"),
+        ] {
+            let binding = find_binding(&bindings, key.into(), ctrl).unwrap();
+            let choice = bindings[binding].id.parse::<usize>().unwrap();
+            assert_eq!(choices[choice].1, Some(Action::Role(role)));
+        }
     }
 
     #[test]
