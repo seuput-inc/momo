@@ -119,6 +119,11 @@ export class PrefsStore<T extends Record<string, unknown> = Record<string, unkno
 		this.path = path;
 	}
 
+	/** A page write's effect can arrive on the IPC connection before the hub delivers its invalidation. */
+	invalidate(key: string | null): void {
+		forget(this.path, key);
+	}
+
 	get<K extends keyof T & string>(key: K): T[K] | undefined;
 	get<K extends keyof T & string>(key: K, fallback: NonNullable<T[K]>): NonNullable<T[K]>;
 	get(key: string, fallback?: unknown): unknown;
@@ -248,7 +253,7 @@ export class PrefsStore<T extends Record<string, unknown> = Record<string, unkno
 		try {
 			return this.#call(method, params);
 		} finally {
-			forget(this.path, key);
+			this.invalidate(key);
 		}
 	}
 
@@ -283,21 +288,6 @@ export interface RecoveredPrefs {
 /** The files the core repaired since the last call, each once (`crates/agent/src/prefs` `recover`). */
 export function takeRecoveredPrefs(): RecoveredPrefs[] {
 	return hub().callOnce<RecoveredPrefs[]>(instance, "recovered", {});
-}
-
-/**
- * Validates the payload of `prefs:get` (`{ key?: string }`): rejects missing, null, non-object, array, or non-string
- * `key` payloads instead of silently returning the entire preferences store.
- */
-export function parsePrefsGetPayload(payload: unknown): { key?: string } {
-	if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
-		throw codedError("invalid_preference_key", "Invalid preference request");
-	}
-	const key = (payload as { key?: unknown }).key;
-	if (key !== undefined && typeof key !== "string") {
-		throw codedError("invalid_preference_key", "Invalid preference key");
-	}
-	return key !== undefined ? { key } : {};
 }
 
 /**

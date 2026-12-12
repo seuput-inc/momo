@@ -1,0 +1,160 @@
+//! Dedicated Claude key edits from the page and the paired host service share one intent per provider.
+//! A replacement or deletion supersedes an outstanding entitlement read. Once an edit starts, its
+//! models.yml write and stock's receipt must both finish before the next key edit starts.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, LazyLock, Mutex};
+
+use momo_base::relock::Relock;
+use serde_json::{Value, json};
+
+use super::{STOCK_TIMEOUT, StockLane, claude_key_id};
+use crate::fs::order::js_trim;
+use crate::server::Fault;
+
+static INTENTS: LazyLock<Mutex<HashMap<String, Arc<()>>>> = LazyLock::new(Mutex::default);
+static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(in crate::models) struct Intent {
+    provider: String,
+    token: Arc<()>,
+}
+
+impl Intent {
+    /// Called on admission, before the request future can yield or be polled out of order.
+    pub(in crate::models) fn start(id: Option<&str>) -> Option<Self> {
+        let provider = id.filter(|id| claude_key_id(id))?.to_owned();
+        let token = Arc::new(());
+        INTENTS.relock().insert(provider.clone(), token.clone());
+        Some(Self { provider, token })
+    }
+
+    async fn begin(&self) -> Result<tokio::sync::MutexGuard<'static, ()>, Fault> {
+        let guard = WRITES.lock().await;
+        if !INTENTS
+            .relock()
+            .get(&self.provider)
+            .is_some_and(|token| Arc::ptr_eq(token, &self.token))
+        {
+            return Err(Fault::new("changed_on_disk", "Provider changed"));
+        }
+        Ok(guard)
+    }
+}
+
+impl Drop for Intent {
+    fn drop(&mut self) {
+        let mut intents = INTENTS.relock();
+        if intents
+            .get(&self.provider)
+            .is_some_and(|token| Arc::ptr_eq(token, &self.token))
+        {
+            intents.remove(&self.provider);
+        }
+    }
+}
+
+async fn receipt(lane: &StockLane, method: &'static str, params: Value) -> Result<(), Fault> {
+    crate::stock::request_in_process(&lane.events, &lane.host, method, &params, STOCK_TIMEOUT)
+        .await
+        .map(drop)
+}
+
+async fn forget(lane: &StockLane, dir: &Path, id: &str) -> Result<(), Fault> {
+    receipt(
+        lane,
+        "models.keyReceiptForget",
+        json!({"dir":dir,"provider":id}),
+    )
+    .await
+}
+
+pub(in crate::models) async fn delete(
+    lane: &StockLane,
+    dir: &Path,
+    id: &str,
+    intent: Option<Intent>,
+) -> Result<(), Fault> {
+    let Some(intent) = intent else {
+        return super::delete(lane, dir, id).await;
+    };
+    let _write = intent.begin().await?;
+    super::delete(lane, dir, id).await?;
+    forget(lane, dir, id).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub(in crate::models) enum Registration {
+    Keep,
+    Forget,
+    Register { models: Vec<Value> },
+}
+
+pub(in crate::models) async fn upsert(
+    lane: &StockLane,
+    dir: &Path,
+    mut input: Value,
+    only: bool,
+    intent: Option<Intent>,
+) -> Result<bool, Fault> {
+    let Some(intent) = intent else {
+        return super::upsert(lane, dir, &input, only).await;
+    };
+    let id = &intent.provider;
+    // The live bridge uses the same isClaudeKeyAccount and offeredClaudeModels as registration.
+    // Only their entitlement probe crosses the port. No secret is passed to a receipt.
+    let registration = super::super::ipc::claude_offers(&input, only).await?;
+    let clear = matches!(registration, Registration::Forget);
+    let mut confirmation = None;
+    if let Registration::Register { models } = registration {
+        if models.is_empty() {
+            return Err(Fault::new(
+                "source_unavailable",
+                "Claude returned no available models",
+            ));
+        }
+        let key = js_trim(input["apiKey"].as_str().unwrap_or_default());
+        confirmation = Some(json!({
+            "dir":dir,"provider":id,"confirmedAt":crate::clock::wall_ms(),
+            "fingerprint":crate::sha256_hex(key.as_bytes()),
+            "models":models.iter().map(|row| &row["id"]).collect::<Vec<_>>()
+        }));
+        input["models"] = Value::Array(models);
+    }
+    let _write = intent.begin().await?;
+    let wrote = super::save_provider(lane, dir, &input, only, confirmation.is_some()).await?;
+    if wrote {
+        if let Some(params) = confirmation {
+            receipt(lane, "models.keyReceiptRegister", params).await?;
+        } else if clear {
+            forget(lane, dir, id).await?;
+        }
+    }
+    Ok(wrote)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stale_probes_never_enter_the_write_and_deletion_does_not_revive_them() {
+        let start = || Intent::start(Some("anthropic-api-key-774")).unwrap();
+        assert!(Intent::start(Some("other")).is_none());
+        let stale = start();
+        let newer = start();
+        assert_eq!(stale.begin().await.unwrap_err().code, "changed_on_disk");
+        drop(stale);
+        let writing = newer.begin().await.unwrap();
+        let late = start();
+        let delete = start();
+        assert!(WRITES.try_lock().is_err());
+        drop(writing);
+        drop(newer);
+        drop(delete.begin().await.unwrap());
+        drop(delete);
+        assert_eq!(late.begin().await.unwrap_err().code, "changed_on_disk");
+    }
+}

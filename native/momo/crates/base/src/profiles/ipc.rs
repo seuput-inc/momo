@@ -109,11 +109,49 @@ pub fn refuse_remote(ctx: &IpcContext) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Project membership from the live sidebar and session index.
-#[derive(Debug, Deserialize)]
-struct ProjectSessions {
+/// Main's live list supplies the same lexical path keys the sidebar uses (including /private,
+/// drive aliases and UNC paths). Worktree ownership uses the exact spelling in the live map.
+#[derive(Deserialize)]
+struct TransferFacts {
+    root: String,
+    worktrees: BTreeMap<String, String>,
+    folders: Vec<Folder>,
+}
+
+#[derive(Deserialize)]
+struct Folder {
+    cwd: String,
+    key: String,
     sessions: Vec<String>,
-    worktrees: Vec<String>,
+}
+
+impl TransferFacts {
+    /// `inForeignProject` for a single project. A sibling with a shared prefix is never part of the move.
+    fn membership(self, project: &str) -> (Vec<String>, Vec<String>) {
+        let separator = if self.root.contains('\\') { '\\' } else { '/' };
+        let mut prefix = self.root.clone();
+        if !prefix.ends_with(separator) {
+            prefix.push(separator);
+        }
+        let sessions = self
+            .folders
+            .into_iter()
+            .filter(|folder| {
+                self.worktrees
+                    .get(&folder.cwd)
+                    .is_some_and(|owner| owner == project)
+                    || folder.key == self.root
+                    || folder.key.starts_with(&prefix)
+            })
+            .flat_map(|folder| folder.sessions)
+            .collect();
+        let worktrees = self
+            .worktrees
+            .into_iter()
+            .filter_map(|(cwd, owner)| (owner == project).then_some(cwd))
+            .collect();
+        (sessions, worktrees)
+    }
 }
 
 pub fn ipc_profiles_command<F>(
@@ -140,28 +178,25 @@ where
                 )));
             }
             Request::Transfer { path, from, to } => {
-                let project: ProjectSessions = serde_json::from_value(
-                    PORT.ask(
-                        "projectSessions",
-                        ctx.clone(),
-                        vec![json!({ "path": path })],
-                    )
-                    .await?,
+                if path.is_empty() {
+                    return Err(Fault::new("port_error", "Invalid profiles guard request"));
+                }
+                let facts: TransferFacts = serde_json::from_value(
+                    PORT.ask("transferFacts", ctx.clone(), vec![json!(path)])
+                        .await?,
                 )
                 .map_err(Fault::internal)?;
-                if busy(project.sessions).await? {
+                let (sessions, worktrees) = facts.membership(&path);
+                if busy(sessions).await? {
                     return Err(refusal(
                         "profile_project_busy",
                         "A session in this project is working: wait for it or stop it first",
                     ));
                 }
                 json!(
-                    blocking(move || Profiles::new(&user_data).transfer(
-                        &path,
-                        &from,
-                        &to,
-                        &project.worktrees
-                    ))
+                    blocking(
+                        move || Profiles::new(&user_data).transfer(&path, &from, &to, &worktrees)
+                    )
                     .await?
                 )
             }
@@ -197,4 +232,42 @@ fn run(profiles: &Profiles<'_>, request: Request) -> Result<Value, Fault> {
         }
         Request::Transfer { path, from, to } => json!(profiles.transfer(&path, &from, &to, &[])?),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transfer_checks_the_project_its_descendants_and_its_own_worktrees_only() {
+        let facts: TransferFacts = serde_json::from_value(json!({
+            "root": "/tmp/app",
+            "worktrees": {"/checkout":"/private/tmp/app","/other":"/tmp/app2"},
+            "folders": [
+                {"cwd":"/tmp/app","key":"/tmp/app","sessions":["first","second"]},
+                {"cwd":"/private/tmp/app/src","key":"/tmp/app/src","sessions":["child"]},
+                {"cwd":"/tmp/app2","key":"/tmp/app2","sessions":["sibling"]},
+                {"cwd":"/checkout","key":"/checkout","sessions":["linked"]},
+                {"cwd":"/other","key":"/other","sessions":["other"]}
+            ]
+        }))
+        .unwrap();
+        let (paths, worktrees) = facts.membership("/private/tmp/app");
+        assert_eq!(paths, ["first", "second", "child", "linked"]);
+        assert_eq!(worktrees, ["/checkout"]);
+    }
+
+    #[test]
+    fn the_separator_at_a_drive_root_is_counted_once() {
+        let facts = TransferFacts {
+            root: "c:\\".into(),
+            worktrees: BTreeMap::new(),
+            folders: vec![Folder {
+                cwd: "C:/A".into(),
+                key: "c:\\a".into(),
+                sessions: vec!["drive".into()],
+            }],
+        };
+        assert_eq!(facts.membership("C:/").0, ["drive"]);
+    }
 }

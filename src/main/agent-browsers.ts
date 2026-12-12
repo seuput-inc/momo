@@ -93,34 +93,24 @@ interface BrowserStatusRead {
 	changed: boolean;
 }
 
-async function readStatus(refresh: boolean): Promise<BrowserStatusRead> {
-	const nativeHostBrowsers = NATIVE_HOST_BROWSERS;
-	const host = core();
-	if (!refresh) {
-		const cached = (await host.call<BrowserStatusRead | null>("browsers.status", { nativeHostBrowsers })).result;
-		if (cached) return cached;
-	}
+/** The desktop catalog and installation roots are held with the core's page preferences. */
+export function browserProbe(refresh: boolean) {
 	const places = systemBrowserPlaces();
-	const ego = egoSearch(places.home);
-	return (
-		await host.call<BrowserStatusRead>("browsers.status", {
-			nativeHostBrowsers,
-			probe: { places, browsers, ego, refresh },
+	return {
+		nativeHostBrowsers: NATIVE_HOST_BROWSERS,
+		probe: { places, browsers, ego: egoSearch(places.home), refresh },
+	};
+}
+
+/** Spawns reuse the current probe. Settings rechecks the same cache directly in the core. */
+export async function agentBrowserStatus(): Promise<AgentBrowserStatus> {
+	const host = core();
+	const cached = (
+		await host.call<BrowserStatusRead | null>("browsers.status", {
+			nativeHostBrowsers: NATIVE_HOST_BROWSERS,
 		})
 	).result;
-}
-
-/**
- * What this computer has, read once per launch; Settings asks `reprobeAgentBrowserStatus` instead, since the person
- * may install ego-browser or a browser while the app runs.
- */
-export async function agentBrowserStatus(): Promise<AgentBrowserStatus> {
-	return (await readStatus(false)).status;
-}
-
-/** Probe again; `changed` is whether what sessions are pointed at could differ from the answer held before. */
-export function reprobeAgentBrowserStatus(): Promise<BrowserStatusRead> {
-	return readStatus(true);
+	return (cached ?? (await host.call<BrowserStatusRead>("browsers.status", browserProbe(false))).result).status;
 }
 
 /** Stock registers the path-derived extension ID, so it installs directly in the final folder. */
@@ -138,16 +128,4 @@ export async function installRelayExtension(
 	const params = { omp: { bin: omp.bin, env: core().envSinceStart() }, id, home };
 	// Stock's install has 30 s.
 	return (await core().call<string>("browsers.installRelay", params, { timeoutMs: 37_000 })).result;
-}
-
-/**
- * Open `browser` at its extensions page: `open -a` on macOS, answered when `open` exits; the exe itself on Windows,
- * detached and outside the core's job, so a browser that was not running outlives Momo.
- */
-export async function openExtensionsPage(browser: FoundBrowser): Promise<void> {
-	await core().call(
-		"browsers.openExtensions",
-		{ app: browser.app, url: browser.extensionsUrl },
-		{ timeoutMs: 37_000 },
-	);
 }

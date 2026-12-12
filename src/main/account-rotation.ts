@@ -1,9 +1,7 @@
 /**
- * This machine's account-rotation pref (src/shared/account-rotation.ts) as
- * LocalMachine serves it: main stores it (prefsStore's answer cache and
- * AccountsCoreBridge's mirror are main's), then the core applies it — the
- * orchestration's `rotationStrategy` and every local lane its pool owns
- * (`pool.accountRotation`, native/momo/crates/core/src/pool/rotation.rs).
+ * The core stores page edits directly. For paired host calls LocalMachine
+ * stores the mode and asks the same core pool to apply it. Both paths keep
+ * AccountsCoreBridge's mirror and the orchestration's rotationStrategy in sync.
  * Main pushes only to its own tabs the core did not reach and to the ones it
  * hosts for paired devices. Tabs on a paired host follow the host's own pref.
  */
@@ -50,6 +48,10 @@ export async function pushAccountRotation(
 	} catch (error) {
 		if (!isCoreShutdown(error)) console.warn("[account-rotation] the core did not apply the mode", error);
 	}
+	pushRemaining(wiring, reached);
+}
+
+function pushRemaining(wiring: Pick<AccountRotationWiring, "tabs" | "hostedTabsChanged">, reached: Set<string>): void {
 	for (const tab of wiring.tabs())
 		if (!tab.device && !(tab.laneId && reached.has(tab.laneId))) tab.syncAccountRotation();
 	wiring.hostedTabsChanged();
@@ -62,6 +64,10 @@ export function accountRotationDeps(wiring: AccountRotationWiring): AccountRotat
 			wiring.prefs.set(ACCOUNT_ROTATION_PREF, mode);
 			wiring.onModeChange?.(mode);
 			return pushAccountRotation(wiring, mode);
+		},
+		applied: (mode, lanes) => {
+			wiring.onModeChange?.(mode);
+			pushRemaining(wiring, new Set(lanes));
 		},
 		evenSupported: wiring.evenSupported,
 	};

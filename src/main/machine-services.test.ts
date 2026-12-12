@@ -36,6 +36,7 @@ function rotationPrefs(stored: unknown = undefined, evenSupported: boolean | nul
 			stored = mode;
 			writes.push(mode);
 		},
+		applied: () => {},
 		evenSupported: async () => evenSupported,
 	};
 	return { deps, writes };
@@ -89,6 +90,7 @@ function localMachine(
 	creditSpend: ConstructorParameters<typeof LocalMachine>[0]["creditSpend"] = {
 		read: () => undefined,
 		write: () => {},
+		applied: () => {},
 	},
 ) {
 	return new LocalMachine({
@@ -252,6 +254,7 @@ describe("machineFor", () => {
 			localMachine(0, "scheduled", undefined, undefined, undefined, undefined, undefined, undefined, {
 				read: () => value,
 				write: enabled => writes.push(enabled),
+				applied: () => {},
 			});
 		for (const value of [undefined, null, "true", 1, false]) {
 			await expect(machine(value).creditSpend()).resolves.toEqual({ enabled: false });

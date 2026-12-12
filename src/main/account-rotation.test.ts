@@ -47,6 +47,12 @@ describe("accountRotationDeps", () => {
 		expect(applyInCore).toHaveBeenCalledWith("drain");
 		expect([pooled.syncs, unpooled.syncs, remote.syncs, hosted]).toEqual([0, 1, 0, 1]);
 		await expect(deps.evenSupported()).resolves.toBe(true);
+
+		deps.applied("quota", ["lane-a"]);
+		expect(seen).toEqual(["drain", "quota"]);
+		expect([pooled.syncs, unpooled.syncs, remote.syncs, hosted]).toEqual([0, 2, 0, 2]);
+		expect(applyInCore).toHaveBeenCalledOnce();
+		expect(store.get(ACCOUNT_ROTATION_PREF)).toBe("drain");
 	});
 });
 
