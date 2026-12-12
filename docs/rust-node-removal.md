@@ -851,6 +851,16 @@ Tests: agentctl `routines::ipc::tests::a_schedule_command_waits_for_mains_openin
 | `procs.resourcesIpcPort` | Paired machine readings are projected to the page contract, including older optional fields, missing histories and unfamiliar backends. | Local readings, workspace actions, cleanup state and PID ownership. |
 | `fs.ipcPort` | Peer directory, text, stat, search and mutation calls use the selected tab's host and folder. A landed mutation broadcasts to desktop and paired pages. The binding supplies the ICU locale once. Local search and image conversion use the bound desktop stock worker. | Cached peer images, binary decoding and streaming, native dialogs and trash, the shared move journal, notebooks, upload and media lifetimes, formatter environment and V8 search validation. |
 
+### Stage 2 B3-55 · Local turns, adapter reads and WSL launches (#446)
+
+| Page operation | Ownership |
+| --- | --- |
+| `prompt`, `steer`, `follow_up` on a ready, bound local tab | The pool reserves the calling viewer's tab before asynchronous preparation. After quota, attachment and typed-prompt hooks, `pool.submitTurn` checks the pool instance, viewer, preparing token and lane, marks that request dispatched and enqueues the mirror's numbered command. Stock, WSL, Claude Code, Codex, Antigravity and Direct API retain their existing admission and ordered response paths. A refusal consumes its sequence, and abandoning a preparation releases only that request's guard. Main still supplies preflight and delivers the ordered answer to its listeners. Tabs awaiting startup and delegated or paired-host dispatch use the existing dispatcher. |
+| Adapter queue and transcript | The ready local adapter answers `get_queue`, `get_transcript`, `get_messages` and `get_last_assistant_text` from its live state. Earlier page frames drain before the reply. Stock's bridge retains its queue and transcript commands. |
+| Local WSL launch or backend switch | The pool decides guest eligibility and issues a new tag or reuses the restored tag. Main supplies its configured Windows profile, project folder, bridge location and translated fallback message. The lane owns the registered guest and its transport. |
+| Project change | The core pins the target tab and device, resolves a local directory or checks it on the paired host. The picker asks main's window for the chosen path. The shared apply callback checks that the caller still holds the same tab and updates the live preferences, sidebar and sidecar. A closed target or cancelled sheet makes no change. |
+| Stored transcript and tab restore | The core sends absolute local session reads to the desktop stock reader under the session index's bound root. It rejects reserved WSL references before file access. Catalog aliases, relative paths and startup fallback still use the index. A held concrete provider ID, WSL reference or stock file can return its live pool owner or join the eligible viewer without spawning a replacement. Unheld sessions and explicit resume handles keep their kind, lease and account checks. |
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.

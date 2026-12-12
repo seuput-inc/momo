@@ -352,15 +352,29 @@ pub(super) fn ipc_spawn(ctx: IpcContext, args: Vec<Value>) -> Handled {
         fields.remove("background");
     }
     Box::pin(async move {
-        // A normal stored file held by a window already has both a tab and a lane. Catalog
-        // references and native resume handles still need their owner/account checks.
-        if let Some(win) = super::local_read_window(&ctx)
+        // Catalog aliases first resolve to an owner. A concrete stock file, provider
+        // conversation or issued WSL ref can join its already-running tab directly.
+        let backend = match payload.get("backend") {
+            None => Ok(None),
+            Some(value) if value["kind"] == "omp" => Ok(Some(crate::agent::BackendId::Omp)),
+            Some(value) => serde_json::from_value(value.clone())
+                .map(Some)
+                .map_err(|_| {
+                    crate::server::Fault::new(
+                        "invalid_agent_backend",
+                        "Unknown agent backend for this tab.",
+                    )
+                }),
+        };
+        if backend.is_ok() && let Some(win) = super::local_read_window(&ctx)
             && let Some(file) = payload["sessionPath"].as_str().filter(|file| {
-                file.ends_with(".jsonl")
-                    && !file.starts_with("momo-live:")
-                    && !file.starts_with("momo-journal:")
+                !file.starts_with("momo-live:") && !file.starts_with("momo-journal:")
+                    && crate::wsl_copy::reference::parse_ref(file).map_or_else(
+                        || file.ends_with(".jsonl") || crate::schedules::rules::native_session_id(file),
+                        |key| key.is_ok(),
+                    )
             })
-            && payload.get("backend").is_none()
+            // A handle that does not identify this conversation is rejected before ownership.
             && payload.get("resumeHandle").is_none()
             && let Some(result) = crate::pool::reopen_held_file(
                 None,
@@ -384,22 +398,6 @@ pub(super) fn ipc_spawn(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 )
             })
         {
-            let backend = fields
-                .get("backend")
-                .map(|value| {
-                    // The wire validator accepts {kind: "omp"} regardless of unused provider metadata.
-                    if value["kind"] == "omp" {
-                        Ok(crate::agent::BackendId::Omp)
-                    } else {
-                        serde_json::from_value(value.clone()).map_err(|_| {
-                            crate::server::Fault::new(
-                                "invalid_agent_backend",
-                                "Unknown agent backend for this tab.",
-                            )
-                        })
-                    }
-                })
-                .transpose()?;
             let request = crate::pool::FreshTab {
                 cwd: payload["cwd"]
                     .as_str()
@@ -408,7 +406,7 @@ pub(super) fn ipc_spawn(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 chat: payload["kind"] == "chat",
                 placeholder: payload["placeholder"] == true,
                 default_workspace: payload["defaultWorkspace"] == true,
-                backend,
+                backend: backend?,
             };
             if let Some(result) = crate::pool::spawn_fresh_tab(None, win, request).await? {
                 return Ok(Some(result));

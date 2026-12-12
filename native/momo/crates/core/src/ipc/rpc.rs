@@ -20,6 +20,7 @@ static PORT: IpcPort = IpcPort::new(
 );
 
 pub(super) fn register(registry: &mut Registry) {
+    registry.add("pool.submitTurn", crate::pool::submit_turn);
     registry.add("rpc.ipcPort", |call| PORT.open_call(call));
 }
 
@@ -64,6 +65,43 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool) -> Handled {
         if let Some((win, tab, timeout)) = local_target(&ctx, &payload, for_tab) {
             let tab = tab.map(str::to_owned);
             let requested = &payload["command"];
+            if matches!(
+                requested["type"].as_str(),
+                Some("prompt" | "steer" | "follow_up")
+            ) {
+                // Once admission starts, a disappearing page must not strand a preparing token.
+                return tokio::spawn(async move {
+                    let Some(ticket) = crate::pool::reserve_turn(None, win, tab).await? else {
+                        return PORT
+                            .ask_value("command", ctx, vec![payload, json!(for_tab)])
+                            .await;
+                    };
+                    let mut local = payload;
+                    if local["command"]["type"] == "prompt"
+                        && let Some(fields) = local["command"].as_object_mut()
+                    {
+                        fields.remove("deliveryId");
+                    }
+                    let answer = PORT
+                        .ask(
+                            "prepareTurn",
+                            ctx,
+                            vec![
+                                local,
+                                json!(ticket),
+                                json!(for_tab),
+                                json!(timeout.as_millis() as u64),
+                            ],
+                        )
+                        .await;
+                    ticket
+                        .finish(answer.as_ref().is_ok_and(|a| a["keepPending"] != true))
+                        .await?;
+                    answer.map(|a| Some(a["response"].clone()))
+                })
+                .await
+                .map_err(Fault::internal)?;
+            }
             let result = if let Some(command) = LocalCommand::page_abort(requested) {
                 let stop = json!({
                     "command":"abort", "origin": requested["origin"], "window":win,

@@ -5,7 +5,7 @@
 import type { EventEmitter } from "node:events";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import type { OrchestrationRoleKey } from "../shared/orchestration";
-import type { SidecarStatus, SidecarStatusPayload } from "../shared/rpc-types";
+import type { RpcCommand, RpcResponse, SidecarStatus, SidecarStatusPayload } from "../shared/rpc-types";
 import type { ApprovalMode } from "../shared/tool-approval";
 import type { ExtensionApplyPlan } from "./extension-reload";
 import type { RpcClient } from "./rpc-client";
@@ -46,6 +46,14 @@ export interface BotChatSpawn {
 	botChatSessionPath?: string;
 }
 
+/** Issued by the pool to this IPC request, never read from a renderer payload. */
+export interface PoolTurnTicket {
+	pool: number;
+	tab: string;
+	win: number;
+	token: number;
+}
+
 /**
  * What the pool, ipc.ts and the host-tool executor need from a tab's sidecar:
  * the local SidecarManager, a CoreRemoteTab whose omp runs on a paired host, or a HostedTabView of the omp
@@ -81,6 +89,13 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 	readonly needsAccount?: boolean;
 	readonly wslTabTag?: string;
 	readonly rpcClient: Pick<RpcClient, "command"> | null;
+	submitPoolTurn?(
+		client: Pick<RpcClient, "command">,
+		command: RpcCommand,
+		timeoutMs: number,
+		turn: PoolTurnTicket,
+		generation: number,
+	): Promise<RpcResponse>;
 	readonly processAlive: boolean;
 	/** Local sidecars: the running omp's pid (its process tree is measured for idle release). */
 	readonly pid?: number;
