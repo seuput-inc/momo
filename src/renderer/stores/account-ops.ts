@@ -19,11 +19,14 @@ import type {
 import {
 	type AccountModelRef,
 	type FallbackTrigger,
+	ORCHESTRATION_ROLES,
 	type OrchestrationConfig,
 	type OrchestrationRoleKey,
 	type OrchestrationUpdateResponse,
+	roleModels,
 	withRoleModels,
 } from "../../shared/orchestration";
+import { roleEffortOptions } from "../lib/role-effort";
 import type { AccountsStoreState } from "./accounts";
 import type { OrchestrationStoreState } from "./orchestration";
 
@@ -43,6 +46,7 @@ export interface AccountsOpCtx {
 }
 
 export interface OrchestrationOpCtx {
+	getAccounts: () => AccountsStoreState;
 	getApi: typeof orchestrationApi;
 	set: StoreSet<OrchestrationStoreState>;
 	get: () => OrchestrationStoreState;
@@ -166,8 +170,24 @@ export async function removeAccountAction(ctx: AccountsOpCtx, id: string): Promi
 	return response;
 }
 
-/** The latest `saveOrchestrationAction`: only it settles `saving` / `error` (R11 P2-11). */
+/** The latest `saveOrchestrationAction`: only it settles `saving` / `saveError` (R11 P2-11). */
 const orchestrationSaves = new WeakMap<OrchestrationOpCtx["set"], number>();
+
+/** Older hosts reject the whole update for one stale Auto, even in a hidden role or fallback.
+ * Use this target's catalog and leave the last good snapshot untouched if the save fails. */
+function normalizeAuto(config: OrchestrationConfig, { loaded, accounts }: AccountsStoreState): OrchestrationConfig {
+	if (!loaded) return config;
+	const next = structuredClone(config);
+	const refs = [
+		...ORCHESTRATION_ROLES.flatMap(role => roleModels(next, role)),
+		...next.fallback.defaultChain,
+		...Object.values(next.fallback.roleChains).flat(),
+	];
+	for (const ref of refs) {
+		if (ref.effort === "auto" && !roleEffortOptions(accounts, ref).includes("auto")) delete ref.effort;
+	}
+	return next;
+}
 
 export async function saveOrchestrationAction(
 	ctx: OrchestrationOpCtx,
@@ -183,10 +203,10 @@ export async function saveOrchestrationAction(
 	const settle = (patch: Partial<OrchestrationStoreState>) => {
 		if (save === orchestrationSaves.get(ctx.set)) ctx.set(patch);
 	};
-	ctx.set({ saving: true, error: null });
+	ctx.set({ saving: true, saveError: null });
 	try {
 		const res = await api.update({
-			config: nextConfig,
+			config: normalizeAuto(nextConfig, ctx.getAccounts()),
 			...(expectedRevision !== undefined ? { expectedRevision } : {}),
 		});
 		const current = ctx.get();
@@ -197,7 +217,7 @@ export async function saveOrchestrationAction(
 			(resInstance && ctx.isRetiredCoreInstance(resInstance)) ||
 			(ctx.getCoreInstanceEpoch() !== epochBefore && (!resInstance || resInstance !== current.coreInstanceId))
 		) {
-			settle({ saving: false, error: null });
+			settle({ saving: false, saveError: null });
 			// R12 P2-8: Not a failure of this screen: the store is the current Core's, and the save went to one that is
 			// gone. The caller reads the current state instead of the retired Core's refusal.
 			return {
@@ -223,20 +243,20 @@ export async function saveOrchestrationAction(
 		};
 		if (res.ok && res.config) {
 			apply(res.config);
-			settle({ saving: false, error: null });
+			settle({ saving: false, saveError: null });
 		} else if (res.error === "revision_conflict" && res.config) {
 			apply(res.config);
 			settle({
 				saving: false,
-				error: "Orchestration settings changed in another window; refreshed latest configuration.",
+				saveError: "Orchestration settings changed in another window; refreshed latest configuration.",
 			});
 		} else {
-			settle({ saving: false, error: res.error ?? "Failed to update orchestration settings" });
+			settle({ saving: false, saveError: res.error ?? "Failed to update orchestration settings" });
 		}
 		return res;
 	} catch (cause) {
 		const message = cause instanceof Error ? cause.message : String(cause);
-		settle({ saving: false, error: message });
+		settle({ saving: false, saveError: message });
 		return { ok: false, error: message };
 	}
 }

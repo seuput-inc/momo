@@ -15,12 +15,13 @@ export function modelEffortOptions(
 ): Array<ThinkingLevel | "auto">;
 export function modelEffortOptions(available: readonly string[], nativeBackend: boolean): string[];
 export function modelEffortOptions(available: readonly string[], nativeBackend: boolean): string[] {
-	if (!available.length) return [];
-	if (!nativeBackend) {
-		const ladder = THINKING_LEVEL_VALUES.filter(level => level !== "off" && available.includes(level));
-		return ladder.length >= 2 ? ["auto", ...ladder] : ladder;
-	}
 	const levels = [...new Set(available.filter(level => level && level !== "auto" && level !== "off"))];
+	if (!nativeBackend) {
+		// Preserve stock's ladder order without losing new levels reported by the host.
+		const rank = (level: string) =>
+			isThinkingLevel(level) ? THINKING_LEVEL_VALUES.indexOf(level) : THINKING_LEVEL_VALUES.length;
+		levels.sort((a, b) => rank(a) - rank(b));
+	}
 	return levels.length >= 2 ? ["auto", ...levels] : levels;
 }
 

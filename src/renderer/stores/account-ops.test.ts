@@ -74,7 +74,7 @@ describe("saveOrchestrationAction", () => {
 		});
 		await staleSave;
 		expect(useOrchestrationStore.getState().saving).toBe(true);
-		expect(useOrchestrationStore.getState().error).toBeNull();
+		expect(useOrchestrationStore.getState().saveError).toBeNull();
 
 		pending[1]?.({ ok: true, config: withCoordinator("acct_b"), revision: 1, coreInstanceId: "core-new" });
 		await currentSave;
@@ -100,12 +100,12 @@ describe("saveOrchestrationAction", () => {
 			coreInstanceId: "core-1",
 		});
 		await saveB;
-		const conflict = useOrchestrationStore.getState().error;
+		const conflict = useOrchestrationStore.getState().saveError;
 		expect(conflict).toContain("changed in another window");
 
 		pending[0]?.({ ok: true, config: withCoordinator("acct_a"), revision: 5, coreInstanceId: "core-1" });
 		await saveA;
-		expect(useOrchestrationStore.getState().error).toBe(conflict);
+		expect(useOrchestrationStore.getState().saveError).toBe(conflict);
 		expect(useOrchestrationStore.getState().saving).toBe(false);
 	});
 
@@ -128,6 +128,6 @@ describe("saveOrchestrationAction", () => {
 			coreInstanceId: "core-old",
 		});
 		await expect(staleSave).resolves.toMatchObject({ ok: true, revision: 0, coreInstanceId: "core-new" });
-		expect(useOrchestrationStore.getState().error).toBeNull();
+		expect(useOrchestrationStore.getState().saveError).toBeNull();
 	});
 });

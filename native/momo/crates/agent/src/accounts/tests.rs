@@ -956,14 +956,33 @@ fn orchestration_role_effort_is_kept_only_where_the_model_offers_it() {
         Some("auto")
     );
     changed.review = Some(role("model-with-no-levels", Some("auto")));
-    assert_eq!(
-        reg.orchestration_update(changed).error.as_deref(),
-        Some("unsupported_level")
-    );
+    let saved = reg.orchestration_update(changed);
+    assert!(saved.ok, "{:?}", saved.error);
+    assert_eq!(saved.config.unwrap().review.unwrap().effort, None);
 }
 
 #[test]
-fn fixed_omp_role_keeps_off_and_rejects_auto() {
+fn orchestration_uses_the_efforts_from_the_managed_codex_catalog() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = profile.path().join("accounts/codex/fixture");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(home.join("models_cache.json"), json!({"models": [{
+        "slug": "new-model", "display_name": "New model", "visibility": "list",
+        "supported_reasoning_levels": [{"effort":"minimal"}, {"effort":"xhigh"}, {"effort":"max"}, "ultra"]
+    }]}).to_string()).unwrap();
+    let models = super::models::codex_cache_models(profile.path(), &home).unwrap();
+    assert_eq!(
+        models[0].reasoning_efforts,
+        ["minimal", "xhigh", "max", "ultra"]
+    );
+    assert!(super::models::supports_auto(&models[0].reasoning_efforts));
+    assert!(!super::models::supports_auto(&[
+        "off", "high", "auto", "high"
+    ]));
+}
+
+#[test]
+fn orchestration_fixed_omp_role_keeps_off_and_drops_stale_auto() {
     let profile = tempfile::tempdir().unwrap();
     let reg = isolated_registry(profile.path());
     let account = reg
@@ -999,10 +1018,54 @@ fn fixed_omp_role_keeps_off_and_rejects_auto() {
             .as_deref(),
         Some("off")
     );
+    let mut stale = config("auto");
+    let fixed = stale.worker.clone().unwrap();
+    let mut adjustable = fixed.clone();
+    adjustable.sub_provider = Some("other".into());
+    let mut retired = fixed.clone();
+    retired.model_id = "retired".into();
+    stale
+        .role_alternates
+        .insert("worker".into(), vec![adjustable, retired.clone()]);
+    stale.fallback.default_chain.push(retired);
+    stale
+        .fallback
+        .role_chains
+        .insert("review".into(), vec![fixed]);
+    let saved = reg.orchestration_update(stale.clone());
+    assert!(saved.ok, "{:?}", saved.error);
+    assert_eq!(saved.config.unwrap().worker.unwrap().effort, None);
+
+    // Simulate a catalog change after a previous version persisted Auto.
+    reg.sync_omp_models(vec![
+        serde_json::from_value(json!({"id":"fixed","name":"Fixed","provider":"openai","reasoningEfforts":["low"]})).unwrap(),
+        serde_json::from_value(json!({"id":"fixed","name":"Adjustable","provider":"other","reasoningEfforts":["minimal","max"]})).unwrap()
+    ]).unwrap();
+    let legacy = json!({"version":1, "revision":7, "config":stale}).to_string();
+    fs::write(reg.orchestration_file(), &legacy).unwrap();
+    let reopened = isolated_registry(profile.path());
+    let loaded = reopened.orchestration_get().unwrap();
+    assert_eq!(loaded.revision, 7);
     assert_eq!(
-        reg.orchestration_update(config("auto")).error.as_deref(),
-        Some("unsupported_level")
+        fs::read_to_string(reg.orchestration_file()).unwrap(),
+        legacy
     );
+    assert_eq!(loaded.config.worker.unwrap().effort, None);
+    let pool = &loaded.config.role_alternates["worker"];
+    assert_eq!(pool[0].effort.as_deref(), Some("auto"));
+    assert_eq!(pool[1].effort, None);
+    assert_eq!(loaded.config.fallback.default_chain[0].effort, None);
+    assert_eq!(loaded.config.fallback.role_chains["review"][0].effort, None);
+
+    stale.fallback.enabled = true;
+    let saved = reopened.orchestration_update_checked(stale, Some(7));
+    assert!(saved.ok, "{:?}", saved.error);
+    let persisted = AccountRegistry::load_orchestration_readonly(profile.path());
+    assert!(persisted.fallback.enabled);
+    assert_eq!(persisted.worker.unwrap().effort, None);
+    assert_eq!(persisted.role_alternates["worker"], *pool);
+    assert_eq!(persisted.fallback.default_chain[0].effort, None);
+    assert_eq!(persisted.fallback.role_chains["review"][0].effort, None);
 }
 
 /// Claude Code 2.1.336's copy of the account's server catalog (`cache/model-catalog/<org>-<hash>-cc.json`), in its

@@ -43,12 +43,13 @@ export function useAccountTarget(device?: string) {
 				api: window.omp.accounts,
 			};
 		const target = window.omp.accountTarget?.(device);
+		const accountsStore = createAccountsStore(() => target?.accounts);
 		return {
 			api: target?.accounts,
 			usageOverview: target?.usageOverview,
 			usageRefresh: target?.usageRefresh,
-			accountsStore: createAccountsStore(() => target?.accounts),
-			orchestrationStore: createOrchestrationStore(() => target?.orchestration),
+			accountsStore,
+			orchestrationStore: createOrchestrationStore(() => target?.orchestration, accountsStore),
 		};
 	}, [device]);
 }
