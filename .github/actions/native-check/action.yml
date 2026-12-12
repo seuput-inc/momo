@@ -98,9 +98,8 @@ runs:
       working-directory: native/momo
       env:
         UNIT_SHARD_SCRIPT: ${{ github.action_path }}/unit-shard.mjs
-      # Compiles workspace --lib test binaries once and runs them directly in parallel (heaviest crates first) via
-      # unit-shard.mjs 1/1 instead of serial `cargo test --workspace --lib`, cutting macOS unit test execution ~70-130 s
-      # (and Linux ~42 s) with zero coverage loss and no extra Wave-1 macOS runner.
+      # Build all --lib tests once. Run binaries as Cargo finishes linking them on macOS
+      # and heaviest first on Linux, with the same two-binary concurrency limit.
       run: node "$UNIT_SHARD_SCRIPT" "1/1"
 
     - name: cargo test (unit shard ${{ inputs.shard }})

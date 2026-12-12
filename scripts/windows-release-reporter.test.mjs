@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
-import { afterEach, expect, test, vi } from "vitest";
-import WindowsReleaseReporter, { windowsNotApplicable } from "./windows-release-reporter.mjs";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import WindowsReleaseReporter, { verifyShards, windowsNotApplicable } from "./windows-release-reporter.mjs";
 
 const rename =
 	"e2e/bot-rename.e2e.ts › a bot renamed before its first chat updates its soul and signs a message on reopen";
@@ -39,6 +39,11 @@ function report(tests, status = "passed") {
 	const verdict = reporter.onEnd({ status, startTime: new Date(0), duration: 1234 });
 	return { status: verdict.status, output: log.mock.calls.map(([line]) => line).join("\n") };
 }
+
+beforeEach(() => {
+	vi.stubEnv("GITHUB_STEP_SUMMARY", undefined);
+	vi.stubEnv("MOMO_WINDOWS_REPORT", undefined);
+});
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -129,4 +134,47 @@ test("escapes failure details into one annotation per test without masking Playw
 	expect(output).toContain("47%25%0D%0A::warning::second line");
 	const passing = [...mandatory.map(name => selected(name)), ...exceptions()];
 	expect(report(passing, "failed").status).toBe("failed");
+});
+
+function receipts() {
+	const tests = [...mandatory.map(name => selected(name)), selected(smoke), ...exceptions()];
+	const cases = tests.map((test, index) => ({
+		name: [...mandatory, smoke, ...windowsNotApplicable.keys()][index],
+		test: { ...test, id: String(index) },
+	}));
+	return [0, 1, 2].map(index => ({
+		cases: cases.filter((_, i) => i % 3 === index),
+		ids: cases.map(({ test }) => test.id),
+		status: "passed",
+		duration: 100 + index,
+	}));
+}
+
+test("verifies all Windows cases across shards with the slowest wall time", () => {
+	const log = vi.spyOn(console, "log").mockImplementation(() => {});
+	expect(verifyShards(receipts()).status).toBe("passed");
+	expect(log).toHaveBeenCalledWith(
+		expect.stringContaining("6 passed, 3 N/A, 9 discovered; slowest shard Playwright wall time 102 ms"),
+	);
+});
+
+test("refuses a missing shard, duplicate ID, or discovery drift on any runner", () => {
+	const shards = receipts();
+	expect(() => verifyShards(shards.slice(1))).toThrow("exactly once");
+	expect(() => verifyShards([...shards, shards[0]])).toThrow("exactly once");
+	shards[2].ids.push("unexecuted-smoke");
+	expect(() => verifyShards(shards)).toThrow("exactly once");
+});
+
+test("a complete partition still requires all five scenarios, exact N/A reasons and a green runner", () => {
+	vi.spyOn(console, "log").mockImplementation(() => {});
+	const missing = receipts();
+	missing[1].cases[0].name = "renamed";
+	expect(verifyShards(missing).status).toBe("failed");
+	const wrongSkip = receipts();
+	wrongSkip[0].cases.at(-1).test.annotations[0].description = "changed guard";
+	expect(verifyShards(wrongSkip).status).toBe("failed");
+	const failed = receipts();
+	failed[2].status = "failed";
+	expect(verifyShards(failed).status).toBe("failed");
 });

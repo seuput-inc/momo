@@ -5,16 +5,20 @@
  * `bun scripts/e2e-shard-costs.ts <run-id>` refreshes the scheduling weights from Windows job logs.
  */
 import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import type { JSONReport, JSONReportSuite } from "@playwright/test/reporter";
 import costs from "./e2e-shard-costs.json";
 import { deal } from "./shard-deal";
+// File totals for @smoke only, from parseSpecSeconds on release run 48996019640.
+import smokeCosts from "./windows-release-costs.json";
 
 const TEST_SECONDS = 3;
 const CAPTURE_WEIGHT = 0.1;
-const MEASURED_SECONDS: Readonly<Record<string, number>> = costs;
 
-function listSuites(): JSONReportSuite[] {
-	const result = spawnSync("bunx", ["playwright", "test", "--list", "--reporter=json"], {
+function listSuites(smoke: boolean): JSONReportSuite[] {
+	const args = ["playwright", "test", "--list", "--reporter=json"];
+	if (smoke) args.push("--grep", "@smoke", "--forbid-only");
+	const result = spawnSync("bunx", args, {
 		encoding: "utf8",
 		maxBuffer: 256 * 1024 * 1024,
 		stdio: ["ignore", "pipe", "inherit"],
@@ -39,7 +43,15 @@ export function shardSelector(file: string, title: string): string {
 	return file === "deep-audit.e2e.ts" ? `${file} › ${title}` : file;
 }
 
-export function planShards(suites: JSONReportSuite[], total: number): string[][] {
+export function testIds(suite: JSONReportSuite): string[] {
+	return [...suite.specs.map(spec => spec.id), ...(suite.suites ?? []).flatMap(testIds)];
+}
+
+export function planShards(
+	suites: JSONReportSuite[],
+	total: number,
+	measured: Readonly<Record<string, number>> = costs,
+): string[][] {
 	const estimates = new Map<string, number>();
 	function visit(suite: JSONReportSuite, file: string, group?: string): void {
 		for (const spec of suite.specs) {
@@ -60,7 +72,7 @@ export function planShards(suites: JSONReportSuite[], total: number): string[][]
 	}
 	// Even an entirely skipped file costs discovery time. Zero weights would all land on the same shard.
 	return deal(
-		Array.from(estimates, ([file, estimate]) => ({ file, seconds: Math.max(1, MEASURED_SECONDS[file] ?? estimate) })),
+		Array.from(estimates, ([file, estimate]) => ({ file, seconds: Math.max(1, measured[file] ?? estimate) })),
 		total,
 	);
 }
@@ -73,7 +85,10 @@ if (import.meta.main) {
 		console.error("usage: bun scripts/e2e-shard.ts <shard>/<total>   (e.g. 2/4)");
 		process.exit(2);
 	}
-	const mine = planShards(listSuites(), total)[current - 1] ?? [];
+	const smoke = process.argv[3] === "--smoke";
+	const suites = listSuites(smoke);
+	if (smoke) writeFileSync("smoke-ids.json", JSON.stringify(suites.flatMap(testIds).sort()));
+	const mine = planShards(suites, total, smoke ? smokeCosts : costs)[current - 1] ?? [];
 	if (mine.length === 0) {
 		console.error(`shard ${current}/${total} has no tests`);
 		process.exit(1);
