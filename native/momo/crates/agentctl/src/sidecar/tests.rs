@@ -330,6 +330,10 @@ fn fake_omp(mode: &str) {
                 transcript.push(json!({ "role": "assistant", "content": "ok" }));
                 say(&json!({ "type": "agent_start" }).to_string());
                 say(&json!({ "type": "message_end", "message": user }).to_string());
+                if mode == "with-tool" {
+                    say(&json!({"type":"tool_execution_start","toolCallId":"read-1","toolName":"read","args":{}}).to_string());
+                    say(&json!({"type":"tool_execution_end","toolCallId":"read-1","toolName":"read","result":{"content":[]},"isError":false}).to_string());
+                }
                 say(&json!({ "type": "message_end", "message": assistant }).to_string());
                 // The terminal frame carries only the last message: the first was already delivered.
                 say(&json!({ "type": "agent_end", "messages": [assistant] }).to_string());
@@ -1571,6 +1575,7 @@ fn direct_page_commands_preserve_gui_dispatch_for_other_shapes() {
 fn page_gui_routes_are_closed_to_extra_fields_and_host_commands() {
     for command in [
         json!({"type":"get_transcript"}),
+        json!({"type":"get_transcript_page","fromEnd":true,"limit":50}),
         json!({"type":"get_queue"}),
         json!({"type":"queue_edit","queueId":"q","text":"edited"}),
         json!({"type":"queue_move","queueId":"q","toLane":"steering","toIndex":0}),
@@ -1595,7 +1600,6 @@ fn page_gui_routes_are_closed_to_extra_fields_and_host_commands() {
         }
     }
     for kind in [
-        "get_transcript_page",
         "get_autopilot",
         "regenerate_session_title",
         "item_work.start",
@@ -1697,6 +1701,71 @@ async fn page_gui_commands_use_the_current_bridge_and_the_mirrors_queue() {
         .unwrap()
         .unwrap();
     assert_eq!(unavailable["code"], "bridge_unavailable");
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn native_turns_answer_without_numbered_main_commands_and_pin_the_spawn() {
+    let mut rig = Rig::new("native-turns", "with-tool").await;
+    let _open = rig.open(no_queue());
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let lane = super::local_lane(&rig.tab).unwrap();
+    let mut stale = lane.turn_target().await.unwrap();
+    stale.spawn = stale.spawn.wrapping_add(1);
+    let prompt = json!({"id":"gui-m-page-0","type":"prompt","message":"stale"});
+    assert_eq!(
+        stale
+            .submit(0, prompt, super::COMMAND_TIMEOUT)
+            .await
+            .unwrap_err()
+            .code,
+        "sidecar_not_connected"
+    );
+    for (token, kind) in [(1, "prompt"), (2, "steer"), (3, "follow_up")] {
+        let command = json!({"id":format!("gui-m-page-{token}"),"type":kind,"message":"hello"});
+        let response = lane
+            .turn_target()
+            .await
+            .unwrap()
+            .submit(token, command.clone(), super::COMMAND_TIMEOUT)
+            .await
+            .unwrap();
+        assert_eq!(response["id"], command["id"]);
+        assert_eq!(response["success"], true);
+        assert_eq!(log(&rig).matches(&format!(r#""type":"{kind}""#)).count(), 1);
+    }
+    let late = json!({"id":"gui-m-page-4","type":"prompt","message":"LATE-REJECT"});
+    let timed = lane
+        .turn_target()
+        .await
+        .unwrap()
+        .submit(4, late, Duration::from_millis(100))
+        .await
+        .unwrap_err();
+    assert_eq!(timed.code, "timeout");
+    let next = json!({"id":"gui-m-page-5","type":"steer","message":"after"});
+    let answer = lane
+        .turn_target()
+        .await
+        .unwrap()
+        .submit(5, next, super::COMMAND_TIMEOUT)
+        .await
+        .unwrap();
+    assert_eq!(answer["id"], "gui-m-page-5");
+    assert!(!log(&rig).contains("stale"));
+    rig.drain();
+    let stream = frames(&rig);
+    let tools: Vec<_> = stream
+        .iter()
+        .filter(|frame| frame["toolCallId"] == "read-1")
+        .map(|frame| frame["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(tools, ["tool_execution_start", "tool_execution_end"]);
+    assert!(stream.iter().any(|frame| frame["type"] == "message_end"
+        && frame["message"]["role"] == "assistant"
+        && frame["message"]["content"] == "ok"));
+    assert!(rig.event("sidecar.answer").is_none());
     finish(rig).await;
 }
 

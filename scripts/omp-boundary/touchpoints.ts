@@ -2527,7 +2527,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			reason: "The renderer shows a card per mention while the user writes, before omp sees the prompt.",
 		},
 		summary: "Copy of stock `utils/file-mentions`: extracts and replaces `@path` mentions.",
-		files: ["src/shared/file-mentions.ts"],
+		files: ["src/shared/file-mentions.ts", "native/momo/crates/core/src/pool/turn_uploads.rs"],
 		stock: ["@oh-my-pi/pi-coding-agent/utils/file-mentions"],
 		tests: ["src/shared/file-mentions.test.ts"],
 	},
