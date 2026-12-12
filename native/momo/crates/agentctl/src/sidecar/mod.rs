@@ -730,6 +730,16 @@ impl LocalLane {
                     | "set_setting"
                     | "new_session"
                     | "compact"
+                    // Desktop control sets up a fresh worker before sending its first
+                    // prompt. These commands are never admitted by from_page.
+                    | "agent_control_worker"
+                    | "agent_control_bot"
+                    | "agent_control_sent"
+                    | "agent_control_mail"
+                    | "agent_control_item_mail"
+                    | "agent_control_aside"
+                    | "agent_control_a2ui_form"
+                    | "set_next_prompt_children"
             )
             || (spawn.is_some() && LocalCommand::is_page_abort(kind))
         {

@@ -7181,6 +7181,30 @@ mod codex_r10_lane_tests {
     }
 
     #[tokio::test]
+    async fn desktop_open_marks_the_adapter_worker_before_its_first_prompt() {
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+        let (events, _tx, _frames) = Events::capture();
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let agent = AgentBackend::new(backend, None, None, None);
+        let mut lane = bare_lane("new-worker", inbox.clone(), events, agent);
+        lane.status = "ready";
+        let local = crate::sidecar::LocalLane { inbox };
+        let mark = json!({"type":"agent_control_worker","from":"Restored home"});
+        assert!(crate::sidecar::LocalCommand::from_page(&mark).is_none());
+        let answer = local.command(
+            crate::sidecar::LocalCommand::internal(mark),
+            COMMAND_TIMEOUT,
+        );
+        let response = tokio::select! {
+            result = answer => result.unwrap().expect("worker setup was declined"),
+            () = async { while let Some(msg) = rx.recv().await { lane.handle(msg); } } => panic!("lane ended"),
+        };
+        assert_eq!(response["success"], true, "{response}");
+        assert_eq!(response["command"], "agent_control_worker");
+        assert!(lane.agent.worker);
+    }
+
+    #[tokio::test]
     async fn page_queue_mutations_reach_every_native_adapter() {
         for backend in [
             BackendId::ProviderCli(ProviderCliKind::ClaudeCode),

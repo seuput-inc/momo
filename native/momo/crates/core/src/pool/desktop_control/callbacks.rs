@@ -483,7 +483,7 @@ fn worker_backend(ctx: &Ctx, caller: &str, route: &Value) -> R<crate::agent::Bac
     };
     crate::accounts::resolve_session_isolation(id)
         .map(|v| v.backend)
-        .map_err(|_| gone())
+        .map_err(|message| Fault::new("needs_account", message))
 }
 
 async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
@@ -734,9 +734,17 @@ pub(in crate::pool) async fn command(
             .map_err(Fault::internal)?;
         return Ok(json!({"type":"response","command":kind,"success":true,"data":data}));
     }
-    lane.command(LocalCommand::internal(request), timeout)
+    // A lane can decline a command while its session is changing. Only the
+    // absence of the tab itself means that the session was closed.
+    match lane
+        .command(LocalCommand::internal(request), timeout)
         .await?
-        .ok_or_else(gone)
+    {
+        Some(response) => Ok(response),
+        None if ctx.with(|p| p.entry(tab).is_none()) => Err(gone()),
+        None => Ok(json!({"type":"response","command":kind,"success":false,
+            "code":"sidecar_not_ready","error":"The session is not ready for this command."})),
+    }
 }
 
 async fn ipc(ctx: &Ctx, key: &str, args: Value) -> R<Value> {
