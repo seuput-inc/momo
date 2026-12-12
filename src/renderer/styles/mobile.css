@@ -219,6 +219,11 @@ html[data-shell] .omp-app-root {
 	width: 100%;
 	height: 100%;
 }
+.omp-action-sheet,
+[data-sheet-panel] > .omp-sheet-surface {
+	background-color: var(--sc-surface-modal);
+}
+
 html[data-shell] [data-sheet-placement] {
 	inset: 0 0 var(--kb-inset) 0;
 	padding-inline: var(--safe-l) var(--safe-r);
@@ -378,9 +383,6 @@ html[data-shell="phone"] {
 	--sc-switch-box: 44px;
 	--sc-row-touch: 36px;
 	--sc-row-action: 44px;
-	/* Rounder than the desktop, as Orca's phone app is: cards, menus and toasts 12, the composer, dialogs and sheets 16. */
-	--sc-radius-lg: 12px;
-	--sc-radius-xl: 16px;
 }
 
 /* Transcript and composer gutters: 12 px, not the desktop's reading-column margins. */
@@ -412,7 +414,7 @@ html[data-shell="phone"] .omp-transcript-editorial {
 	--sc-actions-reserve: calc(var(--sc-actions-button) + var(--sc-space-2));
 }
 
-/* On a phone, `--sc-radius-xl` grows to 16 px for sheets and the composer; a user bubble keeps the 12 px card radius
+/* On a phone, `--sc-radius-xl` is 16 px for sheets and the composer; a user bubble keeps the 12 px card radius
    with 6 px / 12 px padding so 1–2 line prompts stay compact without turning into pills and corner text clears the arc. */
 html[data-shell="phone"] .omp-user-bubble,
 html[data-shell="phone"] .omp-transcript-editorial .omp-user-bubble {

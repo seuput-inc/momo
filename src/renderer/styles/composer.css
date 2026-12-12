@@ -48,11 +48,16 @@
 
 /* Composer field state (Orca parity): keep elevation calm so moving focus
    into or out of the composer never flashes a heavy modal shadow; only the
-   hairline firms slightly. The accent is reserved for a file drag. */
+   hairline firms slightly. Keyboard focus also gets a ring. */
 
 .omp-composer-box:has(textarea:focus) {
 	border-color: var(--sc-line-strong);
 	box-shadow: var(--sc-shadow-sm);
+}
+
+.omp-composer-box:has(textarea:focus-visible):where(:not(html[data-focus-modality="pointer"] *)) {
+	outline: var(--sc-focus-width) solid var(--sc-focus-ring);
+	outline-offset: var(--sc-focus-offset);
 }
 
 .omp-composer-box[data-drag-active] {
@@ -901,6 +906,7 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 
 .omp-work-notes-age,
 .omp-work-notes-more {
+	font-variant-numeric: tabular-nums;
 	font-size: var(--sc-font-xs);
 }
 
@@ -1535,6 +1541,7 @@ html[data-input="touch"] [data-sheet-kind="work-rail"] [data-icon-button]:not([d
 /* The sheet's first line (#121): the accounts' usage windows and this session's metered charge, the board's own meters,
    over one hairline (the section under it then draws none of its own). */
 .omp-work-sheet-meters {
+	font-variant-numeric: tabular-nums;
 	padding: var(--sc-space-2) var(--sc-space-4);
 	border-bottom: var(--sc-hairline) solid var(--sc-line);
 }
