@@ -139,6 +139,7 @@ pub fn system() -> Exec {
 }
 
 enum Kind {
+    TestPid(PathBuf),
     Launchd { plist: PathBuf, uid: u32 },
     Logon,
 }
@@ -150,6 +151,13 @@ pub struct Unit {
 }
 
 impl Unit {
+    pub fn test_pid(file: PathBuf) -> Unit {
+        Unit {
+            kind: Kind::TestPid(file),
+            exec: system(),
+        }
+    }
+
     pub fn launchd(home: &Path, uid: u32, exec: Exec) -> Unit {
         let plist = home
             .join("Library")
@@ -171,6 +179,13 @@ impl Unit {
     /// `owned`: paths whose binaries Momo runs; a unit running one is Momo's.
     pub async fn inspect(&self, owned: &[String]) -> ServiceUnit {
         match &self.kind {
+            Kind::TestPid(path) => {
+                let installed = read_text(path).is_some_and(|s| !s.trim().is_empty());
+                ServiceUnit {
+                    installed,
+                    ours: installed,
+                }
+            }
             Kind::Launchd { plist, .. } => match read_text(plist) {
                 None => ServiceUnit {
                     installed: false,
@@ -206,6 +221,18 @@ impl Unit {
     /// whose `service-host.json` names the supervisor and server the logon entry started.
     pub async fn remove(&self, data_dir: Option<&str>) {
         match &self.kind {
+            Kind::TestPid(path) => {
+                if let Some(pid) = read_text(path)
+                    .and_then(|text| text.trim().parse::<u32>().ok())
+                    .filter(|p| *p > 0)
+                {
+                    #[cfg(unix)]
+                    momo_base::sys::signal(pid, false);
+                    #[cfg(windows)]
+                    (self.exec)("taskkill", &["/PID", &pid.to_string(), "/F"]).await;
+                }
+                let _ = std::fs::remove_file(path);
+            }
             Kind::Launchd { plist, uid } => {
                 let target = format!("gui/{uid}/{LAUNCHD_LABEL}");
                 (self.exec)("launchctl", &["bootout", &target]).await;

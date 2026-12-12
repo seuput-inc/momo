@@ -1070,7 +1070,7 @@ pub fn register(registry: &mut Registry) {
 }
 
 /// A token minted the way main does (24 random bytes, base64url).
-pub(super) fn mint() -> String {
+pub fn mint() -> String {
     let mut bytes = [0; 24];
     // The OS's random source does not fail on the platforms Momo runs on; a zeroed token would still be unique enough
     // for one device's pictures but is never reached.

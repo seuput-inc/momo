@@ -8,11 +8,11 @@ use super::saves::{waiting_content, write_kept};
 use crate::git::read::blocking;
 use crate::server::{Fault, Registry, Reply};
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Default, Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
-struct RunState {
-    usage: Value,
-    last_run: Value,
+pub(super) struct RunState {
+    pub usage: Value,
+    pub last_run: Value,
 }
 
 #[derive(Deserialize)]
@@ -30,7 +30,7 @@ fn file(profile: &Path) -> PathBuf {
     profile.join("disk-care").join("state.json")
 }
 
-fn read(profile: &Path) -> RunState {
+pub(super) fn read(profile: &Path) -> RunState {
     let path = file(profile);
     waiting_content(&path)
         .or_else(|| std::fs::read(path).ok())
@@ -38,7 +38,7 @@ fn read(profile: &Path) -> RunState {
         .unwrap_or_default()
 }
 
-fn save(profile: &Path, state: &RunState) -> Result<(), Fault> {
+pub(super) fn save(profile: &Path, state: &RunState) -> Result<(), Fault> {
     let mut bytes =
         serde_json::to_vec(state).map_err(|e| Fault::new("invalid_state", e.to_string()))?;
     bytes.push(b'\n');

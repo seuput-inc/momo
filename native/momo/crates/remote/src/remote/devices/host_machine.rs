@@ -115,12 +115,7 @@ impl Input {
     }
 }
 
-pub(super) async fn serve(
-    devices: &Devices,
-    link: u64,
-    &(method, input, handle): &Binding,
-    params: &Value,
-) -> Result<Value, Fault> {
+pub(super) fn authorized_peer(devices: &Devices, link: u64) -> Result<String, Fault> {
     let refused = || Fault::new("remote_blocked", "This device may not use this computer");
     let device = {
         let inner = devices.inner();
@@ -132,6 +127,16 @@ pub(super) async fn serve(
     if devices.peers.relock().get(&device).is_none() {
         return Err(refused());
     }
+    Ok(device)
+}
+
+pub(super) async fn serve(
+    devices: &Devices,
+    link: u64,
+    &(method, input, handle): &Binding,
+    params: &Value,
+) -> Result<Value, Fault> {
+    let device = authorized_peer(devices, link)?;
     let ctx = IpcContext {
         user_data: Some(devices.user_data.clone()),
         caller: Caller {

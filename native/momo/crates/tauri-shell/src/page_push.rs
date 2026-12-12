@@ -22,6 +22,16 @@ const CORE_BROADCASTS: &[&str] = &[
     "mobile-web:devices-changed",
     "mobile-web:device-connected",
     "mobile-web:pairing-request",
+    "remote:state",
+    "schedules:state",
+    "ai-memory:state",
+    "disk-care:state",
+    "setup:state",
+    "omp-update:state",
+    "cli-update:state",
+    "cli-tools:state",
+    "extension-update:state",
+    "updater:status",
 ];
 type Submitted = oneshot::Sender<Result<(), WireError>>;
 
@@ -495,6 +505,16 @@ mod tests {
             "mobile-web:state",
             "mobile-web:device-connected",
             "mobile-web:pairing-request",
+            "remote:state",
+            "schedules:state",
+            "ai-memory:state",
+            "disk-care:state",
+            "setup:state",
+            "omp-update:state",
+            "cli-update:state",
+            "cli-tools:state",
+            "extension-update:state",
+            "updater:status",
         ] {
             assert_eq!(
                 core_broadcast_args(&json!({"channel": channel, "data": {"x": 1}})),

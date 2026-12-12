@@ -91,6 +91,50 @@ pub fn tally(answers: &[Value]) -> BackgroundWork {
     merge(answers.iter().map(answer_work))
 }
 
+/// Ask the exact live lane owned by the tab. A failed listing or bridge
+/// counts as unknown in the manual restart dialog. The scheduler never probes.
+pub(super) async fn desktop() -> BackgroundWork {
+    use crate::pool::{self, CommandTarget};
+    use crate::tools::run_pool;
+    use serde_json::json;
+    use std::time::Duration;
+
+    async fn jobs(tab: &Value) -> Option<Value> {
+        let win = run_pool("windowOfTab", json!({"tab":tab}))
+            .await
+            .ok()?
+            .as_i64()?;
+        let target =
+            pool::ipc_command_target(Some(pool::DESKTOP), win, Some(tab.as_str()?.to_owned()))
+                .await
+                .ok()??;
+        let CommandTarget::Local(_, lane) = target else {
+            return None;
+        };
+        let raw = lane
+            .bridge("composer.jobs", &json!({}), Duration::from_secs(3))
+            .await
+            .ok()??;
+        let rows: Value = serde_json::from_str(raw.get()).ok()?;
+        Some(json!({"rows":rows}))
+    }
+
+    let tabs = run_pool("runningBridges", json!({})).await.ok();
+    let Some(tabs) = tabs.as_ref().and_then(Value::as_array) else {
+        return tally(&[Value::Null]);
+    };
+    let mut answers = futures_util::future::join_all(
+        tabs.iter()
+            .map(|tab| async move { jobs(tab).await.unwrap_or_default() }),
+    )
+    .await;
+    if crate::remote::devices::host_restart_busy() == Some(true) {
+        // Hosted peers have a running indicator but no local bridge handle.
+        answers.push(Value::Null);
+    }
+    tally(&answers)
+}
+
 pub fn register(registry: &mut Registry) {
     registry.add("backgroundWork.tally", |call| {
         at_once(call.params::<Value>().and_then(|params| {

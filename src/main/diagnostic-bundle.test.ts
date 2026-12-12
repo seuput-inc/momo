@@ -14,7 +14,6 @@ import { redactedDumpMembers } from "../../resources/gui-bridge/session-dump-cor
 import { bundleFileName, DIAGNOSTICS_MEMBER, type DiagnosticBundleResult } from "../shared/diagnostic-bundle";
 import type { IpcFsReadBinaryResult } from "../shared/ipc-types";
 import type { RpcCommand, RpcResponse } from "../shared/rpc-types";
-import { CorePort } from "./core/ports";
 import { CORE_EXITED, core } from "./core/process";
 import {
 	type BundleTab,
@@ -30,7 +29,7 @@ import type { ClientWindow } from "./web/client-window";
 import { IPC_POLICY } from "./web/ipc-policy";
 import type { IpcCaller } from "./web/ipc-registry";
 
-const DIAGNOSTICS = "Momo diagnostics\nversion 0.35.1\n";
+const DIAGNOSTICS = "Bundle fixture line";
 const NOW = new Date();
 const DAY = [
 	NOW.getFullYear(),
@@ -158,16 +157,13 @@ interface BundleFixture extends DiagnosticBundleDeps {
 	downloadsDir(): string;
 }
 
-/** Exercise the real IPC and live-tab port. Only the shell's UI, redactor and host link are substituted. */
+/** Exercise the real IPC and live-tab port. Only the shell's UI, logs and host link are substituted. */
 async function saveDiagnosticBundle(
 	deps: BundleFixture,
 	caller: IpcCaller,
 	raw: Record<string, unknown>,
 ): Promise<DiagnosticBundleResult> {
 	const binding = registerDiagnosticBundleIpc(deps, () => caller);
-	const diagnostics = new CorePort({
-		redact: () => deps.diagnosticsText(),
-	});
 	const off = core().on("port", (data, _bin, generation) => {
 		const { port, ask, method, args } = data as {
 			port: number;
@@ -191,7 +187,7 @@ async function saveDiagnosticBundle(
 						language: "en",
 					},
 					display: { rendering: "hardware", reducedMotion: false },
-					logLines: [],
+					logLines: [await deps.diagnosticsText()],
 					probeLines: [],
 				};
 			if (method !== "diagnosticBundle.destination") throw new Error(`unexpected shell request ${method}`);
@@ -201,11 +197,16 @@ async function saveDiagnosticBundle(
 		}
 		void answer().then(
 			value => core().call("ports.answer", { port, ask, ok: true, value }, { generation }),
-			err => core().call("ports.answer", { port, ask, ok: false, message: String(err) }, { generation }),
+			err =>
+				core().call(
+					"ports.answer",
+					{ port, ask, ok: false, message: err instanceof Error ? err.message : String(err) },
+					{ generation },
+				),
 		);
 	});
 	try {
-		await core().call("diagnostics.redactor", { port: diagnostics.id, state: { node: "test", cutOffCallers: 0 } });
+		await core().call("diagnostics.hostFacts", { node: "test", cutOffCallers: 0 });
 		const response = await core().call<{ value: DiagnosticBundleResult }>("ipc.call", {
 			caller: { key: "w1", window: 1, connId: null, deviceId: null, nativeWindow: !!caller.browserWindow },
 			channel: "sessions:dump-bundle",
@@ -215,7 +216,6 @@ async function saveDiagnosticBundle(
 		return response.result.value;
 	} finally {
 		off();
-		diagnostics.close();
 		binding.close();
 	}
 }
@@ -267,7 +267,7 @@ describe("saving through the dialog", () => {
 		expect(await membersOf(target)).toEqual({
 			"session.md": "# transcript\n",
 			"llm-request.json": "{}\n",
-			[DIAGNOSTICS_MEMBER]: DIAGNOSTICS,
+			[DIAGNOSTICS_MEMBER]: expect.stringContaining(DIAGNOSTICS),
 		});
 		expect(dialogs).toEqual([path.join(root, "Downloads", `omp-dump-Fix-login-${DAY}.zip`)]);
 		expect(commands.map(command => command.type)).toEqual(["dump_session_archive", "discard_session_archive"]);
@@ -506,7 +506,7 @@ it("overwrites the chosen file through its existing hard link", async () => {
 
 	ok(await saveDiagnosticBundle(deps, caller(true), { tabId: "tab-1", anonymized: false }));
 
-	expect((await membersOf(original))[DIAGNOSTICS_MEMBER]).toBe(DIAGNOSTICS);
+	expect((await membersOf(original))[DIAGNOSTICS_MEMBER]).toContain(DIAGNOSTICS);
 });
 
 describe("a tab on a paired host", () => {
