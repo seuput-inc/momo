@@ -2003,6 +2003,7 @@ pub(super) struct AgentBackend {
     pub(super) goal: Option<autopilot::NativeGoal>,
     /// Cumulative tokens and USD observed on this session (`get_session_stats`).
     pub(super) session_tokens: u64,
+    output_rate: super::OutputRate,
     pub(super) session_cost_usd: f64,
     /// Per-session context usage, runtime context window, and cumulative token breakdown (`context.rs`).
     context_usage: context::ContextUsageTracker,
@@ -2100,6 +2101,7 @@ impl AgentBackend {
             autopilot: None,
             goal: None,
             session_tokens: 0,
+            output_rate: Default::default(),
             session_cost_usd: 0.0,
             context_usage: context::ContextUsageTracker::default(),
             outbox: Vec::new(),
@@ -2728,7 +2730,7 @@ impl AgentBackend {
         ))
     }
 
-    /// Authoritative live snapshot of this non-OMP lane for `botHome` / `itemsLive` (#140).
+    /// Authoritative live snapshot of this lane for `botHome` / `itemsLive` (#140).
     pub(super) fn live_snapshot(&self) -> super::LaneLiveSnapshot {
         use crate::agent::turn_state::TurnPhase;
         let model = self.structured_model_info().and_then(|info| {
@@ -2763,9 +2765,13 @@ impl AgentBackend {
         };
         super::LaneLiveSnapshot {
             tool,
-            phase,
             model,
-            non_omp: true,
+            complete: true,
+            total_tokens: self.session_tokens,
+            output_rate: phase
+                .as_deref()
+                .and_then(|_| self.output_rate.read(crate::clock::wall_ms())),
+            phase,
         }
     }
 
@@ -3137,6 +3143,11 @@ impl AgentBackend {
         }
         frames.extend(compaction_frames(compaction));
         frames.extend(self.translate_observed(event, turn_gen, session_id, now_ms));
+        for frame in &frames {
+            if let Some(ty) = frame["type"].as_str() {
+                self.output_rate.observe(ty, frame, now_ms);
+            }
+        }
         frames
     }
 
@@ -6156,6 +6167,7 @@ impl AgentBackend {
         self.autopilot = None;
         self.goal = None;
         self.session_tokens = 0;
+        self.output_rate = Default::default();
         self.session_cost_usd = 0.0;
         self.context_usage.clear();
         Ok(())
@@ -13304,7 +13316,7 @@ the task"
     }
 
     #[test]
-    fn live_snapshot_and_get_state_track_model_phase_and_tools_across_non_omp_backends() {
+    fn live_snapshot_and_get_state_track_model_phase_and_tools_across_backends() {
         use crate::agent::{DirectApiProvider, ProviderCliKind};
 
         // 1) Claude Code with NO pre-selected model: CLI picks model at TurnStarted, streams thinking, then streams a
@@ -13344,7 +13356,7 @@ the task"
             "unexpected model: {:?}",
             snap_think.model
         );
-        assert!(snap_think.non_omp);
+        assert!(snap_think.complete);
 
         // Streaming tool call announced without arguments yet (before close_step / transcript history).
         claude.translate_current(
@@ -13453,6 +13465,49 @@ the task"
                 "expected {model} for {backend:?}, got {:?}",
                 snap.model
             );
+        }
+    }
+
+    #[test]
+    fn item_rate_expires_without_inflating_reported_totals() {
+        use crate::agent::{DirectApiProvider, ProviderCliKind, types::TokenUsage};
+        for backend in [
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+        ] {
+            let mut lane = AgentBackend::new(backend, None, None, None);
+            lane.translate_current(
+                &AgentEvent::TurnStarted {
+                    turn_id: Some("turn".into()),
+                    model: None,
+                    resume_handle: None,
+                },
+                "tab",
+                1000,
+            );
+            let delta = AgentEvent::TextDelta {
+                text: "abcd".into(),
+                block_index: Some(0),
+            };
+            lane.translate_current(&delta, "tab", 1100);
+            lane.translate_current(&delta, "tab", 1600);
+            assert_eq!(lane.output_rate.read(1600), Some((4.0, true)));
+            assert_eq!(lane.output_rate.read(3601), None);
+            assert_eq!(lane.live_snapshot().total_tokens, 0);
+            lane.translate_current(
+                &AgentEvent::Usage {
+                    usage: TokenUsage {
+                        input_tokens: 130,
+                        output_tokens: 40,
+                        ..Default::default()
+                    },
+                },
+                "tab",
+                1700,
+            );
+            assert_eq!(lane.live_snapshot().total_tokens, 170);
         }
     }
 

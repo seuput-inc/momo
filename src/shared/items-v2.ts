@@ -106,7 +106,14 @@ const question = z.object({
 		),
 	),
 });
+// Keep the numeric total in cached archive pages. Snapshot scrubbing omits keys containing "token".
+const tokenMeter = {
+	usageTotal: z.optional(nat),
+	tokensPerSecond: z.optional(z.number().check(z.nonnegative())),
+	estimatedRate: z.optional(z.boolean()),
+};
 const fields = {
+	usageTotal: tokenMeter.usageTotal,
 	id: key,
 	bot: key,
 	number,
@@ -191,6 +198,7 @@ const isClosed = (row: { status: string }) => row.status === "done" || row.statu
 const open = summary.check(z.refine(r => !isClosed(r)));
 const counts = z.record(key, z.strictObject({ openCount: nat, closedTotal: nat, archiveRevision: nat }));
 const workerLive = z.object({
+	...tokenMeter,
 	tool: optionalText,
 	detail: optionalText,
 	phase: optionalText,
@@ -315,6 +323,7 @@ const reply = {
 		...meta,
 		live: z.array(
 			z.strictObject({
+				...tokenMeter,
 				/** The item in progress (its id). */
 				item: key,
 				/** The tool its worker's running turn calls now, else the last it called; absent before the first. */
@@ -334,6 +343,7 @@ const reply = {
 		workers: z.array(worker),
 		live: z.array(
 			z.strictObject({
+				...tokenMeter,
 				item: key,
 				session: optionalText,
 				tool: optionalText,

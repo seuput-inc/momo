@@ -12,7 +12,7 @@ use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::super::host::HostState;
 use super::super::js::{one_line, trim};
-use super::super::state::BackgroundTaskInfo;
+use super::super::state::{BackgroundTaskInfo, LiveWorkerInfo};
 use super::super::types::{
     ControlTab, DeviceState, Schedule, ScheduleEvent, ScheduleFrequency, SchedulesState,
 };
@@ -20,14 +20,14 @@ use super::super::util::join;
 use super::bots::{
     BotView, collect_worker_items, new_id, validate_item_batch, worker_json, worker_tab,
 };
-use super::items::{item_live_tab, item_store_error, read_facts, session_state};
+use super::items::{item_sessions, item_store_error, read_facts, session_state};
 use crate::agentctl::journal::bots::{BotRecord, WORKERS_KEPT, specialty};
 use crate::agentctl::journal::items::{ItemRecord, Items, STATUSES, parse_iso};
 use crate::agentctl::journal::looks::OPEN_FOR_MS;
 
 const MAX_SAFE: u64 = (1 << 53) - 1;
 /// Bound simultaneous session reads while returning a line for every running worker.
-const LIVE_BATCH: usize = 8;
+pub(super) const LIVE_BATCH: usize = 8;
 
 fn invalid() -> Fail {
     Fail::Tool("Invalid protocol 2 item query.".into())
@@ -357,6 +357,65 @@ fn dynamic_stamp(state: &HostState, bots: &[BotRecord]) -> u64 {
     hash.finish()
 }
 
+fn saved_tokens(item: &ItemRecord) -> u64 {
+    item.links
+        .iter()
+        .filter(|l| l.kind == "session")
+        .filter_map(|link| link.total_tokens)
+        .fold(0, u64::saturating_add)
+}
+
+/// Keep the newest worker's activity, but add the meters of all distinct running sessions.
+struct WorkingItem {
+    id: String,
+    saved: u64,
+    sessions: Vec<(ControlTab, u64)>,
+}
+
+impl WorkingItem {
+    fn collect(items: &Items, state: &HostState, bot: &str) -> Vec<Self> {
+        items
+            .bot_open(bot)
+            .filter(|i| i.status == "working")
+            .filter_map(|item| {
+                let sessions: Vec<_> = item_sessions(state, item)
+                    .into_iter()
+                    .filter(|(tab, _)| tab.busy)
+                    .map(|(tab, saved)| (tab.clone(), saved))
+                    .collect();
+                (!sessions.is_empty()).then(|| Self {
+                    id: item.id.clone(),
+                    saved: saved_tokens(item),
+                    sessions,
+                })
+            })
+            .collect()
+    }
+
+    fn line(&self, readings: &HashMap<String, LiveWorkerInfo>, extended: bool) -> Value {
+        let primary = &self.sessions[0].0;
+        let mut info = readings[&primary.tab_id].clone();
+        info.total_tokens = self.saved;
+        info.output_rate = None;
+        for (tab, saved) in &self.sessions {
+            let reading = &readings[&tab.tab_id];
+            info.total_tokens = info
+                .total_tokens
+                .saturating_add(reading.total_tokens.saturating_sub(*saved));
+            if let Some((rate, estimated)) = reading.output_rate {
+                let (prior, approx) = info.output_rate.unwrap_or_default();
+                info.output_rate = Some((prior + rate, approx || estimated));
+            }
+        }
+        let session = primary
+            .session_path
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&primary.tab_id);
+        info.to_item_json(&self.id, Some(session), extended)
+    }
+}
+
 fn decorate(
     row: &mut Value,
     item: &ItemRecord,
@@ -365,6 +424,10 @@ fn decorate(
     now: f64,
     detail: bool,
 ) -> f64 {
+    let total = saved_tokens(item);
+    if total > 0 {
+        row["usageTotal"] = json!(total);
+    }
     let mut live = false;
     let mut any_session_done = false;
     let (stale, limit) = read_facts(state, item, bot, |index, status| {
@@ -621,14 +684,7 @@ impl AgentControl {
             let item_links = collect_worker_items(&items, std::slice::from_ref(&bot), &state.tabs)
                 .remove(&bot.id)
                 .unwrap_or_default();
-            let working_items: Vec<(String, String, ControlTab)> = items
-                .bot_open(&bot.id)
-                .filter(|item| item.status == "working")
-                .filter_map(|item| {
-                    let (session, tab) = item_live_tab(&state, item)?;
-                    Some((item.id.clone(), session, tab.clone()))
-                })
-                .collect();
+            let working_items = WorkingItem::collect(&items, &state, &bot.id);
             (bot, item_links, working_items)
         };
 
@@ -647,12 +703,11 @@ impl AgentControl {
                     .or_insert_with(|| tab.clone());
             }
         }
-        for (_, _, tab) in &working_items {
+        for (tab, _) in working_items.iter().flat_map(|item| &item.sessions) {
             busy_tabs
                 .entry(tab.tab_id.clone())
                 .or_insert_with(|| tab.clone());
         }
-        let tab_list: Vec<ControlTab> = busy_tabs.into_values().collect();
 
         // Collect live tabs belonging to this bot (home/chat tabs + active workers + working items)
         // for background job inspection, including idle tabs that may still have background jobs running (#159).
@@ -681,7 +736,7 @@ impl AgentControl {
                     .or_insert_with(|| (tab.clone(), false));
             }
         }
-        for (_, _, tab) in &working_items {
+        for (tab, _) in working_items.iter().flat_map(|item| &item.sessions) {
             if !tab.hidden && tab.status.is_up() {
                 bg_tabs
                     .entry(tab.tab_id.clone())
@@ -690,25 +745,7 @@ impl AgentControl {
         }
         let bg_tab_list: Vec<(ControlTab, bool)> = bg_tabs.into_values().collect();
 
-        let fetch_live = async {
-            let mut info_by_tab = HashMap::new();
-            for batch in tab_list.chunks(LIVE_BATCH) {
-                let results = join::all(
-                    batch
-                        .iter()
-                        .map(|tab| {
-                            let tab_id = tab.tab_id.clone();
-                            join::boxed(async move { (tab_id, self.live_worker_info(tab).await) })
-                        })
-                        .collect(),
-                )
-                .await;
-                for (tab_id, info) in results {
-                    info_by_tab.insert(tab_id, info);
-                }
-            }
-            info_by_tab
-        };
+        let fetch_live = self.live_readings(busy_tabs);
 
         let fetch_background = async {
             let mut tasks = Vec::new();
@@ -748,10 +785,7 @@ impl AgentControl {
 
         let live: Vec<Value> = working_items
             .iter()
-            .filter_map(|(item_id, session, tab)| {
-                let info = info_by_tab.get(&tab.tab_id)?;
-                Some(info.to_item_json(item_id, Some(session), true))
-            })
+            .map(|item| item.line(&info_by_tab, true))
             .collect();
 
         let routines = schedules_state
@@ -801,42 +835,47 @@ impl AgentControl {
         }))
     }
 
-    /// `itemsLive`: for each of `bot`'s items in progress whose linked session runs now, what that session does
-    /// (`live_line`): the bot Home's second line of the row (#109). It reads the worker's own session, not the review
-    /// list of whichever chat opened it, so a worker another chat or the bot's work opened, one on a non-OMP backend
-    /// and one a paired computer's Home shows all say what they do. Nothing for an item no running session works on.
+    async fn live_readings(
+        &self,
+        tabs: HashMap<String, ControlTab>,
+    ) -> HashMap<String, LiveWorkerInfo> {
+        let tab_list: Vec<_> = tabs.into_values().collect();
+        let mut info_by_tab = HashMap::new();
+        for batch in tab_list.chunks(LIVE_BATCH) {
+            let results = join::all(
+                batch
+                    .iter()
+                    .map(|tab| {
+                        let tab_id = tab.tab_id.clone();
+                        join::boxed(async move { (tab_id, self.live_worker_info(tab).await) })
+                    })
+                    .collect(),
+            )
+            .await;
+            for (tab_id, info) in results {
+                info_by_tab.insert(tab_id, info);
+            }
+        }
+        info_by_tab
+    }
+
+    /// The compact activity read uses the very same worker snapshots as Home.
     async fn items_live(&self, bot: &str) -> R<Value> {
         let state = self.host.state();
-        let running: Vec<(String, ControlTab)> = {
-            let bots = self.bots();
-            let bot = bots
-                .all()
-                .iter()
-                .find(|b| b.id == bot)
-                .ok_or_else(|| Fail::Tool("No such bot on this computer.".into()))?;
-            let items = self.items();
-            items
-                .bot_open(&bot.id)
-                .filter(|item| item.status == "working")
-                .filter_map(|item| {
-                    // The newest session the item names (or its active managed worker) that runs now.
-                    let (_, tab) = item_live_tab(&state, item)?;
-                    Some((item.id.clone(), tab.clone()))
-                })
-                .collect()
-        };
-        let mut live = Vec::new();
-        for batch in running.chunks(LIVE_BATCH) {
-            live.extend(
-                join::all(
-                    batch
-                        .iter()
-                        .map(|(item, tab)| join::boxed(self.live_line(item, tab)))
-                        .collect(),
-                )
-                .await,
-            );
+        if !self.bots().all().iter().any(|b| b.id == bot) {
+            return fail("No such bot on this computer.");
         }
+        let running = WorkingItem::collect(&self.items(), &state, bot);
+        let tabs = running
+            .iter()
+            .flat_map(|item| &item.sessions)
+            .map(|(tab, _)| (tab.tab_id.clone(), tab.clone()))
+            .collect();
+        let readings = self.live_readings(tabs).await;
+        let live: Vec<_> = running
+            .iter()
+            .map(|item| item.line(&readings, false))
+            .collect();
         Ok(json!({ "protocol": 2, "live": live }))
     }
 
