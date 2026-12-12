@@ -86,7 +86,7 @@ struct RefreshArgs {
     options: super::active::RefreshOptions,
 }
 
-/// Reads every registered Claude Code, Codex and Antigravity account's usage with its own sign-in (no tab needed;
+/// Reads every registered OMP, Claude Code, Codex and Antigravity account's usage with its own sign-in (no tab needed;
 /// `force` for the person's refresh, else only accounts not read in the last minutes), then answers the overview.
 pub fn ipc_usage_refresh(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {

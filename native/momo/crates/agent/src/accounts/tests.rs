@@ -5663,3 +5663,147 @@ fn legacy_rotate_on_usage_limit_false_always_loads_true_and_strategy_persists() 
     assert_eq!(parsed, RotationStrategy::Drain);
     assert_eq!(serde_json::to_string(&parsed).unwrap(), "\"drain\"");
 }
+
+#[tokio::test]
+async fn omp_usage_without_a_tab_is_scoped_to_each_registered_profile() {
+    use crate::usage::{
+        UsageSort, WindowKind,
+        active::{RefreshOptions, refresh},
+        book_for_dir,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let script = r#"#!/bin/sh
+test "$*" = "usage --json --no-extensions" || exit 1
+test "$PI_CODING_AGENT_DIR" = "$OMP_AGENT_DIR" || exit 1
+cat "$OMP_AGENT_DIR/snapshot.json"
+"#;
+    #[cfg(windows)]
+    let script = r#"@echo off
+if not "%*"=="usage --json --no-extensions" exit /b 1
+if not "%PI_CODING_AGENT_DIR%"=="%OMP_AGENT_DIR%" exit /b 1
+type "%OMP_AGENT_DIR%\snapshot.json"
+"#;
+    create_fake_cli_bin(bin.path(), "omp", script);
+    let mut env = empty_discovery_env();
+    env.path_dirs.push(bin.path().to_owned());
+    let reg = Arc::new(isolated_registry(root.path()).with_discovery_env(env));
+    let book = book_for_dir(root.path());
+    let add = || {
+        reg.add_omp(AddOmpRequest {
+            mode: OmpAddMode::Isolated,
+            label: "OMP".into(),
+        })
+        .account
+        .unwrap()
+        .id
+    };
+    let first = add();
+    let second = add();
+    let options = RefreshOptions::default();
+    // Opening the wizard before OAuth finishes does not consume the first poll.
+    assert_eq!(refresh(&reg, &book, &options).await, 0);
+    for (account, provider, used) in [(&first, "openai-codex", 0.25), (&second, "anthropic", 0.75)]
+    {
+        let dir =
+            PathBuf::from(&reg.resolve_session(account).unwrap().isolated_env["OMP_AGENT_DIR"]);
+        let db = rusqlite::Connection::open(dir.join("agent.db")).unwrap();
+        db.execute_batch("CREATE TABLE auth_credentials(id INTEGER PRIMARY KEY, provider TEXT, credential_type TEXT, data TEXT, disabled_cause TEXT);
+            INSERT INTO auth_credentials VALUES (1, 'google-ai-ultra', 'oauth', 'sealed', NULL),
+            (2, 'inactive', 'oauth', 'sealed', 'disabled'), (3, 'api', 'api_key', 'secret', NULL);").unwrap();
+        db.execute(
+            "INSERT INTO auth_credentials VALUES(4, ?1, 'oauth', 'sealed', NULL)",
+            [provider],
+        )
+        .unwrap();
+        let report = |provider: &str| {
+            json!({"provider":provider,
+            "metadata":{"email":"same@example.invalid","accountId":"not-the-registry-id","subscriptionPlan":"Pro"},
+            "limits":[{"id":format!("{provider}:weekly"),"window":{"id":"7d","resetsAt":4102444800000_u64},"amount":{"usedFraction":used}}]})
+        };
+        let ultra = json!({"provider":"google-ai-ultra","metadata":{"email":"other@example.invalid"},
+            "limits":[{"id":"flash:tokens","scope":{"modelId":"flash"},"window":{"id":"allowance"},"amount":{"remainingFraction":0.75},"label":"Flash"},
+            {"id":"pro:tokens","scope":{"modelId":"pro"},"window":{"id":"allowance"},"amount":{"used":90,"unit":"percent"},"label":"Pro"}]});
+        fs::write(
+            dir.join("snapshot.json"),
+            json!({"reports":[report(provider),report("api"),report("inactive"),ultra]})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    let filtered = RefreshOptions {
+        exclude: vec![second.clone()],
+        force: false,
+    };
+    assert_eq!(refresh(&reg, &book, &filtered).await, 1);
+    assert_eq!(refresh(&reg, &book, &options).await, 1);
+    assert_eq!(refresh(&reg, &book, &options).await, 0);
+    let overview = book.overview(
+        &reg.list().unwrap().accounts,
+        UsageSort::default(),
+        crate::clock::now_ms(),
+    );
+    assert_eq!(overview.entries.len(), 4, "{overview:?}");
+    for (account, provider, used) in [(&first, "openai-codex", 0.25), (&second, "anthropic", 0.75)]
+    {
+        let entry = overview
+            .entries
+            .iter()
+            .find(|e| &e.account_id == account && e.provider == provider)
+            .unwrap();
+        assert_eq!(entry.windows[0].kind, WindowKind::Weekly);
+        assert_eq!(entry.windows[0].used, Some(used));
+        assert_eq!(entry.windows[0].resets_at_ms, Some(4102444800000));
+        let wire = serde_json::to_value(entry).unwrap();
+        assert_eq!(wire["accountId"], *account);
+        assert_eq!(wire["plan"]["label"], "Pro");
+        let ultra = overview
+            .entries
+            .iter()
+            .find(|e| &e.account_id == account && e.provider == "google-ai-ultra")
+            .unwrap();
+        assert_eq!(ultra.windows.len(), 2);
+        assert_eq!(ultra.windows[0].used, Some(0.25));
+        assert_eq!(ultra.windows[1].used, Some(0.9));
+    }
+}
+
+#[tokio::test]
+async fn fresh_claude_oauth_login_returns_curated_models_without_a_status_or_catalog_reply() {
+    let profile = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    // No command after login can supply a successful answer. A second CLI
+    // round trip on the completion path would reject this valid new login.
+    #[cfg(unix)]
+    let script = r#"#!/bin/sh
+test "$*" = "auth login" || exit 1
+echo '{"claudeAiOauth":{"accessToken":"fixture","expiresAt":4102444800000,"subscriptionType":"pro"}}' > "$CLAUDE_CONFIG_DIR/.credentials.json"
+"#;
+    #[cfg(windows)]
+    let script = r#"@echo off
+if not "%*"=="auth login" exit /b 1
+echo {"claudeAiOauth":{"accessToken":"fixture","expiresAt":4102444800000,"subscriptionType":"pro"}} > "%CLAUDE_CONFIG_DIR%\.credentials.json"
+"#;
+    create_fake_cli_bin(bin.path(), "claude", script);
+    let mut env = empty_discovery_env();
+    env.path_dirs.push(bin.path().into());
+    let reg = Arc::new(isolated_registry(profile.path()).with_discovery_env(env));
+    let result = reg
+        .add_cli_start(AddCliStartRequest {
+            backend: BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            label: "Claude".into(),
+            mode: CliAddMode::FreshLogin,
+        })
+        .await;
+    let id = result.account.unwrap().id;
+    assert_eq!(result.status, "completed");
+    let account = reg.get_account(&id).unwrap();
+    assert_eq!(account.status, AccountStatus::Ready);
+    assert_eq!(account.identity.plan_tier.as_deref(), Some("Pro"));
+    assert!(!account.cached_models.is_empty());
+    assert_eq!(
+        reg.cli_login_status(&result.login_id.unwrap()).status,
+        "completed"
+    );
+}

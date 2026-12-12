@@ -156,7 +156,7 @@ pub fn capitalize(word: &str) -> String {
 
 /// The share of one stock limit (`UsageLimit`): stock's precedence, explicit fraction, then used of limit, then a
 /// percent-unit amount, then the inverted remaining share (pi-ai `usage.ts` `resolveUsedFraction`, which only main's
-/// bridge can import; this side only ever sees the wire shape).
+/// bridge can import; the CLI also exposes the original nested amount).
 fn stock_share(limit: &Map<String, Value>) -> Option<f64> {
     if let Some(fraction) = num(limit, &["usedFraction"]) {
         return Some(fraction.max(0.0));
@@ -190,17 +190,36 @@ fn stock_window(limit: &Map<String, Value>) -> Option<UsageWindow> {
     let _provider = parts.next();
     let middle = parts.next().unwrap_or_default();
     let scope = parts.next().unwrap_or_default();
-    let window_id = text(limit, &["windowId"]).unwrap_or(middle);
+    // "omp usage --json" keeps amount, window and scope nested. The tab bridge
+    // flattens these same fields. Both feeds must use the same history keys.
+    let window = limit.get("window").and_then(Value::as_object);
+    let stock_scope = limit.get("scope").and_then(Value::as_object);
+    let window_id = text(limit, &["windowId"])
+        .or_else(|| window.and_then(|w| text(w, &["id"])))
+        .or_else(|| stock_scope.and_then(|s| text(s, &["windowId"])))
+        .unwrap_or(middle);
     let (mut kind, length) = window_kind(window_id);
-    let used = stock_share(limit);
+    let used = stock_share(
+        limit
+            .get("amount")
+            .and_then(Value::as_object)
+            .unwrap_or(limit),
+    );
     let status = stock_status(limit);
     if used.is_none() && status == WindowStatus::Ok {
         return None;
     }
     let label = text(limit, &["label"]).unwrap_or_default();
-    let label = if scope.is_empty() {
+    let model = stock_scope.and_then(|s| text(s, &["modelId"]));
+    let label = if let Some(model) = model {
+        kind = WindowKind::Model;
+        if label.is_empty() { model } else { label }.to_owned()
+    } else if scope.is_empty() {
         if kind == WindowKind::Other {
-            text(limit, &["windowLabel"]).unwrap_or(label).to_owned()
+            text(limit, &["windowLabel"])
+                .or_else(|| window.and_then(|w| text(w, &["label"])))
+                .unwrap_or(label)
+                .to_owned()
         } else {
             String::new()
         }
@@ -214,10 +233,12 @@ fn stock_window(limit: &Map<String, Value>) -> Option<UsageWindow> {
             .filter(|model| !model.is_empty())
             .map_or_else(|| capitalize(scope), str::to_owned)
     };
-    let key = match (middle, scope) {
-        ("", _) => window_id.to_owned(),
-        (middle, "") => middle.to_owned(),
-        (middle, scope) => format!("{middle}:{scope}"),
+    let key = match (model, middle, scope) {
+        (Some(model), _, _) if id.is_empty() => format!("{window_id}:{model}"),
+        (Some(_), _, _) => id.to_owned(),
+        (None, "", _) => window_id.to_owned(),
+        (None, middle, "") => middle.to_owned(),
+        (None, middle, scope) => format!("{middle}:{scope}"),
     };
     Some(UsageWindow {
         id: if key.is_empty() {
@@ -228,7 +249,9 @@ fn stock_window(limit: &Map<String, Value>) -> Option<UsageWindow> {
         kind,
         label,
         used,
-        resets_at_ms: num(limit, &["resetsAt"]).and_then(epoch_ms),
+        resets_at_ms: num(limit, &["resetsAt"])
+            .or_else(|| window.and_then(|w| num(w, &["resetsAt"])))
+            .and_then(epoch_ms),
         duration_ms: length,
         status,
         group: None,
@@ -261,10 +284,25 @@ pub fn stock_readings(reports: &[Value]) -> Vec<Reading> {
                 .filter_map(stock_window)
                 .collect();
             dedupe_windows(&mut windows);
+            let metadata = report.get("metadata").and_then(Value::as_object);
             Some(Reading {
                 provider,
-                credential: text(report, &["account"]).map(str::to_owned),
-                plan: text(report, &["plan"]).and_then(parse_plan),
+                credential: text(report, &["account"]).map(str::to_owned).or_else(|| {
+                    metadata.and_then(|m| {
+                        let base = text(m, &["email", "accountId", "projectId"]);
+                        let org = text(m, &["orgName", "orgId"]);
+                        match (base, org) {
+                            (Some(name), Some(org)) if name != org => {
+                                Some(format!("{name} ({org})"))
+                            }
+                            (Some(name), _) => Some(name.to_owned()),
+                            _ => m.get("credentialId")?.as_u64().map(|id| format!("#{id}")),
+                        }
+                    })
+                }),
+                plan: text(report, &["plan"])
+                    .or_else(|| metadata.and_then(|m| text(m, &["subscriptionPlan", "planType"])))
+                    .and_then(parse_plan),
                 windows,
                 fetched_at_ms: num(report, &["fetchedAt"]).and_then(epoch_ms).unwrap_or(0),
                 source: UsageSource::OmpStock,

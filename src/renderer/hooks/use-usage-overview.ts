@@ -35,7 +35,8 @@ function startLoop(): () => void {
 	const unaccounts = useAccountsStore.subscribe(state => {
 		if (state.revision === revision) return;
 		revision = state.revision;
-		void store().load();
+		// Join the new account's first read, which can still be filling the book.
+		if (store().device === undefined) void store().autoRefresh();
 	});
 	// Another window turned an account's usage off or on, or changed the order: follow it now.
 	const unprefs =

@@ -254,6 +254,15 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		tests: ["native/momo/crates/agent/src/accounts/tests.rs"],
 	},
 	{
+		id: "L15",
+		area: "launch",
+		contract: "public",
+		summary: "Reads provider quota reports from a registered OMP profile without a running tab.",
+		files: ["native/momo/crates/agent/src/usage/active/omp.rs", "native/momo/crates/agent/src/usage/normalize.rs"],
+		stock: ["omp usage --json --no-extensions", "agent.db auth_credentials"],
+		tests: ["native/momo/crates/agent/src/accounts/tests.rs"],
+	},
+	{
 		id: "Q01",
 		area: "rpc",
 		contract: "public",

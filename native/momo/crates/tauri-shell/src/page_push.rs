@@ -26,6 +26,7 @@ const CORE_BROADCASTS: &[&str] = &[
     "remote:tailnet",
     // The desktop hub publishes both local and paired session changes through this path.
     "sessions:changed",
+    "accounts:changed",
     "sessions:summaries-changed",
     "sessions:remote-opened-changed",
     "sessions:held-changed",
@@ -554,6 +555,7 @@ mod tests {
             "mobile-web:pairing-request",
             "remote:state",
             "remote:tailnet",
+            "accounts:changed",
             "sessions:summaries-changed",
             "sessions:remote-opened-changed",
             "sessions:held-changed",

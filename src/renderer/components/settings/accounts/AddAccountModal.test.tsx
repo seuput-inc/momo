@@ -97,6 +97,7 @@ function fakeHost(installed = loginProviders) {
 	const accounts = {
 		list: vi.fn(async () => ({ accounts: [ompAccount], revision: 2 })),
 		probeHost: vi.fn(async () => ({ clis: [], ompInstalled: true })),
+		verify: vi.fn(() => new Promise<never>(() => {})),
 		addOmp: vi.fn(async () => ({ ok: true, account: ompAccount, error: null })),
 		remove: vi.fn(async () => ({ ok: true, error: null })),
 	};
@@ -232,7 +233,10 @@ describe("AddAccountModal › OMP", () => {
 		expect(host.tabs.spawn).toHaveBeenCalledTimes(1);
 		expect(signIn.start).toHaveBeenLastCalledWith("openrouter");
 
+		// Neither the session close nor the registry's model probe has answered.
+		host.tabs.close.mockReturnValueOnce(new Promise(() => {}));
 		await act(async () => signIn.connected?.("openrouter"));
+		expect(host.accounts.verify).toHaveBeenCalledExactlyOnceWith({ id: ompAccount.id, modelsOnly: true });
 		await act(async () => {});
 		expect(host.tabs.close).toHaveBeenCalledWith("tab-sign-in");
 		expect(host.accounts.remove).not.toHaveBeenCalled();
@@ -367,7 +371,10 @@ describe("AddAccountModal › OMP", () => {
 			activeTabId: "tab-mini",
 		});
 		setFocusedSessionRuntime("tab-mini");
-		await mount(host, { deviceName: "Mac mini", device: "mini" });
+		const verify = vi.fn(() => new Promise<never>(() => {}));
+		const accountTarget = vi.fn(() => ({ accounts: { verify } }));
+		Reflect.set(window.omp, "accountTarget", accountTarget);
+		const { onClose } = await mount(host, { deviceName: "Mac mini", device: "mini" });
 		await click('[data-wizard-category="omp"]');
 		await click('[data-provider-connect="openai-codex"]');
 
@@ -381,5 +388,10 @@ describe("AddAccountModal › OMP", () => {
 			subProvider: "anthropic",
 		});
 		expect(signIn.start).toHaveBeenCalledWith("openai-codex");
+		await act(async () => signIn.connected?.("openai-codex"));
+		expect(onClose).toHaveBeenCalled();
+		expect(accountTarget).toHaveBeenCalledWith("mini");
+		expect(verify).toHaveBeenCalledWith({ id: ompAccount.id, modelsOnly: true });
+		expect(host.accounts.verify).not.toHaveBeenCalled();
 	});
 });

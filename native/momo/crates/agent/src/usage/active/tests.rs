@@ -374,12 +374,16 @@ async fn host_refresh_reads_every_cli_account_with_no_omp_tab() {
     let book = book_for_dir(dir.path());
     let home_before = std::env::var_os("HOME");
     let read = |target: Target| async move {
-        match target.cli {
-            ProviderCliKind::Antigravity => Outcome::Reading(antigravity::reading(
-                antigravity::parse_stdout(&agy_stdout()).unwrap(),
-                OBSERVED_AT_MS,
-            )),
-            ProviderCliKind::ClaudeCode => Outcome::signed_out("signed_out"),
+        match target.backend {
+            BackendId::ProviderCli(ProviderCliKind::Antigravity) => {
+                Outcome::Reading(antigravity::reading(
+                    antigravity::parse_stdout(&agy_stdout()).unwrap(),
+                    OBSERVED_AT_MS,
+                ))
+            }
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode) => {
+                Outcome::signed_out("signed_out")
+            }
             _ => Outcome::failed("unreachable"),
         }
     };
@@ -563,7 +567,7 @@ fn an_account_waiting_for_sign_in_is_read_at_once_when_asked_but_a_rate_limit_st
     let dir = tempfile::tempdir().unwrap();
     let target = |id: &str| Target {
         account_id: id.to_owned(),
-        cli: ProviderCliKind::Antigravity,
+        backend: BackendId::ProviderCli(ProviderCliKind::Antigravity),
         env: Default::default(),
         user_data: dir.path().to_path_buf(),
     };
@@ -608,17 +612,21 @@ async fn forced_refresh_reads_antigravity_right_after_signing_in_again() {
     let read = |target: Target| {
         let signed_in = Arc::clone(&signed_in);
         async move {
-            match target.cli {
-                ProviderCliKind::Antigravity if signed_in.load(Ordering::SeqCst) => {
+            match target.backend {
+                BackendId::ProviderCli(ProviderCliKind::Antigravity)
+                    if signed_in.load(Ordering::SeqCst) =>
+                {
                     Outcome::Reading(antigravity::reading(
                         antigravity::parse_stdout(&agy_stdout()).unwrap(),
                         crate::clock::now_ms(),
                     ))
                 }
-                ProviderCliKind::Antigravity => antigravity::classify_failure(
-                    "",
-                    "Authentication required. Please visit the URL https://example.invalid",
-                ),
+                BackendId::ProviderCli(ProviderCliKind::Antigravity) => {
+                    antigravity::classify_failure(
+                        "",
+                        "Authentication required. Please visit the URL https://example.invalid",
+                    )
+                }
                 _ => Outcome::Skipped,
             }
         }
