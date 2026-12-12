@@ -66,35 +66,42 @@ fn a_second_process_cannot_serve_a_stale_cache() {
     assert!(Items::new(Some(path)).is_ok());
 }
 
-/// A process spawned from another thread holds a copy of the marker's open file between its fork and its exec, so
-/// the dropped owner's `flock` can outlive `drop(items)` for a moment (release run 48831687409). The copy is played
-/// here by a second open file on the marker: a short hold settles, a held lock is still refused.
+#[test]
+fn dropping_items_releases_the_marker_even_if_a_child_keeps_a_descriptor() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("items.json");
+    let owner = Items::new(Some(path.clone())).unwrap();
+    // Like fork, try_clone keeps the same open file description alive across drop.
+    let inherited = owner._writer.as_ref().unwrap().0.try_clone().unwrap();
+    drop(owner);
+    let reopened = Items::new(Some(path)).unwrap();
+    drop(inherited);
+    drop(reopened);
+}
+
 #[test]
 fn a_reopen_waits_out_a_marker_lock_a_spawned_child_briefly_inherited() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("items.json");
     drop(Items::new(Some(path.clone())).unwrap());
     let marker = path.with_extension("sqlite3.committed");
-    let inherited = fs::File::options()
-        .read(true)
-        .write(true)
-        .open(&marker)
-        .unwrap();
+    let open_marker = || {
+        fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&marker)
+            .unwrap()
+    };
+    let inherited = open_marker();
     inherited.try_lock().unwrap();
-    let exec = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        drop(inherited);
-    });
-    let items = Items::new(Some(path.clone())).unwrap();
-    exec.join().unwrap();
-    drop(items);
-
-    let live = fs::File::options()
-        .read(true)
-        .write(true)
-        .open(&marker)
-        .unwrap();
-    live.try_lock().unwrap();
+    // Simulate exec on the first contention, independent of thread scheduling.
+    let mut retries = 0;
+    let live = super::lock_marker(open_marker(), |_| {
+        retries += 1;
+        inherited.unlock().unwrap();
+    })
+    .unwrap();
+    assert_eq!(retries, 1);
     assert_eq!(
         Items::new(Some(path.clone())).err().unwrap().kind(),
         io::ErrorKind::WouldBlock

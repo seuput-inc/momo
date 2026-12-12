@@ -833,7 +833,18 @@ impl AgentControl {
     /// connection before (`resent`). A call that changes something is recorded under the caller's session file and
     /// that id, so it runs at most once; a re-sent one this computer has no record of is reconciled like a pending
     /// one and never run blindly.
-    pub async fn run(
+    pub fn run(
+        &self,
+        caller_tab_id: &str,
+        tool: &str,
+        args: Value,
+        call: Option<CallId>,
+    ) -> impl Future<Output = ToolOutcome> {
+        // A caller may join several calls. Keep only a pointer per call on its stack.
+        Box::pin(self.run_call(caller_tab_id, tool, args, call))
+    }
+
+    async fn run_call(
         &self,
         caller_tab_id: &str,
         tool: &str,
@@ -1064,7 +1075,9 @@ impl AgentControl {
         tool: Tool,
         args: Value,
     ) -> ToolOutcome {
-        let outcome = match self.dispatch(caller_tab_id, tabs, tool, args).await {
+        // Dispatch reserves room for the largest tool future. Keep it out of every
+        // task-local scope in run and out of callers that join several calls on one stack.
+        let outcome = match Box::pin(self.dispatch(caller_tab_id, tabs, tool, args)).await {
             Ok(text) => ToolOutcome {
                 text,
                 is_error: false,

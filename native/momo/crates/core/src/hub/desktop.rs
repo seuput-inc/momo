@@ -127,6 +127,7 @@ impl Desktop {
     async fn stop(self) {
         let svc = &self.services;
         svc.scope.cancel();
+        let _ = svc.call("sessions.close", json!({"index":"desktop"})).await;
         let (tx, rx) = tokio::sync::oneshot::channel();
         super::post(move || {
             crate::app_update::close_desktop();
@@ -177,6 +178,12 @@ impl Services {
         }
     }
     async fn open(self: &Arc<Self>) -> R<Value> {
+        self.call(
+            "sessions.watch",
+            json!({"index":"desktop","root":momo_base::fs::path::omp_agent_dir().join("sessions"),
+                "profile":self.profile,"wslProfile":self.profile}),
+        )
+        .await?;
         let id = self.open_web().await?;
         self.open_memory(&id).await?;
         let schedules = self.open_schedules().await?;
@@ -216,6 +223,11 @@ impl Services {
                 continue;
             };
             match name {
+                "sessions.changed" | "sessions.nativeChanged" | "sessions.watching"
+                    if data["index"] == "desktop" =>
+                {
+                    super::post(crate::pool::sessions_changed);
+                }
                 "updateFeed.downloadProgress" => crate::app_update::desktop_progress(data),
                 "cliTools.state" => broadcast("cli-tools:state", data),
                 "schedules.state" => {
@@ -231,6 +243,11 @@ impl Services {
                     }
                 }
                 "aimemory.service.state" => self.memory_state(&mut pending, data),
+                "remote.devices.computers"
+                    if self.devices.get().is_some_and(|id| data["devices"] == *id) =>
+                {
+                    broadcast("remote:tailnet", data["computers"].clone());
+                }
                 "remote.devices.state" | "remote.client.state" => {
                     self.devices_state(&mut pending);
                     if let Some(owner) = self.links() {

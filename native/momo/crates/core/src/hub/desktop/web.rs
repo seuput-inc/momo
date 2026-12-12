@@ -147,6 +147,7 @@ impl Services {
             "identity":id,"appVersion":self.opts["appVersion"],"userData":self.profile,
             "prefsFile":prefs,"hostName":name,
             "nativeAccess":true,"tailnet":tailnet["tailnet"],"keepAwake":awake["policy"],
+            "loopback":self.opts["testRemoteLoopback"] == true,
             "keepAwakeEnabled":crate::prefs::get(&prefs.to_string_lossy(),"keepAwakeWhileWorking")?!=Some(Value::Bool(false)),
             "portSetting":std::env::var("MOMO_REMOTE_PORT").ok()
         })).await?;
@@ -319,6 +320,53 @@ impl Services {
     }
 }
 
+/// A computer's folder picker lists real directories only. Do not pass web
+/// picker options (files, package selection, limit) across the peer link.
+async fn peer_directories(events: Events, params: &Value, cwd: &str, locale: &str) -> R<Value> {
+    use crate::fs::path;
+    let invalid = || Fault::invalid_params("Invalid fs.listDirs parameters");
+    let fields = params.as_object().ok_or_else(invalid)?;
+    let query = fields
+        .get("query")
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|s| s.encode_utf16().count() <= 255)
+                .ok_or_else(invalid)
+        })
+        .transpose()?;
+    let dir = match fields.get("path") {
+        Some(value) if value != "" => value.as_str().ok_or_else(invalid)?.to_owned(),
+        _ => std::env::home_dir()
+            .ok_or_else(crate::fs::workspace::no_workspace)?
+            .to_string_lossy()
+            .into_owned(),
+    };
+    if !path::is_absolute(cfg!(windows), &dir) {
+        return Err(Fault::new("not_absolute_path", "Not an absolute path"));
+    }
+    let dir = path::resolve(cfg!(windows), &dir, cwd);
+    let listing = dispatch(
+        "fs.listDirs",
+        json!({"dir":dir,"query":query,"locale":locale}),
+        events,
+    )
+    .await?;
+    let entries = listing["names"]
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|value| {
+            let name = value.as_str().ok_or_else(invalid)?;
+            Ok(json!({"name":name,"path":path::host_join(&[&dir,name])}))
+        })
+        .collect::<R<Vec<_>>>()?;
+    let parent = path::dirname(cfg!(windows), &dir);
+    Ok(
+        json!({"path":dir,"parent":(parent != dir).then_some(parent),"entries":entries,"truncated":listing["truncated"]}),
+    )
+}
+
 fn peer_request(
     events: Events,
     id: String,
@@ -331,6 +379,25 @@ fn peer_request(
             crate::remote::devices::host_view::MOBILE_WEB_LINK_METHOD => {
                 return Ok(json!({"url":crate::tailscale::mobile_state()?["url"]}));
             }
+            "fs.listDirs" => {
+                let svc = ACTIVE
+                    .relock()
+                    .as_ref()
+                    .filter(|d| d.services.events.same_output(&events))
+                    .map(|d| d.services.clone())
+                    .ok_or_else(Fault::cancelled)?;
+                return peer_directories(
+                    events,
+                    &params,
+                    svc.opts["cwd"].as_str().unwrap_or_default(),
+                    svc.opts["locale"].as_str().unwrap_or_default(),
+                )
+                .await;
+            }
+            "workspace.default" => (
+                "fs.defaultWorkspace",
+                json!({"home":momo_base::paths::momo_home(),"create":true}),
+            ),
             "host.schedules.command" => {
                 let mut request =
                     json!({"service":"desktop","origin":peer,"request":params["request"]});
@@ -379,6 +446,43 @@ fn peer_request(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn computer_picker_returns_only_matching_folders_with_their_host_paths() {
+        let _registry = crate::server::registry();
+        let (frames, _rx) = mpsc::unbounded_channel();
+        let events = Events::new(&frames);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("parent");
+        std::fs::create_dir_all(dir.join("Project")).unwrap();
+        std::fs::create_dir(dir.join(".project")).unwrap();
+        std::fs::create_dir(dir.join("Elsewhere")).unwrap();
+        std::fs::write(dir.join("project.json"), b"{}").unwrap();
+        let request = json!({"path":dir,"query":"PROJ","web":{"files":true,"limit":10}});
+        let listing = peer_directories(events.clone(), &request, "", "en")
+            .await
+            .unwrap();
+        assert_eq!(
+            listing,
+            json!({
+                "path":dir,"parent":tmp.path(),"truncated":false,
+                "entries":[{"name":"Project","path":dir.join("Project")}]
+            })
+        );
+        for invalid in [
+            json!({"path":"relative"}),
+            json!({"path":1}),
+            json!({"path":dir,"query":"x".repeat(256)}),
+        ] {
+            assert!(
+                peer_directories(events.clone(), &invalid, "", "en")
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
     #[test]
     fn packaged_config_deserializes_as_the_listener_policy() {
         let _: crate::web::router::Config =

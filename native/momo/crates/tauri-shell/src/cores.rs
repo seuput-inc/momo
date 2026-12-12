@@ -448,6 +448,19 @@ fn service_options(
         "isolated":d.argv.iter().any(|arg|arg=="--user-data-dir" || arg.starts_with("--user-data-dir=")),
         "staticRoot":crate::RUNTIME.get().map(|r|&r.renderer),
     });
+    // Only the unpackaged test shell with an explicit private profile may
+    // let the fixture's fake Tailscale report loopback.
+    #[cfg(feature = "test-automation")]
+    if !packaged
+        && enabled("MOMO_TEST_REMOTE_LOOPBACK")
+        && shell_core::startup::user_data_switch(&d.argv).is_some()
+        && env(shell_core::startup::USER_DATA_ENV)
+            .as_deref()
+            .map(Path::new)
+            == Some(d.user_data.as_path())
+    {
+        opts["testRemoteLoopback"] = Value::Bool(true);
+    }
     if cfg!(windows) {
         opts["systemRoot"] = json!(env("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()));
         opts["driveCwds"] = Value::Object(
@@ -469,6 +482,7 @@ fn bind(d: &Desktop, recovering: bool) -> Result<Value, WireError> {
         "prefs.bind",
         json!({"prefsFile":d.user_data.join("prefs.json"),"locale":d.locale}),
     )?;
+    crate::last_close::load();
     call("stock.bind", json!({"bridgeDir":d.bridge}))?;
     call(
         "fs.configure",
@@ -504,6 +518,7 @@ fn bind(d: &Desktop, recovering: bool) -> Result<Value, WireError> {
         |key| std::env::var(key).ok(),
     );
     tools["appUpdate"] = crate::core_shell::update_options();
+    tools["online"] = json!(crate::native_services::system::online());
     let mut result = call(
         "desktop.start",
         json!({"argv":d.argv,"windows":windows,"recovering":recovering,"tools":tools}),
@@ -612,16 +627,42 @@ mod native_core_boot;
 mod tests {
     use super::*;
 
-    #[test]
-    fn automatic_services_observe_packaging_safe_mode_and_explicit_test_timers() {
-        let inputs = Desktop {
+    fn desktop() -> Desktop {
+        Desktop {
             binary: "momo-core".into(),
             cwd: "project".into(),
             user_data: "profile".into(),
             bridge: "resources/gui-bridge".into(),
             argv: vec![],
             locale: "en".into(),
+        }
+    }
+
+    #[test]
+    fn remote_loopback_requires_a_test_build_and_the_selected_private_profile() {
+        let mut inputs = desktop();
+        let enabled = |d: &Desktop, packaged, profile: &str, flag: &str| {
+            service_options(d, packaged, false, "1.2.3", |name| match name {
+                shell_core::startup::USER_DATA_ENV => Some(profile.into()),
+                "MOMO_TEST_REMOTE_LOOPBACK" => Some(flag.into()),
+                _ => None,
+            })["testRemoteLoopback"]
+                == true
         };
+        assert!(!enabled(&inputs, false, "profile", "1"));
+        inputs.argv.push("--user-data-dir=profile".into());
+        assert!(!enabled(&inputs, true, "profile", "1"));
+        assert!(!enabled(&inputs, false, "other", "1"));
+        assert!(!enabled(&inputs, false, "profile", "0"));
+        assert_eq!(
+            enabled(&inputs, false, "profile", "1"),
+            cfg!(feature = "test-automation")
+        );
+    }
+
+    #[test]
+    fn automatic_services_observe_packaging_safe_mode_and_explicit_test_timers() {
+        let inputs = desktop();
         let opts = |packaged, safe, flags: &[&str]| {
             service_options(&inputs, packaged, safe, "1.2.3", |name| {
                 flags.contains(&name).then(|| "1".into())

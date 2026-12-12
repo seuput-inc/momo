@@ -41,11 +41,13 @@ impl Drop for Handle {
     }
 }
 
-/// One end of a connected pipe. `try_clone` shares the handle, so a reader thread and a writer thread can each own one.
+/// One end of a connected pipe. Clones share the same overlapped handle.
 #[derive(Clone)]
 pub struct PipeConn(Arc<Handle>);
 
 impl PipeConn {
+    // The cross-platform IPC test servers also use UnixStream::try_clone.
+    #[cfg(test)]
     pub fn try_clone(&self) -> io::Result<Self> {
         Ok(self.clone())
     }

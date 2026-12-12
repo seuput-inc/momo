@@ -80,6 +80,27 @@ impl Session<'_> {
     pub(super) async fn state(&self) -> R<Value> {
         self.send(json!({"type":"get_state"})).await
     }
+
+    /// A new session already has a file by the time the page hydrates it. Only the
+    /// committed command distinguishes it from a saved session opened in the same tab.
+    async fn note_session_change(&self, ctx: &Ctx, tab: &str, kind: &str, data: &Value) -> R<()> {
+        let unstarted = match kind {
+            "new_session" => true,
+            "switch_session" => false,
+            _ => return Ok(()),
+        };
+        if data["cancelled"] != true
+            && ctx.with(|pool| {
+                pool.entry(tab)
+                    .and_then(|entry| entry.local_lane.as_ref())
+                    .is_some_and(|lane| lane.same_lane(self.lane))
+            })
+        {
+            ctx.note_unstarted(tab, unstarted).await?;
+        }
+        Ok(())
+    }
+
     async fn accounts(&self, c: &Value) -> R<Value> {
         let provider = &c["providerId"];
         let mut stock = self
@@ -236,6 +257,7 @@ pub(super) async fn dispatch(
                 return probe("omp.renameStoredSession",json!({"bin":runtime["runtime"]["bin"],"env":crate::stock::desktop_env(),"cwd":cwd,"sessionPath":path,"name":c["name"]})).await;
             }
             let mut data=s.send(command).await?;
+            s.note_session_change(ctx, tab, kind, &data).await?;
             if kind=="get_session_stats"&& let Ok(history)=s.ask("sessions.usage_history",json!({})).await{data["history"]=history;}
             if kind=="set_thinking_level"{
                 let state=s.state().await?;
@@ -347,6 +369,51 @@ pub(super) async fn dispatch(
         }
         _ => return None,
     })
+}
+
+#[tokio::test]
+async fn only_a_committed_session_change_on_the_current_lane_updates_unstarted() {
+    let ctx = Ctx {
+        out: crate::hub::Out::of(7),
+        pool: Default::default(),
+        channels: Default::default(),
+        frames: Default::default(),
+    };
+    let name = "desktop-session-change";
+    let task = crate::sidecar::register_test_live_lane(name, Default::default());
+    let lane = crate::sidecar::local_lane(name).unwrap();
+    crate::sidecar::unregister_test_lane(name);
+    let mut entry =
+        crate::pool::state::Entry::new(1, "tab".into(), 1, "agent".into(), "ready".into());
+    entry.cwd = Some("/work".into());
+    entry.local_lane = Some(lane.clone());
+    ctx.with(|pool| pool.entries.push(entry));
+    let session = Session {
+        lane: &lane,
+        timeout: Duration::from_secs(1),
+    };
+    for (kind, cancelled, expected) in [
+        ("new_session", true, false),
+        ("new_session", false, true),
+        ("get_state", false, true),
+        ("switch_session", true, true),
+        ("switch_session", false, false),
+    ] {
+        session
+            .note_session_change(&ctx, "tab", kind, &json!({"cancelled":cancelled}))
+            .await
+            .unwrap();
+        let status = ctx.with(|pool| pool.tab_status(&pool.entries[0], "/work"));
+        assert_eq!(status.get("unstarted").is_some(), expected, "{kind}");
+    }
+    ctx.with(|pool| pool.entries[0].local_lane = None);
+    session
+        .note_session_change(&ctx, "tab", "new_session", &json!({}))
+        .await
+        .unwrap();
+    assert!(!ctx.with(|pool| pool.entries[0].unstarted));
+    drop(lane);
+    task.await.unwrap();
 }
 
 #[test]

@@ -32,6 +32,7 @@ mod desktop_events;
 mod desktop_gui;
 pub(crate) use desktop_gui::repository::sweep_cargo;
 mod desktop_launch;
+mod desktop_resume;
 mod desktop_slot;
 pub(crate) use close_tab::{TabClose, ipc_close_tab};
 pub mod drain;
@@ -625,6 +626,13 @@ async fn on_pool<T: Send + 'static>(
 /// Reserved in a shell-owned process. Hosted launches continue to supply their own hub ids.
 pub(crate) const DESKTOP: u64 = 0;
 
+pub(crate) fn sessions_changed() {
+    if let Some(ctx) = ctx_of(DESKTOP) {
+        let windows = ctx.with(|p| p.windows.keys().copied().collect::<Vec<_>>());
+        crate::pages::send(&windows, "sessions:changed", &json!({}));
+    }
+}
+
 pub(super) struct Desktop {
     slot: desktop_slot::Host,
     removing: std::collections::HashSet<std::path::PathBuf>,
@@ -724,6 +732,7 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
                 if let Some(tab) = item["aborted"].as_str() {
                     desktop_autopilot::aborted(tab).await;
                 }
+                desktop_resume::sync(&ctx).await?;
                 Ok(Value::Null)
             }
             "announce" => {
@@ -741,7 +750,11 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
                 }
                 Ok(Value::Null)
             }
-            "onSessionFilesChanged" | "endViews" | "selfDevice" => Ok(Value::Null),
+            "onSessionFilesChanged" => {
+                sessions_changed();
+                Ok(Value::Null)
+            }
+            "endViews" | "selfDevice" => Ok(Value::Null),
             _ => Err(Fault::new("unsupported", format!("No desktop owner for {q}"))),
         }
     })
@@ -997,6 +1010,7 @@ async fn open_desktop_pool(
         });
     });
     desktop_autopilot::open()?;
+    desktop_resume::open(profile, tools["online"].as_bool().unwrap_or(true))?;
     let mut requests = Vec::new();
     let (path, explicit) = momo_base::fs::startup_cwd(&argv, None, &cwd, &home.to_string_lossy());
     if !recovering {
@@ -1102,11 +1116,15 @@ pub(crate) async fn desktop_window(action: String, win: i64, quitting: bool) -> 
                         }
                     });
                 }
-                "ready" => ctx.with(|pool| {
-                    if let Some(d) = &mut pool.desktop {
-                        d.saving = true
-                    }
-                }),
+                "ready" => {
+                    ctx.with(|pool| {
+                        if let Some(d) = &mut pool.desktop {
+                            d.saving = true
+                        }
+                    });
+                    desktop_resume::launch().await?;
+                    desktop_resume::sync(&ctx).await?;
+                }
                 _ => {
                     return Err(Fault::new(
                         "invalid_params",
