@@ -6185,6 +6185,145 @@ async fn child_that_reported_terminal_or_decision_kind_gets_no_duplicate_fallbac
     assert_eq!(fallback.len(), 1, "{fallback:?}");
 }
 
+/// #447: a worker reports `done` mid-turn, then keeps working (builds, e2e checks) for minutes.
+fn settle_rig() -> (AgentControl, Asked) {
+    let mut state = silent_family(json!({ "busy": true }));
+    state["tabs"][0]["lastRun"] = json!({ "id": 1, "stopReason": "stop" });
+    let (control, asked) = rig(
+        state,
+        Caps::default(),
+        main_of(|method, args| match method {
+            "command" if args["tabId"] == "kid00001" => match args["command"]["type"].as_str() {
+                Some("get_state") => Some(json!({
+                    "success": true,
+                    "data": { "isStreaming": false, "isSettled": true, "queuedMessageCount": 0 }
+                })),
+                Some("get_last_assistant_text") => Some(json!({
+                    "success": true,
+                    "data": { "text": "Checks passed." }
+                })),
+                _ => None,
+            },
+            "landing" => Some(json!({ "hasWork": true, "landed": false, "clean": true })),
+            "branchFacts" => Some(facts("omp/agent/kid", 0)),
+            "mail" => Some(json!(true)),
+            _ => None,
+        }),
+    );
+    control.mailbox.seed("kid00001", 1);
+    (control, asked)
+}
+
+/// `settle_rig`'s world at `version`: the worker and the opener busy or idle, with their last ended turns.
+fn settle_world(version: u64, control: &AgentControl, kid: (bool, u64), main: (bool, u64)) {
+    let mut state = silent_family(json!({
+        "busy": kid.0,
+        "lastRun": { "id": kid.1, "stopReason": "stop" },
+    }));
+    state["tabs"][0]["busy"] = json!(main.0);
+    state["tabs"][0]["lastRun"] = json!({ "id": main.1, "stopReason": "stop" });
+    crate::ports::apply_state(control.host.port(), version, &state.to_string()).unwrap();
+}
+
+fn settle_wakes(asked: &Asked) -> Vec<String> {
+    mails_to(asked, "main0001")
+        .into_iter()
+        .filter_map(|m| m["content"].as_str().map(str::to_owned))
+        .filter(|c| c.contains("finished its turn and is idle now"))
+        .collect()
+}
+
+/// #447: the opener's `momo_merge` is refused while the worker still works after its `done`; the opener ends its
+/// turn to wait. The worker's turn ending later wakes it once, and the merge then goes through.
+#[tokio::test]
+async fn a_merge_refused_after_a_mid_turn_done_is_woken_when_the_worker_goes_idle() {
+    let (control, asked) = settle_rig();
+    let report = control
+        .run(
+            "kid00001",
+            "momo_report",
+            json!({ "kind": "done", "text": "Implemented; running e2e now.", "dispatch": "d1" }),
+            None,
+        )
+        .await;
+    assert!(!report.is_error, "{}", report.text);
+    assert_eq!(mails_to(&asked, "main0001").len(), 1);
+
+    let (text, is_error) = run(&control, "momo_merge", json!({ "session": "kid00001" })).await;
+    assert!(is_error);
+    assert!(text.contains("is still working or waiting"), "{text}");
+    assert!(control.mem().settle_owed["kid00001"].refused);
+
+    // Still working: nothing yet.
+    control.auto_close("main0001").await.unwrap();
+    assert!(settle_wakes(&asked).is_empty());
+
+    // Minutes later its turn really ends.
+    settle_world(1, &control, (false, 2), (false, 1));
+    control.auto_close("main0001").await.unwrap();
+    control.auto_close("main0001").await.unwrap();
+    let wakes = settle_wakes(&asked);
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    assert!(
+        wakes[0].contains("<momo-mail from=\"kid00001\""),
+        "{}",
+        wakes[0]
+    );
+    assert!(wakes[0].contains("dispatch=\"d1\""), "{}", wakes[0]);
+    assert!(wakes[0].contains("momo_merge"), "{}", wakes[0]);
+    assert!(!control.mem().settle_owed.contains_key("kid00001"));
+    // No silent-turn fallback on top of it.
+    assert!(!mails_to(&asked, "main0001").iter().any(|m| {
+        m["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("ended its turn without calling momo_report")
+    }));
+}
+
+/// #447: the opener reads a mid-turn `done` and ends its turn while the worker still works (no merge tried): the
+/// worker's idle wakes it once. An opener that was still in its own turn when the worker went idle is not woken.
+#[tokio::test]
+async fn an_opener_resting_on_a_mid_turn_done_is_woken_when_the_worker_goes_idle() {
+    let (control, asked) = settle_rig();
+    let report = control
+        .run(
+            "kid00001",
+            "momo_report",
+            json!({ "kind": "done", "text": "Done; final build running.", "dispatch": "d1" }),
+            None,
+        )
+        .await;
+    assert!(!report.is_error, "{}", report.text);
+
+    // The opener ran a turn on the report and rests; the worker still works.
+    settle_world(1, &control, (true, 1), (false, 2));
+    control.auto_close("main0001").await.unwrap();
+    assert!(settle_wakes(&asked).is_empty());
+
+    settle_world(2, &control, (false, 2), (false, 2));
+    control.auto_close("main0001").await.unwrap();
+    control.auto_close("main0001").await.unwrap();
+    assert_eq!(settle_wakes(&asked).len(), 1);
+
+    // The common case: the worker goes idle while the opener is still on its report: no extra wakeup.
+    let (control, asked) = settle_rig();
+    let report = control
+        .run(
+            "kid00001",
+            "momo_report",
+            json!({ "kind": "done", "text": "Done.", "dispatch": "d1" }),
+            None,
+        )
+        .await;
+    assert!(!report.is_error, "{}", report.text);
+    settle_world(1, &control, (false, 2), (true, 1));
+    control.auto_close("main0001").await.unwrap();
+    settle_world(2, &control, (false, 2), (false, 2));
+    control.auto_close("main0001").await.unwrap();
+    assert!(settle_wakes(&asked).is_empty());
+}
+
 /// #168: the opener hands an idle child its next dispatch and ends its own turn; a pass that runs before the child's
 /// turn shows (a CLI backend like Antigravity takes seconds to start) must not spend that dispatch's one fallback
 /// wakeup on the previous turn's ending. The dispatch's own turn ending without `momo_report` wakes the opener.

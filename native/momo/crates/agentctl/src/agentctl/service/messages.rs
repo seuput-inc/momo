@@ -17,7 +17,6 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
-use super::AgentControl;
 use super::fail::{Fail, R, fail};
 use super::host::{Deadline, HostState};
 use super::js::{number, one_line, trim, trim_start};
@@ -33,6 +32,7 @@ use super::types::{
 };
 use super::util::{Flight, join};
 use super::wrap::{dispatch_mark, request_mark};
+use super::{AgentControl, SettleOwed};
 use crate::agentctl::journal::attachments::{Resolved, image_block, shas_sig, with_attached};
 use crate::agentctl::journal::bots::Bots;
 use crate::agentctl::journal::pending_cleanups::CleanupAction;
@@ -1216,6 +1216,30 @@ impl AgentControl {
         let outcome = outcome.map_err(Fail::other)?;
         if outcome == Posted::Delivered {
             self.arrive(&to);
+        }
+        // A finishing report sent while this turn still runs (build or e2e checks after it) reaches an opener that
+        // cannot merge or collect yet: the turn's real end owes it one more wakeup (#447). Any later word to the
+        // opener stands in place of the earlier one.
+        if to_parent && matches!(outcome, Posted::Delivered | Posted::Queued) {
+            let mut mem = self.mem();
+            if reports_done && caller.busy {
+                let opener_run = tabs
+                    .iter()
+                    .find(|tab| tab.tab_id == to)
+                    .and_then(|tab| tab.last_run.as_ref())
+                    .and_then(|run| run.id);
+                mem.settle_owed.insert(
+                    caller.tab_id.clone(),
+                    SettleOwed {
+                        opener: to.clone(),
+                        dispatch: mail.dispatch.clone(),
+                        opener_run,
+                        refused: false,
+                    },
+                );
+            } else {
+                mem.settle_owed.remove(&caller.tab_id);
+            }
         }
         // A session a bot's item links says how its work ended: the item's Activity shows it.
         // Keyed by the report's id, so a report resent after a quit (the receiver may or may not have kept it, this
