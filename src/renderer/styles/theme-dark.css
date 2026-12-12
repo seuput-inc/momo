@@ -1,66 +1,69 @@
-/* momo Dark — default dark palette, built from `momoDark` (lib/theme-palettes.ts: Orca's near-monochrome
-   neutrals). applyThemeByName() writes the built map inline when the theme is picked by name; this file paints the
+/* momo Dark — default dark palette, built from `momoDark` (lib/theme-palettes.ts). applyThemeByName() writes the built map inline when the theme is picked by name; this file paints the
    same values before any script runs (styles/tokens.test.ts keeps the two equal).
    Scales and shared transcript defaults live in tokens.css. */
 
-:root,
+:root:not([data-theme]),
 :root[data-theme="dark"] {
 	color-scheme: dark;
 
 	/* ── momo palette (--sc-*) ─────────────────────────────────────── */
-	/* Surfaces: the sidebar and panels sit a step above the page, as Orca's do */
-	--sc-surface-canvas: #0f0f0f;
-	--sc-surface-rail: #181818;
-	--sc-surface-sidebar: #222222;
-	--sc-surface-elevated: #1a1a1a;
-	--sc-surface-popover: #2a2a2a;
-	--sc-surface-input: #232323;
+	/* Surfaces: six increasing levels, with recessed inputs */
+	--sc-surface-canvas: #0e1014;
+	--sc-surface-rail: #121419;
+	--sc-surface-sidebar: #17191f;
+	--sc-surface-elevated: #1d2027;
+	--sc-surface-popover: #252830;
+	--sc-surface-modal: #2e313b;
+	--sc-surface-input: #101217;
 	--sc-overlay: rgba(0, 0, 0, 0.6);
 	/* Text */
-	--sc-text: #f0f0f0;
-	--sc-text-secondary: #d4d4d4;
-	--sc-text-muted: #acacac;
-	--sc-text-subtle: #a3a3a3;
+	--sc-text: #f3f4f7;
+	--sc-text-secondary: #d2d5de;
+	--sc-text-muted: #a4aab9;
+	--sc-text-subtle: #9299a9;
 	/* Lines */
-	--sc-line: rgba(255, 255, 255, 0.08);
-	--sc-line-strong: rgba(255, 255, 255, 0.14);
+	--sc-line: rgba(255, 255, 255, 0.09);
+	--sc-line-strong: rgba(255, 255, 255, 0.16);
 	--sc-hover: rgba(255, 255, 255, 0.05);
-	--sc-selected: rgba(255, 255, 255, 0.08);
+	--sc-selected: rgba(255, 153, 125, 0.12);
 	--sc-pressed: rgba(255, 255, 255, 0.11);
-	--sc-line-control: #7a7a7a;
-	/* Accent: near the text color, so a primary button, a switch and a selection read white on black */
-	--sc-accent: #e5e5e5;
-	--sc-accent-hover: #fafafa;
-	--sc-accent-fg: #171717;
+	--sc-line-control: #7f879a;
+	/* Accent: peach with dark ink */
+	--sc-accent: #ff997d;
+	--sc-accent-hover: #ffb19b;
+	--sc-accent-fg: #301810;
 	/* Status */
-	--sc-success: #86efac;
-	--sc-warning: #eab308;
-	--sc-danger: #ff6568;
+	--sc-success: #69d6a5;
+	--sc-warning: #ffaa62;
+	--sc-danger: #ff8087;
 	--sc-danger-fg: #450a0a;
-	--sc-info: #4493f8;
+	--sc-info: #83b4ff;
 	/* A session waiting on the person, an unseen finish and work under way: hues of their own, never the accent */
 	--sc-attention: #fb923c;
 	--sc-unread: #60a5fa;
-	--sc-working: #eab308;
-	/* Elevation: Orca's three levels (a hairline lift, a floating menu, a dialog with a top highlight) */
-	--sc-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
-	--sc-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.45);
-	--sc-shadow-lg: 0 20px 60px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+	--sc-queued: #83b4ff;
+	--sc-blocked: #bb9cf7;
+	--sc-working: #ffd166;
+	/* Elevation: card, popover and modal */
+	--sc-highlight: inset 0 1px 0 rgb(255 255 255 / 5%);
+	--sc-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3), var(--sc-highlight);
+	--sc-shadow-md: 0 16px 40px rgba(0, 0, 0, 0.5), 0 3px 10px rgba(0, 0, 0, 0.25), var(--sc-highlight);
+	--sc-shadow-lg: 0 20px 60px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgb(255 255 255 / 8%);
 
 	/* ── Domain tokens with a dark-specific value; the rest live in tokens.css ── */
-	--sc-selection: rgba(240, 240, 240, 0.2);
+	--sc-selection: rgba(255, 153, 125, 0.24);
 	--sc-user-msg-bg: var(--sc-surface-elevated);
-	--sc-tool-error-bg: rgba(255, 101, 104, 0.07);
-	--sc-md-code: #f0f0f0;
-	--sc-md-quote-border: #4c4c4c;
+	--sc-tool-error-bg: rgba(255, 128, 135, 0.07);
+	--sc-md-code: #f3f4f7;
+	--sc-md-quote-border: #4d525c;
 	--sc-md-link: #78b0f9;
 	--sc-link: #78b0f9;
-	--sc-diff-added-bg: rgba(134, 239, 172, 0.12);
-	--sc-diff-removed-bg: rgba(255, 101, 104, 0.12);
+	--sc-diff-added-bg: rgba(105, 214, 165, 0.12);
+	--sc-diff-removed-bg: rgba(255, 128, 135, 0.12);
 	--sc-syntax-keyword: #a5a7fa;
 	--sc-syntax-function: #6cc7c0;
 	--sc-syntax-string: #e3b77a;
 	--sc-syntax-number: #f0a1bd;
 	--sc-syntax-type: #9fd39a;
-	--sc-scrollbar-thumb: #4f4f4f;
+	--sc-scrollbar-thumb: #525764;
 }
