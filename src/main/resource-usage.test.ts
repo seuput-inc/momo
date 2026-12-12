@@ -11,7 +11,7 @@ import { hub } from "./core/hub";
 import { CorePort } from "./core/ports";
 import { core } from "./core/process";
 import { MachineResourcesSchema } from "./remote/app-protocol";
-import { ResourceUsageService, readResources } from "./resource-usage";
+import { ResourceUsageService } from "./resource-usage";
 import { IPC_POLICY } from "./web/ipc-policy";
 
 const GB = 1024 ** 3;
@@ -131,83 +131,68 @@ function service(call: (method: string, params: unknown) => Promise<unknown>) {
 	return { usage, log, targets };
 }
 
-describe("act: what a page may ask and whose processes End ends", () => {
-	it("refuses every automatic cleanup change from a paired phone's page (row 19)", async () => {
-		const { usage } = service(async () => ({ ended: [], left: [] }));
-		for (const action of [
-			{ kind: "cleanupRunNow" as const },
-			{ kind: "cleanupPreviewSeen" as const, run: "p1" },
-			{ kind: "cleanupProject" as const, repo: "/r", policy: null },
-		]) {
-			const result = await usage.act(action, { page: true });
-			expect(result.kind, action.kind).toBe("failed");
+describe("Resources IPC", () => {
+	it("uses only host ownership facts for End all and a selected session", async () => {
+		const { usage } = service(async () => null);
+		expect(usage.endFacts()).toEqual({ live: ["a".repeat(32)], owned: ["c".repeat(32)] });
+		expect(usage.endFacts("a".repeat(32))).toEqual({ live: ["a".repeat(32)], ompPid: 41 });
+	});
+
+	it("routes disk reads, drops untrusted fields and refuses paired cleanup and close requests before asking main", async () => {
+		const read = vi.fn(() => null);
+		const space = vi.fn(({ args }: { args: unknown[] }) => ({ snapshot: null, scanning: args[0] }));
+		const cleanup = vi.fn(({ args }: { args: unknown[] }) => args[0]);
+		const act = vi.fn(() => null);
+		const port = new CorePort({ read, space, cleanup, act, autoCleanup: () => ({ runs: [] }) });
+		await core().call("ipc.start", { policy: IPC_POLICY });
+		await core().call("procs.resourcesIpcPort", { port: port.id });
+		try {
+			const invoke = async (channel: string, value: unknown, page = false) =>
+				(
+					await core().call<{ value: unknown }>("ipc.call", {
+						caller: page ? { key: "paired", window: -1, connId: "phone" } : { key: "w1", window: 1 },
+						dir: "invoke",
+						channel,
+						args: [value],
+					})
+				).result.value;
+			expect(await invoke("resources:read", { space: true, scan: true })).toEqual({
+				snapshot: null,
+				scanning: true,
+			});
+			expect(await invoke("resources:read", { space: true })).toEqual({ snapshot: null, scanning: false });
+			expect(await invoke("resources:read", { space: "yes" })).toBeNull();
+			expect(read).toHaveBeenCalledOnce();
+			expect(await invoke("resources:read", { autoCleanup: true })).toEqual({ runs: [] });
+			expect(
+				await invoke("resources:read", {
+					cleanup: true,
+					visible: [1, "/r"],
+					dirtyEditors: false,
+					pinned: ["/other"],
+				}),
+			).toEqual({
+				cleanup: true,
+				visible: ["/r"],
+				dirtyEditors: [],
+				keepIgnored: true,
+			});
+			for (const kind of ["cleanupRunNow", "cleanupPreviewSeen", "cleanupProject", "cleanupRules", "closePty"]) {
+				expect(await invoke("resources:act", { kind }, true)).toMatchObject({
+					kind: "failed",
+					message: expect.stringContaining("computer"),
+				});
+			}
+			expect(
+				await invoke("resources:act", { kind: "closePty", host: "foreign", id: "missing", incarnation: "old" }),
+			).toEqual({
+				kind: "failed",
+				message: "Terminal ended or restarted",
+			});
+			expect(act).not.toHaveBeenCalled();
+		} finally {
+			port.close();
 		}
-	});
-
-	it("ends only this app's own tags, and keeps the host's own omp, not the page's (rows 21, 22)", async () => {
-		const calls: Array<[string, unknown]> = [];
-		const { usage } = service(async (method, params) => {
-			calls.push([method, params]);
-			return { ended: [], left: [] };
-		});
-		await usage.act({ kind: "endAll" });
-		await usage.act({ kind: "endSession", tag: "a".repeat(32), picked: true, ompPid: 999 });
-		expect(calls[0]).toEqual(["procs.endAll", { live: ["a".repeat(32)], owned: ["c".repeat(32)] }]);
-		expect(calls[1]?.[1]).toMatchObject({ tag: "a".repeat(32), ompPid: 41 });
-	});
-});
-
-describe("readResources", () => {
-	it("answers each view of resources:read and reads an unknown one as the sessions", async () => {
-		const reader = {
-			use: vi.fn(async () => []),
-			workspaces: vi.fn(async () => null),
-			space: vi.fn(async (scan: boolean) => ({ snapshot: null, scanning: scan })),
-			cleanup: vi.fn(async () => null),
-		};
-		await readResources(undefined, reader);
-		await readResources("workspaces", reader);
-		expect(await readResources({ space: true, scan: true }, reader)).toEqual({ snapshot: null, scanning: true });
-		await readResources({ space: true }, reader);
-		await readResources({ space: "yes" }, reader);
-		expect(reader.use).toHaveBeenCalledTimes(2);
-		expect(reader.workspaces).toHaveBeenCalledTimes(1);
-		expect(reader.space.mock.calls).toEqual([[true], [false]]);
-		expect(await readResources({ space: true }, undefined)).toEqual({ snapshot: null, scanning: false });
-		expect(await readResources(undefined, undefined)).toBeNull();
-	});
-
-	it("answers one computer at a glance: this one from its own reading, a paired host through the link", async () => {
-		const reader = {
-			use: vi.fn(async () => []),
-			workspaces: vi.fn(async (): Promise<ResourceUsage | null> => usage()),
-			space: vi.fn(async (scan: boolean) => ({ snapshot: null, scanning: scan })),
-			cleanup: vi.fn(async () => null),
-		};
-		const glance = {
-			sampledAtMs: 7,
-			cpuPercent: 4.5,
-			momoBytes: 2 * GB,
-			systemBytes: 16 * GB,
-			availableBytes: 6 * GB,
-			cpuCores: null,
-			sessions: 1,
-		};
-		const host = vi.fn(async (_device: string, detail: boolean) => machineResources(usage(), detail));
-		expect(await readResources({ machine: true }, reader, host)).toEqual(glance);
-		expect(await readResources({ machine: true, detail: true }, reader, host)).toEqual({ ...glance, usage: usage() });
-		expect(host).not.toHaveBeenCalled();
-		expect(await readResources({ machine: true, device: "pc-b" }, reader, host)).toEqual(glance);
-		await readResources({ machine: true, device: "pc-b", detail: true }, reader, host);
-		expect(host.mock.calls).toEqual([
-			["pc-b", false],
-			["pc-b", true],
-		]);
-		expect(reader.workspaces).toHaveBeenCalledTimes(2);
-		// No link to ask through, or a core that cannot read: no figures.
-		expect(await readResources({ machine: true, device: "pc-b" }, reader)).toBeNull();
-		reader.workspaces.mockResolvedValueOnce(null);
-		expect(await readResources({ machine: true }, reader, host)).toBeNull();
 	});
 
 	it("takes a host's reply as sent, a backend this release does not know without its mark, and refuses another shape", () => {
@@ -226,7 +211,12 @@ describe("readResources", () => {
 it("uses the pool for session rows and gives back only a quiet local tab", async () => {
 	const id = hub().nextId();
 	const read = vi.fn(() => [{ ompPid: 41 }, { ompPid: 42 }, {}]);
-	const port = new CorePort({ read });
+	const workspaceFacts = vi.fn(() => ({
+		env: "MOMO_RESOURCE_USAGE_TEST_TAG",
+		sessions: [{ tag: "a".repeat(32), cwd: "/work", ompPid: process.pid }],
+		tabs: [{ tabId: "hosted", label: "Chat (for peer)", pid: process.pid }],
+	}));
+	const port = new CorePort({ read, workspaceFacts });
 	const sleep = vi.fn(() => true);
 	await core().call("ipc.start", { policy: IPC_POLICY });
 	await core().call("procs.resourcesIpcPort", { port: port.id });
@@ -274,12 +264,12 @@ it("uses the pool for session rows and gives back only a quiet local tab", async
 			{ ompPid: 42 },
 			{},
 		]);
-		const footprint = await core().call<ResourceUsage>("procs.workspaceFootprints", {
-			env: "MOMO_RESOURCE_USAGE_TEST_TAG",
-			sessions: [{ tag: "a".repeat(32), cwd: "/work", ompPid: process.pid }],
-			tabs: [{ tabId: "hosted", label: "Chat (for peer)", pid: process.pid }],
-		});
-		const sessions = footprint.result.workspaces.flatMap(workspace => workspace.sessions);
+		expect(await invoke("resources:read", { machine: true, device: "unknown" })).toBeNull();
+		expect(workspaceFacts).not.toHaveBeenCalled();
+		const machine = (await invoke("resources:read", { machine: true, detail: true })) as { usage: ResourceUsage };
+		expect(machine).toEqual(machineResources(machine.usage, true));
+		const footprint = (await invoke("resources:read", "workspaces")) as ResourceUsage;
+		const sessions = footprint.workspaces.flatMap(workspace => workspace.sessions);
 		expect(sessions).toHaveLength(2);
 		expect(sessions).toEqual(
 			expect.arrayContaining([
@@ -319,20 +309,6 @@ describe("ResourceUsageService", () => {
 			"/r-wt",
 			"/projects/plain",
 		]);
-	});
-
-	it("sends only the host and confirmed PTY incarnation to the core and rejects page requests", async () => {
-		const call = vi.fn(async () => null);
-		const { usage } = service(call);
-		const action = { kind: "closePty" as const, id: "terminal", incarnation: "first-run" };
-		expect((await usage.act(action, { page: true })).kind).toBe("failed");
-		expect(call).not.toHaveBeenCalled();
-		expect((await usage.act(action)).kind).toBe("ptyClosed");
-		expect(call).toHaveBeenCalledWith("procs.closePty", {
-			host: "test-worker",
-			id: "terminal",
-			incarnation: "first-run",
-		});
 	});
 
 	it("answers null when the core cannot read the processes", async () => {

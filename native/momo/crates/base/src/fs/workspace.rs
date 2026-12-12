@@ -262,13 +262,19 @@ pub fn failure(fault: Fault) -> Value {
 }
 
 pub async fn edit(root: String, mutation: Value) -> Value {
-    crate::server::on_pool(
-        move || super::mutate::local_edit(root, mutation),
-        "Workspace edit panicked",
-    )
+    if root.is_empty() {
+        return failure(no_workspace());
+    }
+    super::move_journal::run(root, mutation, |root, mutation| async move {
+        crate::server::on_pool(
+            move || super::mutate::local_edit(root, mutation),
+            "Workspace edit panicked",
+        )
+        .await
+        .and_then(|r| r)
+        .unwrap_or_else(failure)
+    })
     .await
-    .and_then(|r| r)
-    .unwrap_or_else(failure)
 }
 
 pub async fn resolve_media(root: Option<String>, target: Value) -> Value {

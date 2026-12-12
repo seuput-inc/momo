@@ -6,8 +6,7 @@
  * failure is an `ok: false` result with a stable code.
  *
  * The disk work runs in the core process (`native/momo/crates/base/src/fs`, methods `fs.*`). What stays here: each
- * call's argument checks and its path resolution with node's `path` rules (`resolveWithin`, which other modules call
- * synchronously; the core only ever gets absolute paths main produced), and the trash, which needs Electron.
+ * read's path resolution for the host service and the OS's trash call.
  */
 import os from "node:os";
 import path from "node:path";
@@ -16,7 +15,6 @@ import type {
 	FsTreeEntry,
 	IpcFsListPayload,
 	IpcFsListResult,
-	IpcFsMoved,
 	IpcFsMutateResult,
 	IpcFsMutation,
 	IpcFsReadBinaryPayload,
@@ -28,7 +26,7 @@ import type {
 	IpcFsStatResult,
 	RemoteDirListing,
 } from "../shared/ipc-types";
-import { FS_LIST_MAX_ENTRIES, FS_WRITE_MAX_BYTES, HOST_DOWNLOAD_PART_BYTES } from "../shared/ipc-types";
+import { FS_LIST_MAX_ENTRIES, HOST_DOWNLOAD_PART_BYTES } from "../shared/ipc-types";
 import { CoreError, core } from "./core/process";
 
 /** Files one listing returns: `default` without a `maxEntries`, never more than `max`. */
@@ -347,59 +345,33 @@ export async function statWorkspacePath(cwd: string | null, target: unknown): Pr
 	return { ok: true, mtimeMs: stat.result.mtimeMs, size: stat.result.size, directory: stat.result.directory };
 }
 
-/**
- * The Files panel's writes inside `root`: create an empty file or a folder in `parent`, rename an entry in place,
- * hand it to `trash` (the OS trash, never a hard delete), or `write` an existing text file the viewer edited.
- * An existing target is `exists`, never overwritten; a write whose file changed since the editor loaded it is
- * `changed_on_disk` unless forced. `path` in the result is the new workspace-relative POSIX path. The core validates
- * the request and does the work; here the request's path is resolved (it gets `resolved`, null for an escape) and a
- * `trash` answer, on the path the core just checked, goes to `trash`. A `move` with an `opId` answers within
- * `MOVE_ANSWER_MS` (else "still running") and keeps its real answer a while for `moveResult` (`MOVE_RESULT_KEEP_MS`).
- */
+/** Paired hosts and local pages share the core's validation, move receipts and undo identities.
+ * The OS gets only the real path the core checked, even for a workspace reached through a link. */
 export async function mutateWorkspace(
 	root: string | null,
 	request: unknown,
 	trash: (abs: string) => Promise<void>,
 ): Promise<IpcFsMutateResult> {
 	if (!root) return mutateFail("No workspace", "no_workspace");
-	const fields =
-		typeof request === "object" && request !== null && !Array.isArray(request)
-			? (request as Record<string, unknown>)
-			: null;
-	if (fields?.op !== "move" && fields?.op !== "moveResult") return mutateInCore(root, fields, request, trash);
-	// A move the caller can ask about later by its own id; the key holds the folder, so another project never reads it.
-	if (fields.opId === undefined && fields.op === "move") return mutateInCore(root, fields, request, trash);
-	if (typeof fields.opId !== "string" || !OPERATION_ID.test(fields.opId))
-		return mutateFail("Invalid file operation", "invalid_path");
-	const key = `${root}\0${fields.opId}`;
-	const known = keptMove(key);
-	if (fields.op === "moveResult") {
-		if (known) return keptAnswer(known);
-		// Never arrived: from now on it never runs, so "nothing moved" stays true whenever it might still arrive.
-		keepMove(key, { state: "abandoned" });
-		return mutateFail("The move never arrived", "operation_unknown");
+	const fields = request as Record<string, unknown> | null;
+	const bytes =
+		fields?.op === "write" && typeof fields.content === "string" ? Buffer.from(fields.content, "utf8") : undefined;
+	const done = await ask<IpcFsMutateResult & { trashPath?: string }>(
+		"fs.mutate",
+		{ root, request: bytes ? { ...fields, content: undefined } : request },
+		bytes,
+		fields?.op === "move" && fields.opId !== undefined ? Number.POSITIVE_INFINITY : undefined,
+	);
+	if (!done.ok) return done;
+	const { trashPath, ...result } = done.result;
+	if (trashPath) {
+		try {
+			await trash(trashPath);
+		} catch (error) {
+			return mutateFail(error instanceof Error ? error.message : String(error));
+		}
 	}
-	// A resend of a move already seen answers what that one did and never moves again.
-	if (known) return keptAnswer(known);
-	keepMove(key, { state: "running" });
-	// The core is never given up on: it moves every item whatever main's wait, so its real answer, identities and
-	// all, is what `moveResult` hands back, however long a slow disk takes (B3 of the F02 delta review).
-	const moving = mutateInCore(root, fields, request, trash, Number.POSITIVE_INFINITY)
-		.catch((cause: unknown) => mutateFail(cause instanceof Error ? cause.message : String(cause)))
-		.then(result => {
-			keepMove(key, { state: "done", result });
-			return result;
-		});
-	// The caller hears within `MOVE_ANSWER_MS`; a longer move answers "still running" and `uncertain`, so it asks on.
-	let timer: NodeJS.Timeout | undefined;
-	const waited = new Promise<IpcFsMutateResult>(resolve => {
-		timer = setTimeout(() => resolve({ ...keptAnswer({ state: "running" }), uncertain: true }), MOVE_ANSWER_MS);
-	});
-	try {
-		return await Promise.race([moving, waited]);
-	} finally {
-		clearTimeout(timer);
-	}
+	return result;
 }
 
 function mutateFail(error: string, code?: IpcErrorCode): IpcFsMutateResult {
@@ -426,131 +398,4 @@ export function fsChangeGone(mutation: IpcFsMutation | undefined, result: IpcFsM
 	if (mutation.op === "rename" || mutation.op === "trash") return [mutation.path];
 	if (mutation.op === "createFile" || mutation.op === "createFolder") return [];
 	return (result.moves ?? []).filter(item => item.to !== undefined && item.to !== item.path).map(item => item.path);
-}
-
-/**
- * How long a move's caller waits for its answer: under the 30 s a paired computer waits for the host's, so a slow move
- * reaches it as "still running" rather than as a lost answer.
- */
-export const MOVE_ANSWER_MS = 20_000;
-/**
- * How long a move's answer is kept once it came, for a caller whose answer was lost, and how many are kept at most.
- * A move still running is kept until it answers.
- */
-export const MOVE_RESULT_KEEP_MS = 10 * 60_000;
-const MOVE_RESULTS_MAX = 256;
-/** A caller's operation id: a UUID, or any such token. */
-const OPERATION_ID = /^[A-Za-z0-9-]{8,64}$/;
-type KeptMove = { state: "running" } | { state: "done"; result: IpcFsMutateResult } | { state: "abandoned" };
-/** Moves by `<root>\0<opId>`, oldest first, each with when it was kept. */
-const keptMoves = new Map<string, { move: KeptMove; at: number }>();
-
-function keptMove(key: string): KeptMove | undefined {
-	const now = Date.now();
-	for (const [kept, { move, at }] of keptMoves)
-		if (move.state !== "running" && now - at > MOVE_RESULT_KEEP_MS) keptMoves.delete(kept);
-	return keptMoves.get(key)?.move;
-}
-
-function keepMove(key: string, move: KeptMove): void {
-	keptMoves.delete(key);
-	keptMoves.set(key, { move, at: Date.now() });
-	for (const [oldest, kept] of keptMoves) {
-		if (keptMoves.size <= MOVE_RESULTS_MAX) break;
-		if (kept.move.state !== "running") keptMoves.delete(oldest);
-	}
-}
-
-function keptAnswer(move: KeptMove): IpcFsMutateResult {
-	if (move.state === "done") return move.result;
-	return move.state === "running"
-		? mutateFail("The move is still running", "operation_pending")
-		: mutateFail("The move never arrived", "operation_unknown");
-}
-
-/**
- * A path the panel sent, workspace-relative and `/`-separated (`./` allowed). Only Windows reads `\` as a
- * separator: on macOS and Linux it is a character a name may hold (blocker 2 of the F02 release review).
- */
-function workspaceRelative(value: string): string {
-	return (process.platform === "win32" ? value.replace(/\\/g, "/") : value).replace(/^\.\//, "");
-}
-
-async function mutateInCore(
-	root: string,
-	fields: Record<string, unknown> | null,
-	request: unknown,
-	trash: (abs: string) => Promise<void>,
-	timeoutMs?: number,
-): Promise<IpcFsMutateResult> {
-	const fail = mutateFail;
-	const rel = fields?.op === "createFile" || fields?.op === "createFolder" ? fields.parent : fields?.path;
-	const within = (value: unknown) =>
-		typeof value === "string" ? resolveWithin(root, workspaceRelative(value)) : null;
-	const resolved = within(rel);
-	// A move's items, each resolved as `path` is; the core checks their shape against the request's.
-	const items = fields?.op === "move" && Array.isArray(fields.items) ? (fields.items as unknown[]) : [];
-	const resolvedItems = items.map(item => {
-		const entry = typeof item === "object" && item !== null ? (item as Record<string, unknown>) : {};
-		return {
-			path: within(entry.path),
-			parent: within(entry.parent),
-			...(typeof entry.id === "string" ? { id: entry.id } : {}),
-			...(typeof entry.parentId === "string" ? { parentId: entry.parentId } : {}),
-		};
-	});
-	// A write's text goes as the frame's bytes, encoded as node writes it.
-	const content =
-		fields?.op === "write" && typeof fields.content === "string" ? Buffer.from(fields.content, "utf8") : undefined;
-	const done = await ask<{
-		abs: string;
-		trash?: boolean;
-		mtimeMs?: number;
-		moves?: Array<{ to?: string; id?: string; parentId?: string; code?: string; error?: string }>;
-		version?: string;
-	}>(
-		"fs.mutate",
-		{
-			root,
-			request: content ? { ...fields, content: undefined } : request,
-			resolved,
-			resolvedItems,
-			maxWriteBytes: FS_WRITE_MAX_BYTES,
-		},
-		content,
-		timeoutMs,
-	);
-	if (!done.ok) return fail(done.error, done.code);
-	const relativeTo = (abs: string) => path.relative(root, abs).split(path.sep).join("/");
-	if (done.result.moves) {
-		const moves = done.result.moves.map((moved, index): IpcFsMoved => {
-			const asked = (items[index] as { path: string }).path;
-			if (moved.to !== undefined)
-				return {
-					path: asked,
-					to: relativeTo(moved.to),
-					...(moved.id ? { id: moved.id } : {}),
-					...(moved.parentId ? { parentId: moved.parentId } : {}),
-				};
-			return {
-				path: asked,
-				error: moved.error ?? "Couldn't move",
-				...(moved.code && isIpcErrorCode(moved.code) ? { code: moved.code } : {}),
-			};
-		});
-		return { ok: true, moves };
-	}
-	const { abs, mtimeMs, version } = done.result;
-	if (done.result.trash) {
-		// The trash gets the real path the core checked; the caller hears the entry as it named it, inside `root` as
-		// `root` is spelled (a short or linked spelling of the folder would make the real path `../…` from it).
-		try {
-			await trash(abs);
-		} catch (err) {
-			return fail(err instanceof Error ? err.message : String(err));
-		}
-		if (resolved) return { ok: true, path: relativeTo(resolved) };
-	}
-	const relative = relativeTo(abs);
-	return mtimeMs === undefined ? { ok: true, path: relative } : { ok: true, path: relative, mtimeMs, version };
 }

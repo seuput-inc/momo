@@ -624,7 +624,8 @@ describe("moving and trashing confined to the project (F02, the review of 1 Dec 
 	it("answers a trashed entry by the path it was asked for when the project folder is reached through an alias (defect 25)", async () => {
 		// A short (8.3) or linked spelling of the project folder, as Windows runners' temp folder is: the core checks and
 		// trashes the real path, and the answer still names the entry inside the folder as the caller spelled it.
-		const alias = join(mkdtempSync(join(tmpdir(), "workspace-fs-alias-")), "project");
+		const container = mkdtempSync(join(tmpdir(), "workspace-fs-alias-"));
+		const alias = join(container, "project");
 		symlinkSync(root, alias, process.platform === "win32" ? "junction" : "dir");
 		try {
 			mkdirSync(join(root, "src"));
@@ -636,7 +637,7 @@ describe("moving and trashing confined to the project (F02, the review of 1 Dec 
 			expect(result).toEqual({ ok: true, path: "src/c.ts" });
 			expect(trashed).toEqual([join(realpathSync.native(root), "src", "c.ts")]);
 		} finally {
-			rmSync(alias, { recursive: false, force: true });
+			rmSync(container, { recursive: true, force: true });
 		}
 	});
 

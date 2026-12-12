@@ -316,24 +316,12 @@ pub(super) fn mutate(ctx: IpcContext, args: Vec<Value>) -> Handled {
             Workspace::Local(Some(root)) if !root.is_empty() => root,
             _ => return Ok(Some(workspace::failure(workspace::no_workspace()))),
         };
-        // Both local and paired-host calls share main's operation-id journal. Keep trash there for the OS service.
-        if matches!(
-            mutation["op"].as_str(),
-            Some("move" | "moveResult" | "trash")
-        ) {
-            let result = files::ipc::PORT
-                .ask_value(
-                    "localMoveOrTrash",
-                    ctx,
-                    vec![root.clone().into(), mutation.clone()],
-                )
-                .await?;
-            if let Some(result) = &result {
-                tell_changed(&root, None, &mutation, result, origin);
-            }
-            return Ok(result);
+        let mut result = workspace::edit(root.clone(), mutation.clone()).await;
+        if let Some(path) = result.as_object_mut().and_then(|o| o.remove("trashPath"))
+            && let Err(fault) = files::ipc::PORT.ask_void("trash", ctx, vec![path]).await
+        {
+            return Ok(Some(json!({"ok":false,"error":fault.message})));
         }
-        let result = workspace::edit(root.clone(), mutation.clone()).await;
         tell_changed(&root, None, &mutation, &result, origin);
         Ok(Some(result))
     })
@@ -342,6 +330,35 @@ pub(super) fn mutate(ctx: IpcContext, args: Vec<Value>) -> Handled {
 fn desktop_stock() -> Result<(&'static str, crate::server::Events), Fault> {
     crate::stock::desktop()
         .ok_or_else(|| Fault::new("fs_unavailable", "The desktop stock host is not connected"))
+}
+
+/// Literal queries need no JS engine. Match the paired host's searchPattern, including JS string lengths.
+fn literal_search(request: &Value) -> Option<Value> {
+    let query = request["query"].as_str()?;
+    let glob = request["glob"].as_str()?;
+    if request["regex"] != false
+        || query.is_empty()
+        || query.encode_utf16().count() > 1000
+        || glob.encode_utf16().count() > 200
+    {
+        return None;
+    }
+    let mut pattern = String::with_capacity(query.len());
+    for ch in query.chars() {
+        if r".*+?^${}()|[]\".contains(ch) {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
+    }
+    if request["wholeWord"].as_bool()? {
+        pattern = format!(r"\b(?:{pattern})\b");
+    }
+    let mut params = json!({"pattern":pattern, "matchCase":request["matchCase"].as_bool()?});
+    let glob = files::order::js_trim(glob);
+    if !glob.is_empty() {
+        params["glob"] = glob.into();
+    }
+    Some(params)
 }
 
 pub(super) fn search(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -368,16 +385,25 @@ pub(super) fn search(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 json!({"ok":false,"code":"no_workspace","error":"No workspace","files":0,"matches":[],"limited":false}),
             ));
         };
-        // The V8 syntax check supplies the same error text as the paired host's search.
-        let search: Value = files::ipc::PORT
-            .connected()?
-            .ask("prepareSearch", &p["request"])
-            .await?;
-        if search["ok"] != true {
-            return Ok(Some(search));
-        }
+        let request = &p["request"];
+        let mut params = if request["regex"] == true {
+            // The V8 syntax check supplies the same error text as the paired host's search.
+            let search: Value = files::ipc::PORT
+                .connected()?
+                .ask("prepareSearch", request)
+                .await?;
+            if search["ok"] != true {
+                return Ok(Some(search));
+            }
+            search["params"].clone()
+        } else if let Some(params) = literal_search(request) {
+            params
+        } else {
+            return Ok(Some(
+                json!({"ok":false,"code":"invalid_path","error":"Invalid search","files":0,"matches":[],"limited":false}),
+            ));
+        };
         let (host, events) = desktop_stock()?;
-        let mut params = search["params"].clone();
         params["root"] = root.into();
         match crate::stock::request_in_process(
             &events,
@@ -426,7 +452,7 @@ pub(super) fn image_to_model(_: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
-/// A URL belongs to the asking page. Only main observes the lifetime of that page.
+/// A URL belongs to the asking window. Its close and the registration run on the pool thread.
 pub(super) fn media_stream(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let p = payload(args);
@@ -440,15 +466,7 @@ pub(super) fn media_stream(ctx: IpcContext, args: Vec<Value>) -> Handled {
             return Ok(Some(result));
         }
         let owner = files::media::owner(&ctx);
-        let opened = files::media::register(result, owner)?;
-        if let Err(fault) = files::ipc::PORT
-            .ask_void("watchMediaOwner", ctx, vec![])
-            .await
-        {
-            files::media::release(opened.get("url"), owner);
-            return Err(fault);
-        }
-        Ok(Some(opened))
+        crate::pool::register_media(owner, result).await.map(Some)
     })
 }
 
@@ -473,8 +491,43 @@ pub(super) fn notebook(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
-/// A paired page downloads a local file as bytes. A native save still needs its live window's
-/// destination dialog; a paired-host file can be streamed from older as well as current hosts.
+/// Check the source before asking the person for a destination. Only the dialog needs a live native window.
+async fn save_local(ctx: IpcContext, root: Option<String>, path: Value) -> Result<Value, Fault> {
+    let source = crate::server::on_pool(
+        move || {
+            let source = workspace::read_path(root.as_deref(), &path)?;
+            if !files::disk::stat(&source)
+                .map_err(|e| e.fault(files::error::Codes::Fs))?
+                .is_file()
+            {
+                return Err(Fault::new("not_a_file", "Not a file"));
+            }
+            Ok(source)
+        },
+        "Checking the source file panicked",
+    )
+    .await??;
+    let name = source
+        .rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or("file");
+    let chosen = files::ipc::PORT
+        .ask("pickDestination", ctx, vec![json!(name)])
+        .await?;
+    let Some(dest) = chosen.as_str().filter(|s| !s.is_empty()).map(str::to_owned) else {
+        return Ok(json!({"ok":false,"cancelled":true}));
+    };
+    crate::server::on_pool(
+        move || {
+            files::save_copy::save_file(&source, &dest)?;
+            Ok(json!({"ok":true,"savedTo":dest}))
+        },
+        "Saving a local copy panicked",
+    )
+    .await?
+}
+
+/// A paired page downloads a local file as bytes. A paired host can stream parts from an older version.
 pub(super) fn save_copy(ctx: IpcContext, args: Vec<Value>, _: Option<Vec<u8>>) -> HandledBin {
     Box::pin(async move {
         let p = payload(args);
@@ -484,19 +537,36 @@ pub(super) fn save_copy(ctx: IpcContext, args: Vec<Value>, _: Option<Vec<u8>>) -
                 None,
             ));
         };
-        let target = match workspace(&ctx, p["tabId"].as_str()).await? {
+        let (value, bin) = match workspace(&ctx, p["tabId"].as_str()).await? {
             Workspace::Local(root) if super::local_read_window(&ctx).is_some_and(|win| win < 0) => {
                 let (value, bin) = Read::Binary
                     .local(root, json!({"path":path}), String::new())
                     .await;
                 return Ok((Some(value), bin));
             }
-            Workspace::Local(root) => json!({"root":root}),
-            Workspace::Remote { device, tab_id } => json!({"device":device,"tabId":tab_id}),
+            Workspace::Local(root) if super::local_read_window(&ctx).is_some() => {
+                let value = save_local(ctx, root, json!(path))
+                    .await
+                    .unwrap_or_else(workspace::failure);
+                (Some(value), None)
+            }
+            Workspace::Local(_) => (
+                Some(
+                    json!({"ok":false,"error":"Only an Momo window on this computer can save a file"}),
+                ),
+                None,
+            ),
+            Workspace::Remote { device, tab_id } => {
+                files::ipc::PORT
+                    .ask_value_bin(
+                        "saveRemote",
+                        ctx,
+                        vec![json!(path), json!({"device":device,"tabId":tab_id})],
+                        None,
+                    )
+                    .await?
+            }
         };
-        let (value, bin) = files::ipc::PORT
-            .ask_value_bin("saveCopy", ctx, vec![json!(path), target], None)
-            .await?;
         if let Some(saved) = value
             .as_ref()
             .filter(|v| v["ok"] == true)
@@ -505,6 +575,77 @@ pub(super) fn save_copy(ctx: IpcContext, args: Vec<Value>, _: Option<Vec<u8>>) -
             SAVED_COPIES.relock().insert(saved.to_owned());
         }
         Ok((value, bin))
+    })
+}
+
+/// The channel carries one byte array. A malformed reference must never attach the rest of the frame.
+fn attachment(data: &Value, mut bytes: Vec<u8>) -> Option<Vec<u8>> {
+    let [offset, len] = data["$binRef"].as_array()?.as_slice() else {
+        return None;
+    };
+    let offset = usize::try_from(offset.as_u64()?).ok()?;
+    let len = usize::try_from(len.as_u64()?).ok()?;
+    let end = offset.checked_add(len)?;
+    if end > bytes.len() {
+        return None;
+    }
+    bytes.truncate(end);
+    bytes.drain(..offset);
+    Some(bytes)
+}
+
+pub(super) fn upload_to_host(
+    ctx: IpcContext,
+    args: Vec<Value>,
+    bin: Option<Vec<u8>>,
+) -> HandledBin {
+    Box::pin(async move {
+        use crate::web::uploads;
+        let p = payload(args);
+        let (Some(name), Some(bytes)) = (
+            p["name"].as_str(),
+            bin.and_then(|bytes| attachment(&p["data"], bytes)),
+        ) else {
+            return Ok((
+                Some(json!({"ok":false,"error":"No file to send","code":"invalid_path"})),
+                None,
+            ));
+        };
+        if let Workspace::Remote { device, tab_id } = workspace(&ctx, p["tabId"].as_str()).await? {
+            let target = json!({"tabId":tab_id,"device":device,"name":name,"data":{"$binRef":[0,bytes.len()]}});
+            return files::ipc::PORT
+                .ask_value_bin("uploadRemote", ctx, vec![target], Some(bytes))
+                .await;
+        }
+        let result = if ctx.caller.window.is_some_and(|win| win < 0) || ctx.caller.conn_id.is_some()
+        {
+            json!({"ok":false,"error":"This tab runs on this computer","code":"invalid_path"})
+        } else if let Some(dir) = ctx.user_data {
+            match uploads::open(&dir)
+                .store(
+                    momo_base::clock::now_ms() as i64,
+                    uploads::Limits::default(),
+                    uploads::LOCAL_DEVICE,
+                    name,
+                    bytes,
+                )
+                .await
+            {
+                Ok(upload) => json!({"ok":true,"path":upload.path}),
+                Err(error) => {
+                    let mut answer = json!({"ok":false,"error":error.message});
+                    match error.status {
+                        413 => answer["code"] = "file_too_large".into(),
+                        429 => answer["code"] = "upload_refused".into(),
+                        _ => {}
+                    }
+                    answer
+                }
+            }
+        } else {
+            json!({"ok":false,"error":"This computer does not take attached files","code":"unsupported"})
+        };
+        Ok((Some(result), None))
     })
 }
 
