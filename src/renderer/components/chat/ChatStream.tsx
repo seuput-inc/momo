@@ -244,15 +244,17 @@ function SessionTranscript() {
 	const [expandedProcessKeys, setExpandedProcessKeys] = useState<Set<string>>(
 		() => restoreView?.expandedProcessKeys ?? new Set(),
 	);
-	const [pinned, setPinned] = useState(restoreView?.pinned ?? true);
+	const [pinned, renderPinned] = useState(restoreView?.pinned ?? true);
 	const [visibleRowIndex, setVisibleRowIndex] = useState(Number.MAX_SAFE_INTEGER);
 	// The latest output is still within reach below the view: no "Jump to latest" yet (Orca's `shouldShowJumpToLatest`).
 	const [latestNearby, setLatestNearby] = useState(true);
-	// Virtualizer measurements and programmatic scrollToIndex both emit scroll
-	// events. Only an actual wheel/touch/scrollbar/keyboard gesture may unpin the
-	// transcript; otherwise a session hydrate can mistake its own layout shift
-	// for user intent and strand the view in arbitrary history.
-	const userScrollIntentRef = useRef(!pinned);
+	// A queued frame, ResizeObserver or tab switch can run before React renders a gesture.
+	// Keep the same intent for all three. Layout and scroll events alone never revoke it.
+	const pinnedRef = useRef(pinned);
+	const setPinned = useCallback((next: boolean) => {
+		pinnedRef.current = next;
+		renderPinned(next);
+	}, []);
 	// Where the reader was looking when they last moved the viewport themselves.
 	const gestureAnchorRef = useRef<{ index: string; offset: number } | null>(null);
 	// And which way they moved it: only a gesture toward the tail may re-engage
@@ -382,8 +384,8 @@ function SessionTranscript() {
 		() => findConversationAnchorIndex(conversationAnchors, visibleRowIndex),
 		[conversationAnchors, visibleRowIndex],
 	);
-	const viewRef = useRef({ pinned, preCompactionOpen, expandedProcessKeys });
-	viewRef.current = { pinned, preCompactionOpen, expandedProcessKeys };
+	const viewRef = useRef({ preCompactionOpen, expandedProcessKeys });
+	viewRef.current = { preCompactionOpen, expandedProcessKeys };
 	// The "New" line: rows that arrived while the person was in another session. It holds until they send.
 	const [seenKey, setSeenKey] = useState(restoreView?.seenKey);
 	const newRowKey = useMemo(() => firstUnseenRowKey(rows, rowKeys, seenKey), [rows, rowKeys, seenKey]);
@@ -405,19 +407,6 @@ function SessionTranscript() {
 	const emptyRef = useRef(true);
 	emptyRef.current = rows.length === 0;
 
-	// Whether the tail belongs to the follower. An upward gesture is the only thing
-	// that revokes it: `pinned` carries the reader's intent, and the measured edge is
-	// the fallback for a stale unpinned flag from a restored view. Reading only the
-	// measured edge let one frame of lag strand the stream — a follow write lands on
-	// the edge of the layout it was issued against, which trails a row that is still
-	// growing, so the view fell outside the edge slack and the tail was abandoned for
-	// the rest of the run.
-	const followsTail = useCallback(
-		(metrics: Parameters<typeof isTranscriptAtLiveEdge>[0]) =>
-			viewRef.current.pinned || (isTranscriptAtLiveEdge(metrics) && gestureTowardTailRef.current !== false),
-		[],
-	);
-
 	const followedSizeRef = useRef(0);
 	// A web page's transcript column on a phone or tablet (its width, kept by the resize observer below; null in a
 	// desktop window) and what its rows measured by kind: the row estimates' inputs (transcript-row-estimate.ts).
@@ -433,62 +422,59 @@ function SessionTranscript() {
 	const contentAnchorRef = useRef<ContentAnchor | null>(null);
 	const shownRowsRef = useRef<{ rows: readonly Row[]; keys: readonly string[] }>({ rows: [], keys: [] });
 	const contentHoldFrameRef = useRef(0);
-	const handleVirtualizerChange = useCallback(
-		(instance: Virtualizer<HTMLDivElement, Element>) => {
-			// Measurements land in the virtualizer's ResizeObserver callback, after layout
-			// and before paint, and one above the viewport moves the scroll offset right
-			// there, while React places the rows a render later: the frame between painted
-			// rows at their old positions (overlapping, or over the moved offset, so the
-			// reader's rows jumped for a frame). Place the mounted rows before that paint,
-			// once per batch of measurements (each one reads layout, so writing between
-			// them made every read a layout). Only their transforms, which need no layout;
-			// the canvas height waits for React.
-			if (!placeRowsPendingRef.current) {
-				placeRowsPendingRef.current = true;
-				queueMicrotask(() => {
-					placeRowsPendingRef.current = false;
-					for (const item of instance.getVirtualItems()) {
-						const row = instance.elementsCache.get(item.key);
-						const transform = `translateY(${item.start}px)`;
-						if (row instanceof HTMLElement && row.style.transform !== transform) row.style.transform = transform;
-					}
-					// A commit changed rows under a reader who scrolled up: the row they read stays put through
-					// the measurements that follow, in the frame they land in (content-anchor.ts).
-					const anchor = contentAnchorRef.current;
-					const held = anchor ? instance.measurementsCache[anchor.index] : undefined;
-					if (anchor && held?.key === anchor.key) {
-						const target = held.start - anchor.offset;
-						if (Math.abs(target - (instance.scrollOffset ?? 0)) >= 0.5) instance.scrollToOffset(target);
-					}
-				});
-			}
-			const el = parentRef.current;
-			const range = instance.range;
-			const size = instance.getTotalSize();
-			if (range) {
-				// The virtualizer's own geometry, not the element's: this runs on every
-				// measurement and scroll event, and reading the element there forced a
-				// layout whenever a commit had just changed the rows.
-				const next = conversationReadingRowIndex(range, {
-					scrollHeight: size,
-					scrollTop: instance.scrollOffset ?? 0,
-					clientHeight: instance.scrollRect?.height ?? 0,
-				});
-				setVisibleRowIndex(current => (current === next ? current : next));
-				const nearby = size - (instance.scrollOffset ?? 0) - (instance.scrollRect?.height ?? 0) <= LATEST_NEARBY_PX;
-				setLatestNearby(current => (current === nearby ? current : nearby));
-			}
-			// A row measured taller (streamed text): pin in this same frame. The
-			// canvas observer below only sees the growth once React re-renders the
-			// sizer — a frame later, longer on a slow renderer — and meanwhile the
-			// new text is painted below the fold.
-			if (size === followedSizeRef.current) return;
-			followedSizeRef.current = size;
-			if (!el || userScrollIntentRef.current || !followsTail(el)) return;
-			scrollTranscriptToTail(instance, el);
-		},
-		[followsTail],
-	);
+	const handleVirtualizerChange = useCallback((instance: Virtualizer<HTMLDivElement, Element>) => {
+		// Measurements land in the virtualizer's ResizeObserver callback, after layout
+		// and before paint, and one above the viewport moves the scroll offset right
+		// there, while React places the rows a render later: the frame between painted
+		// rows at their old positions (overlapping, or over the moved offset, so the
+		// reader's rows jumped for a frame). Place the mounted rows before that paint,
+		// once per batch of measurements (each one reads layout, so writing between
+		// them made every read a layout). Only their transforms, which need no layout;
+		// the canvas height waits for React.
+		if (!placeRowsPendingRef.current) {
+			placeRowsPendingRef.current = true;
+			queueMicrotask(() => {
+				placeRowsPendingRef.current = false;
+				for (const item of instance.getVirtualItems()) {
+					const row = instance.elementsCache.get(item.key);
+					const transform = `translateY(${item.start}px)`;
+					if (row instanceof HTMLElement && row.style.transform !== transform) row.style.transform = transform;
+				}
+				// A commit changed rows under a reader who scrolled up: the row they read stays put through
+				// the measurements that follow, in the frame they land in (content-anchor.ts).
+				const anchor = contentAnchorRef.current;
+				const held = anchor ? instance.measurementsCache[anchor.index] : undefined;
+				if (anchor && held?.key === anchor.key) {
+					const target = held.start - anchor.offset;
+					if (Math.abs(target - (instance.scrollOffset ?? 0)) >= 0.5) instance.scrollToOffset(target);
+				}
+			});
+		}
+		const el = parentRef.current;
+		const range = instance.range;
+		const size = instance.getTotalSize();
+		if (range) {
+			// The virtualizer's own geometry, not the element's: this runs on every
+			// measurement and scroll event, and reading the element there forced a
+			// layout whenever a commit had just changed the rows.
+			const next = conversationReadingRowIndex(range, {
+				scrollHeight: size,
+				scrollTop: instance.scrollOffset ?? 0,
+				clientHeight: instance.scrollRect?.height ?? 0,
+			});
+			setVisibleRowIndex(current => (current === next ? current : next));
+			const nearby = size - (instance.scrollOffset ?? 0) - (instance.scrollRect?.height ?? 0) <= LATEST_NEARBY_PX;
+			setLatestNearby(current => (current === nearby ? current : nearby));
+		}
+		// A row measured taller (streamed text): pin in this same frame. The
+		// canvas observer below only sees the growth once React re-renders the
+		// sizer — a frame later, longer on a slow renderer — and meanwhile the
+		// new text is painted below the fold.
+		if (size === followedSizeRef.current) return;
+		followedSizeRef.current = size;
+		if (!el || !pinnedRef.current) return;
+		scrollTranscriptToTail(instance, el);
+	}, []);
 
 	const STARTERS = [
 		{ icon: Code2, title: t("chat.starter.understand.title"), prompt: t("chat.starter.understand.prompt") },
@@ -574,7 +560,7 @@ function SessionTranscript() {
 	const virtualizer = useVirtualizer({
 		count: rows.length,
 		paddingEnd: 8, // --sc-space-2; include the composer gap in tail-following and restored measurements.
-		initialOffset: restoreView?.scrollOffset ?? 0,
+		initialOffset: restoreView?.pinned ? 0 : (restoreView?.scrollOffset ?? 0),
 		initialMeasurementsCache: restoredLayout,
 		getItemKey: index => rowKeys[index] ?? index,
 		// The reader's gesture is the only thing that may move the viewport away from
@@ -650,15 +636,15 @@ function SessionTranscript() {
 			virtualizer.scrollOffset = target;
 		}
 	}
-	// A pinned view without a saved position (a session opened, a window reloaded)
+	// A pinned view, including a returning tab with a now stale offset,
 	// reads the first rows it gets from the tail. Ranged at offset 0, that commit
 	// mounted and laid out the top of the page only for the tail follow a frame
 	// later to replace them with the rows the reader sees. The follow below still
 	// moves the element there before the frame paints.
-	const tailStartPendingRef = useRef(restoreView === null && pinned);
+	const tailStartPendingRef = useRef(pinned);
 	if (tailStartPendingRef.current && rows.length > 0) {
 		tailStartPendingRef.current = false;
-		if (!userScrollIntentRef.current)
+		if (pinnedRef.current)
 			virtualizer.scrollOffset = Math.max(0, virtualizer.getTotalSize() - (virtualizer.scrollRect?.height ?? 0));
 	}
 	const totalSize = virtualizer.getTotalSize();
@@ -766,7 +752,7 @@ function SessionTranscript() {
 		const shown = shownRowsRef.current;
 		shownRowsRef.current = { rows, keys: rowKeys };
 		const element = parentRef.current;
-		if (!element || viewRef.current.pinned || prependAnchorRef.current || shown.rows.length === 0) return;
+		if (!element || pinnedRef.current || prependAnchorRef.current || shown.rows.length === 0) return;
 		// By content: a rebuild hands the rows of a split reply (its steps, its text) new objects even when nothing in
 		// them changed, and those are no reason to hold. Only rows the reader can see are compared.
 		const changed = (index: number) => {
@@ -806,11 +792,13 @@ function SessionTranscript() {
 	useEffect(() => () => cancelAnimationFrame(contentHoldFrameRef.current), []);
 	useLayoutEffect(() => {
 		const takeView = (): TranscriptView => {
-			const scrollOffset = virtualizer.scrollOffset ?? 0;
-			const anchor = virtualizer.getVirtualItemForOffset(scrollOffset);
+			const pinned = pinnedRef.current;
+			const scrollOffset = pinned ? 0 : (virtualizer.scrollOffset ?? 0);
+			const anchor = pinned ? undefined : virtualizer.getVirtualItemForOffset(scrollOffset);
 			return {
 				sessionId,
 				...viewRef.current,
+				pinned,
 				scrollOffset,
 				anchorKey: typeof anchor?.key === "string" ? anchor.key : undefined,
 				anchorOffset: anchor ? scrollOffset - anchor.start : 0,
@@ -843,15 +831,11 @@ function SessionTranscript() {
 		void tailRowKey;
 		const frame = requestAnimationFrame(() => {
 			const el = parentRef.current;
-			// A wheel gesture can arrive before React cleans up this queued frame. Checked
-			// first: the edge test reads layout, and every measurement while the reader
-			// scrolls history re-ran this frame.
-			if (!el || userScrollIntentRef.current) return;
-			if (!followsTail(el)) return;
+			if (!el || !pinnedRef.current) return;
 			scrollTranscriptToTail(virtualizer, el);
 		});
 		return () => cancelAnimationFrame(frame);
-	}, [virtualizer, followsTail, rows.length, tailRowKey, sessionId, totalSize]);
+	}, [virtualizer, rows.length, tailRowKey, sessionId, totalSize]);
 
 	// Row measurements, fonts and images move the live edge after React has
 	// committed the new rows. Observe the canvas sizer — the scroll container's
@@ -864,29 +848,15 @@ function SessionTranscript() {
 		const el = parentRef.current;
 		const canvas = canvasRef.current;
 		if (!el || !canvas || typeof ResizeObserver === "undefined") return;
-		let viewportHeight = el.clientHeight;
 		columnWidthRef.current = el.clientWidth;
 		const observer = new ResizeObserver(() => {
-			const previousHeight = viewportHeight;
-			viewportHeight = el.clientHeight;
 			columnWidthRef.current = el.clientWidth;
-			if (userScrollIntentRef.current) return;
-			// Nothing to follow: the first-run setup and the empty canvas open at the top.
-			if (emptyRef.current) return;
-			// Judge the edge against the taller of the two viewports: a shrink pushes the
-			// tail out of a view that was riding it by exactly the height the layout
-			// took, and that is not the reader leaving the live edge.
-			const metrics = {
-				scrollHeight: el.scrollHeight,
-				scrollTop: el.scrollTop,
-				clientHeight: Math.max(previousHeight, viewportHeight),
-			};
-			if (followsTail(metrics)) scrollTranscriptToTail(virtualizer, el);
+			if (pinnedRef.current && !emptyRef.current) scrollTranscriptToTail(virtualizer, el);
 		});
 		observer.observe(canvas);
 		observer.observe(el);
 		return () => observer.disconnect();
-	}, [virtualizer, followsTail]);
+	}, [virtualizer]);
 
 	// Entrance motion for content that genuinely arrives. Marking is imperative and
 	// one-shot per row key so it never replays when the virtualizer recycles a row
@@ -936,10 +906,10 @@ function SessionTranscript() {
 		if (!el) return;
 		// Asked on every scroll of a view the reader took off the tail, not only while their gesture lasts: a touch
 		// fling scrolls on after the finger lifted (`endScrollGesture`), and a phone reaches the top on those events.
-		if (!viewRef.current.pinned && el.scrollTop < 240 && prevCursor && !isLoadingPage && !pageError) {
+		if (!pinnedRef.current && el.scrollTop < 240 && prevCursor && !isLoadingPage && !pageError) {
 			void requestOlder();
 		}
-		if (!userScrollIntentRef.current) return;
+		if (pinnedRef.current) return;
 		const anchor = readingAnchor(el);
 		if (anchor) {
 			const looked = gestureAnchorRef.current;
@@ -949,60 +919,45 @@ function SessionTranscript() {
 			// that as "the reader came back" re-pins a view they just took.
 			if (looked && looked.index === anchor.index && Math.abs(looked.offset - anchor.offset) < 2) return;
 		}
-		const nextPinned = shouldRePinTranscript(gestureTowardTailRef.current, isTranscriptAtLiveEdge(el));
-		setPinned(nextPinned);
-		// Reaching the live edge by a tailward gesture hands layout growth back to
-		// the follower until another explicit gesture.
-		if (nextPinned) userScrollIntentRef.current = false;
-	}, [railWake, readingAnchor, prevCursor, isLoadingPage, pageError, requestOlder]);
+		if (shouldRePinTranscript(gestureTowardTailRef.current, isTranscriptAtLiveEdge(el))) setPinned(true);
+	}, [railWake, readingAnchor, prevCursor, isLoadingPage, pageError, requestOlder, setPinned]);
 
 	// Every reader gesture takes the viewport: block the follower, forget the previous
 	// reading anchor, and record which way they moved so only a trip back to the tail
 	// can hand it over again.
-	const beginGesture = useCallback((towardTail: GestureTowardTail) => {
-		prependAnchorRef.current = null;
-		contentAnchorRef.current = null;
-		userScrollIntentRef.current = true;
-		gestureAnchorRef.current = null;
-		gestureTowardTailRef.current = towardTail;
-	}, []);
+	const beginGesture = useCallback(
+		(towardTail: GestureTowardTail) => {
+			prependAnchorRef.current = null;
+			contentAnchorRef.current = null;
+			restoredAnchor.current = true;
+			setPinned(false);
+			gestureAnchorRef.current = null;
+			gestureTowardTailRef.current = towardTail;
+		},
+		[setPinned],
+	);
 
-	// A reader who was following the end comes back to the first row that arrived while they were away, its "New" line
-	// at the top (Orca's new-rows marker), once; a reader who had scrolled up keeps their place. Rows that all fit in
-	// the view at the end leave it at the end.
-	const revealedNewRef = useRef(false);
+	// The divider marks what arrived while away. It never owns the scroll position.
+	const checkedNewRows = useRef(false);
 	useLayoutEffect(() => {
-		if (revealedNewRef.current || rows.length === 0) return;
-		// The return is decided with the rows it found: nothing new then means nothing that arrives later is missed.
-		if (!newRowKey) {
-			revealedNewRef.current = true;
-			setSeenKey(undefined);
-			return;
-		}
-		if (!restoreView?.pinned) {
-			revealedNewRef.current = true;
-			return;
-		}
-		const element = parentRef.current;
-		const start = virtualizer.getOffsetForIndex(rowKeys.indexOf(newRowKey), "start")?.[0];
-		if (!element || start === undefined) return;
-		revealedNewRef.current = true;
-		if (start >= virtualizer.getTotalSize() - element.clientHeight) return;
-		beginGesture(null);
-		setPinned(false);
-		virtualizer.scrollToOffset(start);
-	}, [restoreView, newRowKey, rows.length, rowKeys, virtualizer, beginGesture]);
-	// A gesture can end without ever producing a scroll delta: a downward flick
-	// while already at the bottom, or a scrollbar press that never moves. Since
-	// handleScroll is the only other place the latch clears, an unlatched scroll
-	// would leave the transcript latched forever — `pinned` stays true (so "jump
-	// to latest" never appears) and both follow paths stay blocked.
+		if (checkedNewRows.current || rows.length === 0) return;
+		checkedNewRows.current = true;
+		if (!newRowKey) setSeenKey(undefined);
+	}, [newRowKey, rows.length]);
+
+	// A drag can finish without a scroll event. Only rejoin at the actual end:
+	// even a short upward drag inside the live-edge slack belongs to the reader.
+	const touchOriginRef = useRef<number | null>(null);
 	const endScrollGesture = useCallback(() => {
+		const origin = touchOriginRef.current;
+		touchOriginRef.current = null;
 		const el = parentRef.current;
-		userScrollIntentRef.current = false;
+		if (!el || pinnedRef.current || gestureTowardTailRef.current !== null) return;
 		gestureAnchorRef.current = null;
-		if (el && isTranscriptAtLiveEdge(el)) setPinned(true);
-	}, []);
+		if (el.scrollHeight - el.clientHeight - el.scrollTop <= LIVE_EDGE_THRESHOLD_PX) setPinned(true);
+		// A downward fling can reach the end later, after the finger lifts.
+		else if (origin !== null && el.scrollTop > origin) gestureTowardTailRef.current = true;
+	}, [setPinned]);
 
 	// Text drag-selection: scroll at the edges, and hold the view still for the drag
 	// (streamed output would otherwise pull the page, and the selection, along).
@@ -1010,10 +965,7 @@ function SessionTranscript() {
 		const el = parentRef.current;
 		if (!el) return;
 		return installSelectionDrag(el, {
-			onStart: () => {
-				beginGesture(null);
-				setPinned(false);
-			},
+			onStart: () => beginGesture(null),
 			onEnd: endScrollGesture,
 		});
 	}, [beginGesture, endScrollGesture]);
@@ -1042,9 +994,9 @@ function SessionTranscript() {
 	const releaseTailPin = useCallback(
 		(event: React.TouchEvent<HTMLDivElement>) => {
 			// A finger in a nested scroll area that can still move scrolls that area, not the transcript.
-			if (parentRef.current && !gestureReachesTranscript(event.target, parentRef.current, 0)) return;
+			if (!gestureReachesTranscript(event.target, event.currentTarget, 0)) return;
+			touchOriginRef.current ??= event.currentTarget.scrollTop;
 			beginGesture(null);
-			setPinned(false);
 		},
 		[beginGesture],
 	);
@@ -1067,7 +1019,6 @@ function SessionTranscript() {
 				return;
 			}
 			beginGesture(false);
-			setPinned(false);
 		},
 		[beginGesture, railWake],
 	);
@@ -1081,7 +1032,6 @@ function SessionTranscript() {
 				return;
 			}
 			beginGesture(false);
-			setPinned(false);
 		},
 		[beginGesture, railWake],
 	);
@@ -1091,7 +1041,6 @@ function SessionTranscript() {
 			const right = event.currentTarget.getBoundingClientRect().right;
 			if (event.clientX >= right - 20) {
 				beginGesture(null);
-				setPinned(false);
 			}
 		},
 		[beginGesture],
@@ -1110,7 +1059,6 @@ function SessionTranscript() {
 				return;
 			}
 			beginGesture(false);
-			setPinned(false);
 		},
 		[beginGesture],
 	);
@@ -1125,7 +1073,6 @@ function SessionTranscript() {
 			event.preventDefault();
 			if (direction === "up") {
 				beginGesture(false);
-				setPinned(false);
 			} else gestureTowardTailRef.current = true;
 			scroller.scrollBy({ top: (direction === "up" ? -1 : 1) * scroller.clientHeight * 0.9 });
 		});
@@ -1134,13 +1081,13 @@ function SessionTranscript() {
 	const jumpToLatest = useCallback(() => {
 		prependAnchorRef.current = null;
 		contentAnchorRef.current = null;
-		userScrollIntentRef.current = false;
+		restoredAnchor.current = true;
 		gestureAnchorRef.current = null;
 		gestureTowardTailRef.current = true;
 		setPinned(true);
 		const el = parentRef.current;
 		if (el) scrollTranscriptToTail(virtualizer, el);
-	}, [virtualizer]);
+	}, [virtualizer, setPinned]);
 
 	// A send reclaims the live edge even when the user had scrolled up. Mounted
 	// keyed per tab+session, so seeding from the mount-time value keeps a
@@ -1156,31 +1103,23 @@ function SessionTranscript() {
 
 	const jumpToConversation = useCallback(
 		(rowIndex: number) => {
-			prependAnchorRef.current = null;
-			userScrollIntentRef.current = false;
-			gestureAnchorRef.current = null;
-			gestureTowardTailRef.current = null;
-			setPinned(false);
+			beginGesture(null);
 			// One offset scroll, not scrollToIndex: its reconcile loop keeps re-aiming at
 			// the row for ~5s while rows above it are measured, and would drag back a
 			// reader who scrolls on in the meantime (same trap as scrollToEnd).
 			const offset = virtualizer.getOffsetForIndex(rowIndex, "start")?.[0];
 			if (offset !== undefined) virtualizer.scrollToOffset(offset);
 		},
-		[virtualizer],
+		[virtualizer, beginGesture],
 	);
 	// Find (⌘F): a step centres its row once; the bar then brings the match itself mid-view (TranscriptFind.tsx).
 	const showFindRow = useCallback(
 		(rowIndex: number) => {
-			prependAnchorRef.current = null;
-			userScrollIntentRef.current = false;
-			gestureAnchorRef.current = null;
-			gestureTowardTailRef.current = null;
-			setPinned(false);
+			beginGesture(null);
 			const offset = virtualizer.getOffsetForIndex(rowIndex, "center")?.[0];
 			if (offset !== undefined) virtualizer.scrollToOffset(offset);
 		},
-		[virtualizer],
+		[virtualizer, beginGesture],
 	);
 	const scrollFindBy = useCallback(
 		(delta: number) => virtualizer.scrollToOffset((virtualizer.scrollOffset ?? 0) + delta),
@@ -1314,7 +1253,11 @@ function SessionTranscript() {
 					onTouchEnd={endScrollGesture}
 					onPointerDown={handleScrollPointerDown}
 					onPointerUp={endScrollGesture}
-					onPointerCancel={endScrollGesture}
+					onPointerCancel={event => {
+						// Native touch scrolling cancels the pointer before the finger lifts.
+						if (event.pointerType !== "touch") endScrollGesture();
+					}}
+					onTouchCancel={endScrollGesture}
 					onKeyDown={handleScrollKeyDown}
 					{...pointerFocusMark}
 					tabIndex={0}
