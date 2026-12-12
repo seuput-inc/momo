@@ -12,8 +12,8 @@
  * checkpoint that still holds the page as it was) so Settings › Memory › Maintenance can show one line and undo it
  * through the page's restore. A page the person brought back that way is the person's: no unit touches it again.
  *
- * The native memory service schedules its units while ready. This client answers with the current judge settings,
- * device id and git runner at each admission. Tests can also run a unit directly.
+ * The native memory service schedules its units while ready and reads the judge switch and git runner per tick.
+ * This client provides the paths and device id at service open. Tests can also run a unit directly.
  */
 import type { AiMemoryCareSummary } from "../../shared/ai-memory";
 import { core } from "../core/process";
@@ -49,7 +49,7 @@ export interface CareUnit {
 /** How production judges a pair of pages (`care/judge.rs`: Jev through stock's judge chain, then the cheap model). */
 export interface CareJudge {
 	/** Settings › Agent behavior's judge switch (`judgeAssistEnabled(prefs.judgeAssist)`), read per tick. */
-	enabled: () => boolean;
+	enabled?: () => boolean;
 	/** `resources/gui-bridge/memory-judge-host.ts`. */
 	hostFile: string;
 	/** An empty folder for omp to run in: a repository's would load its AGENTS.md. */
@@ -71,7 +71,7 @@ export interface CareDeps {
 	/** This computer's device id: the origin backfilled conclusions are written under (sync.ts `selfId`). */
 	origin?: () => string;
 	judge?: CareJudge;
-	/** How omp starts (`core-asks.ts ompLaunch()`); the core runs the judge's omp itself. */
+	/** An executable supplied by a test. */
 	omp?: () => Promise<OmpLaunch>;
 	/** The clock the core reads while a request runs (a test drives it); the system's without it. */
 	now?: () => number;
@@ -144,20 +144,34 @@ export class MemoryCare {
 		return { ...result, memo };
 	}
 
-	async #tickParams(nativeServer?: "nativeServer"): Promise<Record<string, unknown>> {
+	/** Fixed for this desktop and reused for every tick, including after a core restart. */
+	settings(nativeServer: boolean = true): Record<string, unknown> {
 		const deps = this.#deps;
 		const production = deps.units
 			? { units: deps.units.map(unit => ({ name: unit.name, everyMs: unit.everyMs })) }
 			: {
 					sessionsDir: deps.sessionsDir ?? "",
-					// A git that is not installed is git not knowing: the freshness check finds no checkout.
-					git: await gitRunner().catch(() => null),
 					origin: deps.origin?.() ?? "",
-					...(deps.judge
-						? { judge: { enabled: deps.judge.enabled(), hostFile: deps.judge.hostFile, cwd: deps.judge.cwd } }
-						: {}),
+					...(deps.judge ? { judge: { hostFile: deps.judge.hostFile, cwd: deps.judge.cwd } } : {}),
 				};
-		return { ...this.#request(nativeServer), stateFile: deps.stateFile, version: deps.version, ...production };
+		return {
+			...this.#request(nativeServer ? "nativeServer" : undefined),
+			stateFile: deps.stateFile,
+			version: deps.version,
+			...production,
+		};
+	}
+
+	async #tickParams(nativeServer?: "nativeServer"): Promise<Record<string, unknown>> {
+		const params = this.settings(nativeServer !== undefined);
+		const deps = this.#deps;
+		if (deps.units) return params;
+		// Stand-alone requests and tests own their git and judge inputs.
+		return {
+			...params,
+			git: await gitRunner().catch(() => null),
+			...(deps.judge ? { judge: { ...deps.judge, enabled: deps.judge.enabled?.() ?? true } } : {}),
+		};
 	}
 
 	/** One unit's step, the first one due; null when none is. Public for the tests. */

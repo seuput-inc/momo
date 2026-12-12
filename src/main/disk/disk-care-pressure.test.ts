@@ -1,9 +1,12 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DISK_CARE_PRESSURE_FREE_BYTES } from "../../shared/disk-care";
+import { CorePort } from "../core/ports";
+import { core } from "../core/process";
+import { advanceCoreTimers, fakeCoreTimers, realCoreTimers } from "../core/test-clock";
 import { gitSync } from "../local/git/test-repos";
-import { PRESSURE_RERUN_MS, volumeFreeBytes } from "./care";
+import { volumeFreeBytes } from "./care";
 import { diskCareWorld, exists, SLOW, write } from "./disk-care-fixture";
 
 // Disk pressure (#260): parallel Rust workers' `target/` folders filled a small disk and held every heavy command
@@ -74,18 +77,31 @@ describe("disk care: disk pressure", () => {
 	);
 
 	it("starts a pressure run only when free space is low and no run ended lately", async () => {
-		let free = DISK_CARE_PRESSURE_FREE_BYTES * 2;
-		let now = Date.now();
-		const care = w.care(undefined, { freeBytes: async () => free, now: () => now, worktrees: false });
-		expect(await care.checkPressure()).toBeNull();
-		free = DISK_CARE_PRESSURE_FREE_BYTES - 1;
-		expect((await care.checkPressure())?.lastRun?.trigger).toBe("pressure");
-		expect(await care.checkPressure()).toBeNull();
-		now += PRESSURE_RERUN_MS + 1;
-		expect((await care.checkPressure())?.lastRun?.trigger).toBe("pressure");
-		care.stop();
-		now += PRESSURE_RERUN_MS + 1;
-		expect(await care.checkPressure()).toBeNull();
+		const now = Date.now();
+		await fakeCoreTimers(["setTimeout", "clearTimeout"]);
+		const run = vi.fn();
+		const state = { automatic: true, running: false, lastRun: { endedAt: now } };
+		const port = new CorePort({ run }, () => state);
+		try {
+			await core().call("disk.carePort", {
+				port: port.id,
+				...port.first(),
+				now,
+				pressure: { folders: [w.root], belowBytes: Number.MAX_SAFE_INTEGER },
+			});
+			await advanceCoreTimers(25 * 60_000);
+			expect(run).not.toHaveBeenCalled();
+			await advanceCoreTimers(5 * 60_000);
+			await vi.waitFor(() =>
+				expect(run).toHaveBeenCalledWith({ trigger: "pressure", freeBytes: expect.any(Number) }),
+			);
+			port.close();
+			await advanceCoreTimers(5 * 60_000);
+			expect(run).toHaveBeenCalledTimes(1);
+		} finally {
+			port.close();
+			await realCoreTimers();
+		}
 	});
 
 	it("reads the least free space of the folders' volumes", async () => {

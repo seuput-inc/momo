@@ -166,7 +166,6 @@ async function saveDiagnosticBundle(
 ): Promise<DiagnosticBundleResult> {
 	const binding = registerDiagnosticBundleIpc(deps, () => caller);
 	const diagnostics = new CorePort({
-		hostFacts: () => ({ node: "test", paired: { hosts: [], devices: [] }, cutOffCallers: 0 }),
 		redact: () => deps.diagnosticsText(),
 	});
 	const off = core().on("port", (data, _bin, generation) => {
@@ -206,7 +205,7 @@ async function saveDiagnosticBundle(
 		);
 	});
 	try {
-		await core().call("diagnostics.ipcPort", { port: diagnostics.id });
+		await core().call("diagnostics.redactor", { port: diagnostics.id, state: { node: "test", cutOffCallers: 0 } });
 		const response = await core().call<{ value: DiagnosticBundleResult }>("ipc.call", {
 			caller: { key: "w1", window: 1, connId: null, deviceId: null, nativeWindow: !!caller.browserWindow },
 			channel: "sessions:dump-bundle",

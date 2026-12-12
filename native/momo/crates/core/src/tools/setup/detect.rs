@@ -145,6 +145,7 @@ async fn detect_omp(tools: &Rc<Tools>) -> Omp {
         .ask("ompResolution", json!({"fresh": fresh}))
         .await
         .unwrap_or(Value::Null);
+    tools.setup.borrow_mut().verified_omp = super::SystemOmp::from_resolution(&resolution).ok();
     read_omp(resolution, tools.opts.cwd.as_deref()).await
 }
 
@@ -627,6 +628,12 @@ mod tests {
         let resolution = json!({"ok": true, "runtime": {"bin": bin}});
         let found = read_omp(resolution.clone(), None).await;
         assert_eq!(found.presence.version(), Some("19.4.1"));
+        // Reading a CLI-only profile's installed version does not authorize a launch.
+        assert!(super::super::SystemOmp::from_resolution(&resolution).is_err());
+        let verified = json!({"ok": true, "runtime": {"bin": bin, "version": "19.4.1"}});
+        let runtime = super::super::SystemOmp::from_resolution(&verified).unwrap();
+        assert_eq!(runtime.bin, bin.to_string_lossy());
+        assert_eq!(runtime.version, "19.4.1");
         std::fs::remove_file(manifest).unwrap();
         let found = read_omp(resolution, None).await;
         assert!(found.presence.is_present());

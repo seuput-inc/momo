@@ -359,6 +359,31 @@ impl Seams {
     }
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct SystemOmp {
+    pub bin: String,
+    pub version: String,
+}
+
+impl SystemOmp {
+    pub(super) fn from_resolution(value: &Value) -> Result<Self, Fault> {
+        if value["ok"] == true
+            && let Ok(omp) = serde_json::from_value::<Self>(value["runtime"].clone())
+            && !omp.bin.is_empty()
+            && !omp.version.is_empty()
+        {
+            return Ok(omp);
+        }
+        Err(Fault::new(
+            "omp_unavailable",
+            value["error"]
+                .as_str()
+                .unwrap_or("No enabled omp account in this profile.")
+                .to_owned(),
+        ))
+    }
+}
+
 pub struct Part {
     pub items: Vec<Item>,
     pub required_running: bool,
@@ -373,6 +398,9 @@ pub struct Part {
     emit_armed: bool,
     /// The first detection used main's launch resolution of omp.
     launch_resolution_used: bool,
+    /// Only a full runtime probe may supply a launcher. The path alone in a CLI-only
+    /// profile can identify an installed package but cannot vouch for it.
+    pub(super) verified_omp: Option<SystemOmp>,
     pub seams: Seams,
 }
 
@@ -409,6 +437,7 @@ impl Part {
             installing: None,
             emit_armed: false,
             launch_resolution_used: false,
+            verified_omp: None,
             seams: Seams::default(),
         }
     }

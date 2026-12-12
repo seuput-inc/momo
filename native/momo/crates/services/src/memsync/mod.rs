@@ -14,9 +14,7 @@
 //! computer's server through the core's own client (`aimemory`), in process.
 //!
 //! What stays main's, asked for with a `memsync.ask` event and answered with `memsync.answer`:
-//! - `request`: one request over the link to a host. This is the link seam: main's `RemoteDevices` holds the links
-//!   and their requests until the remote program (R5-R7) moves them here, when `Link::request` calls the core's
-//!   own link instead.
+//! - `request`: only tests supply a fake link. Production uses the remote client in process.
 //! - `state`: this computer's memory server (none while memory is off), its device id, the hosts connected now and
 //!   main's clock.
 //! - `redact`: texts through `resources/gui-bridge/redactor.ts` `redactDiagnosticsText`, the one redactor (memory
@@ -121,11 +119,27 @@ pub struct Link<'a> {
     events: Events,
     sync: u64,
     host: &'a str,
+    test_link: bool,
 }
 
 impl Link<'_> {
-    /// One request to the host over its link (main's `RemoteDevices.request`); a refusal comes back with its code.
+    /// Preserve RemoteDevices.request's marker and the known code of older hosts' marked refusals.
     async fn request(&self, method: &str, params: Value) -> Result<Value, Fault> {
+        if !self.test_link {
+            return crate::remote::devices::host_call::page_result(
+                self.host,
+                method,
+                params,
+                Some(REQUEST_TIMEOUT_MS),
+            )
+            .await
+            .map_err(|failure| {
+                Fault::new(
+                    failure["code"].as_str().unwrap_or("internal").to_owned(),
+                    failure["error"].as_str().unwrap_or_default(),
+                )
+            });
+        }
         let mut fields = Map::new();
         fields.insert("sync".into(), self.sync.into());
         fields.insert("host".into(), self.host.into());
@@ -160,6 +174,7 @@ impl Link<'_> {
 
 /// A device's sync with every host it is connected to.
 pub struct Instance {
+    test_link: bool,
     id: u64,
     state_file: PathBuf,
     interval: Duration,
@@ -190,6 +205,7 @@ impl Instance {
             events: self.events(),
             sync: self.id,
             host,
+            test_link: self.test_link,
         }
     }
 
@@ -277,6 +293,8 @@ static SYNCS: LazyLock<Mutex<HashMap<u64, Arc<Instance>>>> = LazyLock::new(Mutex
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SyncParams {
+    #[serde(default)]
+    test_link: bool,
     sync: u64,
     state_file: PathBuf,
     #[serde(default)]
@@ -309,6 +327,7 @@ fn instance(params: &SyncParams, events: &Events) -> Arc<Instance> {
     let instance = Arc::clone(SYNCS.relock().entry(params.sync).or_insert_with(|| {
         Arc::new(Instance {
             id: params.sync,
+            test_link: params.test_link,
             state_file: params.state_file.clone(),
             interval: Duration::from_millis(params.interval_ms.unwrap_or(INTERVAL_MS).max(1)),
             events: Mutex::new(events.clone()),

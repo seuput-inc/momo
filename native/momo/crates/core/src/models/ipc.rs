@@ -8,22 +8,15 @@ use crate::prefs;
 use crate::remote::devices::{host_call, machine};
 use serde_json::{Value, json};
 
-use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
-use crate::server::{Fault, Registry};
+use crate::server::Fault;
 
-static PORT: IpcPort = IpcPort::new(
-    "models_unavailable",
-    "Models and machine-settings service is not connected",
-);
-
-pub(crate) fn register(registry: &mut Registry) {
+pub(crate) fn register() {
     prefs::ipc::install_model_writers([
         ("accountRotation", ipc_account_rotation_set),
         ("creditSpend", ipc_credit_spend_set),
         (super::detect::DETECT_PREF, ipc_local_engines_set),
     ]);
-    registry.add("models.ipcPort", |call| PORT.open_call(call));
 }
 
 // stock.bind selects the desktop worker connection. An omp update replaces its workers under the same name.
@@ -69,24 +62,12 @@ pub(crate) fn ipc_providers_list(_ctx: IpcContext, args: Vec<Value>) -> Handled 
 pub(crate) fn ipc_signed_in(ctx: IpcContext, _args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let probe = async {
-            let enabled = crate::server::on_pool(
-                move || {
-                    let accounts = ctx
-                        .user_data
-                        .as_deref()
-                        .map(crate::accounts::registry_for_dir)
-                        .unwrap_or_else(crate::accounts::shared_registry);
-                    accounts.has_enabled_account_for(crate::agent::types::BackendId::Omp)
-                },
-                "Reading enabled omp accounts panicked",
-            )
-            .await?;
+            let enabled = crate::tools::ipc::omp_enabled(ctx.user_data).await?;
             if !enabled {
                 return Ok::<Value, Fault>(Value::Bool(false));
             }
             let lane = stock_lane()?;
-            // An already running worker also sees changes to main's environment since core startup.
-            let own = PORT.connected()?.ask("probeEnv", &json!({})).await?;
+            let own = crate::stock::desktop_env();
             let env = crate::tools::env::spawn_env_over(&own, false).await;
             let answer = crate::stock::request_in_process(
                 &lane.events,
@@ -101,13 +82,6 @@ pub(crate) fn ipc_signed_in(ctx: IpcContext, _args: Vec<Value>) -> Handled {
         .await;
         Ok(Some(probe.unwrap_or(Value::Null)))
     })
-}
-
-pub(super) async fn claude_offers(input: &Value, only: bool) -> Result<keys::Registration, Fault> {
-    PORT.connected()?
-        .ask("claudeOffers", &json!({"input":input, "onlyIfAbsent":only}))
-        .await
-        .map_err(Into::into)
 }
 
 pub(crate) fn ipc_provider_upsert(_ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -195,6 +169,11 @@ pub(crate) fn ipc_override_set(_ctx: IpcContext, args: Vec<Value>) -> Handled {
 static ROTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static CREDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+async fn rotation_support() -> Option<bool> {
+    let omp = crate::tools::ipc::system_omp().await.ok()?;
+    crate::omp::ipc::supports(omp.version, "accountRotation").await
+}
+
 pub(crate) fn ipc_account_rotation_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         if let Some(host) = machine::device(args.first()) {
@@ -208,8 +187,7 @@ pub(crate) fn ipc_account_rotation_get(ctx: IpcContext, args: Vec<Value>) -> Han
                 ))
             })
             .await?;
-            let supported: Option<bool> =
-                PORT.connected()?.ask("rotationSupport", &json!({})).await?;
+            let supported = rotation_support().await;
             Ok(Some(
                 json!({"mode":mode.as_str(),"evenSupported":supported}),
             ))
@@ -232,7 +210,6 @@ pub(crate) fn ipc_account_rotation_set(ctx: IpcContext, args: Vec<Value>) -> Han
                 .map(Some)
         } else {
             let _order = ROTATION.lock().await;
-            let port = PORT.connected()?;
             let mode = RotationStrategy::from_pref(args.first()).as_str();
             let dir = prefs::ipc::with_file(ctx, move |file| {
                 prefs::update(file, "accountRotation", |_| Some(json!(mode)))?;
@@ -251,7 +228,11 @@ pub(crate) fn ipc_account_rotation_set(ctx: IpcContext, args: Vec<Value>) -> Han
                         );
                         json!({"mode":mode,"lanes":[]})
                     });
-            let supported: Option<bool> = port.ask("rotationApplied", &applied).await?;
+            // The desktop mirrors the write for tabs that have no local pool lane.
+            if let Some(events) = prefs::ipc::profile_events() {
+                events.send("models.rotationChanged", &applied);
+            }
+            let supported = rotation_support().await;
             Ok(Some(json!({"mode":mode,"evenSupported":supported})))
         }
     })
@@ -328,13 +309,14 @@ pub(crate) fn ipc_credit_spend_set(ctx: IpcContext, args: Vec<Value>) -> Handled
                 .map(Some)
         } else {
             let _order = CREDIT.lock().await;
-            let port = PORT.connected()?;
             prefs::ipc::with_file(ctx, move |file| {
                 prefs::update(file, "creditSpend", |_| Some(enabled.into())).map(drop)
             })
             .await?;
             let state = json!({"enabled":enabled});
-            port.ask::<(), _>("creditSpendApplied", &state).await?;
+            if let Some(events) = prefs::ipc::profile_events() {
+                events.send("models.creditSpendChanged", &state);
+            }
             Ok(Some(state))
         }
     })
@@ -342,14 +324,10 @@ pub(crate) fn ipc_credit_spend_set(ctx: IpcContext, args: Vec<Value>) -> Handled
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use serde_json::json;
 
     use super::*;
     use crate::ipc::Caller;
-    use crate::ports::{Port, apply_answer};
-    use crate::server::Events;
 
     fn ctx(window: Option<i64>, conn_id: Option<&str>) -> IpcContext {
         IpcContext {
@@ -369,19 +347,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stores_settings_before_asking_for_capability_and_live_effects() {
+    async fn machine_preferences_read_and_write_without_main_or_stock() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
-        PORT.replace(None);
 
         let fault = ipc_providers_list(ctx(Some(1), None), vec![])
             .await
             .err()
             .unwrap();
         assert_eq!(fault.code, "models_unavailable");
-
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 92_001, Value::Null).unwrap();
-        PORT.replace(Some(Arc::clone(&port)));
 
         let unknown = ipc_providers_list(ctx(Some(7), None), vec![json!("unknown")])
             .await
@@ -412,42 +385,28 @@ mod tests {
             ipc_signed_in(empty, vec![]).await.unwrap(),
             Some(json!(false))
         );
-        assert!(frames.try_recv().is_err());
 
         let mut local = ctx(Some(1), None);
         local.user_data = Some(profile.path().to_owned());
         let file = profile.path().join("prefs.json");
         let file = file.to_str().unwrap();
         prefs::set(file, "accountRotation", json!("even")).unwrap();
-        let read = tokio::spawn(ipc_account_rotation_get(local.clone(), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "rotationSupport");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(
-            read.await.unwrap().unwrap(),
+            ipc_account_rotation_get(local.clone(), vec![])
+                .await
+                .unwrap(),
             Some(json!({"mode":"drain","evenSupported":null}))
         );
-
-        let rot = tokio::spawn(ipc_account_rotation_set(
-            local.clone(),
-            vec![json!("drain")],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "rotationApplied");
-        assert_eq!(parsed["data"]["args"]["mode"], "drain");
-        assert_eq!(parsed["data"]["args"]["lanes"], json!([]));
+        assert_eq!(
+            ipc_account_rotation_set(local.clone(), vec![json!("drain")])
+                .await
+                .unwrap(),
+            Some(json!({"mode": "drain","evenSupported":null}))
+        );
         assert_eq!(
             prefs::get(file, "accountRotation").unwrap(),
             Some(json!("drain"))
         );
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("true"));
-        assert_eq!(
-            rot.await.unwrap().unwrap(),
-            Some(json!({"mode": "drain","evenSupported":true}))
-        );
-
         assert_eq!(
             ipc_local_engines_get(local.clone(), vec![]).await.unwrap(),
             Some(json!({"enabled":true}))
@@ -457,22 +416,17 @@ mod tests {
             Some(json!({"enabled":false}))
         );
 
-        let spend = tokio::spawn(ipc_credit_spend_set(local.clone(), vec![json!(true)]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "creditSpendApplied");
-        assert_eq!(parsed["data"]["args"], json!({"enabled":true}));
-        assert_eq!(prefs::get(file, "creditSpend").unwrap(), Some(json!(true)));
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(
-            spend.await.unwrap().unwrap(),
+            ipc_credit_spend_set(local.clone(), vec![json!(true)])
+                .await
+                .unwrap(),
             Some(json!({"enabled": true}))
         );
+        assert_eq!(prefs::get(file, "creditSpend").unwrap(), Some(json!(true)));
         assert_eq!(
             ipc_credit_spend_get(local, vec![]).await.unwrap(),
             Some(json!({"enabled":true}))
         );
         prefs::flush(std::time::Duration::from_secs(5));
-        PORT.replace(None);
     }
 }

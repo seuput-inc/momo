@@ -4,11 +4,7 @@
  * stock parse and normalize every text it reads or writes, runs one edit at a time and writes atomically. This module
  * hands it the agent folder and the stock helper's lanes.
  */
-import {
-	type ClaudeKeyAdditions,
-	isClaudeKeyAccount,
-	offeredClaudeModels,
-} from "../../resources/gui-bridge/claude-key-models";
+import type { ClaudeKeyAdditions } from "../../resources/gui-bridge/claude-key-models";
 import { codedError, isIpcErrorCode } from "../shared/ipc-error-codes";
 import type {
 	CustomProviderInput,
@@ -49,17 +45,6 @@ async function claudeSeeds(): Promise<Map<string, CustomProviderModelInput>> {
 		"catalog.roster",
 	);
 	return new Map(anthropicModels.map(model => [model.id, model]));
-}
-
-/** The entitlement probe is shared with the live bridge. The core owns intent ordering,
- * stock metadata, the file edit and its receipt across all callers. */
-export async function claudeOffers({ input, onlyIfAbsent }: { input: CustomProviderInput; onlyIfAbsent: boolean }) {
-	if (input.clearApiKey || !isClaudeKeyAccount(input)) return { action: "forget" };
-	if (!onlyIfAbsent && !input.apiKey) return { action: "keep" };
-	const offered = await offeredClaudeModels(input.baseUrl, input.apiKey?.trim() ?? "").catch(() => {
-		throw codedError("source_unavailable", "Claude model list unavailable");
-	});
-	return { action: "register", models: Array.from(offered, ([id, model]) => ({ id, ...model })) };
 }
 
 /** Insert or update a custom provider. Keeps the stored apiKey unless the input re-supplies one or sets `clearApiKey`. */

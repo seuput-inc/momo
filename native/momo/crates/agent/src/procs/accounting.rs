@@ -1,6 +1,6 @@
 //! Rust-owned per-session process-tree memory & CPU accounting (`procs.sessionFootprints`).
 //!
-//! Replaces full-OS process transfers and quadratic JS grouping in `SessionProcesses.use()` with
+//! Replaces full-OS process transfers and quadratic JS grouping with
 //! a single native Rust pass that attributes every tagged process (`MOMO_SESSION_TAG`) to its
 //! owning session or orphan bucket, separates `omp` / console host / stock shared workers / user
 //! child processes, sums working-set/footprint bytes and CPU time, flags hibernation-blocking
@@ -14,7 +14,7 @@ use super::{
     Row, SESSION_TAG_ENV, STOCK_WORKER_ARG, begot, check_env, check_keep_arg, check_tag, cpu_ns,
     kept_workers, scan,
 };
-use crate::server::{Call, Fault, Registry, Reply};
+use crate::server::{Call, Fault, Registry, Reply, Scope};
 
 const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 const DEFAULT_TOP_PER_SESSION: usize = 8;
@@ -163,7 +163,30 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 async fn session_footprints(call: Call) -> Result<Reply, Fault> {
-    let params: FootprintsParams = call.params()?;
+    Reply::json(&measure(call.params()?, call.scope).await?)
+}
+
+/// The session board never includes orphan buckets. All process details stay in the core.
+pub(super) async fn board(
+    sessions: Vec<SessionMeta>,
+    scope: Scope,
+) -> Result<SessionFootprintsReport, Fault> {
+    measure(
+        FootprintsParams {
+            sessions,
+            env: None,
+            keep_arg: None,
+            include_orphans: false,
+            spike_bytes: None,
+            top_per_session: Some(MAX_TOP_PER_SESSION),
+            timeout_ms: None,
+        },
+        scope,
+    )
+    .await
+}
+
+async fn measure(params: FootprintsParams, scope: Scope) -> Result<SessionFootprintsReport, Fault> {
     let env = params.env.as_deref().unwrap_or(SESSION_TAG_ENV);
     check_env(env)?;
     check_keep_arg(params.keep_arg.as_deref())?;
@@ -174,7 +197,9 @@ async fn session_footprints(call: Call) -> Result<Reply, Fault> {
 
     let timeout_ms = params.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
     let args_of: HashSet<String> = params.sessions.iter().map(|s| s.tag.clone()).collect();
-    let rows = scan(env, timeout_ms, call.scope, args_of, false).await?;
+    // The dashboard offers Stop with this exact start time. macOS ps only gives
+    // whole seconds elapsed, so use the same kernel timestamp as end(only).
+    let rows = scan(env, timeout_ms, scope, args_of, cfg!(target_os = "macos")).await?;
     let cpu_ms: Vec<Option<u64>> = rows
         .iter()
         .map(|row| {
@@ -188,7 +213,7 @@ async fn session_footprints(call: Call) -> Result<Reply, Fault> {
         .unwrap_or(DEFAULT_TOP_PER_SESSION)
         .clamp(1, MAX_TOP_PER_SESSION);
 
-    let report = aggregate(
+    Ok(aggregate(
         &rows,
         &cpu_ms,
         &params.sessions,
@@ -199,8 +224,7 @@ async fn session_footprints(call: Call) -> Result<Reply, Fault> {
         params.spike_bytes,
         top_per_session,
         crate::clock::wall_ms(),
-    );
-    Reply::json(&report)
+    ))
 }
 
 fn is_console_host(name: &str, windows: bool) -> bool {

@@ -3,10 +3,10 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CoreError, CoreProcess } from "../core/process";
+import { advanceCoreTimers, fakeCoreTimers, realCoreTimers } from "../core/test-clock";
 import { coreGit } from "../local/git/exec";
 import { gitSync } from "../local/git/test-repos";
 import { WORKTREE_HOOK_SCRIPTS } from "../local/git/worktree-seed";
-import { DISK_CARE_FIRST_DELAY_MS, DISK_CARE_INTERVAL_MS } from "./care";
 import { DAY_MS, diskCareWorld, exists, SLOW, write } from "./disk-care-fixture";
 import { listSavedWorktrees, restoreSavedWorktree } from "./saved-worktrees";
 import { TreeSizes } from "./tree-sizes";
@@ -403,23 +403,30 @@ describe("disk care", () => {
 			await reopened.start();
 			expect(reopened.state().lastRun).toEqual(state.lastRun);
 			expect(reopened.state().usage).toEqual(state.usage);
+			reopened.stop();
 		},
 		SLOW,
 	);
 
 	it("comes due again the next day after a run that failed", async () => {
-		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		await fakeCoreTimers(["setTimeout", "clearTimeout"]);
 		const care = w.care(undefined, { automatic: true });
 		const run = vi
 			.spyOn(care, "run")
 			.mockRejectedValueOnce(new CoreError("timeout", "momo-core did not answer in time"))
 			.mockResolvedValue(care.state());
-		await care.start();
-		await vi.advanceTimersByTimeAsync(DISK_CARE_FIRST_DELAY_MS);
-		expect(run).toHaveBeenCalledTimes(1);
-		await vi.advanceTimersByTimeAsync(DISK_CARE_INTERVAL_MS);
-		expect(run).toHaveBeenCalledTimes(2);
-		care.stop();
+		try {
+			await care.start();
+			await advanceCoreTimers(2 * 60_000);
+			await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+			expect(run).toHaveBeenCalledWith("launch");
+			await advanceCoreTimers(DAY_MS);
+			await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+			expect(run).toHaveBeenLastCalledWith("daily");
+		} finally {
+			care.stop();
+			await realCoreTimers();
+		}
 	});
 	it(
 		"removes the terminal history of a session that no longer exists, and keeps a live session's",

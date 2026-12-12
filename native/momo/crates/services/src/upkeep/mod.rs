@@ -44,6 +44,7 @@ use crate::server::{Call, Events, Fault, Registry, Reply};
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Params {
+    desktop_model: Option<crate::aimemory::service::native::ModelSettings>,
     service: String,
     #[serde(default)]
     asks: Vec<String>,
@@ -93,7 +94,8 @@ impl Params {
 
     /// The engine of a `tick` or a `repair`.
     fn upkeep(&self, events: &Events) -> Result<Upkeep, Fault> {
-        let asker = Asker::new(self.service.clone(), events.clone());
+        let asker =
+            Asker::new(self.service.clone(), events.clone()).with_model(self.desktop_model.clone());
         let state_file = self
             .state_file
             .as_deref()

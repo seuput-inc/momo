@@ -5,8 +5,6 @@
  * no second native addon, and the worker's stdin EOF kills it with the app.
  */
 import { core } from "../core/process";
-import { ompAvailability, refuseWithoutOmp } from "../omp-availability";
-import { stockHelperHost } from "../stock-helper";
 
 export interface PtyChunk {
 	/** Output since the previous read (may be empty when the process just exited). */
@@ -53,8 +51,3 @@ export async function openLoginPty(spawn: PtySpawn, host: string): Promise<PtyHa
 		},
 	};
 }
-
-export const stockPtyLauncher: PtyLauncher = async spawn => {
-	if (ompAvailability() === "missing") throw refuseWithoutOmp("omp is not installed yet");
-	return openLoginPty(spawn, stockHelperHost());
-};

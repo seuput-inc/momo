@@ -1,7 +1,11 @@
 //! Direct core IPC handlers for all host system, app-quit/remove, and resources channels
 //! (9 channels, H(c), routed `tauri-shell -> momo-core`).
 
+mod ledger;
+mod storage;
+
 use serde_json::{Value, json};
+pub use storage::workspace_facts;
 
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
@@ -17,15 +21,11 @@ static RESOURCES_PORT: IpcPort = IpcPort::new(
 );
 
 pub fn register(registry: &mut Registry) {
+    storage::register(registry);
     registry.add("procs.systemIpcPort", |call| PORT.open_call(call));
     registry.add("procs.resourcesIpcPort", |call| {
         RESOURCES_PORT.open_call(call)
     });
-}
-
-/// The original desktop quit guard also owns host turns during pool/device recovery.
-pub async fn desktop_busy() -> Result<bool, crate::server::Fault> {
-    Ok(PORT.connected()?.ask("desktopBusy", &json!({})).await?)
 }
 
 pub fn ipc_app_quit(ctx: IpcContext, _: Vec<Value>) -> Handled {
@@ -82,44 +82,32 @@ pub fn ipc_resources_read(ctx: IpcContext, args: Vec<Value>) -> Handled {
     }
     let view = args.first().unwrap_or(&Value::Null);
     if view["autoCleanup"] == true {
-        return RESOURCES_PORT.ask_value("autoCleanup", ctx, vec![]);
+        return Box::pin(async move { storage::auto_cleanup(ctx).await.map(Some) });
     }
     if view["cleanup"] == true {
-        let strings = |field: &str| -> Vec<&str> {
-            view[field]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect()
-        };
-        return RESOURCES_PORT.ask_value("cleanup",ctx,vec![json!({
-            "cleanup":true, "visible":strings("visible"), "dirtyEditors":strings("dirtyEditors"),
-            "keepIgnored":view["keepIgnored"] != false,
-        })]);
+        let view = view.clone();
+        return Box::pin(async move { Ok(Some(storage::cleanup(ctx, view).await)) });
     }
     if view["space"] == true {
-        return RESOURCES_PORT.ask_value("space", ctx, vec![json!(view["scan"] == true)]);
+        let scan = view["scan"] == true;
+        return Box::pin(async move { storage::read(ctx, scan).await.map(Some) });
     }
-    RESOURCES_PORT.ask_value("read", ctx, vec![])
+    Box::pin(async { ledger::session_rows().await.map(Some) })
 }
 
-pub async fn workspace_facts(
-    ctx: IpcContext,
-) -> Result<super::workspaces::Params, crate::server::Fault> {
-    let facts = RESOURCES_PORT.ask("workspaceFacts", ctx, vec![]).await?;
-    serde_json::from_value(facts).map_err(crate::server::Fault::invalid_params)
-}
-
-pub fn ipc_resources_end_process(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    let target = args.first().unwrap_or(&Value::Null);
-    let integer = |v: &Value| v.as_f64().filter(|n| n.fract() == 0.0);
-    let omp = integer(&target["ompPid"]);
-    let pid = integer(&target["pid"]);
-    if omp.is_none() || pid.is_none() || pid == omp || !target["startedMs"].is_number() {
-        return Box::pin(async { Ok(Some(Value::Bool(false))) });
-    }
-    RESOURCES_PORT.ask_value("endProcess", ctx, args)
+pub fn ipc_resources_end_process(_: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let Some(target) = args
+            .into_iter()
+            .next()
+            .and_then(|v| serde_json::from_value::<ledger::Stop>(v).ok())
+        else {
+            return Ok(Some(Value::Bool(false)));
+        };
+        Ok(Some(Value::Bool(
+            target.omp_pid != target.pid && ledger::stop(target).await,
+        )))
+    })
 }
 
 fn failed(message: &str) -> Value {
@@ -127,13 +115,8 @@ fn failed(message: &str) -> Value {
 }
 
 async fn end_confirmed(ctx: IpcContext, selected: Option<(String, bool)>) -> Result<Value, Fault> {
-    let args = selected
-        .as_ref()
-        .map(|(tag, _)| json!(tag))
-        .into_iter()
-        .collect();
-    let facts = RESOURCES_PORT.ask("endFacts", ctx.clone(), args).await?;
-    let owners = serde_json::from_value(facts).map_err(Fault::invalid_params)?;
+    let ledger = ledger::read().await?;
+    let owners = ledger.owners(selected.as_ref().map(|(tag, _)| tag.as_str()))?;
     let scope = Scope::detached();
     let kind = if selected.is_some() {
         "endSession"
@@ -149,16 +132,18 @@ async fn end_confirmed(ctx: IpcContext, selected: Option<(String, bool)>) -> Res
         scope.cancel();
         Fault::new("timeout", "Ending processes timed out")
     })??;
-    // Logging is best effort. A disconnected logger must not turn a successful action into a retry.
-    let _ = RESOURCES_PORT
-        .ask(
+    // Never retry an end on a logging failure.
+    if let Some(dir) = ctx.user_data {
+        storage::log(
+            &dir,
+            ledger.log_context,
             "ended",
-            ctx,
-            vec![json!({
+            json!({
                 "kind":kind, "ended":report.ended.len(), "left":report.left.len(),
-            })],
+            }),
         )
         .await;
+    }
     Ok(json!({"kind":"ended","ended":report.ended,"left":report.left}))
 }
 
@@ -415,9 +400,13 @@ mod tests {
         let read = tokio::spawn(ipc_resources_read(ctx(Some(1), None), vec![]));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "read");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(read.await.unwrap().unwrap(), Some(Value::Null));
+        assert_eq!(parsed["data"]["method"], "workspaceFacts");
+        apply_answer(
+            &port,
+            parsed["data"]["ask"].as_u64().unwrap(),
+            Ok(r#"{"sessions":[],"owned":[]}"#),
+        );
+        assert_eq!(read.await.unwrap().unwrap(), Some(json!([])));
 
         // A page cannot substitute the live tag list or the process to keep. An unconfirmed live
         // tag fails before any scan or signal.
@@ -430,12 +419,12 @@ mod tests {
         ));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "endFacts");
-        assert_eq!(parsed["data"]["args"]["args"], json!([tag]));
+        assert_eq!(parsed["data"]["method"], "workspaceFacts");
+        assert_eq!(parsed["data"]["args"], Value::Null);
         apply_answer(
             &port,
             parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(&json!({"live":[tag],"ompPid":456}).to_string()),
+            Ok(&json!({"sessions":[{"tag":tag,"ompPid":456}],"owned":[tag]}).to_string()),
         );
         let result = action.await.unwrap().unwrap().unwrap();
         assert_eq!(result["kind"], "failed");
@@ -447,9 +436,13 @@ mod tests {
         ));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "endProcess");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("true"));
-        assert_eq!(end.await.unwrap().unwrap(), Some(json!(true)));
+        assert_eq!(parsed["data"]["method"], "workspaceFacts");
+        apply_answer(
+            &port,
+            parsed["data"]["ask"].as_u64().unwrap(),
+            Ok(r#"{"sessions":[],"owned":[]}"#),
+        );
+        assert_eq!(end.await.unwrap().unwrap(), Some(json!(false)));
 
         RESOURCES_PORT.replace(None);
     }

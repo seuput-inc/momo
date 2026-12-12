@@ -11,7 +11,6 @@
 
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
-import type { AutoCleanupReport } from "../shared/auto-cleanup";
 import { BLOCKS_MANUAL_REMOVAL, NEEDS_FORCE_APPROVAL } from "../shared/cleanup-blocker-sets";
 import type { SpaceTarget } from "../shared/disk-care";
 import type {
@@ -23,9 +22,6 @@ import type {
 	ResourcesAction,
 	ResourcesActionResult,
 	ResourcesCleanupView,
-	ResourceUsage,
-	SpaceSnapshot,
-	SpaceState,
 } from "../shared/ipc-types";
 
 import { core } from "./core/process";
@@ -33,11 +29,11 @@ import type { RemovalRequest, RemovedWorkspace } from "./disk/care";
 import type { CleanupRunner } from "./disk/cleanup-runner";
 import { KeepWorktree } from "./disk/saved-worktrees";
 import { coreGit } from "./local/git/exec";
+import type { RuntimeLogContext } from "./runtime-log-core";
 import type { SessionFootprintsMeta } from "./session-processes";
 
 /** A whole measurement may take this long (the walk's own deadline is an hour). */
 const SCAN_TIMEOUT_MS = 60 * 60_000;
-const READ_TIMEOUT_MS = 15_000;
 
 /** The resource actions that still need this computer's live services. */
 export type LocalResourceAction = Exclude<ResourcesAction, { kind: "endSession" | "endAll" | "closePty" | "dismiss" }>;
@@ -56,6 +52,7 @@ export interface ResourceUsageDeps {
 	terminalHost?(): string;
 	controlPort?(): number | undefined;
 	userData: string;
+	logContext?: RuntimeLogContext;
 	/** omp's session folder, measured as the agents' history. */
 	ompSessions(): string;
 	/** Each live session of this computer. */
@@ -80,120 +77,40 @@ export interface ResourceUsageDeps {
 	savedDir?(): string;
 	/** The tags this app's session-processes.json wrote: End all ends no other app's. */
 	ownedTags?(): string[];
-	/** The omp this app records for a live session's tag. */
-	ompPidOf?(tag: string): number | undefined;
 	/** Sleep workspace (`SidecarPool.sleepWorkspace`). */
 	sleepWorkspace(path: string): Promise<Extract<ResourcesActionResult, { kind: "slept" }>>;
-	/** Every tag a live session holds now. */
-	liveTags(): string[];
 	log(message: string, details: Record<string, unknown>): void;
 	/** The automatic cleanup rules (`disk/cleanup-runner.ts`); absent: none on this computer. */
-	autoCleanup?: Pick<CleanupRunner, "report" | "setRules" | "setProject" | "run" | "previewSeen">;
-	/** Test seam. */
-	call?<T>(method: string, params: unknown, timeoutMs: number): Promise<T>;
+	autoCleanup?: Pick<CleanupRunner, "reportFacts" | "report" | "setRules" | "setProject" | "run" | "previewSeen">;
 }
 
 export class ResourceUsageService {
 	readonly #deps: ResourceUsageDeps;
-	#snapshot: SpaceSnapshot | null = null;
-	#snapshotRead = false;
-	#usageRead: Promise<ResourceUsage | null> | null = null;
-	#workspaceCatalog?: { at: number; targets: Promise<SpaceTarget[]> };
-	#scan: Promise<void> | null = null;
-	#error: string | undefined;
-
 	constructor(deps: ResourceUsageDeps) {
 		this.#deps = deps;
 	}
 
-	get snapshotFile(): string {
-		return join(this.#deps.userData, "disk-care", "space.json");
-	}
-
-	async #call<T>(method: string, params: unknown, timeoutMs: number): Promise<T> {
-		if (this.#deps.call) return this.#deps.call<T>(method, params, timeoutMs);
-		return (await core().call<T>(method, params, { timeoutMs })).result;
-	}
-
-	/** Memory per workspace and chat; null when the core cannot answer. */
-	workspaces(): Promise<ResourceUsage | null> {
-		this.#usageRead ??= this.#readUsage().finally(() => {
-			this.#usageRead = null;
-		});
-		return this.#usageRead;
-	}
-	async #readUsage(): Promise<ResourceUsage | null> {
-		try {
-			return await this.#call<ResourceUsage>(
-				"procs.workspaceFootprints",
-				await this.workspaceFacts(),
-				READ_TIMEOUT_MS,
-			);
-		} catch {
-			return null;
-		}
-	}
-
-	/** The host link and the core's local resource view share this catalog and live ledger. */
-	async workspaceFacts() {
-		const workspaces: Array<{ path: string; name?: string; repo?: string; repoName?: string }> = [];
-		// Worktree discovery runs git. Share it across windows and reuse it between adjacent CPU samples.
-		if (!this.#workspaceCatalog || Date.now() - this.#workspaceCatalog.at > 30_000)
-			this.#workspaceCatalog = { at: Date.now(), targets: this.#deps.spaceTargets().catch(() => []) };
-		for (const worktree of [
-			...(await this.#workspaceCatalog.targets),
-			...(this.#snapshot?.analysis.worktrees ?? []),
-		]) {
-			if (workspaces.some(w => w.path === worktree.path)) continue;
-			workspaces.push({
-				path: worktree.path,
-				...(worktree.name ? { name: worktree.name } : {}),
-				...(worktree.repo ? { repo: worktree.repo } : {}),
-				...(worktree.repoName ? { repoName: worktree.repoName } : {}),
-			});
-		}
-		for (const folder of this.#deps.projects()) {
-			if (!workspaces.some(w => w.path === folder)) workspaces.push({ path: folder });
-		}
+	/** Only synchronous registries. End process can recheck a tag without waiting on git. */
+	workspaceFacts() {
 		return {
+			profile: this.#deps.userData,
 			sessions: this.#deps.sessions(),
-			workspaces,
+			projects: this.#deps.projects(),
 			host: this.#deps.terminalHost?.(),
 			controlPort: this.#deps.controlPort?.(),
-			owned: this.#deps.ownedTags?.(),
+			owned: this.#deps.ownedTags?.() ?? [],
 			tabs: this.#deps.hostedTabs(),
 			appPid: this.#deps.appPid(),
+			logContext: this.#deps.logContext,
 		};
 	}
 
-	/** Only the host knows which sessions are live and which omp still belongs to a selected tag. */
-	endFacts(tag?: string) {
-		const live = this.#deps.liveTags();
-		return tag === undefined
-			? { live, owned: this.#deps.ownedTags?.() ?? [] }
-			: { live, ompPid: this.#deps.ompPidOf?.(tag) };
-	}
-
-	/** The kept measurement (read once from disk), and with `scan` a new one started unless one runs. */
-	async space(scan: boolean): Promise<SpaceState> {
-		if (!this.#snapshotRead) {
-			this.#snapshotRead = true;
-			this.#snapshot = await this.#call<SpaceSnapshot | null>(
-				"disk.spaceSnapshot",
-				{ snapshot: this.snapshotFile },
-				READ_TIMEOUT_MS,
-			).catch(() => null);
-		}
-		if (scan && !this.#scan) {
-			this.#error = undefined;
-			this.#scan = this.#measure().finally(() => {
-				this.#scan = null;
-			});
-		}
+	/** The worktree discovery step is shared with Disk care and the rules' removal claims. */
+	async targets() {
 		return {
-			snapshot: this.#snapshot,
-			scanning: this.#scan !== null,
-			...(this.#error ? { error: this.#error } : {}),
+			worktrees: await this.#deps.spaceTargets(),
+			history: { ompSessions: this.#deps.ompSessions() },
+			logContext: this.#deps.logContext,
 		};
 	}
 
@@ -212,32 +129,19 @@ export class ResourceUsageService {
 
 	/** The cleanup scan of `targets` with this computer's facts and the window's. */
 	async #scanCleanup(targets: SpaceTarget[], view: ResourcesCleanupView): Promise<CleanupScan> {
-		const facts = await this.#deps.cleanupFacts();
-		const worktrees = targets.map(target => ({
-			path: target.path,
-			...(target.repo ? { repo: target.repo } : {}),
-			...(target.repoName ? { repoName: target.repoName } : {}),
-			...(target.branch ? { branch: target.branch } : {}),
-			main: target.main,
-		}));
 		const context = {
-			...facts,
-			terminalsKnown: true,
+			...(await this.cleanupContext()),
 			visible: view.visible ?? [],
 			dirtyEditors: view.dirtyEditors ?? [],
-			dismissed: await this.#dismissed(),
 			keepIgnored: view.keepIgnored !== false,
 		};
-		const params = { worktrees, context };
-		return this.#deps.call
-			? this.#deps.call<CleanupScan>("disk.cleanupScan", params, SCAN_TIMEOUT_MS)
-			: coreGit<CleanupScan>("disk.cleanupScan", params, 1, SCAN_TIMEOUT_MS);
+		const params = { worktrees: targets, context };
+		return coreGit<CleanupScan>("disk.cleanupScan", params, 1, SCAN_TIMEOUT_MS);
 	}
 
-	/** Automatic cleanup's rules and runs; null when this computer has none or the core cannot answer. */
-	async autoCleanup(): Promise<AutoCleanupReport | null> {
+	async cleanupRuntime() {
 		try {
-			return (await this.#deps.autoCleanup?.report()) ?? null;
+			return (await this.#deps.autoCleanup?.reportFacts()) ?? null;
 		} catch (error) {
 			this.#deps.log("auto-cleanup report failed", {
 				error: error instanceof Error ? error.message : String(error),
@@ -258,19 +162,12 @@ export class ResourceUsageService {
 		};
 	}
 
-	/** The last measured size of each workspace folder. */
-	measuredSizes(): Map<string, number> {
-		return new Map((this.#snapshot?.analysis.worktrees ?? []).map(row => [row.path, row.sizeBytes]));
-	}
-
-	/** Which workspaces could go and what keeps each (reads only); null when the scan failed. */
-	async cleanup(view: ResourcesCleanupView): Promise<CleanupScan | null> {
-		try {
-			return await this.#scanCleanup(await this.#deps.spaceTargets(), view);
-		} catch (error) {
-			this.#deps.log("cleanup scan failed", { error: error instanceof Error ? error.message : String(error) });
-			return null;
-		}
+	/** A missing measurement must not stop the rules from checking the workspace. */
+	async measuredSizes(): Promise<Map<string, number>> {
+		const sizes = await core()
+			.call<[string, number][]>("procs.measuredSizes", { profile: this.#deps.userData })
+			.catch(() => null);
+		return new Map(sizes?.result);
 	}
 
 	/** One workspace read fresh; null when it is not one this computer knows. */
@@ -396,35 +293,6 @@ export class ResourceUsageService {
 				return { kind: "kept", path: action.path, blockers: now, reason: error.message };
 			}
 			throw error;
-		}
-	}
-
-	/** Resolves once a measurement started by `space(true)` ended (tests). */
-	async settled(): Promise<void> {
-		await this.#scan;
-	}
-
-	async #measure(): Promise<void> {
-		const started = performance.now();
-		try {
-			const worktrees = await this.#deps.spaceTargets();
-			const snapshot = await this.#call<SpaceSnapshot>(
-				"disk.spaceScan",
-				{ worktrees, snapshot: this.snapshotFile, history: { ompSessions: this.#deps.ompSessions() } },
-				SCAN_TIMEOUT_MS,
-			);
-			this.#snapshot = snapshot;
-			this.#deps.log("space", {
-				ms: Math.round(performance.now() - started),
-				scanMs: snapshot.analysis.ms,
-				historyMs: snapshot.history?.ms ?? 0,
-				worktrees: snapshot.analysis.worktreeCount,
-				unavailable: snapshot.analysis.unavailableWorktreeCount,
-				bytes: snapshot.analysis.totalBytes,
-			});
-		} catch (error) {
-			this.#error = error instanceof Error ? error.message : String(error);
-			this.#deps.log("space failed", { error: this.#error });
 		}
 	}
 }

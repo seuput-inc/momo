@@ -2,12 +2,11 @@
  * What the core's memory upkeep and care ask of main (`native/momo/crates/services/src/upkeep/asks.rs`): the event
  * `upkeep.ask` `{service, ask, kind, params}` is answered with the request `upkeep.answer`, and the event `upkeep.log`
  * `{service, message, details}` is one runtime-log line. A client names its service (`serviceName()`) in every request
- * and lists, in the request's `asks`, the kinds it answers; production answers none but, when omp is asked for, `omp`.
+ * and lists, in the request's `asks`, the kinds it answers; scheduled work only asks for the launch-scoped repair claim.
  */
 import { journalFacts, promptFacts } from "../../../resources/gui-bridge/stock-helper/memory";
 import { core } from "../core/process";
 import type { CreditSpendRun } from "../omp-launch";
-import { systemOmp } from "../omp-runtime";
 import { stockHelperHost } from "../stock-helper";
 import { AiMemoryClient } from "./client";
 import type { DistillMessage, ModelResult, OmpLaunch } from "./distill-model";
@@ -65,16 +64,8 @@ export function onLog(service: string, log: (message: string, details: RuntimeLo
 	});
 }
 
-/** How omp starts for the core's model calls: the user's omp and the environment it runs with. Throws omp's own
- * words when none can run. */
-export async function ompLaunch(): Promise<OmpLaunch> {
-	const omp = await systemOmp();
-	if (!omp.ok) throw new Error(omp.error);
-	return ompLaunchOf(omp.runtime.bin);
-}
-
 /**
- * What every omp the core starts for a model carries: the Credit use switch (omp-launch.ts `creditSpendRun`). Those
+ * Stand-alone judge requests carry: the Credit use switch (omp-launch.ts `creditSpendRun`). Those
  * omps (the upkeep's and the curation's `omp -p`, the memory judge's host) have no bridge to apply it, so stock alone
  * served a spent plan from credits. Main names it once at startup; with none named (a test) omp starts as it did.
  */

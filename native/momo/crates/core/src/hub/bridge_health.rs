@@ -1,7 +1,7 @@
 //! The gui-bridge compatibility check's state for one app launch. Main supplies live probe replies and process
 //! liveness. It keeps the last acknowledged checkpoint so a core restart cannot repeat a repair, log or toast.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
@@ -16,10 +16,16 @@ pub(super) const KIND: Kind = Kind {
     name: "bridgeHealth",
     open,
     call,
-    close: |id| STATES.with_borrow_mut(|states| drop(states.remove(&id))),
+    close: |id| {
+        STATES.with_borrow_mut(|states| drop(states.remove(&id)));
+        if DESKTOP.get().is_some_and(|out| out.id() == id) {
+            DESKTOP.set(None);
+        }
+    },
 };
 
 thread_local! {
+    static DESKTOP: Cell<Option<super::Out>> = const { Cell::new(None) };
     static STATES: RefCell<HashMap<u64, State>> = RefCell::default();
 }
 
@@ -34,6 +40,9 @@ struct State {
     /// Preserve first-recorded order when the clock gives two versions the same timestamp.
     results: Vec<CheckResult>,
     pending: Vec<Value>,
+    // Live local processes end with this core. Never include them in the launch checkpoint.
+    #[serde(skip)]
+    lanes: HashMap<String, (u32, String)>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -70,6 +79,8 @@ enum Step {
         omp_version: String,
         connected: bool,
         local: bool,
+        lane: Option<String>,
+        pid: Option<u32>,
     },
     Finish {
         claim: Claim,
@@ -94,15 +105,89 @@ enum ProbeResult {
     Failed,
 }
 
-fn open(id: u64, opts: &RawValue, _: super::Out) -> Result<(), Fault> {
+fn open(id: u64, opts: &RawValue, out: super::Out) -> Result<(), Fault> {
     #[derive(Deserialize)]
     struct Open {
         checkpoint: Option<State>,
+        #[serde(default)]
+        desktop: bool,
     }
 
     let opts: Open = params(opts)?;
+    if opts.desktop {
+        DESKTOP.set(Some(out));
+    }
     STATES.with_borrow_mut(|states| states.insert(id, opts.checkpoint.unwrap_or_default()));
     Ok(())
+}
+
+/// Read or atomically drain the same instance that claims probes. The hub is the only
+/// writer. A page that mounts before the first probe sees an empty report.
+pub(crate) async fn desktop(step: DesktopStep) -> Result<Value, Fault> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    super::post(move || {
+        let result = STATES.with_borrow_mut(|states| {
+            let out = DESKTOP.get();
+            let state = out.and_then(|out| states.get_mut(&out.id()));
+            match step {
+                DesktopStep::Report => {
+                    let mut report = state.map_or_else(
+                        || json!({"results":[]}),
+                        |s| {
+                            s.lanes.retain(|lane, (pid, _)| {
+                                crate::sidecar::has_live_lane(lane) && running(*pid)
+                            });
+                            s.report(&s.lanes.values().map(|(_, v)| v.clone()).collect::<Vec<_>>())
+                        },
+                    );
+                    if let Some(tools) = crate::tools::active_instance() {
+                        let update = crate::tools::omp::state(&tools);
+                        if update["held"].is_object() {
+                            report["held"] = update["held"].clone();
+                            report["held"]["installed"] = update["installed"].clone();
+                        }
+                    }
+                    report
+                }
+                DesktopStep::Supports(omp_version, feature) => state.map_or(Value::Null, |s| {
+                    s.step(Step::Supports {
+                        omp_version,
+                        feature: feature.into(),
+                    })
+                }),
+                DesktopStep::Take => {
+                    let (Some(s), Some(out)) = (state, out) else {
+                        return json!([]);
+                    };
+                    let reply = s.step(Step::Take);
+                    if let Some(checkpoint) = reply.get("checkpoint") {
+                        out.push(&json!({"k":"checkpoint","checkpoint":checkpoint}));
+                    }
+                    reply["warnings"].clone()
+                }
+            }
+        });
+        let _ = tx.send(result);
+    });
+    rx.await
+        .map_err(|_| Fault::new("bridge_health_unavailable", "The bridge health hub closed"))
+}
+
+pub(crate) enum DesktopStep {
+    Report,
+    Take,
+    Supports(String, &'static str),
+}
+
+// A failed bridge can leave the process alive even when its lane is not ready.
+#[cfg(unix)]
+fn running(pid: u32) -> bool {
+    crate::sys::alive(pid)
+}
+
+#[cfg(windows)]
+fn running(pid: u32) -> bool {
+    !matches!(crate::sys::process_started_ms(pid), Ok(None))
 }
 
 fn call(id: u64, method: &str, args: &RawValue) -> Outcome {
@@ -126,7 +211,12 @@ impl State {
                 omp_version,
                 connected,
                 local,
+                lane,
+                pid,
             } => {
+                if local && let (Some(lane), Some(pid)) = (lane, pid) {
+                    self.lanes.insert(lane, (pid, omp_version.clone()));
+                }
                 let key = (connected, omp_version.clone());
                 let warn = self.seen.insert(key.clone());
                 let record = local && self.recorded.insert(key);

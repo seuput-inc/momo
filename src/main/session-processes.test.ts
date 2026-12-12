@@ -5,6 +5,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { restartFollowUp } from "../../resources/gui-bridge/restart-core";
+import type { SessionUse } from "../shared/ipc-types";
+import { CorePort } from "./core/ports";
+import { core } from "./core/process";
 import { SESSION_TAG_ENV } from "./omp-launch";
 import {
 	type EndResult,
@@ -17,6 +20,7 @@ import {
 	STOCK_WORKER_ARG,
 	type TaggedProcess,
 } from "./session-processes";
+import { IPC_POLICY } from "./web/ipc-policy";
 
 // Real processes through the real core (native/momo/crates/agent/src/procs): what a session's omp started is found by
 // the tag in its environment, also once its parent is gone, and ended when its tab closes or did not come back.
@@ -610,118 +614,60 @@ describe("which tags end, and when", () => {
 });
 
 describe("what each live session holds (All sessions › Resources)", () => {
-	it("groups the listing by session, its omp first, and stops only another process of a live session", async () => {
-		const endOnly = vi.fn(async (_tags: readonly string[], only: ReadonlyArray<{ pid: number }>) => ({
-			ended: only.map(({ pid }) => ({ pid, name: "next-server", bytes: 0, forced: false })),
-			left: [],
-			kept: [],
-			own: [],
-		}));
-		const sessions = registry(false, { endOnly });
-		const big = sessions.open({ cwd: "/work/big", sessionPath: "/s/big.jsonl" });
-		big.setPid(100);
-		const small = sessions.open({ cwd: "/work/small" });
-		small.setPid(200);
-		const use = await sessions.use(async () => [
-			{ pid: 100, ppid: 1, bytes: 300, name: "bun", tag: big.tag },
-			{ pid: 101, ppid: 100, bytes: 900, name: "next-server", tag: big.tag, startedMs: 5 },
-			{ pid: 200, ppid: 1, bytes: 250, name: "bun", tag: small.tag },
-			{ pid: 300, ppid: 1, bytes: 9_000, name: "elsewhere" },
-		]);
-		expect(use?.map(session => [session.sessionPath, session.ompPid, session.bytes])).toEqual([
-			["/s/big.jsonl", 100, 1_200],
-			[undefined, 200, 250],
-		]);
-		expect(use?.[0]?.processes.map(process => [process.pid, process.omp])).toEqual([
-			[100, true],
-			[101, false],
-		]);
-		expect(await sessions.endProcess(100, 100, 1)).toBe(false);
-		expect(await sessions.endProcess(999, 101, 5)).toBe(false);
-		expect(endOnly).not.toHaveBeenCalled();
-		expect(await sessions.endProcess(100, 101, 5)).toBe(true);
-		expect(endOnly).toHaveBeenCalledWith([big.tag], [{ pid: 101, startedMs: 5 }]);
+	it("stops only a pinned child in the named live session through the core", { timeout: SLOW }, async () => {
+		const sessions = registry();
+		const live = sessions.open({ cwd: dir, sessionPath: path.join(dir, "host.jsonl"), device: "peer" });
+		const leader = await running(live.tag);
+		const child = await running(live.tag);
+		live.setPid(leader.pid);
+		const port = new CorePort({
+			workspaceFacts: () => ({ sessions: sessions.liveMeta(), owned: [live.tag] }),
+		});
+		const invoke = async <T>(channel: string, ...args: unknown[]) =>
+			(
+				await core().call<{ value: T }>("ipc.call", {
+					caller: { key: "w1", window: 1 },
+					dir: "invoke",
+					channel,
+					args,
+				})
+			).result.value;
+		try {
+			await core().call("ipc.start", { policy: IPC_POLICY, userData: dir });
+			await core().call("procs.resourcesIpcPort", { port: port.id });
+			const rows = await invoke<SessionUse[]>("resources:read");
+			expect(rows).toHaveLength(1);
+			const row = rows[0];
+			expect(row).toMatchObject({ ompPid: leader.pid, cwd: dir, device: "peer" });
+			expect(row).not.toHaveProperty("tag");
+			expect(row.processes[0]).toMatchObject({ pid: leader.pid, omp: true });
+			const startedMs = row.processes.find(p => p.pid === child.pid)?.startedMs;
+			if (!startedMs) throw new Error("The child is missing its process identity");
+			const target = { ompPid: leader.pid, pid: child.pid, startedMs };
+			const stop = (params: typeof target) => invoke<boolean>("resources:end-process", params);
+			expect(await stop({ ...target, pid: leader.pid })).toBe(false);
+			expect(await stop({ ...target, startedMs: startedMs + 1 })).toBe(false);
+			expect(ended(child)).toBe(false);
+			expect(await stop(target)).toBe(true);
+			await vi.waitFor(() => expect(ended(child)).toBe(true));
+			expect(ended(leader)).toBe(false);
+		} finally {
+			port.close();
+		}
 	});
 
-	it("maps native Rust procs.sessionFootprints reports directly without full-OS process transfer", async () => {
+	it("publishes the live owners, including the hosted device, until a close starts", async () => {
 		const sessions = registry(false);
 		const big = sessions.open({ cwd: "/work/big", sessionPath: "/s/big.jsonl", device: "mac-mini" });
 		big.setPid(100);
 		const small = sessions.open({ cwd: "/work/small" });
 		small.setPid(200);
-		const footprints = vi.fn(async () => ({
-			sampledAtMs: 1_000,
-			totalSessionBytes: 1_450,
-			totalOrphanBytes: 0,
-			sessionCount: 2,
-			orphanProcessCount: 0,
-			sessions: [
-				{
-					tag: big.tag,
-					cwd: "/work/big",
-					sessionPath: "/s/big.jsonl",
-					ompPid: 100,
-					totalBytes: 1_200,
-					ompBytes: 300,
-					childrenBytes: 900,
-					stockWorkerBytes: 0,
-					totalCpuMs: 42,
-					processCount: 2,
-					childCount: 1,
-					stockWorkerCount: 0,
-					hasBlockingChildren: true,
-					overBudget: false,
-					topProcesses: [
-						{ pid: 100, ppid: 1, name: "bun", bytes: 300, omp: true },
-						{ pid: 101, ppid: 100, name: "next-server", bytes: 900, startedMs: 5, omp: false },
-					],
-				},
-				{
-					tag: small.tag,
-					cwd: "/work/small",
-					ompPid: 200,
-					totalBytes: 250,
-					ompBytes: 250,
-					childrenBytes: 0,
-					stockWorkerBytes: 0,
-					totalCpuMs: 10,
-					processCount: 1,
-					childCount: 0,
-					stockWorkerCount: 0,
-					hasBlockingChildren: false,
-					overBudget: false,
-					topProcesses: [{ pid: 200, ppid: 1, name: "bun", bytes: 250, omp: true }],
-				},
-			],
-			orphans: [],
-		}));
-
-		const use = await sessions.use(undefined, footprints);
-		expect(footprints).toHaveBeenCalledWith(
-			[
-				{ tag: big.tag, cwd: "/work/big", sessionPath: "/s/big.jsonl", ompPid: 100 },
-				{ tag: small.tag, cwd: "/work/small", ompPid: 200 },
-			],
-			{ includeOrphans: false, topPerSession: 32 },
-		);
-		expect(use).toEqual([
-			{
-				ompPid: 100,
-				cwd: "/work/big",
-				sessionPath: "/s/big.jsonl",
-				device: "mac-mini",
-				bytes: 1_200,
-				processes: [
-					{ pid: 100, name: "bun", bytes: 300, omp: true },
-					{ pid: 101, name: "next-server", bytes: 900, startedMs: 5, omp: false },
-				],
-			},
-			{
-				ompPid: 200,
-				cwd: "/work/small",
-				bytes: 250,
-				processes: [{ pid: 200, name: "bun", bytes: 250, omp: true }],
-			},
+		expect(sessions.liveMeta()).toEqual([
+			{ tag: big.tag, cwd: "/work/big", sessionPath: "/s/big.jsonl", device: "mac-mini", ompPid: 100 },
+			{ tag: small.tag, cwd: "/work/small", ompPid: 200 },
 		]);
+		const closing = small.close();
+		expect(sessions.liveMeta().map(owner => owner.tag)).toEqual([big.tag]);
+		await closing;
 	});
 });

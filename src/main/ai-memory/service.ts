@@ -9,10 +9,8 @@
  * only main has:
  * - a copy of the state, written from the core's `aimemory.service.state` events alone, for the readers that cannot
  *   wait (`state()`);
- * - what the core asks for (`aimemory.service.ask`): every `ai-memory` command, started under the setup
- *   supervisor with its pipes read here and how it ended told back (the core decides what that means) (`setup --yes` isolated: the service host outlives Momo and must hold no handle of it), the prefs,
- *   omp's agent dir, Bun, the first tab, the environment, the configs' `disabledExtensions` (main's YAML reader), and
- *   the test seams for the OS service and the macOS signature;
+ * - the first tab and the YAML reader for disabledExtensions. Tests also stand in for the supervisor,
+ *   prefs, environment, OS service and the macOS signature;
  * - the runtime log (`gui-runtime.jsonl` has one writer) and the reads Settings makes through `AiMemoryClient`.
  *
  * Steps the core queues (a retry, a purge, a terminal change) are sent one after the other, so they queue in the order
@@ -31,7 +29,7 @@ import {
 import type { SetupPlatform } from "../../shared/setup";
 import { CoreError, core } from "../core/process";
 import { StepStalledError, writeStall } from "../serial-chain";
-import { type SpawnSpec, spawnSupervised } from "../setup/supervisor";
+import { ISOLATED_LAUNCHER, type SpawnSpec, spawnSupervised } from "../setup/supervisor";
 import { launchSpec } from "../spawn";
 import { AiMemoryClient, DEFAULT_SERVER_URL } from "./client";
 import { AI_MEMORY_REQUIREMENT, MAC_STAGE_KEY } from "./staging";
@@ -99,7 +97,9 @@ export interface AiMemoryServiceDeps {
 	noService?: boolean;
 	home: string;
 	/** omp's own agent dir: where the terminal omp's wiring would be (never written unless the user asks). */
-	agentDir: () => string;
+	agentDir: (() => string) | string;
+	/** With a fixed agent directory the core owns prefs and runs the supervised commands itself. */
+	prefsFile?: string;
 	/** Momo's own extension root (`<userData>/ai-memory/omp-ext`), loaded with `-e` into the sessions it spawns. */
 	rootDir: string;
 	/**
@@ -108,14 +108,20 @@ export interface AiMemoryServiceDeps {
 	 */
 	recallFile?: string;
 	/** `AI_MEMORY_TERMINAL_PREF`: undefined until the user (or the one-time migration) decided. */
-	terminalPref: () => boolean | undefined;
-	persistTerminal: (enabled: boolean) => void;
+	terminalPref?: () => boolean | undefined;
+	persistTerminal?: (enabled: boolean) => void;
 	/** The OS service ai-memory's `setup` installs; absent: launchd on macOS, the logon entry on Windows (the core's). */
 	unit?: ServiceControl;
-	spawnEnv: () => Promise<NodeJS.ProcessEnv>;
+	spawnEnv?: () => Promise<NodeJS.ProcessEnv>;
 	onState: (state: AiMemoryState) => void;
 	/** The clients that supply the native care and upkeep engines' current settings. */
-	quality?: () => { care: string; upkeep: string; recallTermsFile?: string };
+	quality?: () => {
+		care: string;
+		upkeep: string;
+		recallTermsFile?: string;
+		careSettings?: Record<string, unknown>;
+		upkeepSettings?: Record<string, unknown>;
+	};
 	/** Wait for something before the first wiring (the first tab boots before ai-memory competes with it). */
 	beforeStart?: () => Promise<void>;
 	/**
@@ -401,6 +407,15 @@ export class AiMemoryService {
 		await this.#call("aimemory.service.open", {
 			quality: deps.quality?.(),
 			deps: {
+				...(typeof deps.agentDir === "string"
+					? {
+							desktop: {
+								prefsFile: deps.prefsFile,
+								agentDir: deps.agentDir,
+								isolatedLauncher: deps.platform === "win32" ? ISOLATED_LAUNCHER : undefined,
+							},
+						}
+					: {}),
 				platform: deps.platform,
 				arch: deps.arch,
 				automatic: deps.automatic,
@@ -519,17 +534,17 @@ export class AiMemoryService {
 		const deps = this.#deps;
 		switch (ask.what) {
 			case "agentDir":
-				return deps.agentDir();
+				return typeof deps.agentDir === "string" ? deps.agentDir : deps.agentDir();
 			case "terminalPref":
-				return deps.terminalPref();
+				return deps.terminalPref?.();
 			case "persistTerminal":
-				return deps.persistTerminal(ask.enabled);
+				return deps.persistTerminal?.(ask.enabled);
 			case "bunPresent":
 				return (await deps.bunPresent?.()) ?? true;
 			case "beforeStart":
 				return deps.beforeStart?.();
 			case "spawnEnv":
-				return deps.spawnEnv();
+				return deps.spawnEnv?.();
 			case "codeRequirement":
 				return deps.codeRequirement?.(ask.file);
 			case "unit":
@@ -556,6 +571,7 @@ export class AiMemoryService {
 	 * `ran_of` (`aimemory/service/pass.rs`) decides what that came to.
 	 */
 	async #run(ask: Extract<Ask, { what: "run" }>): Promise<unknown> {
+		if (!this.#deps.spawnEnv) throw new Error("No test supervisor here");
 		const spawnEnv = await this.#deps.spawnEnv();
 		if (this.#cancelled.delete(ask.ask)) return { cancelled: true, output: "" };
 		const running: Running = { ask: ask.ask, child: null, cancelled: false };

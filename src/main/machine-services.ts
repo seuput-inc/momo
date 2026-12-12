@@ -8,14 +8,7 @@ import { MODEL_SETUP_TIMEOUT_MS, type ModelSetupRequest, type ModelSetupStatus }
 import type { ScheduleCreated, ScheduleDraft, SchedulesRequest, SchedulesState } from "../shared/schedules";
 import type { SidebarProjectsRequest, SidebarProjectsState } from "../shared/sidebar-projects";
 import { abortBenchmark, BENCHMARK_TIMEOUT_MS, runBenchmark } from "./benchmark-runner";
-import {
-	abortModelSetup,
-	finishModelSetup,
-	modelSetupStatus,
-	prepareModelSetup,
-	runModelSetup,
-} from "./model-setup-runner";
-import type { OmpResolution } from "./omp-runtime";
+import { abortModelSetup, modelSetupStatus, runModelSetup } from "./model-setup-runner";
 import { LINK_SLACK_MS, ModelSetupStatusSchema, SidebarProjectsStateSchema } from "./remote/app-protocol";
 import type { ScheduleService } from "./schedules";
 import type { SidebarProjects } from "./sidebar-projects";
@@ -54,17 +47,8 @@ export interface MachineServices {
 }
 
 export interface LocalMachineDeps {
-	/** The system omp `omp bench` and the model setup research run. */
-	benchmarkOmp: () => Promise<OmpResolution>;
-	/** The whole environment of `omp bench` (the core's `tools.ompRunEnv` over main's own variables and the proxy's). */
-	benchmarkEnv: (bin: string) => Promise<Record<string, string>>;
-	/** The model setup research run's own variables (main's since the core started, the proxy's): the core lays the
-	 * whole environment out (`models.setupRun`). */
-	modelSetupEnv: () => Promise<Record<string, string>>;
 	accountRotation: AccountRotationDeps;
 	creditSpend: { applied(enabled: boolean): void };
-	/** Main's quit guard covers turns during pool or peer recovery. */
-	desktopBusy(): boolean;
 	/** This computer's ScheduleService; it exists once startup has built it. */
 	schedules: () => Pick<ScheduleService, "command" | "create" | "readLog"> | null;
 	/** This computer's sidebar project list; it exists once startup has built it. */
@@ -72,14 +56,8 @@ export interface LocalMachineDeps {
 }
 
 export interface AccountRotationDeps {
-	/** The stored prefs `accountRotation`, unparsed. */
-	read(): unknown;
-	/** Store the pref and push it to every live omp this machine runs (its own tabs and the ones it hosts). */
-	write(mode: AccountRotationMode): void;
 	/** The core stored this setting and reached these lanes itself. */
 	applied(mode: AccountRotationMode, lanes: string[]): void;
-	/** The gui-bridge `accountRotation` probe for this machine's omp; null before one has answered. */
-	evenSupported(): Promise<boolean | null>;
 }
 
 export class LocalMachine implements MachineServices {
@@ -95,36 +73,12 @@ export class LocalMachine implements MachineServices {
 	readonly modelSetupStatus = modelSetupStatus;
 	readonly abortModelSetup = abortModelSetup;
 
-	/** Profile-specific launch facts and the request/reply contract shared with the page. */
-	runnerFacts() {
-		return {
-			launch: async ({ args }: { args: ["benchmark" | "modelSetup"] }) => {
-				const resolution = await this.#deps.benchmarkOmp();
-				if (!resolution.ok) return { error: resolution.error };
-				const bin = resolution.runtime.bin;
-				const env = args[0] === "benchmark" ? await this.#deps.benchmarkEnv(bin) : await this.#deps.modelSetupEnv();
-				return { bin, env };
-			},
-			modelPrepare: ({ args }: { args: [unknown] }) => prepareModelSetup(args[0]),
-			modelFinish: ({ args }: { args: [ModelSetupRequest, string] }) => finishModelSetup(...args),
-		};
-	}
-
-	rotationSupport(): Promise<boolean | null> {
-		return this.#deps.accountRotation.evenSupported();
-	}
-
 	rotationApplied(mode: AccountRotationMode, lanes: string[]): void {
 		this.#deps.accountRotation.applied(mode, lanes);
 	}
 
 	creditSpendApplied(enabled: boolean): void {
 		this.#deps.creditSpend.applied(enabled);
-	}
-
-	/** Work runs here (the core's `host-desktop:update` asks before a device's install restarts this computer). */
-	desktopBusy(): boolean {
-		return this.#deps.desktopBusy();
 	}
 
 	async schedules(

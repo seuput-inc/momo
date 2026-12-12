@@ -151,7 +151,7 @@ impl Rules {
         }
     }
 
-    fn any_on(&self) -> bool {
+    pub fn any_on(&self) -> bool {
         self.merged.enabled
             || self.unchanged.enabled
             || self.inactive.enabled

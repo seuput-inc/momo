@@ -239,18 +239,16 @@ describe("paired machine requests served on the core's host link", () => {
 		const creditSpendApplied = vi.fn();
 		const rotationApplied = vi.fn(() => true);
 		const changed = vi.fn();
-		const models = new CorePort({ rotationSupport: () => true, rotationApplied, creditSpendApplied });
-		const prefs = new CorePort({ changed });
-		const bridge = new CorePort({ getBridgeHealth: () => ({ results: [] }) });
+		const offRotation = core().on("models.rotationChanged", rotationApplied);
+		const offCredit = core().on("models.creditSpendChanged", creditSpendApplied);
+		const offPrefs = core().on("prefs.changed", changed);
 		try {
-			await core().call("models.ipcPort", { port: models.id });
-			await core().call("prefs.ipcPort", { port: prefs.id, prefsFile: b.prefs.path, locale: "en" });
-			await core().call("omp.bridgeHealthPort", { port: bridge.id });
+			await core().call("prefs.bind", { prefsFile: b.prefs.path, locale: "en" });
 			expect(await invoke("credit-spend:set", true, hostId)).toEqual({ enabled: true });
 			expect(await invoke("credit-spend:get", hostId)).toEqual({ enabled: true });
 			expect(await invoke("credit-spend:get")).toEqual({ enabled: false });
 			expect(creditSpendApplied).toHaveBeenCalledOnce();
-			expect(await invoke("account-rotation:set", "drain", hostId)).toEqual({ mode: "drain", evenSupported: true });
+			expect(await invoke("account-rotation:set", "drain", hostId)).toEqual({ mode: "drain", evenSupported: null });
 			expect(await invoke("account-rotation:get", hostId)).toMatchObject({ mode: "drain" });
 			expect(rotationApplied).toHaveBeenCalledOnce();
 			expect(await invoke("local-engines:set", false, hostId)).toEqual({ enabled: false });
@@ -272,9 +270,9 @@ describe("paired machine requests served on the core's host link", () => {
 				stopped: false,
 			});
 		} finally {
-			bridge.close();
-			prefs.close();
-			models.close();
+			offPrefs();
+			offCredit();
+			offRotation();
 		}
 	});
 

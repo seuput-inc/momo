@@ -49,7 +49,6 @@ function service(
 		archiveHookRefusal: async () => hook,
 		savedDir: () => w.saved.dir,
 		sleepWorkspace: async () => ({ kind: "slept", slept: [], kept: [] }),
-		liveTags: () => [],
 	});
 }
 

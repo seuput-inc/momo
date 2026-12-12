@@ -875,10 +875,29 @@ struct SnapshotParams {
 /// `disk.spaceScan`: measures the worktrees (and, when asked, the agents' history) and keeps the answer.
 pub(super) async fn scan(call: Call) -> Result<Reply, Fault> {
     let params: ScanParams = call.params()?;
-    let limits = params.limits.resolve();
-    let analysis = analyze(params.worktrees, limits, &call.scope).await?;
-    let history = match params.history {
-        Some(history) => Some(super::history_usage::measure(history, &call.scope).await?),
+    let file = params.snapshot.filter(|file| !file.is_empty());
+    Reply::json(
+        &measure_and_keep(
+            params.worktrees,
+            params.limits.resolve(),
+            params.history,
+            file.map(PathBuf::from),
+            &call.scope,
+        )
+        .await?,
+    )
+}
+
+pub async fn measure_and_keep(
+    worktrees: Vec<Target>,
+    limits: Limits,
+    history: Option<super::history_usage::Params>,
+    file: Option<PathBuf>,
+    scope: &Scope,
+) -> Result<Snapshot, Fault> {
+    let analysis = analyze(worktrees, limits, scope).await?;
+    let history = match history {
+        Some(history) => Some(super::history_usage::measure(history, scope).await?),
         None => None,
     };
     let snapshot = Snapshot {
@@ -886,25 +905,28 @@ pub(super) async fn scan(call: Call) -> Result<Reply, Fault> {
         analysis,
         history,
     };
-    if let Some(file) = params.snapshot.filter(|file| !file.is_empty()) {
+    if let Some(file) = file {
         let bytes = serde_json::to_vec(&snapshot).map_err(Fault::internal)?;
-        let scope = call.scope.clone();
-        blocking(move || write_atomic(Path::new(&file), &bytes, 0o600, 0o700, &scope)).await??;
+        let scope = scope.clone();
+        blocking(move || write_atomic(&file, &bytes, 0o600, 0o700, &scope)).await??;
     }
-    Reply::json(&snapshot)
+    Ok(snapshot)
 }
 
 /// `disk.spaceSnapshot`: the kept answer, or null when there is none or it is of another version.
 pub(super) async fn read_snapshot(call: Call) -> Result<Reply, Fault> {
     let SnapshotParams { snapshot } = call.params()?;
-    let kept = blocking(move || {
+    Reply::json(&kept_snapshot(PathBuf::from(snapshot)).await?)
+}
+
+pub async fn kept_snapshot(snapshot: PathBuf) -> Result<Option<Snapshot>, Fault> {
+    blocking(move || {
         std::fs::read(&snapshot)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Snapshot>(&bytes).ok())
             .filter(|kept| kept.version == SNAPSHOT_VERSION)
     })
-    .await?;
-    Reply::json(&kept)
+    .await
 }
 
 #[cfg(test)]
