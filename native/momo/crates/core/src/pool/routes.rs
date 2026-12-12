@@ -121,6 +121,11 @@ impl Ctx {
             }
             let entry = pool.by_seq_mut(seq)?;
             if changed {
+                if let Some((path, _)) = &mut entry.former
+                    && pending.as_deref() == Some(path.as_str())
+                {
+                    file.clone_into(path);
+                }
                 entry.provisional_file = pending;
             }
             entry.session_file = Some(file.to_owned());

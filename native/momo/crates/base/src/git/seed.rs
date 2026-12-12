@@ -720,7 +720,7 @@ pub fn content_sha(bytes: &[u8]) -> String {
     crate::sha256_hex(bytes)
 }
 
-pub(super) fn find_hook(primary: &str, worktree: &str, script: &str) -> Option<PathBuf> {
+pub fn find_hook(primary: &str, worktree: &str, script: &str) -> Option<PathBuf> {
     [worktree, primary]
         .into_iter()
         .map(|dir| tree::under(&read::native(dir), script))

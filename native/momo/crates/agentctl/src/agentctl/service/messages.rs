@@ -162,12 +162,20 @@ impl OwedDeps for Owed<'_> {
             self.ctl.host.start(&owner.tab_id);
         }
         // A working receiver takes it too: a steer goes in as an aside, read at its next step (`hand_over`).
-        owner.status.is_up().then(|| owner.tab_id.clone())
+        (owner.status.is_up() && !owner.setup_pending).then(|| owner.tab_id.clone())
     }
 
     async fn sent(&self, tab_id: &str, marks: &[String]) -> Option<SentAnswer> {
         let answer = self.ctl.host.sent_marks(tab_id, marks).await.ok()??;
         sent_answer(&answer)
+    }
+
+    fn dispatch(&self, tab_id: &str, number: u64, received: bool) {
+        if received {
+            self.ctl.mailbox.seed(tab_id, number);
+        } else {
+            self.ctl.mailbox.issue(tab_id, number);
+        }
     }
 
     async fn prompt(&self, tab_id: &str, entry: &OutboxSend) -> HandOver {
@@ -274,7 +282,8 @@ impl OwedDeps for Owed<'_> {
         let Some(data) = response.data else {
             return false;
         };
-        data.get("isStreaming") == Some(&Value::Bool(false))
+        data.get("agentMessagesPending") != Some(&Value::Bool(true))
+            && data.get("isStreaming") == Some(&Value::Bool(false))
             && data.get("queuedMessageCount").and_then(Value::as_f64) == Some(0.0)
     }
 }
@@ -485,7 +494,7 @@ impl AgentControl {
         // computer's slow start (18 Nov 2026: the hub's send to a starting session on the Mac mini never returned, its
         // person's own messages waited behind that call and they stopped the turn three times). Past the bound the
         // message is kept in the outbox, and the sweep hands it over once the target is up.
-        let up = self.started_soon(found, &caller.tab_id).await?;
+        let up = !found.setup_pending && self.started_soon(found, &caller.tab_id).await?;
         // The tab as it is now, never the row it was named by: one woken from asleep has its omp's title, folder, turn
         // and asks only now, and the receipt and the delivery go by those.
         let live = self
@@ -505,6 +514,7 @@ impl AgentControl {
             }
             None => found.clone(),
         };
+        let up = up && !target.setup_pending;
         let (Some(outbox), Some(path)) =
             (self.send_outbox.as_ref(), target.session_path.as_deref())
         else {
@@ -593,6 +603,7 @@ impl AgentControl {
             .clone()
             .unwrap_or_else(|| caller.tab_id.clone());
         let device = target.device.as_deref();
+        let mut ready = up;
         if let Some(kept) = &kept {
             // Messages an omp before this one held and lost (a relaunch) reach it first, in order.
             if up {
@@ -600,7 +611,8 @@ impl AgentControl {
                     ctl: self,
                     fixed: Some(target.tab_id.clone()),
                 };
-                deliver_owed(kept.outbox, &owed, kept.path, device).await;
+                // Do not overtake a first message or an earlier refused delivery.
+                ready = deliver_owed(kept.outbox, &owed, kept.path, device).await;
             }
             // A resend of a message still on its way (its first send timed out, say) never runs it twice.
             let sig = shas_sig(resolved.iter().map(|item| item.file.sha256.as_str()));
@@ -618,7 +630,7 @@ impl AgentControl {
                 ));
             }
         }
-        // The opener gives its child new work: a new dispatch (its older reports turn stale) and its question is answered.
+        // Only the opener issues numbered work to this receiver.
         let own_child = {
             let state = self.host.state();
             state.parent_of(&target.tab_id) == Some(caller.tab_id.as_str())
@@ -634,27 +646,38 @@ impl AgentControl {
         // request already there, and the last dispatch it was given. A target still starting has no omp to ask, so its
         // saved transcript is read: a dispatch numbered past nothing there would repeat one it holds, and the sweep would
         // then settle the new message as delivered without handing it over.
-        let marks = if up {
+        let mut marks = if up {
             self.journal_marks(&target.tab_id).await
         } else {
+            JournalMarks::default()
+        };
+        // After a relaunch an older dispatch can be outside the live page.
+        // Reusing its marker would let a sweep settle a different body.
+        let recover = own_child && marks.dispatch == 0 && !self.mailbox.knows(&target.tab_id);
+        if !target.setup_pending
+            && (!up || recover)
+            && let Some(kept) = &kept
+        {
             let saved = StoredSession {
-                path: kept
-                    .as_ref()
-                    .map_or_else(String::new, |kept| kept.path.to_owned()),
+                path: kept.path.to_owned(),
                 device: target.device.clone().filter(|device| !device.is_empty()),
                 ..StoredSession::default()
             };
             match self.host.stored_messages(&saved).await {
-                Ok(messages) => journal_marks(&messages),
-                Err(_) if own_child => {
+                Ok(messages) => {
+                    let stored = journal_marks(&messages);
+                    marks.dispatch = stored.dispatch;
+                    marks.requests.extend(stored.requests);
+                }
+                Err(_) if !up && own_child => {
                     return fail(format!(
                         "Not sent: {} is still starting and its saved transcript could not be read, so the dispatch this message would carry is unknown. Send it again once it is up (momo_sessions shows its state).",
                         named(target)
                     ));
                 }
-                Err(_) => JournalMarks::default(),
+                Err(_) => {}
             }
-        };
+        }
         if let Some(id) = args.request_id.as_deref().filter(|id| !id.is_empty())
             && marks.requests.contains(id)
         {
@@ -665,14 +688,14 @@ impl AgentControl {
         }
         // Only a send that will deliver waits on the person's draft: a repeat of a delivered request answers at once.
         // A tab still starting holds no draft its omp would take this into.
-        if up {
+        if ready {
             self.until_draft_sent(caller, target).await?;
         }
         // Files land on the receiver's computer before anything is numbered or kept: a failure leaves nothing behind.
         let carried = self
             .carry(&target.tab_id, device, resolved, true, kept.is_some())
             .await?;
-        let running = up
+        let running = ready
             && (target.busy
                 || self
                     .session_state(target)
@@ -682,34 +705,22 @@ impl AgentControl {
         // A running session takes it as an aside (`hand_over`): read at its next step with every other one waiting,
         // never closing a card of the person's.
         let card_open = !target.asks.is_empty();
-        // A dispatch still owed from before a relaunch is not in the journal yet: the next one is numbered past it.
-        if own_child {
+        // Reserve only inside this receiver's lane. Neither a failed save nor a
+        // refusal may change the mailbox or dismiss a question.
+        let dispatch_number = if own_child {
+            self.mailbox.seed(&target.tab_id, marks.dispatch);
             let owed = kept
                 .as_ref()
-                .map_or(0, |kept| kept.outbox.last_dispatch(kept.path, device))
-                .max(0) as u64;
-            self.mailbox.seed(&target.tab_id, marks.dispatch.max(owed));
-        }
-        let dispatch = own_child.then(|| self.mailbox.dispatch(&target.tab_id));
-        // The turn it ended before this dispatch is not this dispatch's ending: a pass that runs before the new turn
-        // shows (a CLI backend takes seconds to start) must not spend the dispatch's fallback wakeup on it (#168).
-        if dispatch.is_some() {
-            let turn = self
-                .host
-                .state()
-                .tabs
-                .iter()
-                .find(|now| now.tab_id == target.tab_id)
-                .unwrap_or(target)
-                .last_run
-                .as_ref()
-                .and_then(|run| run.id);
-            let mut mem = self.mem();
-            match turn {
-                Some(turn) => mem.dispatch_turn.insert(target.tab_id.clone(), turn),
-                None => mem.dispatch_turn.remove(&target.tab_id),
-            };
-        }
+                .map_or(0, |k| k.outbox.last_dispatch(k.path, device));
+            Some(
+                self.mailbox
+                    .next(&target.tab_id, owed)
+                    .map_err(Fail::Tool)?,
+            )
+        } else {
+            None
+        };
+        let dispatch = dispatch_number.map(|n| format!("d{n}"));
         // Every message names itself, so the receiver's journal can tell main it arrived.
         let request_id = match &args.request_id {
             Some(id) => Some(id.clone()),
@@ -733,7 +744,6 @@ impl AgentControl {
             sender(&self.bots(), caller).0,
             dispatch.as_deref(),
         );
-        let dispatch_number = dispatch.as_deref().and_then(|d| d[1..].parse::<i64>().ok());
         let mut entry: Option<OutboxSend> = None;
         let mut instance = format!("tab:{}", target.tab_id);
         if let Some(kept) = &kept {
@@ -741,16 +751,26 @@ impl AgentControl {
                 Some(dispatch) => dispatch_mark(dispatch),
                 None => request_mark(request_id.as_deref().unwrap_or("")),
             };
-            if up {
-                instance = match self
+            if up
+                && let Ok(Some(answer)) = self
                     .host
                     .sent_marks(&target.tab_id, std::slice::from_ref(&mark))
                     .await
-                {
-                    Ok(Some(answer)) => sent_answer(&answer).map(|answer| answer.instance),
-                    _ => None,
+                && let Some(answer) = sent_answer(&answer)
+            {
+                if answer.journaled.contains(&mark) {
+                    if let Some(n) = dispatch_number {
+                        self.mailbox.seed(&target.tab_id, n as u64);
+                        return fail(
+                            "Not sent: the receiver already has this dispatch number. Retry once its transcript is available.",
+                        );
+                    }
+                    return Ok(format!(
+                        "Sent to {}: this request was already delivered; nothing sent again.",
+                        named(target)
+                    ));
                 }
-                .unwrap_or(instance);
+                instance = answer.instance;
             }
             let mut made = OutboxSend::new(
                 mark,
@@ -766,9 +786,38 @@ impl AgentControl {
             if carried.count > 0 {
                 made.attachments = Some(carried.set.clone());
             }
-            kept.outbox.keep(made.clone());
+            kept.outbox.try_keep(made.clone()).map_err(Fail::Tool)?;
             entry = Some(made);
         }
+        // The turn it ended before this dispatch is not this dispatch's ending: a pass that runs before the new turn
+        // shows (a CLI backend takes seconds to start) must not spend the dispatch's fallback wakeup on it (#168).
+        let turn = self
+            .host
+            .state()
+            .tabs
+            .iter()
+            .find(|now| now.tab_id == target.tab_id)
+            .unwrap_or(target)
+            .last_run
+            .as_ref()
+            .and_then(|run| run.id);
+        let accepted = || {
+            let Some(n) = dispatch_number else { return };
+            self.mailbox.issue(&target.tab_id, n as u64);
+            if self
+                .mailbox
+                .answer_if(&target.tab_id, &caller.tab_id, |mail| {
+                    mail.last.dispatch != dispatch
+                })
+            {
+                self.host.review_changed(&caller.tab_id);
+            }
+            let mut mem = self.mem();
+            match turn {
+                Some(turn) => mem.dispatch_turn.insert(target.tab_id.clone(), turn),
+                None => mem.dispatch_turn.remove(&target.tab_id),
+            };
+        };
         let dispatch_note = dispatch
             .as_ref()
             .map(|d| format!(" Dispatch {d}: it reports back with momo_report."))
@@ -778,10 +827,11 @@ impl AgentControl {
         } else {
             String::new()
         };
-        if !up {
+        if !ready {
+            accepted();
             // Kept, never handed: the sweep hands it over once the target's omp is up (`redeliver_sends`).
             let receipt = format!(
-                "Sent to {}: kept; it is still starting, so Momo hands this over as soon as its omp is up (it reads it then, at its next step if it is working). Do not send it again.{dispatch_note}{attached_note}",
+                "Sent to {}: kept; Momo hands this over in order as soon as its omp is ready (it reads it then, at its next step if it is working). Do not send it again.{dispatch_note}{attached_note}",
                 named(target)
             );
             if let Some(key) = receipt_key {
@@ -847,6 +897,7 @@ impl AgentControl {
         if let (Some(kept), Some(entry)) = (&kept, &entry) {
             kept.outbox.handed(entry, &instance);
         }
+        accepted();
         // It is read at the target's next step, which a blocking wait of its own would hold off: it ends now.
         let woke = running && !held && self.is_blocked(&target.tab_id);
         if !held {
@@ -922,6 +973,24 @@ impl AgentControl {
             self.mem().receipts.insert(key.to_owned(), receipt.clone());
         }
         Ok(receipt)
+    }
+
+    /// A setup gate opened. Deliver its saved first prompt and any sends that
+    /// joined it, under the same lock as the periodic sweep.
+    pub async fn deliver_to(&self, path: &str, device: Option<&str>) -> bool {
+        let Some(outbox) = &self.send_outbox else {
+            return false;
+        };
+        let owed = Owed {
+            ctl: self,
+            fixed: None,
+        };
+        outbox
+            .lane(
+                &receiver_key(path, device),
+                deliver_owed(outbox, &owed, path, device),
+            )
+            .await
     }
 
     /// `redeliverSends`: one pass over every session still owed a message.
@@ -1002,6 +1071,20 @@ impl AgentControl {
         }
     }
 
+    /// End the question itself, not just its display during the new turn. A
+    /// normal idle edge after asking is still a wait for the opener.
+    pub(crate) fn child_resumed(&self, child: &str, opener: &str, stopped: bool) {
+        let state = self.host.state();
+        let since = state
+            .tabs
+            .iter()
+            .find(|t| t.tab_id == child)
+            .and_then(|t| t.busy_since);
+        self.mailbox.answer_if(child, opener, |mail| {
+            stopped || since.is_none() || since != mail.busy_since
+        });
+    }
+
     /// `#reportFields`: the work board's view of a child's mail to its opener: its last report, and whether its
     /// question waits. A question to a sibling or a checkout peer waits on that session, not here; one the child
     /// carried on from (a turn that started after it) waits no longer. Keys `report`, `waiting`; empty when none.
@@ -1014,13 +1097,10 @@ impl AgentControl {
             return fields;
         };
         // A turn main stamped other than the one the mail was sent in is one it carried on with.
-        let mailed_in = self
-            .mem()
-            .mailed_in
-            .get(&format!("{}\n{opener}", tab.tab_id))
-            .copied()
-            .flatten();
-        let carried_on = tab.busy && tab.busy_since.is_some_and(|since| Some(since) != mailed_in);
+        let carried_on = tab.busy
+            && tab
+                .busy_since
+                .is_some_and(|since| Some(since) != mail.busy_since);
         fields.insert(
             "report".into(),
             json!({
@@ -1029,7 +1109,18 @@ impl AgentControl {
                 "at": mail.last.at,
             }),
         );
-        if mail.waiting && !carried_on {
+        if mail.waiting
+            && !carried_on
+            && !matches!(
+                tab.status,
+                super::types::TabStatus::Exited | super::types::TabStatus::Error
+            )
+            && (tab.busy
+                || !tab
+                    .last_run
+                    .as_ref()
+                    .is_some_and(|run| matches!(run.stop_reason.as_str(), "error" | "aborted")))
+        {
             fields.insert("waiting".into(), Value::Bool(true));
         }
         fields
@@ -1218,27 +1309,31 @@ impl AgentControl {
                 "Judge it against the acceptance you gave (momo_compare, momo_session_read), then merge or reply. {reminder}"
             ));
         }
-        if !self.mailbox.knows(&caller.tab_id) {
+        // A queued aside is not yet part of the worker's context. Only the
+        // receiver's transcript can fence reports from the preceding turn.
+        let recovering = !self.mailbox.knows(&caller.tab_id);
+        if recovering
+            || self.mailbox.awaiting_receipt(&caller.tab_id)
+            || (mail.dispatch.is_some() && mail.dispatch != self.mailbox.current(&caller.tab_id))
+        {
             let seeded = self.journal_marks(&caller.tab_id).await.dispatch;
             self.mailbox.seed(&caller.tab_id, seeded);
+            // A report can beat the first outbox sweep after a restart.
+            if recovering
+                && let Some(outbox) = &self.send_outbox
+                && let Some(path) = caller.session_path.as_deref()
+            {
+                let owed = outbox.last_dispatch(path, caller.device.as_deref());
+                if owed > 0 {
+                    self.mailbox.issue(&caller.tab_id, owed as u64);
+                }
+            }
         }
-        // The turn of the mail the mailbox keeps: taken with the post (a reader during its delivery sees the new mail
-        // with it), and given back only when the mailbox refuses a replay, which leaves its state as it was; a mail it
-        // took and could not deliver is its newest all the same.
-        let turn_key = format!("{}\n{to}", caller.tab_id);
-        let before = self
-            .mem()
-            .mailed_in
-            .insert(turn_key.clone(), caller.busy_since);
-        let outcome = self.mailbox.post(mail.clone()).await;
-        if matches!(outcome, Ok(Posted::Duplicate | Posted::Stale)) {
-            let mut mem = self.mem();
-            match before {
-                Some(turn) => mem.mailed_in.insert(turn_key, turn),
-                None => mem.mailed_in.remove(&turn_key),
-            };
-        }
-        let outcome = outcome.map_err(Fail::other)?;
+        let outcome = self
+            .mailbox
+            .post_during(mail.clone(), caller.busy_since)
+            .await
+            .map_err(Fail::other)?;
         if outcome == Posted::Delivered {
             self.arrive(&to);
         }

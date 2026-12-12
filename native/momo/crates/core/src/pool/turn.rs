@@ -398,6 +398,7 @@ impl TurnTicket {
         if !crate::sidecar::LocalCommand::is_page_turn(kind) {
             return Err(Fault::invalid_params("Expected a turn submission"));
         }
+        ctx.wait_worker_setup(&self.tab).await?;
         if kind == "prompt" {
             self.quota(ctx).await?;
         }

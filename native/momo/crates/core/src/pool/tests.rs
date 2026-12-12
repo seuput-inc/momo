@@ -1066,6 +1066,43 @@ async fn a_saved_layout_restores_its_tabs_and_splits_and_what_is_saved_matches_w
 }
 
 #[tokio::test]
+async fn restored_worker_keeps_opener_worktree_and_aliases_through_native_promotion() {
+    let mut main = Main::start(opts()).await;
+    let backend = json!({"kind":"provider_cli","provider":"codex"});
+    let tree = json!({"name":"feature","branch":"momo/agent/feature",
+        "path":"/work","baseCwd":"/repo","setupPending":true});
+    let layout = json!({"version":1,"activeIndex":1,"tabs":[
+        {"kind":"agent","cwd":"/work","backend":backend,"sessionPath":"momo-pending-worker",
+            "worktree":tree,"openedBy":"momo-pending-bot","agentOpened":true,"formerIds":["original"]},
+        {"kind":"agent","cwd":"/bot","backend":backend,"sessionPath":"momo-pending-bot"}
+    ]});
+    assert_eq!(
+        main.call("restoreLayout", json!({"win":1,"layout":layout}))
+            .await,
+        2
+    );
+    for (tab, path) in [("t1", "worker-thread"), ("t2", "bot-thread")] {
+        main.feed(
+            tab,
+            "resumeHandle",
+            json!({"backend":backend,"nativeId":path}),
+        )
+        .await;
+    }
+    let saved = main.call("tabLayoutForWindow", json!({"win":1})).await;
+    let child = &saved["tabs"][0];
+    assert_eq!(child["openedBy"], "bot-thread");
+    assert_eq!(child["sessionPath"], "worker-thread");
+    assert_eq!(child["worktree"], tree);
+    assert_eq!(child["formerIds"], json!(["t1", "original"]));
+    let facts = main.call("resumeFacts", json!({})).await;
+    let binding = &facts[0]["workerBinding"];
+    assert_eq!(binding["openedBy"], child["openedBy"]);
+    assert_eq!(binding["worktree"], child["worktree"]);
+    assert_eq!(binding["formerIds"], child["formerIds"]);
+}
+
+#[tokio::test]
 async fn a_split_of_more_than_four_panes_with_view_leaves_restores_and_saves_as_it_was() {
     let mut main = Main::start(opts()).await;
     let leaf = |index: &str| json!({"tabId": index});

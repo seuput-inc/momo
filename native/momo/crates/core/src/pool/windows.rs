@@ -661,7 +661,19 @@ impl Ctx {
     }
 
     /// Creates a tab on its owning window and returns whether it was acquired and whether its id is still in use.
-    pub(super) async fn acquire(&self, args: Acquire, restored: Option<&Value>) -> R<(bool, bool)> {
+    pub(super) async fn acquire(
+        &self,
+        mut args: Acquire,
+        restored: Option<&Value>,
+    ) -> R<(bool, bool)> {
+        if let Some(saved) = restored {
+            args.worktree = saved.get("worktree").filter(|v| v.is_object()).cloned();
+            args.former_ids = saved["formerIds"].as_array().map(|ids| {
+                ids.iter()
+                    .filter_map(|id| id.as_str().map(str::to_owned))
+                    .collect()
+            });
+        }
         let effective_backend = args.backend.or_else(|| {
             restored
                 .and_then(|r| r.get("backend"))
@@ -916,15 +928,30 @@ impl Ctx {
             }
         };
         let local = args.device.is_none();
+        // Stock starts a new file for a journal it never wrote. Only a durable
+        // open by this parent authorizes moving its worker to that new address.
+        let unwritten = args.session_path.as_ref().filter(|path| {
+            local
+                && args.agent_opened
+                && self.out.id() == super::DESKTOP
+                && restored.and_then(Value::as_object).is_some_and(|saved| {
+                    crate::agentctl::service::instance(super::desktop_control::PORT).is_ok_and(
+                        |ctl| super::layout::owed_open(ctl.send_outbox.as_ref(), saved, path),
+                    )
+                })
+                && !std::path::Path::new(path).is_file()
+        });
         let (seq, needs_file, bound) = self.with(|pool| {
-            let bound = args
+            let mut bound = args
                 .opener
                 .is_some_and(|id| pool.bind_opener(&tab, &id).is_some());
             let entry = &mut pool.entries[at];
             entry.device = args.device.clone();
             entry.placeholder = args.placeholder;
             entry.unstarted = args.session_path.is_none();
-            entry.worktree = args.worktree;
+            if let Some(tree) = args.worktree {
+                entry.worktree = Some(tree);
+            }
             entry.title = args
                 .title
                 .filter(|title| crate::agent::journal::usable_session_title(title))
@@ -933,6 +960,18 @@ impl Ctx {
             entry.task = args.task.filter(|task| !task.is_empty());
             // Never cleared by a later acquire: the person shows the tab, which no acquire of a rule undoes.
             entry.agent_opened |= args.agent_opened;
+            if let Some(path) = unwritten {
+                entry.previous_session = Some(path.clone());
+            }
+            // Publish the restored parent with the very first session observation. A
+            // worker can report as soon as finish_acquire registers the session.
+            if let Some(saved) = restored
+                && let Some(opener) = saved["openedBy"].as_str().filter(|s| !s.is_empty())
+            {
+                entry.opened_by_session = Some(opener.into());
+                entry.opened_by_device = saved["openedByDevice"].as_str().map(str::to_owned);
+                bound = true;
+            }
             if let (Some(ids), Some(path)) = (args.former_ids, &args.session_path)
                 && !path.is_empty()
             {
@@ -950,6 +989,9 @@ impl Ctx {
         }) {
             self.cancel_local_acquire(&tab, seq).await?;
             return Ok((false, self.with(|pool| pool.has(&tab))));
+        }
+        if local && args.agent_opened && self.out.id() == super::DESKTOP {
+            self.begin_worker_setup(&tab, &args.cwd);
         }
         let outcome = self
             .finish_acquire(
@@ -1176,7 +1218,8 @@ impl Ctx {
                 {
                     return None;
                 }
-                let entry = pool.entries.remove(at);
+                let mut entry = pool.entries.remove(at);
+                entry.worker_setup = None;
                 super::windows_lifecycle::retiring(self.out.id(), &entry);
                 let removed = (entry.seq, entry.win_id);
                 pool.detached.push(entry);

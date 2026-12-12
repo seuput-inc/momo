@@ -272,6 +272,11 @@ pub(super) async fn run(events: &Events, method: &'static str, cwd: &str, cmd: &
 }
 
 pub(super) async fn prepare(events: &Events, cwd: &str, cmd: &Value) -> R<Value> {
+    let primary = checkout_primary(cwd, cmd).await?;
+    checkout::prepare(events, &json!({"primary":primary,"tree":cmd["path"]})).await
+}
+
+pub(in crate::pool) async fn checkout_primary(cwd: &str, cmd: &Value) -> R<String> {
     let runner = default_git_runner()
         .await
         .ok_or_else(|| Fault::new("git_missing", "Git is unavailable"))?;
@@ -295,7 +300,7 @@ pub(super) async fn prepare(events: &Events, cwd: &str, cmd: &Value) -> R<Value>
             "Expected a linked checkout of this repository",
         ));
     }
-    checkout::prepare(events, &json!({"primary":primary,"tree":tree})).await
+    Ok(primary)
 }
 
 struct Pending {
@@ -511,7 +516,7 @@ async fn merge_worker(git: &Git, tree: &branches::WorktreeRef, label: &str) -> R
 }
 
 async fn remove_worker(git: &Git, tree: &branches::WorktreeRef, saved: Option<&str>) -> R<Value> {
-    let landing = json!(branches::landing_facts(git, tree).await?);
+    let landing = json!(branches::worker_landing(git, tree).await?);
     if landing["clean"] != true || landing["landed"] != true {
         return Ok(Value::Null);
     }
@@ -521,7 +526,7 @@ async fn remove_worker(git: &Git, tree: &branches::WorktreeRef, saved: Option<&s
     {
         return Err(Fault::new("worktree_archive_failed", "Archive hook failed"));
     }
-    Ok(json!(branches::remove_safe(git, tree, false, saved).await?))
+    Ok(json!(branches::retire_worker(git, tree, saved).await?))
 }
 
 /// A disk-care run owns the scope. Work on the pool thread so the claim blocks
@@ -727,7 +732,7 @@ mod tests {
             path: wt.to_string_lossy().into_owned(),
         };
         sh(&base, &["worktree", "add", "-qb", &tree.branch, &tree.path]);
-        fs::write(wt.join(".gitignore"), "target/\n.env\n").unwrap();
+        fs::write(wt.join(".gitignore"), "target/\n.cache/\n.generated/\n").unwrap();
         for folder in ["native/momo", "native/momo/crates/tauri-shell"] {
             let dir = wt.join(folder);
             fs::create_dir_all(dir.join("target/debug")).unwrap();
@@ -737,15 +742,53 @@ mod tests {
         sh(&wt, &["add", "-A"]);
         sh(&wt, &["commit", "-qm", "work"]);
         let git = crate::git::run::test_support::git();
+        for name in [".cache", ".generated", "untracked"] {
+            fs::create_dir(wt.join(name)).unwrap();
+            fs::write(wt.join(name).join("output"), "worker output").unwrap();
+        }
         assert!(remove_worker(&git, &tree, None).await.unwrap().is_null());
+        // Review/merge still requires a clean checkout. Only retirement
+        // permits output created after the work landed.
+        fs::remove_file(wt.join("untracked/output")).unwrap();
         assert_eq!(
             merge_worker(&git, &tree, "worker").await.unwrap()["merged"],
             true
         );
-        fs::write(wt.join(".env"), "private").unwrap();
+        fs::write(wt.join("untracked/output"), "generated again").unwrap();
+        let landing = json!(branches::worker_landing(&git, &tree).await.unwrap());
+        assert_eq!(landing["clean"], true);
+        assert_eq!(landing["landed"], true);
+        assert!(
+            branches::remove_safe(&git, &tree, false, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let tracked = wt.join("native/momo/Cargo.toml");
+        fs::write(&tracked, "new work").unwrap();
         assert!(remove_worker(&git, &tree, None).await.unwrap().is_null());
+        sh(&wt, &["add", "native/momo/Cargo.toml"]);
+        assert!(remove_worker(&git, &tree, None).await.unwrap().is_null());
+        sh(&wt, &["restore", "--staged", "native/momo/Cargo.toml"]);
+        sh(
+            &wt,
+            &[
+                "update-index",
+                "--assume-unchanged",
+                "native/momo/Cargo.toml",
+            ],
+        );
+        assert!(remove_worker(&git, &tree, None).await.unwrap().is_null());
+        sh(
+            &wt,
+            &[
+                "update-index",
+                "--no-assume-unchanged",
+                "native/momo/Cargo.toml",
+            ],
+        );
         assert!(wt.join("native/momo/target/debug/app").exists());
-        fs::remove_file(wt.join(".env")).unwrap();
+        sh(&wt, &["restore", "native/momo/Cargo.toml"]);
         assert_eq!(
             remove_worker(&git, &tree, None).await.unwrap()["removal"],
             "removed"
@@ -805,6 +848,36 @@ mod tests {
         prepare(&events, cwd, &json!({"path":tree["path"]}))
             .await
             .unwrap();
+
+        // A worker still seeds under the checkout admission, but must return
+        // its identity without running the supervisor on the opener's stack.
+        let script = if cfg!(windows) {
+            "worktree-setup.cmd"
+        } else {
+            "worktree-setup"
+        };
+        std::fs::create_dir_all(dir.path().join(".momo")).unwrap();
+        std::fs::write(dir.path().join(".momo").join(script), "echo install").unwrap();
+        let worker = checkout::create(
+            &events,
+            &json!({"type":"worker", "name":"worker-tree", "branchPrefix":"momo/agent/",
+                "baseCwd":cwd, "baseRef":"HEAD"}),
+            vec![],
+        )
+        .await
+        .unwrap();
+        assert_eq!(worker["branch"], "momo/agent/worker-tree");
+        assert_eq!(worker["setupPending"], true);
+        assert!(worker.get("setup").is_none());
+        assert_eq!(
+            checkout_primary(cwd, &worker).await.unwrap(),
+            read::primary_root(
+                &Git::new(default_git_runner().await.unwrap(), Scope::detached()),
+                cwd
+            )
+            .await
+            .unwrap()
+        );
     }
 
     #[tokio::test]

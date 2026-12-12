@@ -747,6 +747,8 @@ pub struct OpenParams {
     pub process_tag: Option<String>,
     pub item_worker_peer: Option<String>,
     pub items_file: Option<String>,
+    #[serde(default)]
+    pub resume_worker: bool,
     /// The journal of the person's queued messages (`held_queue.rs`); absent: kept in memory only (tests).
     pub held_queue_file: Option<String>,
     /// Where a tab on another backend keeps its last prompt suggestion (`suggest_kept.rs`); absent: not kept (tests).
@@ -1397,6 +1399,9 @@ impl Lane {
                 }
                 agent =
                     agent.with_account(params.account_id, params.sub_provider, params.isolated_env);
+                if params.resume_worker && !is_omp {
+                    agent.mark_worker();
+                }
                 if let Some(speed) = params.speed {
                     agent = agent.with_speed(speed);
                 }
@@ -2105,6 +2110,9 @@ impl Lane {
             } => {
                 if self.is_live(generation) {
                     let mut frames = self.agent.sync_turn_observer();
+                    if let Some(key) = self.agent.transcript.confirm_aside(&entry_id) {
+                        self.agent.asides.delivered(key);
+                    }
                     // An accepted instruction is visible even while a long tool produces no events.
                     if self.agent.active_turn_in_flight()
                         && self.agent.current_turn_gen() == turn_gen
@@ -2177,6 +2185,10 @@ impl Lane {
                         reply,
                         Err(Fault::new("busy", "Steer was superseded")),
                     );
+                } else if request["type"] == "agent_control_aside" {
+                    // The transport changed or the turn ended. Re-enter the
+                    // private aside path without another mid-turn attempt.
+                    self.dispatch_held_turn(request, seq, reply);
                 } else if self.agent.active_turn_in_flight() {
                     let response = json!({
                         "type":"response", "command":request["type"], "success":true,

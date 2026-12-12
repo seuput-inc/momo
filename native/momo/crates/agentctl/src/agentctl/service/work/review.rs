@@ -157,7 +157,7 @@ impl AgentControl {
             .asks
             .iter()
             .find(|entry| !ask_title(&entry.request).starts_with(AGENT_CARD_PREFIX));
-        let waiting = card.is_some();
+        let waiting = card.is_some() || item.contains_key("waiting");
         if let Some(card) = card {
             let title = ask_title(&card.request);
             let question = trim(&title);

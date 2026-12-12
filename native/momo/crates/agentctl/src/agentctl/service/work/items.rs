@@ -552,12 +552,27 @@ impl AgentControl {
     /// to its real native session id heals to that id. Whether anything changed.
     pub fn settle_item_links(&self, state: &HostState) -> bool {
         let mut items = self.items();
-        let resolved = state.tabs.iter().filter_map(|tab| {
-            let path = tab.session_path.as_deref()?;
-            (!path.is_empty() && path != tab.tab_id).then_some((tab.tab_id.as_str(), path))
-        });
-        let ids = items.linking(resolved.clone().map(|(id, _)| id), self.now());
-        let paths: HashMap<_, _> = resolved.collect();
+        // A restart can happen between accepting the tab id and persisting its
+        // first path. Current ids take precedence over aliases from the layout.
+        let mut paths = HashMap::new();
+        for tab in state
+            .tabs
+            .iter()
+            .filter(|tab| !tab.viewing && !tab.session_moved)
+        {
+            let Some(path) = tab.session_path.as_deref().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            for id in &tab.former_ids {
+                if id != path {
+                    paths.entry(id.as_str()).or_insert(path);
+                }
+            }
+            if tab.tab_id != path {
+                paths.insert(tab.tab_id.as_str(), path);
+            }
+        }
+        let ids = items.linking(paths.keys(), self.now());
         let mut changed = false;
         for id in ids {
             match items.change(&id, |item| {

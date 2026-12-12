@@ -168,10 +168,22 @@ pub async fn create(events: &Events, command: &Value, taken: Vec<String>) -> Res
             source,
             taken,
             sparse: None,
-            prepare: true,
+            preparation: if command["type"] == "worker" {
+                Preparation::Worker
+            } else {
+                Preparation::Inline
+            },
         },
     )
     .await
+}
+
+#[derive(PartialEq)]
+enum Preparation {
+    Separate,
+    Inline,
+    /// Seed under the checkout lease. The worker tab owns its setup hook.
+    Worker,
 }
 
 struct Checkout<'a> {
@@ -182,7 +194,7 @@ struct Checkout<'a> {
     source: Value,
     taken: Vec<String>,
     sparse: Option<&'a str>,
-    prepare: bool,
+    preparation: Preparation,
 }
 
 /// Desktop requests use the same admission, repository lock and hook supervisor as workers.
@@ -218,7 +230,11 @@ pub async fn create_page(
             source,
             taken,
             sparse,
-            prepare: command["prepare"] != false,
+            preparation: if command["prepare"] == false {
+                Preparation::Separate
+            } else {
+                Preparation::Inline
+            },
         },
     )
     .await
@@ -233,7 +249,7 @@ async fn add(events: &Events, checkout: Checkout<'_>) -> Result<Value, Fault> {
         source,
         taken,
         sparse,
-        prepare,
+        preparation,
     } = checkout;
     let slug = git::parse::worktree_name(name, prefix.is_empty())?;
     let runner = runner().await?;
@@ -245,7 +261,7 @@ async fn add(events: &Events, checkout: Checkout<'_>) -> Result<Value, Fault> {
     let params = json!({"id":id,"git":git_input(&runner),"primary":primary,"baseCwd":cwd,
         "root":paths::workspaces_root(&paths::momo_home()),"slug":slug,"branchPrefix":prefix,
         "source":source,"startPoint":plan["startPoint"],"taken":taken,
-        "sparse":sparse,"seedBudgetMs":prepare.then_some(runner.timeout_ms),"addTimeoutMs":300_000});
+        "sparse":sparse,"seedBudgetMs":(preparation != Preparation::Separate).then_some(runner.timeout_ms),"addTimeoutMs":300_000});
     call(events, "git.worktreeAdmit", params).await?;
     let mut made = {
         let lease = Reservation { events, id };
@@ -256,10 +272,16 @@ async fn add(events: &Events, checkout: Checkout<'_>) -> Result<Value, Fault> {
     if let Some(fetch) = plan.get("base") {
         made["base"] = fetch.clone();
     }
-    if !prepare {
+    if preparation == Preparation::Separate {
         return Ok(made);
     }
     let tree = input(&made["path"])?;
+    if preparation == Preparation::Worker {
+        if git::seed::find_hook(primary, tree, SCRIPT).is_some() {
+            made["setupPending"] = true.into();
+        }
+        return Ok(made);
+    }
     // A setup failure is a report attached to the newly-created checkout.
     // Returning an error instead would lose its identity and prevent rollback.
     match setup(&git, primary, tree).await {
@@ -288,6 +310,12 @@ const SCRIPT: &str = if cfg!(windows) {
 } else {
     ".momo/worktree-setup"
 };
+
+/// Workers run the same supervised hook as an inline create. The checkout has
+/// already been seeded. A relaunch retries only an unfinished setup.
+pub async fn worker_setup(primary: &str, tree: &str) -> Result<Option<Value>, Fault> {
+    setup(&Git::new(runner().await?, step_scope()), primary, tree).await
+}
 
 /// Reuse the fixed-kind supervisor. It owns the deadline, process tree, script
 /// resolution and log file. Its one-byte flag precedes at most 4096 UTF-16 units.

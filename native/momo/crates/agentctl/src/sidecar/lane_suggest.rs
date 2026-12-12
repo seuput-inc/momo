@@ -461,6 +461,21 @@ mod tests {
                 }
             })
         }
+        fn steer<'a>(
+            &'a self,
+            session: &'a AgentSession,
+            input: TurnInput,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            if self.id == BackendId::ProviderCli(ProviderCliKind::Codex) {
+                return self.send_turn(session, input);
+            }
+            Box::pin(async move {
+                Err(AgentError::UnsupportedCapability {
+                    backend: self.id,
+                    capability: "mid_turn_steer".into(),
+                })
+            })
+        }
         fn interrupt<'a>(
             &'a self,
             _session: &'a AgentSession,
@@ -1716,6 +1731,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn asides_deliver_a_worker_dispatch_inside_the_live_turn_only_on_acceptance() {
+        use crate::agentctl::service::wrap::wrap_agent_message;
+        let body = wrap_agent_message("answer now\n[momo dispatch d2: report]", "opener", None);
+        for backend in [ProviderCliKind::Codex, ProviderCliKind::ClaudeCode] {
+            let mut rig = aside_rig(BackendId::ProviderCli(backend));
+            rig.lane.agent.mark_worker();
+            send(&mut rig, 1, json!({"type":"prompt","message":"long task"}));
+            pump_until(&mut rig, |r| {
+                sent(r) == 1
+                    && r.lane.agent.active_turn_in_flight()
+                    && r.lane.agent.active.is_some()
+            })
+            .await;
+            let generation = rig.lane.agent.current_turn_gen();
+            let outcome = send(&mut rig, 2, aside(&body));
+            assert!(matches!(
+                outcome,
+                crate::sidecar::agent_lane::DispatchOutcome::Deferred
+            ));
+            let received = |r: &Rig| {
+                r.lane
+                    .agent
+                    .transcript
+                    .transcript_page(&json!({}))
+                    .unwrap()
+                    .to_string()
+                    .contains("answer now")
+            };
+            assert!(!received(&rig), "an unconfirmed steer is not a receipt");
+            if backend == ProviderCliKind::Codex {
+                pump_until(&mut rig, received).await;
+                assert!(rig.lane.agent.asides.is_empty());
+                assert_eq!(rig.lane.agent.current_turn_gen(), generation);
+                assert!(rig.fake.inputs.lock().unwrap().iter().any(|input| {
+                    input.prompt == body
+                        && input.turn_gen == Some(generation)
+                        && input.turn_id.is_none()
+                }));
+                let crate::sidecar::agent_lane::DispatchOutcome::Immediate(ack) =
+                    send(&mut rig, 3, aside(&body))
+                else {
+                    panic!("repeat")
+                };
+                assert_eq!(ack["data"]["duplicate"], true);
+            } else {
+                // The transport declined the steer. The private queue owns
+                // exactly one copy until this turn has really finished.
+                pump_until(&mut rig, |r| r.lane.agent.asides.len() == 1).await;
+                assert!(!received(&rig));
+                assert!(rig.lane.agent.judge.queue.is_empty());
+                end_turn(&mut rig).await;
+                pump_until(&mut rig, |r| sent(r) == 2).await;
+                assert_eq!(turns(&rig)[1].prompt, body);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn asides_to_a_working_session_wait_for_its_turn_and_then_run_together_once() {
         for backend in ASIDE_BACKENDS {
             let mut rig = aside_rig(backend);
@@ -1769,6 +1842,8 @@ mod tests {
             // Not in the person's queue.
             let state = immediate(&mut rig.lane, json!({"type":"get_state"}));
             assert_eq!(state["data"]["queuedMessageCount"], 0, "{backend}");
+
+            assert_eq!(state["data"]["agentMessagesPending"], true, "{backend}");
 
             // The turn ends: both go in as one next turn, in order, with the picture.
             end_turn(&mut rig).await;

@@ -135,8 +135,8 @@ impl AgentControl {
         matches.next().is_none().then(|| next.clone())
     }
 
-    /// Only an installed replacement of this exact Home can move the pointer.
-    /// An ordinary chat sharing the bot's folder has no authority to take it.
+    /// Move an installed replacement of a registered bot chat, including its
+    /// workers. Only a replacement of this exact Home can move the pointer.
     pub fn switched_home(
         &self,
         cwd: &str,
@@ -163,22 +163,27 @@ impl AgentControl {
         let mut bots = self.bots();
         let Some(bot) = bots
             .of_folder(cwd)
-            .filter(|bot| bot.home.as_deref() == Some(previous) && bot.moving.is_none())
+            .filter(|bot| bot.has_session(previous) && bot.moving.is_none())
         else {
             return Ok(false);
         };
         let id = bot.id.clone();
-        if bots.all().iter().any(|b| b.id != id && b.has_session(path)) {
+        if bot.home.as_deref() == Some(path)
+            || bots.all().iter().any(|b| b.id != id && b.has_session(path))
+        {
             return Ok(false);
         }
         bots.change_peer(&id, |bot| {
             // A handoff is the same conversation. Keep the old transcript on
             // disk without publishing a second chat or losing its children.
             bot.continue_session(previous, path);
-            bot.home = Some(path.to_owned());
-            bot.home_handle = handle;
+            if bot.home.as_deref() == Some(previous) {
+                bot.home = Some(path.to_owned());
+                bot.home_handle = handle;
+            }
         })?;
         drop(bots);
+        self.promote_local_session(previous, path);
         self.bots_changed();
         Ok(true)
     }

@@ -301,6 +301,8 @@ pub type Deliver = Arc<dyn Fn(Mail) -> DeliverFuture + Send + Sync>;
 #[derive(Debug, Clone, PartialEq)]
 pub struct MailState {
     pub last: Mail,
+    /// The pool stamp of the turn that asked, committed with the mail.
+    pub busy_since: Option<f64>,
     /// A question or blocked report this receiver has not answered (sent the sender new work) since.
     pub waiting: bool,
 }
@@ -330,12 +332,19 @@ struct Waiting {
     generation: u64,
 }
 
+#[derive(Default, Clone, Copy)]
+struct Dispatch {
+    issued: u64,
+    received: u64,
+}
+
 #[derive(Default)]
 struct Tables {
     /// Workers successfully opened without a first message in this launch.
     unassigned: HashSet<String>,
-    /// Per sender: the number of the dispatch it currently works on (`dN`).
-    dispatch: HashMap<String, u64>,
+    /// Only a dispatch the receiver has taken fences its earlier reports. The
+    /// highest issued number can be ahead while asides wait at a turn boundary.
+    dispatch: HashMap<String, Dispatch>,
     /// Keyed `from>to`: a question to a sibling waits on the sibling, never on the opener's board.
     state: HashMap<String, MailState>,
     seen: HashSet<String>,
@@ -418,11 +427,14 @@ impl Mailbox {
     }
 
     /// The opener gave `child` new work: a new dispatch id, and its waiting question counts as answered.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn dispatch(&self, child: &str) -> String {
         let mut tables = self.inner.tables();
         tables.unassigned.remove(child);
-        let n = tables.dispatch.get(child).copied().unwrap_or(0) + 1;
-        tables.dispatch.insert(child.to_owned(), n);
+        let cursor = tables.dispatch.entry(child.to_owned()).or_default();
+        cursor.issued += 1;
+        cursor.received = cursor.issued;
+        let n = cursor.issued;
         let prefix = format!("{child}>");
         for (key, state) in tables.state.iter_mut() {
             if key.starts_with(&prefix) {
@@ -437,7 +449,7 @@ impl Mailbox {
             .tables()
             .dispatch
             .get(child)
-            .map(|n| format!("d{n}"))
+            .map(|cursor| format!("d{}", cursor.issued))
     }
 
     /// Whether this launch knows `child`'s dispatch (else main reads it back from the child's journal).
@@ -459,18 +471,72 @@ impl Mailbox {
             return tables.unassigned.contains(child);
         };
         matches!(state.last.kind, Done | Review)
-            && state.last.dispatch == tables.dispatch.get(child).map(|n| format!("d{n}"))
+            && state.last.dispatch
+                == tables
+                    .dispatch
+                    .get(child)
+                    .map(|cursor| format!("d{}", cursor.issued))
             && tables.seen.contains(&state.last.id)
     }
 
-    /// The dispatch number the child's own journal names, so a relaunch keeps fencing stale reports and numbers the
-    /// next dispatch after it. Never lowers a known one.
-    pub fn seed(&self, child: &str, n: u64) {
+    pub fn next(&self, child: &str, owed: i64) -> Result<i64, String> {
+        let issued = self
+            .inner
+            .tables()
+            .dispatch
+            .get(child)
+            .map_or(0, |cursor| cursor.issued);
+        i64::try_from(issued)
+            .ok()
+            .and_then(|n| n.max(owed).checked_add(1))
+            .ok_or_else(|| "Session dispatch number exhausted.".to_owned())
+    }
+
+    /// The outbox owns this number. The reader may still be working on the previous one.
+    pub fn issue(&self, child: &str, n: u64) {
         let mut tables = self.inner.tables();
-        if n > tables.dispatch.get(child).copied().unwrap_or(0) {
-            tables.unassigned.remove(child);
-            tables.dispatch.insert(child.to_owned(), n);
+        tables.unassigned.remove(child);
+        let cursor = tables.dispatch.entry(child.to_owned()).or_default();
+        cursor.issued = cursor.issued.max(n);
+    }
+
+    pub fn awaiting_receipt(&self, child: &str) -> bool {
+        let tables = self.inner.tables();
+        tables
+            .dispatch
+            .get(child)
+            .is_some_and(|d| d.issued > d.received)
+    }
+
+    /// The receiver's journal is durable evidence, even after a relaunch.
+    pub fn seed(&self, child: &str, n: u64) {
+        if n == 0 {
+            return;
         }
+        let mut tables = self.inner.tables();
+        tables.unassigned.remove(child);
+        let cursor = tables.dispatch.entry(child.to_owned()).or_default();
+        cursor.issued = cursor.issued.max(n);
+        cursor.received = cursor.received.max(n);
+    }
+
+    /// Compare and clear in one critical section. A fast worker may have
+    /// already raised a different question before the send RPC answered.
+    pub fn answer_if(
+        &self,
+        child: &str,
+        opener: &str,
+        applies: impl FnOnce(&MailState) -> bool,
+    ) -> bool {
+        let mut tables = self.inner.tables();
+        if let Some(mail) = tables.state.get_mut(&format!("{child}>{opener}"))
+            && mail.waiting
+            && applies(mail)
+        {
+            mail.waiting = false;
+            return true;
+        }
+        false
     }
 
     /// `child`'s last report to `receiver`.
@@ -485,6 +551,10 @@ impl Mailbox {
     /// Accept a report; resolves with what the sender is told. A repeated id is a no-op; a report naming an older
     /// dispatch than the sender's current one is ignored. A failed delivery of a non-progress report is the error.
     pub async fn post(&self, mail: Mail) -> Result<Posted, String> {
+        self.post_during(mail, None).await
+    }
+
+    pub async fn post_during(&self, mail: Mail, busy_since: Option<f64>) -> Result<Posted, String> {
         let inner = &self.inner;
         let key = format!("{}>{}", mail.from, mail.to);
         let stamped;
@@ -493,25 +563,33 @@ impl Mailbox {
             if tables.seen.contains(&mail.id) {
                 return Ok(Posted::Duplicate);
             }
-            let current = tables.dispatch.get(&mail.from).map(|n| format!("d{n}"));
-            if let (Some(sent), Some(current)) = (mail.dispatch.as_deref(), current.as_deref())
-                && !sent.is_empty()
-                && sent != current
-            {
-                return Ok(Posted::Stale);
-            }
-            // Marked seen only once delivered: a delivery that failed leaves the id free, so the sender's retry with
-            // the same id goes through.
+            let cursor = tables.dispatch.get(&mail.from).copied();
             let mut with_dispatch = mail.clone();
-            if let Some(current) = current {
-                with_dispatch.dispatch = Some(current);
+            if let Some(Dispatch { issued, received }) = cursor {
+                if let Some(sent) = mail.dispatch.as_deref().filter(|d| !d.is_empty()) {
+                    let Some(n) = sent.strip_prefix('d').and_then(|n| n.parse::<u64>().ok()) else {
+                        return Ok(Posted::Stale);
+                    };
+                    if n < received.max(1) || n > issued || sent != format!("d{n}") {
+                        return Ok(Posted::Stale);
+                    }
+                } else {
+                    // Even before the first journal read, a sole d1 is unambiguous.
+                    with_dispatch.dispatch =
+                        (received > 0 || issued == 1).then(|| format!("d{}", received.max(1)));
+                }
             }
             stamped = with_dispatch;
+            // A late question about the previous dispatch must not undo an answer
+            // already queued for the next one.
+            let superseded =
+                cursor.is_some_and(|d| stamped.dispatch != Some(format!("d{}", d.issued)));
             tables.state.insert(
                 key.clone(),
                 MailState {
                     last: stamped.clone(),
-                    waiting: matches!(mail.kind, Question | Blocked),
+                    busy_since,
+                    waiting: !superseded && matches!(mail.kind, Question | Blocked),
                 },
             );
             if mail.kind == Progress {

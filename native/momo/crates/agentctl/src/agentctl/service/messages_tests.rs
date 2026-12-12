@@ -20,6 +20,16 @@ fn rig(
     tuning: Tuning,
     reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
 ) -> (AgentControl, Asked) {
+    rig_with_files(id, state, tuning, &Files::default(), reply)
+}
+
+fn rig_with_files(
+    id: u64,
+    state: Value,
+    tuning: Tuning,
+    files: &Files,
+    reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
+) -> (AgentControl, Asked) {
     let (writer, reader) = tokio::io::duplex(1 << 20);
     let (tx, _task) = crate::wire::spawn_writer(writer);
     let events = crate::server::test_events(&tx);
@@ -49,8 +59,12 @@ fn rig(
     });
     let control = AgentControl::new(
         port,
-        Caps::default(),
-        &Files::default(),
+        Caps {
+            sent_marks: true,
+            review_changed: true,
+            ..Caps::default()
+        },
+        files,
         tuning,
         system_clock(),
     )
@@ -644,4 +658,243 @@ async fn an_unanswered_send_is_not_confirmed_and_its_resend_answers_from_the_rec
         .count();
     assert_eq!(prompts, 1, "the resend reached the host again");
     control.host.port().close();
+}
+
+#[tokio::test]
+async fn queued_dispatches_keep_their_bodies_and_fence_only_after_the_worker_reads_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("send-outbox.json");
+    let files = Files {
+        send_outbox: Some(super::super::JournalFile {
+            file: Some(file.clone()),
+        }),
+        ..Files::default()
+    };
+    let journal = Arc::new(Mutex::new(1));
+    let read = journal.clone();
+    let (ctl, asked) = rig_with_files(
+        9_338,
+        state(vec![tab("a"), busy("b")]),
+        Tuning::default(),
+        &files,
+        move |method, args| match (method, args["command"]["type"].as_str()) {
+            ("command", Some("get_transcript_page")) => {
+                let n = *read.lock().unwrap();
+                Ok(
+                    json!({"success":true,"data":{"messages":[{"role":"user","content":format!("[momo dispatch d{n}: report]")}]}}),
+                )
+            }
+            ("command", Some("get_state")) => Ok(
+                json!({"success":true,"data":{"isStreaming":false,"queuedMessageCount":0,"agentMessagesPending":true}}),
+            ),
+            ("sentMarks", _) => Ok(json!({"instance":"one","journaled":[]})),
+            _ => main_replies(method, args),
+        },
+    );
+    let report = |dispatch: &str, text: &str| {
+        ctl.run(
+            "b",
+            "momo_report",
+            json!({"dispatch":dispatch,"kind":"question","text":text}),
+            None,
+        )
+    };
+    assert!(report("d1", "which?").await.text.starts_with("Delivered"));
+    assert!(ctl.mailbox.state("b", "a").unwrap().waiting);
+    for (body, n) in [("the first option", 2), ("also check it", 3)] {
+        let sent = ctl
+            .run(
+                "a",
+                "momo_session_send",
+                json!({"session":"b","message":body}),
+                None,
+            )
+            .await;
+        assert!(
+            sent.text.contains(&format!("Dispatch d{n}")),
+            "{}",
+            sent.text
+        );
+        assert!(!ctl.mailbox.state("b", "a").unwrap().waiting);
+    }
+    let restored = crate::agentctl::journal::send_outbox::SendOutbox::new(Some(file));
+    let pending = restored.pending();
+    assert_eq!(pending.len(), 2);
+    let asides: Vec<_> = asked_with(&asked, "command")
+        .into_iter()
+        .filter(|v| v["command"]["type"] == "agent_control_aside")
+        .collect();
+    assert_eq!(asides.len(), 2);
+    for (i, body) in ["the first option", "also check it"].iter().enumerate() {
+        let entry = &pending[i];
+        assert_eq!(entry.dispatch, Some(i as i64 + 2));
+        assert!(entry.message.contains(body) && entry.message.contains(&entry.mark));
+        assert_eq!(asides[i]["command"]["message"], entry.message);
+    }
+    assert!(
+        report("d1", "still reading one")
+            .await
+            .text
+            .starts_with("Delivered")
+    );
+    assert!(!ctl.mailbox.state("b", "a").unwrap().waiting);
+    // Losing the in-memory cursor on restart does not undo the queued answer.
+    ctl.mailbox.forget("b");
+    assert!(
+        report("d1", "before the first sweep")
+            .await
+            .text
+            .starts_with("Delivered")
+    );
+    assert_eq!(ctl.mailbox.current("b").as_deref(), Some("d3"));
+    assert!(!ctl.mailbox.state("b", "a").unwrap().waiting);
+    *journal.lock().unwrap() = 2;
+    assert!(report("d1", "old").await.text.starts_with("Ignored"));
+    assert!(
+        report("d2", "now on two")
+            .await
+            .text
+            .starts_with("Delivered")
+    );
+    *journal.lock().unwrap() = 3;
+    assert!(report("d2", "late").await.text.starts_with("Ignored"));
+    assert!(
+        report("d3", "new question")
+            .await
+            .text
+            .starts_with("Delivered")
+    );
+    assert!(ctl.mailbox.state("b", "a").unwrap().waiting);
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn an_old_dispatch_outside_the_live_page_cannot_settle_a_new_message() {
+    let files = Files {
+        send_outbox: Some(super::super::JournalFile { file: None }),
+        ..Files::default()
+    };
+    let (ctl, _) = rig_with_files(
+        9_341,
+        state(vec![tab("a"), busy("b")]),
+        Tuning::default(),
+        &files,
+        |method, args| match method {
+            "storedMessages" => Ok(json!([{"role":"user","content":"[momo dispatch d5: report]"}])),
+            "sentMarks" => Ok(json!({"instance":"one","journaled":[]})),
+            _ => main_replies(method, args),
+        },
+    );
+    let sent = ctl
+        .run(
+            "a",
+            "momo_session_send",
+            json!({"session":"b","message":"new instruction"}),
+            None,
+        )
+        .await;
+    assert!(sent.text.contains("Dispatch d6"), "{}", sent.text);
+    let pending = ctl.send_outbox.as_ref().unwrap().pending();
+    assert_eq!(pending[0].dispatch, Some(6));
+    assert!(pending[0].message.contains("new instruction"));
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn a_failed_save_or_refused_send_never_advances_dispatch_or_clears_a_blocker() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("invalid");
+    std::fs::write(&parent, "not a folder").unwrap();
+    let files = Files {
+        send_outbox: Some(super::super::JournalFile {
+            file: Some(parent.join("outbox")),
+        }),
+        ..Files::default()
+    };
+    let (ctl, asked) = rig_with_files(
+        9_339,
+        state(vec![tab("a"), tab("b")]),
+        Tuning::default(),
+        &files,
+        |method, args| match (method, args["command"]["type"].as_str()) {
+            ("command", Some("prompt")) => Ok(json!({"success":false,"error":"refused"})),
+            ("sentMarks", _) => Ok(json!({"instance":"one","journaled":[]})),
+            _ => main_replies(method, args),
+        },
+    );
+    ctl.mailbox.seed("b", 1);
+    assert!(
+        !ctl.run(
+            "b",
+            "momo_report",
+            json!({"kind":"blocked","dispatch":"d1","text":"need help"}),
+            None
+        )
+        .await
+        .is_error
+    );
+    for n in 0..2 {
+        if n == 1 {
+            std::fs::remove_file(&parent).unwrap();
+        }
+        let sent = ctl
+            .run(
+                "a",
+                "momo_session_send",
+                json!({"session":"b","message":"answer"}),
+                None,
+            )
+            .await;
+        assert!(sent.is_error, "{}", sent.text);
+        assert_eq!(ctl.mailbox.current("b").as_deref(), Some("d1"));
+        assert!(ctl.mailbox.state("b", "a").unwrap().waiting);
+        assert!(ctl.send_outbox.as_ref().unwrap().pending().is_empty());
+        assert_eq!(
+            asked_with(&asked, "command")
+                .iter()
+                .filter(|v| v["command"]["type"] == "prompt")
+                .count(),
+            n
+        );
+    }
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn resuming_or_stopping_retires_a_wait_even_after_the_child_goes_idle() {
+    let (ctl, _) = rig(
+        9_340,
+        state(vec![tab("a"), busy("b")]),
+        Tuning::default(),
+        main_replies,
+    );
+    for (seq, kind) in [(1, "blocked"), (2, "question")] {
+        let sent = ctl
+            .run("b", "momo_report", json!({"kind":kind,"text":kind}), None)
+            .await;
+        assert!(!sent.is_error, "{}", sent.text);
+        assert!(ctl.mailbox.state("b", "a").unwrap().waiting);
+        let mut resumed = busy("b");
+        resumed["busySince"] = json!(seq + 1);
+        crate::ports::apply_state(
+            ctl.host.port(),
+            seq * 2,
+            &state(vec![tab("a"), resumed]).to_string(),
+        )
+        .unwrap();
+        ctl.child_resumed("b", "a", seq == 2);
+        crate::ports::apply_state(
+            ctl.host.port(),
+            seq * 2 + 1,
+            &state(vec![tab("a"), tab("b")]).to_string(),
+        )
+        .unwrap();
+        let snapshot = ctl.host.state();
+        assert!(
+            !ctl.report_fields(&snapshot, &snapshot.tabs[1])
+                .contains_key("waiting")
+        );
+        assert!(!ctl.mailbox.state("b", "a").unwrap().waiting);
+    }
+    ctl.host.port().close();
 }

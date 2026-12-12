@@ -59,6 +59,8 @@ pub struct Fact {
     pub exits: Option<i64>,
     pub opened_by: Option<String>,
     pub opened_by_session: Option<String>,
+    /// Local layout metadata for a worker the marker has to reopen on its own.
+    pub worker_binding: Option<Value>,
     /// `limitHeldElsewhere(tab) === true`, read by main for the tabs that have a run's outcome.
     pub limit_held: bool,
     /// The session's goal is active: between its turns (no run on) the relaunch revives it, which resumes the goal
@@ -125,6 +127,8 @@ pub struct MarkerData {
     pub backend: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_handle: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_binding: Option<Value>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -207,6 +211,7 @@ pub fn derive_markers(
                 .non_omp_backend
                 .then(|| fact.resume_handle.clone())
                 .flatten(),
+            worker_binding: fact.worker_binding.clone(),
         });
     }
     markers
@@ -515,6 +520,7 @@ mod tests {
             until: None,
             backend: None,
             resume_handle: None,
+            worker_binding: None,
         };
         assert_eq!(
             launch_action(&marker(Reason::Running, false)),
@@ -567,6 +573,7 @@ mod tests {
     fn non_omp_marker_preserves_backend_and_resume_handle_for_relaunch_open() {
         let backend = json!({"kind": "provider_cli", "provider": "antigravity"});
         let handle = json!({"backend": backend, "nativeId": "conv-abc"});
+        let worker = json!({"openedBy":"home-id","formerIds":["prior"]});
         let markers = derive_markers(
             &[
                 fact(json!({
@@ -576,6 +583,7 @@ mod tests {
                     "nonOmpBackend": true,
                     "backend": backend,
                     "resumeHandle": handle,
+                    "workerBinding": worker,
                 })),
                 fact(json!({
                     "tabId": "omp-tab",
@@ -590,6 +598,8 @@ mod tests {
         assert_eq!(markers.len(), 2);
         assert_eq!(markers[0].backend, Some(backend));
         assert_eq!(markers[0].resume_handle, Some(handle));
+        assert_eq!(markers[0].worker_binding, Some(worker));
+        assert_eq!(markers[1].worker_binding, None);
         assert_eq!(markers[1].backend, None);
         assert_eq!(markers[1].resume_handle, None);
     }

@@ -234,17 +234,27 @@ impl State {
     }
 
     fn trim(&mut self) {
-        let oldest = (self.now)() - SEND_OUTBOX_TTL_MS;
         let before = self.entries.len();
-        self.entries.retain(|(_, entry)| entry.at >= oldest);
-        let mut changed = self.entries.len() != before;
-        while self.entries.len() > SEND_OUTBOX_MAX {
-            self.entries.remove(0);
-            changed = true;
-        }
-        if changed {
+        self.retain_recent();
+        if self.entries.len() != before {
             self.save();
         }
+    }
+
+    fn retain_recent(&mut self) {
+        let oldest = (self.now)() - SEND_OUTBOX_TTL_MS;
+        self.entries.retain(|(_, entry)| entry.at >= oldest);
+        self.entries
+            .drain(..self.entries.len().saturating_sub(SEND_OUTBOX_MAX));
+    }
+
+    fn insert(&mut self, entry: OutboxSend) {
+        let key = key_of(&entry);
+        if let Some(at) = self.position(&key) {
+            self.entries.remove(at);
+        }
+        self.entries.push((key, entry));
+        self.retain_recent();
     }
 
     fn save(&self) {
@@ -301,15 +311,74 @@ impl SendOutbox {
         self.state.relock()
     }
 
-    /// Keep a message about to be handed over (the same marker to the same receiver replaces its entry).
-    pub fn keep(&self, entry: OutboxSend) {
+    /// Commit the marker, dispatch number and body together. A rejected write must not be
+    /// replayed later by the disk-full retry loop or published to the mailbox.
+    pub fn try_keep(&self, entry: OutboxSend) -> Result<(), String> {
         let mut state = self.state();
         let key = key_of(&entry);
-        if let Some(at) = state.position(&key) {
-            state.entries.remove(at);
+        let mut next = State {
+            file: state.file.clone(),
+            now: state.now.clone(),
+            entries: state.entries.clone(),
+        };
+        next.retain_recent();
+        if next.position(&key).is_some() {
+            return Err("A message with this marker is already pending.".into());
         }
-        state.entries.push((key, entry));
-        state.trim();
+        if next.entries.len() >= SEND_OUTBOX_MAX {
+            return Err(
+                "The session message outbox is full. Try again after pending messages arrive."
+                    .into(),
+            );
+        }
+        next.insert(entry);
+        if let Some(file) = &next.file {
+            let text = stringify(
+                next.entries
+                    .iter()
+                    .map(|(_, entry)| entry.to_json())
+                    .collect(),
+            );
+            crate::disk::saves::SAVES
+                .commit(file, text.as_bytes(), 0o600)
+                .map_err(|error| {
+                    format!("Could not queue the session message: {}", error.message)
+                })?;
+        }
+        *state = next;
+        Ok(())
+    }
+
+    /// A native lane can acquire its permanent address after the first prompt, or
+    /// replace it on a backend switch. Keep both ends of local deliveries reachable.
+    pub fn promote_local_session(&self, old: &str, new: &str) {
+        if old == new || old.is_empty() || new.is_empty() {
+            return;
+        }
+        let mut state = self.state();
+        let mut changed = false;
+        for (key, entry) in &mut state.entries {
+            if entry.from_device.is_none() && entry.from == old {
+                entry.from = new.to_owned();
+                changed = true;
+            }
+            if entry.device.is_none() && entry.session_path == old {
+                entry.session_path = new.to_owned();
+                *key = key_of(entry);
+                changed = true;
+            }
+        }
+        if changed {
+            state.save();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn keep(&self, entry: OutboxSend) {
+        // Legacy capture replay also covers replacing a marker and trimming
+        // an overflowing file. New sends check capacity before insertion.
+        let mut state = self.state();
+        state.insert(entry);
         state.save();
     }
 
@@ -454,6 +523,8 @@ pub trait OwedDeps: Sync {
         tab_id: &str,
         marks: &[String],
     ) -> impl Future<Output = Option<SentAnswer>> + Send;
+    /// An owed dispatch recovered from disk. Only the journal proves receipt.
+    fn dispatch(&self, _tab_id: &str, _number: u64, _received: bool) {}
     /// Hand the prompt to the receiver's omp.
     fn prompt(&self, tab_id: &str, entry: &OutboxSend) -> impl Future<Output = HandOver> + Send;
     /// The receiver's omp is idle with nothing queued: a message it held and did not journal was withdrawn.
@@ -482,7 +553,11 @@ pub async fn deliver_owed<D: OwedDeps>(
     };
     let mut drained: Option<bool> = None;
     for entry in &owed {
-        if answer.journaled.contains(&entry.mark) {
+        let received = answer.journaled.contains(&entry.mark);
+        if let Some(number) = entry.dispatch.filter(|n| *n > 0) {
+            deps.dispatch(&tab_id, number as u64, received);
+        }
+        if received {
             outbox.settle(&entry.session_path, entry.device.as_deref(), &entry.mark);
             continue;
         }

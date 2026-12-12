@@ -172,6 +172,15 @@ async fn open_tab(ctx: &Ctx, m: &Value) -> R<Value> {
         return Ok(Value::Null);
     };
     let tab = ctx.with(Pool::mint_tab_id);
+    // A crash can leave a marker ahead of the last saved layout. Accept only
+    // the same binding fields and ids that a layout restore validates.
+    let binding = m["workerBinding"].as_object().map(|binding| {
+        Value::Object(super::layout::parse_bindings(
+            binding,
+            m["sessionPath"].as_str(),
+            None,
+        ))
+    });
     let args = Acquire {
         win,
         tab: tab.clone(),
@@ -184,7 +193,10 @@ async fn open_tab(ctx: &Ctx, m: &Value) -> R<Value> {
         ..Default::default()
     };
     Ok(json!(
-        Box::pin(ctx.acquire(args, None)).await?.0.then_some(tab)
+        Box::pin(ctx.acquire(args, binding.as_ref()))
+            .await?
+            .0
+            .then_some(tab)
     ))
 }
 

@@ -190,6 +190,9 @@ pub struct ControlTab {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
     pub status: TabStatus,
+    /// The new checkout's setup hook still owns the first-turn gate.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub setup_pending: bool,
     /// `error` because another live omp still holds its session.
     #[serde(default, skip_serializing_if = "is_false")]
     pub session_held: bool,

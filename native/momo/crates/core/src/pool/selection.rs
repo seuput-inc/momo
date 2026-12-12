@@ -107,14 +107,29 @@ pub(super) async fn feed_desktop(ctx: &Ctx, tab: &str, lane: &str, event: &LaneE
         // A CLI may issue its first id at start or only on the first turn. Check
         // the lane again after the await above. A discarded candidate cannot
         // redirect Home or overwrite a later choice by the owner.
-        if let Some((cwd, previous, path, handle)) = ctx.with(|pool| {
-            let identity = switched_identity(pool.entry_mut(tab)?, lane)?;
+        if let Some((worker, (cwd, previous, path, handle))) = ctx.with(|pool| {
+            let entry = pool.entry_mut(tab)?;
+            let worker = Pool::is_worker(entry);
+            let identity = switched_identity(entry, lane)?;
             rebind_children(pool, tab, &identity.1, &identity.2);
-            Some(identity)
-        }) && let Ok(control) = crate::agentctl::service::instance(super::desktop_control::PORT)
-            && let Err(error) = control.switched_home(&cwd, &previous, &path, handle)
-        {
-            eprintln!("momo-core: could not record switched bot Home: {error}");
+            Some((worker, identity))
+        }) {
+            if let Ok(control) = crate::agentctl::service::instance(super::desktop_control::PORT) {
+                if worker {
+                    control.promote_local_session(&previous, &path);
+                } else {
+                    match control.switched_home(&cwd, &previous, &path, handle) {
+                        Ok(true) => {}
+                        Ok(false) => control.promote_local_session(&previous, &path),
+                        Err(error) => {
+                            eprintln!("momo-core: could not record switched bot Home: {error}")
+                        }
+                    }
+                }
+            }
+            // The session observation may already have saved this layout before
+            // the restored children's opener and the former ids moved.
+            ctx.notify_window_tabs_changed(win).await?;
         }
         super::desktop_control::refresh(ctx).await?;
     }
@@ -137,14 +152,21 @@ fn switched_identity(
     entry: &mut Entry,
     lane: &str,
 ) -> Option<(String, String, String, Option<ResumeHandle>)> {
-    if entry.previous_home.is_none() || entry.page.lane.as_deref() != Some(lane) {
+    if entry.previous_session.is_none() || entry.page.lane.as_deref() != Some(lane) {
         return None;
     }
     let cwd = entry.cwd.clone()?;
     let path = entry.session_file.clone()?;
-    let handle = match entry.backend? {
-        BackendId::Omp => None,
-        backend => {
+    // A restored, unwritten worker still advertises the queued address until
+    // stock identifies its new file. Early status events do not consume it.
+    if entry.previous_session.as_ref() == Some(&path) {
+        return None;
+    }
+    let handle = match entry.backend {
+        None if path.ends_with(".jsonl") => None,
+        None => return None,
+        Some(BackendId::Omp) => None,
+        Some(backend) => {
             let mut handle = entry.resume_handle.clone()?;
             if handle.backend != backend
                 || handle.native_id != path
@@ -159,7 +181,7 @@ fn switched_identity(
             Some(handle)
         }
     };
-    let previous = entry.previous_home.take()?;
+    let previous = entry.previous_session.take()?;
     if let Some((file, _)) = &mut entry.former
         && *file == previous
     {
@@ -801,11 +823,7 @@ impl<'a> Change<'a> {
                     entry
                         .catalog_identity
                         .continue_from(self.previous_backend.unwrap_or(BackendId::Omp), previous);
-                    if !Pool::is_worker(entry)
-                        && !self.handle.as_ref().is_some_and(ResumeHandle::is_worker)
-                    {
-                        entry.previous_home = self.file.clone();
-                    }
+                    entry.previous_session = self.file.clone();
                     // A dedicated stock lease belongs to the old process.
                     entry.bot_chat_port = None;
                 }
@@ -1248,13 +1266,31 @@ mod tests {
     }
 
     #[test]
+    fn an_unwritten_worker_moves_only_after_stock_publishes_the_new_path() {
+        let mut entry = Entry::new(9, "worker".into(), 6, "agent".into(), "asleep".into());
+        entry.cwd = Some("/work".into());
+        entry.page.lane = Some("stock".into());
+        entry.previous_session = Some("old.jsonl".into());
+        entry.session_file = entry.previous_session.clone();
+        entry.former = Some(("old.jsonl".into(), vec!["first".into()]));
+        assert!(switched_identity(&mut entry, "stock").is_none());
+        entry.session_file = Some("new.jsonl".into());
+        let (_, previous, current, _) = switched_identity(&mut entry, "stock").unwrap();
+        assert_eq!(
+            (previous.as_str(), current.as_str()),
+            ("old.jsonl", "new.jsonl")
+        );
+        assert_eq!(entry.former.unwrap().0, current);
+    }
+
+    #[test]
     fn switched_home_waits_for_its_own_lane_and_account() {
         let mut entry = Entry::new(9, "hosted-21".into(), 6, "agent".into(), "ready".into());
         let backend = BackendId::DirectApi(DirectApiProvider::Anthropic);
         entry.backend = Some(backend);
         entry.cwd = Some("/work".into());
         entry.page.lane = Some("current".into());
-        entry.previous_home = Some("first".into());
+        entry.previous_session = Some("first".into());
         entry.account_id = Some("new".into());
         entry.session_file = Some("second".into());
         assert!(switched_identity(&mut entry, "current").is_none());

@@ -238,6 +238,26 @@ impl MailOutbox {
         state.save();
     }
 
+    /// A worker report accepted before its opener switched models still belongs
+    /// to that conversation. Leave the id and the report itself untouched.
+    pub fn promote_local_session(&self, old: &str, new: &str) {
+        let mut state = self.state();
+        let mut changed = false;
+        for entry in &mut state.entries {
+            if entry.device.is_none() && entry.session_path == old {
+                new.clone_into(&mut entry.session_path);
+                changed = true;
+            }
+            if entry.from_device.is_none() && entry.from.as_deref() == Some(old) {
+                entry.from = Some(new.into());
+                changed = true;
+            }
+        }
+        if changed {
+            state.save();
+        }
+    }
+
     /// The files of a report landed again (their uploads were deleted): its text and files as they stand now.
     pub fn relanded(&self, id: &str, content: &str, details: &Value, attachments: &AttachedSet) {
         let mut state = self.state();

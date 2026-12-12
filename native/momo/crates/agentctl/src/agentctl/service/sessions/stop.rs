@@ -530,8 +530,8 @@ impl AgentControl {
         .await;
     }
 
-    /// `#dropWorktree`: a deleted child's worktree and branch go only when nothing would be lost (clean tree,
-    /// untracked files included, branch tip in the parent's HEAD or upstream); otherwise both stay and the answer says
+    /// A landed worker can leave generated output behind. The host rechecks its tip and tracked edits
+    /// under the checkout claim before removal. Otherwise both stay and the answer says
     /// what is unlanded. The answer ends with what became of the branch's copy on `origin`.
     async fn drop_worktree(
         &self,
