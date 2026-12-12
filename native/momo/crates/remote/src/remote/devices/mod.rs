@@ -143,6 +143,7 @@ struct Inner {
 }
 
 pub struct Devices {
+    desktop: std::sync::OnceLock<routes::Desktop>,
     pub id: u64,
     events: Events,
     identity: Arc<Identity>,
@@ -1315,6 +1316,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         params.prefs_file.as_deref(),
     )?;
     let devices = Arc::new_cyclic(|me| Devices {
+        desktop: Default::default(),
         id,
         events: call.events.clone(),
         identity,

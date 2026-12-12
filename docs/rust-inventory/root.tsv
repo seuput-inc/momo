@@ -241,9 +241,9 @@ src/main/desktop-slot-host.ts	mixed	3	Hub batch with lane/IPC removal, §1.3(a,c
 src/main/desktop-slot.test.ts	tooling	-	Vitest suite: DesktopSlot.
 src/main/desktop-slot.ts	native-client	3	DesktopSlot drives hub desktopSlot; core/src/hub/desktop_slot.rs owns FIFO, lease, revoke, retry and generation-specific confirmations. JS retains only the last acknowledged checkpoint and executes effects.
 src/main/diagnostic-bundle.test.ts	tooling	-	Vitest suite: saving through the dialog.
-src/main/diagnostic-bundle.ts	mixed	3	The native exporter owns ready local lanes, archive grants, destination, ZIP validation and publication. The mirror pins hosted, remote and unready tabs and reads peer bytes until their clients move.
+src/main/diagnostic-bundle.ts	mixed	3	The native exporter owns local lanes, peer archive reads, destination, ZIP checks and cleanup. The hosted launcher still maps its mirrored tabs to the corresponding grants.
 src/main/diagnostics.test.ts	tooling	-	Checks shared diagnostics redaction, including multiline secrets and redaction before the log line length limit.
-src/main/diagnostics.ts	mixed	2	The core projects version, setup, peer and shell facts into the report. Main mirrors its version and failure count and applies the shared stock redactor before clipping entries.
+src/main/diagnostics.ts	native-client	2	Publishes the hosted runtime version and hub interruption count. Both launches redact inside the core before clipping log entries and returning a report.
 src/main/draft-pictures.test.ts	tooling	-	Vitest suite: draft picture keep-folder (put, read, remove, device scope and cap) and core IPC dispatch.
 src/main/draft-pictures.ts	native-client	2	Thin client for crates/core/src/draft_pictures.rs (draftPictures.put/read/remove/removeDevice; main calls removeDevice on device revocation). Page IPC (draft-pictures:put/read/remove) routes directly tauri-shell -> momo-core via H(c).
 src/main/emoji-stock.test.ts	tooling	-	Vitest suite: ships stock's shortcode table byte for byte.
@@ -267,7 +267,7 @@ src/main/i18n-text.ts	native-client	-	Typed view of tauri-shell native_labels.js
 src/main/i18n.ts	native-client	1	mainT fills the native_labels.json entry (labels.rs, whose fill matches shared fillText) for main's dialogs and notices; getMainLanguage reads the core-owned prefs language (prefs-store hub client) else the shell's locale through shared uiLanguageFromLocale, and index.ts/ipc.ts push it to the shell (app.language). Goes with main's last dialog and notification caller.
 src/main/idle-release.test.ts	tooling	-	Exercises the core's manual release and pressure decisions through the main client.
 src/main/idle-release.ts	native-client	3	memory.canGiveBack checks the pool facts and the backend’s live process tree in Rust without advancing automatic eviction. memory.watchReading classifies the reading with the engine’s reserve.
-src/main/index.ts	mixed	4	B3-67 (#473) adds the opt-in native bootstrap, window publication and shutdown. Hosted startup retains live application service bindings and its ready listeners until cutover.
+src/main/index.ts	mixed	4	B3-72 opens desktop services on each native shell generation. The hosted launcher still registers its own services and ready listeners until cutover.
 src/main/initial-cwd.test.ts	tooling	-	Real-core parity for startup cwd selection and default workspace creation.
 src/main/initial-cwd.ts	native-client	1	fs.initialCwd selects the explicit path or an existing directory before falling back to home.
 src/main/ipc-fallback-history.test.ts	tooling	-	Vitest suite: automatic fallback reads history through readHistoryForSwitch in every tab state.

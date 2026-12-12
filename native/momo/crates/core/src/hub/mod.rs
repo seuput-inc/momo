@@ -8,6 +8,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub use momo_base::hub::*;
 
 pub(crate) mod bridge_health;
+pub(crate) mod desktop;
+pub(crate) use desktop::call_desktop;
 mod desktop_slot;
 pub(crate) mod listen;
 mod notification_batch;
@@ -87,7 +89,15 @@ pub(crate) fn open_desktop(
         owner,
     )?;
     open_local(&bridge_health::KIND, 2, &json!({"desktop":true}), owner)?;
-    open_local(&crate::tools::KIND, 3, tools, owner)?;
+    open_local(
+        &crate::pool::layout::KIND,
+        desktop::WEB_LAYOUT,
+        &json!({}),
+        owner,
+    )?;
+    crate::tools::open_desktop(tools)?;
+    crate::app_update::open_desktop(tools)?;
+    desktop::open_disk(profile, tools)?;
     Ok(())
 }
 

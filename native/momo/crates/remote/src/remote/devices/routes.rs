@@ -33,9 +33,38 @@ use crate::server::Fault;
 pub(super) const PEER_NAME: &str = "peer.name";
 pub(super) const HOST_RENAME: &str = "host.rename";
 
+/// Bound only on shell-owned links. The peer identity is always taken from the
+/// authenticated connection, and the handler receives no method outside this list.
+pub type Desktop = fn(
+    crate::server::Events,
+    String,
+    String,
+    String,
+    Value,
+) -> crate::server::Closing<'static, Result<Value, Fault>>;
+
+impl Devices {
+    pub fn web_link_changed(&self, url: Value) {
+        self.announce(
+            |_| true,
+            super::host_view::MOBILE_WEB_LINK_EVENT,
+            json!({"url":url}),
+        );
+    }
+
+    pub fn schedules_changed(&self, state: Value) {
+        self.announce(|_| true, super::notices::SCHEDULES_EVENT, state);
+    }
+
+    pub fn bind_desktop(&self, handler: Desktop) {
+        let _ = self.desktop.set(handler);
+    }
+}
+
 /// A request the core answers on a host link.
 #[derive(Clone, Copy)]
 enum Route {
+    Desktop(&'static str),
     Exchange,
     PeerName,
     HostRename,
@@ -54,6 +83,21 @@ impl Route {
 
     async fn serve(self, devices: &Devices, link: u64, params: &Value) -> Result<Value, Fault> {
         match self {
+            Self::Desktop(method) => {
+                let peer = host_machine::authorized_peer(devices, link)?;
+                let handler = devices.desktop.get().ok_or_else(|| self.unavailable())?;
+                if params.is_null() {
+                    return Err(Fault::invalid_params("Invalid peer request"));
+                }
+                handler(
+                    devices.events.clone(),
+                    devices.identity.device_id.clone(),
+                    peer,
+                    method.into(),
+                    params.clone(),
+                )
+                .await
+            }
             Self::Machine(service) => host_machine::serve(devices, link, service, params).await,
             Self::Exchange => devices.serve_exchange(link, params).await,
             Self::PeerName => devices.serve_peer_name(link, params).map(|()| Value::Null),
@@ -68,7 +112,7 @@ impl Route {
     fn unavailable(self) -> Fault {
         match self {
             Self::Exchange => super::section_order::refused(),
-            Self::PeerName | Self::HostRename | Self::Machine(_) => Fault::new(
+            Self::Desktop(_) | Self::PeerName | Self::HostRename | Self::Machine(_) => Fault::new(
                 "remote_unavailable",
                 "Remote devices service is not connected",
             ),
@@ -158,11 +202,24 @@ pub fn host_router(devices: u64, link: u64) -> Router {
         let Some(method) = method_of(kind, json) else {
             return false;
         };
+        let desktop = [
+            super::host_view::MOBILE_WEB_LINK_METHOD,
+            "host.memory.pull",
+            "host.memory.push",
+            "host.memory.conclusions.pull",
+            "host.memory.conclusions.push",
+            "host.schedules.create",
+            "host.schedules.command",
+            "host.schedules.log",
+        ]
+        .into_iter()
+        .find(|name| *name == method)
+        .filter(|_| instance(devices).is_some_and(|owner| owner.desktop.get().is_some()));
+        let route = desktop.map(Route::Desktop).or_else(|| Route::of(&method));
         if let Some(schedule) = ScheduleMethod::of(&method) {
             check_schedule(json, schedule);
-            return false;
         }
-        let Some(route) = Route::of(&method) else {
+        let Some(route) = route else {
             return false;
         };
         let Some((id, params)) = request(json) else {

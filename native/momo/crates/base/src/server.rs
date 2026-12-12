@@ -305,7 +305,7 @@ pub struct Ending {
 }
 
 /// Method name → handler.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Registry {
     methods: HashMap<&'static str, Handler>,
     pushes: HashMap<&'static str, PushHandler>,

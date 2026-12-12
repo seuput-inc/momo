@@ -143,7 +143,7 @@ async fn read_bytes(
     decode(host, reply).ok_or_else(|| protocol(method))
 }
 
-pub(super) async fn read(
+pub(crate) async fn read(
     ctx: &IpcContext,
     device: &str,
     tab: &str,

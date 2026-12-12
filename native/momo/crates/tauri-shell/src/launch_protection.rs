@@ -208,6 +208,9 @@ fn effect(log: Value) -> Value {
 }
 
 impl LaunchProtection {
+    pub(crate) fn safe(&self) -> bool {
+        self.safe
+    }
     pub fn start(
         profile: &Path,
         now: i64,

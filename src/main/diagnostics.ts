@@ -1,7 +1,4 @@
-/** Node version and hub failure count and the redactor shared with stock's session dumps. The core builds
- * both the Copy diagnostics report and the report in a ZIP from the same native sources. */
-import { redactDiagnosticsText } from "../../resources/gui-bridge/redactor";
-import { CorePort } from "./core/ports";
+/** Only a hosted launch has these two counters. Reports and log redaction stay in the core. */
 import { core } from "./core/process";
 
 interface DiagnosticsHostFacts {
@@ -9,40 +6,18 @@ interface DiagnosticsHostFacts {
 	cutOffCallers: number;
 }
 
-/** A log entry must be redacted in full before its display limit is applied. */
-type DiagnosticLine = string | { log: string };
-const MAX_LINE_CHARS = 3_000;
-
-export function redactDiagnosticsReport(lines: DiagnosticLine[]): string {
-	const text = lines.map(line => {
-		if (typeof line === "string") return line;
-		const clean = redactDiagnosticsText(line.log);
-		return clean.length <= MAX_LINE_CHARS ? clean : `${clean.slice(0, MAX_LINE_CHARS).toWellFormed()}…`;
-	});
-	return redactDiagnosticsText(text.join("\n"));
-}
-
 export function registerDiagnosticsIpc(hostFacts: () => DiagnosticsHostFacts): { push(): void; close(): void } {
-	const port = new CorePort(
-		{
-			redact: ({ args: [lines] }: { args: [DiagnosticLine[]] }) => redactDiagnosticsReport(lines),
-		},
-		hostFacts,
-	);
-	const connect = () => {
+	const publish = () => {
 		void core()
-			.call("diagnostics.redactor", { port: port.id, ...port.first() })
+			.call("diagnostics.hostFacts", hostFacts())
 			.catch(() => {});
 	};
-	connect();
-	const offReady = core().on("ready", connect);
+	publish();
+	const offReady = core().on("ready", publish);
 	return {
 		push() {
-			if (core().generation) port.push();
+			if (core().generation) publish();
 		},
-		close() {
-			offReady();
-			port.close();
-		},
+		close: offReady,
 	};
 }

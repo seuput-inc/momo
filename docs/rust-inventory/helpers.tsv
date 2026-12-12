@@ -6,7 +6,7 @@ resources/gui-bridge/memory-prompt.ts	mixed	§1.3d: the stock extension consumes
 resources/gui-bridge/modes/memory-recall-contracts.ts	exception	State-file and request contracts used by the live stock extension and desktop launch.
 resources/gui-bridge/omp-package.ts	exception	Resolves and imports modules of the user's stock install for Bun callers. Native services must not duplicate or vendor those packages.
 resources/gui-bridge/prompt-origin-contracts.ts	exception	The same journal entry name and prompt-origin wire format are consumed by the stock extension and the list reader.
-resources/gui-bridge/redactor.ts	mixed	Stock redacts its dump before the file path crosses to main or Rust. Host diagnostics, core error logging and update logs use the same redactor before writing. Redaction alone has no I/O; do not ship raw private text to another process to redact it (§1.3b,d).
+resources/gui-bridge/redactor.ts	mixed	Stock dumps, hosted memory sync, core process logs and update logs use this redactor. The native diagnostic and memory redactor shares test cases with it.
 resources/gui-bridge/session-child-env.ts	mixed	Main's stock launcher and the Bun terminal worker strip harness variables at the child environment boundary. Native spawns apply the same rule in core/run.rs.
 resources/gui-bridge/session-list-contracts.ts	exception	The worker and the page share a wire sentinel for a message without text. It is not a host service.
 resources/gui-bridge/stats-host.ts	mixed	The Rust front listener validates paths and owns cursor paging. Bun loads installed omp-stats, starts stock live ingest and runs the fixed DB requests from its private stdin. Keep those stock APIs in their runtime (§1.3d).

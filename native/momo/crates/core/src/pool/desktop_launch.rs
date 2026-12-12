@@ -27,7 +27,6 @@ static PROBES: LazyLock<Registry> = LazyLock::new(|| {
     crate::models::register(&mut registry);
     crate::omp::register(&mut registry);
     crate::stock::register(&mut registry);
-    crate::mcp_hub::register(&mut registry);
     registry
 });
 
@@ -348,31 +347,6 @@ fn extensions(builtin: &Path, profile: &Path, prefs: &Value, env: &mut Env) -> V
     flags
 }
 
-/// A managed memory root supplies both the extension and the hub's MCP entry.
-/// The root token stays with the hub. Its first listen has the same ten second
-/// launch budget as `McpHub.ompEnv`, and an absent hub never blocks a tab.
-async fn memory(cwd: &str, env: &mut Env, flags: &mut Vec<String>) -> R<()> {
-    let Some(service) = crate::aimemory::service::current_service() else {
-        return Ok(());
-    };
-    let args = service
-        .extension_args(Some(cwd))
-        .await
-        .map_err(|err| Fault::internal(err.message()))?;
-    if !args.is_empty() {
-        flags.extend(args);
-        let hub = probe("mcpHub.env", json!({"memoryStateFile":env["MOMO_MEMORY"]}));
-        if let Ok(Ok(binding)) = tokio::time::timeout(Duration::from_secs(10), hub).await
-            && let Some(port) = binding["port"].as_u64()
-            && let Some(secret) = binding["secret"].as_str()
-        {
-            env.insert("MOMO_MCP_HUB".into(), format!("http://127.0.0.1:{port}"));
-            env.insert("MOMO_MCP_AUTH".into(), format!("Bearer {secret}"));
-        }
-    }
-    Ok(())
-}
-
 async fn computer(env: &mut Env, flags: &mut Vec<String>, builtin: &Path, prefs: &Value) {
     if prefs["computerUse"] == "builtin" {
         env.insert("MOMO_COMPUTER_USE".into(), "builtin".into());
@@ -462,7 +436,9 @@ impl Host {
         }
         computer(&mut session, &mut flags, &builtin, &prefs).await;
         flags.extend(packs);
-        memory(&cwd, &mut session, &mut flags).await?;
+        let (memory, env) = crate::hub::desktop::memory_launch(&cwd).await;
+        session.extend(serde_json::from_value::<Env>(env).map_err(Fault::internal)?);
+        flags.extend(memory);
         flags.extend(tail);
         session.insert("MOMO_BRIDGE".into(), address);
         session.insert(

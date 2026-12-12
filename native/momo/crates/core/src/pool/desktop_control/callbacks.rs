@@ -45,6 +45,7 @@ pub(super) fn invoke(method: &str, args: Value) -> desktop::Response {
                     method.as_str(),
                     "state"
                         | "start"
+                        | "reach"
                         | "setTask"
                         | "setOpener"
                         | "spawn"
@@ -68,6 +69,8 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
     let caller = args["callerTabId"].as_str().unwrap_or_default();
     match method {
         "state" => {}
+        "wakeDone" => crate::hub::desktop::wake_done(args),
+        "reach" => return reach(ctx, args["sessionPath"].as_str().ok_or_else(gone)?).await,
         // The bot registry owns quiet folders in this process. Only page updates cross
         // a window boundary, and they never leave the desktop's local windows.
         "botQuietFolders" => {}
@@ -374,6 +377,53 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
         "spawnBackend" => return Ok(json!(worker_backend(ctx, caller, &args["workerRoute"])?)),
         "spawn" => return spawn(ctx, caller, &args["request"]).await,
         _ => return Err(unsupported(method)),
+    }
+    Ok(Value::Null)
+}
+
+/// Like the hosted wake, an existing holder keeps its window. Let the ordinary
+/// tab opener check the catalog, the folder and concurrent opens of the file.
+async fn reach(ctx: &Ctx, session: &str) -> R<Value> {
+    if let Some((tab, asleep)) = ctx.with(|pool| {
+        let entry = pool.owner_entry(None, session)?;
+        Some((entry.tab_id.clone(), entry.status == "asleep"))
+    }) {
+        if asleep && !ctx.start_tab(&tab).await? {
+            return Err(gone());
+        }
+        return Ok(json!(tab));
+    }
+    let (win, profile, bots) = ctx
+        .with(|pool| {
+            let desktop = pool.desktop.as_ref()?;
+            let win = pool.windows.keys().copied().find(|w| *w > 0)?;
+            Some((win, desktop.profile.clone(), desktop.inputs["bots"].clone()))
+        })
+        .ok_or_else(no_desktop)?;
+    let mut payload = json!({"sessionPath":session});
+    if crate::schedules::rules::native_session_id(session) {
+        let handle = crate::hub::call_desktop(
+            "sessions.wakeResume",
+            json!({"profile":profile,"bots":bots,"sessionRef":session}),
+        )
+        .await?;
+        if handle["nativeId"] != session || !handle["backend"].is_object() {
+            return Err(gone());
+        }
+        payload["backend"] = handle["backend"].clone();
+        payload["resumeHandle"] = handle;
+    }
+    let opened = ipc(
+        ctx,
+        "ipc.call",
+        json!({
+            "caller":{"key":format!("schedule-{win}"),"window":win,"nativeWindow":false},
+            "dir":"invoke","channel":"tab:spawn","args":[payload]
+        }),
+    )
+    .await?;
+    if !opened["value"]["tabId"].is_string() && !opened["value"]["ownerTabId"].is_string() {
+        return Err(gone());
     }
     Ok(Value::Null)
 }

@@ -226,16 +226,92 @@ fn native_core_boot_answers_from_the_profile_and_ends_without_node() {
             .is_null()
     );
 
-    let running = tree(pid);
-    assert!(
-        running.iter().any(|(running, _)| *running == pid),
-        "the core runs"
-    );
-    let node: Vec<_> = running
-        .iter()
-        .filter(|(_, program)| is_node(program))
-        .collect();
-    assert!(node.is_empty(), "Node in the core's tree: {node:?}");
+    let check_services = |plan: &Value, pid: u32| {
+        assert!(plan["services"]["devices"].is_u64(), "{plan}");
+        assert_eq!(plan["services"]["memsync"], true, "{plan}");
+        assert_eq!(plan["services"]["schedules"], 0, "{plan}");
+        // Invoke the real page entry points. These also check the profile bindings
+        // and the owners that the background jobs consult on reconnect.
+        for channel in [
+            "remote:get-state",
+            "mobile-web:get-state",
+            "mobile-web:devices-list",
+            "ai-memory:get-state",
+            "disk-care:get-state",
+            "setup:get-state",
+            "cli-tools:get-state",
+            "updater:getStatus",
+            "schedules:command",
+            "diagnostics:build",
+        ] {
+            let args = if channel == "schedules:command" {
+                json!([{"action":"get"}])
+            } else {
+                json!([])
+            };
+            let result = core_ipc::start_call(&caller(), Dir::Invoke, channel, &args)
+                .unwrap_or_else(|e| panic!("{channel}: {e:?}"))
+                .wait_for(BOOT)
+                .unwrap_or_else(|e| panic!("{channel}: {e:?}"))
+                .unwrap();
+            if channel == "diagnostics:build" {
+                let text = result.as_str().unwrap();
+                assert!(text.contains("token=<secret>"));
+                assert!(!text.contains("private-marker"));
+                continue;
+            }
+            assert!(
+                result.is_object() || result.is_array(),
+                "{channel}: {result}"
+            );
+        }
+        let running = tree(pid);
+        assert!(
+            running.iter().any(|(running, _)| *running == pid),
+            "the core runs"
+        );
+        let node: Vec<_> = running
+            .iter()
+            .filter(|(_, program)| is_node(program))
+            .collect();
+        assert!(node.is_empty(), "Node in the core's tree: {node:?}");
+    };
+    check_services(&plan, pid);
+
+    // Drop the first generation with all clocks still running. A fresh process
+    // must rebuild the same service owners without a hosted ready listener.
+    let (answer, stopped) = mpsc::channel();
+    assert!(owner().handle(
+        "core.stop",
+        &json!({"generation":generation}),
+        Box::new(move |result| {
+            let _ = answer.send(result);
+        })
+    ));
+    stopped.recv_timeout(BOOT).unwrap().unwrap();
+    until("the old core's exit", || !alive(pid));
+    until("the old connection's end", || {
+        own_restarts().current.is_none()
+    });
+    let (answer, started) = mpsc::channel();
+    let replacement = start_own(
+        &inputs.binary,
+        &inputs.cwd,
+        &inputs.user_data,
+        Box::new(move |result| {
+            let _ = answer.send(result);
+        }),
+    )
+    .unwrap();
+    assert_ne!(replacement, generation);
+    let pid = u32::try_from(
+        started.recv_timeout(BOOT).unwrap().unwrap()["pid"]
+            .as_u64()
+            .unwrap(),
+    )
+    .unwrap();
+    let recovered = bind(&inputs, true).expect("bind after a lost core");
+    check_services(&recovered, pid);
 
     // Verify the real stop receipts too. The shell's ordinary quit drives these same stages.
     for method in [
@@ -252,11 +328,9 @@ fn native_core_boot_answers_from_the_profile_and_ends_without_node() {
     until("the core's end", || !alive(pid));
     until("the clients endpoint folder's removal", || {
         folder.as_ref().is_none_or(|folder| !folder.exists())
-            && OWN_PLACES
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_none_or(|places| !places.contains_key(&generation))
+            && OWN_PLACES.lock().unwrap().as_ref().is_none_or(|places| {
+                !places.contains_key(&generation) && !places.contains_key(&replacement)
+            })
     });
     until("core_ipc's end of the generation", || {
         core_ipc::start_call(&caller(), Dir::Invoke, "prefs:get", &json!([{}])).is_err()

@@ -634,7 +634,7 @@ pub(super) struct Desktop {
     paired_folders: HashMap<String, Value>,
 }
 
-fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFuture<R<Value>> {
+pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFuture<R<Value>> {
     let q = q.to_owned();
     Box::pin(async move {
         if q == "ompResolution" {
@@ -645,10 +645,11 @@ fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFuture<R<Value
         match q.as_str() {
             "window" => {
                 let win = item["win"].as_i64().unwrap_or_default();
-                if item["view"] == true {
+                let web = crate::web::router::names(win);
+                if !web && item["view"] == true {
                     return crate::ipc::shell_request("win.facts", &item).await;
                 }
-                Ok(json!({"web":false,"destroyed":!ctx.with(|pool|pool.windows.contains_key(&win))}))
+                Ok(json!({"web":web,"destroyed":!ctx.with(|pool|pool.windows.contains_key(&win))}))
             }
             "blocked" => Ok(json!(ctx.with(|pool| {
                 item["sessionPath"].as_str().is_some_and(|path| !path.is_empty()
@@ -702,7 +703,11 @@ fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFuture<R<Value
                 Ok(json!(value))
             }),
             "onWindowTabsChanged" => {
-                ctx.save_desktop().await?;
+                if let Some(win) = item["win"].as_i64().filter(|w| *w < 0) {
+                    crate::hub::desktop::save_web_layout(win, &item["layout"])?;
+                } else {
+                    ctx.save_desktop().await?;
+                }
                 Ok(Value::Null)
             }
             // The core already owns the entry, window listeners and session index. There is
@@ -717,6 +722,16 @@ fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFuture<R<Value
             "announce" => {
                 desktop_autopilot::activity(&item["activity"]);
                 desktop_control::push(id,&json!({"k":"announce","activity":item["activity"]}));
+                let activity=&item["activity"];
+                let key=activity["tabId"].as_str().unwrap_or_default();
+                if matches!(activity["type"].as_str(), Some("busy"|"idle"|"ask"))
+                    && let Some(tab)=ctx.with(|pool| {
+                        let entry=pool.entry(key).filter(|e|e.device.is_none() && !e.hosted_view)?;
+                        let root=entry.opened_by_session.as_ref().or_else(||pool.entry(entry.opened_by.as_deref()?)?.session_file.as_ref());
+                        Some(json!({"sessionFile":entry.session_file,"cwd":entry.cwd,"title":entry.title.as_ref().and_then(|s|s.as_deref()).unwrap_or_default(),"root":root}))
+                    }){
+                    crate::hub::desktop::routine_activity(activity.clone(),tab).await;
+                }
                 Ok(Value::Null)
             }
             "onSessionFilesChanged" | "endViews" | "selfDevice" => Ok(Value::Null),

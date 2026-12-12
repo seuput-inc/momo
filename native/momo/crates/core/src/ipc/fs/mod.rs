@@ -3,6 +3,7 @@
 mod notebook;
 mod peer;
 pub(super) use notebook::request as notebook;
+pub(crate) use peer::read as read_peer;
 
 use super::{Handled, HandledBin, IpcContext, shell, shell_request};
 use crate::fs::{

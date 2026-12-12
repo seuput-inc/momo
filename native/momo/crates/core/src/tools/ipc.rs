@@ -71,17 +71,21 @@ async fn with_tools<T: Send + 'static>(
         .map_err(|_| Fault::new("internal", "The hub thread ended before answering"))?
 }
 
-/// Setup's gh item installed now for a GitHub sign-in that found gh missing (`installForConnection`, no back-off):
+/// The optional tool an explicit connection needs (`installForConnection`, no back-off):
 /// answers the item's `SetupItemState` once the attempt ended.
-pub(crate) async fn install_gh_for_connection() -> Result<Value, Fault> {
-    with_tools(|tools| {
-        let raw = raw_json(&json!({ "item": "gh" }));
+pub(super) async fn install_for_connection(item: &'static str) -> Result<Value, Fault> {
+    with_tools(move |tools| {
+        let raw = raw_json(&json!({ "item": item }));
         match call_tools(&tools, "setup.installForConnection", &raw) {
             Outcome::Now(result) => Box::pin(std::future::ready(result)),
             Outcome::Later(future) => future,
         }
     })
     .await
+}
+
+pub(crate) async fn install_gh_for_connection() -> Result<Value, Fault> {
+    install_for_connection("gh").await
 }
 
 /// Like the tabs' systemOmp: never run a package for a profile without an enabled omp account.
@@ -472,6 +476,7 @@ mod tests {
             user_data: dir.to_string_lossy().into_owned(),
             app_version: "0.0.0".into(),
             tested_omp: "19.2.0".into(),
+            bridge_dir: None,
             automatic: false,
             scheduled: Scheduled {
                 omp: true,

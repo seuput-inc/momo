@@ -2,7 +2,7 @@
 //! (`sizes`), which ignored paths a project makes again (`regenerable`), a worktree's facts (`facts`), restoring
 //! what an earlier Momo saved and dropping build output (`saved`), a workspace's real removal (`removal`), the
 //! automatic cleanup rules (`rules`), clearing a tool's cache (`cache`) and a session's scratch folder
-//! (`scratch`), each step one request main sends (`disk.*`). Main keeps the order of the steps, the saved
+//! (`scratch`). The native desktop uses `care`; a hosted launch calls each step (`disk.*`) and keeps the saved
 //! records and last run, open tabs and removal claims, the secret check (the central redactor is TypeScript),
 //! the repository lock around each step, and the profile and session paths. The core locates tool caches
 //! and checks which processes need them. A git request carries main's runner (`git`); a cancelled request starts no more disk work and
@@ -11,6 +11,8 @@
 
 mod cache;
 mod cache_policy;
+mod care;
+pub use care::{bind_desktop, close_desktop, open_desktop};
 pub mod cleanup;
 pub mod deferred;
 pub mod full;
@@ -30,7 +32,7 @@ pub mod rules;
 mod run_state;
 mod saved;
 mod saved_records;
-pub use saved_records::saved_folder;
+pub use saved_records::{saved_folder, setup_worktree_hook};
 pub mod saves;
 mod scratch;
 pub use scratch::owners::KIND as SCRATCH_OWNERS;
@@ -233,17 +235,7 @@ pub fn register(registry: &mut Registry) {
     });
     handle!(registry, "disk.pruneCheckInputs", |call| async move {
         let scope = call.scope;
-        let bytes = blocking(move || {
-            tree::live(&scope)?;
-            let bytes = momo_checks::check::prune_idle_inputs(
-                &momo_checks::check::checks_dir(),
-                crate::clock::now_ms(),
-                || scope.cancelled(),
-            );
-            tree::live(&scope)?;
-            Ok::<_, crate::server::Fault>(bytes)
-        })
-        .await??;
+        let bytes = blocking(move || care::prune_inputs(&scope)).await??;
         Reply::json(&bytes)
     });
     registry.add("disk.locateCaches", |call| {
@@ -322,7 +314,62 @@ async fn volume_free_bytes(folders: Vec<PathBuf>) -> Result<Option<u64>, Fault> 
     .await
 }
 
-static CARE_PORT: LazyLock<Mutex<Option<Arc<Port<Value>>>>> = LazyLock::new(Default::default);
+#[derive(Clone)]
+enum Care {
+    Hosted(Arc<Port<Value>>),
+    Desktop(Arc<care::Desktop>),
+}
+
+impl Care {
+    fn close(&self) {
+        match self {
+            Care::Hosted(port) => port.close(),
+            Care::Desktop(service) => service.scope.cancel(),
+        }
+    }
+
+    async fn until_closed(&self) {
+        match self {
+            Care::Hosted(port) => port.until_closed().await,
+            Care::Desktop(service) => service.scope.on_cancel().await,
+        }
+    }
+
+    fn state(&self) -> Value {
+        match self {
+            Care::Hosted(port) => port.state().as_ref().clone(),
+            Care::Desktop(service) => service.state(),
+        }
+    }
+
+    async fn run(&self, trigger: &'static str) -> Result<Value, Fault> {
+        match self {
+            Care::Hosted(port) => Ok(port.ask("run", &json!({"trigger":trigger})).await?),
+            Care::Desktop(service) => service.run(trigger).await,
+        }
+    }
+
+    fn pressure(&self, free: u64) {
+        match self {
+            Care::Hosted(port) => port.tell("run", &json!({"trigger":"pressure","freeBytes":free})),
+            Care::Desktop(service) => service.pressure(free),
+        }
+    }
+
+    fn schedule(self, trigger: &'static str, delay: u64, pressure: Option<Pressure>) {
+        let at = crate::clock::now_ms();
+        tokio::spawn(ticks(self.clone(), trigger, at.saturating_add(delay)));
+        if let Some(pressure) = pressure {
+            tokio::spawn(pressure_checks(
+                self,
+                pressure,
+                at.saturating_add(PRESSURE_CHECK_MS),
+            ));
+        }
+    }
+}
+
+static CARE: LazyLock<Mutex<Option<Care>>> = LazyLock::new(Default::default);
 
 const FIRST_DELAY_MS: u64 = 2 * 60_000;
 const DAILY_MS: u64 = 24 * 60 * 60_000;
@@ -357,34 +404,29 @@ fn bind_care(call: crate::server::Call) -> Result<Reply, Fault> {
         now,
         pressure,
     } = call.params()?;
-    let mut slot = CARE_PORT.relock();
-    if slot
-        .as_ref()
-        .is_some_and(|open| open.id() == port && open.serves(&call.events))
+    let mut slot = CARE.relock();
+    if let Some(Care::Hosted(open)) = slot.as_ref()
+        && open.id() == port
+        && open.serves(&call.events)
     {
         return Reply::json(&());
     }
+    if matches!(*slot, Some(Care::Desktop(_))) {
+        return Err(Fault::new("instance_open", "The desktop owns disk care"));
+    }
     let automatic = state["automatic"] == true;
     let (trigger, delay) = first_run(state["lastRun"]["endedAt"].as_u64(), now);
-    let opened = Port::open(&call.events, port, state)?;
+    let opened = Care::Hosted(Port::open(&call.events, port, state)?);
     if let Some(prev) = slot.replace(opened.clone()) {
         prev.close();
     }
     if automatic {
-        let at = crate::clock::now_ms();
-        tokio::spawn(ticks(opened.clone(), trigger, at.saturating_add(delay)));
-        if let Some(pressure) = pressure {
-            tokio::spawn(pressure_checks(
-                opened,
-                pressure,
-                at.saturating_add(PRESSURE_CHECK_MS),
-            ));
-        }
+        opened.schedule(trigger, delay, pressure);
     }
     Reply::json(&())
 }
 
-async fn wait_for_run(port: &Port<Value>, due: u64) -> bool {
+async fn wait_for_run(port: &Care, due: u64) -> bool {
     let delay = due.saturating_sub(crate::clock::now_ms());
     tokio::select! {
         biased;
@@ -395,54 +437,59 @@ async fn wait_for_run(port: &Port<Value>, due: u64) -> bool {
 }
 
 /// The daily interval counts from the end even on failure.
-async fn ticks(port: Arc<Port<Value>>, mut trigger: &'static str, mut due: u64) {
+async fn ticks(port: Care, mut trigger: &'static str, mut due: u64) {
     while wait_for_run(&port, due).await {
-        let _ = port
-            .ask::<Value, _>("run", &json!({"trigger":trigger}))
-            .await;
+        let _ = port.run(trigger).await;
         trigger = "daily";
         due = crate::clock::now_ms().saturating_add(DAILY_MS);
     }
 }
 
 /// Check the volumes here. Only an actual pressure run needs the host's live claims.
-async fn pressure_checks(port: Arc<Port<Value>>, pressure: Pressure, mut due: u64) {
+async fn pressure_checks(port: Care, pressure: Pressure, mut due: u64) {
     while wait_for_run(&port, due).await {
         if can_check_pressure(&port.state(), crate::clock::now_ms())
             && let Ok(Some(free)) = volume_free_bytes(pressure.folders.clone()).await
             && free < pressure.below_bytes
             && can_check_pressure(&port.state(), crate::clock::now_ms())
         {
-            port.tell("run", &json!({"trigger":"pressure","freeBytes":free}));
+            port.pressure(free);
         }
         due = crate::clock::now_ms().saturating_add(PRESSURE_CHECK_MS);
     }
 }
 
-pub fn care_port() -> Result<Arc<Port<Value>>, Fault> {
-    CARE_PORT
-        .relock()
-        .clone()
-        .filter(|p| !p.is_closed())
-        .ok_or_else(|| {
-            Fault::new(
-                "disk_care_unavailable",
-                "Disk care service is not connected",
-            )
-        })
+fn unavailable() -> Fault {
+    Fault::new(
+        "disk_care_unavailable",
+        "Disk care service is not connected",
+    )
 }
 
-/// The window reads the state pushed at startup and at each run edge without a callback.
+fn current() -> Result<Care, Fault> {
+    CARE.relock()
+        .clone()
+        .filter(|care| match care {
+            Care::Hosted(port) => !port.is_closed(),
+            Care::Desktop(service) => !service.scope.cancelled(),
+        })
+        .ok_or_else(unavailable)
+}
+
+/// Hosted resource operations that still require the host's workspace claims.
+pub fn care_port() -> Result<Arc<Port<Value>>, Fault> {
+    match current()? {
+        Care::Hosted(port) => Ok(port),
+        Care::Desktop(_) => Err(unavailable()),
+    }
+}
+
 pub fn ipc_get_state(_ctx: IpcContext, _args: Vec<Value>) -> Handled {
-    Box::pin(async move { Ok(Some(care_port()?.state().as_ref().clone())) })
+    Box::pin(async move { Ok(Some(current()?.state())) })
 }
 
 pub fn ipc_run(_ctx: IpcContext, _args: Vec<Value>) -> Handled {
-    Box::pin(async move {
-        Ok(Some(
-            care_port()?.ask("run", &json!({"trigger":"user"})).await?,
-        ))
-    })
+    Box::pin(async move { Ok(Some(current()?.run("user").await?)) })
 }
 
 #[cfg(test)]
@@ -488,9 +535,76 @@ mod ipc_tests {
     }
 
     #[tokio::test]
+    async fn desktop_clock_launches_the_native_sweep_and_close_disarms_it() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let _timer = crate::clock::TEST_CLOCK.lock().await;
+        let profile = tempfile::tempdir().unwrap();
+        let (shell, _tx, mut frames) = Events::capture();
+        crate::ipc::pages::attach(shell);
+        crate::clock::set_manual(1_000);
+        open_desktop(profile.path(), true, true, |_| {}).unwrap();
+        tokio::task::yield_now().await;
+        crate::clock::advance(FIRST_DELAY_MS - 1).await;
+        assert!(frames.try_recv().is_err());
+        crate::clock::advance(1).await;
+        for running in [true, false] {
+            let frame = frames.recv().await.unwrap();
+            let event: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(event["data"]["data"]["running"], running);
+        }
+        assert_eq!(current().unwrap().state()["lastRun"]["trigger"], "launch");
+        close_desktop().await;
+        crate::clock::advance(DAILY_MS).await;
+        crate::clock::set_real();
+        assert!(frames.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn desktop_care_coalesces_runs_restores_and_closes_without_a_host() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path();
+        let (shell, _tx, mut frames) = Events::capture();
+        crate::ipc::pages::attach(shell);
+        open_desktop(path, true, true, |_| {}).unwrap();
+        let service = current().unwrap();
+        assert_eq!(service.state()["automatic"], true);
+        assert_eq!(service.state()["lastRun"], Value::Null);
+        // The first run owns both receipts. The current-thread runtime has not yielded yet.
+        let (first, next) = tokio::join!(biased; service.run("launch"), ipc_run(ctx(), vec![]));
+        let first = first.unwrap();
+        assert_eq!(first["lastRun"]["trigger"], "launch");
+        assert_eq!(first["lastRun"]["failed"], 0);
+        assert_eq!(next.unwrap(), Some(first.clone()));
+        assert!(
+            first["usage"]["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == "appData" && row["path"] == json!(path))
+        );
+        for running in [true, false] {
+            let frame = frames.try_recv().unwrap();
+            let event: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(event["data"]["channel"], "disk-care:state");
+            assert_eq!(event["data"]["data"]["running"], running);
+        }
+        assert!(frames.try_recv().is_err());
+        close_desktop().await;
+        assert_eq!(service.run("user").await.unwrap_err().code, "cancelled");
+        assert!(current().is_err());
+        open_desktop(path, false, true, |_| {}).unwrap();
+        let restored = ipc_get_state(ctx(), vec![]).await.unwrap().unwrap();
+        assert_eq!(restored["automatic"], false);
+        assert_eq!(restored["lastRun"], first["lastRun"]);
+        assert_eq!(restored["usage"], first["usage"]);
+        close_desktop().await;
+    }
+
+    #[tokio::test]
     async fn ipc_disk_care_reads_pushed_state_and_forwards_only_run() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
-        if let Some(prev) = CARE_PORT.lock().unwrap().take() {
+        if let Some(prev) = CARE.lock().unwrap().take() {
             prev.close();
         }
         let fault = ipc_get_state(ctx(), vec![]).await.err().unwrap();
@@ -498,7 +612,7 @@ mod ipc_tests {
 
         let (events, _tx, mut frames) = Events::capture();
         let port = Port::open(&events, 91_001, Value::Null).unwrap();
-        *CARE_PORT.lock().unwrap() = Some(Arc::clone(&port));
+        *CARE.lock().unwrap() = Some(Care::Hosted(Arc::clone(&port)));
 
         crate::ports::apply_state(&port, 1, r#"{"running":false}"#).unwrap();
         assert_eq!(
@@ -522,7 +636,7 @@ mod ipc_tests {
             Some(json!({"freedBytes": 123}))
         );
 
-        if let Some(prev) = CARE_PORT.lock().unwrap().take() {
+        if let Some(prev) = CARE.lock().unwrap().take() {
             prev.close();
         }
     }

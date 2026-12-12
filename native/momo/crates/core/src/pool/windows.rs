@@ -366,7 +366,7 @@ impl Ctx {
     pub(super) fn set_window_cwd(&self, p: &P) -> R<Value> {
         let win = p.i("win")?;
         let cwd = p.s("cwd")?;
-        if p.b("register") && win > 0 {
+        if p.b("register") && (win > 0 || crate::web::router::names(win)) {
             self.with_window(win, |window| window.cwd = Some(cwd));
             return Ok(Value::Bool(true));
         }

@@ -385,6 +385,45 @@ fn required_id<'a>(id: Option<&'a str>, name: &str) -> Result<&'a str, Fault> {
         .ok_or_else(|| Fault::new("invalid_params", format!("{name} must have 1 to 256 bytes")))
 }
 
+/// Native schedule and paired-page admissions share the hosted ledger. The caller
+/// can supply a logical request ID, never the attempt that can replay an admission.
+pub fn reserve(
+    dir: &Path,
+    which: Which,
+    device: &str,
+    id: &str,
+    requests: u64,
+) -> Result<Value, Fault> {
+    let mut bytes = [0u8; 16];
+    crate::sys::random(&mut bytes).map_err(Fault::io)?;
+    let attempt = momo_base::hex(&bytes);
+    let id = required_id(Some(id), "reservationId")?;
+    Quota::new(which, dir).run(
+        device,
+        Action::Reserve {
+            id,
+            attempt: &attempt,
+            requests,
+        },
+        &today(),
+    )
+}
+
+pub fn refund(dir: &Path, which: Which, device: &str, id: &str) -> Result<Value, Fault> {
+    Quota::new(which, dir).run(device, Action::Refund { id }, &today())
+}
+
+pub fn record_tokens(dir: &Path, which: Which, device: &str, tokens: u64) -> Result<Value, Fault> {
+    Quota::new(which, dir).run(
+        device,
+        Action::Record {
+            requests: 0,
+            tokens,
+        },
+        &today(),
+    )
+}
+
 fn call(id: u64, method: &str, raw: &RawValue) -> Outcome {
     let run = || -> Result<Value, Fault> {
         let quota = INSTANCES

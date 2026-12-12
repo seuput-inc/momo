@@ -226,7 +226,7 @@ pub struct CliManager {
     layout_locks: Mutex<BTreeMap<ProviderCliKind, Arc<Mutex<()>>>>,
     sink: Mutex<Option<Sink>>,
     runtime: Mutex<Option<tokio::runtime::Handle>>,
-    scheduler: Mutex<bool>,
+    scheduler: Mutex<Option<tokio::task::AbortHandle>>,
     me: Weak<CliManager>,
 }
 
@@ -293,7 +293,7 @@ impl CliManager {
             layout_locks: Mutex::new(BTreeMap::new()),
             sink: Mutex::new(None),
             runtime: Mutex::new(tokio::runtime::Handle::try_current().ok()),
-            scheduler: Mutex::new(false),
+            scheduler: Mutex::new(None),
             me: me.clone(),
         });
         // Nothing runs or installs yet: an earlier launch's leftovers (a crash's staging, an unused version) go. A
@@ -1138,19 +1138,16 @@ impl CliManager {
 
     /// The background timer: a first pass after [`STARTUP_DELAY`], then every [`CHECK_INTERVAL`]. Started once.
     pub fn start_scheduler(&self) {
-        {
-            let mut started = self.scheduler.relock();
-            if *started {
-                return;
-            }
-            *started = true;
+        let mut scheduled = self.scheduler.relock();
+        if scheduled.is_some() {
+            return;
         }
         let (Some(me), Some(runtime)) = (self.arc(), self.runtime_handle()) else {
             return;
         };
         let weak = Arc::downgrade(&me);
         drop(me);
-        runtime.spawn(async move {
+        let task = runtime.spawn(async move {
             tokio::time::sleep(STARTUP_DELAY).await;
             loop {
                 let Some(me) = weak.upgrade() else { return };
@@ -1166,6 +1163,14 @@ impl CliManager {
                 tokio::time::sleep(CHECK_INTERVAL).await;
             }
         });
+        *scheduled = Some(task.abort_handle());
+    }
+
+    pub fn stop_scheduler(&self) {
+        if let Some(timer) = self.scheduler.relock().take() {
+            timer.abort();
+        }
+        self.set_sink(None);
     }
 }
 
