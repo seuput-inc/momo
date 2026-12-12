@@ -126,7 +126,7 @@ export function attachBotFace(node: HTMLElement, seed: string, presence: FacePre
 	const traits = personality(seed);
 	const rig = createAvatarRig(node, seed, traits);
 	let wanted = presence;
-	let shown: FacePresence = presence === "happy" ? "idle" : presence;
+	let shown = presence;
 	let visible = true;
 	let pointer: AvatarLook | null = null;
 	let pointerHead = false;
@@ -135,6 +135,20 @@ export function attachBotFace(node: HTMLElement, seed: string, presence: FacePre
 	let blinkTimer: ReturnType<typeof setTimeout> | undefined;
 	let cheerTimer: ReturnType<typeof setTimeout> | undefined;
 	const blinkStream = seededStream(`${seed}:blink`);
+	// Pick a fresh target only while the CSS glance is looking straight ahead. Skips make the
+	// intervals uneven without a timer or a frame callback on a resting face.
+	const glanceStream = seededStream(`${seed}:glance`);
+	const gaze = node.querySelector<HTMLElement>(".omp-face-gaze");
+	const chooseGlance = () => {
+		const side = glanceStream() < 0.5 ? -1 : 1;
+		const x = glanceStream() < 0.26 ? 0 : side * (2.5 + 2 * glanceStream());
+		const y = x ? 2.8 * glanceStream() - 1.8 : 0;
+		gaze?.style.setProperty("--bot-look-x", `${x.toFixed(2)}%`);
+		gaze?.style.setProperty("--bot-look-y", `${y.toFixed(2)}%`);
+	};
+	const onIteration = (event: AnimationEvent) => {
+		if (event.animationName === "omp-face-glance" && awake()) chooseGlance();
+	};
 	const awake = () => visible && !document.hidden && !reduced?.matches;
 	const stopTimers = () => {
 		for (const timer of [pointerTimer, blinkTimer, cheerTimer]) clearTimeout(timer);
@@ -155,11 +169,15 @@ export function attachBotFace(node: HTMLElement, seed: string, presence: FacePre
 	};
 
 	const apply = () => {
+		// CSS shares the visibility gate and the transient cheer with the spring rig.
+		if (!awake()) delete node.dataset.faceLive;
+		else if (node.dataset.faceLive !== shown) node.dataset.faceLive = shown;
+		const followsPointer = pointer !== null && FOLLOWS_POINTER[shown];
+		node.toggleAttribute("data-face-tracking", followsPointer);
 		if (reduced?.matches) {
 			rig.update("idle", FORWARD, true);
 			return;
 		}
-		const followsPointer = pointer !== null && FOLLOWS_POINTER[shown];
 		const look =
 			followsPointer && pointer ? pointer : shown === "thinking" ? { x: 0.66 * traits.side, y: -0.7 } : FORWARD;
 		rig.update(shown, look, !followsPointer || pointerHead);
@@ -238,7 +256,8 @@ export function attachBotFace(node: HTMLElement, seed: string, presence: FacePre
 		rig.setActive(active);
 	};
 
-	apply();
+	chooseGlance();
+	gaze?.addEventListener("animationiteration", onIteration);
 	updateActivity();
 	const detachVisibility = watchVisibility(node, onScreen => {
 		visible = onScreen;
@@ -256,7 +275,7 @@ export function attachBotFace(node: HTMLElement, seed: string, presence: FacePre
 			clearTimeout(cheerTimer);
 			cheerTimer = undefined;
 			// A run that ended with nothing wrong and nobody needed: a short cheer, then rest.
-			if (before === "thinking" && next === "idle" && awake()) {
+			if (before === "thinking" && next === "idle" && node.dataset.faceMood !== "asleep" && awake()) {
 				shown = "happy";
 				cheerTimer = setTimeout(() => {
 					cheerTimer = undefined;
@@ -267,6 +286,9 @@ export function attachBotFace(node: HTMLElement, seed: string, presence: FacePre
 			apply();
 		},
 		dispose() {
+			delete node.dataset.faceLive;
+			delete node.dataset.faceTracking;
+			gaze?.removeEventListener("animationiteration", onIteration);
 			detachVisibility();
 			detachPointer?.();
 			stopTimers();

@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { faceDrawing, faceTraits, REST_FACE_POSE } from "../../lib/bot-face";
 import { presencePose } from "../../lib/bot-face-acting";
-import { attachBotFace } from "../../lib/bot-face-motion";
+import { attachBotFace, CHEER_MS } from "../../lib/bot-face-motion";
 import { AvatarDynamics, activeFaceCount } from "../../lib/bot-face-rig";
 import { BotAvatar } from "../bots/BotAvatar";
 import { BotFace, faceClock } from "./BotFace";
@@ -88,6 +88,7 @@ describe("a bot's face", () => {
 		expect(part(node, "body")?.getAttribute("d")).toBe(rest.body);
 		expect(part(node, "left")?.getAttribute("d")).toBe(rest.left.path);
 		expect(activeFaceCount()).toBe(0);
+		expect(node.dataset.faceLive).toBeUndefined();
 		motion.dispose();
 	});
 
@@ -102,12 +103,16 @@ describe("a bot's face", () => {
 		motion.update("idle");
 		expect(vi.getTimerCount()).toBe(0);
 		expect(activeFaceCount()).toBe(0);
+		expect(node.dataset.faceLive).toBeUndefined();
 		// The state still reads, settled in one cut: the thinking squint, not the rest pose.
 		motion.update("thinking");
 		expect(vi.getTimerCount()).toBe(0);
 		expect(part(node, "left")?.getAttribute("d")).not.toBe(
 			faceDrawing(faceTraits("bot-1"), REST_FACE_POSE).left.path,
 		);
+		Object.defineProperty(document, "hidden", { configurable: true, value: false });
+		document.dispatchEvent(new Event("visibilitychange"));
+		expect(node.dataset.faceLive).toBe("thinking");
 		motion.dispose();
 	});
 
@@ -124,6 +129,96 @@ describe("a bot's face", () => {
 		expect(activeFaceCount()).toBe(0);
 		expect(part(node, "body")?.getAttribute("d")).not.toBe(rest);
 		motion.dispose();
+	});
+
+	it("uses independent lighting for each copy and keeps the custom body fill", async () => {
+		const page = await mount(
+			<>
+				<BotFace seed="a" size={24} />
+				<BotFace color="var(--sc-text-muted)" seed="a" size={80} />
+			</>,
+		);
+		const faces = [...page.querySelectorAll<HTMLElement>("[data-bot-face]")];
+		const ids = [...page.querySelectorAll("[id]")].map(element => element.id);
+		expect(new Set(ids).size).toBe(ids.length);
+		for (const face of faces) {
+			const lights = face.querySelectorAll("use[fill]");
+			expect(lights).toHaveLength(3);
+			for (const light of lights) {
+				const gradient = light.getAttribute("fill")?.slice(5, -1);
+				expect(face.querySelector(`[id="${gradient}"]`)).not.toBeNull();
+			}
+		}
+		expect(part(faces[1], "body")?.getAttribute("style")).toContain("var(--sc-text-muted)");
+	});
+
+	it("varies glances per bot including rests without scheduling idle work", async () => {
+		vi.useFakeTimers();
+		reducedMotion(false);
+		const page = await mount(
+			<>
+				<BotFace seed="a" />
+				<BotFace seed="b" />
+				<BotFace seed="a" />
+			</>,
+		);
+		const sequences = [...page.querySelectorAll<HTMLElement>("[data-bot-face]")].map(node => {
+			const motion = attachBotFace(node, node.dataset.botFace!, "idle");
+			const gaze = node.querySelector<HTMLElement>(".omp-face-gaze")!;
+			const sample = () => {
+				gaze.dispatchEvent(Object.assign(new Event("animationiteration"), { animationName: "omp-face-glance" }));
+				return Number.parseFloat(gaze.style.getPropertyValue("--bot-look-x"));
+			};
+			const sequence = Array.from({ length: 32 }, sample);
+			motion.dispose();
+			expect(sample()).toBe(sequence.at(-1));
+			return sequence;
+		});
+		expect(sequences[0]).toEqual(sequences[2]);
+		expect(sequences[1]).not.toEqual(sequences[0]);
+		expect(sequences[0]).toContain(0);
+		expect(Math.min(...sequences[0])).toBeLessThan(0);
+		expect(Math.max(...sequences[0])).toBeGreaterThan(0);
+		expect(vi.getTimerCount()).toBe(0);
+		expect(activeFaceCount()).toBe(0);
+	});
+
+	it("turns the head with the pointer and settles back when it leaves", async () => {
+		vi.useFakeTimers();
+		reducedMotion(false);
+		const page = await mount(<BotFace seed="a" size={80} />);
+		const node = page.querySelector<HTMLElement>("[data-bot-face]")!;
+		const head = node.querySelector<HTMLElement>(".omp-face-head")!;
+		vi.spyOn(node, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 80, height: 80 } as DOMRect);
+		const motion = attachBotFace(node, "a", "idle");
+		const rest = head.style.transform;
+		window.dispatchEvent(Object.assign(new Event("pointermove"), { clientX: 75, clientY: 10 }));
+		vi.advanceTimersByTime(2200);
+		expect(node.hasAttribute("data-face-tracking")).toBe(true);
+		expect(head.style.transform).toMatch(/rotateX\([1-9].*rotateY\([1-9]/);
+		document.dispatchEvent(new Event("pointerleave"));
+		vi.advanceTimersByTime(2200);
+		expect(node.hasAttribute("data-face-tracking")).toBe(false);
+		expect(head.style.transform).toBe(rest);
+		motion.dispose();
+	});
+
+	it("shares the short successful finish with CSS, without cheering a pause", async () => {
+		vi.useFakeTimers();
+		reducedMotion(false);
+		const page = await mount(<BotFace seed="a" />);
+		const node = page.querySelector<HTMLElement>("[data-bot-face]")!;
+		const motion = attachBotFace(node, "a", "thinking");
+		motion.update("idle");
+		expect(node.dataset.faceLive).toBe("happy");
+		vi.advanceTimersByTime(CHEER_MS);
+		expect(node.dataset.faceLive).toBe("idle");
+		motion.update("thinking");
+		node.dataset.faceMood = "asleep";
+		motion.update("idle");
+		expect(node.dataset.faceLive).toBe("idle");
+		motion.dispose();
+		expect(node.dataset.faceLive).toBeUndefined();
 	});
 
 	it("springs to the same pose at any refresh rate", () => {
@@ -190,30 +285,47 @@ describe("a bot's face between the rig's moves (styles/bot-face.css)", () => {
 		expect(loops.map(([, , value]) => value.match(/omp-face-[a-z]+/)?.[0]).sort()).toEqual([
 			"omp-face-blink",
 			"omp-face-doze",
+			"omp-face-float",
+			"omp-face-focus",
 			"omp-face-glance",
 			"omp-face-perk",
+			"omp-face-pulse",
 			"omp-face-read",
 		]);
 		for (const [, selector, value] of loops) {
-			expect(selector).toContain("[data-face-live]");
+			expect(selector).toMatch(/\[data-face-live(?:="\w+")?\]/);
 			expect(value).toContain("var(--bot-tempo, 1)");
 			expect(value).toContain("var(--bot-phase, 0s)");
 		}
 	});
 
+	it("keeps the contact shadow on the same uneven beats as the two breaths", () => {
+		const beats = (name: string) =>
+			[
+				...css
+					.split(`@keyframes omp-face-${name} {`)[1]
+					.split("\n}")[0]
+					.matchAll(/^\s*(\d+)% \{/gm),
+			].map(match => Number(match[1]));
+		expect(beats("shadow")).toEqual(beats("float"));
+		expect(beats("float").length).toBeGreaterThan(4);
+		expect(css).toMatch(
+			/\[data-face-live\] \.omp-face-breath,\s*\[data-face-live\]::before\s*\{\s*animation: omp-face-float/,
+		);
+	});
+
 	it("rests every loop and the hover under reduced motion", () => {
 		const block = css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
-		expect(block).toMatch(
-			/\[data-bot-face\],\s*\[data-bot-face\] :is\(\.omp-face-hop, \.omp-face-gaze, \.omp-face-eyes\)\s*\{\s*animation: none;/,
-		);
-		expect(block).toMatch(/\.omp-face-eyes\s*\{\s*scale: none;/);
+		expect(block).toContain("[data-bot-face] *");
+		expect(block).toContain("animation: none !important");
+		expect(block).toContain("transition: none !important");
 	});
 
 	it("wraps the rig's contours in the groups the CSS moves, never the rig's own", async () => {
 		const page = await mount(<BotFace seed="bot-1" />);
 		const eyes = page.querySelector(".omp-face-hop .omp-face-gaze .omp-face-eyes");
 		expect(eyes?.querySelector('[data-face-part="left"]')).not.toBeNull();
-		expect(page.querySelector('.omp-face-hop > [data-face-part="character"]')).not.toBeNull();
+		expect(page.querySelector('.omp-face-hop .omp-face-head [data-face-part="character"]')).not.toBeNull();
 		for (const group of page.querySelectorAll(".omp-face-hop, .omp-face-gaze, .omp-face-eyes"))
 			expect(group.getAttribute("transform")).toBeNull();
 	});

@@ -1,35 +1,190 @@
 /* A bot's face between the rig's moves (components/common/BotFace.tsx): a pure-CSS life on wrapper groups the rig
-   never writes, so both compose. Transform only, each loop on the loop token and curve, timed by the bot's own clock
+   never writes, so both compose. Transform and opacity only, each loop on the loop token and curve, timed by the bot's own clock
    (`--bot-tempo` stretches every period, `--bot-phase` starts it part-way through), so faces side by side keep their
    own rhythm. It runs only once the rig is live (`data-face-live`: never in test runs), the cue clock holds it to
    ten frames a second in an unfocused window, and reduced motion rests it. A paused bot's closed eyes are its state,
    not motion, and show everywhere. */
 
-[data-bot-face] :is(.omp-face-hop, .omp-face-gaze, .omp-face-eyes) {
+/* Resolve depth against the actual box, including sizes supplied by sidebar variables. */
+[data-bot-face] {
+	position: relative;
+	container-type: inline-size;
+}
+[data-bot-face]::before {
+	content: "";
+	position: absolute;
+	inset: 83% 5% -6%;
+	background: radial-gradient(ellipse closest-side, rgb(0 0 0 / 55%), transparent);
+	pointer-events: none;
+}
+.omp-face-hop,
+.omp-face-breath,
+.omp-face-stage,
+.omp-face-head,
+.omp-face-eyes,
+.omp-face-gaze,
+.omp-face-head svg {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	overflow: visible;
+	pointer-events: none;
+}
+.omp-face-hop {
+	perspective: 420cqi;
+}
+.omp-face-breath,
+.omp-face-stage,
+.omp-face-head {
+	transform-style: preserve-3d;
+}
+.omp-face-head svg {
+	/* Oversample the curves before the compositor tilts the layer. */
+	width: 200%;
+	height: 200%;
+	transform-origin: top left;
+	scale: 0.5;
+}
+.omp-face-expression {
+	transform: translateZ(11cqi);
+}
+.omp-face-gaze {
+	translate: 0 0 16cqi;
+}
+.omp-face-head::after {
+	content: "";
+	position: absolute;
+	inset: 16% 52% 74% 23%;
+	transform: translateZ(8cqi) rotate(-26deg);
+	background: radial-gradient(ellipse closest-side, white, rgb(255 255 255 / 68%) 62%, transparent);
+}
+.omp-face-mouth {
 	transform-box: fill-box;
 	transform-origin: center;
 }
 
-/* Free, troubled or waiting: a blink about every five seconds at an uneven beat, a double blink every other time. */
+[data-face-mood="troubled"] .omp-face-mouth {
+	transform: scale(1.25, -1.4);
+}
+[data-face-mood="thinking"] .omp-face-mouth {
+	transform: scale(0.75, 0.6);
+}
+[data-face-mood="waiting"] .omp-face-mouth {
+	transform: scale(0.74, 1.2);
+}
+[data-face-live="happy"] .omp-face-mouth {
+	transform: scale(1.35, 1.4);
+}
+[data-face-mood="asleep"] .omp-face-mouth,
+[data-face-mood="troubled"] .omp-face-cheeks {
+	display: none;
+}
+/* Preserve the white silhouette when a glint would be smaller than a pixel or the lids are closed. */
+:is([data-face-live="happy"], [data-face-mood="troubled"], [data-face-mood="asleep"]) .omp-face-eyes svg {
+	fill: white;
+}
+@container (width < 32px) {
+	.omp-face-eyes svg {
+		fill: white;
+	}
+	.omp-face-cheeks {
+		display: none;
+	}
+	.omp-face-mouth {
+		stroke-width: 1.55;
+	}
+	.omp-face-gaze {
+		translate: 0 0 12cqi;
+	}
+}
+@container (width < 20px) {
+	.omp-face-mouth {
+		display: none;
+	}
+}
+[data-face-mood="thinking"] {
+	--bot-aura: var(--sc-link);
+}
+[data-face-mood="waiting"] {
+	--bot-aura: var(--sc-attention);
+}
+[data-face-mood="troubled"] {
+	--bot-aura: var(--sc-danger);
+	--bot-rim: var(--sc-danger);
+}
+:is([data-face-mood="thinking"], [data-face-mood="waiting"], [data-face-mood="troubled"]) .omp-face-head::before {
+	content: "";
+	position: absolute;
+	inset: -13%;
+	background: radial-gradient(
+		closest-side,
+		transparent 55%,
+		color-mix(in srgb, var(--bot-aura) 30%, transparent) 72%,
+		transparent
+	);
+	transform: translateZ(-16cqi);
+}
+[data-face-live]:is([data-face-mood="thinking"], [data-face-mood="waiting"]) .omp-face-head::before {
+	animation: omp-face-pulse calc(var(--sc-motion-loop) * 6 * var(--bot-tempo, 1)) var(--sc-ease-loop)
+		var(--bot-phase, 0s) infinite;
+}
+/* The breath and its contact shadow share one clock across mood changes. */
+[data-face-live] .omp-face-breath,
+[data-face-live]::before {
+	animation: omp-face-float calc(var(--sc-motion-loop) * 27 * var(--bot-tempo, 1)) var(--sc-ease-loop)
+		var(--bot-phase, 0s) infinite;
+}
+[data-face-live]::before {
+	animation-name: omp-face-shadow;
+}
+[data-face-live="thinking"] .omp-face-stage {
+	animation: omp-face-focus calc(var(--sc-motion-loop) * 8 * var(--bot-tempo, 1)) var(--sc-ease-loop)
+		var(--bot-phase, 0s) infinite;
+}
+[data-face-live="troubled"] .omp-face-stage {
+	animation: omp-face-shake calc(var(--sc-duration-slow) * 2) var(--sc-ease-standard);
+}
+[data-face-live="happy"] .omp-face-stage {
+	animation: omp-face-jump calc(var(--sc-duration-slow) * 2.5) var(--sc-ease-standard);
+}
+[data-face-live="happy"] .omp-face-stage::after {
+	content: "";
+	position: absolute;
+	inset: 3% 4% 76% 75%;
+	background: color-mix(in srgb, var(--sc-success) 45%, white);
+	clip-path: polygon(50% 0, 62% 37%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 37%);
+	opacity: 0;
+	animation: omp-face-spark calc(var(--sc-duration-slow) * 3) var(--sc-ease-standard);
+}
+[data-face-live="happy"] .omp-face-head::after {
+	animation: omp-face-flash calc(var(--sc-duration-slow) * 3) var(--sc-ease-standard);
+}
+
+[data-bot-face] :is(.omp-face-gaze, .omp-face-eyes) {
+	transform-origin: 50% 45%;
+}
+
+/* Free, troubled or waiting: unequal intervals, with one quick double blink in the sequence. */
 [data-face-live]:is([data-face-mood="idle"], [data-face-mood="troubled"], [data-face-mood="waiting"]) .omp-face-eyes {
-	animation: omp-face-blink calc(var(--sc-motion-loop) * 34 * var(--bot-tempo, 1)) var(--sc-ease-loop)
+	animation: omp-face-blink calc(var(--sc-motion-loop) * 61 * var(--bot-tempo, 1)) var(--sc-ease-loop)
 		var(--bot-phase, 0s) infinite;
 }
 
-/* Free: now and then a look to one side, a pause, the other side a little higher, then back. */
-[data-face-live][data-face-mood="idle"] .omp-face-gaze {
-	animation: omp-face-glance calc(var(--sc-motion-loop) * 53 * var(--bot-tempo, 1)) var(--sc-ease-loop)
+/* Give the pointer priority over spontaneous glances. */
+[data-face-live="idle"][data-face-mood="idle"]:not([data-face-tracking]) .omp-face-gaze {
+	animation: omp-face-glance calc(var(--sc-motion-loop) * 17 * var(--bot-tempo, 1)) var(--sc-ease-loop)
 		var(--bot-phase, 0s) infinite;
 }
 
 /* Working: the eyes read along a line and come back for the next, beside the row's working arc. The rig blinks. */
 [data-face-live][data-face-mood="thinking"] .omp-face-gaze {
-	animation: omp-face-read calc(var(--sc-motion-loop) * 8 * var(--bot-tempo, 1)) var(--sc-ease-loop)
+	animation: omp-face-read calc(var(--sc-motion-loop) * 11 * var(--bot-tempo, 1)) var(--sc-ease-loop)
 		var(--bot-phase, 0s) infinite;
 }
 
-/* Needs the person: a small double hop, then a still beat, so it reads as asking, not alarm. */
-[data-face-live][data-face-mood="waiting"] {
+/* A questioning tilt, a smaller echo and a pause. */
+[data-face-live][data-face-mood="waiting"] .omp-face-stage {
 	animation: omp-face-perk calc(var(--sc-motion-loop) * 9 * var(--bot-tempo, 1)) var(--sc-ease-loop)
 		var(--bot-phase, 0s) infinite;
 }
@@ -39,7 +194,7 @@
 	transform: scaleY(0.18);
 	transition: transform var(--sc-duration-med) var(--sc-ease-standard);
 }
-[data-face-live][data-face-mood="asleep"] {
+[data-face-live][data-face-mood="asleep"] .omp-face-stage {
 	animation: omp-face-doze calc(var(--sc-motion-loop) * 12 * var(--bot-tempo, 1)) var(--sc-ease-loop)
 		var(--bot-phase, 0s) infinite alternate;
 }
@@ -59,80 +214,212 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-	[data-bot-face],
-	[data-bot-face] :is(.omp-face-hop, .omp-face-gaze, .omp-face-eyes) {
-		animation: none;
+	[data-bot-face]::before,
+	[data-bot-face] *,
+	[data-bot-face] *::before,
+	[data-bot-face] *::after {
+		animation: none !important;
+		transition: none !important;
 	}
-	[data-bot-face] .omp-face-eyes {
-		scale: none;
+}
+
+/* A quick inhale, a lingering exhale, then a smaller breath with a different lean. */
+@keyframes omp-face-float {
+	16% {
+		transform: translate3d(0, -4.5%, 4cqi) rotateX(5deg) rotateY(-5deg) scale(0.978, 1.038);
+	}
+	23% {
+		transform: translate3d(0, -4%, 3cqi) rotateX(4deg) rotateY(-3deg) scale(0.987, 1.025);
+	}
+	47% {
+		transform: translateY(1%) rotateX(-2deg) scale(1.024, 0.972);
+	}
+	53% {
+		transform: scale(1.008, 0.992);
+	}
+	67% {
+		transform: translate3d(0, -3%, 2cqi) rotateX(3deg) rotateY(5deg) scale(0.986, 1.024);
+	}
+	93% {
+		transform: translateY(0.7%) rotateX(-1deg) scale(1.014, 0.98);
+	}
+}
+@keyframes omp-face-shadow {
+	16% {
+		transform: scale(0.78, 0.85);
+		opacity: 0.52;
+	}
+	23% {
+		transform: scale(0.81, 0.87);
+		opacity: 0.58;
+	}
+	47% {
+		transform: scale(1.07, 1.04);
+	}
+	53% {
+		transform: none;
+		opacity: 1;
+	}
+	67% {
+		transform: scale(0.86, 0.92);
+		opacity: 0.68;
+	}
+	93% {
+		transform: scale(1.04, 1.02);
+	}
+}
+@keyframes omp-face-focus {
+	35% {
+		transform: rotateX(-7deg) rotateY(7deg) translateZ(5cqi) scale(1.02);
+	}
+	75% {
+		transform: rotateX(3deg) rotateY(-5deg);
+	}
+}
+@keyframes omp-face-pulse {
+	50% {
+		opacity: 0.45;
+		scale: 1.1;
+	}
+}
+@keyframes omp-face-shake {
+	25% {
+		transform: rotateY(-15deg);
+	}
+	50% {
+		transform: rotateY(12deg);
+	}
+	75% {
+		transform: rotateY(-7deg);
+	}
+}
+@keyframes omp-face-jump {
+	16% {
+		transform: translateY(4%) rotateX(-6deg) scale(1.06, 0.93);
+	}
+	44% {
+		transform: translate3d(0, -12%, 9cqi) rotateX(12deg) rotateZ(-6deg) scale(0.96, 1.055);
+	}
+	71% {
+		transform: translateY(2%) rotateX(-4deg) scale(1.045, 0.95);
+	}
+	86% {
+		transform: translateY(-3%);
+	}
+}
+@keyframes omp-face-spark {
+	15%,
+	85% {
+		transform: translateZ(18cqi) scale(0.3) rotate(-25deg);
+		opacity: 0;
+	}
+	48% {
+		transform: translateZ(18cqi) scale(1.2);
+		opacity: 1;
+	}
+}
+@keyframes omp-face-flash {
+	30%,
+	80% {
+		opacity: 0.4;
+	}
+	50% {
+		scale: 1.5;
+		translate: 35% -10%;
 	}
 }
 
 @keyframes omp-face-blink {
 	0%,
-	38%,
-	40.6%,
+	12%,
+	13.4%,
+	39%,
+	40.4%,
+	41%,
+	42.4%,
+	57%,
+	58.4%,
 	88%,
-	90.4%,
-	92.8%,
+	89.4%,
 	100% {
 		transform: none;
 	}
-	39.3%,
-	89.2%,
-	91.6% {
+	12.6%,
+	39.6%,
+	41.6%,
+	57.6%,
+	88.6% {
 		transform: scaleY(0.1);
 	}
 }
 
 @keyframes omp-face-glance {
 	0%,
-	21%,
-	37%,
-	58%,
-	72%,
+	35%,
+	63%,
 	100% {
 		transform: none;
 	}
-	24%,
-	34% {
-		transform: translate(-1.2px, 0.2px);
+	39%,
+	48% {
+		transform: translate(var(--bot-look-x), var(--bot-look-y));
 	}
-	61%,
-	69% {
-		transform: translate(1px, -0.5px);
+	51%,
+	57% {
+		transform: translate(calc(var(--bot-look-x) * 0.7), calc(var(--bot-look-y) * 1.2));
 	}
 }
 
+/* Eyes fixate on clusters, jump back a word, then return to the start of the next line. */
 @keyframes omp-face-read {
 	0%,
+	7%,
 	100% {
-		transform: translate(-0.9px, -0.3px);
+		transform: translate(-3.2%, -1%);
 	}
-	42% {
-		transform: translate(0.9px, -0.3px);
+	11%,
+	18% {
+		transform: translate(-1%, -1%);
 	}
-	50% {
-		transform: translate(-0.9px, 0.5px);
+	22%,
+	30% {
+		transform: translate(1.6%, -1%);
 	}
-	92% {
-		transform: translate(0.9px, 0.5px);
+	33%,
+	38% {
+		transform: translate(0.6%, -1%);
+	}
+	42%,
+	48% {
+		transform: translate(3%, -1%);
+	}
+	53%,
+	63% {
+		transform: translate(-3.2%, 1.6%);
+	}
+	68%,
+	81% {
+		transform: translate(0.4%, 1.6%);
+	}
+	85%,
+	95% {
+		transform: translate(2%, 1.6%);
 	}
 }
 
 @keyframes omp-face-perk {
 	0%,
-	64%,
-	76%,
-	88%,
+	35%,
+	86%,
 	100% {
 		transform: none;
 	}
-	70% {
-		transform: translateY(-9%);
+	50%,
+	62% {
+		transform: translateY(-7%) rotateZ(-12deg) rotateY(-10deg);
 	}
-	82% {
-		transform: translateY(-5%);
+	74% {
+		transform: translateY(-4%) rotateZ(-7deg) rotateY(-5deg);
 	}
 }
 
@@ -147,7 +434,13 @@
 	100% {
 		transform: none;
 	}
-	40% {
-		transform: translateY(-10%) scale(1.04);
+	18% {
+		transform: translateY(2%) scale(1.04, 0.95);
+	}
+	48% {
+		transform: translateY(-9%) scale(0.98, 1.055);
+	}
+	79% {
+		transform: translateY(1%) scale(1.025, 0.98);
 	}
 }
