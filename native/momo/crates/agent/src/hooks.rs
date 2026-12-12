@@ -152,6 +152,7 @@ pub async fn spawn_env_map(with_proxy: bool) -> BTreeMap<String, String> {
 pub fn catalog_prompt_title(prompt: &str) -> Option<String> {
     match hooks() {
         Some(hooks) => (hooks.catalog_prompt_title)(prompt),
+        None if !crate::agent::journal::usable_session_title(prompt) => None,
         None => prompt
             .lines()
             .map(str::trim)

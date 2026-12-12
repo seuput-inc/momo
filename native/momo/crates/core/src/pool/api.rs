@@ -213,6 +213,12 @@ impl Ctx {
     /// and in its layout (`titleSource`), as its lane's own rename keeps it, so its next start shows it. The owner
     /// window's layout is saved here: an approved quit writes none, so a rename followed by ⌘Q was lost.
     pub(super) async fn note_session_name(&self, tab: &str, title: &str) -> R<()> {
+        if !crate::agent::journal::usable_session_title(title) {
+            return Err(crate::server::Fault::new(
+                "invalid_session_title",
+                "Invalid session title",
+            ));
+        }
         let shown = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
             entry.title = Some(Some(title.to_string()));

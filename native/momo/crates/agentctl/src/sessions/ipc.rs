@@ -628,6 +628,9 @@ pub fn ipc_sessions_rename(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 "Session name cannot be empty",
             ));
         }
+        if !crate::agent::journal::usable_session_title(name) {
+            return Err(Fault::new("invalid_session_title", "Invalid session title"));
+        }
         let Some(device) = device(payload) else {
             lifecycle::rename(ctx, path, name).await?;
             return Ok(None);
@@ -870,7 +873,7 @@ async fn targets(input: Targets, device: Option<&str>, scope: Scope) -> Result<V
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
 
     use serde_json::json;
 
@@ -1042,15 +1045,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn peer_rename_invalidates_the_right_host_and_windows_use_the_pool() {
-        let _guard = crate::TEST_LOCK.lock().await;
-        let (events, _tx, mut frames) = Events::capture();
-        *INDEX.relock() = Some(Binding {
-            events: Some(events),
-            ..Binding::default()
-        });
-        assert!(!hosted_holds(ctx(), "tab:a").await.unwrap());
+    fn install_test_pool() {
         install_pool(
             |_, _| Box::pin(async { Ok(Some(json!("/repo"))) }),
             |path, _| {
@@ -1066,6 +1061,9 @@ mod tests {
             },
             |_, action| {
                 Box::pin(async move {
+                    if matches!(action["action"].as_str(), Some("inspect" | "close")) {
+                        return Ok(None);
+                    }
                     assert_eq!(action["action"], "window");
                     let target = &action["target"];
                     assert!(target["page"] == "board" || target["callerCwd"] == "/repo");
@@ -1073,6 +1071,25 @@ mod tests {
                 })
             },
         );
+    }
+
+    pub(in crate::sessions) fn worker_delete(profile: &std::path::Path, payload: Value) -> Handled {
+        install_test_pool();
+        let mut ctx = ctx();
+        ctx.user_data = Some(profile.into());
+        ipc_sessions_delete(ctx, vec![payload])
+    }
+
+    #[tokio::test]
+    async fn peer_rename_invalidates_the_right_host_and_windows_use_the_pool() {
+        let _guard = crate::TEST_LOCK.lock().await;
+        let (events, _tx, mut frames) = Events::capture();
+        *INDEX.relock() = Some(Binding {
+            events: Some(events),
+            ..Binding::default()
+        });
+        assert!(!hosted_holds(ctx(), "tab:a").await.unwrap());
+        install_test_pool();
         let rename = ipc_sessions_rename(
             ctx(),
             vec![json!({"device":"peer","sessionPath":"/s/a.jsonl","name":" Name "})],

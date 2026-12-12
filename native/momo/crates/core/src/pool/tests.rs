@@ -2883,6 +2883,45 @@ async fn an_asleep_tab_of_another_backend_keeps_a_typed_name_on_its_handle() {
 }
 
 #[tokio::test]
+async fn a_worker_retiring_before_get_state_owns_the_promoted_journal_and_keeps_its_title() {
+    let mut main = Main::start(json!({})).await;
+    let backend = json!({"kind":"provider_cli","provider":"codex"});
+    main.call(
+        "acquire",
+        json!({"cwd":"/repo","win":1,"tab":"worker","kind":"agent","fresh":true,"backend":backend}),
+    )
+    .await;
+    main.feed(
+        "worker",
+        "resumeHandle",
+        json!({"backend":backend,"nativeId":"momo-pending-worker"}),
+    )
+    .await;
+    main.feed(
+        "worker",
+        "sessionInfoUpdate",
+        json!({"title":"Worker name","titleSource":"user"}),
+    )
+    .await;
+    main.feed(
+        "worker",
+        "resumeHandle",
+        json!({"backend":backend,"nativeId":"worker-thread"}),
+    )
+    .await;
+    assert_eq!(main.owner("worker-thread", None).await["tabId"], "worker");
+    main.feed(
+        "worker",
+        "sessionInfoUpdate",
+        json!({"title":"[momo-retry-turn]"}),
+    )
+    .await;
+    let layout = main.call("tabLayoutForWindow", json!({"win":1})).await;
+    assert_eq!(layout["tabs"][0]["sessionPath"], "worker-thread");
+    assert_eq!(layout["tabs"][0]["title"], "Worker name");
+}
+
+#[tokio::test]
 async fn a_closed_antigravity_tab_lists_its_resume_handle_and_reopens_on_its_backend_and_journal() {
     let mut main = Main::start(json!({})).await;
     let agy = json!({"kind": "provider_cli", "provider": "antigravity"});

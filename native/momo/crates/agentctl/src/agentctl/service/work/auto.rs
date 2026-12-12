@@ -408,6 +408,10 @@ impl AgentControl {
         let state = self.host.state();
         !state.tabs.iter().any(|now| {
             now.tab_id == tab.tab_id
+                // A CLI may have promoted its pending journal during the state probe.
+                // Re-evaluate the new identity before closing and deleting anything.
+                && now.session_path == tab.session_path
+                && now.backend == tab.backend
                 && now.status == tab.status
                 && now.busy == tab.busy
                 && !now.user_touched

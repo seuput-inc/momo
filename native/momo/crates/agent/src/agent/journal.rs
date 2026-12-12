@@ -104,6 +104,34 @@ pub struct JournalHeader {
     pub created_at_ms: u64,
 }
 
+pub const RESTART_TURN_MARKER: &str = "[momo-restart-turn]\n";
+pub const RETRY_TURN_MARKER: &str = "[momo-retry-turn]\n";
+pub const RESTART_TURN_PROMPT: &str = "Momo restarted while you were working and cut your turn off before it finished; any call it stopped shows as interrupted or aborted above.\n\
+Check what already ran before repeating side-effecting commands, then carry on with the task from where it left off.\n\
+Say nothing about the restart or this notice: no recap, no apology, no question. Carry on with the task as if nothing happened.";
+pub const RETRY_TURN_PROMPT: &str = "The previous turn failed before it finished.\n\
+Check what already ran before repeating side-effecting commands, then carry on with the task from where it left off.\n\
+Say nothing about the retry or this notice: no recap, no apology, no question. Carry on with the task as if nothing happened.";
+
+/// Continuation and delivery envelopes can occupy a user row in a backend transcript.
+/// Never let those rows (or a title saved from them by an older build) name a session.
+pub fn usable_session_title(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty()
+        && ![
+            RETRY_TURN_MARKER.trim_end(),
+            RESTART_TURN_MARKER.trim_end(),
+            "[momo-mail:",
+            "<momo-mail>",
+            "<momo-mail ",
+            "<momo-worker>",
+            RETRY_TURN_PROMPT,
+            RESTART_TURN_PROMPT,
+        ]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+}
+
 impl JournalHeader {
     pub fn new(journal_id: impl Into<String>, backend: BackendId) -> Self {
         Self {
@@ -121,7 +149,7 @@ impl JournalHeader {
         ["sessionTitle", "title"].into_iter().find_map(|key| {
             self.metadata
                 .get(key)
-                .filter(|value| !value.trim().is_empty())
+                .filter(|value| usable_session_title(value))
         })
     }
 
@@ -129,7 +157,7 @@ impl JournalHeader {
         self.assigned_title().or_else(|| {
             self.metadata
                 .get("firstPromptTitle")
-                .filter(|value| !value.trim().is_empty())
+                .filter(|value| usable_session_title(value))
         })
     }
 }
@@ -1159,8 +1187,8 @@ impl JournalStore {
                             crate::hooks::catalog_prompt_title(&entry.message.content)
                         {
                             header.metadata.insert("firstPromptTitle".into(), title);
+                            break;
                         }
-                        break;
                     }
                     Ok(_) => {}
                     Err(_) => break,
@@ -1199,6 +1227,11 @@ impl JournalStore {
         backend: BackendId,
         title: &str,
     ) -> Result<(), AgentError> {
+        if !usable_session_title(title) {
+            return Err(AgentError::InvalidSpec {
+                message: "Invalid session title".into(),
+            });
+        }
         let path = self.path_for(id)?;
         let lock = journal_lock_for(&path);
         let _guard = lock.relock();
@@ -2397,10 +2430,13 @@ impl CliTranscriptJournal {
         let mut header = JournalHeader::new(id, self.backend);
         header.cwd = Some(self.cwd.clone());
         header.model = self.model.clone();
-        if let (Some(account), Some(native)) = (&self.account_id, &self.native_id)
+        if let Some(native) = &self.native_id
             && !is_pending_native_id(native)
         {
-            header.metadata.insert("accountId".into(), account.clone());
+            // Promotion must remain identifiable even if the account is unavailable.
+            if let Some(account) = &self.account_id {
+                header.metadata.insert("accountId".into(), account.clone());
+            }
             header
                 .metadata
                 .insert("catalogNativeId".into(), native.clone());
@@ -2416,7 +2452,10 @@ impl CliTranscriptJournal {
                     .header(&cli_journal_id(self.backend, retired))
                     .ok()
                     .flatten()
-            }) && let Some(title) = old.metadata.get("sessionTitle")
+            }) && let Some(title) = old
+                .metadata
+                .get("sessionTitle")
+                .filter(|text| usable_session_title(text))
             {
                 header.metadata.insert("sessionTitle".into(), title.clone());
             }
