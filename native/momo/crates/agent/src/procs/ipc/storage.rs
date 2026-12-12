@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use momo_base::disk::{cleanup, history_usage, rules, space};
+use momo_base::disk::{care_port, cleanup, history_usage, rules, space};
 use momo_base::git::{project::default_git_runner, run::Git};
 use momo_services::logs::runtime;
 use serde::Deserialize;
@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
 use super::super::workspaces::{Params, WorkspaceMeta};
-use super::RESOURCES_PORT;
 use crate::ipc::IpcContext;
 use crate::ports::Port;
 use crate::relock::Relock;
@@ -106,7 +105,7 @@ async fn cleanup_report(runtime: CleanupRuntime) -> Result<Value, Fault> {
 }
 
 pub(super) async fn auto_cleanup(ctx: IpcContext) -> Result<Value, Fault> {
-    let host = RESOURCES_PORT.connected()?;
+    let host = care_port()?;
     let Some(facts) = host
         .ask::<Option<CleanupRuntime>, _>("cleanupRuntime", &())
         .await?
@@ -117,7 +116,7 @@ pub(super) async fn auto_cleanup(ctx: IpcContext) -> Result<Value, Fault> {
         Ok(report) => Ok(report),
         Err(error) => {
             if let Some(dir) = ctx.user_data
-                && let Ok(ledger) = super::ledger::read().await
+                && let Ok(ledger) = super::ledger::read(Some(&dir))
             {
                 log(
                     &dir,
@@ -135,6 +134,14 @@ pub(super) async fn auto_cleanup(ctx: IpcContext) -> Result<Value, Fault> {
 pub(super) fn register(registry: &mut Registry) {
     momo_base::handle!(registry, "disk.cleanupReport", |call| async move {
         Reply::json(&cleanup_report(call.params()?).await?)
+    });
+    // Run inside the live repository lock and removal claim. Re-read the
+    // catalog and the open editors rather than trusting the pre-claim scan.
+    momo_base::handle!(registry, "procs.removalBlockers", |call| async move {
+        let action: Value = call.params()?;
+        let host = care_port()?;
+        let (_, candidate) = candidate(&host, &action, &call.scope).await?;
+        Reply::json(&super::removal::recheck(candidate.as_ref(), &action))
     });
     // The automatic cleanup runner annotates removals with the last measurement a window saw.
     momo_base::handle!(registry, "procs.measuredSizes", |call| async move {
@@ -307,9 +314,12 @@ fn workspace(target: &space::Target) -> WorkspaceMeta {
 }
 
 pub async fn workspace_facts(ctx: IpcContext) -> Result<Params, Fault> {
-    let host = RESOURCES_PORT.connected()?;
-    let mut facts: Value = host.ask("workspaceFacts", &()).await?;
-    if let Some(projects) = facts["projects"].as_array() {
+    let mut facts = super::ledger::snapshot(ctx.user_data.as_deref())
+        .map(|s| s.as_ref().clone())
+        .unwrap_or_else(|_| json!({}));
+    if let Ok(host) = care_port()
+        && let Some(projects) = facts["projects"].as_array()
+    {
         let dir = ctx
             .user_data
             .as_deref()
@@ -325,46 +335,184 @@ pub(super) async fn read(ctx: IpcContext, scan: bool) -> Result<Value, Fault> {
     let Some(profile) = ctx.user_data else {
         return Ok(json!({"snapshot":null,"scanning":false}));
     };
-    let host = RESOURCES_PORT.connected()?;
+    let host = care_port()?;
     Ok(storage(&host, &profile).state(host, scan).await)
+}
+
+async fn scan_workspaces(
+    host: &Host,
+    view: &Value,
+    path: Option<&str>,
+    scope: &Scope,
+    log_context: &mut Option<runtime::Context>,
+) -> Result<(Git, cleanup::Scan), Fault> {
+    let targets: Targets = host.ask("targets", &()).await?;
+    *log_context = targets.log_context;
+    let mut context: cleanup::Context = host.ask("cleanupContext", &()).await?;
+    let strings = |key: &str| {
+        view[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
+    context.visible = strings("visible");
+    context.dirty_editors = strings("dirtyEditors");
+    context.keep_ignored = view["keepIgnored"] != false;
+    let worktrees = targets
+        .worktrees
+        .into_iter()
+        .filter(|t| path.is_none_or(|p| p == t.path))
+        .map(|t| cleanup::Target {
+            path: t.path,
+            repo: t.repo,
+            repo_name: t.repo_name,
+            branch: t.branch,
+            main: t.main,
+        })
+        .collect();
+    let runner = default_git_runner()
+        .await
+        .ok_or_else(|| Fault::new("git_unavailable", "Git is unavailable"))?;
+    let git = Git::new(runner, scope.clone());
+    let scan = cleanup::scan(&git, worktrees, &context, scope).await?;
+    Ok((git, scan))
+}
+
+async fn candidate(
+    host: &Host,
+    action: &Value,
+    scope: &Scope,
+) -> Result<(Git, Option<cleanup::Candidate>), Fault> {
+    let path = action["path"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Fault::invalid_params("Missing workspace path"))?;
+    let view = json!({"visible":action["visible"],"dirtyEditors":action["dirtyEditors"]});
+    let (git, scan) = scan_workspaces(host, &view, Some(path), scope, &mut None).await?;
+    Ok((git, scan.candidates.into_iter().next()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum Claim {
+    Removed {
+        path: String,
+        branch: Option<String>,
+        branch_deleted: bool,
+    },
+    Kept {
+        blockers: Vec<cleanup::Blocker>,
+        reason: String,
+    },
+}
+
+pub(super) async fn remove(action: Value) -> Result<Value, Fault> {
+    let host = care_port()?;
+    let scope = Scope::detached();
+    let (git, candidate) = candidate(&host, &action, &scope).await?;
+    let plan = super::removal::plan(&git, candidate.as_ref(), &action).await?;
+    if plan["kind"] != "claim" {
+        return Ok(plan);
+    }
+    // Only the host's DiskCare can hold the same repo lock and removal
+    // claim as other worktree operations. Never forward arbitrary page fields.
+    let approved: Vec<cleanup::Blocker> = action["approved"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| cleanup::Blocker::deserialize(v).ok())
+        .collect();
+    let view = json!({"path":action["path"],"visible":action["visible"],"dirtyEditors":action["dirtyEditors"],"approved":approved});
+    let claim: Claim = host
+        .ask("claim", &json!({"request":plan["request"],"view":view}))
+        .await?;
+    Ok(match claim {
+        Claim::Removed {
+            path,
+            branch,
+            branch_deleted,
+        } => {
+            json!({"kind":"removed", "path":path, "branch":branch, "branchDeleted":branch_deleted})
+        }
+        Claim::Kept { blockers, reason } => {
+            json!({"kind":"kept", "path":action["path"], "blockers":blockers, "reason":reason})
+        }
+    })
+}
+
+pub(super) async fn change_cleanup(ctx: IpcContext, action: Value) -> Result<Value, Fault> {
+    let host = care_port()?;
+    let runtime = host
+        .ask::<Option<CleanupRuntime>, _>("cleanupRuntime", &())
+        .await?
+        .ok_or_else(|| Fault::new("unavailable", "Automatic cleanup is not on this computer."))?;
+    let Some(dir) = ctx.user_data.as_ref() else {
+        return Err(Fault::invalid_params("Missing workspace profile"));
+    };
+    let file = dir.join("disk-care/cleanup.json");
+    if runtime.file != file {
+        return Err(Fault::invalid_params("Wrong cleanup profile"));
+    }
+    let run = action["kind"] == "cleanupRunNow";
+    if !run {
+        let (settings, seen) = on_pool(
+            move || {
+                match action["kind"].as_str() {
+                    Some("cleanupRules") => {
+                        rules::set_policy(&file, Some(&action["rules"]), None)?;
+                    }
+                    Some("cleanupProject") => {
+                        let repo = action["repo"]
+                            .as_str()
+                            .ok_or_else(|| Fault::invalid_params("Missing project"))?;
+                        rules::set_policy(&file, None, Some((repo, &action["policy"])))?;
+                    }
+                    Some("cleanupPreviewSeen") => {
+                        let run = action["run"]
+                            .as_str()
+                            .ok_or_else(|| Fault::invalid_params("Missing preview"))?;
+                        let state = rules::preview_seen(&file, run)?;
+                        return Ok((false, state.preview_seen.filter(|s| s == run)));
+                    }
+                    _ => return Err(Fault::invalid_params("Unknown cleanup action")),
+                }
+                Ok((true, None))
+            },
+            "Cleanup policy change failed",
+        )
+        .await??;
+        if settings {
+            host.tell("settingsChanged", &());
+        }
+        if let Some(run) = seen
+            && let Ok(ledger) = super::ledger::read(Some(dir))
+        {
+            log(
+                dir,
+                ledger.log_context,
+                "auto-cleanup preview seen",
+                json!({"run":run}),
+            )
+            .await;
+        }
+    } else {
+        host.ask::<Value, _>("cleanupNow", &()).await?;
+    }
+    let report = auto_cleanup(ctx).await?;
+    Ok(json!({"kind":"autoCleanup","report":report}))
 }
 
 pub(super) async fn cleanup(ctx: IpcContext, view: Value) -> Value {
     let mut log_context = None;
     let scope = Scope::detached();
     let scan = async {
-        let host = RESOURCES_PORT.connected()?;
-        let targets: Targets = host.ask("targets", &()).await?;
-        log_context = targets.log_context;
-        let mut context: cleanup::Context = host.ask("cleanupContext", &()).await?;
-        let strings = |key: &str| {
-            view[key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        };
-        context.visible = strings("visible");
-        context.dirty_editors = strings("dirtyEditors");
-        context.keep_ignored = view["keepIgnored"] != false;
-        let worktrees = targets
-            .worktrees
-            .into_iter()
-            .map(|t| cleanup::Target {
-                path: t.path,
-                repo: t.repo,
-                repo_name: t.repo_name,
-                branch: t.branch,
-                main: t.main,
-            })
-            .collect();
-        let runner = default_git_runner()
+        let host = care_port()?;
+        scan_workspaces(&host, &view, None, &scope, &mut log_context)
             .await
-            .ok_or_else(|| Fault::new("git_unavailable", "Git is unavailable"))?;
-        let git = Git::new(runner, scope.clone());
-        cleanup::scan(&git, worktrees, &context, &scope).await
+            .map(|(_, scan)| scan)
     };
     let result = tokio::time::timeout(SCAN_TIMEOUT, scan)
         .await

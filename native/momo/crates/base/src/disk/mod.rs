@@ -418,7 +418,7 @@ async fn pressure_checks(port: Arc<Port<Value>>, pressure: Pressure, mut due: u6
     }
 }
 
-fn care_port() -> Result<Arc<Port<Value>>, Fault> {
+pub fn care_port() -> Result<Arc<Port<Value>>, Fault> {
     CARE_PORT
         .relock()
         .clone()

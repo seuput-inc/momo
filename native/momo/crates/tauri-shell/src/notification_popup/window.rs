@@ -124,6 +124,159 @@ fn current_policy() -> NotifyIconPolicy {
         .unwrap_or(NotifyIconPolicy::SystemIcon)
 }
 
+/// The admission service sees only the digest and timing. Sample the preceding
+/// banner's result before handing off this one, including for a declined repeat.
+pub(crate) fn admit_notification(params: &Value) -> Result<Value, crate::wire::WireError> {
+    if current_policy() == NotifyIconPolicy::Off {
+        return Ok(json!({"supported":false}));
+    }
+    let plan = crate::runtime()
+        .notify_triage
+        .lock()
+        .expect("notification triage")
+        .admit(params, muted())
+        .ok_or_else(|| crate::wire::WireError::invalid("invalid notification admission"))?;
+    Ok(
+        json!({"plan":plan,"failing":super::banners_failing(),"needsInput":text(tray::language(),"notify.needsInput")}),
+    )
+}
+
+struct TabBanner {
+    id: u64,
+    window: i64,
+    tab: String,
+    summary: bool,
+    first: bool,
+}
+
+static TAB_BANNERS: Mutex<Vec<TabBanner>> = Mutex::new(Vec::new());
+
+fn forget_banners(remove: impl Fn(&TabBanner) -> bool) {
+    let mut close = Vec::new();
+    TAB_BANNERS.relock().retain(|banner| {
+        if !remove(banner) {
+            return true;
+        }
+        close.push(banner.id);
+        false
+    });
+    for id in close {
+        notification::close_any(id);
+    }
+}
+
+fn summary_text(summary: &Value, lang: Lang) -> (String, String) {
+    let mut parts = Vec::new();
+    for (count, key) in [
+        ("finished", "batch.finished"),
+        ("failed", "batch.failed"),
+        ("asks", "batch.needsYou"),
+    ] {
+        let n = summary["counts"][count].as_u64().unwrap_or_default();
+        if n == 0 {
+            continue;
+        }
+        let key = match (count, n) {
+            ("failed", _) => key.to_owned(),
+            (_, 1) => format!("{key}.one"),
+            _ => format!("{key}.other"),
+        };
+        parts.push(fill(lang, &key, &[("count", &n.to_string())]));
+    }
+    let titles: Vec<_> = summary["titles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let list = titles
+        .iter()
+        .copied()
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let body = if titles.len() > 3 {
+        fill(
+            lang,
+            "batch.more",
+            &[("list", &list), ("count", &(titles.len() - 3).to_string())],
+        )
+    } else {
+        list
+    };
+    (parts.join(" · "), body)
+}
+
+/// A summary replaces this window's first banner. A seen tab closes only its own
+/// individual banners. Do not keep click targets after a window is gone.
+pub(crate) fn desktop_banner(data: &Value) {
+    let window = data["windowId"].as_i64().unwrap_or_default();
+    if let Some(tab) = data["seen"].as_str() {
+        forget_banners(|b| !b.summary && b.tab == tab);
+        return;
+    }
+    if data["closed"] == true {
+        forget_banners(|b| b.window == window);
+        return;
+    }
+    let summary = data["summary"].is_object();
+    let (title, body) = if summary {
+        forget_banners(|b| b.window == window && b.first);
+        summary_text(&data["summary"], tray::language())
+    } else {
+        (
+            data["title"].as_str().unwrap_or_default().to_owned(),
+            data["body"].as_str().unwrap_or_default().to_owned(),
+        )
+    };
+    if current_policy() == NotifyIconPolicy::Off {
+        return;
+    }
+    let id = crate::native_sink::native_id();
+    let notice = if summary { &data["summary"] } else { data };
+    if let Some(tab) = notice["tabId"].as_str().filter(|t| !t.is_empty()) {
+        let mut banners = TAB_BANNERS.relock();
+        if data["first"] == true {
+            for banner in banners.iter_mut().filter(|b| b.window == window) {
+                banner.first = false;
+            }
+        }
+        banners.push(TabBanner {
+            id,
+            window,
+            tab: tab.into(),
+            summary,
+            first: data["first"] == true,
+        });
+    }
+    show_native(id, title, body);
+}
+
+fn tab_event(id: u64, name: &str) {
+    let target = {
+        let mut banners = TAB_BANNERS.relock();
+        let Some(pos) = banners.iter().position(|b| b.id == id) else {
+            return;
+        };
+        banners.swap_remove(pos)
+    };
+    if name == "click" && target.window > 0 {
+        ui::run(move || {
+            let wc = target.window as u64;
+            if let Ok(win) = crate::window_for_wc(wc) {
+                if win.is_minimized().unwrap_or(false) {
+                    let _ = win.unminimize();
+                }
+                let _ = win.show();
+                let _ = win.set_focus();
+                crate::page_push::wc_send(
+                    &json!({"wcId":wc,"channel":"notification:click","args":[{"tabId":target.tab}]}),
+                );
+            }
+        });
+    }
+}
+
 /// Shows a shell-originated notification through the same popup/banner path as `notification.show`, respecting
 /// `facts["appIcon"].notifications` (`"off"` is a no-op, `"appIcon"` attaches the app icon path).
 pub(crate) fn show_native(id: u64, title: String, body: String) {
@@ -192,6 +345,7 @@ pub(crate) fn show_native_opening(id: u64, title: String, body: String, url: &'s
 fn emit(id: u64, name: &'static str, reason: Option<String>) {
     super::heard(id, name);
     if matches!(name, "click" | "close" | "failed") {
+        tab_event(id, name);
         let opened = {
             let mut opens = opens();
             let at = opens.iter().position(|(shown, _)| *shown == id);
@@ -782,5 +936,23 @@ fn tick() {
     }
     if more {
         ui::post_delayed(TICK_MS, tick);
+    }
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+
+    #[test]
+    fn native_summary_uses_the_shell_language_and_limits_the_tab_list() {
+        let data = json!({"counts":{"finished":1,"failed":2,"asks":1},"titles":["a","b","c","d"]});
+        assert_eq!(
+            summary_text(&data, Lang::En),
+            (
+                "1 task finished · 2 failed · 1 needs you".into(),
+                "a, b, c +1 more".into()
+            )
+        );
+        assert_eq!(summary_text(&data, Lang::Ko).1, "a, b, c 외 1개");
     }
 }

@@ -64,6 +64,7 @@ use crate::disk::saves::write_kept;
 use crate::disk::tree::fault as node_fault;
 use crate::run::Runner;
 use crate::server::{Call, Events, Fault, Registry, Reply};
+pub use engine::quiet_result;
 use engine::{Commanded, Engine, HookCall, Hooked, Limits, Out};
 
 /// How long a schedule's precheck may run before it counts as a no.
