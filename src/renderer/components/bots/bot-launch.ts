@@ -285,7 +285,9 @@ export async function openBotChat(
 	const home = session === null && !rotate ? knownBotHome(bot) : null;
 	const wanted = session ?? home;
 	const held = wanted ? findSessionTab(tabs.tabs, wanted, bot.device, pathOptions) : undefined;
-	let tabId: string | null = held && (!localBot || isOwnedLocalBotTab(held)) ? held.id : null;
+	// Home must resolve the current account again after a failed launch or an account reset.
+	const retryHome = home !== null && (held?.needsAccount || held?.status === "error" || held?.status === "exited");
+	let tabId: string | null = held && !retryHome && (!localBot || isOwnedLocalBotTab(held)) ? held.id : null;
 	if (tabId) {
 		await focusSessionTab(tabId);
 	} else {

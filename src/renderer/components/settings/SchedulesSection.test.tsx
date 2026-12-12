@@ -11,7 +11,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Schedule, SchedulesRequest, SchedulesState } from "../../../shared/schedules";
-import { I18nProvider } from "../../lib/i18n";
+import { I18nProvider, translate } from "../../lib/i18n";
 import { useSessionStore } from "../../stores/session";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
@@ -284,7 +284,7 @@ describe("SchedulesSection", () => {
 		await mount();
 		const failed = document.body.querySelector('[data-schedule-run-row="r2"]');
 		expect(failed?.textContent).toContain("Failed");
-		expect(failed?.textContent).toContain("omp exited with code 2");
+		expect(failed?.textContent).toContain(translate("schedules.exitCode", { code: 2 }));
 		const skipped = document.body.querySelector('[data-schedule-run-row="r1"]');
 		expect(skipped?.textContent).toContain("Skipped");
 		expect(skipped?.textContent).toContain("Deleted schedule");

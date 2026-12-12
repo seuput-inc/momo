@@ -16,6 +16,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type Browser, chromium, devices, expect, type Page, test } from "@playwright/test";
+import { en } from "../src/renderer/locales/en";
 import { type FixtureTailscale, fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
 import { defaultTailscaleScenario } from "./fixture/tailscale-scenario";
@@ -474,7 +475,7 @@ test("a host slow to start the session shows the wait on the phone, never an err
 		);
 		const { phone, clientProfile, hostProfile } = setup;
 		await (await hostRow(setup, stored)).click();
-		const banner = () => phone.getByRole("status").filter({ hasText: "omp is taking long to start" });
+		const banner = () => phone.getByRole("status").filter({ hasText: en["sidecar.slowTitle"] });
 
 		await test.step("the phone says the host is still starting it, with Restart, and the tab never reads error", async () => {
 			await expect(banner()).toBeVisible({ timeout: 30_000 });

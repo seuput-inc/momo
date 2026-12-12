@@ -408,7 +408,15 @@ fn open_home(
     }
     Box::pin(async move {
         let home = super::bot_connectors::ipc_bots_command(ctx.clone(), vec![request.clone()])
-            .await?
+            .await
+            .map_err(|error| {
+                // The page's exception carries only the message. Keep the account setup hint localizable.
+                if error.code == "needs_account" {
+                    error.marked()
+                } else {
+                    error
+                }
+            })?
             .unwrap_or(Value::Null);
         launch_home(ctx, &request, dedicated, home).await
     })

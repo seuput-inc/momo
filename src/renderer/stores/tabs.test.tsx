@@ -569,6 +569,14 @@ describe("tabs store switch", () => {
 		expect(useTabsStore.getState().activeTabId).toBe("t1");
 	});
 
+	it("explains a bot home launch refusal when no account is connected", async () => {
+		seedTabs();
+		omp.tabs.openBotChat.mockRejectedValueOnce(new Error("[needs_account] No account connected."));
+		expect(await openBotChat({ id: "bot", folder: "/bot" }, null)).toBeNull();
+		expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("ipcError.needs_account"));
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
+	});
+
 	it("opens a local bot in the host-selected folder, focuses same-window live tabs without error, and never falls back to a regular open on external conflict", async () => {
 		seedTabs();
 		omp.tabs.openBotChat.mockResolvedValueOnce({ tabId: "bot-tab", cwd: "/bot" });

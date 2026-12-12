@@ -212,7 +212,7 @@ async function restartShownTab(page: Page): Promise<void> {
 async function restartSlowStart(page: Page): Promise<void> {
 	await scriptStart({ holdGetState: true });
 	await restartShownTab(page);
-	await page.getByText("omp is taking long to start", { exact: true }).first().waitFor({ timeout: 30_000 });
+	await page.getByText(en["sidecar.slowTitle"], { exact: true }).first().waitFor({ timeout: 30_000 });
 	await page.getByText("fixture: loading models (held by the test)").first().waitFor({ timeout: 15_000 });
 }
 
@@ -241,7 +241,7 @@ async function endStartHold(page: Page): Promise<void> {
 		await page.waitForTimeout(250);
 	}
 	await page
-		.getByText("omp is taking long to start", { exact: true })
+		.getByText(en["sidecar.slowTitle"], { exact: true })
 		.first()
 		.waitFor({ state: "detached", timeout: 15_000 });
 }
@@ -1838,7 +1838,7 @@ export const SURFACES: readonly Surface[] = [
 		area: "A",
 		title: "A session whose omp has not answered its first state for a while: the amber banner with omp's stderr line and Restart, nothing failed",
 		open: restartSlowStart,
-		ready: "text=omp is taking long to start",
+		ready: `text=${en["sidecar.slowTitle"]}`,
 		// The fake omp's start script exists only in the parity sheet's two apps; the audits' harness page has no omp.
 		when: () => false,
 		parity: { session: "work", after: endStartHold },

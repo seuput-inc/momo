@@ -175,7 +175,7 @@ async function recordTrouble(page: Page): Promise<void> {
 			trouble.push(entry);
 		};
 		const WORDING =
-			/Couldn't load sessions|세션을 불러오지 못했어요|stock helper|omp unavailable|omp를 사용할 수 없어요|omp not found|MOMO_OMP points|isn't connected|연결되지 않았어요/;
+			/Couldn't load sessions|세션을 불러오지 못했어요|stock helper|Session unavailable|세션을 사용할 수 없어요|omp unavailable|omp를 사용할 수 없어요|omp not found|MOMO_OMP points|isn't connected|연결되지 않았어요/;
 		const STATUS = /^(Error|Exited|오류|종료됨)$/;
 		const scan = () => {
 			const takeover = document.querySelector('[data-testid="setup-takeover"]');

@@ -539,6 +539,31 @@ async fn a_host_s_native_delete_records_a_tombstone_of_its_backend_only() {
 }
 
 #[tokio::test]
+async fn desktop_failure_preserves_the_process_diagnosis_until_recovery() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, None, false).await;
+    let message = r"exit 1 — missing CLI in C:\Users\test\.momo\bots\스풋";
+    let restart = json!({"attempt": 3, "maxAttempts": 3});
+    main.feed(
+        "a",
+        "status",
+        json!({
+            "status":"error", "message":message, "code":"spawn", "restart":restart,
+        }),
+    )
+    .await;
+    let failure = main.sends("TAB_STATUS").pop().unwrap().1;
+    assert_eq!(failure["message"], message);
+    assert_eq!(failure["code"], "spawn");
+    assert_eq!(failure["restart"], restart);
+    main.feed("a", "status", json!({"status":"ready"})).await;
+    let ready = main.sends("TAB_STATUS").pop().unwrap().1;
+    for key in ["message", "code", "restart"] {
+        assert!(ready.get(key).is_none());
+    }
+}
+
+#[tokio::test]
 async fn the_status_of_a_ready_tab_with_a_run_reads_running_and_its_end_is_announced() {
     let mut main = Main::start(opts()).await;
     main.acquire("a", 1, Some("/s/a.jsonl"), false).await;

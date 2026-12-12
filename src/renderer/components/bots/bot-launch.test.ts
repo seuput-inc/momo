@@ -1,7 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const tabsState = vi.hoisted(() => ({
-	tabs: [] as { id: string; kind: string; cwd: string; sessionPath?: string; device?: string; status?: string }[],
+	tabs: [] as {
+		id: string;
+		kind: string;
+		cwd: string;
+		sessionPath?: string;
+		device?: string;
+		status?: string;
+		needsAccount?: boolean;
+	}[],
 	openTab: vi.fn(async (_args: unknown) => "opened" as string | null),
 }));
 const focusSessionTab = vi.hoisted(() => vi.fn(async (_id: string) => {}));
@@ -26,7 +34,7 @@ vi.mock("../../stores/ui", () => ({
 vi.mock("../../hooks/use-shell-mode", () => ({ drawerModeNow: () => false }));
 vi.mock("../../web/runtime", () => ({ webRuntime: () => false }));
 
-import { openBotHome } from "./bot-launch";
+import { openBotChat, openBotHome } from "./bot-launch";
 
 describe("openBotHome", () => {
 	beforeEach(() => {
@@ -44,6 +52,29 @@ describe("openBotHome", () => {
 		botsState.bots = [{ id: "b1", device: "far", home: "/far/bot/home.jsonl" }];
 		expect(await openBotHome({ id: "b1", folder: "/far/bot", device: "far" })).toBe("home-tab");
 		expect(focusSessionTab).toHaveBeenCalledWith("home-tab");
+		expect(tabsState.openTab).not.toHaveBeenCalled();
+	});
+
+	it.each([{ status: "error" }, { status: "exited" }, { needsAccount: true }])(
+		"asks the host to recover a home tab with %o",
+		async state => {
+			botsState.bots = [{ id: "b1", home: "/bot/home.jsonl" }];
+			tabsState.tabs = [{ id: "stale", kind: "agent", cwd: "/bot", sessionPath: "/bot/home.jsonl", ...state }];
+			expect(await openBotHome({ id: "b1", folder: "/bot" })).toBe("opened");
+			expect(tabsState.openTab).toHaveBeenCalledWith({
+				cwd: "/bot",
+				localBot: "b1",
+				botHome: { id: "b1", rotate: false },
+			});
+			expect(focusSessionTab).not.toHaveBeenCalled();
+		},
+	);
+
+	it("leaves an explicitly selected chat on its own tab even when it failed", async () => {
+		const home = "/bot/home.jsonl";
+		tabsState.tabs = [{ id: "old", kind: "agent", cwd: "/bot", sessionPath: home, status: "error" }];
+		expect(await openBotChat({ id: "b1", folder: "/bot", home }, home)).toBe("old");
+		expect(focusSessionTab).toHaveBeenCalledWith("old");
 		expect(tabsState.openTab).not.toHaveBeenCalled();
 	});
 
