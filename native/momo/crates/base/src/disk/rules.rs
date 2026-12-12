@@ -895,24 +895,18 @@ pub(super) fn register(registry: &mut Registry) {
     });
     handle!(registry, "disk.cleanupPolicy", |call| async move {
         let params: PolicyParams = call.params()?;
-        let now = crate::clock::now_ms();
         blocking(move || {
-            let (state, ()) = update(Path::new(&params.file), now, |state| {
-                if let Some(rules) = &params.rules {
-                    state.rules = Rules::normalize(rules);
-                }
-                if let Some(change) = &params.project {
-                    match change.policy.as_ref().and_then(project_policy) {
-                        Some(policy) => {
-                            state.projects.insert(change.repo.clone(), policy);
-                        }
-                        None => {
-                            state.projects.remove(&change.repo);
-                        }
-                    }
-                }
-            })?;
-            Reply::json(&state)
+            let project = params.project.as_ref().map(|change| {
+                (
+                    change.repo.as_str(),
+                    change.policy.as_ref().unwrap_or(&Value::Null),
+                )
+            });
+            Reply::json(&set_policy(
+                Path::new(&params.file),
+                params.rules.as_ref(),
+                project,
+            )?)
         })
         .await?
     });
@@ -948,15 +942,37 @@ pub(super) fn register(registry: &mut Registry) {
     });
     handle!(registry, "disk.cleanupPreviewSeen", |call| async move {
         let params: SeenParams = call.params()?;
-        let now = crate::clock::now_ms();
-        blocking(move || {
-            let (state, ()) = update(Path::new(&params.file), now, |state| {
-                state.seen(&params.run)
-            })?;
-            Reply::json(&state)
-        })
-        .await?
+        blocking(move || Reply::json(&preview_seen(Path::new(&params.file), &params.run)?)).await?
     });
+}
+
+/// Both the desktop IPC and the scheduled runner write under the state lock.
+pub fn set_policy(
+    file: &Path,
+    rules: Option<&Value>,
+    project: Option<(&str, &Value)>,
+) -> Result<State, Fault> {
+    let (state, ()) = update(file, crate::clock::now_ms(), |state| {
+        if let Some(rules) = rules {
+            state.rules = Rules::normalize(rules);
+        }
+        if let Some((repo, policy)) = project {
+            match project_policy(policy) {
+                Some(policy) => {
+                    state.projects.insert(repo.into(), policy);
+                }
+                None => {
+                    state.projects.remove(repo);
+                }
+            }
+        }
+    })?;
+    Ok(state)
+}
+
+pub fn preview_seen(file: &Path, run: &str) -> Result<State, Fault> {
+    let (state, ()) = update(file, crate::clock::now_ms(), |state| state.seen(run))?;
+    Ok(state)
 }
 
 #[cfg(test)]

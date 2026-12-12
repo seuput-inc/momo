@@ -11,6 +11,8 @@ use crate::server::{Registry, Scope};
 pub(crate) enum PoolRequest {
     MemoryTabs,
     GiveBack(String),
+    SleepWorkspace(String),
+    Notification(String),
 }
 
 pub(super) fn register(registry: &mut Registry) {
@@ -84,6 +86,25 @@ pub(crate) fn read(ctx: IpcContext, args: Vec<Value>) -> Handled {
         }
         Ok(answer)
     })
+}
+
+pub(super) fn act(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    if let Some(action) = args.first()
+        && action["kind"] == "sleep"
+        && let Some(path) = action["path"].as_str().filter(|s| !s.is_empty())
+    {
+        let request = PoolRequest::SleepWorkspace(path.into());
+        return Box::pin(async move {
+            Ok(Some(match crate::pool::ipc_resources(request).await {
+                Ok(mut report) => {
+                    report["kind"] = json!("slept");
+                    report
+                }
+                Err(err) => json!({"kind":"failed","message":err.message}),
+            }))
+        });
+    }
+    crate::procs::ipc::ipc_resources_act(ctx, args)
 }
 
 pub(super) fn give_back(_: IpcContext, args: Vec<Value>) -> Handled {

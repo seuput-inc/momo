@@ -331,6 +331,8 @@ function nameCounts(processes: ReadonlyArray<{ name: string }>): string {
 }
 
 export class SessionProcesses {
+	/** Publish the live tag ledger before another request can observe it. */
+	onOwnersChanged?: () => void;
 	readonly #file: string;
 	readonly #deps: SessionProcessesDeps;
 	readonly #end: (tags: readonly string[]) => Promise<EndResult>;
@@ -402,10 +404,14 @@ export class SessionProcesses {
 			},
 			setPid: pid => {
 				held.pid = pid;
+				this.onOwnersChanged?.();
 			},
 			close: () => {
 				held.pid = undefined;
-				if (held.state !== "live" || this.#deps.frozen()) return Promise.resolve();
+				if (held.state !== "live" || this.#deps.frozen()) {
+					this.onOwnersChanged?.();
+					return Promise.resolve();
+				}
 				return this.#endEntry(held, "closed");
 			},
 			leftover: () => this.#leftover(held),
@@ -550,6 +556,7 @@ export class SessionProcesses {
 		const first = entry.releasedBy === undefined;
 		entry.releasedBy = reason;
 		entry.state = "ending";
+		this.onOwnersChanged?.();
 		const { record } = entry;
 		const run = (async () => {
 			let result: EndResult;
@@ -817,6 +824,7 @@ export class SessionProcesses {
 	}
 
 	#save(): void {
+		this.onOwnersChanged?.();
 		this.#cancelWrite?.();
 		const tags = [...this.#entries.values()].map(entry => entry.record);
 		this.#cancelWrite = writeFileAtomicDeferred(this.#file, `${JSON.stringify({ tags })}\n`, { mode: 0o600 }, error =>

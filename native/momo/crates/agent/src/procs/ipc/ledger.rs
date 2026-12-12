@@ -1,6 +1,10 @@
-//! The live tag registry is still in main. The page supplies only the selection. Re-read live
-//! owners after sampling, and never let the page supply a tag for an individual process.
+//! A live ownership snapshot arrives on each change to this profile's tag registry.
+//! Never read tag ownership from a page or infer it from the on-disk record
+//! (which deliberately includes sessions waiting to return after a restart).
+//! Recheck the live owners after sampling and drop the snapshot on disconnect.
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use momo_services::logs::runtime;
@@ -9,8 +13,51 @@ use serde_json::{Value, json};
 
 use super::super::accounting::{self, SessionFootprintsReport, SessionMeta};
 use super::super::{EndParams, Pinned, SESSION_TAG_ENV, STOCK_WORKER_ARG, end, leftovers};
-use super::RESOURCES_PORT;
-use crate::server::{Fault, Scope};
+use crate::relock::Relock;
+use crate::server::{Events, Fault, Registry, Scope};
+
+struct Snapshot {
+    owner: Events,
+    profile: PathBuf,
+    facts: Arc<Value>,
+}
+
+static OWNERS: Mutex<Option<Snapshot>> = Mutex::new(None);
+
+pub(super) fn register(registry: &mut Registry) {
+    // Process in read order, including the initial publication on a new connection.
+    registry.add_push("procs.owners", |call| {
+        publish(
+            call.events,
+            serde_json::from_str(call.params.get()).unwrap_or_default(),
+        );
+    });
+}
+
+pub(super) fn publish(owner: Events, facts: Value) {
+    *OWNERS.relock() = facts["profile"]
+        .as_str()
+        .map(PathBuf::from)
+        .map(|profile| Snapshot {
+            owner,
+            profile,
+            facts: Arc::new(facts),
+        });
+}
+
+pub(super) fn snapshot(profile: Option<&Path>) -> Result<Arc<Value>, Fault> {
+    OWNERS
+        .relock()
+        .as_ref()
+        .filter(|s| profile.is_none_or(|p| s.profile == p) && s.owner.same_output(&s.owner))
+        .map(|s| s.facts.clone())
+        .ok_or_else(|| {
+            Fault::new(
+                "resources_unavailable",
+                "No live process owners for this profile",
+            )
+        })
+}
 
 #[derive(Deserialize)]
 struct Live {
@@ -27,11 +74,8 @@ pub(super) struct Ledger {
     pub(super) log_context: Option<runtime::Context>,
 }
 
-pub(super) async fn read() -> Result<Ledger, Fault> {
-    Ok(RESOURCES_PORT
-        .connected()?
-        .ask("workspaceFacts", &())
-        .await?)
+pub(super) fn read(profile: Option<&Path>) -> Result<Ledger, Fault> {
+    Ledger::deserialize(snapshot(profile)?.as_ref()).map_err(Fault::invalid_params)
 }
 
 impl Ledger {
@@ -112,9 +156,8 @@ impl Ledger {
     }
 }
 
-pub(super) async fn session_rows() -> Result<Value, Fault> {
-    let sessions: Vec<_> = read()
-        .await?
+pub(super) async fn session_rows(profile: Option<&Path>) -> Result<Value, Fault> {
+    let sessions: Vec<_> = read(profile)?
         .sessions
         .into_iter()
         .map(|s| s.session)
@@ -129,7 +172,7 @@ pub(super) async fn session_rows() -> Result<Value, Fault> {
     )
     .await;
     match report {
-        Ok(Ok(report)) => Ok(read().await?.rows(report)),
+        Ok(Ok(report)) => Ok(read(profile)?.rows(report)),
         _ => {
             scope.cancel();
             Ok(Value::Null)
@@ -145,10 +188,9 @@ pub(super) struct Stop {
     started_ms: u64,
 }
 
-pub(super) async fn stop(target: Stop) -> bool {
+pub(super) async fn stop(profile: Option<&Path>, target: Stop) -> bool {
     let pid = target.pid;
-    let Some(request) = read()
-        .await
+    let Some(request) = read(profile)
         .ok()
         .and_then(|ledger| ledger.stop_request(target))
     else {
@@ -173,6 +215,26 @@ pub(super) async fn stop(target: Stop) -> bool {
 mod tests {
     use super::*;
     use crate::procs::Row;
+
+    #[tokio::test]
+    async fn ownership_follows_the_live_publisher_and_its_profile() {
+        let _guard = crate::TEST_LOCK.lock().await;
+        let (events, keep, _frames) = Events::capture();
+        let here = Some(Path::new("/here"));
+        publish(
+            events.clone(),
+            json!({"profile":"/here","sessions":[{"tag":"a","ompPid":9}],"owned":["a"]}),
+        );
+        assert!(read(Some(Path::new("/elsewhere"))).is_err());
+        assert_eq!(
+            read(here).unwrap().owners(Some("a")).unwrap().omp_pid,
+            Some(9)
+        );
+        publish(events, json!({"profile":"/here","sessions":[],"owned":[]}));
+        assert!(read(here).unwrap().owners(Some("a")).is_err());
+        drop(keep);
+        assert!(read(here).is_err());
+    }
 
     fn ledger() -> Ledger {
         serde_json::from_value(json!({

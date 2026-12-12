@@ -48,11 +48,9 @@ pub(super) async fn attached_shell(scope: &Scope) -> Result<Arc<Port<()>>, Fault
     }
 }
 
-/// Use the connected shell for a shell-owned pool. Hosted launches still need main's quit listeners.
-pub(super) fn quit(ctx: super::IpcContext, args: Vec<Value>) -> super::Handled {
-    if !super::state().native_desktop {
-        return crate::procs::ipc::ipc_app_quit(ctx, args);
-    }
+/// The shell owns admission in both launch modes. Its quit chain chooses the
+/// right hooks for this launch and records the caller, never a page-supplied reason.
+pub(super) fn quit(ctx: super::IpcContext, _: Vec<Value>) -> super::Handled {
     let mut ask = json!({});
     if ctx
         .caller
@@ -101,7 +99,6 @@ pub(super) fn register(registry: &mut crate::server::Registry) {
                 p.tools,
             )
             .await?;
-            super::state().native_desktop = true;
             Reply::json(&launch)
         })
     });

@@ -53,6 +53,7 @@ import { CoreError, core } from "../core/process";
 import { primaryRoot } from "../local/git/changes";
 import { coreGit, coreHeld, withRepoLock } from "../local/git/exec";
 import { LocalCommandError } from "../local/types";
+import type { ResourceUsageService } from "../resource-usage";
 import {
 	linkedWorktreePaths,
 	linkedWorktrees,
@@ -259,7 +260,7 @@ export class DiskCare {
 	}
 
 	/** Reads the last run and measurement an earlier launch kept; then the first run, unless one ran lately. */
-	async start(): Promise<void> {
+	async start(resources?: ResourceUsageService): Promise<void> {
 		this.#stopped = false;
 		const kept = await coreHeld<Pick<DiskCareState, "usage" | "lastRun">>(
 			"disk.readRunState",
@@ -273,6 +274,7 @@ export class DiskCare {
 		this.#port?.close();
 		const port = new CorePort(
 			{
+				...resources?.diskHandlers(),
 				run: ({ trigger, freeBytes }: { trigger: DiskCareTrigger; freeBytes?: number }) => {
 					if (this.#stopped) return null;
 					if (trigger === "pressure") this.#deps.log("pressure", { freeBytes });

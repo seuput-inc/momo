@@ -116,17 +116,12 @@ function service() {
 		log,
 		cleanupFacts: async () => ({ live: [], open: [], recent: [], pinned: [] }),
 		removeWorkspace: vi.fn(),
-		removalWork: vi.fn(),
 		archiveHookRefusal: vi.fn(async () => null),
 		ownedTags: () => ["c".repeat(32)],
-		sleepWorkspace: vi.fn(),
 		autoCleanup: {
 			reportFacts: vi.fn(),
-			report: vi.fn(),
-			setRules: vi.fn(),
-			setProject: vi.fn(),
+			settingsChanged: vi.fn(),
 			run: vi.fn(),
-			previewSeen: vi.fn(),
 		},
 	});
 	return { usage, log, targets };
@@ -135,7 +130,7 @@ function service() {
 describe("Resources IPC", () => {
 	it("routes disk reads, drops untrusted fields and refuses paired cleanup and close requests before asking main", async () => {
 		const userData = await fs.mkdtemp(join(tmpdir(), "resources-"));
-		const workspaceFacts = vi.fn(() => ({ sessions: [], owned: [] }));
+		const workspaceFacts = { profile: userData, sessions: [], owned: [] };
 		const targets = vi.fn(() => ({ worktrees: [{ id: "/r", path: "/r", main: true }] }));
 		const cleanupContext = vi.fn(() => ({ live: [], pinned: [], recent: [], open: [] }));
 		const cleanupRuntime = () => ({
@@ -145,10 +140,12 @@ describe("Resources IPC", () => {
 			nextRunAt: 12000,
 			knownProjects: [],
 		});
-		const act = vi.fn(() => null);
-		const port = new CorePort({ workspaceFacts, targets, cleanupContext, act, cleanupRuntime });
+		const cleanupNow = vi.fn(() => null);
+		const settingsChanged = vi.fn();
+		const port = new CorePort({ targets, cleanupContext, cleanupNow, cleanupRuntime, settingsChanged });
 		await core().call("ipc.start", { policy: IPC_POLICY, userData });
-		await core().call("procs.resourcesIpcPort", { port: port.id });
+		core().push("procs.owners", workspaceFacts);
+		await core().call("disk.carePort", { port: port.id, state: {}, now: Date.now() });
 		try {
 			const invoke = async (channel: string, value: unknown, page = false) =>
 				(
@@ -161,7 +158,6 @@ describe("Resources IPC", () => {
 				).result.value;
 			expect(await invoke("resources:read", { space: true })).toEqual({ snapshot: null, scanning: false });
 			expect(await invoke("resources:read", { space: "yes" })).toEqual([]);
-			expect(workspaceFacts).toHaveBeenCalledOnce();
 			expect(await invoke("resources:read", { autoCleanup: true })).toMatchObject({
 				runs: [],
 				previewSeen: false,
@@ -188,8 +184,21 @@ describe("Resources IPC", () => {
 				kind: "failed",
 				message: "Terminal ended or restarted",
 			});
-			expect(act).not.toHaveBeenCalled();
+			expect(cleanupNow).not.toHaveBeenCalled();
+			expect(settingsChanged).not.toHaveBeenCalled();
+			expect(await invoke("resources:act", { kind: "cleanupRunNow" })).toMatchObject({ kind: "autoCleanup" });
+			expect(cleanupNow).toHaveBeenCalledOnce();
+			expect(
+				await invoke("resources:act", {
+					kind: "cleanupProject",
+					repo: "/r",
+					policy: { mode: "off" },
+					file: "/outside",
+				}),
+			).toMatchObject({ kind: "autoCleanup", report: { projects: { "/r": { mode: "off" } } } });
+			expect(settingsChanged).toHaveBeenCalledOnce();
 		} finally {
+			core().push("procs.owners", null);
 			port.close();
 			await fs.rm(userData, { recursive: true, force: true });
 		}
@@ -210,19 +219,21 @@ describe("Resources IPC", () => {
 
 it("uses the pool for session rows and gives back only a quiet local tab", async () => {
 	const id = hub().nextId();
+	const userData = await fs.mkdtemp(join(tmpdir(), "resources-pool-"));
 	const targets = vi.fn(() => ({ worktrees: [{ id: "/work", path: "/work", main: true }] }));
-	const workspaceFacts = vi.fn(() => ({
+	const workspaceFacts = {
 		env: "MOMO_RESOURCE_USAGE_TEST_TAG",
 		owned: ["a".repeat(32)],
-		profile: "/test",
+		profile: userData,
 		projects: ["/work"],
 		sessions: [{ tag: "a".repeat(32), cwd: "/work", ompPid: process.pid }],
 		tabs: [{ tabId: "hosted", label: "Chat (for peer)", pid: process.pid }],
-	}));
-	const port = new CorePort({ targets, workspaceFacts });
+	};
+	const port = new CorePort({ targets });
 	const sleep = vi.fn(() => true);
-	await core().call("ipc.start", { policy: IPC_POLICY });
-	await core().call("procs.resourcesIpcPort", { port: port.id });
+	await core().call("ipc.start", { policy: IPC_POLICY, userData });
+	core().push("procs.owners", workspaceFacts);
+	await core().call("disk.carePort", { port: port.id, state: {}, now: Date.now() });
 	hub().open(
 		id,
 		"pool",
@@ -236,7 +247,12 @@ it("uses the pool for session rows and gives back only a quiet local tab", async
 					return Object.fromEntries(
 						(item.tabs as string[]).map(tab => [
 							tab,
-							{ sleep: true, processAlive: true, ...(tab === "shown" && { pid: 41 }) },
+							{
+								cwd: tab === "idle" ? "/other" : "/work/app",
+								sleep: true,
+								processAlive: true,
+								...(tab === "shown" && { pid: 41 }),
+							},
 						]),
 					);
 				}
@@ -263,7 +279,7 @@ it("uses the pool for session rows and gives back only a quiet local tab", async
 				})
 			).result.value;
 		expect(await invoke("resources:read", { machine: true, device: "unknown" })).toBeNull();
-		expect(workspaceFacts).not.toHaveBeenCalled();
+		expect(targets).not.toHaveBeenCalled();
 		const machine = (await invoke("resources:read", { machine: true, detail: true })) as { usage: ResourceUsage };
 		expect(machine).toEqual(machineResources(machine.usage, true));
 		const footprint = (await invoke("resources:read", "workspaces")) as ResourceUsage;
@@ -278,13 +294,22 @@ it("uses the pool for session rows and gives back only a quiet local tab", async
 		for (const tab of ["remote", "missing", "shown", null]) {
 			expect(await invoke("resources:give-back", tab)).toBe("busy");
 		}
+		// The native workspace request uses the local pool. It omits the remote
+		// tab even when its folder looks local, and keeps the visible one.
+		expect(await invoke("resources:act", { kind: "sleep", path: "/work" })).toMatchObject({
+			kind: "slept",
+			slept: [],
+			kept: [{ tabId: "shown" }],
+		});
 		expect(sleep).not.toHaveBeenCalled();
 		expect(await invoke("resources:give-back", "idle")).toBe("released");
 		expect(sleep).toHaveBeenCalledOnce();
 		expect(targets).toHaveBeenCalledOnce();
 	} finally {
 		hub().close(id);
+		core().push("procs.owners", null);
 		port.close();
+		await fs.rm(userData, { recursive: true, force: true });
 	}
 });
 
@@ -336,7 +361,7 @@ describe("ResourceUsageService", () => {
 			).result.value;
 		try {
 			await core().call("ipc.start", { policy: IPC_POLICY, userData });
-			await core().call("procs.resourcesIpcPort", { port: port.id });
+			await core().call("disk.carePort", { port: port.id, state: {}, now: Date.now() });
 			const first = await read(true);
 			expect(first.scanning).toBe(true);
 			expect(first.snapshot?.analysis.worktrees[0].path).toBe("/old");

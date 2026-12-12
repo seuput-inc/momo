@@ -1055,6 +1055,15 @@ The native desktop registers the page channels and frame tables at pool open. Th
 
 On a hosted launch the pool still notifies the failover, agent-control and bot-thread observers. Mirror-only GUI operations such as the desktop slot, sign-in, Autopilot coordination, session moves and hosted views still use pool collaborators. Those collaborators cannot submit a local page turn. Internal main callers keep their numbered sidecar commands. Boot, account switching and the other host services have their own cutovers.
 
+### Stage 2 B3-70 · System notifications, desktop lifecycle and resources (#481)
+
+The two remaining process bindings, `procs.systemIpcPort` and `procs.resourcesIpcPort`, have no client or registration. B3-66 already retired `prefs.ipcPort`, `models.ipcPort` and `stats.runnerFacts`. The optional inspector override for preferences and notifications is available only with `MOMO_TEST_NODE_INSPECT=1`.
+
+- The authenticated shell handles quit and the local removal dialog. Refusal returns null before changing terminal wiring or removing a launcher. Only a successful removal receipt starts the approved quit chain.
+- The core checks notification preferences, local bot settings, shared tabs and the local judge before sending a desktop banner. The shell admits the UTF-16 digest, owns the banner handles and focuses the tab on click. The notification hub batches page and Autopilot reports together. Seeing a tab removes its pending summary entry.
+- The hosted process registry publishes its live owners on changes and after a restart. Each grant belongs to the connection and profile. The core checks the tag, leader and process start time before ending a child. A page supplies no ownership facts.
+- Resource reads and actions use the native process, pool and disk services. The core constructs a workspace removal request from a known checkout, checks the approved identity and lists the approved work. The hosted DiskCare service still supplies its catalog, session context and runner state. It executes the archive hook and holds the repository lock and removal claim while the core rechecks the blockers and the work at the approved tip. The existing runner joins manual and scheduled cleanup runs.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.
