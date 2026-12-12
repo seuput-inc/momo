@@ -23,13 +23,13 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { createPortal } from "react-dom";
 import { useOverlayPresence } from "../../hooks/use-overlay-presence";
 import { useScrollOverflow } from "../../hooks/use-scroll-overflow";
 import { useShellMode } from "../../hooks/use-shell-mode";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { IconButton } from "./IconButton";
+import { OverlayPortal } from "./OverlayPortal";
 import { SHELL_BODY_PAD, SHELL_FOOT_PAD, SHELL_HEAD_PAD, SheetHandle } from "./Sheet";
 import { useModalLayer } from "./use-modal-layer";
 
@@ -237,8 +237,9 @@ export function Modal({
 	if (!mounted || !shown) return null;
 	const above = placement === "above" && anchor && !sheet && !container ? anchor : null;
 
-	return createPortal(
-		<div
+	return (
+		<OverlayPortal
+			container={container}
 			className={cx(
 				"omp-dialog-overlay inset-0 z-(--sc-z-dialog) flex p-4",
 				backdrop && "bg-(--sc-overlay) backdrop-blur-[2px]",
@@ -299,7 +300,6 @@ export function Modal({
 			>
 				{shown.body}
 			</DialogSurface>
-		</div>,
-		container ?? document.body,
+		</OverlayPortal>
 	);
 }
