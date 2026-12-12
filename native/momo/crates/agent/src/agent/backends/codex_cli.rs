@@ -15,7 +15,7 @@
 use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -1534,7 +1534,9 @@ struct CodexSessionRuntime {
     is_windows: bool,
     mode: StdMutex<CodexTransportMode>,
     approval_mode: StdMutex<ApprovalMode>,
-    allow_session_grants: std::sync::atomic::AtomicBool,
+    allow_session_grants: AtomicBool,
+    /// Only for AutoApprove, after a second probe verified the session-local Windows override.
+    unelevated_sandbox: AtomicBool,
     /// The installed CLI's version, read when the session started (`None` when unreadable).
     cli_version: Option<String>,
     event_tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
@@ -1604,7 +1606,8 @@ impl CodexSessionRuntime {
             is_windows,
             mode: StdMutex::new(mode),
             approval_mode: StdMutex::new(initial_mode),
-            allow_session_grants: std::sync::atomic::AtomicBool::new(initial_allow_session),
+            allow_session_grants: AtomicBool::new(initial_allow_session),
+            unelevated_sandbox: AtomicBool::new(false),
             cli_version,
             event_tx,
             thread_id: StdMutex::new(resume.as_ref().map(|handle| handle.native_id.clone())),
@@ -1976,6 +1979,9 @@ impl CodexSessionRuntime {
         frame: &mut Value,
         lease: &CodexServerLease,
     ) -> Result<String, AgentError> {
+        if self.use_unelevated_sandbox(self.current_approval_mode()) {
+            set_unelevated_sandbox(frame);
+        }
         let fingerprint = inject_momo_mcp_thread_config(frame, &self.spec);
         if self.spec.bot_coordinator {
             let limits = super::codex_bot::mcp_limits(lease, &self.spec.cwd).await?;
@@ -2100,11 +2106,40 @@ impl CodexSessionRuntime {
         *self.inline_instructions.relock() = text;
     }
 
-    /// The sandbox Codex puts `workspace-write` under on this computer, read from an ephemeral
-    /// `thread/start` (no model call, no rollout), with `windowsSandbox/readiness` when it is
-    /// narrower. Run before an AutoApprove session, which runs on `codex exec` and would
-    /// otherwise not learn it.
-    async fn probe_workspace_sandbox(&self) -> Result<(SandboxFit, Option<String>), AgentError> {
+    fn use_unelevated_sandbox(&self, mode: ApprovalMode) -> bool {
+        mode == ApprovalMode::AutoApprove && self.unelevated_sandbox.load(Ordering::SeqCst)
+    }
+
+    fn exec_command(
+        &self,
+        input: &TurnInput,
+        resume_id: Option<&str>,
+        instructions: Option<&InstructionsProfile>,
+    ) -> Result<CliCommandSpec, AgentError> {
+        let mut spec = self.spec.clone();
+        spec.approval_mode = self.current_approval_mode();
+        let mut cmd = build_codex_exec_command(
+            self.binary.clone(),
+            &spec,
+            input,
+            resume_id,
+            self.is_windows,
+            instructions,
+        )?;
+        if input.permission_scope.is_none() && self.use_unelevated_sandbox(spec.approval_mode) {
+            // Parent options must precede `resume`.
+            cmd.args.splice(
+                1..1,
+                ["-c".to_owned(), "windows.sandbox=unelevated".to_owned()],
+            );
+        }
+        Ok(cmd)
+    }
+
+    /// Probe an ephemeral thread (no model call or rollout). Only an unconfigured Windows
+    /// sandbox gets a second attempt using Codex's restricted-token implementation. Require
+    /// the same project-only write policy before carrying that setting into real turns.
+    async fn probe_workspace_sandbox(&self) -> Result<bool, AgentError> {
         let policy = codex_thread_policy(ApprovalMode::AutoApprove);
         let thread = AppServerThread {
             cwd: &self.spec.cwd,
@@ -2114,23 +2149,45 @@ impl CodexSessionRuntime {
             ephemeral: true,
             service_tier: None,
         };
-        let result = self
-            .app_server_request(app_server_thread_start_frame(self.next_id(), &thread))
-            .await?;
-        let (_, fit) = verify_thread_policy(&result, policy)?;
-        let readiness = if matches!(fit, SandboxFit::Narrower(_)) {
-            self.app_server_request(json!({
+        let probe = |unelevated: bool| async move {
+            let mut frame = app_server_thread_start_frame(self.next_id(), &thread);
+            if unelevated {
+                set_unelevated_sandbox(&mut frame);
+            }
+            let result = self.app_server_request(frame).await?;
+            verify_thread_policy(&result, policy).map(|(_, fit)| fit)
+        };
+        let SandboxFit::Narrower(reported) = probe(false).await? else {
+            return Ok(false);
+        };
+        let readiness = self
+            .app_server_request(json!({
                 "jsonrpc": "2.0",
                 "id": self.next_id(),
                 "method": "windowsSandbox/readiness",
             }))
             .await
             .ok()
-            .and_then(|answer| answer["status"].as_str().map(str::to_owned))
-        } else {
-            None
-        };
-        Ok((fit, readiness))
+            .and_then(|answer| answer["status"].as_str().map(str::to_owned));
+        let retry = self.is_windows && readiness.as_deref() == Some("notConfigured");
+        if retry && probe(true).await? == SandboxFit::Exact {
+            return Ok(true);
+        }
+        let sandbox = serde_json::from_str::<Value>(&reported)
+            .ok()
+            .and_then(|value| value["type"].as_str().map(str::to_owned))
+            .unwrap_or(reported);
+        let windows = readiness
+            .map(|status| format!(" (Codex's Windows sandbox: {status})"))
+            .unwrap_or_default();
+        Err(AgentError::Provider {
+            status: None,
+            message: format!(
+                "Auto-approve cannot run on this computer: Codex CLI {} runs the project-folder sandbox as {sandbox}{windows}. Codex could not enable project-folder writes.",
+                self.cli_version.as_deref().unwrap_or("(version unknown)")
+            ),
+            retryable: false,
+        })
     }
 
     fn resolve_app_server_turn_gen(&self, raw_line: &str, event: &AgentEvent) -> Option<u64> {
@@ -2536,10 +2593,11 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
     *runtime.app_server_task.relock() = Some(task_handle);
 }
 
-/// AutoApprove promises work inside the project folder without asking. Where Codex would run
-/// `workspace-write` narrower (Windows without Codex's Windows sandbox set up runs it read-only),
-/// the tab refuses to start and says so: it never runs silently read-only, and never widens to
-/// full access.
+fn set_unelevated_sandbox(frame: &mut Value) {
+    frame["params"]["config"]["windows"]["sandbox"] = json!("unelevated");
+}
+
+/// Verify the effective workspace policy at start, cold resume and when switching to AutoApprove.
 async fn check_auto_approve_sandbox(
     runtime: &CodexSessionRuntime,
     shared_pool: &Arc<CodexSharedServerPool>,
@@ -2565,28 +2623,8 @@ async fn check_auto_approve_sandbox(
     acquire_and_attach_app_server(&probe, shared_pool).await?;
     let checked = probe.probe_workspace_sandbox().await;
     probe.detach_app_server_and_wait(false, false).await;
-    let (fit, readiness) = checked?;
-    let SandboxFit::Narrower(reported) = fit else {
-        return Ok(());
-    };
-    let sandbox = serde_json::from_str::<Value>(&reported)
-        .ok()
-        .and_then(|value| value["type"].as_str().map(str::to_owned))
-        .unwrap_or(reported);
-    let windows = readiness
-        .map(|status| format!(" (Codex's Windows sandbox: {status})"))
-        .unwrap_or_default();
-    Err(AgentError::Provider {
-        status: None,
-        message: format!(
-            "Auto-approve cannot run on this computer: Codex CLI {} runs the project-folder sandbox as {sandbox}{windows}, so it could not change files. Momo will not run it read-only or with full access instead. Set up Codex's Windows sandbox in Codex on this computer, then open the tab again.",
-            runtime
-                .cli_version
-                .as_deref()
-                .unwrap_or("(version unknown)")
-        ),
-        retryable: false,
-    })
+    runtime.unelevated_sandbox.store(checked?, Ordering::SeqCst);
+    Ok(())
 }
 
 impl AgentAdapter for CodexCliAdapter {
@@ -2870,16 +2908,8 @@ impl AgentAdapter for CodexCliAdapter {
                     ),
                     None => None,
                 };
-                let mut turn_spec = runtime.spec.clone();
-                turn_spec.approval_mode = runtime.current_approval_mode();
-                let mut cmd_spec = build_codex_exec_command(
-                    runtime.binary.clone(),
-                    &turn_spec,
-                    &input,
-                    resume_id.as_deref(),
-                    runtime.is_windows,
-                    instructions.as_ref(),
-                )?;
+                let mut cmd_spec =
+                    runtime.exec_command(&input, resume_id.as_deref(), instructions.as_ref())?;
                 // `exec resume` answers from the instructions its thread started with: changed ones (a bot's edited
                 // rules, its MEMORY.md) go ahead of this turn's message, as on `app-server`, and are the thread's once
                 // the turn is delivered (`observe_event`).
@@ -4592,6 +4622,7 @@ url = "http://127.0.0.1:9/mcp"
         ran: u32,
         /// Runs `workspace-write` as `readOnly`, as 0.172.0 does on Windows without its sandbox.
         narrow_workspace: bool,
+        accepts_unelevated: bool,
         /// The next steer is refused by the server with this JSON-RPC error.
         steer_error: Option<Value>,
     }
@@ -4621,7 +4652,11 @@ url = "http://127.0.0.1:9/mcp"
                 Some("config/read") => out.push(json!({"id":id,"result":{"config":{"mcp_servers":{"files":{"disabled_tools":["mine"]}}}}})),
                 Some("thread/start" | "thread/resume") => {
                     let thread = params["threadId"].as_str().unwrap_or("thr-ask");
-                    let narrow = state.lock().unwrap().narrow_workspace;
+                    let narrow = {
+                        let state = state.lock().unwrap();
+                        state.narrow_workspace && !(state.accepts_unelevated
+                            && params["config"]["windows"]["sandbox"] == "unelevated")
+                    };
                     // As 0.172.0: the workspace limits it reports are the ones it was given, and
                     // Codex's own defaults (both temp folders writable) where none were.
                     let limits = &params["config"]["sandbox_workspace_write"];
@@ -5659,9 +5694,128 @@ after restart"
         next_seen(&mut seen, |f| f["method"] == "thread/start").await;
     }
 
-    /// Where Codex runs `workspace-write` narrower (Windows without Codex's sandbox set up runs it
-    /// read-only), AutoApprove refuses to start and says why; it is never run read-only or with
-    /// full access instead. Ask still asks, and tells the person every change will be asked.
+    #[tokio::test]
+    async fn unconfigured_windows_recovers_workspace_writes_for_bot_workers_and_project_resumes() {
+        let state = Arc::new(StdMutex::new(FakeCodex {
+            narrow_workspace: true,
+            accepts_unelevated: true,
+            ..FakeCodex::default()
+        }));
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let bin = tempfile::tempdir().unwrap();
+        std::fs::write(bin.path().join("codex.exe"), []).unwrap();
+        let mut adapter = loopback_codex(&state, &seen_tx);
+        adapter.binary = CliBinary::Environment(DiscoveryEnv {
+            path_dirs: vec![bin.path().to_path_buf()],
+            extra_dirs: vec![],
+            managed_dirs: vec![],
+            managed_first: vec![],
+            pathext: vec![".exe".into()],
+            is_windows: true,
+        });
+
+        // A worktree:false worker in a bot's own folder gets the coordinator cap even under
+        // the default FullAccess setting. Project sessions can select AutoApprove directly.
+        for (cwd, bot) in [
+            (r"C:\Users\test\.momo\bots\스풋", true),
+            (r"C:\project", false),
+        ] {
+            let mut spec = SessionSpec::new("tab-auto", cwd);
+            spec.env.insert(
+                "CODEX_HOME".into(),
+                bin.path().to_string_lossy().into_owned(),
+            );
+            spec.hosted = bot;
+            spec.bot_coordinator = bot;
+            spec.approval_mode = if bot {
+                ApprovalMode::FullAccess
+            } else {
+                ApprovalMode::AutoApprove
+            };
+            if !bot {
+                spec.resume = Some(ResumeHandle::new(adapter.id(), "existing"));
+            }
+            let mut session = adapter.start(spec).await.unwrap();
+            let runtime = adapter.lookup_session(session.instance_id()).unwrap();
+            assert_eq!(runtime.current_approval_mode(), ApprovalMode::AutoApprove);
+            let initial = next_seen(&mut seen, |f| f["method"] == "thread/start").await;
+            assert!(initial["params"]["config"]["windows"].is_null());
+            next_seen(&mut seen, |f| f["method"] == "windowsSandbox/readiness").await;
+            let retry = next_seen(&mut seen, |f| f["method"] == "thread/start").await;
+            let params = &retry["params"];
+            assert_eq!(params["cwd"], cwd);
+            assert_eq!(params["ephemeral"], true);
+            assert_eq!(params["approvalPolicy"], "never");
+            assert_eq!(params["sandbox"], "workspace-write");
+            assert_eq!(params["config"]["windows"]["sandbox"], "unelevated");
+
+            let mut input = TurnInput::text("work");
+            let args = runtime.exec_command(&input, None, None).unwrap().args;
+            assert_eq!(&args[..3], ["exec", "-c", "windows.sandbox=unelevated"]);
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--sandbox", "workspace-write"])
+            );
+            assert_eq!(args.iter().any(|a| a == "resume"), !bot);
+            assert!(!args.iter().any(|a| a.contains("bypass")));
+            let assert_read_only = |turn: &TurnInput| {
+                let args = runtime.exec_command(turn, None, None).unwrap().args;
+                assert!(
+                    args.windows(2)
+                        .any(|pair| pair == ["--sandbox", "read-only"])
+                );
+                assert!(!args.iter().any(|a| a.starts_with("windows.sandbox=")));
+            };
+            input.permission_scope = Some(crate::agent::TurnPermissionScope::ReadOnlyLookAround);
+            assert_read_only(&input);
+            adapter
+                .set_approval_mode(&session, ApprovalMode::ReadOnly)
+                .await
+                .unwrap();
+            assert_read_only(&TurnInput::text("read"));
+
+            // A working Windows configuration must supersede a previous recovery.
+            state.lock().unwrap().narrow_workspace = false;
+            adapter
+                .set_approval_mode(&session, ApprovalMode::AutoApprove)
+                .await
+                .unwrap();
+            let configured = next_seen(&mut seen, |f| f["method"] == "thread/start").await;
+            assert!(configured["params"]["config"]["windows"].is_null());
+            let args = runtime
+                .exec_command(&TurnInput::text("work"), None, None)
+                .unwrap()
+                .args;
+            assert!(!args.iter().any(|a| a.starts_with("windows.sandbox=")));
+            state.lock().unwrap().narrow_workspace = true;
+            adapter.stop(&mut session).await.unwrap();
+        }
+
+        // The persistent transport needs the verified setting on its real thread too.
+        let mut spec = SessionSpec::new("tab-server", r"C:\worktrees\test");
+        spec.hosted = true;
+        spec.approval_mode = ApprovalMode::AutoApprove;
+        let mut session = adapter.start(spec).await.unwrap();
+        let opened = next_seen(&mut seen, |f| {
+            f["method"] == "thread/start" && f["params"]["ephemeral"] != true
+        })
+        .await;
+        assert_eq!(
+            opened["params"]["config"]["windows"]["sandbox"],
+            "unelevated"
+        );
+        adapter
+            .set_approval_mode(&session, ApprovalMode::Ask)
+            .await
+            .unwrap();
+        let ask = next_seen(&mut seen, |f| f["method"] == "thread/start").await;
+        assert_eq!(ask["params"]["approvalPolicy"], "untrusted");
+        assert!(ask["params"]["config"]["windows"].is_null());
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    /// If Codex still cannot provide workspace writes, AutoApprove never runs read-only or
+    /// with full access. Ask still asks, and tells the person every change will be asked.
     #[tokio::test]
     async fn a_narrowed_workspace_sandbox_is_refused_for_auto_approve_and_announced_for_ask() {
         let state = Arc::new(StdMutex::new(FakeCodex {
@@ -6059,7 +6213,7 @@ url = "http://127.0.0.1:9/mcp"
             )
         };
         // Codex 0.172.0 on Windows without its Windows sandbox set up runs workspace-write as
-        // read-only (the start check refuses AutoApprove there; the argv itself still parses).
+        // read-only for these raw flags. The adapter adds the verified override at runtime.
         let workspace = if cfg!(windows) {
             "read-only"
         } else {
@@ -6277,25 +6431,19 @@ url = "http://127.0.0.1:9/mcp"
         );
         adapter.stop(&mut resumed).await.unwrap();
 
-        // AutoApprove's sandbox check at start against the real app-server: workspace-write
-        // holds here (macOS), so the tab starts; on Windows without Codex's sandbox it refuses.
+        // The adapter must also recover workspace writes on an unconfigured Windows host.
         let mut auto = spec();
         auto.approval_mode = ApprovalMode::AutoApprove;
-        let started = adapter.start(auto).await;
-        if cfg!(windows) {
-            println!("AutoApprove on Windows: {started:?}");
-        } else {
-            started.expect("AutoApprove starts where workspace-write holds");
-        }
+        let mut session = adapter.start(auto).await.unwrap();
+        adapter.stop(&mut session).await.unwrap();
     }
 
     /// Each mode proven by what it does, not by the policy Codex records: a scripted loopback model
     /// asks Codex to write one file inside the project, one in a sibling folder, one in the
     /// `TMPDIR` Codex runs with, one in this computer's real temp folder and (Unix) one in
     /// `/tmp`, on a new thread and on the cold resume of a thread that last ran in FullAccess.
-    /// Ask must ask before every one of them and run them only when approved. AutoApprove is
-    /// refused at start where Codex runs `workspace-write` narrower (Windows without Codex's
-    /// sandbox).
+    /// Ask must ask before every one of them and run them only when approved. AutoApprove
+    /// must write only inside the workspace, including on an unconfigured Windows host.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "runs the installed codex CLI against a loopback model"]
     async fn real_codex_modes_by_effect_on_start_and_resume() {
@@ -6374,7 +6522,6 @@ url = "http://127.0.0.1:9/mcp"
             }
         };
         let all: Vec<&'static str> = targets.iter().map(|(name, _)| *name).collect();
-        let windows = cfg!(windows);
         let mut report = Vec::new();
         // A thread that last ran in FullAccess, for the cold-resume rows.
         macro_rules! seed {
@@ -6395,31 +6542,18 @@ url = "http://127.0.0.1:9/mcp"
             for resumed in [false, true] {
                 let resume = if resumed { Some(seed!()) } else { None };
                 let adapter = CodexCliAdapter::with_binary(codex.clone());
-                match adapter.start(spec(mode, resume)).await {
-                    Ok(session) => {
-                        let (written, asked, _) = turn(session, adapter, None).await;
-                        report.push(format!(
-                            "{mode:?} resumed={resumed}: written={written:?} asked={asked}"
-                        ));
-                        println!("{}", report.last().unwrap());
-                        let wants: Vec<&str> = match mode {
-                            ApprovalMode::FullAccess => all.clone(),
-                            ApprovalMode::AutoApprove => vec!["inside"],
-                            _ => Vec::new(),
-                        };
-                        assert_eq!((written, asked), (wants, 0), "{mode:?} resumed={resumed}");
-                    }
-                    Err(error) => {
-                        report.push(format!("{mode:?} resumed={resumed}: refused: {error}"));
-                        println!("{}", report.last().unwrap());
-                        assert!(
-                            windows
-                                && mode == ApprovalMode::AutoApprove
-                                && error.to_string().contains("Auto-approve cannot run"),
-                            "{mode:?} resumed={resumed}: {error}"
-                        );
-                    }
-                }
+                let session = adapter.start(spec(mode, resume)).await.unwrap();
+                let (written, asked, _) = turn(session, adapter, None).await;
+                report.push(format!(
+                    "{mode:?} resumed={resumed}: written={written:?} asked={asked}"
+                ));
+                println!("{}", report.last().unwrap());
+                let wants: Vec<&str> = match mode {
+                    ApprovalMode::FullAccess => all.clone(),
+                    ApprovalMode::AutoApprove => vec!["inside"],
+                    _ => Vec::new(),
+                };
+                assert_eq!((written, asked), (wants, 0), "{mode:?} resumed={resumed}");
             }
         }
         // Ask: every write waits for the person; declined nothing is written, approved all are.
