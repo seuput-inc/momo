@@ -1,5 +1,11 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { type AccountModelDescriptor, findAccountModel, type RegisteredAccount } from "../../../shared/accounts";
+import {
+	type AccountModelDescriptor,
+	accountModelKey,
+	findAccountModel,
+	modelTabOf,
+	type RegisteredAccount,
+} from "../../../shared/accounts";
 import type { AccountModelRef } from "../../../shared/orchestration";
 import { pickerSearchUsesKeyboard } from "../../hooks/use-shell-mode";
 import { useT } from "../../lib/i18n";
@@ -8,15 +14,7 @@ import { BackendMark } from "../agent-backends/BackendMark";
 import { Badge, EmptyState, InlineNotice, OptionGroup, type TabItem, Tabs } from "../common";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import { sameNameSuffixes } from "../settings/providers/provider-marks";
-import {
-	autoAccount,
-	modelTabOf,
-	type PickerRow,
-	type PickerTab,
-	pickerRows,
-	providerTabsOf,
-	rowKeyOf,
-} from "./coordinator-picker-model";
+import { autoRoute, type PickerRow, type PickerTab, pickerRows, providerTabsOf } from "./coordinator-picker-model";
 import { ModelOptionRow, ModelSearchBar, usePickerNav } from "./picker-shell";
 
 export interface CoordinatorOption {
@@ -107,13 +105,9 @@ export function ProviderModelList(p: {
 	const flatOptions = useMemo(() => sections.flatMap(s => s.rows), [sections]);
 	const indexByKey = useMemo(() => new Map(flatOptions.map((row, i) => [row.key, i])), [flatOptions]);
 
-	const accountFor = (row: PickerRow): RegisteredAccount =>
-		autoAccount(row.accounts, currentSelection?.accountId, usageEntries, Date.now(), row.subProvider) ??
-		row.accounts[0];
-	const optionFor = (row: PickerRow, account = accountFor(row)): CoordinatorOption => ({
+	const optionFor = (row: PickerRow) => ({
 		key: row.key,
-		account,
-		model: findAccountModel(account.cachedModels, row.model.id, row.model.subProvider) ?? row.model,
+		...autoRoute(row, currentSelection, usageEntries, Date.now()),
 	});
 
 	const switchTab = (id: string) => {
@@ -153,7 +147,7 @@ export function ProviderModelList(p: {
 		seedHighlight.current = true;
 	}, [open]);
 
-	const currentKey = selectedAccount && currentModel ? rowKeyOf(selectedAccount, currentModel) : undefined;
+	const currentKey = selectedAccount && currentModel ? accountModelKey(selectedAccount, currentModel) : undefined;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: seed highlight once the current model appears.
 	useEffect(() => {
 		if (!seedHighlight.current) return;
@@ -202,13 +196,25 @@ export function ProviderModelList(p: {
 						sections.map(({ tab, rows: sectionRows }) => {
 							const suffixes = sameNameSuffixes(sectionRows.map(r => r.model));
 							const items = sectionRows.map(row => {
-								const { model } = row;
-								const account = accountFor(row);
+								const option = optionFor(row);
+								const services = [...new Set(row.routes.map(route => route.label))];
+								const { account, model, label, subProvider } = option;
 								return (
 									<ModelOptionRow
 										badges={
-											<Badge size="xs" data-model-route truncate className="max-w-[40%]" title={row.label}>
-												{row.label}
+											<Badge
+												size="xs"
+												data-model-route
+												truncate
+												className="max-w-[40%]"
+												title={services.join(", ")}
+											>
+												<span className="flex gap-1">
+													<span className="truncate">{label}</span>
+													{services.length > 1 && (
+														<span className="shrink-0 tabular-nums">+{services.length - 1}</span>
+													)}
+												</span>
 											</Badge>
 										}
 										contextWindow={model.contextWindow}
@@ -216,10 +222,10 @@ export function ProviderModelList(p: {
 										isCurrent={row.key === currentKey}
 										key={row.key}
 										leading={
-											row.subProvider ? (
+											subProvider ? (
 												<ProviderMark
 													className="size-4"
-													provider={{ id: row.subProvider, name: row.subProvider }}
+													provider={{ id: subProvider, name: subProvider }}
 												/>
 											) : (
 												<BackendMark backend={account.backend} className="size-4" />
@@ -227,7 +233,7 @@ export function ProviderModelList(p: {
 										}
 										name={model.name || model.id}
 										nav={nav}
-										onClick={() => void selectOption(optionFor(row, account))}
+										onClick={() => void selectOption(option)}
 										optionIndex={indexByKey.get(row.key)}
 										rowAttrs={{
 											"data-model-account-id": account.id,

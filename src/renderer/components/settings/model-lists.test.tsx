@@ -56,7 +56,7 @@ const PROVIDERS = [
 /** Under its provider's header, each model reads as its mark and compact name. */
 const GROUPED = [
 	["Anthropic", ["Opus 4.7", "Opus 5"]],
-	["OpenAI Codex", ["GPT-5.4", "GPT-5.5"]],
+	["OpenAI", ["GPT-5.4Codex", "GPT-5.5Codex"]],
 	["OpenRouter", ["Claude Opus 4.7", "GPT-5.4"]],
 ];
 
@@ -160,8 +160,8 @@ describe("every model list groups models by provider", () => {
 		await mount(<ModelPicker />);
 		await click(document.body.querySelector('[data-tab-id="anthropic"]'));
 		expect(shownGroups()).toEqual([GROUPED[0]]);
-		await click(document.body.querySelector('[data-tab-id="openai-codex"]'));
-		expect(shownGroups()).toEqual([GROUPED[1]]);
+		await click(document.body.querySelector('[data-tab-id="openai"]'));
+		expect(shownGroups()).toEqual([["OpenAI Codex", GROUPED[1][1]]]);
 		await click(document.body.querySelector('[data-tab-id="openrouter"]'));
 		expect(shownGroups()).toEqual([["OpenRouter", []]]);
 		await click(document.body.querySelector('[data-model-group="openrouter"] button[aria-expanded="false"]'));

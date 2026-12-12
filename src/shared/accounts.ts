@@ -10,7 +10,7 @@
 
 import { z } from "zod/mini";
 import { ipcBackendDisplayName, ipcBackendKey } from "./account-channels";
-import { accountListProvider } from "./account-provider";
+import { accountListProvider, modelListKey } from "./account-provider";
 import { type BackendId, BackendIdSchema } from "./agent-backends";
 import { type AccountModelRef, accountModelRefKey, SpeedModeSchema } from "./orchestration";
 import type { UsageEntry } from "./usage-overview";
@@ -237,10 +237,47 @@ export function roleModelEffort(
 	return { model, effort: ref.effort ?? implied };
 }
 
-/** A ref's key on its family row, so an id saved on an effort row and its family count as one model. */
+export const endpointOf = (account: RegisteredAccount) =>
+	account.customBaseUrl?.trim().replace(/\/+$/, "") || undefined;
+
+/** A custom endpoint is a distinct destination even if it advertises a public model id. */
+export function modelTabOf(account: RegisteredAccount, provider?: string | null): string {
+	const endpoint = endpointOf(account);
+	if (!endpoint) return accountListProvider(account.backend, provider);
+	const base = account.backend.kind === "omp" ? `omp:${provider}` : ipcBackendKey(account.backend);
+	return `${base}@${endpoint}`;
+}
+
+export function accountModelKey(
+	account: RegisteredAccount,
+	model: Pick<AccountModelDescriptor, "id" | "provider" | "subProvider">,
+) {
+	return modelListKey(
+		model.id,
+		modelTabOf(account, model.subProvider ?? model.provider),
+		Boolean(endpointOf(account)),
+	);
+}
+
+/** Resolve saved effort variants and aliases before excluding a model across all its routes. */
 export function roleModelKey(accounts: readonly RegisteredAccount[], ref: AccountModelRef): string {
+	const account = accounts.find(candidate => candidate.id === ref.accountId);
+	if (!account) return accountModelRefKey(ref);
 	const { model } = roleModelEffort(accounts, ref);
-	return accountModelRefKey(model ? { ...ref, modelId: model.id } : ref);
+	return accountModelKey(account, model ?? { id: ref.modelId, provider: ref.subProvider ?? "omp" });
+}
+
+export function uniqueRoleModels(
+	accounts: readonly RegisteredAccount[],
+	refs: readonly AccountModelRef[],
+): AccountModelRef[] {
+	const seen = new Set<string>();
+	return refs.filter(ref => {
+		const key = roleModelKey(accounts, ref);
+		if (seen.has(key)) return false;
+		seen.add(key);
+		return true;
+	});
 }
 
 /** Preserve registry order. One profile can have sign-ins and models at several providers. */

@@ -2,12 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import {
-	diffDictionaries,
-	INSTALLED_OMP_ROOT,
-	missingStrings,
-	readStockFacts,
-} from "../../../../../scripts/omp-bump/dictionaries";
+import { INSTALLED_OMP_ROOT, readStockFacts } from "../../../../../scripts/omp-bump/dictionaries";
 import { ModelLabel } from "../ModelLabel";
 import { ProviderMark } from "./ProviderMark";
 import {
@@ -28,10 +23,11 @@ const STOCK_PROVIDER_IDS: readonly string[] = [
 	"alibaba-coding-plan",
 	"alibaba-token-plan",
 	"amazon-bedrock",
-	"antigravity-cli",
 	"anthropic",
 	"anthropic-long-lived",
+	"antigravity-cli",
 	"apple",
+	"arkanecloud",
 	"azure",
 	"baseten",
 	"bedrock-mantle",
@@ -44,6 +40,7 @@ const STOCK_PROVIDER_IDS: readonly string[] = [
 	"cloudflare-workers-ai",
 	"commandcode",
 	"coralbricks",
+	"coralbricks-subscription",
 	"coreweave",
 	"cursor",
 	"deepinfra",
@@ -71,6 +68,7 @@ const STOCK_PROVIDER_IDS: readonly string[] = [
 	"kagi",
 	"kilo",
 	"kimi-code",
+	"kimi-code-global",
 	"kiro",
 	"liquid",
 	"litellm",
@@ -104,6 +102,7 @@ const STOCK_PROVIDER_IDS: readonly string[] = [
 	"perplexity",
 	"qianfan",
 	"qwen-portal",
+	"refuseless",
 	"sakana",
 	"sambanova",
 	"scaleway",
@@ -121,6 +120,7 @@ const STOCK_PROVIDER_IDS: readonly string[] = [
 	"umans",
 	"venice",
 	"vercel-ai-gateway",
+	"verda",
 	"vllm",
 	"wafer-serverless",
 	"web",
@@ -158,9 +158,10 @@ describe("provider marks", () => {
 	it.skipIf(!existsSync(join(INSTALLED_OMP_ROOT, "package.json")))(
 		"covers every id of the installed stock omp",
 		() => {
-			const facts = readStockFacts(INSTALLED_OMP_ROOT);
-			expect(facts.providerIds.length).toBeGreaterThan(50);
-			expect(missingStrings(diffDictionaries(facts), ["providers.mark"])).toEqual([]);
+			// Provider coverage is independent of stock's system-prompt template and settings schema.
+			const ids = readStockFacts(INSTALLED_OMP_ROOT, "providers");
+			expect(ids.length).toBeGreaterThan(50);
+			expect(ids.filter(id => !STOCK_PROVIDER_IDS.includes(id))).toEqual([]);
 		},
 		60_000,
 	);

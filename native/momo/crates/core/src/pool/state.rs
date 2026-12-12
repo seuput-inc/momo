@@ -72,6 +72,8 @@ pub(super) struct Entry {
     /// Dropped at the end of this startup or when the tab disappears.
     pub starting: Option<tokio::sync::watch::Sender<()>>,
     pub tracking: Tracking,
+    /// A provider rejection is actionable only if this run ends in error.
+    pub quota_notice: Option<Value>,
     /// A confirmed process exit has its own close fence even when it interrupted an unfinished turn.
     pub terminal_close: Option<(u64, Option<super::HostCloseTurn>)>,
     pub run_across_link: bool,
@@ -192,6 +194,7 @@ impl Entry {
             status,
             starting: None,
             tracking: Tracking::default(),
+            quota_notice: None,
             terminal_close: None,
             run_across_link: false,
             session_id: None,
@@ -608,8 +611,22 @@ impl Pool {
     /// The account queue's last idle check. A run waiting for an answer can have no
     /// streaming turn, and a turn preparing its prompt can have no process event yet.
     pub(super) fn selection_busy(&self, entry: &Entry) -> bool {
+        self.selection_busy_except(entry, None)
+    }
+
+    /// Quota handoff may hold exactly the prompt that requested it, still in preparation.
+    /// It remains visible to close, competing selections and sibling prompts.
+    pub(super) fn selection_busy_except(&self, entry: &Entry, token: Option<u64>) -> bool {
+        let pending = &entry.tracking.run.pending_starts;
+        let blocked = match token {
+            None => !pending.is_empty(),
+            Some(token) => {
+                pending.len() != 1 || pending.get(&token).is_none_or(|start| start.dispatched)
+            }
+        };
         !entry.hosted_view
-            && (entry.reject_close_busy()
+            && (entry.busy()
+                || blocked
                 || self
                     .request_owners
                     .values()

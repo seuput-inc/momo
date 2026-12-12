@@ -16,7 +16,9 @@ import {
 	compactModelLabels,
 	groupModelsByProvider,
 	type ModelRef,
+	stockModelKey,
 	stockModelService,
+	uniqueStockModels,
 } from "./providers/provider-marks";
 
 export type SettingRefKind = "model" | "provider";
@@ -30,6 +32,7 @@ export function settingRefKind(path: string): SettingRefKind | null {
 
 export interface ModelValueOption {
 	value: string;
+	alternates?: string[];
 	label?: string;
 	suffix?: string;
 	provider?: string;
@@ -60,18 +63,21 @@ export function modelValueGroups(
 	providers: readonly { id: string; name: string }[],
 	labels?: ReadonlyMap<string, CompactModelLabel>,
 ): ModelValueGroup[] {
-	const seen = new Set<string>();
-	const unique = models.filter(model => {
-		const selector = `${model.provider}/${model.id}`;
-		if (seen.has(selector)) return false;
-		seen.add(selector);
-		return true;
-	});
+	const selectors = new Map<string, Set<string>>();
+	for (const model of models) {
+		const key = stockModelKey(model);
+		const values = selectors.get(key) ?? new Set<string>();
+		values.add(`${model.provider}/${model.id}`);
+		selectors.set(key, values);
+	}
+	const unique = uniqueStockModels(models);
 	const named = labels ?? compactModelLabels(unique);
 	return groupModelsByProvider(unique, providers).map(group => ({
 		label: group.name,
 		options: group.models.map(model => {
 			const option = modelValueOption(model, named);
+			const values = selectors.get(stockModelKey(model));
+			if (values && values.size > 1) option.alternates = [...values].filter(value => value !== option.value);
 			const service = stockModelService(model.provider);
 			if (service) option.suffix = [service, option.suffix].filter(Boolean).join(" · ");
 			return option;
@@ -92,8 +98,8 @@ async function providerOptions(read: () => Promise<ProvidersResult>): Promise<Mo
 }
 
 const matches = (option: ModelValueOption, needle: string) =>
-	[option.value, option.label, option.fullName, option.detail, option.suffix].some(text =>
-		(text ?? "").toLowerCase().includes(needle),
+	[option.value, option.label, option.fullName, option.detail, option.suffix, ...(option.alternates ?? [])].some(
+		text => (text ?? "").toLowerCase().includes(needle),
 	);
 const optionTitle = (option: ModelValueOption) =>
 	option.fullName === undefined ? undefined : `${option.fullName} · ${option.value}`;
@@ -347,7 +353,23 @@ export function ModelValueSelect({
 		if (next !== value) onCommit(next);
 	};
 
-	const sourceGroups = groups ?? fetched;
+	// An existing selection may name a different route to the same model. Keep that value on its one row.
+	const sourceGroups = useMemo(
+		() =>
+			(groups ?? fetched).map(group => ({
+				...group,
+				options: group.options.map(option =>
+					option.alternates?.includes(value)
+						? {
+								...option,
+								value,
+								alternates: [option.value, ...option.alternates.filter(other => other !== value)],
+							}
+						: option,
+				),
+			})),
+		[groups, fetched, value],
+	);
 	const allOptions = useMemo(() => sourceGroups.flatMap(group => group.options), [sourceGroups]);
 	const ready = isStatic || fetchState === "ready";
 
@@ -374,7 +396,11 @@ export function ModelValueSelect({
 	const queryIsCustom =
 		(allowCustom ?? !isStatic) &&
 		trimmedQuery !== "" &&
-		!allOptions.some(option => option.value.toLowerCase() === loweredQuery);
+		!allOptions.some(
+			option =>
+				option.value.toLowerCase() === loweredQuery ||
+				option.alternates?.some(other => other.toLowerCase() === loweredQuery),
+		);
 
 	const noun =
 		nounOverride ??

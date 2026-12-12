@@ -77,13 +77,22 @@ describe("ComposerOrchestrationSection", () => {
 			...emptyOrchestrationConfig(),
 			worker: { accountId: "acct_agy", modelId: "gemini-4-neon", subProvider: null, effort: "xhigh" },
 			review: { accountId: "acct_agy", modelId: "gemini-4-neon-high", subProvider: null },
+			roleAlternates: { worker: [{ accountId: "api", modelId: "gemini-4-neon", subProvider: null }] },
 		};
 		const update = vi.fn(async ({ config }: { config: OrchestrationConfig }) => {
 			savedConfig = config;
 			return { ok: true, config, revision: update.mock.calls.length + 1 };
 		});
 		Reflect.set(window, "omp", {
-			accounts: { list: vi.fn(async () => ({ accounts: [agy], revision: 1 })) },
+			accounts: {
+				list: vi.fn(async () => ({
+					accounts: [
+						agy,
+						{ ...agy, id: "api", kind: "direct_api", backend: { kind: "direct_api", provider: "google" } },
+					],
+					revision: 1,
+				})),
+			},
 			orchestration: { get: vi.fn(async () => ({ config: savedConfig, revision: 1 })), update },
 		});
 		container = document.createElement("div");
@@ -98,6 +107,7 @@ describe("ComposerOrchestrationSection", () => {
 			);
 		});
 		await act(async () => {});
+		expect(container.querySelectorAll('[data-orchestration-role="worker"] [data-role-model-row]')).toHaveLength(1);
 
 		const effort = (label: string) =>
 			document.querySelector(`[data-role-effort][aria-label="${label} · Thinking level"]`) as HTMLSelectElement;

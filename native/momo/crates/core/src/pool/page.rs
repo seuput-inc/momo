@@ -800,7 +800,13 @@ pub(super) fn project_events(events: &[Value]) -> Vec<Value> {
                     .into_iter()
                     .find_map(|key| event[key].as_str().filter(|s| !s.trim().is_empty()))
                 {
-                    kept.push(json!({"type": ty, "message": reason}));
+                    let mut notice = json!({"type": ty, "message": reason});
+                    for key in ["code", "resetsAtMs"] {
+                        if let Some(value) = event.get(key) {
+                            notice[key] = value.clone();
+                        }
+                    }
+                    kept.push(notice);
                 }
             }
             "message_end" => {

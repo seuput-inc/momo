@@ -1,7 +1,7 @@
 import { ChevronDown, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
-import { enabledAccounts, type RegisteredAccount, roleModelEffort } from "../../../../shared/accounts";
-import { type AccountModelRef, accountModelRefKey } from "../../../../shared/orchestration";
+import { accountModelKey, enabledAccounts, type RegisteredAccount, roleModelEffort } from "../../../../shared/accounts";
+import type { AccountModelRef } from "../../../../shared/orchestration";
 import { modelEffortOptions } from "../../../lib/thinking-label";
 import { BackendMark } from "../../agent-backends/BackendMark";
 import { Button, IconButton, Modal } from "../../common";
@@ -50,16 +50,7 @@ export function AccountModelSelect({
 		if (!excludeKeys?.size) return enabled;
 		return enabled.map(account => ({
 			...account,
-			cachedModels: account.cachedModels.filter(
-				model =>
-					!excludeKeys.has(
-						accountModelRefKey({
-							accountId: account.id,
-							modelId: model.id,
-							subProvider: model.subProvider,
-						}),
-					),
-			),
+			cachedModels: account.cachedModels.filter(model => !excludeKeys.has(accountModelKey(account, model))),
 		}));
 	}, [accounts, excludeKeys]);
 	const currentModel = value && roleModelEffort(accounts, value).model;

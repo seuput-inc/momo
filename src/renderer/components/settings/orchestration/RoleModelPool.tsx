@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { type RegisteredAccount, roleModelKey } from "../../../../shared/accounts";
+import { type RegisteredAccount, roleModelKey, uniqueRoleModels } from "../../../../shared/accounts";
 import {
 	type AccountModelRef,
 	type OrchestrationConfig,
@@ -39,7 +39,7 @@ export function RoleModelPool({
 	const touch = useShellInput() === "touch";
 	const gap = touch ? "gap-3 [--hit-gap-x:12px] [--hit-gap-y:12px]" : "gap-1";
 	const label = t(`orchestration.role.${role}.title`);
-	const models = roleModels(config, role);
+	const models = uniqueRoleModels(accounts, roleModels(config, role));
 	const keys = models.map(model => roleModelKey(accounts, model));
 	const excluding = (index: number) => new Set(keys.filter((_, other) => index !== other));
 	const update = (index: number, next: AccountModelRef | null) => {

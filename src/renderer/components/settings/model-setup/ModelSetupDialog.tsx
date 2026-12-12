@@ -32,7 +32,14 @@ import {
 } from "../../common";
 import { ModelLabel } from "../ModelLabel";
 import { ModelValueSelect, modelValueGroups } from "../ModelValueSelect";
-import { compactModelLabels, groupModelsByProvider, stockModelService } from "../providers/provider-marks";
+import {
+	compactModelLabels,
+	groupModelsByProvider,
+	modelRefOf,
+	stockModelKey,
+	stockModelService,
+	uniqueStockModels,
+} from "../providers/provider-marks";
 import { modelRoleName } from "../schema-i18n";
 import type { Translate } from "../shared";
 import {
@@ -174,7 +181,14 @@ export function ModelSetupDialog() {
 		[roleInputs, facts, defaultModel, headroom, lastApplied],
 	);
 	const fullRows = useMemo(() => (planInput ? planRoles({ ...planInput, mode: "full" }) : []), [planInput]);
-	const pickedModels = useMemo(() => picked ?? distinctModels(fullRows), [picked, fullRows]);
+	const pickedModels = useMemo(
+		() =>
+			picked ??
+			uniqueStockModels(distinctModels(fullRows).map(selector => ({ ...modelRefOf(selector), selector }))).map(
+				model => model.selector,
+			),
+		[picked, fullRows],
+	);
 	const ruleRows = useMemo(
 		() => (planInput && mode === "picked" ? planRoles({ ...planInput, mode, picked: pickedModels }) : fullRows),
 		[planInput, mode, pickedModels, fullRows],
@@ -187,7 +201,17 @@ export function ModelSetupDialog() {
 		() => withResearch(ruleRows, evidence?.plan, new Set(pool), roleInputs),
 		[ruleRows, evidence, pool, roleInputs],
 	);
-	const groups = useMemo(() => groupModelsByProvider(options, providers), [options, providers]);
+	const groups = useMemo(
+		() =>
+			groupModelsByProvider(
+				uniqueStockModels(
+					options.map(option => ({ ...option, id: modelRefOf(option.selector).id })),
+					option => pickedModels.includes(option.selector),
+				),
+				providers,
+			),
+		[options, providers, pickedModels],
+	);
 	// The research runs on the person's remembered pick, else on what the default role runs on now.
 	const research = useMemo(
 		() =>
@@ -242,9 +266,9 @@ export function ModelSetupDialog() {
 	const togglePicked = (selector: string, checked: boolean) => {
 		setPicked(current => {
 			const base = current ?? pickedModels;
-			return checked
-				? [...base.filter(value => value !== selector), selector]
-				: base.filter(value => value !== selector);
+			const key = stockModelKey(modelRefOf(selector));
+			const otherModels = base.filter(value => stockModelKey(modelRefOf(value)) !== key);
+			return checked ? [...otherModels, selector] : otherModels;
 		});
 		setTicks({});
 	};

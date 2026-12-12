@@ -37,15 +37,17 @@ export const INSTALLED_OMP_ROOT = path.join(
 );
 
 /** The facts of the omp package at `root`, read by Bun in a child process (stock's modules do not load in Node). */
-export function readStockFacts(root: string): StockFacts {
+export function readStockFacts(root: string): StockFacts;
+export function readStockFacts(root: string, only: "providers"): string[];
+export function readStockFacts(root: string, only?: "providers"): StockFacts | string[] {
 	const script = fileURLToPath(new URL("./stock-facts.ts", import.meta.url));
-	const output = execFileSync(bunBin(), [script], {
+	const output = execFileSync(bunBin(), only ? [script, "--providers"] : [script], {
 		encoding: "utf8",
 		env: { ...process.env, OMP_PACKAGE_ROOT: root },
 		timeout: 60_000,
 		maxBuffer: 64 * 1024 * 1024,
 	});
-	return JSON.parse(output) as StockFacts;
+	return JSON.parse(output) as StockFacts | string[];
 }
 
 /** A key stock needs, with stock's English text when the key is not that text. */

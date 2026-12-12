@@ -105,9 +105,8 @@ describe("AccountModelSelect", () => {
 		expect(
 			rows.map(row => [row.getAttribute("data-model-id"), row.querySelector("[data-model-route]")?.textContent]),
 		).toEqual([
-			["gemini-4-neon", "Antigravity"],
-			["gemini-4-carbon", "Antigravity"],
-			["gemini-4-neon", "Gemini · API"],
+			["gemini-4-neon", "Antigravity+2"],
+			["gemini-4-carbon", "Antigravity+1"],
 		]);
 		expect(onChange).not.toHaveBeenCalled();
 		expect(document.querySelector("[data-model-picker-account]")).toBeNull();

@@ -160,7 +160,7 @@ it("orders stock tabs by the displayed provider name regardless of catalog order
 	).toEqual(["z", "a"]);
 });
 
-it("groups stock services under their company and selects the exact route for a shared ID", async () => {
+it("groups stock services under their company and keeps the current route on the single shared row", async () => {
 	const models = ["google", "openai-codex", "google-antigravity", "anthropic", "google-gemini-cli", "openai"].map(
 		provider => ({ provider, id: "same", name: "Shared" }),
 	);
@@ -171,15 +171,11 @@ it("groups stock services under their company and selects the exact route for a 
 		"Google",
 		"OpenAI",
 	]);
-	expect(Array.from(document.querySelectorAll("[data-model-route]"), el => el.textContent)).toEqual([
-		"Gemini",
-		"Antigravity",
-		"Gemini CLI",
-	]);
-	const row = document.querySelector<HTMLElement>('[data-model-group="google"] [role="option"]');
+	expect(Array.from(document.querySelectorAll("[data-model-route]"), el => el.textContent)).toEqual(["Antigravity"]);
+	const row = document.querySelector<HTMLElement>('[data-model-group="google-antigravity"] [role="option"]');
 	expect(row).toBeTruthy();
 	await act(async () => row?.click());
-	expect(setModel).toHaveBeenLastCalledWith("google", "same");
+	expect(setModel).toHaveBeenLastCalledWith("google-antigravity", "same");
 });
 
 it("reads and refreshes the paired Antigravity account catalog and switches on its tab", async () => {
@@ -277,7 +273,7 @@ describe("ModelPicker Recent group", () => {
 		expect(rows("recent")).toEqual([expect.stringContaining("Claude")]);
 		await switchProvider("openai");
 		expect(rows("recent")).toEqual([expect.stringContaining("GPT-5")]);
-		expect(rows("openai")).toHaveLength(2);
+		expect(rows("openai")).toEqual(["GPT mini"]);
 
 		const options = Array.from(document.querySelectorAll('[data-model-group="recent"] [role="option"]'));
 		await act(async () => (options[0] as unknown as { click(): void }).click());
@@ -338,7 +334,8 @@ describe("ModelPicker account availability", () => {
 		expect(retry(other)).not.toBeNull();
 		await act(async () => retry(provider)?.click());
 		expect(refresh).toHaveBeenCalledWith(false, provider);
-		expect(rows(provider)).toEqual(["Opus"]);
+		expect(rows("recent")).toEqual(["OpusAPI key 2"]);
+		expect(rows(provider)).toEqual([]);
 		expect(retry(provider)).toBeNull();
 		expect(retry(other)).not.toBeNull();
 		const recovered = document.querySelector<HTMLElement>('[data-model-group="recent"] [role="option"]');
@@ -368,7 +365,7 @@ describe("ModelPicker account availability", () => {
 		recent = { selectors: ["openai-codex/fixture-private", "openai/fixture-private"] };
 		await mount([...states.a, alternate]);
 		await switchProvider("openai");
-		expect(rows("recent")).toEqual([expect.stringContaining("fixture-private"), "API route"]);
+		expect(rows("recent")).toEqual([expect.stringContaining("fixture-private")]);
 		const show = async (models: ModelInfo[]) =>
 			act(async () => useModelStore.setState({ availableModels: [...models, alternate] }));
 		await show(states.firstFailure);
@@ -378,7 +375,7 @@ describe("ModelPicker account availability", () => {
 		expect(document.body.textContent).toContain(notice);
 		await show(states.mixed);
 		await switchProvider("openai");
-		expect(rows("recent")).toEqual([expect.stringContaining("fixture-private"), "API route"]);
+		expect(rows("recent")).toEqual([expect.stringContaining("fixture-private")]);
 		for (const models of [states.b, states.limited]) {
 			await show(models);
 			expect(rows("openai-codex")).toEqual([expect.stringContaining("fixture-common")]);
@@ -413,7 +410,7 @@ describe("ModelPicker account availability", () => {
 			read.resolve({ models: [supported, api], generation: 1, discoveryStates: [], refreshPending: false }),
 		);
 		await switchProvider("openai");
-		expect(rows("openai-codex")).toEqual(["SupportedCodex"]);
+		expect(rows("recent")).toEqual(["SupportedCodex", "API route"]);
 	});
 
 	it("keeps supported and API routes, excludes unconfirmed Recent rows, and restores a verified row after retry", async () => {
@@ -423,7 +420,7 @@ describe("ModelPicker account availability", () => {
 		expect(rows("openai-codex")).toEqual(["SupportedCodex"]);
 
 		expect(rows("recent")).toEqual(["API route"]);
-		expect(rows("openai")).toEqual(["API route"]);
+		expect(rows("openai")).toEqual([]);
 		expect(document.body.textContent).toContain(notice);
 		const refresh = vi.fn(useModelStore.getState().refreshProviders);
 		await act(async () => useModelStore.setState({ refreshProviders: refresh }));
@@ -439,7 +436,7 @@ describe("ModelPicker account availability", () => {
 			}),
 		);
 		await switchProvider("openai");
-		expect(rows("recent")).toEqual(["WithheldCodex", "API route"]);
+		expect(rows("recent")).toEqual(["WithheldCodex"]);
 		expect(document.body.textContent).not.toContain(notice);
 	});
 
@@ -461,10 +458,10 @@ describe("ModelPicker pick", () => {
 			})),
 		);
 		expect(rows("claude-api-auto")).toEqual([]);
-		expect(rows("anthropic-api-key")).toHaveLength(1);
+		expect(rows("anthropic-api-key")).toHaveLength(0);
 		expect(rows("anthropic")).toHaveLength(1);
 	});
-	it("offers auto first only for models shared by connected keys; explicit routes stay selectable", async () => {
+	it("offers a single automatic row for shared keys and retains the single-key models", async () => {
 		const a = "anthropic-api-key";
 		const b = `${a}-2`;
 		await mount([
@@ -475,7 +472,8 @@ describe("ModelPicker pick", () => {
 		]);
 		expect(groupNames()[0]).toBe("Claude API (auto)");
 		expect(rows("claude-api-auto")).toEqual(["shared"]);
-		expect(rows(b)).toContain("private");
+		expect(rows(b)).toEqual(["private"]);
+		expect(rows(a)).toEqual([]);
 		const first = document.querySelector('[role="option"]');
 		if (!(first instanceof HTMLElement)) throw new Error("Missing auto option");
 		await act(async () => first.click());
@@ -483,7 +481,7 @@ describe("ModelPicker pick", () => {
 		expect(setModel).not.toHaveBeenCalled();
 		expect(setModelRole).not.toHaveBeenCalled();
 	});
-	it("keeps connected routes distinct for the same model and reopens on the saved route", async () => {
+	it("lists a shared ID once and reopens on the saved route", async () => {
 		const ids = ["anthropic", "anthropic-api-key", "anthropic-api-key-2", "openai-codex", "signed-out"];
 		const models = ids.map(provider => ({ provider, id: "same", name: "Same" }));
 		useModelStore.setState({
@@ -505,34 +503,22 @@ describe("ModelPicker pick", () => {
 				.find(tab => tab.getAttribute("aria-selected") === "true")
 				?.getAttribute("data-tab-id");
 		expect(active()).toBe("openai");
-		for (const route of [models[0], models[2]]) {
-			const group = "anthropic";
-			await switchProvider(group);
-			if (route === models[2]) {
-				const list = document.querySelector('[role="listbox"]');
-				expect(list?.textContent).toContain("Studio");
-				expect(list?.textContent).toContain("API key 2");
-				expect(list?.textContent).not.toContain("anthropic-api-key");
-			}
-			const row = document.querySelector(`[data-model-group="${route.provider}"] [role="option"]`);
-			if (!(row instanceof HTMLElement)) throw new Error(`Missing model ${route.provider}/same`);
-			await act(async () => row.click());
-			expect(setModel).toHaveBeenLastCalledWith(route.provider, "same");
-			// Reopening hydrates the session's qualified selection, not the last browsed tab.
-			const saved = setModel.mock.lastCall;
-			if (!saved) throw new Error("No session selection");
-			const [provider, id] = saved;
-			await act(async () => useModelStore.setState({ model: { provider, id } }));
-			await act(async () => useUiStore.setState({ modelPickerOpen: true }));
-			expect(active()).toBe(group);
-		}
+		await switchProvider("anthropic");
+		expect(document.querySelectorAll('[role="option"]')).toHaveLength(1);
+		await act(async () => document.querySelector<HTMLElement>('[role="option"]')?.click());
+		expect(setModel).toHaveBeenLastCalledWith("anthropic", "same");
+		await act(async () => useModelStore.setState({ model: models[2] }));
+		await act(async () => useUiStore.setState({ modelPickerOpen: true }));
+		expect(active()).toBe("anthropic");
+		expect(document.querySelectorAll('[role="option"]')).toHaveLength(1);
+		expect(rows("anthropic-api-key-2")).toHaveLength(1);
 		expect(setModelRole).not.toHaveBeenCalled();
 	});
 	it("defers a stock OMP pick until the turn ends", async () => {
 		await mount();
 		await act(async () => useSessionStore.setState({ isStreaming: true }));
 		await switchProvider("openai");
-		const option = document.querySelector('[data-model-group="openai"] [role="option"]') as unknown as HTMLElement;
+		const option = document.querySelector('[data-model-group="recent"] [role="option"]') as unknown as HTMLElement;
 		await act(async () => option.click());
 		expect(setModel).not.toHaveBeenCalled();
 		expect(useUiStore.getState().modelPickerOpen).toBe(false);
@@ -547,7 +533,7 @@ describe("ModelPicker pick", () => {
 		await mount();
 		await switchProvider("openai");
 		// A rendered option row (linkedom's element, typed as the DOM's).
-		const option = document.querySelector('[data-model-group="openai"] [role="option"]') as unknown as HTMLElement;
+		const option = document.querySelector('[data-model-group="recent"] [role="option"]') as unknown as HTMLElement;
 		await act(async () => option.click());
 		expect(setModel).toHaveBeenCalledWith("openai", "gpt-5");
 		expect(setModelRole).not.toHaveBeenCalled();
@@ -568,7 +554,7 @@ describe("ModelPicker compact layout", () => {
 	it("renders one-line rows: provider mark and name, secondary info off the row", async () => {
 		await mount();
 		await switchProvider("openai");
-		const option = document.querySelector('[data-model-group="openai"] [role="option"]') as unknown as HTMLElement;
+		const option = document.querySelector('[data-model-group="recent"] [role="option"]') as unknown as HTMLElement;
 		expect(option.querySelector("[data-provider-mark]")).not.toBeNull();
 		expect(option.textContent).toBe("GPT-5");
 		// No second line: the option holds the mark and one label span only.

@@ -273,7 +273,6 @@ function LegacyOmpModelPicker() {
 		providerTabs[0]?.id;
 	const visibleFailures =
 		activeGroup === "anthropic" ? [...failedKeys.values()].filter(s => connected.has(s.provider)) : [];
-	const labels = useMemo(() => compactModelLabels(availableModels), [availableModels]);
 
 	const groups = useMemo((): PickerGroup[] => {
 		const q = query.trim().toLowerCase();
@@ -321,17 +320,34 @@ function LegacyOmpModelPicker() {
 			}
 			if (shared.size) auto = { id: AUTO_GROUP, provider: null, models: [...shared.values()], collapsed: false };
 		}
-		if (q.length > 0) return auto ? [auto, ...byProvider] : byProvider;
 		const bySelector = new Map(filtered.map(m => [`${m.provider}/${m.id}`, m]));
-		const recent = recentSelectors.flatMap(s => bySelector.get(s) ?? []).slice(0, RECENT_LIMIT);
-		const currentModel =
-			current?.provider === "openrouter" ? bySelector.get(`${current.provider}/${current.id}`) : undefined;
-		return [
-			...(auto ? [auto] : []),
-			...(currentModel ? [{ id: CURRENT_GROUP, provider: null, models: [currentModel], collapsed: false }] : []),
-			...(recent.length > 0 ? [{ id: RECENT_GROUP, provider: null, models: recent, collapsed: false }] : []),
-			...byProvider,
-		];
+		const currentModel = current && bySelector.get(`${current.provider}/${current.id}`);
+		const recent = q ? [] : recentSelectors.flatMap(s => bySelector.get(s) ?? []);
+		const pinned = currentModel?.provider === "openrouter" && !q ? currentModel : undefined;
+		const seen = new Set<string>();
+		// A row already offered by Auto, Current or Recent never repeats under a route.
+		const unique = (models: ModelInfo[], limit = Infinity) => {
+			const rows: ModelInfo[] = [];
+			for (const model of models) {
+				if (seen.has(model.id)) continue;
+				seen.add(model.id);
+				rows.push(currentModel?.id === model.id ? currentModel : model);
+				if (rows.length === limit) break;
+			}
+			return rows;
+		};
+		if (auto) for (const model of auto.models) seen.add(model.id);
+		const top: PickerGroup[] = auto ? [auto] : [];
+		if (pinned) top.push({ id: CURRENT_GROUP, provider: null, models: unique([pinned]), collapsed: false });
+		const recentRows = unique(recent, RECENT_LIMIT);
+		if (recentRows.length) top.push({ id: RECENT_GROUP, provider: null, models: recentRows, collapsed: false });
+		for (const group of byProvider) {
+			const models = unique(
+				group.models.filter(model => model.id !== currentModel?.id || model.provider === currentModel.provider),
+			);
+			if (models.length) top.push({ ...group, models });
+		}
+		return top;
 	}, [
 		availableModels,
 		activeGroup,
@@ -345,6 +361,7 @@ function LegacyOmpModelPicker() {
 		releaseDates,
 	]);
 
+	const labels = useMemo(() => compactModelLabels(groups.flatMap(group => group.models)), [groups]);
 	const waitingForModels = loading && availableModels.length === 0;
 	const showOptions = !error && !waitingForModels && groups.length > 0;
 	const flatOptions = useMemo(
@@ -645,7 +662,9 @@ function LegacyOmpModelPicker() {
 												const isCurrent =
 													current?.id === model.id &&
 													(!meta.accountId || !currentAcct || currentAcct === meta.accountId) &&
-													(auto ? autoSelected : current.provider === model.provider && !autoSelected);
+													(auto
+														? stockModelCompany(current.provider) === activeGroup
+														: current.provider === model.provider && !autoSelected);
 												const over = !isCurrent && isOverContext(model);
 												const label = labels.get(`${model.provider}/${model.id}`) ?? {
 													name: modelDisplayName(model),

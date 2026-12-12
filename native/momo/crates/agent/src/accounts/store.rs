@@ -1580,12 +1580,21 @@ impl AccountRegistry {
     /// corrupt `accounts.json`, and NEVER includes transient OAuth login URLs (served strictly via
     /// the local-desktop-only `accounts:cli-login-status` channel).
     pub fn list(&self) -> Result<AccountsListResponse, String> {
+        self.list_with_catalog_refresh(true)
+    }
+
+    // A terminal rejection only needs the current bindings. Avoid re-reading
+    // every provider's settings and catalog while the hub settles the turn.
+    pub(crate) fn list_with_catalog_refresh(
+        &self,
+        refresh: bool,
+    ) -> Result<AccountsListResponse, String> {
         let mut guard = self.state.relock();
         let already_loaded = guard.accounts_loaded;
         self.ensure_accounts_loaded(&mut guard)?;
         // A picker refresh also sees tiers reported since this core started. The Codex cache
         // belongs to its account and a read of the account list must not write to disk.
-        if already_loaded {
+        if refresh && already_loaded {
             let mut changed = false;
             for account in &mut guard.accounts_doc.accounts {
                 if self.filter_omp_catalog(&account.storage_spec, &mut account.cached_models) {
