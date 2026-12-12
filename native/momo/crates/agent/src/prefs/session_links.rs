@@ -22,7 +22,7 @@ pub fn file_beside(deleted: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// The links of every session, or of `session` alone (`{}` when it keeps none).
-pub(super) fn list(file: &str, session: Option<&str>) -> Result<Value, Fault> {
+pub fn list(file: &str, session: Option<&str>) -> Result<Value, Fault> {
     let prefs = prefs(file)?;
     let state = prefs.current()?;
     let mut all = state.store.clone();
@@ -38,7 +38,7 @@ pub(super) fn list(file: &str, session: Option<&str>) -> Result<Value, Fault> {
 }
 
 /// Adds `link` to `session` (or moves it to the newest place); the session becomes the most recently changed.
-pub(super) fn add(file: &str, session: &str, link: Value) -> Result<Value, Fault> {
+pub fn add(file: &str, session: &str, link: Value) -> Result<Value, Fault> {
     let prefs = prefs(file)?;
     let mut state = prefs.current()?;
     let internal = state.store.shift_remove(INTERNAL_KEY);
@@ -71,7 +71,7 @@ pub(super) fn add(file: &str, session: &str, link: Value) -> Result<Value, Fault
 }
 
 /// Removes the link whose URL is `url`; an absent one changes nothing. The session's links left.
-pub(super) fn remove(file: &str, session: &str, url: &str) -> Result<Value, Fault> {
+pub fn remove(file: &str, session: &str, url: &str) -> Result<Value, Fault> {
     let prefs = prefs(file)?;
     let mut state = prefs.current()?;
     let kept: Vec<Value> = state

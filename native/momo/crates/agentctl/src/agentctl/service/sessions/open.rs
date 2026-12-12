@@ -545,28 +545,26 @@ impl AgentControl {
             }
             pinned = Some(backend);
         }
-        let paired_item = args.item.is_some() && device.as_ref().is_some_and(Option::is_some);
-        if paired_item {
+        let paired_worker = args
+            .item
+            .as_deref()
+            .zip(device.as_ref().and_then(Option::as_deref));
+        let paired_item = paired_worker.is_some();
+        if let Some((id, host)) = paired_worker {
             let Some(bot) = owner
                 .as_deref()
                 .filter(|bot| self.item_assigner(caller, bot))
             else {
                 return fail("Only a registered chat of this bot can assign its items.");
             };
-            let on_board = args.item.as_deref().is_some_and(|id| {
-                self.items()
-                    .get(id)
-                    .is_some_and(|item| item.bot == bot && item.is_open())
-            });
+            let on_board = self
+                .items()
+                .get(id)
+                .is_some_and(|item| item.bot == bot && item.is_open());
             if !on_board {
                 return fail("No open item with that address on this board.");
             }
-            if !self
-                .host
-                .ask::<bool>("itemHostReady", json!({"device":device}))
-                .await
-                .unwrap_or(false)
-            {
+            if !self.host.item_host_ready(host).await {
                 return fail("This worker host has not confirmed item fencing support.");
             }
         }

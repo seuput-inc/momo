@@ -1,8 +1,6 @@
 //! `profiles:command` (H(c), routed `tauri-shell -> momo-core`): the page's profile management and project transfer,
-//! served here from the profile files (`mod.rs`). Main hears of each change through `profiles.ipcPort`
-//! (`profilesChanged`: it re-reads the sidebar's view and tells its paired devices), then the core tells every desktop
-//! window (`profiles:changed`, `pages::broadcast`), so none acts on a list it read before. Main is asked before a
-//! transfer for the sidebar’s project sessions and worktrees. The caller checks those sessions on the live pool.
+//! served here from the profile files (`mod.rs`). The core supplies the live project guard and
+//! refreshes the sidebar and paired lists before broadcasting `profiles:changed` to desktop windows.
 //!
 //! Only this computer's own windows may call it: a paired page or device is refused here as well as by its policy
 //! (`mode: "boundary"` in `ipc-policy.ts`), so no remote client changes this computer's profiles or moves its projects.
@@ -20,16 +18,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Profiles, Release, refusal};
-use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
 use crate::server::{Fault, Registry, Reply};
 
-static PORT: IpcPort = IpcPort::new("profiles_unavailable", "Profiles service is not connected");
 /// Every desktop window's push after a profile change (`IPC_EVENTS.PROFILES_CHANGED`).
 const PROFILES_CHANGED: &str = "profiles:changed";
 
 pub fn register(registry: &mut Registry) {
-    registry.add("profiles.ipcPort", |call| PORT.open_call(call));
     handle!(registry, "profiles.view", |call| async move {
         let params: ViewParams = call.params()?;
         blocking(move || {
@@ -109,58 +104,17 @@ pub fn refuse_remote(ctx: &IpcContext) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Main's live list supplies the same lexical path keys the sidebar uses (including /private,
-/// drive aliases and UNC paths). Worktree ownership uses the exact spelling in the live map.
-#[derive(Deserialize)]
-struct TransferFacts {
-    root: String,
-    worktrees: BTreeMap<String, String>,
-    folders: Vec<Folder>,
-}
-
-#[derive(Deserialize)]
-struct Folder {
-    cwd: String,
-    key: String,
-    sessions: Vec<String>,
-}
-
-impl TransferFacts {
-    /// `inForeignProject` for a single project. A sibling with a shared prefix is never part of the move.
-    fn membership(self, project: &str) -> (Vec<String>, Vec<String>) {
-        let separator = if self.root.contains('\\') { '\\' } else { '/' };
-        let mut prefix = self.root.clone();
-        if !prefix.ends_with(separator) {
-            prefix.push(separator);
-        }
-        let sessions = self
-            .folders
-            .into_iter()
-            .filter(|folder| {
-                self.worktrees
-                    .get(&folder.cwd)
-                    .is_some_and(|owner| owner == project)
-                    || folder.key == self.root
-                    || folder.key.starts_with(&prefix)
-            })
-            .flat_map(|folder| folder.sessions)
-            .collect();
-        let worktrees = self
-            .worktrees
-            .into_iter()
-            .filter_map(|(cwd, owner)| (owner == project).then_some(cwd))
-            .collect();
-        (sessions, worktrees)
-    }
-}
-
-pub fn ipc_profiles_command<F>(
+/// The core owns the shared sidebar list and the pool. Keep both the remote admission
+/// check and the order of the guard, journal commit, refresh and broadcast here.
+pub fn ipc_profiles_command<G, C>(
     ctx: IpcContext,
     args: Vec<Value>,
-    busy: fn(Vec<String>) -> F,
+    guard: fn(IpcContext, String) -> G,
+    changed: fn() -> C,
 ) -> Handled
 where
-    F: Future<Output = Result<bool, Fault>> + Send + 'static,
+    G: Future<Output = Result<Vec<String>, Fault>> + Send + 'static,
+    C: Future<Output = Result<(), Fault>> + Send + 'static,
 {
     Box::pin(async move {
         refuse_remote(&ctx)?;
@@ -181,18 +135,7 @@ where
                 if path.is_empty() {
                     return Err(Fault::new("port_error", "Invalid profiles guard request"));
                 }
-                let facts: TransferFacts = serde_json::from_value(
-                    PORT.ask("transferFacts", ctx.clone(), vec![json!(path)])
-                        .await?,
-                )
-                .map_err(Fault::internal)?;
-                let (sessions, worktrees) = facts.membership(&path);
-                if busy(sessions).await? {
-                    return Err(refusal(
-                        "profile_project_busy",
-                        "A session in this project is working: wait for it or stop it first",
-                    ));
-                }
+                let worktrees = guard(ctx, path.clone()).await?;
                 json!(
                     blocking(
                         move || Profiles::new(&user_data).transfer(&path, &from, &to, &worktrees)
@@ -207,9 +150,9 @@ where
         // The sidebar list reads again, then every window hears the change; a page left on an older list is refused by
         // the checks above.
         let state = answer.get("state").cloned().unwrap_or(Value::Null);
-        if let Err(fault) = PORT.ask_void("profilesChanged", ctx, vec![]).await {
+        if let Err(fault) = changed().await {
             eprintln!(
-                "momo-core: profiles changed, main not told: {}",
+                "momo-core: profiles changed, sidebar refresh failed: {}",
                 fault.message
             );
         }
@@ -232,42 +175,4 @@ fn run(profiles: &Profiles<'_>, request: Request) -> Result<Value, Fault> {
         }
         Request::Transfer { path, from, to } => json!(profiles.transfer(&path, &from, &to, &[])?),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn transfer_checks_the_project_its_descendants_and_its_own_worktrees_only() {
-        let facts: TransferFacts = serde_json::from_value(json!({
-            "root": "/tmp/app",
-            "worktrees": {"/checkout":"/private/tmp/app","/other":"/tmp/app2"},
-            "folders": [
-                {"cwd":"/tmp/app","key":"/tmp/app","sessions":["first","second"]},
-                {"cwd":"/private/tmp/app/src","key":"/tmp/app/src","sessions":["child"]},
-                {"cwd":"/tmp/app2","key":"/tmp/app2","sessions":["sibling"]},
-                {"cwd":"/checkout","key":"/checkout","sessions":["linked"]},
-                {"cwd":"/other","key":"/other","sessions":["other"]}
-            ]
-        }))
-        .unwrap();
-        let (paths, worktrees) = facts.membership("/private/tmp/app");
-        assert_eq!(paths, ["first", "second", "child", "linked"]);
-        assert_eq!(worktrees, ["/checkout"]);
-    }
-
-    #[test]
-    fn the_separator_at_a_drive_root_is_counted_once() {
-        let facts = TransferFacts {
-            root: "c:\\".into(),
-            worktrees: BTreeMap::new(),
-            folders: vec![Folder {
-                cwd: "C:/A".into(),
-                key: "c:\\a".into(),
-                sessions: vec!["drive".into()],
-            }],
-        };
-        assert_eq!(facts.membership("C:/").0, ["drive"]);
-    }
 }

@@ -392,13 +392,14 @@ impl LocalLane {
     }
 }
 
-/// A stock command the pool can submit without GUI dispatch, startup waits or host-side bookkeeping.
-pub struct LocalCommand(Value);
+/// A command that the pool can submit directly. GUI commands carry their typed route
+/// through admission so they can never fall through to a stock write.
+pub struct LocalCommand(Value, Option<lane::PageGui>);
 
 impl LocalCommand {
     /// The settle diagnostics need the raw stock state. A page's get_state also needs bridge and session facts.
     pub fn stock_state() -> Self {
-        Self(serde_json::json!({"type": "get_state"}))
+        Self(serde_json::json!({"type": "get_state"}), None)
     }
 
     /// Strip GUI-only provenance before stock sees an ordinary Stop.
@@ -419,19 +420,20 @@ impl LocalCommand {
         {
             return None;
         }
-        Some(Self(Value::Object(fields)))
+        Some(Self(Value::Object(fields), None))
     }
 
-    /// Stock omp uses the GUI bridge for these reads. Native adapters own their queue and transcript.
-    fn adapter_only_read(kind: &str) -> bool {
-        matches!(kind, "get_queue" | "get_transcript")
-    }
-
-    /// Commands without GUI bookkeeping. Ordinary abort has its own admission and stop receipt.
+    /// Commands without main's bookkeeping. Ordinary abort has its own admission and stop receipt.
     pub fn from_page(command: &Value) -> Option<Self> {
         let fields = command.as_object()?;
+        // A gui-m id belongs to the issuing dispatcher. A cancelled local waiter must never claim its late answer.
+        if fields
+            .get("id")
+            .is_some_and(|id| id.as_str().is_none_or(|id| id.starts_with("gui-m-")))
+        {
+            return None;
+        }
         let argument = match command["type"].as_str()? {
-            kind if Self::adapter_only_read(kind) => None,
             "get_messages"
             | "get_last_assistant_text"
             | "get_available_commands"
@@ -460,19 +462,18 @@ impl LocalCommand {
             {
                 Some("mode")
             }
-            _ => return None,
+            kind => {
+                return lane::PageGui::parse(kind, fields)
+                    .map(|gui| Self(command.clone(), Some(gui)));
+            }
         };
-        // A gui-m id belongs to the issuing dispatcher. A cancelled local waiter must never claim its late answer.
         if fields
-            .get("id")
-            .is_some_and(|id| id.as_str().is_none_or(|id| id.starts_with("gui-m-")))
-            || fields
-                .keys()
-                .any(|key| !matches!(key.as_str(), "type" | "id") && Some(key.as_str()) != argument)
+            .keys()
+            .any(|key| !matches!(key.as_str(), "type" | "id") && Some(key.as_str()) != argument)
         {
             return None;
         }
-        Some(Self(command.clone()))
+        Some(Self(command.clone(), None))
     }
 }
 
@@ -544,10 +545,9 @@ impl LocalLane {
         timeout: Duration,
         spawn: Option<u64>,
     ) -> LocalResult {
-        let command = command.0;
         let timeout_fault = command_timeout(
             timeout,
-            command["type"].as_str().expect("stock command type"),
+            command.0["type"].as_str().expect("page command type"),
         );
         let (reply, answer) = oneshot::channel();
         self.inbox
@@ -1148,8 +1148,23 @@ struct ReadAnswer<T> {
     result: T,
 }
 
+async fn read_transcript(
+    bridge: &bridge::Bridge,
+    command: &Value,
+    cached: Option<&crate::sessions::transcript::Cached>,
+) -> Result<crate::sessions::transcript::Answer, Fault> {
+    crate::sessions::transcript::read(command, cached, |params| async move {
+        let raw = serde_json::value::to_raw_value(&params).map_err(Fault::internal)?;
+        bridge
+            .request("sessions.transcript", Some(raw), None)
+            .await?
+            .ok_or_else(|| Fault::internal("Empty stock transcript page"))
+    })
+    .await
+}
+
 fn transcript(call: Call) -> Answer {
-    use crate::sessions::transcript::{Cached, read};
+    use crate::sessions::transcript::Cached;
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Transcript {
@@ -1176,12 +1191,7 @@ fn transcript(call: Call) -> Answer {
             () = call.scope.on_cancel() => Err(Fault::cancelled()),
             result = async {
                 let (bridge, _) = target.await.map_err(|_| lane::no_bridge())?;
-                let bridge = &bridge;
-                let result = read(&command, cached.as_ref(), |params| async move {
-                    let raw = serde_json::value::to_raw_value(&params).map_err(Fault::internal)?;
-                    bridge.request("sessions.transcript", Some(raw), None).await?
-                        .ok_or_else(|| Fault::internal("Empty stock transcript page"))
-                }).await?;
+                let result = read_transcript(&bridge, &command, cached.as_ref()).await?;
                 Reply::json(&ReadAnswer { result })
             } => result,
         }
@@ -1321,15 +1331,21 @@ enum GuiBridgeCommand {
     WorktreeLifecycleSettings,
 }
 
-impl From<GuiBridgeParams> for BridgeParams {
-    fn from(gui: GuiBridgeParams) -> Self {
+struct GuiRequest {
+    judge: Option<Judge>,
+    method: &'static str,
+    params: Option<Box<RawValue>>,
+}
+
+impl GuiBridgeCommand {
+    fn request(self, image: Option<Box<RawValue>>) -> GuiRequest {
         let empty_params = || Some(RawValue::from_string("{}".into()).expect("empty JSON object"));
-        let judge = match gui.command {
+        let judge = match self {
             GuiBridgeCommand::JudgeAvailable => Some(Judge::Available),
             GuiBridgeCommand::JudgePreviewCheck => Some(Judge::Preview),
             _ => None,
         };
-        let (method, params) = match gui.command {
+        let (method, params) = match self {
             GuiBridgeCommand::JudgeAvailable => ("judge_assist.available", empty_params()),
             GuiBridgeCommand::JudgePreviewCheck => {
                 #[derive(Serialize)]
@@ -1340,7 +1356,7 @@ impl From<GuiBridgeParams> for BridgeParams {
                 (
                     "judge_assist.preview_check",
                     Some(
-                        serde_json::value::to_raw_value(&Preview { image: gui.image })
+                        serde_json::value::to_raw_value(&Preview { image })
                             .expect("raw JSON image"),
                     ),
                 )
@@ -1364,13 +1380,24 @@ impl From<GuiBridgeParams> for BridgeParams {
             GuiBridgeCommand::GetNextPrompt => ("next_prompt_state", None),
             GuiBridgeCommand::WorktreeLifecycleSettings => ("worktree_lifecycle_settings", None),
         };
-        Self {
+        GuiRequest {
             judge,
+            method,
+            params,
+        }
+    }
+}
+
+impl From<GuiBridgeParams> for BridgeParams {
+    fn from(gui: GuiBridgeParams) -> Self {
+        let request = gui.command.request(gui.image);
+        Self {
+            judge: request.judge,
             tab: gui.tab,
             seq: gui.seq,
-            method: method.into(),
+            method: request.method.into(),
             spawn_id: Some(gui.spawn_id),
-            params,
+            params: request.params,
             timeout_ms: None,
         }
     }

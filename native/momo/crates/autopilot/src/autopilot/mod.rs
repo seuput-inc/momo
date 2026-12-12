@@ -9,8 +9,8 @@
 //!
 //! What it reaches in main goes through one `Port` (`crate::ports`): the omp of a tab (stock commands and the bridge),
 //! the pool's facts, the windows (`dispatch`, `spawnTab`), notices, text, and the few rules that stay TypeScript because
-//! the page, the bridge or the turn-resume code share them (the log's Markdown, the quota wait, the release
-//! procedure). Main forwards remaining stock cards to `autopilot.decideApproval` and `autopilot.decideQuestion`. The wire is `autopilot.open {port, seq, state, config}` and then, naming the port: the events `frame`, `status`,
+//! the page and bridge share them (the log's Markdown). Main forwards remaining stock cards to `autopilot.decideApproval`
+//! and `autopilot.decideQuestion`. The wire is `autopilot.open {port, seq, state, config}` and then the events `frame`, `status`,
 //! `ready`, `released`, `activity`, `aborted`, `resumeSettled` (applied in the order they came, as main
 //! sent them), and the calls `command`, `resumeGoal`, `beforeFirstPrompt`, `idle`. The stateless requests the parity suites
 //! of `audit`, `ship`, `land_check` and `branches` drive are `autopilot.snapshot`, `autopilot.audit`,
@@ -31,17 +31,25 @@ pub mod steps;
 mod util;
 mod wire;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde::Deserialize;
 
 use crate::git::run::Git;
 use crate::ports::Port;
-use crate::run::Runner;
 use crate::server::{Fault, Registry};
 
 pub use coordinator::page_status;
 pub use coordinator::register as register_coordinator;
+
+/// The same quota rule as TurnResume. `momo-agentctl` installs this when wiring the
+/// two lower layers together, so neither needs to depend on the other.
+type QuotaWait = fn(&[serde_json::Value], Option<&str>, f64, f64) -> f64;
+static QUOTA_WAIT: OnceLock<QuotaWait> = OnceLock::new();
+
+pub fn set_quota_wait(wait: QuotaWait) {
+    let _ = QUOTA_WAIT.set(wait);
+}
 
 /// The durations the core's clock runs: the real ones by default, shortened by the parity suites (the core's clock cannot
 /// be moved, so a short one is waited out).
@@ -91,10 +99,12 @@ impl Default for Tuning {
     }
 }
 
-/// A git as main runs it now (`gitRunner`: the binary, the login shell's PATH, the environment), outside any request.
-pub async fn git_from(port: &Port<()>) -> Result<Git, Fault> {
-    let runner: Runner = port.ask("gitRunner", &()).await.map_err(Fault::from)?;
-    // The scope of the step it is made in: a stopped step ends the gits it ran (`steps::step_scope`).
+/// Use the same runner as the core's other project reads, with the current login-shell PATH and
+/// no inherited repository selectors. A stopped step also stops the Git processes it started.
+pub async fn git_from() -> Result<Git, Fault> {
+    let runner = crate::git::project::default_git_runner()
+        .await
+        .ok_or_else(|| Fault::new("git_missing", "git is not installed or not on PATH"))?;
     Ok(Git::new(runner, steps::step_scope()))
 }
 

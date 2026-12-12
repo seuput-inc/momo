@@ -567,10 +567,37 @@ struct HostChunk {
     generation: u64,
     effect_key: String,
     size: u64,
-    #[serde(default)]
+    // The host sends an explicit null on subsequent parts.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     sha256: Option<String>,
     offset: u64,
     data_base64: String,
+}
+
+impl HostChunk {
+    /// `ItemArtifactPart` in remote/item-work.ts, including JS safe integers and the
+    /// lowercase session tag. Validate every part before checking the live dispatch.
+    fn validate(&self) -> R<()> {
+        const MAX_SAFE: u64 = 9_007_199_254_740_991;
+        if self.item.is_empty()
+            || self.item.encode_utf16().count() > 200
+            || !(1..=MAX_SAFE).contains(&self.generation)
+            || !is_key(&self.effect_key)
+            || self.effect_key.bytes().any(|c| c.is_ascii_uppercase())
+            || self.size > MAX_SAFE
+            || self.offset > MAX_SAFE
+            || self
+                .sha256
+                .as_deref()
+                .is_some_and(|hash| !artifact::is_sha256(hash))
+        {
+            return Err(coded(
+                "artifact_corrupt",
+                "The host sent an invalid artifact part.",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl AgentControl {
@@ -631,12 +658,16 @@ impl AgentControl {
                 .map(|_| ())
         };
         let incoming = pull(&dir, fence, |offset| {
-            let ask = json!({
-                "device": device, "tab": tab, "path": name, "offset": offset, "length": ARTIFACT_CHUNK_BYTES,
+            let params = json!({
+                "itemTab": tab, "path": name, "offset": offset, "length": ARTIFACT_CHUNK_BYTES,
             });
             let dispatch = &dispatch;
             async move {
-                let answer: HostChunk = self.host.ask("recallPairedArtifact", ask).await?;
+                let answer: HostChunk = self
+                    .host
+                    .peer(&dispatch.device, "host.item.artifact", params, Some(60_000))
+                    .await?;
+                answer.validate()?;
                 // What the host's receipt holds must be this very dispatch: a reopened worker of a newer generation
                 // never answers for an older one.
                 if answer.item != dispatch.item

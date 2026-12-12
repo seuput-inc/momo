@@ -69,6 +69,24 @@ fn live() -> Result<Shared, Fault> {
         })
 }
 
+/// Copy the ownership map before waiting on the session index. An index refresh
+/// can itself schedule a sidebar read and must never wait on its own lock.
+pub async fn worktrees() -> Result<std::collections::BTreeMap<String, String>, Fault> {
+    Ok(live()?.lock().await.open.list.worktrees.clone())
+}
+
+/// A committed profile mutation uses the same serialized refresh and event as a
+/// change of ownership from the sidebar.
+pub async fn profiles_changed() -> Result<(), Fault> {
+    run(
+        live()?.lock_owned().await,
+        json!({"action":"profilesChanged"}),
+    )
+    .await?;
+    crate::sessions::ipc::owner_changed();
+    Ok(())
+}
+
 fn needs_catalog(request: &Value) -> bool {
     request["action"] == "layout"
         || (request["action"] == "get" && request["registeredOnly"] != true)
@@ -360,12 +378,7 @@ mod tests {
         assert_eq!(prefs::get(&file, KEY).unwrap().unwrap(), saved);
         profiles.switch("default").unwrap();
         let service = live().unwrap();
-        run(
-            service.clone().lock_owned().await,
-            json!({"action":"profilesChanged"}),
-        )
-        .await
-        .unwrap();
+        profiles_changed().await.unwrap();
         let after = run(service.lock_owned().await, remove).await.unwrap();
         assert_eq!(after["removed"], json!([folder]));
         assert_eq!(after["projects"], json!([]));

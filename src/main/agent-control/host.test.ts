@@ -265,6 +265,28 @@ function setup(
 		},
 		sessions: options.sessions,
 		remote: options.remote,
+		testServices: (options.remote || options.schedules) && {
+			kind: "peerOverride",
+			handlers: {
+				"schedules.command": ({ request }: { request: SchedulesRequest }) =>
+					options.schedules?.()?.command(request),
+				"schedules.create": ({ draft }: { draft: ScheduleDraft }) => options.schedules?.()?.create(draft),
+				peerRequestOverride: ({
+					device,
+					method,
+					params,
+					timeoutMs,
+				}: {
+					device: string;
+					method: string;
+					params: unknown;
+					timeoutMs?: number;
+				}) =>
+					timeoutMs === undefined
+						? options.remote?.request(device, method, params)
+						: options.remote?.request(device, method, params, timeoutMs),
+			},
+		},
 		summaries: options.summaries,
 		app: options.app,
 		dispatch: async (target, _sidecar, tabId, command) => {

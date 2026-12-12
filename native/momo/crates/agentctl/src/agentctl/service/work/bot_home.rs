@@ -363,10 +363,8 @@ impl AgentControl {
                         None
                     } else {
                         let state = self.host.state();
-                        let mut rows: Vec<crate::agentctl::service::types::StoredSession> = self
-                            .host
-                            .ask("bots.stockHomes", json!({"cwd":bot.folder}))
-                            .await?;
+                        let mut rows: Vec<crate::agentctl::service::types::StoredSession> =
+                            self.host.stock_home(&bot.folder, true).await?;
                         rows.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
                         rows.into_iter().find(|row| {
                             row.device.is_none()
@@ -390,10 +388,7 @@ impl AgentControl {
                     if let Some(row) = previous {
                         (row.path, None)
                     } else {
-                        let fresh: ChatPin = self
-                            .host
-                            .ask("bots.createHome", json!({"cwd":bot.folder}))
-                            .await?;
+                        let fresh: ChatPin = self.host.stock_home(&bot.folder, false).await?;
                         let path = fresh.path.clone();
                         pin = Some(fresh);
                         (path, None)

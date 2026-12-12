@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 
 use super::routes::{ESCALATED_PREFIX, stop_settled};
 use super::state::{Ctx, Entry, R, owner_key};
+use crate::server::Fault;
 
 /// The choice kept in answer logs, with the same field precedence as the page response.
 fn describe_answer(frame: &Value) -> String {
@@ -28,6 +29,50 @@ fn describe_answer(frame: &Value) -> String {
         }
     }
     choices.join(", ")
+}
+
+/// An attached peer tab owns its in-memory title. Only a sleeping or absent
+/// owner permits a stored rename. Recheck the owner after the host answers.
+pub(crate) async fn rename_peer(path: String, device: String, name: String) -> R<()> {
+    super::on_pool(None, move |ctx| {
+        Box::pin(async move {
+            let ctx =
+                ctx.ok_or_else(|| Fault::new("no_instance", "The desktop pool is not open"))?;
+            if ctx.session_owner_is_live(&path, Some(&device)).await? {
+                let starting = || Fault::new("session_starting", "Session is still starting");
+                let tab = ctx.ready_owner(&path, Some(&device)).ok_or_else(starting)?;
+                let reply = ctx
+                    .owner_command(
+                        &tab,
+                        &json!({"type":"set_session_name","name":name,"sessionPath":path}),
+                    )
+                    .await?;
+                if reply.is_null() {
+                    return Err(starting());
+                }
+                if reply["success"] != true {
+                    return Err(Fault::new(
+                        "port_error",
+                        reply["error"].as_str().unwrap_or_default().to_owned(),
+                    ));
+                }
+            } else {
+                crate::remote::devices::host_call::request(
+                    &device,
+                    "sessions.rename",
+                    json!({"sessionPath":path,"name":name}),
+                    None,
+                )
+                .await?;
+                let owner = ctx.session_owner(&path, Some(&device));
+                if let Some(tab) = owner["tabId"].as_str() {
+                    ctx.note_session_name(tab, &name).await?;
+                }
+            }
+            Ok(())
+        })
+    })
+    .await?
 }
 
 impl Ctx {
@@ -398,6 +443,20 @@ impl Ctx {
         Ok(())
     }
 
+    fn ready_owner(&self, path: &str, device: Option<&str>) -> Option<String> {
+        self.with(|pool| {
+            pool.owner_entry(device, path)
+                .filter(|entry| entry.status == "ready")
+                .map(|entry| entry.tab_id.clone())
+        })
+    }
+
+    async fn owner_command(&self, tab: &str, command: &Value) -> R<Value> {
+        self.out
+            .ask_later("rpc", &json!({"tab":tab,"command":command}))
+            .await
+    }
+
     /// `commandForSession`: send a command to the ready tab attached to `path`, mid-run or not. Null until the owner's
     /// process is ready.
     pub(super) async fn command_for_session(
@@ -407,11 +466,7 @@ impl Ctx {
         command: &Value,
         device: Option<&str>,
     ) -> R<()> {
-        let tab = self.with(|pool| {
-            pool.owner_entry(device, path)
-                .filter(|entry| entry.status == "ready")
-                .map(|entry| entry.tab_id.clone())
-        });
+        let tab = self.ready_owner(path, device);
         let Some(tab) = tab else {
             self.settle_ok(token, Value::Null);
             return Ok(());
@@ -419,11 +474,7 @@ impl Ctx {
         let ctx = self.clone();
         let command = command.clone();
         super::spawn(async move {
-            match ctx
-                .out
-                .ask_later("rpc", &json!({"tab": tab, "command": command}))
-                .await
-            {
+            match ctx.owner_command(&tab, &command).await {
                 Ok(response) => ctx.settle_ok(token, response),
                 Err(error) => ctx.settle_err(token, Some(&error.code), &error.message),
             }
