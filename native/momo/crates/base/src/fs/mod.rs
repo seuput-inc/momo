@@ -1,5 +1,5 @@
 //! Workspace files for the Files panel, the file viewer and a paired device's tabs (was
-//! `src/main/workspace-fs.ts`). Main parses each call's arguments and resolves its paths with node's `path` rules
+//! `src/main/workspace-fs.ts`). Page calls and every mutation resolve paths here. Main resolves its other reads with node's `path` rules
 //! (`resolveWithin` confinement, `~` expansion), then hands absolute paths here; this side does the disk work and
 //! every rule after it: the walk with its ignore rules, caps and name order, text decoding, the size caps, the
 //! Files panel's validation and writes. A failure is a fault whose code is the app's `IpcErrorCode` (`io` when the
@@ -20,6 +20,7 @@ pub use launcher_path::is_launcher;
 mod list;
 pub mod media;
 pub mod mime;
+mod move_journal;
 mod mutate;
 pub mod order;
 pub mod path;
@@ -56,12 +57,29 @@ pub fn register(registry: &mut Registry) {
         "fs.resolveMedia" => |call| read::resolve_media(&call.params()?),
         "fs.stat" => |call| read::stat(&call.params()?),
         "fs.directory" => |call| read::directory(&call.params()?),
-        "fs.mutate" => |call| mutate::mutate(call),
         "fs.saveCopy" => |call| save_copy::save(call.params()?),
         "fs.sidebarFolder" => |call| sidebar::folder(call.params()?),
         "fs.media.open" => |call| media::open_reply(&call.params()?),
-        "fs.media.releaseOwner" => |call| media::release_owner_reply(&call.params()?),
     );
+    registry.add("fs.mutate", |call| {
+        Box::pin(async move {
+            #[derive(serde::Deserialize)]
+            struct Input {
+                root: String,
+                #[serde(default)]
+                request: Value,
+            }
+            let Input { root, mut request } = call.params()?;
+            if request["op"] == "write"
+                && let Some(bytes) = call.bin
+            {
+                request["content"] = String::from_utf8(bytes)
+                    .map_err(Fault::invalid_params)?
+                    .into();
+            }
+            Reply::json(&workspace::edit(root, request).await)
+        })
+    });
     registry.add("fs.workspaceFormat", |call| {
         Box::pin(async move {
             #[derive(serde::Deserialize)]

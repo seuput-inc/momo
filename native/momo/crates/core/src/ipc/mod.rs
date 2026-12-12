@@ -1127,7 +1127,7 @@ const OWNED_BIN: &[OwnedBin] = &[
     },
     OwnedBin {
         channel: "fs:upload-to-host",
-        handler: crate::fs::ipc::ipc_upload_to_host,
+        handler: fs::upload_to_host,
     },
     OwnedBin {
         channel: "prefs:set",

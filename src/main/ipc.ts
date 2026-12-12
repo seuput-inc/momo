@@ -43,7 +43,6 @@ import { DEFAULT_BROWSER_PREF } from "../shared/default-browser";
 import { codedError, type IpcErrorCode, ipcErrorCode } from "../shared/ipc-error-codes";
 import type {
 	CleanupScan,
-	IpcFsMutation,
 	IpcFsReadBinaryResult,
 	IpcFsReadImageResult,
 	IpcFsSaveCopyResult,
@@ -70,10 +69,8 @@ import type {
 	IpcSidecarRestartPayload,
 	IpcSpawnTabPayload,
 	NotificationClickPayload,
-	ResourcesAction,
 	ResourcesActionResult,
 	ResourcesCleanupView,
-	ResourceUsage,
 	SessionContentMatch,
 	SessionKind,
 	SessionUse,
@@ -143,7 +140,6 @@ import { answerSessionLinks, onSessionLinksChanged, SessionLinksParams } from ".
 import { ompAccountCatalog } from "./local/settings";
 import type { LogWatcher } from "./log-watcher";
 import { type LocalMachine, type MachineServices, machineFor as pickMachine } from "./machine-services";
-import { releaseMediaOwner } from "./media-stream";
 import { claudeOffers } from "./models-config";
 import { botStorage } from "./momo-paths";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-session-delete";
@@ -159,7 +155,7 @@ import type { LocalHostServices } from "./remote/host-services";
 import { uploadToHost } from "./remote/host-upload";
 import { hostedAutopilot } from "./remote/hosted-autopilot";
 import { RemoteImageReads } from "./remote/image-reads";
-import { readResources } from "./resource-usage";
+import type { LocalResourceAction, ResourceUsageService } from "./resource-usage";
 import { nextRpcRequestId, promptDidNotInvokeAgent, RpcTimeoutError } from "./rpc-client";
 import { writeRuntimeLog } from "./runtime-log";
 import { fileNameOf, readRemoteFile, type SaveCopyRemote, saveCopy } from "./save-copy";
@@ -204,7 +200,7 @@ import { IPC_POLICY } from "./web/ipc-policy";
 import { type CoreIpcPortCall, callerFromCorePort, type IpcCaller, type IpcRegistry } from "./web/ipc-registry";
 import type { UploadStore } from "./web/uploads";
 import type { SpawnWindow, WindowManager } from "./window";
-import { FS_BINARY_LOCAL_MAX_BYTES, mutateWorkspace, readWorkspaceBinary, resolveWorkspaceFile } from "./workspace-fs";
+import { FS_BINARY_LOCAL_MAX_BYTES } from "./workspace-fs";
 import { prepareSearch } from "./workspace-search";
 
 /** The caller `momo_app` hands a handler: the calling session's window, no native browser window. */
@@ -288,15 +284,17 @@ export interface IpcDeps {
 		use(): Promise<SessionUse[] | null>;
 		endProcess(ompPid: number, pid: number, startedMs: number): Promise<boolean>;
 		/** Memory per workspace and chat (read only). */
-		workspaces(): Promise<ResourceUsage | null>;
+		workspaceFacts: ResourceUsageService["workspaceFacts"];
+		endFacts: ResourceUsageService["endFacts"];
+		ended(counts: Record<string, unknown>): void;
 		/** Disk space per workspace: the kept measurement; `scan` starts one (read only). */
 		space(scan: boolean): Promise<SpaceState>;
 		/** Which workspaces could go and what keeps each (reads only). */
 		cleanup(view: ResourcesCleanupView): Promise<CleanupScan | null>;
 		/** Automatic cleanup's rules and runs (Settings › This computer). */
 		autoCleanup(): Promise<AutoCleanupReport | null>;
-		/** One manual action the person confirmed; `page`: a paired phone's page asked. */
-		act(action: ResourcesAction, from?: { page?: boolean }): Promise<ResourcesActionResult>;
+		/** A manual action the core checked for this caller. */
+		act(action: LocalResourceAction): Promise<ResourcesActionResult>;
 	};
 	/** A preference was written through PREFS_SET (main-side effects such as keep-awake). */
 	onPrefChanged?: (key: string) => void;
@@ -2761,14 +2759,16 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// The core joins readings to its local tabs and handles Give back. Project discovery, hosted tabs,
 	// disk care and the live tag ledger used by End process still have owners in main.
 	bindCorePort("procs.resourcesIpcPort", {
-		read: (call: CoreIpcPortCall) => readResources(call.args?.[0], deps.resources),
-		// The person's Remove, Sleep workspace, End and Ignore: each behind its confirm in the page.
-		act: async (call: CoreIpcPortCall) => {
-			const action = call.args?.[0];
-			if (!deps.resources) return { kind: "failed", message: "Nothing to do." };
-			// A paired phone's page (a connection) never starts an automatic cleanup run.
-			return deps.resources.act(action as ResourcesAction, { page: Boolean(call.caller?.connId) });
-		},
+		read: () => deps.resources?.use() ?? null,
+		workspaceFacts: () => deps.resources?.workspaceFacts() ?? null,
+		endFacts: (call: CoreIpcPortCall) => deps.resources?.endFacts(call.args?.[0] as string | undefined) ?? null,
+		ended: (call: CoreIpcPortCall) => deps.resources?.ended(call.args?.[0] as Record<string, unknown>),
+		space: (call: CoreIpcPortCall) =>
+			deps.resources?.space(call.args?.[0] === true) ?? { snapshot: null, scanning: false },
+		cleanup: (call: CoreIpcPortCall) => deps.resources?.cleanup(call.args?.[0] as ResourcesCleanupView) ?? null,
+		autoCleanup: () => deps.resources?.autoCleanup() ?? null,
+		act: (call: CoreIpcPortCall) =>
+			deps.resources?.act(call.args?.[0] as LocalResourceAction) ?? { kind: "failed", message: "Nothing to do." },
 		endProcess: async (call: CoreIpcPortCall) => {
 			const [target] = (call.args ?? []) as [{ ompPid: number; pid: number; startedMs: number }];
 			const { ompPid, pid, startedMs } = target;
@@ -2985,29 +2985,22 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// `window.close()`: closing the focused window only hides the rest of the
 		// session behind it.
 		appQuit: (call: CoreIpcPortCall) => {
-			requestQuit("command", callerFromPort(call).connId ? { detail: "from a paired device" } : undefined);
+			requestQuit("command", call.args?.[0] as { detail: string } | undefined);
 		},
 		removeFromComputer: () => deps.removeFromComputer(),
 		notify: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
 			const args = call.args ?? [];
-			const result = await ipc.runOrOverride<IpcNotifyResult | { checkFocus: true }>(
-				IPC_COMMANDS.SYSTEM_NOTIFY,
-				caller,
-				args,
-				async () => {
-					const payload = args[0] as IpcNotifyPayload;
-					if (typeof payload?.tabId === "string" && deps.notifyMuted?.(payload.tabId)) return "muted";
-					// No banner can show at all; the window says so once and plays its sound.
-					if (!Notification.isSupported()) return "blocked";
-					// The system refused the last banner (the shell's `app.bannersFailing`): the window says so once.
-					const failing = await bannersFailing();
-					// A quiet bot turn or a repeat another window already reported: nothing shows, and nothing sounds.
-					if (!(await notifyHandler(caller, payload))) return "dropped";
-					if (failing) return "blocked";
-					return { checkFocus: true };
-				},
-			);
+			const result = await ipc.runOrOverride<
+				IpcNotifyResult | { muted: true } | { supported: false } | { delivered: boolean; failing: boolean }
+			>(IPC_COMMANDS.SYSTEM_NOTIFY, caller, args, async () => {
+				const payload = args[0] as IpcNotifyPayload;
+				if (typeof payload?.tabId === "string" && deps.notifyMuted?.(payload.tabId)) return { muted: true };
+				if (!Notification.isSupported()) return { supported: false };
+				// Sample the previous banner's outcome before requesting delivery of this one.
+				const failing = await bannersFailing();
+				return { delivered: await notifyHandler(caller, payload), failing };
+			});
 			return wrapOptionalValue(result);
 		},
 	});
@@ -3260,8 +3253,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	// A paired host's reply pictures: each crosses once per change of its file (remote/image-reads.ts).
 	const imageReads = new RemoteImageReads();
-	const streamOwners = new Set<number>();
 	const notebooks = createNotebookIpc(deps.sidecarPool);
+
+	const pickDestination = async (caller: IpcCaller, defaultPath: string): Promise<string | null> => {
+		const win = caller.browserWindow;
+		if (!win || win.isDestroyed()) return null;
+		const chosen = await dialog.showSaveDialog(win, { defaultPath });
+		return chosen.canceled || !chosen.filePath ? null : chosen.filePath;
+	};
 
 	// The core owns local file IPC. Main supplies live page services and the paired-host transport.
 	const fileServices: PortHandlers = {
@@ -3303,32 +3302,17 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				binary ? { timeoutMs: HOST_FS_READ_BINARY_TIMEOUT_MS, decode: decodeBinaryRead } : {},
 			);
 		},
-		// Moves keep main's operation-id journal and trash uses the OS service; the core tells every page what went.
-		localMoveOrTrash: (call: CoreIpcPortCall) => {
-			const [cwd, mutation] = call.args as [string, IpcFsMutation];
-			return mutateWorkspace(cwd, mutation, abs => shell.trashItem(abs));
-		},
+		// Only the OS trash call remains here. The core checked the real parent inside the workspace.
+		trash: (call: CoreIpcPortCall) => shell.trashItem(call.args?.[0] as string),
 		formatEnv: () => ownEnv(),
 		prepareSearch,
-		watchMediaOwner: (call: CoreIpcPortCall) => {
+		pickDestination: (call: CoreIpcPortCall) => pickDestination(callerFromPort(call), call.args?.[0] as string),
+		// The paired host's range stream and older one-frame fallback share this window's destination dialog.
+		saveRemote: async (call: CoreIpcPortCall): Promise<IpcFsSaveCopyResult | IpcFsReadBinaryResult> => {
 			const caller = callerFromPort(call);
-			if (!caller.win || caller.win.isDestroyed()) throw new Error("The media window closed");
-			const owner = caller.sender.id;
-			if (!streamOwners.has(owner)) {
-				streamOwners.add(owner);
-				caller.sender.once("destroyed", () => {
-					streamOwners.delete(owner);
-					releaseMediaOwner(owner);
-				});
-			}
-		},
-		// "Save a copy" of a file a transcript names: this window's save dialog, then the bytes from the computer the tab
-		// runs on (copied here, or streamed part by part from a paired host). A web page's phone saves its own copy.
-		saveCopy: async (call: CoreIpcPortCall): Promise<IpcFsSaveCopyResult | IpcFsReadBinaryResult> => {
-			const caller = callerFromPort(call);
-			const [filePath, source] = call.args as [string, { root?: string | null; device?: string; tabId?: string }];
-			const target = source.device ? targetFor(deps, caller, source.tabId) : null;
-			if (source.device && (!target || target.device !== source.device))
+			const [filePath, source] = call.args as [string, { device: string; tabId: string }];
+			const target = targetFor(deps, caller, source.tabId);
+			if (!target || target.device !== source.device)
 				return { ok: false, code: "unknown_tab", error: "Tab not found" };
 			const hostRequest = (device: string, method: string, params: object) =>
 				remoteDevices.request(
@@ -3346,45 +3330,24 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				readWhole: async () =>
 					decodeBinaryRead(await hostRequest(device, "host.fs.readBinary", { path: filePath })),
 			});
-			// A phone's page saves in its own browser: it gets the file's bytes (ws-router puts them behind a `/blob`
-			// URL), a paired host's file in parts as a save here reads it, up to what a page holds.
-			if (caller.win && isWebWindow(caller.win.webContents.id)) {
-				if (target?.device) return readRemoteFile(hostFile(target.device), FS_BINARY_LOCAL_MAX_BYTES);
-				return readWorkspaceBinary(source.root ?? null, { path: filePath });
-			}
-			const win = caller.browserWindow;
-			if (!win) return { ok: false, error: "Only an Momo window on this computer can save a file" };
-			const name = fileNameOf(filePath) || "file";
-			const pickDestination = async (defaultName: string): Promise<string | null> => {
-				if (win.isDestroyed()) return null;
-				const chosen = await dialog.showSaveDialog(win, { defaultPath: defaultName });
-				return chosen.canceled || !chosen.filePath ? null : chosen.filePath;
-			};
-			// The core remembers the copy it answers (`savedTo`) for its toast's "Reveal in Finder" (`fs:reveal-copy`).
-			if (target?.device)
-				return saveCopy({ name, pickDestination, source: { kind: "remote", remote: hostFile(target.device) } });
-			const file = await resolveWorkspaceFile(source.root ?? null, filePath);
-			if (!file.ok) return file;
-			return saveCopy({ name, pickDestination, source: { kind: "local", abs: file.abs } });
+			const remote = hostFile(source.device);
+			if (caller.win && isWebWindow(caller.win.webContents.id))
+				return readRemoteFile(remote, FS_BINARY_LOCAL_MAX_BYTES);
+			if (!caller.browserWindow) return { ok: false, error: "Only an Momo window on this computer can save a file" };
+			return saveCopy({
+				name: fileNameOf(filePath) || "file",
+				pickDestination: name => pickDestination(caller, name),
+				source: { kind: "remote", remote },
+			});
 		},
-		// A file attached to a prompt that its tab's computer cannot read by a path: its bytes go to the computer the tab
-		// runs on (a paired host, or this one for a pasted file with no path), which answers its path there.
-		uploadToHost: async (call: CoreIpcPortCall): Promise<IpcFsUploadToHostResult> => {
+		uploadRemote: async (call: CoreIpcPortCall): Promise<IpcFsUploadToHostResult> => {
 			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as IpcFsUploadToHostPayload;
-			const target = targetFor(deps, caller, payload?.tabId);
-			const data = payload?.data;
-			if (!(data instanceof Uint8Array) || typeof payload?.name !== "string")
-				return { ok: false, error: "No file to send", code: "invalid_path" };
-			if (!target?.device) {
-				// A web page's file already reaches this computer as its upload (`pathForFile`): only a desktop window sends.
-				if (caller.win && isWebWindow(caller.win.webContents.id))
-					return { ok: false, error: "This tab runs on this computer", code: "invalid_path" };
-				if (!deps.uploads)
-					return { ok: false, error: "This computer does not take attached files", code: "unsupported" };
-				return deps.uploads.attachHere(payload.name, data);
-			}
+			const payload = call.args?.[0] as IpcFsUploadToHostPayload & { device: string };
+			const target = targetFor(deps, caller, payload.tabId);
+			if (!target?.device || target.device !== payload.device)
+				return { ok: false, error: "Tab not found", code: "unknown_tab" };
 			const device = target.device;
+			const data = payload.data;
 			// A window that closes stops what it attached (host-upload.ts): waiting files are never sent.
 			const closed = new AbortController();
 			const abort = () => closed.abort();

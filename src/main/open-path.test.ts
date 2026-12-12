@@ -11,6 +11,7 @@ import { DevicesRig } from "./remote/test-devices";
 import { itWithFileSymlinks } from "./test-symlinks";
 import { IPC_POLICY } from "./web/ipc-policy";
 import type { CoreIpcPortCall } from "./web/ipc-registry";
+import { mutateWorkspace } from "./workspace-fs";
 
 let dir: string;
 beforeEach(() => {
@@ -244,8 +245,9 @@ it("resolves the shown local tab from the restored pool and keeps another window
 	const id = hub().nextId();
 	const asks = vi.fn((method: string) => (method === "facts" ? { peer: { cwd: "/host/project" } } : null));
 	const remoteRead = vi.fn((call: CoreIpcPortCall) => call.args);
-	const watchMediaOwner = vi.fn();
-	const port = new CorePort({ remoteRead, watchMediaOwner });
+	const trash = vi.fn((_call: CoreIpcPortCall) => null);
+	const pickDestination = vi.fn(() => null);
+	const port = new CorePort({ remoteRead, trash, pickDestination });
 	const own = path.join(dir, "own");
 	const other = path.join(dir, "other");
 	mkdirSync(own);
@@ -305,16 +307,49 @@ it("resolves the shown local tab from the restored pool and keeps another window
 			"peer",
 			"peer",
 		]);
+		expect(await invoke(1, "fs:save-copy", [{ path: "missing.txt" }])).toMatchObject({
+			ok: false,
+			code: "file_not_found",
+		});
+		expect(pickDestination).not.toHaveBeenCalled();
+		expect(await invoke(1, "fs:save-copy", [{ path: "note" }])).toEqual({ ok: false, cancelled: true });
+		expect(pickDestination).toHaveBeenCalledOnce();
+		mkdirSync(path.join(own, "dest"));
+		const opId = "shared-move-receipt";
+		const mutate = (mutation: unknown) => invoke(1, "fs:mutate", [{ mutation }]);
+		const moved = await mutate({ op: "move", opId, items: [{ path: "note", parent: "dest" }] });
+		expect(moved).toMatchObject({
+			ok: true,
+			moves: [{ path: "note", to: "dest/note", id: expect.any(String), parentId: expect.any(String) }],
+		});
+		expect(await mutateWorkspace(own, { op: "moveResult", opId }, vi.fn())).toEqual(moved);
+		expect(await mutate({ op: "trash", path: "../other/note" })).toMatchObject({
+			ok: false,
+			code: "path_escapes_workspace",
+		});
+		expect(trash).not.toHaveBeenCalled();
+		const trashed = await mutate({ op: "trash", path: "dest/note" });
+		expect(trashed).toMatchObject({ ok: true, path: "dest/note" });
+		expect(trashed).not.toHaveProperty("trashPath");
+		expect(trash.mock.calls[0][0].args).toEqual([path.join(own, "dest", "note")]);
 		const media = await invoke(1, "fs:media-stream", [{ path: "clip.wav" }]);
 		expect(media).toMatchObject({ ok: true, mime: "audio/wav", url: expect.stringMatching(/^momo-media:\/\//) });
 		expect(media).not.toHaveProperty("abs");
-		expect(watchMediaOwner).toHaveBeenCalledOnce();
 		await core().call("ipc.call", {
 			caller: { key: "w1", window: 1 },
 			channel: "fs:media-release",
 			dir: "send",
 			args: [media.url],
 		});
+		const stream = await invoke(4, "fs:media-stream", [{ path: path.join(own, "clip.wav") }]);
+		const status = async () =>
+			(await core().call<{ status: number }>("fs.media.open", { url: stream.url })).result.status;
+		expect(await status()).toBe(200);
+		hub().call(id, "windowClosed", { win: 4 });
+		expect(await status()).toBe(404);
+		await expect(invoke(4, "fs:media-stream", [{ path: path.join(own, "clip.wav") }])).rejects.toThrow(
+			"The media window closed",
+		);
 		expect(asks.mock.calls.map(([method]) => method)).toEqual(["facts"]);
 	} finally {
 		hub().close(id);
