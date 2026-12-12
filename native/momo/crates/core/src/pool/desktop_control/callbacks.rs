@@ -257,9 +257,15 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
                 .ok_or_else(gone)?
             } else {
                 let session = &args["session"];
-                json!({"sessionPath":session["path"],"device":session["device"],
-                    "backend":session["nativeHandle"]["backend"],"resumeHandle":session["nativeHandle"],
-                    "onlyIfClosed":args["onlyIfClosed"]})
+                let mut target = json!({"sessionPath":session["path"],"device":session["device"],
+                    "onlyIfClosed":args["onlyIfClosed"]});
+                // A logical catalog ref has no native handle. An explicit null
+                // handle would prevent the current holder from proving ownership.
+                if let Some(handle) = session.get("nativeHandle") {
+                    target["backend"] = handle["backend"].clone();
+                    target["resumeHandle"] = handle.clone();
+                }
+                target
             };
             crate::sessions::ipc::ipc_sessions_delete(stored::profile(ctx)?, vec![target]).await?;
         }

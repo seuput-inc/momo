@@ -693,7 +693,10 @@ impl Ctx {
         // its session has no handle yet to carry them (a name typed before the first message).
         let saved_title = restored.and_then(|r| {
             let source = r.get("titleSource")?.as_str()?;
-            let text = r.get("title")?.as_str().filter(|text| !text.is_empty())?;
+            let text = r
+                .get("title")?
+                .as_str()
+                .filter(|text| crate::agent::journal::usable_session_title(text))?;
             Some((text.to_owned(), source.to_owned()))
         });
         let at = match slot {
@@ -890,7 +893,10 @@ impl Ctx {
             entry.placeholder = args.placeholder;
             entry.unstarted = args.session_path.is_none();
             entry.worktree = args.worktree;
-            entry.title = args.title.filter(|title| !title.is_empty()).map(Some);
+            entry.title = args
+                .title
+                .filter(|title| crate::agent::journal::usable_session_title(title))
+                .map(Some);
             entry.title_source = saved_title.map(|(_, source)| source);
             entry.task = args.task.filter(|task| !task.is_empty());
             // Never cleared by a later acquire: the person shows the tab, which no acquire of a rule undoes.

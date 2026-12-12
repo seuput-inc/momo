@@ -325,12 +325,36 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value) -> Result<(), Faul
         DeleteOwner::verified(path, payload).map(|o| o.backend)
     } else if let Some(target) = target {
         let backend = target.backend;
+        let profile_root = ctx.user_data.clone().ok_or_else(invalid)?;
+        let mut native_id = path.to_owned();
+        let mut target = target;
+        let _promoted_lock;
+        if matches!(backend, BackendId::ProviderCli(_))
+            && crate::agent::journal::is_pending_native_id(path)
+        {
+            let profile = profile_root.clone();
+            let pending = native_id.clone();
+            if let Some(confirmed) =
+                sessions::blocking(move || catalog::promoted_native(&profile, backend, &pending))
+                    .await?
+            {
+                _promoted_lock = Mutation::begin(&confirmed, None)?;
+                // Never take the promoted conversation from a tab that reopened it.
+                let payload = json!({"onlyIfClosed":true,"backend":backend,"resumeHandle":{"backend":backend,"nativeId":confirmed}});
+                target = close(ctx, &confirmed, None, &payload)
+                    .await?
+                    .0
+                    .ok_or_else(invalid)?;
+                native_id = confirmed;
+            }
+        }
         let input = catalog::DeleteNative {
-            native_id: path.into(),
-            profile_root: ctx.user_data.ok_or_else(invalid)?,
+            native_id,
+            profile_root,
             target,
         };
         let result = sessions::blocking(move || catalog::delete_native(input)).await?;
+        result.record(backend, Some(path));
         let mut forget = vec![path.into(), result.journal_ref];
         forget.extend(result.pending_native_id);
         forget.extend(result.pending_journal_ref);
