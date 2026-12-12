@@ -237,12 +237,12 @@ pub fn ipc_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
-/// The model switches have live effects of their own (pool, detector and hosted sessions).
+/// The model switches have live effects of their own (pool and hosted sessions).
 /// Both settings APIs must use the same writer, installed by momo-core's models module.
 type ModelWriter = fn(IpcContext, Vec<Value>) -> Handled;
-static MODEL_WRITERS: OnceLock<[(&str, ModelWriter); 3]> = OnceLock::new();
+static MODEL_WRITERS: OnceLock<[(&str, ModelWriter); 2]> = OnceLock::new();
 
-pub fn install_model_writers(writers: [(&'static str, ModelWriter); 3]) {
+pub fn install_model_writers(writers: [(&'static str, ModelWriter); 2]) {
     let _ = MODEL_WRITERS.set(writers);
 }
 

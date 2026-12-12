@@ -122,7 +122,6 @@ pub(super) fn check(key: &str, value: Option<&Value>) -> Result<(), Fault> {
         }
         "accountRotation" if !matches!(text, Some("quota" | "drain")) => "Invalid account rotation",
         "creditSpend" if !boolean => "Invalid credit use preference",
-        "localEngineDetect" if !boolean => "Invalid local engine detection preference",
         _ => return Ok(()),
     };
     Err(invalid(error))

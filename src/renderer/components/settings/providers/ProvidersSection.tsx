@@ -22,7 +22,7 @@ import {
 	ListRow,
 	Spinner,
 } from "../../common";
-import { SettingsAdvanced, SettingsSection, SettingsSwitchRow } from "../SettingsLayout";
+import { SettingsAdvanced, SettingsSection } from "../SettingsLayout";
 import { RetryNotice, runTabRpc, useBusyAction, useConfirm } from "../shared";
 import { AccountPoolsEditor } from "./AccountPoolsEditor";
 import { useProviderConnection } from "./ClaudeConnection";
@@ -43,7 +43,7 @@ import { ProviderMark } from "./ProviderMark";
 import { ProviderPicker } from "./ProviderPicker";
 import { providerDiscoveryErrors } from "./provider-catalog";
 import { buildProviderGroups, listsAccounts, type ProviderGroup, shortProviderName } from "./provider-groups";
-import { modelCountLabel, refreshCatalogOrWarn, useDeviceSetting } from "./provider-helpers";
+import { modelCountLabel, refreshCatalogOrWarn } from "./provider-helpers";
 import { accountProviderName, accountRouteLabel } from "./provider-marks";
 import { RotationModeControl } from "./RotationModeControl";
 
@@ -52,28 +52,6 @@ function focusTarget(container: HTMLElement | null | undefined, focusButton: boo
 	(focusButton ? (container?.querySelector<HTMLElement>("button") ?? container) : container)?.focus({
 		preventScroll: true,
 	});
-}
-
-function LocalEnginesRow({ device }: { device?: string }) {
-	const t = useT();
-	const { state, unavailable, save } = useDeviceSetting({
-		device,
-		read: dev => window.omp.localEngines.get(dev),
-		write: (next: boolean, dev) => window.omp.localEngines.set(next, dev),
-		saveErrorTitle: t("settings.saveFailed"),
-	});
-	if (unavailable) return null;
-	return (
-		<div data-local-engine-detect>
-			<SettingsSwitchRow
-				checked={state?.enabled ?? true}
-				disabled={state === null}
-				id="setting-models-localEngines"
-				label={t("settings.models.localEngines")}
-				onCheckedChange={save}
-			/>
-		</div>
-	);
 }
 
 function ConnectedProviderRows(p: {
@@ -222,7 +200,6 @@ function CustomEndpoints({
 			title={t("settings.models.custom")}
 		>
 			{catalog.configError && <InlineNotice title={catalog.configError} tone="warning" />}
-			<LocalEnginesRow device={device} />
 			{configs.length > 0 && (
 				<ul>
 					{configs.map(config => {

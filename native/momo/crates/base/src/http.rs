@@ -44,7 +44,7 @@ use url::{Host, Position, Url};
 mod decode;
 mod node_fetch;
 mod public;
-pub use decode::{Undecoded, decode};
+use decode::decode;
 pub use node_fetch::node_get;
 #[cfg(test)]
 pub use public::fixture_request;
@@ -456,22 +456,6 @@ async fn exchange_at(
         .send_request(message)
         .await
         .map_err(|_| Failure::Broken)
-}
-
-/// One GET to these exact sockets, without a DNS lookup or an automatic redirect.
-pub async fn get_at(
-    url: &Url,
-    addresses: &[SocketAddr],
-) -> Result<hyper::Response<Incoming>, Failure> {
-    exchange_at(
-        url,
-        &[("accept-encoding", "gzip, deflate")],
-        None,
-        machine_tls,
-        Some(addresses),
-        None,
-    )
-    .await
 }
 
 /// Where a redirect from `url` to `location` goes: an `http` or `https` URL, and only `https` when `https_only`.

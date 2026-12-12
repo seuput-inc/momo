@@ -1561,10 +1561,6 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				};
 			case IPC_COMMANDS.MODELS_PROVIDER_UPSERT:
 				throw new Error("The layout harness does not store provider credentials");
-			case IPC_COMMANDS.LOCAL_ENGINES_GET:
-				return { enabled: true };
-			case IPC_COMMANDS.LOCAL_ENGINES_SET:
-				return { enabled: args[0] === true };
 			case IPC_COMMANDS.CREDIT_SPEND_GET:
 				return { enabled: creditSpend };
 			case IPC_COMMANDS.CREDIT_SPEND_SET:

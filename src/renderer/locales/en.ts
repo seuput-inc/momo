@@ -8034,7 +8034,6 @@ export const en: Record<string, string> = {
 	"settings.models.compareShow": "Show",
 	"settings.models.compareHide": "Hide",
 	"settings.models.custom": "Custom endpoints",
-	"settings.models.localEngines": "Detect local inference engines",
 	"modelOverrides.title": "Model overrides",
 	"modelOverrides.add": "Override a model",
 	"modelOverrides.empty": "No model overrides.",

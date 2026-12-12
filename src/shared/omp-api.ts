@@ -429,7 +429,6 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 					for (const frame of frames) callback(frame, tabId);
 				}),
 			onTabModelCatalogUpdate: onTab(IPC_EVENTS.MODEL_CATALOG_UPDATE),
-			onModelsConfigChanged: onVoid(IPC_EVENTS.MODELS_CONFIG_CHANGED),
 			onTabCommandsUpdate: onTab(IPC_EVENTS.COMMANDS_UPDATE),
 			onTabConfigUpdate: onTab(IPC_EVENTS.CONFIG_UPDATE),
 			onTabPromptResult: onTab(IPC_EVENTS.PROMPT_RESULT),
@@ -766,10 +765,6 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		accountRotation: {
 			get: call(IPC_COMMANDS.ACCOUNT_ROTATION_GET),
 			set: call(IPC_COMMANDS.ACCOUNT_ROTATION_SET),
-		},
-		localEngines: {
-			get: call(IPC_COMMANDS.LOCAL_ENGINES_GET),
-			set: call(IPC_COMMANDS.LOCAL_ENGINES_SET),
 		},
 		creditSpend: {
 			get: call(IPC_COMMANDS.CREDIT_SPEND_GET),

@@ -95,12 +95,6 @@ pub(crate) fn register() {
             Field("enabled"),
             models::ipc_credit_spend_set,
         ),
-        ("host.localEngines.get", Read, models::ipc_local_engines_get),
-        (
-            "host.localEngines.set",
-            Field("enabled"),
-            models::ipc_local_engines_set,
-        ),
         ("host.models.list", Read, models::ipc_providers_list),
         ("host.models.upsert", Provider, models::ipc_provider_upsert),
         ("host.models.delete", Delete, models::ipc_provider_delete),

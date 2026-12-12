@@ -2,8 +2,8 @@
 //! event branches and `#readSummaries` in `src/main/remote/devices.ts`, with `ModelWaitCountsSchema`,
 //! `VersionedSummariesSchema`, `SummaryDeltaSchema`, `AutopilotNoticeEvent`, `SharedBotsDeltaSchema`,
 //! `ItemsV2Changed`, `PreviewRelayEvent` and `PortTunnelEvent`): the sessions waiting on each of its providers
-//! (`host.modelWait.changed`), a change of its sessions' links (`host.sessionLinks.changed`) and of its models.yml
-//! (`host.models.changed`), its sidebar projects (`host.projects.changed`), the sessions it deleted
+//! (`host.modelWait.changed`), a change of its sessions' links (`host.sessionLinks.changed`),
+//! its sidebar projects (`host.projects.changed`), the sessions it deleted
 //! (`host.sessionsDeleted`), an Autopilot run's notice (`host.autopilotNotice`), a change of its bots on the version a
 //! legacy reader holds (`host.bots.changed`) and of its item feed (`host.bots.itemsV2Changed`), a managed item's check
 //! (`host.item.check`, was `ItemChallenge`), its bot's post in this computer's group (`host.bots.roomPost`, was
@@ -25,8 +25,6 @@ use serde_json::{Map, Value, json};
 pub const MODEL_WAIT_EVENT: &str = "host.modelWait.changed";
 /// A session's links on the host changed (`SESSION_LINKS_EVENT`; no data).
 pub const SESSION_LINKS_EVENT: &str = "host.sessionLinks.changed";
-/// The host changed its own models.yml (`MODELS_CHANGED_EVENT`; no data).
-pub const MODELS_CHANGED_EVENT: &str = "host.models.changed";
 /// The host's session summaries changed (`SUMMARIES_EVENT`: a `SummaryDelta`); `sessions.summaries {}` answers the
 /// whole set (`VersionedSummaries`).
 pub const SUMMARIES_EVENT: &str = "host.summaries";
@@ -64,10 +62,9 @@ pub const SESSIONS_DELETED_METHOD: &str = "sessions.deleted";
 pub const SESSIONS_DELETED_MAX_PATHS: usize = 2000;
 
 /// The host's plain notices, which the client takes off the link whether or not they read well.
-pub const NOTICES: [&str; 14] = [
+pub const NOTICES: [&str; 13] = [
     MODEL_WAIT_EVENT,
     SESSION_LINKS_EVENT,
-    MODELS_CHANGED_EVENT,
     PROJECTS_EVENT,
     SESSIONS_DELETED_EVENT,
     AUTOPILOT_NOTICE_EVENT,
@@ -92,7 +89,6 @@ pub fn notice(event: &str, data: &Value) -> Option<(&'static str, Value)> {
     match event {
         MODEL_WAIT_EVENT => model_wait(data).map(|counts| ("modelWait", json!({"counts": counts}))),
         SESSION_LINKS_EVENT => Some(("sessionLinks", Value::Null)),
-        MODELS_CHANGED_EVENT => Some(("models", Value::Null)),
         PROJECTS_EVENT => data.is_object().then(|| ("projects", data.clone())),
         SESSIONS_DELETED_EVENT => sessions_deleted(data).map(|data| ("sessionsDeleted", data)),
         AUTOPILOT_NOTICE_EVENT => autopilot(data).map(|data| ("autopilot", data)),
@@ -617,10 +613,6 @@ mod tests {
         assert_eq!(
             notice(SESSION_LINKS_EVENT, &json!({})),
             Some(("sessionLinks", Value::Null))
-        );
-        assert_eq!(
-            notice(MODELS_CHANGED_EVENT, &Value::Null),
-            Some(("models", Value::Null))
         );
         assert!(!NOTICES.contains(&"host.unknown.event"));
     }

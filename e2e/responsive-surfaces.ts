@@ -937,7 +937,7 @@ async function openSettingsAccounts(page: Page, look: Look): Promise<void> {
 
 async function openSettingsModels(page: Page, look: Look): Promise<void> {
 	await openSettingsAccounts(page, look);
-	const row = page.locator("[data-settings-page] [data-local-engine-detect]");
+	const row = page.locator("[data-settings-page] [data-custom-add]");
 	await row.waitFor({ state: "visible", timeout: 30_000 });
 	await row.scrollIntoViewIfNeeded();
 }
@@ -2485,9 +2485,9 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "settings-models",
 		area: "B",
-		title: "Settings › Models & accounts, scrolled to the local engine switch under Custom endpoints",
+		title: "Settings › Models & accounts, scrolled to Custom endpoints",
 		open: openSettingsModels,
-		ready: "[data-settings-page] [data-local-engine-detect]",
+		ready: "[data-settings-page] [data-custom-add]",
 		settle: 900,
 		parity: { session: "work" },
 	},

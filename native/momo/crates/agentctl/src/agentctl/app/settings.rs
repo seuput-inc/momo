@@ -210,7 +210,6 @@ pub static SETTINGS: LazyLock<Vec<Setting>> = LazyLock::new(|| {
         pref("appAutoUpdate", "appAutoUpdate", "updates", "Update Momo automatically", "Momo 자동 업데이트", boolean()).sensitive(Manage::Lifts("only the person's own update schedule; installing one now (updates.apply) still asks")),
         pref("toolsAutoUpdate", "toolsAutoUpdate", "updates", "Keep tools up to date (omp, tool CLIs, extensions)", "도구 최신으로 유지 (omp, 도구 CLI, 확장)", boolean()).sensitive(Manage::Lifts("updates omp, tools and extensions the person already has; running turns keep the code they loaded and installing something new still asks")),
         pref("rotation", "accountRotation", "models", "Account rotation", "계정 순환", options(&["quota", "even"])).sensitive(Manage::Lifts("picks which signed-in account a session uses next; no credential is read or changed")),
-        pref("localEngines", "localEngineDetect", "models", "Detect local inference engines", "로컬 추론 엔진 자동 탐지", boolean()),
         stock("steeringMode", "agent", "Steering mode", "스티어링 방식", options(&["all", "one-at-a-time"])),
         stock("followUpMode", "agent", "Follow-up mode", "후속 메시지 방식", options(&["all", "one-at-a-time"])),
         stock("interruptMode", "agent", "Interrupt mode", "중단 방식", options(&["immediate", "wait"])),
@@ -241,10 +240,7 @@ pub fn setting_action_id(id: &str) -> String {
     format!("settings.{id}")
 }
 
-/// Rows whose Settings control acts on the paired host the focused tab runs on, not on this computer: Models &
-/// accounts and Tools & extensions are `host` sections, and these three read and write the host's own machine
-/// services through a channel that takes the device. For a caller tab on a host the row goes the same way, keyed by
-/// its preference key; every other pref row is this device's own value in the Settings UI too.
+/// The account rotation setting follows the focused tab's host. Other preference rows stay on this device.
 pub struct HostPref {
     /// Channel `(device)` answering the host's state.
     pub get: &'static str,
@@ -255,28 +251,11 @@ pub struct HostPref {
 }
 
 pub fn host_pref(key: &str) -> Option<&'static HostPref> {
-    static HOST_PREFS: [(&str, HostPref); 2] = [
-        (
-            "accountRotation",
-            HostPref {
-                get: "account-rotation:get",
-                set: "account-rotation:set",
-                field: "mode",
-            },
-        ),
-        (
-            "localEngineDetect",
-            HostPref {
-                get: "local-engines:get",
-                set: "local-engines:set",
-                field: "enabled",
-            },
-        ),
-    ];
-    HOST_PREFS
-        .iter()
-        .find(|(name, _)| *name == key)
-        .map(|(_, host)| host)
+    (key == "accountRotation").then_some(&HostPref {
+        get: "account-rotation:get",
+        set: "account-rotation:set",
+        field: "mode",
+    })
 }
 
 /// Rows another action covers (`Covered`) or an agent never writes (`Never`), each with the reason.

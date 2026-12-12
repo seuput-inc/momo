@@ -202,9 +202,6 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // `chromePlatform` keeping a mark the page set): measured 2,155,355. The same day: the cue clock holding the loops
 // under software compositing, a failed history page's pill and its retry on `ready`, its runtime-log line: 2,155,734.
 // A tail read's runtime-log line with its response code (session-hydration.ts `transcript-tail`): 2,155,854.
-// Local inference engine detection (4 Nov 2026): the `models-config:changed` event and its focused-tab catalog re-read
-// (use-rpc-events.ts), the `localEngines` get/set of the API (a paired host has its own switch) and the Custom
-// endpoints switch's two strings in the English catalog: measured 2,156,302, 448 bytes over the budget above.
 // A reply's paragraph of pictures as one captioned figure row (5 Nov 2026, markdown.tsx `FigureRow`, `useImageReads`;
 // replies are the first screen): measured 2,157,926, 1,624 bytes over the budget above.
 // A paragraph holding a player or a document card renders as a block of its own (`rendersAsBlock`): 2,158,239.

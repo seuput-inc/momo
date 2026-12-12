@@ -1,5 +1,5 @@
-//! Direct core IPC handlers for models, provider config, account rotation, local engines, and credit spend
-//! (11 channels, H(c), routed `tauri-shell -> momo-core`).
+//! Direct core IPC handlers for models, provider config, account rotation, and credit spend
+//! (9 channels, H(c), routed `tauri-shell -> momo-core`).
 
 use super::{file, file::keys};
 use crate::accounts::RotationStrategy;
@@ -15,7 +15,6 @@ pub(crate) fn register() {
     prefs::ipc::install_model_writers([
         ("accountRotation", ipc_account_rotation_set),
         ("creditSpend", ipc_credit_spend_set),
-        (super::detect::DETECT_PREF, ipc_local_engines_set),
     ]);
 }
 
@@ -256,64 +255,21 @@ pub(crate) fn ipc_account_rotation_set(ctx: IpcContext, args: Vec<Value>) -> Han
     })
 }
 
-fn switch_get(
-    ctx: IpcContext,
-    args: Vec<Value>,
-    key: &'static str,
-    default: bool,
-    remote: &'static str,
-) -> Handled {
+pub(crate) fn ipc_credit_spend_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         if let Some(host) = machine::device(args.first()) {
-            return machine::request(host, remote, json!({})).await.map(Some);
+            return machine::request(host, "host.creditSpend.get", json!({}))
+                .await
+                .map(Some);
         }
         prefs::ipc::with_file(ctx, move |file| {
-            let enabled = prefs::get(file, key)?
+            let enabled = prefs::get(file, "creditSpend")?
                 .and_then(|v| v.as_bool())
-                .unwrap_or(default);
+                .unwrap_or(false);
             Ok(Some(json!({"enabled":enabled})))
         })
         .await
     })
-}
-
-pub(crate) fn ipc_local_engines_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    switch_get(
-        ctx,
-        args,
-        super::detect::DETECT_PREF,
-        true,
-        "host.localEngines.get",
-    )
-}
-
-pub(crate) fn ipc_local_engines_set(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    Box::pin(async move {
-        let enabled = args.first().and_then(Value::as_bool).ok_or_else(|| {
-            Fault::new(
-                "invalid_preference_key",
-                "Invalid local engine detection preference",
-            )
-            .marked()
-        })?;
-        if let Some(host) = machine::device(args.get(1)) {
-            return machine::request(host, "host.localEngines.set", json!({"enabled":enabled}))
-                .await
-                .map(Some);
-        }
-        let queued = prefs::ipc::with_file(ctx.clone(), move |file| {
-            super::detect::store_switch(file, enabled)
-        })
-        .await?;
-        if let Some(done) = queued {
-            let _ = done.await;
-        }
-        ipc_local_engines_get(ctx, vec![]).await
-    })
-}
-
-pub(crate) fn ipc_credit_spend_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    switch_get(ctx, args, "creditSpend", false, "host.creditSpend.get")
 }
 
 pub(crate) fn ipc_credit_spend_set(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -424,10 +380,6 @@ mod tests {
         assert_eq!(
             prefs::get(file, "accountRotation").unwrap(),
             Some(json!("drain"))
-        );
-        assert_eq!(
-            ipc_local_engines_get(local.clone(), vec![]).await.unwrap(),
-            Some(json!({"enabled":true}))
         );
         assert_eq!(
             ipc_credit_spend_get(local.clone(), vec![]).await.unwrap(),
