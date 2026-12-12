@@ -1,11 +1,15 @@
 //! `momo_session_stop`: `#stop`, `#stopStored`, `#personTurn`, `#abort`, `#within`, `#deleteWhenIdle`,
 //! `#journalClose`, `#dropWorktree`, `#whenGone`, `#closeTab`, `#fated`, `#rememberClosed`.
 
-use std::sync::LazyLock;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use serde_json::json;
+use tokio::sync::oneshot;
+
+use crate::relock::Relock;
 
 use crate::agentctl::journal::send_outbox::receiver_key;
 use crate::agentctl::journal::session_fates::FatedSession;
@@ -21,7 +25,8 @@ use crate::agentctl::service::text::{
     StopFlags, by_caller, cleanup_of, ids_of, label, stored_title, waits,
 };
 use crate::agentctl::service::types::{
-    CloseOutcome, ControlTab, SafeRemoval, StopArgs, StoredSession, WorktreeRef, WorktreeRemoval,
+    CloseAnswer, CloseOutcome, ControlTab, SafeRemoval, StopArgs, StoredSession, WorktreeRef,
+    WorktreeRemoval,
 };
 use crate::agentctl::service::util::join;
 
@@ -38,12 +43,54 @@ pub enum TabClose {
     Unanswered,
 }
 
-/// The id of the next close a window is asked to make: unique across a core's restarts too, because main keeps a
-/// window's last answer while a new core starts counting (ids start from the clock).
+/// A window can still be answering the previous core when this one starts.
 fn next_close_id() -> u64 {
     static NEXT: LazyLock<AtomicU64> =
         LazyLock::new(|| AtomicU64::new(crate::clock::wall_ms() * 1000));
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A renderer answers one request. A cancelled wait or a timeout must never leave an
+/// answer that could be consumed by a later close of the same tab.
+struct PendingClose(u64);
+
+struct Recipient {
+    tab: String,
+    send: oneshot::Sender<CloseOutcome>,
+}
+
+static PENDING: LazyLock<Mutex<HashMap<u64, Recipient>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+impl PendingClose {
+    fn start(tab: &str) -> (Self, oneshot::Receiver<CloseOutcome>) {
+        let id = next_close_id();
+        let (send, receive) = oneshot::channel();
+        PENDING.relock().insert(
+            id,
+            Recipient {
+                tab: tab.to_owned(),
+                send,
+            },
+        );
+        (Self(id), receive)
+    }
+}
+
+impl Drop for PendingClose {
+    fn drop(&mut self) {
+        PENDING.relock().remove(&self.0);
+    }
+}
+
+/// The pool checks the window's ownership before delivering the answer here.
+pub fn answer_close(tab: &str, answer: CloseAnswer) {
+    let mut pending = PENDING.relock();
+    if let std::collections::hash_map::Entry::Occupied(entry) = pending.entry(answer.close_id)
+        && entry.get().tab == tab
+    {
+        let _ = entry.remove().send.send(answer.outcome);
+    }
 }
 
 /// What a close of one tab is told (`closeTab`'s `how`): `auto` marks the window's close as the app's own; `cleared`:
@@ -289,7 +336,8 @@ impl AgentControl {
         tab_id: &str,
         how: CloseHow<'_>,
     ) -> TabClose {
-        let close_id = next_close_id();
+        let (pending, answer) = PendingClose::start(tab_id);
+        let close_id = pending.0;
         self.host
             .close_view(caller_tab_id, tab_id, how.auto, close_id, how.expected_turn);
         let answer_of =
@@ -302,13 +350,28 @@ impl AgentControl {
                     .map(|answer| Some(answer.outcome))
             };
         // Every snapshot main pushes is looked at, so a tab that was gone only between two pushes counts.
-        let seen = self
+        let wait = self
             .host
             .wait_for(Some(how.wait_ms), |state| match answer_of(state) {
                 Some(Some(CloseOutcome::Closing)) => None,
                 other => other,
-            })
-            .await;
+            });
+        tokio::pin!(wait);
+        // A "closing" acknowledgement still owes us the release, on the original deadline.
+        let mut closing = false;
+        let seen = tokio::select! {
+            biased;
+            seen = &mut wait => seen,
+            reply = answer => {
+                if let Ok(outcome) = reply {
+                    if outcome != CloseOutcome::Closing {
+                        return TabClose::Refused(outcome);
+                    }
+                    closing = true;
+                }
+                wait.await
+            }
+        };
         match seen {
             Some(None) => {
                 let _ = self
@@ -320,6 +383,7 @@ impl AgentControl {
             None => match answer_of(&self.host.state()) {
                 Some(None) => TabClose::Closed,
                 Some(Some(_)) => TabClose::Kept,
+                None if closing => TabClose::Kept,
                 None => TabClose::Unanswered,
             },
         }
@@ -846,5 +910,33 @@ impl AgentControl {
             None,
         );
         Ok(format!("Deleted {name}."))
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_pending_tab_can_answer_and_only_once() {
+        let (pending, mut answer) = PendingClose::start("target");
+        let reply = CloseAnswer {
+            close_id: pending.0,
+            outcome: CloseOutcome::InUse,
+        };
+        answer_close("other", reply);
+        assert_eq!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        answer_close("target", reply);
+        answer_close(
+            "target",
+            CloseAnswer {
+                outcome: CloseOutcome::Closing,
+                ..reply
+            },
+        );
+        assert_eq!(answer.try_recv(), Ok(CloseOutcome::InUse));
+        let (cancelled, mut rx) = PendingClose::start("target");
+        drop(cancelled);
+        assert_eq!(rx.try_recv(), Err(oneshot::error::TryRecvError::Closed));
     }
 }

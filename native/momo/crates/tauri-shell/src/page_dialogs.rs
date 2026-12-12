@@ -127,6 +127,30 @@ pub(crate) fn extension_folder(params: &Value) -> Result<Option<String>, crate::
     )
 }
 
+fn project_options(lang: crate::labels::Lang, cwd: &str) -> Value {
+    json!({
+        "title": crate::labels::text(lang, "dialog.openProject"),
+        "defaultPath": cwd,
+        "properties": ["openDirectory", "createDirectory"],
+    })
+}
+
+/// The core pins the selected tab while its window shows this sheet. If the page
+/// closed before the ask arrived, treat it like a cancelled picker.
+pub(crate) fn project_folder(params: &Value) -> Result<Option<String>, crate::wire::WireError> {
+    let cwd = params["cwd"]
+        .as_str()
+        .ok_or_else(|| crate::wire::WireError::invalid("Missing project folder"))?;
+    match pick_one(
+        params,
+        "No project window",
+        project_options(crate::tray::language(), cwd),
+    ) {
+        Err(error) if error.code == "no_window" => Ok(None),
+        result => result,
+    }
+}
+
 pub(crate) fn connector_file(params: &Value) -> Result<Option<String>, crate::wire::WireError> {
     let mut options = json!({"properties":["openFile"]});
     if params["json"] == true {
@@ -344,6 +368,21 @@ mod tests {
         assert_eq!(lenient_base64("-_-_"), [0xfb, 0xff, 0xbf]);
         assert_eq!(lenient_base64("aGVsbG8hA"), b"hello!");
         assert_eq!(lenient_base64(""), b"");
+    }
+
+    #[test]
+    fn project_sheet_uses_the_current_folder_and_ui_language_and_needs_a_page() {
+        use crate::labels::Lang;
+        for (lang, title) in [(Lang::En, "Open project"), (Lang::Ko, "프로젝트 열기")] {
+            let options = project_options(lang, "/project");
+            assert_eq!(options["title"], title);
+            assert_eq!(options["defaultPath"], "/project");
+            assert_eq!(
+                options["properties"],
+                json!(["openDirectory", "createDirectory"])
+            );
+        }
+        assert_eq!(project_folder(&json!({"wc":-1,"cwd":"/project"})), Ok(None));
     }
 
     #[test]

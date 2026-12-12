@@ -33,7 +33,6 @@ import {
 	agentControlEnabled,
 	agentHiddenPaths,
 	isAgentControlTool,
-	parseAgentCloseAnswer,
 	privacyPaneUrl,
 	reviewFromDevice,
 } from "../shared/agent-control";
@@ -55,18 +54,15 @@ import type {
 	IpcRpcCommandForTabPayload,
 	IpcRpcCommandPayload,
 	IpcSessionHandOffResult,
-	IpcSessionLinksPayload,
 	IpcSessionOpenNewWindowPayload,
 	IpcSessionsDeletePayload,
 	IpcSessionsHandOffPayload,
 	IpcSessionsListPayload,
 	IpcSessionsMessagesPayload,
 	IpcSessionsMovePayload,
-	IpcSessionsPullRequestPayload,
 	IpcSessionsRenamePayload,
 	IpcSessionsSearchPayload,
 	IpcSetTabBackendPayload,
-	IpcSidecarRestartPayload,
 	IpcSpawnTabPayload,
 	NotificationClickPayload,
 	ResourcesActionResult,
@@ -2543,54 +2539,39 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		void autopilot.aborted(tab);
 	};
 	bindCorePort("rpc.ipcPort", {
-		prepareTurn: async (call: CoreIpcPortCall) => {
-			const [payload, ticket, forTab, timeout] = call.args as [
-				IpcRpcCommandPayload,
-				PoolTurnTicket,
+		// Only the core can supply a turn ticket. The channel, not a payload field,
+		// determines whether an ordinary command can address an explicit tab.
+		command: async (call: CoreIpcPortCall) => {
+			const [payload, forTab, ticket, timeout] = call.args as [
+				IpcRpcCommandForTabPayload,
 				boolean,
-				number,
+				PoolTurnTicket?,
+				number?,
 			];
-			const win = callerFromPort(call).win;
-			const prepared = { ticket, timeout, generation: core().generation, keepPending: false };
+			const caller = callerFromPort(call);
+			const win = caller.win;
+			const prepared =
+				ticket && timeout !== undefined
+					? { ticket, timeout, generation: core().generation, keepPending: false }
+					: undefined;
+			const tab = ticket?.tab ?? (forTab ? payload?.tabId : win && sidecarPool.activeTabForWindow(win));
 			const response = win
 				? await dispatchRpcCommand(
 						win,
-						sidecarPool.sidecarForTab(win, ticket.tab),
-						ticket.tab,
+						ticket || forTab ? sidecarPool.sidecarForTab(win, tab!) : sidecarFor(deps, caller),
+						tab,
 						payload,
 						forTab ? IPC_COMMANDS.RPC_COMMAND_FOR_TAB : IPC_COMMANDS.RPC_COMMAND,
 						prepared,
 					)
 				: modelNotStarted({
-						id: payload.command.id,
+						id: payload?.command?.id,
 						type: "response",
 						success: false,
-						code: "no_window",
 						error: "No window",
+						code: "no_window",
 					});
-			return { response, keepPending: prepared.keepPending };
-		},
-		command: (call: CoreIpcPortCall) => {
-			const win = callerFromPort(call).win;
-			const payload = call.args?.[0] as IpcRpcCommandForTabPayload;
-			if (!win)
-				return modelNotStarted({
-					id: payload?.command?.id,
-					type: "response",
-					success: false,
-					error: "No window",
-					code: "no_window",
-				});
-			if (call.args?.[1] === true)
-				return dispatchRpcCommand(
-					win,
-					sidecarPool.sidecarForTab(win, payload.tabId),
-					payload.tabId,
-					payload,
-					IPC_COMMANDS.RPC_COMMAND_FOR_TAB,
-				);
-			const active = sidecarPool.activeTabForWindow(win);
-			return dispatchRpcCommand(win, sidecarPool.sidecarForWindow(win), active, payload, IPC_COMMANDS.RPC_COMMAND);
+			return prepared ? { response, keepPending: prepared.keepPending } : response;
 		},
 	});
 
@@ -2612,8 +2593,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				cwdFor(deps, caller) ?? undefined,
 			);
 		},
-		// Only an opening peer tab or a caller without a registered pool window needs its mirror.
-		peerCwd: (call: CoreIpcPortCall) => cwdOnDevice(deps, callerFromPort(call), deviceOf(call.args?.[0])),
 		// "Stop and delete" (a delete refused while a turn runs on the session): stop every turn on the file, in any window
 		// or tab this computer runs for a paired device (or, with `device`, on that host), and answer once they ended.
 		stop: async (call: CoreIpcPortCall) => {
@@ -2684,20 +2663,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			);
 			return { device: host, ...moved, tabId: opened?.tabId ?? opened?.ownerTabId ?? null };
 		},
-		pullRequest: async (call: CoreIpcPortCall) => {
-			const payload = call.args?.[0] as IpcSessionsPullRequestPayload | undefined;
-			const params = SessionPullRequestParams.parse({ root: payload?.root, branch: payload?.branch });
-			const device = deviceOf(payload?.device);
-			return device ? remoteDevices.request(device, "sessions.pullRequest", params) : sessionPullRequest(params);
-		},
-		links: async (call: CoreIpcPortCall) => {
-			const payload = call.args?.[0] as IpcSessionLinksPayload | undefined;
-			const params = SessionLinksParams.parse({ command: payload?.command });
-			const device = deviceOf(payload?.device);
-			return device
-				? remoteDevices.request(device, "sessions.links", params)
-				: answerSessionLinks(params.command, undefined);
-		},
+		pullRequest: (call: CoreIpcPortCall) => sessionPullRequest(SessionPullRequestParams.parse(call.args?.[0])),
+		links: (call: CoreIpcPortCall) =>
+			answerSessionLinks(SessionLinksParams.parse({ command: call.args?.[0] }).command, undefined),
 		// Open a session (or a fresh project window) in a NEW parallel window with its own sidecar.
 		openNewWindow: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
@@ -2754,7 +2722,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			);
 		},
 	};
-	bindCorePort("sessions.ipcPort", sessionHandlers, { sessionsRoot: sessionIndex.sessionsDir });
+	bindCorePort("sessions.ipcPort", sessionHandlers, {
+		sessionsRoot: sessionIndex.sessionsDir,
+		bots: botStorage(app.getPath("userData")),
+		controlPort: agentControl.control.controlPort,
+	});
 
 	// The core joins readings to its local tabs and handles Give back. Project discovery, hosted tabs,
 	// disk care and the live tag ledger used by End process still have owners in main.
@@ -2861,6 +2833,16 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	}
 
 	bindCorePort("tabs.ipcPort", {
+		// Only inspector tests can intercept a tab restart. Production restarts stay in the pool.
+		...(process.env.MOMO_TEST_NODE_INSPECT === "1" && {
+			restartOverride: async (call: CoreIpcPortCall) => {
+				let handled = true;
+				await ipc.runOrOverride(IPC_COMMANDS.SIDECAR_RESTART, callerFromPort(call), call.args ?? [], () => {
+					handled = false;
+				});
+				return handled;
+			},
+		}),
 		recoverPool: () => {
 			// A synchronous hub read detects a stale generation and retries after reseeding.
 			void sidecarPool.size;
@@ -2890,13 +2872,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				payload,
 			);
 		},
-		// A window's answer to an agent's close it was asked to make (`AgentControlViewEvent.closeId`).
-		agentCloseAnswer: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const answer = parseAgentCloseAnswer(call.args?.[0]);
-			if (!caller.win || !answer) return;
-			agentControl.answerClose(caller.win, answer);
-		},
 		// `tab:set-active` and `tab:set-view` are the core pool's (`crates/core/src/ipc/tabs.rs`); once it shows the tabs,
 		// it asks here whether the person looks at that window (focus, page visibility): then they have seen them.
 		lookedAt: (call: CoreIpcPortCall) => {
@@ -2921,14 +2896,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				sidecarPool: deps.sidecarPool,
 				resolveAccountSelection: ref => deps.accountsBridge.resolveAccountSelection(ref),
 			});
-		},
-		// `tab:seen-since-run`, `tab:reorder`, `tab:get-all` and `tab:get-session-owner` are answered by the core's pool
-		// itself (`crates/core/src/ipc/tabs.rs`). F-OWN's hosted half stays here: whether a paired device's tab on this
-		// computer runs a file no tab of the pool owns (the core asks only for this computer's own files).
-		hostedHolds: (call: CoreIpcPortCall) => {
-			const payload = call.args?.[0] as { sessionPath?: unknown } | undefined;
-			const path = payload?.sessionPath;
-			return typeof path === "string" && hostedSessions().some(session => session.sessionPath === path);
 		},
 		openBotChat: (call: CoreIpcPortCall) => {
 			const chat = call.args![0] as
@@ -3114,63 +3081,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 		{ prefsFile: prefsStore.path, locale: app.getLocale(), browserProbe: browserProbe(true) },
 	);
-
-	// All `sidecar:*` channels route directly from tauri-shell to momo-core (`crates/core/src/ipc/sidecar.rs`).
-	bindCorePort("sidecar.ipcPort", {
-		restart: async (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const args = call.args ?? [];
-			await ipc.runOrOverride(IPC_COMMANDS.SIDECAR_RESTART, caller, args, () => {
-				const payload = args[0] as IpcSidecarRestartPayload | undefined;
-				const win = caller.win;
-				if (!win) throw codedError("no_window", "No window");
-				const target = sidecarPool.tabTarget(win, typeof payload?.tabId === "string" ? payload.tabId : undefined);
-				if (!target) throw codedError("unknown_tab", "Unknown tab");
-				// A restart continues the tab's own session (the banner's Restart names none): without it a tab whose omp
-				// never reported its session (a host that never started it) came back as a new, empty session.
-				const sessionPath =
-					typeof payload?.sessionPath === "string" && payload.sessionPath
-						? payload.sessionPath
-						: (target.sessionFile ?? undefined);
-				target.sidecar.restart(undefined, sessionPath);
-			});
-		},
-		statusGet: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const sidecar = sidecarFor(deps, caller);
-			return sidecar
-				? { ...sidecar.statusPayload, cwd: sidecar.cwd }
-				: { status: "starting", cwd: cwdFor(deps, caller) ?? "" };
-		},
-		projectTarget: (call: CoreIpcPortCall) => {
-			const target = targetFor(deps, callerFromPort(call));
-			return target ? { tab: target.tabId, device: target.device, cwd: target.sidecar.cwd } : null;
-		},
-		pickFolder: async (call: CoreIpcPortCall) => {
-			const win = callerFromPort(call).browserWindow;
-			if (!win) return null;
-			const result = await dialog.showOpenDialog(win, {
-				title: mainT("dialog.openProject"),
-				defaultPath: call.args?.[0] as string,
-				properties: ["openDirectory", "createDirectory"],
-			});
-			return result.canceled ? null : (result.filePaths[0] ?? null);
-		},
-		applyProject: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
-			const { tab, cwd, device } = call.args![0] as { tab: string; cwd: string; device: string | null };
-			const target = targetFor(deps, caller, tab);
-			if (!caller.win || !target || target.device !== (device ?? undefined)) return false;
-			if (!device) {
-				prefsStore.set("lastProject", cwd);
-				sidecarPool.setWindowCwd(caller.win, cwd);
-			}
-			target.sidecar.restart(cwd);
-			const machine = device ? machineFor(caller, device) : deps.machine;
-			void machine.sidebarProjects({ action: "add", path: cwd }).catch(() => undefined);
-			return true;
-		},
-	});
 
 	// models.yml custom providers, account rotation, local engines, and credit spend route directly from
 	// tauri-shell to momo-core (`crates/core/src/models/ipc.rs`).

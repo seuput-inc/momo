@@ -1177,15 +1177,16 @@ async fn local_lane_follows_open_replacement_and_exit_and_only_its_viewers_can_r
         {"tab":"remote","win":2,"device":"host","kind":"agent","status":"ready","cwd":"/peer","statusPayload":ready}
     ]})).await;
     main.call("attachViewer", json!({"win":-4,"tab":"a"})).await;
-    let lane_for = |win, tab: Option<&str>| super::ipc_local_lane(id, win, tab.map(str::to_owned));
+    let lane_for =
+        |win, tab: Option<&str>| super::ipc_command_target(id, win, tab.map(str::to_owned));
 
     // The tab has a directory and a complete status even before its deferred lane opens.
+    assert_eq!(super::ipc_status(id, 1).await.unwrap(), ready.clone());
+    assert_eq!(super::ipc_status(id, -4).await.unwrap(), ready);
     assert_eq!(
-        super::ipc_local_status(id, 1).await.unwrap(),
-        Some(ready.clone())
+        main.serve(super::ipc_status(id, 2)).await,
+        json!({"status":"ready","cwd":"/work"})
     );
-    assert_eq!(super::ipc_local_status(id, -4).await.unwrap(), Some(ready));
-    assert_eq!(super::ipc_local_status(id, 2).await.unwrap(), None);
     assert!(lane_for(1, None).await.unwrap().is_none());
     let first_task = crate::sidecar::register_test_live_lane(&first, Default::default());
     super::route(&first);
@@ -1902,6 +1903,81 @@ async fn tab_reorder_from_a_window_reorders_its_tabs_in_the_core_and_main_saves_
 }
 
 #[tokio::test]
+async fn a_project_picker_holds_one_entry_and_only_local_changes_write_desktop_defaults() {
+    let mut main = Main::start(opts()).await;
+    let id = Some(main.instance);
+    main.call(
+        "setWindowCwd",
+        json!({"win":9,"cwd":"/work","register":true}),
+    )
+    .await;
+    main.acquire("tab", 9, None, true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let profile = Some(dir.path().to_owned());
+    let prefs = dir.path().join("prefs.json");
+    let old = main.serve(super::ipc_project_target(id, 9)).await.unwrap();
+    assert_eq!(old.cwd, "/work");
+    main.call("releaseTab", json!({"tab":"tab"})).await;
+    main.acquire("tab", 9, None, true).await;
+    assert!(
+        !main
+            .serve(old.apply(profile.clone(), "/stale".into()))
+            .await
+    );
+    assert!(!prefs.exists());
+    assert_eq!(main.asks("restart"), 0);
+    let current = main.serve(super::ipc_project_target(id, 9)).await.unwrap();
+    assert!(
+        main.serve(current.apply(profile.clone(), "/next".into()))
+            .await
+    );
+    assert_eq!(main.call("windowCwd", json!({"win":9})).await, "/next");
+    let (_, restart) = main.asked.iter().find(|(q, _)| q == "restart").unwrap();
+    assert_eq!(restart["tab"], "tab");
+    assert_eq!(restart["cwd"], "/next");
+    assert!(restart.get("sessionFile").is_none());
+    main.call(
+        "seed",
+        json!({"tabs":[{"tab":"remote","win":10,"device":"peer","status":"ready"}]}),
+    )
+    .await;
+    let peer = main.serve(super::ipc_project_target(id, 10)).await.unwrap();
+    assert_eq!(peer.device.as_deref(), Some("peer"));
+    assert!(main.serve(peer.apply(profile, "/other".into())).await);
+    assert_eq!(
+        crate::prefs::get(&prefs.to_string_lossy(), "lastProject").unwrap(),
+        Some(json!("/next"))
+    );
+}
+
+#[tokio::test]
+async fn a_paired_window_can_spawn_in_an_explicit_host_worktree_without_a_desktop_cwd() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("previous", -7, None, true).await;
+    let worktree = json!({"path":"/host/feature","branch":"feature"});
+    let request = super::FreshTab {
+        device: Some("peer".into()),
+        cwd: Some("/host/feature".into()),
+        worktree: Some(worktree.clone()),
+        task: Some("review".into()),
+        ..Default::default()
+    };
+    let opened = main
+        .serve(super::spawn_fresh_tab(Some(main.instance), -7, request))
+        .await
+        .unwrap();
+    let (_, spawn) = main
+        .asked
+        .iter()
+        .find(|(q, args)| q == "spawn" && args["tab"] == opened["tabId"])
+        .unwrap();
+    assert_eq!(spawn["device"], "peer");
+    assert_eq!(spawn["worktree"], worktree);
+    assert_eq!(spawn["cwd"], "/host/feature");
+    assert_eq!(spawn["fresh"], true);
+}
+
+#[tokio::test]
 async fn fresh_tabs_pass_each_requested_backend_to_the_reserved_entry_and_reopens_find_its_owner() {
     let mut main = Main::start(opts()).await;
     let id = Some(main.instance);
@@ -1922,10 +1998,8 @@ async fn fresh_tabs_pass_each_requested_backend_to_the_reserved_entry_and_reopen
                 9,
                 super::FreshTab {
                     cwd: Some("/work".into()),
-                    chat: false,
-                    default_workspace: false,
-                    placeholder: false,
                     backend: Some(serde_json::from_value(backend.clone()).unwrap()),
+                    ..Default::default()
                 },
             ))
             .await
