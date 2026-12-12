@@ -1,30 +1,18 @@
 /**
- * The dev harness's session summaries (`shared/session-summary.ts`): main's own `SessionSummaries` builder over fixture
- * tabs, so the sidebar's rows, chips and working cues render what the app builds, not a copy of its rules. Each tab is
- * a source the way the pool's tabs are: its facts (status, ask, settling, ...) and a small fake omp whose events the
- * builder follows (`subagentFrame`, `status`) and whose registry it reads once per start (`get_subagents`).
- *
- * `window.__harness.summaries` is how a spec or a page plays what the pool and stock do: set a tab's facts, write a
- * stock `subagent_*` frame to a tab's omp, restart its omp over a registry.
+ * Browser fixture for the session_summaries.rs hub. The harness has no core process, so it projects only
+ * the inputs exposed by window.__harness.summaries and publishes the same versioned rows as the host.
  */
-
 import {
-	SessionSummaries,
-	type SummaryFacts,
-	type SummarySidecar,
-	type SummarySource,
-} from "../../main/session-summaries";
-import type {
-	AgentProgress,
-	RpcCommand,
-	RpcResponse,
-	SubagentFrame,
-	SubagentLifecyclePayload,
-	SubagentSnapshot,
-} from "../../shared/rpc-types";
+	assignmentHeadline,
+	assignmentTitle,
+	stripTitlePrefix,
+	unwrapStockPrompt,
+} from "../../../resources/gui-bridge/modes/subagent-title-contracts";
+import type { AgentProgress, SubagentFrame, SubagentLifecyclePayload, SubagentSnapshot } from "../../shared/rpc-types";
 import {
 	type SessionSummary,
 	type SummariesChanged,
+	type SummaryAgent,
 	unsavedSessionKey,
 	type VersionedSummaries,
 } from "../../shared/session-summary";
@@ -82,42 +70,65 @@ export interface HarnessSubagent {
 	cost?: number;
 }
 
-type Listener = (...args: unknown[]) => void;
-
-/** What the builder uses of a tab's omp: its events and its RPC. */
-class FakeOmp {
-	readonly #listeners = new Map<string, Set<Listener>>();
-	registry: SubagentSnapshot[];
-
-	constructor(registry: SubagentSnapshot[]) {
-		this.registry = registry;
-	}
-
-	readonly rpcClient = {
-		command: async (command: RpcCommand): Promise<RpcResponse> => ({
-			type: "response",
-			command: command.type,
-			success: true,
-			data: command.type === "get_subagents" ? { subagents: this.registry } : {},
-		}),
-	};
-
-	on(event: string, listener: Listener): this {
-		const set = this.#listeners.get(event) ?? new Set<Listener>();
-		set.add(listener);
-		this.#listeners.set(event, set);
-		return this;
-	}
-
-	emit(event: string, payload?: unknown): void {
-		for (const listener of this.#listeners.get(event) ?? []) listener(payload);
-	}
-}
+type SummaryFacts = Omit<SessionSummary, "agents">;
 
 interface HarnessTab {
-	omp: FakeOmp;
 	facts: SummaryFacts;
-	source: SummarySource;
+	roster: Map<string, { agent: SummaryAgent; assignment?: string; description?: string }>;
+}
+
+function updateAgent(
+	roster: HarnessTab["roster"],
+	row: Omit<SubagentSnapshot, "lastUpdate"> & { lastUpdate?: number },
+	origin: "registry" | "progress" | "lifecycle",
+) {
+	const { id, status, progress } = row;
+	if (status === "completed" || status === "aborted" || status === "cancelled") {
+		roster.delete(id);
+		return;
+	}
+	const prior = roster.get(id);
+	const existing = origin === "registry" ? undefined : prior;
+	const previous = existing?.agent;
+	const assignment = row.assignment ?? existing?.assignment ?? unwrapStockPrompt(row.task);
+	const description = row.description ?? existing?.description;
+	const agent: SummaryAgent = {
+		...(origin === "lifecycle"
+			? previous
+			: {
+					kind: row.kind,
+					model: progress?.resolvedModel ?? previous?.model,
+					role: progress?.modelRole ?? previous?.role,
+					step: progress?.lastIntent ?? progress?.currentTool,
+					tokens: progress?.tokens,
+					toolCount: progress?.toolCount,
+					cost: progress?.cost,
+				}),
+		id,
+		index: row.index,
+		agent: row.agent,
+		agentSource: row.agentSource,
+		status:
+			origin === "lifecycle" && status === "started"
+				? "running"
+				: origin === "registry" && status === "running" && row.live === false
+					? "stale"
+					: status,
+		startedAt: prior?.agent.startedAt ?? (row.lastUpdate || Date.now()),
+		parentToolCallId: row.parentToolCallId ?? previous?.parentToolCallId,
+		parentSubagentId: row.parentSubagentId ?? previous?.parentSubagentId,
+		sessionFile: row.sessionFile ?? previous?.sessionFile,
+		title:
+			assignmentTitle(assignment) ??
+			(description ? stripTitlePrefix(description) : undefined) ??
+			assignmentHeadline(assignment),
+	};
+	for (const key of Object.keys(agent) as (keyof SummaryAgent)[]) if (agent[key] === undefined) delete agent[key];
+	roster.set(id, { agent, assignment, description });
+}
+
+function rank(facts: SummaryFacts): number {
+	return facts.ask ? 3 : facts.status === "running" ? 2 : 1;
 }
 
 const query = typeof location !== "undefined" ? new URLSearchParams(location.search) : new URLSearchParams();
@@ -130,24 +141,55 @@ const OPEN_TURN_RUNS = (BOARD_BUSY && !BOARD_FAMILY) || query.get("card") === "l
 
 export function createHarnessSummaries(options: HarnessSummariesOptions): HarnessSummaries {
 	const tabs = new Map<string, HarnessTab>();
-	const summaries = new SessionSummaries(() => [...tabs.values()].map(tab => tab.source));
-	summaries.onChange(change => options.onChange({ change }));
+	const epoch = crypto.randomUUID().slice(0, 8);
+	let version = 0;
+	let copy: VersionedSummaries | undefined;
+	let timer: ReturnType<typeof setTimeout> | undefined;
 	const hosts = new Map<string, VersionedSummaries>();
 	let hostVersion = 0;
 
-	const open = (tabId: string, facts: SummaryFacts): HarnessTab => {
-		const omp = new FakeOmp(options.subagentsOf(tabId));
-		const tab: HarnessTab = {
-			omp,
-			facts,
-			// The builder reads an omp's events and RPC; the fake has exactly those.
-			source: { sidecar: omp as unknown as SummarySidecar, facts: () => tab.facts },
-		};
-		tabs.set(tabId, tab);
-		summaries.track(tab.source.sidecar);
-		omp.emit("status", { status: "ready" });
-		return tab;
-	};
+	function current(): VersionedSummaries {
+		clearTimeout(timer);
+		timer = undefined;
+		const best = new Map<string, SessionSummary>();
+		for (const { facts, roster } of tabs.values()) {
+			const prior = best.get(facts.sessionPath);
+			if (prior && rank(prior) >= rank(facts)) continue;
+			best.set(facts.sessionPath, { ...facts, agents: Array.from(roster.values(), entry => entry.agent) });
+		}
+		const sessions = [...best.values()].sort((a, b) => (a.sessionPath < b.sessionPath ? -1 : 1));
+		const before = copy;
+		const old = new Map(before?.sessions.map(row => [row.sessionPath, row]));
+		const set = sessions.filter(row => JSON.stringify(old.get(row.sessionPath)) !== JSON.stringify(row));
+		const remove = [...old.keys()].filter(path => !best.has(path));
+		if (before && !set.length && !remove.length) return before;
+		copy = { version: `${epoch}.${++version}`, sessions };
+		if (before) options.onChange({ change: { base: before.version, version: copy.version, set, remove } });
+		return copy;
+	}
+
+	function changed() {
+		timer ??= setTimeout(current, 120);
+	}
+
+	// A registry read resolves asynchronously. Frames can arrive first, or a newer restart can supersede it.
+	function restart(tabId: string, registry: SubagentSnapshot[]) {
+		const tab = tabs.get(tabId);
+		if (!tab) return;
+		const roster: HarnessTab["roster"] = new Map();
+		tab.roster = roster;
+		changed();
+		queueMicrotask(() => {
+			if (tabs.get(tabId)?.roster !== roster) return;
+			for (const row of registry) updateAgent(roster, row, "registry");
+			changed();
+		});
+	}
+
+	function open(tabId: string, facts: SummaryFacts) {
+		tabs.set(tabId, { facts, roster: new Map() });
+		restart(tabId, options.subagentsOf(tabId));
+	}
 
 	const defaults = (tabId: string): SummaryFacts => ({
 		sessionPath: unsavedSessionKey(tabId),
@@ -171,13 +213,25 @@ export function createHarnessSummaries(options: HarnessSummariesOptions): Harnes
 	}
 
 	const frame = (tabId: string, subagentFrame: SubagentFrame) => {
-		tabs.get(tabId)?.omp.emit("subagentFrame", subagentFrame);
+		const roster = tabs.get(tabId)?.roster;
+		if (!roster || subagentFrame.type === "subagent_event") return;
+		if (subagentFrame.type === "subagent_lifecycle") updateAgent(roster, subagentFrame.payload, "lifecycle");
+		else {
+			const { progress } = subagentFrame.payload;
+			if (!progress?.id) return;
+			updateAgent(
+				roster,
+				{ ...subagentFrame.payload, id: progress.id, status: progress.status, description: progress.description },
+				"progress",
+			);
+		}
+		changed();
 	};
 
 	return {
 		tab(tabId, facts) {
 			if (facts === null) {
-				if (tabs.delete(tabId)) summaries.changed();
+				if (tabs.delete(tabId)) changed();
 				return;
 			}
 			const existing = tabs.get(tabId);
@@ -188,7 +242,7 @@ export function createHarnessSummaries(options: HarnessSummariesOptions): Harnes
 			) as unknown as SummaryFacts;
 			if (existing) existing.facts = next;
 			else open(tabId, next);
-			summaries.changed();
+			changed();
 		},
 		frame,
 		progress(tabId, agent) {
@@ -236,14 +290,8 @@ export function createHarnessSummaries(options: HarnessSummariesOptions): Harnes
 			hosts.set(deviceId, set);
 			options.onChange({ device: deviceId, change: set });
 		},
-		restart(tabId, registry) {
-			const tab = tabs.get(tabId);
-			if (!tab) return;
-			tab.omp.registry = registry;
-			tab.omp.emit("status", { status: "restarting" });
-			tab.omp.emit("status", { status: "ready" });
-		},
-		current: () => summaries.current(),
+		restart,
+		current,
 		hostCurrent: deviceId => hosts.get(deviceId) ?? null,
 	};
 }
