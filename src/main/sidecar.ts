@@ -62,7 +62,7 @@ import { type OmpResolution, ompTabOwnEnv } from "./omp-runtime";
 import { createLinkEventDecoder } from "./remote/link-events";
 import { RpcClient, RpcTimeoutError } from "./rpc-client";
 import type { SessionProcesses, SessionProcessHandle } from "./session-processes";
-import type { BotLaunch, DesktopSlotProcess, PoolTurnTicket } from "./sidecar-types";
+import type { BotLaunch, DesktopSlotProcess } from "./sidecar-types";
 import { tookStep } from "./slow-steps";
 import { stockHelperRequest } from "./stock-helper";
 
@@ -2252,38 +2252,12 @@ export class SidecarManager extends EventEmitter {
 		return sameFolder ? null : other;
 	}
 
-	/** Finish the pool-admitted prompt on the same client that passed preflight. Its numbered
-	 * answer still passes through the mirror's frame transform and beforeResponse fence. */
-	submitPoolTurn(
-		client: Pick<RpcClient, "command">,
-		command: RpcCommand,
-		timeoutMs: number,
-		turn: PoolTurnTicket,
-		generation: number,
-	): Promise<RpcResponse> {
-		if (client !== this.#rpcClient || generation !== core().generation)
-			return Promise.resolve({
-				id: command.id,
-				type: "response",
-				command: command.type,
-				success: false,
-				code: "sidecar_not_connected",
-				error: "Sidecar disconnected",
-			});
-		return this.#command(command, timeoutMs, undefined, { turn, generation });
-	}
-
 	/**
 	 * A stock command to the tab's lane: the lane writes it to omp and answers with an event (`sidecar.answer`), in order
 	 * with the frames omp wrote before and after the response, so the frames before it have been delivered when the
 	 * caller gets it and none behind it has. The request settles behind that event.
 	 */
-	async #command(
-		command: RpcCommand,
-		timeoutMs: number,
-		signal?: AbortSignal,
-		pooled?: { turn: PoolTurnTicket; generation: number },
-	): Promise<RpcResponse> {
+	async #command(command: RpcCommand, timeoutMs: number, signal?: AbortSignal): Promise<RpcResponse> {
 		// `seq` is taken before the first await: messages leave in the order main makes them.
 		const seq = ++this.#seq;
 		const answered = Promise.withResolvers<RpcResponse>();
@@ -2296,13 +2270,12 @@ export class SidecarManager extends EventEmitter {
 		});
 		const finite = Number.isFinite(timeoutMs);
 		const call = this.#callLane(
-			pooled ? "pool.submitTurn" : "sidecar.command",
-			{ tab: this.#tab, seq, command, ...(pooled && { turn: pooled.turn }), ...(finite ? { timeoutMs } : {}) },
+			"sidecar.command",
+			{ tab: this.#tab, seq, command, ...(finite ? { timeoutMs } : {}) },
 			// A caller that stopped waiting (a paired device's ✨ whose link dropped) cancels it in the lane, as a timeout does.
 			{
 				timeoutMs: finite ? timeoutMs : NO_DEADLINE_MS,
 				...(signal ? { signal } : {}),
-				...(pooled && { generation: pooled.generation }),
 			},
 		);
 		try {

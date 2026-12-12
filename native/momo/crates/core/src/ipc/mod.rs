@@ -69,7 +69,6 @@ pub fn register(registry: &mut Registry) {
     fs::register(registry);
     resources::register(registry);
     preview::register(registry);
-    rpc::register(registry);
     runtime::register(registry);
     shell::register(registry);
     sidecar::register(registry);

@@ -44,7 +44,6 @@ import type {
 	IpcNotifyResult,
 	IpcPrefsChangedPayload,
 	IpcRemoveFromComputerResult,
-	IpcRpcCommandForTabPayload,
 	IpcRpcCommandPayload,
 	IpcSessionHandOffResult,
 	IpcSessionOpenNewWindowPayload,
@@ -141,7 +140,7 @@ import { bannersFailing, publishLanguage } from "./shell-host/electron/index";
 import { readClipboardText } from "./shell-host/shell-calls";
 import type { SidebarProjects } from "./sidebar-projects";
 import type { SidecarPool } from "./sidecar-pool";
-import type { BotLaunch, PoolTurnTicket, SidecarLike } from "./sidecar-types";
+import type { BotLaunch, SidecarLike } from "./sidecar-types";
 import { registerSshToolsIpc } from "./ssh/ipc";
 import {
 	applyTabAccountSelection,
@@ -287,18 +286,6 @@ export interface IpcDeps {
 	closeTabBanners?: (tabId: string) => void;
 	/** A paired page's window is in the foreground (`WebHost.pageVisible`). */
 	pageVisible?: (win: ClientWindow) => boolean;
-}
-
-/**
- * Resolve the sidecar that owns the calling window. Routing derives from
- * the caller (Electron's `event.sender`, which Electron guarantees is the
- * caller's webContents), never from a client-supplied id. Null when the
- * window has no sidecar bound yet.
- */
-function sidecarFor(deps: IpcDeps, caller: IpcCaller): SidecarLike | null {
-	const win = caller.win;
-	if (!win) return null;
-	return deps.sidecarPool.sidecarForWindow(win);
 }
 
 /** The tab a handler acts on — `tabId`, else the calling window's active tab — with its device. */
@@ -863,13 +850,27 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		return sidecar.subProvider;
 	};
 
+	const rememberPrompt = (issuerTabId: string, cmd: RpcCommand) => {
+		if (cmd.type === "prompt" && typeof cmd.message === "string") {
+			const state = failoverTabState.get(issuerTabId) ?? {};
+			state.cancelledByUser = false;
+			state.lastPrompt = {
+				message: cmd.message,
+				...(Array.isArray(cmd.images) && cmd.images.length > 0 ? { images: cmd.images } : {}),
+			};
+			failoverTabState.set(issuerTabId, state);
+			state.resetChain?.();
+		}
+	};
+
+	// Main's own agent and Autopilot calls, hosted views and GUI services that
+	// use the mirror. The pool submits page turns directly to its local lane.
 	const dispatchRpcCommand = async (
 		win: ClientWindow,
 		sidecar: SidecarLike | null,
 		issuerTabId: string | null,
 		payload: IpcRpcCommandPayload,
 		channel?: string,
-		pooled?: { ticket: PoolTurnTicket; generation: number; keepPending: boolean; timeout: number },
 	): Promise<RpcResponse> => {
 		// The desktop slot is app-wide, not a tab's: answered here, whatever the tab's omp is doing.
 		const slotCommand = payload.command.type;
@@ -925,7 +926,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		const isPromptSubmission =
 			payload.command.type === "prompt" || payload.command.type === "follow_up" || payload.command.type === "steer";
 		const pendingStart =
-			!pooled && issuerTabId && sidecar && !sidecar.device && isPromptSubmission
+			issuerTabId && sidecar && !sidecar.device && isPromptSubmission
 				? sidecarPool.beginPendingStart(issuerTabId)
 				: undefined;
 		let keepPendingStart = false;
@@ -1202,16 +1203,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				// ■ on an autopilot run stops its running children too.
 				void autopilot.aborted(issuerTabId);
 			}
-			if (issuerTabId && cmd.type === "prompt" && typeof cmd.message === "string") {
-				const state = failoverTabState.get(issuerTabId) ?? {};
-				state.cancelledByUser = false;
-				state.lastPrompt = {
-					message: cmd.message,
-					...(Array.isArray(cmd.images) && cmd.images.length > 0 ? { images: cmd.images } : {}),
-				};
-				failoverTabState.set(issuerTabId, state);
-				state.resetChain?.();
-			}
+			if (issuerTabId) rememberPrompt(issuerTabId, payload.command);
 			// What the person typed makes a new session one: it gets its sidebar row now, not at the run's start.
 			if (issuerTabId && TYPED_COMMANDS.has(cmd.type)) sidecarPool.noteUnstarted(issuerTabId, false);
 			// A provider sign-in's own requests belong to its login panel, also for a page that reloads before
@@ -1274,7 +1266,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				}
 				// Every Stop leaves one line naming who asked (turn-stop-log.ts); omp gets it without that origin, while a
 				// paired host's tab gets it with, so the host logs it too.
-				const requestId = pendingStart || pooled ? nextRpcRequestId() : undefined;
+				const requestId = pendingStart ? nextRpcRequestId() : undefined;
 				const outgoing = dispatchedCommand({ ...cmd, id: requestId ?? _id } as RpcCommand, {
 					tab: issuerTabId ?? "none",
 					session: issuerTabId ? sidecarPool.sessionFileOf(issuerTabId) : undefined,
@@ -1297,10 +1289,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 						: undefined,
 					() => {
 						dispatched = true;
-						if (pooled) {
-							if (!sidecar.submitPoolTurn) throw codedError("sidecar_not_connected", "Sidecar disconnected");
-							return sidecar.submitPoolTurn(client, outgoing, pooled.timeout, pooled.ticket, pooled.generation);
-						}
 						return client.command(outgoing, payload.timeoutMs);
 					},
 				);
@@ -1387,7 +1375,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				error: String(error),
 			});
 		} finally {
-			if (pooled) pooled.keepPending = keepPendingStart;
 			if (!keepPendingStart) pendingStart?.cancel();
 		}
 	};
@@ -2504,43 +2491,25 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		failoverTabState.set(tab, { ...failoverTabState.get(tab), cancelledByUser: true });
 		void autopilot.aborted(tab);
 	};
-	bindCorePort("rpc.ipcPort", {
-		// The core pins the tab across startup and supplies any turn ticket.
-		// Only the explicit-tab channel can use a tab id from the page.
-		command: async (call: CoreIpcPortCall) => {
-			const [payload, forTab, pinned, ticket, timeout] = call.args as [
-				IpcRpcCommandForTabPayload,
-				boolean,
-				string?,
-				PoolTurnTicket?,
-				number?,
-			];
-			const caller = callerFromPort(call);
-			const win = caller.win;
-			const prepared =
-				ticket && timeout !== undefined
-					? { ticket, timeout, generation: core().generation, keepPending: false }
-					: undefined;
-			const tab = pinned ?? (forTab ? payload?.tabId : win && sidecarPool.activeTabForWindow(win));
-			const response = win
-				? await dispatchRpcCommand(
-						win,
-						pinned || forTab ? sidecarPool.sidecarForTab(win, tab!) : sidecarFor(deps, caller),
-						tab,
-						payload,
-						forTab ? IPC_COMMANDS.RPC_COMMAND_FOR_TAB : IPC_COMMANDS.RPC_COMMAND,
-						prepared,
-					)
-				: modelNotStarted({
-						id: payload?.command?.id,
-						type: "response",
-						success: false,
-						error: "No window",
-						code: "no_window",
-					});
-			return prepared ? { response, keepPending: prepared.keepPending } : response;
-		},
-	});
+	sidecarPool.onPageTurn = (tab, command, typed, session) => {
+		rememberPrompt(tab, command);
+		if (!typed) return;
+		agentControl.noteUserPrompt(tab);
+		agentControl.personTyped(tab);
+		if (session && "message" in command && typeof command.message === "string" && command.message)
+			void deps.schedules?.()?.mirror(session, command.message);
+	};
+	sidecarPool.quotaStopped = stopAtLimit;
+	sidecarPool.onTurnSwitched = (sidecar, label) =>
+		quotaNotice(sidecar, mainT("accounts.quotaSwitched", undefined, { label }));
+	sidecarPool.pageGui = (win, tab, sidecar, command, timeoutMs, forTab) =>
+		dispatchRpcCommand(
+			win,
+			sidecar,
+			tab,
+			{ command, timeoutMs },
+			forTab ? IPC_COMMANDS.RPC_COMMAND_FOR_TAB : IPC_COMMANDS.RPC_COMMAND,
+		);
 
 	// Sessions and window-open channels route directly from tauri-shell to momo-core (`crates/agentctl/src/sessions/ipc.rs`).
 	core().on("sessions.hostStale", data => remoteDevices.hostSessionsStale((data as { device: string }).device));

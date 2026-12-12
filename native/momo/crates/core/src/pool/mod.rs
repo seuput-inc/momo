@@ -29,7 +29,12 @@ mod close_tab;
 pub(crate) use close_tab::{TabClose, ipc_close_tab};
 pub mod drain;
 mod lane;
-pub(crate) use lane::{ipc_restart, open_local_lane, reserve_turn, submit_turn};
+pub(crate) use lane::{ipc_restart, open_local_lane};
+mod turn;
+mod turn_uploads;
+#[cfg(test)]
+use turn::reserve_turn;
+pub(crate) use turn::{PageTarget, TurnTicket, page_service, page_state, page_target};
 mod later;
 pub(crate) use later::rename_peer;
 pub mod layout;
@@ -839,14 +844,7 @@ async fn open_desktop_pool(
         push: desktop_push,
     };
     crate::hub::open_desktop(&profile, owner, &tools)?;
-    crate::hub::open_local(
-        &KIND,
-        DESKTOP,
-        &json!({
-            "accountsDir":profile, "channels":{"TAB_STATUS":"tab:status","SIDECAR_STATUS":"sidecar:status","TAB_LIST_CHANGED":"tab:list-changed"}
-        }),
-        owner,
-    )?;
+    crate::hub::open_local(&KIND, DESKTOP, &turn::desktop_options(&profile), owner)?;
     let ctx = ctx_of(DESKTOP).ok_or_else(no_desktop)?;
     ctx.with(|pool| {
         pool.window_tabs_hook = true;

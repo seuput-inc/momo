@@ -67,6 +67,7 @@ use lane::{Command, Msg, OpenParams, Plan};
 use launch::LaunchInputs;
 pub use launch::{MAX_RESTART_ATTEMPTS, restart_delay};
 pub use process::omp_command;
+pub use tab_commands::typed_note;
 
 /// How long a request about a tab whose `sidecar.open` has not come waits for it.
 const OPEN_WAIT: Duration = Duration::from_secs(10);
@@ -414,6 +415,13 @@ impl LocalCommand {
         Self(serde_json::json!({"type": "get_state"}), None)
     }
 
+    pub fn thinking_levels() -> Self {
+        Self(
+            serde_json::json!({"type": "get_available_thinking_levels"}),
+            None,
+        )
+    }
+
     /// Strip GUI-only provenance before stock sees an ordinary Stop.
     pub fn page_abort(command: &Value) -> Option<Self> {
         if command["type"] != "abort" {
@@ -579,6 +587,80 @@ impl LocalLane {
             .map_err(|_| timeout_fault)?;
         waiting.cancel = None;
         result.map_err(|_| lane::disconnected())?
+    }
+}
+
+/// A page prepares its input for one generation. Only its bridge may hear the
+/// origin and typed note. A restart before submission refuses the request.
+pub struct TurnTarget {
+    lane: LocalLane,
+    generation: u64,
+    spawn: u64,
+    pub bridge: Option<bridge::Bridge>,
+}
+
+impl LocalLane {
+    pub async fn turn_target(&self) -> Result<TurnTarget, Fault> {
+        let (reply, answer) = oneshot::channel();
+        self.inbox
+            .send(Msg::TurnTarget(reply))
+            .map_err(|_| lane::disconnected())?;
+        let (generation, spawn, bridge) = answer.await.map_err(|_| lane::disconnected())??;
+        Ok(TurnTarget {
+            lane: self.clone(),
+            generation,
+            spawn,
+            bridge,
+        })
+    }
+
+    pub fn same_lane(&self, other: &Self) -> bool {
+        self.inbox.same_channel(&other.inbox)
+    }
+}
+
+impl TurnTarget {
+    /// Enter the ordinary adapter/WSL/stock dispatcher, including history handoff
+    /// and guest checks. The high bit separates native receipts from main's JS
+    /// sequence numbers. No sequence is taken from the mirror's ordering buffer.
+    pub async fn submit(
+        self,
+        token: u64,
+        command: Value,
+        timeout: Duration,
+    ) -> Result<Value, Fault> {
+        let kind = command["type"].as_str().unwrap_or_default();
+        if !matches!(kind, "prompt" | "steer" | "follow_up") {
+            return Err(Fault::invalid_params("Expected a turn submission"));
+        }
+        let (reply, answer) = oneshot::channel();
+        let (receipt, result) = oneshot::channel();
+        let mut waiting = WaitingCommand {
+            answer,
+            cancel: Some(&self.lane.inbox),
+        };
+        self.lane
+            .inbox
+            .send(Msg::SubmitTurn {
+                generation: self.generation,
+                spawn: self.spawn,
+                seq: token | lane::PAGE_SEQUENCE,
+                command: serde_json::value::to_raw_value(&command).map_err(Fault::internal)?,
+                receipt,
+                reply,
+            })
+            .map_err(|_| lane::disconnected())?;
+        let frame = tokio::time::timeout(timeout, async {
+            result.await.map_err(|_| lane::disconnected())??;
+            (&mut waiting.answer)
+                .await
+                .map_err(|_| lane::disconnected())??
+                .ok_or_else(lane::disconnected)
+        })
+        .await
+        .map_err(|_| command_timeout(timeout, kind))??;
+        waiting.cancel = None;
+        Ok(frame)
     }
 }
 
@@ -774,10 +856,28 @@ pub fn register_test_command_lane(tab: &str) -> mpsc::UnboundedReceiver<Value> {
     let (seen, requests) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
-            if let Msg::Seq(_, Command::Stock { command, reply, .. }) = msg {
-                seen.send(serde_json::from_str(command.get()).unwrap())
-                    .unwrap();
-                let _ = reply.send(Ok(()));
+            match msg {
+                Msg::TurnTarget(reply) => {
+                    let _ = reply.send(Ok((1, 1, None)));
+                }
+                Msg::SubmitTurn {
+                    command,
+                    reply,
+                    receipt,
+                    ..
+                } => {
+                    let value: Value = serde_json::from_str(command.get()).unwrap();
+                    let response = serde_json::json!({"success":true,"type":"response","command":value["type"],"id":value["id"]});
+                    seen.send(value).unwrap();
+                    let _ = reply.send(Ok(Some(response)));
+                    let _ = receipt.send(Ok(()));
+                }
+                Msg::Seq(_, Command::Stock { command, reply, .. }) => {
+                    seen.send(serde_json::from_str(command.get()).unwrap())
+                        .unwrap();
+                    let _ = reply.send(Ok(()));
+                }
+                _ => {}
             }
         }
     });
@@ -1037,67 +1137,6 @@ fn command(call: Call) -> Answer {
     let (id, seq, command, mut answer) = params.numbered();
     deliver(&id, seq, command);
     Box::pin(async move { wait_command(call.scope, &mut answer).await })
-}
-
-/// A sequence reserved by the mirror. A refusal or dropped call still consumes its position.
-pub struct PoolTurn {
-    lane_id: String,
-    seq: u64,
-    command: Option<Command>,
-    answer: oneshot::Receiver<Result<(), Fault>>,
-    pub request_id: String,
-}
-
-impl PoolTurn {
-    pub fn parse(call: &Call) -> Result<Self, Fault> {
-        let params: CommandParams = call.params()?;
-        #[derive(Deserialize)]
-        struct Input {
-            id: String,
-            #[serde(rename = "type")]
-            kind: String,
-        }
-        let input =
-            serde_json::from_str::<Input>(params.command.get()).map_err(Fault::invalid_params);
-        let (lane_id, seq, command, answer) = params.numbered();
-        let mut turn = Self {
-            lane_id,
-            seq,
-            command: Some(command),
-            answer,
-            request_id: String::new(),
-        };
-        let input = input?;
-        if !matches!(input.kind.as_str(), "prompt" | "steer" | "follow_up") {
-            return Err(Fault::invalid_params("Expected a turn submission"));
-        }
-        turn.request_id = input.id;
-        Ok(turn)
-    }
-
-    pub fn lane_id(&self) -> &str {
-        &self.lane_id
-    }
-
-    pub fn submit(&mut self, lane: &LocalLane) {
-        if let Some(command) = self.command.take() {
-            lane.enqueue(&self.lane_id, self.seq, command);
-        }
-    }
-
-    pub async fn answered(mut self, scope: Scope) -> Result<Reply, Fault> {
-        wait_command(scope, &mut self.answer).await
-    }
-}
-
-impl Drop for PoolTurn {
-    fn drop(&mut self) {
-        if self.command.is_some()
-            && let Some(lane) = local_lane(&self.lane_id)
-        {
-            lane.enqueue(&self.lane_id, self.seq, Command::Refused);
-        }
-    }
 }
 
 impl CommandParams {
