@@ -1,5 +1,5 @@
 /**
- * Deleting a workspace by hand (`ResourceUsageService.act` › `DiskCare.removeWorkspace` › the core's one removal,
+ * Deleting a workspace by hand (`resources:act` › `DiskCare.removeWorkspace` › the core's one removal,
  * `disk.removeWorkspace`), as Orca lets a person delete one: really deleted, nothing saved; never past a protection that
  * guards something running, the main checkout, submodules or a saved branch; past work that exists nowhere else only
  * once the person approved exactly that work in a second confirm, and never what appeared after; an unmerged branch
@@ -9,8 +9,11 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { CleanupBlocker, ResourcesAction, ResourcesActionResult } from "../../shared/ipc-types";
+import { CorePort } from "../core/ports";
+import { core } from "../core/process";
 import { gitSync } from "../local/git/test-repos";
 import { type CleanupFacts, ResourceUsageService } from "../resource-usage";
+import { IPC_POLICY } from "../web/ipc-policy";
 import { diskCareWorld, exists, SLOW, write } from "./disk-care-fixture";
 import { listSavedWorktrees } from "./saved-worktrees";
 
@@ -24,7 +27,7 @@ function service(
 	hook: string | null = null,
 ) {
 	const care = w.care();
-	return new ResourceUsageService({
+	const usage = new ResourceUsageService({
 		userData: w.userData,
 		ompSessions: () => path.join(w.root, "sessions"),
 		sessions: () => [],
@@ -45,11 +48,28 @@ function service(
 		log: (message, details) => w.logs.push([message, details]),
 		cleanupFacts: async () => ({ ...NONE, ...facts }),
 		removeWorkspace: (request, blocked) => care.removeWorkspace(request, blocked),
-		removalWork: (folder, keepBranch) => care.removalWork(folder, keepBranch),
 		archiveHookRefusal: async () => hook,
 		savedDir: () => w.saved.dir,
-		sleepWorkspace: async () => ({ kind: "slept", slept: [], kept: [] }),
 	});
+	return {
+		async act(action: ResourcesAction): Promise<ResourcesActionResult> {
+			const port = new CorePort(usage.diskHandlers());
+			try {
+				await core().call("ipc.start", { policy: IPC_POLICY, userData: w.userData });
+				await core().call("disk.carePort", { port: port.id, state: {}, now: Date.now() });
+				return (
+					await core().call<{ value: ResourcesActionResult }>("ipc.call", {
+						caller: { key: "w1", window: 1 },
+						dir: "invoke",
+						channel: "resources:act",
+						args: [action],
+					})
+				).result.value;
+			} finally {
+				port.close();
+			}
+		},
+	};
 }
 
 async function worktree(name: string): Promise<{ path: string; branch: string }> {

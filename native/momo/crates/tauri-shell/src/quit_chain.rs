@@ -379,6 +379,7 @@ pub fn asked(asker: &str, ask: &Value, admission: Admission) {
 /// Main's `quitAskedReport` (`src/main/quit-log.ts`) for the askers the shell has.
 fn asked_report(asker: &str, ask: &Value) -> Value {
     let who = match asker {
+        "command" => "the quit command",
         "app-menu" => "the app menu's Quit",
         "tray" => "the tray menu's Quit",
         "last-window" => "closing the last window",
@@ -490,6 +491,68 @@ impl Stops {
         let stores = receipt("desktop.settle", flush(), Some(Duration::from_secs(5)));
         i32::from(services.is_err() || sidecars.is_err() || stores.is_err())
     }
+}
+
+/// Both launches can assess work from the current pool. Declining the dialog
+/// must leave terminal wiring, the launchers and the app entirely untouched.
+pub(crate) fn confirm_removal() -> Result<Value, WireError> {
+    let check = receipt(
+        "desktop.quitCheck",
+        crate::core_ipc::call_method(
+            "desktop.quitCheck",
+            json!({"file":crate::core_ipc::prefs_file()}),
+        ),
+        Some(Duration::from_secs(5)),
+    )?;
+    if allow_quit(Ok(check), confirm)? {
+        Ok(json!(crate::runtime().packaged))
+    } else {
+        Ok(Value::Null)
+    }
+}
+
+/// The launcher's owner alone checks its marker and removes the files it wrote.
+/// Run off the UI thread: both the file work and the Windows installer can block.
+pub(crate) fn remove(params: &Value) -> Result<Value, WireError> {
+    let removed = receipt(
+        "control.removeCli",
+        crate::core_ipc::call_method("control.removeCli", json!({"dirs":params["dirs"]})),
+        Some(Duration::from_secs(30)),
+    )?;
+    let count = removed
+        .as_array()
+        .ok_or_else(|| WireError::invalid("invalid launcher receipt"))?
+        .len();
+    let terminal = &params["terminal"];
+    let app = remove_installation();
+    native_sink::write_runtime_line(json!({
+        "source":"app-quit", "message":"remove from this computer",
+        "details":{"removed":count,"app":app,"terminal":terminal},
+    }));
+    Ok(json!({"removed":removed,"app":app,"terminal":terminal}))
+}
+
+fn remove_installation() -> &'static str {
+    if !crate::runtime().packaged {
+        return "none";
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| shell_core::startup::mac_bundle_path(&exe))
+    {
+        crate::ui::run(move || {
+            let _ = crate::core_shell::run("shell.revealPath", &json!({"path":bundle}));
+        });
+        return "finder";
+    }
+    #[cfg(windows)]
+    if let Ok(exe) = std::env::current_exe()
+        && crate::update_setup::start(&exe.with_file_name("Uninstall Momo.exe"), &[]).is_ok()
+    {
+        return "uninstaller";
+    }
+    "none"
 }
 
 fn native_step(params: &Value) -> Result<Value, WireError> {
