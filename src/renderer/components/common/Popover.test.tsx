@@ -8,7 +8,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
-import { TABLET_PORTRAIT_QUERY, TOUCH_QUERY } from "../../hooks/shell-queries";
+import { PHONE_QUERY, TABLET_PORTRAIT_QUERY, TOUCH_QUERY } from "../../hooks/shell-queries";
 import { resetShellModeForTests } from "../../hooks/use-shell-mode";
 import { startBackLayers } from "../../lib/back-layer";
 import { Popover } from "./Popover";
@@ -79,7 +79,20 @@ it("places a panel near the window edge by its layout box, inside the window", a
 	}
 });
 
-it("Tab on the last control closes the popover and moves on to the control after its anchor; Shift+Tab on the first returns to the anchor", async () => {
+it.each(["desktop", "phone"])("Tab and Shift+Tab at the edges of a %s popover", async mode => {
+	const sheet = mode === "phone";
+	if (sheet) {
+		document.documentElement.dataset.platform = "web";
+		Object.assign(window, {
+			history: { pushState: () => {}, back: () => {} },
+			matchMedia: (query: string) => ({
+				matches: query === PHONE_QUERY || query === TOUCH_QUERY,
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			}),
+		});
+		resetShellModeForTests();
+	}
 	let focused: unknown = null;
 	const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
 	const savedFocus = Object.getOwnPropertyDescriptor(proto, "focus");
@@ -132,14 +145,23 @@ it("Tab on the last control closes the popover and moves on to the control after
 
 		const out = await press(last as HTMLElement, false);
 		expect(out.defaultPrevented).toBe(true);
-		expect(closed).toBe(1);
-		expect(focused).toBe(next);
+		expect(first.closest('[role="dialog"]')?.getAttribute("aria-modal")).toBe(String(sheet));
+		expect(closed).toBe(sheet ? 0 : 1);
+		expect(focused).toBe(sheet ? first : next);
 
 		const back = await press(first as HTMLElement, true);
 		expect(back.defaultPrevented).toBe(true);
-		expect(closed).toBe(2);
-		expect(focused).toBe(anchor);
+		expect(closed).toBe(sheet ? 0 : 2);
+		expect(focused).toBe(sheet ? last : anchor);
 	} finally {
+		if (sheet) {
+			await act(async () => root?.unmount());
+			root = undefined;
+			Reflect.deleteProperty(window, "history");
+			delete document.documentElement.dataset.platform;
+			Reflect.deleteProperty(window, "matchMedia");
+			resetShellModeForTests();
+		}
 		if (savedFocus) Object.defineProperty(proto, "focus", savedFocus);
 		else Reflect.deleteProperty(proto, "focus");
 		Reflect.deleteProperty(document, "activeElement");

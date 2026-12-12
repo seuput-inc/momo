@@ -124,12 +124,13 @@ describe("SelectionQuotePopover helpers", () => {
 
 				const proseText = host.querySelector("#p")?.firstChild as Node;
 				const removeAllRanges = vi.fn();
+				const rect = { left: 40, right: 200, top: 100, bottom: 120 };
 				const fakeRange = {
 					commonAncestorContainer: proseText,
 					startContainer: proseText,
 					endContainer: proseText,
 					getClientRects: () => [{ left: 40, right: 200, top: 100, bottom: 120 }],
-					getBoundingClientRect: () => ({ left: 40, right: 200, top: 100, bottom: 120 }),
+					getBoundingClientRect: () => rect,
 				} as unknown as Range;
 				Reflect.set(window, "getSelection", () => ({
 					isCollapsed: false,
@@ -165,7 +166,38 @@ describe("SelectionQuotePopover helpers", () => {
 				// Orca's anchor: where the pointer was released, the bar's left edge there and 6 px above it.
 				expect(popover?.style.left).toBe("150px");
 				expect(popover?.style.top).toBe("104px");
-				const buttons = Array.from(popover?.querySelectorAll("button") ?? []);
+				// A scroll back mounts a fresh toolbar with its own layout size. No animation frame is needed.
+				const proto = HTMLElement.prototype;
+				const scroll = async (left: number, top: number) => {
+					Object.assign(rect, { left, top });
+					await act(async () => {
+						document.dispatchEvent(new Event("scroll"));
+					});
+					return document.querySelector("[data-selection-actions]") as HTMLElement | null;
+				};
+				let returned: HTMLElement | null = null;
+				try {
+					Object.defineProperties(proto, {
+						offsetWidth: { configurable: true, value: 220 },
+						offsetHeight: { configurable: true, value: 32 },
+					});
+					vi.stubGlobal("innerWidth", 390);
+					vi.stubGlobal("innerHeight", 500);
+					expect(await scroll(265, -100)).toBeNull();
+					returned = await scroll(265, 100);
+					expect(returned).not.toBe(popover);
+					expect(returned?.style.left).toBe("162px");
+					expect(returned?.style.top).toBe("72px");
+					const nearTop = await scroll(-109, -7);
+					expect(nearTop?.style.left).toBe("8px");
+					expect(nearTop?.style.top).toBe("9px");
+					expect((await scroll(5, 489))?.style.top).toBe("460px");
+				} finally {
+					Reflect.deleteProperty(proto, "offsetWidth");
+					Reflect.deleteProperty(proto, "offsetHeight");
+					vi.unstubAllGlobals();
+				}
+				const buttons = Array.from(returned?.querySelectorAll("button") ?? []);
 				expect(buttons.map(button => button.textContent)).toEqual(labels);
 
 				await act(async () => {

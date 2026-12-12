@@ -392,3 +392,12 @@ describe("design token integrity", () => {
 		expect(missing).toEqual([]);
 	});
 });
+
+it("keeps floating widgets above drawers and below modal and nested popover layers", () => {
+	const layers = ["drawer", "widget", "dialog", "popover", "toast", "tooltip"].map(key =>
+		Number(SHARED[`--sc-z-${key}`]),
+	);
+	for (let i = 1; i < layers.length; i++) expect(layers[i]).toBeGreaterThan(layers[i - 1]);
+	for (const file of ["pet/PetOverlay", "dialogs/ExtensionDialog"])
+		expect(readFileSync(join(dir, `../components/${file}.tsx`), "utf8")).toContain("z-(--sc-z-widget)");
+});
