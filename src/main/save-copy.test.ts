@@ -13,7 +13,15 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { codedError } from "../shared/ipc-error-codes";
 import { HOST_DOWNLOAD_MAX_BYTES, HOST_DOWNLOAD_PART_BYTES, type IpcFsReadBinaryResult } from "../shared/ipc-types";
-import { fileNameOf, readRemoteFile, SAVE_COPY_TEMP_SUFFIX, type SaveCopyRemote, saveCopy } from "./save-copy";
+import { playShell } from "./preview/test-shell-port";
+import {
+	fileNameOf,
+	readRemoteFile,
+	SAVE_COPY_TEMP_SUFFIX,
+	type SaveCopyRemote,
+	saveCopy,
+	saveHostCopy,
+} from "./save-copy";
 
 let dir: string;
 let source: string;
@@ -61,6 +69,22 @@ function hostOf(bytes: Uint8Array, readRange?: SaveCopyRemote["readRange"]) {
 
 const picks = (dest: string | null) => vi.fn(async (_defaultName: string) => dest);
 const remoteSource = (remote: SaveCopyRemote) => ({ kind: "remote" as const, remote });
+
+it("asks the calling window through the shell port only after a successful paired probe", async ({
+	onTestFinished,
+}) => {
+	const host = hostOf(pattern(100_000));
+	const dialog = vi.fn((_method: string, _args: Record<string, unknown>) => null);
+	onTestFinished(await playShell(dir, dialog));
+	host.readRange.mockResolvedValueOnce(refusal("file_not_found", "Missing"));
+	const save = () => saveHostCopy(42, "C:\\folder\\file.bin", host);
+	expect(await save()).toMatchObject({ ok: false, code: "file_not_found" });
+	expect(dialog).not.toHaveBeenCalled();
+	expect(await save()).toEqual({ ok: false, cancelled: true });
+	expect(dialog.mock.calls).toEqual([["fs.saveDestination", { wc: 42, defaultPath: "file.bin" }]]);
+	expect(host.readRange).toHaveBeenCalledTimes(2);
+	expect(readdirSync(out)).toEqual([]);
+});
 
 describe("fileNameOf", () => {
 	it("takes the last segment of a path from either kind of computer", () => {

@@ -2,7 +2,8 @@
 //! to the trash, beep. `openPath` never fails as a request: Electron answers its error as text. A URL goes through
 //! `external_open::open`, which a test build records instead of opening.
 
-use serde_json::json;
+use crate::wire::WireError;
+use serde_json::{Value, json};
 
 use crate::host::Call;
 use crate::log::log;
@@ -12,6 +13,15 @@ use crate::ui;
 use crate::sys::shellops as native;
 #[cfg(target_os = "macos")]
 use crate::sys_mac::shellops as native;
+
+/// Both the core and a hosted tab use the system trash on a worker thread.
+pub(crate) fn trash(params: &Value) -> Result<Value, WireError> {
+    let path = params["path"]
+        .as_str()
+        .ok_or_else(|| WireError::invalid("shell.trashItem needs a path"))?;
+    native::trash_item(path).map_err(crate::failed)?;
+    Ok(json!({}))
+}
 
 pub fn handle(call: Call) {
     match call.method.as_str() {
@@ -54,14 +64,9 @@ pub fn handle(call: Call) {
             });
         }
         "shell.trashItem" => {
-            let Some(path) = call.str("path") else {
-                call.err("invalid", "shell.trashItem needs a path");
-                return;
-            };
-            // Moving a large folder to the Recycle Bin can take a while: not on the UI thread.
-            let work = move || match native::trash_item(&path) {
-                Ok(()) => call.ok(json!({})),
-                Err(why) => call.err("failed", why),
+            let work = move || match trash(&call.params) {
+                Ok(value) => call.ok(value),
+                Err(error) => call.err(&error.code, error.message),
             };
             if let Err(error) = std::thread::Builder::new().name("trash".into()).spawn(work) {
                 log(

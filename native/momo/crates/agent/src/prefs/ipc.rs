@@ -33,6 +33,7 @@ struct Profile {
     locale: String,
     #[serde(default)]
     browser_probe: Value,
+    agent_desktop: Option<DesktopSources>,
 }
 
 // Facts from the main connection that registered this profile. The core can also receive an
@@ -444,50 +445,18 @@ pub fn ipc_default_browser_install_relay(_: IpcContext, args: Vec<Value>) -> Han
     })
 }
 
-pub fn ipc_mac_permissions_status(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    if let Some(host) = args.first().and_then(device).map(str::to_owned) {
-        return Box::pin(async move {
-            host_call::page_request(&host, "macPermissions.status", json!({}), None)
-                .await
-                .map(Some)
-        });
-    }
-    if cfg!(target_os = "macos") {
-        PORT.ask_value("macPermissionsStatus", ctx, args)
-    } else {
-        Box::pin(async { Ok(Some(Value::Null)) })
-    }
+/// Trusted launch facts for the core's permission requests. Never take an executable from the page.
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopSources {
+    pub tools_dir: String,
+    pub bundle_dir: String,
+    pub minimum: String,
+    pub cwd: String,
 }
 
-pub fn ipc_mac_permissions_request(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    let payload = args.first().unwrap_or(&Value::Null);
-    if !matches!(
-        payload["permission"].as_str(),
-        Some(
-            "accessibility"
-                | "screen"
-                | "notifications"
-                | "microphone"
-                | "automation"
-                | "files_and_folders"
-                | "full_disk_access"
-        )
-    ) {
-        return Box::pin(async { Err(Fault::new("port_error", "Unknown macOS permission")) });
-    }
-    let params = json!({"permission":payload["permission"],"paneOnly":payload["paneOnly"] == true});
-    if let Some(host) = device(payload).map(str::to_owned) {
-        return Box::pin(async move {
-            host_call::page_request(&host, "macPermissions.request", params, None)
-                .await
-                .map(Some)
-        });
-    }
-    if cfg!(target_os = "macos") {
-        PORT.ask_value("requestMacPermission", ctx, vec![params])
-    } else {
-        Box::pin(async { Ok(Some(Value::Null)) })
-    }
+pub fn desktop_sources() -> Option<DesktopSources> {
+    profile_fact(|p| p.agent_desktop.clone()).flatten()
 }
 
 #[cfg(test)]
@@ -644,21 +613,6 @@ mod tests {
             Some(json!({"noRules":true}))
         );
         super::super::flush(std::time::Duration::from_secs(5));
-
-        let perms = tokio::spawn(ipc_mac_permissions_request(
-            ctx(Some(2), None),
-            vec![json!({"permission": "screen"})],
-        ));
-        if cfg!(target_os = "macos") {
-            let frame = frames.recv().await.unwrap();
-            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-            assert_eq!(parsed["data"]["method"], "requestMacPermission");
-            apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("true"));
-            assert_eq!(perms.await.unwrap().unwrap(), Some(json!(true)));
-        } else {
-            assert_eq!(perms.await.unwrap().unwrap(), Some(Value::Null));
-            assert!(frames.try_recv().is_err());
-        }
 
         PORT.replace(None);
     }

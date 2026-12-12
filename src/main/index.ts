@@ -2946,7 +2946,7 @@ const appStartup = app.whenReady().then(async () => {
 		admitNotification,
 		fileEditReports,
 		ipc,
-		macPermissions,
+		agentDesktop: { toolsDir, bundleDir: agentDesktopBundle },
 		sidecarPool,
 		sessionIndex,
 		machine,

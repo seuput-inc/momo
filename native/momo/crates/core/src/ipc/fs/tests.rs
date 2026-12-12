@@ -205,3 +205,67 @@ fn upload_reads_exactly_the_referenced_slice() {
         assert_eq!(attachment(&json!({"$binRef":reference}), vec![9]), None);
     }
 }
+
+#[tokio::test]
+async fn native_file_actions_use_the_checked_source_and_the_callers_window() {
+    use crate::ipc::windows;
+    use crate::server::Events;
+    let _guard = crate::ipc::TEST_LOCK.lock().await;
+    let dir = tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let root = dir.path().join("notes");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("note.txt");
+    std::fs::write(&file, b"note").unwrap();
+    let (events, _tx, mut frames) = Events::capture();
+    windows::attach(&events).unwrap();
+    let port = windows::SHELL.borrow().clone().unwrap();
+
+    let save = |caller| {
+        save_copy(
+            caller,
+            vec![json!({"tabId":"~scratch","path":"note.txt","wc":9})],
+            None,
+        )
+    };
+    let mut agent = ctx.clone();
+    agent.caller.native_window = Some(false);
+    assert_eq!(save(agent).await.unwrap().0.unwrap()["ok"], false);
+    assert!(frames.try_recv().is_err());
+    let copy = tokio::spawn(save(ctx.clone()));
+    let frame = frames.recv().await.unwrap();
+    let ask: Value = serde_json::from_slice(frame.parts().0).unwrap();
+    assert_eq!(ask["data"]["method"], "fs.saveDestination");
+    assert_eq!(
+        ask["data"]["args"],
+        json!({"wc":406,"defaultPath":"note.txt"})
+    );
+    crate::ports::apply_answer(&port, ask["data"]["ask"].as_u64().unwrap(), Ok("null"));
+    assert_eq!(
+        copy.await.unwrap().unwrap(),
+        (Some(json!({"ok":false,"cancelled":true})), None)
+    );
+
+    let trash = tokio::spawn(mutate(
+        ctx,
+        vec![json!({"tabId":"~scratch","mutation":{"op":"trash","path":"note.txt"}})],
+    ));
+    let frame = frames.recv().await.unwrap();
+    let ask: Value = serde_json::from_slice(frame.parts().0).unwrap();
+    assert_eq!(ask["data"]["method"], "shell.trashItem");
+    assert_eq!(
+        ask["data"]["args"],
+        json!({"path":files::disk::spelled(&file.canonicalize().unwrap())})
+    );
+    crate::ports::apply_answer(
+        &port,
+        ask["data"]["ask"].as_u64().unwrap(),
+        Err(("refused", Some("failed"))),
+    );
+    assert_eq!(
+        trash.await.unwrap().unwrap(),
+        Some(json!({"ok":false,"error":"refused"}))
+    );
+    assert_eq!(std::fs::read(file).unwrap(), b"note");
+    windows::SHELL.send_replace(None);
+}

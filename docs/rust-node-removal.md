@@ -939,6 +939,18 @@ Coverage includes the paused-clock receipt test, shared page and host receipts, 
 
 Coverage includes mismatched and late close replies, a closing tab still held at the deadline, stale picker targets, remote worktrees, hosted ownership, literal link keys and RPC routing flags. The shell tests cover the blocking dialog route, language and folder options. A core test covers selection and cancellation. The sidecar Vitest suite exercises status, restart and project changes against the core with no sidecar IPC port bound.
 
+### Stage 2 B3-62 · Native file actions and macOS permissions (#468)
+
+The core asks the signed Tauri shell on port 0 for four operations that previously used the Node callbacks in B3-58 and B3-59. All four run on blocking workers. The shell presents a sheet or schedules a native permission check on the UI thread when required.
+
+| Shell request | Contract |
+| --- | --- |
+| `shell.trashItem` | The core checks the real parent against the workspace and passes the entry itself, preserving a symlink’s target. An OS refusal fails the edit before the change broadcast. |
+| `fs.saveDestination` | The shell finds the native window by its authenticated contents ID. A missing window or cancellation yields no destination. Local copies check the source before the sheet. Paired downloads probe the host first, then request the same sheet through the core on that generation. A paired web page still gets bytes for its browser. |
+| `macPermissions.status`, `macPermissions.request` | The core validates requests, selects the current managed or bundled agent-desktop from launch facts and asks the shell. The page cannot specify an executable. A paired host answers for its own machine. Local calls return null off macOS. Automatic launch and focus prompts keep the existing once-per-grant policy. |
+
+`fs.ipcPort` still serves notebooks, paired image and binary reads, downloads, uploads with window-close cancellation, the formatter environment and regex preparation. `prefs.ipcPort` still supplies profile and executable locations, inspector overrides, live change notifications and browser relay services. The process ports in B3-59 are unchanged. The shell routing tests and core IPC tests cover thread selection, input validation, destination cancellation and OS refusal. `open-path.test.ts` and `core/ports.test.ts` answer the shell port against the real core.
+
 ## 3. Landing order and exit gate
 
 - **H foundation first:** native routing, identity, ordered events and lifecycle hooks. Node still boots the application. **A is a boundary ledger**, discharged as its consuming slices land; it is not an 82-file prerequisite rewrite.
