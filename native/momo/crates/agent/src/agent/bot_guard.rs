@@ -452,18 +452,30 @@ mod tests {
     #[test]
     fn coordinator_queries_with_quoted_patterns_and_remote_syncs_run() {
         for command in [
-            "grep -n 'bindCorePort(' /Volumes/BACKUP/github/momo/src/main/ipc.ts",
+            r#"grep -n "bindCorePort(" src/main/ipc.ts"#,
             r#"grep -rn "fn (a|b)" src | head -n 20"#,
-            r"rg -n 'fn \w+\(' native | wc -l",
-            "rg -n 'a|b' src && git status -sb",
+            r#"rg -n "a|b" src && git status -sb"#,
             "git -C /tmp/yuyu-mos fetch origin test main && gh pr view 12 --json state,title",
             "git fetch --prune origin",
-            "gh pr list --json number,title --jq '.[] | .title'",
+            r#"gh pr list --json number,title --jq ".[] | .title""#,
             "gh issue view 443 --comments && gh pr checks 12",
             "git rev-parse --abbrev-ref HEAD && git branch --list -a",
             "ps aux | grep agy && df -h && wc -l README.md",
         ] {
             assert!(discovery_command(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn single_quotes_only_protect_patterns_on_posix_shells() {
+        // cmd.exe does not quote a pipe or parentheses inside single quotes.
+        for command in [
+            "grep -n 'bindCorePort(' /Volumes/BACKUP/github/momo/src/main/ipc.ts",
+            r"rg -n 'fn \w+\(' native | wc -l",
+            "rg -n 'a|b' src && git status -sb",
+            "gh pr list --json number,title --jq '.[] | .title'",
+        ] {
+            assert_eq!(discovery_command(command), !cfg!(windows), "{command}");
         }
     }
 
