@@ -12,12 +12,16 @@ const PRE_READY_LIMIT: usize = 4096;
 const DISK_FULL: &str = "disk-full:state";
 /// The channels the core pushes to every desktop window (`momo_base::ipc::pages`), each once main's `broadcast`:
 /// `vms:changed` (`crates/services/src/vms/ipc.rs`), `ssh-tools:state` and `ssh-tools:prompt`
-/// (`crates/services/src/ssh/mod.rs`), and the paired device list (`crates/remote/src/web/settings.rs`).
+/// (`crates/services/src/ssh/mod.rs`), Mobile web state (`crates/base/src/tailscale/service.rs`) and
+/// device and pairing notifications (`crates/remote/src/web/`).
 const CORE_BROADCASTS: &[&str] = &[
     "vms:changed",
     "ssh-tools:state",
     "ssh-tools:prompt",
+    "mobile-web:state",
     "mobile-web:devices-changed",
+    "mobile-web:device-connected",
+    "mobile-web:pairing-request",
 ];
 type Submitted = oneshot::Sender<Result<(), WireError>>;
 
@@ -485,13 +489,20 @@ mod tests {
                 .1,
             [Value::Null]
         );
-        for channel in ["ssh-tools:state", "ssh-tools:prompt"] {
+        for channel in [
+            "ssh-tools:state",
+            "ssh-tools:prompt",
+            "mobile-web:state",
+            "mobile-web:device-connected",
+            "mobile-web:pairing-request",
+        ] {
             assert_eq!(
                 core_broadcast_args(&json!({"channel": channel, "data": {"x": 1}})),
                 Some((channel, [json!({"x": 1})]))
             );
         }
         for refused in [
+            json!({"channel": "mobile-web:pairing-respond", "data": {}}),
             json!({"channel": "disk-full:state", "data": {}}),
             json!({"channel": 3, "data": {}}),
             json!({"data": {}}),

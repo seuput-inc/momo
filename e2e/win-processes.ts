@@ -8,6 +8,7 @@
  * another user's, or one that exited since the snapshot) has `null` for what needs a handle.
  */
 import { dlopen, FFIType, ptr } from "bun:ffi";
+import { processTree, type WinProcess } from "./process-tree";
 
 const TH32CS_SNAPPROCESS = 0x2;
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -87,7 +88,7 @@ const snapshot = kernel.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
 if (snapshot === INVALID_HANDLE) throw new Error("CreateToolhelp32Snapshot failed");
 const entry = Buffer.alloc(ENTRY_SIZE);
 entry.writeUInt32LE(ENTRY_SIZE, 0);
-const listing: unknown[] = [];
+const listing: WinProcess[] = [];
 for (
 	let more = kernel.Process32FirstW(snapshot, ptr(entry));
 	more;
@@ -96,15 +97,24 @@ for (
 	const pid = entry.readUInt32LE(8);
 	let end = 44;
 	while (end < ENTRY_SIZE && entry.readUInt16LE(end) !== 0) end += 2;
-	const row = {
+	listing.push({
 		pid,
 		ppid: entry.readUInt32LE(32),
 		threads: entry.readUInt32LE(28),
 		name: wide(entry, 44, end - 44),
-		exe: null as string | null,
-		commandLine: null as string | null,
+		exe: null,
+		commandLine: null,
 		created: "",
-	};
+	});
+}
+kernel.CloseHandle(snapshot);
+
+// On exit, avoid opening every process on the machine for its path and command line.
+// These rows have only pid/ppid so far. processesBelow checks the tree again with creation times.
+const launcher = process.argv[2];
+const rows = launcher === undefined ? listing : processTree(listing, Number(launcher));
+for (const row of rows) {
+	const { pid } = row;
 	const handle = pid === 0 ? 0n : kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
 	if (handle !== 0n) {
 		row.exe = imagePath(handle);
@@ -112,7 +122,5 @@ for (
 		row.created = created(handle);
 		kernel.CloseHandle(handle);
 	}
-	listing.push(row);
 }
-kernel.CloseHandle(snapshot);
-process.stdout.write(JSON.stringify(listing));
+process.stdout.write(JSON.stringify(rows));
