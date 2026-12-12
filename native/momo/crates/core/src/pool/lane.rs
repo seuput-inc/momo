@@ -47,6 +47,72 @@ pub(crate) fn open_local_lane(call: Call) -> Answer {
     })
 }
 
+/// Equivalent to main's settledStart: the command waits up to a minute,
+/// independently of its own RPC deadline. Losing interest never stops the omp.
+const START_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+pub(super) struct Starting {
+    tab: String,
+    lane: Option<String>,
+    seq: u64,
+    done: tokio::sync::watch::Receiver<()>,
+}
+
+impl Entry {
+    pub(super) fn is_starting(&self) -> bool {
+        matches!(self.status.as_str(), "starting" | "restarting")
+    }
+
+    pub(super) fn command_start(&mut self) -> Option<Starting> {
+        if !self.is_starting() {
+            return None;
+        }
+        let done = self
+            .starting
+            .get_or_insert_with(|| tokio::sync::watch::Sender::new(()))
+            .subscribe();
+        Some(Starting {
+            tab: self.tab_id.clone(),
+            lane: self.page.lane.clone(),
+            seq: self.seq,
+            done,
+        })
+    }
+}
+
+impl Starting {
+    /// Resolve the original tab even if the window now has a different active
+    /// tab. A reused id or a detached viewer cannot reach a new process.
+    pub(super) async fn settle(mut self, ctx: &Ctx, win: i64) -> Result<(), Fault> {
+        let _ = tokio::time::timeout(START_WAIT, self.done.changed()).await;
+        let disconnected = || Fault::new("sidecar_not_connected", "Sidecar not connected");
+        let ctx = super::ctx_of(ctx.out.id()).ok_or_else(disconnected)?;
+        ctx.with(|pool| {
+            let entry = pool
+                .entry(&self.tab)
+                .filter(|e| {
+                    e.seq == self.seq
+                        && e.page.lane == self.lane
+                        && e.shown_in(win)
+                        && e.device.is_none()
+                        && !e.hosted_view
+                        && e.local_lane.is_some()
+                })
+                .ok_or_else(disconnected)?;
+            if entry.status == "ready" {
+                Ok(())
+            } else if entry.is_starting() {
+                Err(Fault::new(
+                    "sidecar_not_ready",
+                    format!("Sidecar not ready ({})", entry.status),
+                ))
+            } else {
+                Err(disconnected())
+            }
+        })
+    }
+}
+
 /// A local page's turn is protected from close and delete before main starts its async
 /// quota, attachment and typed-message checks. The ticket never travels through the page.
 #[derive(Clone, Deserialize, Serialize)]
@@ -64,28 +130,40 @@ pub(crate) async fn reserve_turn(
 ) -> Result<Option<TurnTicket>, Fault> {
     super::on_pool(id, move |ctx| {
         Box::pin(async move {
-            let ctx = ctx?;
-            ctx.with(|pool| {
+            let Some(ctx) = ctx else { return Ok(None) };
+            let reserved = ctx.with(|pool| {
                 let entry = Ctx::entry_for_window(pool, win, tab.as_deref())?;
                 if entry.device.is_some()
                     || entry.hosted_view
                     || entry.local_lane.is_none()
-                    || entry.status != "ready"
+                    || (entry.status != "ready" && !entry.is_starting())
                 {
                     return None;
                 }
                 let tab = entry.tab_id.clone();
-                let token = pool.entry_mut(&tab)?.tracking.run.begin_pending_start();
-                Some(TurnTicket {
+                let entry = pool.entry_mut(&tab)?;
+                let token = entry.tracking.run.begin_pending_start();
+                let ticket = TurnTicket {
                     pool: ctx.out.id(),
                     win,
                     tab,
                     token,
-                })
-            })
+                };
+                Some((ticket, entry.command_start()))
+            });
+            let Some((ticket, startup)) = reserved else {
+                return Ok(None);
+            };
+            if let Some(startup) = startup
+                && let Err(error) = startup.settle(&ctx, win).await
+            {
+                ticket.clear(&ctx, true);
+                return Err(error);
+            }
+            Ok(Some(ticket))
         })
     })
-    .await
+    .await?
 }
 
 /// A cancelled caller must not clear a turn that already reached the lane. A known
@@ -174,7 +252,7 @@ pub(crate) async fn ipc_restart(
 ) -> Result<bool, Fault> {
     super::on_pool(None, move |ctx| {
         Box::pin(async move {
-            let Some(ctx) = super::page_pool(ctx, None).await? else {
+            let Some(ctx) = ctx else {
                 return Ok(false);
             };
             let target = ctx.with(|pool| {

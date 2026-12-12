@@ -488,9 +488,11 @@ async fn bridge_connection(stream: BoxedIo) {
                     .unwrap();
             }
         }
+        let page_gui = std::env::var(FAKE).as_deref() == Ok("page-gui");
+        let transcript = page_gui && method == "sessions.transcript";
         let hold = (method == "sessions.attach_entry_ids"
             && request["params"]["messages"][0]["content"] == "hold")
-            || (method == "sessions.transcript" && request["params"]["limit"] != 0);
+            || (method == "sessions.transcript" && !transcript && request["params"]["limit"] != 0);
         if method == "fixture.desktopTouch" || hold {
             let event =
                 json!({"event": {"type":"desktop_slot_touch","processId":std::process::id()}});
@@ -530,6 +532,8 @@ async fn bridge_connection(stream: BoxedIo) {
                 })
                 .collect();
             json!({ "messages": messages })
+        } else if transcript {
+            json!({"leafId":"leaf","total":1,"messages":[{"role":"assistant","content":"hello"}]})
         } else if method == "sessions.transcript" {
             json!({"leafId":"leaf","total":300,"turnStart":0,"version":"fixture-300","messages":[]})
         } else if method == "composer.dequeue" {
@@ -537,7 +541,13 @@ async fn bridge_connection(stream: BoxedIo) {
         } else {
             Value::Null
         };
-        let reply = json!({ "id": request["id"], "ok": true, "result": result });
+        let reply = if page_gui
+            && matches!(method, "workspace.directories" | "judge_assist.available")
+        {
+            json!({"id":request["id"], "ok":false, "code":"unsupported_omp", "error":"Not available"})
+        } else {
+            json!({ "id": request["id"], "ok": true, "result": result })
+        };
         if write
             .write_all(format!("{reply}\n").as_bytes())
             .await
@@ -1555,6 +1565,139 @@ fn direct_page_commands_preserve_gui_dispatch_for_other_shapes() {
     ] {
         assert!(LocalCommand::from_page(&command).is_none(), "{command}");
     }
+}
+
+#[test]
+fn page_gui_routes_are_closed_to_extra_fields_and_host_commands() {
+    for command in [
+        json!({"type":"get_transcript"}),
+        json!({"type":"get_queue"}),
+        json!({"type":"queue_edit","queueId":"q","text":"edited"}),
+        json!({"type":"queue_move","queueId":"q","toLane":"steering","toIndex":0}),
+        json!({"type":"queue_remove","queueId":"q"}),
+        json!({"type":"queue_clear","lane":"followUp"}),
+        json!({"type":"queue_hold","lane":"steering","text":"held","token":"edit"}),
+        json!({"type":"queue_take_held"}),
+        json!({"type":"dequeue"}),
+        json!({"type":"get_next_prompt"}),
+        json!({"type":"get_directories"}),
+        json!({"type":"judge_preview_check","image":"data"}),
+    ] {
+        let route = super::LocalCommand::from_page(&command).unwrap();
+        assert!(route.1.is_some(), "{command}");
+        for key in ["method", "spawnId", "itemTab", "itemFirst", "id", "origin"] {
+            let mut foreign = command.clone();
+            foreign[key] = json!("gui-m-777");
+            assert!(
+                super::LocalCommand::from_page(&foreign).is_none(),
+                "{foreign}"
+            );
+        }
+    }
+    for kind in [
+        "get_transcript_page",
+        "get_autopilot",
+        "regenerate_session_title",
+        "item_work.start",
+        "standing_sections_set",
+        "agent_turn_scope",
+        "guided_goal",
+    ] {
+        assert!(
+            super::LocalCommand::from_page(&json!({"type":kind})).is_none(),
+            "{kind}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn page_gui_commands_use_the_current_bridge_and_the_mirrors_queue() {
+    let mut rig = Rig::new("page-gui-bridge", "page-gui+bridge").await;
+    let _open = rig.open(no_queue());
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let lane = super::local_lane(&rig.tab).unwrap();
+    let send = |request: Value| {
+        lane.command(
+            super::LocalCommand::from_page(&request).unwrap(),
+            super::COMMAND_TIMEOUT,
+        )
+    };
+    let get = json!({"id":"page-1","type":"get_next_prompt"});
+    let result = send(get).await.unwrap().unwrap();
+    assert_eq!(
+        result,
+        json!({"id":"page-1","type":"response","command":"get_next_prompt","success":true,"data":null})
+    );
+    let unsupported = send(json!({"type":"get_directories"}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(unsupported["success"], false);
+    assert_eq!(unsupported["code"], "unsupported_omp");
+    assert_eq!(unsupported["error"], "Not available");
+    let judged = send(json!({"type":"judge_available"}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(judged["data"], json!({"available":false}));
+    assert!(judged.get("id").is_none());
+    let transcript = send(json!({"type":"get_transcript"}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        transcript["data"],
+        json!({"messages":[{"role":"assistant","content":"hello"}]})
+    );
+    let popped = send(json!({"type":"dequeue"})).await.unwrap().unwrap();
+    assert_eq!(popped["data"]["messages"][0]["images"][0]["data"], "YWJj");
+    let log = log(&rig);
+    for method in [
+        "next_prompt_state",
+        "workspace.directories",
+        "judge_assist.available",
+        "composer.dequeue",
+    ] {
+        assert_eq!(log.matches(&format!("bridge {method}")).count(), 1, "{log}");
+    }
+    finish(rig).await;
+
+    let mut rig = Rig::new("page-gui-queue", "queue").await;
+    let _open = rig.open(no_queue());
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let lane = super::local_lane(&rig.tab).unwrap();
+    let send = |request: Value| {
+        lane.command(
+            super::LocalCommand::from_page(&request).unwrap(),
+            super::COMMAND_TIMEOUT,
+        )
+    };
+    let get = json!({"type":"get_queue"});
+    let first = rig.queue(rig.spawn_id(), false, get.clone()).await.unwrap();
+    let view = send(get.clone()).await.unwrap().unwrap();
+    assert_eq!(view["data"], first);
+    let id = &first["steering"][2]["id"];
+    let removed = send(json!({"type":"queue_remove","queueId":id}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(removed["data"], json!({"removed":true}));
+    let gone = send(json!({"type":"queue_remove","queueId":id}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(gone["success"], false);
+    assert!(gone.get("code").is_none());
+    let after = rig.queue(rig.spawn_id(), false, get).await.unwrap();
+    assert_eq!(after["steering"].as_array().unwrap().len(), 2);
+    let unavailable = send(json!({"type":"get_directories"}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(unavailable["code"], "bridge_unavailable");
+    finish(rig).await;
 }
 
 #[tokio::test]

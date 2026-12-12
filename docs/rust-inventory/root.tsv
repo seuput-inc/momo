@@ -51,7 +51,7 @@ src/main/autopilot-ship.test.ts	tooling	-	Vitest suite: ShipRunner queue.
 src/main/autopilot-start-wait.test.ts	tooling	-	Vitest suite: the Autopilot tab's omp is slow to start.
 src/main/autopilot-test-rig.ts	tooling	-	installAutopilotRig, World and FakeSidecar construct the fake session pool and real Git fixtures for coordinator tests.
 src/main/autopilot.test.ts	tooling	-	Vitest suite: pure helpers.
-src/main/autopilot.ts	native-client	3	Autopilot opens the run via autopilot.open (crates/autopilot/src/autopilot/coordinator.rs), sends commands/events, serves host callbacks and mirrors synchronous reads; Rust owns run transitions.
+src/main/autopilot.ts	native-client	3	The Rust coordinator owns run transitions, Git resolution, PR creation, release polling and quota waits. Main passes tab and window events, serves live host actions and mirrors synchronous reads (#470).
 src/main/background-work.test.ts	tooling	-	Vitest suite: askBackgroundWork against the real core's backgroundWork.tally, namedBackgroundWork and backgroundWorkSentence.
 src/main/background-work.ts	mixed	3	The core tallies the answers (backgroundWork.tally, app_update/background_work.rs: running-row rules, merge, failed or late omps as unknown). Main keeps the composer.jobs requests under one deadline each: index.ts snapshots the pool's and paired host's live bridge handles for quit, and the deadline covers those exact promises including delivery to main; querying tab IDs in the core could reach a replacement spawn or omit the host-side deadline. It also keeps the confirm's localized sentence (namedBackgroundWork) with app-quit.ts. Move with both bridge owners.
 src/main/benchmark-runner.test.ts	tooling	-	Vitest suite: benchmark runner contract.
@@ -377,8 +377,9 @@ src/main/session-handoff.test.ts	tooling	-	Vitest suite: a session handed to a p
 src/main/session-handoff.ts	native-client	3	The sender's ports of handOffSession: the link request, the core's remote.handoff.origin, the stock helper's blob store and the parts read from disk. The receiving side and the pending record are the core's (remote/handoff.rs, sessions/deleted.rs).
 src/main/session-index-activity.test.ts	tooling	-	Vitest suite: lists when the conversation last moved, not when a relaunch last wrote the file.
 src/main/session-index-first-prompt.test.ts	tooling	-	Vitest suite: lists the first prompt that stock persists after a long xd:// mount notice.
+src/main/session-index-ipc.test.ts	tooling	-	Vitest exercises profile transfers, scoped list and search, links, transcripts and stock moves through core IPC (#470).
 src/main/session-index.test.ts	tooling	-	Vitest suite: keeps GUI kind overlays and handles headers with no title slot.
-src/main/session-index.ts	mixed	3	Rust watches the tree, filters listed rows, searches journals and stats move destinations. Main asks stock for the move, then invalidates the shared list before consumers can read it again.
+src/main/session-index.ts	mixed	3	Rust watches the tree, filters rows, searches journals and moves a page's stock session through the bound worker. Main supplies the shared publication and fallback folders, invalidates it on changes and still serves other callers' moves (#470).
 src/main/session-kinds.ts	native-client	2	Client of crates/agentctl/src/sessions/kinds.rs (hub kind kinds): sidecar-factory.ts marks a chat tab's session id with a synchronous hub call, so the mark is in the core before the next list; the core keeps and saves the record (write_kept) and labels rows itself in sessions.listed and sessions.kind (the index passes the record's file). Goes with sidecar-factory.
 src/main/session-launch-parity.test.ts	tooling	-	Vitest suite: a session's omp launches the same way on every start path.
 src/main/session-list-share.test.ts	tooling	-	Vitest suite: SessionListShare.

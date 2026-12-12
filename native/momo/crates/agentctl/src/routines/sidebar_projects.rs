@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use crate::ipc::{Handled, IpcContext};
 use crate::server::Fault;
 
-pub use local::register;
+pub use local::{profiles_changed, register, worktrees};
 
 /// `sidebar-projects:command(request, device?)`.
 pub fn ipc_command(ctx: IpcContext, args: Vec<Value>) -> Handled {

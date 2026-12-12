@@ -9,8 +9,7 @@
  *   and turns each into a call or an event for the core, applied in the order main sent them;
  * - it answers what the core asks of main through one port (`core/ports.ts`): a tab's omp (stock commands and the
  *   bridge), the pool's facts, the windows (`dispatch`, `spawnTab`), the notice and the log, text, and the rules that stay
- *   here because the page, the bridge or turn-resume share them (the approval rules, the log's Markdown, the quota wait,
- *   the release procedure);
+ *   here because the page or bridge share them (the approval rules and the log's Markdown);
  * - it keeps a mirror of what its synchronous callers read (`isStopping`, `runRootOf`, `holdsLimitWait`, the status
  *   overlay and the approver's view of a run), written only from the core's `mirror` and `childRun` events.
  *
@@ -40,14 +39,12 @@ import {
 import { autopilotLogTitle, formatAutopilotLog } from "../shared/autopilot-log";
 import { withoutGitSelectors } from "../shared/git-env";
 import type { IpcSpawnTabPayload, IpcSpawnTabResult } from "../shared/ipc-types";
-import { isBillingCap, isLimitWording, quotaWaitUntil } from "../shared/quota-reset";
-import type { RpcCommand, RpcResponse, UsageReport } from "../shared/rpc-types";
+import { isBillingCap, isLimitWording, QUOTA_FALLBACK_MS } from "../shared/quota-reset";
+import type { RpcCommand, RpcResponse } from "../shared/rpc-types";
 import { type ApproverRun, AutopilotApprover } from "./autopilot-approver";
 import { CorePort } from "./core/ports";
 import { type CoreAnswer, core } from "./core/process";
 import type { MainTextKey } from "./i18n-text";
-import { ghText, gitRunner, resolveBin } from "./local/git/exec";
-import { prCreate } from "./local/git/pr";
 import { prepareWorktree } from "./local/git/worktree-seed";
 import { nativeBinPath } from "./native-bin";
 import { spawnEnvOver } from "./omp-runtime";
@@ -146,31 +143,6 @@ export interface AutopilotDeps {
 	 */
 	runLog?: (message: string, details: Record<string, string | number | boolean>) => void;
 	tuning?: AutopilotTuning;
-}
-
-/**
- * `gh run view <url> --json status,conclusion` of the installed gh; null when gh is missing, answers oddly or GitHub's
- * gate holds the poll (a background read: core `gh/gate.rs`), so the poll asks again on its next tick.
- */
-export async function ghRunStatus(
-	cwd: string,
-	url: string,
-): Promise<{ status: string; conclusion: string | null } | null> {
-	const gh = await resolveBin("gh");
-	if (!gh) return null;
-	const result = await ghText(cwd, gh, ["run", "view", url, "--json", "status,conclusion"], {
-		background: true,
-	}).catch(() => null);
-	if (result?.code !== 0) return null;
-	try {
-		const parsed: unknown = JSON.parse(result.stdout);
-		if (typeof parsed !== "object" || parsed === null) return null;
-		const { status, conclusion } = parsed as { status?: unknown; conclusion?: unknown };
-		if (typeof status !== "string") return null;
-		return { status, conclusion: typeof conclusion === "string" && conclusion ? conclusion : null };
-	} catch {
-		return null;
-	}
 }
 
 /** The two commands the coordinator answers (`ipc.ts` routes them here). */
@@ -292,6 +264,7 @@ export class Autopilot {
 					objective: AUTOPILOT_OBJECTIVE,
 					guideFile: AUTOPILOT_GUIDE_FILE,
 					guideCommitMaxBytes: AUTOPILOT_GUIDE_COMMIT_MAX_BYTES,
+					quotaFallbackMs: QUOTA_FALLBACK_MS,
 					childTag: AUTOPILOT_CHILD_TAG,
 					defaultShipPolicy: DEFAULT_SHIP_POLICY,
 					noLimits: NO_LIMITS,
@@ -301,6 +274,8 @@ export class Autopilot {
 				},
 				tuning,
 				probeOverride: this.#deps.probeRepo !== undefined,
+				ghRunOverride: this.#deps.ghRun !== undefined,
+				prCreateOverride: this.#deps.prCreate !== undefined,
 			})
 			.catch(error => this.#log(`autopilot.open: ${String(error)}`));
 		this.#generation = core().generation;
@@ -631,7 +606,6 @@ export class Autopilot {
 			return held;
 		};
 		return {
-			gitRunner: () => gitRunner(),
 			stock: ({ tab, command }: { tab: string; command: RpcCommand }) => this.#client(tab).command(command),
 			bridge: ({
 				tab,
@@ -685,20 +659,19 @@ export class Autopilot {
 				title: autopilotLogTitle(branch, (cycles ?? []).length),
 				body: formatAutopilotLog({ branch, cycles: cycles ?? [] }),
 			}),
-			prCreate: ({
-				cwd,
-				input,
-			}: {
-				cwd: string;
-				input: { title: string; body: string; base?: string; head?: string; draft?: boolean };
-			}) => (deps.prCreate ?? prCreate)(cwd, input),
-			ghRun: ({ cwd, url }: { cwd: string; url: string }) => (deps.ghRun ?? ghRunStatus)(cwd, url),
-			probeRepo: ({ root }: { root: string }) => deps.probeRepo?.(root),
+			...(deps.prCreate && {
+				prCreate: ({ cwd, input }: { cwd: string; input: Parameters<NonNullable<AutopilotDeps["prCreate"]>>[1] }) =>
+					deps.prCreate?.(cwd, input),
+			}),
+			...(deps.ghRun && {
+				ghRun: ({ cwd, url }: { cwd: string; url: string }) => deps.ghRun?.(cwd, url),
+			}),
+			...(deps.probeRepo && {
+				probeRepo: ({ root }: { root: string }) => deps.probeRepo?.(root),
+			}),
 			prepareWorktree: ({ primary, tree }: { primary: string; tree: string }) => prepareWorktree(primary, tree),
 			landShell: ({ command }: { command: string }) => landShell(command),
 			clearQueue: ({ tab }: { tab: string }) => this.#control?.clearQueue(tab),
-			quotaWait: ({ reports, provider, now }: { reports: UsageReport[]; provider: string | null; now: number }) =>
-				quotaWaitUntil(reports, provider ?? undefined, now),
 			relaunch: ({ tab }: { tab: string }) => deps.relaunchContinuation(tab),
 			notify: ({ tab, notice }: { tab: string; notice: AutopilotNotice }) => deps.notify(tab, notice),
 			runEnded: ({ root }: { root: string }) => deps.runEnded?.(root),

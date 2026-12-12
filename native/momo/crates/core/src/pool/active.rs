@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use super::on_pool;
 use super::state::{Ctx, Entry, R};
-use super::{on_pool, page_pool};
 use crate::remote::devices::tab::RemoteTab;
 use crate::server::Fault;
 
@@ -34,7 +34,7 @@ pub(crate) async fn ipc_status(id: Option<u64>, win: i64) -> R<Value> {
         Box::pin(async move {
             let starting =
                 |cwd: Option<String>| json!({"status":"starting","cwd":cwd.unwrap_or_default()});
-            let Some(ctx) = page_pool(ctx, id).await? else {
+            let Some(ctx) = ctx else {
                 return Ok(starting(None));
             };
             let selected = ctx.with(|pool| {
@@ -95,7 +95,7 @@ async fn target(
 ) -> R<Option<ProjectTarget>> {
     on_pool(id, move |ctx| {
         Box::pin(async move {
-            let Some(ctx) = page_pool(ctx, id).await? else {
+            let Some(ctx) = ctx else {
                 return Ok(None);
             };
             let selected = ctx.with(|pool| {
@@ -140,6 +140,20 @@ pub(crate) async fn file_peer_cwd(win: i64, device: String, tab: String) -> R<Op
     Ok(target(None, win, Some(tab), Some(device))
         .await?
         .map(|t| t.cwd))
+}
+
+/// A local list or search uses the window's original folder when its selected
+/// tab is still starting or runs on another computer.
+pub(crate) async fn ipc_session_cwd(win: i64) -> R<Option<Value>> {
+    if let Some(selected) = target(None, win, None, None).await?
+        && selected.device.is_none()
+    {
+        return Ok(Some(Value::String(selected.cwd)));
+    }
+    on_pool(None, move |ctx| {
+        Box::pin(async move { ctx.and_then(|ctx| ctx.window_cwd(win)).map(Value::String) })
+    })
+    .await
 }
 
 pub(crate) async fn ipc_peer_cwd(win: i64, device: String) -> R<Option<Value>> {

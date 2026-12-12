@@ -56,9 +56,14 @@ pub(super) struct Acquire {
     pub worker_route: Option<Value>,
 }
 
-/// A fresh page tab in a registered window. A remote folder belongs to that host.
+/// A fresh tab or a session on a paired host. A remote folder belongs to that host.
 #[derive(Default)]
-pub(crate) struct FreshTab {
+pub(crate) struct PageTab {
+    pub session_path: Option<String>,
+    pub explicit_kind: bool,
+    /// A bot home can be viewed from another desktop window, just as from a phone.
+    pub home: bool,
+    pub role: Option<String>,
     pub device: Option<String>,
     pub worktree: Option<Value>,
     pub task: Option<String>,
@@ -70,10 +75,10 @@ pub(crate) struct FreshTab {
 }
 
 /// The same acquire as restore and New Window: reserve the entry before asking for its mirror.
-pub(crate) async fn spawn_fresh_tab(
+pub(crate) async fn spawn_page_tab(
     id: Option<u64>,
     win: i64,
-    request: FreshTab,
+    mut request: PageTab,
 ) -> R<Option<Value>> {
     super::on_pool(id, move |ctx| {
         Box::pin(async move {
@@ -82,7 +87,46 @@ pub(crate) async fn spawn_fresh_tab(
             if !registered() {
                 return Ok(None);
             }
-            let neutral = request.chat || request.default_workspace;
+            if let Some(path) = &request.session_path {
+                let Some(device) = &request.device else {
+                    return Ok(None);
+                };
+                // Provider conversation ids and issued WSL references are resolved by tab.open.
+                // Only a stock file has a stamped kind and a recorded folder to check first.
+                if path.ends_with(".jsonl") {
+                    let kind = crate::remote::devices::host_call::page_request(
+                        device,
+                        "sessions.kindFor",
+                        json!({"sessionPath":path}),
+                        None,
+                    )
+                    .await?;
+                    let chat = kind == "chat";
+                    if request.explicit_kind && chat != request.chat {
+                        return Ok(Some(json!({"tabId":null,"refusal":"kind-mismatch"})));
+                    }
+                    request.chat = chat;
+                    // A peer too old for the folder probe still checks its folder at tab.open.
+                    if !chat
+                        && let Ok(state) = crate::remote::devices::host_call::page_request(
+                            device,
+                            "sessions.folder",
+                            json!({"sessionPath":path,"restore":false}),
+                            None,
+                        )
+                        .await
+                        && let Some(refused) = missing_folder(&state)
+                    {
+                        return Ok(Some(refused));
+                    }
+                }
+            }
+            // Only the host catalog chooses the folder for an issued WSL reference.
+            let guest = request
+                .session_path
+                .as_deref()
+                .is_some_and(|path| crate::wsl_copy::reference::parse_ref(path).is_some());
+            let neutral = request.chat || (request.default_workspace && !guest);
             let cwd = if let Some(device) = &request.device {
                 let caller = (!neutral)
                     .then(|| {
@@ -149,9 +193,35 @@ pub(crate) async fn spawn_fresh_tab(
                 };
                 cwd
             };
+            // Probes and the asynchronous mirror factory can both yield to a second window.
+            // Serialize only the final owner check and acquire of this device + file.
+            let gate = request.session_path.as_deref().map(|path| {
+                ctx.with(|pool| {
+                    let key = super::state::owner_key(request.device.as_deref(), path);
+                    pool.opening_peer.retain(|_, gate| gate.strong_count() > 0);
+                    let gate = pool.opening_peer.entry(key).or_default();
+                    gate.upgrade().unwrap_or_else(|| {
+                        let lock = std::rc::Rc::new(tokio::sync::Mutex::new(()));
+                        *gate = std::rc::Rc::downgrade(&lock);
+                        lock
+                    })
+                })
+            });
+            let _guard = match &gate {
+                Some(gate) => Some(gate.lock().await),
+                None => None,
+            };
             if !registered() {
                 return Ok(Some(Value::Null));
             }
+            if let Some(path) = &request.session_path
+                && let Some(result) = ctx
+                    .reopen_held_file(win, path, request.device.as_deref(), request.home)
+                    .await?
+            {
+                return Ok(Some(result));
+            }
+            let fresh = request.session_path.is_none();
             let id = ctx
                 .open_window_tab(Acquire {
                     win,
@@ -160,8 +230,10 @@ pub(crate) async fn spawn_fresh_tab(
                     worktree: request.worktree,
                     cwd: cwd.clone(),
                     kind: if request.chat { "chat" } else { "agent" }.into(),
-                    fresh: true,
-                    placeholder: request.placeholder,
+                    session_path: request.session_path,
+                    fresh,
+                    placeholder: fresh && request.placeholder,
+                    role: request.role,
                     backend: request.backend,
                     ..Default::default()
                 })
@@ -185,26 +257,64 @@ pub(crate) async fn reopen_held_file(
     win: i64,
     path: String,
     device: Option<String>,
+    home: bool,
 ) -> R<Option<Value>> {
     super::on_pool(id, move |ctx| {
         Box::pin(async move {
             let Some(ctx) = ctx else { return Ok(None) };
-            let owner = ctx.with(|pool| pool.find_owner(device.as_deref(), &path)
-                .map(|(_, owner)| (owner.tab_id.clone(), owner.win_id)));
-            let Some((tab, owner_win)) = owner else { return Ok(None) };
-            let shared = owner_win != win && (win < 0 || owner_win < 0 ||
-                std::env::var("MOMO_TEST_VIEWER_WINDOWS").as_deref() == Ok("1"));
-            if shared {
-                if !ctx.with(|pool| pool.windows.contains_key(&win)) {
-                    return Ok(None);
-                }
-                if ctx.attach_viewer(win, &tab).await? {
-                    return Ok(Some(json!({"tabId": tab, "attached": true})));
-                }
-            }
-            Ok(Some(json!({"tabId": null, "ownerTabId": tab, "ownerWinId": owner_win, "refusal": "owned"})))
+            ctx.reopen_held_file(win, &path, device.as_deref(), home)
+                .await
         })
-    }).await?
+    })
+    .await?
+}
+
+fn missing_folder(state: &Value) -> Option<Value> {
+    if state["missing"] != true {
+        return None;
+    }
+    let mut result = json!({"tabId":null,"refusal":"folder-missing"});
+    if let Some(folder) = state["folder"].as_str().filter(|s| !s.is_empty()) {
+        result["folder"] = json!(folder);
+    }
+    if state["saved"].is_object() {
+        result["saved"] = state["saved"].clone();
+    }
+    Some(result)
+}
+
+impl Ctx {
+    async fn reopen_held_file(
+        &self,
+        win: i64,
+        path: &str,
+        device: Option<&str>,
+        home: bool,
+    ) -> R<Option<Value>> {
+        let owner = self.with(|pool| {
+            pool.find_owner(device, path)
+                .map(|(_, owner)| (owner.tab_id.clone(), owner.win_id))
+        });
+        let Some((tab, owner_win)) = owner else {
+            return Ok(None);
+        };
+        let shared = owner_win != win
+            && (home
+                || win < 0
+                || owner_win < 0
+                || std::env::var("MOMO_TEST_VIEWER_WINDOWS").as_deref() == Ok("1"));
+        if shared {
+            if !self.with(|pool| pool.windows.contains_key(&win)) {
+                return Ok(None);
+            }
+            if self.attach_viewer(win, &tab).await? {
+                return Ok(Some(json!({"tabId": tab, "attached": true})));
+            }
+        }
+        Ok(Some(
+            json!({"tabId": null, "ownerTabId": tab, "ownerWinId": owner_win, "refusal": "owned"}),
+        ))
+    }
 }
 
 enum AcquireSlot {

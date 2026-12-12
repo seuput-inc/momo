@@ -18,6 +18,11 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
 
+#[path = "lane_gui.rs"]
+mod lane_gui;
+pub(super) use lane_gui::PageGui;
+use lane_gui::{Barrier, LocalReply};
+
 #[path = "lane_suggest.rs"]
 mod lane_suggest;
 
@@ -513,10 +518,11 @@ pub enum Msg {
     LocalSpawn(oneshot::Sender<Option<u64>>),
     LocalCommand {
         spawn: Option<u64>,
-        command: Value,
+        command: super::LocalCommand,
         timeout: Duration,
-        reply: oneshot::Sender<super::LocalResult>,
+        reply: LocalReply,
     },
+    GuiAnswer(LocalReply, Value),
     ForgetClosedCommands,
     IsBusy(oneshot::Sender<bool>),
     LiveSnapshot(oneshot::Sender<super::LaneLiveSnapshot>),
@@ -927,16 +933,7 @@ impl StockCaller {
                 let result = serde_json::from_slice(&super::stream::without_bookkeeping(bytes))
                     .map(Some)
                     .map_err(Fault::invalid_params);
-                if crate::hooks::routed(&lane.tab) {
-                    let id = lane.tab.clone();
-                    // The hub has the frames before this answer; close their batch first.
-                    crate::hub::post(move || {
-                        crate::hooks::flush_lane(&id);
-                        let _ = reply.send(result);
-                    });
-                } else {
-                    let _ = reply.send(result);
-                }
+                lane.answer_page(reply, result);
             }
         }
     }
@@ -1165,7 +1162,7 @@ pub struct Lane {
     held: Option<Held>,
     held_counter: u64,
     run_messages: RunMessageBuffer,
-    barriers: Vec<(u64, oneshot::Sender<()>)>,
+    barriers: Vec<Barrier>,
     running: Option<Running>,
     #[cfg(any(test, feature = "test-support"))]
     guest_probe: Option<Probe>,
@@ -2267,14 +2264,17 @@ impl Lane {
                 reply,
             } => {
                 let current = self.local_command_spawn();
+                let super::LocalCommand(command, gui) = command;
                 let kind = command["type"].as_str().unwrap_or_default();
-                let adapter_only = super::LocalCommand::adapter_only_read(kind);
                 if self.disposed || self.quit || (spawn.is_some() && spawn != current) {
                     let _ = reply.send(Err(disconnected()));
                 } else if !self.agent.is_omp()
                     && self.status == "ready"
                     && self.after_checkpoint.is_none()
-                    && (adapter_only || matches!(kind, "get_messages" | "get_last_assistant_text"))
+                    && matches!(
+                        kind,
+                        "get_queue" | "get_transcript" | "get_messages" | "get_last_assistant_text"
+                    )
                 {
                     // These reads are immediate in the adapter's queue and transcript dispatcher.
                     // Fence the answer behind earlier page events just as a local stock read is.
@@ -2299,16 +2299,27 @@ impl Lane {
                             let _ = reply.send(Err(fault));
                         }
                     }
-                } else if current.is_none() || adapter_only {
+                } else if gui.is_some() && self.session.is_none() {
+                    // As in SidecarManager.#localContext, a switch invalidates identity.
+                    // The mirror must refresh it before touching a session's held queue.
                     let _ = reply.send(Ok(None));
-                } else if !reply.is_closed() {
-                    self.internal(
-                        command,
-                        Waiter::Caller(StockCaller::Local(reply, timeout)),
-                        Some(timeout),
-                    );
+                } else if let Some(current) = current {
+                    if !reply.is_closed() {
+                        if let Some(gui) = gui {
+                            self.gui_command(current, gui, command, reply);
+                        } else {
+                            self.internal(
+                                command,
+                                Waiter::Caller(StockCaller::Local(reply, timeout)),
+                                Some(timeout),
+                            );
+                        }
+                    }
+                } else {
+                    let _ = reply.send(Ok(None));
                 }
             }
+            Msg::GuiAnswer(reply, response) => self.barrier(Barrier::Page(reply, response)),
             Msg::ForgetClosedCommands => {
                 if let Some(running) = self.running.as_mut() {
                     running.pending.retain(|pending| !matches!(
@@ -2334,11 +2345,7 @@ impl Lane {
     /// The lane is over: whatever still waits on it is told.
     fn end(&mut self, messages: &mut mpsc::UnboundedReceiver<Msg>) {
         let exit_confirmed = self.wsl_exit.as_ref().is_none_or(|proof| *proof.borrow());
-        let barriers = std::mem::take(&mut self.barriers);
-        for (seq, barrier) in barriers {
-            self.answer_event(seq, None);
-            let _ = barrier.send(());
-        }
+        self.flush_barriers();
         super::finish(&self.tab, exit_confirmed);
         crate::hooks::lane_ended(&self.tab);
         // Drain any commands already pushed to `inbox` before `finish` removed the tab (e.g. a `sidecar.whenExited`
@@ -2797,14 +2804,7 @@ impl Lane {
                     let _ = reply.send(answer);
                 });
             }
-            Command::Barrier(seq, reply) => {
-                if self.held.is_some() {
-                    self.barriers.push((seq, reply));
-                } else {
-                    self.answer_event(seq, None);
-                    let _ = reply.send(());
-                }
-            }
+            Command::Barrier(seq, reply) => self.barrier(Barrier::Main(seq, reply)),
             Command::WhenExited(reply) => {
                 self.prune_exiting();
                 let mut exits: Vec<watch::Receiver<bool>> = self
@@ -5449,11 +5449,7 @@ impl Lane {
 
     fn release_barriers(&mut self) {
         if self.held.is_none() {
-            let barriers = std::mem::take(&mut self.barriers);
-            for (seq, barrier) in barriers {
-                self.answer_event(seq, None);
-                let _ = barrier.send(());
-            }
+            self.flush_barriers();
         }
     }
 
@@ -6980,7 +6976,10 @@ mod codex_r10_lane_tests {
             let (reply, answer) = oneshot::channel();
             lane.handle(Msg::LocalCommand {
                 spawn: None,
-                command: json!({"type":kind,"id":"page-5"}),
+                command: crate::sidecar::LocalCommand::from_page(
+                    &json!({"type":kind,"id":"page-5"}),
+                )
+                .unwrap(),
                 timeout: COMMAND_TIMEOUT,
                 reply,
             });
@@ -6990,6 +6989,16 @@ mod codex_r10_lane_tests {
             if kind == "get_messages" {
                 assert_eq!(response["data"]["messages"][0]["role"], "assistant");
             }
+        }
+        for kind in ["queue_clear", "get_settings_schema"] {
+            let (reply, answer) = oneshot::channel();
+            lane.handle(Msg::LocalCommand {
+                spawn: None,
+                command: crate::sidecar::LocalCommand::from_page(&json!({"type":kind})).unwrap(),
+                timeout: COMMAND_TIMEOUT,
+                reply,
+            });
+            assert_eq!(answer.await.unwrap().unwrap(), None);
         }
     }
 
@@ -7036,11 +7045,23 @@ mod codex_r10_lane_tests {
         lane.handle(Msg::LocalSpawn(admit));
         let original = admitted.await.unwrap();
         assert_eq!(original, Some(1));
+        // A switch can clear session identity before the new state arrives.
+        // Decline local queue operations until main refreshes the identity.
+        lane.session = None;
+        let (reply, declined) = oneshot::channel();
+        lane.handle(Msg::LocalCommand {
+            spawn: None,
+            command: crate::sidecar::LocalCommand::from_page(&json!({"type":"queue_take_held"}))
+                .unwrap(),
+            timeout: COMMAND_TIMEOUT,
+            reply,
+        });
+        assert_eq!(declined.await.unwrap().unwrap(), None);
         lane.running.as_mut().unwrap().spawn_id = 2;
         let (reply, refused) = oneshot::channel();
         lane.handle(Msg::LocalCommand {
             spawn: original,
-            command: json!({"type":"abort"}),
+            command: crate::sidecar::LocalCommand::page_abort(&json!({"type":"abort"})).unwrap(),
             timeout: COMMAND_TIMEOUT,
             reply,
         });
@@ -7057,7 +7078,7 @@ mod codex_r10_lane_tests {
             let (reply, answer) = oneshot::channel();
             lane.handle(Msg::LocalCommand {
                 spawn: None,
-                command: json!({"type":"get_state"}),
+                command: crate::sidecar::LocalCommand::stock_state(),
                 timeout: COMMAND_TIMEOUT,
                 reply,
             });

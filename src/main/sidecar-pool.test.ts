@@ -4826,6 +4826,38 @@ describe("SidecarPool and a lost core", () => {
 		expect(pool.sessionOwner(sessionPath)).toBeNull();
 	});
 
+	it("restores page reads on core startup without a tab port or a new call through the pool", async () => {
+		const { pool } = fakePool();
+		const { win } = fakeWindow(151);
+		pool.acquire("/a", win, "tab-a", "/sessions/a.jsonl");
+		const dismissed = Promise.withResolvers<string>();
+		pool.windowVisibility = () => ({ focused: true, minimized: false });
+		pool.onPageSeen = dismissed.resolve;
+		const unwatch = pool.watchCoreRestarts();
+		try {
+			core().abandon("a test ends the core");
+			await core().call("ipc.start", { policy: IPC_POLICY });
+			const page = { dir: "invoke", caller: { key: "w151", window: 151 } };
+			const { result } = await core().call<{ value: { tabId: string }[] }>("ipc.call", {
+				...page,
+				channel: IPC_COMMANDS.GET_TABS,
+				args: [],
+			});
+			expect(result.value.map(row => row.tabId)).toEqual(["tab-a"]);
+			await core().call("ipc.call", { ...page, channel: IPC_COMMANDS.SET_ACTIVE_TAB, args: [{ tabId: "tab-a" }] });
+			expect(await dismissed.promise).toBe("tab-a");
+			const seen = await core().call<{ value: string[] }>("ipc.call", {
+				...page,
+				channel: IPC_COMMANDS.TABS_SEEN_SINCE_RUN,
+				args: [],
+			});
+			expect(seen.result.value).toEqual(["tab-a"]);
+		} finally {
+			unwatch();
+			pool.releaseTab("tab-a");
+		}
+	});
+
 	it("seeds the next core with the tabs main holds (`#reseed`)", () => {
 		const claude = { kind: "provider_cli" as const, provider: "claude_code" as const };
 		const pool = new SidecarPool(
@@ -4841,8 +4873,12 @@ describe("SidecarPool and a lost core", () => {
 		// The next call opens a new core and seeds it; what that core does with the seed is `pool/tests.rs`
 		// (`a_new_core_is_seeded_with_the_tabs_main_holds`).
 		expect(pool.tabsForWindow(fw.win).map(tab => tab.tabId)).toEqual(["tab-a", "tab-b"]);
-		const seed = calls.mock.calls.find(([, method]) => method === "seed")?.[2] as { tabs: object[] } | undefined;
+		// Other pools using the same hub can also reconnect during the recovery.
+		const instance = pool.coreInstance();
+		const seeds = calls.mock.calls.filter(([to, method]) => to === instance && method === "seed");
 		calls.mockRestore();
+		expect(seeds).toHaveLength(1);
+		const seed = seeds[0]?.[2] as { tabs: object[] } | undefined;
 		expect(seed?.tabs).toEqual([
 			expect.objectContaining({ tab: "tab-a", win: 1, backend: claude, sessionFile: "/s/a.jsonl", full: [1] }),
 			expect.objectContaining({ tab: "tab-b", openedBy: "tab-a", openedBySession: "/s/a.jsonl" }),

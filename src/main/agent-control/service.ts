@@ -6,10 +6,9 @@
  * the tab spawn path, the windows' notifications and views, the cards), and `AgentControl`, the typed client that
  * opens one service in the core over a `CorePort`.
  *
- * The core asks main for what main alone holds (a command through the GUI's dispatcher, a spawn, a card, git on a
- * paired host, the schedules, the preferences), and reads what the TypeScript service read synchronously (the open
- * tabs and their windows, the switches, the summaries, who opened what, the tombstones) from the snapshot main hands
- * it: main pushes it when it observes a change and before every call, and every answer carries it.
+ * The core asks main for what main alone holds (a command through the GUI's dispatcher, a spawn, a card), and reads
+ * what the TypeScript service read synchronously (tabs and windows, switches, summaries, who opened what, tombstones)
+ * from a snapshot. Main pushes it when it observes a change and before every call, and every answer carries it.
  *
  * What a call may fail with crosses as the fault's code: `tool_error` is a `ToolError` (the message is the agent's
  * own). An ask main answers with a thrown error carries `ipcErrorCode(error)`, or `timeout` for an `RpcTimeoutError`,
@@ -77,27 +76,21 @@ import type {
 	RpcSafeRemoval,
 	TextContent,
 } from "../../shared/rpc-types";
-import type {
-	ScheduleCreated,
-	ScheduleDraft,
-	ScheduleRoutine,
-	SchedulesRequest,
-	SchedulesState,
-} from "../../shared/schedules";
+import type { ScheduleRoutine } from "../../shared/schedules";
 import type { SessionSummary } from "../../shared/session-summary";
 import type { FamilyEdits } from "../../shared/turn-edits";
 import type { HostBotsRoomPost, HostBotsUpdate, PeerBotHome, PeerBotIntent } from "../bots";
-import { CorePort } from "../core/ports";
+import { CorePort, type PortHandlers } from "../core/ports";
 import { CoreError, core } from "../core/process";
 import { GUI_TOOL_DEFINITIONS } from "../gui-tools";
-import type { PairedArtifactAsk, PeerItemAsk, PeerItemCheck, PeerItemStep, PeerItemVerdict } from "../remote/item-work";
+import type { PeerItemAsk, PeerItemCheck, PeerItemStep, PeerItemVerdict } from "../remote/item-work";
 import { RpcTimeoutError } from "../rpc-client";
 import type { Pace } from "../session-pace";
 import type { ControlTabInfo } from "../sidecar-pool";
 import type { BotLaunch } from "../sidecar-types";
-import { stockHelperRequest } from "../stock-helper";
+import { stockHelperHost } from "../stock-helper";
 import type { FileEdits } from "../web/file-edit-reports";
-import type { BranchEvidence, BranchFacts, LandingFacts, MergeOutcome, WorktreeRef, WorktreeRemoval } from "./branches";
+import type { MergeOutcome, WorktreeRef, WorktreeRemoval } from "./branches";
 import type { MailDelivery } from "./mail";
 import { answeringBot } from "./target-answer";
 import { AGENT_CONTROL_DEFINITIONS, ARGS, looseArgs, type OpenOne } from "./tools";
@@ -371,12 +364,6 @@ export interface MailAnswer {
 	itemSession?: string;
 }
 
-/** The Schedules service of one computer (`ScheduleService`'s `command` and `create`, or a paired host's over the link). */
-export interface SchedulesHost {
-	command(request: SchedulesRequest): Promise<SchedulesState>;
-	create(draft: ScheduleDraft): Promise<ScheduleCreated>;
-}
-
 /**
  * What only an app that runs the core's own runtime hands over: how to reach a session the wake-up of a routine names,
  * and where what the runtime decided goes (the work board's list to the windows showing it, the opener's prompt
@@ -444,6 +431,8 @@ export interface AppPorts {
 export type Landing = { ok: true; path: string } | { ok: false; error: string; code?: string };
 
 export interface AgentControlHost {
+	/** Parity suites can stand in for the native services, or the schedule engine and the paired transport. */
+	testServices?: { kind: "port" | "peerOverride"; handlers: PortHandlers };
 	closeNativeBotTab?(id: string, backend: ControlTab["backend"]): Promise<void>;
 	botDeletionTabs?(): [string, string, string | null][];
 	closeUnwrittenBotTab?(id: string): Promise<void>;
@@ -495,7 +484,6 @@ export interface AgentControlHost {
 	/** A command through the GUI's RPC dispatcher for `tabId` (local handlers, host link, quota). */
 	command(tabId: string, command: RpcCommand, timeoutMs?: number): Promise<RpcResponse>;
 	endWorkerProcesses?(tab: string, lane: string, tag: string, session?: string): Promise<boolean>;
-	itemHostReady?(device: string): Promise<boolean>;
 	/** The backend a fresh child of the caller would start on; null when main cannot say. Asked before a child is made. */
 	spawnBackend?(
 		callerTabId: string,
@@ -504,8 +492,6 @@ export interface AgentControlHost {
 	/** The backend a managed worker opened on paired host `device` would start on, as that host answers; null: unknown. */
 	itemHostBackend?(device: string, callerTabId?: string, route?: WorkerRoute): Promise<IpcAgentBackendId | null>;
 	checkPeerItem?(ask: PeerItemAsk): Promise<boolean>;
-	/** One part of a paired worker's file from its execution host (`host.item.artifact`), for the owner's core. */
-	recallPairedArtifact?(ask: PairedArtifactAsk): Promise<unknown>;
 	/**
 	 * Spawn a fresh tab in the caller's window on the caller's machine. Throws a readable error. `prepared`: what
 	 * `.worktreeinclude` and `.momo/worktree-setup` did in a new worktree (`describePreparation`).
@@ -556,17 +542,8 @@ export interface AgentControlHost {
 	restoreBotSession(session: string, folder: string): Promise<string>;
 	restartBotTabs(from: string, to: string, folder: string, paths: Record<string, string>): void;
 	relocateBot(from: string, to: string, sessions: string[], preflight?: boolean): Promise<Record<string, string>>;
-	/** Git facts of a session's worktree, read on `device` (absent = this computer). Rejects with a readable message. */
-	branchFacts(worktree: WorktreeRef, device?: string): Promise<BranchFacts>;
-	/**
-	 * What a judge reads of a session's worktree on `device`: its diff against where it lands, cut to `diffChars`
-	 * (0 = none), and a `git merge-tree` prediction of merging it into the parent's HEAD (nothing is touched).
-	 */
-	branchEvidence(worktree: WorktreeRef, diffChars: number, device?: string): Promise<BranchEvidence>;
 	/** Merge the worktree's branch into its parent checkout on `device` (never pushed). */
 	mergeBranch(worktree: WorktreeRef, label: string, device?: string): Promise<MergeOutcome>;
-	/** What git on `device` says about a child's branch: its own commits, whether they landed, whether the worktree is clean. */
-	landing(worktree: WorktreeRef, device?: string): Promise<LandingFacts>;
 	/**
 	 * Remove a clean worktree on `device` whose branch tip is in the parent's HEAD or upstream, and its branch at that very
 	 * tip (never forced); `branch-kept` when the branch moved meanwhile. `remote`: what became of its copy on origin.
@@ -586,10 +563,6 @@ export interface AgentControlHost {
 	remoteItemsChange?(device: string, request: ItemChangeRequest): Promise<ItemChangeResult>;
 	/** A session handed to a bot: `openerTabId` (the bot's home chat) becomes `tabId`'s opener, as the pool keeps one. */
 	setOpener?(tabId: string, openerTabId: string): void;
-	/** A paired host's bot by name (`host.bots.home`): its home chat file; the host refuses unless this computer is in its reach. */
-	botHome?(device: string, name: string, fromBot?: boolean): Promise<{ path: string }>;
-	/** The owner's change to a paired host's bot or item (`host.bots.command`): the host's copy after it, or a file. */
-	botsCommand?(device: string, request: BotsCall): Promise<unknown>;
 	/** This computer's bots changed as its paired devices see them (`botsShared`): each connected device is told. */
 	botsShared?(change: SharedBotsDelta): void;
 	/** One of this computer's bots posted in a paired device's group: handed to that device's link; false when it is not connected. */
@@ -604,8 +577,6 @@ export interface AgentControlHost {
 	guiTool?(tabId: string, tool: string, args: Record<string, unknown>): Promise<ToolOutcome>;
 	/** Whether the Schedules service of this computer (no `device`) or of the paired host `device` exists. */
 	hasSchedules?(device?: string): boolean;
-	/** The Schedules service of this computer (no `device`) or of the paired host `device`, or null where there is none. */
-	schedules(device?: string): SchedulesHost | null;
 	/** The receiver's bridge about message markers (`agent_control_sent`); null when it cannot be asked. */
 	sentMarks?(tabId: string, marks: string[]): Promise<SentAnswer | null>;
 	/** Be called whenever any tab's run, ask or status changes; returns the unsubscribe. */
@@ -623,6 +594,7 @@ export interface AgentControlHost {
 	appPorts?: Omit<
 		AppPorts,
 		| "autopilot"
+		| "getPref"
 		| "rpcOn"
 		| "accounts"
 		| "confirm"
@@ -1267,6 +1239,8 @@ export class AgentControl {
 	async #start(): Promise<void> {
 		const host = this.#host;
 		const sweepMs = host.runtime?.sweepMs;
+		// Bind this generation's desktop before a bot can ask the stock worker for its home.
+		if (this.#options.files?.bots) stockHelperHost();
 		await core().call("agentControl.open", {
 			hostTools: AGENT_CONTROL_DEFINITIONS,
 			itemsAudience: this.#itemsAudience,
@@ -1275,6 +1249,7 @@ export class AgentControl {
 			...this.#port.first(),
 			files: this.#options.files,
 			caps: {
+				services: host.testServices?.kind ?? "desktop",
 				reviewChanged: host.reviewChanged !== undefined,
 				sessionPace: host.sessionPace !== undefined,
 				sentMarks: host.sentMarks !== undefined,
@@ -1358,11 +1333,6 @@ export class AgentControl {
 			if (!app) throw new Error("App actions are not available here.");
 			return app;
 		};
-		const schedules = (device: string | null | undefined) => {
-			const source = host.schedules(device ?? undefined);
-			if (!source) throw new Error("Schedules are not available here.");
-			return source;
-		};
 		const autopilot = () => {
 			if (!host.autopilot) throw new Error("Autopilot is not available here.");
 			return host.autopilot;
@@ -1375,6 +1345,7 @@ export class AgentControl {
 			this.#port.push();
 		};
 		return {
+			...host.testServices?.handlers,
 			"args.parse": ({ tool, args, loose }: { tool: AgentControlToolName; args: unknown; loose: boolean }) =>
 				coded(() => {
 					const input = loose ? (looseArgs(tool, args) ?? {}) : args;
@@ -1431,7 +1402,6 @@ export class AgentControl {
 				tag: string;
 				session?: string;
 			}) => host.endWorkerProcesses?.(tab, lane, tag, session) ?? false,
-			itemHostReady: ({ device }: { device: string }) => host.itemHostReady?.(device) ?? false,
 			spawnBackend: ({ callerTabId, workerRoute }: { callerTabId: string; workerRoute?: WorkerRoute }) =>
 				host.spawnBackend?.(callerTabId, workerRoute) ?? null,
 			itemHostBackend: ({
@@ -1444,11 +1414,6 @@ export class AgentControl {
 				workerRoute?: WorkerRoute;
 			}) => host.itemHostBackend?.(device, callerTabId, workerRoute) ?? null,
 			checkPeerItem: (ask: PeerItemAsk) => host.checkPeerItem?.(ask) ?? false,
-			recallPairedArtifact: (ask: PairedArtifactAsk) =>
-				coded(() => {
-					if (!host.recallPairedArtifact) throw new Error("No paired computers here.");
-					return host.recallPairedArtifact(ask);
-				}),
 			spawn: ({ callerTabId, request }: { callerTabId: string; request: SpawnRequest }) =>
 				coded(async () => {
 					try {
@@ -1477,8 +1442,6 @@ export class AgentControl {
 				coded(async () => (await host.deleteSession(callerTabId, tabId)) ?? null),
 			deleteStored: ({ session, onlyIfClosed }: { session: StoredSession; onlyIfClosed?: boolean }) =>
 				coded(async () => (await host.deleteStored(session, onlyIfClosed)) ?? null),
-			"bots.createHome": ({ cwd }: { cwd: string }) => stockHelperRequest("sessions.botHome", { cwd }),
-			"bots.stockHomes": ({ cwd }: { cwd: string }) => stockHelperRequest("sessions.botHome", { cwd, list: true }),
 			"bots.hostedTabs": () => host.botDeletionTabs?.() ?? [],
 			"bots.closeHosted": ({ session }: { session: string }) =>
 				coded(async () => {
@@ -1567,19 +1530,6 @@ export class AgentControl {
 			storedMessages: ({ session }: { session: StoredSession }) => coded(() => host.storedMessages(session)),
 			sessionPace: ({ path, device: where }: { path: string; device?: string | null }) =>
 				coded(async () => (await host.sessionPace?.({ path, ...(where ? { device: where } : {}) })) ?? null),
-			branchFacts: ({ worktree, device: where }: { worktree: WorktreeRef; device?: string | null }) =>
-				coded(() => host.branchFacts(worktree, device(where))),
-			landing: ({ worktree, device: where }: { worktree: WorktreeRef; device?: string | null }) =>
-				coded(() => host.landing(worktree, device(where))),
-			branchEvidence: ({
-				worktree,
-				diffChars,
-				device: where,
-			}: {
-				worktree: WorktreeRef;
-				diffChars: number;
-				device?: string | null;
-			}) => coded(() => host.branchEvidence(worktree, diffChars, device(where))),
 			mergeBranch: ({
 				worktree,
 				label,
@@ -1610,15 +1560,6 @@ export class AgentControl {
 			"autopilot.status": ({ tabId }: { tabId: string }) => coded(() => autopilot().status(tabId)),
 			"autopilot.stop": ({ tabId, now }: { tabId: string; now: boolean }) =>
 				coded(() => autopilot().stop(tabId, now)),
-			"schedules.command": ({ device: where, request }: { device?: string | null; request: SchedulesRequest }) =>
-				coded(() => schedules(where).command(request)),
-			"schedules.create": ({ device: where, draft }: { device?: string | null; draft: ScheduleDraft }) =>
-				coded(() => schedules(where).create(draft)),
-			"appPorts.getPref": ({ key }: { key: string }) =>
-				coded(() => {
-					const value = apps().getPref(key);
-					return value === undefined ? null : value;
-				}),
 			"appPorts.setPref": ({ tabId, key, value }: { tabId: string; key: string; value: unknown }) =>
 				coded(async () => (await apps().setPref(tabId, key, value)) ?? null),
 			"appPorts.rpc": ({ tabId, command }: { tabId: string; command: RpcCommand }) =>
@@ -1629,16 +1570,6 @@ export class AgentControl {
 				coded(async () => (await apps().note(tabId, text)) ?? null),
 			"appPorts.openPrivacyPane": ({ pane }: { pane: Parameters<AppPortsLike["openPrivacyPane"]>[0] }) =>
 				coded(async () => (await apps().openPrivacyPane(pane)) ?? null),
-			botHome: ({ device: where, name, fromBot }: { device: string; name: string; fromBot?: boolean }) =>
-				coded(() => {
-					if (!host.botHome) throw new Error("Paired computers' bots are not reachable here.");
-					return host.botHome(where, name, fromBot);
-				}),
-			botsCommand: ({ device: where, request }: { device: string; request: BotsCall }) =>
-				coded(() => {
-					if (!host.botsCommand) throw new Error("Paired computers' bots are not reachable here.");
-					return host.botsCommand(where, request);
-				}),
 			remoteItemsQuery: ({ device, request }: { device: string; request: ItemsV2Request }) =>
 				coded(() => {
 					if (!host.remoteItemsQuery) throw new Error("Paired computers' items are not reachable here.");

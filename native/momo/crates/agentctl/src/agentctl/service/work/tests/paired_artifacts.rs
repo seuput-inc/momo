@@ -1,5 +1,5 @@
 //! The owner's recall of a paired worker's result through the whole service: the item store fences the dispatch,
-//! main's `recallPairedArtifact` stands in for the execution host's `host.item.artifact` (its core's export of the
+//! the test transport stands in for the execution host's `host.item.artifact` (its core's export of the
 //! worktree), and the owner's `BOTS_COMMAND` artifact actions list, share and revoke.
 
 use base64::Engine;
@@ -30,10 +30,13 @@ fn host_answer(
     during: During,
 ) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'static {
     move |method, args| {
-        if method != "recallPairedArtifact" {
+        if method != "peerRequestOverride" || args["method"] != "host.item.artifact" {
             return None;
         }
         assert_eq!(args["device"], HOST);
+        assert_eq!(args["timeoutMs"], 60_000);
+        let args = &args["params"];
+        assert!(args["itemTab"].as_str().unwrap().starts_with("item-"));
         let offset = args["offset"].as_u64().unwrap();
         if let Some((at, run)) = during.lock().unwrap().as_ref()
             && *at == offset

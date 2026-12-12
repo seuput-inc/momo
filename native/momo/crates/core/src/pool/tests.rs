@@ -1020,6 +1020,7 @@ async fn a_saved_layout_restores_its_tabs_and_splits_and_what_is_saved_matches_w
             vec![tab.into()],
             Value::Null,
             None,
+            true,
         )
     };
     assert!(main.serve(show(main.instance, "t3")).await);
@@ -1206,6 +1207,57 @@ async fn local_lane_follows_open_replacement_and_exit_and_only_its_viewers_can_r
     assert!(lane_for(1, None).await.unwrap().is_none());
     crate::sidecar::unregister_test_lane(&next);
     next_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn page_commands_wait_on_the_original_start_and_refuse_detached_viewers() {
+    use futures_util::FutureExt;
+
+    let mut main = Main::start(opts()).await;
+    let id = Some(main.instance);
+    let name = format!("rpc-start-{}", main.instance);
+    let task = crate::sidecar::register_test_live_lane(&name, Default::default());
+    main.call("seed", json!({"tabs":[
+        {"tab":"a","win":1,"kind":"agent","status":"starting","cwd":"/work","sessionFile":"/s/start.jsonl","lane":name},
+        {"tab":"b","win":1,"kind":"agent","status":"ready","cwd":"/work"}
+    ]})).await;
+    super::route(&name);
+    main.call("attachViewer", json!({"win":-4,"tab":"a"})).await;
+    let select = |tab: &str| json!({"win":1,"focused":tab,"visible":[tab]});
+    main.call("setTabView", select("a")).await;
+    let mut owner = std::pin::pin!(super::ipc_command_target(id, 1, None));
+    let mut viewer = std::pin::pin!(super::ipc_command_target(id, -4, Some("a".into())));
+    let mut turn = std::pin::pin!(super::reserve_turn(id, 1, None));
+    assert!(owner.as_mut().now_or_never().is_none());
+    assert!(viewer.as_mut().now_or_never().is_none());
+    assert!(turn.as_mut().now_or_never().is_none());
+    let running = json!({"path":"/s/start.jsonl"});
+    assert_eq!(main.call("sessionRunning", running.clone()).await, true);
+    main.call("setTabView", select("b")).await;
+    main.call("detachViewer", json!({"win":-4,"tab":"a"})).await;
+    main.feed_status("a", "restarting", Value::Null).await;
+    assert!(owner.as_mut().now_or_never().is_none());
+    assert!(turn.as_mut().now_or_never().is_none());
+    main.feed_status("a", "ready", Value::Null).await;
+    assert!(
+        matches!(owner.await.unwrap(), Some(super::CommandTarget::Local(tab, _)) if tab == "a")
+    );
+    assert_eq!(viewer.await.err().unwrap().code, "sidecar_not_connected");
+    let ticket = turn.await.unwrap().unwrap();
+    assert_eq!(ticket.tab, "a");
+    ticket.finish(true).await.unwrap();
+    assert_eq!(main.call("sessionRunning", running.clone()).await, false);
+
+    main.feed_status("a", "starting", Value::Null).await;
+    let mut turn = std::pin::pin!(super::reserve_turn(id, 1, Some("a".into())));
+    assert!(turn.as_mut().now_or_never().is_none());
+    assert_eq!(main.call("sessionRunning", running.clone()).await, true);
+    main.feed_status("a", "error", Value::Null).await;
+    assert_eq!(turn.await.err().unwrap().code, "sidecar_not_connected");
+    assert_eq!(main.call("sessionRunning", running).await, false);
+    super::lane_ended(&name);
+    crate::sidecar::unregister_test_lane(&name);
+    task.await.unwrap();
 }
 
 #[tokio::test]
@@ -1951,11 +2003,130 @@ async fn a_project_picker_holds_one_entry_and_only_local_changes_write_desktop_d
 }
 
 #[tokio::test]
+async fn peer_conversation_reopens_once_even_when_two_windows_request_it_together() {
+    let mut main = Main::start(opts()).await;
+    for win in [1, -2] {
+        main.acquire(&format!("old-{win}"), win, None, true).await;
+    }
+    let instance = Some(main.instance);
+    let open = move |win| {
+        super::spawn_page_tab(
+            instance,
+            win,
+            super::PageTab {
+                session_path: Some("thread_1".into()),
+                device: Some("peer".into()),
+                cwd: Some("/host/work".into()),
+                role: Some("review".into()),
+                placeholder: true,
+                ..Default::default()
+            },
+        )
+    };
+    let (a, b) = main
+        .serve(async move {
+            let (a, b) = tokio::try_join!(open(1), open(-2))?;
+            Ok((a.unwrap(), b.unwrap()))
+        })
+        .await;
+    assert!(a["tabId"].is_string());
+    assert_eq!(a["tabId"], b["tabId"]);
+    assert_ne!(a["attached"] == true, b["attached"] == true);
+    let launches: Vec<_> = main
+        .asked
+        .iter()
+        .filter(|(q, call)| q == "spawn" && call["device"] == "peer")
+        .collect();
+    assert_eq!(launches.len(), 1);
+    let payload = &launches[0].1;
+    assert_eq!(payload["sessionPath"], "thread_1");
+    assert_eq!(payload["fresh"], false);
+    assert_eq!(payload["placeholder"], false);
+    assert_eq!(payload["restoredAccount"]["role"], "review");
+}
+
+#[tokio::test]
+async fn the_pool_marks_foreground_panes_once_and_ignores_delegated_or_minimized_views() {
+    for (win, visibility, observe, seen) in [
+        (1, json!({"focused":true,"minimized":false}), true, true),
+        (1, json!({"focused":true,"minimized":false}), false, false),
+        (1, json!({"focused":true,"minimized":true}), true, false),
+        (1, json!({"focused":false,"minimized":false}), true, false),
+        (-1, json!({"visible":true}), true, true),
+        (-1, json!({"visible":false}), true, false),
+    ] {
+        let mut main = Main::start(opts()).await;
+        for tab in ["a", "b", "hidden"] {
+            main.acquire(tab, win, None, true).await;
+        }
+        main.answer = Box::new(move |q, item| {
+            if q == "window" && item["view"] == true {
+                visibility.clone()
+            } else {
+                default_answer(q, item)
+            }
+        });
+        let view = super::ipc_set_tab_view(
+            Some(main.instance),
+            win,
+            "a".into(),
+            vec!["a".into(), "b".into(), "a".into()],
+            Value::Null,
+            None,
+            observe,
+        );
+        assert!(main.serve(view).await);
+        let expected = if seen { json!(["a", "b"]) } else { json!([]) };
+        assert_eq!(main.call("seenSinceRun", json!({})).await, expected);
+        let banners: Vec<_> = main
+            .items
+            .iter()
+            .filter(|item| item["k"] == "pageSeen")
+            .collect();
+        assert_eq!(banners.len(), usize::from(seen));
+        if seen {
+            assert_eq!(banners[0]["tabs"], expected);
+        }
+    }
+}
+
+#[tokio::test]
+async fn account_admission_checks_the_callers_tab_and_rechecks_a_question_before_switching() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("held", 1, None, true).await;
+    let id = Some(main.instance);
+    let admission = |win| super::ipc_selection_refusal(id, win, "held".to_owned());
+    assert_eq!(main.serve(admission(2)).await, Some("tab_not_found"));
+    assert_eq!(main.serve(admission(1)).await, None);
+    assert_eq!(
+        main.call("selectionBusy", json!({"tab":"held"})).await,
+        false
+    );
+    main.feed_question("held", "q").await;
+    assert_eq!(main.serve(admission(1)).await, Some("busy"));
+    assert_eq!(
+        main.call("selectionBusy", json!({"tab":"held"})).await,
+        true
+    );
+    main.call(
+        "seed",
+        json!({"tabs":[{"tab":"remote","win":3,"device":"peer","status":"ready"}]}),
+    )
+    .await;
+    let codex = serde_json::from_value(json!({"kind":"provider_cli","provider":"codex"})).unwrap();
+    assert_eq!(
+        main.serve(super::ipc_backend_plan(id, 3, "remote".into(), codex))
+            .await,
+        Some(false)
+    );
+}
+
+#[tokio::test]
 async fn a_paired_window_can_spawn_in_an_explicit_host_worktree_without_a_desktop_cwd() {
     let mut main = Main::start(opts()).await;
     main.acquire("previous", -7, None, true).await;
     let worktree = json!({"path":"/host/feature","branch":"feature"});
-    let request = super::FreshTab {
+    let request = super::PageTab {
         device: Some("peer".into()),
         cwd: Some("/host/feature".into()),
         worktree: Some(worktree.clone()),
@@ -1963,7 +2134,7 @@ async fn a_paired_window_can_spawn_in_an_explicit_host_worktree_without_a_deskto
         ..Default::default()
     };
     let opened = main
-        .serve(super::spawn_fresh_tab(Some(main.instance), -7, request))
+        .serve(super::spawn_page_tab(Some(main.instance), -7, request))
         .await
         .unwrap();
     let (_, spawn) = main
@@ -1993,10 +2164,10 @@ async fn fresh_tabs_pass_each_requested_backend_to_the_reserved_entry_and_reopen
         json!({"kind":"direct_api","provider":"anthropic"}),
     ] {
         let opened = main
-            .serve(super::spawn_fresh_tab(
+            .serve(super::spawn_page_tab(
                 id,
                 9,
-                super::FreshTab {
+                super::PageTab {
                     cwd: Some("/work".into()),
                     backend: Some(serde_json::from_value(backend.clone()).unwrap()),
                     ..Default::default()
@@ -2020,8 +2191,14 @@ async fn fresh_tabs_pass_each_requested_backend_to_the_reserved_entry_and_reopen
         )
         .await;
         assert_eq!(
-            main.serve(super::reopen_held_file(id, 9, "/s/test.jsonl".into(), None))
-                .await,
+            main.serve(super::reopen_held_file(
+                id,
+                9,
+                "/s/test.jsonl".into(),
+                None,
+                false
+            ))
+            .await,
             Some(json!({"tabId":null,"ownerTabId":tab,"ownerWinId":9,"refusal":"owned"}))
         );
         assert_eq!(
@@ -2029,7 +2206,8 @@ async fn fresh_tabs_pass_each_requested_backend_to_the_reserved_entry_and_reopen
                 id,
                 9,
                 "/s/test.jsonl".into(),
-                Some("peer".into())
+                Some("peer".into()),
+                false,
             ))
             .await,
             None
@@ -2052,6 +2230,7 @@ async fn tab_set_view_and_session_owner_are_answered_by_the_core_pool() {
             visible.iter().map(|id| (*id).to_string()).collect(),
             Value::Null,
             None,
+            true,
         )
     };
     // Another window's tab, a focus outside the visible list, or nothing visible: refused, the window's focus kept.
@@ -2084,7 +2263,8 @@ async fn tab_set_view_and_session_owner_are_answered_by_the_core_pool() {
             "a".into(),
             vec!["a".into()],
             Value::Null,
-            None
+            None,
+            true,
         )
         .await
         .unwrap()

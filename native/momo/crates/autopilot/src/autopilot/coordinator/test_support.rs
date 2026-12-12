@@ -41,7 +41,7 @@ pub async fn open_test_coordinator(
             },
             "objective": "Autopilot: run one cycle per turn.",
             "guideFile": "AUTOPILOT.md",
-            "guideCommitMaxBytes": 262_144,
+            "quotaFallbackMs": 900_000, "guideCommitMaxBytes": 262_144,
             "childTag": "autopilot-child",
             "defaultShipPolicy": {
                 "autoPush": false,

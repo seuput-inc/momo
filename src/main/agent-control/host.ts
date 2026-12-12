@@ -68,7 +68,6 @@ import {
 	type RpcWorktreeCreateResult,
 	type TextContent,
 } from "../../shared/rpc-types";
-import type { ScheduleCreated, SchedulesState } from "../../shared/schedules";
 import type { VersionedSummaries } from "../../shared/session-summary";
 import type { FamilyEdits } from "../../shared/turn-edits";
 import { agentDir } from "../agent-paths";
@@ -83,7 +82,7 @@ import { prefsFile } from "../prefs-store";
 import { type AgentSessionRow, agentSessionRows } from "../remote/agent-session-list";
 import { GIT_METHODS, GIT_REQUEST_TIMEOUT_MS, WorktreeCreateReply } from "../remote/app-protocol";
 import { uploadToHost } from "../remote/host-upload";
-import { ItemArtifactPart, type PeerItemAsk } from "../remote/item-work";
+import type { PeerItemAsk } from "../remote/item-work";
 import type { RunProcess, ScheduleService, ThreadWake } from "../schedules";
 import type { Pace } from "../session-pace";
 import { SUPERVISOR_STOPPED_CODE } from "../setup/supervisor";
@@ -97,12 +96,6 @@ import type { FileEditReports, FileEditTarget } from "../web/file-edit-reports";
 import type { UploadStore } from "../web/uploads";
 import { sessionOpenFolders } from "../worktree-orphans";
 import {
-	type BranchEvidence,
-	type BranchFacts,
-	branchEvidence,
-	branchFacts,
-	type LandingFacts,
-	landingFacts,
 	type MergeOutcome,
 	mergeBranch,
 	REMOTE_COPY_MS,
@@ -124,7 +117,6 @@ import {
 	type OpenedChild,
 	type ReleasedSession,
 	type RuntimeTuning,
-	type SchedulesHost,
 	type SentAnswer,
 	SessionFolderMissing,
 	type SpawnRequest,
@@ -141,10 +133,6 @@ const SENT_MARKS_TIMEOUT_MS = 8_000;
 const OPENING_SETTLE_MS = 3_000;
 /** An open that never sent its first prompt (it failed, or its omp never came up) stops holding a restart after this. */
 const OPENING_MAX_MS = 5 * 60_000;
-/** A change to a paired host's bot: an item answer reaches the bot's chat there (opened when closed) before it answers. */
-const BOTS_COMMAND_TIMEOUT_MS = 60_000;
-/** One 4 MiB part of a result artifact over the link. */
-const ARTIFACT_READ_TIMEOUT_MS = 60_000;
 
 async function sessionFileExists(path: string): Promise<boolean> {
 	try {
@@ -233,6 +221,7 @@ export async function relocateBot(
 }
 
 export interface AgentControlHostDeps {
+	testServices?: AgentControlHost["testServices"];
 	openingChanged?: () => void;
 	botDeletionTabs?(): [string, string, string | null][];
 	closeUnwrittenBotTab?(id: string): Promise<void>;
@@ -1460,6 +1449,7 @@ export class AgentControlRuntime {
 		const deps = this.#deps;
 		const file = deps.prefs.path ?? prefsFile("prefs").path;
 		return {
+			testServices: deps.testServices,
 			preferences: () => ({ prefsFile: file }),
 			summaries: device => deps.summaries?.(device)?.sessions ?? null,
 			// What the receiver's bridge answers: the core keeps the report until the receiver's journal holds it
@@ -1543,27 +1533,12 @@ export class AgentControlRuntime {
 				}));
 			},
 			storedMessages: session => {
-				if (session.device) {
-					const remote = deps.remote;
-					if (!remote) return Promise.reject(new Error("Paired devices are not available here."));
-					return remote.request<AgentMessage[]>(session.device, "sessions.messages", {
-						sessionPath: session.path,
-					});
-				}
 				const sessions = deps.sessions;
 				if (!sessions) return Promise.reject(new Error("Stored sessions are not available here."));
 				return sessions.read(session.path, this.#hiddenPaths());
 			},
 			sessionPace: async session => {
 				try {
-					if (session.device) {
-						const remote = deps.remote;
-						if (!remote) return undefined;
-						const pace = await remote.request<Pace | null>(session.device, "sessions.pace", {
-							sessionPath: session.path,
-						});
-						return pace ?? undefined;
-					}
 					return await deps.sessions?.pace?.(session.path);
 				} catch {
 					return undefined;
@@ -1621,21 +1596,9 @@ export class AgentControlRuntime {
 					return false;
 				return (await source.endWorkerProcesses?.(tag)) === true;
 			},
-			itemHostReady: async device => (await this.#remote().request(device, "host.item.fence", {})) === 1,
 			itemHostBackend: async (device, caller, route) =>
 				this.#hostBackend(device, caller ? await this.#workerRoute(caller, device, route) : undefined),
 			checkPeerItem: async ask => (await deps.remote?.checkPeerItem?.(ask)) === true,
-			// The owner's core fetches a paired worker's result part by part; the host's core checks its receipt,
-			// worktree and path, this one the dispatch, size and SHA-256.
-			recallPairedArtifact: async ({ device, tab, path, offset, length }) =>
-				ItemArtifactPart.parse(
-					await this.#remote().request(
-						device,
-						"host.item.artifact",
-						{ itemTab: tab, path, offset, length },
-						ARTIFACT_READ_TIMEOUT_MS,
-					),
-				),
 			spawn: (callerTabId, request) => this.#spawn(callerTabId, request),
 			spawnBackend: async (caller, route) =>
 				this.#deps.workerBackend?.(await this.#workerRoute(caller, undefined, route)) ?? null,
@@ -1742,14 +1705,6 @@ export class AgentControlRuntime {
 				}
 			},
 			relocateBot: (from, to, sessions, preflight) => relocateBot(deps, from, to, sessions, preflight),
-			branchFacts: (worktree, device) =>
-				this.#git<BranchFacts>(device, GIT_METHODS.facts, { worktree: gitRef(worktree) }, () =>
-					branchFacts(worktree),
-				),
-			branchEvidence: (worktree, diffChars, device) =>
-				this.#git<BranchEvidence>(device, GIT_METHODS.evidence, { worktree: gitRef(worktree), diffChars }, () =>
-					branchEvidence(worktree, diffChars),
-				),
 			mergeBranch: (worktree, label, device) =>
 				this.#git<MergeOutcome>(
 					device,
@@ -1757,10 +1712,6 @@ export class AgentControlRuntime {
 					{ worktree: gitRef(worktree), label },
 					() => mergeBranch(worktree, label),
 					MERGE_HOOKS_BUDGET_MS + REMOTE_COPY_MS,
-				),
-			landing: (worktree, device) =>
-				this.#git<LandingFacts>(device, GIT_METHODS.landing, { worktree: gitRef(worktree) }, () =>
-					landingFacts(worktree),
 				),
 			removeSafeWorktree: async (worktree, device) => {
 				// `withRemote` asks a paired host for the whole answer; one older than the remote copy's cleanup ignores it
@@ -1788,12 +1739,6 @@ export class AgentControlRuntime {
 			remoteItemsChange: deps.remoteItemsChange,
 			botsShared: change => deps.botsShared?.(change),
 			botsRoomPostTo: (device, post) => deps.botsRoomPostTo?.(device, post) ?? false,
-			botsCommand: (device, request) => {
-				const remote = deps.remote;
-				if (!remote) throw new Error("No paired computers here.");
-				// An answer to an item question reaches the bot's chat on the host before the host answers.
-				return remote.request<unknown>(device, "host.bots.command", { request }, BOTS_COMMAND_TIMEOUT_MS);
-			},
 			connectorCredential: (service, account) => {
 				if (!deps.connectorCredential) throw new Error("A bot's connectors are not available here.");
 				return deps.connectorCredential(service, account);
@@ -1808,37 +1753,7 @@ export class AgentControlRuntime {
 				this.#parents.set(tabId, { callerTabId: openerTabId });
 				deps.pool.setTabOpener(tabId, openerTabId);
 			},
-			botHome: async (device, name, fromBot) => {
-				const remote = deps.remote;
-				if (!remote) throw new Error("No paired computers here.");
-				const answer = await remote.request<{ path?: unknown }>(
-					device,
-					"host.bots.home",
-					fromBot === true ? { name, fromBot } : { name },
-				);
-				if (typeof answer?.path !== "string")
-					throw new Error("The paired computer did not name the bot's home chat.");
-				return { path: answer.path };
-			},
 			hasSchedules: device => (device ? deps.remote !== undefined : deps.schedules?.() != null),
-			schedules: device => {
-				// The machine that runs the schedules: this computer's service, or a paired host's own over the link
-				// (`host.schedules.*`), which checks the draft the same way.
-				if (device) {
-					const remote = deps.remote;
-					if (!remote) return null;
-					return {
-						command: request => remote.request<SchedulesState>(device, "host.schedules.command", { request }),
-						create: draft => remote.request<ScheduleCreated>(device, "host.schedules.create", { draft }),
-					} satisfies SchedulesHost;
-				}
-				const service = deps.schedules?.();
-				if (!service) return null;
-				return {
-					command: request => service.command(request),
-					create: draft => service.create(draft),
-				} satisfies SchedulesHost;
-			},
 			observe: listener => deps.pool.observeTabs(() => listener()),
 			beforeFirstPrompt: deps.beforeFirstPrompt,
 			text: deps.text,
@@ -1895,7 +1810,6 @@ export class AgentControlRuntime {
 			return win;
 		};
 		return {
-			getPref: key => deps.prefs.get(key),
 			setPref: async (tabId, key, value) => {
 				await app.invoke(window(tabId), IPC_COMMANDS.PREFS_SET, [{ key, value }]);
 			},

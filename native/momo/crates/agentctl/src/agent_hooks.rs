@@ -12,6 +12,7 @@ use crate::agentctl::service::types::ToolOutcome;
 
 /// Installs the hooks (once; a later call keeps the first).
 pub fn install() {
+    crate::autopilot::set_quota_wait(momo_agent::resume::quota_wait_until);
     momo_agent::hooks::install(Hooks {
         native_host,
         gui_host,

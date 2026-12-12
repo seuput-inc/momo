@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 
 use momo_base::repo_images;
 
+use crate::agentctl::service::js;
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
 use crate::server::{Fault, Registry, Reply, Scope};
@@ -26,24 +27,117 @@ static PORT: IpcPort = IpcPort::new(
 #[serde(rename_all = "camelCase")]
 struct Binding {
     sessions_root: Option<PathBuf>,
+    index: Option<String>,
+    default_cwd: Option<String>,
+    process_cwd: Option<String>,
     bots: Option<Value>,
     control_port: Option<u64>,
 }
 static INDEX: Mutex<Option<Binding>> = Mutex::new(None);
 
-/// Lookup in the window pool, installed by the core. None means no cwd on the requested host.
-type PeerCwd = fn(IpcContext, String) -> Handled;
-static PEER_CWD: OnceLock<PeerCwd> = OnceLock::new();
+/// Only the main pool, never a window or index supplied by a page.
+type Cwd = fn(IpcContext, Option<String>) -> Handled;
+type Owner = fn(String, Option<String>) -> Handled;
+type RenamePeer = fn(String, String, String) -> Handled;
+static POOL: OnceLock<(Cwd, Owner, RenamePeer)> = OnceLock::new();
 
-pub fn install_peer_cwd(read: PeerCwd) {
-    let _ = PEER_CWD.set(read);
+pub fn install_pool(cwd: Cwd, owner: Owner, rename_peer: RenamePeer) {
+    let _ = POOL.set((cwd, owner, rename_peer));
+}
+
+fn binding() -> Binding {
+    INDEX.relock().clone().unwrap_or_default()
+}
+
+pub(crate) fn owner_changed() {
+    if let Some(index) = binding().index
+        && let Ok(port) = PORT.connected()
+    {
+        port.connection()
+            .send("sessions.nativeChanged", &json!({"index":index}));
+    }
+}
+
+/// The numbered stock index is shared with sidebar refreshes in main. Only its
+/// folder projection is needed for project membership and search, never a title or prompt.
+pub async fn session_folders(ctx: IpcContext) -> Result<Vec<SessionFolder>, Fault> {
+    let rows = PORT.ask("listKnown", ctx, vec![json!("folders")]).await?;
+    let mut folders: Vec<SessionFolder> = serde_json::from_value(rows).map_err(Fault::internal)?;
+    super::deleted::retain_visible(&mut folders, |row| Some(&row.session_path));
+    Ok(folders)
+}
+
+async fn local_cwd(ctx: IpcContext, payload: &Value) -> Result<Option<String>, Fault> {
+    if payload["scope"] != "local" {
+        return Ok(None);
+    }
+    if let Some((read, _, _)) = POOL.get()
+        && let Some(Value::String(cwd)) = read(ctx, None).await?
+    {
+        return Ok(Some(cwd));
+    }
+    binding()
+        .default_cwd
+        .map(Some)
+        .ok_or_else(|| Fault::new("sessions_unavailable", "No session index folder"))
+}
+
+impl Binding {
+    fn resolve(&self, path: &str) -> String {
+        momo_base::fs::path::resolve(
+            cfg!(windows),
+            path,
+            self.process_cwd.as_deref().unwrap_or(""),
+        )
+    }
+
+    fn stock_path(&self, path: &str) -> Result<String, Fault> {
+        let path = self.resolve(path);
+        if !absolute(&path)
+            || !(path.ends_with(".jsonl")
+                || (cfg!(windows) && path.to_ascii_lowercase().ends_with(".jsonl")))
+        {
+            return Err(Fault::new("invalid_session_path", "Invalid session path"));
+        }
+        Ok(path)
+    }
+}
+
+fn require_file(path: &str) -> Result<(), Fault> {
+    if crate::wsl_copy::reference::parse_ref(path).is_some() {
+        return Err(Fault::new(
+            "wsl_session_unavailable",
+            "WSL session is not a stock session file",
+        ));
+    }
+    Ok(())
+}
+
+fn movable(path: &str) -> Result<(), Fault> {
+    require_file(path)?;
+    if crate::schedules::rules::native_session_id(path) {
+        return Err(Fault::new(
+            "native_session_unsupported",
+            "This session can't be moved to another project or computer",
+        ));
+    }
+    Ok(())
+}
+
+async fn owner(path: &str, device: Option<&str>) -> Result<Option<Value>, Fault> {
+    let (_, owner, _) = POOL
+        .get()
+        .ok_or_else(|| Fault::new("sessions_unavailable", "No session pool"))?;
+    Ok(owner(path.to_owned(), device.map(str::to_owned))
+        .await?
+        .filter(|row| !row.is_null()))
 }
 
 async fn peer_scope(ctx: IpcContext, device: &str, scope: &str) -> Result<Value, Fault> {
     let mut params = json!({"scope":scope});
     if scope == "local"
-        && let Some(read) = PEER_CWD.get()
-        && let Some(Value::String(cwd)) = read(ctx, device.to_owned()).await?
+        && let Some((read, _, _)) = POOL.get()
+        && let Some(Value::String(cwd)) = read(ctx, Some(device.to_owned())).await?
     {
         params["cwd"] = cwd.into();
     }
@@ -78,7 +172,38 @@ pub fn ipc_board_open_window(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 pub fn ipc_session_open_new_window(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("openNewWindow", ctx, args)
+    Box::pin(async move {
+        let input = args.first().unwrap_or(&Value::Null);
+        let device = device(input);
+        let mut target = Map::new();
+        if let Some(path) = input["sessionPath"].as_str() {
+            if !path.is_empty() {
+                if super::deleted::has(path, device) {
+                    return Ok(Some(json!(false)));
+                }
+                if let Some(held) = owner(path, device).await? {
+                    target.insert("ownerWindow".into(), held["winId"].clone());
+                }
+            }
+            target.insert("sessionPath".into(), json!(path));
+        }
+        if let Some(device) = device {
+            target.insert("device".into(), json!(device));
+        }
+        if let Some(kind @ ("agent" | "chat")) = input["kind"].as_str() {
+            target.insert("kind".into(), json!(kind));
+        }
+        if let Some(cwd) = input["cwd"].as_str().filter(|cwd| !cwd.is_empty()) {
+            target.insert("cwd".into(), json!(cwd));
+        }
+        let caller_cwd = match POOL.get() {
+            Some((read, _, _)) => read(ctx.clone(), device.map(str::to_owned)).await?,
+            None => None,
+        };
+        target.insert("callerCwd".into(), caller_cwd.unwrap_or_default());
+        PORT.ask_value("openNewWindow", ctx, vec![Value::Object(target)])
+            .await
+    })
 }
 
 pub fn ipc_sessions_artwork(_: IpcContext, args: Vec<Value>) -> Handled {
@@ -107,19 +232,50 @@ fn session_path(args: &[Value]) -> Result<&str, Fault> {
         .ok_or_else(|| Fault::new("invalid_session_path", "Invalid session path"))
 }
 
-fn mutate(method: &'static str, ctx: IpcContext, args: Vec<Value>) -> Handled {
+pub fn ipc_sessions_delete(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        session_path(&args)?;
-        PORT.ask_void(method, ctx, args).await
+        let path = session_path(&args)?;
+        let payload = &args[0];
+        let mut target = Map::new();
+        for key in ["backend", "resumeHandle"] {
+            if let Some(value) = payload.get(key) {
+                target.insert(key.to_owned(), value.clone());
+            }
+        }
+        // LocalHostServices still shares its in-flight delete lock, holder
+        // verification and exit barrier with control requests and peer tabs.
+        let mut request = vec![json!(path), json!(device(payload))];
+        if !target.is_empty() {
+            request.push(Value::Object(target));
+        }
+        PORT.ask_void("delete", ctx, request).await
     })
 }
 
-pub fn ipc_sessions_delete(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    mutate("delete", ctx, args)
-}
-
 pub fn ipc_sessions_hand_off(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("handOff", ctx, args)
+    Box::pin(async move {
+        let path = session_path(&args)?;
+        let named = js::trim(args[0]["device"].as_str().unwrap_or_default());
+        let state = crate::remote::ipc_get_state(ctx.clone(), vec![])
+            .await?
+            .unwrap_or_default();
+        let host = state["hosts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["deviceId"] == named || row["name"] == named)
+            .and_then(|row| row["deviceId"].as_str())
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| {
+                Fault::new(
+                    "remote_unknown_device",
+                    "No paired computer goes by that name",
+                )
+            })?;
+        movable(path)?;
+        PORT.ask_value("handOff", ctx, vec![json!(path), json!(host)])
+            .await
+    })
 }
 
 /// The owner index and agent control consume the same summary changes. Only an opening
@@ -152,7 +308,7 @@ pub async fn hosted_holds(ctx: IpcContext, path: &str) -> Result<bool, Fault> {
     Ok(rows.iter().any(|s| s.session_path == path && s.is_hosted()))
 }
 
-/// SessionLinksParams. Local mutations still use the shared URL parser and notify all readers.
+/// SessionLinksParams. True for a read, false for an accepted edit.
 fn link_command(command: &Value) -> Result<bool, Fault> {
     let invalid = || Fault::new("invalid_params", "Invalid session link command");
     let fields = command.as_object().ok_or_else(invalid)?;
@@ -190,19 +346,15 @@ pub fn ipc_sessions_links(ctx: IpcContext, args: Vec<Value>) -> Handled {
             .await
             .map(Some);
         }
-        if read && let Some(dir) = ctx.user_data.as_ref() {
-            let file = dir.join("session-links.json");
-            let path = command["sessionPath"].as_str().map(str::to_owned);
-            return super::blocking(move || {
-                let mut rows = crate::prefs::store(&file.to_string_lossy())?;
-                if let Some(path) = path {
-                    rows.retain(|key, row| key == &path && !row.is_null());
-                }
-                Ok(Some(Value::Object(rows)))
-            })
-            .await;
+        let dir = ctx
+            .user_data
+            .ok_or_else(|| Fault::new("sessions_unavailable", "No session link store"))?;
+        let command = command.clone();
+        let reply = super::blocking(move || super::links::local(&dir, &command)).await?;
+        if !read && let Ok(port) = PORT.connected() {
+            port.connection().send("sessions.linksChanged", &());
         }
-        PORT.ask_value("links", ctx, vec![command.clone()]).await
+        Ok(Some(reply))
     })
 }
 
@@ -235,7 +387,25 @@ pub fn ipc_sessions_list(ctx: IpcContext, args: Vec<Value>) -> Handled {
             }
             return Ok(Some(Value::Array(rows)));
         }
-        PORT.ask_value("list", ctx, args).await
+        // Keep the numbered publication intact. Unversioned local rows also
+        // consult the tombstones, which can change while the read is pending.
+        let device = device(payload);
+        let mut list = PORT.ask("list", ctx.clone(), vec![json!(device)]).await?;
+        if payload["versioned"] == true {
+            return Ok(Some(list));
+        }
+        let Value::Array(mut rows) = list["sessions"].take() else {
+            return Err(Fault::new("port_error", "Expected a session list"));
+        };
+        if device.is_none() {
+            let index = binding();
+            if let Some(cwd) = local_cwd(ctx, payload).await? {
+                let dir = index.resolve(&cwd);
+                rows.retain(|row| row["cwd"].as_str().is_some_and(|p| index.resolve(p) == dir));
+            }
+            super::deleted::retain_visible(&mut rows, |row| row["path"].as_str());
+        }
+        Ok(Some(Value::Array(rows)))
     })
 }
 
@@ -257,74 +427,137 @@ pub fn ipc_sessions_messages(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 .await?,
             ));
         }
-        if crate::wsl_copy::reference::parse_ref(path).is_some() {
-            return Err(Fault::new(
-                "wsl_session_unavailable",
-                "WSL session is not a stock session file",
-            ));
-        }
-        let index = INDEX.relock().clone().unwrap_or_default();
-        if path.starts_with("momo-journal:")
-            && let (Some(profile), Some(bots)) = (&ctx.user_data, index.bots)
-        {
+        // Only the hosted-tab registry owns transient live aliases. It supplies
+        // a path, never transcript contents and never the trusted storage root.
+        let live;
+        let path = if path.starts_with("momo-live:") {
+            live = PORT
+                .ask("catalogLane", ctx.clone(), vec![json!(path)])
+                .await?;
+            live.as_str()
+                .ok_or_else(|| Fault::new("session_not_open", "This session has ended."))?
+        } else {
+            path
+        };
+        require_file(path)?;
+        let index = binding();
+        if path.starts_with("momo-journal:") {
+            let (Some(profile), Some(bots)) = (&ctx.user_data, index.bots) else {
+                return Err(Fault::new(
+                    "sessions_unavailable",
+                    "Native session journal root unavailable",
+                ));
+            };
             let input =
                 serde_json::from_value(json!({"profile":profile,"bots":bots,"sessionRef":path}))
                     .map_err(Fault::invalid_params)?;
             let messages = super::blocking(move || super::catalog::history(input)).await?;
             return Ok(Some(Value::Array(messages)));
         }
-        if let Some(root) = index.sessions_root
-            && std::path::Path::new(path).is_absolute()
-            && let Some((host, events)) = crate::stock::desktop()
-        {
-            // The stock reader checks real paths (including dangling links) against the bound
-            // index root before opening the file. Never take the root from a page argument.
-            let messages = crate::stock::request_in_process(
-                &events,
-                host,
-                "sessions.messages",
-                &json!({"sessionsRoot":root,"sessionPath":path}),
-                Duration::from_secs(30),
-            )
-            .await
-            .map_err(|fault| {
-                if fault.message == "Invalid session path" {
-                    Fault::new("invalid_session_path", fault.message)
-                } else if fault.code.starts_with("stock_") {
-                    Fault::new("port_error", fault.message)
-                } else {
-                    fault
-                }
-            })?;
-            return Ok(Some(if messages.is_array() {
-                messages
+        let path = index.stock_path(path)?;
+        let messages = stock(&index, "sessions.messages", &path, None).await?;
+        Ok(Some(if messages.is_array() {
+            messages
+        } else {
+            json!([])
+        }))
+    })
+}
+
+/// Both stock operations run paths() in stock-helper/sessions.ts. It checks
+/// canonical containment, symlink leaves and dangling ancestors before opening.
+async fn stock(
+    index: &Binding,
+    method: &str,
+    path: &str,
+    cwd: Option<&str>,
+) -> Result<Value, Fault> {
+    let (Some(root), Some((host, events))) = (&index.sessions_root, crate::stock::desktop()) else {
+        return Err(Fault::new(
+            "sessions_unavailable",
+            "Stock session storage is not connected",
+        ));
+    };
+    let mut params = json!({"sessionsRoot":root,"sessionPath":path});
+    if let Some(cwd) = cwd {
+        params["cwd"] = json!(cwd);
+    }
+    crate::stock::request_in_process(&events, host, method, &params, Duration::from_secs(30))
+        .await
+        .map_err(|fault| {
+            if fault.message == "Invalid session path" {
+                Fault::new("invalid_session_path", fault.message)
+            } else if fault.code.starts_with("stock_") {
+                Fault::new("port_error", fault.message)
             } else {
-                json!([])
-            }));
-        }
-        PORT.ask_value("messages", ctx, args).await
-    })
+                fault
+            }
+        })
 }
 
-pub fn ipc_sessions_move(ctx: IpcContext, args: Vec<Value>) -> Handled {
+pub fn ipc_sessions_move(_: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        session_path(&args)?;
-        let payload = &args[0];
-        if !payload["cwd"].as_str().is_some_and(|cwd| {
-            device(payload).is_some() || momo_base::fs::path::is_absolute(cfg!(windows), cwd)
-        }) {
-            return Err(Fault::new("not_absolute_path", "Not an absolute path"));
+        let path = session_path(&args)?;
+        let device = device(&args[0]);
+        let cwd = args[0]["cwd"]
+            .as_str()
+            .filter(|cwd| device.is_some() || absolute(cwd))
+            .ok_or_else(|| Fault::new("not_absolute_path", "Not an absolute path"))?;
+        movable(path)?;
+        let port = PORT.connected()?;
+        if owner(path, device).await?.is_some() {
+            return Err(Fault::new(
+                "session_open_in_tab",
+                "Session is open in a tab",
+            ));
         }
-        PORT.ask_value("move", ctx, args).await
+        if let Some(device) = device {
+            let moved = crate::remote::devices::host_call::request(
+                device,
+                "sessions.move",
+                json!({"sessionPath":path,"cwd":cwd}),
+                None,
+            )
+            .await?;
+            port.connection()
+                .send("sessions.hostStale", &json!({"device":device}));
+            return Ok(Some(moved));
+        }
+        let index = binding();
+        let name = index
+            .index
+            .clone()
+            .ok_or_else(|| Fault::new("sessions_unavailable", "No session index"))?;
+        let source = index.stock_path(path)?;
+        let target = index.resolve(cwd);
+        if !tokio::fs::metadata(&target).await.is_ok_and(|m| m.is_dir()) {
+            return Err(Fault::new(
+                "not_a_directory",
+                format!("Not a directory: {target}"),
+            ));
+        }
+        let answer = stock(&index, "sessions.move", &source, Some(&target)).await?;
+        let moved = answer["sessionPath"]
+            .as_str()
+            .ok_or_else(|| Fault::new("port_error", "Expected a moved session path"))?;
+        super::forget_text(super::ChangedPaths {
+            index: name.clone(),
+            paths: vec![source, moved.to_owned()],
+        });
+        port.connection().send(
+            "sessions.changed",
+            &super::Changed {
+                index: &name,
+                names: None,
+            },
+        );
+        Ok(Some(json!(moved)))
     })
 }
 
-pub fn ipc_sessions_pull_request(ctx: IpcContext, args: Vec<Value>) -> Handled {
+pub fn ipc_sessions_pull_request(_: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let payload = args.first().unwrap_or(&Value::Null);
-        let Some(device) = device(payload) else {
-            return PORT.ask_value("pullRequest", ctx, args).await;
-        };
         let (Some(root), Some(branch)) = (payload["root"].as_str(), payload["branch"].as_str())
         else {
             return Err(Fault::new("invalid_params", "Invalid checkout or branch"));
@@ -335,6 +568,22 @@ pub fn ipc_sessions_pull_request(ctx: IpcContext, args: Vec<Value>) -> Handled {
         {
             return Err(Fault::new("invalid_params", "Invalid checkout or branch"));
         }
+        let Some(device) = device(payload) else {
+            // github.ts parseGithubRequest's positional word, after SessionPullRequestParams.
+            let branch = js::trim(branch);
+            if branch.starts_with('-')
+                || !(1..=250).contains(&js::len16(branch))
+                || branch.contains(js::is_space)
+            {
+                return Err(Fault::new(
+                    "github_failed",
+                    "Invalid GitHub request: invalid branch",
+                ));
+            }
+            return momo_base::gh::session_pull_request(root, branch)
+                .await
+                .map(Some);
+        };
         crate::remote::devices::host_call::request(
             device,
             "sessions.pullRequest",
@@ -347,14 +596,69 @@ pub fn ipc_sessions_pull_request(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 pub fn ipc_sessions_rename(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    mutate("rename", ctx, args)
+    Box::pin(async move {
+        let path = session_path(&args)?;
+        let payload = &args[0];
+        let Some(device) = device(payload) else {
+            return PORT
+                .ask_void("rename", ctx, vec![json!(path), payload["name"].clone()])
+                .await;
+        };
+        require_file(path)?;
+        let name = js::trim(payload["name"].as_str().unwrap_or_default());
+        if name.is_empty() {
+            return Err(Fault::new(
+                "session_name_empty",
+                "Session name cannot be empty",
+            ));
+        }
+        let port = PORT.connected()?;
+        let (_, _, rename) = POOL
+            .get()
+            .ok_or_else(|| Fault::new("sessions_unavailable", "No session pool"))?;
+        rename(path.to_owned(), device.to_owned(), name.to_owned()).await?;
+        port.connection()
+            .send("sessions.hostStale", &json!({"device":device}));
+        Ok(None)
+    })
 }
 
 pub fn ipc_sessions_search(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let payload = args.first().unwrap_or(&Value::Null);
         let Some(device) = device(payload) else {
-            return PORT.ask_value("search", ctx, args).await;
+            let query = payload["query"].as_str().unwrap_or_default();
+            let index = binding();
+            let cwd = local_cwd(ctx.clone(), payload)
+                .await?
+                .map(|p| index.resolve(&p));
+            let paths = session_folders(ctx)
+                .await?
+                .into_iter()
+                .filter(|row| {
+                    cwd.as_ref()
+                        .is_none_or(|cwd| index.resolve(&row.cwd) == *cwd)
+                })
+                .map(|row| row.session_path)
+                .collect();
+            let name = index
+                .index
+                .ok_or_else(|| Fault::new("sessions_unavailable", "No session index"))?;
+            let hits = super::search_listed(
+                super::SearchParams {
+                    index: name,
+                    paths,
+                    query: super::snippet::Query::Text(query.to_owned()),
+                },
+                Scope::detached(),
+            )
+            .await?;
+            // The snippet may end between UTF-16 units. This IPC route carries
+            // a Value, while the helper's own wire can carry raw JSON escapes.
+            let text = serde_json::to_string(&hits).map_err(Fault::internal)?;
+            return serde_json::from_str(&momo_base::json::whole_surrogates(&text))
+                .map(Some)
+                .map_err(Fault::internal);
         };
         let scope = if payload["scope"] == "local" {
             "local"
@@ -422,9 +726,9 @@ struct Targets {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SessionFolder {
-    session_path: String,
-    cwd: String,
+pub struct SessionFolder {
+    pub session_path: String,
+    pub cwd: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -647,6 +951,11 @@ mod tests {
             let messages = ipc_sessions_messages(ctx(), vec![json!({"sessionPath":path})]);
             assert_eq!(messages.await.unwrap_err().code, "wsl_session_unavailable");
         }
+        for branch in ["--help", "  ", "has space"] {
+            let pr =
+                ipc_sessions_pull_request(ctx(), vec![json!({"root":"/repo","branch":branch})]);
+            assert_eq!(pr.await.unwrap_err().code, "github_failed");
+        }
         let messages = ipc_sessions_messages(ctx(), vec![json!({"device": "missing"})]);
         assert_eq!(
             messages.await.unwrap_err().message,
@@ -661,6 +970,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_link_reads_keep_literal_session_keys_and_check_commands_before_routing() {
+        let _guard = crate::TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = ctx();
         ctx.user_data = Some(dir.path().into());
@@ -687,6 +997,22 @@ mod tests {
                 .unwrap(),
             Some(json!({}))
         );
+        let add = json!({"type":"session_link_add","sessionPath":"/a.b/c.jsonl","url":"https://EXAMPLE.org/a/b/pull/7"});
+        let link = read(add).await.unwrap().unwrap();
+        assert_eq!(link["kind"], "pr");
+        assert_eq!(link["url"], "https://example.org/a/b/pull/7");
+        let remove = json!({"type":"session_link_remove","sessionPath":"/a.b/c.jsonl","url":"https://example.org/a/b/pull/7"});
+        assert_eq!(
+            read(remove).await.unwrap(),
+            Some(rows["/a.b/c.jsonl"].clone())
+        );
+        assert_eq!(
+            read(json!({"type":"session_link_add","sessionPath":"/s","url":"http://bad"}))
+                .await
+                .unwrap_err()
+                .code,
+            "invalid_link"
+        );
         for command in [
             json!({"type":"session_links","all":true}),
             json!({"type":"session_link_add","url":"x"}),
@@ -697,7 +1023,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forwards_sessions_and_window_open_channels_over_port() {
+    async fn uses_live_index_and_owner_facts_but_forwards_only_hosted_mutations_and_windows() {
         let _guard = crate::TEST_LOCK.lock().await;
         PORT.replace(None);
 
@@ -731,8 +1057,29 @@ mod tests {
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
         assert_eq!(parsed["data"]["method"], "list");
         assert_eq!(parsed["data"]["args"]["caller"]["window"], 3);
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("[]"));
-        assert_eq!(list.await.unwrap().unwrap(), Some(json!([])));
+        let versioned = json!({"version":"v1","sessions":[{"path":"s.jsonl","cwd":"/x"}]});
+        apply_answer(
+            &port,
+            parsed["data"]["ask"].as_u64().unwrap(),
+            Ok(&versioned.to_string()),
+        );
+        assert_eq!(
+            list.await.unwrap().unwrap(),
+            Some(versioned["sessions"].clone())
+        );
+
+        let list = tokio::spawn(ipc_sessions_list(
+            ctx(),
+            vec![json!({"versioned":true,"scope":"local"})],
+        ));
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        apply_answer(
+            &port,
+            parsed["data"]["ask"].as_u64().unwrap(),
+            Ok(&versioned.to_string()),
+        );
+        assert_eq!(list.await.unwrap().unwrap(), Some(versioned));
 
         for (method, call) in [
             (
@@ -764,19 +1111,57 @@ mod tests {
             assert_eq!(call.await.unwrap().unwrap(), None);
         }
 
-        let moved = tokio::spawn(ipc_sessions_move(
+        install_pool(
+            |_, _| Box::pin(async { Ok(Some(json!("/repo"))) }),
+            |path, _| {
+                Box::pin(async move {
+                    Ok((path == "/s/a.jsonl").then(|| json!({"tabId":"a","winId":3})))
+                })
+            },
+            |_, device, name| {
+                Box::pin(async move {
+                    assert_eq!((device.as_str(), name.as_str()), ("peer", "Name"));
+                    Ok(None)
+                })
+            },
+        );
+        let rename = ipc_sessions_rename(
+            ctx(),
+            vec![json!({"device":"peer","sessionPath":"/s/a.jsonl","name":" Name "})],
+        );
+        assert_eq!(rename.await.unwrap(), None);
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        assert_eq!(parsed["event"], "sessions.hostStale");
+        assert_eq!(parsed["data"]["device"], "peer");
+        let moved = ipc_sessions_move(
             ctx(),
             vec![json!({"sessionPath": "/s/a.jsonl", "cwd": "/repo"})],
+        );
+        assert_eq!(moved.await.unwrap_err().code, "session_open_in_tab");
+        let moved = ipc_sessions_move(
+            ctx(),
+            vec![json!({"sessionPath": "native-1", "cwd": "/repo"})],
+        );
+        assert_eq!(moved.await.unwrap_err().code, "native_session_unsupported");
+
+        let alias = tokio::spawn(ipc_sessions_messages(
+            ctx(),
+            vec![json!({"sessionPath":"momo-live:1"})],
         ));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "move");
+        assert_eq!(parsed["data"]["method"], "catalogLane");
+        assert_eq!(parsed["data"]["args"]["args"], json!(["momo-live:1"]));
         apply_answer(
             &port,
             parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#""/s/b.jsonl""#),
+            Ok(r#""momo-wsl:bad""#),
         );
-        assert_eq!(moved.await.unwrap().unwrap(), Some(json!("/s/b.jsonl")));
+        assert_eq!(
+            alias.await.unwrap().unwrap_err().code,
+            "wsl_session_unavailable"
+        );
 
         let board = tokio::spawn(ipc_board_open_window(ctx(), vec![]));
         let frame = frames.recv().await.unwrap();
@@ -795,15 +1180,51 @@ mod tests {
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("true"));
         assert_eq!(new_win.await.unwrap().unwrap(), Some(json!(true)));
 
+        // Search may narrow the current stock list, never expand it, even
+        // if a candidate from a previous read or a page-provided path is present.
+        let dir = tempfile::tempdir().unwrap();
+        let index = "ipc-search";
+        let files = ["first", "second", "third"].map(|id| dir.path().join(format!("{id}.jsonl")));
+        for file in &files {
+            std::fs::write(file, "hello").unwrap();
+        }
+        super::super::listed(
+            serde_json::from_value(json!({
+                "index":index, "root":dir.path(),
+                "rows":[{"id":"1","path":files[0]},{"id":"2","path":files[1]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        *INDEX.relock() = Some(Binding {
+            index: Some(index.into()),
+            process_cwd: Some(dir.path().to_string_lossy().into_owned()),
+            ..Binding::default()
+        });
         let search = tokio::spawn(ipc_sessions_search(
             ctx(),
-            vec![json!({"scope": "global", "query": "hello"})],
+            vec![json!({"scope": "local", "query": "hello","paths":files,"cwd":"/other"})],
         ));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "search");
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("[]"));
-        assert_eq!(search.await.unwrap().unwrap(), Some(json!([])));
+        assert_eq!(parsed["data"]["method"], "listKnown");
+        assert_eq!(parsed["data"]["args"]["args"], json!(["folders"]));
+        let rows = json!([
+            {"cwd":"/repo/.","sessionPath":files[0]},
+            {"cwd":"/other","sessionPath":files[1]},
+            {"cwd":"/repo","sessionPath":files[2]}
+        ]);
+        apply_answer(
+            &port,
+            parsed["data"]["ask"].as_u64().unwrap(),
+            Ok(&rows.to_string()),
+        );
+        assert_eq!(
+            search.await.unwrap().unwrap(),
+            Some(json!([{"path":files[0]}]))
+        );
+        super::super::INDEXES.relock().remove(index);
+        *INDEX.relock() = None;
 
         PORT.replace(None);
     }

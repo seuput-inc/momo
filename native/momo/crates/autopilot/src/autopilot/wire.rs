@@ -139,6 +139,14 @@ fn asked<T: serde::de::DeserializeOwned + Send + 'static>(
 }
 
 impl Hooks for PortHooks {
+    fn git(&self) -> Fut<Result<Git, Fault>> {
+        let port = self.port.clone();
+        Box::pin(async move {
+            let runner: Runner = port.ask("gitRunner", &()).await?;
+            Ok(Git::new(runner, super::steps::step_scope()))
+        })
+    }
+
     fn journal(&self, action: Value) -> Fut<Result<(), String>> {
         let ask = asked::<Value>(&self.port, "shipJournal", action);
         Box::pin(async move { ask.await.map(|_| ()) })

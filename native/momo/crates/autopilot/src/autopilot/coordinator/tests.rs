@@ -3,7 +3,7 @@ use crate::git::{repo_at, sh};
 use crate::ports::apply_answer;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-use super::test_support::{open_test_coordinator, test_git_runner_json};
+use super::test_support::open_test_coordinator;
 
 #[tokio::test(start_paused = true)]
 async fn settle_expiry_at_the_journal_prevents_a_late_push() {
@@ -28,7 +28,7 @@ async fn settle_expiry_at_the_journal_prevents_a_late_push() {
         "bridge":{"arm":"arm","status":"status","configure":"configure","note":"note",
             "dismiss":"dismiss","setState":"setState","shipAction":"shipAction","markReverted":"markReverted",
             "takeShipRequests":"takeShipRequests","cycleAmend":"cycleAmend","disarm":"disarm","guide":"guide"},
-        "objective":"","guideFile":"","guideCommitMaxBytes":0,"childTag":"","defaultShipPolicy":{},"noLimits":{},"presets":{}
+        "objective":"","guideFile":"","quotaFallbackMs": 900_000, "guideCommitMaxBytes":0,"childTag":"","defaultShipPolicy":{},"noLimits":{},"presets":{}
     }});
     open(Call {
         params: serde_json::value::to_raw_value(&params).unwrap(),
@@ -59,10 +59,6 @@ async fn settle_expiry_at_the_journal_prevents_a_late_push() {
         "push".into(),
         0,
     );
-    let runner = crate::git::run::test_support::runner();
-    let git = json!({"bin":runner.bin,"args":runner.args,"env":runner.env,
-        "timeoutMs":runner.timeout_ms,"maxBytes":runner.max_bytes});
-
     // A live blocking task inhibits Tokio's idle-time advance while real git is running.
     let (unfreeze, frozen) = oneshot::channel::<()>();
     let clock_guard = tokio::task::spawn_blocking(move || frozen.blocking_recv());
@@ -92,7 +88,6 @@ async fn settle_expiry_at_the_journal_prevents_a_late_push() {
                 break ask;
             }
             Some("bridge") => apply_answer(&co.port, ask, Ok(r#"{"success":true}"#)),
-            Some("gitRunner") => apply_answer(&co.port, ask, Ok(&git.to_string())),
             other => panic!("unexpected request before journal: {other:?}"),
         }
     };
@@ -124,7 +119,6 @@ async fn start_rolls_back_worktree_branch_and_tab_when_arm_fails() {
     repo_at(&repo);
     let repo_str = repo.to_str().unwrap().to_owned();
     let wt_str = wt_dir.to_str().unwrap().to_owned();
-    let git_json = test_git_runner_json();
 
     let (co, mut lines, frames, written) = open_test_coordinator(985_302).await;
     let params = CommandParams {
@@ -155,7 +149,6 @@ async fn start_rolls_back_worktree_branch_and_tab_when_arm_fails() {
         };
         let args = &event["args"];
         match event["method"].as_str() {
-            Some("gitRunner") => apply_answer(&co.port, ask, Ok(&git_json)),
             Some("sidecar") => apply_answer(
                 &co.port,
                 ask,
@@ -274,7 +267,6 @@ async fn start_rolls_back_worktree_and_branch_when_spawn_tab_fails() {
     repo_at(&repo);
     let repo_str = repo.to_str().unwrap().to_owned();
     let wt_str = wt_dir.to_str().unwrap().to_owned();
-    let git_json = test_git_runner_json();
 
     let (co, mut lines, frames, written) = open_test_coordinator(985_303).await;
     let params = CommandParams {
@@ -303,7 +295,6 @@ async fn start_rolls_back_worktree_and_branch_when_spawn_tab_fails() {
         };
         let args = &event["args"];
         match event["method"].as_str() {
-            Some("gitRunner") => apply_answer(&co.port, ask, Ok(&git_json)),
             Some("sidecar") => apply_answer(
                 &co.port,
                 ask,
@@ -360,7 +351,6 @@ async fn start_keeps_existing_local_branch_when_arm_fails() {
     sh(&repo, &["branch", "feature/keep-me"]);
     let repo_str = repo.to_str().unwrap().to_owned();
     let wt_str = wt_dir.to_str().unwrap().to_owned();
-    let git_json = test_git_runner_json();
 
     let (co, mut lines, frames, written) = open_test_coordinator(985_304).await;
     let params = CommandParams {
@@ -394,7 +384,6 @@ async fn start_keeps_existing_local_branch_when_arm_fails() {
         };
         let args = &event["args"];
         match event["method"].as_str() {
-            Some("gitRunner") => apply_answer(&co.port, ask, Ok(&git_json)),
             Some("sidecar") => apply_answer(
                 &co.port,
                 ask,

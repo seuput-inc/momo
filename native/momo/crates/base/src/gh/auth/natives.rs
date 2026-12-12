@@ -41,6 +41,12 @@ pub(super) async fn find_gh() -> Option<String> {
     }
 }
 
+/// A background read or native PR operation uses the same lookup, non-interactive
+/// environment and telemetry policy as the connection card.
+pub async fn default_runner() -> Option<Runner> {
+    find_gh().await.map(runner)
+}
+
 pub(super) async fn find_git() -> Option<String> {
     match NATIVES.get() {
         Some(natives) => (natives.find_git)().await,
