@@ -75,6 +75,7 @@ describe("A2UI views", () => {
 			const group = document.querySelector('[role="radiogroup"]');
 			const name = document.getElementById(group?.getAttribute("aria-labelledby") ?? "");
 			expect(name?.textContent).toBe("Size");
+			expect(group?.querySelectorAll("label[data-check-label]")).toHaveLength(2);
 		});
 	});
 
@@ -213,4 +214,37 @@ describe("Chart series", () => {
 		surface.dataModel.set("/runs", [6, 7]);
 		expect(shown()[0]).toEqual({ label: "Runs", values: [6, 7] });
 	});
+});
+
+it("keeps chip targets grouped, captions muted and a long action label wrappable", async () => {
+	const text = "선택한 프로젝트의 모든 변경 사항을 검토한 다음 설정을 저장하고 작업을 계속합니다";
+	await mounted(
+		sessionOf(
+			[
+				{ id: "root", component: "Column", children: ["caption", "picker", "button"] },
+				{ id: "caption", component: "Text", text: "도움말", variant: "caption" },
+				{
+					id: "picker",
+					component: "ChoicePicker",
+					displayStyle: "chips",
+					options: [{ label: "서울", value: "seoul" }],
+					value: { "@path": "/city" },
+				},
+				{ id: "button", component: "Button", action: { event: { name: "send" } }, child: "label" },
+				{ id: "label", component: "Text", text },
+			],
+			{ city: [] },
+		),
+		false,
+		doc => {
+			expect(doc.querySelector('[data-a2ui-choices="chips"] button')?.textContent).toBe("서울");
+			const caption = doc.querySelector(".markdown-body")?.parentElement;
+			expect(caption?.className).toContain("font:inherit");
+			expect(caption?.className).toContain("text-inherit");
+			const button = doc.querySelector("button:not([aria-pressed])");
+			expect(button?.textContent).toBe(text);
+			for (const token of ["max-w-full", "whitespace-normal", "min-h-(--sc-button-md)"])
+				expect(button?.classList.contains(token)).toBe(true);
+		},
+	);
 });

@@ -425,26 +425,28 @@ export function ExecutionGroup({
 			onClick={() => onExpandedChange(!expanded)}
 			type="button"
 			// The words the toggle shows come first, so a voice command can name it by them; every fact follows.
-			aria-label={`${[toggleDuration, shownParts.join(" · ")].filter(Boolean).join(" · ")}. ${t("chat.process.title")}: ${summary}${duration ? ` · ${duration}` : ""}`}
+			aria-label={`${[toggleDuration, shownParts.join(" · ")].filter(Boolean).join(" · ")}. ${t("chat.process.title")}: ${summary}${duration && !toggleDuration ? ` · ${duration}` : ""}`}
 		>
 			{/* One line of whole parts — the run's time first, where the live clock stood, then the
 			    facts, then the meter. A card too narrow for them all drops whole parts from the end
 			    (the button's label still reads every one) instead of cutting each one mid-word. */}
 			<span className="omp-summary-line">
-				{toggleDuration ? (
-					<span className="omp-summary-part omp-execution-group-duration tabular-nums text-(--sc-text-subtle)">
-						{toggleDuration}
-					</span>
-				) : null}
-				{shownParts.length ? (
-					<span aria-atomic="true" aria-live="polite" className="omp-execution-group-summary" role="status">
-						{shownParts.map((part, index) => (
-							<span className="omp-summary-part" key={part}>
-								{index ? ` · ${part}` : part}
-							</span>
-						))}
-					</span>
-				) : null}
+				<span className="omp-summary-facts">
+					{toggleDuration ? (
+						<span className="omp-summary-part omp-execution-group-duration tabular-nums text-(--sc-text-subtle)">
+							{toggleDuration}
+						</span>
+					) : null}
+					{shownParts.length ? (
+						<span aria-atomic="true" aria-live="polite" className="omp-execution-group-summary" role="status">
+							{shownParts.map((part, index) => (
+								<span className="omp-summary-part" key={part}>
+									{index ? ` · ${part}` : part}
+								</span>
+							))}
+						</span>
+					) : null}
+				</span>
 				{state === "running" ? (
 					<LiveTurnMeter />
 				) : output ? (

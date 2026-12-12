@@ -10,6 +10,7 @@ import {
 	TriangleAlert,
 } from "lucide-react";
 import {
+	Children,
 	type ComponentPropsWithoutRef,
 	createContext,
 	isValidElement,
@@ -380,12 +381,20 @@ function scrollToFragment(from: Element, fragment: string): void {
 	target.focus({ preventScroll: true });
 }
 
+function containsImage(child: ReactNode): boolean {
+	if (Array.isArray(child)) return child.some(containsImage);
+	return (
+		isValidElement<{ children?: ReactNode }>(child) &&
+		(child.type === MarkdownImage || containsImage(child.props.children))
+	);
+}
+
 /**
  * Every markdown link: `#fragment` scrolls within the transcript, `local://`
  * opens the session file stock resolves, a file path opens the preview, and
  * web and mail links go to the system (main admits only http(s) and mailto).
  */
-function MarkdownLink({ href, children, node: _node, ...props }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
+function MarkdownLink({ href, children, node: _node, ...props }: ComponentPropsWithoutRef<"a"> & ExtraProps) {
 	const t = useT();
 	const rpc = useTabRpc();
 	const runtimeTabId = useRuntimeTabId();
@@ -448,8 +457,21 @@ function MarkdownLink({ href, children, node: _node, ...props }: ComponentPropsW
 			),
 		);
 	};
+	// An image has its own zoom button (a remote image its own link). Keep the destination
+	// beside it, so even clicks in the portalled viewer never bubble through an anchor.
+	const pictures: ReactNode[] = [];
+	let label = children;
+	if (containsImage(children)) {
+		const words: ReactNode[] = [];
+		for (const child of Children.toArray(children)) {
+			if (containsImage(child)) pictures.push(child);
+			else words.push(child);
+		}
+		label = textOf(words).trim() ? words : href;
+	}
 	return (
 		<>
+			{pictures}
 			{/* Hover or keyboard focus shows what the link points to (a GitHub issue or PR, a web page's own words). */}
 			<LinkPeek href={href}>
 				<a
@@ -459,7 +481,7 @@ function MarkdownLink({ href, children, node: _node, ...props }: ComponentPropsW
 					onContextMenu={onContextMenu}
 					className="text-[var(--sc-md-link)] underline decoration-[var(--sc-md-link-url)] hover:decoration-[var(--sc-md-link)]"
 				>
-					{children}
+					{label}
 				</a>
 			</LinkPeek>
 			{linkMenu.menu}
@@ -818,11 +840,11 @@ function MarkdownImageFallback({ alt, path, failed }: { alt: string; path?: stri
 	return (
 		<span
 			title={path}
-			className="omp-md-image-chip my-1 inline-flex max-w-full items-center gap-1.5 rounded-(--sc-radius-md) border border-[var(--sc-line)] px-2 py-1 text-omp-md text-[var(--sc-text-subtle)]"
+			className="omp-md-image-chip my-1 inline-flex max-w-full items-center gap-1.5 rounded-(--sc-radius-md) border border-[var(--sc-line)] px-2 py-1 text-omp-md text-[var(--sc-text-muted)]"
 		>
 			<span className="truncate">{alt || path || t("tools.image.alt")}</span>
 			{/* The path gives way first (it is in the tooltip); the reason stays whole on one line. */}
-			{alt && path && <span className="min-w-0 shrink-[4] truncate font-mono text-omp-xs opacity-70">{path}</span>}
+			{alt && path && <span className="min-w-0 shrink-[4] truncate font-mono text-omp-xs">{path}</span>}
 			{failed && <span className="shrink-0 whitespace-nowrap text-omp-xs">{t("markdown.imageFailed")}</span>}
 		</span>
 	);
@@ -861,12 +883,18 @@ function RemoteMarkdownImage({ src, alt, media }: { src: string; alt: string; me
 }
 
 /** Even a file with an image signature can be truncated or unsupported by the webview. */
-function LoadedMarkdownImage(props: ComponentPropsWithoutRef<typeof ZoomableImage>) {
+function LoadedMarkdownImage({
+	caption,
+	...props
+}: ComponentPropsWithoutRef<typeof ZoomableImage> & { caption?: string }) {
 	const [failed, setFailed] = useState<string>();
 	return failed === props.src ? (
 		<MarkdownImageFallback failed alt={props.alt} path={props.path} />
 	) : (
-		<ZoomableImage {...props} viewport onError={() => setFailed(props.src)} />
+		<>
+			<ZoomableImage {...props} viewport onError={() => setFailed(props.src)} />
+			{caption && <figcaption>{caption}</figcaption>}
+		</>
 	);
 }
 
@@ -954,6 +982,7 @@ function FigureRow({ images }: { images: readonly FigureImage[] }) {
 						{typeof src === "string" ? (
 							<LoadedMarkdownImage
 								alt={image.alt}
+								caption={image.alt}
 								className="omp-md-figure-image"
 								path={path}
 								src={src}
@@ -963,7 +992,6 @@ function FigureRow({ images }: { images: readonly FigureImage[] }) {
 						) : (
 							<MarkdownImageFallback alt={image.alt} path={path} failed={src === false} />
 						)}
-						{image.alt && <figcaption>{image.alt}</figcaption>}
 					</figure>
 				);
 			})}

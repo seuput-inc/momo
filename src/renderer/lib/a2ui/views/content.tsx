@@ -134,7 +134,13 @@ export function TextView({ props, inline }: ViewProps & { inline?: boolean }) {
 	const text = readText(props.text);
 	if (inline) return <>{text}</>;
 	return (
-		<div className={cx("min-w-0", props.variant === "caption" && "text-sc-sm text-(--sc-text-muted)")}>
+		<div
+			className={cx(
+				"min-w-0",
+				props.variant === "caption" &&
+					"text-sc-sm text-(--sc-text-muted) [&>.markdown-body]:[font:inherit]! [&>.markdown-body]:text-inherit!",
+			)}
+		>
 			<MarkdownRenderer content={text} />
 		</div>
 	);

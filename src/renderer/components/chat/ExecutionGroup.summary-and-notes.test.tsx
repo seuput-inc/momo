@@ -52,7 +52,7 @@ function done(toolName: string, args: Record<string, unknown>, startTime: number
 }
 
 describe("summary row on a narrow card", () => {
-	it("lays the time, each fact and each meter figure out as whole parts of one clipped line", async () => {
+	it.each([undefined, "Review"])("keeps whole figures and announces the time once with goal %s", async turnGoal => {
 		useToolsStore.setState(
 			toolEntriesState([
 				["edit-1", done("edit", { path: "src/a.ts" }, 1_000, 3_000)],
@@ -70,6 +70,7 @@ describe("summary row on a narrow card", () => {
 						onExpandedChange={() => {}}
 						stepCount={2}
 						toolCallIds={["edit-1", "bash-1"]}
+						turnGoal={turnGoal}
 						output={{ tokens: 408, rate: 46 }}
 					>
 						<div />
@@ -82,7 +83,12 @@ describe("summary row on a narrow card", () => {
 		// Seen as "2 commands · 2 age… · 2.1s · 408 tokens · avg 46 …" in a 2×2 pane: every figure is its own part, so
 		// a narrow card drops whole parts from the end instead. The head's own parts are the time, the step count
 		// and the meter; the file and the command are the chips' (and the label's).
-		expect(parts).toEqual(["Edited 1 file and ran 1 command", "· 408 tokens", " · avg 46 tok/s"]);
+		expect(parts).toEqual([
+			...(turnGoal ? ["16s"] : []),
+			"Edited 1 file and ran 1 command",
+			"· 408 tokens",
+			" · avg 46 tok/s",
+		]);
 		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe(
 			"Edited 1 file and ran 1 command",
 		);
@@ -94,8 +100,16 @@ describe("summary row on a narrow card", () => {
 			"display: contents",
 		);
 		expect(rule(".omp-summary-part")).toContain("white-space: nowrap");
-		expect(container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label")).toBe(
-			"Edited 1 file and ran 1 command. Steps: 1 file changed · 1 command · 16s",
+		expect(rule(".omp-output-meter > .omp-summary-part")).toContain("flex: none");
+		expect(
+			rule('.omp-execution-group:not([data-state="running"]) .omp-execution-group-header .omp-summary-line'),
+		).toContain("flex-wrap: wrap");
+		const label = container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label");
+		expect(label?.match(/16s/g)).toHaveLength(1);
+		expect(label).toBe(
+			turnGoal
+				? "16s · Edited 1 file and ran 1 command. Steps: 1 file changed · 1 command"
+				: "Edited 1 file and ran 1 command. Steps: 1 file changed · 1 command · 16s",
 		);
 	});
 });

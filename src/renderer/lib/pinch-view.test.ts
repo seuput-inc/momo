@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FIT_VIEW, MAX_PINCH_SCALE, panView, panWithin, pinchView, tapView } from "./pinch-view";
+import { FIT_VIEW, MAX_PINCH_SCALE, panView, panWithin, pinchView, tapView, zoomView } from "./pinch-view";
 
 const box = { width: 400, height: 600 };
 
@@ -96,5 +96,34 @@ describe("panWithin: a zoomed file moves to its edge, then what is under the fin
 		});
 		// Not zoomed: the whole move is left to the page's own scrolling.
 		expect(panWithin(FIT_VIEW, { x: 5, y: -40 }, box)).toEqual({ view: FIT_VIEW, leftover: { x: 5, y: -40 } });
+	});
+});
+
+describe("object-contain image bounds", () => {
+	it("locks the short axis of a 4:1 picture and pans only through visible pixels after further zoom", () => {
+		const wide = { ...box, aspect: 4 };
+		const tapped = tapView(FIT_VIEW, { x: 0, y: 0 }, wide);
+		expect(tapped).toEqual({ scale: 2.5, x: 0, y: -450 });
+		expect(panView(tapped, { x: -9999, y: 9999 }, wide)).toEqual({ ...tapped, x: -600 });
+		const close = zoomView(tapped, 4, { x: 0, y: 0 }, wide);
+		// At 8x only 200 pixels of the scaled 800px picture extend past the viewport.
+		expect(close.y).toBe(-2000);
+		expect(panView(close, { x: 0, y: -9999 }, wide).y).toBe(-2200);
+	});
+	it("centers a tall picture horizontally while pinching near an edge", () => {
+		const tall = { width: 600, height: 400, aspect: 0.25 };
+		const zoom = pinchView(
+			FIT_VIEW,
+			[
+				{ x: 0, y: 0 },
+				{ x: 0, y: 20 },
+			],
+			[
+				{ x: 0, y: 0 },
+				{ x: 0, y: 40 },
+			],
+			tall,
+		);
+		expect(zoom).toEqual({ scale: 2, x: -300, y: 0 });
 	});
 });

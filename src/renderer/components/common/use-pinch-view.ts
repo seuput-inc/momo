@@ -3,8 +3,18 @@
  * a tap zooms in or back to the fit. A phone's page never zooms (`lib/no-page-zoom.ts`), so this is how a picture gets
  * bigger there. The viewport lightbox also accepts mouse drags and toolbar zoom.
  */
-import { type PointerEvent, useRef, useState } from "react";
-import { FIT_VIEW, type PinchView, type Point, panView, pinchView, tapView, zoomView } from "../../lib/pinch-view";
+import { type PointerEvent, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import {
+	type Box,
+	clampView,
+	FIT_VIEW,
+	type PinchView,
+	type Point,
+	panView,
+	pinchView,
+	tapView,
+	zoomView,
+} from "../../lib/pinch-view";
 
 /** A finger that travels this far is a gesture, and its lift is no tap. */
 const TAP_SLOP_PX = 8;
@@ -14,7 +24,14 @@ interface Gesture {
 	points: Map<number, Point>;
 }
 
-export function usePinchView(mouseGestures: boolean) {
+function imageBox(element: HTMLElement): Box {
+	const { width, height } = element.getBoundingClientRect();
+	const image = element.querySelector("img");
+	const aspect = image?.naturalWidth && image.naturalHeight ? image.naturalWidth / image.naturalHeight : undefined;
+	return { width, height, aspect };
+}
+
+export function usePinchView(mouseGestures: boolean, target: RefObject<HTMLElement | null>) {
 	const [view, setView] = useState<PinchView>(FIT_VIEW);
 	const viewRef = useRef(view);
 	viewRef.current = view;
@@ -27,10 +44,24 @@ export function usePinchView(mouseGestures: boolean) {
 		const rect = event.currentTarget.getBoundingClientRect();
 		return { x: event.clientX - rect.left, y: event.clientY - rect.top };
 	};
-	const box = (event: PointerEvent<HTMLElement>) => {
-		const rect = event.currentTarget.getBoundingClientRect();
-		return { width: rect.width, height: rect.height };
-	};
+	// A rotation or a late image decode changes the fitted rectangle without a gesture.
+	const zoomed = view.scale > 1;
+	useLayoutEffect(() => {
+		const element = target.current;
+		if (!zoomed || !element) return;
+		const fit = () => {
+			const box = imageBox(element);
+			setView(current => clampView(current, box));
+		};
+		const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
+		observer?.observe(element);
+		element.addEventListener("load", fit, true);
+		return () => {
+			observer?.disconnect();
+			element.removeEventListener("load", fit, true);
+		};
+	}, [zoomed, target]);
+
 	const restart = () => {
 		gesture.current = points.current.size > 0 ? { view: viewRef.current, points: new Map(points.current) } : null;
 	};
@@ -54,14 +85,14 @@ export function usePinchView(mouseGestures: boolean) {
 			const from = [start.points.get(a), start.points.get(b)];
 			const to = [points.current.get(a), points.current.get(b)];
 			if (from[0] && from[1] && to[0] && to[1])
-				setView(pinchView(start.view, [from[0], from[1]], [to[0], to[1]], box(event)));
+				setView(pinchView(start.view, [from[0], from[1]], [to[0], to[1]], imageBox(event.currentTarget)));
 			return;
 		}
 		const origin = start.points.get(event.pointerId);
 		if (!origin) return;
 		const delta = { x: at.x - origin.x, y: at.y - origin.y };
 		if (Math.hypot(delta.x, delta.y) > TAP_SLOP_PX) moved.current = true;
-		if (moved.current) setView(panView(start.view, delta, box(event)));
+		if (moved.current) setView(panView(start.view, delta, imageBox(event.currentTarget)));
 	};
 	const onPointerEnd = (event: PointerEvent<HTMLElement>) => {
 		if (!points.current.delete(event.pointerId)) return;
@@ -72,7 +103,7 @@ export function usePinchView(mouseGestures: boolean) {
 
 	return {
 		view,
-		zoomed: view.scale > 1,
+		zoomed,
 		handlers: {
 			onPointerDown,
 			onPointerMove,
@@ -88,14 +119,14 @@ export function usePinchView(mouseGestures: boolean) {
 			if (!at && !mouseGestures) return false;
 			lastPointer.current = null;
 			if (!moved.current) {
-				const rect = element.getBoundingClientRect();
+				const rect = imageBox(element);
 				setView(tapView(viewRef.current, at ?? { x: rect.width / 2, y: rect.height / 2 }, rect));
 			}
 			moved.current = false;
 			return true;
 		},
 		zoomBy(factor: number, element: HTMLElement) {
-			const box = element.getBoundingClientRect();
+			const box = imageBox(element);
 			setView(current => zoomView(current, factor, { x: box.width / 2, y: box.height / 2 }, box));
 		},
 		reset() {

@@ -149,6 +149,7 @@ describe("figure rows in a reply", () => {
 		await act(async () => figure?.querySelector("img")?.dispatchEvent(new Event("error")));
 		expect(figure?.querySelector("[data-zoomable-image]")).toBeNull();
 		expect(figure?.textContent).toContain("/shots/truncated.png");
+		expect(figure?.querySelector("figcaption")).toBeNull();
 		expect(figure?.textContent).toContain("Image couldn't load");
 		await act(async () =>
 			container.querySelector("[data-zoomable-image]")?.dispatchEvent(new Event("click", { bubbles: true })),
@@ -192,10 +193,34 @@ describe("figure rows in a reply", () => {
 
 	it("shows a picture that cannot be read as its caption and path, never a broken image", async () => {
 		await render(["![Before](/shots/gone.png)", "![After](/shots/after.png)"].join("\n"));
-		expect(rows()).toEqual([["Before", "After"]]);
+		expect(rows()).toEqual([["", "After"]]);
 		const [first, second] = container.querySelectorAll("[data-figure-row] figure");
 		expect(first?.querySelector("img")).toBeNull();
+		expect(first?.textContent?.match(/Before/g)).toHaveLength(1);
+		expect(first?.querySelector(".omp-md-image-chip")?.className).toContain("--sc-text-muted");
+		expect(first?.querySelector(".font-mono")?.className).not.toContain("opacity");
 		expect(first?.textContent).toContain("/shots/gone.png");
 		expect(second?.querySelector("img")).not.toBeNull();
 	});
+});
+
+it.each(["click", "contextmenu"])("separates a linked picture's %s from the link and its menu", async type => {
+	await render("[![Chart](/shots/chart.png)](https://example.com/report)");
+	const picture = container.querySelector("[data-zoomable-image]");
+	const link = container.querySelector("a");
+	expect(link?.getAttribute("href")).toBe("https://example.com/report");
+	expect(link?.textContent).toBe("https://example.com/report");
+	expect(picture?.closest("a")).toBeNull();
+	const event = new Event(type, { bubbles: true, cancelable: true });
+	Object.assign(event, { clientX: 50, clientY: 70 });
+	await act(async () => picture?.querySelector("img")?.dispatchEvent(event));
+	expect(event.defaultPrevented).toBe(true);
+	expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(type === "click" ? 1 : 0);
+	expect(document.querySelectorAll('[role="menu"]')).toHaveLength(type === "contextmenu" ? 1 : 0);
+});
+
+it("retains a mixed link's own formatted label beside its zoom control", async () => {
+	await render("[![Chart](/shots/chart.png) **보고서 열기**](https://example.com/report)");
+	expect(container.querySelector("a strong")?.textContent).toBe("보고서 열기");
+	expect(container.querySelector("[data-zoomable-image]")?.closest("a")).toBeNull();
 });

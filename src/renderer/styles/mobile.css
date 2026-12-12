@@ -328,6 +328,18 @@ html[data-input="touch"] [data-worktree-base] [data-check-label] {
 	min-height: var(--sc-row-touch);
 }
 
+/* A 24px choice chip reaches halfway across each gap, including between wrapped rows. */
+html[data-input="touch"] [data-a2ui-choices="chips"] {
+	--hit-gap-x: var(--sc-space-3);
+	--hit-gap-y: var(--sc-space-3);
+	gap: var(--hit-gap-y) var(--hit-gap-x);
+}
+
+html[data-input="touch"] [data-a2ui-surface] [data-check-label] {
+	min-height: var(--sc-row-touch);
+	--hit-gap-y: var(--sc-space-1-5);
+}
+
 /* The prompt card (an ask, an approval, a select): its answers and step tabs are one dense row each. */
 html[data-input="touch"] :is([data-choice-list] > button, [data-ask-step], [data-ask-note]) {
 	min-height: var(--sc-row-touch);
@@ -452,7 +464,7 @@ html[data-shell] .omp-panel-topbar {
 html[data-input="touch"] .omp-panel-topbar {
 	column-gap: 10px;
 	position: relative;
-	z-index: 1;
+	z-index: var(--sc-z-raised);
 }
 
 html[data-input="touch"] [data-panel-views] {
@@ -965,7 +977,7 @@ html[data-shell="phone"] [data-metric-value] {
 	   scrolled up to that edge never takes their taps. */
 	html[data-shell="phone"] .omp-titlebar {
 		position: relative;
-		z-index: 1;
+		z-index: var(--sc-z-raised);
 	}
 
 }
