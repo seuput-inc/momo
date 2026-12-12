@@ -732,6 +732,8 @@ impl LocalLane {
                     | "compact"
                     // Desktop control sets up a fresh worker before sending its first
                     // prompt. These commands are never admitted by from_page.
+                    | momo_base::control::TURN_SCOPE
+                    | "agent_control_turn"
                     | "agent_control_worker"
                     | "agent_control_bot"
                     | "agent_control_sent"
@@ -784,6 +786,7 @@ pub struct TurnTarget {
     spawn: u64,
     pub bridge: Option<bridge::Bridge>,
     omp: bool,
+    person_prompt: bool,
 }
 
 impl LocalLane {
@@ -799,6 +802,7 @@ impl LocalLane {
             spawn,
             bridge,
             omp,
+            person_prompt: false,
         })
     }
 
@@ -808,6 +812,12 @@ impl LocalLane {
 }
 
 impl TurnTarget {
+    /// Out-of-band evidence from the page ticket, never a command or model-supplied field.
+    pub fn with_person_prompt(mut self) -> Self {
+        self.person_prompt = true;
+        self
+    }
+
     /// An adapter has no stock process. Its normal dispatcher also owns deferred
     /// replies, queue updates, and the fence against a replaced session.
     pub async fn adapter_command(
@@ -874,6 +884,7 @@ impl TurnTarget {
                 generation: self.generation,
                 spawn: self.spawn,
                 seq: token | lane::PAGE_SEQUENCE,
+                person_prompt: self.person_prompt && kind == "prompt",
                 command: serde_json::value::to_raw_value(&command).map_err(Fault::internal)?,
                 receipt,
                 reply,

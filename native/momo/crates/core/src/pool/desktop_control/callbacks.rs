@@ -10,6 +10,7 @@ use crate::sidecar::LocalCommand;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+mod attachment;
 mod bot_delete;
 
 fn gone() -> Fault {
@@ -446,7 +447,15 @@ async fn reach(ctx: &Ctx, session: &str) -> R<Value> {
     if !opened["value"]["tabId"].is_string() && !opened["value"]["ownerTabId"].is_string() {
         return Err(gone());
     }
-    Ok(Value::Null)
+    // A restored tab can already be ready (or win the open) before the wake
+    // enters the outbox. Use the live local owner, never a stale spawn id.
+    Ok(ctx.with(|pool| {
+        json!(
+            pool.owner_entry(None, session)
+                .filter(|entry| matches!(entry.status.as_str(), "ready" | "running"))
+                .map(|entry| &entry.tab_id)
+        )
+    }))
 }
 
 fn success(mut reply: Value) -> R<Value> {
@@ -593,7 +602,16 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
             if reply["worktree"].is_object() {
                 let _ = discard(ctx, &reply["worktree"]).await;
             }
-            Err(result.err().unwrap_or_else(gone))
+            Err(result.err().unwrap_or_else(|| {
+                if !runtime::is_outside(caller) && ctx.with(|p| p.entry(caller).is_none()) {
+                    gone()
+                } else {
+                    Fault::new(
+                        "spawn_failed",
+                        "The desktop could not reserve a tab for the worker.",
+                    )
+                }
+            }))
         }
     }
 }
@@ -695,6 +713,9 @@ pub(in crate::pool) async fn command(
             &json!({"command":request,"timeoutMs":timeout.as_millis(),"win":win}),
         )
         .await;
+    }
+    if !stock && kind == "agent_control_attachment" {
+        return attachment::read(ctx, tab, &lane, &request, timeout).await;
     }
     if stock
         && (kind.starts_with("agent_control_")

@@ -104,13 +104,17 @@ fn questions(group: &Value, tab: &str) -> Vec<Value> {
 // Tab ids change on relaunch. Resolve the saved parent on its own device each
 // time, even when the worker restored before the parent or in another window.
 fn opener<'a>(pool: &'a super::state::Pool, entry: &'a super::state::Entry) -> Option<&'a str> {
-    entry.opened_by.as_deref().or_else(|| {
-        let parent = pool.owner_entry(
-            entry.opened_by_device.as_deref(),
-            entry.opened_by_session.as_deref()?,
-        )?;
-        (parent.tab_id != entry.tab_id && !parent.hosted_view).then_some(parent.tab_id.as_str())
-    })
+    let explicit = entry.opened_by.as_deref().filter(|id| *id != entry.tab_id);
+    if explicit.is_some_and(|id| pool.entry(id).is_some()) {
+        return explicit;
+    }
+    entry
+        .opened_by_session
+        .as_deref()
+        .and_then(|path| pool.owner_entry(entry.opened_by_device.as_deref(), path))
+        .filter(|parent| parent.tab_id != entry.tab_id && !parent.hosted_view)
+        .map(|parent| parent.tab_id.as_str())
+        .or(explicit)
 }
 
 /// Read ownership from the entry, never from the launcher, page, or tool arguments.
@@ -338,6 +342,9 @@ async fn restored_worker_reports_to_the_current_owner_of_the_saved_home() {
         .unwrap();
     ctx.with(|p| {
         assert_eq!(opener(p, &worker), Some("new-home-tab"));
+        worker.opened_by = Some("retired-tab".into());
+        assert_eq!(opener(p, &worker), Some("new-home-tab"));
+        worker.opened_by = None;
         worker.opened_by_device = Some("different-device".into());
         assert_eq!(opener(p, &worker), None);
         worker.opened_by = Some("explicit".into());

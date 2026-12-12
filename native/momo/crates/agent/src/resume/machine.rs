@@ -2629,8 +2629,13 @@ impl Inst {
     /// their file until their turns start.
     pub async fn launch(self: &Rc<Self>) -> R<()> {
         let read = self.ask("launchRead", json!({})).await?;
-        let all: Vec<MarkerData> =
-            serde_json::from_value(read["markers"].clone()).unwrap_or_default();
+        // A stale or damaged row must not discard every other interrupted worker.
+        let all: Vec<MarkerData> = read["markers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| serde_json::from_value(row.clone()).ok())
+            .collect();
         let enabled = read["enabled"] == true;
         // A session the user deleted is not continued, not even into a fresh tab in its folder; its marker goes. A
         // never-written session (a first turn cut off before its file) has no tombstone and still continues below.
@@ -2657,7 +2662,13 @@ impl Inst {
             return Ok(());
         }
         let mut resumable: Vec<(String, Action)> = Vec::new();
+        let mut sessions = HashSet::new();
         for marker in &markers {
+            // Deduplicate before opening a missing session. Two rows for one first turn
+            // could otherwise claim two different blank tabs and replay its prompt twice.
+            if !sessions.insert((&marker.peer, &marker.session_path)) {
+                continue;
+            }
             let action = launch_action(marker);
             let found = self
                 .ask(
@@ -2964,7 +2975,14 @@ impl Inst {
     /// folder. It is an unclaimed local tab there with no session file yet and nothing running; `None` when there is
     /// none, and `openTab` opens one.
     async fn unwritten_session_tab(&self, marker: &MarkerData) -> R<Option<String>> {
-        if truthy(&marker.peer) || std::path::Path::new(&marker.session_path).exists() {
+        // Native workers have journal IDs, not filesystem paths. If a layout lost
+        // their tab, open it with its backend and handle instead of borrowing an
+        // unrelated blank tab in the same checkout.
+        if marker.backend.is_some()
+            || marker.resume_handle.is_some()
+            || truthy(&marker.peer)
+            || std::path::Path::new(&marker.session_path).exists()
+        {
             return Ok(None);
         }
         let env = self.look(None, &["facts"]).await?;
@@ -2974,6 +2992,7 @@ impl Inst {
             .filter(|fact| {
                 !truthy(&fact.device)
                     && !truthy(&fact.peer)
+                    && !fact.non_omp_backend
                     && fact.session_file.is_none()
                     && !fact.running
                     && fact.kind == marker.kind

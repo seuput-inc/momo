@@ -519,6 +519,7 @@ pub enum Msg {
     },
     TurnTarget(oneshot::Sender<Result<TurnSnapshot, Fault>>),
     SubmitTurn {
+        person_prompt: bool,
         generation: u64,
         spawn: u64,
         seq: u64,
@@ -2313,6 +2314,7 @@ impl Lane {
                 let _ = reply.send(self.turn_target());
             }
             Msg::SubmitTurn {
+                person_prompt,
                 generation,
                 spawn,
                 seq,
@@ -2329,7 +2331,11 @@ impl Lane {
                             // The page waiter owns the deadline. Letting the
                             // inner stock timer drop the receipt first would report
                             // a disconnect and prematurely release the start guard.
+                            // Only this synchronous admission can start a person turn. A
+                            // rejected or queued prompt leaves no credit for the next one.
+                            self.agent.person_prompt_seq = person_prompt.then_some(seq);
                             self.stock(seq, &command, None, receipt);
+                            self.agent.person_prompt_seq = None;
                         }
                         _ => {
                             let _ = receipt.send(Err(Fault::new(
@@ -7202,6 +7208,110 @@ mod codex_r10_lane_tests {
         assert_eq!(response["success"], true, "{response}");
         assert_eq!(response["command"], "agent_control_worker");
         assert!(lane.agent.worker);
+        let clear = json!({"type":momo_base::control::TURN_SCOPE,"action":"clear","token":"0123456789abcdef"});
+        assert!(crate::sidecar::LocalCommand::from_page(&clear).is_none());
+        let answer = local.command(
+            crate::sidecar::LocalCommand::internal(clear),
+            COMMAND_TIMEOUT,
+        );
+        let response = tokio::select! {
+            result = answer => result.unwrap().expect("scope query was declined"),
+            () = async { while let Some(msg) = rx.recv().await { lane.handle(msg); } } => panic!("lane ended"),
+        };
+        assert_eq!(response["data"]["released"], true, "{response}");
+    }
+
+    #[tokio::test]
+    async fn agent_control_turn_follows_only_the_live_person_prompt_of_this_adapter() {
+        use crate::sidecar::{LocalCommand, LocalLane};
+
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+        let (events, _tx, _frames) = Events::capture();
+        let adapter: Arc<dyn AgentAdapter> = Arc::new(EmptyHistoryCliAdapter);
+        let session = adapter
+            .start(SessionSpec::new("origin", "/repo"))
+            .await
+            .unwrap();
+        let agent = AgentBackend::new(adapter.id(), None, None, None);
+        let mut lane = bare_lane("origin", inbox.clone(), events, agent);
+        lane.on_agent_started(
+            lane.generation,
+            lane.agent.current_start_epoch(),
+            Ok(StartedAgent {
+                adapter,
+                session,
+                events: None,
+                history: vec![],
+                committed_switch: None,
+            }),
+            None,
+        );
+        let local = LocalLane {
+            inbox: inbox.clone(),
+        };
+        let query = json!({"type":"agent_control_turn"});
+        assert!(LocalCommand::from_page(&query).is_none());
+        let person = || async {
+            let response = local
+                .command(LocalCommand::internal(query.clone()), COMMAND_TIMEOUT)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(response["success"], true);
+            response["data"]["person"].as_bool().unwrap()
+        };
+        let scenario = async {
+            assert!(!person().await);
+            let prompt = json!({"type":"prompt","message":"same text","person":true,"typed":true});
+            local
+                .turn_target()
+                .await
+                .unwrap()
+                .with_person_prompt()
+                .submit(1, prompt.clone(), COMMAND_TIMEOUT)
+                .await
+                .unwrap();
+            assert!(person().await);
+            inbox
+                .send(Msg::AgentEvent {
+                    generation: 1,
+                    turn_gen: Some(1),
+                    event: Box::new(AgentEvent::TurnFinished {
+                        turn_id: None,
+                        reason: crate::agent::TurnFinishReason::Completed,
+                        resume_handle: None,
+                    }),
+                })
+                .unwrap();
+            assert!(!person().await);
+            // Internal sends (including schedules and Autopilot) can carry identical
+            // text and arbitrary fields. A page follow-up cannot promote that turn.
+            local
+                .turn_target()
+                .await
+                .unwrap()
+                .submit(2, prompt, COMMAND_TIMEOUT)
+                .await
+                .unwrap();
+            assert!(!person().await);
+            local
+                .turn_target()
+                .await
+                .unwrap()
+                .with_person_prompt()
+                .submit(
+                    3,
+                    json!({"type":"prompt","message":"later","streamingBehavior":"followUp"}),
+                    COMMAND_TIMEOUT,
+                )
+                .await
+                .unwrap();
+            assert!(!person().await);
+        };
+        tokio::select! {
+            () = scenario => {},
+            () = async { while let Some(msg) = rx.recv().await { lane.handle(msg); } } => panic!("lane ended"),
+        }
     }
 
     #[tokio::test]

@@ -660,13 +660,22 @@ pub(super) fn promoted_native(
     backend: BackendId,
     pending: &str,
 ) -> Result<Option<String>, Fault> {
+    promotion(profile, Some(backend), pending)
+}
+
+pub(super) fn promotion(
+    profile: &Path,
+    expected: Option<BackendId>,
+    pending: &str,
+) -> Result<Option<String>, Fault> {
     let store = JournalStore::new(profile.join("agent-journals"));
     let mut found = None;
     for id in store.list_ids().map_err(Fault::io)? {
         let Ok(Some(header)) = store.header(&id) else {
             continue;
         };
-        if header.backend != backend
+        let backend = header.backend;
+        if expected.is_some_and(|expected| expected != backend)
             || pending_alias(&header).is_none_or(|(old, _, _)| old != pending)
         {
             continue;

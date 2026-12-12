@@ -822,7 +822,7 @@ impl Ctx {
                     binding.insert("workerRoute".into(), route);
                 }
                 let restored_account = (!binding.is_empty()).then_some(binding);
-                let Ok(spawned) = self
+                let spawned = self
                     .ask(
                         "spawn",
                         json!({
@@ -839,12 +839,20 @@ impl Ctx {
                             "restoredAccount": restored_account,
                         }),
                     )
-                    .await
-                else {
-                    if let Some(seq) = reservation {
-                        self.cancel_local_acquire(&tab, seq).await?;
+                    .await;
+                let spawned = match spawned {
+                    Ok(value) => value,
+                    Err(error) => {
+                        if let Some(seq) = reservation {
+                            self.cancel_local_acquire(&tab, seq).await?;
+                        }
+                        // The caller's tab still exists. Return the adapter's
+                        // launch failure to the worker opener after rollback.
+                        if args.agent_opened && self.with(|pool| pool.desktop.is_some()) {
+                            return Err(error);
+                        }
+                        return Ok((false, self.with(|pool| pool.has(&tab))));
                     }
-                    return Ok((false, self.with(|pool| pool.has(&tab))));
                 };
                 let status = spawned["status"].as_str().unwrap_or("asleep").to_string();
                 let at = match reservation {

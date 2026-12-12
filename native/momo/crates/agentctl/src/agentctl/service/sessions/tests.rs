@@ -1449,6 +1449,41 @@ async fn a_caller_that_goes_while_its_close_waits_never_makes_the_open_target_re
 }
 
 #[tokio::test]
+async fn agent_control_turn_proof_is_required_to_close_and_delete_a_user_touched_child() {
+    for (id, person) in [(73_095, false), (73_096, true)] {
+        let mut child = tab("c1", "/s/c_cccc3333.jsonl");
+        child["userTouched"] = json!(true);
+        let (control, asked) = rig(
+            id,
+            vec![tab("a", "/s/x_1.jsonl"), child],
+            json!({ "parents": { "c1": { "callerTabId": "a" } } }),
+            move |method, args| match method {
+                "command" if args["command"]["type"] == "agent_control_turn" => {
+                    assert_eq!(args["tabId"], "a");
+                    Ok(json!({ "success": true, "data": { "person": person } }))
+                }
+                "deleteSession" => Ok(Value::Null),
+                other => main_of(other, args),
+            },
+        );
+        let outcome = control
+            .run(
+                "a",
+                "momo_session_stop",
+                json!({ "session": "c1", "close": true, "delete": true }),
+                None,
+            )
+            .await;
+        assert_eq!(outcome.is_error, !person, "{}", outcome.text);
+        assert_eq!(names(&asked, "deleteSession").len(), usize::from(person));
+        if !person {
+            assert!(outcome.text.contains("your current turn was not started"));
+        }
+        control.host.port().close();
+    }
+}
+
+#[tokio::test]
 async fn a_delete_of_an_own_idle_child_removes_it_journals_it_and_remembers_the_fate() {
     let mut child = tab("c1", "/s/c_cccc3333.jsonl");
     child["title"] = json!("Child");

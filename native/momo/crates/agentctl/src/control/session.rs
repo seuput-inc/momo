@@ -55,7 +55,14 @@ impl Lease {
         if !self.valid() {
             return None;
         }
-        let (control, _) = native_lane(&self.lane, self.backend, None)?;
+        // A replacement adapter can call MCP before the new lane's first
+        // observation is published. Refresh the desktop even on a cache miss.
+        // The refreshed snapshot must still prove a unique, live local owner.
+        let control = native_lane(&self.lane, self.backend, None)
+            .map(|(control, _)| control)
+            .or_else(|| {
+                crate::agentctl::service::instance(crate::agentctl::service::desktop::PORT).ok()
+            })?;
         control.host.fresh().await.ok()?;
         let (control, tab) = native_lane(&self.lane, self.backend, None)?;
         (self.valid() && !control.worker_revoked(&tab)).then_some((control, tab))

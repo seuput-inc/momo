@@ -1959,6 +1959,10 @@ pub(super) struct AgentBackend {
     /// Shared monotonic per-turn lifecycle state so delayed completions from an earlier turn never
     /// terminate a newly started turn (including `steer` -> `send_turn` fallbacks).
     turn_state: Arc<StdMutex<TurnGenState>>,
+    /// The desktop page ticket currently being admitted, scoped to this lane dispatch.
+    pub(super) person_prompt_seq: Option<u64>,
+    /// Only this generation can answer agent_control_turn positively, and only while live.
+    person_turn_gen: Option<u64>,
     /// The running turn's stall watchdog (`stall.rs`), asked by the lane's timer.
     pub(super) stall: stall::TurnStallWatchdog,
     /// R7 P1-8: Per-tab monotonic adapter start epoch + async gate serializing concurrent starts
@@ -2097,6 +2101,8 @@ impl AgentBackend {
             approvals: HashMap::new(),
             a2ui_forms: HashMap::new(),
             turn_state: Arc::new(StdMutex::new(TurnGenState::default())),
+            person_prompt_seq: None,
+            person_turn_gen: None,
             stall: stall::TurnStallWatchdog::default(),
             start_epoch: Arc::new(crate::control::session::Epoch::new(0)),
             start_gate: Arc::new(AsyncMutex::new(())),
@@ -3024,6 +3030,12 @@ impl AgentBackend {
         self.hold_worker_mark();
         self.clamp_model_options();
         Ok(true)
+    }
+
+    fn begin_prompt_turn(&mut self, seq: u64, requested_turn_id: Option<String>) -> (u64, String) {
+        let turn = self.begin_turn(requested_turn_id);
+        self.person_turn_gen = (self.person_prompt_seq == Some(seq)).then_some(turn.0);
+        turn
     }
 
     pub(super) fn begin_turn(&mut self, requested_turn_id: Option<String>) -> (u64, String) {
@@ -4429,7 +4441,8 @@ impl AgentBackend {
                         self.judge.booting = true;
                         self.spawn_start(tab.to_owned(), cwd.to_owned(), generation, inbox.clone());
                     }
-                    let turn = self.begin_turn(parsed["turnId"].as_str().map(str::to_owned));
+                    let turn =
+                        self.begin_prompt_turn(seq, parsed["turnId"].as_str().map(str::to_owned));
                     let scope = self
                         .resume_handle
                         .as_ref()
@@ -4503,7 +4516,7 @@ impl AgentBackend {
                     if let Some(turn) = self.judge.admitted.as_ref().filter(|_| !judge) {
                         turn.clone()
                     } else {
-                        let (turn_gen, turn_id) = self.begin_turn(requested_turn_id);
+                        let (turn_gen, turn_id) = self.begin_prompt_turn(seq, requested_turn_id);
                         let session_scope = self
                             .resume_handle
                             .as_ref()
@@ -4926,6 +4939,15 @@ impl AgentBackend {
                     });
                 });
                 Ok(DispatchOutcome::Deferred)
+            }
+            "agent_control_turn" => {
+                let state = self.turn_state.relock();
+                let person =
+                    state.active_turn_in_flight && self.person_turn_gen == Some(state.turn_gen);
+                Ok(DispatchOutcome::Immediate(json!({
+                    "type": "response", "id": req_id, "command": command,
+                    "success": true, "data": { "person": person }
+                })))
             }
             "agent_control_a2ui_form" => {
                 Ok(self.open_a2ui_form(tab, parsed, seq, req_id, generation, inbox, reply.take()))

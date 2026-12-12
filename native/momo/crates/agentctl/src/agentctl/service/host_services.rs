@@ -162,6 +162,32 @@ impl Host {
         serde_json::from_str(raw.get()).map_err(|error| invalid("storedMessages", error))
     }
 
+    /// A restored session may have its folder but no Momo worktree binding. Only use a
+    /// checkout Git registers as linked, with a live branch, for read-only comparison.
+    pub(in crate::agentctl::service) async fn linked_checkout(
+        &self,
+        cwd: &str,
+        device: Option<&str>,
+    ) -> Option<WorktreeRef> {
+        if !self.native_services() || device.is_some() || !std::path::Path::new(cwd).is_absolute() {
+            return None;
+        }
+        let git = local_git().await.ok()?;
+        let root = crate::git::read::repo_root(&git, cwd).await.ok()??;
+        let (base_cwd, path) = crate::git::worktree::registered_linked(&git, &root)
+            .await
+            .ok()?;
+        let branch = git
+            .text(&path, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .await
+            .ok()?;
+        Some(WorktreeRef {
+            path,
+            branch: branch.trim().to_owned(),
+            base_cwd,
+        })
+    }
+
     pub async fn branch_facts(
         &self,
         worktree: &WorktreeRef,

@@ -90,6 +90,7 @@ async fn local_turn(
     command: Value,
     timeout: Duration,
 ) -> Result<Option<Value>, Fault> {
+    let ticket = ticket.with_page_input();
     let answer = ticket
         .send(
             command.clone(),

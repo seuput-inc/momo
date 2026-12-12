@@ -852,7 +852,7 @@ impl AgentControl {
         if !held {
             self.arrive(&target.tab_id);
         }
-        let started = !running && !held && self.turn_starts(&caller.tab_id, &target.tab_id).await;
+        let started = !running && !held && self.turn_starts(&caller.tab_id, target).await;
         let how = if let Some(why) = &unconfirmed {
             format!(
                 "{} did not answer in time ({why}), so it may already have arrived or still arrive, and runs once; this receipt answers a resend with the same request_id, so do not send it again: check with momo_session_result",
@@ -952,20 +952,45 @@ impl AgentControl {
         journal_marks(page.as_ref().map_or(&[][..], |page| &page.messages))
     }
 
-    /// `#turnStarts`: receipt stage "turn started": the target is seen running within a few seconds of an accepted
-    /// message.
-    async fn turn_starts(&self, caller_tab_id: &str, tab_id: &str) -> bool {
+    /// A native lane can accept and start a prompt before the pool receives its
+    /// busy event. A short turn can even finish between two snapshots.
+    async fn turn_starts(&self, caller_tab_id: &str, target: &ControlTab) -> bool {
         let deadline =
             Instant::now() + std::time::Duration::from_millis(self.tuning.turn_start_wait_ms);
+        let previous = target.last_run.as_ref().and_then(|run| run.id);
+        let mut check_lane = target.device.is_none()
+            && target
+                .backend
+                .is_some_and(|backend| backend != crate::agent::BackendId::Omp);
         loop {
             let tab = self
                 .host
                 .state()
                 .tabs(caller_tab_id)
-                .and_then(|tabs| tabs.into_iter().find(|tab| tab.tab_id == tab_id));
+                .and_then(|tabs| tabs.into_iter().find(|tab| tab.tab_id == target.tab_id));
             let Some(tab) = tab else { return false };
-            if tab.busy {
+            if tab.busy
+                || tab
+                    .last_run
+                    .as_ref()
+                    .and_then(|run| run.id)
+                    .is_some_and(|id| Some(id) != previous)
+            {
                 return true;
+            }
+            if check_lane {
+                check_lane = false;
+                if !tab.hidden
+                    && let Ok(Some(state)) = tokio::time::timeout_at(
+                        deadline,
+                        self.state_data(&tab, json!({"type":"get_state","brief":true})),
+                    )
+                    .await
+                    && state["isStreaming"] == true
+                {
+                    return true;
+                }
+                continue;
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {

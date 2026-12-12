@@ -567,4 +567,98 @@ mod tests {
         status(&ctx, "held").await.unwrap();
         assert!(OWNER.with_borrow(|o| o.listeners.is_empty()));
     }
+
+    fn interrupted_worker() -> Value {
+        let backend = json!({"kind":"provider_cli","provider":"codex"});
+        json!({"window":6,"tab":"old-worker","cwd":"/work","kind":"agent",
+            "sessionPath":"worker-thread","reason":"running","startedAt":1.0,
+            "backend":backend,"resumeHandle":{"backend":backend,"nativeId":"worker-thread",
+                "metadata":{"worker":"1"}}})
+    }
+
+    #[tokio::test]
+    async fn relaunch_recovers_the_worker_once_beside_a_damaged_marker() {
+        let (_profile, ctx) = desktop();
+        let worker = interrupted_worker();
+        store(&json!([{"reason":"unknown"}, worker, worker])).unwrap();
+        ctx.with(|p| {
+            let entry = &mut p.entries[0];
+            entry.backend = Some(serde_json::from_value(worker["backend"].clone()).unwrap());
+            entry.resume_handle =
+                Some(serde_json::from_value(worker["resumeHandle"].clone()).unwrap());
+            entry.status = "starting".into();
+        });
+        ctx.register_session_file("held", "worker-thread")
+            .await
+            .unwrap();
+        launch().await.unwrap();
+        assert_eq!(OWNER.with_borrow(|o| o.listeners.len()), 1);
+        let read = ask(RESUME, "launchRead", json!({})).await.unwrap();
+        assert_eq!(read["markers"].as_array().unwrap().len(), 1);
+        assert_eq!(read["markers"][0]["tab"], "held");
+        assert_eq!(read["markers"][0]["resumeHandle"], worker["resumeHandle"]);
+    }
+
+    #[tokio::test]
+    async fn a_missing_native_worker_never_resumes_in_a_blank_tab_in_its_folder() {
+        let (_profile, ctx) = desktop();
+        store(&json!([interrupted_worker()])).unwrap();
+        ctx.with(|p| {
+            // No window available for openTab. The only candidate is an unrelated blank tab.
+            p.desktop.as_mut().unwrap().published.clear();
+            p.entries[0].status = "starting".into();
+        });
+        launch().await.unwrap();
+        assert!(OWNER.with_borrow(|o| o.listeners.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn duplicate_unwritten_markers_claim_just_one_compatible_tab() {
+        use crate::pool::state::Entry;
+
+        let (profile, ctx) = desktop();
+        let marker = json!({"window":6,"tab":"old","cwd":"/work","kind":"agent",
+            "sessionPath":profile.path().join("unwritten.jsonl"),"prompt":"first instruction",
+            "reason":"running","startedAt":1.0});
+        store(&json!([marker, marker])).unwrap();
+        ctx.with(|p| {
+            p.entries[0].backend =
+                Some(serde_json::from_value(interrupted_worker()["backend"].clone()).unwrap());
+            for seq in [2, 3] {
+                let mut tab = Entry::new(
+                    seq,
+                    format!("blank-{seq}"),
+                    6,
+                    "agent".into(),
+                    "starting".into(),
+                );
+                tab.cwd = Some("/work".into());
+                tab.local_status = Some(json!({"status":"starting"}));
+                p.entries.push(tab);
+            }
+        });
+        launch().await.unwrap();
+        assert_eq!(OWNER.with_borrow(|o| o.listeners.len()), 1);
+        let read = ask(RESUME, "launchRead", json!({})).await.unwrap();
+        assert_eq!(read["markers"].as_array().unwrap().len(), 1);
+        assert_eq!(read["markers"][0]["tab"], "blank-2");
+    }
+
+    #[tokio::test]
+    async fn disabled_resume_does_not_wake_an_interrupted_worker() {
+        let (profile, ctx) = desktop();
+        let prefs = profile.path().join("prefs.json");
+        crate::prefs::set(&prefs.to_string_lossy(), "resumeInterrupted", json!(false)).unwrap();
+        store(&json!([interrupted_worker()])).unwrap();
+        ctx.with(|p| p.entries[0].status = "starting".into());
+        ctx.register_session_file("held", "worker-thread")
+            .await
+            .unwrap();
+        launch().await.unwrap();
+        assert!(OWNER.with_borrow(|o| o.listeners.is_empty()));
+        assert_eq!(
+            ask(RESUME, "launchRead", json!({})).await.unwrap()["markers"],
+            json!([])
+        );
+    }
 }

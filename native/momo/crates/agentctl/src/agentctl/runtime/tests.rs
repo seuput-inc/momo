@@ -403,6 +403,31 @@ async fn a_turn_that_started_and_ended_in_one_batch_ends_the_run_too_and_a_stop_
     control.host.port().close();
 }
 
+#[tokio::test]
+async fn self_wake_tracks_a_restored_native_holder_before_the_next_snapshot() {
+    let (control, runtime, told) = rig(7_489, state(vec![]), with_outbox(), wake_main);
+    runtime
+        .wake(
+            "restored",
+            "native-thread-id",
+            "check",
+            "work",
+            130,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    runtime.activity(activity(ActivityKind::Busy, "boss", None));
+    runtime.activity(activity(ActivityKind::Idle, "boss", Some(("stop", None))));
+    assert_eq!(done(&told, "restored").await.unwrap()["code"], 0);
+    assert_eq!(
+        told_of(&told, "reach")[0]["sessionPath"],
+        "native-thread-id"
+    );
+    control.host.port().close();
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_wake_up_that_starts_no_turn_fails_its_run() {
     let (control, _runtime, told) = woken(7_408, "run-t").await;

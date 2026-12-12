@@ -84,6 +84,7 @@ pub(crate) struct TurnTicket {
     win: i64,
     pub tab: String,
     token: u64,
+    page_input: bool,
 }
 
 pub(crate) enum PageTarget {
@@ -126,6 +127,7 @@ pub(crate) async fn page_target(
                     win,
                     tab,
                     token,
+                    page_input: false,
                 };
                 Some((PageTarget::Turn(ticket), entry.command_start()))
             });
@@ -320,6 +322,25 @@ impl TurnTicket {
         ))
     }
 
+    /// Only the desktop, web and authenticated peer RPC paths opt in. Control tools,
+    /// schedules and Autopilot also use tickets, without the person's provenance.
+    pub(crate) fn with_page_input(mut self) -> Self {
+        self.page_input = true;
+        self
+    }
+
+    fn typed_note(&self, command: &Value, running: bool) -> Value {
+        if !self.page_input
+            || matches!(
+                command["origin"]["surface"].as_str(),
+                Some("retry" | "restore" | "continuation")
+            )
+        {
+            return Value::Null;
+        }
+        crate::sidecar::typed_note(command, running)
+    }
+
     pub async fn send(
         &self,
         command: Value,
@@ -381,7 +402,7 @@ impl TurnTicket {
         let (note, session) = ctx
             .with(|pool| {
                 let entry = pool.entry_mut(&self.tab).filter(valid)?;
-                let note = crate::sidecar::typed_note(&command, entry.busy());
+                let note = self.typed_note(&command, entry.busy());
                 if !note.is_null() {
                     entry.prompted += 1;
                 }
@@ -445,8 +466,37 @@ impl TurnTicket {
                 .dispatch_pending_start(self.token, Some(id));
             Ok::<_, Fault>(())
         })?;
+        let target = if !note.is_null() && command["type"] == "prompt" {
+            target.with_person_prompt()
+        } else {
+            target
+        };
         target.submit(self.token, command, timeout).await
     }
+}
+
+#[test]
+fn agent_control_turn_requires_a_page_ticket_and_a_typed_prompt() {
+    let ticket = TurnTicket {
+        pool: 0,
+        win: 1,
+        tab: "home".into(),
+        token: 1,
+        page_input: false,
+    };
+    let mut prompt = json!({"type":"prompt","message":"cleanup","typed":true,"person":true});
+    assert!(ticket.typed_note(&prompt, false).is_null());
+    let page = ticket.with_page_input();
+    assert_eq!(page.typed_note(&prompt, false)["text"], "cleanup");
+    for surface in ["retry", "restore", "continuation"] {
+        prompt["origin"] = json!({"surface":surface});
+        assert!(page.typed_note(&prompt, false).is_null());
+    }
+    let wrapped = "<momo-agent-message from=\"worker\">\ncleanup\n</momo-agent-message>";
+    assert!(
+        page.typed_note(&json!({"type":"prompt","message":wrapped}), false)
+            .is_null()
+    );
 }
 
 /// Host services still bound to a mirror (login, desktop slot, Autopilot,

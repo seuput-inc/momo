@@ -523,6 +523,7 @@ impl Services {
                     format!("The session to wake is gone ({session})"),
                 ));
             }
+            let session = crate::sessions::wake_session(&self.profile, session).await?;
             let name = schedule["name"].as_str().unwrap_or_default();
             let title = name.strip_prefix("[agent] ").unwrap_or(name).trim();
             let params = json!({"port":control.host.port().id(),"runId":run,"sessionPath":session,
