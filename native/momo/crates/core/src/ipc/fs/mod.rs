@@ -1,7 +1,7 @@
 //! Resolve a filesystem request against the calling window's shown tab, once.
-//! Main handles the paired link's image cache and binary decoding, and OS/page lifecycle work. The core tells every
+//! Main handles the paired link's image cache and binary decoding, and page lifecycle work. The core tells every
 //! page what a write took away (`fs:changed`) and reveals the copies a save wrote (`fs:reveal-copy`).
-use super::{Handled, HandledBin, IpcContext, shell};
+use super::{Handled, HandledBin, IpcContext, shell, shell_request};
 use crate::fs::{
     self as files,
     workspace::{self, Read},
@@ -318,7 +318,8 @@ pub(super) fn mutate(ctx: IpcContext, args: Vec<Value>) -> Handled {
         };
         let mut result = workspace::edit(root.clone(), mutation.clone()).await;
         if let Some(path) = result.as_object_mut().and_then(|o| o.remove("trashPath"))
-            && let Err(fault) = files::ipc::PORT.ask_void("trash", ctx, vec![path]).await
+            && let Err(fault) =
+                shell_request::<Value>("shell.trashItem", &json!({"path":path})).await
         {
             return Ok(Some(json!({"ok":false,"error":fault.message})));
         }
@@ -491,8 +492,30 @@ pub(super) fn notebook(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
+/// A paired download probes the remote source in main before showing the same sheet as a local copy.
+/// This is a core method on the trusted connection, never a page channel.
+pub(super) fn register(registry: &mut crate::server::Registry) {
+    registry.add("fs.saveDestination", |call| {
+        #[derive(serde::Deserialize)]
+        struct Destination {
+            wc: i64,
+            name: String,
+        }
+        Box::pin(async move {
+            let Destination { wc, name } = call.params()?;
+            crate::server::Reply::json(&save_destination(wc, &name).await?)
+        })
+    });
+}
+
+async fn save_destination(wc: i64, name: &str) -> Result<Option<String>, Fault> {
+    let chosen: Option<String> =
+        shell_request("fs.saveDestination", &json!({"wc":wc,"defaultPath":name})).await?;
+    Ok(chosen.filter(|s| !s.is_empty()))
+}
+
 /// Check the source before asking the person for a destination. Only the dialog needs a live native window.
-async fn save_local(ctx: IpcContext, root: Option<String>, path: Value) -> Result<Value, Fault> {
+async fn save_local(wc: i64, root: Option<String>, path: Value) -> Result<Value, Fault> {
     let source = crate::server::on_pool(
         move || {
             let source = workspace::read_path(root.as_deref(), &path)?;
@@ -511,10 +534,7 @@ async fn save_local(ctx: IpcContext, root: Option<String>, path: Value) -> Resul
         .rsplit(['/', '\\'])
         .find(|s| !s.is_empty())
         .unwrap_or("file");
-    let chosen = files::ipc::PORT
-        .ask("pickDestination", ctx, vec![json!(name)])
-        .await?;
-    let Some(dest) = chosen.as_str().filter(|s| !s.is_empty()).map(str::to_owned) else {
+    let Some(dest) = save_destination(wc, name).await? else {
         return Ok(json!({"ok":false,"cancelled":true}));
     };
     crate::server::on_pool(
@@ -537,15 +557,16 @@ pub(super) fn save_copy(ctx: IpcContext, args: Vec<Value>, _: Option<Vec<u8>>) -
                 None,
             ));
         };
+        let window = super::local_read_window(&ctx);
         let (value, bin) = match workspace(&ctx, p["tabId"].as_str()).await? {
-            Workspace::Local(root) if super::local_read_window(&ctx).is_some_and(|win| win < 0) => {
+            Workspace::Local(root) if window.is_some_and(|win| win < 0) => {
                 let (value, bin) = Read::Binary
                     .local(root, json!({"path":path}), String::new())
                     .await;
                 return Ok((Some(value), bin));
             }
-            Workspace::Local(root) if super::local_read_window(&ctx).is_some() => {
-                let value = save_local(ctx, root, json!(path))
+            Workspace::Local(root) if let Some(wc) = window => {
+                let value = save_local(wc, root, json!(path))
                     .await
                     .unwrap_or_else(workspace::failure);
                 (Some(value), None)

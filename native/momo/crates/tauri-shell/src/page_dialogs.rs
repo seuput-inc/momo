@@ -4,6 +4,7 @@
 
 use crate::ipc_router::Caller;
 use crate::native_chrome::dialog::present;
+use crate::wire::WireError;
 use base64::Engine;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use serde_json::{Value, json};
@@ -76,6 +77,28 @@ fn open(_: u64, _: Value) -> Result<Value, Value> {
     Err(failed("file dialogs need macOS or Windows".into()))
 }
 
+fn dialog_error(error: Value) -> WireError {
+    crate::failed(
+        error["message"]
+            .as_str()
+            .unwrap_or("The dialog could not be shown"),
+    )
+}
+
+/// Save a copy over the authenticated page. Closing that window before the sheet opens cancels the copy.
+pub(crate) fn copy_destination(params: &Value) -> Result<Value, WireError> {
+    let name = params["defaultPath"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| WireError::invalid("Missing file name"))?;
+    let Ok(win) = page_window(params, "No window for the copy") else {
+        return Ok(Value::Null);
+    };
+    save(win, json!({"defaultPath":name}))
+        .map(|path| json!(path))
+        .map_err(dialog_error)
+}
+
 /// A diagnostic export chooses Downloads automatically or presents a sheet on the exact native
 /// window corresponding to the authenticated caller's contents id. Runs on the blocking pool.
 pub(crate) fn bundle_destination(params: &Value) -> Result<Value, crate::wire::WireError> {
@@ -89,14 +112,7 @@ pub(crate) fn bundle_destination(params: &Value) -> Result<Value, crate::wire::W
         win,
         json!({"defaultPath":file,"filters":[{"name":"Zip","extensions":["zip"]}]}),
     )
-    .map_err(|error| {
-        crate::wire::WireError::new(
-            "failed",
-            error["message"]
-                .as_str()
-                .unwrap_or("The dialog could not be shown"),
-        )
-    })?;
+    .map_err(dialog_error)?;
     Ok(json!(selected))
 }
 
@@ -165,14 +181,7 @@ fn pick_one(
     options: Value,
 ) -> Result<Option<String>, crate::wire::WireError> {
     let win = page_window(params, missing)?;
-    let picked = open(win, options).map_err(|error| {
-        crate::wire::WireError::new(
-            "failed",
-            error["message"]
-                .as_str()
-                .unwrap_or("The dialog could not be shown"),
-        )
-    })?;
+    let picked = open(win, options).map_err(dialog_error)?;
     Ok(picked
         .as_array()
         .and_then(|paths| paths.first())
