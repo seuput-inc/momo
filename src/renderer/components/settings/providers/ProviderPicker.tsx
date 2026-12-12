@@ -18,8 +18,7 @@ import type { ProviderCatalog } from "./ProviderList";
 import type { ProviderLogin } from "./ProviderLogin";
 import { ProviderMark } from "./ProviderMark";
 import { FEATURED_PROVIDERS, providerMatches } from "./provider-catalog";
-import { providerLabel } from "./provider-groups";
-import { compareProviderNames, sortProvidersByName } from "./provider-marks";
+import { sortProvidersByName } from "./provider-marks";
 
 interface FeaturedCardData {
 	def: (typeof FEATURED_PROVIDERS)[number];
@@ -27,7 +26,6 @@ interface FeaturedCardData {
 	apiKeyId: string | null;
 	connected: boolean;
 	mark: ProviderInfo;
-	label: string;
 }
 
 function featuredCards(providers: readonly ProviderInfo[], showConnected: boolean): FeaturedCardData[] {
@@ -47,13 +45,13 @@ function featuredCards(providers: readonly ProviderInfo[], showConnected: boolea
 			apiKeyId: startable === primary && secondary?.loginAvailable ? secondary.id : null,
 			connected,
 			mark,
-			label: providerLabel(mark),
 		});
 	}
-	return cards.sort((a, b) => compareProviderNames(a.label, b.label));
+	return cards;
 }
 
-/** Both groups share one column grid, so the featured cards and the other rows line up: 3 across in the add dialog. */
+/** Four short brands fit across the add dialog. Stock names in the full list need more room. */
+const FEATURED_COLUMNS = "grid-cols-1 @xs:grid-cols-2 @xl:grid-cols-4";
 const COLUMNS_CLS = "grid-cols-1 @xs:grid-cols-2 @lg:grid-cols-3 @4xl:grid-cols-4";
 
 const HEADING_CLS = "px-2 text-sc-xs font-semibold tracking-(--sc-tracking-tight) text-(--sc-text-muted) uppercase";
@@ -134,7 +132,7 @@ export function ProviderPicker({
 							data-featured-providers
 						>
 							<Heading className={HEADING_CLS}>{t("providers.featured.title")}</Heading>
-							<ul className={`grid gap-x-2 gap-y-1.5 ${COLUMNS_CLS}`}>
+							<ul className={`grid gap-x-2 gap-y-1.5 ${featured.length === 4 ? FEATURED_COLUMNS : COLUMNS_CLS}`}>
 								{featured.map(card => {
 									const { def, startId, apiKeyId, connected, mark } = card;
 									const subscription = def.kind === "subscription" && startId === def.id;
@@ -160,7 +158,7 @@ export function ProviderPicker({
 												>
 													<ProviderMark provider={mark} />
 													<span className="line-clamp-2 min-w-0 flex-1 text-sc-md font-medium break-words text-(--sc-text)">
-														{card.label}
+														{def.label}
 													</span>
 													<Badge dot variant="success">
 														{t("providerList.connected")}
@@ -168,7 +166,7 @@ export function ProviderPicker({
 												</Card>
 											) : (
 												<Card
-													aria-label={t("providers.picker.connect", { provider: card.label })}
+													aria-label={t("providers.picker.connect", { provider: def.label })}
 													as="button"
 													className={`${frame} text-(--sc-text)`}
 													data-provider-connect={startId}
@@ -181,7 +179,7 @@ export function ProviderPicker({
 													<ProviderMark provider={mark} />
 													<span className="flex min-w-0 flex-1 flex-col">
 														<span className="line-clamp-2 text-sc-md leading-tight font-medium break-words">
-															{card.label}
+															{def.label}
 														</span>
 														<span className="truncate text-sc-xs text-(--sc-text-muted)">{hint}</span>
 													</span>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderInfo } from "../../../../shared/rpc-types";
 import { FEATURED_PROVIDERS } from "./provider-catalog";
-import { buildProviderGroups, providerLabel, providerPlan, shortProviderName } from "./provider-groups";
+import { buildProviderGroups, providerPlan, shortProviderName } from "./provider-groups";
 
 function provider(partial: Partial<ProviderInfo> & { id: string }): ProviderInfo {
 	return {
@@ -31,9 +31,7 @@ describe("provider names and groups", () => {
 		expect(shortProviderName({ id: "openai-codex", name: "ChatGPT Plus/Pro (Codex Subscription)" })).toBe("ChatGPT");
 		expect(shortProviderName({ id: "xai-oauth", name: "xAI Grok OAuth (SuperGrok or X Premium+)" })).toBe("Grok");
 		expect(shortProviderName({ id: "google-ai-ultra", name: "Sign in with Google (AI Ultra)" })).toBe("Gemini");
-		expect(providerLabel({ id: "google-ai-ultra", name: "Sign in with Google (AI Ultra)" })).toBe(
-			"Gemini (AI Ultra)",
-		);
+		expect(providerPlan({ id: "google-ai-ultra", name: "Sign in with Google (AI Ultra)" })).toBe("AI Ultra");
 		expect(shortProviderName({ id: "google-gemini-cli", name: "Google Cloud Code Assist (Gemini CLI)" })).toBe(
 			"Gemini",
 		);
@@ -46,11 +44,9 @@ describe("provider names and groups", () => {
 
 	it("reads the plan from stock's live name, so a rename shows without an Momo change", () => {
 		expect(providerPlan({ id: "anthropic", name: "Anthropic (Claude Pro/Max)" })).toBe("Pro/Max");
-		expect(providerLabel({ id: "anthropic", name: "Anthropic (Claude Ultra)" })).toBe("Claude (Ultra)");
-		expect(providerLabel({ id: "openai-codex", name: "ChatGPT Plus/Pro (Codex Subscription)" })).toBe(
-			"ChatGPT (Plus/Pro)",
-		);
-		expect(providerLabel({ id: "openrouter", name: "OpenRouter" })).toBe("OpenRouter");
+		expect(providerPlan({ id: "anthropic", name: "Anthropic (Claude Ultra)" })).toBe("Ultra");
+		expect(providerPlan({ id: "openai-codex", name: "ChatGPT Plus/Pro (Codex Subscription)" })).toBe("Plus/Pro");
+		expect(providerPlan({ id: "openrouter", name: "OpenRouter" })).toBeNull();
 		expect(providerPlan({ id: "deepseek", name: "DeepSeek" })).toBeNull();
 	});
 

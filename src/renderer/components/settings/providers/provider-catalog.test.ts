@@ -53,20 +53,13 @@ const opus = model("acme", "acme-opus-5", { name: "Acme Opus 5" });
 const flash = model("acme", "acme-flash", { name: "Acme Flash", contextWindow: 128_000 });
 
 describe("FEATURED_PROVIDERS", () => {
-	it("features Google by stock's AI Ultra sign-in, with the Gemini API key as the card's second login", () => {
-		expect(FEATURED_PROVIDERS.map(def => def.id)).toEqual([
-			"openai-codex",
-			"anthropic",
-			"google-gemini-cli",
-			"google-ai-ultra",
-			"openrouter",
-			"xai-oauth",
+	it("offers exactly four featured brands in alphabetical order", () => {
+		expect(FEATURED_PROVIDERS).toEqual([
+			{ id: "anthropic", label: "Claude", kind: "subscription" },
+			{ id: "google-ai-ultra", label: "Gemini", kind: "subscription", apiKeyId: "google" },
+			{ id: "openai-codex", label: "GPT", kind: "subscription" },
+			{ id: "openrouter", label: "OpenRouter", kind: "apiKey" },
 		]);
-		expect(FEATURED_PROVIDERS.find(def => def.id === "google-ai-ultra")).toEqual({
-			id: "google-ai-ultra",
-			kind: "subscription",
-			apiKeyId: "google",
-		});
 	});
 
 	it("waits for the target roster before offering either version-dependent Google login", () => {

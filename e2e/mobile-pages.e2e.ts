@@ -552,12 +552,12 @@ for (const { engine, device } of variants(
 			const step = page.locator('[data-first-run-step="connect"]');
 			await expect(step).toBeVisible({ timeout: 30_000 });
 			const cards = step.locator("[data-featured-provider] > button:first-child");
-			await expect(cards).toHaveCount(5);
+			await expect(cards).toHaveCount(4);
 			expect(
 				await step
 					.locator("[data-featured-provider]")
 					.evaluateAll(items => items.map(item => item.getAttribute("data-featured-provider"))),
-			).toEqual(["openai-codex", "anthropic", "google-ai-ultra", "openrouter", "xai-oauth"]);
+			).toEqual(["anthropic", "google-ai-ultra", "openai-codex", "openrouter"]);
 			const boxes = await cards.evaluateAll(items =>
 				items.map(item => {
 					const box = item.getBoundingClientRect();
@@ -596,8 +596,8 @@ for (const { engine, device } of variants(
 					const fresh = async (extra = "") => openHarness(browser, device, look, extra);
 					const firstRun = await fresh("&firstrun=1");
 					await expect(firstRun.locator("[data-featured-providers]")).toBeVisible({ timeout: 30_000 });
-					// Grok's card holds the API-key action: scroll its whole card above the composer.
-					await firstRun.locator('[data-featured-provider="xai-oauth"]').scrollIntoViewIfNeeded();
+					// Gemini's card holds the API-key action: scroll its whole card above the composer.
+					await firstRun.locator('[data-featured-provider="google-ai-ultra"]').scrollIntoViewIfNeeded();
 					await firstRun.evaluate(() =>
 						document.querySelector("[data-featured-providers]")?.scrollIntoView({ block: "start" }),
 					);

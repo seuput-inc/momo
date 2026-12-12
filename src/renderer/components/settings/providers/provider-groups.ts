@@ -1,5 +1,5 @@
 /**
- * How the Providers & accounts list and the featured cards name and group providers. Pure; no React, no
+ * How the Providers & accounts list name and group providers. Pure; no React, no
  * IPC. Kept apart from provider-catalog.ts, which the phone page's first screen loads: this file pulls in the
  * brand-mark table (`sortProvidersByName`) and is needed only where a provider list is drawn.
  */
@@ -54,12 +54,6 @@ export function providerPlan(provider: { id: string; name: string }): string | n
 	if (!parenthetical) return null;
 	const plan = withoutBrand(parenthetical, brand) ?? parenthetical;
 	return plan && plan.toLowerCase() !== brand.toLowerCase() ? plan : null;
-}
-
-/** Brand plus the plan stock's name carries: "Claude (Pro/Max)"; just the brand when stock names none. */
-export function providerLabel(provider: { id: string; name: string }): string {
-	const plan = providerPlan(provider);
-	return plan ? `${shortProviderName(provider)} (${plan})` : shortProviderName(provider);
 }
 
 /** A subscription sign-in can hold several accounts (stock lists them for OAuth providers). */
