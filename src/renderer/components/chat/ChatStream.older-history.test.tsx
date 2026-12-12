@@ -9,12 +9,16 @@ import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentMessage, RpcCommand, RpcResponse } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
-import { useMessagesStore } from "../../stores/messages";
-import { useSessionStore } from "../../stores/session";
+import { createMessagesStore, useMessagesStore } from "../../stores/messages";
+import { createSessionStore, useSessionStore } from "../../stores/session";
+import { addRuntimeStore, type SessionRuntime, SessionRuntimeContext } from "../../stores/session-runtime-context";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 const frames = new Map<number, FrameRequestCallback>();
 let frameId = 0;
+const resizeTargets = new Map<Element, Set<() => void>>();
+let height = 5000;
+let viewport = 600;
 const browser = {
 	matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
 	requestAnimationFrame: (frame: FrameRequestCallback) => {
@@ -25,9 +29,18 @@ const browser = {
 		frames.delete(id);
 	},
 	ResizeObserver: class {
-		observe() {}
-		unobserve() {}
-		disconnect() {}
+		constructor(private readonly notify: () => void) {}
+		observe(element: Element) {
+			const callbacks = resizeTargets.get(element) ?? new Set();
+			callbacks.add(this.notify);
+			resizeTargets.set(element, callbacks);
+		}
+		unobserve(element: Element) {
+			resizeTargets.get(element)?.delete(this.notify);
+		}
+		disconnect() {
+			for (const callbacks of resizeTargets.values()) callbacks.delete(this.notify);
+		}
 	},
 };
 Object.assign(globalThis as Record<string, unknown>, {
@@ -47,8 +60,14 @@ Object.defineProperties(HTMLElement.prototype, {
 	offsetWidth: { configurable: true, get: () => 400 },
 	offsetHeight: { configurable: true, get: () => 600 },
 	clientWidth: { configurable: true, get: () => 400 },
-	clientHeight: { configurable: true, get: () => 600 },
-	scrollHeight: { configurable: true, get: () => 5000 },
+	clientHeight: { configurable: true, get: () => viewport },
+	scrollHeight: { configurable: true, get: () => height },
+	scrollTo: {
+		configurable: true,
+		value(this: HTMLElement, { top = 0 }: ScrollToOptions) {
+			this.scrollTop = Math.max(0, Math.min(top, height - viewport));
+		},
+	},
 	scrollTop: {
 		configurable: true,
 		get(this: HTMLElement) {
@@ -88,22 +107,34 @@ const pagesAsked = () => command.mock.calls.flatMap(([sent]) => (sent.type === "
 let root: Root | undefined;
 
 /** A session's newest page on screen, following its tail, with a page of older history above it. */
-async function mountTranscript(): Promise<HTMLElement> {
+async function mountTranscript(messages = TAIL): Promise<HTMLElement> {
 	Object.assign(window, { omp: { rpc: { command } } });
-	useMessagesStore.setState({ messages: TAIL, prevCursor: "page-above" });
+	useMessagesStore.setState({ messages, prevCursor: messages === TAIL ? "page-above" : undefined });
 	const host = document.createElement("div");
 	document.body.append(host);
 	root = createRoot(host);
+	return showTab(null);
+}
+
+async function showTab(runtime: SessionRuntime | null) {
 	await act(async () =>
 		root?.render(
 			<I18nProvider>
-				<ChatStream />
+				<SessionRuntimeContext.Provider value={runtime}>
+					<ChatStream />
+				</SessionRuntimeContext.Provider>
 			</I18nProvider>,
 		),
 	);
-	const scroller = host.querySelector<HTMLElement>(".omp-transcript-scroll");
+	const scroller = document.querySelector<HTMLElement>(".omp-transcript-scroll");
 	if (!scroller) throw new Error("the transcript did not mount");
-	scroller.scrollTop = 4400;
+	// Linkedom's stylesheet declarations preserve !important; its inline style proxy does not.
+	const sheet = document.createElement("style");
+	sheet.textContent = ".scroller { overflow-y: auto; }";
+	const rule = sheet.sheet?.cssRules[0];
+	if (!rule || !("style" in rule)) throw new Error("missing scroller declaration");
+	Object.defineProperty(scroller, "style", { value: rule.style });
+	await paint();
 	return scroller;
 }
 
@@ -137,6 +168,9 @@ afterEach(async () => {
 	root = undefined;
 	document.body.innerHTML = "";
 	frames.clear();
+	resizeTargets.clear();
+	height = 5000;
+	viewport = 600;
 	command.mockClear();
 	useMessagesStore.getState().reset();
 	useSessionStore.getState().reset();
@@ -145,12 +179,6 @@ afterEach(async () => {
 describe("older history at the top of a transcript", () => {
 	it("is asked for when a touch fling reaches the top after the finger lifted", async () => {
 		const scroller = await mountTranscript();
-		// Linkedom's stylesheet declarations preserve !important; its inline style proxy does not.
-		const sheet = document.createElement("style");
-		sheet.textContent = ".scroller { overflow-y: auto; }";
-		const rule = sheet.sheet?.cssRules[0];
-		if (!rule || !("style" in rule)) throw new Error("missing scroller declaration");
-		Object.defineProperty(scroller, "style", { value: rule.style });
 		// The thumb drags the view off the tail and lifts; the fling carries the view on.
 		await fire(scroller, "touchmove");
 		await scrollTo(scroller, 3000);
@@ -181,5 +209,117 @@ describe("older history at the top of a transcript", () => {
 		const scroller = await mountTranscript();
 		await scrollTo(scroller, 0);
 		expect(pagesAsked()).toEqual([]);
+	});
+});
+
+const historyRows: AgentMessage[] = Array.from({ length: 80 }, (_, i) => ({
+	role: "user",
+	content: `message ${i}`,
+	entryId: `row-${i}`,
+	timestamp: i + 1,
+}));
+
+async function grow(scroller: HTMLElement) {
+	height += 420;
+	await fire(scroller, "scroll");
+	const canvas = scroller.querySelector(".omp-transcript-canvas");
+	if (!canvas) throw new Error("missing canvas");
+	await act(async () => {
+		for (const notify of resizeTargets.get(canvas) ?? []) notify();
+	});
+}
+
+describe("following the latest message", () => {
+	it("follows delayed hydration, layout growth, viewport shrink and appended rows", async () => {
+		const scroller = await mountTranscript([]);
+		await act(async () => useMessagesStore.setState({ messages: historyRows }));
+		await paint();
+		expect(scroller.scrollTop).toBe(height - viewport);
+		await grow(scroller);
+		expect(scroller.scrollTop).toBe(height - viewport);
+		viewport -= 150;
+		await act(async () => {
+			for (const notify of resizeTargets.get(scroller) ?? []) notify();
+		});
+		expect(scroller.scrollTop).toBe(height - viewport);
+		height += 250;
+		await act(async () => useMessagesStore.setState({ messages: [...historyRows, ...TAIL] }));
+		await paint();
+		expect(scroller.scrollTop).toBe(height - viewport);
+	});
+
+	it.each([true, false])("restores the tab after many new rows with pinned=%s", async pinned => {
+		const scroller = await mountTranscript(historyRows.slice(0, 40));
+		if (!pinned) {
+			await fire(scroller, "wheel", { deltaY: -120 });
+			await scrollTo(scroller, 750);
+		}
+		const other: SessionRuntime = { tabId: "other", command, stores: new Map() };
+		const messages = createMessagesStore();
+		messages.setState({ messages: TAIL });
+		addRuntimeStore(other, "messages", messages);
+		addRuntimeStore(other, "session", createSessionStore());
+		const second = await showTab(other);
+		expect(second.scrollTop).toBe(height - viewport);
+		expect(useSessionStore.getState().transcriptView?.pinned).toBe(pinned);
+		useMessagesStore.setState({ messages: historyRows });
+		height += 3000;
+		const back = await showTab(null);
+		expect(back.scrollTop).toBe(pinned ? height - viewport : 750);
+		await grow(back);
+		expect(back.scrollTop).toBe(pinned ? height - viewport : 750);
+	});
+
+	it.each([
+		["wheel", { deltaY: -120 }, ""],
+		["keydown", { key: "PageUp" }, ""],
+		["pointerdown", { clientX: 399 }, "pointerup"],
+		["touchmove", {}, "touchend"],
+	] as const)("respects %s until the reader scrolls back down", async (type, init, end) => {
+		const scroller = await mountTranscript(historyRows);
+		await fire(scroller, type, init);
+		await scrollTo(scroller, 3200);
+		if (end) await fire(scroller, end);
+		await grow(scroller);
+		expect(scroller.scrollTop).toBe(3200);
+		await fire(scroller, "wheel", { deltaY: 2000 });
+		await scrollTo(scroller, height - viewport);
+		await grow(scroller);
+		// TanStack defers a write during touch momentum until overflow is restored.
+		await paint();
+		expect(scroller.scrollTop).toBe(height - viewport);
+	});
+
+	it("rejoins when a downward touch fling reaches the end after release", async () => {
+		const scroller = await mountTranscript(historyRows);
+		await fire(scroller, "wheel", { deltaY: -120 });
+		await scrollTo(scroller, 2000);
+		await fire(scroller, "touchmove");
+		await fire(scroller, "pointercancel", { pointerType: "touch" });
+		await scrollTo(scroller, 3000);
+		await fire(scroller, "touchend");
+		await scrollTo(scroller, height - viewport);
+		await grow(scroller);
+		await paint();
+		expect(scroller.scrollTop).toBe(height - viewport);
+	});
+
+	it("keeps a short upward drag even within live-edge slack", async () => {
+		const scroller = await mountTranscript(historyRows);
+		await fire(scroller, "pointerdown", { clientX: 399 });
+		await scrollTo(scroller, 4390);
+		await fire(scroller, "pointerup");
+		await grow(scroller);
+		expect(scroller.scrollTop).toBe(4390);
+	});
+
+	it("reclaims the tail on send even after a wheel up", async () => {
+		const scroller = await mountTranscript(historyRows);
+		await fire(scroller, "wheel", { deltaY: -120 });
+		await scrollTo(scroller, 1600);
+		await act(async () => useSessionStore.getState().pinTranscriptToBottom());
+		expect(scroller.scrollTop).toBe(height - viewport);
+		await grow(scroller);
+		expect(scroller.scrollTop).toBe(height - viewport);
 	});
 });

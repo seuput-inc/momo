@@ -388,7 +388,7 @@ test("a rail jump lands its turn at the top and keeps it there while the rows ar
 	}
 });
 
-test("a reader who was following comes back to the first new row, its New line at the top (Orca's new-rows marker)", async () => {
+test("a pinned tab returns to the latest message and follows delayed row growth past the New line", async () => {
 	const context = await desktop();
 	const page = await open(context, 400);
 	try {
@@ -419,15 +419,26 @@ test("a reader who was following comes back to the first new row, its New line a
 		await page.getByText("Fix the flaky sidebar test", { exact: true }).first().click();
 		await page.getByText("New prompt 10", { exact: true }).waitFor({ state: "attached", timeout: 30_000 });
 		await page.waitForTimeout(800);
-		const marker = page.locator("[data-transcript-new]");
-		await expect(marker).toBeAttached();
-		const top = await marker.evaluate(el => {
-			const scroller = el.closest(".omp-transcript-scroll") as HTMLElement;
-			return Math.round(el.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
+		expect(await fromEnd(page)).toBeLessThanOrEqual(2);
+		// A late image or code block changes the last row before the virtualizer measures it.
+		// A scroll event in that gap carries no reader input.
+		const scroller = page.locator(".omp-transcript-scroll");
+		const before = await scroller.evaluate(el => {
+			const height = el.scrollHeight;
+			const row = el.querySelector<HTMLElement>(".omp-transcript-rows > [data-row-key]:last-child");
+			if (!row) throw new Error("Missing last transcript row");
+			row.style.minHeight = `${row.offsetHeight + 420}px`;
+			el.dispatchEvent(new Event("scroll"));
+			return height;
 		});
-		expect(top).toBeGreaterThanOrEqual(0);
-		expect(top).toBeLessThanOrEqual(64);
-		expect(await fromEnd(page)).toBeGreaterThan(48);
+		await expect.poll(() => scroller.evaluate(el => el.scrollHeight)).toBeGreaterThan(before + 400);
+		await frames(page, 6);
+		expect(await fromEnd(page)).toBeLessThanOrEqual(2);
+
+		// The divider can be outside overscan until the reader scrolls back to it.
+		await scroller.hover();
+		await page.mouse.wheel(0, -1200);
+		await expect(scroller.locator("[data-row-key]:has([data-transcript-new])")).toContainText("New prompt 0");
 	} finally {
 		await context.close();
 	}
