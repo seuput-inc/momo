@@ -56,8 +56,12 @@ pub(super) struct Acquire {
     pub worker_route: Option<Value>,
 }
 
-/// A fresh local page tab (including an explicit CLI/API backend) in a registered desktop window.
+/// A fresh page tab in a registered window. A remote folder belongs to that host.
+#[derive(Default)]
 pub(crate) struct FreshTab {
+    pub device: Option<String>,
+    pub worktree: Option<Value>,
+    pub task: Option<String>,
     pub cwd: Option<String>,
     pub chat: bool,
     pub default_workspace: bool,
@@ -74,11 +78,53 @@ pub(crate) async fn spawn_fresh_tab(
     super::on_pool(id, move |ctx| {
         Box::pin(async move {
             let Some(ctx) = ctx else { return Ok(None) };
-            let Some(window_cwd) = ctx.window_cwd(win) else {
+            let registered = || ctx.with(|pool| pool.windows.contains_key(&win));
+            if !registered() {
                 return Ok(None);
-            };
+            }
             let neutral = request.chat || request.default_workspace;
-            let cwd = if neutral {
+            let cwd = if let Some(device) = &request.device {
+                let caller = (!neutral)
+                    .then(|| {
+                        request.cwd.or_else(|| {
+                            ctx.with(|pool| {
+                                let entry = Ctx::entry_for_window(pool, win, None)
+                                    .filter(|entry| entry.device == request.device)?;
+                                entry
+                                    .remote_tab()
+                                    .map(|tab| tab.cwd())
+                                    .or_else(|| entry.cwd.clone())
+                            })
+                        })
+                    })
+                    .flatten();
+                if let Some(cwd) = caller {
+                    cwd
+                } else {
+                    // An attaching tab may still have its initial cwd only in the mirror.
+                    if !neutral
+                        && ctx.with(|pool| {
+                            Ctx::entry_for_window(pool, win, None)
+                                .is_some_and(|entry| entry.device == request.device)
+                        })
+                    {
+                        return Ok(None);
+                    }
+                    crate::remote::devices::host_call::request(
+                        device,
+                        "workspace.default",
+                        json!({}),
+                        None,
+                    )
+                    .await?
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        Fault::new("remote_path_unavailable", "No workspace on the host")
+                    })?
+                    .to_owned()
+                }
+            } else if neutral {
                 let folder = crate::server::on_pool(
                     || {
                         let dir =
@@ -90,15 +136,12 @@ pub(crate) async fn spawn_fresh_tab(
                     "The workspace lookup panicked",
                 )
                 .await??;
-                if ctx.window_cwd(win).is_none() {
-                    return Ok(Some(Value::Null));
-                }
                 folder.to_string_lossy().into_owned()
             } else {
                 let cwd = request.cwd.or_else(|| {
                     ctx.with(|pool| match Ctx::entry_for_window(pool, win, None) {
                         Some(entry) if entry.device.is_none() => entry.cwd.clone(),
-                        _ => Some(window_cwd),
+                        _ => pool.windows.get(&win).and_then(|w| w.cwd.clone()),
                     })
                 });
                 let Some(cwd) = cwd.filter(|s| !s.is_empty()) else {
@@ -106,9 +149,15 @@ pub(crate) async fn spawn_fresh_tab(
                 };
                 cwd
             };
+            if !registered() {
+                return Ok(Some(Value::Null));
+            }
             let id = ctx
                 .open_window_tab(Acquire {
                     win,
+                    device: request.device,
+                    task: request.task,
+                    worktree: request.worktree,
                     cwd: cwd.clone(),
                     kind: if request.chat { "chat" } else { "agent" }.into(),
                     fresh: true,
@@ -187,13 +236,17 @@ impl Ctx {
             self.with_window(win, |window| window.cwd = Some(cwd));
             return Ok(Value::Bool(true));
         }
-        Ok(Value::Bool(self.with(|pool| {
+        Ok(Value::Bool(self.change_window_cwd(win, &cwd)))
+    }
+
+    pub(super) fn change_window_cwd(&self, win: i64, cwd: &str) -> bool {
+        self.with(|pool| {
             if let Some(existing) = pool.windows.get_mut(&win).and_then(|w| w.cwd.as_mut()) {
-                *existing = cwd;
+                cwd.clone_into(existing);
                 return true;
             }
             false
-        })))
+        })
     }
 
     pub(super) async fn prepare_desktop_window(&self, win: i64, request: P) -> R<Value> {

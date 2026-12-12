@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Deserializer};
 
-use super::super::types::{CloseAnswer, ControlAsk, ControlTab, FileEdits, StartWait, TabStatus};
+use super::super::types::{ControlAsk, ControlTab, FileEdits, StartWait, TabStatus};
 use super::Hosted;
 use crate::agent::types::ResumeHandle;
 
@@ -63,7 +63,6 @@ struct Observed {
     device_name: Option<String>,
     native_handle: Option<ResumeHandle>,
     web_edits: Option<FileEdits>,
-    close_answer: Option<CloseAnswer>,
     #[serde(default)]
     session_held: bool,
     #[serde(default)]
@@ -110,7 +109,6 @@ impl Observed {
         tab.omp_pid = self.omp_pid.filter(|_| tab.process_tag.is_some());
         tab.native_handle = self.native_handle;
         tab.web_edits = self.web_edits;
-        tab.close_answer = self.close_answer;
         tab.looked = row.active || row.visible || row.viewer_count > 0;
         tab.drafting = row.has_draft;
         tab.user_touched = self.prompted || row.has_draft;

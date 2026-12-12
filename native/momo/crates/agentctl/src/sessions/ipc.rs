@@ -21,10 +21,17 @@ static PORT: IpcPort = IpcPort::new(
     "Sessions IPC service is not connected",
 );
 
-static SESSIONS_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// Inputs supplied by the desktop index, never by a page.
+#[derive(Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Binding {
+    sessions_root: Option<PathBuf>,
+    bots: Option<Value>,
+    control_port: Option<u64>,
+}
+static INDEX: Mutex<Option<Binding>> = Mutex::new(None);
 
-/// Lookup in the window pool, installed by the core. None means the caller requires main's
-/// window resolution. A JSON null means the active tab has no cwd on this device.
+/// Lookup in the window pool, installed by the core. None means no cwd on the requested host.
 type PeerCwd = fn(IpcContext, String) -> Handled;
 static PEER_CWD: OnceLock<PeerCwd> = OnceLock::new();
 
@@ -34,21 +41,11 @@ pub fn install_peer_cwd(read: PeerCwd) {
 
 async fn peer_scope(ctx: IpcContext, device: &str, scope: &str) -> Result<Value, Fault> {
     let mut params = json!({"scope":scope});
-    if scope == "local" {
-        let reading = match PEER_CWD.get() {
-            Some(read) => read(ctx.clone(), device.to_owned()).await?,
-            None => None,
-        };
-        let cwd = match reading {
-            Some(cwd) => cwd,
-            None => PORT
-                .ask_value("peerCwd", ctx, vec![json!(device)])
-                .await?
-                .unwrap_or(Value::Null),
-        };
-        if cwd.is_string() {
-            params["cwd"] = cwd;
-        }
+    if scope == "local"
+        && let Some(read) = PEER_CWD.get()
+        && let Some(Value::String(cwd)) = read(ctx, device.to_owned()).await?
+    {
+        params["cwd"] = cwd.into();
     }
     Ok(params)
 }
@@ -68,14 +65,9 @@ pub(super) fn register(registry: &mut Registry) {
     });
     registry.add("sessions.ipcPort", |call| {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Binding {
-                sessions_root: Option<PathBuf>,
-            }
             let binding: Binding = call.params()?;
             let reply = PORT.open_call(call).await?;
-            *SESSIONS_ROOT.relock() = binding.sessions_root;
+            *INDEX.relock() = Some(binding);
             Ok(reply)
         })
     });
@@ -130,8 +122,88 @@ pub fn ipc_sessions_hand_off(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("handOff", ctx, args)
 }
 
+/// The owner index and agent control consume the same summary changes. Only an opening
+/// service may lack the first snapshot. In that case use the ordinary summaries read.
+pub async fn hosted_holds(ctx: IpcContext, path: &str) -> Result<bool, Fault> {
+    use crate::agentctl::service::{instance, types::SessionSummary};
+    if path.starts_with("tab:") {
+        return Ok(false);
+    }
+    let port = INDEX
+        .relock()
+        .as_ref()
+        .and_then(|binding| binding.control_port);
+    if let Some(port) = port
+        && let Ok(control) = instance(port)
+    {
+        let state = control.host.state();
+        if state.summaries_known(None) {
+            return Ok(state
+                .summaries(None)
+                .iter()
+                .any(|s| s.session_path == path && s.is_hosted()));
+        }
+    }
+    let Some(whole) = ipc_sessions_summaries(ctx, vec![]).await? else {
+        return Ok(false);
+    };
+    let rows: Vec<SessionSummary> =
+        serde_json::from_value(whole["sessions"].clone()).map_err(Fault::internal)?;
+    Ok(rows.iter().any(|s| s.session_path == path && s.is_hosted()))
+}
+
+/// SessionLinksParams. Local mutations still use the shared URL parser and notify all readers.
+fn link_command(command: &Value) -> Result<bool, Fault> {
+    let invalid = || Fault::new("invalid_params", "Invalid session link command");
+    let fields = command.as_object().ok_or_else(invalid)?;
+    let valid = |v: &Value| v.as_str().is_some_and(|s| !s.is_empty() && valid_path(s));
+    match command["type"].as_str() {
+        Some("session_links")
+            if fields
+                .keys()
+                .all(|k| matches!(k.as_str(), "type" | "sessionPath"))
+                && command.get("sessionPath").is_none_or(valid) =>
+        {
+            Ok(true)
+        }
+        Some("session_link_add" | "session_link_remove")
+            if fields.len() == 3 && valid(&command["sessionPath"]) && valid(&command["url"]) =>
+        {
+            Ok(false)
+        }
+        _ => Err(invalid()),
+    }
+}
+
 pub fn ipc_sessions_links(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("links", ctx, args)
+    Box::pin(async move {
+        let payload = args.first().unwrap_or(&Value::Null);
+        let command = &payload["command"];
+        let read = link_command(command)?;
+        if let Some(device) = device(payload) {
+            return crate::remote::devices::host_call::request(
+                device,
+                "sessions.links",
+                json!({"command":command}),
+                None,
+            )
+            .await
+            .map(Some);
+        }
+        if read && let Some(dir) = ctx.user_data.as_ref() {
+            let file = dir.join("session-links.json");
+            let path = command["sessionPath"].as_str().map(str::to_owned);
+            return super::blocking(move || {
+                let mut rows = crate::prefs::store(&file.to_string_lossy())?;
+                if let Some(path) = path {
+                    rows.retain(|key, row| key == &path && !row.is_null());
+                }
+                Ok(Some(Value::Object(rows)))
+            })
+            .await;
+        }
+        PORT.ask_value("links", ctx, vec![command.clone()]).await
+    })
 }
 
 pub fn ipc_sessions_list(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -185,8 +257,17 @@ pub fn ipc_sessions_messages(ctx: IpcContext, args: Vec<Value>) -> Handled {
                 "WSL session is not a stock session file",
             ));
         }
-        let root = SESSIONS_ROOT.relock().clone();
-        if let Some(root) = root
+        let index = INDEX.relock().clone().unwrap_or_default();
+        if path.starts_with("momo-journal:")
+            && let (Some(profile), Some(bots)) = (&ctx.user_data, index.bots)
+        {
+            let input =
+                serde_json::from_value(json!({"profile":profile,"bots":bots,"sessionRef":path}))
+                    .map_err(Fault::invalid_params)?;
+            let messages = super::blocking(move || super::catalog::history(input)).await?;
+            return Ok(Some(Value::Array(messages)));
+        }
+        if let Some(root) = index.sessions_root
             && std::path::Path::new(path).is_absolute()
             && let Some((host, events)) = crate::stock::desktop()
         {
@@ -233,7 +314,30 @@ pub fn ipc_sessions_move(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 pub fn ipc_sessions_pull_request(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("pullRequest", ctx, args)
+    Box::pin(async move {
+        let payload = args.first().unwrap_or(&Value::Null);
+        let Some(device) = device(payload) else {
+            return PORT.ask_value("pullRequest", ctx, args).await;
+        };
+        let (Some(root), Some(branch)) = (payload["root"].as_str(), payload["branch"].as_str())
+        else {
+            return Err(Fault::new("invalid_params", "Invalid checkout or branch"));
+        };
+        if !absolute(root)
+            || !valid_path(root)
+            || !(1..=255).contains(&branch.encode_utf16().count())
+        {
+            return Err(Fault::new("invalid_params", "Invalid checkout or branch"));
+        }
+        crate::remote::devices::host_call::request(
+            device,
+            "sessions.pullRequest",
+            json!({"root":root,"branch":branch}),
+            None,
+        )
+        .await
+        .map(Some)
+    })
 }
 
 pub fn ipc_sessions_rename(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -550,6 +654,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_link_reads_keep_literal_session_keys_and_check_commands_before_routing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ctx();
+        ctx.user_data = Some(dir.path().into());
+        let rows = json!({"/a.b/c.jsonl":[{"url":"https://example.org","kind":"url"}],"/other":[]});
+        crate::prefs::replace(
+            &dir.path().join("session-links.json").to_string_lossy(),
+            rows.as_object().unwrap().clone(),
+        )
+        .unwrap();
+        let read = |command| ipc_sessions_links(ctx.clone(), vec![json!({"command":command})]);
+        assert_eq!(
+            read(json!({"type":"session_links"})).await.unwrap(),
+            Some(rows.clone())
+        );
+        assert_eq!(
+            read(json!({"type":"session_links","sessionPath":"/a.b/c.jsonl"}))
+                .await
+                .unwrap(),
+            Some(json!({"/a.b/c.jsonl":rows["/a.b/c.jsonl"]}))
+        );
+        assert_eq!(
+            read(json!({"type":"session_links","sessionPath":"missing"}))
+                .await
+                .unwrap(),
+            Some(json!({}))
+        );
+        for command in [
+            json!({"type":"session_links","all":true}),
+            json!({"type":"session_link_add","url":"x"}),
+            json!({"type":"other"}),
+        ] {
+            assert_eq!(read(command).await.unwrap_err().code, "invalid_params");
+        }
+    }
+
+    #[tokio::test]
     async fn forwards_sessions_and_window_open_channels_over_port() {
         let _guard = crate::TEST_LOCK.lock().await;
         PORT.replace(None);
@@ -562,6 +703,22 @@ mod tests {
         let (events, _tx, mut frames) = Events::capture();
         let port = Port::open(&events, 93_107, Value::Null).unwrap();
         PORT.replace(Some(Arc::clone(&port)));
+
+        assert!(!hosted_holds(ctx(), "tab:a").await.unwrap());
+        for (path, expected) in [("/peer", true), ("/owner", false), ("/missing", false)] {
+            let held = tokio::spawn(hosted_holds(ctx(), path));
+            let frame = frames.recv().await.unwrap();
+            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(parsed["data"]["method"], "summaries");
+            let summary = json!({"sessions":[{"sessionPath":"/peer","openFor":"device","status":"ready"},
+                                            {"sessionPath":"/owner","status":"ready"}]});
+            apply_answer(
+                &port,
+                parsed["data"]["ask"].as_u64().unwrap(),
+                Ok(&summary.to_string()),
+            );
+            assert_eq!(held.await.unwrap().unwrap(), expected);
+        }
 
         let list = tokio::spawn(ipc_sessions_list(ctx(), vec![json!({"scope": "global"})]));
         let frame = frames.recv().await.unwrap();

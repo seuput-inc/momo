@@ -1,7 +1,7 @@
 //! Direct core IPC handlers for all `sidecar:*` and `wsl-host:project-*` channels
 //! (7 channels, H(c), routed `tauri-shell -> momo-core`):
-//! Bound local and remote entries answer `sidecar:status-get`. The pool routes page restarts. Other callers and project changes
-//! use main's `sidecar.ipcPort`. The default workspace resolves locally or on its host. The WSL project channels
+//! The pool resolves the active entry, status, restarts and project changes. The shell shows
+//! the native sheet. The default workspace resolves locally or on its host. The WSL project channels
 //! use the caller's pool window and active tab, the sidebar's project list in `<userData>/prefs.json` and the
 //! choice kept by `setup/wsl/project.rs`.
 
@@ -9,21 +9,14 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
 use crate::server::{Fault, Registry, Scope};
-
-static PORT: IpcPort = IpcPort::new(
-    "sidecar_unavailable",
-    "Sidecar IPC service is not connected",
-);
 
 /// The sidebar's project list in `<userData>/prefs.json` (`SIDEBAR_PROJECTS_PREF`, `src/shared/sidebar-projects.ts`).
 const SIDEBAR_PROJECTS_PREF: &str = "sidebarProjects";
 
 pub(super) fn register(registry: &mut Registry) {
     registry.add("pool.openLane", crate::pool::open_local_lane);
-    registry.add("sidecar.ipcPort", |call| PORT.open_call(call));
 }
 
 pub(super) fn ipc_default_workspace(_: IpcContext, args: Vec<Value>) -> Handled {
@@ -54,27 +47,23 @@ pub(super) fn ipc_default_workspace(_: IpcContext, args: Vec<Value>) -> Handled 
 
 pub(super) fn ipc_restart(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let inspect = std::env::var("MOMO_TEST_NODE_INSPECT").as_deref() == Ok("1");
-        if ctx.caller.window.is_none() && !inspect {
-            return Err(Fault::new("no_window", "No window"));
-        }
-        if let Some(win) = super::local_read_window(&ctx)
-            && (win > 0 || !inspect)
+        let win =
+            super::tabs::pool_window(&ctx).ok_or_else(|| Fault::new("no_window", "No window"))?;
+        let payload = args.first().unwrap_or(&Value::Null);
+        let tab = payload["tabId"].as_str().map(str::to_owned);
+        let session = payload["sessionPath"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if std::env::var("MOMO_TEST_NODE_INSPECT").as_deref() == Ok("1")
+            && super::tabs::restart_overridden(ctx, args).await?
         {
-            let payload = args.first().unwrap_or(&Value::Null);
-            let tab = payload["tabId"].as_str().map(str::to_owned);
-            let session = payload["sessionPath"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            if crate::pool::ipc_restart(win, tab, session, !inspect).await? {
-                return Ok(None);
-            }
-            if !inspect {
-                return Err(Fault::new("unknown_tab", "Unknown tab"));
-            }
+            return Ok(None);
         }
-        PORT.ask_void("restart", ctx, args).await
+        if !crate::pool::ipc_restart(win, tab, session).await? {
+            return Err(Fault::new("unknown_tab", "Unknown tab"));
+        }
+        Ok(None)
     })
 }
 
@@ -99,22 +88,23 @@ pub(super) fn ipc_set_project(ctx: IpcContext, args: Vec<Value>) -> Handled {
     }
 }
 
+async fn pick_folder(win: i64, cwd: &str) -> Result<Option<String>, Fault> {
+    let chosen: Option<String> =
+        super::shell_request("sidecar.pickFolder", &json!({"wc":win, "cwd":cwd})).await?;
+    Ok(chosen.filter(|path| !path.is_empty()))
+}
+
 fn change_project(ctx: IpcContext, requested: Option<String>) -> Handled {
     Box::pin(async move {
         let picked = requested.is_none();
         let declined = if picked { Value::Null } else { false.into() };
-        let target = match super::local_read_window(&ctx) {
-            Some(win) => crate::pool::ipc_project_target(win).await?,
-            None => None,
-        };
-        let target = match target {
-            Some(target) => target,
-            None => PORT.ask("projectTarget", ctx.clone(), vec![]).await?,
-        };
-        let Some(tab) = target["tab"].as_str() else {
+        let Some(win) = super::tabs::pool_window(&ctx) else {
             return Ok(Some(declined));
         };
-        let device = target["device"].as_str();
+        let Some(target) = crate::pool::ipc_project_target(None, win).await? else {
+            return Ok(Some(declined));
+        };
+        let device = target.device.clone();
         let cwd = match requested {
             Some(cwd) => cwd,
             None if device.is_some() => {
@@ -124,16 +114,13 @@ fn change_project(ctx: IpcContext, requested: Option<String>) -> Handled {
                 ));
             }
             None => {
-                let chosen = PORT
-                    .ask("pickFolder", ctx.clone(), vec![target["cwd"].clone()])
-                    .await?;
-                let Some(cwd) = chosen.as_str().filter(|s| !s.is_empty()) else {
+                let Some(cwd) = pick_folder(win, &target.cwd).await? else {
                     return Ok(Some(declined));
                 };
-                cwd.to_owned()
+                cwd
             }
         };
-        let cwd = if let Some(host) = device {
+        let cwd = if let Some(host) = device.as_deref() {
             if crate::remote::devices::host_call::request(
                 host,
                 "fs.listDirs",
@@ -156,34 +143,24 @@ fn change_project(ctx: IpcContext, requested: Option<String>) -> Handled {
             }
             cwd
         };
-        let applied = PORT
-            .ask(
-                "applyProject",
-                ctx,
-                vec![json!({"tab":tab,"cwd":cwd,"device":device})],
-            )
-            .await?;
-        Ok(Some(if applied != true {
-            declined
-        } else if picked {
-            cwd.into()
-        } else {
-            true.into()
-        }))
+        if !target.apply(ctx.user_data.clone(), cwd.clone()).await? {
+            return Ok(Some(declined));
+        }
+        // As before, a sidebar write never holds up a restart or undoes it on failure.
+        tokio::spawn(crate::routines::ipc::ipc_sidebar_projects_command(
+            ctx,
+            vec![json!({"action":"add","path":cwd}), json!(device)],
+        ));
+        Ok(Some(if picked { cwd.into() } else { true.into() }))
     })
 }
 
-pub(super) fn ipc_status_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
+pub(super) fn ipc_status_get(ctx: IpcContext, _: Vec<Value>) -> Handled {
     Box::pin(async move {
-        if ctx.caller.window.is_none() {
-            return Ok(Some(serde_json::json!({"status":"starting", "cwd":""})));
-        }
-        if let Some(win) = super::local_read_window(&ctx)
-            && let Some(status) = crate::pool::ipc_local_status(None, win).await?
-        {
-            return Ok(Some(status));
-        }
-        PORT.ask_value("statusGet", ctx, args).await
+        let Some(win) = super::tabs::pool_window(&ctx) else {
+            return Ok(Some(json!({"status":"starting", "cwd":""})));
+        };
+        crate::pool::ipc_status(None, win).await.map(Some)
     })
 }
 
@@ -349,14 +326,11 @@ fn local_windows_project(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
 
     use serde_json::json;
 
     use super::*;
     use crate::ipc::Caller;
-    use crate::ports::{Port, apply_answer};
-    use crate::server::Events;
 
     fn ctx(window: Option<i64>, conn_id: Option<&str>) -> IpcContext {
         IpcContext {
@@ -376,113 +350,56 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forwards_sidecar_channels_over_port() {
+    async fn a_project_picker_asks_the_shell_for_the_calling_window_and_honours_cancel() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
-        PORT.replace(None);
-
-        assert_eq!(
-            ipc_status_get(ctx(Some(93_211), None), vec![])
-                .await
-                .err()
-                .unwrap()
-                .code,
-            "sidecar_unavailable"
-        );
-
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 93_211, Value::Null).unwrap();
-        PORT.replace(Some(Arc::clone(&port)));
-
-        let status = tokio::spawn(ipc_status_get(ctx(Some(93_211), None), vec![]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "statusGet");
-        apply_answer(
-            &port,
-            parsed["data"]["ask"].as_u64().unwrap(),
-            Ok(r#"{"status":"ready","cwd":"/repo"}"#),
-        );
-        assert_eq!(
-            status.await.unwrap().unwrap(),
-            Some(json!({"status":"ready","cwd":"/repo"}))
-        );
-
-        let folder = std::env::temp_dir().canonicalize().unwrap();
-        // Use the same spelling the directory check returns on either platform.
-        let folder = folder.to_str().unwrap();
-        for (pick, cancel, applied) in [
-            (false, false, true),
-            (true, false, true),
-            (true, true, false),
-            (true, false, false),
-        ] {
-            let page = ctx(Some(93_211), None);
-            let change = tokio::spawn(if pick {
-                ipc_select_project(page, vec![])
-            } else {
-                ipc_set_project(page, vec![json!({"cwd":folder})])
-            });
+        let (shell, _out, mut frames) = crate::server::Events::capture();
+        crate::ipc::windows::SHELL.send_replace(None);
+        crate::ipc::windows::attach(&shell).unwrap();
+        let port = crate::ipc::windows::SHELL.borrow().clone().unwrap();
+        for (answer, expected) in [("null", None), (r#""/chosen""#, Some("/chosen"))] {
+            let pick = tokio::spawn(pick_folder(42, "/current"));
             let frame = frames.recv().await.unwrap();
-            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-            assert_eq!(parsed["data"]["method"], "projectTarget");
-            apply_answer(
-                &port,
-                parsed["data"]["ask"].as_u64().unwrap(),
-                Ok(r#"{"tab":"first","device":null,"cwd":"/original"}"#),
-            );
-            if pick {
-                let frame = frames.recv().await.unwrap();
-                let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-                assert_eq!(parsed["data"]["method"], "pickFolder");
-                assert_eq!(parsed["data"]["args"]["args"], json!(["/original"]));
-                apply_answer(
-                    &port,
-                    parsed["data"]["ask"].as_u64().unwrap(),
-                    Ok(&if cancel { Value::Null } else { json!(folder) }.to_string()),
-                );
-                if cancel {
-                    assert_eq!(change.await.unwrap().unwrap(), Some(Value::Null));
-                    continue;
-                }
-            }
-            let frame = frames.recv().await.unwrap();
-            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-            assert_eq!(parsed["data"]["method"], "applyProject");
-            assert_eq!(
-                parsed["data"]["args"]["args"],
-                json!([{"tab":"first","device":null,"cwd":folder}])
-            );
-            // The target may have closed while the picker was open.
-            apply_answer(
-                &port,
-                parsed["data"]["ask"].as_u64().unwrap(),
-                Ok(if applied { "true" } else { "false" }),
-            );
-            assert_eq!(
-                change.await.unwrap().unwrap(),
-                Some(if !applied {
-                    Value::Null
-                } else if pick {
-                    json!(folder)
-                } else {
-                    json!(true)
-                })
-            );
+            let request: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(request["data"]["method"], "sidecar.pickFolder");
+            assert_eq!(request["data"]["args"], json!({"wc":42,"cwd":"/current"}));
+            crate::ports::apply_answer(&port, request["data"]["ask"].as_u64().unwrap(), Ok(answer));
+            assert_eq!(pick.await.unwrap().unwrap().as_deref(), expected);
         }
-        let remote = ipc_default_workspace(ctx(Some(4), None), vec![json!("missing")]).await;
-        assert_eq!(remote.unwrap_err().code, "remote_unknown_device");
+        crate::ipc::windows::SHELL.send_replace(None);
+    }
+
+    #[tokio::test]
+    async fn sidecar_calls_without_a_window_do_not_consult_main() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let caller = ctx(None, None);
+        assert_eq!(
+            ipc_status_get(caller.clone(), vec![]).await.unwrap(),
+            Some(json!({"status":"starting","cwd":""}))
+        );
+        assert_eq!(
+            ipc_restart(caller.clone(), vec![]).await.unwrap_err().code,
+            "no_window"
+        );
+        assert_eq!(
+            ipc_select_project(caller.clone(), vec![]).await.unwrap(),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            ipc_set_project(caller, vec![json!({"cwd":"/tmp"})])
+                .await
+                .unwrap(),
+            Some(false.into())
+        );
 
         let mut delegated = ctx(Some(4), None);
         delegated.caller.native_window = Some(false);
-        let restart = tokio::spawn(ipc_restart(delegated, vec![json!({"tabId": "tab-1"})]));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "restart");
-        assert_eq!(parsed["data"]["args"]["args"], json!([{"tabId": "tab-1"}]));
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(restart.await.unwrap().unwrap(), None);
-
-        PORT.replace(None);
+        assert_eq!(super::super::tabs::pool_window(&delegated), Some(4));
+        assert_eq!(
+            ipc_select_project(delegated, vec![]).await.unwrap(),
+            Some(Value::Null)
+        );
+        let remote = ipc_default_workspace(ctx(Some(4), None), vec![json!("missing")]).await;
+        assert_eq!(remote.unwrap_err().code, "remote_unknown_device");
     }
 
     #[tokio::test]

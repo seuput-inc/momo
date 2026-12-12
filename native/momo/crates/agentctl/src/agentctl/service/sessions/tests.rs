@@ -1317,6 +1317,50 @@ async fn closing_a_resting_session_needs_no_card_and_a_tab_the_window_keeps_is_r
 }
 
 #[tokio::test]
+async fn a_direct_window_reply_refuses_or_waits_for_release_without_a_snapshot_change() {
+    use crate::agentctl::service::types::{CloseAnswer, CloseOutcome};
+    for (id, outcome, reason) in [
+        (73_091, CloseOutcome::UnsavedEdits, "unsaved edits"),
+        (73_092, CloseOutcome::Closing, "the app still holds it"),
+    ] {
+        let (control, asked) = rig(
+            id,
+            vec![tab("a", "/s/x_1.jsonl"), tab("b", "/s/y_2.jsonl")],
+            json!({}),
+            move |method, args| match method {
+                "view" if args["event"]["how"] == "close" => {
+                    super::answer_close(
+                        "b",
+                        CloseAnswer {
+                            close_id: args["event"]["closeId"].as_u64().unwrap(),
+                            outcome,
+                        },
+                    );
+                    Ok(Value::Null)
+                }
+                other => main_of(other, args),
+            },
+        );
+        let result = control
+            .run(
+                "a",
+                "momo_session_stop",
+                json!({ "session": "b", "close": true }),
+                None,
+            )
+            .await;
+        assert!(
+            result.is_error && result.text.contains(reason),
+            "{}",
+            result.text
+        );
+        assert_eq!(names(&asked, "view").len(), 1);
+        assert!(!control.mem().closing.contains("b"));
+        control.host.port().close();
+    }
+}
+
+#[tokio::test]
 async fn only_a_stamped_web_orphan_is_released_and_a_requested_close_carries_no_stamp() {
     let mut child = tab("kid", "/s/kid.jsonl");
     child["autoClosable"] = json!(true);

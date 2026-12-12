@@ -19,6 +19,8 @@
 //!   `onSessionFilesChanged` and `onWindowTabsChanged`; and, for what main answers with a promise (`ask_later`):
 //!   `rpc`, `sideChannelLater` and `exiting`.
 
+mod active;
+pub(crate) use active::{file_peer_cwd, ipc_peer_cwd, ipc_project_target, ipc_status};
 mod api;
 mod claims;
 mod close_tab;
@@ -421,97 +423,6 @@ pub(crate) async fn project_sessions_busy(paths: Vec<String>) -> R<bool> {
     .await?
 }
 
-fn remote_tab_cwd(entry: &state::Entry) -> Option<String> {
-    entry
-        .remote_handle
-        .as_ref()
-        .and_then(|tx| *tx.borrow())
-        .and_then(|id| crate::remote::devices::tabs::entry_tab(id).ok())
-        .map(|tab| tab.cwd())
-}
-
-/// Pin the active tab while its project is being picked or checked. A later effect names this
-/// tab explicitly. On a paired host prefer its current directory over the attach-time mirror.
-pub(crate) async fn ipc_project_target(win: i64) -> R<Option<Value>> {
-    on_pool(None, move |ctx| {
-        Box::pin(async move {
-            let Some(ctx) = page_pool(ctx, None).await? else {
-                return Ok(None);
-            };
-            let target = ctx.with(|pool| {
-                let entry = Ctx::entry_for_window(pool, win, None)?;
-                Some((
-                    entry.tab_id.clone(),
-                    entry.device.clone(),
-                    remote_tab_cwd(entry).or_else(|| entry.cwd.clone()),
-                ))
-            });
-            let Some((tab, device, cwd)) = target else {
-                return Ok(Some(Value::Null));
-            };
-            let cwd = match cwd {
-                Some(cwd) => cwd,
-                None => ctx.cwd_of(&tab).await?,
-            };
-            Ok(Some(json!({"tab":tab,"device":device,"cwd":cwd})))
-        })
-    })
-    .await?
-}
-
-/// A remote tab selected by the caller. When the native handle is still opening, the page's mirror
-/// supplies its launch directory. Recheck ownership after that asynchronous read.
-pub(crate) async fn file_peer_cwd(win: i64, device: String, tab: String) -> R<Option<String>> {
-    on_pool(None, move |ctx| {
-        Box::pin(async move {
-            let Some(ctx) = page_pool(ctx, None).await? else {
-                return Ok(None);
-            };
-            let target = || {
-                ctx.with(|pool| {
-                    Ctx::entry_for_window(pool, win, Some(&tab))
-                        .filter(|e| e.device.as_deref() == Some(&device))
-                        .map(|e| (e.seq, remote_tab_cwd(e).or_else(|| e.cwd.clone())))
-                })
-            };
-            let Some((seq, cwd)) = target() else {
-                return Ok(None);
-            };
-            if cwd.is_some() {
-                return Ok(cwd);
-            }
-            let facts = ctx.facts(std::slice::from_ref(&tab)).await?;
-            Ok(target()
-                .filter(|(now, _)| *now == seq)
-                .and_then(|(_, cwd)| {
-                    cwd.or_else(|| facts[&tab]["cwd"].as_str().map(str::to_owned))
-                }))
-        })
-    })
-    .await?
-}
-
-/// The active tab's cwd only when it belongs to the requested peer. An opening remote tab's
-/// mirror knows its requested cwd before the core has its remote handle.
-pub(crate) async fn ipc_peer_cwd(win: i64, device: String) -> R<Option<Value>> {
-    on_pool(None, move |ctx| {
-        Box::pin(async move {
-            let Some(ctx) = page_pool(ctx, None).await? else {
-                return Ok(None);
-            };
-            ctx.with(|pool| {
-                let target = Ctx::entry_for_window(pool, win, None)
-                    .filter(|entry| entry.device.as_deref() == Some(device.as_str()));
-                let Some(entry) = target else {
-                    return Ok(Some(Value::Null));
-                };
-                Ok(remote_tab_cwd(entry).map(Value::String))
-            })
-        })
-    })
-    .await?
-}
-
 /// The Terminal panel's tab `tab` of window `win` (`ipc/terminal.rs`), with this computer's tab's folder. None: no pool
 /// or no such tab there.
 pub(crate) async fn terminal_target(
@@ -613,37 +524,51 @@ async fn page_pool(ctx: Option<Ctx>, id: Option<u64>) -> R<Option<Ctx>> {
         .ok_or_else(|| Fault::new("no_instance", "The desktop pool could not be reopened"))
 }
 
-/// Read a local entry on the hub thread. The caller's window, not a tab id alone, grants access.
-/// While the pool is absent the existing IPC dispatcher still owns startup and recovery.
-async fn local_entry_for_window<T: Send + 'static>(
-    id: Option<u64>,
+/// Only the owning window may reply. Another window can be viewing the same tab.
+pub(crate) async fn ipc_answer_close(
     win: i64,
-    tab: Option<String>,
-    read: impl FnOnce(&state::Entry) -> Option<T> + Send + 'static,
-) -> R<Option<T>> {
-    on_pool(id, move |ctx| {
+    tab: String,
+    answer: crate::agentctl::service::types::CloseAnswer,
+) -> R<()> {
+    on_pool(None, move |ctx| {
         Box::pin(async move {
-            ctx.and_then(|ctx| {
-                ctx.with(|pool| {
-                    Ctx::entry_for_window(pool, win, tab.as_deref())
-                        .filter(|entry| entry.device.is_none() && !entry.hosted_view)
-                        .and_then(read)
-                })
-            })
+            if ctx.is_some_and(|ctx| ctx.window_of_tab(&tab) == win) {
+                crate::agentctl::service::sessions::answer_close(&tab, answer);
+            }
         })
     })
     .await
 }
 
-pub(crate) async fn ipc_local_lane(
+/// Resolve once on the hub thread. A viewer can only address tabs shown in that window.
+/// Startup, a hosted view or an unattached peer still needs the mirror dispatcher.
+pub(crate) enum CommandTarget {
+    Local(crate::sidecar::LocalLane),
+    Peer(std::sync::Arc<crate::remote::devices::tab::RemoteTab>),
+}
+
+pub(crate) async fn ipc_command_target(
     id: Option<u64>,
     win: i64,
     tab: Option<String>,
-) -> R<Option<crate::sidecar::LocalLane>> {
-    local_entry_for_window(id, win, tab, |entry| {
-        (entry.status == "ready")
-            .then(|| entry.local_lane.clone())
-            .flatten()
+) -> R<Option<CommandTarget>> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            ctx?.with(|pool| {
+                let entry = Ctx::entry_for_window(pool, win, tab.as_deref())?;
+                if entry.hosted_view || entry.status != "ready" {
+                    return None;
+                }
+                if entry.device.is_some() {
+                    let remote = entry.remote_tab()?;
+                    return (remote.takes_commands()
+                        && !remote.offline()
+                        && remote.status() == "ready")
+                        .then_some(CommandTarget::Peer(remote));
+                }
+                entry.local_lane.clone().map(CommandTarget::Local)
+            })
+        })
     })
     .await
 }
@@ -700,31 +625,6 @@ pub(crate) async fn ipc_abort(
         })
     })
     .await?
-}
-
-/// A local lane publishes its full status at acquire and on every transition. For a paired tab,
-/// read the core's remote handle directly; during attach its mirror may still be the only reader.
-pub(crate) async fn ipc_local_status(id: Option<u64>, win: i64) -> R<Option<Value>> {
-    on_pool(id, move |ctx| {
-        Box::pin(async move {
-            let ctx = ctx?;
-            ctx.with(|pool| {
-                if let Some(entry) = Ctx::entry_for_window(pool, win, None) {
-                    if let Some(handle) = entry.remote_handle.as_ref().and_then(|tx| *tx.borrow())
-                        && let Ok(tab) = crate::remote::devices::tabs::entry_tab(handle)
-                    {
-                        return Some(tab.status_payload());
-                    }
-                    let mut status = entry.local_status.clone()?;
-                    status["cwd"] = json!(entry.cwd.as_ref()?);
-                    Some(status)
-                } else {
-                    Some(json!({"status":"starting", "cwd":pool.windows.get(&win)?.cwd.as_ref()?}))
-                }
-            })
-        })
-    })
-    .await
 }
 
 /// Requests and sticky extension state are scoped to the caller's pool window (including a paired page).

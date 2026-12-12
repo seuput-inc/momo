@@ -360,7 +360,9 @@ describe("SidecarManager", () => {
 		const tab = "local-read";
 		try {
 			// Bind only the shell IPC table. A Node fallback rejects with rpc_unavailable.
-			await core().call("ipc.start", { policy: IPC_POLICY });
+			await core().call("ipc.start", { policy: IPC_POLICY, userData: testAccountsDir });
+			pool.registerWindow(win, cwd);
+			await expect(invoke(IPC_COMMANDS.SIDECAR_STATUS_GET, 51, [])).resolves.toEqual({ status: "starting", cwd });
 			const ready = waitForReady(sidecar);
 			expect(pool.acquire(cwd, win, tab)).toBe(sidecar);
 			await ready;
@@ -431,6 +433,9 @@ describe("SidecarManager", () => {
 				data: { text: "false/1" },
 			});
 			await expect(invoke(IPC_COMMANDS.SIDECAR_STATUS_GET, 51, [])).resolves.toMatchObject({ cwd, status: "ready" });
+			await expect(invoke(IPC_COMMANDS.SIDECAR_RESTART, 52, [{ tabId: tab }])).rejects.toMatchObject({
+				code: "unknown_tab",
+			});
 			const previousSpawn = sidecar.stockSpawn;
 			const restart = vi.spyOn(core(), "call");
 			try {
@@ -451,6 +456,18 @@ describe("SidecarManager", () => {
 			} finally {
 				restart.mockRestore();
 			}
+			// Changing projects starts fresh, even after this lane resumed a saved file.
+			const next = path.join(cwd, "next");
+			await expect(invoke(IPC_COMMANDS.SIDECAR_SET_PROJECT, 51, [{ cwd: next }])).resolves.toBe(false);
+			await fs.mkdir(next);
+			const restarted = waitForReady(sidecar);
+			await expect(invoke(IPC_COMMANDS.SIDECAR_SET_PROJECT, 51, [{ cwd: next }])).resolves.toBe(true);
+			await restarted;
+			expect(pool.windowCwd(51)).toBe(next);
+			expect(sidecar.cwd).toBe(next);
+			expect(isolatedOmpArgs(JSON.parse(await fs.readFile(path.join(cwd, "argv.json"), "utf8")))).not.toContain(
+				"--session",
+			);
 		} finally {
 			pool.releaseTab(tab);
 			await pool.whenTabExited(tab);

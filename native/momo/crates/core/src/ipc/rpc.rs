@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
+use crate::pool::CommandTarget;
 use crate::server::{Fault, Registry};
 use crate::sidecar::LocalCommand;
 
@@ -84,12 +85,12 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool) -> Handled {
                     }
                     let answer = PORT
                         .ask(
-                            "prepareTurn",
+                            "command",
                             ctx,
                             vec![
                                 local,
-                                json!(ticket),
                                 json!(for_tab),
+                                json!(ticket),
                                 json!(timeout.as_millis() as u64),
                             ],
                         )
@@ -109,12 +110,37 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool) -> Handled {
                     "channel": if for_tab { "rpc:command-for-tab" } else { "rpc:command" }
                 });
                 crate::pool::ipc_abort(win, tab, stop, command, timeout).await
-            } else if let Some(command) = LocalCommand::from_page(requested)
-                && let Some(lane) = crate::pool::ipc_local_lane(None, win, tab).await?
-            {
-                lane.command(command, timeout).await
             } else {
-                Ok(None)
+                let local = LocalCommand::from_page(requested);
+                if (local.is_some() || peer_read(requested))
+                    && let Some(target) = crate::pool::ipc_command_target(None, win, tab).await?
+                {
+                    match (target, local) {
+                        (CommandTarget::Local(lane), Some(command)) => {
+                            lane.command(command, timeout).await
+                        }
+                        (CommandTarget::Local(_), None) => Ok(None),
+                        (CommandTarget::Peer(peer), _) => {
+                            // Leave an omitted deadline to the host. Once sent, even a lost
+                            // answer belongs to this handle and must never be resubmitted.
+                            let wanted = payload["timeoutMs"].as_f64();
+                            let answer = peer.command(requested.clone(), wanted).await;
+                            return Ok(Some(answer.unwrap_or_else(|error| {
+                                let offline = error.code == "remote_offline";
+                                let mut frame = delivery_failure(
+                                    requested,
+                                    Fault::new("remote", error.message),
+                                );
+                                if offline {
+                                    frame["code"] = json!("remote_offline");
+                                }
+                                frame
+                            })));
+                        }
+                    }
+                } else {
+                    Ok(None)
+                }
             };
             match result {
                 Ok(Some(response)) => return Ok(Some(response)),
@@ -125,6 +151,37 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool) -> Handled {
         PORT.ask_value("command", ctx, vec![payload, Value::Bool(for_tab)])
             .await
     })
+}
+
+/// These reads need GUI dispatch on this computer, but a paired tab's native transport
+/// already owns its journal, delta decoding and image references. No item-routing flags.
+fn peer_read(command: &Value) -> bool {
+    let Some(fields) = command.as_object() else {
+        return false;
+    };
+    if fields
+        .get("id")
+        .is_some_and(|v| v.as_str().is_none_or(|id| id.starts_with("gui-m-")))
+    {
+        return false;
+    }
+    let arguments: &[&str] = match command["type"].as_str() {
+        Some("get_transcript_page") => &["cursor", "limit", "fromEnd", "ifVersion", "imageRefs"],
+        Some("get_subagent_messages" | "get_subagent_transcript") => &[
+            "subagentId",
+            "sessionFile",
+            "fromByte",
+            "firstPrompt",
+            "imageRefs",
+            "tails",
+            "knownTail",
+        ],
+        Some("read_image_blob") => &["ref"],
+        _ => return false,
+    };
+    fields
+        .keys()
+        .all(|key| matches!(key.as_str(), "id" | "type") || arguments.contains(&key.as_str()))
 }
 
 /// A window may address its active or an explicitly shown tab. Unusual timers keep the JS dispatcher's semantics.
@@ -458,6 +515,32 @@ mod tests {
                 native_window: None,
             },
             user_data: None,
+        }
+    }
+
+    #[test]
+    fn peer_transcript_reads_do_not_admit_dispatcher_or_item_commands() {
+        for command in [
+            json!({"type":"get_transcript_page","fromEnd":true,"limit":42,"id":"r"}),
+            json!({"type":"get_subagent_messages","fromByte":20,"sessionFile":"s"}),
+            json!({"type":"get_subagent_transcript","subagentId":"sub"}),
+            json!({"type":"read_image_blob","ref":"blob:sha256:..."}),
+        ] {
+            assert!(peer_read(&command));
+            for extra in ["itemTab", "itemFirst", "origin", "id"] {
+                let mut invalid = command.clone();
+                invalid[extra] = json!("gui-m-1");
+                assert!(!peer_read(&invalid));
+            }
+        }
+        for kind in [
+            "switch_session",
+            "get_state",
+            "prompt",
+            "agent_turn_scope",
+            "abort",
+        ] {
+            assert!(!peer_read(&json!({"type":kind})));
         }
     }
 

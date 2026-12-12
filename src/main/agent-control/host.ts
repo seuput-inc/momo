@@ -24,8 +24,6 @@ import {
 	AGENT_CONTROL_VIEW,
 	AGENT_HIDDEN_PREFS_KEY,
 	AGENT_SCHEDULE_PREFIX,
-	type AgentCloseAnswer,
-	type AgentCloseOutcome,
 	type AgentControlToolName,
 	type AgentControlViewEvent,
 	type AgentReviewEvent,
@@ -502,8 +500,6 @@ export class AgentControlRuntime {
 	readonly #outsideCards = new Map<string, Promise<void>>();
 	/** The routines' wake-ups waiting for their turn, by run: how each ended is what the core tells (`wakeDone`). */
 	readonly #wakes = new Map<string, (result: { code: number | null; error?: string }) => void>();
-	/** Each tab's window's latest answer to an agent close (`AGENT_CLOSE_ANSWER`), read by the core's close. */
-	readonly #closeAnswers = new Map<string, { closeId: number; outcome: AgentCloseOutcome }>();
 	/**
 	 * Sessions an agent is opening with a first message, by tab: since when, and when the message's prompt was answered.
 	 * An update restart waits for them (`opening`), because until the new session's omp took the prompt (and its turn
@@ -812,16 +808,6 @@ export class AgentControlRuntime {
 	}
 
 	/**
-	 * The window that holds `tabId` answered the agent close `closeId` (its own `applyAgentView`). Only the window that
-	 * owns the tab may answer for it; the core reads the answer with the next snapshot.
-	 */
-	answerClose(win: ClientWindow, answer: AgentCloseAnswer): void {
-		if (this.#deps.pool.windowOfTab(answer.tabId) !== win) return;
-		this.#closeAnswers.set(answer.tabId, { closeId: answer.closeId, outcome: answer.outcome });
-		this.control.changed();
-	}
-
-	/**
 	 * Tells `tabId`'s opener what main saw happen to that tab, as an `momo_report` of the tab's own: through the
 	 * core's mail outbox, so an opener whose omp is not up yet gets it once it is; `id` makes a repeat one report.
 	 * Nothing for a tab nobody opened.
@@ -1112,7 +1098,6 @@ export class AgentControlRuntime {
 						processTag: sidecar?.processTag,
 						ompPid: sidecar?.pid,
 						reconnecting: sidecar?.statusPayload?.reconnecting,
-						closeAnswer: this.#closeAnswers.get(id),
 						webEdits:
 							owner && isWebWindow(owner.webContents.id)
 								? deps.fileEdits.edits(owner.webContents.id, id)
