@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSessionRpcClient } from "../../../shared/rpc-client";
 import type { RpcCommand, RpcResponse, SettingEntry } from "../../../shared/rpc-types";
 import { I18nProvider, translate } from "../../lib/i18n";
+import { useTabsStore } from "../../stores/tabs";
 import { humanizeSettingPath, SchemaSettingRow } from "./SchemaSettingRow";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -26,6 +27,7 @@ let root: Root | undefined;
 afterEach(async () => {
 	if (root) await act(async () => root?.unmount());
 	root = undefined;
+	useTabsStore.getState().reset();
 	document.body.innerHTML = "";
 });
 
@@ -156,6 +158,21 @@ describe("SchemaSettingRow", () => {
 		expect(stock.writes).toEqual([]);
 		// Nothing pending: this Escape is the page's (it goes back to the session).
 		expect(await key("Escape")).toEqual({ prevented: false, stopped: false });
+	});
+
+	it("drops drafts and pending saves when the active tab changes on the same client", async () => {
+		const stock = stockSettings(value => saved(value, ["global"]));
+		const { onCommitted } = await mount(entry(), 8192);
+		stock.holdNext();
+		await type("10000");
+		await blur();
+		await type("12000");
+		await act(async () => useTabsStore.setState({ activeTabId: "other" }));
+		expect(field().value).toBe("8192");
+		await act(async () => stock.release());
+		await blur();
+		expect(onCommitted).not.toHaveBeenCalled();
+		expect(stock.writes).toEqual([10000]);
 	});
 
 	it("a later save wins over an earlier one still in flight", async () => {

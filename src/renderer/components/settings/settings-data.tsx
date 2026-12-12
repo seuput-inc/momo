@@ -6,7 +6,7 @@
  * write through set_setting themselves and report back via `onCommitted`.
  */
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { SettingProvenance, SettingsSchemaResult } from "../../../shared/rpc-types";
 import { useTabPollKey } from "../../hooks/use-tab-poll";
 import { useT } from "../../lib/i18n";
@@ -70,24 +70,38 @@ const lastRead = new Map<
 	{ schema: SettingsSchemaResult; values: Record<string, unknown>; advisorActive?: boolean }
 >();
 
+type SettingsRead = Pick<SettingsData, "schema" | "values" | "advisorActive" | "loadState" | "loadError">;
+const pending: SettingsRead = {
+	schema: null,
+	values: {},
+	advisorActive: undefined,
+	loadState: "loading",
+	loadError: null,
+};
+
 /** Owns the agent-settings state for one mounted Settings page. */
 export function useSettingsDataLoader(): SettingsData {
 	const tabKey = useTabPollKey();
-	const known = lastRead.get(tabKey);
+	// Even A → B → A gets a new owner: callbacks from the first visit must not update the second.
+	const owner = useMemo(() => ({ tabKey, version: 0 }), [tabKey]);
 	const tabRpc = useTabRpc();
 	const t = useT();
 	const sidecarStatus = useSessionStore(state => state.status);
 	const sidecarReady = sidecarStatus === "ready";
 	const sidecarBusy = useSidecarBusy();
-	const [loadState, setLoadState] = useState<LoadState>(known ? "ready" : "loading");
-	const [loadError, setLoadError] = useState<string | null>(null);
-	const [schema, setSchema] = useState<SettingsSchemaResult | null>(known?.schema ?? null);
-	const [values, setValues] = useState<Record<string, unknown>>(known?.values ?? {});
-	const [advisorActive, setAdvisorActive] = useState<boolean | undefined>(known?.advisorActive);
-	const shownSchema = useRef(schema);
-	shownSchema.current = schema;
+	const [read, setRead] = useState<SettingsRead & { owner: typeof owner }>(() => {
+		const known = lastRead.get(owner.tabKey);
+		return { owner, ...pending, ...known, loadState: known ? "ready" : "loading" };
+	});
+	// On a switch, withhold all editors until the new tab answers, even with a shared RPC client.
+	const current = read.owner === owner ? read : pending;
 	const [reloadToken, setReloadToken] = useState(0);
-	const settingsVersion = useRef(0);
+
+	useEffect(() => {
+		if (read.owner === owner && read.schema && read.loadState === "ready") {
+			lastRead.set(owner.tabKey, { schema: read.schema, values: read.values, advisorActive: read.advisorActive });
+		}
+	}, [read, owner]);
 
 	const retry = useCallback(() => {
 		useSessionStore.getState().clearSidecarError();
@@ -103,93 +117,79 @@ export function useSettingsDataLoader(): SettingsData {
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reloadToken is the explicit retry trigger.
 	useEffect(() => {
-		if (!sidecarReady) {
-			// Keep cached schema data for navigation, but never look editable while the RPC owner is down.
-			setLoadState("loading");
-			setLoadError(null);
-			return;
-		}
+		setRead(previous =>
+			previous.owner === owner && sidecarReady && previous.schema ? previous : { owner, ...pending },
+		);
+		if (!sidecarReady) return;
 		let cancelled = false;
-		const version = ++settingsVersion.current;
-		// Rows already shown stay (and stay editable) while the read replaces them in place.
-		if (!shownSchema.current) setLoadState("loading");
-		setLoadError(null);
+		const version = ++owner.version;
+		const fail = (loadError: string) => setRead({ owner, ...pending, loadState: "error", loadError });
 		void (async () => {
 			try {
 				const [schemaRes, settingsRes] = await Promise.all([tabRpc.getSettingsSchema(), tabRpc.getSettings()]);
 				if (cancelled) return;
-				if (!schemaRes.success) {
-					setSchema(null);
-					setLoadError(schemaRes.error);
-					setLoadState("error");
-					return;
-				}
-				const result = schemaRes.data as SettingsSchemaResult | undefined;
-				if (!result || !Array.isArray(result.entries) || !Array.isArray(result.tabs)) {
-					setSchema(null);
-					setLoadError(t("settings.schemaMalformed"));
-					setLoadState("error");
-					return;
-				}
-				const nextValues: Record<string, unknown> = {};
-				for (const entry of result.entries) nextValues[entry.path] = entry.value;
-				let advisorFromRead: boolean | undefined;
-				if (settingsRes.success) {
-					const data = settingsRes.data as SettingsResponseData | undefined;
-					advisorFromRead = data?.advisorActive;
-					if (data?.values) Object.assign(nextValues, data.values);
-					if (typeof data?.advisorEnabled === "boolean") nextValues["advisor.enabled"] = data.advisorEnabled;
-					setAdvisorActive(data?.advisorActive);
-				}
-				setSchema(result);
-				setValues(previous => {
-					const merged = version === settingsVersion.current ? nextValues : { ...nextValues, ...previous };
-					lastRead.set(tabKey, { schema: result, values: merged, advisorActive: advisorFromRead });
-					return merged;
-				});
-				setLoadState("ready");
+				if (!schemaRes.success) return fail(schemaRes.error);
+				if (!settingsRes.success) return fail(settingsRes.error);
+				const schema = schemaRes.data as SettingsSchemaResult | undefined;
+				const data = settingsRes.data as SettingsResponseData | undefined;
+				if (!schema || !Array.isArray(schema.entries) || !Array.isArray(schema.tabs) || !data?.values)
+					return fail(t("settings.schemaMalformed"));
+				const values: Record<string, unknown> = {};
+				for (const entry of schema.entries) values[entry.path] = entry.value;
+				Object.assign(values, data.values);
+				if (typeof data.advisorEnabled === "boolean") values["advisor.enabled"] = data.advisorEnabled;
+				setRead(previous => ({
+					owner,
+					schema,
+					loadError: null,
+					loadState: "ready",
+					values:
+						version === owner.version || previous.owner !== owner ? values : { ...values, ...previous.values },
+					advisorActive: data.advisorActive,
+				}));
 			} catch (err) {
-				if (!cancelled) {
-					setSchema(null);
-					setLoadError(String(err));
-					setLoadState("error");
-				}
+				if (!cancelled) fail(String(err));
 			}
 		})();
 		return () => {
 			cancelled = true;
 		};
-	}, [reloadToken, sidecarReady, t, tabRpc, tabKey]);
+	}, [reloadToken, sidecarReady, t, tabRpc, owner]);
 
 	// External edits (composer controls, TUI, another window) push config_update:
 	// refetch values only; per-row drafts win over `values`, so in-progress edits survive.
 	useEffect(() => {
 		let cancelled = false;
 		const unsubscribe = window.omp.events.onConfigUpdate(() => {
-			const version = ++settingsVersion.current;
+			const version = ++owner.version;
 			void tabRpc
 				.getSettings()
 				.then(res => {
-					if (cancelled || version !== settingsVersion.current || !res.success) return;
+					if (cancelled || version !== owner.version || !res.success) return;
 					const data = res.data as SettingsResponseData | undefined;
 					if (!data?.values) return;
 					const nextValues = { ...data.values };
 					if (typeof data.advisorEnabled === "boolean") nextValues["advisor.enabled"] = data.advisorEnabled;
-					setValues(prev => ({ ...prev, ...nextValues }));
 					const provenance = data.provenance;
-					if (provenance)
-						setSchema(previous =>
-							previous
-								? {
-										...previous,
-										entries: previous.entries.map(entry => ({
-											...entry,
-											provenance: provenance[entry.path] ?? entry.provenance,
-										})),
-									}
-								: previous,
-						);
-					setAdvisorActive(data.advisorActive);
+					setRead(previous => {
+						if (previous.owner !== owner) return previous;
+						const schema = previous.schema;
+						return {
+							...previous,
+							values: { ...previous.values, ...nextValues },
+							advisorActive: data.advisorActive,
+							schema:
+								schema && provenance
+									? {
+											...schema,
+											entries: schema.entries.map(entry => ({
+												...entry,
+												provenance: provenance[entry.path] ?? entry.provenance,
+											})),
+										}
+									: schema,
+						};
+					});
 				})
 				.catch(() => {});
 		});
@@ -197,12 +197,17 @@ export function useSettingsDataLoader(): SettingsData {
 			cancelled = true;
 			unsubscribe();
 		};
-	}, [tabRpc.getSettings]);
+	}, [tabRpc.getSettings, owner]);
 
-	const onCommitted = useCallback((path: string, value: unknown) => {
-		settingsVersion.current++;
-		setValues(prev => ({ ...prev, [path]: value }));
-	}, []);
+	const onCommitted = useCallback(
+		(path: string, value: unknown) => {
+			owner.version++;
+			setRead(previous =>
+				previous.owner === owner ? { ...previous, values: { ...previous.values, [path]: value } } : previous,
+			);
+		},
+		[owner],
+	);
 
-	return { schema, values, loadState, loadError, sidecarReady, sidecarBusy, advisorActive, onCommitted, retry };
+	return { ...current, sidecarReady, sidecarBusy, onCommitted, retry };
 }
