@@ -1909,8 +1909,85 @@ async fn all_12_ipc_handlers_round_trip_wire_contract() {
     assert_eq!(removed["clearedRoles"], json!(["defaultCoordinator"]));
 }
 
+fn check_registry_recovery(bytes: &[u8], backup: bool) {
+    let profile = tempfile::tempdir().unwrap();
+    let reg = isolated_registry(profile.path());
+    let paths = [reg.accounts_file(), reg.orchestration_file()];
+    reg.ensure_initialized().unwrap();
+    assert!(reg.orchestration_update(OrchestrationConfig::default()).ok);
+    let mut originals = Vec::new();
+    for path in &paths {
+        let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        doc["revision"] = json!(42);
+        let valid = serde_json::to_vec_pretty(&doc).unwrap();
+        if backup {
+            fs::write(path.with_added_extension("bak"), &valid).unwrap();
+        }
+        originals.push(valid);
+        fs::write(path, bytes).unwrap();
+    }
+    let fresh = isolated_registry(profile.path());
+    assert!(fresh.list().unwrap().accounts.is_empty());
+    fresh.orchestration_get().unwrap();
+    for path in &paths {
+        let doc: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(doc["revision"], if backup { 42 } else { 0 });
+        if !bytes.iter().all(u8::is_ascii_whitespace) {
+            let prefix = format!("{}.corrupt.", path.file_name().unwrap().to_string_lossy());
+            let saved = fs::read_dir(profile.path())
+                .unwrap()
+                .flatten()
+                .find(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+                .unwrap();
+            assert_eq!(fs::read(saved.path()).unwrap(), bytes);
+        }
+    }
+    assert!(
+        fresh
+            .add_omp(AddOmpRequest {
+                label: "Recovered".into(),
+                mode: OmpAddMode::Isolated
+            })
+            .ok
+    );
+    assert!(
+        fresh
+            .orchestration_update(OrchestrationConfig::default())
+            .ok
+    );
+    if backup {
+        for (path, original) in paths.iter().zip(originals) {
+            let previous: serde_json::Value =
+                serde_json::from_slice(&fs::read(path.with_added_extension("bak")).unwrap())
+                    .unwrap();
+            assert_eq!(
+                previous,
+                serde_json::from_slice::<serde_json::Value>(&original).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn zero_length_documents_recover() {
+    check_registry_recovery(b"", false);
+    check_registry_recovery(b"", true);
+}
+#[test]
+fn whitespace_documents_recover() {
+    check_registry_recovery(b" \t\r\n", false);
+}
+#[test]
+fn damaged_documents_restore_previous_revision() {
+    check_registry_recovery(b"{broken", true);
+}
+#[test]
+fn damaged_documents_preserve_original_before_reset() {
+    check_registry_recovery(b"{broken", false);
+}
+
 #[tokio::test]
-async fn corrupt_accounts_and_orchestration_json_fail_closed_without_overwriting() {
+async fn unreadable_backups_fail_closed_without_overwriting() {
     let profile = tempfile::tempdir().unwrap();
     let reg = Arc::new(isolated_registry(profile.path()));
     let ctx = || test_ctx(profile.path().to_path_buf());
@@ -1920,8 +1997,9 @@ async fn corrupt_accounts_and_orchestration_json_fail_closed_without_overwriting
     let corrupt_accounts = b"{ \"version\": 1, \"accounts\": [ CORRUPT_JSON";
     fs::write(reg.accounts_file(), corrupt_accounts).unwrap();
 
+    fs::create_dir(reg.accounts_file().with_added_extension("bak")).unwrap();
     let list_err = reg.list().unwrap_err();
-    assert!(list_err.contains("corrupt accounts.json"));
+    assert!(list_err.contains("accounts.json.bak"));
     let ipc_list_err = ipc_accounts_list(ctx(), vec![]).await.unwrap_err();
     assert_eq!(ipc_list_err.code, "corrupt_accounts_store");
 
@@ -1937,7 +2015,7 @@ async fn corrupt_accounts_and_orchestration_json_fail_closed_without_overwriting
             .error
             .as_deref()
             .unwrap_or("")
-            .contains("corrupt accounts.json")
+            .contains("accounts.json.bak")
     );
 
     let add_omp_res = reg.add_omp(AddOmpRequest {
@@ -1989,10 +2067,11 @@ async fn corrupt_accounts_and_orchestration_json_fail_closed_without_overwriting
 
     let corrupt_orch = b"{ \"version\": 1, \"config\": { BROKEN";
     fs::write(reg2.orchestration_file(), corrupt_orch).unwrap();
+    fs::create_dir(reg2.orchestration_file().with_added_extension("bak")).unwrap();
 
     let reg3 = isolated_registry(profile.path());
     let orch_err = reg3.orchestration_get().unwrap_err();
-    assert!(orch_err.contains("corrupt orchestration.json"));
+    assert!(orch_err.contains("orchestration.json.bak"));
     let ipc_orch_err = ipc_orchestration_get(ctx(), vec![]).await.unwrap_err();
     assert_eq!(ipc_orch_err.code, "corrupt_orchestration_store");
 
