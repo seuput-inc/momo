@@ -37,6 +37,7 @@ let localPlatform = "darwin";
 const notConnected = { type: "response", command: "test", success: false, error: "not connected" };
 Object.assign(window as unknown as Record<string, unknown>, {
 	omp: {
+		controlSocket: { failure: async () => null },
 		mobileWeb: fakeMobileWeb().api,
 		remote: {
 			getState: vi.fn(async () => {
@@ -46,6 +47,7 @@ Object.assign(window as unknown as Record<string, unknown>, {
 			onTailnet: vi.fn(() => () => {}),
 		},
 		prefs: {
+			defaultBrowserStatus: async () => ({ browsers: [] }),
 			macPermissionsStatus: vi.fn(async () => ({ accessibility: true, screen: true })),
 			get: vi.fn(async () => undefined),
 			set: vi.fn(async () => {}),
@@ -134,6 +136,56 @@ afterEach(async () => {
 	useRemoteStore.getState().reset();
 	useSessionStore.getState().reset();
 	setFocusedSessionRuntime(null);
+});
+
+describe("Settings without an omp bridge", () => {
+	it.each(["advanced", "permissions", "tools", "agent"])("opens %s safely on a Windows native tab", async section => {
+		document.documentElement.dataset.platform = "win32";
+		focusTab(undefined);
+		useTabsStore.setState(state => ({
+			tabs: state.tabs.map(tab => ({
+				...tab,
+				backend: { kind: "provider_cli" as const, provider: "codex" as const },
+			})),
+		}));
+		useSessionStore.setState({ status: "ready" });
+		vi.mocked(window.omp.rpc.getSettingsSchema).mockClear();
+		await openSettings(section);
+		expect(window.omp.rpc.getSettingsSchema).not.toHaveBeenCalled();
+		expect(query('[data-settings-nav="advanced"],[data-settings-nav="permissions"]')).toBeNull();
+		expect(query("[data-settings-connection-notice],#setting-steeringMode")).toBeNull();
+		expect(
+			query(
+				section === "agent"
+					? "#setting-gui-pstack"
+					: section === "tools"
+						? "#setting-gui-agentControl"
+						: "#setting-gui-language",
+			),
+		).not.toBeNull();
+	});
+	it("keeps Momo settings editable after disconnection and reopens bridge pages when ready", async () => {
+		focusTab(undefined);
+		useSessionStore.setState({ status: "error" });
+		await openSettings("agent");
+		expect(query("[data-settings-connection-notice],#setting-steeringMode")).toBeNull();
+		expect(query("#setting-gui-pstack")).not.toBeNull();
+		expect(query('[data-settings-nav="advanced"]')).toBeNull();
+		vi.mocked(window.omp.rpc.getSettingsSchema).mockResolvedValueOnce({
+			type: "response",
+			command: "get_settings_schema",
+			success: true,
+			data: { tabs: [], entries: [{ path: "mystery.flag", type: "boolean", value: true, advanced: true }] },
+		});
+		vi.mocked(window.omp.rpc.getSettings).mockResolvedValueOnce({
+			type: "response",
+			command: "get_settings",
+			success: true,
+			data: { values: {} },
+		});
+		await act(async () => useSessionStore.setState({ status: "ready" }));
+		expect(query('[data-settings-nav="advanced"]')).not.toBeNull();
+	});
 });
 
 describe("Settings for a tab on a paired host", () => {

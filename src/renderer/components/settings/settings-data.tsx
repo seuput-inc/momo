@@ -12,9 +12,9 @@ import { useTabPollKey } from "../../hooks/use-tab-poll";
 import { useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { useMessagesStore } from "../../stores/messages";
+import { useModelStore } from "../../stores/model";
 import { useSessionStore } from "../../stores/session";
-import { focusedSessionRuntime } from "../../stores/session-runtime-context";
-import { toastError } from "../../stores/toast";
+import { useTabsStore } from "../../stores/tabs";
 
 export type LoadState = "loading" | "error" | "ready";
 
@@ -35,7 +35,7 @@ export interface SettingsData {
 	sidecarBusy: boolean;
 	advisorActive: boolean | undefined;
 	onCommitted: (path: string, value: unknown) => void;
-	/** Re-read schema and values (and restart a dead sidecar). */
+	/** Re-read the connected bridge’s schema and values. */
 	retry: () => void;
 }
 
@@ -86,15 +86,19 @@ export function useSettingsDataLoader(): SettingsData {
 	const owner = useMemo(() => ({ tabKey, version: 0 }), [tabKey]);
 	const tabRpc = useTabRpc();
 	const t = useT();
-	const sidecarStatus = useSessionStore(state => state.status);
-	const sidecarReady = sidecarStatus === "ready";
+	// Native lanes can be ready and serve get_settings without implementing the
+	// gui-bridge schema. Prefer the tab's backend while the model store hydrates.
+	const backend = useTabsStore(state => state.tabs.find(tab => tab.id === tabKey)?.backend?.kind);
+	const nativeBackend = useModelStore(state => state.nativeBackend);
+	const sidecarReady =
+		useSessionStore(state => state.status) === "ready" && (backend ? backend === "omp" : !nativeBackend);
 	const sidecarBusy = useSidecarBusy();
 	const [read, setRead] = useState<SettingsRead & { owner: typeof owner }>(() => {
 		const known = lastRead.get(owner.tabKey);
 		return { owner, ...pending, ...known, loadState: known ? "ready" : "loading" };
 	});
 	// On a switch, withhold all editors until the new tab answers, even with a shared RPC client.
-	const current = read.owner === owner ? read : pending;
+	const current = sidecarReady && read.owner === owner ? read : pending;
 	const [reloadToken, setReloadToken] = useState(0);
 
 	useEffect(() => {
@@ -103,17 +107,7 @@ export function useSettingsDataLoader(): SettingsData {
 		}
 	}, [read, owner]);
 
-	const retry = useCallback(() => {
-		useSessionStore.getState().clearSidecarError();
-		setReloadToken(token => token + 1);
-		if (sidecarBusy || sidecarStatus === "ready" || sidecarStatus === "starting" || sidecarStatus === "restarting")
-			return;
-		const runtime = focusedSessionRuntime();
-		const sessionFile = useSessionStore.getState().sessionFile;
-		void window.omp.sidecar
-			.restart({ tabId: runtime?.tabId, sessionPath: sessionFile ?? undefined })
-			.catch(error => toastError({ title: t("settings.connection.restartFailed"), error }));
-	}, [sidecarBusy, sidecarStatus, t]);
+	const retry = useCallback(() => setReloadToken(token => token + 1), []);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reloadToken is the explicit retry trigger.
 	useEffect(() => {
@@ -159,6 +153,7 @@ export function useSettingsDataLoader(): SettingsData {
 	// External edits (composer controls, TUI, another window) push config_update:
 	// refetch values only; per-row drafts win over `values`, so in-progress edits survive.
 	useEffect(() => {
+		if (!sidecarReady) return;
 		let cancelled = false;
 		const unsubscribe = window.omp.events.onConfigUpdate(() => {
 			const version = ++owner.version;
@@ -197,7 +192,7 @@ export function useSettingsDataLoader(): SettingsData {
 			cancelled = true;
 			unsubscribe();
 		};
-	}, [tabRpc.getSettings, owner]);
+	}, [tabRpc.getSettings, owner, sidecarReady]);
 
 	const onCommitted = useCallback(
 		(path: string, value: unknown) => {
