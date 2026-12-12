@@ -145,7 +145,9 @@ describe("FirstRunGate", () => {
 		// Orca's step pill says which step this is.
 		expect(text()).toContain(translate("setup.progress", { step: 1, total: 2 }));
 		expect(document.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("0.5");
-		expect(text()).toContain("Claude (Pro/Max)");
+		expect(document.querySelector('[data-featured-provider="anthropic"]')?.textContent).toBe(
+			`Claude${translate("providers.featured.methodsShort")}`,
+		);
 		// The popular providers sit on top as their own mark-first group.
 		expect(document.querySelector("[data-featured-providers] [data-provider-mark]")).not.toBeNull();
 		expect(document.querySelector('[data-provider-connect="anthropic"]')).not.toBeNull();
@@ -217,7 +219,9 @@ describe("FirstRunGate", () => {
 		await act(async () => useSessionStore.getState().setStatus("ready", "/tmp/project"));
 		await act(async () => delay(0));
 		expect(useFirstRunStore.getState()).toMatchObject({ phase: "connect", provisional: false });
-		expect(text()).toContain("Claude (Pro/Max)");
+		expect(document.querySelector('[data-featured-provider="anthropic"]')?.textContent).toBe(
+			`Claude${translate("providers.featured.methodsShort")}`,
+		);
 		expect(document.querySelector('[data-provider-connect="openai-codex"]')).toBeNull();
 	});
 

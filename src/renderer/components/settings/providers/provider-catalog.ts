@@ -39,29 +39,18 @@ export const STARTER_PROVIDERS: readonly ProviderInfo[] = [
 	modelCount: 0,
 }));
 
-/**
- * The providers the sign-in pickers put on top as their own group, in this order. Ids and login
- * kinds are stock's (pi-catalog `auth/*.kdl`, `/login` roster): `openai-codex` and `anthropic` are
- * subscription OAuth, `openrouter` yields a durable API key (browser sign-in or paste), and Google
- * and Grok have both: `google-ai-ultra` (omp 19.4.10+, browser sign-in to the Google AI Ultra plan,
- * primary) with `google` (Gemini API key), and `xai-oauth` (device-code sign-in, primary) with `xai`
- * (API key). An omp older than 19.4.10 lists no `google-ai-ultra`, so its card falls back to the
- * key login alone (its kind then reads as an API key). A card's name is
- * `providerLabel` of stock's live provider row: Momo writes no plan or tier wording of its own,
- * so a plan renamed in stock's catalog shows here after an omp update. `kind` picks the one-line description.
- */
+/** Featured brands in display order. Only offer login routes advertised by the host. */
 export const FEATURED_PROVIDERS: readonly {
 	id: string;
+	label: string;
 	kind: "subscription" | "apiKey";
-	/** A second stock login for the same company, offered as the card's quieter second action. */
+	/** Also serves as the primary action when the host lacks the subscription login. */
 	apiKeyId?: string;
 }[] = [
-	{ id: "openai-codex", kind: "subscription" },
-	{ id: "anthropic", kind: "subscription" },
-	{ id: "google-gemini-cli", kind: "subscription" },
-	{ id: "google-ai-ultra", kind: "subscription", apiKeyId: "google" },
-	{ id: "openrouter", kind: "apiKey" },
-	{ id: "xai-oauth", kind: "subscription", apiKeyId: "xai" },
+	{ id: "anthropic", label: "Claude", kind: "subscription" },
+	{ id: "google-ai-ultra", label: "Gemini", kind: "subscription", apiKeyId: "google" },
+	{ id: "openai-codex", label: "GPT", kind: "subscription" },
+	{ id: "openrouter", label: "OpenRouter", kind: "apiKey" },
 ];
 
 /**
