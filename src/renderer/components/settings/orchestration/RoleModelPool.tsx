@@ -13,6 +13,7 @@ import { IconButton } from "../../common";
 import { AccountModelSelect } from "../accounts/AccountModelSelect";
 import { RoleEffortChoice } from "./RoleEffortChoice";
 import { RoleSpeedChoice } from "./RoleSpeedChoice";
+import { roleDisplayAccounts } from "./role-display";
 
 export function RoleModelPool({
 	accounts,
@@ -67,6 +68,7 @@ export function RoleModelPool({
 			data-orchestration-role={role}
 		>
 			{(models.length > 0 ? models : [null]).map((value, index) => {
+				const displayAccounts = value ? roleDisplayAccounts(accounts, value) : accounts;
 				const optionLabel = value && models.length > 1 ? `${label} · ${value.modelId}` : label;
 				const replace = (next: AccountModelRef | null) => update(index, next);
 				return (
@@ -82,7 +84,7 @@ export function RoleModelPool({
 						<AccountModelSelect
 							device={device}
 							useAutoEffort
-							accounts={accounts}
+							accounts={displayAccounts}
 							ariaLabel={label}
 							disabled={disabled}
 							excludeKeys={excluding(index)}
@@ -98,7 +100,7 @@ export function RoleModelPool({
 						{value && (
 							<>
 								<RoleEffortChoice
-									accounts={accounts}
+									accounts={displayAccounts}
 									disabled={disabled}
 									label={optionLabel}
 									onChange={replace}
@@ -106,7 +108,7 @@ export function RoleModelPool({
 								/>
 								{showSpeed && (
 									<RoleSpeedChoice
-										accounts={accounts}
+										accounts={displayAccounts}
 										disabled={disabled}
 										label={optionLabel}
 										onChange={replace}
