@@ -13,7 +13,6 @@ import { mkdirSync } from "node:fs";
 import http from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, screen } from "electron";
-import { servePreviewTabs } from "../../src/main/preview/tabs";
 import { previewStreamHost, previewTabsHost } from "../../src/main/shell-host/shell-calls";
 import { BlobStore } from "../../src/main/web/blobs";
 import type { ClientWindow } from "../../src/main/web/client-window";
@@ -163,13 +162,7 @@ async function main() {
 		return win.webContents.id;
 	};
 	// Without a core the shell hands a viewer's state to main, which sends it to the viewer's window.
-	servePreviewTabs(
-		{
-			tunnel: () => null,
-			viewerState: (win, state) => viewers.get(win)?.webContents.send(PREVIEW_STATE, state),
-		},
-		tabs,
-	);
+	tabs.onViewerState((win, state) => viewers.get(win)?.webContents.send(PREVIEW_STATE, state));
 	const pageTarget = (caller: IpcCaller) =>
 		tabs.call<{ page: number } | null>("pageTarget", { owner: owner(caller), purpose: "stream" });
 	ipc.handle(PREVIEW_COMMAND, (caller, request: unknown) =>

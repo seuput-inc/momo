@@ -3,8 +3,7 @@
 //! The shell's own driver (`Shell`) reaches the pages the way main's `electron` shim did: each step is the same
 //! `view.*`, `win.*`, `wc.*` or `session.*` call, made as a local `host::Call` into `preview::dispatch`, so it waits its
 //! turn on the Preview queue in the order it was made and gets the same checks. Pushes go to the window's outbox (an
-//! app window) or through the core's router (a paired viewer); what only main can answer still goes to main
-//! (`native_sink::request`): a paired tab's relay socket over the link and its port stand-ins.
+//! app window) or through the core's router (a paired viewer). The core owns both local and paired relay sockets.
 
 use super::Tabs;
 use crate::registry::Identity;
@@ -51,9 +50,6 @@ pub(super) trait Driver: Send + Sync {
     fn spawn(&self, work: Pin<Box<dyn Future<Output = ()> + Send>>);
     /// `preview:state` to the owner: an app window's renderer (positive) or a paired viewer's window (negative).
     fn push(&self, owner: i64, state: Value);
-    /// A question to main (a paired tab's relay socket over the link and its port stand-ins are still main's).
-    fn main(&self, method: &str, params: Value) -> Reply;
-    fn main_event(&self, name: &str, data: Value);
     /// A question to the core.
     fn core(&self, method: &'static str, params: Value) -> Reply;
     /// One of the core's pushes (the agent's relay socket), in order with the questions.
@@ -120,40 +116,6 @@ impl Driver for Shell {
             return;
         }
         viewer_push(json!({"win": owner, "state": state}));
-    }
-
-    fn main(&self, method: &str, params: Value) -> Reply {
-        let (send, receive) = tokio::sync::oneshot::channel();
-        let answer = move |answer| {
-            let _ = send.send(answer);
-        };
-        // Each name main serves is spelled out, so `native_sink`'s ledger sees it.
-        match method {
-            "previewAgent.link" => {
-                crate::native_sink::request("previewAgent.link", params, None, answer)
-            }
-            "previewTabs.tunnelled" => {
-                crate::native_sink::request("previewTabs.tunnelled", params, None, answer)
-            }
-            _ => {
-                let method = method.to_owned();
-                return Box::pin(async move {
-                    Err(WireError::new(
-                        "unsupported",
-                        format!("main serves no {method}"),
-                    ))
-                });
-            }
-        };
-        Box::pin(async move { receive.await.unwrap_or_else(|_| Err(gone())) })
-    }
-
-    fn main_event(&self, name: &str, data: Value) {
-        match name {
-            "previewAgent.send" => crate::native_sink::emit("previewAgent.send", data),
-            "previewAgent.close" => crate::native_sink::emit("previewAgent.close", data),
-            _ => {}
-        }
     }
 
     fn core(&self, method: &'static str, params: Value) -> Reply {

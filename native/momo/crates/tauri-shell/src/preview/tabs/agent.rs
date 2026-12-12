@@ -9,10 +9,10 @@
 //!
 //! - **A tab on this computer.** The relay listens on this computer's loopback; the core's socket reaches it
 //!   (`remotebytes.relayOpen`, its frames as `remotebytes.relay` events on the shell's connection, `relaySend` and
-//!   `relayClose` pushes). Its socket numbers start above main's (`FIRST_SOCKET`). Once attached, the debugger's events
+//!   `relayClose` pushes). Once attached, the debugger's events
 //!   go from the Preview service straight to that socket (`preview.localRelayEvent`, the attachment's binding).
-//! - **A tab on a paired host.** Its relay is on the host's loopback, reached over main's paired link
-//!   (`previewAgent.link`, `previewAgent.send|close`; main answers `previewTabs.agentLink`). The core prepares each
+//! - **A tab on a paired host.** Its relay is on the host's loopback. The core resolves the tab in the owner's
+//!   window and carries the socket over the authenticated link (`preview.pairedRelayOpen`). The core prepares each
 //!   debugger event (`preview.relayFrame`); Target membership changes keep the sessions checkpoint here. A dropped link
 //!   holds the page for the panel to dial again.
 //!
@@ -32,7 +32,7 @@ use tokio::sync::mpsc;
 const ACTIVITY: Duration = Duration::from_millis(250);
 /// A screenshot waits at most this long for the agent's pointer to leave the picture.
 const CURSOR_HIDE_WAIT: Duration = Duration::from_millis(300);
-/// The shell's relay sockets are numbered from here; main's (the host end of a device's tunnel) count up from 1.
+/// Use one sequence on the shell connection for local and paired relay sockets.
 const FIRST_SOCKET: u64 = 1 << 40;
 
 static NEXT_SOCKET: AtomicU64 = AtomicU64::new(FIRST_SOCKET);
@@ -93,7 +93,7 @@ enum Item {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Socket {
-    /// Asked of the core or main; what arrives meanwhile waits for it.
+    /// Asked of the core. Items wait in the channel until after hello.
     Opening,
     Open,
     Closed,
@@ -101,7 +101,6 @@ enum Socket {
 
 struct State {
     socket: Socket,
-    early: Vec<Item>,
     /// The page's debugger is the agent's: its attachment number.
     attachment: Option<u64>,
     binding: Option<String>,
@@ -120,8 +119,8 @@ struct Link {
     start: Start,
     driver: Arc<dyn Driver>,
     report: Reporter,
-    /// The core's socket number (a tab on this computer).
-    core_socket: Option<u64>,
+    /// Socket on the core connection. Only a local tab binds its debugger to it directly.
+    core_socket: u64,
     items: mpsc::UnboundedSender<Item>,
     state: Mutex<State>,
 }
@@ -139,6 +138,7 @@ fn links() -> MutexGuard<'static, Links> {
     LINKS.lock().expect("Preview agent links")
 }
 
+#[cfg(test)]
 fn link(link: u64) -> Option<Arc<Link>> {
     links().by_link.get(&link).cloned()
 }
@@ -166,16 +166,10 @@ impl Link {
         !state.disposed && state.attachment.is_some()
     }
 
-    /// Hands `item` to the link's task, or holds it until the socket is open.
+    /// One FIFO for early frames, subsequent frames and debugger events.
     fn queue(&self, item: Item) {
-        let mut state = self.state();
-        match state.socket {
-            Socket::Opening => state.early.push(item),
-            Socket::Open => {
-                drop(state);
-                let _ = self.items.send(item);
-            }
-            Socket::Closed => {}
+        if self.state().socket != Socket::Closed {
+            let _ = self.items.send(item);
         }
     }
 
@@ -185,16 +179,13 @@ impl Link {
             return;
         }
         let data = frame.to_string();
-        match self.core_socket {
-            Some(socket) => self.driver.core_push(
-                "remotebytes.relaySend",
-                json!({"socket":socket,"data":data}),
-            ),
-            None => self.driver.main_event(
-                "previewAgent.send",
-                json!({"link":self.start.link,"data":data}),
-            ),
-        }
+        let method = if self.start.remote {
+            "preview.pairedRelaySend"
+        } else {
+            "remotebytes.relaySend"
+        };
+        self.driver
+            .core_push(method, json!({"socket":self.core_socket,"data":data}));
     }
 
     async fn rule(&self, op: &str, params: Value) -> Result<Value, WireError> {
@@ -459,7 +450,8 @@ impl Link {
                 if self.state().attachment.is_none() {
                     let attachment = NEXT_ATTACHMENT.fetch_add(1, Ordering::Relaxed);
                     let mut attach = json!({"previewRelay":attachment});
-                    if let Some(socket) = self.core_socket {
+                    if !self.start.remote {
+                        let socket = self.core_socket;
                         let binding = uuid();
                         self.rule(
                             "bind",
@@ -593,7 +585,7 @@ pub(super) async fn start(
         return Err(WireError::new("invalid", "Invalid browser relay endpoint"));
     };
     let (items, mut receive) = mpsc::unbounded_channel();
-    let core_socket = (!start.remote).then(|| NEXT_SOCKET.fetch_add(1, Ordering::Relaxed));
+    let core_socket = NEXT_SOCKET.fetch_add(1, Ordering::Relaxed);
     let id = start.link;
     let wc = start.wc;
     let link = Arc::new(Link {
@@ -604,7 +596,6 @@ pub(super) async fn start(
         items,
         state: Mutex::new(State {
             socket: Socket::Opening,
-            early: Vec::new(),
             attachment: None,
             binding: None,
             sessions: Vec::new(),
@@ -621,52 +612,42 @@ pub(super) async fn start(
         let mut links = links();
         links.by_link.insert(id, Arc::clone(&link));
         links.by_wc.insert(wc, id);
-        if let Some(socket) = core_socket {
-            links.by_socket.insert(socket, id);
-        }
+        links.by_socket.insert(core_socket, id);
     }
-    let worker = Arc::clone(&link);
-    driver.spawn(Box::pin(async move {
-        while let Some(item) = receive.recv().await {
-            if !worker.live() {
-                break;
-            }
-            worker.handle(item).await;
-        }
-    }));
     // A host tab's agent runs there: its relay listens on the host's loopback, so its frames cross the link, and the
     // page the agent drives is still this one. The target above is the host's, not dialled here.
-    let opened = match core_socket {
-        Some(socket) => driver
+    let opened = if link.start.remote {
+        driver
             .core(
-                "remotebytes.relayOpen",
-                json!({"socket":socket,"target":target}),
+                "preview.pairedRelayOpen",
+                json!({"socket":core_socket,"owner":link.start.owner,"tabId":link.start.tab_id}),
             )
             .await
-            .map_err(|_| WireError::new("relay_unavailable", "The browser relay did not answer")),
-        None => {
-            driver
-                .main(
-                    "previewAgent.link",
-                    json!({"link":id,"owner":link.start.owner,"tabId":link.start.tab_id}),
-                )
-                .await
-        }
+    } else {
+        driver
+            .core(
+                "remotebytes.relayOpen",
+                json!({"socket":core_socket,"target":target}),
+            )
+            .await
+            .map_err(|_| WireError::new("relay_unavailable", "The browser relay did not answer"))
     };
     if let Err(error) = opened {
         end(id).await;
         return Err(error);
     }
-    // Taken back while the relay was being reached: the socket it opened ends here.
-    if !link.live() {
-        close_socket(&link);
-        return Ok(());
-    }
-    let early = {
+    // Take over can close a paired socket even before it opens. A local dial only registers
+    // its socket on success, so a close while dialing must reach that newly registered socket.
+    {
         let mut state = link.state();
+        if state.socket == Socket::Closed {
+            if !link.start.remote {
+                driver.core_push("remotebytes.relayClose", json!({"socket":core_socket}));
+            }
+            return Ok(());
+        }
         state.socket = Socket::Open;
-        std::mem::take(&mut state.early)
-    };
+    }
     let hello = link
         .rule(
             "hello",
@@ -676,25 +657,32 @@ pub(super) async fn start(
     if let Ok(hello) = hello {
         link.send(&hello);
     }
-    for item in early {
-        let _ = link.items.send(item);
-    }
+    // Start draining only after hello. A worker waiting for the next frame must not keep
+    // the sender alive once the link has been taken out of the table.
+    let worker = Arc::downgrade(&link);
+    driver.spawn(Box::pin(async move {
+        while let Some(item) = receive.recv().await {
+            let Some(link) = worker.upgrade().filter(|link| link.live()) else {
+                break;
+            };
+            link.handle(item).await;
+        }
+    }));
     Ok(())
 }
 
 fn close_socket(link: &Link) {
     let was = std::mem::replace(&mut link.state().socket, Socket::Closed);
-    if was == Socket::Closed {
+    if was == Socket::Closed || (was == Socket::Opening && !link.start.remote) {
         return;
     }
-    match link.core_socket {
-        Some(socket) => link
-            .driver
-            .core_push("remotebytes.relayClose", json!({"socket":socket})),
-        None => link
-            .driver
-            .main_event("previewAgent.close", json!({"link":link.start.link})),
-    }
+    let method = if link.start.remote {
+        "preview.pairedRelayClose"
+    } else {
+        "remotebytes.relayClose"
+    };
+    link.driver
+        .core_push(method, json!({"socket":link.core_socket}));
 }
 
 /// The link ends: the debugger is let go, the socket closed. Nothing is reported.
@@ -706,9 +694,7 @@ pub(super) async fn end(id: u64) {
             if links.by_wc.get(&link.start.wc) == Some(&id) {
                 links.by_wc.remove(&link.start.wc);
             }
-            if let Some(socket) = link.core_socket {
-                links.by_socket.remove(&socket);
-            }
+            links.by_socket.remove(&link.core_socket);
         }
         link
     }) else {
@@ -757,26 +743,7 @@ pub(super) fn core_socket_event(data: &Value) {
                 link.queue(Item::Frame(frame.to_owned()));
             }
         }
-        Some("close") => socket_ended(&link, false),
-        _ => {}
-    }
-}
-
-/// Main's word on a host tab's relay socket (`previewTabs.agentLink {link, kind, data?, lost?}`).
-pub(super) fn link_event(params: &Value) {
-    let Some(link) = params["link"].as_u64().and_then(link) else {
-        return;
-    };
-    if link.core_socket.is_some() {
-        return;
-    }
-    match params["kind"].as_str() {
-        Some("message") => {
-            if let Some(frame) = params["data"].as_str() {
-                link.queue(Item::Frame(frame.to_owned()));
-            }
-        }
-        Some("close") => socket_ended(&link, params["lost"] == true),
+        Some("close") => socket_ended(&link, data["lost"] == true),
         _ => {}
     }
 }
@@ -863,23 +830,22 @@ mod tests {
     struct Fake {
         calls: Mutex<Vec<(String, Value)>>,
         pushes: Mutex<Vec<(String, Value)>>,
-        events: Mutex<Vec<(String, Value)>>,
         rules: Mutex<Vec<(String, Value)>>,
-        main: Mutex<Vec<(String, Value)>>,
+        opens: Mutex<Vec<(String, Value)>>,
+        early_frame: Option<String>,
     }
 
     impl Fake {
         fn sent(&self) -> Vec<Value> {
             let pushes = self.pushes.lock().unwrap();
-            let events = self.events.lock().unwrap();
             pushes
                 .iter()
-                .filter(|(name, _)| name == "remotebytes.relaySend")
-                .chain(
-                    events
-                        .iter()
-                        .filter(|(name, _)| name == "previewAgent.send"),
-                )
+                .filter(|(name, _)| {
+                    matches!(
+                        name.as_str(),
+                        "remotebytes.relaySend" | "preview.pairedRelaySend"
+                    )
+                })
                 .map(|(_, params)| serde_json::from_str(params["data"].as_str().unwrap()).unwrap())
                 .collect()
         }
@@ -906,15 +872,14 @@ mod tests {
             tokio::spawn(work);
         }
         fn push(&self, _owner: i64, _state: Value) {}
-        fn main(&self, method: &str, params: Value) -> Reply {
-            self.main.lock().unwrap().push((method.to_owned(), params));
-            Box::pin(async { Ok(Value::Null) })
-        }
-        fn main_event(&self, name: &str, data: Value) {
-            self.events.lock().unwrap().push((name.to_owned(), data));
-        }
         fn core(&self, method: &'static str, params: Value) -> Reply {
-            if method == "remotebytes.relayOpen" {
+            if matches!(method, "remotebytes.relayOpen" | "preview.pairedRelayOpen") {
+                if let Some(data) = &self.early_frame {
+                    core_socket_event(
+                        &json!({"socket":params["socket"],"kind":"message","data":data}),
+                    );
+                }
+                self.opens.lock().unwrap().push((method.to_owned(), params));
                 return Box::pin(async { Ok(Value::Null) });
             }
             let op = params["op"].as_str().unwrap().to_owned();
@@ -1065,7 +1030,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn a_host_tabs_relay_crosses_mains_link_and_a_dropped_link_holds_the_page() {
+    async fn a_host_tabs_relay_crosses_the_cores_link_and_a_dropped_link_holds_the_page() {
         let fake = Arc::new(Fake::default());
         let (report, heard) = reporter();
         start(
@@ -1075,21 +1040,22 @@ mod tests {
         )
         .await
         .unwrap();
+        let socket = fake.pushes.lock().unwrap()[0].1["socket"].as_u64().unwrap();
         assert_eq!(
-            fake.main.lock().unwrap()[0],
+            fake.opens.lock().unwrap()[0],
             (
-                "previewAgent.link".to_owned(),
-                json!({"link":902,"owner":5,"tabId":"tab"})
+                "preview.pairedRelayOpen".to_owned(),
+                json!({"socket":socket,"owner":5,"tabId":"tab"})
             )
         );
-        assert!(fake.pushes.lock().unwrap().is_empty());
+        assert_eq!(fake.pushes.lock().unwrap()[0].0, "preview.pairedRelaySend");
         assert_eq!(fake.sent()[0]["t"], "hello");
 
-        link_event(
-            &json!({"link":902,"kind":"message","data":r#"{"t":"rpc","id":1,"op":"attach"}"#}),
+        core_socket_event(
+            &json!({"socket":socket,"kind":"message","data":r#"{"t":"rpc","id":1,"op":"attach"}"#}),
         );
         settle().await;
-        // No core socket: nothing is bound, the attachment is tagged for the prepared frames.
+        // No local relay: nothing is bound, the attachment is tagged for the prepared frames.
         assert!(fake.rules("bind").is_empty());
         let attachment = fake
             .calls
@@ -1113,13 +1079,47 @@ mod tests {
         assert_eq!(sent[sent.len() - 1], json!({"t":"cdpEvent"}));
         assert!(sent.iter().all(|frame| frame["t"] != "late"));
 
-        link_event(&json!({"link":902,"kind":"close","lost":true}));
+        core_socket_event(&json!({"socket":socket,"kind":"close","lost":true}));
         settle().await;
         assert!(
             heard
                 .lock()
                 .unwrap()
                 .contains(&(902, Report::Ended { hold: true }))
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_paired_frame_before_open_waits_for_hello_and_take_over_closes_once() {
+        let fake = Arc::new(Fake {
+            early_frame: Some(r#"{"t":"ping"}"#.into()),
+            ..Default::default()
+        });
+        let (report, _) = reporter();
+        start(
+            Arc::clone(&fake) as Arc<dyn Driver>,
+            begin(905, 7005, true),
+            report,
+        )
+        .await
+        .unwrap();
+        settle().await;
+        let sent = fake.sent();
+        assert_eq!(sent[0]["t"], "hello");
+        assert_eq!(sent[1]["t"], "pong");
+        let held = Arc::downgrade(&link(905).unwrap());
+        end(905).await;
+        end(905).await;
+        settle().await;
+        assert!(held.upgrade().is_none());
+        assert_eq!(
+            fake.pushes
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(method, _)| method == "preview.pairedRelayClose")
+                .count(),
+            1
         );
     }
 
@@ -1138,13 +1138,10 @@ mod tests {
                 tokio::spawn(work);
             }
             fn push(&self, _owner: i64, _state: Value) {}
-            fn main(&self, _method: &str, _params: Value) -> Reply {
-                Box::pin(async { Err(WireError::new("unavailable", "no link")) })
-            }
-            fn main_event(&self, name: &str, data: Value) {
-                self.0.main_event(name, data);
-            }
             fn core(&self, method: &'static str, params: Value) -> Reply {
+                if method == "preview.pairedRelayOpen" {
+                    return Box::pin(async { Err(WireError::new("unavailable", "no link")) });
+                }
                 if params["op"] == "endpoint" && params["params"]["token"] == "bad" {
                     return Box::pin(async { Ok(Value::Null) });
                 }
@@ -1188,7 +1185,10 @@ mod tests {
         assert_eq!(error.code, "unavailable");
         assert!(!holds(7003) && !holds(7004));
         assert!(link(904).is_none());
-        // The link that never opened is told to close all the same: main may have dialled it.
-        assert_eq!(fake.0.events.lock().unwrap()[0].0, "previewAgent.close");
+        // The link that never opened is told to close all the same: the core may have dialled it.
+        assert_eq!(
+            fake.0.pushes.lock().unwrap()[0].0,
+            "preview.pairedRelayClose"
+        );
     }
 }

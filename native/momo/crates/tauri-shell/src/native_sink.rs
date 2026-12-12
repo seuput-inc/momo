@@ -2194,34 +2194,10 @@ mod node_owned {
             "Preview pages are the shell's tab table's (preview/tabs, B3-50); other WebContents keep their window-open handlers.",
         ),
         (
-            "previewAgent.link",
-            Request,
-            All,
-            "preview/tabs.ts: a paired host tab's relay socket over main's link (remoteDevices.previewRelay, LinkRelaySocket); the extension itself is the shell's (preview/tabs/agent.rs, B3-53).",
-        ),
-        (
-            "previewTabs.tunnelled",
-            Request,
-            All,
-            "remote/port-tunnels.ts: this computer's live stand-ins for a paired tab's ports.",
-        ),
-        (
-            "previewAgent.send",
-            Event,
-            All,
-            "preview/tabs.ts: one text frame to a paired host tab's relay over main's link.",
-        ),
-        (
-            "previewAgent.close",
-            Event,
-            All,
-            "preview/tabs.ts: closes a paired host tab's relay socket over main's link.",
-        ),
-        (
             "previewTabs.viewerState",
             Event,
             All,
-            "preview/tabs.ts: when no core router names a paired viewer (no core, or the stream e2e fixture's router in main) main sends its Preview state to its window.",
+            "The stream e2e fixture has no core router and delivers the viewer's Preview state itself.",
         ),
         (
             "ipc.send",
@@ -2398,8 +2374,8 @@ mod node_owned {
                 }
             }
         }
-        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 9);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 12);
+        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 7);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 10);
         assert_eq!(partial, 10);
         for (name, kind) in NATIVE {
             let routed = match kind {

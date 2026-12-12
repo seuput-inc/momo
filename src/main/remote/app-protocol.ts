@@ -118,7 +118,7 @@
  *   conclusions then those it holds from other computers, none the asking device itself sent),
  *   `host.memory.conclusions.push {conclusions}` → MemoryConclusionPushReply (insert-if-absent on the host's
  *   server: `written`, `same`, `skipped`, or `failed`). A host with memory off answers `{memory: false}`.
- * - Agent browsing on a device's own Preview page (preview/host.ts, agent-relay.ts): the host's omp starts stock's browser
+ * - Agent browsing on a device's own Preview page (tauri-shell preview/tabs/agent.rs): the host's omp starts stock's browser
  *   relay on ITS loopback (`browser_relay_start`), so the device cannot dial it; the host remembers what its bridge
  *   answered per tab and tunnels the relay's socket over the link. `host.previewRelay.open {rtab}` → null (the host dials
  *   only the relay it remembered for that tab, never an address the device names; refused `relay_unavailable` without
@@ -130,7 +130,7 @@
  *   port while the host's `login` runs. `host.signIn.callback {rtab, path, query}` → SignInCallbackReply: the host
  *   replays `query` only to the callback of the open_url its tab's running sign-in raised, and only on that path with
  *   that flow's `state`, once; refused `sign_in_unavailable` otherwise. Free. An older host answers `unsupported`.
- * - A host tab's dev server in a device's Preview (port-tunnels.ts; Orca's paired server forwards): the server runs
+ * - A host tab's dev server in a device's Preview (remotebytes/ports.rs; Orca's paired server forwards): the server runs
  *   on the host's loopback, so the device stands in for it on its own and carries each connection the Preview makes.
  *   `host.portTunnel.connect {rtab, port, conn}` → null (the host connects only to a port the tab's own processes listen
  *   on, `get_session_ports`; refused `port_unavailable` otherwise), `host.portTunnel.send {rtab, conn, data}` → null
@@ -317,8 +317,6 @@ export const PREVIEW_RELAY_EVENT = "host.previewRelay";
 const PreviewRelayRtab = z.string().min(1).max(128);
 export const PreviewRelayOpenParams = z.object({ rtab: PreviewRelayRtab }).strict();
 export const PreviewRelaySendParams = z.object({ rtab: PreviewRelayRtab, data: z.string() }).strict();
-/** Checked on the device's link by the core (`devices/notices.rs`). */
-export type PreviewRelayEvent = { kind: "message"; rtab: string; data: string } | { kind: "close"; rtab: string };
 /**
  * A device's browser came back with a host tab's sign-in callback (`host.signIn.callback` above). The params are strict:
  * the host replays only to the callback its own tab's sign-in named. The reply is the page stock's server answered.
@@ -348,8 +346,6 @@ export const PortTunnelConnectParams = z
 	.strict();
 export const PortTunnelSendParams = z.object({ rtab: PreviewRelayRtab, conn: TunnelConn, data: z.string() }).strict();
 export const PortTunnelCloseParams = z.object({ rtab: PreviewRelayRtab, conn: TunnelConn }).strict();
-/** Checked on the device's link by the core (`devices/notices.rs`). */
-export type PortTunnelEvent = { kind: "data"; conn: number; data: string } | { kind: "close"; conn: number };
 /**
  * This computer's session summaries changed (data: a `SummaryDelta`), sent to every connected device; `sessions.summaries
  * {}` answers the whole set (a device reads it as its link comes up and whenever a change does not apply on its copy).
