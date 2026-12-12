@@ -2,8 +2,8 @@
 
 import { Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { enabledAccounts } from "../../../shared/accounts";
-import type { RpcSessionState } from "../../../shared/rpc-types";
+import { enabledAccounts, roleModelKey } from "../../../shared/accounts";
+import { isThinkingLevel, type RpcSessionState } from "../../../shared/rpc-types";
 import { refreshModelState } from "../../hooks/session-hydration";
 import { useT } from "../../lib/i18n";
 import { showSettingsOf } from "../../lib/settings-device";
@@ -12,13 +12,13 @@ import { useAccountsStore } from "../../stores/accounts";
 import { useModelStore } from "../../stores/model";
 import { refreshAccountModels } from "../../stores/refresh-account-models";
 import { useHostView } from "../../stores/remote";
-import { useSessionStore } from "../../stores/session";
 import { isSessionReplaced, sessionRuntime, useRuntimeTabId } from "../../stores/session-runtime-context";
 import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { isTabClosed, useTabsStore } from "../../stores/tabs";
-import { toast, toastError } from "../../stores/toast";
+import { toastError } from "../../stores/toast";
+import { pickerLevels, queueTurnSelection, selectionMatches } from "../../stores/turn-selection";
 import { useUiStore } from "../../stores/ui";
-import { Button, EmptyState, InlineNotice, SkeletonRows } from "../common";
+import { Button, EmptyState, SkeletonRows } from "../common";
 import { AccountTargetNotice, useAccountTarget } from "../settings/accounts/account-target";
 import { startingSelection } from "./coordinator-picker-model";
 import { type CoordinatorOption, ProviderModelList } from "./ProviderModelList";
@@ -41,12 +41,7 @@ async function verifyReplacedModelApplied(
 		if (!res) return false;
 		if (isSessionReplaced(res)) continue;
 		const state = res.success ? (res.data as RpcSessionState | null) : null;
-		return Boolean(
-			state?.model &&
-				(state.accountId ?? null) === selection.accountId &&
-				state.model.id === selection.modelId &&
-				(state.model.subProvider ?? null) === selection.subProvider,
-		);
+		return selectionMatches(state, selection);
 	}
 	return false;
 }
@@ -73,8 +68,8 @@ export function CoordinatorModelPicker() {
 	const recordTabSelection = useAccountsStore(s => s.recordTabSelection);
 	const defaultCoordinator = orchestrationStore(s => s.config.defaultCoordinator);
 	const loadOrchestration = orchestrationStore(s => s.load);
-	const isStreaming = useSessionStore(s => s.isStreaming);
-	const supportsThinking = useModelStore(s => s.availableThinkingLevels.length > 0);
+	const pending = useModelStore(s => s.nextTurn?.target?.selection);
+	const supportsThinking = useModelStore(s => pickerLevels(s).length > 0);
 	const liveModel = useModelStore(s => s.model);
 	const liveAccount = useModelStore(s => s.accountId);
 	const [switchingKey, setSwitchingKey] = useState<string | null>(null);
@@ -105,17 +100,12 @@ export function CoordinatorModelPicker() {
 	};
 
 	const selectOption = async (option: CoordinatorOption): Promise<boolean> => {
-		if (isStreaming) {
-			toast({ variant: "warning", message: t("modelPicker.switchBusy") });
-			return false;
-		}
-		setSwitchingKey(option.key);
-		try {
-			const selection = {
-				accountId: option.account.id,
-				modelId: option.model.id,
-				subProvider: option.model.subProvider ?? null,
-			};
+		const selection = {
+			accountId: option.account.id,
+			modelId: option.model.id,
+			subProvider: option.model.subProvider ?? null,
+		};
+		const apply = async (): Promise<boolean | "busy"> => {
 			let res: { ok: true; closed?: boolean } | { ok: false; error?: string | null };
 			if (device) {
 				const reply = await rpc.command({
@@ -136,14 +126,11 @@ export function CoordinatorModelPicker() {
 				res = await window.omp.tabs.setSelection({ tabId: effectiveTabId, ...selection });
 			}
 			if (!res.ok) {
-				if (res.error === "busy") toast({ variant: "warning", message: t("modelPicker.switchBusy") });
-				else toastError({ title: t("modelPicker.failed"), error: res.error ?? "" });
+				if (res.error === "busy") return "busy";
+				toastError({ title: t("modelPicker.failed"), error: res.error ?? "" });
 				return false;
 			}
-			if ("closed" in res && res.closed) {
-				close();
-				return true;
-			}
+			if (("closed" in res && res.closed) || isTabClosed(effectiveTabId)) return true;
 			recordTabSelection(effectiveTabId, selection);
 			if (!device) {
 				await loadOrchestration();
@@ -161,6 +148,29 @@ export function CoordinatorModelPicker() {
 				}
 			}
 			await refreshModelState(effectiveTabId);
+			return true;
+		};
+		const original =
+			currentSelection && roleModelKey(activeAccounts, currentSelection) === roleModelKey(activeAccounts, selection);
+		const target = original
+			? undefined
+			: {
+					model: option.model,
+					selection,
+					nativeBackend: option.account.backend.kind !== "omp",
+					levels: option.model.reasoning === false ? [] : option.model.reasoningEfforts?.filter(isThinkingLevel),
+					apply,
+				};
+		if (queueTurnSelection(effectiveTabId, { target })) {
+			close();
+			return true;
+		}
+		setSwitchingKey(option.key);
+		try {
+			const result = await apply();
+			if (result === "busy") {
+				queueTurnSelection(effectiveTabId, { target }, true);
+			} else if (!result) return false;
 			close();
 			return true;
 		} catch (cause) {
@@ -201,9 +211,8 @@ export function CoordinatorModelPicker() {
 						</>
 					}
 					activeAccounts={activeAccounts}
-					currentSelection={currentSelection}
+					currentSelection={pending ?? currentSelection}
 					device={device}
-					disabled={isStreaming}
 					emptyState={
 						device && (!api || error || !loaded) ? (
 							<AccountTargetNotice error={error} name={hostName} retry={() => void loadAccounts(true)} />
@@ -236,14 +245,6 @@ export function CoordinatorModelPicker() {
 						) : null
 					}
 					footer={<ModelEffortRows show={activeAccounts.length > 0} supportsThinking={supportsThinking} />}
-					notice={
-						isStreaming &&
-						activeAccounts.length > 0 && (
-							<div className="shrink-0 border-b border-(--sc-line) px-2 py-1">
-								<InlineNotice title={t("modelPicker.busySwitchHint")} tone="warning" />
-							</div>
-						)
-					}
 					open={open}
 					selectOption={selectOption}
 					switchingKey={switchingKey}

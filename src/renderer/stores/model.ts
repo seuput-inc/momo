@@ -14,8 +14,10 @@ import type {
 import { translate } from "../lib/i18n";
 import { activeTabCommand, createScopedStoreHook, type TabCommand } from "./session-runtime-context";
 import { toastError } from "./toast";
+import type { TurnSelection } from "./turn-selection";
 
 export interface ModelStore {
+	nextTurn: TurnSelection | null;
 	nativeBackend: boolean;
 	accountId: string | null;
 	model: ModelInfo | null;
@@ -159,6 +161,7 @@ interface CatalogSnapshot {
 }
 
 const initialState = {
+	nextTurn: null,
 	nativeBackend: false,
 	accountId: null,
 	model: null as ModelInfo | null,

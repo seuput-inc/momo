@@ -483,6 +483,19 @@ describe("ModelPicker pick", () => {
 		}
 		expect(setModelRole).not.toHaveBeenCalled();
 	});
+	it("defers a stock OMP pick until the turn ends", async () => {
+		await mount();
+		await act(async () => useSessionStore.setState({ isStreaming: true }));
+		await switchProvider("openai");
+		const option = document.querySelector('[data-model-group="openai"] [role="option"]') as unknown as HTMLElement;
+		await act(async () => option.click());
+		expect(setModel).not.toHaveBeenCalled();
+		expect(useUiStore.getState().modelPickerOpen).toBe(false);
+		await act(async () => useSessionStore.setState({ isStreaming: false }));
+		expect(setModel).toHaveBeenCalledExactlyOnceWith("openai", "gpt-5");
+		expect(setModelRole).not.toHaveBeenCalled();
+	});
+
 	// The owner's rule (14 Nov 2026): switching one session's model never changes the default model new sessions open
 	// on; only Settings › Models & accounts › Model roles writes `modelRoles.default`.
 	it("switches this session only and writes no model role", async () => {

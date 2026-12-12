@@ -18,7 +18,7 @@ import {
 	replacedSessionResponse,
 	setFocusedSessionRuntime,
 } from "../../stores/session-runtime-context";
-import { ensureTabRuntime } from "../../stores/tab-runtime";
+import { ensureTabRuntime, replaceTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
@@ -153,7 +153,7 @@ describe("CoordinatorModelPicker", () => {
 		{ kind: "provider_cli", provider: "claude_code" },
 		{ kind: "direct_api", provider: "open_ai" },
 	] as const)("uses the local bot pane's $provider registry and scopes its controls to that pane", async backend => {
-		const tab = "bot-" + backend.provider;
+		const tab = `bot-${backend.provider}`;
 		const account = { ...ACCOUNTS[0], kind: backend.kind, backend };
 		const model = account.cachedModels[0];
 		const setSelection = vi.fn(async () => ({ ok: true }));
@@ -311,20 +311,20 @@ describe("CoordinatorModelPicker", () => {
 		expect(useUiStore.getState().settingsTab).toBe("accounts:add");
 	});
 
-	it("hides disabled accounts and blocks cross-account switches while streaming", async () => {
+	it("hides disabled accounts and accepts a cross-account switch only for the end of the turn", async () => {
 		const setSelection = vi.fn(async () => ({ ok: true, error: null }));
 		Reflect.set(window, "omp", {
 			accounts: { list: vi.fn(async () => ({ accounts: ACCOUNTS, revision: 1 })) },
 			orchestration: {
-				get: vi.fn(async () => ({
-					config: {
-						...emptyOrchestrationConfig(),
-						defaultCoordinator: { accountId: "acct_personal", modelId: "claude-sonnet-4-6", subProvider: null },
-					},
-					revision: 1,
-				})),
+				get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }),
+				update: async ({ config }: { config: ReturnType<typeof emptyOrchestrationConfig> }) => ({
+					ok: true,
+					config,
+					revision: 2,
+				}),
 			},
 			tabs: { setSelection },
+			rpc: { commandForTab: async () => ({ success: true, data: { model: ACCOUNTS[1].cachedModels[0] } }) },
 		});
 		useTabsStore.setState({ activeTabId: "tab-1" });
 		useSessionStore.setState({ isStreaming: true });
@@ -337,17 +337,124 @@ describe("CoordinatorModelPicker", () => {
 		expect(document.body.querySelector('[data-account-model-group="acct_disabled"]')).toBeNull();
 		expect(document.body.querySelectorAll("[data-model-option]").length).toBe(2);
 
-		// ALL options (same-account AND cross-account) are disabled while streaming.
+		// The chip and reopened picker reflect the choice without changing the running session.
 		const personalOption = document.body.querySelector(
 			'[data-model-account-id="acct_personal"]',
 		) as HTMLButtonElement | null;
 		const workOption = document.body.querySelector('[data-model-account-id="acct_work"]') as HTMLButtonElement | null;
 		expect(personalOption).not.toBeNull();
 		expect(workOption).not.toBeNull();
-		expect(personalOption?.disabled).toBe(true);
-		expect(workOption?.disabled).toBe(true);
+		expect(personalOption?.disabled).toBe(false);
+		expect(workOption?.disabled).toBe(false);
+		await act(async () => workOption?.click());
+		expect(useUiStore.getState().modelPickerOpen).toBe(false);
+		expect(useAccountsStore.getState().selectionByTab["tab-1"]).toBeUndefined();
+		await act(async () => useUiStore.getState().openModelPicker());
+		expect(document.querySelector('[data-model-account-id="acct_work"]')?.getAttribute("aria-selected")).toBe("true");
 		expect(setSelection).not.toHaveBeenCalled();
+		await act(async () => {
+			useSessionStore.setState({ isStreaming: false });
+			await vi.dynamicImportSettled();
+		});
+		expect(setSelection).toHaveBeenCalledExactlyOnceWith({
+			tabId: "tab-1",
+			accountId: "acct_work",
+			modelId: "claude-opus-4-6",
+			subProvider: null,
+		});
+		expect(useUiStore.getState().modelPickerOpen).toBe(true);
+		deleteSessionRuntime("tab-1");
 	});
+
+	it.each([true, false])(
+		"keeps only the last choice on a hidden tab, including a return to the original (cancel=%s)",
+		async cancel => {
+			const tab = "tab-queue";
+			const source = ACCOUNTS[0];
+			const other = ACCOUNTS[1];
+			const third = { ...other.cachedModels[0], id: "third", name: "Third", reasoningEfforts: ["low", "high"] };
+			const setSelection = vi.fn(async () => ({ ok: true }));
+			const commandForTab = vi.fn(async (_id: string, cmd: { type: string }) => ({
+				success: true,
+				data:
+					cmd.type === "get_state"
+						? { model: third, accountId: other.id }
+						: { thinkingConfigured: "high", thinkingLevel: "high" },
+			}));
+			Reflect.set(window, "omp", {
+				accounts: {
+					list: async () => ({
+						accounts: [source, { ...other, cachedModels: [...other.cachedModels, third] }],
+						revision: 1,
+					}),
+				},
+				orchestration: {
+					get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }),
+					update: async ({ config }: { config: ReturnType<typeof emptyOrchestrationConfig> }) => ({
+						ok: true,
+						config,
+						revision: 2,
+					}),
+				},
+				tabs: { setSelection },
+				rpc: { commandForTab },
+			});
+			const info = { tabId: tab, kind: "agent" as const, cwd: "/project", status: "running" as const };
+			ensureTabRuntime(tab);
+			setFocusedSessionRuntime(tab);
+			try {
+				useTabsStore.getState().applyTabStatus(info);
+				useAccountsStore
+					.getState()
+					.recordTabSelection(tab, { accountId: source.id, modelId: source.cachedModels[0].id });
+				useUiStore.getState().openModelPicker();
+				await mount(tab);
+				const pick = async (id: string) => {
+					await act(async () => useUiStore.getState().openModelPicker());
+					await act(async () => document.querySelector<HTMLElement>(`[data-model-id="${id}"]`)?.click());
+					expect(useUiStore.getState().modelPickerOpen).toBe(false);
+				};
+				await pick(other.cachedModels[0].id);
+				await pick(cancel ? source.cachedModels[0].id : third.id);
+				if (cancel) expect(useModelStore.getState().nextTurn).toBeNull();
+				else {
+					await act(async () => useUiStore.getState().openModelPicker());
+					await act(async () => document.querySelector<HTMLElement>('[data-thinking-option="high"]')?.click());
+					expect(useModelStore.getState().nextTurn?.effort).toBe("high");
+				}
+				expect(setSelection).not.toHaveBeenCalled();
+				expect(commandForTab).not.toHaveBeenCalled();
+				await act(async () => root?.unmount());
+				root = null;
+				ensureTabRuntime("elsewhere");
+				setFocusedSessionRuntime("elsewhere");
+				useTabsStore.getState().applyTabStatus({ ...info, status: "ready" });
+				await vi.dynamicImportSettled();
+				if (cancel) {
+					expect(setSelection).not.toHaveBeenCalled();
+					expect(commandForTab).not.toHaveBeenCalled();
+				} else {
+					expect(setSelection).toHaveBeenCalledExactlyOnceWith({
+						tabId: tab,
+						accountId: other.id,
+						modelId: "third",
+						subProvider: null,
+					});
+					expect(commandForTab).toHaveBeenCalledWith(
+						tab,
+						{ type: "set_thinking_level", level: "high" },
+						undefined,
+					);
+					expect(useModelStore.getState().thinkingConfigured).toBeUndefined();
+				}
+			} finally {
+				setFocusedSessionRuntime(null);
+				deleteSessionRuntime(tab);
+				deleteSessionRuntime("elsewhere");
+				useTabsStore.getState().reset();
+			}
+		},
+	);
 
 	it("lists each Antigravity family once, matches a saved effort row to it and offers every effort", async () => {
 		// Rust collapses agy's `gemini-4-neon-{low,medium,high,xhigh}` rows into one family row per model.
@@ -793,78 +900,104 @@ describe("CoordinatorModelPicker", () => {
 		}
 	});
 
-	it("treats isSessionReplaced during a remote cross-provider model switch as success with zero error toast (P1-4)", async () => {
-		const tab = "remote-switch-tab";
-		const account = ACCOUNTS[0];
-		const targetModel = account.cachedModels[0];
-		useToastStore.setState({ toasts: [] });
-		useRemoteStore.setState({
-			state: {
-				hosts: [{ deviceId: "dev-studio", name: "Studio", state: "online" }],
-			} as ReturnType<typeof useRemoteStore.getState>["state"],
-		});
-		useTabsStore.setState({
-			activeTabId: tab,
-			tabs: [
-				{
-					id: tab,
-					kind: "agent",
-					status: "ready",
-					unreadDone: false,
-					cwd: "/remote/repo",
-					device: "dev-studio",
-					backend: { kind: "provider_cli", provider: "antigravity" },
-				},
-			],
-		});
-		const commandForTab = vi.fn(async (_id: string, cmd: { type: string }) => {
-			if (cmd.type === "set_model") {
-				return replacedSessionResponse(cmd as never);
-			}
-			return {
-				success: true,
-				data: { model: targetModel, accountId: account.id },
-			};
-		});
-		Reflect.set(window, "omp", {
-			accountTarget: () => ({
-				accounts: { list: async () => ({ accounts: [account], revision: 1 }) },
-				orchestration: { get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }) },
-			}),
-			rpc: { commandForTab },
-		});
-		ensureTabRuntime(tab);
-		setFocusedSessionRuntime(tab);
-		try {
-			useUiStore.setState({ modelPickerOpen: true });
-			await mount(tab);
-			await vi.waitFor(() => expect(document.querySelector("[data-model-option]")).not.toBeNull());
-
-			// Header consistency check (P2-7): remote names Model + host name (not host name alone); the host shows
-			// beside the search field, the dialog's name says both.
-			expect(document.querySelector("[data-model-picker-host]")?.textContent).toBe("Studio");
-			expect(document.querySelector("[role=dialog]")?.getAttribute("aria-label")).toBe(
-				`${accountsOrchestrationEn["modelPicker.coordinatorTitle"]} · Studio`,
-			);
-
-			await act(async () => {
-				document.querySelector<HTMLElement>("[data-model-option]")?.click();
-				await vi.dynamicImportSettled();
-			});
-			await vi.waitFor(() => expect(useUiStore.getState().modelPickerOpen).toBe(false));
-			expect(useToastStore.getState().toasts.filter(toast => toast.variant === "error")).toEqual([]);
-			expect(useAccountsStore.getState().selectionByTab[tab]).toEqual({
-				accountId: account.id,
-				modelId: targetModel.id,
-				subProvider: null,
-			});
-		} finally {
-			setFocusedSessionRuntime(null);
-			useTabsStore.getState().reset();
-			useRemoteStore.setState({ state: null });
+	it.each([false, true])(
+		"verifies a remote cross-provider handoff before applying effort (streaming=%s)",
+		async streaming => {
+			const tab = "remote-switch-tab";
+			const account = ACCOUNTS[0];
+			const targetModel = account.cachedModels[0];
 			useToastStore.setState({ toasts: [] });
-		}
-	});
+			useRemoteStore.setState({
+				state: {
+					hosts: [{ deviceId: "dev-studio", name: "Studio", state: "online" }],
+				} as ReturnType<typeof useRemoteStore.getState>["state"],
+			});
+			useTabsStore.setState({
+				activeTabId: tab,
+				tabs: [
+					{
+						id: tab,
+						kind: "agent",
+						status: "ready",
+						unreadDone: false,
+						cwd: "/remote/repo",
+						device: "dev-studio",
+						backend: { kind: "provider_cli", provider: "antigravity" },
+					},
+				],
+			});
+			const commandForTab = vi.fn(async (_id: string, cmd: { type: string }) => {
+				if (cmd.type === "set_model") {
+					if (streaming) {
+						replaceTabRuntime(tab);
+						setFocusedSessionRuntime(tab);
+					}
+					return replacedSessionResponse(cmd as never);
+				}
+				return {
+					success: true,
+					data: { model: targetModel, accountId: account.id },
+				};
+			});
+			Reflect.set(window, "omp", {
+				accountTarget: () => ({
+					accounts: { list: async () => ({ accounts: [account], revision: 1 }) },
+					orchestration: { get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }) },
+				}),
+				rpc: { commandForTab },
+			});
+			ensureTabRuntime(tab);
+			setFocusedSessionRuntime(tab);
+			try {
+				useSessionStore.setState({ isStreaming: streaming });
+				useModelStore.setState({ availableThinkingLevels: ["medium", "high"], thinkingConfigured: "medium" });
+				useUiStore.setState({ modelPickerOpen: true });
+				await mount(tab);
+				await vi.waitFor(() => expect(document.querySelector("[data-model-option]")).not.toBeNull());
+
+				// Header consistency check (P2-7): remote names Model + host name (not host name alone); the host shows
+				// beside the search field, the dialog's name says both.
+				expect(document.querySelector("[data-model-picker-host]")?.textContent).toBe("Studio");
+				expect(document.querySelector("[role=dialog]")?.getAttribute("aria-label")).toBe(
+					`${accountsOrchestrationEn["modelPicker.coordinatorTitle"]} · Studio`,
+				);
+
+				if (streaming)
+					await act(async () => document.querySelector<HTMLElement>('[data-thinking-option="high"]')?.click());
+				await act(async () => {
+					document.querySelector<HTMLElement>("[data-model-option]")?.click();
+					await vi.dynamicImportSettled();
+				});
+				await vi.waitFor(() => expect(useUiStore.getState().modelPickerOpen).toBe(false));
+				if (streaming) {
+					expect(commandForTab).not.toHaveBeenCalled();
+					await act(async () => useSessionStore.setState({ isStreaming: false }));
+					expect(commandForTab.mock.calls.map(([, cmd]) => cmd.type)).toEqual([
+						"set_model",
+						"get_state",
+						"get_state",
+						"set_thinking_level",
+					]);
+					expect(commandForTab).toHaveBeenLastCalledWith(
+						tab,
+						{ type: "set_thinking_level", level: "high" },
+						undefined,
+					);
+				}
+				expect(useToastStore.getState().toasts.filter(toast => toast.variant === "error")).toEqual([]);
+				expect(useAccountsStore.getState().selectionByTab[tab]).toEqual({
+					accountId: account.id,
+					modelId: targetModel.id,
+					subProvider: null,
+				});
+			} finally {
+				setFocusedSessionRuntime(null);
+				useTabsStore.getState().reset();
+				useRemoteStore.setState({ state: null });
+				useToastStore.setState({ toasts: [] });
+			}
+		},
+	);
 
 	it.each([
 		["the paired computer's own usage", "dev-studio", "b"],

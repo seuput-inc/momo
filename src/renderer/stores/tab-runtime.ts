@@ -24,6 +24,16 @@ import { tabReady } from "./tab-ready-gate";
 import { createTodoStore } from "./todo";
 import { createToolsStore } from "./tools";
 
+// A backend switch can replace the runtime. A send made during it waits on either side of the handoff.
+const switching = new Map<string, Promise<void>>();
+export function holdTurnCommands(tabId: string, until: Promise<void>): void {
+	switching.set(tabId, until);
+	const release = () => {
+		if (switching.get(tabId) === until) switching.delete(tabId);
+	};
+	void until.then(release, release);
+}
+
 const SESSION_CHANGING_COMMANDS = new Set<RpcCommand["type"]>([
 	"new_session",
 	"switch_session",
@@ -57,6 +67,13 @@ export function createTabRuntime(tabId: string): SessionRuntime {
 	const command = async (rpcCommand: RpcCommand, timeoutMs?: number): Promise<RpcResponse> => {
 		// An old dialog/continuation must not send a mutation to this tab's new owner.
 		if (sessionRuntime(tabId) !== runtime) return replacedSessionResponse(rpcCommand);
+		if (rpcCommand.type === "prompt" || rpcCommand.type === "follow_up") {
+			const handoff = switching.get(tabId);
+			if (handoff) {
+				await handoff;
+				if (sessionRuntime(tabId) !== runtime) return replacedSessionResponse(rpcCommand);
+			}
+		}
 		// Hydration reasserts progress; keep events while an inline surface owns a lease.
 		if (
 			rpcCommand.type === "set_subagent_subscription" &&
