@@ -15,8 +15,8 @@
 import { type CloseScope, closeScopeKeys } from "../../shared/split-layout";
 import { notesOf, notesOwner, useReviewNotesStore } from "../stores/review-notes";
 import { useSessionStore } from "../stores/session";
-import { type SessionTab, stripTabsOf, tabOwnsUnsavedEdits, useTabsStore } from "../stores/tabs";
-import { toast } from "../stores/toast";
+import { type SessionTab, START_TAB, stripTabsOf, tabOwnsUnsavedEdits, useTabsStore } from "../stores/tabs";
+import { toast, toastError } from "../stores/toast";
 import { useUiStore } from "../stores/ui";
 import { translate } from "./i18n";
 import { tabSignalPresentation } from "./tab-signal";
@@ -73,6 +73,7 @@ export function performTabClose(tab: SessionTab, options?: { rejectIfBusy?: bool
  * a tab whose status push beat the list, not the last tab, so the press goes to the tab (never the window).
  */
 export function closeActiveTab(): TabCloseOutcome {
+	if (dismissSelectedTabs()) return "closed";
 	const { tabs, activeTabId, listed } = useTabsStore.getState();
 	if (!activeTabId || !tabs.some(tab => tab.id === activeTabId)) return "nothing";
 	const live = tabs.filter(tab => !tab.ghost).length;
@@ -133,6 +134,30 @@ export function tabKeepsWorking(tab: SessionTab, live: LiveTabRuntime): boolean 
 	);
 }
 
+/** Take a snapshot before the first await. Switching away from a closed tab clears the live selection. */
+export function dismissSelectedTabs(clicked?: string): boolean {
+	const store = useTabsStore.getState();
+	const selected = store.stripSelection;
+	if (!selected.size || (clicked && !selected.has(clicked))) return false;
+	const visible = stripTabsOf(store).filter(tab => !tab.ghost);
+	// Leave the focused session last to avoid switching through closing tabs.
+	const ids = visible.filter(tab => selected.has(tab.id)).map(tab => tab.id);
+	useTabsStore.setState({ stripSelection: new Set() });
+	if (ids.length < 2) return false;
+	if (store.activeTabId && selected.has(store.activeTabId)) {
+		ids.sort((a, b) => Number(a === store.activeTabId) - Number(b === store.activeTabId));
+	}
+	void dismissGroup(ids, ids.length === visible.length).catch(error =>
+		toastError({ title: translate("tabs.closeFailed"), error }),
+	);
+	return true;
+}
+
+async function dismissGroup(ids: string[], all: boolean) {
+	if (all && !(await useTabsStore.getState().openTab(START_TAB))) return;
+	for (const id of ids) await dismissStripTab(id, true);
+}
+
 /** What the strip's × did: `"hidden"` = the tab left the strip and its session keeps running. */
 export type StripTabDismissOutcome = TabCloseOutcome | "hidden";
 
@@ -142,15 +167,20 @@ export type StripTabDismissOutcome = TabCloseOutcome | "hidden";
  * row brings it back. An idle tab closes as before (its session stays in the sidebar), with no confirmation.
  * Stopping a run or deleting a session is the sidebar's and the session's own controls' job.
  */
-export async function dismissStripTab(tabId: string): Promise<StripTabDismissOutcome> {
-	const { tabs, activeTabId } = useTabsStore.getState();
-	const target = tabs.find(tab => tab.id === tabId);
-	if (!target) return "nothing";
+export async function dismissStripTab(tabId: string, group = false): Promise<StripTabDismissOutcome> {
+	const store = useTabsStore.getState();
+	const { tabs, activeTabId } = store;
+	const target = (group ? stripTabsOf(store) : tabs).find(tab => tab.id === tabId);
+	if (!target || (group && target.ghost)) return "nothing";
 	const session = useSessionStore.getState();
 	const live: LiveTabRuntime = { activeTabId, streaming: session.isStreaming, compacting: session.isCompacting };
 	if (target.ghost || !tabKeepsWorking(target, live)) {
 		if (!target.ghost && tabs.filter(tab => !tab.ghost).length < 2) return "nothing";
-		return performTabClose(target);
+		if (!group) return performTabClose(target);
+		// Wait for each release and refuse a session that started working during the batch.
+		useUiStore.getState().cancelCloseTab();
+		await store.closeTab(tabId, undefined, { rejectIfBusy: true, notifyRefusal: true });
+		return useTabsStore.getState().tabs.some(tab => tab.id === tabId) ? "nothing" : "closed";
 	}
 	useUiStore.getState().cancelCloseTab();
 	return (await useTabsStore.getState().hideTabFromStrip(tabId)) ? "hidden" : "nothing";

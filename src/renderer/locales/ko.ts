@@ -148,6 +148,7 @@ export const ko: Record<string, string> = {
 	"tabs.confirmClose": "실행 중인 세션이에요. 한 번 더 누르면 턴을 중단하고 닫아요.",
 	"tabs.reopenNone": "다시 열 닫은 탭이 없어요",
 	"sidebar.archiveFailed": "보관 상태를 저장하지 못했어요",
+	"tabs.menu.closeSelected": "선택한 {count}개 탭 닫기",
 	"tabs.menu.closeOthers": "다른 탭 닫기",
 	"tabs.menu.closeLeft": "왼쪽 탭 닫기",
 	"tabs.menu.closeRight": "오른쪽 탭 닫기",

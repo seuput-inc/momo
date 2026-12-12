@@ -8,6 +8,8 @@ import { type SessionSummary, unsavedSessionKey } from "../../../shared/session-
 import { quietBots } from "../../dev-harness/fixture-quiet-bot";
 import { formatTimeAgo } from "../../lib/format";
 import { I18nProvider, translate } from "../../lib/i18n";
+import { compileKeymap, KEYMAP_ACTIONS } from "../../lib/keymap";
+import { closeActiveTab } from "../../lib/tab-close";
 import { useBotsStore } from "../../stores/bots";
 import { LOCAL_SUMMARIES, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { useMessagesStore } from "../../stores/messages";
@@ -93,6 +95,9 @@ const regenerateSessionTitle = vi.fn(
 	}),
 );
 const tabsApi = {
+	spawn: vi.fn(async () => ({ tabId: "blank" })),
+	reorder: vi.fn(async () => true),
+	close: vi.fn(async () => true),
 	setActive: vi.fn(async () => true),
 	setView: vi.fn(async () => true),
 	list: vi.fn(async () => []),
@@ -720,6 +725,134 @@ describe("DesktopSessionTabs", () => {
 		useSessionStore.setState({ sessionId: "session-1", sessionName: "First task", status: "ready" });
 		await mount(undefined, <DesktopSessionTabs />);
 	};
+
+	const chip = (id: string) => document.querySelector<HTMLElement>(`[data-session-tab="${id}"]`)!;
+	const picked = () =>
+		[...document.querySelectorAll<HTMLElement>("[data-session-tab][data-picked]")].map(
+			node => node.dataset.sessionTab,
+		);
+	const send = async (id: string, type: string, fields: Record<string, unknown>) => {
+		await act(async () => {
+			chip(id).dispatchEvent(
+				Object.assign(new Event(type, { bubbles: true, cancelable: true }), { button: 0, pointerId: 1, ...fields }),
+			);
+		});
+	};
+	const strip = async () => {
+		useTabsStore.setState({
+			tabs: ["a", "b", "c", "d"].map(id => ({
+				id,
+				title: id,
+				cwd: "/w",
+				status: "ready",
+				kind: "agent",
+				unreadDone: false,
+			})),
+			activeTabId: "a",
+		});
+		await mount(undefined, <DesktopSessionTabs />);
+	};
+
+	it("selects from the active tab or last toggle, and clears on Escape and plain click", async () => {
+		await strip();
+		await send("c", "click", { shiftKey: true });
+		expect(picked()).toEqual(["a", "b", "c"]);
+		await send("b", "click", { metaKey: true });
+		expect(picked()).toEqual(["a", "c"]);
+		await send("d", "click", { ctrlKey: true });
+		expect(picked()).toEqual(["a", "c", "d"]);
+		await send("c", "click", { shiftKey: true });
+		expect(picked()).toEqual(["c", "d"]);
+		expect(useTabsStore.getState().activeTabId).toBe("a");
+		await act(async () => {
+			window.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" }));
+		});
+		expect(picked()).toEqual([]);
+		await send("d", "click", { shiftKey: true });
+		expect(picked()).toEqual(["a", "b", "c", "d"]);
+		await click(chip("a"));
+		expect(picked()).toEqual([]);
+	});
+
+	it("keeps the last remaining tab active after toggling off the focused tab", async () => {
+		await strip();
+		await send("d", "click", { ctrlKey: true });
+		await send("a", "click", { ctrlKey: true });
+		expect(picked()).toEqual([]);
+		expect(useTabsStore.getState().activeTabId).toBe("d");
+	});
+
+	it("cancels a drag with Escape without changing the saved order", async () => {
+		await strip();
+		await send("a", "pointerdown", { clientX: 10 });
+		await send("a", "pointermove", { clientX: 310 });
+		await act(async () => {
+			window.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" }));
+		});
+		await send("a", "pointerup", { clientX: 310 });
+		expect(document.querySelector("[data-drop]")).toBeNull();
+		expect(tabsApi.reorder).not.toHaveBeenCalled();
+	});
+
+	it.each([false, true])("shows the drop edge and persists one ordered move (group %s)", async group => {
+		await strip();
+		if (group) await send("c", "click", { metaKey: true });
+		for (const [i, id] of ["a", "b", "c", "d"].entries()) {
+			Object.assign(chip(id).closest('[role="presentation"]')!, {
+				getBoundingClientRect: () => ({ left: i * 80, width: 80 }),
+			});
+		}
+		await send("a", "pointerdown", { clientX: 10 });
+		await send("a", "pointermove", { clientX: 310 });
+		expect(chip("d").getAttribute("data-drop")).toBe("after");
+		await send("a", "pointerup", { clientX: 310 });
+		await click(chip("a"));
+		expect(chip("d").getAttribute("data-drop")).toBeNull();
+		const expected = group ? ["b", "d", "a", "c"] : ["b", "c", "d", "a"];
+		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(expected);
+		expect(tabsApi.reorder).toHaveBeenCalledExactlyOnceWith(expected);
+		expect(picked()).toEqual(group ? ["a", "c"] : []);
+	});
+
+	it.each(["cross", "menu", "mac", "windows"] as const)("dismisses only selected tabs through %s", async route => {
+		await strip();
+		await send("c", "click", { metaKey: true });
+		if (route === "cross")
+			await click(chip("c").closest('[role="presentation"]')?.querySelector("button[aria-hidden]"));
+		else if (route === "menu") {
+			await send("c", "contextmenu", { clientX: 100, clientY: 20 });
+			await click(
+				[...document.querySelectorAll('[role="menuitem"]')].find(node =>
+					node.textContent?.includes("Close 2 selected tabs"),
+				),
+			);
+		} else {
+			expect(compileKeymap(KEYMAP_ACTIONS, {}, route).get(route === "mac" ? "⌘W" : "⌃W")).toBe("tab.close");
+			await act(async () => {
+				expect(closeActiveTab()).toBe("closed");
+			});
+		}
+		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["b", "d"]);
+		expect(tabsApi.close).toHaveBeenCalledTimes(2);
+		expect(picked()).toEqual([]);
+	});
+
+	it("leaves a blank start tab after selecting all, keeping running sessions alive off the strip", async () => {
+		await strip();
+		await act(async () =>
+			useTabsStore.setState(s => ({
+				tabs: s.tabs.map(tab => (tab.id === "c" ? { ...tab, status: "running" } : tab)),
+			})),
+		);
+		await send("d", "click", { shiftKey: true });
+		await click(chip("d").closest('[role="presentation"]')?.querySelector("button[aria-hidden]"));
+		expect(tabsApi.spawn).toHaveBeenCalledOnce();
+		expect(tabsApi.close).toHaveBeenCalledTimes(3);
+		expect(useTabsStore.getState().tabs).toMatchObject([
+			{ id: "c", stripHidden: true },
+			{ id: "blank", placeholder: true },
+		]);
+	});
 
 	it("lists real tabs, hides running work on Delete without stopping it, and never fetches usage in the strip", async () => {
 		await start();

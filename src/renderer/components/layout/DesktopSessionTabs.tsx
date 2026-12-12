@@ -3,9 +3,10 @@ import { type RefObject, useRef, useState } from "react";
 import { type CloseScope, closeScopeKeys } from "../../../shared/split-layout";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
 import { useTabListRows } from "../../hooks/use-tab-list-rows";
+import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { combinedTitle } from "../../lib/session-title";
-import { closeTabsInScope, dismissStripTab } from "../../lib/tab-close";
+import { closeTabsInScope, dismissSelectedTabs, dismissStripTab } from "../../lib/tab-close";
 import { useSessionStore } from "../../stores/session";
 import { focusSessionTab, stripTabsOf, tabChipParts, useTabsStore } from "../../stores/tabs";
 import { toast } from "../../stores/toast";
@@ -23,6 +24,7 @@ import {
 import { SessionIdentity, SessionRename, sessionCommands } from "./SessionControls";
 import { StatusIcon, useSessionStatus } from "./SessionStatus";
 import { OPENABLE_VIEWS, openViewBeside, PANE_VIEW_LABEL } from "./split-panes";
+import { useStripGestures } from "./use-strip-gestures";
 
 /**
  * The focused tab's close-scope items (Orca's tab bar: `useTabGroupCloseScopeCommands`): the other tabs, or those to
@@ -51,7 +53,15 @@ function closeScopeItems(t: ReturnType<typeof useT>, tabId: string): ContextMenu
 	];
 }
 
-function ActiveSessionActions({ trigger, home }: { trigger: RefObject<HTMLButtonElement | null>; home: boolean }) {
+function ActiveSessionActions({
+	trigger,
+	home,
+	selectionItem,
+}: {
+	trigger: RefObject<HTMLButtonElement | null>;
+	home: boolean;
+	selectionItem?: ContextMenuItem;
+}) {
 	const t = useT();
 	const streaming = useSessionStore(s => s.isStreaming);
 	const activeTabId = useTabsStore(s => s.activeTabId);
@@ -89,6 +99,7 @@ function ActiveSessionActions({ trigger, home }: { trigger: RefObject<HTMLButton
 					align="end"
 					ariaLabel={t("titlebar.actions")}
 					items={[
+						...(selectionItem ? [selectionItem] : []),
 						...sessionCommands(t, home ? undefined : () => setPanel("rename")),
 						{
 							id: "project",
@@ -151,6 +162,19 @@ export function DesktopSessionTabs() {
 	const state = useSessionStatus();
 	const trigger = useRef<HTMLButtonElement>(null);
 	const stripTabs = stripTabsOf({ tabs, activeTabId: activeId, split });
+	const { picked, drop, clearSelection, onTabClick, handlers } = useStripGestures(stripTabs, activeId);
+	const [selectionMenu, setSelectionMenu] = useState<ContextMenuAnchor | null>(null);
+	const closeSelected = picked.size > 1 ? t("tabs.menu.closeSelected", { count: picked.size }) : null;
+	const selectionItem: ContextMenuItem | undefined = closeSelected
+		? {
+				id: "close-selected",
+				label: closeSelected,
+				onSelect: () => {
+					setSelectionMenu(null);
+					dismissSelectedTabs();
+				},
+			}
+		: undefined;
 	const active = stripTabs.find(tab => tab.id === activeId);
 	const closable = stripTabs.some(tab => !tab.ghost && tab.id !== activeId);
 	if (!active) return null;
@@ -163,6 +187,7 @@ export function DesktopSessionTabs() {
 		<div
 			className="no-drag flex min-w-0 max-w-full items-center gap-1"
 			data-desktop-session-tabs=""
+			{...handlers}
 			onKeyDown={event => {
 				if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
 				if (!(event.target as HTMLElement).closest('[role="tab"][aria-selected="true"]')) return;
@@ -179,14 +204,29 @@ export function DesktopSessionTabs() {
 				className="min-w-0"
 				compact
 				itemIdAttr="data-session-tab"
-				onChange={id => void focusSessionTab(id)}
+				onChange={id => {
+					clearSelection();
+					void focusSessionTab(id);
+				}}
 				tabs={stripTabs.map((tab): TabItem => {
 					const selected = tab.id === active.id;
+					const grouped = picked.has(tab.id) ? closeSelected : null;
 					const parts = selected ? focusedTitle : tabChipParts(tab, stripTabs, listedRowOf);
 					const name = combinedTitle(parts);
 					const item: TabItem = {
 						id: tab.id,
-						className: "max-w-56",
+						onClick: onTabClick,
+						attrs: {
+							"data-picked": grouped ? "" : undefined,
+							"data-drop": drop?.id === tab.id ? (drop.after ? "after" : "before") : undefined,
+						},
+						className: cx(
+							"max-w-56 select-none",
+							grouped && "bg-(--sc-selection)! text-(--sc-text)! inset-ring inset-ring-(--sc-accent-border)",
+							drop?.id === tab.id &&
+								"after:pointer-events-none after:absolute after:inset-y-0 after:w-0.5 after:rounded-full after:bg-(--sc-accent)",
+							drop?.id === tab.id && (drop.after ? "after:right-0" : "after:left-0"),
+						),
 						disabled: tab.ghost,
 						label: name,
 						labelContent: (
@@ -196,41 +236,65 @@ export function DesktopSessionTabs() {
 						),
 						tooltip: selected ? `${name} · ${state.title}` : name,
 						leading: selected ? <StatusIcon tone={state.tone} /> : undefined,
-						trailing: selected ? (
-							<span
-								aria-label={state.label}
-								className="omp-titlebar-status sr-only"
-								data-remote-reconnecting={state.lostDevice}
-								data-tone={state.tone}
-								role="status"
-								title={state.title}
-							>
-								{state.label}
-							</span>
-						) : undefined,
+						trailing: (
+							<>
+								{grouped && <span className="sr-only">{grouped}</span>}
+								{selected ? (
+									<span
+										aria-label={state.label}
+										className="omp-titlebar-status sr-only"
+										data-remote-reconnecting={state.lostDevice}
+										data-tone={state.tone}
+										role="status"
+										title={state.title}
+									>
+										{state.label}
+									</span>
+								) : undefined}
+							</>
+						),
 						keyshortcuts: selected && !tab.ghost ? "Shift+F10" : undefined,
 						onContextMenu:
-							selected && !tab.ghost
+							grouped && !selected
 								? event => {
 										event.preventDefault();
-										trigger.current?.click();
+										setSelectionMenu({
+											x: event.clientX,
+											y: event.currentTarget.getBoundingClientRect().bottom + 4,
+										});
 									}
-								: undefined,
+								: selected && !tab.ghost
+									? event => {
+											event.preventDefault();
+											trigger.current?.click();
+										}
+									: undefined,
 					};
 					return closable && !tab.ghost
 						? {
 								...item,
-								closeLabel: t("tabOverview.close", { title: name }),
-								onClose: () => void dismissStripTab(tab.id),
+								closeLabel: grouped || t("tabOverview.close", { title: name }),
+								onClose: () => {
+									if (!dismissSelectedTabs(tab.id)) void dismissStripTab(tab.id);
+								},
 							}
 						: item;
 				})}
 				variant="pills"
 			/>
+			{selectionMenu && selectionItem && (
+				<ContextMenu
+					{...selectionMenu}
+					ariaLabel={t("titlebar.actions")}
+					items={[selectionItem]}
+					onClose={() => setSelectionMenu(null)}
+				/>
+			)}
 			{!active.ghost && (
 				<ActiveSessionActions
 					key={`${active.id}:${sessionId ?? ""}`}
 					trigger={trigger}
+					selectionItem={selectionItem}
 					home={Boolean(listedRowOf(active)?.homeName)}
 				/>
 			)}
