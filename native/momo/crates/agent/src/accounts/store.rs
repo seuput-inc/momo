@@ -3471,9 +3471,10 @@ impl AccountRegistry {
     /// Fails closed on corrupt `orchestration.json` (never silently treating it as empty).
     pub fn orchestration_get(&self) -> Result<OrchestrationGetResponse, String> {
         let mut guard = self.state.relock();
+        self.ensure_accounts_loaded(&mut guard)?;
         self.ensure_orchestration_loaded(&mut guard)?;
         Ok(OrchestrationGetResponse {
-            config: guard.orchestration_doc.config.clone(),
+            config: orchestration_snapshot(&guard),
             revision: guard.orchestration_doc.revision,
             core_instance_id: Some(super::ipc::core_instance_id().to_owned()),
         })
@@ -3513,7 +3514,7 @@ impl AccountRegistry {
         {
             return OrchestrationUpdateResponse {
                 ok: false,
-                config: Some(guard.orchestration_doc.config.clone()),
+                config: Some(orchestration_snapshot(&guard)),
                 revision: guard.orchestration_doc.revision,
                 core_instance_id: cid,
                 error: Some("revision_conflict".to_owned()),
@@ -4412,12 +4413,6 @@ fn validate_model_ref(
             model_ref.account_id
         ));
     }
-    if model_ref.effort.as_deref() == Some("auto")
-        && !role_effort_model(model_ref, accounts)
-            .is_some_and(|m| super::models::supports_auto(&m.reasoning_efforts))
-    {
-        return Err("unsupported_level".to_owned());
-    }
     Ok(())
 }
 
@@ -4492,66 +4487,69 @@ fn clamp_model_ref_effort(model_ref: &mut AccountModelRef, accounts: &[StoredAcc
     let Some(effort) = model_ref.effort.as_deref() else {
         return;
     };
-    if effort == "auto" {
+    let Some(account) = accounts.iter().find(|a| a.id == model_ref.account_id) else {
         return;
-    } // validated before clamping
-    let offered = role_effort_model(model_ref, accounts).map(|model| {
-        model.reasoning_efforts.iter().any(|level| level == effort)
-            || (effort == "off"
-                && !model.reasoning_efforts.is_empty()
-                && accounts.iter().any(|account| {
-                    account.id == model_ref.account_id && account.backend == BackendId::Omp
-                }))
-    });
-    if offered == Some(false) {
+    };
+    let models = &account.cached_models;
+    let sub = model_ref.sub_provider.as_deref();
+    let model = models
+        .iter()
+        .find(|m| {
+            m.answers_to(&model_ref.model_id) && (sub.is_none() || m.sub_provider.as_deref() == sub)
+        })
+        .or_else(|| {
+            super::models::effort_variant_on(models, &model_ref.model_id, sub)
+                .map(|(family, _)| family)
+        });
+
+    // Auto is also the implicit default on adjustable models. A missing or
+    // changed catalog row must never veto a save of an unrelated role.
+    let offered = match (effort, model) {
+        ("auto", row) => row.is_some_and(|m| super::models::supports_auto(&m.reasoning_efforts)),
+        (_, None) => true,
+        (_, Some(m)) => {
+            m.reasoning_efforts.iter().any(|level| level == effort)
+                || (effort == "off"
+                    && !m.reasoning_efforts.is_empty()
+                    && account.backend == BackendId::Omp)
+        }
+    };
+    if !offered {
         model_ref.effort = None;
     }
 }
 
-fn role_effort_model<'a>(
-    r: &AccountModelRef,
-    accounts: &'a [StoredAccount],
-) -> Option<&'a super::AccountModelDescriptor> {
-    let models = &accounts
-        .iter()
-        .find(|a| a.id == r.account_id)?
-        .cached_models;
-    models
-        .iter()
-        .find(|m| {
-            m.answers_to(&r.model_id)
-                && (r.sub_provider.is_none()
-                    || m.sub_provider.is_none()
-                    || m.sub_provider == r.sub_provider)
-        })
-        .or_else(|| super::models::effort_variant_of(models, &r.model_id).map(|(family, _)| family))
+/// Resolve against the current host catalog without rewriting the document or advancing its revision.
+fn orchestration_snapshot(state: &RegistryState) -> OrchestrationConfig {
+    let mut config = state.orchestration_doc.config.clone();
+    for model_ref in orchestration_refs_mut(&mut config) {
+        clamp_model_ref_effort(model_ref, &state.accounts_doc.accounts);
+    }
+    config
 }
 
 fn clamp_orchestration_options(config: &mut OrchestrationConfig, accounts: &[StoredAccount]) {
-    let roles = [
+    for model_ref in orchestration_refs_mut(config) {
+        clamp_model_ref_speed(model_ref, accounts);
+        clamp_model_ref_effort(model_ref, accounts);
+    }
+}
+
+fn orchestration_refs_mut(
+    config: &mut OrchestrationConfig,
+) -> impl Iterator<Item = &mut AccountModelRef> {
+    [
         &mut config.default_coordinator,
         &mut config.worker,
         &mut config.review,
         &mut config.fast_helper,
         &mut config.design,
-    ];
-    for model_ref in roles
-        .into_iter()
-        .flatten()
-        .chain(config.role_alternates.values_mut().flatten())
-    {
-        clamp_model_ref_speed(model_ref, accounts);
-        clamp_model_ref_effort(model_ref, accounts);
-    }
-    for model_ref in config
-        .fallback
-        .default_chain
-        .iter_mut()
-        .chain(config.fallback.role_chains.values_mut().flatten())
-    {
-        clamp_model_ref_speed(model_ref, accounts);
-        clamp_model_ref_effort(model_ref, accounts);
-    }
+    ]
+    .into_iter()
+    .flatten()
+    .chain(config.role_alternates.values_mut().flatten())
+    .chain(&mut config.fallback.default_chain)
+    .chain(config.fallback.role_chains.values_mut().flatten())
 }
 
 fn clear_dangling_account_refs(config: &mut OrchestrationConfig, account_id: &str) -> Vec<String> {
