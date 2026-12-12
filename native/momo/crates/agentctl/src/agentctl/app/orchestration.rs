@@ -10,6 +10,7 @@ use super::control::{ActionResult, Ctx, refusal};
 use super::ports::AppPorts;
 use super::schema::Args;
 use super::text::{records, str_arg, text_of};
+use crate::accounts::models::supports_auto;
 use crate::server::Fault;
 
 const ACCOUNTS_LIST: &str = "accounts:list";
@@ -78,16 +79,6 @@ fn efforts_of(model: &Map<String, Value>) -> Vec<&str> {
         .collect()
 }
 
-/// `accounts::models::supports_auto`: two different concrete levels make `auto` a choice.
-fn supports_auto(efforts: &[&str]) -> bool {
-    let mut concrete = efforts
-        .iter()
-        .filter(|level| **level != "auto" && !level.is_empty());
-    concrete
-        .next()
-        .is_some_and(|first| concrete.any(|other| other != first))
-}
-
 fn answers_to(model: &Map<String, Value>, id: &str) -> bool {
     text_of(model.get("id")) == id
         || model
@@ -100,7 +91,7 @@ fn models_of(account: &Map<String, Value>) -> Vec<&Map<String, Value>> {
     records(account.get("cachedModels"))
 }
 
-/// The cached model a role reference names (`role_effort_model` of the core's store).
+/// The cached model a role reference names (`clamp_model_ref_effort` in the account store).
 fn model_of<'a>(
     accounts: &'a [&'a Map<String, Value>],
     reference: &Map<String, Value>,
@@ -111,9 +102,7 @@ fn model_of<'a>(
     let sub = reference.get("subProvider").and_then(Value::as_str);
     models_of(account).into_iter().find(|model| {
         answers_to(model, text_of(reference.get("modelId")))
-            && (sub.is_none()
-                || model.get("subProvider").and_then(Value::as_str).is_none()
-                || model.get("subProvider").and_then(Value::as_str) == sub)
+            && (sub.is_none() || model.get("subProvider").and_then(Value::as_str) == sub)
     })
 }
 

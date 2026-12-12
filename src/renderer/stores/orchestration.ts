@@ -14,10 +14,13 @@ import type {
 	OrchestrationUpdateResponse,
 } from "../../shared/orchestration";
 import { accountOpsLoader, createRegistrySync, initialRegistry, type RegistryState } from "./account-sync";
+import { useAccountsStore } from "./accounts";
 
 export interface OrchestrationStoreState extends RegistryState {
 	config: OrchestrationConfig;
 	saving: boolean;
+	/** Load errors block edits. A failed save leaves the loaded revision usable. */
+	saveError: string | null;
 	load(force?: boolean): Promise<OrchestrationConfig>;
 	/** Apply a fresh snapshot pushed from main (cross-window sync). */
 	applySnapshot(snapshot: OrchestrationGetResponse): void;
@@ -41,7 +44,7 @@ const { register: registerOrchestrationOps, run: runOps } = accountOpsLoader();
 
 export { registerOrchestrationOps };
 
-export function createOrchestrationStore(getApi = orchestrationApi) {
+export function createOrchestrationStore(getApi = orchestrationApi, accountsStore = useAccountsStore) {
 	return create<OrchestrationStoreState>((set, get) => {
 		const sync = createRegistrySync(
 			getApi,
@@ -54,11 +57,17 @@ export function createOrchestrationStore(getApi = orchestrationApi) {
 			set,
 			get,
 			getApi,
+			getAccounts: () => accountsStore.getState(),
 			ensureSync: sync.ensureSync,
 			getCoreInstanceEpoch: sync.getCoreInstanceEpoch,
 			isRetiredCoreInstance: sync.isRetiredCoreInstance,
 		};
-		const initial = () => ({ ...initialRegistry, config: emptyOrchestrationConfig(), saving: false });
+		const initial = () => ({
+			...initialRegistry,
+			config: emptyOrchestrationConfig(),
+			saving: false,
+			saveError: null,
+		});
 		return {
 			...initial(),
 
@@ -66,7 +75,7 @@ export function createOrchestrationStore(getApi = orchestrationApi) {
 				set(state => {
 					const meta = sync.accept(state, snapshot);
 					if (!meta) return state.loading ? { loading: false } : state;
-					return { ...meta, config: snapshot.config };
+					return { ...meta, config: snapshot.config, saveError: null };
 				}),
 			load: sync.load,
 

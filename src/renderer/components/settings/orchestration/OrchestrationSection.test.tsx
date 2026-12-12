@@ -42,6 +42,7 @@ afterEach(async () => {
 	Reflect.deleteProperty(window, "omp");
 	Reflect.deleteProperty(window, "location");
 	resetShellModeForTests();
+	useToastStore.setState({ toasts: [] });
 	useAccountsStore.getState().reset();
 	useOrchestrationStore.getState().reset();
 });
@@ -120,6 +121,50 @@ describe("OrchestrationSection", () => {
 		expect(useToastStore.getState().toasts).toHaveLength(0);
 		await act(async () => pending[1]?.({ ok: true, config, revision: 1, coreInstanceId: "new" }));
 	});
+	it.each(["local", "paired", "phone"])("keeps roles editable after a refused save on %s", async view => {
+		const device = view === "paired" ? "studio" : undefined;
+		if (view === "phone") {
+			Reflect.set(window, "location", { search: "?shell=phone&input=touch" });
+			resetShellModeForTests();
+		}
+		const config = emptyOrchestrationConfig();
+		config.worker = { accountId: "acct_codex", modelId: "gpt-5.4", effort: "auto" };
+		config.fallback.enabled = true;
+		config.fallback.defaultChain = [{ ...config.worker, modelId: "retired" }];
+		const codex = SAMPLE_ACCOUNTS[1];
+		const accounts = [
+			{ ...codex, cachedModels: [{ ...codex.cachedModels[0], reasoningEfforts: ["off", "max", "max"] }] },
+		];
+		const update = vi
+			.fn(
+				async ({ config }: { config: OrchestrationConfig }) =>
+					({ ok: true, config, revision: 2 }) as OrchestrationUpdateResponse,
+			)
+			.mockResolvedValueOnce({ ok: false, error: "unsupported_level" });
+		const target = {
+			accounts: { list: async () => ({ accounts, revision: 1 }) },
+			orchestration: { get: async () => ({ config, revision: 1 }), update },
+		};
+		const local = { list: vi.fn(async () => ({ accounts: SAMPLE_ACCOUNTS, revision: 1 })) };
+		Reflect.set(window, "omp", device ? { accounts: local, accountTarget: () => target } : target);
+		await mount(<OrchestrationSection device={device} />);
+		const trigger = () => container?.querySelector<HTMLButtonElement>('[data-fallback-trigger="overloaded"]');
+		await act(async () => trigger()?.click());
+		expect(useToastStore.getState().toasts.at(-1)?.detail).toBe("unsupported_level");
+		expect(trigger()?.disabled).toBe(false);
+		expect(container?.textContent).not.toContain("unsupported_level");
+		const effort = container?.querySelector<HTMLSelectElement>("[data-role-effort]");
+		expect(effort?.value).toBe("max");
+		expect(effort?.options.length).toBe(1);
+		if (device) expect(local.list).not.toHaveBeenCalled();
+		expect(update.mock.calls[0][0].config.worker?.effort).toBeUndefined();
+		expect(update.mock.calls[0][0].config.fallback.defaultChain[0].effort).toBeUndefined();
+		expect(config.worker.effort).toBe("auto");
+		await act(async () => container?.querySelector<HTMLButtonElement>("[data-role-model-remove]")?.click());
+		expect(update).toHaveBeenCalledTimes(2);
+		expect(update.mock.calls[1][0].config.worker).toBeNull();
+	});
+
 	it("shows Connect account banner when 0 accounts exist and navigates to accounts", async () => {
 		const navigate = vi.fn();
 		Reflect.set(window, "omp", {
