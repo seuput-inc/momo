@@ -1,94 +1,108 @@
-//! Coordinate the check after visual.tool reveals a version. The one-shot port is bound to that
-//! version and that tab's omp. The PNG stays there between capture and judge.
-use crate::clock::wall_ms;
-use crate::ports::Port;
-use crate::server::{Registry, Reply};
-use serde::Deserialize;
+//! The Preview check after a `gui_visualize` open reveals a version (the core's `preview.visualize`): whether the tab's
+//! judge is there, a picture of the page showing that version, and the judge's word on it, each within its share of one
+//! deadline. The PNG stays with the asker between capture and judge.
 use serde_json::Value;
 use tokio::time::{Duration, Instant, timeout_at};
+
+use crate::server::Fault;
 
 const PROBE_MS: u64 = 1500;
 // A busy foreground window has taken over 2 s to open. Keep the last second for the judge.
 const JUDGE_RESERVE_MS: u64 = 1000;
 const UNCHECKED: Option<&str> = Some("unchecked");
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Check {
-    port: u64,
+/// What the check asks: the tab's judge (`probe`, `judge`) and the page's picture (`capture`), each by an epoch
+/// millisecond it should be done by.
+pub trait CheckAsks: Sync {
+    fn probe(&self, until: u64) -> impl Future<Output = Result<bool, Fault>> + Send;
+    fn capture(&self, until: u64) -> impl Future<Output = Result<bool, Fault>> + Send;
+    /// `{judged, problem}` of the picture `capture` took.
+    fn judge(&self) -> impl Future<Output = Result<Value, Fault>> + Send;
+}
+
+/// The check that started at `started_at` and ends by `deadline` (epoch milliseconds; `now` is the wall clock as it
+/// starts): `blank` or `error` as the judge saw the page, `unchecked` when a judge was there but the page went unjudged,
+/// None when nothing was seen wrong or no judge answered in time. `may_capture`: the version is a page or picture
+/// (an address is not captured).
+pub async fn run(
+    asks: &impl CheckAsks,
     started_at: u64,
     deadline: u64,
     may_capture: bool,
-}
-
-pub(super) fn register(registry: &mut Registry) {
-    crate::handle!(registry, "visual.check", |call| async move {
-        let check: Check = call.params()?;
-        let port = Port::open(&call.events, check.port, ())?;
-        let outcome = tokio::select! {
-            biased;
-            _ = call.scope.on_cancel() => None,
-            outcome = check.run(&port, wall_ms()) => outcome,
-        };
-        port.close();
-        Reply::json(&outcome)
-    });
-}
-
-impl Check {
-    async fn run(&self, port: &Port<()>, now: u64) -> Option<&'static str> {
-        let start = Instant::now();
-        let probe_until = self.started_at.saturating_add(PROBE_MS).min(self.deadline);
-        if now >= probe_until {
-            return None;
-        }
-        let probe = start + Duration::from_millis(probe_until - now);
-        let available = timeout_at(probe, port.ask::<bool, _>("probe", &probe_until)).await;
-        if !matches!(available, Ok(Ok(true))) || Instant::now() >= probe {
-            return None;
-        }
-        let deadline = start + Duration::from_millis(self.deadline - now);
-        if !self.may_capture || deadline - Instant::now() <= Duration::from_millis(JUDGE_RESERVE_MS)
-        {
-            return UNCHECKED;
-        }
-        let capture_until = self.deadline.saturating_sub(JUDGE_RESERVE_MS);
-        // A capture already settling can use part of the reserve. Only the overall deadline is hard.
-        let captured = timeout_at(deadline, port.ask::<bool, _>("capture", &capture_until)).await;
-        if !matches!(captured, Ok(Ok(true))) || Instant::now() >= deadline {
-            return UNCHECKED;
-        }
-        let result = timeout_at(deadline, port.ask::<Value, _>("judge", &())).await;
-        match result {
-            Ok(Ok(data)) if Instant::now() < deadline && data["judged"] == true => {
-                match data["problem"].as_str() {
-                    Some("blank") => Some("blank"),
-                    Some("error") => Some("error"),
-                    _ => None,
-                }
+    now: u64,
+) -> Option<&'static str> {
+    let start = Instant::now();
+    let probe_until = started_at.saturating_add(PROBE_MS).min(deadline);
+    if now >= probe_until {
+        return None;
+    }
+    let probe = start + Duration::from_millis(probe_until - now);
+    let available = timeout_at(probe, asks.probe(probe_until)).await;
+    if !matches!(available, Ok(Ok(true))) || Instant::now() >= probe {
+        return None;
+    }
+    let end = start + Duration::from_millis(deadline.saturating_sub(now));
+    if !may_capture
+        || end.saturating_duration_since(Instant::now()) <= Duration::from_millis(JUDGE_RESERVE_MS)
+    {
+        return UNCHECKED;
+    }
+    let capture_until = deadline.saturating_sub(JUDGE_RESERVE_MS);
+    // A capture already settling can use part of the reserve. Only the overall deadline is hard.
+    let captured = timeout_at(end, asks.capture(capture_until)).await;
+    if !matches!(captured, Ok(Ok(true))) || Instant::now() >= end {
+        return UNCHECKED;
+    }
+    let result = timeout_at(end, asks.judge()).await;
+    match result {
+        Ok(Ok(data)) if Instant::now() < end && data["judged"] == true => {
+            match data["problem"].as_str() {
+                Some("blank") => Some("blank"),
+                Some("error") => Some("error"),
+                _ => None,
             }
-            _ => UNCHECKED,
         }
+        _ => UNCHECKED,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::apply_answer;
+    use crate::ports::{Port, apply_answer};
     use crate::server::Events;
     use crate::wire::Frame;
     use tokio::sync::mpsc::UnboundedReceiver;
     use tokio::time::advance;
 
-    // All times are relative to the instant the tool revealed the page.
-    fn opened(port: u64) -> Check {
-        Check {
-            port,
-            started_at: 0,
-            deadline: 4000,
-            may_capture: true,
+    /// The check's asks on a port, so each answer comes when the test gives it.
+    struct Asks<'a>(&'a Port<()>);
+
+    impl CheckAsks for Asks<'_> {
+        async fn probe(&self, until: u64) -> Result<bool, Fault> {
+            Ok(self.0.ask("probe", &until).await?)
         }
+        async fn capture(&self, until: u64) -> Result<bool, Fault> {
+            Ok(self.0.ask("capture", &until).await?)
+        }
+        async fn judge(&self) -> Result<Value, Fault> {
+            Ok(self.0.ask("judge", &()).await?)
+        }
+    }
+
+    // All times are relative to the instant the tool revealed the page.
+    struct Opened {
+        port: u64,
+    }
+
+    impl Opened {
+        async fn run(&self, port: &Port<()>, now: u64) -> Option<&'static str> {
+            run(&Asks(port), 0, 4000, true, now).await
+        }
+    }
+
+    fn opened(port: u64) -> Opened {
+        Opened { port }
     }
 
     async fn asked(frames: &mut UnboundedReceiver<Frame>, method: &str) -> (u64, Value) {

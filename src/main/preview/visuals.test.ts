@@ -3,22 +3,40 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
-import { PREVIEW_VISUALS, type PreviewRequest, type PreviewVisualRecord } from "../../shared/preview";
+import {
+	PREVIEW_VISUALS,
+	type PreviewRequest,
+	type PreviewVisualRecord,
+	type PreviewVisualView,
+} from "../../shared/preview";
 import { core, stopCore } from "../core/process";
 import { itWithFileSymlinks } from "../test-symlinks";
 import { IPC_POLICY } from "../web/ipc-policy";
-import {
-	runVisualizeTool,
-	VISUALIZE_DEFINITION,
-	type VisualChoice,
-	type VisualPages,
-	type VisualShown,
-	VisualStore,
-} from "./visuals";
+import { playShell, type ShellAnswer } from "./test-shell-port";
+import { runVisualizeTool, VISUALIZE_DEFINITION } from "./visuals";
 
 let root: string;
 let project: string;
-let store: VisualStore;
+
+/** A visual's view at one version, the address its page loads and the preview session it loads in (`visual.tab`). */
+interface VisualShown {
+	view: PreviewVisualView;
+	url: string;
+	session: "web" | "visual";
+}
+
+/** One step of a `gui_visualize` call as the core words it (`visual.tool`, `momo_base::visuals::tool_step`). */
+type VisualizeStep = {
+	text: string;
+	isError: boolean;
+	reveal?: string;
+	check?: { visual: string; version: number; capture: boolean };
+};
+
+const store = {
+	tool: async (tab: string, cwd: string, args: Record<string, unknown>) =>
+		(await core().call<VisualizeStep>("visual.tool", { dir: path.join(root, "visuals"), tab, cwd, args })).result,
+};
 
 beforeEach(async () => {
 	root = await fs.mkdtemp(path.join(os.tmpdir(), "omp-visuals-"));
@@ -29,7 +47,6 @@ beforeEach(async () => {
 	await fs.writeFile(path.join(project, ".env"), "SECRET=1");
 	await fs.writeFile(path.join(project, "notes.bin"), "x");
 	await fs.writeFile(path.join(root, "outside.css"), "nope");
-	store = new VisualStore(path.join(root, "visuals"));
 });
 afterEach(async () => {
 	await fs.rm(root, { recursive: true, force: true });
@@ -52,17 +69,8 @@ const list = async (): Promise<PreviewVisualRecord[]> => {
 	return answer.result.value;
 };
 
-const pages = (overrides: Partial<VisualPages> = {}): VisualPages => ({
-	close: () => {},
-	inspect: async () => null,
-	choose: async () => "none",
-	capture: async () => null,
-	flag: () => {},
-	...overrides,
-});
-
 /**
- * A `gui_visualize` open in `tab` (`VisualStore.tool`, as the agent and "Open in Preview" call it): the visual's record,
+ * A `gui_visualize` open in `tab` (`visual.tool`, as the agent and "Open in Preview" call it): the visual's record,
  * the version it shows and whether that version is new. Rejects as the open does; an answer the agent reads as an error
  * throws its text.
  */
@@ -72,7 +80,7 @@ const open = async (
 	input: { target?: string; html?: string; label?: string; visual?: string },
 ) => {
 	const step = await store.tool(tab, cwd, { action: "open", ...input });
-	if (!("text" in step) || step.isError || !step.check) throw new Error("text" in step ? step.text : "not an open");
+	if (step.isError || !step.check) throw new Error(step.text);
 	const { visual, version } = step.check;
 	const record = (await list()).find(entry => entry.id === visual);
 	if (!record) throw new Error(`no record ${visual}`);
@@ -352,62 +360,73 @@ describe("gui_visualize", () => {
 		expect(VISUALIZE_DEFINITION.parameters).toMatchObject({ type: "object", additionalProperties: false });
 	});
 
-	it("opens and reveals, then checks, waits for a choice and closes only this tab's visuals", async () => {
-		const revealed: string[] = [];
-		const closed: string[] = [];
-		const context = {
-			tabId: "tab",
-			cwd: project,
-			store,
-			reveal: (id: string) => revealed.push(id),
-			pages: pages({
-				close: id => closed.push(id),
-				inspect: async () => ({
-					title: "One",
-					url: "omp-visual://x",
-					loading: false,
-					problems: [{ level: "error", message: "boom", source: "app.js", line: 3 }],
-				}),
-				choose: async () => ({ value: "b", text: "Option B" }),
-			}),
+	/**
+	 * The call as main hands it to the core (`preview.visualize`), with this connection playing the shell's tab table
+	 * (`previewTabs.visual`): what it was asked, in order.
+	 */
+	const visualize = async (pages: ShellAnswer, args: Record<string, unknown>, tabId = "tab") => {
+		const asked: Array<Record<string, unknown>> = [];
+		const stop = await playShell(root, (method, params) => {
+			if (method !== "previewTabs.visual") throw new Error(`unexpected shell ask ${method}`);
+			asked.push(params);
+			return pages(method, params);
+		});
+		try {
+			const said = await runVisualizeTool({ dir: path.join(root, "visuals"), tabId, win: 1, cwd: project }, args);
+			return { ...said, asked };
+		} finally {
+			stop();
+		}
+	};
+
+	it("opens, then checks, waits for a choice and closes only this tab's visuals", async () => {
+		const page = {
+			title: "One",
+			url: "omp-visual://x",
+			loading: false,
+			problems: [{ level: "error", message: "boom", source: "app.js", line: 3 }],
 		};
-		const opened = await runVisualizeTool(context, { action: "open", target: "site/index.html" });
+		const pages: ShellAnswer = (_method, { op }) =>
+			op === "inspect" ? page : op === "choose" ? { value: "b", text: "Option B" } : null;
+		const opened = await visualize(pages, { action: "open", target: "site/index.html" });
 		expect(opened.isError).toBe(false);
 		const id = /visual ([0-9a-f]{16})/.exec(opened.text)?.[1] ?? "";
-		expect(revealed).toEqual([id]);
 		expect(opened.text).toContain("version 1");
+		// No judge: the open asks nothing of the pages.
+		expect(opened.asked).toEqual([]);
 
-		const check = await runVisualizeTool(context, { action: "check", visual: id });
+		const check = await visualize(pages, { action: "check", visual: id });
+		expect(check.asked).toEqual([{ op: "inspect", visual: id }]);
 		expect(check.text).toContain("Title: One");
 		expect(check.text).toContain("- error: boom (app.js:3)");
-		expect((await runVisualizeTool(context, { action: "choose", visual: id })).text).toBe(
-			'The user chose "b" (Option B).',
-		);
-		const other = await runVisualizeTool({ ...context, tabId: "other" }, { action: "check", visual: id });
-		expect(other).toEqual({ text: `No visual ${id} in this tab`, isError: true });
-		expect(await runVisualizeTool(context, { action: "close", visual: id })).toEqual({
-			text: `Closed visual ${id}.`,
-			isError: false,
-		});
-		expect(closed).toEqual([id]);
+		const chose = await visualize(pages, { action: "choose", visual: id });
+		expect(chose.text).toBe('The user chose "b" (Option B).');
+		expect(chose.asked).toEqual([{ op: "choose", visual: id, timeoutMs: expect.any(Number) }]);
+		const other = await visualize(pages, { action: "check", visual: id }, "other");
+		expect(other).toMatchObject({ text: `No visual ${id} in this tab`, isError: true, asked: [] });
+		const closed = await visualize(pages, { action: "close", visual: id });
+		expect(closed).toMatchObject({ text: `Closed visual ${id}.`, isError: false });
+		expect(closed.asked).toEqual([{ op: "close", visual: id }]);
 		expect(await restore()).toEqual([]);
-		expect((await runVisualizeTool(context, { action: "nope" })).isError).toBe(true);
+		expect((await visualize(pages, { action: "nope" })).isError).toBe(true);
 	});
 
 	it("says why a choice could not be made", async () => {
-		const opened = await runVisualizeTool(
-			{ tabId: "tab", cwd: project, store, reveal: () => {}, pages: pages() },
-			{ action: "open", html: "<p data-choice=a>a</p>" },
-		);
+		const opened = await visualize(() => null, { action: "open", html: "<p data-choice=a>a</p>" });
 		const id = /visual ([0-9a-f]{16})/.exec(opened.text)?.[1] ?? "";
-		const choose = (answer: VisualChoice) =>
-			runVisualizeTool(
-				{ tabId: "tab", cwd: project, store, reveal: () => {}, pages: pages({ choose: async () => answer }) },
-				{ action: "choose", visual: id, timeout_seconds: 10 },
-			);
+		const choose = async (answer: unknown) =>
+			visualize(() => answer, { action: "choose", visual: id, timeout_seconds: 10 });
 		expect(await choose("none")).toMatchObject({ isError: true });
 		expect((await choose("agent")).text).toContain("choices count only from the user");
-		expect(await choose("timeout")).toEqual({ text: "The user did not choose in time.", isError: false });
+		expect(await choose("timeout")).toMatchObject({ text: "The user did not choose in time.", isError: false });
 		expect((await choose("closed")).text).toContain("closed before");
+		// A page the shell could not ask counts as closed.
+		const failed = await visualize(
+			() => {
+				throw new Error("gone");
+			},
+			{ action: "choose", visual: id, timeout_seconds: 10 },
+		);
+		expect(failed.text).toContain("closed before");
 	});
 });

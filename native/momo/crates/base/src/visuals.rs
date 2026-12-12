@@ -1,12 +1,12 @@
 //! `gui_visualize` file admission, snapshot history and `omp-visual:` serving.
 
-mod check;
+pub mod check;
 mod store;
 
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
-pub use store::{TabRequest, ipc_visuals, open_file, saved_after_retry, tab_views};
+pub use store::{TabRequest, ipc_visuals, open_file, saved_after_retry, tab_views, tool_step};
 use tokio::io::AsyncReadExt;
 
 use crate::fs::{disk, error::NodeError};
@@ -15,7 +15,6 @@ use crate::server::{Fault, Reply};
 
 pub fn register(registry: &mut crate::server::Registry) {
     store::register(registry);
-    check::register(registry);
 }
 
 const MAX_FILE: u64 = 5 * 1024 * 1024;

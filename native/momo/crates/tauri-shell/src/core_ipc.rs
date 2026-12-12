@@ -455,6 +455,17 @@ impl CoreIpc {
         self.method_call(method, params, None)
     }
 
+    /// One of the core's pushes (`remotebytes.relaySend`): no id and no answer, in order with this connection's calls.
+    /// Only the running generation hears it; what it names ended with an earlier one.
+    fn push_method(&self, method: &'static str, params: Value) {
+        if let Phase::Ready { writer, .. } = &self.lock().phase {
+            let _ = writer.send(WireFrame {
+                line: json!({"method": method, "params": params}).to_string(),
+                bin: None,
+            });
+        }
+    }
+
     fn method_call(
         &self,
         method: &'static str,
@@ -968,6 +979,8 @@ impl CoreIpc {
         match frame["event"].as_str() {
             Some("prefs.changed") => crate::last_close::prefs_changed(data),
             Some("pages.broadcast") => crate::page_push::core_broadcast(data),
+            // The relay socket the shell's agent opened (`remotebytes.relayOpen`): a frame or its end.
+            Some("remotebytes.relay") => crate::preview::tabs::relay_event(data),
             Some("port") if data["port"] == 0 => {
                 let Some(ask) = data["ask"].as_u64() else {
                     return;
@@ -1257,6 +1270,11 @@ pub(crate) fn reset() {
 /// `CoreIpc::call_method` on the running core.
 pub(crate) fn call_method(method: &'static str, params: Value) -> Result<PendingCall, Value> {
     GLOBAL.call_method(method, params)
+}
+
+/// `CoreIpc::push_method` on the running core.
+pub(crate) fn push_method(method: &'static str, params: Value) {
+    GLOBAL.push_method(method, params);
 }
 
 /// `call_method` for a method that answers its body as a raw `bin` tail (`visual.file`): the tail is in the `Tail` once
