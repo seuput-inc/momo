@@ -3,22 +3,27 @@
  * `abstract-avatar.tsx`, MIT; LICENSES/MIT-momobot.txt): a small character whose body colour, shape and eyes come from
  * `seed`, the bot's id, so the same bot has the same face on every device. React draws it at rest and owns its identity;
  * the rig (`lib/bot-face-motion.ts`) is loaded once the page has loaded and moves the same contours in place, without
- * re-rendering: it acts out `presence`, glances at a pointer passing close and bounces when pressed.
+ * re-rendering: it acts out `presence`, glances at a pointer passing close and gives a little when pressed.
  *
- * The shell, features, reflection and aura sit at different depths. The rig turns their shared parent and keeps all
- * layers on the same spring. Lighting stays clipped to the bot's deforming outline.
+ * A matte clay object (the owner's ask, 13 Dec 2026): no gloss, no cheeks, no mouth. One soft top-left light, a shaded
+ * edge, a bounce from the ground and a coloured contact shadow shape the body; the two eyes are pressed into it. A
+ * state reads from the eyes alone (lowered while working, wide when it needs you, a wince on failure, smiling arcs on
+ * a good finish) and from a quiet tone on the rim and behind it.
+ *
+ * The shell, eyes and aura sit at different depths. The rig turns their shared parent and keeps all layers on the
+ * same spring. Lighting stays clipped to the bot's deforming outline.
  *
  * Between the rig's moves the face is never a still picture: `styles/bot-face.css` gives it a pure-CSS life on wrapper
  * groups the rig never writes (two unequal breaths, a double blink now and then, varied glances, reading while its bot works, a
- * perk while it waits on the person, closed eyes while paused, a hello on hover). Each bot keeps its own clock, so two
+ * perk while it waits on the person, closed eyes while paused, a small lift on hover). Each bot keeps its own clock, so two
  * faces side by side never blink together: `--bot-phase` (a negative `animation-delay`) and `--bot-tempo` come from the
  * seed. That life starts with the rig (`data-face-live`), so it stays off wherever the rig does.
  *
- * Still at rest under reduced motion, and in test runs (the `botFaces` pref is `"rest"`: main sets it under
+ * Still under reduced motion (its state's eyes, no movement), and at rest in test runs (the `botFaces` pref is `"rest"`: main sets it under
  * MOMO_HEADLESS unless MOMO_TEST_BOT_FACES=1, the dev harness unless `?faces=1`), so captures stay the same. Off
  * screen or in a hidden window it keeps no timer and asks for no frame. Decorative: whoever draws it names the bot.
  */
-import { useEffect, useId, useMemo, useRef } from "react";
+import { type CSSProperties, useEffect, useId, useMemo, useRef } from "react";
 import { FACE_VIEWBOX, type FacePresence, faceDrawing, faceTraits, hashSeed, REST_FACE_POSE } from "../../lib/bot-face";
 import type * as FaceMotion from "../../lib/bot-face-motion";
 import { cx } from "../../lib/format";
@@ -100,7 +105,7 @@ export function BotFace({ seed, size = 32, presence = "idle", asleep = false, co
 			data-bot-face={seed}
 			data-face-mood={mood}
 			ref={node}
-			style={{ width: size, height: size, ...clock }}
+			style={{ width: size, height: size, ...clock, "--bot-body": color ?? traits.bodyColor } as CSSProperties}
 		>
 			<span className="omp-face-hop">
 				<span className="omp-face-breath">
@@ -112,24 +117,23 @@ export function BotFace({ seed, size = 32, presence = "idle", asleep = false, co
 									<clipPath id={id}>
 										<use href={`#${id}-body`} />
 									</clipPath>
-									<radialGradient id={`${id}-shell`} cx="50%" cy="50%" r="52%" fx="32%" fy="17%">
-										<stop stopColor="white" stopOpacity=".43" />
-										<stop offset=".28" stopColor="white" stopOpacity="0" />
-										<stop offset=".55" stopColor="black" stopOpacity=".16" />
-										<stop offset=".85" stopColor="black" stopOpacity=".48" />
-										<stop offset=".96" stopColor="black" stopOpacity=".24" />
-										<stop offset="1" stopColor="white" stopOpacity=".16" />
+									{/* Matte clay: one soft top-left light, a terminator, a bounce from the ground, an occluded edge. */}
+									<radialGradient id={`${id}-shell`} cx="50%" cy="50%" r="64%" fx="33%" fy="23%">
+										<stop className="omp-face-tint" stopOpacity=".36" />
+										<stop className="omp-face-tint" offset=".3" stopOpacity=".2" />
+										<stop className="omp-face-tint" offset=".5" stopOpacity="0" />
+										<stop className="omp-face-shade" offset=".5" stopOpacity="0" />
+										<stop className="omp-face-shade" offset=".8" stopOpacity=".26" />
+										<stop className="omp-face-shade" offset="1" stopOpacity=".5" />
 									</radialGradient>
-									<radialGradient id={`${id}-bounce`} cx="57%" cy="108%" r="38%">
-										<stop stopColor="white" stopOpacity=".5" />
-										<stop offset="1" stopColor="white" stopOpacity="0" />
+									<radialGradient id={`${id}-bounce`} cx="56%" cy="108%" r="38%">
+										<stop className="omp-face-tint" stopOpacity=".28" />
+										<stop className="omp-face-tint" offset="1" stopOpacity="0" />
 									</radialGradient>
-									<linearGradient id={`${id}-rim`}>
-										<stop stopColor="white" stopOpacity=".46" />
-										<stop offset=".08" stopColor="white" stopOpacity="0" />
-										<stop offset=".92" stopColor="white" stopOpacity="0" />
-										<stop offset="1" stopColor="var(--bot-rim, white)" stopOpacity=".54" />
-									</linearGradient>
+									<radialGradient id={`${id}-rim`} r="52%">
+										<stop className="omp-face-rim" offset=".8" stopOpacity="0" />
+										<stop className="omp-face-rim omp-face-rim-edge" offset="1" />
+									</radialGradient>
 								</defs>
 								<g data-face-part="character">
 									<path
@@ -143,50 +147,41 @@ export function BotFace({ seed, size = 32, presence = "idle", asleep = false, co
 									))}
 								</g>
 							</svg>
-							<svg className="omp-face-expression" viewBox={viewBox}>
-								<g data-face-part="expression" transform={drawing.expression}>
-									<path
-										className="omp-face-cheeks"
-										d="M-8.7 3.1h1.8 M6.9 3.1h1.8"
-										stroke="lightpink"
-										opacity=".6"
-										strokeWidth="1.6"
-										strokeLinecap="round"
-									/>
-									<path
-										className="omp-face-mouth"
-										d="M-1.9 4.6 Q0 6.8 1.9 4.6"
-										fill="none"
-										stroke="white"
-										strokeWidth="1.15"
-										strokeLinecap="round"
-									/>
-								</g>
-							</svg>
 							<span className="omp-face-gaze">
 								<span className="omp-face-eyes">
-									<svg viewBox={viewBox} fill={`url(#${id}-eye)`}>
+									<svg viewBox={viewBox}>
 										<defs>
-											<radialGradient
-												id={`${id}-eye`}
-												cx="33%"
-												cy="24%"
-												r="80%"
-												gradientTransform="translate(0 .12) scale(1 .5)"
-											>
-												<stop offset=".21" stopColor="white" />
-												<stop offset=".25" stopColor="lightsteelblue" />
-												<stop offset=".55" stopColor="aliceblue" />
-												<stop offset="1" stopColor="white" />
-											</radialGradient>
+											<clipPath id={`${id}-eyes`}>
+												<use href={`#${id}-left`} />
+												<use href={`#${id}-right`} />
+											</clipPath>
 										</defs>
+										{/* Pressed into the clay: a lit lower lip, a shaded well, the cream eye set a little into it. */}
 										<g clipPath={`url(#${id})`}>
-											<path d={drawing.left.path} data-face-part="left" transform={drawing.left.transform} />
-											<path
-												d={drawing.right.path}
-												data-face-part="right"
-												transform={drawing.right.transform}
-											/>
+											<g className="omp-face-eye-lip">
+												<use href={`#${id}-left`} />
+												<use href={`#${id}-right`} />
+											</g>
+											<g className="omp-face-eye-well">
+												<path
+													d={drawing.left.path}
+													data-face-part="left"
+													id={`${id}-left`}
+													transform={drawing.left.transform}
+												/>
+												<path
+													d={drawing.right.path}
+													data-face-part="right"
+													id={`${id}-right`}
+													transform={drawing.right.transform}
+												/>
+											</g>
+											<g clipPath={`url(#${id}-eyes)`}>
+												<g className="omp-face-eye-fill">
+													<use href={`#${id}-left`} />
+													<use href={`#${id}-right`} />
+												</g>
+											</g>
 										</g>
 									</svg>
 								</span>

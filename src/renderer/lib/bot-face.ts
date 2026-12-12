@@ -73,9 +73,10 @@ export const REST_FACE_POSE: Readonly<FacePose> = {
 	blinkRight: 0,
 };
 
-const HUES = [8, 32, 50, 96, 138, 166, 190, 212, 244, 272, 302, 330];
-const SATURATIONS = [46, 57, 68];
-const LIGHTNESSES = [38, 45, 52];
+// Matte clay tones in OKLCH: every hue reads equally light, so the cream eyes keep their contrast on each of them.
+const HUES = [18, 42, 68, 104, 142, 172, 200, 228, 256, 284, 314, 346];
+const CHROMAS = [0.095, 0.115, 0.135];
+const LIGHTNESSES = [0.62, 0.66, 0.7];
 const round = (n: number) => Math.round(n * 1000) / 1000;
 export const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
 
@@ -105,10 +106,10 @@ export function seededStream(seed: string): () => number {
 export function faceTraits(seed: string): FaceTraits {
 	const random = seededStream(seed);
 	const hue = HUES[Math.floor(random() * HUES.length)];
-	const saturation = SATURATIONS[Math.floor(random() * SATURATIONS.length)];
+	const chroma = CHROMAS[Math.floor(random() * CHROMAS.length)];
 	const lightness = LIGHTNESSES[Math.floor(random() * LIGHTNESSES.length)];
 	return {
-		bodyColor: `hsl(${hue} ${saturation}% ${lightness}%)`,
+		bodyColor: `oklch(${lightness} ${chroma} ${hue})`,
 		roundness: round(0.55 + random() * 0.09),
 		eyeWidth: round(3.3 + random() * 0.8),
 		eyeHeight: round(6.8 + random() * 1.4),
@@ -185,7 +186,6 @@ export function faceDrawing(traits: FaceTraits, pose: FacePose) {
 		body: bodyPath(traits, pose),
 		// The shared CSS head carries part of the eye travel through depth parallax.
 		transform: `translate(${round((pose.x * 100) / FACE_VIEWBOX)}%, ${round((pose.y * 100) / FACE_VIEWBOX)}%) rotateZ(${round(pose.roll)}deg) rotateX(${round(-pose.pitch * 10)}deg) rotateY(${round(pose.yaw * 13)}deg)`,
-		expression: `translate(${round(pose.yaw * 2.4 + pose.gazeX * 1.35)} ${round(pose.pitch * 1.6 + pose.gazeY * 1.25)})`,
 		left: eye(-1),
 		right: eye(1),
 	};

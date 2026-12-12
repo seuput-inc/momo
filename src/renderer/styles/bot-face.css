@@ -9,13 +9,47 @@
 [data-bot-face] {
 	position: relative;
 	container-type: inline-size;
+	/* The clay's own light and dark: its colour lifted towards white and sunk towards a cool black, never grey. */
+	--bot-tint: color-mix(in oklab, var(--bot-body) 42%, white);
+	--bot-shade: color-mix(in oklab, var(--bot-body) 50%, #05060f);
 }
+/* The contact shadow carries the body's colour, soft enough to sit on a light page and a dark one. */
 [data-bot-face]::before {
 	content: "";
 	position: absolute;
-	inset: 83% 5% -6%;
-	background: radial-gradient(ellipse closest-side, rgb(0 0 0 / 55%), transparent);
+	inset: 86% 9% -7%;
+	background: radial-gradient(
+		ellipse closest-side,
+		color-mix(in oklab, var(--bot-shade) 46%, transparent),
+		color-mix(in oklab, var(--bot-shade) 16%, transparent) 55%,
+		transparent
+	);
 	pointer-events: none;
+}
+.omp-face-tint {
+	stop-color: var(--bot-tint);
+}
+.omp-face-shade {
+	stop-color: var(--bot-shade);
+}
+/* The occluded edge; a state lends it its tone. */
+.omp-face-rim {
+	stop-color: var(--bot-rim, var(--bot-shade));
+}
+.omp-face-rim-edge {
+	stop-opacity: var(--bot-rim-strength, 0.22);
+}
+.omp-face-eye-well {
+	fill: color-mix(in oklab, var(--bot-body) 52%, #05060f);
+}
+.omp-face-eye-fill {
+	fill: #fbf6ea;
+	translate: 0.3px 0.42px;
+}
+.omp-face-eye-lip {
+	fill: var(--bot-tint);
+	opacity: 0.5;
+	translate: 0.34px 0.5px;
 }
 .omp-face-hop,
 .omp-face-breath,
@@ -46,81 +80,49 @@
 	transform-origin: top left;
 	scale: 0.5;
 }
-.omp-face-expression {
-	transform: translateZ(11cqi);
-}
+/* Set into the surface: only a little parallax over the shell. */
 .omp-face-gaze {
-	translate: 0 0 16cqi;
+	translate: 0 0 9cqi;
 }
-.omp-face-head::after {
-	content: "";
-	position: absolute;
-	inset: 16% 52% 74% 23%;
-	transform: translateZ(8cqi) rotate(-26deg);
-	background: radial-gradient(ellipse closest-side, white, rgb(255 255 255 / 68%) 62%, transparent);
-}
-.omp-face-mouth {
-	transform-box: fill-box;
-	transform-origin: center;
-}
-
-[data-face-mood="troubled"] .omp-face-mouth {
-	transform: scale(1.25, -1.4);
-}
-[data-face-mood="thinking"] .omp-face-mouth {
-	transform: scale(0.75, 0.6);
-}
-[data-face-mood="waiting"] .omp-face-mouth {
-	transform: scale(0.74, 1.2);
-}
-[data-face-live="happy"] .omp-face-mouth {
-	transform: scale(1.35, 1.4);
-}
-[data-face-mood="asleep"] .omp-face-mouth,
-[data-face-mood="troubled"] .omp-face-cheeks {
-	display: none;
-}
-/* Preserve the white silhouette when a glint would be smaller than a pixel or the lids are closed. */
-:is([data-face-live="happy"], [data-face-mood="troubled"], [data-face-mood="asleep"]) .omp-face-eyes svg {
-	fill: white;
-}
+/* Too small for the well to read: the eyes are plain cream, a touch larger, and stay sharp. */
 @container (width < 32px) {
-	.omp-face-eyes svg {
-		fill: white;
-	}
-	.omp-face-cheeks {
+	.omp-face-eye-lip {
 		display: none;
 	}
-	.omp-face-mouth {
-		stroke-width: 1.55;
+	.omp-face-eye-fill {
+		translate: none;
 	}
 	.omp-face-gaze {
-		translate: 0 0 12cqi;
+		translate: 0 0 6cqi;
+		scale: 1.18;
 	}
 }
-@container (width < 20px) {
-	.omp-face-mouth {
-		display: none;
-	}
-}
+/* A state is a tone on the rim and a faint glow behind, beside what the eyes do. */
 [data-face-mood="thinking"] {
-	--bot-aura: var(--sc-link);
+	--bot-tone: var(--sc-link);
 }
 [data-face-mood="waiting"] {
-	--bot-aura: var(--sc-attention);
+	--bot-tone: var(--sc-attention);
 }
 [data-face-mood="troubled"] {
-	--bot-aura: var(--sc-danger);
-	--bot-rim: var(--sc-danger);
+	--bot-tone: var(--sc-danger);
 }
-:is([data-face-mood="thinking"], [data-face-mood="waiting"], [data-face-mood="troubled"]) .omp-face-head::before {
+:is([data-face-mood="happy"], [data-face-live="happy"]) {
+	--bot-tone: var(--sc-success);
+}
+:is([data-face-mood="thinking"], [data-face-mood="waiting"], [data-face-mood="troubled"], [data-face-mood="happy"], [data-face-live="happy"]) {
+	--bot-rim: color-mix(in oklab, var(--bot-tone) 62%, var(--bot-tint));
+	--bot-rim-strength: 0.5;
+}
+:is([data-face-mood="thinking"], [data-face-mood="waiting"], [data-face-mood="troubled"], [data-face-mood="happy"], [data-face-live="happy"])
+	.omp-face-head::before {
 	content: "";
 	position: absolute;
-	inset: -13%;
+	inset: -11%;
 	background: radial-gradient(
 		closest-side,
-		transparent 55%,
-		color-mix(in srgb, var(--bot-aura) 30%, transparent) 72%,
+		transparent 66%,
+		color-mix(in srgb, var(--bot-tone) 15%, transparent) 78%,
 		transparent
 	);
 	transform: translateZ(-16cqi);
@@ -146,19 +148,7 @@
 	animation: omp-face-shake calc(var(--sc-duration-slow) * 2) var(--sc-ease-standard);
 }
 [data-face-live="happy"] .omp-face-stage {
-	animation: omp-face-jump calc(var(--sc-duration-slow) * 2.5) var(--sc-ease-standard);
-}
-[data-face-live="happy"] .omp-face-stage::after {
-	content: "";
-	position: absolute;
-	inset: 3% 4% 76% 75%;
-	background: color-mix(in srgb, var(--sc-success) 45%, white);
-	clip-path: polygon(50% 0, 62% 37%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 37%);
-	opacity: 0;
-	animation: omp-face-spark calc(var(--sc-duration-slow) * 3) var(--sc-ease-standard);
-}
-[data-face-live="happy"] .omp-face-head::after {
-	animation: omp-face-flash calc(var(--sc-duration-slow) * 3) var(--sc-ease-standard);
+	animation: omp-face-lift calc(var(--sc-duration-slow) * 2.5) var(--sc-ease-standard);
 }
 
 [data-bot-face] :is(.omp-face-gaze, .omp-face-eyes) {
@@ -199,7 +189,7 @@
 		var(--bot-phase, 0s) infinite alternate;
 }
 
-/* Hovered, or its row is: a small hop of hello and the eyes open a little wider (a sleeping bot peeks). */
+/* Hovered, or its row is: a small lift and the eyes open a little wider (a sleeping bot peeks). */
 :is([data-face-live]:hover, :hover > [data-list-row-leading] [data-face-live]) .omp-face-hop {
 	animation: omp-face-hello var(--sc-duration-slow) var(--sc-ease-standard);
 }
@@ -207,7 +197,7 @@
 	transition: scale var(--sc-duration-fast) var(--sc-ease-standard);
 }
 :is([data-face-live]:hover, :hover > [data-list-row-leading] [data-face-live]) .omp-face-eyes {
-	scale: 1.12;
+	scale: 1.07;
 }
 :is([data-face-live]:hover, :hover > [data-list-row-leading] [data-face-live])[data-face-mood="asleep"] .omp-face-eyes {
 	transform: scaleY(0.55);
@@ -226,106 +216,82 @@
 /* A quick inhale, a lingering exhale, then a smaller breath with a different lean. */
 @keyframes omp-face-float {
 	16% {
-		transform: translate3d(0, -4.5%, 4cqi) rotateX(5deg) rotateY(-5deg) scale(0.978, 1.038);
+		transform: translate3d(0, -2.4%, 2cqi) rotateX(2.5deg) rotateY(-2.5deg) scale(0.988, 1.02);
 	}
 	23% {
-		transform: translate3d(0, -4%, 3cqi) rotateX(4deg) rotateY(-3deg) scale(0.987, 1.025);
+		transform: translate3d(0, -2.1%, 2cqi) rotateX(2deg) rotateY(-1.5deg) scale(0.992, 1.014);
 	}
 	47% {
-		transform: translateY(1%) rotateX(-2deg) scale(1.024, 0.972);
+		transform: translateY(0.6%) rotateX(-1deg) scale(1.013, 0.985);
 	}
 	53% {
-		transform: scale(1.008, 0.992);
+		transform: scale(1.004, 0.996);
 	}
 	67% {
-		transform: translate3d(0, -3%, 2cqi) rotateX(3deg) rotateY(5deg) scale(0.986, 1.024);
+		transform: translate3d(0, -1.6%, 1cqi) rotateX(1.5deg) rotateY(2.5deg) scale(0.992, 1.013);
 	}
 	93% {
-		transform: translateY(0.7%) rotateX(-1deg) scale(1.014, 0.98);
+		transform: translateY(0.4%) rotateX(-0.5deg) scale(1.007, 0.99);
 	}
 }
 @keyframes omp-face-shadow {
 	16% {
-		transform: scale(0.78, 0.85);
-		opacity: 0.52;
+		transform: scale(0.88, 0.92);
+		opacity: 0.72;
 	}
 	23% {
-		transform: scale(0.81, 0.87);
-		opacity: 0.58;
+		transform: scale(0.9, 0.93);
+		opacity: 0.76;
 	}
 	47% {
-		transform: scale(1.07, 1.04);
+		transform: scale(1.04, 1.02);
 	}
 	53% {
 		transform: none;
 		opacity: 1;
 	}
 	67% {
-		transform: scale(0.86, 0.92);
-		opacity: 0.68;
+		transform: scale(0.92, 0.95);
+		opacity: 0.82;
 	}
 	93% {
-		transform: scale(1.04, 1.02);
+		transform: scale(1.02, 1.01);
 	}
 }
 @keyframes omp-face-focus {
 	35% {
-		transform: rotateX(-7deg) rotateY(7deg) translateZ(5cqi) scale(1.02);
+		transform: rotateX(-4deg) rotateY(4deg) translateZ(3cqi) scale(1.01);
 	}
 	75% {
-		transform: rotateX(3deg) rotateY(-5deg);
+		transform: rotateX(2deg) rotateY(-3deg);
 	}
 }
 @keyframes omp-face-pulse {
 	50% {
-		opacity: 0.45;
-		scale: 1.1;
+		opacity: 0.5;
+		scale: 1.06;
 	}
 }
 @keyframes omp-face-shake {
 	25% {
-		transform: rotateY(-15deg);
+		transform: rotateY(-8deg);
 	}
 	50% {
-		transform: rotateY(12deg);
+		transform: rotateY(6deg);
 	}
 	75% {
-		transform: rotateY(-7deg);
+		transform: rotateY(-3deg);
 	}
 }
-@keyframes omp-face-jump {
-	16% {
-		transform: translateY(4%) rotateX(-6deg) scale(1.06, 0.93);
+@keyframes omp-face-lift {
+	18% {
+		transform: translateY(1.5%) scale(1.02, 0.975);
 	}
-	44% {
-		transform: translate3d(0, -12%, 9cqi) rotateX(12deg) rotateZ(-6deg) scale(0.96, 1.055);
+	52% {
+		transform: translate3d(0, -5%, 4cqi) rotateX(4deg) scale(0.99, 1.018);
 	}
-	71% {
-		transform: translateY(2%) rotateX(-4deg) scale(1.045, 0.95);
-	}
-	86% {
-		transform: translateY(-3%);
-	}
-}
-@keyframes omp-face-spark {
-	15%,
-	85% {
-		transform: translateZ(18cqi) scale(0.3) rotate(-25deg);
-		opacity: 0;
-	}
-	48% {
-		transform: translateZ(18cqi) scale(1.2);
-		opacity: 1;
-	}
-}
-@keyframes omp-face-flash {
-	30%,
-	80% {
-		opacity: 0.4;
-	}
-	50% {
-		scale: 1.5;
-		translate: 35% -10%;
+	84% {
+		transform: translateY(0.6%) scale(1.008, 0.992);
 	}
 }
 
@@ -416,16 +382,16 @@
 	}
 	50%,
 	62% {
-		transform: translateY(-7%) rotateZ(-12deg) rotateY(-10deg);
+		transform: translateY(-3%) rotateZ(-6deg) rotateY(-6deg);
 	}
 	74% {
-		transform: translateY(-4%) rotateZ(-7deg) rotateY(-5deg);
+		transform: translateY(-1.5%) rotateZ(-3deg) rotateY(-3deg);
 	}
 }
 
 @keyframes omp-face-doze {
 	to {
-		transform: scale(1.03, 0.97);
+		transform: scale(1.018, 0.982);
 	}
 }
 
@@ -434,13 +400,13 @@
 	100% {
 		transform: none;
 	}
-	18% {
-		transform: translateY(2%) scale(1.04, 0.95);
+	22% {
+		transform: translateY(1%) scale(1.018, 0.98);
 	}
-	48% {
-		transform: translateY(-9%) scale(0.98, 1.055);
+	55% {
+		transform: translateY(-4%) scale(0.992, 1.02);
 	}
-	79% {
-		transform: translateY(1%) scale(1.025, 0.98);
+	82% {
+		transform: translateY(0.5%) scale(1.008, 0.992);
 	}
 }

@@ -13,16 +13,16 @@ export function presencePose(state: FacePresence, look: AvatarLook): FacePose {
 	const pose: FacePose = { ...REST_FACE_POSE };
 	switch (state) {
 		case "thinking":
+			// Focused: both lids lowered, one a little more than the other.
 			Object.assign(pose, {
-				leftOpen: 0.57,
-				rightOpen: 0.97,
-				leftTilt: -9,
-				rightTilt: 3,
-				y: 0.5,
-				stretch: -0.07,
-				crown: 0.18,
-				bend: 0.45,
-				leftWidth: 1.12,
+				leftOpen: 0.76,
+				rightOpen: 0.86,
+				leftWidth: 1.06,
+				rightWidth: 1.04,
+				y: 0.25,
+				stretch: -0.025,
+				crown: 0.08,
+				bend: 0.2,
 			});
 			break;
 		case "waiting":
@@ -39,28 +39,30 @@ export function presencePose(state: FacePresence, look: AvatarLook): FacePose {
 			break;
 		case "happy":
 			Object.assign(pose, {
-				leftOpen: 0.12,
-				rightOpen: 0.12,
-				leftCurve: 1,
-				rightCurve: 1,
-				y: -0.6,
-				stretch: 0.025,
-				eyeSpread: 1.06,
+				// Smiling eyes: two arcs, no mouth needed.
+				leftOpen: 0.3,
+				rightOpen: 0.3,
+				leftCurve: 0.85,
+				rightCurve: 0.85,
+				y: -0.4,
+				stretch: 0.02,
+				eyeSpread: 1.05,
 			});
 			break;
 		case "troubled":
 			Object.assign(pose, {
-				leftOpen: 0.28,
-				rightOpen: 0.28,
-				leftWidth: 1.35,
-				rightWidth: 1.35,
-				leftCurve: -0.15,
-				rightCurve: -0.15,
-				leftTilt: -23,
-				rightTilt: 23,
-				y: 1.1,
-				stretch: -0.1,
-				crown: -0.18,
+				// A slight wince: lids half down, the inner ends raised.
+				leftOpen: 0.5,
+				rightOpen: 0.5,
+				leftWidth: 1.36,
+				rightWidth: 1.36,
+				leftCurve: -0.08,
+				rightCurve: -0.08,
+				leftTilt: -17,
+				rightTilt: 17,
+				y: 0.7,
+				stretch: -0.06,
+				crown: -0.1,
 			});
 			break;
 		case "idle":
@@ -91,7 +93,7 @@ const TIMING: Record<FacePresence, AvatarTiming> = {
 	idle: { bodyPace: 0.78, eyePace: 0.95, bodyDamping: 0.96 },
 	thinking: { bodyPace: 0.65, eyePace: 0.92, bodyDamping: 0.98 },
 	waiting: { bodyPace: 0.64, eyePace: 0.85, bodyDamping: 1 },
-	happy: { bodyPace: 1, eyePace: 1.02, bodyDamping: 0.72 },
+	happy: { bodyPace: 0.9, eyePace: 1.02, bodyDamping: 0.9 },
 	troubled: { bodyPace: 0.8, eyePace: 1.05, bodyDamping: 1 },
 };
 
@@ -178,17 +180,25 @@ function entryBeats(state: FacePresence, before: FacePresence, from: FacePose, l
 				beat(
 					"anticipate",
 					110,
-					{ y: 0.8, stretch: -0.085, leftCurve: 0.55, rightCurve: 0.55, leftOpen: 0.4, rightOpen: 0.4 },
-					{ bodyPace: 1.6 },
+					{ y: 0.4, stretch: -0.04, leftCurve: 0.5, rightCurve: 0.5, leftOpen: 0.45, rightOpen: 0.45 },
+					{ bodyPace: 1.3 },
 				),
 				beat(
 					"engage",
 					190,
-					{ y: -1.55, stretch: 0.115, crown: 0.08, leftCurve: 1, rightCurve: 1, leftOpen: 0.12, rightOpen: 0.12 },
-					{ bodyPace: 1.55, bodyDamping: 0.68 },
+					{
+						y: -0.8,
+						stretch: 0.05,
+						crown: 0.04,
+						leftCurve: 0.85,
+						rightCurve: 0.85,
+						leftOpen: 0.3,
+						rightOpen: 0.3,
+					},
+					{ bodyPace: 1.25, bodyDamping: 0.86 },
 				),
-				beat("release", 220, { y: 0.55, stretch: -0.075 }, { bodyPace: 1.35, bodyDamping: 0.85 }),
-				beat("hold", 320, { y: -0.35, stretch: 0.025 }),
+				beat("release", 240, { y: 0.25, stretch: -0.03 }, { bodyPace: 1.15, bodyDamping: 0.92 }),
+				beat("hold", 320, { y: -0.3, stretch: 0.02 }),
 				beat("settle", 440, {}),
 			];
 		case "troubled":
@@ -197,10 +207,10 @@ function entryBeats(state: FacePresence, before: FacePresence, from: FacePose, l
 					"notice",
 					100,
 					{
-						y: -0.7,
-						stretch: 0.095,
-						leftOpen: 1.3,
-						rightOpen: 1.3,
+						y: -0.4,
+						stretch: 0.05,
+						leftOpen: 1.2,
+						rightOpen: 1.2,
 						leftTilt: 0,
 						rightTilt: 0,
 						leftCurve: 0,
@@ -213,9 +223,9 @@ function entryBeats(state: FacePresence, before: FacePresence, from: FacePose, l
 					190,
 					{
 						x: -side * 0.6,
-						y: 0.7,
-						stretch: -0.12,
-						crown: -0.16,
+						y: 0.6,
+						stretch: -0.07,
+						crown: -0.1,
 						gazeX: 0,
 						gazeY: 0,
 						leftOpen: 0.4,
@@ -224,16 +234,16 @@ function entryBeats(state: FacePresence, before: FacePresence, from: FacePose, l
 					{ bodyPace: 1.35 },
 				),
 				// A small, decaying head shake: three swings, then it stops for good.
-				beat("release", 110, { x: -side * 0.9, roll: -6 }, { bodyPace: 1.7 }),
-				beat("release", 110, { x: side * 0.7, roll: 5 }, { bodyPace: 1.7 }),
-				beat("release", 120, { x: -side * 0.4, roll: -2.5 }, { bodyPace: 1.5 }),
-				beat("hold", 360, { gazeX: 0, gazeY: -0.05, yaw: 0, pitch: 0, leftOpen: 0.38, rightOpen: 0.38 }),
+				beat("release", 120, { x: -side * 0.5, roll: -3 }, { bodyPace: 1.4 }),
+				beat("release", 120, { x: side * 0.35, roll: 2.5 }, { bodyPace: 1.4 }),
+				beat("release", 130, { x: -side * 0.2, roll: -1.2 }, { bodyPace: 1.3 }),
+				beat("hold", 360, { gazeX: 0, gazeY: -0.05, yaw: 0, pitch: 0 }),
 				beat("settle", 480, {}),
 			];
 		case "idle":
 			return before === "happy"
 				? [
-						beat("release", 370, { leftCurve: 0.55, rightCurve: 0.55, leftOpen: 0.42, rightOpen: 0.42, y: 0.15 }),
+						beat("release", 370, { leftCurve: 0.5, rightCurve: 0.5, leftOpen: 0.45, rightOpen: 0.45, y: 0.15 }),
 						beat("settle", 640, {}),
 					]
 				: [
@@ -324,8 +334,8 @@ export class AvatarPerformance {
 	touch(): boolean {
 		if (this.#state === "troubled") return false;
 		return this.#start("touch", [
-			beat("anticipate", 95, { y: 1, stretch: -0.12, blinkLeft: 0.9, blinkRight: 0.85 }, { bodyPace: 1.8 }),
-			beat("release", 190, { y: -0.7, stretch: 0.065 }, { bodyPace: 1.4, bodyDamping: 0.75 }),
+			beat("anticipate", 95, { y: 0.6, stretch: -0.07, blinkLeft: 0.9, blinkRight: 0.85 }, { bodyPace: 1.6 }),
+			beat("release", 190, { y: -0.35, stretch: 0.035 }, { bodyPace: 1.3, bodyDamping: 0.86 }),
 			beat("settle", 370, {}),
 		]);
 	}
