@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.14.0] - 2026-12-12
+
+Momo 데스크톱 앱이 이제 Node.js 런타임 없이 Rust와 Tauri로 실행됩니다.
+
+- **데스크톱 앱** — 모든 CorePort 요청을 Rust 코어에 직접 연결하고 `src/main`, `node_host`, Electron 호환 계층과 내장 Node.js 런타임을 제거했습니다. 테스트와 패키징도 새 구조에 맞췄습니다. (#96, #361, #479, #480, #481, #482, #483, #484)
+- **Antigravity** — 봇이 명령 실행 권한을 거부당한 뒤 빈 응답으로 턴을 끝내던 문제를 고쳤습니다. (#486)
+- **세션 정리와 제목** — 작업을 마친 워커의 세션과 일회성 세션을 자동으로 정리하고, `[momo-retry-turn]` 같은 내부 지시가 대화 제목으로 표시되던 문제를 고쳤습니다. (#487)
+- **오케스트레이션 설정** — 모델이 지원하지 않는 추론 강도를 조정해 저장 시 `unsupported_level` 오류가 나던 문제를 고쳤습니다. 저장에 실패해도 설정 화면에서 계속 수정할 수 있습니다. (#488)
+- **워크트리 디스크 사용량** — 여러 워커가 동시에 작업할 때 Cargo 캐시가 차지하는 공간을 제한하고, 병합을 마친 워커가 종료되면 워크트리 공간을 바로 회수합니다. (#489)
+- **Rust 코드 정리** — 3단계 작업을 마무리하며 Rust 크레이트 7개에서 중복 코드와 이전 실행 방식에 쓰던 어댑터를 정리했습니다. (#97)
+
+<!-- en -->
+
+The Momo desktop app now runs on Rust and Tauri without a Node.js runtime.
+
+- **Desktop app** — All CorePort requests now go directly to the Rust core. We removed `src/main`, `node_host`, the Electron compatibility layer and the bundled Node.js runtime, and updated tests and packaging to match. (#96, #361, #479, #480, #481, #482, #483, #484)
+- **Antigravity** — Fixed a bug that caused bots to end a turn with an empty response after a command was denied. (#486)
+- **Session cleanup and titles** — Momo automatically cleans up completed worker sessions and one-off sessions. Internal instructions such as `[momo-retry-turn]` no longer appear as conversation titles. (#487)
+- **Orchestration settings** — Momo adjusts unsupported reasoning effort levels to prevent `unsupported_level` errors when saving. Settings remain editable if a save fails. (#488)
+- **Worktree disk usage** — Momo limits Cargo cache growth while workers run in parallel and reclaims worktree space as soon as a worker retires after its changes merge. (#489)
+- **Rust cleanup** — We finished Stage 3 by removing duplicate code and obsolete adapters across seven Rust crates. (#97)
+
 ## [0.13.8] - 2026-12-12
 
 작업 중에도 추가 지시를 바로 전달하고, 현재 턴이 끝나면 사용할 모델과 추론 강도를 미리 선택할 수 있습니다.
