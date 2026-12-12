@@ -1,5 +1,5 @@
 /**
- * A message sent while a turn runs joins the follow-up queue, whichever way it is sent:
+ * A message sent while a turn runs steers the turn, whichever way it is sent:
  * plain Enter, the Send button, the platform's send chord (⌘↵ on macOS, Ctrl+Enter on
  * Windows, the chord the expanded composer advertises) and the chord that used to queue a
  * follow-up (⌃↵ on macOS, Alt+Enter on Windows). The composer has no way to pick the
@@ -40,7 +40,7 @@ async function lanes(page: Page): Promise<{ steering: string[]; followUp: string
 	});
 }
 
-test("@smoke a message sent while a turn runs queues it from Enter, the Send button, the send chord and the retired follow-up chord", async () => {
+test("@smoke a message sent while a turn runs steers it from Enter, the Send button, the send chord and the retired follow-up chord", async () => {
 	test.setTimeout(90_000);
 	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-steer-send-")));
 	const desktop = path.join(profile, "desktop");
@@ -95,26 +95,26 @@ test("@smoke a message sent while a turn runs queues it from Enter, the Send but
 				.toBe(type);
 		};
 
-		await draft("follow-up by enter");
+		await draft("steer by enter");
 		await input.press("Enter");
-		await sentAs("follow-up by enter", "follow_up");
+		await sentAs("steer by enter", "steer");
 
-		await draft("follow-up by button");
+		await draft("steer by button");
 		await send.click();
-		await sentAs("follow-up by button", "follow_up");
+		await sentAs("steer by button", "steer");
 
-		await draft("follow-up by chord");
+		await draft("steer by chord");
 		await input.press(SEND_CHORD);
-		await sentAs("follow-up by chord", "follow_up");
+		await sentAs("steer by chord", "steer");
 
-		await draft("follow-up by old chord");
+		await draft("steer by old chord");
 		await input.press(RETIRED_FOLLOW_UP_CHORD);
-		await sentAs("follow-up by old chord", "follow_up");
+		await sentAs("steer by old chord", "steer");
 
-		// The four sends retain their order in the follow-up lane.
+		// The four sends retain their order in the steering lane.
 		expect(await lanes(page)).toEqual({
-			followUp: ["follow-up by enter", "follow-up by button", "follow-up by chord", "follow-up by old chord"],
-			steering: [],
+			steering: ["steer by enter", "steer by button", "steer by chord", "steer by old chord"],
+			followUp: [],
 		});
 		expect(errors).toEqual([]);
 	} finally {
@@ -249,15 +249,13 @@ test("queued messages appear above the input with both lanes, Send now and Edit"
 
 		const empty = await geometry();
 		await queue("steer one");
-		await page.getByRole("button", { name: "Send now: steer one" }).click();
-		await expect(page.locator("[data-queue-toggle]")).toContainText("1 queued");
+		await expect(page.locator("[data-queue-toggle]")).toContainText("Instructions (1)");
 		// The inline list leaves the input box the same size.
 		expect((await geometry()).box).toBe(empty.box);
 		await expect(page.locator("[data-queue-row]")).toHaveCount(1);
 		await queue("later one", true);
 		await queue("later two", true);
 		await queue("steer two");
-		await page.getByRole("button", { name: "Send now: steer two" }).click();
 		await expect(page.locator("[data-queue-toggle]")).toContainText("4 queued");
 		expect((await geometry()).box).toBe(empty.box);
 		for (let index = 3; index <= 8; index++) await queue(`more ${index}`, true);

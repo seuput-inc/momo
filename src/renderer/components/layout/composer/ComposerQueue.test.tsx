@@ -125,7 +125,7 @@ describe("ComposerQueue", () => {
 	it("shows the tab's queue as its hydrate and frames left it, reading nothing itself on mount", async () => {
 		await mount([queued("s1", "steer")], []);
 		expect(getQueue).not.toHaveBeenCalled();
-		expect(toggle()?.textContent).toContain("1 queued");
+		expect(toggle()?.textContent).toBe("Instructions (1)");
 		await act(async () =>
 			useQueueStore.getState().setFromFrame({ steering: [], followUp: [queued("f1", "one"), queued("f2", "two")] }),
 		);

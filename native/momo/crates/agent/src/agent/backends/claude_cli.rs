@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::process::ChildStdin;
+use tokio::sync::{Mutex, mpsc};
 
 use super::detect::{
     CliBinary, CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, finish_cli_child,
@@ -46,6 +47,17 @@ fn claude_user_message(prompt: &str, attachments: &[crate::agent::TurnAttachment
         "parent_tool_use_id": null,
         "session_id": ""
     })
+}
+
+async fn write_user_message(
+    stdin: &mut ChildStdin,
+    prompt: &str,
+    attachments: &[crate::agent::TurnAttachment],
+) -> Result<(), AgentError> {
+    let mut line = claude_user_message(prompt, attachments).to_string();
+    line.push('\n');
+    stdin.write_all(line.as_bytes()).await?;
+    Ok(())
 }
 
 const EVENT_CHANNEL_CAPACITY: usize = 256;
@@ -258,6 +270,8 @@ pub fn build_claude_command(
         "stream-json".to_owned(),
         "--verbose".to_owned(),
         "--include-partial-messages".to_owned(),
+        "--input-format".to_owned(),
+        "stream-json".to_owned(),
     ];
 
     if spec.bot_coordinator && !spec.disable_tools {
@@ -280,11 +294,6 @@ pub fn build_claude_command(
             "--mcp-config".to_owned(),
             file.to_string_lossy().into_owned(),
         ]);
-    }
-
-    if turn.is_none_or(|turn| !turn.attachments.is_empty()) {
-        args.push("--input-format".to_owned());
-        args.push("stream-json".to_owned());
     }
 
     // A Momo-named conversation (`momo-pending-*`, recovered or new) is no Claude Code session yet: the turn starts
@@ -413,6 +422,8 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
 ) -> Result<PumpEnd, AgentError> {
     let mut line = String::new();
     let mut saw_turn_finished = false;
+    let mut draining = false;
+    let mut last_result = None;
     let mut synced_resume_id: Option<String> = None;
     // When the pending `ScheduleWakeup` wake-up is due.
     let mut wake_at: Option<tokio::time::Instant> = None;
@@ -450,6 +461,7 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
                 }
                 // The reply is done and only a background task's end was awaited: the turn ends as its `result` said.
                 if let Some(held) = parser.take_held_finish() {
+                    runtime.close_input(my_gen).await;
                     let _ = tx
                         .send((
                             my_gen,
@@ -506,7 +518,18 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
                 }
                 for event in events {
                     if matches!(event, AgentEvent::TurnFinished { .. }) {
+                        // Claude may fold a steer into this result or give it its own reply. Closing stdin
+                        // lets it drain all accepted lines. Only its last result ends the steered turn.
+                        // A result held for background tasks or a wake-up never reaches this branch.
+                        draining |= runtime.close_input(my_gen).await;
+                        if draining {
+                            last_result = Some(event);
+                            continue;
+                        }
                         saw_turn_finished = true;
+                    } else if matches!(event, AgentEvent::TurnStarted { .. }) {
+                        // A second reply has begun. EOF before its result is a disconnect.
+                        last_result = None;
                     }
                     if !forward_claude_event(tx, my_gen, runtime, event).await {
                         return Ok(PumpEnd {
@@ -523,7 +546,8 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
         }
     }
     // The stream ended before Claude Code replied to its background tasks: the turn ends as its last `result` said.
-    if let Some(held) = parser.take_held_finish() {
+    runtime.close_input(my_gen).await;
+    if let Some(held) = parser.take_held_finish().or(last_result) {
         saw_turn_finished = true;
         forward_claude_event(tx, my_gen, runtime, held).await;
     }
@@ -606,6 +630,13 @@ impl Instructions {
     }
 }
 
+/// Only the lane's generation-tagged turns have a live channel for additional input.
+struct ClaudeInput {
+    turn_gen: u64,
+    stdin: ChildStdin,
+    steered: bool,
+}
+
 struct ClaudeSessionRuntime {
     spec: SessionSpec,
     binary: PathBuf,
@@ -616,6 +647,7 @@ struct ClaudeSessionRuntime {
     resume_handle: StdMutex<Option<ResumeHandle>>,
     transcript: StdMutex<CliTranscriptJournal>,
     active_cancel: TurnCancelSlot,
+    active_input: Mutex<Option<ClaudeInput>>,
     active_turn_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
     approval_mode: StdMutex<ApprovalMode>,
     /// R8 P1-6: Prior conversation history handed off on fresh thread after account switch.
@@ -645,6 +677,15 @@ impl ClaudeSessionRuntime {
 
     fn cancel_active_turn(&self) -> bool {
         self.active_cancel.cancel()
+    }
+
+    /// Serializes the last line with closing this child's stdin. A late EOF cannot close its successor.
+    async fn close_input(&self, turn_gen: Option<u64>) -> bool {
+        self.active_input
+            .lock()
+            .await
+            .take_if(|input| Some(input.turn_gen) == turn_gen)
+            .is_some_and(|input| input.steered)
     }
 
     fn current_resume_handle(&self) -> Option<ResumeHandle> {
@@ -865,6 +906,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 resume_handle: StdMutex::new(initial_resume.clone()),
                 transcript: StdMutex::new(transcript),
                 active_cancel: TurnCancelSlot::new(),
+                active_input: Mutex::new(None),
                 active_turn_task: StdMutex::new(None),
                 approval_mode: StdMutex::new(initial_mode),
                 pending_handoff_history: StdMutex::new(handoff_history),
@@ -993,18 +1035,10 @@ impl AgentAdapter for ClaudeCliAdapter {
                     resume_id.is_some(),
                     effective_prompt,
                 );
-                if let Some(mut stdin) = child.stdin.take() {
-                    let effective_prompt = if input.attachments.is_empty() {
-                        effective_prompt
-                    } else {
-                        claude_user_message(&effective_prompt, &input.attachments).to_string()
-                    };
-                    stdin.write_all(effective_prompt.as_bytes()).await?;
-                    if !effective_prompt.ends_with('\n') {
-                        stdin.write_all(b"\n").await?;
-                    }
-                    stdin.shutdown().await?;
-                }
+                let mut stdin = child.stdin.take().ok_or_else(|| AgentError::SpawnFailed {
+                    message: "claude CLI child stdin pipe unavailable".to_owned(),
+                })?;
+                write_user_message(&mut stdin, &effective_prompt, &input.attachments).await?;
 
                 let stdout = child.stdout.take().ok_or_else(|| AgentError::SpawnFailed {
                     message: "claude CLI child stdout pipe unavailable".to_owned(),
@@ -1015,10 +1049,11 @@ impl AgentAdapter for ClaudeCliAdapter {
                     process_tree,
                     live_cli,
                     stderr_task,
+                    stdin,
                     stdout,
                 ))
             };
-            let (instructions, mut child, mut process_tree, live_cli, stderr_task, stdout) =
+            let (instructions, mut child, mut process_tree, live_cli, stderr_task, stdin, stdout) =
                 match launch.await {
                     Ok(launched) => launched,
                     Err(error) => {
@@ -1034,6 +1069,12 @@ impl AgentAdapter for ClaudeCliAdapter {
                 };
 
             let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
+            // One-shot callers have no lane generation. Drop their stdin after the first line as before.
+            *runtime.active_input.lock().await = my_gen.map(|turn_gen| ClaudeInput {
+                turn_gen,
+                stdin,
+                steered: false,
+            });
 
             let runtime_bg = Arc::clone(&runtime);
             let turn_id = input.turn_id.clone();
@@ -1101,6 +1142,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                     }
                 }
 
+                runtime_bg.close_input(my_gen).await;
                 // If stdout timed out, terminate the hung process tree immediately; if stdout hit EOF
                 // normally, bound `child.wait()` so a hung teardown cannot block turn completion forever.
                 let (interrupted, exit_status, stderr_tail) =
@@ -1250,6 +1292,44 @@ impl AgentAdapter for ClaudeCliAdapter {
             *runtime.active_turn_task.relock() = Some(handle);
             drop(launching);
 
+            Ok(())
+        })
+    }
+
+    fn steer<'a>(
+        &'a self,
+        session: &'a AgentSession,
+        input: TurnInput,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        let runtime = self.lookup_session(session.instance_id());
+        let backend = self.id();
+        Box::pin(async move {
+            crate::agent::attachments::validate(backend, &input.attachments)?;
+            let runtime = runtime?;
+            let mut active = runtime.active_input.lock().await;
+            // On a partial write or cancellation, close the broken pipe so no other line can join it.
+            let mut pipe = active
+                .take_if(|pipe| Some(pipe.turn_gen) == input.turn_gen)
+                .ok_or_else(|| AgentError::UnsupportedCapability {
+                    backend,
+                    capability: "mid_turn_steer".to_owned(),
+                })?;
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                write_user_message(&mut pipe.stdin, &input.prompt, &input.attachments),
+            )
+            .await
+            .map_err(|_| AgentError::Timeout {
+                operation: "writing to Claude Code".to_owned(),
+            })??;
+            pipe.steered = true;
+            *active = Some(pipe);
+            // The child already took this message. A journal error cannot safely prompt a retry.
+            if let Err(error) = runtime.transcript.relock().record_steer(&input) {
+                let _ = runtime
+                    .event_tx
+                    .try_send((input.turn_gen, AgentEvent::failed(&error)));
+            }
             Ok(())
         })
     }
@@ -1603,6 +1683,8 @@ mod tests {
                 "stream-json",
                 "--verbose",
                 "--include-partial-messages",
+                "--input-format",
+                "stream-json",
                 "--resume",
                 "sess-999",
                 "--model",
@@ -2110,6 +2192,106 @@ mod tests {
         )));
     }
 
+    /// The child waits for both steers while its tool runs, then exits only when the parent closes stdin.
+    /// It can answer everything together or issue another result for the extra input.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_running_claude_tool_and_steers_share_one_process_and_one_turn() {
+        use std::os::unix::fs::PermissionsExt;
+        for separate in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("claude");
+            if separate {
+                std::fs::write(dir.path().join("separate"), "").unwrap();
+            }
+            std::fs::write(
+                &bin,
+                r#"#!/bin/sh
+set -e
+IFS= read -r first
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"path":"file"}}]}}'
+IFS= read -r second
+IFS= read -r third
+printf '%s\n' "$first" "$second" "$third" > inputs
+echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}'
+if test -f separate; then
+  echo '{"type":"result","subtype":"success"}'
+fi
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"updated"}]}}'
+echo '{"type":"result","subtype":"success"}'
+cat >/dev/null
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let adapter = ClaudeCliAdapter::with_binary(bin);
+            let mut session = adapter
+                .start(SessionSpec::new("claude-steer", dir.path()))
+                .await
+                .unwrap();
+            let mut events = session.take_events().unwrap();
+            let mut input = TurnInput::text("read");
+            input.turn_gen = Some(7);
+            adapter.send_turn(&session, input.clone()).await.unwrap();
+            let mut saw_result = false;
+            let mut text = String::new();
+            loop {
+                let (tag, event) =
+                    tokio::time::timeout(Duration::from_secs(10), events.recv_tagged())
+                        .await
+                        .expect("the turn must finish without a replacement")
+                        .unwrap();
+                if matches!(event, AgentEvent::SessionStateChanged { .. }) {
+                    continue;
+                }
+                assert_eq!(tag, Some(7));
+                match event {
+                    AgentEvent::ToolCallStarted { .. } => {
+                        let mut stale = TurnInput::text("stale");
+                        stale.turn_gen = Some(6);
+                        assert!(matches!(
+                            adapter.steer(&session, stale).await,
+                            Err(AgentError::UnsupportedCapability { .. })
+                        ));
+                        input.prompt = "also\ncheck".into();
+                        adapter.steer(&session, input.clone()).await.unwrap();
+                        input.prompt.clear();
+                        input.attachments = crate::agent::attachments::pictures();
+                        adapter.steer(&session, input.clone()).await.unwrap();
+                    }
+                    AgentEvent::ToolCallFinished { call_id, .. } => saw_result = call_id == "t1",
+                    AgentEvent::TextDelta { text: delta, .. } => text.push_str(&delta),
+                    AgentEvent::Error { message, .. } => panic!("{message}"),
+                    AgentEvent::TurnFinished { reason, .. } => {
+                        assert_eq!(reason, TurnFinishReason::Completed);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(saw_result);
+            assert_eq!(text, "updated");
+            let lines = std::fs::read_to_string(dir.path().join("inputs")).unwrap();
+            let frames: Vec<Value> = lines
+                .lines()
+                .map(|s| serde_json::from_str(s).unwrap())
+                .collect();
+            assert_eq!(
+                frames,
+                [
+                    claude_user_message("read", &[]),
+                    claude_user_message("also\ncheck", &[]),
+                    claude_user_message("", &input.attachments),
+                ]
+            );
+            assert!(matches!(
+                adapter.steer(&session, input).await,
+                Err(AgentError::UnsupportedCapability { .. })
+            ));
+            adapter.stop(&mut session).await.unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn claude_adapter_persists_transcript_across_restore_and_tags_turn_gen() {
         let dir = tempfile::tempdir().unwrap();
@@ -2144,7 +2326,7 @@ mod tests {
             let escaped = ndjson_path.display().to_string().replace('\'', "'\\''");
             std::fs::write(
                 &path,
-                format!("#!/bin/sh\ncat >/dev/null\ncat '{escaped}'\n"),
+                format!("#!/bin/sh\nIFS= read -r line\ncat '{escaped}'\n"),
             )
             .unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2224,18 +2406,14 @@ mod tests {
         #[cfg(windows)]
         {
             let path = dir.join("fake-claude-silent.cmd");
-            std::fs::write(
-                &path,
-                "@echo off\r\nfindstr /v \"momo-never-matches\" >nul\r\nexit /b 0\r\n",
-            )
-            .unwrap();
+            std::fs::write(&path, "@echo off\r\nset /p line=\r\nexit /b 0\r\n").unwrap();
             path
         }
         #[cfg(not(windows))]
         {
             use std::os::unix::fs::PermissionsExt;
             let path = dir.join("fake-claude-silent.sh");
-            std::fs::write(&path, "#!/bin/sh\ncat >/dev/null\nexit 0\n").unwrap();
+            std::fs::write(&path, "#!/bin/sh\nIFS= read -r line\nexit 0\n").unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             path
         }
@@ -2331,7 +2509,7 @@ mod tests {
             std::fs::write(
                 &path,
                 format!(
-                    "#!/bin/sh\nprintf '%s\n' \"$*\" >> '{}'\ncat >/dev/null\ncat '{}'\n",
+                    "#!/bin/sh\nprintf '%s\n' \"$*\" >> '{}'\nIFS= read -r line\ncat '{}'\n",
                     argv_log.display(),
                     ndjson.display()
                 ),
@@ -2484,6 +2662,7 @@ mod tests {
                 None,
             )),
             active_cancel: TurnCancelSlot::new(),
+            active_input: Mutex::new(None),
             active_turn_task: StdMutex::new(None),
             approval_mode: StdMutex::new(ApprovalMode::Ask),
             pending_handoff_history: StdMutex::new(Vec::new()),
@@ -2564,7 +2743,7 @@ mod tests {
         let argv_log = dir.path().join("claude-args.log");
         let bin = dir.path().join("claude");
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\ncat >/dev/null\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"cl-perm-1\"}}'\necho '{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"cl-perm-1\"}}'\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nIFS= read -r line\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"cl-perm-1\"}}'\necho '{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"cl-perm-1\"}}'\n",
             argv_log.display()
         );
         std::fs::write(&bin, script).unwrap();
@@ -2831,7 +3010,7 @@ mod tests {
         std::fs::write(
             &bin,
             format!(
-                "#!/bin/sh\ncat >/dev/null\ncat \"{}\"\nsleep 0.3\ncat \"{}\"\n",
+                "#!/bin/sh\nIFS= read -r line\ncat \"{}\"\nsleep 0.3\ncat \"{}\"\n",
                 before.display(),
                 after.display()
             ),
@@ -2845,10 +3024,9 @@ mod tests {
             .await
             .unwrap();
         let mut rx = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("start it in the background"))
-            .await
-            .unwrap();
+        let mut input = TurnInput::text("start it in the background");
+        input.turn_gen = Some(1);
+        adapter.send_turn(&session, input).await.unwrap();
         let mut text = String::new();
         let mut finishes = Vec::new();
         while let Some(ev) = tokio::time::timeout(Duration::from_secs(10), rx.recv())
@@ -2890,7 +3068,7 @@ mod tests {
         std::fs::write(
             &bin,
             format!(
-                "#!/bin/sh\ncat >/dev/null\necho $$ > \"{}\"\n{script}\n",
+                "#!/bin/sh\nIFS= read -r line\necho $$ > \"{}\"\n{script}\n",
                 pid_file.display()
             ),
         )
@@ -2908,10 +3086,9 @@ mod tests {
             .await
             .unwrap();
         let mut rx = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("hello"))
-            .await
-            .unwrap();
+        let mut input = TurnInput::text("hello");
+        input.turn_gen = Some(1);
+        adapter.send_turn(&session, input).await.unwrap();
         let mut turn = FakeTurn::default();
         while let Some(ev) = tokio::time::timeout(Duration::from_secs(10), rx.recv())
             .await

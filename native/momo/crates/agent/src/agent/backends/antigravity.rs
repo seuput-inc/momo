@@ -5276,6 +5276,8 @@ mod tests {
         assert!(caps.structured_tool_calls);
         assert!(caps.resume);
         assert!(caps.idle_hibernation);
+        // ACP permits one session/prompt at a time. A second send_turn would cancel the running tools.
+        assert!(!caps.mid_turn_steer);
         assert!(caps.requires_external_cli);
         assert!(!caps.built_in_tool_loop);
 
@@ -5295,6 +5297,11 @@ mod tests {
             .start(SessionSpec::new("tab-fresh", "/tmp"))
             .await
             .unwrap();
+        assert!(!fresh.capabilities().mid_turn_steer);
+        assert!(matches!(
+            adapter.steer(&fresh, TurnInput::text("add this")).await,
+            Err(AgentError::UnsupportedCapability { .. })
+        ));
         let no_handle_err = adapter.hibernate(&mut fresh).await.unwrap_err();
         assert_eq!(no_handle_err.code(), "invalid_spec");
 

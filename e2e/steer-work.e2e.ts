@@ -121,9 +121,9 @@ test("a steer sent mid-run is the person's message in the chat between the turn'
 		// The composer steers the running turn; stock queues it until the loop takes it.
 		await input.fill(STEER);
 		await input.press("Enter");
-		await expect(page.locator("[data-queue-toggle]")).toContainText("1 queued");
+		await expect(page.locator("[data-queue-toggle]")).toContainText("Instructions (1)");
 		await expect(page.locator("[data-queue-list]")).toContainText(STEER);
-		await page.locator("[data-queue-primary]").click();
+		await expect(page.locator("[data-queue-primary]")).toHaveCount(0);
 		await fixture("fixture:steer-next");
 		await expect(page.locator("[data-queue-toggle]")).toHaveCount(0);
 		// The reply answering the steer is still streaming, held after stock closed its narration block: the answer

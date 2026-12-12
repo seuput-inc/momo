@@ -1,7 +1,7 @@
 /**
  * The toolbar's own contracts: Send and Stop are ONE button in one slot (send-slot.ts), whose node stays while a turn
  * starts or ends or a draft appears, and nothing waits beside it; while a turn runs with a draft its right click (a
- * long press on touch) offers a Stop that keeps the draft; Send names the follow-up action while a turn runs; the
+ * long press on touch) offers a Stop that keeps the draft; Send names the steering action while a turn runs; the
  * dictation "Stop and send" arrow takes the button's place; the model chip says `Model · Thinking`; and the tooltips
  * carry their chords. The pixel claims are measured in e2e/composer-toolbar.e2e.ts.
  */
@@ -267,8 +267,8 @@ describe("one action button", () => {
 		expect(button().getAttribute("data-send-state")).toBe(row.state);
 		expect(button().querySelector("[data-send-stop-hint]") !== null).toBe(row.stopHint);
 		expect(button().hasAttribute("aria-describedby")).toBe(row.stopHint);
-		// While a turn runs Send queues a follow-up; no lane chip exists, and no slot is held for one (or for Stop).
-		expect(button().getAttribute("data-send-lane")).toBe(row.streaming && row.state !== "stop" ? "followUp" : null);
+		// While a turn runs Send steers by default; no lane chip exists, and no slot is held for one (or for Stop).
+		expect(button().getAttribute("data-send-lane")).toBe(row.streaming && row.state === "send" ? "steer" : null);
 		expect(container.querySelector("[data-send-mode]")).toBeNull();
 		expect(slot("send").querySelectorAll("button").length).toBe(1);
 		expect(container.querySelector('[data-slot="stop"], [data-slot="steer"], .omp-composer-slot')).toBeNull();
@@ -579,9 +579,12 @@ describe("model chip", () => {
 });
 
 describe("tooltips with chords", () => {
-	it("names the follow-up action on Send while a turn runs", async () => {
+	it("names the steering action unless the draft explicitly queues a follow-up", async () => {
 		await act(async () => useSessionStore.setState({ isStreaming: true }));
 		await render({ stoppable: true });
+		expect(await tooltipOf(slot("send").querySelector("button"))).toContain(translate("input.send.tipSteer"));
+		await render({ stoppable: true, queued: true });
+		expect(button().getAttribute("data-send-lane")).toBe("followUp");
 		expect(await tooltipOf(slot("send").querySelector("button"))).toContain(translate("input.send.tipFollowUp"));
 	});
 

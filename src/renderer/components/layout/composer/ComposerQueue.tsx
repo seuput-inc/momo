@@ -175,7 +175,7 @@ function QueueList({
 					size="sm"
 					variant="ghost"
 				>
-					{t("composerQueue.count", { count: total })}
+					{t(followUp.length ? "composerQueue.count" : "composerQueue.instructions", { count: total })}
 				</Button>
 				{open && (
 					<Button data-queue-clear disabled={!actions.ready} onClick={clearAll} size="sm" variant="ghost">
@@ -242,8 +242,9 @@ export function ComposerQueueLive() {
 			setMessage(t(heldKept ? "composerQueue.liveKept" : "composerQueue.livePaused", { count: held }));
 		else if (moved && moved !== before.moved)
 			setMessage(t("composerQueue.liveMoved", { lane: t(`composerQueue.lane.${moved.lane}`) }));
-		else if (!hydrating && total > before.total) setMessage(t("composerQueue.liveQueued", { count: total }));
-	}, [total, moved, held, heldKept, editingLane, t]);
+		else if (!hydrating && total > before.total)
+			setMessage(t(followUp.length ? "composerQueue.liveQueued" : "composerQueue.instructions", { count: total }));
+	}, [total, followUp.length, moved, held, heldKept, editingLane, t]);
 	useEffect(() => {
 		if (!message) return;
 		const timer = setTimeout(() => setMessage(""), LIVE_CLEAR_MS);

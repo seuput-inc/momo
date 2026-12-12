@@ -154,7 +154,7 @@ for (const variant of VARIANTS)
 			await run({ op: "call", id: "r1", name: "read", args: { path: "out/clip.webm" } });
 			await input.fill("Also keep the tone");
 			await input.press("Enter");
-			// The typed follow-up waits above the input until it is promoted.
+			// The steer stays visible until the next step takes it.
 			await expect(pane.locator("[data-queue-toggle]")).toBeVisible();
 			await capture(page, `${variant.name}-2-steer-queued`);
 			await page.reload();
@@ -167,7 +167,7 @@ for (const variant of VARIANTS)
 				text: "Video file [video/webm], 1.5s, 160x90",
 				details: { mediaPath: path.join(project, "out", "clip.webm"), contentType: "video/webm" },
 			});
-			await pane.locator("[data-queue-primary]").click();
+			await expect(pane.locator('[data-queue-row][data-lane="steering"]')).toHaveCount(1);
 			await run({ op: "steer" });
 			await run({
 				op: "reply",

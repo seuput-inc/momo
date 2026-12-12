@@ -58,6 +58,18 @@ impl AgentAdapter for LoggingAdapter {
         Box::pin(async { Ok(()) })
     }
 
+    fn steer<'a>(
+        &'a self,
+        _session: &'a AgentSession,
+        input: TurnInput,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("steer:{}", input.prompt));
+        Box::pin(async { Ok(()) })
+    }
+
     fn interrupt<'a>(
         &'a self,
         _session: &'a AgentSession,
@@ -270,7 +282,7 @@ async fn native_queue_is_shared_by_the_three_cli_backends_and_moves_only_the_sel
                 break;
             }
         }
-        assert_eq!(log.lock().unwrap().as_slice(), ["send:first", "send:same"]);
+        assert_eq!(log.lock().unwrap().as_slice(), ["send:first", "steer:same"]);
         assert_eq!(
             backend.queue_snapshot(),
             json!({"steering":[],"followUp":[]})
@@ -353,6 +365,46 @@ async fn a_non_omp_queue_edits_in_place_and_dequeues_the_newest_message() {
     );
     // Nothing queued was sent meanwhile.
     assert_eq!(log.lock().unwrap().as_slice(), ["send:first"]);
+}
+
+#[tokio::test]
+async fn fallback_instructions_keep_their_order_and_images_through_dequeue_clear_and_stop() {
+    let (mut backend, log) = started_backend(CLAUDE);
+    prompt(&mut backend, &log, "first").await;
+    let immediate = |backend: &mut AgentBackend, command| {
+        let (Ok(DispatchOutcome::Immediate(response)), _) = dispatch(backend, command) else {
+            panic!("expected a queue response")
+        };
+        response["data"].clone()
+    };
+    let images = json!([{"type":"image","mimeType":"image/png","data":"AQ=="}]);
+    // The two backend responses arrived in reverse order.
+    backend.enqueue_instruction(json!({"message":"second"}), 3, 102);
+    backend.enqueue_instruction(json!({"message":"first","images":images}), 2, 103);
+    immediate(&mut backend, json!({"type":"follow_up","message":"later"}));
+    let popped = immediate(&mut backend, json!({"type":"dequeue"}));
+    assert_eq!(popped["text"], "second");
+    assert_eq!(popped["mode"], "steering");
+    let cleared = immediate(
+        &mut backend,
+        json!({"type":"queue_clear","lane":"followUp"}),
+    );
+    assert_eq!(cleared["removed"], 1);
+    assert_eq!(backend.queue_snapshot()["steering"][0]["text"], "first");
+    let (result, mut rx) = dispatch(&mut backend, json!({"type":"abort_and_restore_queue"}));
+    assert!(matches!(result, Ok(DispatchOutcome::Deferred)));
+    let Some(Msg::AgentCommandDone {
+        result: Ok(ack), ..
+    }) = rx.recv().await
+    else {
+        panic!("expected a stop response")
+    };
+    assert_eq!(
+        ack["data"],
+        json!({"steering":[{"text":"first","images":images}],"followUp":[]})
+    );
+    assert!(backend.judge.queue.is_empty());
+    assert_eq!(log.lock().unwrap().as_slice(), ["send:first", "interrupt"]);
 }
 
 fn turn_started(turn_gen: u64) -> AgentEvent {
@@ -733,46 +785,45 @@ fn compaction(detail: &str) -> AgentEvent {
     }
 }
 
-/// B6: a `steer` on a backend that runs it as a new turn (Claude Code, Antigravity) gives that turn its own id and
-/// generation in the state, and none of the replaced turn's open approvals.
+/// A typed instruction arriving locally or through the host joins the same turn, even with an
+/// admitted auto-effort prompt and an explicit follow-up already waiting.
 #[tokio::test]
-async fn a_steer_run_as_a_new_turn_has_its_own_turn_id_and_no_approval_of_the_replaced_turn() {
-    let (mut backend, log) = started_backend(CLAUDE);
-    let first = prompt(&mut backend, &log, "first").await;
-    deliver(&mut backend, Some(first), &turn_started(first)).unwrap();
-    deliver(&mut backend, Some(first), &approval("perm-a")).unwrap();
-    let before = state(&mut backend);
-    assert_eq!(before["turnState"]["pendingApprovals"], 1);
-    assert_eq!(before["turnState"]["phase"], "awaiting_approval");
-    let first_id = before["turnState"]["turnId"].clone();
-
-    let (result, mut rx) = dispatch(
-        &mut backend,
-        json!({"type": "steer", "message": "do this instead"}),
-    );
-    assert!(matches!(result, Ok(DispatchOutcome::Deferred)));
-    while let Some(msg) = rx.recv().await {
-        if let Msg::AgentCommandDone { result, .. } = msg {
-            assert!(result.is_ok(), "{result:?}");
-            break;
-        }
+async fn steers_do_not_replace_turns_or_close_pending_approvals() {
+    for request in [
+        json!({"type":"steer","message":"check tests"}),
+        json!({"type":"prompt","streamingBehavior":"steer","message":"check tests"}),
+    ] {
+        let (mut backend, log) = started_backend(CLAUDE);
+        let first = prompt(&mut backend, &log, "first").await;
+        deliver(&mut backend, Some(first), &turn_started(first)).unwrap();
+        deliver(&mut backend, Some(first), &approval("perm-a")).unwrap();
+        let before = state(&mut backend);
+        backend.judge.admitted = Some((first, "turn-1".into()));
+        let (queued, _) = dispatch(&mut backend, json!({"type":"follow_up","message":"later"}));
+        assert!(matches!(queued, Ok(DispatchOutcome::Immediate(_))));
+        let (result, mut rx) = dispatch(&mut backend, request.clone());
+        assert!(matches!(result, Ok(DispatchOutcome::Deferred)));
+        let Some(Msg::AgentPromptTurn { turn_gen, .. }) = rx.recv().await else {
+            panic!("expected original turn")
+        };
+        assert_eq!(turn_gen, first);
+        let Some(Msg::AgentCommandDone {
+            result: Ok(ack), ..
+        }) = rx.recv().await
+        else {
+            panic!("expected acceptance")
+        };
+        assert_eq!(ack["command"], request["type"]);
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            ["send:first", "steer:check tests"]
+        );
+        assert_eq!(backend.queue_snapshot()["followUp"][0]["text"], "later");
+        let now = state(&mut backend);
+        assert_eq!(now["turnState"]["turnId"], before["turnState"]["turnId"]);
+        assert_eq!(now["turnState"]["pendingApprovals"], 1);
+        assert_eq!(now["turnState"]["phase"], "awaiting_approval");
     }
-    assert!(
-        log.lock()
-            .unwrap()
-            .contains(&"send:do this instead".to_owned())
-    );
-    let now = state(&mut backend);
-    let second = now["turnState"]["turnGeneration"].as_u64().unwrap();
-    assert!(second > first);
-    assert_ne!(now["turnState"]["turnId"], first_id);
-    assert_eq!(now["turnState"]["turnId"], format!("turn-{second}"));
-    assert_eq!(now["turnState"]["pendingApprovals"], 0);
-    assert_eq!(now["turnState"]["phase"], "starting");
-    assert_eq!(now["turnState"]["active"], true);
-    // The new turn's own events move it on.
-    deliver(&mut backend, Some(second), &turn_started(second)).unwrap();
-    assert_eq!(state(&mut backend)["turnState"]["phase"], "thinking");
 }
 
 /// B7: a direct API tab's Ask policy with no card denies the call by itself and the turn streams on: the state never
@@ -980,45 +1031,24 @@ async fn an_open_chat_hears_a_compaction_start_and_end_live() {
     );
 }
 
-/// Sends a `steer` the backend runs as a new turn, as the lane does: the capability says so up front (`mid_turn_steer:
-/// false`, the turn begins on the lane) or the backend refuses a mid-turn steer (`runtime_fallback`, the turn begins
-/// on the command's task and the lane follows it on `Msg::AgentPromptTurn`). The frames the open chat hears for it.
-async fn steer_as_a_new_turn(backend: &mut AgentBackend, text: &str) -> Vec<Value> {
+/// An explicit replacement (a prompt without streaming behavior) still closes the old UI.
+async fn replace_turn(backend: &mut AgentBackend, text: &str) -> Vec<Value> {
     let _ = backend.take_outbox();
-    let (result, mut rx) = dispatch(backend, json!({"type": "steer", "message": text}));
+    let (result, mut rx) = dispatch(backend, json!({"type":"prompt","message":text}));
     assert!(matches!(result, Ok(DispatchOutcome::Deferred)));
-    let mut heard = backend.take_outbox();
-    while let Some(msg) = rx.recv().await {
-        match msg {
-            Msg::AgentPromptTurn { .. } => heard.extend(backend.sync_turn_observer()),
-            Msg::AgentCommandDone { result, .. } => {
-                assert!(result.is_ok(), "{result:?}");
-                break;
-            }
-            _ => {}
-        }
-    }
-    heard
+    assert!(matches!(
+        rx.recv().await,
+        Some(Msg::AgentCommandDone { result: Ok(_), .. })
+    ));
+    backend.take_outbox()
 }
 
-fn with_runtime_fallback(backend: &mut AgentBackend) {
-    backend
-        .active
-        .as_mut()
-        .expect("started")
-        .capabilities
-        .mid_turn_steer = true;
-}
-
-/// B6: a `steer` that replaces a turn waiting on an approval closes that card in the open chat at once (the
+/// B6: a prompt that replaces a turn waiting on an approval closes that card in the open chat at once (the
 /// replaced turn's end never reaches the lane) and answers its request as cancelled, never leaving a dead card.
 #[tokio::test]
-async fn a_steer_that_replaces_a_turn_withdraws_its_open_approval_card_at_once() {
-    for runtime_fallback in [false, true] {
-        let (mut backend, log) = started_backend(CLAUDE);
-        if runtime_fallback {
-            with_runtime_fallback(&mut backend);
-        }
+async fn a_prompt_that_replaces_a_turn_withdraws_its_open_approval_card_at_once() {
+    for provider in [ProviderCliKind::ClaudeCode, ProviderCliKind::Antigravity] {
+        let (mut backend, log) = started_backend(BackendId::ProviderCli(provider));
         let first = prompt(&mut backend, &log, "first").await;
         deliver(&mut backend, Some(first), &turn_started(first)).unwrap();
         let opened = deliver(&mut backend, Some(first), &approval("perm-a")).unwrap();
@@ -1028,9 +1058,9 @@ async fn a_steer_that_replaces_a_turn_withdraws_its_open_approval_card_at_once()
             .expect("a card opens")["id"]
             .clone();
 
-        let heard = steer_as_a_new_turn(&mut backend, "do this instead").await;
+        let heard = replace_turn(&mut backend, "do this instead").await;
         let withdrawn: Vec<&Value> = heard.iter().filter(|f| f["method"] == "cancel").collect();
-        assert_eq!(withdrawn.len(), 1, "fallback={runtime_fallback}: {heard:?}");
+        assert_eq!(withdrawn.len(), 1, "{provider:?}: {heard:?}");
         assert_eq!(withdrawn[0]["type"], "extension_ui_request");
         assert_eq!(withdrawn[0]["targetId"], card);
         assert_eq!(state(&mut backend)["turnState"]["pendingApprovals"], 0);
@@ -1055,33 +1085,36 @@ async fn a_steer_that_replaces_a_turn_withdraws_its_open_approval_card_at_once()
     }
 }
 
-/// B10: a `steer` that replaces a compacting turn ends that compaction in the open chat at once
+/// B10: a prompt that replaces a compacting turn ends that compaction in the open chat at once
 /// (`auto_compaction_end`, nothing to reload), so no window keeps the compaction row and the pool no longer counts
 /// the tab busy compacting.
 #[tokio::test]
-async fn a_steer_that_replaces_a_compacting_turn_ends_its_compaction_at_once() {
-    for runtime_fallback in [false, true] {
-        let (mut backend, log) = started_backend(CLAUDE);
-        if runtime_fallback {
-            with_runtime_fallback(&mut backend);
-        }
+async fn a_prompt_that_replaces_a_compacting_turn_ends_its_compaction_at_once() {
+    for provider in [ProviderCliKind::ClaudeCode, ProviderCliKind::Antigravity] {
+        let (mut backend, log) = started_backend(BackendId::ProviderCli(provider));
         let first = prompt(&mut backend, &log, "long").await;
         deliver(&mut backend, Some(first), &turn_started(first)).unwrap();
         deliver(&mut backend, Some(first), &compaction("compacting")).unwrap();
         assert_eq!(state(&mut backend)["isCompacting"], true);
 
-        let heard = steer_as_a_new_turn(&mut backend, "stop and do this").await;
+        let heard = replace_turn(&mut backend, "stop and do this").await;
         let ends: Vec<&Value> = heard
             .iter()
             .filter(|f| f["type"] == "auto_compaction_end")
             .collect();
-        assert_eq!(ends.len(), 1, "fallback={runtime_fallback}: {heard:?}");
+        assert_eq!(ends.len(), 1, "{provider:?}: {heard:?}");
         assert_eq!(ends[0]["transcriptRewritten"], false);
         assert_eq!(ends[0]["aborted"], false);
         assert_eq!(ends[0]["skipped"], true);
         let now = state(&mut backend);
         assert_eq!(now["isCompacting"], false);
-        assert_eq!(now["turnState"]["compacting"], false);
+        // The UI ends compaction in both cases. ACP leaves the new turn's own status unknown.
+        let reported = if provider == ProviderCliKind::Antigravity {
+            Value::Null
+        } else {
+            json!(false)
+        };
+        assert_eq!(now["turnState"]["compacting"], reported);
         // Nothing ends it again.
         let second = now["turnState"]["turnGeneration"].as_u64().unwrap();
         let started = deliver(&mut backend, Some(second), &turn_started(second)).unwrap();

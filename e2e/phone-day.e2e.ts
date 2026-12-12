@@ -618,7 +618,7 @@ async function runDay(browser: Browser, rig: Rig, device: DeviceSpec): Promise<S
 		await send(live, "Also check the lane order");
 		await expect(p.locator("[data-queue-toggle]")).toBeVisible({ timeout: 10_000 });
 		notes.queued = await p.locator("[data-queue-toggle]").innerText();
-		await p.locator("[data-queue-primary]").click();
+		await expect(p.locator('[data-queue-row][data-lane="steering"]')).toHaveCount(1);
 		await fixture(p, "fixture:steer-next");
 		await fixture(p, "fixture:steer-finish");
 		await expect(p.locator('.omp-live-step[data-outcome="true"]').last()).toBeVisible({ timeout: 20_000 });

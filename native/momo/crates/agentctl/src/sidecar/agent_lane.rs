@@ -594,6 +594,24 @@ impl AgentTranscriptBridge {
         }
     }
 
+    /// The terminal event can win the race with a steer acknowledgement. The message was
+    /// accepted, but opening the finished turn again would manufacture an aborted turn later.
+    pub(super) fn deliver_late_instruction(&mut self, entry_id: &str, out: &mut Vec<Value>) {
+        if let Some(index) = self
+            .pending_users
+            .iter()
+            .position(|item| item.message["entryId"] == entry_id)
+        {
+            let message = self.pending_users.remove(index).message;
+            Self::emit_user_message(&message, out);
+        }
+    }
+
+    fn emit_user_message(message: &Value, out: &mut Vec<Value>) {
+        out.push(json!({ "type": "message_start", "message": message }));
+        out.push(json!({ "type": "message_end", "message": message }));
+    }
+
     /// A `steer` the backend never took (refused, or another turn won the race): its prompt was never sent, so it
     /// leaves the transcript and never goes out with any turn.
     pub(super) fn drop_unsent_prompt(&mut self, entry_id: &str) {
@@ -670,8 +688,7 @@ impl AgentTranscriptBridge {
             .partition(|prompt| prompt.turn_gen == Some(turn_gen));
         self.pending_users = later;
         for PendingPrompt { message, .. } in due {
-            out.push(json!({ "type": "message_start", "message": message }));
-            out.push(json!({ "type": "message_end", "message": message }));
+            Self::emit_user_message(&message, out);
             self.turn_users.push(message);
         }
     }
@@ -3781,6 +3798,18 @@ impl AgentBackend {
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        // The renderer can lag a host or another viewer. Only a live turn takes a steer.
+        let wire_command = command;
+        let steering =
+            command == "steer" || (command == "prompt" && parsed["streamingBehavior"] == "steer");
+        let running = steering && self.active_turn_in_flight();
+        let command = if judge && running {
+            "steer"
+        } else if !judge && self.judge.admitted.is_some() && steering {
+            "prompt"
+        } else {
+            command
+        };
         let req_id = parsed
             .get("id")
             .and_then(Value::as_str)
@@ -4289,7 +4318,10 @@ impl AgentBackend {
             }))),
             "prompt" | "follow_up" | "steer"
                 if command != "steer"
-                    || (judge && self.judge.admitted.is_some() && self.judge.waiting()) =>
+                    || (judge
+                        && (self.judge.waiting()
+                            || self.judge.booting
+                            || self.active.is_none())) =>
             {
                 // A bot's chat needs a backend that takes standing instructions per turn; one without
                 // (generic PTY) is refused rather than run without its rules or with them in the owner's words.
@@ -4314,18 +4346,23 @@ impl AgentBackend {
                 }
                 let accepted = || {
                     DispatchOutcome::Immediate(
-                        json!({"id":req_id,"type":"response","command":command,"success":true}),
+                        json!({"id":req_id,"type":"response","command":wire_command,"success":true}),
                     )
                 };
                 if judge
                     && (self.judge.booting
                         || self.judge.admitted.is_some()
+                        || running
                         || (self.active_turn_in_flight()
                             && (command == "follow_up"
                                 || parsed["streamingBehavior"] == "followUp"
                                 || self.thinking_configured.as_deref() == Some("auto")
                                 || !self.judge.queue.is_empty())))
                 {
+                    if steering {
+                        self.enqueue_instruction(parsed.clone(), seq, now_ms);
+                        return Ok(accepted());
+                    }
                     let mut queued = parsed.clone();
                     queued["type"] = json!("prompt");
                     self.judge.queue.push_back(QueuedPrompt {
@@ -4474,6 +4511,11 @@ impl AgentBackend {
                 input.turn_id = Some(turn_id.clone());
                 input.turn_gen = Some(turn_gen);
                 input.attachments = attachments;
+                if (!judge && self.judge.admitted.is_some())
+                    || parsed["streamingBehavior"] == "steer"
+                {
+                    self.include_instructions(&mut input, tab, now_ms);
+                }
                 self.include_mail_notes(&mut input);
                 self.include_bot_note(&mut input);
                 self.choose_turn_options(parsed, &mut input);
@@ -4634,7 +4676,12 @@ impl AgentBackend {
                         Arc::clone(&active.adapter),
                         Arc::clone(&active.session),
                         Arc::clone(&active.streaming),
-                        judge && active.capabilities.mid_turn_steer,
+                        // The active transport can change after the session starts. Ask the adapter
+                        // before falling back, even if its original transport did not support steering.
+                        running
+                            || (judge
+                                && self.current_turn_gen() != 0
+                                && active.capabilities.mid_turn_steer),
                     )
                 };
                 let text = parsed
@@ -4647,6 +4694,12 @@ impl AgentBackend {
                     && self.start_judge(parsed, seq, generation, inbox.clone(), reply)
                 {
                     return Ok(DispatchOutcome::Deferred);
+                }
+                if text.trim().is_empty() && attachments.is_empty() {
+                    return Err(Fault::new(
+                        "invalid_params",
+                        "A prompt needs text or an attachment.",
+                    ));
                 }
                 let requested_turn_id = parsed
                     .get("turnId")
@@ -4707,8 +4760,14 @@ impl AgentBackend {
                         });
                     }
                 };
-                let auto_request = (supports_mid_turn_steer
-                    && self.thinking_configured.as_deref() == Some("auto"))
+                let response_command = if wire_command == "prompt" {
+                    "prompt"
+                } else {
+                    "steer"
+                };
+                let fallback_request = (running
+                    || (supports_mid_turn_steer
+                        && self.thinking_configured.as_deref() == Some("auto")))
                 .then(|| (parsed.clone(), self.judge.epoch));
                 let reply = reply.take();
                 tokio::spawn(async move {
@@ -4732,8 +4791,9 @@ impl AgentBackend {
                                 SteerOutcome::Sent
                             }
                             Err(AgentError::UnsupportedCapability { .. }) => {
-                                if let Some((request, epoch)) = auto_request {
-                                    // The adapter declined an in-place steer. Its replacement is a new user turn.
+                                if let Some((request, epoch)) = fallback_request {
+                                    // Return to the lane: a single-request transport must never cancel a
+                                    // running tool just because it could not accept another input.
                                     drop_prompt();
                                     let _ = inbox.send(super::lane::Msg::AgentSteerReplacement {
                                         request,
@@ -4787,7 +4847,7 @@ impl AgentBackend {
                         SteerOutcome::Sent => Ok(json!({
                             "id": req_id,
                             "type": "response",
-                            "command": "steer",
+                            "command": response_command,
                             "success": true,
                         })),
                         SteerOutcome::Superseded => Err(Fault::new(
@@ -4802,7 +4862,7 @@ impl AgentBackend {
                             let retryable = error.is_retryable();
                             let superseded_untagged = effective_turn_gen.is_none()
                                 && turn_state.relock().turn_gen != expected_turn_gen;
-                            if !superseded_untagged {
+                            if !running && !superseded_untagged {
                                 let _ = inbox.send(super::lane::Msg::AgentEvent {
                                     generation,
                                     turn_gen: effective_turn_gen,
@@ -4869,25 +4929,8 @@ impl AgentBackend {
                     goal.status = autopilot::GoalStatus::Paused;
                     self.outbox.push(goal.updated_frame());
                 }
-                let restored = (command == "abort_and_restore_queue").then(|| {
-                    let entries: Vec<_> = self
-                        .judge
-                        .queue
-                        .drain(..)
-                        .map(|item| {
-                            let req = item.request;
-                            let mut entry = json!({"text":req["message"]});
-                            if let Some(images) = req.get("images") {
-                                entry["images"] = images.clone();
-                            }
-                            entry
-                        })
-                        .collect();
-                    if !entries.is_empty() {
-                        self.queue_changed();
-                    }
-                    json!({"steering":[], "followUp":entries})
-                });
+                let restored =
+                    (command == "abort_and_restore_queue").then(|| self.withdraw_queue());
                 if self.judge.cancel() {
                     if let Some((turn_gen, turn_id)) = &self.judge.admitted {
                         let _ = inbox.send(super::lane::Msg::AgentEvent {
@@ -8508,6 +8551,7 @@ the task"
         let (inbox, mut rx) = mpsc::unbounded_channel();
         let (tx, _rx) = tokio::sync::oneshot::channel();
         let mut reply = Some(tx);
+        let (generation, _) = backend.begin_turn(None);
         backend
             .dispatch_command(
                 r#"{"type":"steer","id":"s1","message":"adjust"}"#,
@@ -8520,15 +8564,15 @@ the task"
                 &mut reply,
             )
             .unwrap();
-        let mut done_err = None;
-        for _ in 0..3 {
-            if let super::super::lane::Msg::AgentCommandDone { result, .. } =
-                next_lane_msg(&mut rx).await.unwrap()
-            {
-                done_err = Some(result.expect_err("IO error must propagate"));
-            }
-        }
-        assert!(done_err.unwrap().message.contains("journal write failed"));
+        let Some(super::super::lane::Msg::AgentCommandDone {
+            result: Err(fault), ..
+        }) = next_lane_msg(&mut rx).await
+        else {
+            panic!("steer failure must not emit an error or finish the running turn");
+        };
+        assert!(fault.message.contains("journal write failed"));
+        assert_eq!(backend.current_turn_gen(), generation);
+        assert!(backend.active_turn_in_flight());
         assert_eq!(
             io_calls.load(Ordering::Relaxed),
             0,
@@ -8559,6 +8603,15 @@ the task"
             capabilities: AgentCapabilities::direct_api(),
             streaming: Arc::new(AtomicBool::new(false)),
         });
+        let (previous, id) = backend2.begin_turn(None);
+        assert!(backend2.accepts(
+            Some(previous),
+            &AgentEvent::TurnFinished {
+                turn_id: Some(id),
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            }
+        ));
         let (inbox2, mut rx2) = mpsc::unbounded_channel();
         let (tx2, _rx2) = tokio::sync::oneshot::channel();
         let mut reply2 = Some(tx2);
@@ -8903,6 +8956,23 @@ the task"
     }
 
     #[test]
+    fn a_late_steer_acknowledgement_does_not_reopen_the_finished_turn() {
+        let mut bridge = AgentTranscriptBridge::default();
+        let id = bridge.record_user_message("tab", "late", &[], None, 1);
+        let mut frames = Vec::new();
+        bridge.deliver_late_instruction(&id, &mut frames);
+        bridge.deliver_late_instruction(&id, &mut frames);
+        bridge.settle_superseded("tab", 2, &mut frames);
+        assert_eq!(
+            frame_outline(&frames),
+            ["message_start:user:late", "message_end:user:late"]
+        );
+        assert_eq!(bridge.history.len(), 1);
+        assert!(bridge.pending_users.is_empty());
+        assert!(!bridge.turn_active);
+    }
+
+    #[test]
     fn transcript_pagination_supports_tail_cursors_and_if_version() {
         let mut bridge = AgentTranscriptBridge::default();
         bridge.record_user_message("direct:p1", "one", &[], Some(1), 1);
@@ -9241,12 +9311,9 @@ the task"
         }
     }
 
-    /// Codex review of item 153: on Antigravity a follow-up sent while the reply streams is a `steer` the backend
-    /// refuses, so the bridge runs it as a new turn generation, and the first turn's own end is stale and dropped.
-    /// The first turn ends cleanly when the new one starts (its prompt and the reply so far), and the new turn's
-    /// commit holds its own prompt and reply only; a reload reads the same order.
+    /// An explicit replacement prompt still closes the old transcript, keeping its late events separate.
     #[tokio::test]
-    async fn steer_run_as_a_new_turn_ends_the_replaced_turn_and_commits_only_its_own_prompt() {
+    async fn a_replacement_prompt_ends_the_replaced_turn_and_commits_only_its_own_prompt() {
         use super::super::lane::Msg;
 
         let adapter: Arc<dyn AgentAdapter> = Arc::new(SteerlessCli);
@@ -9327,34 +9394,22 @@ the task"
             ]
         );
 
-        // The person steers while turn 1 streams. Until the backend answers, the prompt belongs to no turn: turn 1's
-        // next delta does not take it.
-        let mut reply = None;
+        assert_eq!(
+            feed(&mut backend, 1, vec![delta("세요")]),
+            vec!["message_update:assistant:"]
+        );
         backend
             .dispatch_command(
-                r#"{"type":"steer","id":"s1","message":"날씨 알려줘"}"#,
+                r#"{"type":"prompt","id":"s1","message":"날씨 알려줘"}"#,
                 "tab-agy",
                 "/repo",
                 2,
                 1,
                 1_500,
                 inbox,
-                &mut reply,
+                &mut None,
             )
             .unwrap();
-        assert_eq!(
-            feed(&mut backend, 1, vec![delta("세요")]),
-            vec!["message_update:assistant:"]
-        );
-        // agy refuses the steer: the bridge runs it as turn 2, and says so before anything of turn 2.
-        let Some(Msg::AgentPromptTurn {
-            entry_id, turn_gen, ..
-        }) = rx.recv().await
-        else {
-            panic!("the steer's prompt learns its turn first");
-        };
-        assert_eq!(turn_gen, 2);
-        backend.transcript.assign_prompt_turn(&entry_id, turn_gen);
         assert!(matches!(
             rx.recv().await,
             Some(Msg::AgentCommandDone { result: Ok(_), .. })
@@ -9686,7 +9741,7 @@ the task"
     }
 
     #[tokio::test]
-    async fn cli_steer_fallback_allocates_fresh_incremented_turn_gen() {
+    async fn unsupported_steers_wait_for_the_request_boundary_without_cancelling_tools() {
         struct TurnGenRecordingCliAdapter {
             mid_turn_steer: bool,
             recorded_turn_gens: Arc<StdMutex<Vec<Option<u64>>>>,
@@ -9792,32 +9847,71 @@ the task"
             };
             assert!(res1.is_ok());
 
-            // Steer fallback while turn 1 is still in flight => MUST allocate fresh turn_gen = 2.
-            let mut r2 = None;
+            // Both the local steer and a shared viewer's host-decided prompt take the safe path.
+            let request = if mid_turn_steer {
+                json!({"type":"steer","id":"s1","message":"redirect"})
+            } else {
+                json!({"type":"prompt","streamingBehavior":"steer","id":"s1","message":"redirect"})
+            };
             backend
-                .dispatch_command(
-                    r#"{"type":"steer","id":"s1","message":"redirect"}"#,
+                .dispatch_request(
+                    &request,
                     "tab-steer-gen",
                     "/repo",
                     2,
                     1,
-                    1_700_000_000_001,
-                    inbox,
-                    &mut r2,
+                    1001,
+                    inbox.clone(),
+                    &mut None,
+                    true,
                 )
                 .unwrap();
-            let super::super::lane::Msg::AgentCommandDone { result: res2, .. } =
-                next_lane_msg(&mut rx).await.unwrap()
+            let Some(super::super::lane::Msg::AgentPromptUnsent { entry_id, .. }) = rx.recv().await
             else {
-                panic!("expected AgentCommandDone for steer fallback");
+                panic!("unsupported input is not yet in the transcript")
             };
-            assert!(res2.is_ok());
-
-            assert_eq!(
-                *recorded.lock().unwrap(),
-                vec![Some(1), Some(2)],
-                "steer fallback (mid_turn_steer={mid_turn_steer}) must allocate fresh turn_gen=2"
-            );
+            backend.transcript.drop_unsent_prompt(&entry_id);
+            let Some(super::super::lane::Msg::AgentSteerReplacement {
+                request,
+                seq,
+                turn_gen,
+                ..
+            }) = rx.recv().await
+            else {
+                panic!("the lane must decide when this request can start")
+            };
+            assert_eq!(turn_gen, 1);
+            backend.enqueue_instruction(request, seq, 1001);
+            assert_eq!(backend.queue_snapshot()["steering"][0]["text"], "redirect");
+            assert_eq!(backend.queue_snapshot()["followUp"], json!([]));
+            assert_eq!(*recorded.lock().unwrap(), vec![Some(1)]);
+            assert!(backend.accepts(
+                Some(1),
+                &AgentEvent::TurnFinished {
+                    turn_id: Some("turn-1".into()),
+                    reason: TurnFinishReason::Completed,
+                    resume_handle: None,
+                }
+            ));
+            let next = backend.judge.queue.pop_front().unwrap();
+            backend
+                .dispatch_request(
+                    &next.request,
+                    "tab-steer-gen",
+                    "/repo",
+                    next.seq,
+                    1,
+                    1002,
+                    inbox,
+                    &mut None,
+                    true,
+                )
+                .unwrap();
+            assert!(matches!(
+                rx.recv().await,
+                Some(super::super::lane::Msg::AgentCommandDone { result: Ok(_), .. })
+            ));
+            assert_eq!(*recorded.lock().unwrap(), vec![Some(1), Some(2)]);
             // Delayed events from turn 1 MUST now be rejected while turn 2's events are accepted.
             assert!(!backend.accepts(
                 Some(1),
