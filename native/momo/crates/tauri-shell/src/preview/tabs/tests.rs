@@ -86,6 +86,7 @@ impl Driver for Fake {
     fn core(&self, _method: &'static str, _params: Value) -> Reply {
         Box::pin(async { Err(WireError::new("gone", "no core")) })
     }
+    fn core_push(&self, _method: &'static str, _params: Value) {}
     fn now(&self) -> f64 {
         *self.now.lock().unwrap()
     }

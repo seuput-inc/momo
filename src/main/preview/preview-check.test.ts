@@ -1,14 +1,19 @@
-/** gui_visualize open, its window callbacks and the tab's judge through the real visual.check. */
+/**
+ * gui_visualize's Preview check through the real core (`preview.visualize`): the tab's judge answered here over main's
+ * port, the page's picture and notice asked of the shell's tab table, played by this connection.
+ */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RpcCommand, RpcResponse } from "../../shared/rpc-types";
-import { core } from "../core/process";
-import { createTabCheck, PREVIEW_CHECK_BEHIND_MS, type PreviewCheckOutcome, type PreviewImage } from "./preview-check";
-import { runVisualizeTool, type VisualPages, VisualStore } from "./visuals";
+import { stopCore } from "../core/process";
+import { playShell } from "./test-shell-port";
+import { runVisualizeTool } from "./visuals";
 
-const IMAGE: PreviewImage = { data: "cG5n", mimeType: "image/png" };
+const IMAGE = { data: "cG5n", mimeType: "image/png" };
+/** A background tab's capture waits this long for a window to show the page (`ipc/preview.rs` `CHECK_BEHIND_MS`). */
+const BEHIND_MS = 400;
 const HINT_ERROR = "Preview check: the page shows an error message. Look at it with gui_visualize or fix the page.";
 const HINT_UNCHECKED =
 	"Preview check: could not check the page in time, so nobody has seen how it looks. Look at it with gui_visualize before you rely on it.";
@@ -24,32 +29,20 @@ beforeEach(async () => {
 afterEach(async () => {
 	await fs.rm(root, { recursive: true, force: true });
 });
+afterAll(stopCore);
 
-/** What `gui_visualize open` answers for a fresh visual, the id masked; `check` is the context's (none = no check). */
-async function open(
-	check?: (id: string, version: number, capture: boolean) => Promise<PreviewCheckOutcome | null>,
-	source: { html: string } | { target: string } = { html: "<p>hi</p>" },
-) {
-	const store = new VisualStore(path.join(root, `visuals-${++stores}`));
-	const pages: VisualPages = {
-		close: () => {},
-		inspect: async () => null,
-		choose: async () => "none",
-		capture: async () => null,
-		flag: () => {},
-	};
-	const revealed: string[] = [];
-	const result = await runVisualizeTool(
-		{ tabId: "tab", cwd: root, store, pages, reveal: id => revealed.push(id), ...(check ? { check } : {}) },
-		{ action: "open", ...source },
-	);
-	const id = /visual ([0-9a-f]{16})/.exec(result.text)?.[1] ?? "";
-	return { id, revealed, isError: result.isError, text: result.text.replace(id, "<id>") };
+interface Tab {
+	enabled?: boolean;
+	available?: unknown;
+	judge?: unknown;
+	/** What the shell's tab table answers a capture (a throw is its failure). */
+	picture?: () => unknown;
+	/** No omp RPC client: no judge at all. */
+	noRpc?: boolean;
 }
 
-function tab(options: { enabled?: boolean; available?: unknown; inFront?: boolean; judge?: unknown } = {}) {
-	const capture = vi.fn<VisualPages["capture"]>(async () => IMAGE);
-	const flag = vi.fn<VisualPages["flag"]>();
+/** A tab whose omp judges, and the pages the shell shows: what each was asked. */
+function tab(options: Tab = {}) {
 	const command = vi.fn(
 		async (request: RpcCommand, _budgetMs?: number): Promise<RpcResponse> => ({
 			type: "response",
@@ -58,40 +51,74 @@ function tab(options: { enabled?: boolean; available?: unknown; inFront?: boolea
 			data: request.type === "judge_available" ? { available: options.available ?? true } : options.judge,
 		}),
 	);
-	const config = {
-		enabled: () => options.enabled ?? true,
-		inFront: () => options.inFront ?? true,
-		pages: { capture, flag },
-		rpc: { command },
+	const captures: Array<Record<string, unknown>> = [];
+	const flags: Array<Record<string, unknown>> = [];
+	const pages = (method: string, args: Record<string, unknown>) => {
+		if (method !== "previewTabs.visual") throw new Error(`unexpected shell ask ${method}`);
+		if (args.op === "capture") {
+			captures.push(args);
+			return options.picture ? options.picture() : IMAGE;
+		}
+		if (args.op === "flag") flags.push(args);
+		return null;
 	};
-	return { check: createTabCheck(config), config, command, capture, flag };
+	const judge = options.noRpc ? undefined : { enabled: () => options.enabled ?? true, rpc: { command } };
+	return { command, captures, flags, pages, judge };
+}
+
+/** What `gui_visualize open` answers for a fresh visual, the id masked, with the tab's judge (none = no check). */
+async function open(
+	checked?: ReturnType<typeof tab>,
+	source: { html: string } | { target: string } = { html: "<p>hi</p>" },
+) {
+	const stop = await playShell(root, checked?.pages ?? (() => null));
+	try {
+		const result = await runVisualizeTool(
+			{
+				dir: path.join(root, `visuals-${++stores}`),
+				tabId: "tab",
+				win: 1,
+				cwd: root,
+				...(checked?.judge ? { judge: checked.judge } : {}),
+			},
+			{ action: "open", ...source },
+		);
+		const id = /visual ([0-9a-f]{16})/.exec(result.text)?.[1] ?? "";
+		return { id, isError: result.isError, text: result.text.replace(id, "<id>") };
+	} finally {
+		stop();
+	}
 }
 
 describe("Preview check on gui_visualize open", () => {
 	it.each([true, false])("leaves a web visual uncaptured when judge availability is %s", async available => {
-		const { check, capture, command, flag } = tab({ available });
+		const checked = tab({ available });
 		const source = { target: "https://example.com/" };
-		const checked = await open(check, source);
+		const said = await open(checked, source);
 		const plain = await open(undefined, source);
-		expect(checked.text).toBe(available ? `${plain.text}\n${HINT_UNCHECKED}` : plain.text);
-		expect(command.mock.calls.map(([request]) => request.type)).toEqual(["judge_available"]);
-		expect(capture).not.toHaveBeenCalled();
-		expect(flag).not.toHaveBeenCalled();
+		expect(said.text).toBe(available ? `${plain.text}\n${HINT_UNCHECKED}` : plain.text);
+		expect(checked.command.mock.calls.map(([request]) => request.type)).toEqual(["judge_available"]);
+		expect(checked.captures).toEqual([]);
+		expect(checked.flags).toEqual([]);
 	});
 
 	it.each([
 		["blank", HINT_BLANK],
 		["error", HINT_ERROR],
 	])("flags the opened version for %s and appends its hint", async (problem, hint) => {
-		const { check, command, capture, flag } = tab({ judge: { judged: true, problem } });
-		const checked = await open(check);
+		const checked = tab({ judge: { judged: true, problem } });
+		const said = await open(checked);
 		const plain = await open();
-		expect(checked.text).toBe(`${plain.text}\n${hint}`);
-		expect(checked.isError).toBe(false);
-		expect(checked.revealed).toEqual([checked.id]);
-		expect(capture).toHaveBeenCalledWith(checked.id, 1, expect.any(Number), expect.any(Number));
-		expect(command).toHaveBeenCalledWith({ type: "judge_preview_check", image: IMAGE }, expect.any(Number));
-		expect(flag.mock.calls).toEqual([[checked.id, 1, problem]]);
+		expect(said.text).toBe(`${plain.text}\n${hint}`);
+		expect(said.isError).toBe(false);
+		// A background tab (the core's pool names no tab in front here) gives a window its shorter wait.
+		expect(checked.captures).toEqual([
+			{ op: "capture", visual: said.id, version: 1, budgetMs: expect.any(Number), appearMs: BEHIND_MS },
+		]);
+		expect(checked.captures[0]?.budgetMs).toBeLessThanOrEqual(3000);
+		expect(checked.command).toHaveBeenCalledWith({ type: "judge_preview_check", image: IMAGE }, expect.any(Number));
+		expect(checked.command.mock.calls[0]?.[1]).toBeLessThanOrEqual(1500);
+		expect(checked.flags).toEqual([{ op: "flag", visual: said.id, version: 1, problem }]);
 	});
 
 	it.each([
@@ -101,49 +128,42 @@ describe("Preview check on gui_visualize open", () => {
 		["missing data", undefined, HINT_UNCHECKED],
 		["a malformed decision", { judged: "yes", problem: "error" }, HINT_UNCHECKED],
 	] as const)("answers for %s without a notice", async (_name, judge, hint) => {
-		const { check, flag } = tab({ judge });
-		const checked = await open(check);
+		const checked = tab({ judge });
+		const said = await open(checked);
 		const plain = await open();
-		expect(checked.text).toBe(hint ? `${plain.text}\n${hint}` : plain.text);
-		expect(flag).not.toHaveBeenCalled();
+		expect(said.text).toBe(hint ? `${plain.text}\n${hint}` : plain.text);
+		expect(checked.flags).toEqual([]);
 	});
 
-	it("skips an unavailable tab and a disabled switch before probing or capturing", async () => {
-		const { check, config, command, capture } = tab({ enabled: false });
-		expect(await check("v", 1)).toBeNull();
-		expect(await createTabCheck({ ...config, enabled: () => true, rpc: null })("v", 1)).toBeNull();
-		expect(command).not.toHaveBeenCalled();
-		expect(capture).not.toHaveBeenCalled();
-	});
-
-	it.each([false, "yes"])("stops at the probe when it answers %s", async available => {
-		const { check, command, capture } = tab({ available });
-		expect(await check("v", 1)).toBeNull();
-		expect(command).toHaveBeenCalledTimes(1);
-		expect(capture).not.toHaveBeenCalled();
-	});
-
-	it("gives the tab in front the page budget and a background tab its shorter wait", async () => {
-		for (const inFront of [true, false]) {
-			const { check, command, capture } = tab({ inFront });
-			await check("v", 1);
-			const [, , budgetMs, appearMs] = capture.mock.calls[0]!;
-			expect(budgetMs).toBeGreaterThan(0);
-			expect(budgetMs).toBeLessThanOrEqual(3000);
-			expect(appearMs).toBe(inFront ? budgetMs : PREVIEW_CHECK_BEHIND_MS);
-			expect(command.mock.calls[0]?.[1]).toBeLessThanOrEqual(1500);
+	it("skips a disabled switch and a tab without omp before probing or capturing", async () => {
+		const plain = await open();
+		for (const options of [{ enabled: false }, { noRpc: true }]) {
+			const checked = tab(options);
+			expect((await open(checked)).text).toBe(plain.text);
+			expect(checked.command).not.toHaveBeenCalled();
+			expect(checked.captures).toEqual([]);
 		}
 	});
 
+	it.each([false, "yes"])("stops at the probe when it answers %s", async available => {
+		const checked = tab({ available });
+		expect((await open(checked)).text).toBe((await open()).text);
+		expect(checked.command).toHaveBeenCalledTimes(1);
+		expect(checked.captures).toEqual([]);
+	});
+
 	it("keeps a failed probe silent and reports a failed judge as unchecked", async () => {
+		const plain = await open();
 		const failure: RpcResponse = { type: "response", command: "judge_available", success: false, error: "no bridge" };
-		const { check, command, capture, flag } = tab();
-		command.mockResolvedValueOnce(failure);
-		expect(await check("v", 1)).toBeNull();
-		command.mockRejectedValueOnce(new Error("closed"));
-		expect(await check("v", 1)).toBeNull();
-		expect(capture).not.toHaveBeenCalled();
-		command
+		const silent = tab();
+		silent.command.mockResolvedValueOnce(failure);
+		expect((await open(silent)).text).toBe(plain.text);
+		const thrown = tab();
+		thrown.command.mockRejectedValueOnce(new Error("closed"));
+		expect((await open(thrown)).text).toBe(plain.text);
+		expect([...silent.captures, ...thrown.captures]).toEqual([]);
+		const judged = tab();
+		judged.command
 			.mockResolvedValueOnce({
 				type: "response",
 				command: "judge_available",
@@ -151,64 +171,22 @@ describe("Preview check on gui_visualize open", () => {
 				data: { available: true },
 			})
 			.mockResolvedValueOnce({ ...failure, command: "judge_preview_check" });
-		expect(await check("v", 1)).toBe("unchecked");
-		expect(flag).not.toHaveBeenCalled();
+		expect((await open(judged)).text).toBe(`${plain.text}\n${HINT_UNCHECKED}`);
+		expect(judged.flags).toEqual([]);
 	});
 
-	it.each(["capture", "judge"])("drops a late %s at the host transport deadline", async hung => {
-		await core().waitReady();
-		const { check, capture, command, flag } = tab();
-		const entered = Promise.withResolvers<void>();
-		const release = Promise.withResolvers<void>();
-		const wait = async () => {
-			entered.resolve();
-			await release.promise;
-		};
-		if (hung === "capture") {
-			capture.mockImplementationOnce(async () => {
-				await wait();
-				return IMAGE;
-			});
-		} else {
-			command
-				.mockResolvedValueOnce({
-					type: "response",
-					command: "judge_available",
-					success: true,
-					data: { available: true },
-				})
-				.mockImplementationOnce(async () => {
-					await wait();
-					return {
-						type: "response",
-						command: "judge_preview_check",
-						success: true,
-						data: { judged: true, problem: "error" },
-					};
-				});
+	it("reports a missing or failed page as unchecked without asking the judge", async () => {
+		const plain = await open();
+		for (const picture of [
+			() => null,
+			() => {
+				throw new Error("destroyed");
+			},
+		]) {
+			const checked = tab({ picture });
+			expect((await open(checked)).text).toBe(`${plain.text}\n${HINT_UNCHECKED}`);
+			expect(checked.command.mock.calls.map(([request]) => request.type)).toEqual(["judge_available"]);
+			expect(checked.flags).toEqual([]);
 		}
-		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-		try {
-			const outcome = check("v", 2);
-			await entered.promise;
-			await vi.advanceTimersByTimeAsync(4000);
-			expect(await outcome).toBe("unchecked");
-			release.resolve();
-			await vi.advanceTimersByTimeAsync(0);
-			expect(command).toHaveBeenCalledTimes(hung === "capture" ? 1 : 2);
-			expect(flag).not.toHaveBeenCalled();
-		} finally {
-			release.resolve();
-			vi.useRealTimers();
-		}
-	});
-
-	it("reports a missing or destroyed page as unchecked without asking the judge", async () => {
-		const { check, capture, flag, command } = tab();
-		capture.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("destroyed"));
-		expect(await check("v", 1)).toBe("unchecked");
-		expect(await check("v", 1)).toBe("unchecked");
-		expect(command.mock.calls.map(([request]) => request.type)).toEqual(["judge_available", "judge_available"]);
-		expect(flag).not.toHaveBeenCalled();
 	});
 });

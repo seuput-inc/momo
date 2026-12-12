@@ -61,19 +61,10 @@ export class Debugger extends EventEmitter {
 	}
 
 	attach(_protocolVersion?: string): void {
-		this.#attach(false);
-	}
-
-	/** Attach the Preview relay. The shell sends completed relay frames alongside target membership events. */
-	attachRelay(binding?: string): void {
-		this.#attach(true, binding);
-	}
-
-	#attach(relay: boolean, binding?: string): void {
 		if (this.#attached) throw new Error("Another debugger is already attached to this WebContents.");
 		this.#attached = true;
 		this.#attachment++;
-		this.#contents.post("wc.cdp.attach", relay ? { previewRelay: this.#attachment, localRelay: binding } : {});
+		this.#contents.post("wc.cdp.attach", {});
 	}
 
 	isAttached(): boolean {
@@ -90,15 +81,6 @@ export class Debugger extends EventEmitter {
 	sendCommand(method: string, params?: unknown, sessionId?: string): Promise<unknown> {
 		if (!this.#attached) return Promise.reject(new Error("Debugger is not attached to the target."));
 		return this.#contents.cdp(method, params, sessionId, true);
-	}
-
-	onRelayFrame(post: (frame: object) => void): () => void {
-		this.on("relay-frame", post);
-		return () => this.off("relay-frame", post);
-	}
-
-	deliverRelayFrame(attachment: number, frame: object): void {
-		if (this.#attached && attachment === this.#attachment) this.emit("relay-frame", frame);
 	}
 
 	/** The shell's `wc.cdp.message`. */
@@ -121,8 +103,6 @@ export interface WebContentsOptions {
 	windowId?: number;
 	offscreen?: boolean;
 	userAgent?: string;
-	/** Events the shell already reports for this page (a Preview page the shell's tab table made and watches). */
-	watching?: readonly string[];
 }
 
 /** Where `loadFile` finds the renderer the shell serves as `app://momo/`. */
@@ -165,7 +145,6 @@ export class WebContents extends EventEmitter implements PageRecord {
 			userAgent: options.userAgent ?? "",
 		};
 		this.debugger = new Debugger(this);
-		for (const name of options.watching ?? []) this.#watching.add(name);
 		host.pages.set(id, this);
 		this.on("newListener", name => {
 			if (typeof name !== "string" || !WATCHED_EVENTS.has(name) || this.#watching.has(name)) return;
@@ -292,16 +271,6 @@ export class WebContents extends EventEmitter implements PageRecord {
 			if (error) load.reject(error);
 			else load.resolve();
 		}
-	}
-
-	/**
-	 * Lets go of a page main only borrowed (a Preview page whose agent relay ended): main stops hearing it, the page
-	 * stays the shell's.
-	 */
-	release(): void {
-		if (this.#destroyed) return;
-		this.removeAllListeners();
-		if (this.#host.pages.get(this.id) === this) this.#host.pages.delete(this.id);
 	}
 
 	#destroy(): void {
@@ -626,14 +595,13 @@ export function servePages(host: Host): void {
 	});
 	client.on(
 		"wc.cdp.message",
-		(
-			data:
-				| { wcId: number; relayFrame: object; attachment: number }
-				| { wcId: number; method: string; params: unknown; sessionId?: string; attachment?: number },
-		) => {
-			const page = host.pages.get(data.wcId) as WebContents | undefined;
-			if ("relayFrame" in data) page?.debugger.deliverRelayFrame(data.attachment, data.relayFrame);
-			else page?.handleCdp(data.method, data.params, data.sessionId, data.attachment);
+		(data: { wcId: number; method: string; params: unknown; sessionId?: string; attachment?: number }) => {
+			(host.pages.get(data.wcId) as WebContents | undefined)?.handleCdp(
+				data.method,
+				data.params,
+				data.sessionId,
+				data.attachment,
+			);
 		},
 	);
 	client.on(

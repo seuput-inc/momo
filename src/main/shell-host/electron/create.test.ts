@@ -1062,46 +1062,6 @@ describe("webContents", () => {
 		await expect(webContents.debugger.sendCommand("X")).rejects.toThrow(/not attached/);
 	});
 
-	it("delivers a prepared relay frame only to the attachment that requested it", async () => {
-		const { webContents } = new electron.BrowserWindow({});
-		const frames: object[] = [];
-		const stop = webContents.debugger.onRelayFrame(frame => frames.push(frame));
-		webContents.debugger.attachRelay();
-		const frame = { t: "cdpEvent", tabId: webContents.id, method: "Page.loadEventFired", params: {} };
-		const deliver = async (attachment: number) => {
-			await shell.event("wc.cdp.message", { wcId: webContents.id, attachment, relayFrame: frame });
-			await settle();
-		};
-		await deliver(1);
-		webContents.debugger.detach();
-		await deliver(1);
-		webContents.debugger.attachRelay("local-binding");
-		await settle();
-		expect(fake.callsOf("wc.cdp.attach").map(call => call.params)).toEqual([
-			{ wcId: webContents.id, previewRelay: 1 },
-			{ wcId: webContents.id, previewRelay: 2, localRelay: "local-binding" },
-		]);
-		const messages = vi.fn();
-		webContents.debugger.on("message", messages);
-		for (const attachment of [1, 2]) {
-			await shell.event("wc.cdp.message", {
-				wcId: webContents.id,
-				attachment,
-				method: "Target.attachedToTarget",
-				params: { sessionId: "child" },
-			});
-		}
-		await shell.event("wc.cdp.detached", { wcId: webContents.id, attachment: 1, reason: "target closed" });
-		await settle();
-		expect(messages).toHaveBeenCalledTimes(1);
-		expect(webContents.debugger.isAttached()).toBe(true);
-		await deliver(1);
-		await deliver(2);
-		stop();
-		await deliver(2);
-		expect(frames).toEqual([frame, frame]);
-	});
-
 	it("gives an offscreen paint as an image that is encoded by the shell when something is sent", async () => {
 		const win = new electron.BrowserWindow({ webPreferences: { offscreen: true } });
 		const images: Array<{ getSize(): { width: number; height: number }; encode(options: unknown): Promise<Buffer> }> =

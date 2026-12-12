@@ -266,12 +266,12 @@ export default electron;
 /** The shell's Preview tab table (`previewTabs.*`) and what it asks main back (`shell-calls.ts` `PreviewTabsHost`). */
 export const previewTabsHost: import("../shell-calls").PreviewTabsHost = {
 	call: (method, params) => client.call(`previewTabs.${method}`, params),
-	adopt: (wc, partition) => electron.previewPages.adopt(wc, partition) as unknown as Electron.WebContents,
-	release: page =>
-		electron.previewPages.release(page as unknown as Parameters<typeof electron.previewPages.release>[0]),
 	serve(handlers) {
-		client.handle("previewAgent.start", request => handlers.agentStart(request));
-		client.on("previewAgent.stop", ({ link }: { link: number }) => handlers.agentStop(link));
+		client.handle("previewAgent.link", request => handlers.agentLink(request));
+		client.on("previewAgent.send", ({ link, data }: { link: number; data: string }) =>
+			handlers.agentSend(link, data),
+		);
+		client.on("previewAgent.close", ({ link }: { link: number }) => handlers.agentClose(link));
 		client.handle("previewTabs.tunnelled", ({ url }: { url: string }) => handlers.tunnelled(url));
 		const viewerState = handlers.viewerState;
 		if (viewerState)
