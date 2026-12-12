@@ -50,7 +50,6 @@ import {
 	agentHiddenPaths,
 	localClosedOpeners,
 	parseClosedChildren,
-	sidebarViewOf,
 } from "../shared/agent-control";
 import { AI_MEMORY_TERMINAL_PREF } from "../shared/ai-memory";
 import { COMPUTER_USE_PREF } from "../shared/computer-use";
@@ -83,7 +82,7 @@ import {
 	PREVIEW_MEMORY_SAVER_PREF,
 	previewMemorySaverPolicy,
 } from "../shared/preview-memory-saver";
-import { PROFILES_CHANGED, type ProfilesState } from "../shared/profiles";
+import { PROFILES_CHANGED } from "../shared/profiles";
 import { PSTACK_PREF } from "../shared/pstack";
 import { REPLY_LANGUAGE_PREF } from "../shared/reply-language";
 import { SCHEDULES_STATE } from "../shared/schedule-channels";
@@ -244,7 +243,7 @@ import {
 	updateHost,
 } from "./shell-host/shell-calls";
 import { macBundlePath } from "./shell-host/update-bundle";
-import { SidebarProjects } from "./sidebar-projects";
+import { LocalSidebarProjects } from "./sidebar-projects";
 import type { RecoveryStuck, SidecarManager } from "./sidecar";
 import { freshPeerTabBackend, freshWorkerBackend, type LocalSidecarDeps, localSidecarFactory } from "./sidecar-factory";
 import { FORWARDED_TAB_EVENT_KEYS, SidecarPool, type SpawnInputs, type SpawnRequest } from "./sidecar-pool";
@@ -1240,48 +1239,28 @@ const appStartup = app.whenReady().then(async () => {
 		hasOmpAccount,
 	);
 	const sidebarPrefsChanged = () => {
+		prefsStore().invalidate(SIDEBAR_PREFS_KEY);
 		for (const win of [...BrowserWindow.getAllWindows(), ...(webHost?.windows.all() ?? [])])
 			if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.PREFS_CHANGED, { key: SIDEBAR_PREFS_KEY });
 	};
-	// The sidebar's project list: a folder the person opened outlives its last session (src/main/sidebar-projects.ts).
-	const sidebarProjects = new SidebarProjects({
+	// The core owns the list. Main supplies live session facts and fans changes out to every viewer.
+	const sidebarProjects = new LocalSidebarProjects({
+		userData: app.getPath("userData"),
+		file: prefsStore().path,
 		botsRoot: botStorage(app.getPath("userData")).root,
 		read: () => prefsStore().get(SIDEBAR_PROJECTS_PREF),
-		write: state => prefsStore().set(SIDEBAR_PROJECTS_PREF, state),
 		sessions: () => sessionIndex.listKnown(),
-		pinned: () => sidebarViewOf(prefsStore().get(AGENT_HIDDEN_PREFS_KEY)).pinnedProjects,
-		layout: {
-			read: sight => prefsStore().sidebarLayout(sight),
-			write: (sight, change) => {
-				const { change: applied, log } = prefsStore().updateSidebarLayout(sight, change);
-				if (log) writeRuntimeLog(log);
-				if (applied) sidebarPrefsChanged();
-			},
-		},
 		defaultWorkspace: () => sidebarWorkspace,
 		worktreeBindings: () => sidecarPool.worktreeBindings(),
 		scratchSessions: folder => sessionScratch.sessionsOf(folder),
-		// Which listed projects another local profile owns (the core's profile files, crates/base/src/profiles).
-		profileView: async (paths, worktrees) =>
-			(
-				await core().call<{ foreign: string[] }>("profiles.view", {
-					userData: app.getPath("userData"),
-					paths,
-					worktrees,
-				})
-			).result,
-		// A project leaving the list lets go of its profile; every window's profile list hears the new counts.
-		profileRelease: async (paths, scope) => {
-			const { result } = await core().call<{ state: ProfilesState; released: string[] }>("profiles.release", {
-				userData: app.getPath("userData"),
-				paths,
-				scope,
-			});
-			if (result.released.length === 0) return;
+		log: writeRuntimeLog,
+		onPrefs: sidebarPrefsChanged,
+		onProfiles: state => {
 			for (const win of BrowserWindow.getAllWindows())
-				if (!win.isDestroyed()) win.webContents.send(PROFILES_CHANGED, result.state);
+				if (!win.isDestroyed()) win.webContents.send(PROFILES_CHANGED, state);
 		},
 		onState: state => {
+			prefsStore().invalidate(SIDEBAR_PROJECTS_PREF);
 			const update: IpcSidebarProjects = { state };
 			// Every window and paired phone page: a page that never heard a removal kept the project until a tap.
 			for (const win of [...BrowserWindow.getAllWindows(), ...(webHost?.windows.all() ?? [])]) {

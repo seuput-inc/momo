@@ -2,17 +2,27 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
-import type { SidebarProjectsState } from "../shared/sidebar-projects";
+import {
+	SIDEBAR_PROJECTS_COMMAND,
+	type SidebarProjectsRequest,
+	type SidebarProjectsState,
+} from "../shared/sidebar-projects";
+import { canonicalCwd } from "./canonical-cwd";
+import { CorePort } from "./core/ports";
+import { core } from "./core/process";
 import { gitSync, initRepo } from "./local/git/test-repos";
+import { PrefsStore } from "./prefs-store";
 import { SidebarProjectsStateSchema } from "./remote/app-protocol";
 import { SessionScratch } from "./session-scratch";
 import {
+	LocalSidebarProjects,
 	linkedWorktreeRoot,
 	projectOfFolder,
 	SidebarProjects,
 	type SidebarProjectsDeps,
 	type SidebarProjectsSession,
 } from "./sidebar-projects";
+import { IPC_POLICY } from "./web/ipc-policy";
 
 const WORKSPACE = "/home/me/.omp/work";
 
@@ -53,6 +63,7 @@ function harness(stored: unknown = undefined, extra: Partial<SidebarProjectsDeps
 			},
 			sessions: async () => sessions,
 			defaultWorkspace: () => WORKSPACE,
+			canonical: canonicalCwd,
 			// Git sees nothing in a folder that is gone (`projectOfFolder`).
 			projectOf: async cwd => (gone.has(cwd) ? null : cwd in FOLDERS ? (FOLDERS[cwd] as string | null) : cwd),
 			exists: async path => !gone.has(path),
@@ -795,4 +806,71 @@ describe("SidebarProjects with local profiles", () => {
 		);
 		expect(paths(h.projects)).toEqual(["C:\\work\\site"]);
 	});
+});
+
+it("shares the native list between the page and host, reading only the index from main", async () => {
+	const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-projects-core-")));
+	const project = path.join(dir, "project");
+	await fs.mkdir(project);
+	const prefs = new PrefsStore(path.join(dir, "prefs.json"));
+	const states: SidebarProjectsState[] = [];
+	const releases: string[] = [];
+	let scans = 0;
+	let prefsChanges = 0;
+	let rows: SidebarProjectsSession[] | null = [session(project, "2026-10-01T00:00:00Z")];
+	await core().call("ipc.start", { policy: IPC_POLICY, userData: dir });
+	const client = new LocalSidebarProjects({
+		userData: dir,
+		file: prefs.path,
+		read: () => prefs.get("sidebarProjects"),
+		defaultWorkspace: () => path.join(dir, "chats"),
+		sessions: async () => {
+			scans++;
+			return rows;
+		},
+		onState: state => states.push(state),
+		onProfiles: state => releases.push(state.active),
+		onPrefs: () => {
+			prefsChanges++;
+		},
+		log: () => {},
+	});
+	const port = new CorePort({ listKnown: () => client.listKnown() });
+	onTestFinished(async () => {
+		port.close();
+		client.dispose();
+		await core().stop();
+		await fs.rm(dir, { recursive: true, force: true });
+	});
+	await core().call("sessions.ipcPort", { port: port.id });
+	const page = async (request: SidebarProjectsRequest) =>
+		(
+			await core().call<{ value: SidebarProjectsState }>("ipc.call", {
+				channel: SIDEBAR_PROJECTS_COMMAND,
+				dir: "invoke",
+				caller: { key: "w12", window: 12, connId: null, deviceId: null },
+				args: [request],
+			})
+		).result.value;
+	expect((await page({ action: "get", registeredOnly: true })).projects).toEqual([]);
+	expect(scans).toBe(0);
+	const listed = await page({ action: "get" });
+	expect(listed.projects).toEqual([{ path: project, by: "sessions", addedAt: Date.parse("2026-10-01T00:00:00Z") }]);
+	expect(client.state()).toEqual(listed);
+	expect(states.at(-1)).toEqual(listed);
+	rows = null;
+	expect((await page({ action: "get" })).projects).toEqual(listed.projects);
+	const pin = { action: "layout", change: { op: "set-group-pinned", cwd: project, pinned: true } } as const;
+	await expect(page(pin)).rejects.toThrow("The host session list is unavailable");
+	rows = [];
+	expect((await page(pin)).layout?.pinnedGroups).toEqual([project]);
+	expect(prefsChanges).toBe(1);
+	expect((await client.command({ action: "get" })).projects).toEqual(listed.projects);
+	await client.command({ action: "remove", path: project });
+	const after = await page({ action: "get", registeredOnly: true });
+	expect(after.projects).toEqual([]);
+	expect(after.removed).toEqual([project]);
+	expect(releases).toEqual(["default"]);
+	prefs.invalidate("sidebarProjects");
+	expect(prefs.get("sidebarProjects")).toEqual({ projects: [], removed: [project], worktrees: {} });
 });

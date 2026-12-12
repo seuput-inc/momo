@@ -36,7 +36,7 @@ mod path;
 pub mod powers;
 mod retired;
 pub mod session_links;
-mod sidebar;
+pub mod sidebar;
 mod terminal_commands;
 #[cfg(test)]
 mod tests;

@@ -939,6 +939,16 @@ Coverage includes the paused-clock receipt test, shared page and host receipts, 
 
 Coverage includes mismatched and late close replies, a closing tab still held at the deadline, stale picker targets, remote worktrees, hosted ownership, literal link keys and RPC routing flags. The shell tests cover the blocking dialog route, language and folder options. A core test covers selection and cancellation. The sidecar Vitest suite exercises status, restart and project changes against the core with no sidecar IPC port bound.
 
+### Stage 2 B3-61 · Local sidebar projects in momo-agentctl (#467)
+
+The core now serves local `sidebar-projects:command` directly. The single `sidebarProjects.ipcPort` binding from B3-54 is deleted. A paired device’s `host.projects.command` and the desktop’s index refresh use the same serialized service in `crates/agentctl/src/routines/sidebar_projects/local.rs`. Outbound commands for other hosts still use their own link and the B3-54 reply checks.
+
+- `list.rs` reconciles explicit registrations, session folders, pins and removals. It uses the shared git origin cache, the linked checkout fallback and the repository mark. A missing stock index retains session registrations. Owner history and live lanes supply folder facts without registering new projects. A registered-only read skips the index and folder sweep.
+- The service saves through `prefs::update`, scopes host layout changes with `prefs::sidebar::layout` and checks and releases ownership through `Profiles`. A single change event carries the published list and any preference log or profile notification. Transient layout, profile and bot-root fields stay out of the stored list.
+- Main attaches its initial snapshot on each core start and keeps a synchronous mirror for local consumers. It supplies the shared session index, owner folders, scratch owners and pool bindings. Direct page reads get those facts through the read-only `sessions.ipcPort.listKnown` method. Main still schedules index refreshes, notifies desktop windows, phones and paired devices, and closes sleeping tabs of finished worktrees. The unused machine selection helper in `ipc.ts` is gone.
+
+Rust tests cover the page and host sharing one list, profile switches, persistence and refusal of stale edits. `src/main/sidebar-projects.test.ts` exercises the real IPC and notification path and supplies synthetic folder facts to the same Rust transition for parity cases.
+
 ### Stage 2 B3-62 · Native file actions and macOS permissions (#468)
 
 The core asks the signed Tauri shell on port 0 for four operations that previously used the Node callbacks in B3-58 and B3-59. All four run on blocking workers. The shell presents a sheet or schedules a native permission check on the UI thread when required.

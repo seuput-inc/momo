@@ -96,7 +96,7 @@ import type { Schedule } from "../shared/schedules";
 import { normalizeSessionPathKey } from "../shared/session-path-match";
 import { hostedSummaries, type SummariesChanged } from "../shared/session-summary";
 import { SIDEBAR_PREFS_KEY, withoutWorkspaceLastUsed } from "../shared/sidebar-prefs";
-import { type SidebarProjectsRequest, sameProjectPath } from "../shared/sidebar-projects";
+import { sameProjectPath } from "../shared/sidebar-projects";
 import { SCRATCH_TERMINAL_TAB } from "../shared/terminal-types";
 import { isUiLanguage } from "../shared/ui-language";
 import { type AccountsCoreBridge, classifyFallbackTrigger } from "./accounts-bridge";
@@ -134,7 +134,7 @@ import { noteTypedPrompt } from "./local/prompt-origin";
 import { answerSessionLinks, onSessionLinksChanged, SessionLinksParams } from "./local/session-links";
 import { ompAccountCatalog } from "./local/settings";
 import type { LogWatcher } from "./log-watcher";
-import { type LocalMachine, type MachineServices, machineFor as pickMachine } from "./machine-services";
+import type { LocalMachine } from "./machine-services";
 import { claudeOffers } from "./models-config";
 import { botStorage } from "./momo-paths";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-session-delete";
@@ -299,7 +299,7 @@ export interface IpcDeps {
 	/** The Schedules service, created later than the handlers: read per use. */
 	schedules?: () => Pick<ScheduleService, "command" | "create" | "prune" | "mirror" | "mirrorAction"> | null;
 	/** This computer's sidebar project list: it looks for new folders when the session index changes. */
-	sidebarProjects?: Pick<SidebarProjects, "schedule" | "layoutChanged" | "state" | "profilesChanged">;
+	sidebarProjects?: Pick<SidebarProjects, "listKnown" | "schedule" | "layoutChanged" | "state" | "profilesChanged">;
 	/**
 	 * Who typed a prompt, for the tabs several windows show (bridge prompt-origin.ts): `of` is the paired
 	 * device a window belongs to (null for a desktop window, whose prompts are the host's own), `hostName`
@@ -564,7 +564,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		deps.onTabSeen?.(tabId);
 	};
 	const prefsStore = prefsFile<PrefsSchema>("prefs");
-	const remoteMachine = { request: remoteDevices.request.bind(remoteDevices), statsText: mainT };
 	const stopSessionTurns = async (sessionPath: string, device?: string, guardBotWorker = false) => {
 		if (device)
 			await remoteDevices.request(
@@ -647,20 +646,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			return;
 		}
 		await deleteResolvedSession(sessionPath, device, guardBotWorker, nativeTarget, onlyIfClosed);
-	};
-
-	/**
-	 * The machine a Settings/Usage/Stats call acts on: `device` is the paired
-	 * host the caller's focused tab runs on (absent = this computer). A
-	 * benchmark there roots at that tab's folder when it is the window's tab.
-	 */
-	const machineFor = (caller: IpcCaller, device: unknown): MachineServices => {
-		const id = deviceOf(device);
-		const target = id ? targetFor(deps, caller) : null;
-		return pickMachine(id, deps.machine, {
-			...remoteMachine,
-			...(target && target.device === id ? { tab: { rtab: target.tabId, cwd: target.sidecar.cwd } } : {}),
-		});
 	};
 
 	// Sidecar → owning-window event forwarding is wired by SidecarPool at
@@ -2576,6 +2561,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	// Sessions and window-open channels route directly from tauri-shell to momo-core (`crates/agentctl/src/sessions/ipc.rs`).
 	const sessionHandlers: PortHandlers = {
+		listKnown: () => deps.sidebarProjects?.listKnown() ?? null,
 		// `device` names the paired host whose session index answers; its sessions come back tagged with it.
 		// `versioned`: the whole list with the version a SESSIONS_CHANGED `list` change applies to (the renderer's feed).
 		list: async (call: CoreIpcPortCall) => {
@@ -3096,12 +3082,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			prefsStore.invalidate(CREDIT_SPEND_PREF);
 			deps.machine.creditSpendApplied(enabled);
 		},
-	});
-	// `routines.ipcPort` is gone: the core keeps the item feed readers and pushes (`routines/item_feeds.rs`) and checks a
-	// sidebar project command, reading a paired host's list over its link (`routines/sidebar_projects.rs`). It asks main
-	// only for this computer's live list (session-derived sync, layout, profiles and pushes), with a checked request.
-	bindCorePort("sidebarProjects.ipcPort", {
-		command: (call: CoreIpcPortCall) => deps.machine.sidebarProjects(call.args?.[0] as SidebarProjectsRequest),
 	});
 
 	// `transcription-target:command` (Settings › Dictation's service and its key) is the core's
