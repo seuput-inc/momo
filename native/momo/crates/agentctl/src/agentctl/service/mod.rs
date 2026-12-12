@@ -1606,23 +1606,56 @@ impl AgentControl {
         if !check.errors.is_empty() {
             return refused(check.errors);
         }
-        if !check.interactive {
+        let has_window = state
+            .window_of
+            .get(&caller.tab_id)
+            .is_some_and(|w| !w.is_empty());
+        if check.interactive
+            && let Some(err) = a2ui::a2ui_unanswerable(false, has_window)
+        {
+            return refused(vec![err]);
+        }
+        let display = (!check.interactive).then(|| {
             let shown = if check.touched.is_empty() {
                 "nothing left".to_owned()
             } else {
                 check.touched.join(", ")
             };
+            format!("Shown to the person: {shown}. It needs no answer.")
+        });
+        // ACP may announce the MCP tool by title alone. Supply the validated input while
+        // the call is still open, before reporting success or asking for an answer.
+        if caller
+            .backend
+            .or_else(|| caller.native_handle.as_ref().map(|h| h.backend))
+            == Some(crate::agent::BackendId::ProviderCli(
+                crate::agent::ProviderCliKind::Antigravity,
+            ))
+        {
+            let cmd = json!({
+                "type": "agent_control_a2ui_call",
+                "messages": args["messages"],
+                "display": display,
+            });
+            if !self
+                .host
+                .command(&caller.tab_id, &cmd, Deadline::Default)
+                .await
+                .is_ok_and(|resp| resp.success)
+            {
+                return refused(vec![a2ui::A2uiError {
+                    code: "INTEGRITY_ERROR".into(),
+                    surface_id: None,
+                    path: "/messages".into(),
+                    message: "The calling chat could not record the view.".into(),
+                }]);
+            }
+        }
+        if let Some(text) = display {
             return ToolOutcome {
-                text: format!("Shown to the person: {shown}. It needs no answer."),
+                text,
                 is_error: false,
             };
-        }
-        let has_window = state
-            .window_of
-            .get(&caller.tab_id)
-            .is_some_and(|w| !w.is_empty());
-        if let Some(err) = a2ui::a2ui_unanswerable(false, has_window) {
-            return refused(vec![err]);
         }
         let mut cmd = json!({
             "type": "agent_control_a2ui_form",

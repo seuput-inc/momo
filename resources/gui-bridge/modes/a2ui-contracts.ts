@@ -28,6 +28,7 @@ export const A2UI_ANSWER_MAX_CHARS = 65_536;
  * `mcp_momo_momo_a2ui`, `mcp__momo__a2ui`, `mcp_momo_a2ui`, `momo/momo_a2ui`, `momo:momo_a2ui`).
  */
 export function isA2uiToolName(name: string): boolean {
+	if (name.startsWith("MCP Tool ")) return name === "MCP Tool momo_a2ui" || name === "MCP Tool mcp__momo__momo_a2ui";
 	if (name === A2UI_TOOL || name === A2UI_MCP_TOOL) return true;
 	if (name.endsWith(`_${A2UI_MCP_TOOL}`) || name.endsWith(`/${A2UI_MCP_TOOL}`) || name.endsWith(`:${A2UI_MCP_TOOL}`)) {
 		return true;
@@ -39,10 +40,16 @@ export function isA2uiToolName(name: string): boolean {
  * An empty object keeps a recognized call in its chat row while its arguments are still arriving.
  */
 export function a2uiToolArgs(name: string, args: Record<string, unknown> = {}): Record<string, unknown> | undefined {
-	if (isA2uiToolName(name)) return args;
-	if (name !== "call_mcp_tool" && name !== "default_api:call_mcp_tool") return undefined;
-	if (typeof args?.ToolName !== "string" || !isA2uiToolName(args.ToolName)) return undefined;
+	// ACP uses the display title as the call name. Even a named title may carry a dispatcher envelope.
+	const named = isA2uiToolName(name);
+	if (!named && name !== "MCP Tool" && name !== "call_mcp_tool" && name !== "default_api:call_mcp_tool")
+		return undefined;
+	if (!isRecord(args)) return named ? {} : undefined;
 	if (args.ServerName !== undefined && args.ServerName !== "momo") return undefined;
+	if (!named || args.ToolName !== undefined) {
+		if (typeof args.ToolName !== "string" || !isA2uiToolName(args.ToolName)) return undefined;
+	}
+	if (args.Arguments === undefined) return args;
 	let payload = args.Arguments;
 	if (typeof payload === "string") {
 		try {

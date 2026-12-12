@@ -742,6 +742,7 @@ impl LocalLane {
                     | "agent_control_mail"
                     | "agent_control_item_mail"
                     | "agent_control_aside"
+                    | "agent_control_a2ui_call"
                     | "agent_control_a2ui_form"
                     | "set_next_prompt_children"
             )

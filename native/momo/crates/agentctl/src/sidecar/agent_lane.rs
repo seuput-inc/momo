@@ -35,6 +35,7 @@ use crate::agent::{
     AgentSession, ApprovalDecision, ApprovalMode, BackendId, DirectApiConfig, ResumeHandle,
     SessionSpec, TurnAttachment, TurnFinishReason, TurnInput,
 };
+use crate::agentctl::service::a2ui;
 use crate::server::Fault;
 
 /// Live non-OMP session running inside a tab lane.
@@ -1325,7 +1326,14 @@ impl AgentTranscriptBridge {
                 // A backend that announces a call before its arguments stream (Claude's `tool_use` block, a direct
                 // API's) runs it once it reports the call again whole; the others report a call as it runs.
                 let announced = self.tool_calls.iter().any(|call| call.call_id == *call_id);
-                let runs = announced || args.is_some() || !streams_tool_arguments(backend);
+                // ACP sometimes sends only "MCP Tool momo_a2ui". Keep that announcement
+                // open until the validated MCP input arrives, just like streamed arguments.
+                let awaiting_input = backend
+                    == BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity)
+                    && a2ui::a2ui_tool_args(name, args.as_ref())
+                        .is_some_and(|input| !input["messages"].is_array());
+                let runs = !awaiting_input
+                    && (announced || args.is_some() || !streams_tool_arguments(backend));
                 if let Some(existing) = self.tool_calls.iter_mut().find(|c| c.call_id == *call_id) {
                     existing.name.clone_from(name);
                     if let Some(args) = args {
@@ -1523,6 +1531,13 @@ impl AgentTranscriptBridge {
             || self.tool_calls.iter().any(|c| c.call_id == call_id)
     }
 
+    fn pending_a2ui_call(&self) -> Option<&PendingBridgeToolCall> {
+        self.tool_calls
+            .iter()
+            .rev()
+            .find(|c| a2ui::is_a2ui_tool_call(&c.name, Some(&c.finalized_arguments())))
+    }
+
     /// Newest active A2UI tool call id in this turn (used to bind an MCP `momo_a2ui` call's marker
     /// form to the backend's transcript `toolCallId`).
     pub(super) fn active_a2ui_call_id(&self) -> Option<String> {
@@ -1548,12 +1563,7 @@ impl AgentTranscriptBridge {
                 }
             }
         }
-        if let Some(call) = self
-            .tool_calls
-            .iter()
-            .rev()
-            .find(|c| is_a2ui_tool_call(&c.name, Some(&c.finalized_arguments())))
-        {
+        if let Some(call) = self.pending_a2ui_call() {
             return Some(call.call_id.clone());
         }
         self.running_tools
@@ -3443,6 +3453,79 @@ impl AgentBackend {
         frames
     }
 
+    /// Complete an ACP announcement in place. If ACP did not report the call at all,
+    /// a display-only call already has both halves here, so it can still be replayed.
+    fn a2ui_events(&self, request: &Value) -> Vec<AgentEvent> {
+        let messages = &request["messages"];
+        let transcript = &self.transcript;
+        if transcript
+            .running_tools
+            .iter()
+            .chain(&transcript.declared_tools)
+            .any(|(id, args)| {
+                transcript
+                    .tool_names
+                    .get(id)
+                    .and_then(|name| a2ui::a2ui_tool_args(name, Some(args)))
+                    .is_some_and(|input| input["messages"] == *messages)
+            })
+        {
+            return Vec::new();
+        }
+        let start = |call_id: String| AgentEvent::ToolCallStarted {
+            call_id,
+            name: a2ui::A2UI_MCP_TOOL.into(),
+            arguments: Some(Box::new(json!({"messages": messages}))),
+        };
+        if let Some(call) = transcript.pending_a2ui_call() {
+            return vec![start(call.call_id.clone())];
+        }
+        let Some(output) = request["display"].as_str() else {
+            // An interactive call announced later still binds through the surface marker.
+            return Vec::new();
+        };
+        let call_id = next_card_id("a2ui");
+        vec![
+            start(call_id.clone()),
+            AgentEvent::ToolCallFinished {
+                call_id,
+                name: Some(a2ui::A2UI_MCP_TOOL.into()),
+                output: Some(output.into()),
+                is_error: false,
+            },
+        ]
+    }
+
+    fn record_a2ui(&mut self, request: &Value, now_ms: u64) -> Result<(), Fault> {
+        let (turn_gen, running, _) = self.turn_flight();
+        if !running || !self.transcript.turn_active || self.transcript.turn_gen != turn_gen {
+            return Err(Fault::internal("No current A2UI turn"));
+        }
+        let events = self.a2ui_events(request);
+        if events.is_empty() {
+            return Ok(());
+        }
+        let active = self.active.as_ref().ok_or_else(super::lane::disconnected)?;
+        {
+            let session = active
+                .session
+                .try_lock()
+                .map_err(|_| super::lane::disconnected())?;
+            active
+                .adapter
+                .record_a2ui(&session, turn_gen, &events)
+                .map_err(Fault::internal)?;
+        }
+        let scope = self.transcript.turn_scope.clone();
+        for event in events {
+            let frames = self
+                .translate_event(&event, turn_gen, &scope, now_ms)
+                .ok_or_else(|| Fault::internal("A2UI turn was replaced"))?;
+            self.outbox.extend(frames);
+        }
+        Ok(())
+    }
+
     /// Opens an interactive A2UI marker form (`extension_ui_request { method: "form" }`) and parks
     /// the calling `agent_control_a2ui_form` RPC until the person answers, skips, or the turn ends.
     #[allow(clippy::too_many_arguments)]
@@ -5017,6 +5100,12 @@ impl AgentBackend {
                 Ok(DispatchOutcome::Immediate(json!({
                     "type": "response", "id": req_id, "command": command,
                     "success": true, "data": { "person": person }
+                })))
+            }
+            "agent_control_a2ui_call" => {
+                self.record_a2ui(parsed, now_ms)?;
+                Ok(DispatchOutcome::Immediate(json!({
+                    "type":"response", "id":req_id, "command":command, "success":true
                 })))
             }
             "agent_control_a2ui_form" => {
@@ -6707,6 +6796,7 @@ mod tests {
 
     struct MockDirectAdapter {
         provider: DirectApiProvider,
+        journal: Option<Arc<StdMutex<crate::agent::journal::CliTranscriptJournal>>>,
         turns: Arc<StdMutex<Vec<String>>>,
         /// Each turn's instruction channel (`TurnInput.system_prompt`).
         systems: Arc<StdMutex<Vec<Option<String>>>>,
@@ -6720,6 +6810,7 @@ mod tests {
         fn new(provider: DirectApiProvider) -> Self {
             Self {
                 provider,
+                journal: None,
                 turns: Arc::new(StdMutex::new(Vec::new())),
                 systems: Arc::new(StdMutex::new(Vec::new())),
                 scopes: Arc::new(StdMutex::new(Vec::new())),
@@ -6730,6 +6821,19 @@ mod tests {
     }
 
     impl AgentAdapter for MockDirectAdapter {
+        fn record_a2ui(
+            &self,
+            _session: &AgentSession,
+            turn_gen: u64,
+            events: &[AgentEvent],
+        ) -> Result<(), AgentError> {
+            let mut journal = self.journal.as_ref().unwrap().lock().unwrap();
+            for event in events {
+                journal.observe_event(event, Some(turn_gen))?;
+            }
+            Ok(())
+        }
+
         fn id(&self) -> BackendId {
             BackendId::DirectApi(self.provider)
         }
@@ -13385,6 +13489,141 @@ the task"
                 assert_eq!(result.unwrap()["data"]["aborted"], true);
             }
             _ => panic!("unexpected inbox msg"),
+        }
+    }
+
+    #[test]
+    fn acp_a2ui_survives_missing_input_live_reconnect_and_journal_reopen() {
+        use crate::agent::backends::AntigravityStreamParser;
+        use crate::agent::journal::{CliTranscriptJournal, JournalStore};
+
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let messages = json!([{"version":"1.0","createSurface":{
+            "surfaceId":"v0142_status_board",
+            "components":[{"id":"root","component":"Text","text":"green".repeat(1024)}]
+        }}]);
+        let shown = "Shown to the person: v0142_status_board. It needs no answer.";
+        let request = json!({"type":"agent_control_a2ui_call","messages":messages,"display":shown});
+        for (announce, input) in [(true, true), (true, false), (false, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let open = || {
+                CliTranscriptJournal::new(
+                    backend,
+                    dir.path().into(),
+                    None,
+                    Some(Arc::new(JournalStore::new(dir.path()))),
+                    Some("ag-1"),
+                )
+            };
+            let mut journal = open();
+            journal.record_user("Status?", &[], None, Some(1)).unwrap();
+            let journal = Arc::new(StdMutex::new(journal));
+            let mut adapter = MockDirectAdapter::new(DirectApiProvider::Anthropic);
+            adapter.journal = Some(journal.clone());
+            let capabilities =
+                AgentCapabilities::provider_cli(crate::agent::ProviderCliKind::Antigravity);
+            let mut lane = AgentBackend::new(backend, None, None, None);
+            lane.active = Some(ActiveAgent {
+                session_id: "ag-1".into(),
+                adapter: Arc::new(adapter),
+                session: Arc::new(AsyncMutex::new(AgentSession::new(
+                    "ag-1",
+                    backend,
+                    capabilities.clone(),
+                    mpsc::channel(1).1,
+                ))),
+                pid: None,
+                capabilities,
+                streaming: Arc::new(AtomicBool::new(true)),
+            });
+            lane.begin_turn(None);
+            let emit = |lane: &mut AgentBackend, event: AgentEvent| {
+                journal
+                    .lock()
+                    .unwrap()
+                    .observe_event(&event, Some(1))
+                    .unwrap();
+                let frames = lane.translate_current(&event, "ag-1", 100);
+                lane.outbox.extend(frames);
+            };
+            let mut parser = AntigravityStreamParser::new();
+            let mut acp = |update: Value| {
+                let line = json!({
+                    "jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ag-1","update":update}
+                });
+                parser.parse_line(&line.to_string()).unwrap()
+            };
+            emit(
+                &mut lane,
+                AgentEvent::TurnStarted {
+                    turn_id: None,
+                    model: None,
+                    resume_handle: None,
+                },
+            );
+            if announce {
+                let mut start = json!({"sessionUpdate":"tool_call","toolCallId":"acp-1","title":"MCP Tool momo_a2ui","kind":"other"});
+                if input {
+                    start["rawInput"] = json!({"messages":messages});
+                }
+                for event in acp(start) {
+                    emit(&mut lane, event);
+                }
+            }
+            let (inbox, _rx) = mpsc::unbounded_channel();
+            let outcome = lane
+                .dispatch_command(
+                    &request.to_string(),
+                    "tab-ag",
+                    "/repo",
+                    1,
+                    1,
+                    101,
+                    inbox,
+                    &mut None,
+                )
+                .unwrap();
+            assert!(
+                matches!(outcome, DispatchOutcome::Immediate(ref resp) if resp["success"] == true)
+            );
+            let page = lane
+                .transcript
+                .transcript_page(&json!({"fromEnd":true}))
+                .unwrap();
+            assert_eq!(
+                page["messages"][0]["content"][0]["arguments"]["messages"],
+                messages
+            );
+            if announce {
+                assert_eq!(
+                    lane.transcript.active_a2ui_call_id().as_deref(),
+                    Some("acp-1")
+                );
+                for event in acp(
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"acp-1","status":"completed","rawOutput":shown}),
+                ) {
+                    emit(&mut lane, event);
+                }
+            }
+            emit(
+                &mut lane,
+                AgentEvent::TurnFinished {
+                    turn_id: None,
+                    reason: TurnFinishReason::Completed,
+                    resume_handle: None,
+                },
+            );
+            let frames = lane.take_outbox();
+            let calls: Vec<_> = frames
+                .iter()
+                .filter(|f| f["type"] == "tool_execution_start")
+                .collect();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0]["args"]["messages"], messages);
+            let restored = open().omp_messages();
+            assert_eq!(restored[1]["content"][0]["arguments"]["messages"], messages);
+            assert_eq!(restored[2]["toolCallId"], calls[0]["toolCallId"]);
+            assert_eq!(restored[2]["content"][0]["text"], shown);
         }
     }
 
