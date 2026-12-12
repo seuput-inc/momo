@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "./bridge-client";
+import { hub, sharedInstance } from "./core/hub";
 import { OMP_COMMAND, stopOmpDaemon } from "./test-bridge-probe";
 import { removeWhenFree } from "./test-folders";
 
@@ -10,6 +11,14 @@ export interface StockPreviewRelay {
 	url: string;
 	extensionUrl?: string;
 	token: string;
+}
+
+/** Have the same core rules as Preview check the endpoint of the stock relay under test. */
+export function relayExtensionUrl(relay: StockPreviewRelay): string | null {
+	return hub().callOnce<string | null>(sharedInstance("previewRelay"), "endpoint", {
+		url: relay.extensionUrl ?? relay.url,
+		token: relay.token,
+	});
 }
 
 /** Load the production bridge through the installed CLI's own bundled extension loader, not npm's raw TS tree. */

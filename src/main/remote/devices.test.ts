@@ -8,7 +8,7 @@ import * as fs from "node:fs/promises";
 import { type AddressInfo, connect, createServer, type Server, type Socket } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
 import { IPC_EVENTS, type RemoteState } from "../../shared/ipc-types";
 import type { SessionSummary } from "../../shared/session-summary";
@@ -16,6 +16,7 @@ import type { HostBotsUpdate } from "../bots";
 import { core, stopCore } from "../core/process";
 import { advanceCoreTimers, fakeCoreTimers, realCoreTimers } from "../core/test-clock";
 import { PrefsStore } from "../prefs-store";
+import { SidecarPool } from "../sidecar-pool";
 import { removeWhenFree } from "../test-folders";
 import { IPC_POLICY } from "../web/ipc-policy";
 import {
@@ -1228,6 +1229,41 @@ describe("the tabs a host keeps for this device", () => {
 	});
 });
 
+/** The shell connection to the real core and an owner window with a remote tab on the rig's client. */
+async function preview(a: Computer, device: string) {
+	const owner = 457;
+	const win = Object.assign(new EventEmitter(), {
+		webContents: { id: owner, send: () => {} },
+		isDestroyed: () => false,
+	});
+	const pool = new SidecarPool((cwd, kind, fresh, _device, tab) =>
+		a.devices.createSidecar(device, tab, cwd, kind, fresh),
+	);
+	await core().call("ipc.start", { policy: IPC_POLICY, userData: a.userData });
+	pool.acquire("/work", win, "t1", undefined, "agent", undefined, false, false, true, undefined, device);
+	onTestFinished(() => pool.disposeAll());
+	const frames: Array<{ socket: number; kind: string; data?: string; lost?: boolean }> = [];
+	const unsubscribe = core().on("remotebytes.relay", event => frames.push(event as (typeof frames)[number]));
+	onTestFinished(unsubscribe);
+	return {
+		open: (socket: number, tabId = "t1") => core().call("preview.pairedRelayOpen", { owner, tabId, socket }),
+		send: (socket: number, data: string) => core().push("preview.pairedRelaySend", { socket, data }),
+		close: (socket: number) => core().push("preview.pairedRelayClose", { socket }),
+		frames,
+		port: async (port: number, tab = "t1") =>
+			(
+				await core().call<{ value: string }>("ipc.call", {
+					channel: "preview:host-port",
+					dir: "invoke",
+					caller: { key: "w457", window: owner },
+					args: [tab, port],
+				})
+			).result.value,
+		allowed: async (url: string) => (await core().call<boolean>("preview.tunnelledLoopback", { url })).result,
+		release: () => pool.releaseTab("t1"),
+	};
+}
+
 describe("agent browsing's tunnel to a host tab's relay", () => {
 	/** The host's connection to this device, as the host's services see it, and what it was asked, newest last. */
 	async function tunnelled() {
@@ -1246,17 +1282,12 @@ describe("agent browsing's tunnel to a host tab's relay", () => {
 
 	it("opens on the host, carries frames both ways and tells the host when it closes", async () => {
 		const { a, hostId, conn, asked } = await tunnelled();
-		const socket = a.devices.previewRelay(hostId, "t1");
-		const heard: string[] = [];
-		const closed = vi.fn();
-		socket.onMessage(data => heard.push(data));
-		socket.onClose(closed);
-		await socket.ready;
-		expect(socket.isOpen).toBe(true);
+		const page = await preview(a, hostId);
+		await page.open(1);
 		expect(asked()).toEqual([["host.previewRelay.open", { rtab: "t1" }]]);
 
-		socket.send('{"t":"hello"}');
-		socket.send('{"t":"cdpEvent"}');
+		page.send(1, '{"t":"hello"}');
+		page.send(1, '{"t":"cdpEvent"}');
 		await vi.waitFor(() => expect(asked()).toHaveLength(3));
 		expect(asked().slice(1)).toEqual([
 			["host.previewRelay.send", { rtab: "t1", data: '{"t":"hello"}' }],
@@ -1267,31 +1298,23 @@ describe("agent browsing's tunnel to a host tab's relay", () => {
 		// Another tab's frames, and ones the link cannot read, reach nobody.
 		conn.emit(PREVIEW_RELAY_EVENT, { kind: "message", rtab: "t2", data: "other" });
 		conn.emit(PREVIEW_RELAY_EVENT, { kind: "message", rtab: "t1" });
-		await vi.waitFor(() => expect(heard).toEqual(['{"t":"rpc"}']));
-
-		socket.close();
-		expect(closed).toHaveBeenCalledTimes(1);
-		expect(socket.isOpen).toBe(false);
+		await vi.waitFor(() => expect(page.frames).toEqual([{ socket: 1, kind: "message", data: '{"t":"rpc"}' }]));
+		page.close(1);
+		page.close(1);
+		await vi.waitFor(() => expect(page.frames.slice(1)).toEqual([{ socket: 1, kind: "close", lost: false }]));
 		await vi.waitFor(() => expect(asked().at(-1)).toEqual(["host.previewRelay.close", { rtab: "t1" }]));
 	});
 
 	it("ends when the host's relay closes, and when the link drops", async () => {
 		const { a, b, hostId, conn } = await tunnelled();
-		const first = a.devices.previewRelay(hostId, "t1");
-		const firstClosed = vi.fn();
-		first.onClose(firstClosed);
-		await first.ready;
+		const page = await preview(a, hostId);
+		await page.open(2);
 		conn.emit(PREVIEW_RELAY_EVENT, { kind: "close", rtab: "t1" });
-		await vi.waitFor(() => expect(firstClosed).toHaveBeenCalledTimes(1));
-		expect(first.isOpen).toBe(false);
-
-		const second = a.devices.previewRelay(hostId, "t1");
-		const secondClosed = vi.fn();
-		second.onClose(secondClosed);
-		await second.ready;
+		await vi.waitFor(() => expect(page.frames).toEqual([{ socket: 2, kind: "close", lost: false }]));
+		await page.open(3);
 		await b.devices.dispose();
-		await vi.waitFor(() => expect(secondClosed).toHaveBeenCalledTimes(1));
-		expect(() => second.send("late")).toThrow(/not open/);
+		await vi.waitFor(() => expect(page.frames.slice(1)).toEqual([{ socket: 3, kind: "close", lost: true }]));
+		page.send(3, "late");
 	});
 
 	it("fails to open when the host has no relay for the tab", async () => {
@@ -1299,13 +1322,10 @@ describe("agent browsing's tunnel to a host tab's relay", () => {
 		b.services.call.mockImplementation(async () => {
 			throw codedError("relay_unavailable", "This tab has no browser relay running");
 		});
-		const refused = a.devices.previewRelay(hostId, "t1");
-		const closed = vi.fn();
-		refused.onClose(closed);
-		expect(await rejectionCode(refused.ready)).toBe("relay_unavailable");
-		expect(closed).toHaveBeenCalledTimes(1);
-		expect(refused.isOpen).toBe(false);
-		expect(() => a.devices.previewRelay("unknown-host", "t1")).toThrow(/not paired/);
+		const page = await preview(a, hostId);
+		await expect(page.open(4)).rejects.toThrow(/no browser relay running/);
+		expect(page.frames).toEqual([{ socket: 4, kind: "close", lost: false }]);
+		await expect(page.open(5, "unknown-tab")).rejects.toThrow(/not available for this tab/);
 	});
 });
 
@@ -1338,10 +1358,13 @@ describe("a host tab's dev server through this computer's stand-in", () => {
 
 	it("carries each connection the Preview makes to the host's tab, both ways, and ends it with the host's side", async () => {
 		const { a, hostId, conn, asked } = await tunnelled();
-		const url = await a.devices.hostPort(hostId, "t1", 5173);
+		const shell = await preview(a, hostId);
+		const url = await shell.port(5173);
+		expect(await shell.allowed(url)).toBe(true);
+		expect(await shell.allowed(url.replace("http:", "https:"))).toBe(false);
 		expect(url).toMatch(/^http:\/\/localhost:\d+\/$/);
 		// The same tab and port reuse the stand-in.
-		expect(await a.devices.hostPort(hostId, "t1", 5173)).toBe(url);
+		expect(await shell.port(5173)).toBe(url);
 
 		const page = await browse(url);
 		await vi.waitFor(() =>
@@ -1363,7 +1386,8 @@ describe("a host tab's dev server through this computer's stand-in", () => {
 
 	it("refuses a request naming another site, and stops standing in when the link drops", async () => {
 		const { a, b, hostId, asked } = await tunnelled();
-		const url = await a.devices.hostPort(hostId, "t1", 5174);
+		const shell = await preview(a, hostId);
+		const url = await shell.port(5174);
 		// DNS rebinding: a page of another site that resolves to this loopback never reaches the host.
 		const rebound = await browse(url, `evil.example:${new URL(url).port}`);
 		await rebound.ended;
@@ -1382,7 +1406,23 @@ describe("a host tab's dev server through this computer's stand-in", () => {
 			});
 			expect(failed).toBe(true);
 		});
-		await expect(a.devices.hostPort("unknown-host", "t1", 5174)).rejects.toThrow(/not paired/);
+		expect(await shell.allowed(url)).toBe(false);
+		await expect(shell.port(5174, "unknown-tab")).rejects.toThrow(/Only a tab on a paired computer/);
+	});
+
+	it("drops a tab's stand-in and its pending browser connection when that tab closes", async () => {
+		const { a, hostId } = await tunnelled();
+		const shell = await preview(a, hostId);
+		const url = await shell.port(5175);
+		const browser = connect(Number(new URL(url).port), "127.0.0.1");
+		await new Promise<void>((done, reject) => {
+			browser.once("connect", done);
+			browser.once("error", reject);
+		});
+		const ended = new Promise<void>(done => browser.once("close", () => done()));
+		shell.release();
+		await vi.waitFor(async () => expect(await shell.allowed(url)).toBe(false));
+		await ended;
 	});
 
 	it("forwards omp update, schedules and session list notices through the core and drops malformed ones", async () => {

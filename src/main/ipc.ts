@@ -170,7 +170,6 @@ import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice 
 import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
 import { systemOmp } from "./omp-runtime";
 import { normalizePrefsBinary, parsePrefsGetPayload, prefsFile, type SidebarApplied } from "./prefs-store";
-import { servePreviewTabs } from "./preview/tabs";
 import { runVisualizeTool, VISUALIZE_TOOL } from "./preview/visuals";
 import { decodeBinaryRead, HOST_FS_READ_BINARY_TIMEOUT_MS } from "./remote/app-protocol";
 import type { RemoteDevices } from "./remote/devices";
@@ -564,25 +563,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// `wsl-host:project-get/set` are the core's (`crates/core/src/ipc/sidecar.rs`): it reads the caller's window tab from
 	// main's pool and the project list from prefs, and keeps the choice itself.
 	const visualsDir = path.join(app.getPath("userData"), "visuals");
-	// The Preview's logical tabs and the agent's relay are the shell's (tauri-shell/src/preview/tabs, B3-50 #439, B3-53
-	// #444); the core's port keeps only the live host-port tunnel, which the paired-device service owns on the link.
-	bindCorePort("preview.hostIpcPort", {
-		hostPort: ({ device, tab, port }: { device: string; tab: string; port: number }) =>
-			deps.remoteDevices.hostPort(device, tab, port),
-	});
-	// The window a Preview owner names: an app window's page id, or a paired viewer's (negative) window id.
-	const previewOwnerWindow = (owner: number): ClientWindow | undefined =>
-		owner > 0
-			? BrowserWindow.getAllWindows().find(window => window.webContents.id === owner)
-			: deps.webPages?.().find(window => window.webContents.id === owner);
-	servePreviewTabs({
-		// Agent browsing on a paired host's tab: its relay is on the host's loopback, so the frames cross the link.
-		tunnel: (owner, tabId) => {
-			const win = previewOwnerWindow(owner);
-			const target = win ? deps.sidecarPool.tabTarget(win, tabId) : null;
-			return target?.device ? deps.remoteDevices.previewRelay(target.device, target.tabId) : null;
-		},
-	});
 	const { sidecarPool, sessionIndex, logWatcher, windowManager, remoteDevices } = deps;
 	// The core keeps who reads the bot items (`routines/item_feeds.rs`): it hears each change, and each window that
 	// starts loading a page or closes, since its subscriptions (feed and legacy) belong to the page it had.

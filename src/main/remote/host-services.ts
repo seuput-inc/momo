@@ -242,11 +242,9 @@ import {
 	ModelOverrideInputSchema,
 	OMP_UPDATE_EVENT,
 	openTitleText,
-	PORT_TUNNEL_EVENT,
 	PORT_TUNNEL_METHODS,
 	PortTunnelCloseParams,
 	PortTunnelConnectParams,
-	type PortTunnelEvent,
 	PortTunnelSendParams,
 	PREVIEW_RELAY_METHODS,
 	PROJECTS_EVENT,
@@ -293,8 +291,6 @@ import {
 import { KEPT_CALL_PREFIX, type KeptCall, KeptCalls } from "./kept-calls";
 import { DuplicateReservation, machineModelNotStarted, type PeerQuota, type QuotaReservation } from "./peer-quota";
 import type { PeerInfo } from "./peers-store";
-import { HostPortDials } from "./port-tunnels";
-import { PreviewRelayTunnels } from "./preview-relay-tunnels";
 import type { LinkSlim, TabHolder } from "./protocol";
 import { commandUsesModel, isHostOnlyCommand } from "./quota-commands";
 
@@ -352,7 +348,7 @@ const SESSIONS_CHANGED_DEBOUNCE_MS = 300;
  * the process, started at the clock so a main started again never names a tab the core still holds read chains for.
  */
 let lastLinkTab = Date.now() * 1000;
-let nextUploadOwner = 0;
+let nextHostScope = 0;
 /** The tabs a session opened on paired devices change in bursts (a spawn, its status, its title): one push per burst. */
 export const REMOTE_OPENED_DEBOUNCE_MS = 250;
 /** Answers kept per tab to refuse the other side's late one (`already_answered`); the oldest go first. */
@@ -989,7 +985,7 @@ export class LocalHostServices implements HostServices {
 	readonly #botClaims = new Set<string>();
 	/** Moves a device's command has on its way, by `resumeId` (turn-resume.ts `trackMove`). */
 	readonly #moves = new MovesInFlight();
-	readonly #uploadOwner = ++nextUploadOwner;
+	readonly #hostScope = ++nextHostScope;
 	#claimSerial = 0;
 	/** An answer with attachments for a tab that runs here is one claimed step (`TargetAnswer`), as `localTabs.targetAnswer` is for a window's. */
 	readonly #answers = new TargetAnswer({
@@ -1029,10 +1025,8 @@ export class LocalHostServices implements HostServices {
 		string,
 		{ conn: HostConnection; mailKey: string | null; answer: (allowed: boolean) => void }
 	>();
-	/** Each tab's browser relay (`browser_relay_start`'s answer), tunnelled to the device's Preview page (`host.previewRelay.*`). */
-	readonly #relays = new PreviewRelayTunnels(key => this.#stopRelay(key));
-	/** Each device connection to a tab's dev server (`host.portTunnel.*`), dialed only to the tab's own ports. */
-	readonly #ports = new HostPortDials();
+	#offRelay?: () => void;
+	#nextDial = 0;
 	#sessionsTimer: NodeJS.Timeout | undefined;
 	/**
 	 * Session file → the exit of the omp a device tab closed here ran it in: the device closes its tab
@@ -2210,50 +2204,52 @@ export class LocalHostServices implements HostServices {
 				const tab = this.#tab(peer, rtab);
 				return readTerminalOutput({ deviceId: peer.deviceId, rtab }, tab.sidecar.cwd, read);
 			}
-			// The device's Preview page is driven by this tab's agent through the relay on this computer's loopback: the
-			// device never names an address, only the tab; the relay's frames go from the core onto `conn`'s link
-			// (PreviewRelayTunnels, `remotebytes/relay.rs`).
+			// Main owns the hosted tab's identity and RPC client. The core holds both tunnels and
+			// sends the return frames directly on the link that opened them.
 			case PREVIEW_RELAY_METHODS.open: {
 				const { rtab } = parse(PreviewRelayOpenParams, method, params);
 				this.#tab(peer, rtab);
-				await this.#relays.open(this.#key(peer.deviceId, rtab), rtab, conn.link?.id, signal);
-				return null;
+				if (!conn.link) throw codedError("relay_unavailable", "The browser relay did not answer");
+				this.#offRelay ??= core().on("remotebytes.tunnelDropped", data => {
+					const { scope, key } = data as { scope: number; key: string };
+					if (scope === this.#hostScope) this.#stopRelay(key);
+				});
+				return previewRequest(
+					"tunnelOpen",
+					{ scope: this.#hostScope, key: this.#key(peer.deviceId, rtab), rtab, link: conn.link.id },
+					signal,
+				);
 			}
 			case PREVIEW_RELAY_METHODS.send: {
 				const { rtab, data } = parse(PreviewRelaySendParams, method, params);
 				this.#tab(peer, rtab);
-				await this.#relays.send(this.#key(peer.deviceId, rtab), data);
-				return null;
+				return previewRequest("tunnelSend", { scope: this.#hostScope, key: this.#key(peer.deviceId, rtab), data });
 			}
 			case PREVIEW_RELAY_METHODS.close: {
 				const { rtab } = parse(PreviewRelayOpenParams, method, params);
-				this.#relays.close(this.#key(peer.deviceId, rtab));
+				core().push("remotebytes.tunnelClose", { scope: this.#hostScope, key: this.#key(peer.deviceId, rtab) });
 				return null;
 			}
-			// A device's Preview shows this tab's dev server: only a port the tab's own processes listen on, checked for
-			// each connection (see HostPortDials).
 			case PORT_TUNNEL_METHODS.connect: {
 				const { rtab, port, conn: socket } = parse(PortTunnelConnectParams, method, params);
 				const tab = this.#tab(peer, rtab);
-				await this.#ports.connect(
-					this.#key(peer.deviceId, rtab),
-					socket,
-					port,
-					conn,
-					event => pushPortEvent(conn, event),
-					() => tabListensOn(tab, port),
-				);
-				return null;
+				if (!conn.link) throw codedError("port_unavailable", "Nothing of this tab listens on that port");
+				const dial = { tab: tab.linkTab, link: conn.link.id, conn: socket, ticket: ++this.#nextDial };
+				// Bytes may follow before the tab reports its processes. Reserve their queue first.
+				core().push("remotebytes.portBegin", dial);
+				const owned = await tabListensOn(tab, port);
+				return previewRequest("portDial", { ...dial, port: owned ? port : null });
 			}
 			case PORT_TUNNEL_METHODS.send: {
 				const { rtab, conn: socket, data } = parse(PortTunnelSendParams, method, params);
-				this.#tab(peer, rtab);
-				this.#ports.send(this.#key(peer.deviceId, rtab), socket, data);
-				return null;
+				const tab = this.#tab(peer, rtab);
+				return previewRequest("portSend", { tab: tab.linkTab, link: conn.link?.id, conn: socket, data });
 			}
 			case PORT_TUNNEL_METHODS.close: {
 				const { rtab, conn: socket } = parse(PortTunnelCloseParams, method, params);
-				this.#ports.close(this.#key(peer.deviceId, rtab), socket);
+				const tab = this.#tabs.get(this.#key(peer.deviceId, rtab));
+				if (tab && conn.link)
+					core().push("remotebytes.portClose", { tab: tab.linkTab, link: conn.link.id, conn: socket });
 				return null;
 			}
 			// The device's browser came back to the device's own loopback with this tab's sign-in callback (the core's `remotebytes/signin.rs`).
@@ -2296,7 +2292,7 @@ export class LocalHostServices implements HostServices {
 						"remote.uploadPart",
 						{
 							...(part.last && this.#deps.uploads?.writeOptions()),
-							owner: this.#uploadOwner,
+							owner: this.#hostScope,
 							deviceId: peer.deviceId,
 							...part,
 						},
@@ -2593,8 +2589,7 @@ export class LocalHostServices implements HostServices {
 		// Nobody is left to read the result.
 		void this.#deps.machine.abortBenchmark(benchCaller(peer.deviceId));
 		void this.#deps.machine.abortModelSetup(benchCaller(peer.deviceId));
-		// The agent's tunnel ended with the link: the core closed it and told `#stopRelay` before this (`relay.rs`).
-		this.#ports.dropConnection(conn);
+		// The core already ended the link's port and relay sockets and reported its running relays.
 		for (const tab of this.#tabs.values())
 			if (tab.peerId === peer.deviceId && tab.conn === conn) this.#startGrace(tab);
 	}
@@ -2990,8 +2985,9 @@ export class LocalHostServices implements HostServices {
 		this.#sessionsTimer = undefined;
 		clearTimeout(this.#remoteOpenedTimer);
 		this.#remoteOpenedTimer = undefined;
-		this.#relays.dispose();
-		this.#ports.dispose();
+		this.#offRelay?.();
+		this.#offRelay = undefined;
+		core().push("remotebytes.tunnelDispose", { scope: this.#hostScope });
 		this.#runs.close();
 		this.#conns.clear();
 		this.#itemsReaders.clear();
@@ -3005,9 +3001,16 @@ export class LocalHostServices implements HostServices {
 	 */
 	#stopRelay(key: string): void {
 		const client = this.#tabs.get(key)?.sidecar.rpcClient;
-		void this.#relays.forget(key).then(had => {
+		void this.#forgetRelay(key).then(had => {
 			if (had) client?.command({ type: "browser_relay_stop" }).catch(() => {});
 		});
+	}
+
+	async #forgetRelay(key: string): Promise<boolean> {
+		const answer = await core()
+			.call<{ had: boolean }>("remotebytes.tunnelForget", { scope: this.#hostScope, key })
+			.catch(() => null);
+		return answer?.result.had === true;
 	}
 
 	#key(peerId: string, rtab: string): string {
@@ -4394,9 +4397,13 @@ export class LocalHostServices implements HostServices {
 				await this.#itemReceipt(peer, checkedConn, first.tab, { op: "confirm", fingerprint: first.fingerprint });
 			if (promptDidNotInvokeAgent(response)) keepPending = false;
 			if (!response.success) signInError = response.error ?? "";
-			if (command.type === "browser_relay_stop") void this.#relays.forget(this.#key(tab.peerId, tab.rtab));
+			if (command.type === "browser_relay_stop") void this.#forgetRelay(this.#key(tab.peerId, tab.rtab));
 			if (response.success && command.type === "browser_relay_start")
-				this.#relays.remember(this.#key(tab.peerId, tab.rtab), response.data);
+				core().push("preview.rememberRelay", {
+					scope: this.#hostScope,
+					key: this.#key(tab.peerId, tab.rtab),
+					reply: response.data,
+				});
 			// A login or logout rewrote this machine's credential store: every tab
 			// running here re-reads it — this machine's own and every device's.
 			if (response.success && (command.type === "login" || command.type === "logout")) {
@@ -4919,8 +4926,7 @@ export class LocalHostServices implements HostServices {
 				if (this.#exiting.get(sessionFile) === all) this.#exiting.delete(sessionFile);
 			});
 		}
-		void this.#relays.forget(key);
-		this.#ports.dropTab(key);
+		void this.#forgetRelay(key);
 		disposeTerminals({ deviceId: tab.peerId, rtab: tab.rtab });
 		if (runBusy(tab.run)) this.#runningChanged();
 		this.#resume?.sync();
@@ -5047,13 +5053,14 @@ function emitSafely(conn: HostConnection, event: string, data: unknown): void {
 	}
 }
 
-/** Push one dev-server tunnel event; false when it did not go out (the link's frame cap), so the connection can end. */
-function pushPortEvent(conn: HostConnection, event: PortTunnelEvent): boolean {
+/** Preserve the peer's coded refusal when the core cannot open or write its tunnel. */
+async function previewRequest(method: string, params: unknown, signal?: AbortSignal): Promise<null> {
 	try {
-		conn.emit(PORT_TUNNEL_EVENT, event);
-		return true;
-	} catch {
-		return false;
+		await core().call(`remotebytes.${method}`, params, { signal });
+		return null;
+	} catch (error) {
+		if (error instanceof CoreError && isIpcErrorCode(error.code)) throw codedError(error.code, error.message);
+		throw error;
 	}
 }
 

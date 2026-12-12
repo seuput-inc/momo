@@ -13,10 +13,10 @@
 //! (`naming.rs`), the tabs its sessions opened on paired devices and its Mobile web address to the client's own view
 //! of it (`host_view.rs`, read again as the link comes up and told with its state), the host's notices (model waits,
 //! session links, models, projects, deleted sessions, Autopilot runs, bots, item-feed changes, item checks, room
-//! posts, session-list changes, omp updater state, schedules, browser relay and port tunnels) and its session
+//! posts, session-list changes, omp updater state, schedules) and its session
 //! summaries are checked here and told as `remote.client.notice` (`notices.rs`; the summaries read whole as the link
-//! comes up and after a missed change); any other event ends here (main hears none of the host's events), and only
-//! frames other than `res` and `evt` go to main as `remote.message`.
+//! comes up and after a missed change); other host events end here.
+//! Preview relay and port tunnel frames stop here as well (`preview.rs`). Only frames other than `res` and `evt` go to main as `remote.message`.
 
 use momo_base::relock::Relock;
 use std::collections::HashMap;
@@ -1001,14 +1001,17 @@ impl Client {
     /// The link `link` ended (None: whichever it is): every request on it fails `remote_offline`, the core's now and
     /// main's calls when the caller tells them ([`Client::answer_main`], after the state).
     fn drop_requests(&self, link: Option<u64>, offline: &LinkError) -> Vec<u64> {
-        let pending = {
+        let (ended, pending) = {
             let mut requests = self.requests();
             if link.is_some_and(|link| requests.link.as_ref().map(|(id, _)| *id) != Some(link)) {
                 return Vec::new();
             }
-            requests.link = None;
-            std::mem::take(&mut requests.pending)
+            (requests.link.take(), std::mem::take(&mut requests.pending))
         };
+        // Close before a failed send can report a lost link as an ordinary relay close.
+        if let Some((link, _)) = ended {
+            super::preview::link_lost(link);
+        }
         let mut ids: Vec<u64> = pending.keys().copied().collect();
         ids.sort_unstable();
         let mut pending = pending;
@@ -1047,13 +1050,22 @@ impl Client {
         method: &str,
         params: Value,
         waiter: Waiter,
+        expected: Option<u64>,
     ) -> Result<(u64, u64, wire::Link), LinkError> {
-        let (online, name) = {
+        // A tunnel is pinned to a specific link. It holds the tunnel table here and must not
+        // take inner (drop_requests clears that table while holding inner).
+        let (online, name) = if expected.is_some() {
+            (true, "The device".to_owned())
+        } else {
             let inner = self.inner();
             (inner.state == LinkState::Online, text(&inner.host, "name"))
         };
         let mut requests = self.requests();
-        let Some((link_id, link)) = requests.link.clone().filter(|_| online) else {
+        let Some((link_id, link)) = requests
+            .link
+            .clone()
+            .filter(|(id, _)| online && expected.is_none_or(|want| want == *id))
+        else {
             return Err(LinkError::new(
                 "remote_offline",
                 &format!("{name} is offline"),
@@ -1104,7 +1116,7 @@ impl Client {
         timeout_ms: Option<u64>,
     ) {
         let (done, ended) = oneshot::channel();
-        match self.send(method, params, Waiter::Main { call, done }) {
+        match self.send(method, params, Waiter::Main { call, done }, None) {
             Err(failure) => self.tell_answer(call, Err(failure)),
             Ok((id, link_id, link)) => {
                 let client = self.clone();
@@ -1135,8 +1147,22 @@ impl Client {
         params: Value,
         timeout_ms: Option<u64>,
     ) -> BoxFuture<'static, Answer> {
+        self.request_on(None, method, params, timeout_ms)
+    }
+
+    pub(super) fn current_link(&self) -> Option<u64> {
+        self.requests().link.as_ref().map(|(id, _)| *id)
+    }
+
+    pub(super) fn request_on(
+        self: &Arc<Self>,
+        link: Option<u64>,
+        method: &str,
+        params: Value,
+        timeout_ms: Option<u64>,
+    ) -> BoxFuture<'static, Answer> {
         let (answer, answered) = oneshot::channel();
-        let sent = self.send(method, params, Waiter::Core(answer));
+        let sent = self.send(method, params, Waiter::Core(answer), link);
         let client = self.clone();
         let method = method.to_owned();
         let timeout = timeout_ms.unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS);
@@ -1231,7 +1257,11 @@ impl Client {
                     if let Ok(frame) = serde_json::from_slice::<Value>(json)
                         && let Some((kind, data)) = notices::notice(&head.event, &frame["data"])
                     {
-                        self.tell_notice(kind, data);
+                        match kind {
+                            "previewRelay" => super::preview::relay_event(link, &data),
+                            "portTunnel" => super::preview::port_event(link, &data),
+                            _ => self.tell_notice(kind, data),
+                        }
                     }
                     return true;
                 }
@@ -1618,6 +1648,119 @@ mod tests {
             Ok(_) => panic!("a command other than a send"),
             Err(_) => panic!("nothing sent"),
         }
+    }
+
+    #[tokio::test]
+    async fn preview_sockets_follow_only_the_link_that_opened_them() {
+        use super::super::preview::{self, Target};
+        use crate::remotebytes::ports;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+
+        let (client, mut commands, dir, mut heard) = online_client_told("preview");
+        // A test client normally uses link 1. Give this one its own id even during parallel link tests.
+        let link = 91_457;
+        client.inner().link = Some(link);
+        client.requests().link.as_mut().unwrap().0 = link;
+        let socket = 1_u64 << 42;
+        let scope = Scope::detached();
+        let known = Default::default();
+        // Take over while the host is still opening. A second close is inert, and a late
+        // answer cannot bring the cancelled socket back.
+        let cancelled = preview::reserve(socket + 1, client.events.clone()).unwrap();
+        let mut pending = Box::pin(cancelled.open_on(client.clone(), "t".into(), &scope, &known));
+        assert!(futures_util::poll!(&mut pending).is_pending());
+        let old = sent(&mut commands);
+        preview::close(socket + 1);
+        preview::close(socket + 1);
+        assert_eq!(sent(&mut commands)["method"], "host.previewRelay.close");
+        assert!(matches!(
+            futures_util::poll!(&mut pending),
+            std::task::Poll::Ready(Err(_))
+        ));
+        assert_eq!(told_now(&mut heard).len(), 1);
+        let late = json!({"t":"res","id":old["id"],"ok":true});
+        assert!(client.route(link, "res", late.to_string().as_bytes()));
+        preview::send(socket + 1, "late".into());
+        let open = preview::reserve(socket, client.events.clone()).unwrap();
+        let mut opening = Box::pin(open.open_on(client.clone(), "t".into(), &scope, &known));
+        assert!(futures_util::poll!(&mut opening).is_pending());
+        let request = sent(&mut commands);
+        assert_eq!(request["method"], "host.previewRelay.open");
+        assert_eq!(request["params"], json!({"rtab":"t"}));
+        let frame = |link, event, data| {
+            let bytes = serde_json::to_vec(&json!({"t":"evt","event":event,"data":data})).unwrap();
+            assert!(client.route(link, "evt", &bytes));
+        };
+        let message = json!({"rtab":"t","kind":"message","data":"early"});
+        frame(link + 1, "host.previewRelay", message.clone());
+        frame(link, "host.previewRelay", message);
+        assert_eq!(
+            told_now(&mut heard),
+            vec![(
+                "remotebytes.relay".into(),
+                json!({"socket":socket,"kind":"message","data":"early"})
+            )]
+        );
+        let answer = json!({"t":"res","id":request["id"],"ok":true});
+        assert!(client.route(link, "res", answer.to_string().as_bytes()));
+        opening.await.unwrap();
+        preview::send(socket, "hello".into());
+        assert_eq!(
+            sent(&mut commands)["params"],
+            json!({"rtab":"t","data":"hello"})
+        );
+
+        let target = Target::new(client.clone(), "t".into()).unwrap();
+        let url = ports::stand_in(target.clone(), 0).unwrap();
+        assert_eq!(ports::stand_in(target, 0).unwrap(), url);
+        let port = url::Url::parse(&url).unwrap().port().unwrap();
+        assert!(preview::tunnelled_loopback(&url));
+        assert!(preview::tunnelled_loopback(&format!(
+            "http://127.0.0.1:{port}/app"
+        )));
+        assert!(!preview::tunnelled_loopback(&format!(
+            "https://localhost:{port}/"
+        )));
+        assert!(!preview::tunnelled_loopback(&format!(
+            "http://other.localhost:{port}/"
+        )));
+        let mut browser = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        browser
+            .write_all(format!("GET / HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        let Some(Command::Send(bytes)) = commands.recv().await else {
+            panic!("no port dial")
+        };
+        let dial: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(dial["method"], "host.portTunnel.connect");
+        assert_eq!(sent(&mut commands)["method"], "host.portTunnel.send");
+        let data = json!({"conn":dial["params"]["conn"],"kind":"data","data":"T0s="});
+        frame(
+            link + 1,
+            "host.portTunnel",
+            json!({"conn":data["conn"],"kind":"close"}),
+        );
+        frame(link, "host.portTunnel", data);
+        let mut bytes = [0; 2];
+        browser.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(&bytes, b"OK");
+        client.dropped(link, Reason::Closed);
+        assert!(!preview::tunnelled_loopback(&url));
+        assert_eq!(browser.read(&mut bytes).await.unwrap(), 0);
+        assert_eq!(
+            told_now(&mut heard)
+                .into_iter()
+                .filter(|(kind, _)| kind == "remotebytes.relay")
+                .collect::<Vec<_>>(),
+            vec![(
+                "remotebytes.relay".into(),
+                json!({"socket":socket,"kind":"close","lost":true})
+            )]
+        );
+        client.close();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

@@ -1,7 +1,6 @@
 //! The core's asks on one live Preview page (`crates/core/src/ipc/preview.rs`, Stage 2 B3-45, #431): print it to a
-//! PDF and read the person's selection, which main's `savePdf`, `streamPdf` and `streamCopy` did over
-//! `preview.hostIpcPort` with `printToPDF` and `executeJavaScriptInIsolatedWorld`. Main still names the page (its
-//! logical tab table, `pageTarget`); the shell does the page's work and, for a save, the dialog and the file.
+//! PDF and read the person's selection. The shell's logical tab table names the page (`pageTarget`) and the
+//! shell does the page's work and, for a save, shows the dialog and writes the file.
 //!
 //! - `previewPage.savePdf {wc, page, name}`: a save dialog over the window of the asking app page `wc`, at
 //!   `<Downloads>/<name>.pdf` with the PDF filter, as main's `dialog.showSaveDialog` showed it; then `page` printed

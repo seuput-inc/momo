@@ -9,9 +9,8 @@
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { hub, sharedInstance } from "./core/hub";
-import { relayExtensionUrl } from "./preview/agent-relay";
 import { INSTALLED_OMP as omp } from "./test-bridge-probe";
-import { type StockPreviewRelay, startStockBrowserSession } from "./test-stock-browser-session";
+import { relayExtensionUrl, type StockPreviewRelay, startStockBrowserSession } from "./test-stock-browser-session";
 
 const relayRules = sharedInstance("previewRelay");
 const rule = <T>(method: string, params: unknown): T => hub().callOnce<T>(relayRules, method, params);
@@ -44,7 +43,7 @@ describe.skipIf(!existsSync(omp))("stock browser relay bridge", () => {
 			const before = await fetch(`${relay.url}/json/version`);
 			expect(before.status).toBe(503);
 			expect(await before.json()).toMatchObject({ error: "relay extension is not connected" });
-			const target = relayExtensionUrl(relay.extensionUrl ?? relay.url, relay.token);
+			const target = relayExtensionUrl(relay);
 			if (!target) throw new Error("relay endpoint refused");
 			const refused = await fetch(target.replace("ws://", "http://").replace(relay.token, "wrong"));
 			expect(refused.status).toBe(401);
