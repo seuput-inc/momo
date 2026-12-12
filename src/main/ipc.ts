@@ -14,10 +14,9 @@ import os from "node:os";
 import path from "node:path";
 import { app, BrowserWindow, dialog, Notification, shell } from "electron";
 import { AUTO_TITLE_EVOLVE_PREF, AUTO_TITLE_PREF } from "../../resources/gui-bridge/modes/auto-title-contracts";
-import { DELEGATION_PREF, isDelegationMode } from "../../resources/gui-bridge/modes/delegation-contracts";
 import { JUDGE_ASSIST_PREF, judgeAssistEnabled } from "../../resources/gui-bridge/modes/judge-assist-contracts";
 import { NEXT_PROMPT_INLINE_PREF, NEXT_PROMPT_PREF } from "../../resources/gui-bridge/modes/next-prompt-contracts";
-import { isUserProfile, USER_PROFILE_PREF } from "../../resources/gui-bridge/modes/user-profile-contracts";
+import { USER_PROFILE_PREF } from "../../resources/gui-bridge/modes/user-profile-contracts";
 import {
 	localizePromptOrigins,
 	PROMPT_ORIGIN_HOST_ID,
@@ -25,7 +24,7 @@ import {
 	type PromptOriginLabel,
 } from "../../resources/gui-bridge/prompt-origin-contracts";
 import { ACCOUNTS_CHANGED, ipcBackendsEqual } from "../shared/account-channels";
-import { ACCOUNT_ROTATION_PREF, type AccountRotationMode, isAccountRotationMode } from "../shared/account-rotation";
+import { ACCOUNT_ROTATION_PREF, type AccountRotationMode } from "../shared/account-rotation";
 import {
 	AGENT_CLOSED_CHILDREN_PREF,
 	AGENT_CONTROL_PREF,
@@ -39,19 +38,11 @@ import {
 	reviewFromDevice,
 } from "../shared/agent-control";
 import type { AutoCleanupReport } from "../shared/auto-cleanup";
-import { COMPUTER_USE_PREF, isComputerUseEngine } from "../shared/computer-use";
 import { CREDIT_SPEND_PREF } from "../shared/credit-spend";
-import {
-	type AgentBrowserStatus,
-	CHROMIUM_BROWSER_IDS,
-	DEFAULT_BROWSER_PREF,
-	isDefaultBrowserPref,
-} from "../shared/default-browser";
-import { TOOLS_AUTO_UPDATE_PREF } from "../shared/desktop-prefs";
+import { DEFAULT_BROWSER_PREF } from "../shared/default-browser";
 import { codedError, type IpcErrorCode, ipcErrorCode } from "../shared/ipc-error-codes";
 import type {
 	CleanupScan,
-	CustomProviderInput,
 	IpcFsMutation,
 	IpcFsReadBinaryResult,
 	IpcFsReadImageResult,
@@ -61,7 +52,6 @@ import type {
 	IpcNotifyPayload,
 	IpcNotifyResult,
 	IpcPrefsChangedPayload,
-	IpcPrefsSetPayload,
 	IpcRemoveFromComputerResult,
 	IpcRpcCommandForTabPayload,
 	IpcRpcCommandPayload,
@@ -79,7 +69,6 @@ import type {
 	IpcSetTabBackendPayload,
 	IpcSidecarRestartPayload,
 	IpcSpawnTabPayload,
-	IpcUpdateLaunchProfilePayload,
 	NotificationClickPayload,
 	ResourcesAction,
 	ResourcesActionResult,
@@ -94,18 +83,14 @@ import {
 	IPC_COMMANDS,
 	IPC_EVENTS,
 	type IpcAgentBackendId,
-	type IpcInstallBrowserRelayPayload,
-	type IpcInstallBrowserRelayResult,
 	type IpcSessionLinksChanged,
 	type IpcSessionsChanged,
 } from "../shared/ipc-types";
-import { LOCAL_ENGINE_DETECT_PREF } from "../shared/local-engines";
 import type { MacPermission } from "../shared/mac-permissions";
 import { isDeletableSessionPath, isNativeSessionId, type NativeSessionDeleteTarget } from "../shared/native-session";
 import type { NotebookResult } from "../shared/notebook-types";
 import type { WorkerRoute } from "../shared/orchestration";
-import { isPreviewHomePage, isPreviewSearch, PREVIEW_HOME_PREF, PREVIEW_SEARCH_PREF } from "../shared/preview-search";
-import { isReplyLanguagePref, REPLY_LANGUAGE_PREF } from "../shared/reply-language";
+import { REPLY_LANGUAGE_PREF } from "../shared/reply-language";
 import {
 	type AgentMessage,
 	type AgentSessionEvent,
@@ -116,18 +101,14 @@ import {
 	type SidecarStatus,
 } from "../shared/rpc-types";
 import type { Schedule } from "../shared/schedules";
+import { normalizeSessionPathKey } from "../shared/session-path-match";
 import { hostedSummaries, type SummariesChanged } from "../shared/session-summary";
 import { SIDEBAR_PREFS_KEY, withoutWorkspaceLastUsed } from "../shared/sidebar-prefs";
-import { inForeignProject, type SidebarProjectsRequest, sameProjectPath } from "../shared/sidebar-projects";
+import { type SidebarProjectsRequest, sameProjectPath } from "../shared/sidebar-projects";
 import { SCRATCH_TERMINAL_TAB } from "../shared/terminal-types";
 import { isUiLanguage } from "../shared/ui-language";
 import { type AccountsCoreBridge, classifyFallbackTrigger } from "./accounts-bridge";
-import {
-	findChromiumBrowsers,
-	installRelayExtension,
-	openExtensionsPage,
-	reprobeAgentBrowserStatus,
-} from "./agent-browsers";
+import { browserProbe } from "./agent-browsers";
 import { AgentControlRuntime, CARD_TIMEOUT_MS } from "./agent-control/host";
 import type { AnswerStep } from "./agent-control/target-answer";
 import { quitApproved, requestQuit } from "./app-quit";
@@ -163,13 +144,14 @@ import { ompAccountCatalog } from "./local/settings";
 import type { LogWatcher } from "./log-watcher";
 import { type LocalMachine, type MachineServices, machineFor as pickMachine } from "./machine-services";
 import { releaseMediaOwner } from "./media-stream";
+import { claudeOffers } from "./models-config";
 import { botStorage } from "./momo-paths";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "./native-session-delete";
 import { createNotebookIpc } from "./notebook";
 import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice } from "./notification-batch";
 import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
 import { systemOmp } from "./omp-runtime";
-import { normalizePrefsBinary, parsePrefsGetPayload, prefsFile, type SidebarApplied } from "./prefs-store";
+import { normalizePrefsBinary, prefsFile, type SidebarApplied } from "./prefs-store";
 import { runVisualizeTool, VISUALIZE_TOOL } from "./preview/visuals";
 import { decodeBinaryRead, HOST_FS_READ_BINARY_TIMEOUT_MS } from "./remote/app-protocol";
 import type { RemoteDevices } from "./remote/devices";
@@ -3059,194 +3041,85 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		for (const sidecar of sidecarPool.allSidecars()) if (!sidecar.device) sidecar.syncDefaultBrowser();
 		remoteDevices.hostDefaultBrowserChanged();
 	};
-	const setPreference = (caller: IpcCaller, payload: IpcPrefsSetPayload): undefined | Promise<void> => {
-		if (typeof payload.key !== "string") {
-			throw codedError("invalid_preference_key", "Invalid preference key");
-		}
-		if (payload.device !== undefined) {
-			const device = deviceOf(payload.device);
-			if (!device || payload.key !== TOOLS_AUTO_UPDATE_PREF || typeof payload.value !== "boolean") {
-				throw codedError("invalid_preference_key", "Invalid paired computer preference");
-			}
-			return machineFor(caller, device).setToolsAutoUpdate(payload.value);
-		}
-		// The stored `sidebar` blob has one owner (`PREFS_UPDATE_SIDEBAR`): a whole blob from a page's own copy would
-		// put an older order back over a newer one.
-		if (payload.key === SIDEBAR_PREFS_KEY) {
-			throw codedError("invalid_preference_key", "The sidebar prefs change through prefs.updateSidebar");
-		}
-		const replyLanguage = payload.key === REPLY_LANGUAGE_PREF;
-		if (replyLanguage && !isReplyLanguagePref(payload.value)) {
-			throw codedError("invalid_preference_key", "Invalid reply language");
-		}
-		const defaultBrowser = payload.key === DEFAULT_BROWSER_PREF;
-		if (defaultBrowser && !isDefaultBrowserPref(payload.value)) {
-			throw codedError("invalid_preference_key", "Invalid default browser");
-		}
-		// The engine is spawn-time (the MCP root mounts when omp starts): a change reaches a session's next start, so
-		// there is nothing to push to the live ones.
-		if (payload.key === COMPUTER_USE_PREF && !isComputerUseEngine(payload.value)) {
-			throw codedError("invalid_preference_key", "Invalid computer use engine");
-		}
-		// The Preview's home page and search engine send what a person types to an address: only a checked one is kept.
-		if (payload.key === PREVIEW_HOME_PREF && payload.value !== undefined && !isPreviewHomePage(payload.value)) {
-			throw codedError("invalid_preference_key", "Invalid Preview home page");
-		}
-		if (payload.key === PREVIEW_SEARCH_PREF && payload.value !== undefined && !isPreviewSearch(payload.value)) {
-			throw codedError("invalid_preference_key", "Invalid Preview search engine");
-		}
-		const userProfile = payload.key === USER_PROFILE_PREF;
-		if (userProfile && !isUserProfile(payload.value)) {
-			throw codedError("invalid_preference_key", "Invalid profile");
-		}
-		const nextPrompt = payload.key === NEXT_PROMPT_PREF || payload.key === NEXT_PROMPT_INLINE_PREF;
-		if (nextPrompt && typeof payload.value !== "boolean") {
-			throw codedError("invalid_preference_key", "Invalid prompt suggestion preference");
-		}
-		const autoTitle = payload.key === AUTO_TITLE_PREF || payload.key === AUTO_TITLE_EVOLVE_PREF;
-		if (autoTitle && typeof payload.value !== "boolean") {
-			throw codedError("invalid_preference_key", "Invalid automatic title preference");
-		}
-		if (payload.key === JUDGE_ASSIST_PREF && typeof payload.value !== "boolean") {
-			throw codedError("invalid_preference_key", "Invalid judge assist preference");
-		}
-		// Saved terminal commands run in a shell as typed: the core's write keeps only a list that reads whole
-		// (crates/agent/src/prefs/terminal_commands.rs) and refuses any other with `invalid_preference_key`.
-		if (payload.key === DELEGATION_PREF && !isDelegationMode(payload.value)) {
-			throw codedError("invalid_preference_key", "Invalid delegation strength");
-		}
-		if (payload.key === ACCOUNT_ROTATION_PREF) {
-			if (!isAccountRotationMode(payload.value)) {
-				throw codedError("invalid_preference_key", "Invalid account rotation");
-			}
-			// Same path as Settings' own control: store, then push to the live sessions.
-			return deps.machine.setAccountRotation(payload.value).then(() => prefChanged(caller.win, payload.key));
-		}
-		if (payload.key === LOCAL_ENGINE_DETECT_PREF) {
-			if (typeof payload.value !== "boolean") {
-				throw codedError("invalid_preference_key", "Invalid local engine detection preference");
-			}
-			return deps.machine.setLocalEngineDetect(payload.value).then(() => prefChanged(caller.win, payload.key));
-		}
-		if (payload.key === CREDIT_SPEND_PREF) {
-			if (typeof payload.value !== "boolean")
-				throw codedError("invalid_preference_key", "Invalid credit use preference");
-			return deps.machine.setCreditSpend(payload.value).then(() => prefChanged(caller.win, payload.key));
-		}
-		// `undefined` clears the key: electron-store rejects set(key, undefined) with
-		// "Use `delete()` to clear values", which broke the one-time prompt-history
-		// migration on every launch and with it loading the composer's ↑ history.
-		// Each set or delete rewrites and fsyncs the whole file on the main thread; writing the value already
-		// stored changes nothing, so only a change is written. The pushes below still run.
-		if (payload.value === undefined) {
-			if (prefsStore.has(payload.key)) prefsStore.delete(payload.key);
-		} else if (JSON.stringify(prefsStore.get(payload.key)) !== JSON.stringify(payload.value)) {
-			prefsStore.set(payload.key, payload.value);
-		}
-		if (replyLanguage) {
+	// Only the live tabs, paired hosts and windows still need main after a page preference is committed.
+	const syncPreference = (key: string, value: unknown): void => {
+		if (key === REPLY_LANGUAGE_PREF) {
 			// Every open session's next turn follows; paired hosts keep their own setting.
 			for (const sidecar of sidecarPool.allSidecars()) if (!sidecar.device) sidecar.syncReplyLanguage();
 			remoteDevices.hostReplyLanguageChanged();
 		}
-		if (defaultBrowser) syncDefaultBrowserEverywhere();
-		if (userProfile) {
+		if (key === DEFAULT_BROWSER_PREF) syncDefaultBrowserEverywhere();
+		if (key === USER_PROFILE_PREF) {
 			for (const sidecar of sidecarPool.allSidecars()) if (!sidecar.device) sidecar.syncUserProfile();
 			remoteDevices.hostUserProfileChanged();
 		}
-		if (nextPrompt) {
+		if (key === NEXT_PROMPT_PREF || key === NEXT_PROMPT_INLINE_PREF) {
 			// Every open local session follows now; a paired host's tab follows the host's own setting.
 			for (const sidecar of sidecarPool.allSidecars()) if (!sidecar.device) sidecar.syncNextPrompt();
 			remoteDevices.hostNextPromptChanged();
 		}
-		if (autoTitle) {
+		if (key === AUTO_TITLE_PREF || key === AUTO_TITLE_EVOLVE_PREF) {
 			// Every open local session follows now; a paired host's tab follows the host's own setting.
 			for (const sidecar of sidecarPool.allSidecars()) if (!sidecar.device) sidecar.syncAutoTitle();
 			remoteDevices.hostAutoTitleChanged();
 		}
-		if (payload.key === JUDGE_ASSIST_PREF) {
+		if (key === JUDGE_ASSIST_PREF) {
 			// Same fan-out as the automatic-title switches: every open local session now, a paired host's tab follows the host.
 			for (const sidecar of sidecarPool.allSidecars()) if (!sidecar.device) sidecar.syncJudgeAssist();
 			remoteDevices.hostJudgeAssistChanged();
 		}
-		if (payload.key === "language" && isUiLanguage(payload.value)) {
-			publishLanguage(payload.value);
+		if (key === "language" && isUiLanguage(value)) {
+			publishLanguage(value);
 		}
-		if (payload.key === AGENT_CONTROL_PREF)
+		if (key === AGENT_CONTROL_PREF)
 			for (const sidecar of sidecarPool.allSidecars()) if (!sidecar.device) sidecar.syncHostTools();
-		deps.onPrefChanged?.(payload.key);
-		prefChanged(caller.win, payload.key);
-		return undefined;
+		deps.onPrefChanged?.(key);
 	};
-	// All `prefs:*` channels route directly from tauri-shell to momo-core (`crates/agent/src/prefs/ipc.rs`).
 	bindCorePort(
 		"prefs.ipcPort",
 		{
-			get: async (call: CoreIpcPortCall) => {
-				const caller = callerFromPort(call);
-				const args = call.args ?? [];
-				const value = await ipc.runOrOverride(IPC_COMMANDS.PREFS_GET, caller, args, () => {
-					const { key } = parsePrefsGetPayload(args[0]);
-					if (key) {
-						return prefsStore.get(key);
-					}
-					return prefsStore.store;
-				});
-				return wrapOptionalValue(value);
-			},
-			set: async (call: CoreIpcPortCall) => {
-				const caller = callerFromPort(call);
-				const args = normalizePrefsBinary(call.args ?? []);
-				await ipc.runOrOverride(IPC_COMMANDS.PREFS_SET, caller, args, () =>
-					setPreference(caller, args[0] as IpcPrefsSetPayload),
+			// A test's ipcMain.handle override may itself return undefined. Null means no override.
+			inspect: async (call: CoreIpcPortCall) => {
+				const [channel, args] = call.args as [string, unknown[]];
+				const fallback = Symbol();
+				const value = await ipc.runOrOverride<unknown>(
+					channel,
+					callerFromPort(call),
+					channel === IPC_COMMANDS.PREFS_SET ? normalizePrefsBinary(args) : args,
+					() => fallback,
 				);
+				return value === fallback ? null : wrapOptionalValue(value);
 			},
-			sidebarChanged: (call: CoreIpcPortCall) => {
+			changed: (call: CoreIpcPortCall) => {
 				const caller = callerFromPort(call);
-				const [effects] = (call.args ?? []) as [{ log: SidebarApplied["log"]; refreshProjects: boolean }?];
-				if (!effects) throw new Error("Missing applied sidebar change");
-				const { log, refreshProjects } = effects;
-				if (log) writeRuntimeLog(log);
-				if (refreshProjects) deps.sidebarProjects?.layoutChanged();
-				prefChanged(caller.win, SIDEBAR_PREFS_KEY);
+				const { key, value, machine, log, refreshProjects } = call.args![0] as {
+					key: string;
+					value?: unknown;
+					machine?: boolean;
+					log?: SidebarApplied["log"];
+					refreshProjects?: boolean;
+				};
+				prefsStore.invalidate(key);
+				if (key === SIDEBAR_PREFS_KEY) {
+					if (log) writeRuntimeLog(log);
+					if (refreshProjects) deps.sidebarProjects?.layoutChanged();
+				} else if (!machine) syncPreference(key, value);
+				prefChanged(caller.win, key);
 			},
-			updateLaunchProfile: async (call: CoreIpcPortCall) => {
-				const caller = callerFromPort(call);
-				const args = call.args ?? [];
-				const value = await ipc.runOrOverride(IPC_COMMANDS.PREFS_UPDATE_LAUNCH_PROFILE, caller, args, () => {
-					const payload = args[0] as IpcUpdateLaunchProfilePayload;
-					const device = deviceOf(payload?.device);
-					return device
-						? remoteDevices.request(device, "launchProfile.update", { cwd: payload.cwd, patch: payload.patch })
-						: prefsStore.updateLaunchProfile(payload?.cwd, payload?.patch);
-				});
-				return wrapOptionalValue(value);
-			},
-			defaultBrowserStatus: async (): Promise<AgentBrowserStatus> => {
-				const { status, changed } = await reprobeAgentBrowserStatus();
-				// The person installed ego-browser or loaded the extension: open sessions follow, as for a pref change.
-				if (changed) syncDefaultBrowserEverywhere();
-				return status;
-			},
-			installBrowserRelay: async (call: CoreIpcPortCall): Promise<IpcInstallBrowserRelayResult> => {
-				const payload = call.args?.[0] as IpcInstallBrowserRelayPayload | undefined;
-				const id = CHROMIUM_BROWSER_IDS.find(candidate => candidate === payload?.browser);
-				const browser = (await findChromiumBrowsers()).find(candidate => candidate.id === id);
-				if (!browser) throw new Error("That browser is not installed");
+			browserChanged: syncDefaultBrowserEverywhere,
+			relayOmp: async () => {
 				const omp = await systemOmp();
 				if (!omp.ok) throw new Error(omp.error);
-				const dir = await installRelayExtension(omp.runtime, browser.id);
-				// The folder is shown even if the browser fails to open: the steps work from either.
-				shell.showItemInFolder(dir);
-				await openExtensionsPage(browser);
-				return { dir };
+				return { bin: omp.runtime.bin, env: core().envSinceStart() };
 			},
+			revealRelay: ({ dir }: { dir: string }) => shell.showItemInFolder(dir),
 			macPermissionsStatus: () => deps.macPermissions.status(),
 			requestMacPermission: (call: CoreIpcPortCall) => {
 				const [payload] = (call.args ?? []) as [{ permission: MacPermission; paneOnly: boolean }];
 				return deps.macPermissions.request(payload.permission, payload.paneOnly);
 			},
 		},
-		{ prefsFile: prefsStore.path, locale: app.getLocale() },
+		{ prefsFile: prefsStore.path, locale: app.getLocale(), browserProbe: browserProbe(true) },
 	);
 
 	// All `sidecar:*` channels route directly from tauri-shell to momo-core (`crates/core/src/ipc/sidecar.rs`).
@@ -3310,13 +3183,17 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// tauri-shell to momo-core (`crates/core/src/models/ipc.rs`).
 	bindCorePort("models.ipcPort", {
 		probeEnv: () => core().envSinceStart(),
-		// Claude key edits share the receipt and intent queue with account registration in main.
-		upsertProvider: (call: CoreIpcPortCall) => deps.machine.upsertProvider(call.args?.[0] as CustomProviderInput),
-		deleteProvider: (call: CoreIpcPortCall) => deps.machine.deleteProvider(call.args?.[0] as string),
-		getAccountRotation: () => deps.machine.accountRotation(),
-		setAccountRotation: (call: CoreIpcPortCall) =>
-			deps.machine.setAccountRotation(call.args?.[0] as AccountRotationMode),
-		setCreditSpend: (call: CoreIpcPortCall) => deps.machine.setCreditSpend(call.args?.[0] as boolean),
+		claudeOffers,
+		rotationSupport: () => deps.machine.rotationSupport(),
+		rotationApplied: ({ mode, lanes }: { mode: AccountRotationMode; lanes: string[] }) => {
+			prefsStore.invalidate(ACCOUNT_ROTATION_PREF);
+			deps.machine.rotationApplied(mode, lanes);
+			return deps.machine.rotationSupport();
+		},
+		creditSpendApplied: ({ enabled }: { enabled: boolean }) => {
+			prefsStore.invalidate(CREDIT_SPEND_PREF);
+			deps.machine.creditSpendApplied(enabled);
+		},
 	});
 	// `routines.ipcPort` is gone: the core keeps the item feed readers and pushes (`routines/item_feeds.rs`) and checks a
 	// sidebar project command, reading a paired host's list over its link (`routines/sidebar_projects.rs`). It asks main
@@ -3332,19 +3209,21 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	// `profiles:command` is the core's (crates/base/src/profiles/ipc.rs); main answers what only it knows.
 	bindCorePort("profiles.ipcPort", {
-		// The sidebar supplies project membership. The core checks every matching session against one pool snapshot.
-		projectSessions: async (call: CoreIpcPortCall) => {
-			const project = (call.args?.[0] as { path?: unknown } | undefined)?.path;
-			if (typeof project !== "string" || !project) throw new Error("Invalid profiles guard request");
-			const state = deps.sidebarProjects?.state();
-			const worktrees = Object.entries(state?.worktrees ?? {})
-				.filter(([, owner]) => owner === project)
-				.map(([cwd]) => cwd);
-			const folders = { foreign: [project], worktrees: Object.fromEntries(worktrees.map(cwd => [cwd, project])) };
-			const sessions = (await sessionIndex.listKnown()) ?? [];
+		// Keep the same lexical aliases as the session list. Send each folder once, even for a long history.
+		transferFacts: async (call: CoreIpcPortCall) => {
+			const project = call.args?.[0] as string;
+			const worktrees = deps.sidebarProjects?.state().worktrees ?? {};
+			const byFolder = new Map<string, string[]>();
+			for (const { cwd, path } of (await sessionIndex.listKnown()) ?? []) {
+				if (!cwd) continue;
+				const paths = byFolder.get(cwd);
+				if (paths) paths.push(path);
+				else byFolder.set(cwd, [path]);
+			}
 			return {
-				sessions: sessions.filter(session => inForeignProject(folders, session.cwd)).map(session => session.path),
+				root: normalizeSessionPathKey(project),
 				worktrees,
+				folders: Array.from(byFolder, ([cwd, sessions]) => ({ cwd, key: normalizeSessionPathKey(cwd), sessions })),
 			};
 		},
 		// A profile was made, renamed, switched or deleted, or a project moved: the sidebar list is read again and paired

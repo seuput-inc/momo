@@ -192,8 +192,8 @@ export interface LocalMachineDeps {
 	creditSpend: {
 		/** The stored pref `CREDIT_SPEND_PREF`, unparsed. */
 		read(): unknown;
-		/** Store the pref and push it to every live omp this machine runs (its own tabs and the ones it hosts). */
 		write(enabled: boolean): void;
+		applied(enabled: boolean): void;
 	};
 	localEngines: {
 		/** The stored pref `LOCAL_ENGINE_DETECT_PREF`, unparsed. */
@@ -229,6 +229,8 @@ export interface AccountRotationDeps {
 	read(): unknown;
 	/** Store the pref and push it to every live omp this machine runs (its own tabs and the ones it hosts). */
 	write(mode: AccountRotationMode): void;
+	/** The core stored this setting and reached these lanes itself. */
+	applied(mode: AccountRotationMode, lanes: string[]): void;
 	/** The gui-bridge `accountRotation` probe for this machine's omp; null before one has answered. */
 	evenSupported(): Promise<boolean | null>;
 }
@@ -324,9 +326,19 @@ export class LocalMachine implements MachineServices {
 		return this.modelSetupResearchPick();
 	}
 
+	rotationSupport(): Promise<boolean | null> {
+		return this.#deps.accountRotation.evenSupported();
+	}
+
+	rotationApplied(mode: AccountRotationMode, lanes: string[]): void {
+		this.#deps.accountRotation.applied(mode, lanes);
+	}
+
 	async accountRotation(): Promise<AccountRotationState> {
-		const { read, evenSupported } = this.#deps.accountRotation;
-		return { mode: parseAccountRotationPref(read()), evenSupported: await evenSupported() };
+		return {
+			mode: parseAccountRotationPref(this.#deps.accountRotation.read()),
+			evenSupported: await this.rotationSupport(),
+		};
 	}
 
 	async setAccountRotation(mode: AccountRotationMode): Promise<AccountRotationState> {
@@ -342,7 +354,12 @@ export class LocalMachine implements MachineServices {
 	async setCreditSpend(enabled: boolean): Promise<CreditSpendState> {
 		if (typeof enabled !== "boolean") throw codedError("invalid_preference_key", "Invalid credit use preference");
 		this.#deps.creditSpend.write(enabled);
+		this.creditSpendApplied(enabled);
 		return this.creditSpend();
+	}
+
+	creditSpendApplied(enabled: boolean): void {
+		this.#deps.creditSpend.applied(enabled);
 	}
 
 	async localEngineDetect(): Promise<LocalEngineDetectState> {

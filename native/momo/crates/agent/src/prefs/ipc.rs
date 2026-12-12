@@ -1,20 +1,22 @@
 //! Direct core IPC handlers for all `prefs:*` channels (9 channels, H(c), routed
 //! `tauri-shell -> momo-core`).
 //!
-//! Preference reads and launch profiles use the profile file or the paired host link. The inspector
-//! retains main's runtime overrides for prefs:get and prefs:update-launch-profile.
+//! The store owns reads and writes. Main applies the live effects after a commit. The inspector
+//! can intercept get, set and launch profile edits before their normal paths, including on a paired host.
 //!
 //! Preference mutations (`prefs:set`, `prefs:update-launch-profile`, `prefs:update-sidebar`) enqueue
 //! synchronously onto a per-caller FIFO write lane before returning their async future, guaranteeing that
 //! back-to-back writes from the same window/connection execute and reach Node strictly in arrival order even
 //! across independently spawned `Dir::Invoke` tasks.
 
+use super::page;
 use crate::relock::Relock;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock};
 
 use momo_remote::remote::devices::host_call;
+use momo_services::browsers;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
@@ -29,6 +31,8 @@ static PORT: IpcPort = IpcPort::new("prefs_unavailable", "Preferences service is
 struct Profile {
     prefs_file: String,
     locale: String,
+    #[serde(default)]
+    browser_probe: Value,
 }
 
 // Facts from the main connection that registered this profile. The core can also receive an
@@ -188,61 +192,124 @@ fn inspector_overrides() -> bool {
     std::env::var("MOMO_TEST_NODE_INSPECT").as_deref() == Ok("1")
 }
 
-pub fn ipc_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    if inspector_overrides() {
-        return PORT.ask_optional_value("get", ctx, args);
+/// Only the test inspector can install an ipcMain.handle override. Fall through to the
+/// same native operation as production when none was installed, including for undefined results.
+async fn inspect(
+    ctx: &IpcContext,
+    channel: &str,
+    args: &[Value],
+    bin: Option<&[u8]>,
+) -> Result<Option<Option<Value>>, Fault> {
+    if !inspector_overrides() {
+        return Ok(None);
     }
-    with_file(ctx, move |file| {
-        let payload = args
-            .first()
-            .and_then(Value::as_object)
-            .ok_or_else(|| Fault::new("invalid_preference_key", "Invalid preference request"))?;
-        match payload.get("key") {
-            None => super::store(file).map(|map| Some(Value::Object(map))),
-            Some(Value::String(key)) if key.is_empty() => {
-                super::store(file).map(|map| Some(Value::Object(map)))
-            }
-            Some(Value::String(key)) => super::get(file, key),
-            _ => Err(Fault::new(
-                "invalid_preference_key",
-                "Invalid preference key",
-            )),
+    let (answer, _) = PORT
+        .ask_value_bin(
+            "inspect",
+            ctx.clone(),
+            vec![json!(channel), Value::Array(args.to_vec())],
+            bin.map(<[u8]>::to_vec),
+        )
+        .await?;
+    Ok(answer.as_ref().and_then(|r| {
+        r["defined"]
+            .as_bool()
+            .map(|defined| defined.then(|| r["value"].clone()))
+    }))
+}
+
+pub fn ipc_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        if let Some(result) = inspect(&ctx, "prefs:get", &args, None).await? {
+            return Ok(result);
         }
+        with_file(ctx, move |file| {
+            let payload = args.first().and_then(Value::as_object).ok_or_else(|| {
+                Fault::new("invalid_preference_key", "Invalid preference request")
+            })?;
+            match payload.get("key") {
+                None => super::store(file).map(|map| Some(Value::Object(map))),
+                Some(Value::String(key)) if key.is_empty() => {
+                    super::store(file).map(|map| Some(Value::Object(map)))
+                }
+                Some(Value::String(key)) => super::get(file, key),
+                _ => Err(Fault::new(
+                    "invalid_preference_key",
+                    "Invalid preference key",
+                )),
+            }
+        })
+        .await
     })
 }
 
+/// The model switches have live effects of their own (pool, detector and hosted sessions).
+/// Both settings APIs must use the same writer, installed by momo-core's models module.
+type ModelWriter = fn(IpcContext, Vec<Value>) -> Handled;
+static MODEL_WRITERS: OnceLock<[(&str, ModelWriter); 3]> = OnceLock::new();
+
+pub fn install_model_writers(writers: [(&'static str, ModelWriter); 3]) {
+    let _ = MODEL_WRITERS.set(writers);
+}
+
 pub fn ipc_set(ctx: IpcContext, args: Vec<Value>, bin: Option<Vec<u8>>) -> HandledBin {
-    let key = ctx.caller.key.clone();
-    let run: HandledBin =
-        if !inspector_overrides() && args.first().is_some_and(|p| p.get("device").is_some()) {
-            // The host applies the setting and triggers the same checks as its own Settings window.
-            Box::pin(async move {
-                let payload = &args[0];
-                let key = payload["key"].as_str().ok_or_else(|| {
-                    Fault::new("invalid_preference_key", "Invalid preference key").marked()
-                })?;
+    enqueue_write_bin(
+        ctx.caller.key.clone(),
+        Box::pin(async move {
+            if inspect(&ctx, "prefs:set", &args, bin.as_deref())
+                .await?
+                .is_some()
+            {
+                return Ok((None, None));
+            }
+            let mut payload = args.into_iter().next().unwrap_or(Value::Null);
+            let key = payload["key"]
+                .as_str()
+                .ok_or_else(|| page::invalid("Invalid preference key"))?
+                .to_owned();
+            if payload.get("device").is_some() {
+                // The host applies the setting and triggers the same checks as its own Settings window.
                 let (Some(host), "toolsAutoUpdate", Some(enabled)) =
-                    (device(payload), key, payload["value"].as_bool())
+                    (device(&payload), key.as_str(), payload["value"].as_bool())
                 else {
-                    return Err(Fault::new(
-                        "invalid_preference_key",
-                        "Invalid paired computer preference",
-                    )
-                    .marked());
+                    return Err(page::invalid("Invalid paired computer preference"));
                 };
                 host_call::page_request(
                     host,
                     "host.cliTools.setAutoUpdate",
-                    json!({"enabled": enabled}),
+                    json!({"enabled":enabled}),
                     None,
                 )
                 .await?;
-                Ok((None, None))
-            })
-        } else {
-            PORT.ask_void_bin("set", ctx, args, bin)
-        };
-    enqueue_write_bin(key, run)
+                return Ok((None, None));
+            }
+            let mut value = payload
+                .as_object_mut()
+                .and_then(|object| object.remove("value"));
+            if let (Some(value), Some(bin)) = (&mut value, bin) {
+                page::buffers(value, &bin);
+            }
+            page::check(&key, value.as_ref())?;
+            PORT.connected()?;
+            let effect = if let Some((_, write)) = MODEL_WRITERS
+                .get()
+                .and_then(|writers| writers.iter().find(|(k, _)| *k == key))
+            {
+                write(ctx.clone(), value.into_iter().collect()).await?;
+                json!({"key":key,"machine":true})
+            } else {
+                let effect = if key == "language" {
+                    json!({"key":key,"value":value})
+                } else {
+                    json!({"key":key})
+                };
+                with_file(ctx.clone(), move |file| page::store(file, &key, value)).await?;
+                effect
+            };
+            PORT.ask_void("changed", ctx, vec![effect]).await?;
+            Ok((None, None))
+        }),
+    )
 }
 
 pub fn ipc_update_sidebar(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -255,12 +322,13 @@ pub fn ipc_update_sidebar(ctx: IpcContext, args: Vec<Value>) -> Handled {
             } else {
                 "window"
             };
+            PORT.connected()?;
             let applied = with_file(ctx.clone(), move |file| {
                 super::sidebar::update(file, args.first().unwrap_or(&Value::Null), from)
                     .map(|change| change.page_effects())
             })
             .await?;
-            PORT.ask_void("sidebarChanged", ctx, vec![applied]).await
+            PORT.ask_void("changed", ctx, vec![applied]).await
         }),
     )
 }
@@ -270,9 +338,6 @@ fn device(payload: &Value) -> Option<&str> {
 }
 
 fn launch_profile(ctx: IpcContext, args: Vec<Value>, write: bool) -> Handled {
-    if write && inspector_overrides() {
-        return PORT.ask_optional_value("updateLaunchProfile", ctx, args);
-    }
     let payload = args.first().cloned().unwrap_or(Value::Null);
     if let Some(device) = device(&payload).map(str::to_owned) {
         return Box::pin(async move {
@@ -309,15 +374,74 @@ pub fn ipc_get_launch_profile(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 pub fn ipc_update_launch_profile(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    enqueue_write(ctx.caller.key.clone(), launch_profile(ctx, args, true))
+    enqueue_write(
+        ctx.caller.key.clone(),
+        Box::pin(async move {
+            if let Some(answer) = inspect(&ctx, "prefs:update-launch-profile", &args, None).await? {
+                return Ok(answer);
+            }
+            launch_profile(ctx, args, true).await
+        }),
+    )
 }
 
-pub fn ipc_default_browser_status(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("defaultBrowserStatus", ctx, args)
+fn browser_probe() -> Result<Value, Fault> {
+    profile_fact(|p| p.browser_probe.clone())
+        .filter(Value::is_object)
+        .ok_or_else(|| Fault::new("prefs_unavailable", "Browser probe is not connected"))
 }
 
-pub fn ipc_default_browser_install_relay(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("installBrowserRelay", ctx, args)
+pub fn ipc_default_browser_status(_: IpcContext, _: Vec<Value>) -> Handled {
+    Box::pin(async {
+        let answer = browsers::status(browser_probe()?).await?;
+        let result: Value = serde_json::from_str(answer.result.get()).map_err(Fault::internal)?;
+        if result["changed"] == true {
+            PORT.connected()?
+                .ask::<(), _>("browserChanged", &json!({}))
+                .await?;
+        }
+        Ok(Some(result["status"].clone()))
+    })
+}
+
+pub fn ipc_default_browser_install_relay(_: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let missing = || Fault::new("port_error", "That browser is not installed");
+        let id: browsers::Id =
+            serde_json::from_value(args.first().unwrap_or(&Value::Null)["browser"].clone())
+                .map_err(|_| missing())?;
+        let facts = browser_probe()?;
+        let params = serde_json::from_value(facts["probe"].clone()).map_err(Fault::internal)?;
+        let browser = browsers::installed(params)
+            .await?
+            .into_iter()
+            .find(|browser| browser.id == id)
+            .ok_or_else(missing)?;
+        let port = PORT.connected()?;
+        let omp: Value = port.ask("relayOmp", &json!({})).await?;
+        let native: Vec<browsers::Id> =
+            serde_json::from_value(facts["nativeHostBrowsers"].clone()).map_err(Fault::internal)?;
+        if !native.contains(&id) {
+            return Err(Fault::new(
+                "port_error",
+                format!(
+                    "omp does not register a native messaging host for {} on this platform",
+                    browser.name
+                ),
+            ));
+        }
+        let params = serde_json::from_value(
+            json!({"omp":omp,"id":id,"home":facts["probe"]["places"]["home"]}),
+        )
+        .map_err(Fault::internal)?;
+        let scope = crate::server::Scope::detached();
+        let dir = browsers::install(params, scope.clone()).await?;
+        let result = json!({"dir":dir});
+        // The instructions remain usable through the revealed folder even if opening the browser fails.
+        port.ask::<(), _>("revealRelay", &result).await?;
+        browsers::open_extensions(browser, scope).await?;
+        Ok(Some(result))
+    })
 }
 
 pub fn ipc_mac_permissions_status(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -404,7 +528,15 @@ mod tests {
         register(&mut registry);
         registry.get("prefs.ipcPort").unwrap()(crate::server::Call {
             params: serde_json::value::to_raw_value(
-                &json!({"port":93002,"prefsFile":file,"locale":"ko-KR"}),
+                &json!({"port":93002,"prefsFile":file,"locale":"ko-KR","browserProbe":{
+                    "nativeHostBrowsers":["chrome"],
+                    "probe":{
+                        "places":{"platform":"darwin","home":dir.path(),"appDirs":[dir.path()],"programDirs":[],"localAppData":dir.path()},
+                        "browsers":[{"id":"chrome","name":"Google Chrome"}],
+                        "ego":{"home":dir.path(),"cwd":dir.path(),"pathEnv":""},
+                        "refresh":true
+                    }
+                }}),
             )
             .unwrap(),
             scope: crate::server::Scope::detached(),
@@ -442,6 +574,27 @@ mod tests {
             "invalid_preference_key"
         );
 
+        // Recheck settings against the same native snapshot as a spawn. Only a change reaches live tabs.
+        let status = || ipc_default_browser_status(local.clone(), vec![]);
+        assert_eq!(status().await.unwrap().unwrap()["browsers"], json!([]));
+        for id in ["missing", "chrome"] {
+            let err = ipc_default_browser_install_relay(local.clone(), vec![json!({"browser":id})])
+                .await
+                .unwrap_err();
+            assert_eq!(err.message, "That browser is not installed");
+        }
+        assert!(frames.try_recv().is_err());
+        std::fs::create_dir(dir.path().join("Google Chrome.app")).unwrap();
+        let refresh = tokio::spawn(status());
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        assert_eq!(parsed["data"]["method"], "browserChanged");
+        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
+        let installed = refresh.await.unwrap().unwrap().unwrap();
+        assert_eq!(installed["browsers"][0]["id"], "chrome");
+        assert_eq!(status().await.unwrap(), Some(installed));
+        assert!(frames.try_recv().is_err());
+
         let set_val = tokio::spawn(ipc_set(
             ctx(Some(2), None),
             vec![json!({"key": "fontSize", "value": 18})],
@@ -449,9 +602,13 @@ mod tests {
         ));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "set");
+        assert_eq!(parsed["data"]["method"], "changed");
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(set_val.await.unwrap().unwrap(), (None, None));
+        assert_eq!(
+            super::super::get(&file, "fontSize").unwrap(),
+            Some(json!(18))
+        );
 
         let sidebar = tokio::spawn(ipc_update_sidebar(
             IpcContext {
@@ -463,7 +620,8 @@ mod tests {
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
         assert_eq!(parsed["event"], "port");
-        assert_eq!(parsed["data"]["method"], "sidebarChanged");
+        assert_eq!(parsed["data"]["method"], "changed");
+        assert_eq!(parsed["data"]["args"]["args"][0]["key"], "sidebar");
         assert_eq!(parsed["data"]["args"]["args"][0]["refreshProjects"], false);
         assert_eq!(parsed["data"]["args"]["caller"]["window"], -4);
         assert_eq!(parsed["data"]["args"]["caller"]["connId"], "conn-p");
@@ -534,7 +692,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prefs_writes_from_same_caller_serialize_in_arrival_order_and_forward_binary_tails() {
+    async fn writes_store_binary_tails_before_notifying_in_caller_order() {
         let _guard = crate::TEST_LOCK.lock().await;
         PORT.replace(None);
 
@@ -542,20 +700,25 @@ mod tests {
         let port = Port::open(&events, 93_008, Value::Null).unwrap();
         PORT.replace(Some(Arc::clone(&port)));
 
+        let dir = tempfile::tempdir().unwrap();
+        let file = resolve_prefs_file(dir.path()).unwrap();
+        let caller = |window| IpcContext {
+            user_data: Some(dir.path().to_owned()),
+            ..ctx(Some(window), None)
+        };
         // Enqueue three back-to-back writes from the same window (`w9`) without awaiting any of them, plus one from a
         // separate window (`w10`). Even if we poll the later futures first, `w9`'s writes must hit the port strictly
         // in arrival order (1 -> 2 -> 3), while `w10` is independent.
         let first = ipc_set(
-            ctx(Some(9), None),
+            caller(9),
             vec![json!({"key": "theme", "value": "first"})],
             None,
         );
         let second = ipc_set(
-            ctx(Some(9), None),
+            caller(9),
             vec![json!({"key": "blob", "value": {"$binRef": [0, 3]}})],
             Some(vec![7, 8, 9]),
         );
-        let dir = tempfile::tempdir().unwrap();
         let third = ipc_update_launch_profile(
             IpcContext {
                 user_data: Some(dir.path().to_owned()),
@@ -564,7 +727,7 @@ mod tests {
             vec![json!({"cwd": dir.path(), "patch": {"noRules": true}})],
         );
         let other_win = ipc_set(
-            ctx(Some(10), None),
+            caller(10),
             vec![json!({"key": "other", "value": true})],
             None,
         );
@@ -590,8 +753,13 @@ mod tests {
             let window = parsed["data"]["args"]["caller"]["window"].as_i64();
             let ask = parsed["data"]["ask"].as_u64().unwrap();
             if window == Some(9) {
-                assert_eq!(parsed["data"]["method"], "set");
-                assert_eq!(parsed["data"]["args"]["args"][0]["value"], "first");
+                assert_eq!(parsed["data"]["method"], "changed");
+                assert_eq!(parsed["data"]["args"]["args"][0], json!({"key":"theme"}));
+                assert_eq!(
+                    super::super::get(&file, "theme").unwrap(),
+                    Some(json!("first"))
+                );
+                assert_eq!(super::super::get(&file, "blob").unwrap(), None);
                 ask_first = Some(ask);
             } else {
                 assert_eq!(window, Some(10));
@@ -602,7 +770,7 @@ mod tests {
         apply_answer(&port, ask_other.unwrap(), Ok("null"));
         assert_eq!(ho.await.unwrap().unwrap(), (None, None));
 
-        // Settling `first` releases `second` (with its binary tail intact), still holding `third`.
+        // Settling `first` releases `second` (the raw bytes stay in the core), still holding `third`.
         apply_answer(&port, ask_first.unwrap(), Ok("null"));
         assert_eq!(h1.await.unwrap().unwrap(), (None, None));
 
@@ -611,9 +779,13 @@ mod tests {
         assert!(frames.try_recv().is_err());
         let (head2, bin2) = frame2.parts();
         let parsed2: Value = serde_json::from_slice(head2).unwrap();
-        assert_eq!(parsed2["data"]["method"], "set");
+        assert_eq!(parsed2["data"]["method"], "changed");
         assert_eq!(parsed2["data"]["args"]["args"][0]["key"], "blob");
-        assert_eq!(bin2, Some(&[7u8, 8, 9][..]));
+        assert_eq!(bin2, None);
+        assert_eq!(
+            super::super::get(&file, "blob").unwrap(),
+            Some(json!({"type":"Buffer","data":[7,8,9]}))
+        );
         assert!(!h3.is_finished());
         apply_answer(&port, parsed2["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(h2.await.unwrap().unwrap(), (None, None));

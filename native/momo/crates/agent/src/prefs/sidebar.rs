@@ -618,7 +618,7 @@ impl Applied {
                     | Change::SetGroupAlias { .. }
             )
         );
-        json!({"refreshProjects": refresh, "log": self.log})
+        json!({"key": KEY, "refreshProjects": refresh, "log": self.log})
     }
 }
 

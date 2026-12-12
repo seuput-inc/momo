@@ -8,8 +8,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { parse } from "yaml";
 import { CLAUDE_API_URL } from "../../resources/gui-bridge/claude-key-models";
 import type { CustomProviderInput } from "../shared/ipc-types";
+import { CorePort } from "./core/ports";
 import { core } from "./core/process";
 import {
+	claudeOffers,
 	deleteModelsProvider,
 	extendClaudeKeyModels,
 	listModelsProviders,
@@ -40,13 +42,17 @@ describe.skipIf(!available)("models.yml through installed stock", () => {
 	let dir: string;
 	let file: string;
 	let original: string | undefined;
-	beforeEach(() => {
+	let port: CorePort;
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "omp-models-stock-"));
 		file = join(dir, "models.yml");
 		original = process.env.PI_CODING_AGENT_DIR;
 		process.env.PI_CODING_AGENT_DIR = dir;
+		port = new CorePort({ claudeOffers });
+		await core().call("models.ipcPort", { port: port.id });
 	});
 	afterEach(() => {
+		port.close();
 		vi.unstubAllGlobals();
 		stopStockHelper();
 		if (original === undefined) delete process.env.PI_CODING_AGENT_DIR;
