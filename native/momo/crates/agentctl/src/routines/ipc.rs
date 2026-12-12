@@ -326,8 +326,6 @@ pub fn ipc_sidebar_projects_command(ctx: IpcContext, args: Vec<Value>) -> Handle
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use serde_json::json;
 
     use super::*;
@@ -349,7 +347,7 @@ mod tests {
     fn ipc_bots_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
         ipc_bots_command_with(ctx, args, NO_SHELL)
     }
-    use crate::ports::{Port, apply_answer};
+    use crate::ports::Port;
     use crate::server::Events;
 
     fn ctx(window: Option<i64>, conn_id: Option<&str>) -> IpcContext {
@@ -580,7 +578,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_feed_read_needs_a_viewer_and_a_project_list_its_main_port() {
+    async fn a_feed_read_needs_a_viewer_and_a_project_command_checks_the_request() {
         let _guard = crate::TEST_LOCK.lock().await;
         let mut agent = ctx(Some(2), None);
         agent.caller.native_window = Some(false);
@@ -615,9 +613,6 @@ mod tests {
                 "invalid_params"
             );
         }
-        let (events, _tx, mut frames) = Events::capture();
-        let port = Port::open(&events, 92_003, Value::Null).unwrap();
-        crate::routines::sidebar_projects::test_port(Some(Arc::clone(&port)));
         assert_eq!(
             ipc_sidebar_projects_command(ctx(Some(2), None), vec![json!({"action":"drop"})])
                 .await
@@ -625,18 +620,6 @@ mod tests {
                 .code,
             "invalid_params"
         );
-        let waiting = tokio::spawn(ipc_sidebar_projects_command(
-            ctx(Some(2), None),
-            vec![json!({"action":"get","extra":1})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        let data = &parsed["data"];
-        assert_eq!(data["method"], "command");
-        assert_eq!(data["args"]["args"], json!([{"action":"get"}]));
-        apply_answer(&port, data["ask"].as_u64().unwrap(), Ok("1"));
-        assert_eq!(waiting.await.unwrap().unwrap(), Some(json!(1)));
-        crate::routines::sidebar_projects::test_port(None);
         // A paired host's list goes over that host's link: none is paired here.
         assert_eq!(
             ipc_sidebar_projects_command(

@@ -6,25 +6,17 @@
 //! paired host's reply is projected to the state's fields, as zod's parse did: unknown members leave, `worktrees`
 //! defaults to `{}`, and any other mismatch refuses the reply.
 //!
-//! A paired host's list is read and changed over that host's own link (`host.projects.command`). This computer's
-//! list is main's live `SidebarProjects` (`src/main/sidebar-projects.ts`: its session-derived sync, layout, profile
-//! ownership and pushes to windows and paired devices), which the core reaches through `sidebarProjects.ipcPort`'s one
-//! method `command`, handed a request already checked here.
+//! Paired commands use the host link. The local service serializes all changes to one stored list.
+
+mod list;
+mod local;
 
 use serde_json::{Map, Value, json};
 
-use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
-use crate::server::{Fault, Registry};
+use crate::server::Fault;
 
-static PORT: IpcPort = IpcPort::new(
-    "sidebar_projects_unavailable",
-    "The sidebar's project list is not available yet",
-);
-
-pub fn register(registry: &mut Registry) {
-    registry.add("sidebarProjects.ipcPort", |call| PORT.open_call(call));
-}
+pub use local::register;
 
 /// `sidebar-projects:command(request, device?)`.
 pub fn ipc_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -40,7 +32,7 @@ pub fn ipc_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
             .await?;
             return state(&reply).map(Some);
         }
-        PORT.ask_value("command", ctx, vec![request]).await
+        local::page(ctx, request).await.map(Some)
     })
 }
 
@@ -259,11 +251,6 @@ pub fn state(value: &Value) -> Result<Value, Fault> {
             "The paired computer sent a project list this app cannot read",
         )
     })
-}
-
-#[cfg(test)]
-pub(crate) fn test_port(port: Option<std::sync::Arc<crate::ports::Port<Value>>>) {
-    PORT.replace(port);
 }
 
 #[cfg(test)]
