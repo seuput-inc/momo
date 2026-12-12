@@ -1,5 +1,5 @@
 /**
- * A split's divider: dragging and keys on it, within the ratios that leave each pane its 320 px. A split is shown only
+ * A split's divider: dragging and keys on it, within the ratios that leave each pane its minimum size. A split is shown only
  * where the list docks (a drawer layout shows one pane, `useSinglePane`), and every such layout has the session list's
  * chunk before its first frame (sidebar-chunk.ts), so the divider rides in that chunk (Sidebar.tsx re-exports it) and
  * never on a phone's first screen. SplitWorkspace holds the divider's 5 px track with a plain bar until it is here.
@@ -7,36 +7,39 @@
 import { Columns2, Rows2 } from "lucide-react";
 import type { RefObject } from "react";
 import { useRef } from "react";
-import type { SplitLayout, SplitNode } from "../../../shared/split-layout";
+import type { SplitAxis, SplitLayout, SplitNode } from "../../../shared/split-layout";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useTabsStore } from "../../stores/tabs";
-import { DIVIDER_SIZE, laidOut, SESSION_MIN_WIDTH, splitGrid } from "./session-room";
+import {
+	DIVIDER_SIZE,
+	laidOut,
+	SESSION_MIN_HEIGHT,
+	SESSION_MIN_WIDTH,
+	type SessionRoom,
+	splitGrid,
+} from "./session-room";
 
 const RATIO_STEP = 0.05;
 
 /** The ratios a split may be dragged or keyed to (`updateSplitRatio`'s own range). */
 export const RATIO_RANGE = [0.2, 0.8] as const;
 
-/** The narrowest a split can be drawn at its own ratios with every pane at `SESSION_MIN_WIDTH`. */
-export function splitMinWidth(node: SplitNode): number {
-	if ("tabId" in node) return SESSION_MIN_WIDTH;
-	const first = splitMinWidth(node.first);
-	const second = splitMinWidth(node.second);
-	if (node.axis === "rows") return Math.max(first, second);
+/** Space a subtree needs along the divider's axis at its current ratios. */
+export function splitMinimum(node: SplitNode, axis: SplitAxis): number {
+	if ("tabId" in node) return axis === "columns" ? SESSION_MIN_WIDTH : SESSION_MIN_HEIGHT;
+	const first = splitMinimum(node.first, axis);
+	const second = splitMinimum(node.second, axis);
+	if (node.axis !== axis) return Math.max(first, second);
 	return DIVIDER_SIZE + Math.max(first / node.ratio, second / (1 - node.ratio));
 }
 
-/**
- * The ratios a split drawn `width` wide may take while each of its panes keeps `SESSION_MIN_WIDTH` (a drag, the
- * divider's keys and its `aria-valuemin`/`max` alike), inside `RATIO_RANGE`; null where no ratio leaves both sides
- * their room. A stacked split's ratio sets heights, which have no such minimum.
- */
-export function ratioLimits(node: SplitLayout, width: number): readonly [number, number] | null {
-	if (node.axis === "rows") return RATIO_RANGE;
-	const shared = width - DIVIDER_SIZE;
-	const low = Math.max(RATIO_RANGE[0], laidOut(splitMinWidth(node.first)) / shared);
-	const high = Math.min(RATIO_RANGE[1], 1 - laidOut(splitMinWidth(node.second)) / shared);
+/** Drag, keys and accessible range all stop where the first leaf would become too small. */
+export function ratioLimits(node: SplitLayout, room: SessionRoom): readonly [number, number] | null {
+	const shared = (node.axis === "columns" ? room.width : room.height) - DIVIDER_SIZE;
+	if (shared <= 0) return null;
+	const low = Math.max(RATIO_RANGE[0], laidOut(splitMinimum(node.first, node.axis)) / shared);
+	const high = Math.min(RATIO_RANGE[1], 1 - laidOut(splitMinimum(node.second, node.axis)) / shared);
 	return low <= high ? [low, high] : null;
 }
 
@@ -45,13 +48,13 @@ const clampRatio = (ratio: number, [low, high]: readonly [number, number]) => Ma
 export function SplitDivider({
 	node,
 	path,
-	width,
+	room,
 	grid,
 }: {
 	node: SplitLayout;
 	path: ("first" | "second")[];
-	/** The width the split is drawn at (SplitWorkspace `SplitBranch`). */
-	width: number;
+	/** The size the split is drawn at (SplitWorkspace `SplitBranch`). */
+	room: SessionRoom;
 	/** The split's grid, restyled while a drag is under way. */
 	grid: RefObject<HTMLDivElement | null>;
 }) {
@@ -60,8 +63,8 @@ export function SplitDivider({
 	const dragging = useRef(false);
 	const pending = useRef<number | null>(null);
 	const columns = node.axis === "columns";
-	// Each pane keeps its 320 px while the person drags or keys.
-	const limits = ratioLimits(node, width);
+	// Each pane keeps its minimum size while the person drags or keys.
+	const limits = ratioLimits(node, room);
 	const finish = () => {
 		if (!dragging.current) return;
 		dragging.current = false;
@@ -82,7 +85,7 @@ export function SplitDivider({
 				const increase = columns ? event.key === "ArrowRight" : event.key === "ArrowDown";
 				if (!decrease && !increase) return;
 				event.preventDefault();
-				// A key never takes a pane under its 320 px: the last step stops at the limit, and none moves where no
+				// A key never takes a pane under its minimum size: the last step stops at the limit, and none moves where no
 				// ratio leaves both their room.
 				if (!limits) return;
 				const next = clampRatio(node.ratio + (increase ? RATIO_STEP : -RATIO_STEP), limits);

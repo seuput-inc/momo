@@ -93,7 +93,7 @@ describe("SkillPickerOverlay", () => {
 		expect(row.querySelectorAll("span").length).toBe(2);
 		expect(row.getAttribute("title")).toBe(`agent-reach\n${oneLine(LONG)}`);
 		const panel = document.querySelector("[data-skill-picker]") as unknown as HTMLElement;
-		expect(panel.className).toContain("max-h-[60vh]");
+		expect(panel.className).toContain("omp-composer-menu");
 		expect(panel.className).toContain("bottom-full");
 	});
 

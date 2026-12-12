@@ -3,11 +3,13 @@
  * then how it goes in — inline marker, wrapped attachment block, saved file — or cancel. The field keeps the caret:
  * ←/→ (or ↑/↓, Tab) walk the four actions and Enter takes the one marked; a click elsewhere keeps the paste inline.
  */
+
 import type { RefObject } from "react";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { Button, useHeldOverlay } from "../../common";
 import type { PendingPaste } from "./use-composer-paste";
+import { useMenuRoom } from "./use-menu-room";
 
 export function PasteMenu({
 	paste: live,
@@ -30,6 +32,7 @@ export function PasteMenu({
 	const t = useT();
 	// The choice leaves with its last content: `pending` is `null` the moment a way is taken.
 	const { shown: paste, closing } = useHeldOverlay(live, "instant");
+	useMenuRoom(menuRef, paste !== null);
 	if (!paste) return null;
 	const title = t("input.paste.title", { lines: paste.lineCount, chars: paste.content.length });
 	const lines = paste.content.split("\n");
@@ -48,7 +51,7 @@ export function PasteMenu({
 			aria-label={title}
 			inert={closing}
 			className={cx(
-				"absolute right-0 bottom-full left-0 z-(--sc-z-popover) mb-2 rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) p-3 shadow-(--sc-shadow-md) [--sc-pop-origin:bottom_center]",
+				"omp-composer-menu absolute right-0 bottom-full left-0 z-(--sc-z-popover) mb-2 overflow-y-auto rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) p-3 shadow-(--sc-shadow-md) [--sc-pop-origin:bottom_center]",
 				closing ? "omp-pop-out" : "omp-pop-in",
 			)}
 		>

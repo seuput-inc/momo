@@ -4,13 +4,15 @@
  * that work and notes on rows that are not shown. The field keeps focus; a row is taken on mouse down, and the
  * pointer moves the highlight like the history search's (one highlight, never a hover beside a selection).
  */
+
 import { Bot, Cpu, FileCode2, GitPullRequest, MessagesSquare, Smile, Sparkles, Terminal } from "lucide-react";
-import { Fragment, memo, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { currentShellMode, useShellInput } from "../../../hooks/use-shell-mode";
+import { Fragment, memo, useEffect, useRef } from "react";
+import { useShellInput } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { Kbd, OptionRow, useHeldOverlay } from "../../common";
 import type { CompletionGroup, CompletionItem, CompletionMenu } from "./use-completion-menu";
+import { useMenuRoom } from "./use-menu-room";
 
 const SOURCE_META: Record<CompletionMenu["source"], { icon: typeof Terminal; group: CompletionGroup }> = {
 	mention: { icon: FileCode2, group: "files" },
@@ -51,36 +53,6 @@ function HighlightedLabel({ label, ranges }: { label: string; ranges: readonly [
 	);
 }
 
-/**
- * The room above the composer for the menu (a web shell only): from the anchor's top up to the pane's top, less a 16 px
- * margin, re-measured when the pane, the window or the visual viewport (the soft keyboard) resizes. The menu's own
- * `60vh` ceiling reached past the header when the keyboard left 190 px. `null` keeps the CSS ceiling.
- */
-function useMenuRoom(menuRef: RefObject<HTMLElement | null>, present: boolean): number | null {
-	const [room, setRoom] = useState<number | null>(null);
-	useLayoutEffect(() => {
-		const menu = menuRef.current;
-		const anchor = menu?.parentElement;
-		if (!present || !menu || !anchor || currentShellMode() === null) return;
-		const pane = menu.closest<HTMLElement>(".omp-session-pane");
-		const measure = () => {
-			const floor = pane?.getBoundingClientRect().top ?? 0;
-			setRoom(Math.max(0, Math.floor(anchor.getBoundingClientRect().top - floor - 16)));
-		};
-		measure();
-		window.addEventListener("resize", measure);
-		window.visualViewport?.addEventListener("resize", measure);
-		const observer = typeof ResizeObserver === "function" && pane ? new ResizeObserver(measure) : null;
-		if (pane) observer?.observe(pane);
-		return () => {
-			window.removeEventListener("resize", measure);
-			window.visualViewport?.removeEventListener("resize", measure);
-			observer?.disconnect();
-		};
-	}, [menuRef, present]);
-	return room;
-}
-
 export const CompletionList = memo(function CompletionList({
 	menu: live,
 	menuId,
@@ -106,7 +78,7 @@ export const CompletionList = memo(function CompletionList({
 	/** Key hints are for a hardware keyboard: a touch screen (phone or tablet) shows the notes only. */
 	const touch = useShellInput() === "touch";
 	const ref = useRef<HTMLDivElement>(null);
-	const room = useMenuRoom(ref, menu !== null);
+	useMenuRoom(ref, menu !== null);
 	if (!menu) return null;
 	const footer = menu.footer;
 	const meta = SOURCE_META[menu.source] ?? SOURCE_META.command;
@@ -116,13 +88,12 @@ export const CompletionList = memo(function CompletionList({
 		<div
 			aria-hidden={closing || undefined}
 			className={cx(
-				"absolute bottom-full left-0 z-(--sc-z-popover) mb-1 flex max-h-[60vh] w-full flex-col overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) shadow-(--sc-shadow-md) [--sc-pop-origin:bottom_left]",
+				"omp-composer-menu absolute bottom-full left-0 z-(--sc-z-popover) mb-1 flex w-full flex-col overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) shadow-(--sc-shadow-md) [--sc-pop-origin:bottom_left]",
 				closing ? "omp-pop-out" : "omp-pop-in",
 			)}
 			data-completion-menu={menu.source}
 			inert={closing}
 			ref={ref}
-			style={room === null ? undefined : { maxHeight: room }}
 		>
 			<div
 				aria-label={t("input.completion.label")}

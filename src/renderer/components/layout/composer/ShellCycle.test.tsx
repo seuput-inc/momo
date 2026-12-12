@@ -76,7 +76,7 @@ describe("narrow composer toolbar", () => {
 	});
 
 	it("folds the labels by the toolbar's width: run chip, glyphs, then the model's effort and name only when tight", () => {
-		expect(containerBlocks("omp-toolbar (max-width: 740px)")).toContain(".omp-composer-fold-2");
+		expect(containerBlocks("omp-toolbar (max-width: 660px)")).toContain(".omp-composer-fold-2");
 		expect(containerBlocks("omp-toolbar (max-width: 620px)")).toContain(".omp-composer-glyphs");
 		// A 490 px composer (the owner's screenshot, 4 Dec 2026) has room for the name and effort: neither folds there.
 		for (const width of [620, 500, 440]) {

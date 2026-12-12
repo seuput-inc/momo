@@ -5,13 +5,12 @@
  *
  * The main area shows either the open session (title bar, tabs, banners,
  * transcript + composer) or one of the three destination pages — Agents,
- * Insights, Settings — with the sidebar still visible. Esc on a page or
+ * Insights, Settings — with the navigation rail still visible. Esc on a page or
  * selecting a session returns to the session view; the session view stays
  * mounted underneath so its scroll position and composer survive.
  *
- * Responsive: neither side folds or covers the sessions on its own. The list and the side panel stay docked at
- * every width and fit the window together with the sessions' 320 px (side-widths.ts); only a phone shows the panel
- * as a full-screen sheet and the list in a drawer.
+ * The list and panel dock beside the session while it can keep 320 px. Narrower desktop windows use
+ * the list drawer, then switch between panel and session in the same slot (side-widths.ts).
  */
 
 import { ArrowLeft, Menu, PanelLeft, X } from "lucide-react";
@@ -43,6 +42,7 @@ import { preloadComposerExtras } from "./composer/composer-extras";
 import { PanelContainer, preloadPanelViews } from "./PanelContainer";
 import { EdgeSwipeZone, SidebarDrawer } from "./SidebarDrawer";
 import { StatusBar } from "./status-bar/StatusBar";
+import { usePanelChoice, useSideFit } from "./use-side-widths";
 // The session list's look stays on the first screen, where the list's own chunk (sidebar-chunk.ts) is not: 7.6 KB,
 // one request less for a page that waits for the list, and the stylesheet keeps its place in the cascade.
 import "../../styles/sidebar.css";
@@ -394,7 +394,12 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 	useEffect(() => {
 		if (botsAvailable) ensureBots();
 	}, [botsAvailable]);
-	const drawerReady = useDrawerSidebarSync(drawer);
+	// Count a panel that will come back with the session, too. Returning from Settings via
+	// Sessions must not reset a just-opened drawer when the panel mounts.
+	const panelWidth = usePanelChoice();
+	const fit = useSideFit(panelVisible ? { panel: panelWidth } : undefined);
+	const narrowDrawer = shellMode === null && fit.listDrawer;
+	const drawerReady = useDrawerSidebarSync(drawer || narrowDrawer);
 	const Sidebar = useSidebar();
 	const SidebarRail = useSidebarRail();
 	const CustomizeHost = useSidebarCustomizeHost();
@@ -418,9 +423,11 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 	// The shell's own tour: nav rows, search, sessions, status bar, side panel (on the session view).
 	useFirstVisitTour("shell", !onPage);
 	const panelOpen = !onPage && panelVisible;
-	// The side panel docks beside the sessions at every width (PanelContainer); only a phone shows it as a sheet.
+	// A very narrow desktop alternates between the session and its panel. Keep the mounted
+	// panel (including any unsaved editor) in place across the threshold.
 	const panelSheet = shellMode === "phone";
-	const panelDocked = panelOpen && !panelSheet;
+	const solo = shellMode === null && fit.panelSolo;
+	const panelDocked = panelOpen && !panelSheet && !solo;
 	// A closed panel stays mounted for its exit: a docked one slides out (`fast`), a sheet closes on its own (`med`).
 	const panel = useOverlayPresence(panelOpen, panelSheet ? "med" : "fast");
 
@@ -493,7 +500,8 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 				// The docked panel's side as a mark, never asked as `:has(> .omp-inspector)`: a `:has()` on this root made
 				// every node streaming output inserted restyle the shell's matching descendants (has-anchors.test.ts).
 				data-panel={panelDocked ? panelSide : undefined}
-				data-sidebar={sidebarVisible && !onPage && !drawer ? "docked" : "hidden"}
+				data-panel-solo={(solo && panel.mounted) || undefined}
+				data-sidebar={sidebarVisible && !onPage && !drawer && !narrowDrawer ? "docked" : "hidden"}
 				onFocusCapture={event => preloadForIntent(event.target)}
 				onPointerOverCapture={event => preloadForIntent(event.target)}
 				onTouchStartCapture={event => preloadForIntent(event.target)}
@@ -509,7 +517,10 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 					// Two levels where the list docks (Orca's app rail and list): the rail always, the list as left.
 					<>
 						<SidebarRail />
-						{!onPage && sidebarVisible && <Sidebar desktopChrome={desktopChrome} rail />}
+						{!onPage &&
+							(narrowDrawer
+								? drawerReady && <SidebarDrawer desktop />
+								: sidebarVisible && <Sidebar desktopChrome={desktopChrome} rail />)}
 					</>
 				) : (
 					// The rail's 40 px held until its chunk lands (a page widened out of the drawer before it): the
@@ -518,7 +529,11 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 				)}
 				{panel.mounted && panelSide === "left" && <PanelContainer closing={panel.closing} />}
 
-				<main aria-label={t("shell.main")} className="omp-workspace-main relative flex min-w-0 flex-1 flex-col">
+				<main
+					inert={solo && panelOpen}
+					aria-label={t("shell.main")}
+					className="omp-workspace-main relative flex min-w-0 flex-1 flex-col"
+				>
 					<div className={onPage ? "hidden" : "flex min-h-0 flex-1 flex-col"} data-session-view>
 						{!desktopChrome && <WebSessionBar />}
 						<TabHousekeeping />
