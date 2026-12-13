@@ -5,7 +5,8 @@
 //! - Catalog and schema metadata are embedded from `resources/gui-bridge/modes/a2ui-{catalog,schema}.json`
 //!   (single source of truth; zero drift with the OMP bridge and renderer).
 //! - Enforces every security & integrity cap: messages ≤ 256 KB, ≤ 200 components/surface, nesting depth ≤ 20,
-//!   dataModel ≤ 256 KB, `Image.url` must be a literal string (no `@path`/`@call`), no `Video`/`AudioPlayer`,
+//!   dataModel ≤ 256 KB, `Image.url` must be a literal string (no `@path`/`@call`), `Model3D.url` a literal string
+//!   naming a model file (`model3d_format`, the bridge's `a2ui-model3d-contracts.ts`), no `Video`/`AudioPlayer`,
 //!   no `TextField.variant == "obscured"`, no `callRendererFunction`/`agentFunctionResponse`, UAX #31 component
 //!   ids and metadata extension names, prototype-pollution path blocking, `openUrl` http(s) check, exactly one
 //!   `root` per surface, every child reference resolves, no cycles, unique `surfaceId` per session, updates only
@@ -367,7 +368,7 @@ fn build_catalog_index() -> CatalogIndex {
         }
     }]);
     let description = [
-        "Show the person a small UI inline in the Momo chat, drawn with Momo's own controls on their computer and phone (A2UI v1.0): a form to fill in, a confirmation with details, a choice that needs context, a chart, a table or key figures.",
+        "Show the person a small UI inline in the Momo chat, drawn with Momo's own controls on their computer and phone (A2UI v1.0): a form to fill in, a confirmation with details, a choice that needs context, a chart, a table, key figures or a 3D model viewer.",
         A2UI_USE_HINT,
         r#"messages: A2UI v1.0 messages, each {"version":"1.0", <one of createSurface | updateComponents | updateDataModel | deleteSurface>}. A surface is a flat list of components; exactly one has id "root"; containers name children by id (ids: letters, digits, _). Bind values with {"@path":"/json/pointer"}; inputs write to the surface's data model."#,
         r#"A Button whose action is {"event":{"name","context":{...}}} makes this call wait until the person presses it; the result is that action with its context resolved (sendDataModel: true on createSurface adds the whole data model). Without such a button the call returns at once."#,
@@ -392,7 +393,7 @@ fn build_catalog_index() -> CatalogIndex {
 
 /// When to reach for the tool, so a reply that shows progress, figures or a comparison draws them instead of a markdown
 /// table (the bridge's `A2UI_USE_HINT`, `modes/a2ui-core.ts`). A bot's owner-approval question stays on `momo_item`.
-pub const A2UI_USE_HINT: &str = "Use it unprompted whenever a visual reads better than prose: progress (Progress), key figures (Stat), comparisons (Table), trends (Chart), a structured summary (Card) or an input form (ChoicePicker, TextField). In a bot chat, an owner-approval question still goes through momo_item; lookups and status cards go here.";
+pub const A2UI_USE_HINT: &str = "Use it unprompted whenever a visual reads better than prose: progress (Progress), key figures (Stat), comparisons (Table), trends (Chart), a structured summary (Card), a 3D model file to look over (Model3D) or an input form (ChoicePicker, TextField). In a bot chat, an owner-approval question still goes through momo_item; lookups and status cards go here.";
 
 /// Tool schema exposed on the Momo MCP server (`hostTools`) and Direct API (`native_tools`).
 pub fn a2ui_tool_schema() -> ToolSchema {
@@ -861,6 +862,36 @@ fn check_calls(value: &Value, path: &mut Vec<String>, report: &mut dyn FnMut(&[S
     }
 }
 
+/// What an agent is told when `Model3D.url` names anything but a model file (the bridge's `MODEL3D_URL_MESSAGE`).
+pub const MODEL3D_URL_MESSAGE: &str = "Model3D.url must name a .glb, .gltf, .obj, .fbx, .stl, .ply or .dae file: an absolute path, a file:// URL or an https:// URL.";
+
+/// The model formats the viewer reads, each by its file suffix (the bridge's `MODEL3D_FORMATS`).
+pub const MODEL3D_FORMATS: [&str; 7] = ["glb", "gltf", "obj", "fbx", "stl", "ply", "dae"];
+
+/// The model format a reference names by its suffix (`model3dFormat` in `a2ui-model3d-contracts.ts`).
+/// A URL's query and fragment are not part of its path; in a plain path `?` and `#` are file name characters.
+pub fn model3d_format(url: &str) -> Option<&'static str> {
+    let is_scheme = |scheme: &str| {
+        let mut chars = scheme.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+    };
+    let after_scheme = match url.split_once(':') {
+        Some((scheme, rest)) if is_scheme(scheme) => rest,
+        _ => url,
+    };
+    let path = if after_scheme.starts_with("//") {
+        url.split(['?', '#']).next().unwrap_or(url)
+    } else {
+        url
+    };
+    // The suffix is what follows the last dot, letters only, as the bridge's rule reads it.
+    let (_, suffix) = path.rsplit_once('.')?;
+    MODEL3D_FORMATS
+        .into_iter()
+        .find(|format| suffix.eq_ignore_ascii_case(format))
+}
+
 fn is_http_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     let rest = if let Some(r) = lower.strip_prefix("https://") {
@@ -1094,6 +1125,24 @@ fn check_components(
                 "Image.url must be a literal string (data bindings are not allowed for image URLs)."
                     .to_owned(),
             );
+        }
+        // Security §4: Model3D.url is a literal string naming a model file; the viewer reads no other file.
+        if kind == "Model3D"
+            && let Some(url) = comp.get("url")
+        {
+            let mut p = comp_path.clone();
+            p.push("url".to_owned());
+            match url.as_str() {
+                None => local(
+                    &p,
+                    "Model3D.url must be a literal string (data bindings are not allowed for model URLs)."
+                        .to_owned(),
+                ),
+                Some(text) if model3d_format(text).is_none() => {
+                    local(&p, MODEL3D_URL_MESSAGE.to_owned());
+                }
+                Some(_) => {}
+            }
         }
         // Security §4: Chart series cap (1..=8).
         if kind == "Chart"
@@ -1937,7 +1986,11 @@ mod tests {
         ] {
             assert!(schema.description.contains(name), "missing {name}");
         }
-        assert_eq!(CATALOG.component_names.len(), 23);
+        assert!(schema.description.contains(
+            "Model3D(url*, description, height, renderMode: pbr|unlit|wireframe|normals, wireframe, showGrid, showAxes, showBounds, showSkeleton, showStats, background: dark|light|checker, autoRotate, animation)"
+        ));
+        assert!(A2UI_USE_HINT.contains("(Model3D)"));
+        assert_eq!(CATALOG.component_names.len(), 24);
         assert!(schema.description.contains("ChoicePicker("));
         assert!(!schema.description.contains("Video("));
         assert!(!schema.description.contains("AudioPlayer("));
@@ -2171,6 +2224,130 @@ mod tests {
     }
 
     #[test]
+    fn validates_the_3d_model_viewer_and_its_props() {
+        let surface = |component: Value| json!([{ "version": "1.0", "createSurface": { "surfaceId": "m3d", "components": [component] } }]);
+        let errors = |component: Value| check_a2ui_call(Some(&surface(component)), &[]).errors;
+
+        // Every model reference form the viewer reads, by suffix alone (any case; a URL's query is not its path).
+        for url in [
+            "/Users/me/game/house.glb",
+            "file:///Users/me/game/hero.gltf",
+            "C:\\game\\assets\\Hero.GLB",
+            "models/tree.gltf",
+            "https://example.com/assets/hero.glb?v=3#top",
+            "/Users/me/game/crate.obj",
+            "/Users/me/game/Knight.FBX",
+            "file:///Users/me/print/bracket.stl",
+            "scans/room.ply",
+            "https://example.com/assets/rig.dae?v=2",
+        ] {
+            let found = errors(json!({ "id": "root", "component": "Model3D", "url": url }));
+            assert!(found.is_empty(), "{url}: {found:?}");
+        }
+        assert_eq!(model3d_format("a/B.GLB"), Some("glb"));
+        assert_eq!(model3d_format("file:///a/b.gltf?x#y"), Some("gltf"));
+        assert_eq!(model3d_format("//host/share/b.glb?x"), Some("glb"));
+        // In a plain path `?` and `#` are file name characters, as in the bridge's rule.
+        assert_eq!(model3d_format("notes#1.glb"), Some("glb"));
+        assert_eq!(model3d_format("a.glb?x"), None);
+        assert_eq!(model3d_format("C:\\a.glb#x"), None);
+        assert_eq!(model3d_format("a.glb\n"), None);
+        for format in MODEL3D_FORMATS {
+            assert_eq!(model3d_format(&format!("/m/a.{format}")), Some(format));
+            assert_eq!(
+                model3d_format(&format!("/m/a.{}", format.to_ascii_uppercase())),
+                Some(format)
+            );
+        }
+        // A material library is a model's side file, never the model; a suffix is the whole word after the last dot.
+        for other in [
+            "/m/a.mtl",
+            "/m/a.objx",
+            "/m/a.xobj",
+            "/m/obj",
+            "/m/a.",
+            "/m/a.fbx.bak",
+        ] {
+            assert_eq!(model3d_format(other), None, "{other}");
+        }
+
+        let full = errors(json!({
+            "id": "root", "component": "Model3D", "url": "/m/hero.glb",
+            "description": { "@path": "/caption" }, "height": 480, "autoRotate": true,
+            "showGrid": true, "wireframe": false, "animation": "Walk", "weight": 1,
+            "renderMode": "unlit", "showAxes": true, "showBounds": true, "showSkeleton": true,
+            "showStats": true, "background": "checker"
+        }));
+        assert!(full.is_empty(), "{full:?}");
+        for (prop, values) in [
+            (
+                "renderMode",
+                ["pbr", "unlit", "wireframe", "normals"].as_slice(),
+            ),
+            ("background", ["dark", "light", "checker"].as_slice()),
+        ] {
+            for value in values {
+                let mut component =
+                    json!({ "id": "root", "component": "Model3D", "url": "/m/hero.fbx" });
+                component[prop] = json!(value);
+                let found = errors(component);
+                assert!(found.is_empty(), "{prop} {value}: {found:?}");
+            }
+        }
+        for animation in [json!(true), json!(false), json!("Idle")] {
+            let found = errors(
+                json!({ "id": "root", "component": "Model3D", "url": "/m/hero.glb", "animation": animation }),
+            );
+            assert!(found.is_empty(), "{found:?}");
+        }
+        // The viewer keeps any height in its range, so an out-of-range number is no error.
+        for height in [1, 99_999] {
+            let found = errors(
+                json!({ "id": "root", "component": "Model3D", "url": "/m/hero.glb", "height": height }),
+            );
+            assert!(found.is_empty(), "{found:?}");
+        }
+
+        let missing = errors(json!({ "id": "root", "component": "Model3D" }));
+        assert!(
+            missing
+                .iter()
+                .any(|e| e.message.contains(r#"Model3D requires property "url""#)),
+            "{missing:?}"
+        );
+        for (prop, value) in [
+            ("height", json!("tall")),
+            ("autoRotate", json!("yes")),
+            ("showGrid", json!(1)),
+            ("wireframe", json!({ "@path": "/w" })),
+            ("animation", json!(3)),
+            ("animation", json!({ "@path": "/clip" })),
+            ("renderMode", json!("toon")),
+            ("renderMode", json!({ "@path": "/mode" })),
+            ("background", json!("studio")),
+            ("background", json!(true)),
+            ("showAxes", json!("yes")),
+            ("showBounds", json!(1)),
+            ("showSkeleton", json!({ "@path": "/s" })),
+            ("showStats", json!("on")),
+        ] {
+            let mut component =
+                json!({ "id": "root", "component": "Model3D", "url": "/m/hero.glb" });
+            component[prop] = value;
+            let found = errors(component);
+            assert_eq!(found.len(), 1, "{prop}: {found:?}");
+            assert_eq!(
+                found[0].path,
+                format!("/messages/0/createSurface/components/0/{prop}")
+            );
+        }
+        let unknown = errors(
+            json!({ "id": "root", "component": "Model3D", "url": "/m/hero.glb", "camera": "top" }),
+        );
+        assert_eq!(unknown[0].message, r#"Model3D has no property "camera"."#);
+    }
+
+    #[test]
     fn validates_system_display_components() {
         let surface = |components: Value| json!([{ "version": "1.0", "createSurface": { "surfaceId": "sys", "components": components } }]);
         let all = surface(json!([
@@ -2253,6 +2430,37 @@ mod tests {
         }]);
         let res = check_a2ui_call(Some(&img_bind), &[]);
         assert!(res.errors.iter().any(|e| e.path.ends_with("/url")));
+
+        // Rejects a Model3D.url that is not a literal (data binding exfiltration) or names no model file
+        let model = |url: Value| {
+            let call = json!([{
+                "version": "1.0",
+                "createSurface": {
+                    "surfaceId": "m",
+                    "components": [{ "id": "root", "component": "Model3D", "url": url }]
+                }
+            }]);
+            check_a2ui_call(Some(&call), &[]).errors
+        };
+        let bound = model(json!({ "@path": "/secret" }));
+        assert_eq!(bound.len(), 1, "{bound:?}");
+        assert!(bound[0].path.ends_with("/components/0/url"));
+        assert!(bound[0].message.contains("literal string"));
+        for url in [
+            "/home/me/.ssh/id_rsa",
+            "/models/house.mtl",
+            "/models/house.usdz",
+            "/models/house.glb.exe",
+            "data:model/gltf-binary;base64,Z2xURg==",
+            "https://example.com/house.png#.glb",
+            "file:///models/house.png?x=.gltf",
+            "",
+        ] {
+            let errors = model(json!(url));
+            assert_eq!(errors.len(), 1, "{url}: {errors:?}");
+            assert_eq!(errors[0].message, MODEL3D_URL_MESSAGE, "{url}");
+            assert!(errors[0].path.ends_with("/components/0/url"), "{url}");
+        }
 
         // Rejects TextField obscured variant
         let obscured = json!([{

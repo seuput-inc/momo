@@ -1,4 +1,7 @@
-//! File viewer types can fall back to a suffix. Markdown images require a signature.
+//! File viewer types can fall back to a suffix. Markdown images require a signature. A 3D model (`Model3D` in the
+//! chat) is named by its header where the format has one (binary glTF 2.0, binary FBX, PLY) and by its suffix
+//! otherwise (`.glb`, `.gltf`, `.obj` with its `.mtl`, `.fbx`, `.stl`, `.ply`, `.dae`); the viewer checks the bytes
+//! again.
 
 use std::path::Path;
 
@@ -7,6 +10,15 @@ const OCTET_STREAM: &str = "application/octet-stream";
 const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const PPTX: &str = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+pub const GLB: &str = "model/gltf-binary";
+pub const GLTF: &str = "model/gltf+json";
+pub const OBJ: &str = "model/obj";
+pub const MTL: &str = "model/mtl";
+pub const STL: &str = "model/stl";
+pub const DAE: &str = "model/vnd.collada+xml";
+/// FBX and PLY have no registered type: these are the names their tools use.
+pub const FBX: &str = "application/vnd.autodesk.fbx";
+pub const PLY: &str = "application/x-ply";
 
 fn magic(head: &[u8]) -> Option<&'static str> {
     let mime = if head.starts_with(b"%PDF-") {
@@ -49,6 +61,13 @@ fn magic(head: &[u8]) -> Option<&'static str> {
         "application/gzip"
     } else if head.starts_with(b"SQLite format 3\0") {
         "application/vnd.sqlite3"
+    } else if head.starts_with(b"glTF") && head.get(4..8) == Some(&[2, 0, 0, 0]) {
+        // The 12-byte GLB header: magic, container version 2 (little-endian), total length.
+        GLB
+    } else if head.starts_with(b"Kaydara FBX Binary  \0") {
+        FBX
+    } else if head.starts_with(b"ply\nformat ") || head.starts_with(b"ply\r\nformat ") {
+        PLY
     } else if head.starts_with(b"BM") && head.get(6..10) == Some(b"\0\0\0\0") {
         "image/bmp"
     } else if matches!(head, [0, 0, 1, 0, low, high, ..] if *low != 0 || *high != 0) {
@@ -107,6 +126,14 @@ fn extension(path: &str) -> &'static str {
         b"7z" => "application/x-7z-compressed",
         b"sqlite" | b"sqlite3" => "application/vnd.sqlite3",
         b"wasm" => "application/wasm",
+        b"glb" => GLB,
+        b"gltf" => GLTF,
+        b"obj" => OBJ,
+        b"mtl" => MTL,
+        b"fbx" => FBX,
+        b"stl" => STL,
+        b"ply" => PLY,
+        b"dae" => DAE,
         _ => OCTET_STREAM,
     }
 }
@@ -173,6 +200,80 @@ mod tests {
         ];
         for &(head, path, expected) in cases {
             assert_eq!(viewer(head, path), expected, "{head:x?} {path}");
+        }
+    }
+
+    #[test]
+    fn a_3d_model_is_a_gltf_binary_by_its_header_and_a_gltf_file_by_its_suffix() {
+        let glb = b"glTF\x02\0\0\0\x0c\0\0\0";
+        let cases: &[(&[u8], &str, &str)] = &[
+            (glb, "house.glb", GLB),
+            // The header names the type whatever the file is called.
+            (glb, "house.bin", GLB),
+            (glb, "house", GLB),
+            // glTF 1.0 binaries and a cut header are not ones the viewer reads; the suffix still names the file.
+            (b"glTF\x01\0\0\0\x0c\0\0\0", "old.bin", OCTET_STREAM),
+            (b"glTF", "cut.bin", OCTET_STREAM),
+            (b"", "empty.GLB", GLB),
+            (b"{\"asset\":{\"version\":\"2.0\"}}", "scene.gltf", GLTF),
+            (b"", "scene.GLTF", GLTF),
+            // JSON alone is no model: only the suffix says so.
+            (
+                b"{\"asset\":{\"version\":\"2.0\"}}",
+                "scene.json",
+                OCTET_STREAM,
+            ),
+            // Another signature wins over a model suffix, so a renamed picture or archive is never served as a model.
+            (b"\x89PNG\r\n\x1a\n", "fake.glb", "image/png"),
+            (b"PK\x03\x04", "fake.gltf", "application/zip"),
+        ];
+        for &(head, path, expected) in cases {
+            assert_eq!(viewer(head, path), expected, "{head:x?} {path}");
+        }
+        // A model is never a markdown image.
+        assert_eq!(image(glb), None);
+    }
+
+    #[test]
+    fn the_other_model_formats_are_named_by_suffix_and_fbx_and_ply_by_their_headers_too() {
+        let fbx = b"Kaydara FBX Binary  \0\x1a\0\xe8\x1c\0\0";
+        let ply = b"ply\nformat binary_little_endian 1.0\n";
+        let cases: &[(&[u8], &str, &str)] = &[
+            (b"", "crate.obj", OBJ),
+            (b"", "crate.MTL", MTL),
+            (b"", "knight.fbx", FBX),
+            (b"", "bracket.STL", STL),
+            (b"", "room.ply", PLY),
+            (b"", "rig.dae", DAE),
+            // Text formats carry no signature: their bytes leave the suffix to name them.
+            (b"# crate\nv 0 0 0\n", "crate.obj", OBJ),
+            (b"newmtl wood\nKd 1 1 1\n", "crate.mtl", MTL),
+            (b"solid bracket\n", "bracket.stl", STL),
+            (b"<?xml version=\"1.0\"?><COLLADA>", "rig.dae", DAE),
+            (b"; FBX 7.3.0 project file\n", "knight.fbx", FBX),
+            // A binary FBX and a PLY say so themselves, whatever the file is called.
+            (fbx, "knight.fbx", FBX),
+            (fbx, "knight.bin", FBX),
+            (ply, "room.ply", PLY),
+            (b"ply\r\nformat ascii 1.0\r\n", "room.dat", PLY),
+            // Three letters are not a header.
+            (b"ply", "note.txt", OCTET_STREAM),
+            (b"plywood\n", "note.txt", OCTET_STREAM),
+            (b"Kaydara FBX Binary", "cut.bin", OCTET_STREAM),
+            // A side file or a look-alike suffix is no model.
+            (b"", "crate.objx", OCTET_STREAM),
+            (b"", "crate.usdz", OCTET_STREAM),
+            // Another signature wins over a model suffix, so a renamed picture or archive is never served as a model.
+            (b"\x89PNG\r\n\x1a\n", "fake.obj", "image/png"),
+            (b"PK\x03\x04", "fake.fbx", "application/zip"),
+            (b"\xff\xd8\xff", "fake.stl", "image/jpeg"),
+        ];
+        for &(head, path, expected) in cases {
+            assert_eq!(viewer(head, path), expected, "{head:x?} {path}");
+        }
+        // No model is a markdown image.
+        for head in [fbx.as_slice(), ply.as_slice(), b"solid a\n"] {
+            assert_eq!(image(head), None);
         }
     }
 

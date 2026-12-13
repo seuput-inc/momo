@@ -7,11 +7,13 @@
  * - stock compiles `\p{…}` patterns without the `u` flag, so metadata extension keys and component ids (UAX #31) are
  *   checked here;
  * - the state rules: one `root`, every child reference resolves, no cycles, surface ids unique in the session, a surface
- *   changes only in the turn that created it, and the size caps.
+ *   changes only in the turn that created it, and the size caps;
+ * - `Model3D.url` names a model file by its suffix (`a2ui-model3d-contracts.ts`): the viewer reads no other file.
  * No agent-invoked renderer functions: `callRendererFunction` and `agentFunctionResponse` are refused.
  */
 import catalog from "./a2ui-catalog.json";
 import { A2UI_CATALOG_ID, type A2uiAction, type A2uiError, type A2uiToolDetails } from "./a2ui-contracts";
+import { MODEL3D_URL_MESSAGE, model3dFormat } from "./a2ui-model3d-contracts";
 import schema from "./a2ui-schema.json";
 
 type Rec = Record<string, unknown>;
@@ -388,6 +390,10 @@ function checkEnvelope(envelope: unknown, at: string[], validate: SchemaValidate
 				local([...path, "@catalogId"], `Only ${A2UI_CATALOG_ID} is available here.`);
 			}
 			if ("@metadata" in component) checkMetadata(component["@metadata"], [...path, "@metadata"], local);
+			// A non-string url is the schema's to refuse (a literal, like Image.url: no binding can build it).
+			if (type === "Model3D" && typeof component.url === "string" && !model3dFormat(component.url)) {
+				local([...path, "url"], MODEL3D_URL_MESSAGE);
+			}
 			checkCalls(component, path, local);
 			const { "@metadata": _metadata, ...rest } = component;
 			// One component against its own schema: pointed errors instead of a failed oneOf over the catalog.
@@ -639,11 +645,11 @@ const EXAMPLE = [
  * (agentctl `service/a2ui.rs`, byte-equal; chats there also get it in their Tools section, `sidecar/bot_rules.rs`).
  */
 export const A2UI_USE_HINT =
-	"Use it unprompted whenever a visual reads better than prose: progress (Progress), key figures (Stat), comparisons (Table), trends (Chart), a structured summary (Card) or an input form (ChoicePicker, TextField). In a bot chat, an owner-approval question still goes through momo_item; lookups and status cards go here.";
+	"Use it unprompted whenever a visual reads better than prose: progress (Progress), key figures (Stat), comparisons (Table), trends (Chart), a structured summary (Card), a 3D model file to look over (Model3D) or an input form (ChoicePicker, TextField). In a bot chat, an owner-approval question still goes through momo_item; lookups and status cards go here.";
 
 export function a2uiToolDescription(): string {
 	return [
-		"Show the person a small UI in the chat, drawn with Momo's own controls on their computer and phone (A2UI v1.0): a form to fill in, a confirmation with details, a choice that needs context, a chart, a table or key figures. For one quick question use ask; for free drawing use gui_visualize or an svg block.",
+		"Show the person a small UI in the chat, drawn with Momo's own controls on their computer and phone (A2UI v1.0): a form to fill in, a confirmation with details, a choice that needs context, a chart, a table, key figures or a 3D model viewer. For one quick question use ask; for free drawing use gui_visualize or an svg block.",
 		A2UI_USE_HINT,
 		'messages: A2UI v1.0 messages, each {"version":"1.0", <one of createSurface | updateComponents | updateDataModel | deleteSurface>}. A surface is a flat list of components; exactly one has id "root"; containers name children by id (ids: letters, digits, _). Bind values with {"@path":"/json/pointer"}; inputs write to the surface\'s data model.',
 		'A Button whose action is {"event":{"name","context":{...}}} makes this call wait until the person presses it; the result is that action with its context resolved (sendDataModel: true on createSurface adds the whole data model). Without such a button the call returns at once.',

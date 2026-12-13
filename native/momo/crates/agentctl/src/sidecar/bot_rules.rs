@@ -97,7 +97,7 @@ pub(super) fn plain_worker_contract() -> &'static str {
 /// When to draw an inline card instead of a markdown table, for chats on a backend other than omp (whose bridge says it
 /// in the `a2ui` tool's description, `modes/a2ui-core.ts` `A2UI_USE_HINT`): part of a chat's Tools section and of a
 /// bot's section, so every main and bot chat gets it.
-pub(super) const A2UI_HINT: &str = "Use momo_a2ui unprompted whenever a visual reads better than prose: progress (Progress), key figures (Stat), comparisons (Table), trends (Chart), a structured summary (Card) or an input form (ChoicePicker, TextField). In a bot chat, an owner-approval question still goes through momo_item; lookups and status cards go in momo_a2ui.";
+pub(super) const A2UI_HINT: &str = "Use momo_a2ui unprompted whenever a visual reads better than prose: progress (Progress), key figures (Stat), comparisons (Table), trends (Chart), a structured summary (Card), a 3D model file to look over (Model3D) or an input form (ChoicePicker, TextField). In a bot chat, an owner-approval question still goes through momo_item; lookups and status cards go in momo_a2ui.";
 
 pub(super) fn discovery_tools() -> &'static str {
     static TOOLS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -696,7 +696,15 @@ mod tests {
         ] {
             assert_eq!(text.matches(A2UI_HINT).count(), 1, "{text}");
         }
-        for name in ["Progress", "Stat", "Table", "Chart", "Card", "ChoicePicker"] {
+        for name in [
+            "Progress",
+            "Stat",
+            "Table",
+            "Chart",
+            "Card",
+            "Model3D",
+            "ChoicePicker",
+        ] {
             assert!(A2UI_HINT.contains(&format!("({name}")), "{name}");
         }
         assert!(A2UI_HINT.contains("momo_item"));
