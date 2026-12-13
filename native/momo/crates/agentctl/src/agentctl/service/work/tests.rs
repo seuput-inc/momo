@@ -14,6 +14,7 @@ mod items_feed;
 mod owner_replay;
 mod paired_artifacts;
 mod peer_create;
+mod skills;
 mod wave2;
 
 use std::path::Path;

@@ -90,6 +90,14 @@ fn seed_file(folder: &Path, rel: &str, text: &str) -> R<()> {
 /// `rel` (`/`-separated) inside `folder`, refused when any part of it below the folder is a link (what a bot's files
 /// reach stays inside its folder) or an existing last part is no regular file.
 pub(super) fn inside(folder: &Path, rel: &str) -> R<PathBuf> {
+    checked_path(folder, rel, true)
+}
+
+pub(super) fn inside_dir(folder: &Path, rel: &str) -> R<PathBuf> {
+    checked_path(folder, rel, false)
+}
+
+fn checked_path(folder: &Path, rel: &str, file: bool) -> R<PathBuf> {
     // The folder itself first, as every entry to a bot's files checks it (`real_bot_folder`); one not made yet holds
     // nothing to read.
     match std::fs::symlink_metadata(crate::paths::without_trailing_separators(folder)) {
@@ -107,15 +115,15 @@ pub(super) fn inside(folder: &Path, rel: &str) -> R<PathBuf> {
     for (at, part) in parts.iter().enumerate() {
         path.push(part);
         match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_symlink() => {
+            Ok(meta) if crate::fs::disk::linked(&meta) => {
                 return fail(format!(
                     "{rel} goes through a link; Momo changes no file outside the bot's folder."
                 ));
             }
-            Ok(meta) if at + 1 == parts.len() && !meta.file_type().is_file() => {
+            Ok(meta) if file && at + 1 == parts.len() && !meta.is_file() => {
                 return fail(format!("{rel} is not a regular file."));
             }
-            Ok(meta) if at + 1 < parts.len() && !meta.is_dir() => {
+            Ok(meta) if (!file || at + 1 < parts.len()) && !meta.is_dir() => {
                 return fail(format!("{rel} is not inside a folder."));
             }
             Ok(_) => {}
@@ -130,7 +138,15 @@ pub(super) fn inside(folder: &Path, rel: &str) -> R<PathBuf> {
 /// over `FILE_MAX`, through a link) is an error, so nothing is written over a file that could not be read.
 pub(super) fn read_text(folder: &Path, rel: &str) -> R<Option<String>> {
     let path = inside(folder, rel)?;
-    match std::fs::read(&path) {
+    use std::io::Read;
+    let read = no_follow(std::fs::OpenOptions::new().read(true))
+        .open(&path)
+        .and_then(|file| {
+            let mut bytes = Vec::new();
+            file.take(FILE_MAX as u64 + 1).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        });
+    match read {
         Ok(bytes) if bytes.len() > FILE_MAX => fail(format!("{rel} is over {FILE_MAX} bytes.")),
         Ok(bytes) => String::from_utf8(bytes)
             .map(Some)
@@ -187,7 +203,7 @@ fn mtime_ms(path: &Path) -> f64 {
 }
 
 /// A skill's folder name: lowercase letters, digits and `-`, 1 to 64 of them.
-fn skill_name_ok(name: &str) -> bool {
+pub(super) fn skill_name_ok(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && name

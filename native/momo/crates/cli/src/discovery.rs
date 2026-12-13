@@ -9,7 +9,7 @@ use crate::args::{Replaces, SPECS, Scope, Spec, local_spec, spec};
 pub const SCHEMA: &str = "momo.agent-context/1";
 
 /// Tools of the agent-control service no command of its own reaches: `momo call TOOL JSON` does.
-pub const HOST_TOOL_ONLY: &[&str] = &["momo_room"];
+pub const HOST_TOOL_ONLY: &[&str] = &["momo_room", "momo_skill"];
 
 fn positional(name: &str) -> Value {
     let optional = name.starts_with('[');

@@ -1971,6 +1971,7 @@ pub enum Tool {
     Report,
     Bot,
     Item,
+    Skill,
     Room,
     Memory,
     Recall,
@@ -1978,7 +1979,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 22] = [
+    pub const ALL: [Tool; 23] = [
         Tool::List,
         Tool::Open,
         Tool::Send,
@@ -1997,6 +1998,7 @@ impl Tool {
         Tool::Report,
         Tool::Bot,
         Tool::Item,
+        Tool::Skill,
         Tool::Room,
         Tool::Memory,
         Tool::Recall,
@@ -2023,6 +2025,7 @@ impl Tool {
             Tool::Report => "momo_report",
             Tool::Bot => "momo_bot",
             Tool::Item => "momo_item",
+            Tool::Skill => "momo_skill",
             Tool::Room => "momo_room",
             Tool::Memory => "momo_memory",
             Tool::Recall => "momo_recall",
