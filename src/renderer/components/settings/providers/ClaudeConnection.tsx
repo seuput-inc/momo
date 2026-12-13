@@ -10,9 +10,11 @@ import { useProviderLogin } from "./ProviderLogin";
 export function useProviderConnection(
 	onConnected: (id: string) => Promise<void>,
 	onKeyConnected: (id: string) => void | Promise<void> = onConnected,
+	scope?: { accountId: string; device?: string },
 ) {
 	const t = useT();
-	const device = useFocusedTabDevice();
+	const focused = useFocusedTabDevice();
+	const device = scope ? scope.device : focused;
 	const login = useProviderLogin(onConnected);
 	const [step, setStep] = useState<"choose" | "key" | null>(null);
 	const [error, setError] = useState("");
@@ -40,7 +42,7 @@ export function useProviderConnection(
 		void run(async () => {
 			let id = "anthropic-api-key";
 			try {
-				const catalog = await window.omp.models.listProviders(device);
+				const catalog = await window.omp.models.listProviders(device, scope?.accountId);
 				for (let n = 2; catalog.providers.some(provider => provider.id === id); n++) id = `anthropic-api-key-${n}`;
 				await window.omp.models.upsertProvider(
 					{
@@ -53,6 +55,7 @@ export function useProviderConnection(
 						models: [],
 					},
 					device,
+					scope?.accountId,
 				);
 			} catch (reason) {
 				setError(

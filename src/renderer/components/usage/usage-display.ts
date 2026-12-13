@@ -35,22 +35,38 @@ export interface EntryIdentity {
 	account: string;
 }
 
+/** A profile without a provider has no service to show. Older hosts and cached
+ * overviews can still send a profile-wide failure alongside the service rows. */
+export function hasUsageProvider(entry: UsageEntry): boolean {
+	return entry.backend.kind !== "omp" || (!!entry.provider && entry.provider !== "omp");
+}
+
+/** Prefer stock's sign-in. A cached storage label is not an account name, but
+ * keep its distinguishing suffix when several profiles lack an address. */
+export function usageAccount(entry: UsageEntry): string {
+	if (entry.backend.kind !== "omp") return entry.accountLabel;
+	if (entry.credential) return entry.credential;
+	return entry.accountLabel.replace(/^(?:Isolated OMP profile|Existing host OMP|OMP(?: profile)?)(?= · #|$)/, () =>
+		accountRouteLabel(entry.backend, entry.provider),
+	);
+}
+
+export function usageCompany(entry: UsageEntry): string {
+	return accountProviderName(accountListProvider(entry.backend, entry.provider));
+}
+
 /** Group by company for A–Z while keeping each service’s own quota and mark. */
 export function compareUsageProviders(a: UsageEntry, b: UsageEntry) {
-	const company = (entry: UsageEntry) => accountProviderName(accountListProvider(entry.backend, entry.provider));
 	return (
-		compareProviderNames(company(a), company(b)) ||
+		compareProviderNames(usageCompany(a), usageCompany(b)) ||
 		compareProviderNames(accountRouteLabel(a.backend, a.provider), accountRouteLabel(b.backend, b.provider))
 	);
 }
 
 /** Whose figures an entry holds. */
 export function entryIdentity(entry: UsageEntry, providers: readonly ProviderInfo[]): EntryIdentity {
-	const account = entry.credential ? `${entry.accountLabel} · ${entry.credential}` : entry.accountLabel;
+	const account = usageAccount(entry);
 	if (entry.backend.kind === "omp") {
-		if (entry.provider === "omp") {
-			return { mark: { id: "omp", name: entry.accountLabel }, name: entry.accountLabel, account };
-		}
 		const info = providers.find(provider => provider.id === entry.provider);
 		const name =
 			stockModelCompany(entry.provider) === "google"
@@ -77,7 +93,7 @@ export function entryDistinction(entry: UsageEntry, name: string, counts: Map<st
 		const local = shortCredential(entry.credential);
 		return (counts.get(localKey(name, local)) ?? 0) > 1 ? entry.credential : local;
 	}
-	const label = entry.accountLabel;
+	const label = usageAccount(entry);
 	if (label?.startsWith(`${name} (`) && label.endsWith(")")) return label.slice(name.length + 2, -1);
 	return label !== name ? label : null;
 }

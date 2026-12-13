@@ -158,7 +158,7 @@ export function AddAccountOmpStep({ accountsStore: useAccountsStore, device, onA
 		let live = true;
 		// The selected host's installed omp can list sign-ins even when its focused tab runs a CLI.
 		void window.omp.models
-			?.listProviders(device)
+			?.listProviders(device, { rosterOnly: true })
 			.then(({ options }) => {
 				if (live && options.loginProviders) setInstalled(signInRoster(options.loginProviders));
 			})
@@ -276,6 +276,8 @@ export function AddAccountOmpStep({ accountsStore: useAccountsStore, device, onA
 	const signIn = session && (
 		<OmpSignIn
 			key={session.tabId}
+			accountId={session.account.id}
+			device={device}
 			onConnected={() => finish(session.account)}
 			onPick={begin}
 			pick={pick}
@@ -324,19 +326,23 @@ export function AddAccountOmpStep({ accountsStore: useAccountsStore, device, onA
 
 /** The list and the running sign-in, read from the account's own session (the nearest session runtime). */
 function OmpSignIn({
+	accountId,
+	device,
 	pick,
 	preparing,
 	roster,
 	onPick,
 	onConnected,
 }: {
+	accountId: string;
+	device?: string;
 	pick: { providerId: string; turn: number } | null;
 	preparing: string | null;
 	roster: ProviderInfo[];
 	onPick: (providerId: string) => Promise<boolean>;
 	onConnected: () => Promise<void>;
 }) {
-	const { login, claudePanel, retryLogin } = useProviderConnection(onConnected);
+	const { login, claudePanel, retryLogin } = useProviderConnection(onConnected, undefined, { accountId, device });
 	const start = useRef(login.start);
 	start.current = login.start;
 	const startedTurn = useRef(0);

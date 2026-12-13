@@ -928,13 +928,6 @@ async function openSettingsAccounts(page: Page, look: Look): Promise<void> {
 	await nav.click();
 }
 
-async function openSettingsModels(page: Page, look: Look): Promise<void> {
-	await openSettingsAccounts(page, look);
-	const row = page.locator("[data-settings-page] [data-custom-add]");
-	await row.waitFor({ state: "visible", timeout: 30_000 });
-	await row.scrollIntoViewIfNeeded();
-}
-
 async function openSettingsAgent(page: Page, look: Look): Promise<void> {
 	await openDrawer(page, look);
 	await page.locator('[data-destination="settings"]').first().click();
@@ -2478,9 +2471,13 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "settings-models",
 		area: "B",
-		title: "Settings › Models & accounts, scrolled to Custom endpoints",
-		open: openSettingsModels,
-		ready: "[data-settings-page] [data-custom-add]",
+		title: "Settings › Accounts, provider sign-in choices",
+		open: async (page, look) => {
+			await openSettingsAccounts(page, look);
+			await page.locator("[data-settings-page] [data-add-account-button]").click();
+			await page.locator('[data-wizard-category="omp"]').click();
+		},
+		ready: '[data-add-account-step="omp"]',
 		settle: 900,
 		parity: { session: "work" },
 	},
@@ -2489,7 +2486,9 @@ export const SURFACES: readonly Surface[] = [
 		area: "B",
 		title: "Settings › Model roles with the Default role's picker open: mark and compact name per model",
 		open: async (page, look) => {
-			await openSettingsModels(page, look);
+			await openDrawer(page, look);
+			await page.locator('[data-destination="settings"]').first().click();
+			await page.locator('[data-settings-section="orchestration"]').click();
 			const trigger = page.locator("[data-settings-page] #model-role-default [aria-haspopup='listbox']");
 			await trigger.waitFor({ state: "visible", timeout: 30_000 });
 			await trigger.scrollIntoViewIfNeeded();
@@ -2507,7 +2506,7 @@ export const SURFACES: readonly Surface[] = [
 			area: "B",
 			title: step === "key" ? "Claude API key entry" : "Choose a Claude subscription or an official API key",
 			open: async (page, look) => {
-				await openSettingsModels(page, look);
+				await openSettingsAccounts(page, look);
 				await page.locator('[data-settings-page] [data-provider-add="anthropic"]').click();
 				const key = page
 					.getByRole("dialog")
@@ -2529,7 +2528,7 @@ export const SURFACES: readonly Surface[] = [
 		area: "B",
 		title: "Settings › Models & accounts, the reset pass dialog of an account that holds two kinds of pass",
 		open: async (page, look) => {
-			await openSettingsModels(page, look);
+			await openSettingsAccounts(page, look);
 			const ticket = page.locator("[data-settings-page] [data-reset-passes] button").first();
 			await ticket.waitFor({ state: "visible", timeout: 30_000 });
 			await ticket.scrollIntoViewIfNeeded();
@@ -2553,7 +2552,7 @@ export const SURFACES: readonly Surface[] = [
 		area: "B",
 		title: "Settings › Models & accounts at the Credit use row: the switch, and the auto top-up line with its two links",
 		open: async (page, look) => {
-			await openSettingsModels(page, look);
+			await openSettingsAccounts(page, look);
 			const row = page.locator("[data-settings-page] [data-credit-spend]");
 			await row.waitFor({ state: "visible", timeout: 30_000 });
 			await row.scrollIntoViewIfNeeded();

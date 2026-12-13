@@ -269,6 +269,30 @@ export function fixtureUsageOverview({
 	if (variant === "empty") {
 		entries = [];
 		accountCount = 0;
+	} else if (variant === "gemini") {
+		entries = screenshotEntries(now).filter(entry => entry.accountId !== HARNESS_OMP);
+		entries.push(
+			finish({
+				key: `${HARNESS_OMP}/google-ai-ultra/account`,
+				accountId: HARNESS_OMP,
+				accountLabel: "OMP",
+				backend: { kind: "omp" },
+				provider: "google-ai-ultra",
+				windows: [
+					{
+						id: "30d",
+						kind: "monthly",
+						label: "",
+						used: 0.37,
+						resetsAtMs: now + 12 * DAY + 8 * HOUR,
+						status: "ok",
+					},
+				],
+				state: { state: "ok" },
+				fetchedAtMs: now - 120_000,
+				source: "omp_stock",
+			}),
+		);
 	} else if (variant === "screenshot") {
 		entries = screenshotEntries(now);
 		accountCount = 4;

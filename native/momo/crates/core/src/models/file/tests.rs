@@ -549,6 +549,51 @@ async fn the_text_editors_save_is_checked() {
     assert!(stale.message.contains("changed on disk"));
 }
 
+#[tokio::test]
+async fn model_settings_are_read_written_and_deleted_only_in_the_selected_account() {
+    use crate::accounts::{AddOmpRequest, OmpAddMode, registry_for_dir};
+    use crate::models::ipc::models_dir;
+    let temp = tempfile::tempdir().unwrap();
+    let registry = registry_for_dir(temp.path());
+    let add = || {
+        registry
+            .add_omp(AddOmpRequest {
+                label: "OMP".into(),
+                mode: OmpAddMode::Isolated,
+            })
+            .account
+            .unwrap()
+            .id
+    };
+    let id = add();
+    let resolve = |id| models_dir(Some(temp.path().to_owned()), Some(id));
+    let first = resolve(id.clone()).await.unwrap();
+    let second = resolve(add()).await.unwrap();
+    assert_eq!(first, temp.path().join("accounts/omp").join(&id));
+    let stock = Fake::new();
+    let input = Value::Object(minimal_map());
+    assert!(upsert(&stock, &first, &input, true).await.unwrap());
+    assert_eq!(
+        list(&stock, &first).await.unwrap()["providers"][0]["id"],
+        "test-provider"
+    );
+    assert_eq!(list(&stock, &second).await.unwrap()["providers"], json!([]));
+    assert!(upsert(&stock, &second, &input, true).await.unwrap());
+    let other = fs::read(models_path(&second)).unwrap();
+    delete(&stock, &first, "test-provider").await.unwrap();
+    assert_eq!(list(&stock, &first).await.unwrap()["providers"], json!([]));
+    assert_eq!(fs::read(models_path(&second)).unwrap(), other);
+    #[cfg(unix)]
+    {
+        let path = models_path(&first);
+        if path.exists() {
+            fs::remove_file(&path).unwrap();
+        }
+        std::os::unix::fs::symlink(models_path(&second), path).unwrap();
+        assert_eq!(resolve(id).await.unwrap_err().code, "invalid_account");
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_symlinked_file_stays_a_link_with_its_targets_mode() {

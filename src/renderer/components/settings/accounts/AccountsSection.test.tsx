@@ -6,11 +6,13 @@ import type { AccountsListResponse, RegisteredAccount } from "../../../../shared
 import type { OrchestrationConfig } from "../../../../shared/orchestration";
 import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../../lib/i18n";
 import { useAccountsStore } from "../../../stores/accounts";
+import { useModelStore } from "../../../stores/model";
 import { useOrchestrationStore } from "../../../stores/orchestration";
+import { setFocusedSessionRuntime } from "../../../stores/session-runtime-context";
 import { useTabsStore } from "../../../stores/tabs";
 import { useToastStore } from "../../../stores/toast";
 import { useUsageOverviewStore } from "../../../stores/usage-overview";
-import { cliEntry, overviewOf, usageWindow } from "../../../test-support/usage-overview";
+import { cliEntry, ompEntry, overviewOf, usageWindow } from "../../../test-support/usage-overview";
 import { SettingsNavigationProvider } from "../settings-navigation";
 import { AccountsSection } from "./AccountsSection";
 
@@ -50,6 +52,14 @@ const initialTabs = useTabsStore.getState();
 let container: HTMLElement | null = null;
 let root: Root | null = null;
 
+function focusTab(device?: string, accountId?: string) {
+	useTabsStore.setState({
+		tabs: [{ id: "focused", device, kind: "agent", status: "ready", cwd: "/", unreadDone: false, accountId }],
+		activeTabId: "focused",
+	});
+	setFocusedSessionRuntime("focused");
+}
+
 afterEach(async () => {
 	if (root) {
 		await act(async () => root?.unmount());
@@ -63,6 +73,8 @@ afterEach(async () => {
 	useAccountsStore.getState().reset();
 	useOrchestrationStore.getState().reset();
 	useUsageOverviewStore.getState().reset();
+	useModelStore.getState().reset();
+	setFocusedSessionRuntime(null);
 	useTabsStore.setState(initialTabs);
 	useToastStore.setState({ toasts: [] });
 });
@@ -235,6 +247,7 @@ describe("AccountsSection", () => {
 	});
 
 	it.each([undefined, "mini"])("shows the selected device's OMP providers under one anchor (%s)", async device => {
+		focusTab(device);
 		const omp: RegisteredAccount = {
 			id: "acct_omp",
 			kind: "omp",
@@ -293,6 +306,19 @@ describe("AccountsSection", () => {
 			Array.from(google.querySelectorAll(`[data-account-card="${id}"] [data-account-route]`), el => el.textContent);
 		expect(routes("agy")).toEqual(["Antigravity"]);
 		expect(routes("acct_omp")).toEqual(["Gemini"]);
+		await act(async () => {
+			google
+				.querySelector<HTMLButtonElement>(
+					`[data-account-card="acct_omp"] button[aria-label="${translate("accounts.action.remove")}"]`,
+				)!
+				.click();
+		});
+		expect(document.body.textContent).toContain(translate("accounts.remove.hostOmp"));
+		await act(async () => {
+			Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
+				.find(button => button.textContent === translate("common.cancel"))!
+				.click();
+		});
 		expect(container!.querySelectorAll('[data-account-card="agy"]')).toHaveLength(1);
 		expect(container!.querySelector('[data-settings-group="antigravity-cli"]')).toBeNull();
 		expect(localList).not.toHaveBeenCalled();
@@ -301,7 +327,79 @@ describe("AccountsSection", () => {
 		expect(badges("anthropic")).toEqual(["OMP"]);
 		expect(container?.querySelector("[data-omp-providers-section]")).toBeNull();
 		expect(container?.querySelectorAll('[id="settings-models-accounts"]').length).toBe(1);
+
+		// A tab that still references a removed profile does not supply credential rows.
+		await act(async () => useModelStore.setState({ accountId: "acct_removed" }));
+		expect(container?.querySelector("[data-test-key]")).toBeNull();
+		// A focused session on a different device must not contribute credentials, even for the same id.
+		await act(async () => useModelStore.setState({ accountId: omp.id }));
+		expect(container?.querySelector("[data-test-key]")).not.toBeNull();
+		await act(async () => focusTab(device ? undefined : "mini", omp.id));
+		expect(container?.querySelector("[data-test-key]")).toBeNull();
+		expect(badges("openai")).toEqual(["OMP", "API", "CLI"]);
+		expect(container?.querySelectorAll('[id="settings-models-accounts"]').length).toBe(1);
 	});
+
+	it.each([undefined, "mini"])(
+		"lists only the isolated OMP profile’s own providers despite old host models and credentials (%s)",
+		async device => {
+			const profile: RegisteredAccount = {
+				id: "acct_fresh",
+				kind: "omp",
+				backend: { kind: "omp" },
+				label: "OMP",
+				enabled: true,
+				storage: { kind: "omp_profile", isolated: true },
+				modelsSource: "live",
+				ompProviders: ["openai-codex"],
+				cachedModels: ["apple", "google-ai-ultra", "openai", "openai-codex"].map(provider => ({
+					id: provider,
+					name: provider,
+					provider,
+				})),
+				status: { state: "ready" },
+				createdAtMs: 1,
+				updatedAtMs: 1,
+			};
+			const list = vi.fn(async () => ({ accounts: [profile], revision: 1 }));
+			const overview = async () =>
+				overviewOf([ompEntry("google-ai-ultra", "expired", [], { accountId: profile.id })]);
+			const target = {
+				accounts: { list, verify: async () => ({ ok: true }) },
+				usageOverview: overview,
+				usage: { overview },
+				orchestration: {
+					get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })),
+				},
+			};
+			Reflect.set(window, "omp", device ? { accounts: {}, accountTarget: () => target } : target);
+			focusTab(device, profile.id);
+			await mount(<AccountsSection device={device} />);
+			const groups = () =>
+				Array.from(container!.querySelectorAll("[data-settings-group]"), row =>
+					row.getAttribute("data-settings-group"),
+				).filter(Boolean);
+			expect(groups()).toEqual(["openai"]);
+			expect(container!.querySelectorAll("[data-account-card]")).toHaveLength(1);
+			expect(container!.querySelector("[data-test-key]")).toBeNull();
+			expect(container!.textContent).toContain(translate("accounts.modelCount", { count: 1 }));
+			const refresh = () =>
+				act(async () => {
+					container!.querySelector<HTMLElement>(`[aria-label="${translate("modelPicker.refresh")}"]`)!.click();
+				});
+			const second = { ...profile, id: "acct_second", ompProviders: ["google-ai-ultra"] };
+			list.mockResolvedValue({ accounts: [profile, second], revision: 2 });
+			await refresh();
+			expect(groups()).toEqual(["google", "openai"]);
+			expect(container!.querySelector('[data-settings-group="google"] [data-account-route]')?.textContent).toBe(
+				"Gemini Ultra",
+			);
+			// The tab and the usage feed may still hold the old sign-in after logout.
+			list.mockResolvedValue({ accounts: [{ ...profile, ompProviders: [] }], revision: 3 });
+			await refresh();
+			expect(groups()).toEqual(["omp"]);
+		},
+	);
 
 	it("renders clean 0-account empty state with no auto System default row and opens wizard", async () => {
 		const list = vi.fn(async () => ({ accounts: [], revision: 1 }));

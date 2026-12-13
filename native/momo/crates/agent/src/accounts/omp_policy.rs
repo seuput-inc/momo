@@ -1,7 +1,14 @@
 //! An isolated OMP account may use Bedrock only after registering it. Host AWS credentials
 //! remain available to its tools. Stock resolves project, profile and CLI settings before we
 //! add the account restriction, because disabledProviders arrays replace each other.
-use std::{collections::BTreeMap, fs, io::Write, path::Path, process::Stdio, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Write,
+    path::Path,
+    process::Stdio,
+    time::Duration,
+};
 
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
@@ -10,10 +17,10 @@ use tokio::{io::AsyncReadExt, process::Command};
 
 pub(super) const BEDROCK_PROVIDERS: [&str; 2] = ["amazon-bedrock", "bedrock-mantle"];
 
-// Each AWS-backed provider needs its own registration. Only account-owned files count;
-// SQLite returns row presence, never credential data.
-pub(super) fn unregistered(dir: &Path) -> Vec<&'static str> {
-    let mut missing = BEDROCK_PROVIDERS.to_vec();
+/// Stock's available models include routes with no sign-in (e.g. Apple on-device).
+/// Only this profile's provider names are evidence for Settings. Never read secret data.
+pub(super) fn registered(dir: &Path) -> BTreeSet<String> {
+    let mut registered = BTreeSet::new();
     let regular = |path: &Path| fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
     let models = ["models.yml", "models.yaml"].map(|name| dir.join(name));
     if let Some(file) = models
@@ -25,14 +32,33 @@ pub(super) fn unregistered(dir: &Path) -> Vec<&'static str> {
             .and_then(|s| crate::yaml::parse(&s).ok())
             .and_then(|doc| doc.as_mapping()?.get_mapping("providers"))
     {
-        missing.retain(|id| providers.get_mapping(*id).is_none());
+        for (key, value) in providers.iter() {
+            if let (yaml_edit::YamlNode::Scalar(id), yaml_edit::YamlNode::Mapping(_)) = (key, value)
+            {
+                registered.insert(id.as_string());
+            }
+        }
     }
-    if !missing.is_empty() && let Some(db) = profile_db(dir)
-        && let Ok(mut active) = db.prepare("SELECT EXISTS(SELECT 1 FROM auth_credentials WHERE provider = ?1 AND disabled_cause IS NULL)")
+    // MCP OAuth credentials share the table. Their IDs can include server URLs, so
+    // exclude both generations of stock isManagedMCPOAuthCredentialId at the source.
+    if let Some(db) = profile_db(dir)
+        && let Ok(mut query) = db.prepare(
+            "SELECT DISTINCT provider FROM auth_credentials WHERE disabled_cause IS NULL
+             AND provider NOT GLOB 'mcp_oauth_*' AND provider NOT GLOB 'mcp_oauth:*'",
+        )
+        && let Ok(rows) = query.query_map([], |row| row.get::<_, String>(0))
     {
-        missing.retain(|id| !active.query_row([id], |row| row.get::<_,bool>(0)).unwrap_or(false));
+        registered.extend(rows.flatten());
     }
-    missing
+    registered
+}
+
+pub(super) fn unregistered(dir: &Path) -> Vec<&'static str> {
+    let active = registered(dir);
+    BEDROCK_PROVIDERS
+        .into_iter()
+        .filter(|id| !active.contains(*id))
+        .collect()
 }
 
 /// Only the profile's own regular files may participate in SQLite reads. Never
@@ -230,7 +256,25 @@ mod tests {
         use tokio::io::AsyncWriteExt;
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("host");
-        let account = temp.path().join("agent");
+        let registry =
+            crate::accounts::AccountRegistry::new(home.join("momo")).with_host_home(&home);
+        let added = registry
+            .add_omp(crate::accounts::AddOmpRequest {
+                label: "OMP".into(),
+                mode: crate::accounts::OmpAddMode::Isolated,
+            })
+            .account
+            .unwrap();
+        let isolation = registry.resolve_session(&added.id).unwrap().isolated_env;
+        let account = std::path::PathBuf::from(&isolation["OMP_AGENT_DIR"]);
+        let old = home.join(".omp/profiles/old/agent");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(home.join(".omp/.env"), "ANTHROPIC_API_KEY=host-only\n").unwrap();
+        fs::write(
+            old.join("models.yml"),
+            "providers: {anthropic: {apiKey: old}}",
+        )
+        .unwrap();
         let project = temp.path().join("project");
         for dir in [&account, &project.join(".omp"), &home.join(".aws")] {
             fs::create_dir_all(dir).unwrap();
@@ -270,8 +314,6 @@ mod tests {
         for (key, value) in [
             ("HOME", home.clone()),
             ("USERPROFILE", home.clone()),
-            ("PI_CODING_AGENT_DIR", account.clone()),
-            ("OMP_AGENT_DIR", account.clone()),
             ("APPDATA", home.join("roaming")),
             ("LOCALAPPDATA", home.join("local")),
             ("OMP_DAEMON_DIR", temp.path().join("daemon")),
@@ -279,6 +321,8 @@ mod tests {
             env.insert(key.to_owned(), value.to_string_lossy().into_owned());
         }
         for (k, v) in [
+            ("OMP_PROFILE", "old"),
+            ("PI_PROFILE", "old"),
             ("AWS_PROFILE", "fixture"),
             ("AWS_REGION", "us-west-2"),
             ("AWS_EC2_METADATA_DISABLED", "true"),
@@ -291,6 +335,7 @@ mod tests {
         ] {
             env.insert(k.into(), v.into());
         }
+        env.extend(isolation);
         let command = |args: &[&str]| {
             let mut cmd = Command::new("omp");
             cmd.current_dir(&project)
@@ -313,6 +358,8 @@ mod tests {
             let rows = answer["models"].as_array().unwrap();
             let has = |provider: &str| rows.iter().any(|row| row["provider"] == provider);
             assert!(has("openai"));
+            assert!(!has("anthropic"));
+            assert!(!old.join("agent.db").exists());
             assert!(!has("openrouter"));
             for provider in ["amazon-bedrock", "bedrock-mantle"] {
                 assert_eq!(has(provider), available, "{provider}");

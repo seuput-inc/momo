@@ -269,7 +269,7 @@ export function ProviderAccountRows(p: {
 										id: "account-pools",
 										label: t("providers.accounts.pools"),
 										icon: Users,
-										onSelect: () => navigate("models", "settings-models-account-pools"),
+										onSelect: () => navigate("accounts:account-pools", "settings-models-account-pools"),
 									},
 								]
 							: []),

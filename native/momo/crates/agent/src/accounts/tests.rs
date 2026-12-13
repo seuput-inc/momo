@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -517,7 +517,13 @@ exec git config --global --get momo.profile
             .keys()
             .map(String::as_str)
             .collect::<Vec<_>>(),
-        ["OMP_AGENT_DIR", "PI_CODING_AGENT_DIR"]
+        [
+            "OMP_AGENT_DIR",
+            "OMP_PROFILE",
+            "PI_CODING_AGENT_DIR",
+            "PI_CONFIG_DIR",
+            "PI_PROFILE"
+        ]
     );
 }
 
@@ -996,7 +1002,8 @@ fn orchestration_fixed_omp_role_keeps_off_and_drops_stale_auto() {
         "id": "fixed", "name": "Fixed", "provider": "openai", "reasoningEfforts": ["low"]
     }))
     .unwrap();
-    reg.sync_omp_models(vec![model]).unwrap();
+    reg.sync_omp_models_for_account(Some(&account.id), vec![model])
+        .unwrap();
     let config = |effort: &str| OrchestrationConfig {
         worker: Some(AccountModelRef {
             account_id: account.id.clone(),
@@ -1037,7 +1044,7 @@ fn orchestration_fixed_omp_role_keeps_off_and_drops_stale_auto() {
     assert_eq!(saved.config.unwrap().worker.unwrap().effort, None);
 
     // Simulate a catalog change after a previous version persisted Auto.
-    reg.sync_omp_models(vec![
+    reg.sync_omp_models_for_account(Some(&account.id), vec![
         serde_json::from_value(json!({"id":"fixed","name":"Fixed","provider":"openai","reasoningEfforts":["low"]})).unwrap(),
         serde_json::from_value(json!({"id":"fixed","name":"Adjustable","provider":"other","reasoningEfforts":["minimal","max"]})).unwrap()
     ]).unwrap();
@@ -3309,32 +3316,35 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
         omp_acct.cached_models
     );
     assert!(
-        reg.sync_omp_models(vec![
-            AccountModelDescriptor {
-                id: "@default".to_owned(),
-                name: "Default".to_owned(),
-                provider: "omp".to_owned(),
-                sub_provider: None,
-                reasoning: false,
-                context_window: None,
-                service_tiers: None,
-                reasoning_efforts: Vec::new(),
-                speed_modes: Vec::new(),
-                aliases: Vec::new(),
-            },
-            AccountModelDescriptor {
-                id: "anthropic/claude-sonnet-4-6".to_owned(),
-                name: "Claude Sonnet 4.6".to_owned(),
-                provider: "omp".to_owned(),
-                sub_provider: Some("anthropic".to_owned()),
-                reasoning: true,
-                context_window: Some(200_000),
-                service_tiers: None,
-                reasoning_efforts: vec!["low".into(), "high".into()],
-                speed_modes: Vec::new(),
-                aliases: Vec::new(),
-            },
-        ])
+        reg.sync_omp_models_for_account(
+            Some(&omp_acct.id),
+            vec![
+                AccountModelDescriptor {
+                    id: "@default".to_owned(),
+                    name: "Default".to_owned(),
+                    provider: "omp".to_owned(),
+                    sub_provider: None,
+                    reasoning: false,
+                    context_window: None,
+                    service_tiers: None,
+                    reasoning_efforts: Vec::new(),
+                    speed_modes: Vec::new(),
+                    aliases: Vec::new(),
+                },
+                AccountModelDescriptor {
+                    id: "anthropic/claude-sonnet-4-6".to_owned(),
+                    name: "Claude Sonnet 4.6".to_owned(),
+                    provider: "omp".to_owned(),
+                    sub_provider: Some("anthropic".to_owned()),
+                    reasoning: true,
+                    context_window: Some(200_000),
+                    service_tiers: None,
+                    reasoning_efforts: vec!["low".into(), "high".into()],
+                    speed_modes: Vec::new(),
+                    aliases: Vec::new(),
+                },
+            ]
+        )
         .unwrap()
     );
     let updated_omp = reg.get_account(&omp_acct.id).unwrap();
@@ -3359,6 +3369,9 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
     );
     env.insert("AZURE_OPENAI_AD_TOKEN".to_owned(), "ad-token".to_owned());
     env.insert("openai_api_key".to_owned(), "sk-mixed".to_owned());
+    env.insert("Omp_Profile".to_owned(), "legacy".to_owned());
+    env.insert("pi_profile".to_owned(), "legacy".to_owned());
+    env.insert("pi_config_dir".to_owned(), ".omp".to_owned());
     env.insert("SAFE_USER_VAR".to_owned(), "keep".to_owned());
     crate::agent::backends::detect::scrub_ambient_auth_map(&mut env);
     assert_eq!(env.len(), 1);
@@ -5484,6 +5497,86 @@ async fn every_cli_sign_in_suppresses_this_computers_browser_only_for_a_remote_i
             assert_eq!(seen["USERPROFILE"], parent("USERPROFILE"), "{case}");
         }
     }
+}
+
+#[test]
+fn isolated_omp_sign_in_ignores_host_logins_and_unowned_catalogs_even_after_reconnecting() {
+    let temp = tempfile::tempdir().unwrap();
+    let reg = isolated_registry(temp.path());
+    let host = temp.path().join("fixture-host/.omp");
+    let legacy = r#"{"apple":{},"google-ai-ultra":{},"openai":{}}"#;
+    for path in [host.join("agent"), host.join("profiles/old/agent")] {
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("auth.json"), legacy).unwrap();
+        fs::write(
+            path.join("models.yml"),
+            "providers: {google: {}, apple: {}, openai: {}}",
+        )
+        .unwrap();
+        rusqlite::Connection::open(path.join("agent.db")).unwrap().execute_batch(
+            "CREATE TABLE auth_credentials(provider TEXT, disabled_cause TEXT);
+             INSERT INTO auth_credentials VALUES ('apple',NULL), ('google-ai-ultra',NULL), ('openai',NULL);"
+        ).unwrap();
+    }
+    let add = || {
+        let account = reg
+            .add_omp(AddOmpRequest {
+                label: "OMP".into(),
+                mode: OmpAddMode::Isolated,
+            })
+            .account
+            .unwrap();
+        let env = reg.resolve_session(&account.id).unwrap().isolated_env;
+        let dir = temp.path().join("accounts/omp").join(&account.id);
+        assert_eq!(PathBuf::from(&env["PI_CODING_AGENT_DIR"]), dir);
+        assert_eq!(env["OMP_AGENT_DIR"], env["PI_CODING_AGENT_DIR"]);
+        assert_eq!(
+            Path::new(&env["PI_CONFIG_DIR"]),
+            Path::new(".momo/accounts/omp").join(&account.id)
+        );
+        for key in ["OMP_PROFILE", "PI_PROFILE"] {
+            assert_eq!(env[key], "default");
+            assert!(validate_isolated_env_entry(key, "old").is_err());
+        }
+        assert!(!env.contains_key("HOME") && !env.contains_key("USERPROFILE"));
+        assert!(dir.read_dir().unwrap().next().is_none());
+        assert!(account.catalog.omp_providers.unwrap().is_empty());
+        (account.id, dir)
+    };
+    let (id, dir) = add();
+    let rows = ["apple", "google-ai-ultra", "openai", "openai-codex"]
+        .map(|provider| {
+            serde_json::from_value(json!({"provider": provider,"id":"model","name":"Fixture"}))
+                .unwrap()
+        })
+        .to_vec();
+    assert!(!reg.sync_omp_models(rows.clone()).unwrap());
+    let db = rusqlite::Connection::open(dir.join("agent.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE auth_credentials(provider TEXT, disabled_cause TEXT);
+         INSERT INTO auth_credentials VALUES ('openai-codex',NULL), ('google-ai-ultra','signed out'),
+            ('mcp_oauth_old',NULL), ('mcp_oauth:profile:default:fixture',NULL);"
+    ).unwrap();
+    assert!(reg.sync_omp_models_for_account(Some(&id), rows).unwrap());
+    let listed = || serde_json::to_value(reg.list().unwrap()).unwrap()["accounts"][0].clone();
+    assert_eq!(listed()["ompProviders"], json!(["openai-codex"]));
+    fs::write(dir.join("models.yml"), "providers:\n  my-local: {}\n").unwrap();
+    assert_eq!(
+        listed()["ompProviders"],
+        json!(["my-local", "openai-codex"])
+    );
+    db.execute("DELETE FROM auth_credentials", []).unwrap();
+    drop(db);
+    assert_eq!(listed()["ompProviders"], json!(["my-local"]));
+    assert!(reg.remove(&id).ok);
+    let (new_id, _) = add();
+    assert_ne!(new_id, id);
+    assert_eq!(listed()["ompProviders"], json!([]));
+    assert_eq!(
+        fs::read_to_string(host.join("agent/auth.json")).unwrap(),
+        legacy
+    );
+    assert!(host.join("profiles/old/agent/agent.db").exists());
 }
 
 #[test]

@@ -680,6 +680,13 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				return respond(command);
 			}
 		}
+		if (USAGE_OVERVIEW_VARIANT === "gemini" && command.type === "get_state")
+			return respond(command, {
+				...stateFixture(tabId),
+				backend: { kind: "omp" },
+				accountId: "acct_omp_host",
+				model: { id: "gemini-4-neon", name: "Gemini 4 Neon", provider: "google-ai-ultra" },
+			});
 		if (ANTIGRAVITY_ACCOUNTS && command.type === "get_state")
 			return respond(command, {
 				...stateFixture(tabId),
@@ -983,7 +990,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 	const fixtureAccounts: RegisteredAccount[] = emptyAccountsParam
 		? []
 		: [
-				...(ANTIGRAVITY_ACCOUNTS || HOST_ACCOUNTS
+				...(ANTIGRAVITY_ACCOUNTS || HOST_ACCOUNTS || USAGE_OVERVIEW_VARIANT === "gemini"
 					? [
 							{
 								id: "acct_agy",
@@ -1139,6 +1146,22 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 					lastVerifiedAtMs: nowMs - 600_000,
 				},
 			];
+	if (USAGE_OVERVIEW_VARIANT === "gemini") {
+		const ids = ["acct_agy", "acct_claude_personal", "acct_codex_main", "acct_omp_host"];
+		fixtureAccounts.splice(0, Infinity, ...fixtureAccounts.filter(account => ids.includes(account.id)));
+		for (const account of fixtureAccounts) {
+			account.identity = {};
+			if (account.kind !== "omp") continue;
+			account.storage = { kind: "omp_profile", isolated: true };
+			account.modelsSource = "live";
+			account.ompProviders = ["google-ai-ultra"];
+			account.cachedModels = ["hydrogen", "neon", "carbon", "flash"].map(name => ({
+				id: `gemini-${name}`,
+				name,
+				provider: "google-ai-ultra",
+			}));
+		}
+	}
 	if (SINGLE_ACCOUNT || HOST_ACCOUNTS)
 		fixtureAccounts.splice(
 			0,

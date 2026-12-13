@@ -345,7 +345,18 @@ pub(super) async fn dispatch(
         }
         "set_claude_api_auto_model" => {
             async {
-                let providers = crate::models::ipc::claude_key_providers().await?;
+                let (user_data, account) = ctx.with(|pool| {
+                    let user_data = pool
+                        .accounts_override
+                        .as_ref()
+                        .map(|r| r.user_data().to_owned());
+                    let account = pool.entry(tab).and_then(|entry| entry.account_id.clone());
+                    (user_data, account)
+                });
+                let account =
+                    account.ok_or_else(|| Fault::new("invalid_account", "Missing OMP account"))?;
+                let providers =
+                    crate::models::ipc::claude_key_providers(user_data, account).await?;
                 let offers = s
                     .ask(
                         "claude_api.offers",

@@ -2,11 +2,13 @@
 //! (9 channels, H(c), routed `tauri-shell -> momo-core`).
 
 use super::{file, file::keys};
-use crate::accounts::RotationStrategy;
+use crate::accounts::{self, AccountStorageSummary, RotationStrategy};
+use crate::agent::BackendId;
 use crate::fs::path::omp_agent_dir;
 use crate::prefs;
 use crate::remote::devices::{host_call, machine};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 use crate::ipc::{Handled, IpcContext};
 use crate::server::Fault;
@@ -43,8 +45,80 @@ fn file_fault(fault: Fault) -> Fault {
     }
 }
 
-pub(crate) async fn claude_key_providers() -> Result<Vec<String>, Fault> {
-    let list = file::list(&stock_lane()?, &omp_agent_dir()).await?;
+/// Optional on legacy and setup calls only. A malformed selector must never become a host write.
+fn profile_id(value: Option<&Value>) -> Result<Option<String>, Fault> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) if accounts::validate_safe_segment(id).is_ok() => {
+            Ok(Some(id.clone()))
+        }
+        _ => Err(Fault::invalid_params("Invalid OMP account")),
+    }
+}
+
+pub(super) async fn models_dir(
+    user_data: Option<PathBuf>,
+    account: Option<String>,
+) -> Result<PathBuf, Fault> {
+    let Some(id) = account else {
+        return Ok(omp_agent_dir());
+    };
+    crate::server::on_pool(
+        move || {
+            let registry = user_data
+                .as_deref()
+                .map(accounts::registry_for_dir)
+                .unwrap_or_else(accounts::shared_registry);
+            let invalid =
+                || Fault::new("invalid_account", "No enabled OMP account for this request");
+            let resolved = registry.resolve_session(&id).map_err(|_| invalid())?;
+            if resolved.backend != BackendId::Omp {
+                return Err(invalid());
+            }
+            if let Some(path) = resolved.isolated_env.get("OMP_AGENT_DIR") {
+                let dir = PathBuf::from(path);
+                // Global configs can be symlinked. A managed account may never edit a host file through one.
+                accounts::verify_no_symlink_escape(registry.user_data(), &file::models_path(&dir))
+                    .map_err(|_| invalid())?;
+                return Ok(dir);
+            }
+            if registry.get_account(&id).is_some_and(|account| {
+                account.enabled
+                    && matches!(
+                        account.storage,
+                        AccountStorageSummary::OmpProfile { isolated: false }
+                    )
+            }) {
+                return Ok(omp_agent_dir());
+            }
+            Err(invalid())
+        },
+        "Resolving OMP provider directory panicked",
+    )
+    .await?
+}
+
+async fn remote_models(
+    host: &str,
+    action: &str,
+    account: Option<String>,
+    mut params: Value,
+) -> Result<Value, Fault> {
+    let method = if let Some(id) = account {
+        params["accountId"] = Value::String(id);
+        format!("host.models.account.{action}")
+    } else {
+        format!("host.models.{action}")
+    };
+    host_call::page_request(host, &method, params, None).await
+}
+
+pub(crate) async fn claude_key_providers(
+    user_data: Option<PathBuf>,
+    account: String,
+) -> Result<Vec<String>, Fault> {
+    let dir = models_dir(user_data, Some(account)).await?;
+    let list = file::list(&stock_lane()?, &dir).await?;
     Ok(list["providers"]
         .as_array()
         .into_iter()
@@ -61,14 +135,34 @@ pub(crate) async fn claude_key_providers() -> Result<Vec<String>, Fault> {
         .collect())
 }
 
-pub(crate) fn ipc_providers_list(_ctx: IpcContext, args: Vec<Value>) -> Handled {
+// The add-account wizard needs the installed login roster before it has an
+// account. Do not read any models.yml in order to offer a new sign-in.
+pub(crate) fn ipc_provider_roster(_ctx: IpcContext, args: Vec<Value>) -> Handled {
+    use super::file::Stock;
     Box::pin(async move {
         if let Some(host) = machine::device(args.first()) {
-            return host_call::page_request(host, "host.models.list", json!({}), None)
+            return remote_models(host, "roster", None, json!({}))
                 .await
                 .map(Some);
         }
-        file::list(&stock_lane()?, &omp_agent_dir())
+        let options = stock_lane()?.roster().await?;
+        Ok(Some(json!({"providers": [], "options": options})))
+    })
+}
+
+pub(crate) fn ipc_providers_list(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    if args.get(1).is_some_and(|v| v["rosterOnly"] == true) {
+        return ipc_provider_roster(ctx, args);
+    }
+    Box::pin(async move {
+        let account = profile_id(args.get(1))?;
+        if let Some(host) = machine::device(args.first()) {
+            return remote_models(host, "list", account, json!({}))
+                .await
+                .map(Some);
+        }
+        let dir = models_dir(ctx.user_data, account).await?;
+        file::list(&stock_lane()?, &dir)
             .await
             .map_err(file_fault)
             .map(Some)
@@ -101,24 +195,28 @@ pub(crate) fn ipc_signed_in(ctx: IpcContext, _args: Vec<Value>) -> Handled {
     })
 }
 
-pub(crate) fn ipc_provider_upsert(_ctx: IpcContext, args: Vec<Value>) -> Handled {
+pub(crate) fn ipc_provider_upsert(ctx: IpcContext, args: Vec<Value>) -> Handled {
     let mut args = args.into_iter();
     let mut input = args.next().unwrap_or(Value::Null);
     let device = args.next();
+    let account = profile_id(args.next().as_ref());
     if let Some(host) = machine::device(device.as_ref()).map(str::to_owned) {
         return Box::pin(async move {
-            host_call::page_request(&host, "host.models.upsert", json!({"input":input}), None)
-                .await?;
+            remote_models(&host, "upsert", account?, json!({"input":input})).await?;
             Ok(None)
         });
     }
-    let intent = keys::Intent::start(input["id"].as_str());
+    let intent = account
+        .as_ref()
+        .ok()
+        .and_then(|id| keys::Intent::for_account(id.as_deref(), input["id"].as_str()));
     Box::pin(async move {
+        let dir = models_dir(ctx.user_data, account?).await?;
         let fields = input
             .as_object_mut()
             .ok_or_else(|| Fault::new("port_error", "Invalid provider"))?;
         let only = fields.remove("onlyIfAbsent") == Some(Value::Bool(true));
-        if !keys::upsert(&stock_lane()?, &omp_agent_dir(), input, only, intent)
+        if !keys::upsert(&stock_lane()?, &dir, input, only, intent)
             .await
             .map_err(file_fault)?
             && only
@@ -129,16 +227,22 @@ pub(crate) fn ipc_provider_upsert(_ctx: IpcContext, args: Vec<Value>) -> Handled
     })
 }
 
-pub(crate) fn ipc_provider_delete(_ctx: IpcContext, args: Vec<Value>) -> Handled {
+pub(crate) fn ipc_provider_delete(ctx: IpcContext, args: Vec<Value>) -> Handled {
     let host = machine::device(args.get(1)).map(str::to_owned);
     let id = args.first().and_then(Value::as_str).map(str::to_owned);
-    let intent = keys::Intent::start(id.as_deref().filter(|_| host.is_none()));
+    let account = profile_id(args.get(2));
+    let intent = account
+        .as_ref()
+        .ok()
+        .filter(|_| host.is_none())
+        .and_then(|account| keys::Intent::for_account(account.as_deref(), id.as_deref()));
     Box::pin(async move {
         let id = id.ok_or_else(|| Fault::new("port_error", "Invalid provider"))?;
         if let Some(host) = host {
-            host_call::page_request(&host, "host.models.delete", json!({"id":id}), None).await?;
+            remote_models(&host, "delete", account?, json!({"id":id})).await?;
         } else {
-            keys::delete(&stock_lane()?, &omp_agent_dir(), &id, intent)
+            let dir = models_dir(ctx.user_data, account?).await?;
+            keys::delete(&stock_lane()?, &dir, &id, intent)
                 .await
                 .map_err(file_fault)?;
         }
@@ -146,7 +250,7 @@ pub(crate) fn ipc_provider_delete(_ctx: IpcContext, args: Vec<Value>) -> Handled
     })
 }
 
-pub(crate) fn ipc_override_set(_ctx: IpcContext, args: Vec<Value>) -> Handled {
+pub(crate) fn ipc_override_set(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let target = |i| {
             machine::device(args.get(i)).ok_or_else(|| {
@@ -159,18 +263,20 @@ pub(crate) fn ipc_override_set(_ctx: IpcContext, args: Vec<Value>) -> Handled {
             .get(2)
             .and_then(machine::model_override)
             .ok_or_else(|| Fault::new("port_error", "Invalid model override"))?;
+        let account = profile_id(args.get(4))?;
         if let Some(host) = machine::device(args.get(3)) {
-            host_call::page_request(
+            remote_models(
                 host,
-                "host.models.override",
+                "override",
+                account,
                 json!({"provider":provider,"modelId":model,"override":input}),
-                None,
             )
             .await?;
         } else {
+            let dir = models_dir(ctx.user_data, account).await?;
             file::set_override(
                 &stock_lane()?,
-                &omp_agent_dir(),
+                &dir,
                 provider,
                 model,
                 (!input.is_null()).then_some(&input),
@@ -317,6 +423,78 @@ mod tests {
                 native_window: None,
             },
             user_data: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_model_calls_never_fall_back_to_an_unrelated_profile() {
+        use crate::accounts::{AddApiRequest, AddOmpRequest, OmpAddMode, UpdateAccountRequest};
+        use crate::agent::types::DirectApiProvider;
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut local = ctx(Some(1), None);
+        local.user_data = Some(temp.path().to_owned());
+        let registry = accounts::registry_for_dir(temp.path());
+        let add = |mode| {
+            registry
+                .add_omp(AddOmpRequest {
+                    label: "OMP".into(),
+                    mode,
+                })
+                .account
+                .unwrap()
+                .id
+        };
+        let explicit = add(OmpAddMode::ExistingHost);
+        let disabled = add(OmpAddMode::Isolated);
+        let removed = add(OmpAddMode::Isolated);
+        let api = registry
+            .add_api(AddApiRequest {
+                label: "API".into(),
+                backend: BackendId::DirectApi(DirectApiProvider::OpenAiCompatible),
+                api_key: String::new(),
+                custom_base_url: None,
+            })
+            .account
+            .unwrap()
+            .id;
+        assert!(
+            registry
+                .update(UpdateAccountRequest {
+                    id: disabled.clone(),
+                    enabled: Some(false),
+                    label: None,
+                    custom_base_url: None
+                })
+                .ok
+        );
+        assert!(registry.remove(&removed).ok);
+        assert_eq!(
+            models_dir(local.user_data.clone(), Some(explicit))
+                .await
+                .unwrap(),
+            omp_agent_dir()
+        );
+        for id in [disabled, removed, api] {
+            let id = Value::String(id);
+            let provider = json!({"id":"example","models":[]});
+            for call in [
+                ipc_providers_list(local.clone(), vec![Value::Null, id.clone()]),
+                ipc_provider_upsert(local.clone(), vec![provider, Value::Null, id.clone()]),
+                ipc_provider_delete(
+                    local.clone(),
+                    vec![json!("example"), Value::Null, id.clone()],
+                ),
+                ipc_override_set(
+                    local.clone(),
+                    vec![json!("p"), json!("m"), Value::Null, Value::Null, id.clone()],
+                ),
+            ] {
+                assert_eq!(call.await.unwrap_err().code, "invalid_account");
+            }
+        }
+        for invalid in [json!(0), json!(""), json!("../outside")] {
+            assert!(profile_id(Some(&invalid)).is_err());
         }
     }
 

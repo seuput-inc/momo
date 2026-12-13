@@ -1700,7 +1700,6 @@ export const en: Record<string, string> = {
 	"providers.discoveryFailed": "Some model lists couldn't be refreshed: {details}",
 	"providers.discoveryUnavailable": "model list unavailable",
 	"providers.logout": "Sign out",
-	"providers.editConfig": "Edit config",
 	"providers.loginSuccess": "Signed in to {provider}",
 	"providers.logoutSuccess": "Signed out of {provider}",
 	"providers.logoutKept":
@@ -8043,7 +8042,6 @@ export const en: Record<string, string> = {
 	"settings.models.compare": "Compare models",
 	"settings.models.compareShow": "Show",
 	"settings.models.compareHide": "Hide",
-	"settings.models.custom": "Custom endpoints",
 	"modelOverrides.title": "Model overrides",
 	"modelOverrides.add": "Override a model",
 	"modelOverrides.empty": "No model overrides.",
@@ -8099,10 +8097,6 @@ export const en: Record<string, string> = {
 	"providerList.addCustom": "Add custom endpoint",
 	"providerList.noMatch": 'No provider matches "{query}"',
 	"providerList.section.connected": "Connected",
-	"providerList.noModels": "In models.yml but has no models yet. Edit it to add one.",
-	"providerList.needsKey":
-		"Its models need an API key. Edit it to add one, or set Auth mode to none for a server without keys.",
-	"providerList.notLoaded": "The agent hasn't loaded its models. Check the endpoint, then refresh.",
 	"providerList.login.retry": "Try again",
 	"providerList.login.cancelFailed": "Couldn't cancel the sign-in",
 	"providerList.login.failed": "Couldn't connect {provider}",

@@ -14,7 +14,7 @@ const PERIODS = { five_hour: "5H", daily: "1D", weekly: "7D", monthly: "1M" } as
 /** One figure per provider, shared by the status bar and the drawer disclosure. */
 export function UsageSummary() {
 	const t = useT();
-	const groups = useUsageProviderGroups();
+	const groups = useUsageProviderGroups().flatMap(group => group.services);
 	const hidden = useUsageOverviewStore(s => s.hidden);
 	const providers = useModelStore(s => s.providers);
 	const chips = groups.flatMap(({ representative: entry, warning }) => {

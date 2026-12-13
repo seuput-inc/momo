@@ -374,57 +374,9 @@ test("provider and account flows", async () => {
 		await expect(connectedDeepseek).toHaveCount(0);
 		await rec.shoot("signed-out");
 
-		// The custom endpoint form: add, edit, drop the stored key, delete.
-		const modelsYml = path.join(root, "agent", "models.yml");
-		await settings.getByRole("button", { name: "Add custom endpoint" }).click();
-		await expect(settings.getByText("Add provider", { exact: true }).first()).toBeVisible();
-		await rec.shoot("custom-form-empty");
-		await settings.getByRole("button", { name: "Add provider", exact: true }).click();
-		await rec.shoot("custom-form-errors");
-		await settings.getByLabel(/^Provider ID/).fill("audit-proxy");
-		await settings.getByLabel(/^Base URL/).fill("http://127.0.0.1:9/v1");
-		await settings.getByRole("textbox", { name: /^API key/ }).fill("sk-custom");
-		await settings
-			.getByLabel(/^Model ID/)
-			.first()
-			.fill("audit-model");
-		await rec.shoot("custom-form-filled");
-		await settings.getByRole("button", { name: "Add provider", exact: true }).click();
-		await expect(page.getByText(/Provider "audit-proxy" saved/)).toBeVisible();
-		const custom = settings.locator("#settings-models-custom");
-		await expect(custom).toContainText("audit-proxy");
-		await expect.poll(async () => fs.readFile(modelsYml, "utf8")).toContain("audit-model");
-		expect(await fs.readFile(modelsYml, "utf8")).toContain("sk-custom");
-		// Back from the form at the endpoint it saved, with focus on it.
-		const savedRow = custom.locator('[data-custom-provider="audit-proxy"]');
-		await expect(savedRow).toBeInViewport({ ratio: 1 });
-		await expect(savedRow.locator("button").first()).toBeFocused();
-		await rec.shoot("custom-added");
-		await custom.getByRole("button", { name: "Edit audit-proxy" }).click();
-		await expect(settings.getByText("Edit provider", { exact: true }).first()).toBeVisible();
-		await rec.shoot("custom-edit");
-		await settings.getByRole("button", { name: "Remove stored key" }).click();
-		await settings
-			.getByLabel(/^Display name/)
-			.first()
-			.fill("Audit model");
-		await rec.shoot("custom-edit-remove-key");
-		await settings.getByRole("button", { name: "Save provider" }).click();
-		await expect.poll(async () => fs.readFile(modelsYml, "utf8")).toContain("Audit model");
-		expect(await fs.readFile(modelsYml, "utf8")).not.toContain("sk-custom");
-		await page.waitForTimeout(800);
-		await expect(savedRow).toBeInViewport({ ratio: 1 });
-		await expect(savedRow.locator("button").first()).toBeFocused();
-		await rec.shoot("custom-saved");
-		await custom.getByRole("button", { name: "Delete audit-proxy" }).click();
-		const del = page.getByRole("alertdialog").or(page.getByRole("dialog", { name: "Delete provider" }));
-		await expect(del).toBeVisible();
-		await rec.shoot("custom-delete-confirm");
-		await del.getByRole("button", { name: "Delete", exact: true }).click();
-		await expect(page.getByText('Provider "audit-proxy" deleted')).toBeVisible();
-		await expect(custom).not.toContainText("audit-proxy");
-		expect(await fs.readFile(modelsYml, "utf8").catch(() => "")).not.toContain("audit-proxy");
-		await rec.shoot("custom-deleted");
+		await expect(
+			settings.locator("#settings-models-custom, [data-custom-add], #settings-accounts details"),
+		).toHaveCount(0);
 
 		// Relaunch: the rotation mode stays Even.
 		await rec.finish(instance.errors);

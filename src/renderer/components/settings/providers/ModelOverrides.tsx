@@ -113,7 +113,7 @@ function summary(override: ModelOverrideInput, t: Translate): string {
 	);
 }
 
-export function ModelOverrides({ catalog }: { catalog: ProviderCatalog }) {
+export function ModelOverrides({ catalog, accountId }: { catalog: ProviderCatalog; accountId?: string }) {
 	const t = useT();
 	const device = useFocusedTabDevice();
 	const refreshProviders = useModelStore(state => state.refreshProviders);
@@ -132,7 +132,7 @@ export function ModelOverrides({ catalog }: { catalog: ProviderCatalog }) {
 		let ok = false;
 		await run(async () => {
 			try {
-				await window.omp.models.setModelOverride(target.provider, target.modelId, override, device);
+				await window.omp.models.setModelOverride(target.provider, target.modelId, override, device, accountId);
 				await refreshCatalogOrWarn(refreshProviders, t);
 				await catalog.load();
 				toast({

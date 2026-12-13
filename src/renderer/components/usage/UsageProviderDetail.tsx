@@ -9,9 +9,9 @@ import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { IconButton, ListRow, ProgressBar } from "../common";
 import { CreditsFigure } from "../settings/providers/AccountQuota";
 import { ProviderMark } from "../settings/providers/ProviderMark";
-import { entryStateText } from "./UsagePanel";
+import { entryStateText, OmpUsageBadge } from "./UsagePanel";
 import { UsageRefresh } from "./UsageRefresh";
-import { type EntryIdentity, failureText, percentText, resetText, windowLabel } from "./usage-display";
+import { type EntryIdentity, failureText, percentText, resetText, usageAccount, windowLabel } from "./usage-display";
 
 export default function UsageProviderDetail({
 	entries,
@@ -54,6 +54,7 @@ export default function UsageProviderDetail({
 						<span className="truncate" title={identity.account}>
 							{identity.name}
 						</span>
+						{entries[0] && <OmpUsageBadge entry={entries[0]} />}
 					</h3>
 				</div>
 				<UsageRefresh />
@@ -106,8 +107,7 @@ function AccountDetail({
 			<div className="px-2 pt-2">
 				<div className="flex min-w-0 items-start gap-1">
 					<h4 className="min-w-0 flex-1 wrap-anywhere text-sc-sm font-medium">
-						{entry.accountLabel}
-						{entry.credential && ` · ${entry.credential}`}
+						{usageAccount(entry)}
 						{entry.active && (
 							<span className="text-(--sc-success)" data-usage-in-use>
 								{" "}

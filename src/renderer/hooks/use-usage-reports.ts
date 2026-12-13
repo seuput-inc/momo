@@ -41,6 +41,14 @@ async function readUsage(rpc: TabRpc, refresh = false): Promise<UsageRead> {
  */
 const USAGE_OFF = "usage_off";
 
+// A tab can be rebound in place. Its previous account's in-flight reads,
+// live feed and last-run snapshot must all stay with the previous sign-in.
+function usageScope(device?: string, accountId?: string): string {
+	return JSON.stringify([snapshotNs(device), accountId]);
+}
+
+const reportsKey = (accountId: string) => `reports:${accountId}`;
+
 function shown(feed: UsageFeed, read: UsageRead): UsageFeed {
 	if (read.ok) return { ...feed, reports: read.reports, error: null };
 	return read.error === feed.error ? feed : { ...feed, error: read.error };
@@ -85,51 +93,67 @@ export function useUsage<S>(select: (feed: UsageFeed) => S, active = true): S {
 	const key = useTabPollKey();
 	const device = useTabsStore(state => state.tabs.find(tab => tab.id === key)?.device);
 	const accountId = useTabsStore(state => state.tabs.find(tab => tab.id === key)?.accountId);
+	const scope = usageScope(device, accountId);
 	const off = useUsageOff(state => usageOff(accountId, state.hidden));
 	// Until the first read of this run lands, the last run's reports stand in (their age is in `windows`' reset
 	// times, which `resetText` reads against now); the read replaces them in place.
-	// This computer's usage is an OMP account's: with none added in Settings › Accounts, the last run's reports (once
-	// the shared ~/.omp's logins, #58) are dropped instead of painted.
-	const noLocalOmpAccount = useAccountsStore(
-		state => device === undefined && state.loaded && !state.accounts.some(a => a.enabled && a.kind === "omp"),
+	const unavailable = useAccountsStore(
+		state =>
+			device === undefined &&
+			state.loaded &&
+			!state.accounts.some(a => a.id === accountId && a.enabled && a.kind === "omp"),
 	);
-	const seed = useMemo(() => (noLocalOmpAccount ? null : lastKnownUsage(device)), [device, noLocalOmpAccount]);
+	const seed = useMemo(
+		() => (!accountId || unavailable || off ? null : lastKnownUsage(device, accountId)),
+		[accountId, device, unavailable, off],
+	);
 	useEffect(() => {
-		if (noLocalOmpAccount) forgetUsage(device);
-	}, [noLocalOmpAccount, device]);
-	const shown = useTabPoll(usagePoll, ready && active && !off, feed =>
-		select(feed.reports === null && seed ? seededFeed(feed, seed) : feed),
+		// The legacy device-wide snapshot may belong to the host's ~/.omp (#58).
+		const ns = snapshotNs(device);
+		if (snapshots().read("usage", ns, "reports")) snapshots().remove("usage", ns, "reports");
+		if (accountId && unavailable) forgetUsage(device, accountId);
+	}, [accountId, device, unavailable]);
+	const shown = useTabPoll(
+		usagePoll,
+		ready && active && !off,
+		feed => select(feed.reports === null && seed ? seededFeed(feed, seed) : feed),
+		scope,
 	);
 	// The reports themselves, for the snapshot write below.
-	const live = useTabPoll(usagePoll, false, feed => feed.reports);
+	const live = useTabPoll(usagePoll, false, feed => feed.reports, scope);
 	useEffect(() => {
-		if (live && !noLocalOmpAccount) rememberUsage(device, live);
-	}, [live, device, noLocalOmpAccount]);
+		if (live && accountId && !unavailable && !off) rememberUsage(device, accountId, live);
+	}, [live, device, accountId, unavailable, off]);
 	return shown;
 }
 
 const USAGE_WRITE_DELAY_MS = 1500;
 const writeTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-function lastKnownUsage(device: string | undefined): UsageReport[] | null {
-	const hit = snapshots().read<UsageReport[]>("usage", snapshotNs(device), "reports");
+function lastKnownUsage(device: string | undefined, accountId: string): UsageReport[] | null {
+	const hit = snapshots().read<UsageReport[]>("usage", snapshotNs(device), reportsKey(accountId));
 	return hit && Array.isArray(hit.value) ? hit.value : null;
 }
 
-function forgetUsage(device: string | undefined): void {
+function forgetUsage(device: string | undefined, accountId: string): void {
+	const scope = usageScope(device, accountId);
+	clearTimeout(writeTimers.get(scope));
+	writeTimers.delete(scope);
 	const ns = snapshotNs(device);
-	clearTimeout(writeTimers.get(ns));
-	writeTimers.delete(ns);
-	snapshots().remove("usage", ns, "reports");
+	const key = reportsKey(accountId);
+	if (snapshots().read("usage", ns, key)) snapshots().remove("usage", ns, key);
 }
 
-/** One quiet write per device, however many surfaces show the same reports. */
-function rememberUsage(device: string | undefined, reports: UsageReport[]): void {
-	const ns = snapshotNs(device);
-	clearTimeout(writeTimers.get(ns));
+/** One quiet write per account, however many surfaces show the same reports. */
+function rememberUsage(device: string | undefined, accountId: string, reports: UsageReport[]): void {
+	const scope = usageScope(device, accountId);
+	clearTimeout(writeTimers.get(scope));
 	writeTimers.set(
-		ns,
-		setTimeout(() => snapshots().write("usage", ns, "reports", reports), USAGE_WRITE_DELAY_MS),
+		scope,
+		setTimeout(() => {
+			writeTimers.delete(scope);
+			snapshots().write("usage", snapshotNs(device), reportsKey(accountId), reports);
+		}, USAGE_WRITE_DELAY_MS),
 	);
 }
 
@@ -159,10 +183,11 @@ export function useUsageRead(): (refresh?: boolean) => Promise<UsageRead> {
 	const key = useTabPollKey();
 	return useCallback(
 		async (refresh?: boolean) => {
-			const accountId = useTabsStore.getState().tabs.find(tab => tab.id === key)?.accountId;
+			const tab = useTabsStore.getState().tabs.find(tab => tab.id === key);
+			const accountId = tab?.accountId;
 			if (usageOff(accountId, useUsageOff.getState().hidden)) return { ok: false, error: USAGE_OFF };
 			const read = await readUsage(rpc, refresh);
-			usagePoll.publish(key, feed => shown(feed, read));
+			usagePoll.publish(`${key}\n${usageScope(tab?.device, accountId)}`, feed => shown(feed, read));
 			return read;
 		},
 		[rpc, key],

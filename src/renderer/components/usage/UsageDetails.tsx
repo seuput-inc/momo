@@ -35,8 +35,9 @@ import { limitValueText, NoteFacts } from "../insights/usage-limit-text";
 import { CreditsFigure } from "../settings/providers/AccountQuota";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import { ResetPassControl, resetPassSummary } from "../settings/providers/ResetPasses";
-import { entryStateText, useEntryIdentities } from "./UsagePanel";
-import { failureText, percentText, resetText, windowLabel } from "./usage-display";
+import { entryStateText, OmpUsageBadge, useEntryIdentities } from "./UsagePanel";
+import { failureText, percentText, resetText, usageAccount, windowLabel } from "./usage-display";
+import { useFocusedUsageAccountId } from "./use-usage-provider-groups";
 
 type Translate = ReturnType<typeof useT>;
 
@@ -75,7 +76,7 @@ function AccountCard({
 }) {
 	const state = entryStateText(entry, t);
 	// The sign-in or the account's own label, unless it only repeats the name.
-	const subtitle = [entry.credential ?? entry.accountLabel].find(text => text && text !== name) ?? null;
+	const subtitle = usageAccount(entry);
 	const ready = useSessionStore(s => s.status) === "ready";
 	const readUsage = useUsageRead();
 	const ui = useUiStore.getState;
@@ -84,8 +85,11 @@ function AccountCard({
 			<header className="flex flex-wrap items-center gap-x-2 gap-y-1">
 				<ProviderMark provider={mark} />
 				<h3 className="min-w-0 text-sc-md font-semibold break-words text-(--sc-text)">{name}</h3>
-				{entry.plan && <Badge size="xs">{entry.plan.label}</Badge>}
-				{subtitle && <span className="min-w-0 text-sc-sm break-all text-(--sc-text-muted)">{subtitle}</span>}
+				<OmpUsageBadge entry={entry} />
+				{entry.plan && !name.endsWith(` ${entry.plan.label}`) && <Badge size="xs">{entry.plan.label}</Badge>}
+				{subtitle && subtitle !== name && (
+					<span className="min-w-0 text-sc-sm break-all text-(--sc-text-muted)">{subtitle}</span>
+				)}
 				{entry.active && <Badge variant="success">{t("usage.inUse")}</Badge>}
 				{entry.credits && <CreditsFigure credits={entry.credits} />}
 				{state && (
@@ -295,6 +299,7 @@ export default function UsageDetails() {
 	const focusKey = useUsageOverviewStore(s => s.focusKey);
 	const providers = useModelStore(s => s.providers);
 	const reports = useUsage(feed => feed.reports);
+	const focusedAccount = useFocusedUsageAccountId();
 	const now = useNowTick(true);
 	const rows = useEntryIdentities(overview?.entries ?? [], providers);
 	const focused = rows.find(row => row.entry.key === focusKey) ?? null;
@@ -398,6 +403,8 @@ export default function UsageDetails() {
 					description={t("usageView.empty.body")}
 					title={t("usageView.empty.title")}
 				/>
+			) : overview && rows.length === 0 ? (
+				<EmptyState title={t("usageView.state.noData")} />
 			) : (
 				<>
 					<section className="flex min-w-0 flex-col gap-3">
@@ -425,7 +432,11 @@ export default function UsageDetails() {
 									mark={identity.mark}
 									name={identity.name}
 									now={now}
-									report={stockReportOf(entry, reports)}
+									report={
+										!focusedAccount || entry.accountId === focusedAccount
+											? stockReportOf(entry, reports)
+											: undefined
+									}
 									t={t}
 								/>
 							))}

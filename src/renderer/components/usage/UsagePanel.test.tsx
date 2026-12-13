@@ -96,7 +96,7 @@ async function openPopover(): Promise<void> {
 const detailPanel = () => document.body.querySelector("[data-usage-detail-panel]");
 
 /** Clicks a row and waits for its detail panel's chunk to load. */
-async function openDetail(row: Element | undefined): Promise<Element | null> {
+async function openDetail(row: Element | null | undefined): Promise<Element | null> {
 	await click(row?.querySelector("button"));
 	await act(async () => vi.dynamicImportSettled());
 	return detailPanel();
@@ -105,6 +105,26 @@ async function openDetail(row: Element | undefined): Promise<Element | null> {
 function withAntigravity(): UsageOverview {
 	const base = screenshot();
 	return overviewOf([...base.entries.slice(0, 2), antigravityEntry(), ...base.entries.slice(2)], 4);
+}
+
+function withGeminiUltra(): UsageOverview {
+	const accountLabel = "Isolated OMP profile · #abcdef";
+	return overviewOf(
+		[
+			screenshot().entries[1]!,
+			ompEntry("omp", "", [], {
+				accountLabel,
+				state: { state: "refresh_failed", message: "no_report" },
+			}),
+			ompEntry("google-ai-ultra", "gemini@example.com", [usageWindow("7d", 0.62, 2 * DAY)], {
+				accountLabel,
+				plan: { tier: "ultra", label: "Ultra" },
+			}),
+			antigravityEntry(),
+			screenshot().entries[0]!,
+		],
+		4,
+	);
 }
 
 /** The screenshot's four: Claude Code weekly 51 % with Fable 14 %, Codex 5h 6 %, a failed read, an expired sign-in. */
@@ -158,8 +178,8 @@ describe("the status bar's usage strip", () => {
 		expect(chips[1]?.textContent).toBe("5H 6%");
 		const attention = [...container.querySelectorAll("[data-usage-attention]")];
 		expect(attention.map(mark => mark.getAttribute("data-usage-attention"))).toEqual([
-			"refresh_failed",
 			"auth_expired",
+			"refresh_failed",
 		]);
 		expect(strip()?.textContent).not.toContain("Usage");
 	});
@@ -195,9 +215,9 @@ describe("the usage popover", () => {
 		expect(panel()?.querySelector("h2")?.textContent).toBe("Usage · All agents");
 		expect(rows().map(row => row.getAttribute("data-usage-entry-state"))).toEqual([
 			"ok",
+			"auth_expired",
 			"ok",
 			"refresh_failed",
-			"auth_expired",
 		]);
 		const claude = rows()[0];
 		expect(claude?.querySelector("[data-usage-plan]")?.textContent).toContain("Max");
@@ -206,8 +226,8 @@ describe("the usage popover", () => {
 			"Weekly51%",
 			"Fable14%",
 		]);
-		expect(rows()[2]?.querySelector("[data-usage-state]")?.textContent).toBe("Refresh failed");
-		expect(rows()[3]?.querySelector("[data-usage-state]")?.textContent).toBe("Sign-in expired");
+		expect(rows()[3]?.querySelector("[data-usage-state]")?.textContent).toBe("Refresh failed");
+		expect(rows()[1]?.querySelector("[data-usage-state]")?.textContent).toBe("Sign-in expired");
 		await click(strip());
 		expect(strip()?.getAttribute("aria-expanded")).toBe("false");
 	});
@@ -229,6 +249,35 @@ describe("the usage popover", () => {
 			sort: { key: "usage", order: "desc" },
 			hidden: [],
 		});
+	});
+
+	it("groups Gemini Ultra with Antigravity A–Z in both modes without a stale profile row or warning", async () => {
+		overview = withGeminiUltra();
+		await openPopover();
+		const google = () => panel()?.querySelector('[data-usage-company="Google"]');
+		const gemini = () => google()?.querySelector('[data-usage-credential="gemini@example.com"]');
+		for (const mode of ["detailed", "compact"]) {
+			await click(panel()?.querySelector(`[data-usage-mode-option="${mode}"]`));
+			expect([...(panel()?.querySelectorAll("[data-usage-company] h3") ?? [])].map(el => el.textContent)).toEqual([
+				"Anthropic",
+				"Google",
+				"OpenAI",
+			]);
+			expect(google()?.querySelectorAll("[data-usage-entry]")).toHaveLength(2);
+			expect(google()?.textContent).toContain("Antigravity");
+			expect(gemini()?.textContent).toContain("Gemini Ultra");
+			expect(gemini()?.querySelector("[data-usage-omp]")?.textContent).toBe("OMP");
+			expect(gemini()?.textContent).toContain("62%");
+			expect(panel()?.textContent).not.toMatch(/Isolated OMP profile|Refresh failed/);
+			expect(container.querySelector("[data-usage-attention]")).toBeNull();
+			expect(rows()).toHaveLength(4);
+		}
+		expect(gemini()?.querySelector("[data-usage-compact]")?.textContent).toMatch(/Weekly62%(?:1d 23h|2d)/);
+		const detail = await openDetail(gemini());
+		expect(detail?.textContent).toContain("gemini@example.com");
+		expect(detail?.textContent).toContain("62%");
+		expect(detail?.querySelector("[data-usage-omp]")?.textContent).toBe("OMP");
+		expect(document.body.innerHTML).not.toContain("Isolated OMP profile");
 	});
 
 	it("orders services by company in name mode and keeps Google quotas separate", async () => {
@@ -322,18 +371,18 @@ describe("the usage popover", () => {
 		const openAccounts = vi.fn();
 		useUiStore.setState({ openAccounts });
 		await openPopover();
-		const expired = await openDetail(rows()[3]);
+		const expired = await openDetail(rows()[1]);
 		expect(expired?.querySelector("[data-usage-detail-state]")?.textContent).toBe("Sign-in expired");
-		expect(rows()[3]?.getAttribute("data-usage-selected")).toBe("true");
+		expect(rows()[1]?.getAttribute("data-usage-selected")).toBe("true");
 		await click(expired?.querySelector("[data-usage-detail-manage] button"));
 		expect(openAccounts).toHaveBeenCalledTimes(1);
 		expect(strip()?.getAttribute("aria-expanded")).toBe("false");
 		expect(useUsageOverviewStore.getState().detailKey).toBeNull();
 		await click(strip());
-		const failed = await openDetail(rows()[2]);
+		const failed = await openDetail(rows()[3]);
 		expect(failed?.querySelector("[data-usage-detail-state]")?.textContent).toContain("503");
 		// The open row closes its panel.
-		await click(rows()[2]?.querySelector("button"));
+		await click(rows()[3]?.querySelector("button"));
 		expect(detailPanel()).toBeNull();
 	});
 
@@ -343,7 +392,7 @@ describe("the usage popover", () => {
 		const openAccounts = vi.fn();
 		useUiStore.setState({ openInsights, openAccounts });
 		await openPopover();
-		const codex = await openDetail(rows()[1]);
+		const codex = await openDetail(rows()[2]);
 		expect(codex?.querySelector("[data-usage-detail-window]")?.textContent).toMatch(/^5h· resets in 2[89]d .*6%$/);
 		// One way to the history: the footer, never a link on each account.
 		expect(codex?.querySelector("[data-usage-detail-history]")).toBeNull();
@@ -550,6 +599,28 @@ describe("Antigravity's quota pools", () => {
 });
 
 describe("Insights › Usage", () => {
+	it("uses service identities and the OMP badge for Google, never the internal profile name", async () => {
+		overview = withGeminiUltra();
+		overview.entries.push(
+			ompEntry("openai-codex", "", [usageWindow("5h", 0.55)], {
+				accountLabel: "Isolated OMP profile · #123456",
+			}),
+		);
+		await mount(<UsageDetails />);
+		const cards = [...container.querySelectorAll("[data-usage-card]")];
+		expect(cards).toHaveLength(5);
+		expect(cards.map(card => card.querySelector("h3")?.textContent)).toEqual([
+			"Claude Code",
+			"Antigravity",
+			"Gemini Ultra",
+			"Codex",
+			"ChatGPT",
+		]);
+		expect(cards[2]?.querySelector("[data-usage-omp]")?.textContent).toBe("OMP");
+		expect(cards[2]?.textContent).toContain("62%");
+		expect(container.innerHTML).not.toContain("Isolated OMP profile");
+	});
+
 	it("shows every account's card, the resets ahead and the history; a chip focuses one account", async () => {
 		overview = screenshot();
 		const now = Date.now();
@@ -603,7 +674,10 @@ describe("Insights › Usage", () => {
 	});
 
 	it("keeps what an OMP sign-in's own report adds: amounts in their unit and note-only figures", async () => {
-		overview = overviewOf([ompEntry("github-copilot", "copilot@example.com", [usageWindow("premium", 0.24)])]);
+		const own = ompEntry("github-copilot", "copilot@example.com", [usageWindow("premium", 0.24)]);
+		// The same sign-in label in a second profile does not confer access to
+		// the focused tab's extra data or reset-pass controls.
+		overview = overviewOf([own, { ...own, accountId: "other", key: "other/github-copilot" }]);
 		reports = [
 			{
 				provider: "github-copilot",
@@ -622,8 +696,9 @@ describe("Insights › Usage", () => {
 				],
 			},
 		];
-		await mount(<UsageDetails />);
-		const card = container.querySelector("[data-usage-card]");
+		await mount(<UsageDetails />, { ...LOCAL_TAB, accountId: own.accountId });
+		const card = container.querySelector(`[data-usage-card="${own.key}"]`);
+		expect(container.querySelector('[data-usage-card="other/github-copilot"] [data-usage-fact]')).toBeNull();
 		expect(card?.querySelector('[data-usage-fact="usage.note.overageBalance"] dd')?.textContent).toBe("$12.50");
 		expect(
 			card?.querySelector('[data-usage-card-window="premium"] [data-usage-fact="usage.note.overageRequests"] dd')

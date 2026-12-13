@@ -14,9 +14,7 @@ use super::model::{
     Reading, SortKey, SortOrder, UsageEntry, UsageHistory, UsageOverview, UsageSample, UsageSort,
     UsageSource, UsageState, UsageWindow, WindowKind, WindowStatus,
 };
-use crate::accounts::{
-    AccountRuntimeKind, AccountStatus, AccountStorageSummary, RegisteredAccount,
-};
+use crate::accounts::{AccountRuntimeKind, AccountStatus, RegisteredAccount};
 
 pub const BOOK_FILE: &str = "usage-book.json";
 /// History older than this goes.
@@ -149,15 +147,51 @@ impl UsageBook {
         out
     }
 
-    /// Stock omp's reports read through a tab of an OMP account: they replace that account's sign-ins, so one the omp
-    /// no longer reports goes. An empty read (the bridge answers none while its fetch fails) changes nothing.
+    /// A host without a provider registry relies on stock for the full list of sign-ins.
     pub fn ingest_stock(&self, account_id: &str, readings: Vec<Reading>, now_ms: u64) {
+        self.replace_stock(account_id, readings, None, now_ms);
+    }
+
+    /// A partial snapshot replaces only the providers it measured. Keep the other
+    /// providers' last readings while the isolated account still owns those routes.
+    pub(super) fn ingest_profile(
+        &self,
+        account: &RegisteredAccount,
+        mut readings: Vec<Reading>,
+        now_ms: u64,
+    ) -> bool {
+        let registered = account.catalog.omp_providers.as_ref();
+        readings.retain(|r| {
+            (!r.windows.is_empty() || r.credits.is_some())
+                && registered.is_none_or(|providers| providers.contains(&r.provider))
+        });
+        if readings.is_empty() {
+            return false;
+        }
+        self.replace_stock(&account.id, readings, registered, now_ms);
+        true
+    }
+
+    fn replace_stock(
+        &self,
+        account_id: &str,
+        readings: Vec<Reading>,
+        registered: Option<&std::collections::BTreeSet<String>>,
+        now_ms: u64,
+    ) {
         if readings.is_empty() {
             return;
         }
         self.mutate(|doc| {
-            doc.readings
-                .retain(|_, stored| stored.account_id != account_id);
+            doc.readings.retain(|_, stored| {
+                stored.account_id != account_id
+                    || registered.is_some_and(|providers| {
+                        providers.contains(&stored.reading.provider)
+                            && !readings
+                                .iter()
+                                .any(|r| r.provider == stored.reading.provider)
+                    })
+            });
             doc.failures.remove(account_id);
             for mut reading in readings {
                 // A report without its read time (`fetchedAt` 0 or missing) was read now.
@@ -272,14 +306,21 @@ impl UsageBook {
     /// Clears a stale `auth_expired` or `renews_on_run` failure once a live turn on `account_id`
     /// succeeds, so a working CLI account never stays stuck showing `Sign-in expired`.
     pub fn clear_auth_failure(&self, account_id: &str) -> bool {
+        self.clear_failure(account_id, true)
+    }
+
+    pub(super) fn clear_failure(&self, account_id: &str, auth_only: bool) -> bool {
         let mut guard = self.lock();
         let Some(doc) = guard.as_mut() else {
             return false;
         };
-        let stale = doc
-            .failures
-            .get(account_id)
-            .is_some_and(|f| f.auth || f.message == "renews_on_run");
+        let stale = doc.failures.get(account_id).is_some_and(|f| {
+            if auth_only {
+                f.auth || f.message == "renews_on_run"
+            } else {
+                f.message == "no_report"
+            }
+        });
         if !stale {
             return false;
         }
@@ -381,15 +422,27 @@ impl UsageBook {
         for account in &enabled {
             let label = &labels[account.id.as_str()];
             let failure = doc.failures.get(&account.id);
+            let registered = account.catalog.omp_providers.as_ref();
             let mut own: Vec<(&String, &Stored)> = doc
                 .readings
                 .iter()
-                .filter(|(_, stored)| stored.account_id == account.id)
+                .filter(|(_, stored)| {
+                    stored.account_id == account.id
+                        && registered
+                            .is_none_or(|providers| providers.contains(&stored.reading.provider))
+                })
                 .collect();
             own.sort_by(|a, b| a.0.cmp(b.0));
-            // A profile may have a live catalog for several providers but usage from only one.
-            // Keep the public overview's original rows. A decision also needs the unmeasured routes.
+            // A failed or pending read still belongs to the registered sign-in. Do
+            // not advertise unmeasured auxiliary routes beside a successful result.
             let mut unmeasured = std::collections::BTreeSet::new();
+            if request.is_none()
+                && own.is_empty()
+                && let Some(providers) = registered
+            {
+                unmeasured.extend(providers.iter().map(String::as_str));
+            }
+            // Rotation decisions also need available catalog routes without a usage reader.
             if account.backend == crate::agent::types::BackendId::Omp
                 && let Some(req) = request
             {
@@ -632,8 +685,8 @@ fn tightest(candidates: Vec<&UsageWindow>) -> Option<&UsageWindow> {
     })
 }
 
-// The native lane can switch before a renderer exists. Keep the wire label readable for both
-// old clients and the current renderer (shared/accounts.ts also localizes OMP profile names).
+// The native lane can switch before a renderer exists. A storage description
+// is not an account name. The provider and credential travel on each entry.
 fn primary_identity(account: &RegisteredAccount) -> String {
     if let Some(name) = account
         .identity
@@ -645,14 +698,6 @@ fn primary_identity(account: &RegisteredAccount) -> String {
         .find(|name| !name.is_empty())
     {
         return name.to_owned();
-    }
-    if let AccountStorageSummary::OmpProfile { isolated } = account.storage {
-        return if isolated {
-            "Isolated OMP profile"
-        } else {
-            "Existing host OMP"
-        }
-        .to_owned();
     }
     if account.kind == AccountRuntimeKind::DirectApi
         && let Some(url) = account

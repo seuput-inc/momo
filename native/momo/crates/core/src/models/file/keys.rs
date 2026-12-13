@@ -1,4 +1,4 @@
-//! Dedicated Claude key edits from the page and the paired host service share one intent per provider.
+//! Dedicated Claude key edits from the page and the paired host service share one intent per profile and provider.
 //! A replacement or deletion supersedes an outstanding entitlement read. Once an edit starts, its
 //! models.yml write and stock's receipt must both finish before the next key edit starts.
 
@@ -13,28 +13,42 @@ use super::{STOCK_TIMEOUT, StockLane, claude_key_id};
 use crate::fs::order::js_trim;
 use crate::server::Fault;
 
-static INTENTS: LazyLock<Mutex<HashMap<String, Arc<()>>>> = LazyLock::new(Mutex::default);
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
+    account: Option<String>,
+    provider: String,
+}
+
+static INTENTS: LazyLock<Mutex<HashMap<Key, Arc<()>>>> = LazyLock::new(Mutex::default);
 static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub(in crate::models) struct Intent {
-    provider: String,
+    key: Key,
     token: Arc<()>,
 }
 
 impl Intent {
-    /// Called on admission, before the request future can yield or be polled out of order.
     pub(in crate::models) fn start(id: Option<&str>) -> Option<Self> {
+        Self::for_account(None, id)
+    }
+
+    /// Called on admission, before the request future can yield or be polled out of order.
+    pub(in crate::models) fn for_account(account: Option<&str>, id: Option<&str>) -> Option<Self> {
         let provider = id.filter(|id| claude_key_id(id))?.to_owned();
+        let key = Key {
+            account: account.map(str::to_owned),
+            provider,
+        };
         let token = Arc::new(());
-        INTENTS.relock().insert(provider.clone(), token.clone());
-        Some(Self { provider, token })
+        INTENTS.relock().insert(key.clone(), token.clone());
+        Some(Self { key, token })
     }
 
     async fn begin(&self) -> Result<tokio::sync::MutexGuard<'static, ()>, Fault> {
         let guard = WRITES.lock().await;
         if !INTENTS
             .relock()
-            .get(&self.provider)
+            .get(&self.key)
             .is_some_and(|token| Arc::ptr_eq(token, &self.token))
         {
             return Err(Fault::new("changed_on_disk", "Provider changed"));
@@ -47,10 +61,10 @@ impl Drop for Intent {
     fn drop(&mut self) {
         let mut intents = INTENTS.relock();
         if intents
-            .get(&self.provider)
+            .get(&self.key)
             .is_some_and(|token| Arc::ptr_eq(token, &self.token))
         {
-            intents.remove(&self.provider);
+            intents.remove(&self.key);
         }
     }
 }
@@ -102,7 +116,7 @@ pub(in crate::models) async fn upsert(
     let Some(intent) = intent else {
         return super::upsert(lane, dir, &input, only).await;
     };
-    let id = &intent.provider;
+    let id = &intent.key.provider;
     // Use the live bridge's read-only entitlement check in the worker. The check
     // must not hold the serial stock queue or the write lock against a deletion.
     let registration = if input["clearApiKey"] == true {
@@ -155,6 +169,18 @@ pub(in crate::models) async fn upsert(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn two_accounts_can_confirm_the_same_named_key_independently() {
+        let start =
+            |account| Intent::for_account(Some(account), Some("anthropic-api-key")).unwrap();
+        let a = start("acc_a");
+        let b = start("acc_b");
+        let replacement = start("acc_b");
+        drop(a.begin().await.unwrap());
+        assert_eq!(b.begin().await.unwrap_err().code, "changed_on_disk");
+        drop(replacement.begin().await.unwrap());
+    }
 
     #[tokio::test]
     async fn stale_probes_never_enter_the_write_and_deletion_does_not_revive_them() {

@@ -3,8 +3,8 @@
  * status bar's popover on a desktop window and the sidebar footer's block on a phone or tablet page.
  *
  * Header: title, refresh (the core reads every CLI account's usage with its own sign-in and the focused tab's omp
- * probes its providers again, then the overview is read; the arrow turns while it runs) and the order (most used,
- * least used, by name; remembered). A Detailed / Compact switch (remembered; the status bar strip follows it too):
+ * probes its providers again, then the overview is read; the arrow turns while it runs) and the order within each
+ * company (most used, least used, by name; remembered). A Detailed / Compact switch (remembered; the status bar strip follows it too):
  * Detailed draws every window of a row under it, each with its bar; Compact keeps each row to its leading window's
  * share, bar and countdown (an account with pools, Antigravity: each pool's weekly window, a line each). A row (or
  * its ›) opens all accounts of that provider in a detail panel beside the list (`UsageProviderDetail`, its own chunk; in place of the list
@@ -35,7 +35,7 @@ import { useNowTick } from "../../lib/now-tick";
 import { useModelStore } from "../../stores/model";
 import { useUiStore } from "../../stores/ui";
 import { type UsageViewMode, useUsageOverviewStore } from "../../stores/usage-overview";
-import { Button, EmptyState, ListRow, ProgressBar, SegmentedChoice } from "../common";
+import { Badge, Button, EmptyState, ListRow, ProgressBar, SegmentedChoice } from "../common";
 import { CreditsFigure } from "../settings/providers/AccountQuota";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import { UsageRefresh } from "./UsageRefresh";
@@ -45,6 +45,7 @@ import {
 	entryDistinction,
 	entryIdentity,
 	failureText,
+	hasUsageProvider,
 	nameCounts,
 	percentText,
 	resetCompact,
@@ -56,6 +57,14 @@ import { useUsageProviderGroups } from "./use-usage-provider-groups";
 const UsageProviderDetail = lazyChunk(() => import("./UsageProviderDetail"));
 
 type Translate = ReturnType<typeof useT>;
+
+export function OmpUsageBadge({ entry }: { entry: UsageEntry }) {
+	return entry.backend.kind === "omp" ? (
+		<Badge size="xs" data-usage-omp>
+			OMP
+		</Badge>
+	) : null;
+}
 
 /** One window: its name, a short bar and the share ("주간 ━━ 51%"). */
 function WindowGauge({ window, t, wide = false }: { window: UsageWindowInfo; t: Translate; wide?: boolean }) {
@@ -118,7 +127,8 @@ function EntryRow({
 	const title = (
 		<span className="flex min-w-0 flex-wrap items-baseline gap-x-1">
 			<span className="max-w-full truncate font-medium text-(--sc-text)">{identity.name}</span>
-			{entry.plan && (
+			<OmpUsageBadge entry={entry} />
+			{entry.plan && !identity.name.endsWith(` ${entry.plan.label}`) && (
 				<span className="shrink-0 text-(--sc-text-muted)" data-usage-plan={entry.plan.tier}>
 					· {entry.plan.label}
 				</span>
@@ -237,11 +247,12 @@ function EntryRow({
 /** Rows' identities, with the words that tell two of one provider apart. */
 export function useEntryIdentities(entries: readonly UsageEntry[], providers: readonly ProviderInfo[]) {
 	return useMemo(() => {
-		const identities = entries.map(entry => entryIdentity(entry, providers));
+		const services = entries.filter(hasUsageProvider);
+		const identities = services.map(entry => entryIdentity(entry, providers));
 		const counts = nameCounts(
-			identities.map((identity, index) => ({ name: identity.name, credential: entries[index]?.credential })),
+			identities.map((identity, index) => ({ name: identity.name, credential: services[index]?.credential })),
 		);
-		return entries
+		return services
 			.map((entry, index) => {
 				const identity = identities[index] as ReturnType<typeof entryIdentity>;
 				return { entry, identity, distinction: entryDistinction(entry, identity.name, counts) };
@@ -281,7 +292,7 @@ export function UsagePanel({ onNavigate }: { onNavigate?: () => void }) {
 		open();
 	};
 	const store = useUsageOverviewStore.getState;
-	const detail = groups.find(group => group.key === detailKey);
+	const detail = groups.flatMap(group => group.services).find(service => service.key === detailKey);
 	const empty = overview !== null && overview.accountCount === 0;
 	const sortName = t(SORT_KEY[`${sort.key}:${sort.order}`] ?? "usageView.sort.mostUsed");
 	const SortIcon = SORT_ICON[`${sort.key}:${sort.order}`] ?? ArrowDownWideNarrow;
@@ -339,19 +350,29 @@ export function UsagePanel({ onNavigate }: { onNavigate?: () => void }) {
 					/>
 				) : (
 					<ul aria-label={t("usageView.title")} className="omp-usage-rows flex flex-col" data-usage-rows>
-						{groups.map(({ key, representative: entry, entries }) => (
-							<li key={key}>
-								<EntryRow
-									accountCount={entries.length}
-									entry={entry}
-									identity={entryIdentity(entry, providers)}
-									mode={mode}
-									now={now}
-									off={hidden.includes(entry.accountId)}
-									onOpen={() => store().openDetail(detailKey === key ? null : key)}
-									selected={key === detailKey}
-									t={t}
-								/>
+						{overview && groups.length === 0 && (
+							<li className="px-2 py-3 text-sc-sm text-(--sc-text-muted)">{t("usageView.state.noData")}</li>
+						)}
+						{groups.map(({ company, services }) => (
+							<li key={company} data-usage-company={company}>
+								<h3 className="px-2 pt-2 text-sc-xs font-medium text-(--sc-text-muted)">{company}</h3>
+								<ul>
+									{services.map(({ key, representative: entry, entries }) => (
+										<li key={key}>
+											<EntryRow
+												accountCount={entries.length}
+												entry={entry}
+												identity={entryIdentity(entry, providers)}
+												mode={mode}
+												now={now}
+												off={hidden.includes(entry.accountId)}
+												onOpen={() => store().openDetail(detailKey === key ? null : key)}
+												selected={key === detailKey}
+												t={t}
+											/>
+										</li>
+									))}
+								</ul>
 							</li>
 						))}
 					</ul>

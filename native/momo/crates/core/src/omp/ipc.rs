@@ -96,9 +96,32 @@ pub(crate) fn register() {
             models::ipc_credit_spend_set,
         ),
         ("host.models.list", Read, models::ipc_providers_list),
+        ("host.models.roster", Read, models::ipc_provider_roster),
         ("host.models.upsert", Provider, models::ipc_provider_upsert),
         ("host.models.delete", Delete, models::ipc_provider_delete),
         ("host.models.override", Override, models::ipc_override_set),
+        // A peer predating account scoping must reject these methods. Sending the old
+        // names with an extra field would silently edit that peer's global models.yml.
+        (
+            "host.models.account.list",
+            Account(&Read),
+            models::ipc_providers_list,
+        ),
+        (
+            "host.models.account.upsert",
+            Account(&Provider),
+            models::ipc_provider_upsert,
+        ),
+        (
+            "host.models.account.delete",
+            Account(&Delete),
+            models::ipc_provider_delete,
+        ),
+        (
+            "host.models.account.override",
+            Account(&Override),
+            models::ipc_override_set,
+        ),
         (
             "host.modelSetup.pick.get",
             Read,

@@ -159,7 +159,7 @@ async function mount(): Promise<void> {
 		root.render(
 			<I18nProvider>
 				<SettingsNavigationProvider value={() => {}}>
-					<ProvidersSection />
+					<ProvidersSection sub="account-pools" />
 				</SettingsNavigationProvider>
 			</I18nProvider>,
 		);

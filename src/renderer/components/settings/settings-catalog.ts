@@ -595,19 +595,11 @@ const GUI_SEARCH_ROWS: readonly GuiSearchTuple[] = [
 		"settings-accounts-list",
 	],
 	[
-		"custom",
-		"accounts",
-		"settings.models.custom",
-		"models.yml providers endpoint API baseUrl transport discovery price capabilities 직접 추가 엔드포인트 URL 가격",
-		"custom",
-		"settings-models-custom",
-	],
-	[
 		"modelOverrides",
 		"accounts",
 		"modelOverrides.title",
 		"modelOverrides context window max output tokens reasoning levels effort wire api replay 모델 재정의 컨텍스트 사고 수준",
-		"custom",
+		"overrides",
 		"settings-models-overrides",
 	],
 	...(

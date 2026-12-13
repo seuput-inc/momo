@@ -10,6 +10,7 @@ import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { BackendMark } from "../../agent-backends/BackendMark";
 import { Badge, ConfirmDialog, IconButton, Switch } from "../../common";
+import { ProviderMark } from "../providers/ProviderMark";
 import { accountProviderName, accountRouteLabel, compareProviderNames } from "../providers/provider-marks";
 import { AccountUsageNotes, type AccountUsageScope, AccountUsageWindows } from "./AccountUsageLimits";
 
@@ -68,14 +69,25 @@ export function AccountCard({
 
 	const plan = account.identity?.planTier?.trim();
 	const status = statusBadgeMeta(account, t, usage?.entries);
-	const identity = accountDisplayIdentity(account, usage?.accounts ?? [], t);
+	const noOmpIdentity =
+		account.kind === "omp" && !account.identity?.email && !account.identity?.orgName && routes.size > 0;
+
 	// Who it is and what it serves; how the sign-in is stored is Momo's own business and is not said here.
 	const labels = new Set(Array.from(routes, route => accountRouteLabel(account.backend, route)));
+	const service = Array.from(labels).join(" · ");
+	// Distinct services already tell two addressless OMP accounts apart.
+	const peers = (usage?.accounts ?? []).filter(
+		other => !noOmpIdentity || !other.ompProviders || other.ompProviders.some(id => routes.has(id)),
+	);
+	const identity = accountDisplayIdentity(account, peers, t, noOmpIdentity ? service : undefined);
+	if (noOmpIdentity) labels.clear();
 	labels.delete(accountProviderName(provider));
 	const modelCount =
 		account.backend.kind === "omp"
-			? account.cachedModels.filter(
-					model => accountListProvider(account.backend, model.subProvider || model.provider) === provider,
+			? account.cachedModels.filter(model =>
+					account.ompProviders
+						? routes.has(model.subProvider || model.provider)
+						: accountListProvider(account.backend, model.subProvider || model.provider) === provider,
 				).length
 			: account.cachedModels.length;
 	const meta = [
@@ -85,6 +97,12 @@ export function AccountCard({
 		.filter(Boolean)
 		.join(" · ");
 	const showUsage = account.enabled && usage;
+	const removalDescription =
+		account.storage.kind === "omp_profile" && !account.storage.isolated
+			? "accounts.remove.hostOmp"
+			: (account.ompProviders?.length ?? 0) > 1
+				? "accounts.remove.multipleOmp"
+				: "accounts.remove.confirmDesc";
 
 	return (
 		<>
@@ -102,10 +120,22 @@ export function AccountCard({
 						className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [grid-area:id]"
 						data-account-identity
 					>
-						{(account.backend.kind === "omp" || account.backend.provider === "antigravity") && (
-							<BackendMark backend={account.backend} className="size-3.5" />
+						{account.backend.kind === "omp" ? (
+							<ProviderMark
+								provider={{ id: Array.from(routes)[0] ?? provider, name: identity }}
+								className="size-3.5"
+							/>
+						) : (
+							account.backend.provider === "antigravity" && (
+								<BackendMark backend={account.backend} className="size-3.5" />
+							)
 						)}
-						<span className="truncate text-sc-md font-medium text-(--sc-text)">{identity}</span>
+						<span
+							className="truncate text-sc-md font-medium text-(--sc-text)"
+							data-account-route={noOmpIdentity || undefined}
+						>
+							{identity}
+						</span>
 						{[...labels].sort(compareProviderNames).map(label => (
 							<Badge data-account-route key={label}>
 								{label}
@@ -178,7 +208,7 @@ export function AccountCard({
 
 			<ConfirmDialog
 				confirmLabel={t("accounts.action.remove")}
-				consequence={t("accounts.remove.confirmDesc", { label: identity })}
+				consequence={t(removalDescription, { label: identity })}
 				onCancel={() => setConfirmRemoveOpen(false)}
 				onConfirm={() => {
 					setConfirmRemoveOpen(false);
