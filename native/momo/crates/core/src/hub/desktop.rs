@@ -504,7 +504,9 @@ mod peer_tests {
         let _lock = crate::ipc::TEST_LOCK.lock().await;
         crate::server::registry();
         let home = tempfile::tempdir().unwrap();
-        let bot = home.path().join(".momo/bots/유유");
+        // This folder also serves as the host profile. Windows quota commits use
+        // verbatim paths, where forward slashes are not directory separators.
+        let bot = home.path().join(".momo").join("bots").join("유유");
         std::fs::create_dir_all(&bot).unwrap();
         let (events, frames, rx) = Events::capture();
         let mut wire = Loopback::open(&bot, events.clone(), web::peer_request).await;
