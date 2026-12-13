@@ -1797,15 +1797,10 @@ fn set_model_command(model: &ModelInfo) -> Value {
 }
 
 fn orchestration_role(model: &str) -> Option<&'static str> {
-    [
-        "worker",
-        "review",
-        "fastHelper",
-        "design",
-        "defaultCoordinator",
-    ]
-    .into_iter()
-    .find(|role| role.eq_ignore_ascii_case(model))
+    crate::accounts::OrchestrationConfig::ROLES
+        .into_iter()
+        .map(|(role, _)| role)
+        .find(|role| role.eq_ignore_ascii_case(model))
 }
 
 /// What kind of work a brief asks for, as a soft hint for the role pool's model pick (`WorkerRoute.nature`, main's
@@ -1950,11 +1945,7 @@ mod task_nature_tests {
 /// Whether Settings › Orchestration gives the worker role a model pool (its model or an alternate); an empty one
 /// ("follow the current chat model") runs on the caller's selection.
 fn has_worker_pool(config: &crate::accounts::OrchestrationConfig) -> bool {
-    config.worker.is_some()
-        || config
-            .role_alternates
-            .get("worker")
-            .is_some_and(|alternates| !alternates.is_empty())
+    config.role_models("worker").next().is_some()
 }
 
 /// Whether Settings › Orchestration gives any role a model pool.
@@ -1962,6 +1953,7 @@ fn has_role_pool(config: &crate::accounts::OrchestrationConfig) -> bool {
     config.worker.is_some()
         || config.review.is_some()
         || config.design.is_some()
+        || config.image.is_some()
         || config.fast_helper.is_some()
         || config
             .role_alternates
@@ -1981,7 +1973,7 @@ fn pool_bypass_note(
         return None;
     }
     Some(format!(
-        "Note: passed explicit model `{model}`, bypassing the Settings › Orchestration pool. Use role names (`worker`, `review`, `design`, `fastHelper`) or omit `model` unless the owner explicitly asked for this model."
+        "Note: passed explicit model `{model}`, bypassing the Settings › Orchestration pool. Use role names (`worker`, `review`, `design`, `fastHelper`, `image`) or omit `model` unless the owner explicitly asked for this model."
     ))
 }
 
@@ -2007,7 +1999,14 @@ mod pool_bypass_tests {
         let config = pooled();
         assert_eq!(pool_bypass_note(None, &config), None);
         assert_eq!(pool_bypass_note(Some(""), &config), None);
-        for role in ["worker", "review", "design", "fastHelper", "FastHelper"] {
+        for role in [
+            "worker",
+            "review",
+            "design",
+            "fastHelper",
+            "FastHelper",
+            "image",
+        ] {
             assert_eq!(pool_bypass_note(Some(role), &config), None, "{role}");
         }
     }

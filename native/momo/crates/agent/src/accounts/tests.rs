@@ -1863,8 +1863,10 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
     );
     let cfg = OrchestrationConfig {
         design: Some(role_chains["review"][0].clone()),
+        image: Some(role_chains["review"][0].clone()),
         role_alternates: BTreeMap::from([
             ("design".into(), role_chains["review"].clone()),
+            ("image".into(), vec![role_chains["review"][1].clone()]),
             ("worker".into(), vec![role_chains["review"][0].clone()]),
             ("fastHelper".into(), vec![role_chains["review"][0].clone()]),
         ]),
@@ -1953,7 +1955,7 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
             .cleared_roles
             .contains(&"fallback.roleChains.review".to_owned())
     );
-    for role in ["worker", "design", "fastHelper"] {
+    for role in ["worker", "design", "fastHelper", "image"] {
         assert!(removed.cleared_roles.contains(&role.to_owned()));
     }
     assert!(!reg_reloaded.vault().has_secret(&a1.id));
@@ -1968,6 +1970,7 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
     assert!(post.config.default_coordinator.is_none());
     assert!(post.config.review.is_none());
     assert_eq!(post.config.design.as_ref().unwrap().account_id, a2.id);
+    assert_eq!(post.config.image.as_ref().unwrap().account_id, a2.id);
     assert!(post.config.role_alternates.is_empty());
     assert_eq!(post.config.worker.as_ref().unwrap().account_id, a2.id);
     assert_eq!(post.config.fallback.default_chain.len(), 1);
@@ -6059,6 +6062,13 @@ fn legacy_rotate_on_usage_limit_false_always_loads_true_and_strategy_persists() 
         "legacy rotateOnUsageLimit=false must always normalize to true"
     );
     assert_eq!(loaded.config.rotation_strategy, RotationStrategy::Quota);
+    assert!(loaded.config.role_models("image").next().is_none());
+    assert!(
+        serde_json::to_value(&loaded.config)
+            .unwrap()
+            .get("image")
+            .is_none()
+    );
 
     let mut next = loaded.config.clone();
     next.rotate_on_usage_limit = false;

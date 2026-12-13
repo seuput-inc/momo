@@ -495,7 +495,7 @@ const GUI_SEARCH_ROWS: readonly GuiSearchTuple[] = [
 		"roles",
 		"orchestration",
 		"orchestration.roles.title",
-		"orchestration coordinator worker review design 디자인 fastHelper modelRoles advisor slow fast default plan task commit memory tiny vision image web speech dictation judge conversation agent work input output 오케스트레이션 조율 워커 리뷰 빠른 보조 모델 역할",
+		"orchestration coordinator worker review design 디자인 fastHelper modelRoles advisor slow fast default plan task commit memory tiny vision image generation web speech dictation judge conversation agent work input output 오케스트레이션 조율 워커 리뷰 빠른 보조 이미지 생성 모델 역할",
 		"roles",
 		"settings-orchestration-roles",
 	],

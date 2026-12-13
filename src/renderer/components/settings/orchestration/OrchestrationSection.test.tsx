@@ -110,7 +110,7 @@ describe("OrchestrationSection", () => {
 			const config = emptyOrchestrationConfig();
 			const models = account.cachedModels.slice(0, 3).map(model => ({ accountId: account.id, modelId: model.id }));
 			config.roleAlternates = {};
-			for (const role of ["worker", "review", "design", "fastHelper"] as const) {
+			for (const role of ["worker", "review", "design", "fastHelper", "image"] as const) {
 				config[role] = models[0];
 				config.roleAlternates[role] = models.slice(1);
 			}
@@ -135,7 +135,7 @@ describe("OrchestrationSection", () => {
 					</Profiler>,
 				);
 				if (i >= 0) timings.stop();
-				expect(container?.querySelectorAll("[data-role-model-row]")).toHaveLength(12);
+				expect(container?.querySelectorAll("[data-role-model-row]")).toHaveLength(15);
 				await act(async () => {
 					root?.unmount();
 					refresh.resolve();
@@ -143,7 +143,7 @@ describe("OrchestrationSection", () => {
 				root = null;
 				container?.remove();
 			}
-			timings.report(`${view} orchestration, 12 role rows, 1000 models`);
+			timings.report(`${view} orchestration, 15 role rows, 1000 models`);
 		},
 		60_000,
 	);
@@ -215,6 +215,7 @@ describe("OrchestrationSection", () => {
 		config.worker = removed;
 		config.roleAlternates = { worker: [removed, valid], review: [removed] };
 		config.fastHelper = removed;
+		config.image = removed;
 		config.fallback.enabled = true;
 		config.fallback.defaultChain = [removed, valid];
 		config.fallback.roleChains = { custom: [valid, removed] };
@@ -234,6 +235,7 @@ describe("OrchestrationSection", () => {
 		expect(saved.worker).toEqual(valid);
 		expect(saved.roleAlternates).toBeUndefined();
 		expect(saved.fastHelper).toBeNull();
+		expect(saved.image).toBeNull();
 		expect(saved.fallback.defaultChain).toEqual([valid]);
 		expect(saved.fallback.roleChains).toEqual({ custom: [valid] });
 		expect(saved.fallback.triggers).toEqual(["rate_limit", "quota_exhausted"]);
@@ -475,7 +477,7 @@ describe("OrchestrationSection", () => {
 
 		const coordinator = savedConfig.defaultCoordinator;
 		expect(container?.querySelector("[data-orchestration-optional-roles-toggle]")).toBeNull();
-		for (const role of ["worker", "review", "fastHelper", "design"] as const) {
+		for (const role of ["worker", "review", "fastHelper", "design", "image"] as const) {
 			const trigger = document.querySelector<HTMLButtonElement>(
 				`[data-orchestration-role="${role}"] [data-role-model]`,
 			)!;
@@ -485,26 +487,27 @@ describe("OrchestrationSection", () => {
 			);
 			await act(async () => document.querySelector<HTMLButtonElement>('[data-model-id="gpt-5.4"]')!.click());
 			expect(savedConfig[role]?.modelId).toBe("gpt-5.4");
-			if (role === "design") {
+			if (role === "design" || role === "image") {
 				const add = document.querySelectorAll<HTMLButtonElement>(
-					'[data-orchestration-role="design"] [data-role-model]',
+					`[data-orchestration-role="${role}"] [data-role-model]`,
 				)[1]!;
 				await act(async () => add.click());
 				expect(document.querySelector('[data-model-id="gpt-5.4"]')).toBeNull();
 				await act(async () =>
 					document.querySelector<HTMLButtonElement>('[data-model-id="claude-sonnet-4-6"]')!.click(),
 				);
-				expect(savedConfig.roleAlternates?.design).toMatchObject([
+				expect(savedConfig.roleAlternates?.[role]).toMatchObject([
 					{ accountId: "acct_claude", modelId: "claude-sonnet-4-6" },
 				]);
 				await act(async () => trigger.click());
 				await act(async () => document.querySelector<HTMLButtonElement>("[data-model-inherit]")!.click());
-				expect(savedConfig.design?.modelId).toBe("claude-sonnet-4-6");
-				expect(savedConfig.roleAlternates?.design).toBeUndefined();
+				expect(savedConfig[role]?.modelId).toBe("claude-sonnet-4-6");
+				expect(savedConfig.roleAlternates?.[role]).toBeUndefined();
 			}
 			await act(async () => trigger.click());
 			await act(async () => document.querySelector<HTMLButtonElement>("[data-model-inherit]")!.click());
 			expect(savedConfig[role]).toBeNull();
+			if (role === "image") expect(trigger.getAttribute("aria-label")).toBe("Image generation · Automatic");
 			expect(savedConfig.defaultCoordinator).toEqual(coordinator);
 		}
 

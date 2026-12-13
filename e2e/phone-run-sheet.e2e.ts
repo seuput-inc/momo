@@ -488,7 +488,8 @@ for (const width of WIDTHS) {
 				});
 			});
 			const sheet = await openRun(page);
-			await expect(sheet.locator("[data-orchestration-section] [data-role-model-row]")).toHaveCount(5);
+			await expect(sheet.locator('[data-orchestration-role="image"]')).toContainText("이미지 생성");
+			await expect(sheet.locator("[data-orchestration-section] [data-role-model-row]")).toHaveCount(6);
 			const report = await sheet.evaluate(node => {
 				const scroller = node.closest<HTMLElement>(".omp-action-sheet");
 				if (!scroller) return null;

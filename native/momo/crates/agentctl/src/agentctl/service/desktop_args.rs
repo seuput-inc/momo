@@ -381,3 +381,33 @@ fn skill_schema_reaches_host_tools_and_rejects_arbitrary_paths() {
         assert_eq!(run(args)["ok"], false);
     }
 }
+
+#[test]
+fn image_tool_uses_the_control_catalog_and_validates_before_generation() {
+    use crate::agentctl::service::{text::mutates, types::Tool};
+    let name = "momo_generate_image";
+    assert_eq!(Tool::from_name(name), Some(Tool::GenerateImage));
+    assert!(mutates(Tool::GenerateImage, &json!({})));
+    let offered = |enabled| {
+        super::host_tools(enabled)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == name)
+    };
+    assert!(offered(true) && !offered(false));
+    let run = |args: Value| parse(&json!({"tool":name,"args":args,"loose":true}));
+    assert_eq!(
+        run(json!({"prompt":"  cat  ","reference_images":["cat.png"],"aspect_ratio":"1:1"}))["args"]
+            ["prompt"],
+        "cat"
+    );
+    for input in [
+        json!({}),
+        json!({"prompt":" "}),
+        json!({"prompt":"a","api_key":"bad"}),
+        json!({"prompt":"a","reference_images":[1]}),
+    ] {
+        assert_eq!(run(input)["ok"], false);
+    }
+}

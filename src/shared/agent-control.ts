@@ -86,6 +86,7 @@ export const AGENT_CONTROL_TOOLS = {
 	answer: "momo_session_answer",
 	focus: "momo_tab_focus",
 	notify: "momo_notify",
+	generateImage: "momo_generate_image",
 	stop: "momo_session_stop",
 	compare: "momo_compare",
 	merge: "momo_merge",

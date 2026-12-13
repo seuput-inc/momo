@@ -110,7 +110,7 @@ describe("ComposerOrchestrationSection on touch", () => {
 		await act(async () => {});
 
 		const role = (name: string) => document.querySelector(`[data-orchestration-role="${name}"]`)!;
-		for (const name of ["worker", "review", "fastHelper", "design"])
+		for (const name of ["worker", "review", "fastHelper", "design", "image"])
 			expect(role(name).hasAttribute("data-role-stacked"), `${name} is a stacked block`).toBe(true);
 
 		// A role with a model: its name and + head the block, then one line per model.

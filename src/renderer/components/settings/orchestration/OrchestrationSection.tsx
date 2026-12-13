@@ -55,6 +55,7 @@ const OVERRIDE_ROLES = [
 	{ key: "review", labelKey: "orchestration.role.review.title" },
 	{ key: "design", labelKey: "orchestration.role.design.title" },
 	{ key: "fastHelper", labelKey: "orchestration.role.fastHelper.title" },
+	{ key: "image", labelKey: "orchestration.role.image.title" },
 ] as const;
 
 function ChainEditor({

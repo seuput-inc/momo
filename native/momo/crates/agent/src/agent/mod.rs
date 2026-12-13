@@ -15,6 +15,8 @@ pub mod bot_guard;
 pub mod cli_manager;
 pub mod default_backend;
 pub mod effort;
+pub mod image_generation;
+mod image_http;
 pub mod ipc;
 pub mod journal;
 pub mod lease;

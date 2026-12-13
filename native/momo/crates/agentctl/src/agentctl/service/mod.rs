@@ -1435,6 +1435,18 @@ impl AgentControl {
                 self.host.view(&caller.tab_id, &target.tab_id, how);
                 Ok(format!("Showing {} ({how}).", text::label(&target)))
             }
+            Tool::GenerateImage => {
+                if caller.device.is_some() || !std::path::Path::new(&caller.cwd).is_absolute() {
+                    return fail("Generate images in a session with a local working folder.");
+                }
+                crate::agent::image_generation::generate(
+                    &crate::accounts::shared_registry(),
+                    std::path::Path::new(&caller.cwd),
+                    typed(parsed, tool)?,
+                )
+                .await
+                .map_err(Fail::Tool)
+            }
             Tool::Notify => {
                 let args: types::NotifyArgs = typed(parsed, tool)?;
                 self.host.notify(

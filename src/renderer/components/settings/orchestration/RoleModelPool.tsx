@@ -58,6 +58,7 @@ export function RoleModelPool({
 	// In the popover's narrow column, and in a stacked block, the lines are the parent grid's own tracks.
 	const shared = stacked || align === "start";
 	const label = t(`orchestration.role.${role}.title`);
+	const defaultLabel = t(role === "image" ? "orchestration.role.image.auto" : "orchestration.role.inheritCoordinator");
 	const models = uniqueRoleModels(accounts, roleModels(config, role));
 	const keys = models.map(model => roleModelKey(accounts, model));
 	const excluding = (index: number) => new Set(keys.filter((_, other) => index !== other));
@@ -180,11 +181,7 @@ export function RoleModelPool({
 												? "compact"
 												: true
 								}
-								inheritLabel={
-									models.length > 1
-										? t("providerCfg.form.modelRemove")
-										: t("orchestration.role.inheritCoordinator")
-								}
+								inheritLabel={models.length > 1 ? t("providerCfg.form.modelRemove") : defaultLabel}
 								placeholder={t("orchestration.role.chooseModel")}
 								onChange={replace}
 								value={value}

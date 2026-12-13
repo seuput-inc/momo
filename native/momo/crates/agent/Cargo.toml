@@ -40,6 +40,7 @@ momo-checks = { path = "../checks" }
 momo-sysproxy = { path = "../sysproxy" }
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 tempfile = "3"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 # Direct API code search and gitignore-aware file discovery.
 ignore = "0.4"
 globset = "0.4"

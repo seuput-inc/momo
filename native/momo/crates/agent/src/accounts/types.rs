@@ -435,11 +435,40 @@ pub struct OrchestrationConfig {
     pub fast_helper: Option<AccountModelRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub design: Option<AccountModelRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<AccountModelRef>,
     /// Further members after the existing single-model assignment, in selection order.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub role_alternates: BTreeMap<String, Vec<AccountModelRef>>,
     #[serde(default)]
     pub fallback: FallbackConfig,
+}
+
+impl OrchestrationConfig {
+    /// Wire keys and display names, in the order used by Settings and app control.
+    pub const ROLES: [(&'static str, &'static str); 6] = [
+        ("defaultCoordinator", "Coordinator"),
+        ("worker", "Worker"),
+        ("review", "Review"),
+        ("fastHelper", "Fast helper"),
+        ("design", "Design"),
+        ("image", "Image generation"),
+    ];
+
+    /// The first member retains the original single-model wire format.
+    pub fn role_models(&self, role: &str) -> impl Iterator<Item = &AccountModelRef> {
+        let primary = match role {
+            "worker" => &self.worker,
+            "review" => &self.review,
+            "fastHelper" => &self.fast_helper,
+            "design" => &self.design,
+            "image" => &self.image,
+            _ => &self.default_coordinator,
+        };
+        primary
+            .iter()
+            .chain(self.role_alternates.get(role).into_iter().flatten())
+    }
 }
 
 impl Default for OrchestrationConfig {
@@ -452,6 +481,7 @@ impl Default for OrchestrationConfig {
             review: None,
             fast_helper: None,
             design: None,
+            image: None,
             role_alternates: BTreeMap::new(),
             fallback: FallbackConfig::default(),
         }

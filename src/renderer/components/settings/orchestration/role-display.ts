@@ -1,7 +1,6 @@
 import {
 	type AccountModelDescriptor,
 	accountProviderKey,
-	enabledAccounts,
 	findAccountModel,
 	type RegisteredAccount,
 	roleModelEffort,
@@ -34,7 +33,8 @@ function providerKey(provider: string) {
 
 /** Resolve presentation only. A metadata donor must never replace a saved route or become a picker option. */
 export function roleDisplayAccounts(accounts: readonly RegisteredAccount[], ref: AccountModelRef) {
-	const active = enabledAccounts(accounts);
+	// The account store already applied withConcreteModels. Don't scan the catalog again for each role row.
+	const active = accounts.filter(account => account.enabled);
 	const owner = active.find(account => account.id === ref.accountId);
 	const { model } = roleModelEffort(active, ref);
 	const savedId = model?.id ?? ref.modelId;

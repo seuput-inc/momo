@@ -273,7 +273,13 @@ pub(super) fn utc_date(value: &str) -> Option<f64> {
 pub fn mutates(tool: Tool, args: &Value) -> bool {
     let action = args.get("action").and_then(Value::as_str);
     match tool {
-        Tool::Open | Tool::Send | Tool::Answer | Tool::Stop | Tool::Merge | Tool::App => true,
+        Tool::Open
+        | Tool::Send
+        | Tool::Answer
+        | Tool::Stop
+        | Tool::Merge
+        | Tool::App
+        | Tool::GenerateImage => true,
         Tool::Schedule => action != Some("list"),
         Tool::Autopilot => action != Some("status"),
         Tool::Bot => !matches!(

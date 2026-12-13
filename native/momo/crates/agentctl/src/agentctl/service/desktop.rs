@@ -185,7 +185,8 @@ impl HostPort {
 }
 
 #[tokio::test]
-async fn direct_api_host_exposes_and_executes_the_same_memory_and_skill_tools_as_omp_and_cli() {
+async fn direct_api_host_exposes_and_executes_the_same_memory_skill_and_image_tools_as_omp_and_cli()
+{
     use crate::agent::types::{BackendId, DirectApiProvider};
     let dir = tempfile::tempdir().unwrap();
     let backend = BackendId::DirectApi(DirectApiProvider::OpenAi);
@@ -214,6 +215,10 @@ async fn direct_api_host_exposes_and_executes_the_same_memory_and_skill_tools_as
         ("momo_memory", json!({"action":"add","text":"Cache fixed"})),
         ("momo_recall", json!({"query":"cache"})),
         ("momo_skill", json!({"action":"list"})),
+        (
+            "momo_generate_image",
+            json!({"prompt":"test","output_path":"../escape.png"}),
+        ),
     ] {
         assert!(
             host_tools(true)
@@ -234,13 +239,32 @@ async fn direct_api_host_exposes_and_executes_the_same_memory_and_skill_tools_as
             .iter()
             .find(|t| t.name == name)
             .unwrap();
-        assert_eq!(schema.input_schema, TOOLS["arguments"][name]);
+        // Compare the advertised schema. The private argument parser also carries
+        // x-trim directives that must never be sent to the provider.
+        let public = TOOLS["hostTools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap();
+        assert_eq!(schema.input_schema, public["parameters"]);
+        if name != "momo_generate_image" {
+            assert_eq!(schema.input_schema, TOOLS["arguments"][name]);
+        }
         let call = serde_json::from_value(
             json!({"callId":name,"name":name,"arguments":args,"cwd":dir.path()}),
         )
         .unwrap();
         let answer = control.native_tool(&tab, lane, session, &call).await;
-        assert!(!answer.is_error, "{}", answer.text);
+        if name == "momo_generate_image" {
+            assert!(
+                answer.is_error && answer.text.contains("working folder"),
+                "{}",
+                answer.text
+            );
+        } else {
+            assert!(!answer.is_error, "{}", answer.text);
+        }
     }
     assert!(
         std::fs::read_to_string(dir.path().join("MEMORY.md"))

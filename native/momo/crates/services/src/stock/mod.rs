@@ -1315,9 +1315,77 @@ pub async fn request_in_process(
     }
 }
 
+/// One-shot helpers run outside the worker lanes. Finder's environment can
+/// lack Bun and CreateProcessW searches the parent's PATH for a bare program.
+pub struct ImageRuntime {
+    pub bun: PathBuf,
+    pub path: String,
+    pub script: PathBuf,
+    pub package: String,
+}
+
+impl ImageRuntime {
+    fn resolve(mut launch: Launch) -> Option<Self> {
+        let path = launch.env.remove("PATH")?;
+        let name = if cfg!(windows) { "bun.exe" } else { "bun" };
+        let bun = PathBuf::from(crate::run::find_on_path(
+            &[name.into()],
+            &path,
+            crate::run::host_platform(),
+            &[],
+        )?);
+        if !bun.is_absolute() {
+            return None;
+        }
+        Some(Self {
+            bun,
+            path,
+            script: std::path::Path::new(launch.args.first()?).with_file_name("image-request.ts"),
+            package: launch.env.remove("OMP_PACKAGE_ROOT")?,
+        })
+    }
+}
+
+pub async fn image_runtime() -> Option<ImageRuntime> {
+    let launch = host::desktop_start(host::DESKTOP, Worker::Stock, false)?
+        .await
+        .ok()?;
+    tokio::task::spawn_blocking(move || ImageRuntime::resolve(launch))
+        .await
+        .ok()?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_runtime_uses_the_desktop_path_even_if_the_parent_has_another_bun() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path().join("Desktop user").join(".bun").join("bin");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bun = dir.join(if cfg!(windows) { "bun.exe" } else { "bun" });
+        std::fs::write(&bun, b"fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bun, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let path = dir.to_string_lossy().into_owned();
+        let launch = serde_json::from_value(serde_json::json!({
+            "bin":"bun", "args":["stock-helper/host.ts","stock"],
+            "env":{"PATH":path,"OMP_PACKAGE_ROOT":"package"}
+        }))
+        .unwrap();
+        let runtime = ImageRuntime::resolve(launch).unwrap();
+        assert_eq!(runtime.bun, bun);
+        assert_eq!(runtime.path, path);
+        assert_eq!(
+            runtime.script,
+            PathBuf::from("stock-helper").join("image-request.ts")
+        );
+        assert_eq!(runtime.package, "package");
+    }
 
     #[test]
     fn session_lease_poll_waits_only_for_a_held_lease() {

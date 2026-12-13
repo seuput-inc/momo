@@ -409,10 +409,9 @@ async fn open(
                 .get("nature")
                 .is_some_and(|nature| nature != "complex" && nature != "light")
             || route.get("role").is_some_and(|role| {
-                !matches!(
-                    role.as_str(),
-                    Some("defaultCoordinator" | "worker" | "review" | "fastHelper" | "design")
-                )
+                !crate::accounts::OrchestrationConfig::ROLES
+                    .iter()
+                    .any(|(key, _)| role.as_str() == Some(*key))
             }))
     {
         return Err(invalid());

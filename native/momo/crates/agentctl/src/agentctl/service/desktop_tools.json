@@ -89,7 +89,7 @@
           },
           "model": {
             "type": "string",
-            "description": "For a new session, name the orchestration role it does (worker, review, design, fastHelper): Momo spreads that role's opens across the models set for it in Settings › Orchestration. Leave model out for worker (throwaway included). A role with no models set (follow the current chat model) runs on your current model and reasoning effort. Also accepts provider/id, a model id, or a stock role (task, smol, plan, …), which bypass the pools. Never write a provider/id or model id here yourself, however long the conversation: only when the owner asked for that exact model. A narrow, mechanical implementation: task."
+            "description": "For a new session, name the orchestration role it does (worker, review, design, fastHelper, image): Momo spreads that role's opens across the models set for it in Settings › Orchestration. Leave model out for worker (throwaway included). An empty image pool uses only ChatGPT or Antigravity subscriptions. Other empty roles follow your current model and reasoning effort. Also accepts provider/id, a model id, or a stock role (task, smol, plan, …), which bypass the pools. Never write a provider/id or model id here yourself, however long the conversation: only when the owner asked for that exact model. A narrow, mechanical implementation: task."
           },
           "mode": {
             "type": "string",
@@ -441,6 +441,54 @@
         },
         "required": [
           "session"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "momo_generate_image",
+      "label": "Generate an image",
+      "description": "Generate or edit one image with the Image generation pool in Settings › Orchestration. Give a prompt, optional aspect_ratio (16:9) or size (pixels such as 1536x1024, Gemini 1K/2K/4K, Imagen 1K/2K), local reference_images and a new output_path inside this workspace. Omit model unless the user named an exact model. Only paid accounts explicitly selected in the pool can be used for API billing. Returns the absolute path, dimensions, bytes, model and account ID.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32000
+          },
+          "output_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 24
+          },
+          "size": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 24
+          },
+          "reference_images": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            }
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "prompt"
         ],
         "additionalProperties": false
       }
@@ -2166,6 +2214,55 @@
       },
       "required": [
         "session"
+      ],
+      "additionalProperties": false
+    },
+    "momo_generate_image": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32000,
+          "x-trim": true
+        },
+        "output_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "x-trim": true
+        },
+        "aspect_ratio": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "x-trim": true
+        },
+        "size": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "x-trim": true
+        },
+        "reference_images": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "x-trim": true
+          }
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "x-trim": true
+        }
+      },
+      "required": [
+        "prompt"
       ],
       "additionalProperties": false
     },

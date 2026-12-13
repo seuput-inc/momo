@@ -243,7 +243,7 @@ fn provider_key(provider: &str) -> &str {
     }
 }
 
-pub(super) fn model_provider(model: &AccountModelDescriptor) -> &str {
+pub(crate) fn model_provider(model: &AccountModelDescriptor) -> &str {
     model.sub_provider.as_deref().unwrap_or(&model.provider)
 }
 
@@ -784,10 +784,16 @@ fn snapshot(
     accounts: &[RegisteredAccount],
     req: &Request,
     now: u64,
+    only_provider: Option<&str>,
 ) -> Option<(Vec<UsageEntry>, usize)> {
-    let entries = book
+    let mut entries = book
         .account_overview(accounts, Default::default(), now, Some(req))
         .entries;
+    // Constrain the eligible sign-ins before ranking. Excluding an entire
+    // profile here would also remove its selected subscription.
+    if let Some(provider) = only_provider {
+        entries.retain(|entry| entry.provider == provider);
+    }
     let index = find_current_index(&entries, accounts, req)?;
     if let Some(error) = &req.error {
         let current = &entries[index];
@@ -812,7 +818,7 @@ pub fn record_rejection(
         .accounts;
     let book = super::book_for_dir(registry.user_data());
     let _decision = book.rotation.relock();
-    snapshot(&book, &accounts, req, crate::clock::now_ms());
+    snapshot(&book, &accounts, req, crate::clock::now_ms(), None);
     Ok(())
 }
 
@@ -824,10 +830,39 @@ pub(super) fn decide(
     strategy: RotationStrategy,
     now: u64,
 ) -> Value {
+    decide_scoped(book, accounts, req, strategy, now, None)
+}
+
+/// Image requests may switch accounts but must never switch from a selected
+/// subscription to a metered provider in the very same profile.
+pub(crate) fn registered_on_provider(
+    registry: &crate::accounts::AccountRegistry,
+    accounts: &[RegisteredAccount],
+    req: &Request,
+) -> Result<Value, Fault> {
+    let strategy = effective_strategy(registry, req.strategy)?;
+    Ok(decide_scoped(
+        &super::book_for_dir(registry.user_data()),
+        accounts,
+        req,
+        strategy,
+        crate::clock::now_ms(),
+        req.provider.as_deref(),
+    ))
+}
+
+fn decide_scoped(
+    book: &UsageBook,
+    accounts: &[RegisteredAccount],
+    req: &Request,
+    strategy: RotationStrategy,
+    now: u64,
+    only_provider: Option<&str>,
+) -> Value {
     // A decision is one operation per profile: the next worker must see the cooldown
     // and the assignment together, even when both rejected the same account at once.
     let _decision = book.rotation.relock();
-    let Some((entries, index)) = snapshot(book, accounts, req, now) else {
+    let Some((entries, index)) = snapshot(book, accounts, req, now, only_provider) else {
         return json!({"action":"stay"});
     };
     let model = req.model.as_deref().and_then(crate::agent::concrete_model);
