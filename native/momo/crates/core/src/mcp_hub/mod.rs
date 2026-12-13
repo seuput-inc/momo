@@ -2,6 +2,7 @@
 
 mod host;
 mod memory;
+pub(crate) use memory::recall;
 
 pub(crate) use host::{close_all, register};
 

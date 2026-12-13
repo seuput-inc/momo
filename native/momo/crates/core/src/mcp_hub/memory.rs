@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::aimemory::client::{Client, Server};
+use crate::server::Fault;
 use crate::{http, json::whole_surrogates};
 
 type Reply = Response<Full<Bytes>>;
@@ -136,6 +137,10 @@ pub(super) fn parse_error() -> Reply {
 }
 
 pub(super) async fn post(bytes: Bytes, state_file: Option<&Path>) -> Reply {
+    forward(bytes, state_file, None).await
+}
+
+async fn forward(bytes: Bytes, state_file: Option<&Path>, actor: Option<&str>) -> Reply {
     let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes));
     let Ok(message) = serde_json::from_str::<Value>(&whole_surrogates(&text)) else {
         return parse_error();
@@ -150,6 +155,13 @@ pub(super) async fn post(bytes: Bytes, state_file: Option<&Path>) -> Reply {
     else {
         return failure(id, "Invalid URL");
     };
+    if actor.is_some()
+        && !matches!(url.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+        && !matches!(url.host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback())
+        && url.host_str() != Some("localhost")
+    {
+        return failure(id, "Memory requires a loopback server");
+    }
     let client = Client::new(server);
     let bearer = client.token().await.map(|token| format!("Bearer {token}"));
     let mut headers = vec![
@@ -158,6 +170,9 @@ pub(super) async fn post(bytes: Bytes, state_file: Option<&Path>) -> Reply {
     ];
     if let Some(token) = bearer.as_deref() {
         headers.push(("authorization", token));
+    }
+    if let Some(actor) = actor.filter(|id| !id.is_empty()) {
+        headers.push(("x-memory-actor-session-id", actor));
     }
     let result = http::open(http::Request {
         url: url.as_str(),
@@ -204,4 +219,129 @@ pub(super) async fn post(bytes: Bytes, state_file: Option<&Path>) -> Reply {
         std::borrow::Cow::Owned(text) => text.into(),
     };
     reply(200, body)
+}
+
+/// Use the hub's authenticated JSON/SSE path. Neither an endpoint, bearer nor
+/// arbitrary MCP method comes from a model. A missing actor never selects the
+/// last project another conversation happened to use.
+pub(crate) async fn recall(state: &Path, args: &Value) -> Result<Value, Fault> {
+    let actor = args["actor"].as_str().unwrap_or_default();
+    let call = async |name: &str, arguments: Value| {
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+        let reply = forward(request.to_string().into(), Some(state), Some(actor)).await;
+        let bytes = reply
+            .into_body()
+            .collect()
+            .await
+            .expect("full response")
+            .to_bytes();
+        let unavailable = || Fault::new("memory_unavailable", "Memory query unavailable");
+        let body: Value = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+        let result = &body["result"];
+        if result["isError"] == true {
+            return Err(unavailable());
+        }
+        let text = result["content"][0]["text"]
+            .as_str()
+            .ok_or_else(unavailable)?;
+        serde_json::from_str::<Value>(text).map_err(|_| unavailable())
+    };
+    let scope = if let Some(project) = args["project"].as_str() {
+        json!({"project":project, "workspace":args["workspace"].as_str().unwrap_or("default")})
+    } else {
+        let unverified = || {
+            Fault::new(
+                "memory_scope",
+                "Specify the Memory project for this session",
+            )
+        };
+        if actor.is_empty() {
+            return Err(unverified());
+        }
+        let status = call("memory_status", json!({})).await?;
+        let scope = &status["scope"];
+        if scope["resolved_by"] != "session"
+            || ["workspace", "project"]
+                .iter()
+                .any(|k| scope[*k].as_str().is_none_or(str::is_empty))
+        {
+            return Err(unverified());
+        }
+        scope.clone()
+    };
+    let result = call(
+        "memory_query",
+        json!({
+            "workspace":scope["workspace"],"project":scope["project"],
+            "query":args["query"],"limit":100,"conclusions":true
+        }),
+    )
+    .await?;
+    Ok(json!({"workspace":scope["workspace"],"project":scope["project"],"result":result}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hyper::{Request, body::Incoming, server::conn::http1, service::service_fn};
+    use hyper_util::rt::TokioIo;
+
+    #[tokio::test]
+    async fn recall_queries_verified_session_scope_over_authenticated_loopback() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = dir.path().join("auth-tokens");
+        std::fs::create_dir(&token).unwrap();
+        std::fs::write(token.join("default"), "test-loopback-key").unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let state = dir.path().join("recall.json");
+        std::fs::write(
+            &state,
+            json!({"url":format!("http://{}",listener.local_addr().unwrap()),"dataDir":dir.path()})
+                .to_string(),
+        )
+        .unwrap();
+        let serve = tokio::spawn(async move {
+            for status in [true, false] {
+                let (socket, _) = listener.accept().await.unwrap();
+                http1::Builder::new().keep_alive(false).serve_connection(TokioIo::new(socket),
+                    service_fn(move |request:Request<Incoming>| async move {
+                        assert_eq!(request.uri().path(),"/mcp");
+                        assert_eq!(request.headers()["authorization"], "Bearer test-loopback-key");
+                        assert_eq!(request.headers()["x-memory-actor-session-id"],"caller");
+                        let bytes = request.into_body().collect().await.unwrap().to_bytes();
+                        let request:Value = serde_json::from_slice(&bytes).unwrap();
+                        let params = &request["params"];
+                        let body = if status {
+                            assert_eq!(params["name"],"memory_status");
+                            json!({"scope":{"resolved_by":"session","workspace":"work","project":"repo"}})
+                        } else {
+                            assert_eq!(params["name"],"memory_query");
+                            assert_eq!(params["arguments"],json!({"query":"cache","project":"repo","workspace":"work","conclusions":true,"limit":100}));
+                            json!({"conclusion_hits":[{"session_id":"previous","excerpt":"cache fixed"}]})
+                        };
+                        let answer = json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":body.to_string()}]}});
+                        Ok::<_,std::convert::Infallible>(if status { json_reply(200,answer) } else {
+                            Response::builder().header("content-type","text/event-stream").body(Full::new(Bytes::from(format!("data: {answer}\n\n")))).unwrap()
+                        })
+                    })).await.unwrap();
+            }
+        });
+        let response = recall(&state, &json!({"actor":"caller","query":"cache"}))
+            .await
+            .unwrap();
+        serve.await.unwrap();
+        assert_eq!(
+            response["result"]["conclusion_hits"][0]["session_id"],
+            "previous"
+        );
+        assert_eq!(
+            recall(&state, &json!({"query":"cache"}))
+                .await
+                .unwrap_err()
+                .code,
+            "memory_scope"
+        );
+    }
 }

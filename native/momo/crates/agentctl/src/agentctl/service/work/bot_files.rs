@@ -14,7 +14,7 @@ use super::super::fail::{R, fail};
 use crate::disk::tree::write_atomic_if;
 
 /// The largest soul or memory file read or written here.
-const FILE_MAX: usize = 200_000;
+pub(super) const FILE_MAX: usize = 200_000;
 /// The most skills a create may seed, and each one's longest text.
 const SKILLS_MAX: usize = 24;
 const SKILL_MAX: usize = 20_000;
@@ -165,6 +165,9 @@ pub(super) fn replace_text(
     expected: Option<&str>,
     next: &str,
 ) -> R<bool> {
+    if next.len() > FILE_MAX {
+        return fail(format!("{rel} is at most {FILE_MAX} bytes."));
+    }
     let path = inside(folder, rel)?;
     if read_text(folder, rel)?.as_deref() != expected {
         return Ok(false);

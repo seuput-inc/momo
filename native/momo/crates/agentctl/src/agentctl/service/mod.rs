@@ -28,6 +28,7 @@ pub mod messages;
 pub mod pace;
 pub mod paired_artifacts;
 pub mod paired_item;
+mod recall;
 pub mod resolve;
 pub mod route;
 pub mod schedules;
@@ -1510,6 +1511,8 @@ impl AgentControl {
             Tool::App => self.app(&caller, typed(parsed, tool)?).await,
             Tool::Bot => self.bot_tool(&caller, tabs, typed(parsed, tool)?).await,
             Tool::Item => self.item_tool(&caller, typed(parsed, tool)?).await,
+            Tool::Memory => self.memory_tool(&caller, typed(parsed, tool)?),
+            Tool::Recall => self.recall_tool(&caller, typed(parsed, tool)?).await,
             Tool::Room => self.room_tool(&caller, typed(parsed, tool)?).await,
             Tool::A2ui => fail("momo_a2ui is handled directly by run_a2ui"),
         }
