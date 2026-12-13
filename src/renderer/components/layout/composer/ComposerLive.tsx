@@ -3,7 +3,7 @@
  * the session works (`composer-workload.ts`: the turn's tok/s, how many tools, agents and shells work at once, and
  * the tokens the session holds). A turn waiting on its first token is a breathing rim and a few dots afloat; fast
  * output from several workers fills the field, quickens it and warms the rim. Between turns, while this tab's
- * subagents or background shells still run (`background`), the field is what that work alone makes of it and the Send
+ * subagents, shells or delegated sessions still run (`background`), the field is what that work alone makes of it and the Send
  * button gets a still ring with a tooltip saying that sending starts a turn right away. A question or approval waiting
  * on the user wins: no particles, the box holds a still warning tint. When the work ends the field fades out.
  *
@@ -21,9 +21,10 @@ import {
 	useState,
 } from "react";
 import { useBackgroundJobs } from "../../../hooks/use-background-jobs";
-import { useOpenedChildren } from "../../../hooks/use-opened-children";
 import { useOverlayPresence } from "../../../hooks/use-overlay-presence";
+import { useSessionWork } from "../../../hooks/use-session-work";
 import { useTabPollKey } from "../../../hooks/use-tab-poll";
+import { useFocusedRun } from "../../../hooks/use-tab-run";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { turnMeterTokens } from "../../../lib/turn-meter";
@@ -47,18 +48,20 @@ import {
 /** The cue this tab's composer shows, and how many agents and shells stand behind a background one. */
 export function useComposerLive(): { state: LiveState | null; background: number } {
 	const streaming = useSessionStore(s => s.isStreaming);
-	const agents = useSubagentsStore(s => workingAgentCount(s.subagents.values()));
+	// A joining viewer can have a host summary before it receives the first roster frame.
+	const { summary, run } = useFocusedRun();
+	const roster = useSubagentsStore(s => (s.subagents.size ? workingAgentCount(s.subagents.values()) : undefined));
+	const agents = roster ?? workingAgentCount(summary?.agents ?? []);
 	const shells = useBackgroundJobs().length;
 	const blocking = useExtensionUiStore(
 		s => s.pendingRequests.filter(request => isUserBlockingRequest(s, request)).length,
 	);
-	const tabId = useRuntimeTabId();
-	const sessions = useOpenedChildren(tabId).counts.running;
+	const pollTab = useTabPollKey();
+	const sessions = useSessionWork(pollTab);
 	// Stock's own word that background work keeps the session unsettled (main's `settling`): at least one thing runs,
 	// even when the jobs poll has not read it yet or it is something the poll does not list. Same tab as that poll.
-	const pollTab = useTabPollKey();
 	const settling = useTabsStore(s => s.tabs.some(tab => tab.id === pollTab && tab.settling === true));
-	const background = Math.max(agents + shells + sessions, settling ? 1 : 0);
+	const background = Math.max(agents + shells + sessions, settling || run.settling ? 1 : 0);
 	return {
 		state: liveWorkState({ streaming, waiting: blocking, background }),
 		background,

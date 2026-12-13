@@ -54,6 +54,7 @@ import { useWorkerItemTitles } from "../../hooks/use-item-links";
 import { cx, formatClock, formatElapsed, formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useNowTick } from "../../lib/now-tick";
+import { itemSessionRefs } from "../../lib/session-work";
 import { openBotQuestion } from "../../stores/bot-questions";
 import { itemCounts, itemEpoch, listedBotItems, syncBotFeed, useBotsStore } from "../../stores/bots";
 import { cachedItemQuery, queryItems } from "../../stores/item-query";
@@ -407,12 +408,6 @@ function WorkerRow({
 			<WorkerActions bot={bot} online={online} worker={worker} />
 		</li>
 	);
-}
-
-function itemSessionRefs(item: ListedItem): readonly string[] {
-	return "events" in item
-		? item.links.filter(link => link.kind === "session").map(link => link.ref)
-		: item.sessionLinks;
 }
 
 /** A live poll changes workers much more often than the archive. Keep its links between polls. */

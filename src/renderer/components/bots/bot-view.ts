@@ -26,8 +26,8 @@ import type { SessionSummary } from "../../../shared/session-summary";
 import type { SidebarProjectsState } from "../../../shared/sidebar-projects";
 import type { RowGroup, RowSession } from "../../../shared/sidebar-rows";
 import { reorderProjects } from "../../lib/project-order";
-import { sessionRun } from "../../lib/session-run";
 import { sessionHasContent } from "../../lib/session-title";
+import { sessionWork, type WorkRow } from "../../lib/session-work";
 import type { SessionTab } from "../../stores/tabs";
 import { botPageKey } from "./bot-page";
 import { botWorkersOf } from "./bot-workers";
@@ -138,88 +138,18 @@ export function itemWorkerDone(item: ListedItem): boolean {
 	);
 }
 
-/** How far up a session's openers `botWorkRuns` follows to find the bot's chat (a worker's worker's worker…). */
-const OPENER_DEPTH = 8;
-
-/**
- * Whether the bot has work running that its host says runs, read from that host's summaries (`summaries`: the
- * computer the bot lives on, this one's or a paired host's; any backend, omp or not): a session in its folder or one of
- * its chat files (an unsaved new chat too), a worker it opened in a project (`workers` here, `workerLinks` on a paired
- * host; a local worker no summary names yet counts by its record's `working`), a session the host's list (`rows`)
- * says one of its chats or workers opened (`openedBySession`, followed up a few openers: a paired host's worker its
- * shared `workerLinks` does not name yet, or no longer), or one of its items In progress whose session still works
- * (`itemLive`, as its glyph turns).
- */
+/** The bot face includes its chats as well as their workers. Older item feeds may only report a live link. */
 export function botWorkRuns(
 	bot: Bot,
 	summaries: readonly SessionSummary[],
 	items: readonly ListedItem[],
 	options?: SessionPathMatchOptions,
-	rows: readonly Pick<
-		SessionInfo,
-		"path" | "cwd" | "openedBySession" | "viewPath" | "sessionRef" | "ownerTabId"
-	>[] = [],
+	rows: readonly WorkRow[] = [],
 ): boolean {
-	if (items.some(item => item.status === "working" && itemLive(item))) return true;
-	const owners = botRowOwners([bot], options);
-	const workers = botWorkersOf(bot);
-	const rowOf = (path: string) =>
-		rows.find(
-			row =>
-				sameSessionPath(row.path, path, options) ||
-				sameSessionPath(row.viewPath, path, options) ||
-				sameSessionPath(row.sessionRef, path, options),
-		);
-	const rowOfSummary = (summary: SessionSummary) =>
-		rowOf(summary.sessionPath) ??
-		(summary.tabId !== undefined ? rows.find(row => row.ownerTabId === summary.tabId) : undefined);
-	const ownsSession = (path: string, cwd = "") =>
-		sameSessionPath(path, bot.home, options) ||
-		bot.sessions.some(chat => sameSessionPath(chat, path, options)) ||
-		workers.some(worker => sameSessionPath(worker.session, path, options)) ||
-		botFolderOf(owners, { path, cwd }) !== undefined;
-	// Whether the bot's chat (or a worker of it) opened this session, by the host's own openers.
-	const openedByBot = (start: (typeof rows)[number] | undefined) => {
-		let row = start;
-		for (let depth = 0; row && depth < OPENER_DEPTH; depth++) {
-			const opener = row.openedBySession;
-			if (!opener || sameSessionPath(opener, row.path, options) || sameSessionPath(opener, row.viewPath, options))
-				return false;
-			const openerRow = rowOf(opener);
-			if (
-				ownsSession(opener, openerRow?.cwd) ||
-				(openerRow !== undefined &&
-					(ownsSession(openerRow.path, openerRow.cwd) ||
-						(openerRow.viewPath !== undefined && ownsSession(openerRow.viewPath, openerRow.cwd))))
-			)
-				return true;
-			row = openerRow;
-		}
-		return false;
-	};
-	const named = new Set<object>();
-	for (const summary of summaries) {
-		const summaryRow = rowOfSummary(summary);
-		const worker = workers.find(
-			known =>
-				sameSessionPath(known.session, summary.sessionPath, options) ||
-				(summary.tabId !== undefined &&
-					(known.session === summary.tabId || (known.tabId !== undefined && known.tabId === summary.tabId))) ||
-				(summaryRow !== undefined &&
-					(sameSessionPath(known.session, summaryRow.path, options) ||
-						sameSessionPath(known.session, summaryRow.viewPath, options) ||
-						(summaryRow.ownerTabId !== undefined &&
-							(known.session === summaryRow.ownerTabId || known.tabId === summaryRow.ownerTabId)))),
-		);
-		if (worker) named.add(worker);
-		else if (
-			botFolderOf(owners, { path: summary.sessionPath, cwd: summary.cwd }) === undefined &&
-			!openedByBot(summaryRow)
-		)
-			continue;
-		if (sessionRun(summary).running) return true;
-	}
-	return workers.some(worker => worker.state === "working" && !named.has(worker));
+	return (
+		sessionWork({ bot, summaries, items, options, rows }) > 0 ||
+		items.some(item => item.status === "working" && itemLive(item))
+	);
 }
 
 /** How the person's own order names a bot: its id here, its host and id on a paired host (`botPageKey`). */
