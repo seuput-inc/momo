@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.14.4] - 2026-12-13
+
+긴 대화와 봇 목록을 더 빠르게 표시하고, 원격 연결이 끊겼다가 복구돼도 봇 답변의 이미지를 다시 불러옵니다.
+
+- 기기 간 명령 전달, 페이지 알림, 탭 복구 등 IPC/RPC 26개 영역에서 누락과 경합을 수정하고 계약 테스트 11개를 추가했습니다. (#520)
+- 화면 전반의 한·영 문구와 서비스 심볼을 점검해 통일하고 모델 목록을 A→Z 순으로 정렬했습니다. (#521)
+- Node.js 제거 후 남은 미사용 코드를 정리하고 Rust의 작업 취소 처리를 보강했습니다. 채팅과 봇 목록의 반복 조회를 O(n)으로 개선해 해당 연산이 각각 500배, 220배 빨라졌습니다. (#522)
+- 원격 탭이 다시 연결되면 누락된 봇 답변 이미지를 재요청합니다. (#535)
+- 아웃박스의 미확인 메시지 200건 한도를 수신자별로 적용해 한 수신자의 대기 메시지가 다른 수신자에게 보내는 메시지를 막지 않습니다. (#536)
+- 작업자가 출력을 묶어서 보낼 때도 할 일 목록에 실시간 생성 속도(tok/s)가 표시되도록 집계부터 원격 화면까지 전달 과정을 수정했습니다. (#537)
+
+<!-- en -->
+
+Long chats and bot lists load faster, and images in bot replies load again when a remote connection recovers.
+
+- Fixed missing messages and race conditions across 26 IPC/RPC areas, including paired commands, page notifications and tab recovery. Added 11 contract tests. (#520)
+- Audited English and Korean text and service symbols throughout the app, corrected inconsistencies and sorted model lists A–Z. (#521)
+- Removed unused code left after the Node.js migration and made Rust task cancellation safer. Linear-time O(n) lookups sped up the affected chat and bot list operations by 500× and 220× respectively. (#522)
+- Remote tabs now request missing bot reply images again after reconnecting. (#535)
+- The outbox now allows 200 unconfirmed messages per recipient, so one recipient’s backlog no longer blocks sends to others. (#536)
+- Fixed live token rates (tok/s) from worker output tracking through to remote task lists, including when workers send output in batches. (#537)
+
 ## [0.14.3] - 2026-12-13
 
 앱을 재시작하거나 원격 탭을 열거나 새 창을 복원할 때 세션이 열리지 않던 오류를 수정했습니다. (#534)
