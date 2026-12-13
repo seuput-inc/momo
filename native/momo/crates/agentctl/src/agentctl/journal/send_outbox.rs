@@ -6,7 +6,7 @@
 //! nothing queued lets it go.
 //!
 //! Kept in `<userData>/send-outbox.json` (mode 0o600, written when a message is handed over, never in a quit hook),
-//! newest `SEND_OUTBOX_MAX`, none older than `SEND_OUTBOX_TTL_MS`.
+//! up to `SEND_OUTBOX_MAX` per receiver, none older than `SEND_OUTBOX_TTL_MS`.
 //!
 //! Seams: the clock, and `OwedDeps` for what `deliver_owed` asks of the tab pool and the receiver's omp: its methods
 //! answer `None`/`Refused`/`false` where the TypeScript promise rejected (the TypeScript caught every rejection as
@@ -14,7 +14,7 @@
 //! work for one receiver at a time (a `tokio` mutex per key, first come first served).
 
 use crate::relock::Relock;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -95,6 +95,10 @@ impl OutboxSend {
             at,
             instance_last: false,
         }
+    }
+
+    fn addressed_to(&self, path: &str, device: Option<&str>) -> bool {
+        self.session_path == path && self.device.as_deref() == device.filter(|d| !d.is_empty())
     }
 
     pub fn to_json(&self) -> Value {
@@ -244,27 +248,30 @@ impl State {
     fn retain_recent(&mut self) {
         let oldest = (self.now)() - SEND_OUTBOX_TTL_MS;
         self.entries.retain(|(_, entry)| entry.at >= oldest);
-        self.entries
-            .drain(..self.entries.len().saturating_sub(SEND_OUTBOX_MAX));
     }
 
-    fn insert(&mut self, entry: OutboxSend) {
-        let key = key_of(&entry);
-        if let Some(at) = self.position(&key) {
-            self.entries.remove(at);
-        }
-        self.entries.push((key, entry));
-        self.retain_recent();
+    fn full_for(&self, entry: &OutboxSend) -> bool {
+        self.entries
+            .iter()
+            .filter(|(_, held)| held.addressed_to(&entry.session_path, entry.device.as_deref()))
+            .nth(SEND_OUTBOX_MAX - 1)
+            .is_some()
+    }
+
+    fn text(&self, additional: Option<&OutboxSend>) -> String {
+        stringify(
+            self.entries
+                .iter()
+                .map(|(_, entry)| entry)
+                .chain(additional)
+                .map(OutboxSend::to_json)
+                .collect(),
+        )
     }
 
     fn save(&self) {
         let Some(file) = &self.file else { return };
-        let text = stringify(
-            self.entries
-                .iter()
-                .map(|(_, entry)| entry.to_json())
-                .collect(),
-        );
+        let text = self.text(None);
         if let Err(error) = write_text(file, &text, Some(0o600)) {
             eprintln!("[send-outbox] not saved: {error}");
         }
@@ -316,36 +323,27 @@ impl SendOutbox {
     pub fn try_keep(&self, entry: OutboxSend) -> Result<(), String> {
         let mut state = self.state();
         let key = key_of(&entry);
-        let mut next = State {
-            file: state.file.clone(),
-            now: state.now.clone(),
-            entries: state.entries.clone(),
-        };
-        next.retain_recent();
-        if next.position(&key).is_some() {
+        state.retain_recent();
+        if state.position(&key).is_some() {
             return Err("A message with this marker is already pending.".into());
         }
-        if next.entries.len() >= SEND_OUTBOX_MAX {
+        // A closed or starting receiver cannot confirm its messages yet. Its backlog
+        // must neither block other workers nor be evicted to make room for them.
+        if state.full_for(&entry) {
             return Err(
                 "The session message outbox is full. Try again after pending messages arrive."
                     .into(),
             );
         }
-        next.insert(entry);
-        if let Some(file) = &next.file {
-            let text = stringify(
-                next.entries
-                    .iter()
-                    .map(|(_, entry)| entry.to_json())
-                    .collect(),
-            );
+        if let Some(file) = &state.file {
+            let text = state.text(Some(&entry));
             crate::disk::saves::SAVES
                 .commit(file, text.as_bytes(), 0o600)
                 .map_err(|error| {
                     format!("Could not queue the session message: {}", error.message)
                 })?;
         }
-        *state = next;
+        state.entries.push((key, entry));
         Ok(())
     }
 
@@ -378,7 +376,15 @@ impl SendOutbox {
         // Legacy capture replay also covers replacing a marker and trimming
         // an overflowing file. New sends check capacity before insertion.
         let mut state = self.state();
-        state.insert(entry);
+        let key = key_of(&entry);
+        if let Some(at) = state.position(&key) {
+            state.entries.remove(at);
+        }
+        state.entries.push((key, entry));
+        state.retain_recent();
+        // The legacy capture evicted the oldest message on overflow.
+        let excess = state.entries.len().saturating_sub(SEND_OUTBOX_MAX);
+        state.entries.drain(..excess);
         state.save();
     }
 
@@ -401,9 +407,16 @@ impl SendOutbox {
 
     /// The receiver's journal holds it (or it will never be owed again): nothing more to do.
     pub fn settle(&self, session_path: &str, device: Option<&str>, mark: &str) {
+        self.settle_matching(session_path, device, |held| held == mark);
+    }
+
+    fn settle_matching(&self, path: &str, device: Option<&str>, matches: impl Fn(&str) -> bool) {
         let mut state = self.state();
-        if let Some(at) = state.position(&entry_key(session_path, device, mark)) {
-            state.entries.remove(at);
+        let before = state.entries.len();
+        state
+            .entries
+            .retain(|(_, entry)| !entry.addressed_to(path, device) || !matches(&entry.mark));
+        if state.entries.len() != before {
             state.save();
         }
     }
@@ -431,10 +444,13 @@ impl SendOutbox {
 
     /// The messages still owed to one receiver session, oldest first.
     pub fn owed_to(&self, session_path: &str, device: Option<&str>) -> Vec<OutboxSend> {
-        let key = receiver_key(session_path, device);
-        self.pending()
-            .into_iter()
-            .filter(|entry| receiver_key(&entry.session_path, entry.device.as_deref()) == key)
+        let mut state = self.state();
+        state.trim();
+        state
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.addressed_to(session_path, device))
+            .map(|(_, entry)| entry.clone())
             .collect()
     }
 
@@ -551,17 +567,27 @@ pub async fn deliver_owed<D: OwedDeps>(
     let Some(answer) = deps.sent(&tab_id, &marks).await else {
         return false;
     };
-    let mut drained: Option<bool> = None;
+    // A refusal stops later handoffs, but the journal already proves receipt
+    // of every matching marker. Release those slots together in one write.
+    let received: HashSet<_> = answer.journaled.iter().map(String::as_str).collect();
     for entry in &owed {
-        let received = answer.journaled.contains(&entry.mark);
         if let Some(number) = entry.dispatch.filter(|n| *n > 0) {
-            deps.dispatch(&tab_id, number as u64, received);
+            deps.dispatch(
+                &tab_id,
+                number as u64,
+                received.contains(entry.mark.as_str()),
+            );
         }
-        if received {
-            outbox.settle(&entry.session_path, entry.device.as_deref(), &entry.mark);
-            continue;
-        }
-        let same_tab = format!("tab:{tab_id}");
+    }
+    if !received.is_empty() {
+        outbox.settle_matching(session_path, device, |mark| received.contains(mark));
+    }
+    let same_tab = format!("tab:{tab_id}");
+    let mut drained: Option<bool> = None;
+    for entry in owed
+        .iter()
+        .filter(|entry| !received.contains(entry.mark.as_str()))
+    {
         if entry.instance.as_deref() == Some(answer.instance.as_str())
             || entry.instance.as_deref() == Some(same_tab.as_str())
         {
@@ -590,14 +616,22 @@ pub async fn deliver_owed<D: OwedDeps>(
 
 /// One pass over every receiver owed a message (the runtime's sweep).
 pub async fn redeliver_sends<D: OwedDeps>(outbox: &SendOutbox, deps: &D) {
-    let mut receivers: Vec<(String, String, Option<String>)> = Vec::new();
-    for entry in outbox.pending() {
-        let key = receiver_key(&entry.session_path, entry.device.as_deref());
-        match receivers.iter_mut().find(|(held, ..)| *held == key) {
-            Some(held) => *held = (key, entry.session_path, entry.device),
-            None => receivers.push((key, entry.session_path, entry.device)),
+    let receivers = {
+        let mut state = outbox.state();
+        state.trim();
+        let mut seen = HashSet::new();
+        let mut receivers = Vec::new();
+        for (_, entry) in &state.entries {
+            if seen.insert((&entry.session_path, &entry.device)) {
+                receivers.push((
+                    receiver_key(&entry.session_path, entry.device.as_deref()),
+                    entry.session_path.clone(),
+                    entry.device.clone(),
+                ));
+            }
         }
-    }
+        receivers
+    };
     for (key, session_path, device) in receivers {
         outbox
             .lane(

@@ -910,6 +910,38 @@ async fn a_withdrawn_queue_lets_the_message_go() {
     assert!(withdrawn.prompts().is_empty());
 }
 
+#[test]
+fn capacity_is_per_receiver_and_never_evicts_an_accepted_send() {
+    let outbox = SendOutbox::with_clock(None, fixed(2_000.0));
+    let limit = super::send_outbox::SEND_OUTBOX_MAX as i64;
+    for n in 1..=limit {
+        outbox.try_keep(send(n)).unwrap();
+    }
+    assert!(outbox.try_keep(send(limit + 1)).is_err());
+    assert_eq!(outbox.pending()[0], send(1));
+    let mut remote = send(1);
+    remote.device = Some("other".into());
+    outbox.try_keep(remote.clone()).unwrap();
+    assert!(outbox.try_keep(remote).is_err());
+    outbox.settle("/s/kid.jsonl", None, &send(1).mark);
+    outbox.try_keep(send(limit + 1)).unwrap();
+    assert_eq!(outbox.pending().len(), limit as usize + 1);
+}
+
+#[tokio::test]
+async fn a_refusal_blocks_later_prompts_but_not_their_journal_receipts() {
+    let outbox = SendOutbox::with_clock(None, fixed(2_000.0));
+    for n in 1..=3 {
+        outbox.try_keep(send(n)).unwrap();
+    }
+    let mut omp = Omp::new("omp");
+    omp.refuse = true;
+    omp.journal.lock().unwrap().push(send(2).mark);
+    assert!(!deliver_owed(&outbox, &omp, "/s/kid.jsonl", None).await);
+    assert_eq!(omp.prompts(), [send(1).mark]);
+    assert_eq!(outbox.pending(), [send(1), send(3)]);
+}
+
 #[tokio::test]
 async fn the_order_is_kept_while_an_earlier_message_cannot_be_handed_over() {
     let outbox = SendOutbox::with_clock(None, fixed(2_000.0));

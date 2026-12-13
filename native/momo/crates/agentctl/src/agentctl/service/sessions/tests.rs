@@ -560,6 +560,102 @@ async fn a_removed_mode_refuses_the_whole_batch_before_opening_a_tab() {
 }
 
 #[tokio::test]
+async fn a_backlog_one_short_of_the_old_global_limit_does_not_block_worker_opens() {
+    use crate::agentctl::journal::send_outbox::{SEND_OUTBOX_MAX, SendOutbox};
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("send-outbox.json");
+    // A relaunch with messages for tabs that aren't open. No sweep can confirm them yet.
+    let now = system_clock()();
+    let backlog: Vec<_> = (1..SEND_OUTBOX_MAX).map(|n| json!({
+        "mark":"[momo dispatch d1:", "dispatch":1, "sessionPath":format!("/s/old{n}.jsonl"),
+        "from":"/s/a.jsonl", "body":"old", "message":"old", "streamingBehavior":"steer", "at":now
+    })).collect();
+    std::fs::write(&file, serde_json::to_vec(&backlog).unwrap()).unwrap();
+    let files = Files {
+        send_outbox: Some(JournalFile {
+            file: Some(file.clone()),
+        }),
+        ..Files::default()
+    };
+    let state = |pending| {
+        let mut tabs = vec![tab("a", "/s/a.jsonl")];
+        tabs.extend((1..=7).map(|n| {
+            let mut worker = tab(&format!("c{n}"), &format!("/s/c{n}.jsonl"));
+            worker["setupPending"] = json!(pending);
+            worker
+        }));
+        state_of(tabs, json!({}))
+    };
+    let spawned = Mutex::new(0);
+    let delivered = Mutex::new(std::collections::HashSet::new());
+    let (control, asked) = rig_files(
+        78_536,
+        state(true),
+        Caps {
+            sent_marks: true,
+            ..Caps::default()
+        },
+        &files,
+        move |method, args, _| match method {
+            "spawn" => {
+                let mut n = spawned.lock().unwrap();
+                *n += 1;
+                Ok(json!({"tabId":format!("c{n}")}))
+            }
+            "sentMarks" if delivered.lock().unwrap().contains(&args["tabId"]) => {
+                Ok(json!({"instance":"instance","journaled":args["marks"]}))
+            }
+            "sentMarks" => Ok(json!({"instance":"instance","journaled":[]})),
+            "command" if args["command"]["type"] == "agent_control_aside" => {
+                Ok(json!({"success":true,"data":{"idle":true}}))
+            }
+            "command" if args["command"]["type"] == "prompt" => {
+                delivered.lock().unwrap().insert(args["tabId"].clone());
+                main_of(method, args)
+            }
+            other => main_of(other, args),
+        },
+    );
+    let brief = |n| json!({"message":format!("brief {n}"), "worktree":true, "folder":"/main"});
+    let batch: Vec<_> = (1..=6).map(brief).collect();
+    for args in [json!({"sessions":batch}), brief(7)] {
+        let result = control.run("a", "momo_session_open", args, None).await;
+        assert!(
+            !result.is_error && !result.text.contains("outbox is full"),
+            "{}",
+            result.text
+        );
+    }
+    control.redeliver_sends().await.unwrap();
+    assert!(names(&asked, "sentMarks").is_empty());
+    let saved = SendOutbox::new(Some(file.clone()));
+    assert_eq!(saved.pending().len(), backlog.len() + 7);
+    for n in 1..=7 {
+        let entries = saved.owed_to(&format!("/s/c{n}.jsonl"), None);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].dispatch, Some(1));
+        assert!(entries[0].instance.is_none());
+    }
+
+    // A receipt for d1 on each worker must leave all unrelated d1 messages intact.
+    crate::ports::apply_state(control.host.port(), 1, &state(false).to_string()).unwrap();
+    control.redeliver_sends().await.unwrap();
+    control.redeliver_sends().await.unwrap();
+    for n in 1..=7 {
+        let prompts = child_commands(&asked, &format!("c{n}"))
+            .into_iter()
+            .filter(|command| command["type"] == "prompt")
+            .count();
+        assert_eq!(prompts, 1);
+    }
+    let left = SendOutbox::new(Some(file)).pending();
+    assert_eq!(left.len(), backlog.len());
+    assert!(left.iter().all(|entry| entry.body == "old"));
+    control.host.port().close();
+}
+
+#[tokio::test]
 async fn worker_setup_returns_the_id_before_the_first_turn_and_preserves_dispatch_order() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("send-outbox.json");
