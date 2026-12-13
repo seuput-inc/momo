@@ -3,10 +3,8 @@ import { useDisplayPreference } from "../../lib/display-preferences";
 import { cx, formatDuration, formatTokens, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { effortLabel } from "../../lib/thinking-label";
+import { averageTokensPerSecond } from "../../lib/turn-meter";
 import { ChatModelLabel } from "../settings/ModelLabel";
-
-/** Below this the rate is nonsense (cached/instant responses yield absurd tok/s). */
-const MIN_DURATION_MS = 100;
 
 interface MessageUsage {
 	input: number;
@@ -121,7 +119,7 @@ export function UsageRow({ message }: { message: UsageSource }) {
 	const durationMs = typeof message.duration === "number" && Number.isFinite(message.duration) ? message.duration : 0;
 	const ttftMs = typeof message.ttft === "number" && Number.isFinite(message.ttft) ? message.ttft : 0;
 	const totalInput = usage.input + usage.cacheWrite;
-	const tokPerSec = durationMs > MIN_DURATION_MS && usage.output > 0 ? (usage.output / durationMs) * 1000 : 0;
+	const tokPerSec = averageTokensPerSecond(usage.output, durationMs);
 	// Message time (TUI usage-row parity): the wire timestamp is an ISO string
 	// or epoch ms; render a compact HH:MM.
 	const timestampMs =

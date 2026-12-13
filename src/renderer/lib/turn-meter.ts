@@ -34,8 +34,12 @@ export function reportedOutputTokens(message: AgentMessage | undefined): number 
 export function turnMeterTokens(meter: TurnMeter): number {
 	return meter.finalTokens + meter.liveReportedTokens;
 }
+/** Cached or instant replies have no useful throughput sample. */
+function timedOutput(duration: unknown): duration is number {
+	return typeof duration === "number" && Number.isFinite(duration) && duration > 100;
+}
 export function averageTokensPerSecond(tokens: number, generationMs: number): number {
-	return tokens > 0 && generationMs > 0 ? (tokens / generationMs) * 1000 : 0;
+	return tokens > 0 && timedOutput(generationMs) ? (tokens / generationMs) * 1000 : 0;
 }
 export function applyTurnMeterEvent(meter: TurnMeter, event: AgentSessionEvent, now: number): TurnMeter {
 	switch (event.type) {
@@ -84,14 +88,17 @@ export function applyTurnMeterEvent(meter: TurnMeter, event: AgentSessionEvent, 
 /** Finished run aggregates are GUI presentation, not stock's live rate window. */
 export function summarizeMessagesOutput(messages: readonly AgentMessage[]): { tokens: number; rate: number } {
 	let tokens = 0;
+	let timedTokens = 0;
 	let durationMs = 0;
 	for (const message of messages) {
 		if (message.role !== "assistant") continue;
 		const output = reportedOutputTokens(message);
 		if (output === 0) continue;
 		tokens += output;
-		if (typeof message.duration === "number" && Number.isFinite(message.duration) && message.duration > 0)
+		if (timedOutput(message.duration)) {
+			timedTokens += output;
 			durationMs += message.duration;
+		}
 	}
-	return { tokens, rate: averageTokensPerSecond(tokens, durationMs) };
+	return { tokens, rate: averageTokensPerSecond(timedTokens, durationMs) };
 }

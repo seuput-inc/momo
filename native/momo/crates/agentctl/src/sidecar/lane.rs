@@ -8197,18 +8197,18 @@ mod codex_r10_lane_tests {
             live.observe_frame_at("message_update", raw.to_string().as_bytes(), at);
             if at == 1250 {
                 assert_eq!(live.snapshot().pending_tokens, 2);
-                assert_eq!(live.output_rate.read(), Some((8.0, true)));
+                assert_eq!(live.output_rate.read(), Some((2000.0 / 1150.0, true)));
             }
         }
         assert_eq!(live.snapshot().pending_tokens, 10);
-        assert_eq!(live.output_rate.read(), Some((10_000.0 / 750.0, false)));
+        assert_eq!(live.output_rate.read(), Some((10_000.0 / 1650.0, false)));
         live.observe_frame_at(
             "message_end",
             br#"{"message":{"role":"assistant","usage":{"output":15}}}"#,
             1900,
         );
         assert_eq!(live.snapshot().pending_tokens, 0);
-        assert_eq!(live.output_rate.read(), Some((20.0, false)));
+        assert_eq!(live.output_rate.read(), Some((15_000.0 / 1800.0, false)));
         live.observe_frame_at("agent_end", b"{}", 1950);
         assert_eq!(live.output_rate.read(), None);
     }

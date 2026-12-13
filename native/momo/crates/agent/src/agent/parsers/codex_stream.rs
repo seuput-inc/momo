@@ -56,6 +56,8 @@ pub(crate) fn codex_error_fields<'a>(
 pub struct CodexStreamParser {
     thread_id: Option<String>,
     current_turn_id: Option<String>,
+    /// Thread-wide counter. Survives reset_turn, but never a change of thread.
+    token_total: Option<TokenUsage>,
     streamed_text_len: HashMap<String, usize>,
     streamed_tool_len: HashMap<String, usize>,
     streamed_deltas: HashSet<String>,
@@ -186,6 +188,9 @@ impl CodexStreamParser {
                     .and_then(|thread| non_empty_str(thread, "id"))
             })
         }) {
+            if self.thread_id.as_deref() != Some(tid) {
+                self.token_total = None;
+            }
             self.thread_id = Some(tid.to_owned());
         }
 
@@ -340,30 +345,45 @@ impl CodexStreamParser {
                 let token_usage = params_obj
                     .and_then(|map| map.get("tokenUsage"))
                     .and_then(Value::as_object);
-                let last = token_usage.and_then(|tu| tu.get("last").and_then(Value::as_object));
-                let usage_obj = last
-                    .or_else(|| {
-                        token_usage.and_then(|tu| tu.get("total").and_then(Value::as_object))
+                let counts = |key| token_usage?.get(key)?.as_object().map(parse_codex_usage);
+                let total = counts("total");
+                let previous = std::mem::replace(&mut self.token_total, total);
+                // A refresh can repeat both the total and the last call. Never bill it twice.
+                let mut usage = match (&self.token_total, previous) {
+                    (Some(current), Some(prior)) if current == &prior => TokenUsage::default(),
+                    (current, prior) => counts("last").unwrap_or_else(|| match (current, prior) {
+                        // The first total may include an entire resumed thread. It establishes
+                        // a baseline only. A difference is billable but supplies no context.
+                        (Some(now), Some(old)) => TokenUsage {
+                            input_tokens: now.input_tokens.saturating_sub(old.input_tokens),
+                            cache_read_tokens: now
+                                .cache_read_tokens
+                                .saturating_sub(old.cache_read_tokens),
+                            output_tokens: now.output_tokens.saturating_sub(old.output_tokens),
+                            reasoning_tokens: now
+                                .reasoning_tokens
+                                .saturating_sub(old.reasoning_tokens),
+                            ..Default::default()
+                        },
+                        _ => params_obj
+                            .and_then(|map| map.get("usage"))
+                            .and_then(Value::as_object)
+                            .map(|raw| TokenUsage {
+                                context_tokens: None,
+                                ..parse_codex_usage(raw)
+                            })
+                            .unwrap_or_default(),
+                    }),
+                };
+                usage.context_window = token_usage
+                    .and_then(|tu| {
+                        tu.get("modelContextWindow")
+                            .or_else(|| tu.get("model_context_window"))
+                            .and_then(Value::as_u64)
                     })
-                    .or_else(|| {
-                        params_obj.and_then(|map| map.get("usage").and_then(Value::as_object))
-                    });
-                if let Some(mut usage) = usage_obj.map(parse_codex_usage) {
-                    // Only `last` is one model call; `total` is the thread's running sum, never what the context
-                    // window holds now.
-                    if last.is_none() {
-                        usage.context_tokens = None;
-                    }
-                    usage.context_window = token_usage
-                        .and_then(|tu| {
-                            tu.get("modelContextWindow")
-                                .or_else(|| tu.get("model_context_window"))
-                                .and_then(Value::as_u64)
-                        })
-                        .filter(|&cw| cw > 0);
-                    if !usage.is_empty() {
-                        events.push(AgentEvent::Usage { usage });
-                    }
+                    .filter(|&cw| cw > 0);
+                if !usage.is_empty() {
+                    events.push(AgentEvent::Usage { usage });
                 }
             }
             "error" => {
@@ -980,6 +1000,31 @@ mod tests {
             r#"{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"threadId":"t","tokenUsage":{"total":{"inputTokens":2400000,"outputTokens":9000},"last":{"inputTokens":61000,"cachedInputTokens":60000,"outputTokens":800},"modelContextWindow":272000}}}"#,
         );
         assert_eq!(last.context_tokens, Some(61_800));
+    }
+
+    #[test]
+    fn thread_totals_are_baselines_and_repeated_last_calls_are_not_new_output() {
+        let mut parser = CodexStreamParser::new();
+        let mut outputs = |thread: &str, total: u64, last: Option<u64>| {
+            let line = serde_json::json!({"method":"thread/tokenUsage/updated","params":{
+                "threadId":thread, "tokenUsage":{"total":{"outputTokens":total},
+                "last":last.map(|n| serde_json::json!({"outputTokens":n}))}
+            }});
+            parser
+                .parse_line(&line.to_string())
+                .unwrap()
+                .into_iter()
+                .find_map(|event| match event {
+                    AgentEvent::Usage { usage } => Some(usage.output_tokens),
+                    _ => None,
+                })
+        };
+        assert_eq!(outputs("a", 90_000, None), None);
+        assert_eq!(outputs("a", 90_040, None), Some(40));
+        assert_eq!(outputs("a", 90_040, None), None);
+        assert_eq!(outputs("a", 90_080, Some(40)), Some(40));
+        assert_eq!(outputs("a", 90_080, Some(40)), None);
+        assert_eq!(outputs("b", 120_000, None), None);
     }
 
     #[test]

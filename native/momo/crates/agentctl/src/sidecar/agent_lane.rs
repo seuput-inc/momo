@@ -3341,7 +3341,13 @@ impl AgentBackend {
             let generated = context::total_tokens(self.backend, usage)
                 .saturating_sub(context::prompt_tokens_of(self.backend, usage));
             if generated > 0 {
-                self.output_rate.commit(generated, now_ms);
+                // Only Codex's tokenUsage.last identifies a single request. Exec
+                // totals and thread counter differences are billing-only (#248).
+                let aggregate = self.backend
+                    == BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex)
+                    && usage.context_tokens.is_none();
+                self.output_rate
+                    .commit(if aggregate { 0 } else { generated }, now_ms);
             }
             if prior != self.context_usage.reading {
                 frames.push(json!({"type":"config_update","contextUsageChanged":true}));
@@ -14725,6 +14731,7 @@ the task"
             BackendId::DirectApi(DirectApiProvider::Anthropic),
         ] {
             let mut lane = AgentBackend::new(backend, None, None, None);
+            lane.begin_turn_at(None, 1000);
             lane.translate_current(
                 &AgentEvent::TurnStarted {
                     turn_id: Some("turn".into()),
@@ -14747,7 +14754,7 @@ the task"
                 1100,
             );
             lane.translate_current(&delta, "tab", 1600);
-            assert_eq!(lane.output_rate.read(), Some((4.0, true)));
+            assert_eq!(lane.output_rate.read(), Some((2000.0 / 600.0, true)));
             assert_eq!(lane.live_snapshot().pending_tokens, 2);
             assert_eq!(lane.live_snapshot().total_tokens, 0);
             lane.translate_current(
@@ -14774,10 +14781,10 @@ the task"
             assert_eq!(lane.live_snapshot().pending_tokens, 3);
             lane.translate_current(&delta, "tab", 2800);
             lane.translate_current(&delta, "tab", 3050);
-            assert_eq!(lane.output_rate.read(), Some((5.0, true)));
+            assert_eq!(lane.output_rate.read(), Some((5000.0 / 2050.0, true)));
             lane.translate_current(&delta, "tab", 7000);
             lane.translate_current(&delta, "tab", 7250);
-            assert_eq!(lane.output_rate.read(), Some((5.6, true)));
+            assert_eq!(lane.output_rate.read(), Some((7000.0 / 6250.0, true)));
             lane.translate_current(
                 &AgentEvent::Usage {
                     usage: TokenUsage {
@@ -14795,6 +14802,7 @@ the task"
                         input_tokens: 130,
                         cache_read_tokens: 100,
                         output_tokens: 40,
+                        context_tokens: Some(170),
                         reasoning_tokens: 5,
                         ..Default::default()
                     },
@@ -14804,9 +14812,9 @@ the task"
             );
             // Codex already includes its cache and reasoning counts.
             let (total, rate) = if backend == BackendId::ProviderCli(ProviderCliKind::Codex) {
-                (170, 32.0)
+                (170, 40.0 / 6.5)
             } else {
-                (275, 36.0)
+                (275, 45.0 / 6.5)
             };
             assert_eq!(lane.output_rate.read(), Some((rate, false)));
             assert_eq!(lane.live_snapshot().pending_tokens, 0);
