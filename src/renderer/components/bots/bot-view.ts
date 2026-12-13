@@ -15,14 +15,20 @@ import {
 import type { Bot } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import type { ListedItem } from "../../../shared/items-v2";
+import { isNativeSessionId } from "../../../shared/native-session";
 import { isMomoWorktreeFolder } from "../../../shared/project-origin";
-import { type SessionPathMatchOptions, sameSessionPath } from "../../../shared/session-path-match";
+import {
+	normalizeSessionPathKey,
+	type SessionPathMatchOptions,
+	sameSessionPath,
+} from "../../../shared/session-path-match";
 import type { SessionSummary } from "../../../shared/session-summary";
 import type { SidebarProjectsState } from "../../../shared/sidebar-projects";
-import type { RowGroup } from "../../../shared/sidebar-rows";
+import type { RowGroup, RowSession } from "../../../shared/sidebar-rows";
 import { reorderProjects } from "../../lib/project-order";
 import { sessionRun } from "../../lib/session-run";
 import { sessionHasContent } from "../../lib/session-title";
+import type { SessionTab } from "../../stores/tabs";
 import { botPageKey } from "./bot-page";
 import { botWorkersOf } from "./bot-workers";
 
@@ -327,7 +333,7 @@ export function botMatches(bot: Bot, query: string): boolean {
 /** Only join saved files on one host. An older worker without a proven opener stays in its project. */
 export function botWorkerChildren<T extends SessionInfo>(
 	bot: Bot,
-	chats: readonly T[],
+	chats: readonly Pick<SessionInfo, "path">[],
 	sessions: ReadonlyMap<string, T>,
 	parents: Readonly<Record<string, string>> | undefined,
 ): Map<string, T[]> {
@@ -361,6 +367,9 @@ export function botWorkerChildren<T extends SessionInfo>(
  * or a paired host's, never a mix, so every viewer of one computer places the same rows the same way.
  */
 export interface BotTreeFacts {
+	/** The panel and paired sidebar receive raw catalog rows without this viewer's live tabs. */
+	tabs?: readonly SessionTab[];
+	summaries?: ReadonlyMap<string, SessionSummary>;
 	archived?: readonly string[];
 	gone?: readonly string[];
 	botsRoot?: string;
@@ -390,8 +399,8 @@ function byCreated(a: SessionInfo, b: SessionInfo): number {
 
 /** One bot's rows in the Bots section: every chat (`all`), the ones the filter shows (`chats`) and their workers. */
 export interface BotTree<T> {
-	all: T[];
-	chats: T[];
+	all: RowSession[];
+	chats: RowSession[];
 	children: Map<string, T[]>;
 }
 
@@ -409,7 +418,7 @@ function rowMatches(row: SessionInfo, query: string): boolean {
 /**
  * The one rule every viewer of a computer's bot reads (its own sidebar, a paired device's host section and that
  * device's Bots section): which of the computer's rows are the bot's chats (a row a bot lists, or one working in its
- * folder; archived, empty and finished-worktree rows left out; Home first, then the rest oldest first, so a new chat
+ * folder; skip archived and finished-worktree rows and empty files without a tab; Home first, then oldest first, so a new chat
  * lands at the bottom, #257) and which of its workers nest under which chat (`botWorkerChildren`). `rows` are that
  * computer's rows: the index's with the viewer's live rows (`liveTabId`), by its path rules (`options`). A filter that
  * does not find the bot by name keeps the chats it finds.
@@ -421,43 +430,104 @@ export function botTree<T extends SessionInfo & { liveTabId?: string }>(
 	options?: SessionPathMatchOptions,
 	query = "",
 ): BotTree<T> {
-	const available = availableBotRows(rows, bot.device, facts);
-	return buildBotTree(bot, available, [...available.values()], facts, options, query);
+	const listing = availableBotRows(rows, bot.device, facts);
+	return buildBotTree(bot, listing, facts, options, query);
 }
 
 /** The worker lookup includes project rows even when no chat in the project belongs to a bot. */
-function availableBotRows<T extends SessionInfo & { liveTabId?: string }>(
+interface BotListing<T> {
+	available: Map<string, T>;
+	chats: T[];
+	archived: Set<string>;
+}
+
+function availableBotRows<T extends RowSession>(
 	rows: readonly T[],
 	device: string | undefined,
 	facts: BotTreeFacts,
-): Map<string, T> {
+): BotListing<T> {
 	const archived = new Set(facts.archived);
 	const gone = new Set(facts.gone);
 	const available = new Map<string, T>();
 	for (const row of rows) {
-		if ((row.device && row.device !== device) || archived.has(row.id)) continue;
+		if (row.device && row.device !== device) continue;
+		if (archived.has(row.id)) {
+			// Do not re-add an archived journal under its registry or tab identity.
+			archived.add(row.path);
+			if (row.viewPath) archived.add(row.viewPath);
+			continue;
+		}
 		if (row.liveTabId === undefined) {
 			if (!row.catalogHistory && !row.ownerStatus && !sessionHasContent(row)) continue;
 			if (!row.heldOnHost && gone.has(row.cwd) && isMomoWorktreeFolder(row.cwd)) continue;
 		}
 		available.set(row.path, row);
 	}
-	return available;
+	return { available, chats: [...available.values()], archived };
 }
 
-function buildBotTree<T extends SessionInfo>(
+/** The ordinary owner catalog deliberately excludes native bot lanes and journals (sessions/catalog.rs).
+ * The owning bot feed lists their actual reopen IDs, oldest first, including on a paired computer.
+ * Use the tab while the feed catches up and prefer a listed row when one exists. Never infer a CLI ID
+ * from a journal filename (it can be a hash), or put these bot-only rows in the global session list.
+ */
+function buildBotTree<T extends RowSession>(
 	bot: Bot,
-	available: ReadonlyMap<string, T>,
-	candidates: readonly T[],
+	listing: BotListing<T>,
 	facts: BotTreeFacts,
 	options: SessionPathMatchOptions | undefined,
 	query: string,
 ): BotTree<T> {
 	const owners = botRowOwners([bot], options);
-	const home = (row: T) => sameSessionPath(row.path, bot.home, options);
-	const all = candidates
-		.filter(row => botFolderOf(owners, row, facts.botsRoot) !== undefined)
-		.toSorted((a, b) => Number(home(b)) - Number(home(a)) || byCreated(a, b));
+	const key = (path: string) => normalizeSessionPathKey(path, options);
+	const rows = new Map<string, RowSession>();
+	for (const row of listing.chats) {
+		const path = row.viewPath && owners.chats.has(key(row.viewPath)) ? row.viewPath : row.path;
+		const chat = path === row.path ? row : { ...row, path };
+		if (botFolderOf(owners, chat, facts.botsRoot) === undefined) continue;
+		if (!listing.archived.has(path) && (!rows.has(key(path)) || chat.catalogHistory)) rows.set(key(path), chat);
+	}
+	const { archived, available } = listing;
+	const live = new Map<string, SessionTab>();
+	for (const tab of facts.tabs ?? []) {
+		if (tab.device !== bot.device || tab.ghost || tab.placeholder || !tab.sessionPath) continue;
+		if (
+			!owners.chats.has(key(tab.sessionPath)) &&
+			(!bot.home || tab.agentOpened || !sameSessionPath(tab.cwd, bot.folder, options))
+		)
+			continue;
+		live.set(key(tab.sessionPath), tab);
+	}
+	const home = (row: RowSession) => sameSessionPath(row.path, bot.home, options);
+	const all = [...rows.values()].toSorted((a, b) => Number(home(b)) - Number(home(a)) || byCreated(a, b));
+	for (const path of [...bot.sessions, ...live.keys()]) {
+		const id = key(path);
+		const tab = live.get(id);
+		if (
+			rows.has(id) ||
+			sameSessionPath(path, bot.home, options) ||
+			archived.has(path) ||
+			(tab?.sessionId && archived.has(tab.sessionId)) ||
+			(!tab && !isNativeSessionId(path))
+		)
+			continue;
+		const chat: RowSession = {
+			id: tab?.sessionId ?? path,
+			path: tab?.sessionPath ?? path,
+			cwd: bot.folder,
+			device: bot.device,
+			title: tab?.title || facts.summaries?.get(path)?.title || null,
+			firstMessage: "",
+			messageCount: 0,
+			size: 0,
+			status: "unknown",
+			created: "",
+			modified: "",
+			liveTabId: tab?.id,
+		};
+		rows.set(id, chat);
+		all.push(chat);
+	}
 	const chats = botMatches(bot, query) ? all : all.filter(row => rowMatches(row, query));
 	return { all, chats, children: botWorkerChildren(bot, chats, available, facts.sessionParents) };
 }
@@ -517,20 +587,21 @@ export function sidebarBotProjection<G extends RowGroup, T extends SessionInfo &
 	const nested = new Set<string>();
 	// Check ordinary project rows once per host, retaining each bot's own membership check for
 	// aliases and for registered chats whose working folder changed.
-	const listings = new Map<string | undefined, { available: Map<string, T>; chats: T[] }>();
+	const listings = new Map<string | undefined, BotListing<T>>();
 	for (const bot of input.bots) {
 		let listing = listings.get(bot.device);
 		if (!listing) {
-			const available = availableBotRows(input.rows, bot.device, input.facts);
-			const candidates = [...available.values()];
-			const chats =
-				input.bots.length > 1
-					? candidates.filter(row => botFolderOf(input.owners, row, input.facts.botsRoot) !== undefined)
-					: candidates;
-			listing = { available, chats };
+			listing = availableBotRows(input.rows, bot.device, input.facts);
+			if (input.bots.length > 1) {
+				listing.chats = listing.chats.filter(
+					row =>
+						botFolderOf(input.owners, row, input.facts.botsRoot) !== undefined ||
+						(row.viewPath && input.owners.chats.has(normalizeSessionPathKey(row.viewPath, input.options))),
+				);
+			}
 			listings.set(bot.device, listing);
 		}
-		const tree = buildBotTree(bot, listing.available, listing.chats, input.facts, input.options, input.query);
+		const tree = buildBotTree(bot, listing, input.facts, input.options, input.query);
 		if (!botChatsDrawn(bot, input.view, input.query)) tree.children = new Map();
 		for (const workers of tree.children.values()) for (const worker of workers) nested.add(worker.path);
 		trees.set(bot.id, tree);

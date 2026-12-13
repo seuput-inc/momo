@@ -15,7 +15,7 @@ import { drawerModeNow } from "../../hooks/use-shell-mode";
 import { loadChunk } from "../../lib/chunk-load";
 import { handToTab } from "../../lib/composer-handoff";
 import { translate } from "../../lib/i18n";
-import { useBotsStore } from "../../stores/bots";
+import { syncBotFeed, useBotsStore } from "../../stores/bots";
 import { sessionPathOptionsForDevice, useRemoteStore } from "../../stores/remote";
 import { focusSessionTab, type SessionTab, useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
@@ -309,6 +309,7 @@ export async function openBotChat(
 		);
 	}
 	if (tabId) {
+		if (rotate) syncBotFeed(bot.device ?? null, true);
 		useUiStore.getState().closeDestination();
 		if (drawerModeNow()) useUiStore.setState({ sidebarVisible: false });
 		if (draft) handToTab(tabId, { text: draft, mode: "append" });
