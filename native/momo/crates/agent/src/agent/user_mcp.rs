@@ -1,5 +1,5 @@
 //! The MCP servers the person installed and signed in to in omp, for a hosted session on another backend (Claude
-//! Code, Codex, Antigravity): their launch is the core's, which used to hand them only Momo's own `momo` server, so an
+//! Code, Codex, Antigravity, Direct API): their launch is the core's, which used to hand them only Momo's own `momo` server, so an
 //! agent in such a chat could not call a server the person had added and signed in to (Mobbin, #180).
 //!
 //! What is read is omp's own, as stock discovers it (`discovery/builtin.ts` `loadMCPServers`): `<cwd>/.omp/mcp.json`
@@ -25,6 +25,14 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 use serde_json::{Map, Value};
 
 use crate::agent::SessionSpec;
+use crate::agent::backends::{
+    detect,
+    direct_api::{DirectApiHttpRequest, ToolExecutionResult, ToolSchema, post_json},
+};
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdout, Command};
+use tokio::time::{Duration, timeout};
 
 /// Momo's own MCP server's name in every backend's config: a person's server of that name never replaces it.
 pub const RESERVED_NAME: &str = "momo";
@@ -152,10 +160,17 @@ impl UserMcp {
     /// The servers of a hosted session that may use tools; nothing for a one-off or tool-less session, a session the
     /// host did not start, or one without a source.
     pub fn for_session(spec: &SessionSpec) -> Self {
+        Self::for_project(spec, Some(&spec.cwd))
+    }
+
+    fn for_project(spec: &SessionSpec, project: Option<&Path>) -> Self {
         match &spec.user_mcp {
-            Some(source) if spec.hosted && !spec.disable_tools && !spec.ephemeral => {
-                Self::load(source, &spec.cwd, crate::clock::wall_ms() as i64)
-            }
+            Some(source) if spec.hosted && !spec.disable_tools && !spec.ephemeral => load_config(
+                source,
+                project,
+                crate::clock::wall_ms() as i64,
+                &std::env::vars().collect(),
+            ),
             _ => Self::default(),
         }
     }
@@ -185,7 +200,7 @@ impl UserMcp {
 
     /// Leaves out what `backend` does not hand its agent, as each backend's launch does: Claude Code and Antigravity
     /// take no stdio server with its own working folder, Codex no SSE server and no name outside `[A-Za-z0-9_-]`,
-    /// Antigravity no SSE server (agy declares `mcpCapabilities.http` only), and every other backend none.
+    /// Direct API and Antigravity no legacy SSE server (agy declares `mcpCapabilities.http` only), and every other backend none.
     pub fn keep_reachable(&mut self, backend: crate::agent::types::BackendId) {
         use crate::agent::types::{BackendId, ProviderCliKind};
         self.retain(|server| match (backend, &server.transport) {
@@ -194,9 +209,10 @@ impl UserMcp {
                 UserMcpTransport::Stdio { cwd: Some(_), .. },
             ) => false,
             (BackendId::ProviderCli(ProviderCliKind::ClaudeCode), _) => true,
-            (BackendId::ProviderCli(ProviderCliKind::Antigravity), transport) => {
-                !matches!(transport, UserMcpTransport::Sse { .. })
-            }
+            (
+                BackendId::ProviderCli(ProviderCliKind::Antigravity) | BackendId::DirectApi(_),
+                transport,
+            ) => !matches!(transport, UserMcpTransport::Sse { .. }),
             (BackendId::ProviderCli(ProviderCliKind::Codex), transport) => {
                 crate::agent::backends::codex_cli::codex_server_name(&server.name)
                     && !matches!(transport, UserMcpTransport::Sse { .. })
@@ -261,9 +277,20 @@ pub(crate) fn load_with_env(
     now_ms: i64,
     env: &BTreeMap<String, String>,
 ) -> UserMcp {
+    load_config(source, Some(cwd), now_ms, env)
+}
+
+fn load_config(
+    source: &UserMcpSource,
+    project: Option<&Path>,
+    now_ms: i64,
+    env: &BTreeMap<String, String>,
+) -> UserMcp {
     let agent_dir = &source.agent_dir;
     let mut files = Vec::new();
-    if project_config_enabled(agent_dir) {
+    if let Some(cwd) = project
+        && project_config_enabled(agent_dir)
+    {
         files.push(cwd.join(".omp").join("mcp.json"));
         files.push(cwd.join(".omp").join(".mcp.json"));
     }
@@ -667,10 +694,370 @@ impl CredentialStore {
     }
 }
 
+// Stock's mcp/client runs inside omp. A Direct API turn has no omp process.
+// Keep the initialized connection and wire names private to the turn that listed them.
+const MCP_RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
+const MCP_VERSION: &str = "2025-06-18";
+enum ConnectionKind {
+    Stdio {
+        _tree: detect::ChildProcessTree,
+        child: Box<Child>,
+        output: BufReader<ChildStdout>,
+    },
+    Http {
+        url: String,
+        headers: BTreeMap<String, String>,
+    },
+}
+
+struct McpClient {
+    connection: ConnectionKind,
+    seq: u64,
+}
+
+impl McpClient {
+    async fn connect(transport: UserMcpTransport, root: &Path) -> Option<Self> {
+        let connection = match transport {
+            UserMcpTransport::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => {
+                use std::process::Stdio;
+                let mut cmd = Command::new(command);
+                let mut runtime_env = BTreeMap::new();
+                detect::with_host_tool_env(&mut runtime_env).await;
+                runtime_env.retain(|key, _| !key.to_ascii_uppercase().starts_with("MOMO_"));
+                cmd.envs(runtime_env);
+                detect::scrub_ambient_auth_command(&mut cmd, &[]);
+                for key in std::env::vars_os().map(|(key, _)| key) {
+                    if key
+                        .to_string_lossy()
+                        .to_ascii_uppercase()
+                        .starts_with("MOMO_")
+                    {
+                        cmd.env_remove(key);
+                    }
+                }
+                cmd.args(args)
+                    .envs(env)
+                    .current_dir(cwd.map_or_else(|| root.to_owned(), |path| root.join(path)))
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true);
+                #[cfg(unix)]
+                crate::sys::own_group(cmd.as_std_mut());
+                let (mut child, tree) = detect::spawn_managed_child(&mut cmd, "mcp").ok()?;
+                let output = BufReader::new(child.stdout.take()?);
+                ConnectionKind::Stdio {
+                    _tree: tree,
+                    child: Box::new(child),
+                    output,
+                }
+            }
+            UserMcpTransport::Http { url, mut headers } => {
+                headers.retain(|key, _| {
+                    !matches!(
+                        key.to_ascii_lowercase().as_str(),
+                        "host"
+                            | "connection"
+                            | "content-type"
+                            | "content-length"
+                            | "transfer-encoding"
+                            | "accept"
+                            | "mcp-session-id"
+                            | "mcp-protocol-version"
+                    )
+                });
+                ConnectionKind::Http { url, headers }
+            }
+            UserMcpTransport::Sse { .. } => return None,
+        };
+        let mut client = Self { connection, seq: 0 };
+        let init = client
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion":MCP_VERSION, "capabilities":{},
+                    "clientInfo":{"name":"Momo","version":env!("CARGO_PKG_VERSION")}
+                }),
+            )
+            .await?;
+        if let ConnectionKind::Http { headers, .. } = &mut client.connection {
+            headers.insert(
+                "mcp-protocol-version".into(),
+                init["protocolVersion"].as_str()?.to_owned(),
+            );
+        }
+        client
+            .request("notifications/initialized", json!({}))
+            .await?;
+        Some(client)
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Option<Value> {
+        self.seq += 1;
+        let mut request = json!({"jsonrpc":"2.0","method":method,"params":params});
+        let notify = method == "notifications/initialized";
+        if !notify {
+            request["id"] = json!(self.seq);
+        }
+        let response = match &mut self.connection {
+            ConnectionKind::Stdio { child, output, .. } => {
+                let mut bytes = serde_json::to_vec(&request).ok()?;
+                bytes.push(b'\n');
+                let stdin = child.stdin.as_mut()?;
+                stdin.write_all(&bytes).await.ok()?;
+                stdin.flush().await.ok()?;
+                if notify {
+                    return Some(Value::Null);
+                }
+                let mut reader = output.take(MCP_RESPONSE_LIMIT as u64);
+                loop {
+                    bytes.clear();
+                    if reader.read_until(b'\n', &mut bytes).await.ok()? == 0 {
+                        return None;
+                    }
+                    let response: Value = serde_json::from_slice(&bytes).ok()?;
+                    if response["id"] == self.seq {
+                        break response;
+                    }
+                }
+            }
+            ConnectionKind::Http { url, headers } => {
+                use http_body_util::BodyExt;
+                let response = post_json(&DirectApiHttpRequest::mcp(url, headers, request))
+                    .await
+                    .ok()?;
+                if !response.status().is_success() {
+                    return None;
+                }
+                if let Some(id) = response.headers().get("mcp-session-id") {
+                    headers.insert("mcp-session-id".into(), id.to_str().ok()?.to_owned());
+                }
+                if notify {
+                    return Some(Value::Null);
+                }
+                let sse = response
+                    .headers()
+                    .get("content-type")?
+                    .to_str()
+                    .ok()?
+                    .starts_with("text/event-stream");
+                let mut body = response.into_body();
+                let mut bytes = Vec::new();
+                let mut data = Vec::new();
+                let mut size = 0;
+                // A stream may remain open after our response or send notifications first.
+                'stream: loop {
+                    let Some(frame) = body.frame().await else {
+                        if sse {
+                            return None;
+                        }
+                        break serde_json::from_slice(&bytes).ok()?;
+                    };
+                    let Ok(chunk) = frame.ok()?.into_data() else {
+                        continue;
+                    };
+                    size += chunk.len();
+                    if size > MCP_RESPONSE_LIMIT {
+                        return None;
+                    }
+                    if !sse {
+                        bytes.extend_from_slice(&chunk);
+                        continue;
+                    }
+                    for byte in chunk {
+                        if byte != b'\n' {
+                            bytes.push(byte);
+                            continue;
+                        }
+                        let line = bytes.strip_suffix(b"\r").unwrap_or(&bytes);
+                        if let Some(field) = line.strip_prefix(b"data:") {
+                            data.extend_from_slice(field);
+                            data.push(b'\n');
+                        } else if line.is_empty() && !data.is_empty() {
+                            let msg: Value = serde_json::from_slice(&data).ok()?;
+                            if msg["id"] == self.seq {
+                                break 'stream msg;
+                            }
+                            data.clear();
+                        }
+                        bytes.clear();
+                    }
+                }
+            }
+        };
+        if response["id"] != self.seq || response["jsonrpc"] != "2.0" {
+            return None;
+        }
+        response.get("result").cloned()
+    }
+
+    async fn list(&mut self) -> Option<Vec<Value>> {
+        let mut tools = Vec::new();
+        let mut params = json!({});
+        for _ in 0..16 {
+            let page = self.request("tools/list", params).await?;
+            tools.extend(
+                page["tools"]
+                    .as_array()?
+                    .iter()
+                    .take(128 - tools.len())
+                    .cloned(),
+            );
+            let Some(cursor) = page["nextCursor"]
+                .as_str()
+                .filter(|s| !s.is_empty() && tools.len() < 128)
+            else {
+                break;
+            };
+            params = json!({"cursor":cursor});
+        }
+        Some(tools)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct DirectMcp {
+    clients: Vec<McpClient>,
+    routes: BTreeMap<String, (usize, String)>,
+}
+
+impl DirectMcp {
+    pub(crate) fn has_tools(&self) -> bool {
+        !self.routes.is_empty()
+    }
+
+    pub(crate) async fn discover(
+        spec: &SessionSpec,
+        backend: crate::agent::BackendId,
+        schemas: &mut Vec<ToolSchema>,
+    ) -> Self {
+        // Discovery itself starts processes and can send configured headers.
+        // A checkout cannot supply either before an Ask card has even appeared.
+        let project = (spec.approval_mode == crate::agent::ApprovalMode::FullAccess)
+            .then_some(spec.cwd.as_path());
+        let mut mcp = UserMcp::for_project(spec, project);
+        mcp.keep_reachable(backend);
+        let mut group = tokio::task::JoinSet::new();
+        for server in mcp.servers {
+            let root = spec.cwd.clone();
+            group.spawn(async move {
+                timeout(Duration::from_secs(10), async move {
+                    let mut client = McpClient::connect(server.transport, &root).await?;
+                    let tools = client.list().await?;
+                    Some((server.name, client, tools))
+                })
+                .await
+                .ok()
+                .flatten()
+            });
+        }
+        let mut found = BTreeMap::new();
+        while let Some(result) = group.join_next().await {
+            if let Ok(Some((name, client, tools))) = result {
+                found.insert(name, (client, tools));
+            }
+        }
+        let mut result = Self::default();
+        for (server, (client, tools)) in found {
+            let index = result.clients.len();
+            result.clients.push(client);
+            for tool in tools {
+                let Some(original) = tool["name"].as_str().filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                // A provider-safe alias must not conceal a blocked file writer.
+                if spec.bot_coordinator && crate::agent::bot_guard::file_writer_name(original) {
+                    continue;
+                }
+                let wire = format!("mcp__{server}__{original}");
+                let mut name = wire.replace(
+                    |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_',
+                    "_",
+                );
+                if name != wire || name.len() > 64 {
+                    name.truncate(51);
+                    name.push('_');
+                    name.push_str(&crate::sha256_hex(wire.as_bytes())[..12]);
+                }
+                if schemas.iter().any(|t| t.name == name) || !tool["inputSchema"].is_object() {
+                    continue;
+                }
+                result
+                    .routes
+                    .insert(name.clone(), (index, original.to_owned()));
+                schemas.push(ToolSchema {
+                    name,
+                    description: tool["description"].as_str().unwrap_or(original).to_owned(),
+                    input_schema: tool["inputSchema"].clone(),
+                });
+            }
+        }
+        result
+    }
+
+    pub(crate) async fn call(&mut self, name: &str, args: &Value) -> Option<ToolExecutionResult> {
+        let (index, original) = self.routes.get(name)?;
+        let result = timeout(
+            Duration::from_secs(60),
+            self.clients[*index].request("tools/call", json!({"name":original,"arguments":args})),
+        )
+        .await
+        .ok()
+        .flatten();
+        Some(match result {
+            Some(value) => ToolExecutionResult {
+                is_error: value["isError"].as_bool().unwrap_or(false),
+                output: value.to_string(),
+            },
+            None => ToolExecutionResult {
+                is_error: true,
+                output: "MCP call failed or timed out. Check for side effects before retrying."
+                    .into(),
+            },
+        })
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn direct_stdio_reuses_the_initialized_process_and_routes_original_tool_names() {
+        let script = r#"
+            read -r init
+            echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}'
+            read -r notice
+            read -r list
+            echo '{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"read.data","inputSchema":{"type":"object"}}]}}'
+            read -r call
+            case "$call" in *read.data*) echo '{"jsonrpc":"2.0","id":4,"result":{"isError":true,"content":[{"type":"text","text":"expected error"}]}}';; esac
+        "#;
+        let dir = agent_dir(
+            &json!({"mcpServers":{"local":{"command":"/bin/sh","args":["-c",script]}}}),
+            &[],
+        );
+        let mut spec = hosted_spec(dir.path());
+        spec.cwd = dir.path().to_owned();
+        let mut schemas = vec![];
+        let mut mcp = DirectMcp::discover(
+            &spec,
+            crate::agent::BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic),
+            &mut schemas,
+        )
+        .await;
+        assert_eq!(schemas.len(), 1);
+        assert!(schemas[0].name.starts_with("mcp__local__read_data_"));
+        let reply = mcp.call(&schemas[0].name, &json!({})).await.unwrap();
+        assert!(reply.is_error && reply.output.contains("expected error"));
+    }
 
     pub const NOW: i64 = 1_800_000_000_000;
     pub const MOBBIN: &str = "https://api.mobbin.com/mcp";
@@ -1143,7 +1530,15 @@ pub(crate) mod tests {
         );
         assert_eq!(
             kept(BackendId::DirectApi(DirectApiProvider::Anthropic)),
-            (Vec::<String>::new(), 5)
+            (
+                vec![
+                    "dotted.name".into(),
+                    "foldered".into(),
+                    "plain".into(),
+                    "remote".into()
+                ],
+                1
+            )
         );
         assert_eq!(UserMcpSkip::SignInExpired.code(), "sign_in_expired");
     }

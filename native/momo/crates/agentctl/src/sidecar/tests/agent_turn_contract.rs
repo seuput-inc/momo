@@ -558,27 +558,48 @@ async fn a_state_query_during_compaction_reflects_it_and_compact_is_refused_neve
     let agy_state = state(&mut agy);
     assert_eq!(agy_state["turnState"]["compacting"], Value::Null);
     assert_eq!(agy_state["isCompacting"], false);
-    // Every non-omp backend refuses `compact`.
+    // Provider CLI backends refuse `compact`.
     for id in [
         BackendId::ProviderCli(ProviderCliKind::Codex),
         BackendId::ProviderCli(ProviderCliKind::Antigravity),
-        BackendId::DirectApi(DirectApiProvider::OpenAi),
     ] {
         let (mut other, _log) = started_backend(id);
         let (refused, _rx) = dispatch(&mut other, json!({"type": "compact"}));
         assert_eq!(refused.expect_err("refused").code, "unsupported_capability");
     }
-    // Momo never compacts or retries a direct API conversation: known unsupported, not unknown.
-    let (mut direct, _log) = started_backend(BackendId::DirectApi(DirectApiProvider::Anthropic));
+}
+
+#[tokio::test]
+async fn direct_api_compact_routes_to_the_idle_adapter_and_reports_the_result() {
+    use crate::agent::backends::direct_api::{DirectApiAdapter, NoopToolExecutor};
+    let provider = DirectApiProvider::Anthropic;
+    let (mut direct, _) = started_backend(BackendId::DirectApi(provider));
+    let adapter = Arc::new(DirectApiAdapter::new(provider, Arc::new(NoopToolExecutor)));
+    let session = adapter
+        .start(SessionSpec::new("sess", "/repo"))
+        .await
+        .unwrap();
+    for message in ["first".repeat(1000), "second".into()] {
+        adapter
+            .steer(&session, TurnInput::text(message))
+            .await
+            .unwrap();
+    }
+    let active = direct.active.as_mut().unwrap();
+    active.session = Arc::new(AsyncMutex::new(session));
+    active.adapter = adapter;
+    let (result, _) = dispatch(&mut direct, json!({"type":"compact","id":"c1"}));
+    let DispatchOutcome::Immediate(answer) = result.unwrap() else {
+        panic!("expected compact response")
+    };
+    assert_eq!(answer["data"]["compacted"], true);
     let direct_state = state(&mut direct);
-    assert_eq!(
-        direct_state["turnState"]["capabilities"]["autoCompaction"],
-        "unsupported"
-    );
-    assert_eq!(
-        direct_state["turnState"]["capabilities"]["autoRetry"],
-        "unsupported"
-    );
+    assert_eq!(direct_state["turnState"]["lastCompactionAt"], 1000);
+    for name in ["compact", "autoCompaction", "autoRetry"] {
+        assert_eq!(direct_state["turnState"]["capabilities"][name], "supported");
+    }
+    assert_eq!(direct_state["autoRetryEnabled"], true);
+    assert_eq!(direct_state["autoCompactionEnabled"], true);
     assert_eq!(direct_state["turnState"]["compacting"], false);
 }
 
@@ -1047,8 +1068,7 @@ async fn a_tool_the_backend_denied_by_itself_never_holds_the_turn_in_awaiting_ap
     assert_eq!(state(&mut cli)["turnState"]["pendingApprovals"], 0);
 }
 
-/// B8: a direct API 429 says how long the provider asked to wait, and never that something retries it: Momo does
-/// not retry a direct request, and once the turn ended nothing does.
+/// A terminal Direct API 429 reports the provider's wait after internal retries are exhausted.
 #[tokio::test]
 async fn a_direct_api_429_reports_its_wait_and_never_retrying() {
     let direct = BackendId::DirectApi(DirectApiProvider::Anthropic);

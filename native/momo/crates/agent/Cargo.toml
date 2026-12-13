@@ -40,6 +40,10 @@ momo-checks = { path = "../checks" }
 momo-sysproxy = { path = "../sysproxy" }
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 tempfile = "3"
+# Direct API code search and gitignore-aware file discovery.
+ignore = "0.4"
+globset = "0.4"
+regex = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "io-util", "sync", "process", "time", "macros", "net", "fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "float_roundtrip", "preserve_order"] }
