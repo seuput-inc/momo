@@ -182,6 +182,52 @@ impl AgentControl {
         }
         let bot = self.bot_of_folder(&caller.cwd);
         let _queue = self.memory_queue.relock();
+        if matches!(action, MemoryAction::Read) {
+            let memory = read_text(folder, MEMORY_FILE)?.unwrap_or_default();
+            let lines = memory.lines().map(String::from).collect::<Vec<_>>();
+            return Ok(crate::redact::secret_lines(&lines).join("\n"));
+        }
+        self.edit_memory(folder, bot.as_ref(), caller.session_path.clone(), action)
+            .map(|result| result.to_string())
+    }
+
+    pub(in crate::agentctl::service::work) fn learning_memory(
+        &self,
+        bot: &BotRecord,
+        tidy: bool,
+    ) -> R<Value> {
+        let _queue = self.memory_queue.relock();
+        let folder = Path::new(&bot.folder);
+        let archived = if tidy {
+            self.edit_memory(folder, Some(bot), None, MemoryAction::Curate)?["archived"].clone()
+        } else {
+            Value::Null
+        };
+        let memory = read_text(folder, MEMORY_FILE)?.unwrap_or_default();
+        let lines = memory.lines().map(String::from).collect::<Vec<_>>();
+        let masked = crate::redact::secret_lines(&lines);
+        let mut all = facts(&memory);
+        all.sort_by_key(|fact| (fact.date, fact.index));
+        let recent: Vec<_> = all
+            .iter()
+            .rev()
+            .filter(|fact| fact.date.is_some() && masked[fact.index] == lines[fact.index])
+            .take(3)
+            .map(|fact| json!({"date":fact.date,"text":super::super::one_line(&fact.text,160)}))
+            .collect();
+        Ok(
+            json!({"count":all.len(), "lines":lines.len(), "lineBudget":crate::sidecar::memory_line_budget(),
+            "archived":archived, "recent":recent,"recall":self.mem().bot_recall.get(&bot.id)}),
+        )
+    }
+
+    fn edit_memory(
+        &self,
+        folder: &Path,
+        bot: Option<&BotRecord>,
+        session: Option<String>,
+        action: MemoryAction,
+    ) -> R<Value> {
         let now = self.now();
         let date = crate::clock::iso(now as u64);
         let today = &date[..10];
@@ -189,21 +235,17 @@ impl AgentControl {
         for _ in 0..ATTEMPTS {
             let read = read_text(folder, MEMORY_FILE)?;
             let memory = read.as_deref().unwrap_or_default();
-            if matches!(action, MemoryAction::Read) {
-                let lines = memory.lines().map(String::from).collect::<Vec<_>>();
-                return Ok(crate::redact::secret_lines(&lines).join("\n"));
-            }
             let edited = edit(memory, &action, today)?;
             let change = memory_change(
                 memory,
                 &edited,
                 MemoryAuthor {
                     kind: "chat".into(),
-                    session: caller.session_path.clone(),
+                    session: session.clone(),
                     ..Default::default()
                 },
             );
-            if let Some(bot) = &bot
+            if let Some(bot) = bot
                 && !change.added.is_empty()
                 && !keep_out(&change.added, &self.recently_tidied(bot, now), "").is_empty()
             {
@@ -231,7 +273,7 @@ impl AgentControl {
                 if !replace_text(folder, MEMORY_FILE, read.as_deref(), after)? {
                     continue;
                 }
-                if let Some(bot) = &bot {
+                if let Some(bot) = bot {
                     if !change.is_empty() {
                         self.memory_note(bot, &change);
                     }
@@ -245,8 +287,7 @@ impl AgentControl {
             }
             return Ok(
                 json!({"changed":memory != after,"lines":after.lines().count(),
-                "lineBudget":budget,"archived":plan.map_or(0, |p|p.change.removed.len())})
-                .to_string(),
+                "lineBudget":budget,"archived":plan.map_or(0, |p|p.change.removed.len())}),
             );
         }
         fail("MEMORY.md changed while editing. Read it again.")

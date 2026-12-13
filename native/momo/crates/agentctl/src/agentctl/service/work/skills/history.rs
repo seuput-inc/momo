@@ -97,6 +97,8 @@ impl Store {
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct History {
+    #[serde(default)]
+    generated: bool,
     current: Revision,
     previous: Vec<Revision>,
     pending: Option<Revision>,
@@ -147,6 +149,44 @@ impl History {
         self.current.counts.rate()
     }
 
+    fn generated(&self) -> bool {
+        // Older histories have no origin field. Preserve it before the first revision ages out.
+        self.generated || self.previous.first().unwrap_or(&self.current).action == "create"
+    }
+
+    pub(super) fn digest(&self) -> &str {
+        &self.current.digest
+    }
+
+    pub(super) fn owner_summary(&self, name: &str, enabled: bool) -> Value {
+        json!({
+            "name": name, "digest": self.digest(), "generated": self.generated(),
+            "enabled": enabled, "uses": self.total.uses(), "successRate": self.total.rate()
+        })
+    }
+
+    pub(super) fn preview(&self, body: &str) -> Value {
+        let lines = body.lines().map(String::from).collect::<Vec<_>>();
+        // Mask the whole file before the router separates metadata from the body.
+        let masked = crate::redact::secret_lines(&lines).join("\n");
+        let content = super::routing::Document::parse(&masked).body;
+        let patches = self
+            .previous
+            .iter()
+            .chain([&self.current])
+            .rev()
+            .filter(|rev| rev.action == "patch")
+            .map(|rev| {
+                let reason = rev.reason.as_deref().map(|text| {
+                    let lines = text.lines().map(String::from).collect::<Vec<_>>();
+                    super::super::one_line(&crate::redact::secret_lines(&lines).join(" "), 240)
+                });
+                json!({"version": rev.version, "at": rev.at_ms, "reason": reason})
+            })
+            .collect::<Vec<_>>();
+        json!({"content": content, "patches": patches})
+    }
+
     pub(super) fn version(&self) -> u32 {
         self.current.version
     }
@@ -181,6 +221,7 @@ impl History {
     }
 
     fn commit(&mut self, next: Revision) {
+        self.generated = self.generated() || next.action == "create";
         let old = std::mem::replace(&mut self.current, next);
         if old.version != 0 {
             self.previous.push(old);

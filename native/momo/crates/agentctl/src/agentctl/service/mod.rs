@@ -225,6 +225,8 @@ pub struct Mem {
     /// Each bot's MEMORY.md as this launch last knew it, in the process only (Orca keeps its record text there; no
     /// copy goes to disk), what a turn end compares with.
     pub memory_known: HashMap<String, String>,
+    /// Last successful, masked recall query per bot for the owner's settings. Never keep result snippets.
+    pub bot_recall: HashMap<String, String>,
     /// Test seam: a tidy-up stops before this many of its file writes (`work/bot_memory.rs`), as a quit would.
     #[cfg(any(test, feature = "test-support"))]
     pub memory_tidy_cut: Option<usize>,

@@ -303,6 +303,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			createFolder: (name, device) => transport.invoke(BOTS_COMMAND, { action: "createFolder", name, device }),
 			createModels: device => transport.invoke(BOTS_COMMAND, { action: "createModels", device }),
 			file: request => transport.invoke(BOTS_COMMAND, { ...request, action: "file" }),
+			learning: (id, device, request) => transport.invoke(BOTS_COMMAND, { action: "learning", id, device, request }),
 			memoryHistory: id => transport.invoke(BOTS_COMMAND, { action: "memoryHistory", id }),
 			importSources: () => transport.invoke(BOTS_COMMAND, { action: "importSources" }),
 			pickPackage: typeLabel => transport.invoke(BOTS_COMMAND, { action: "pickPackage", typeLabel }),

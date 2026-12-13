@@ -417,3 +417,139 @@ async fn worker_open_delivers_only_matches_inside_the_original_dispatch() {
     assert!(!message.contains("invoice") && !message.contains("Skill index"));
     assert!(prompts.next().is_none());
 }
+
+#[tokio::test]
+async fn learning_manages_only_local_bot_skills_with_revision_and_path_checks() {
+    let root = Scratch::new();
+    let (control, _, id) = ada(&root, Mails::default(), approve).await;
+    let request = |op: Value| json!({"action":"learning","id":id,"device":null,"request":op});
+    let list = || control.bots_command(request(json!({"op":"skills"})));
+    let dir = root.0.join("ada/skills");
+    fs::create_dir_all(dir.join("manual")).unwrap();
+    fs::write(dir.join("manual/SKILL.md"), "# Manual").unwrap();
+    call(&control, create()).await;
+    call(
+        &control,
+        json!({"action":"record_outcome","name":NAME,"success":true}),
+    )
+    .await;
+    call(
+        &control,
+        json!({"action":"patch","name":NAME,"reason":"cache","workaround":"rebuild"}),
+    )
+    .await;
+    let rows = list().await.unwrap();
+    assert_eq!(rows["skills"][0]["generated"], false);
+    let row = &rows["skills"][1];
+    assert_eq!(row["name"], NAME);
+    assert_eq!(row["generated"], true);
+    assert_eq!(row["uses"], 1);
+    assert_eq!(row["successRate"], 1.0);
+    assert!(row.get("content").is_none());
+    let digest = &row["digest"];
+    let toggle = |enabled: bool| {
+        control.bots_command(request(
+            json!({"op":"toggle","name":NAME,"digest":digest,"enabled":enabled}),
+        ))
+    };
+    let state = control.host.state();
+    let context = || control.bot_skill_context(&state.tabs[1], "Run release-check now.", None);
+    assert!(context().await.contains("1. Check logs."));
+    toggle(false).await.unwrap();
+    assert!(!context().await.contains(NAME));
+    assert_eq!(list().await.unwrap()["skills"][1]["enabled"], false);
+    assert_eq!(
+        call(&control, json!({"action":"list"})).await["skills"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(control.run("bot1", TOOL, create(), None).await.is_error);
+    let preview = control
+        .bots_command(request(json!({"op":"preview","name":NAME,"digest":digest})))
+        .await
+        .unwrap();
+    assert_eq!(preview["patches"][0]["reason"], "cache");
+    assert!(preview["content"].as_str().unwrap().contains("rebuild"));
+    toggle(true).await.unwrap();
+    assert!(context().await.contains("1. Check logs."));
+    assert_eq!(
+        call(&control, json!({"action":"view","name":NAME})).await["uses"],
+        1
+    );
+    let delete = |name: &str| {
+        control.bots_command(request(json!({"op":"delete","name":name,"digest":digest})))
+    };
+    assert!(delete("../manual").await.is_err());
+    let path = dir.join(NAME).join("SKILL.md");
+    let original = fs::read(&path).unwrap();
+    fs::write(&path, "changed").unwrap();
+    assert!(delete(NAME).await.is_err());
+    assert!(toggle(false).await.is_err());
+    fs::write(&path, original).unwrap();
+    toggle(false).await.unwrap();
+    delete(NAME).await.unwrap();
+    assert!(!dir.join(NAME).exists());
+    assert_eq!(list().await.unwrap()["skills"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn learning_shows_masked_recent_facts_and_curates_on_the_bot_host() {
+    let root = Scratch::new();
+    let (control, _, id) = ada(&root, Mails::default(), |method, _| match method {
+        "memory.query" => {
+            Some(json!({"result":{"hits":[{"path":"notes.md","excerpt":"private answer"}]}}))
+        }
+        "stored" => Some(json!([])),
+        _ => None,
+    })
+    .await;
+    let memory = "# Heading\n- 2026-01-03 repeated\n- 2026-01-04 repeated\n- 2026-01-01 another\n- 2026-01-05 password=hunter2\n";
+    control
+        .bots_command(json!({"action":"file","id":id,"file":"MEMORY.md","content":memory}))
+        .await
+        .unwrap();
+    let recall = control
+        .run(
+            "bot1",
+            "momo_recall",
+            json!({"query":"release notes"}),
+            None,
+        )
+        .await;
+    assert!(!recall.is_error, "{}", recall.text);
+    let request = |op: &str| json!({"action":"learning","id":id,"request":{"op":op}});
+    let read = control
+        .bots_from(request("memory"), "peer", "Peer", None)
+        .await
+        .unwrap();
+    assert_eq!(read["count"], 4);
+    assert_eq!(read["lines"], 5);
+    assert_eq!(read["lineBudget"], crate::sidecar::memory_line_budget());
+    assert_eq!(read["recent"][0]["date"], "2026-01-04");
+    assert_eq!(read["recall"], "release notes");
+    assert!(!read.to_string().contains("private answer"));
+    assert!(!read.to_string().contains("hunter2"));
+    let tidied = control
+        .bots_from(request("curate"), "peer", "Peer", None)
+        .await
+        .unwrap();
+    assert_eq!(tidied["count"], 3);
+    assert_eq!(tidied["archived"], 1);
+    assert!(
+        fs::read_to_string(root.0.join("ada/memory/archive.md"))
+            .unwrap()
+            .contains("2026-01-03 repeated")
+    );
+    assert_eq!(
+        control.bots_command(request("curate")).await.unwrap()["archived"],
+        0
+    );
+    assert!(
+        control
+            .bots_from(request("create"), "peer", "Peer", None)
+            .await
+            .is_err()
+    );
+}

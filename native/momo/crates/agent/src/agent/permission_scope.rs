@@ -59,6 +59,22 @@ pub fn refusal(what: &str) -> String {
     policy().refusal.replace("{what}", what)
 }
 
+/// Names with at least one allowed operation. A concrete call still needs the argument checks below.
+pub(crate) fn offers(scope: TurnPermissionScope, tool: &str) -> bool {
+    match scope {
+        TurnPermissionScope::ReadOnlyLookAround => {
+            let policy = policy();
+            policy
+                .read_tools
+                .iter()
+                .chain(&policy.shell_tools)
+                .any(|name| name == tool)
+                || policy.action_tools.contains_key(tool)
+                || policy.control_tools.contains_key(tool)
+        }
+    }
+}
+
 /// Why `scope` refuses the tool call `tool` with `input`; None when it may run.
 pub fn tool_refusal(scope: TurnPermissionScope, tool: &str, input: &Value) -> Option<String> {
     match scope {

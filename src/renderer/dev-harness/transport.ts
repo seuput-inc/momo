@@ -9,6 +9,7 @@
  */
 
 import { fixtureProviderOptions } from "../../../e2e/models-config-fixture";
+import botSection from "../../../resources/gui-bridge/modes/bot-section.json";
 import {
 	DRIFT_CALLS,
 	type TodoDriftEvent,
@@ -1593,6 +1594,11 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				if (action === "artifacts") return { artifacts: [], holder: null };
 				if (action === "export") return { file: "" };
 				if (channel === BOTS_COMMAND && harness.bots) return harness.bots(payload as BotsRequest);
+				if (action === "learning") {
+					const { op } = (payload as { request: { op: string } }).request;
+					if (op === "skills") return { skills: [] };
+					return { count: 0, lines: 0, lineBudget: botSection.memoryCap, archived: 0, recall: null, recent: [] };
+				}
 				const session = stateFixture("tab-1").sessionFile ?? "";
 				const bots = quietBots(session, DOCK_WORKERS);
 				const at = "2026-11-27T00:00:00Z";

@@ -2765,6 +2765,12 @@ export const SURFACES: readonly Surface[] = [
 	// The setup sheets need no home chat: a missing one shows as the dialog's warning banner.
 	...(
 		[
+			[
+				"bot-learning",
+				"Skills and memory in the bot's settings",
+				"learning",
+				"[data-bot-learning] [role=progressbar]",
+			],
 			["bot-connectors", "The bot page's Settings › Connectors: the empty row and its Add button", null, null],
 			[
 				"bot-connector-add",
@@ -2809,6 +2815,10 @@ export const SURFACES: readonly Surface[] = [
 				if ((await page.locator("[data-bot-pane]:visible").count()) === 0)
 					await page.locator("[data-bots-page-detail]:visible").first().click();
 				await page.locator('[data-bot-pane-tabs] [data-tab-id="settings"]:visible').first().click();
+				if (step === "learning") {
+					await page.locator("[data-bot-learning-open]:visible").first().click();
+					return;
+				}
 				const section = page.locator("[data-bot-connectors]:visible").first();
 				await section.scrollIntoViewIfNeeded();
 				if (step === null) return;
@@ -2818,7 +2828,13 @@ export const SURFACES: readonly Surface[] = [
 			ready: ready ?? "[data-bot-pane] [data-bot-connectors]",
 			settle: 600,
 			when: () => false,
-			parity: { session: "work", ...(step === null ? {} : { after: closeOverlay }) },
+			parity: {
+				session: "work",
+				after: async page => {
+					if (step === "learning") await page.locator("[data-bot-learning] button").first().click();
+					else if (step !== null) await closeOverlay(page);
+				},
+			},
 		}),
 	),
 	{

@@ -63,15 +63,17 @@ import {
 import { copyBotPath, exportBot } from "./BotActionsMenu";
 import { BotAvatar } from "./BotAvatar";
 import { BotConnectorsSection } from "./BotConnectors";
+import { BotLearning } from "./BotLearning";
 import { RowIcon, toastFailure } from "./bot-kit";
 import { openBotDialog, openBotHome } from "./bot-launch";
-import { useBotPage } from "./bot-page";
+import { botPageKey, useBotPage } from "./bot-page";
 
-type Page = "root" | "soul" | "memory" | "access";
+type Page = "learning" | "root" | "soul" | "memory" | "access";
 
 const STALE_CHOICES = [0, 3, 7, 14, 30] as const;
 
 export function BotSettings({ bot, onDeleted }: { bot: Bot; onDeleted?: () => void }) {
+	const t = useT();
 	const [page, setPage] = useState<Page>("root");
 	// A file asked for from the side panel's Identity rows opens here, once.
 	const wanted = useBotPage(state => state.filePage);
@@ -81,6 +83,24 @@ export function BotSettings({ bot, onDeleted }: { bot: Bot; onDeleted?: () => vo
 		useBotPage.setState({ filePage: null });
 	}, [wanted]);
 	const back = () => setPage("root");
+	if (page === "learning")
+		return (
+			<div
+				className="flex min-w-0 flex-col gap-5 p-4"
+				data-bot-learning={bot.id}
+				onKeyDown={event => {
+					if (
+						event.key === "Escape" &&
+						!event.defaultPrevented &&
+						event.currentTarget.contains(event.target as Node)
+					)
+						back();
+				}}
+			>
+				<PageHead onBack={back} title={t("bots.learning.title")} />
+				<BotLearning bot={bot} key={botPageKey(bot.id, bot.device)} />
+			</div>
+		);
 	if (page === "soul") return <BotFilePage bot={bot} file="SOUL.md" onBack={back} />;
 	if (page === "memory") return <BotFilePage bot={bot} file="MEMORY.md" onBack={back} />;
 	if (page === "access") return <BotAccessPage bot={bot} onBack={back} />;
@@ -360,6 +380,13 @@ function BotSettingsRoot({
 			<Group label={t("bots.settings.soulMemory")}>
 				<SettingsRow icon={Smile} onClick={() => onPage("soul")} page title={t("bots.settings.soul")} />
 				<SettingsRow icon={Brain} onClick={() => onPage("memory")} page title={t("bots.settings.memory")} />
+				<SettingsRow
+					icon={BookOpen}
+					onClick={() => onPage("learning")}
+					page
+					title={t("bots.learning.title")}
+					buttonProps={{ "data-bot-learning-open": "" }}
+				/>
 			</Group>
 
 			<Group label={t("bots.settings.access")}>

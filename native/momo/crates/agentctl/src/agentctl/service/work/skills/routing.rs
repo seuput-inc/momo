@@ -20,7 +20,7 @@ pub(super) struct Document<'a> {
     pub(super) description: Option<String>,
     tags: String,
     paths: String,
-    body: &'a str,
+    pub(super) body: &'a str,
     manual: bool,
 }
 

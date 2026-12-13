@@ -68,7 +68,7 @@ pub(super) const TIDY_PROMPT: &str = "Tidy your memory: read MEMORY.md in your f
 /// Notification kinds a bot's chats can be quiet about (`Bot.quiet`).
 const QUIET_KINDS: [&str; 3] = ["permission", "done", "failed"];
 /// What a paired device may ask of this computer's bots (`bots_from`).
-const FROM_DEVICE: [&str; 13] = [
+const FROM_DEVICE: [&str; 14] = [
     "get",
     "create",
     "createFolder",
@@ -81,8 +81,18 @@ const FROM_DEVICE: [&str; 13] = [
     "itemsOpened",
     "file",
     "memoryHistory",
+    "learning",
     "stopWorker",
 ];
+
+/// A paired bot command that returns its own payload instead of a new roster.
+fn direct_bot_answer(action: &str) -> bool {
+    matches!(
+        action,
+        "file" | "memoryHistory" | "learning" | "deletePreview" | "createFolder" | "homeChat"
+    )
+}
+
 /// The longest first message a create may carry (a template's or an import's kickoff).
 const KICKOFF_MAX: usize = 8_000;
 
@@ -2232,11 +2242,13 @@ impl AgentControl {
         }
         if matches!(
             request["action"].as_str(),
-            Some("create" | "createFolder" | "homeChat" | "stopWorker")
+            Some("create" | "createFolder" | "homeChat" | "stopWorker" | "learning")
         ) && let Some(device) = request.as_object_mut().and_then(|map| map.remove("device"))
         {
             return match device {
-                Value::Null if request["action"] == "stopWorker" => {
+                Value::Null
+                    if matches!(request["action"].as_str(), Some("stopWorker" | "learning")) =>
+                {
                     self.own_bots_command(request, None).await
                 }
                 Value::String(id) if !id.is_empty() => self.bots_command_on(&id, request).await,
@@ -2287,10 +2299,7 @@ impl AgentControl {
                 "{name} is offline: its bots change only while it is connected."
             ));
         }
-        let direct = matches!(
-            request["action"].as_str(),
-            Some("file" | "memoryHistory" | "deletePreview" | "createFolder" | "homeChat")
-        );
+        let direct = direct_bot_answer(request["action"].as_str().unwrap_or_default());
         let answer = self.host.bots_on(device, &request).await?;
         if direct {
             return Ok(answer);
@@ -2388,10 +2397,7 @@ impl AgentControl {
         if action == "createFolder" {
             answer["peerCreate"] = json!(true);
         }
-        if matches!(
-            action.as_str(),
-            "file" | "memoryHistory" | "deletePreview" | "createFolder" | "homeChat"
-        ) {
+        if direct_bot_answer(&action) {
             return Ok(answer);
         }
         Ok(with_command_outcome(self.bots_share(), answer))
@@ -2615,6 +2621,19 @@ impl AgentControl {
                 let bot = self.bot_named(&id)?;
                 // The owner's own write of MEMORY.md is theirs in the memory journal, never guarded.
                 return self.memory_owner_file(&bot, &request);
+            }
+            "learning" => {
+                let control = self.clone();
+                return tokio::task::spawn_blocking(move || {
+                    let _lifecycle = control.bot_moves.blocking_read();
+                    let bot = control.bot_named(&id)?;
+                    if bot.id != id || bot.moving.is_some() {
+                        return fail("Select the current bot.");
+                    }
+                    control.learning(&bot, request["request"].clone())
+                })
+                .await
+                .map_err(|e| Fail::other(e.to_string()))?;
             }
             // The bot's memory journal: each change to MEMORY.md, who made it and where its words came from.
             "memoryHistory" => {
