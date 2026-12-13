@@ -1,15 +1,19 @@
 /**
  * The physical rig under a bot's face (adapted from momobot's `app/src/lib/agents/avatar-rig.ts`, MIT;
  * LICENSES/MIT-momobot.txt): every pose value is a damped spring (`AvatarDynamics`), and one shared animation-frame
- * queue draws only the faces whose pose is still settling. A settled, hidden or motion-reduced face leaves the queue,
- * so a page of resting faces asks for no frame at all.
+ * loop steps every awake face: its life (`bot-face-life.ts`) says where to look, the springs take it there (the eyes
+ * fast, the head and its light softly behind them) and the result is written straight to the DOM, never through React.
+ * Contours are redrawn only while a spring or a lid moves; breath, sway and the eyes' drift are transforms. A hidden,
+ * off-screen or motion-reduced face leaves the loop, and the loop stops with the last one.
  */
 
 import { clamp, type FacePose, type FacePresence, faceDrawing, faceTraits, REST_FACE_POSE } from "./bot-face";
 import { AvatarPerformance, type AvatarTiming } from "./bot-face-acting";
+import type { FaceCharacter, FaceLife } from "./bot-face-life";
+import { CUE_STEP_MS } from "./cue-clock";
 
 export type AvatarLook = { x: number; y: number };
-export type Personality = { tempo: number; lookDelayMs: number; latencyMs: number };
+export type Personality = Pick<FaceCharacter, "tempo" | "lookDelayMs" | "latencyMs">;
 type PoseKey = keyof FacePose;
 const KEYS = Object.keys(REST_FACE_POSE) as PoseKey[];
 const BODY: Partial<Record<PoseKey, true>> = {
@@ -23,6 +27,8 @@ const BODY: Partial<Record<PoseKey, true>> = {
 	crown: true,
 };
 const SQUASH: Partial<Record<PoseKey, true>> = { y: true, stretch: true, bend: true, crown: true };
+/** A jump of the eyes is over in about a tenth of a second. */
+const SACCADE_FREQUENCY = 44;
 
 /** Exact damped-spring integration: the result does not depend on the display's refresh rate. */
 export function advanceSpring(
@@ -58,7 +64,7 @@ export class AvatarDynamics {
 	readonly pose: FacePose = { ...REST_FACE_POSE };
 	readonly velocity = Object.fromEntries(KEYS.map(key => [key, 0])) as FacePose;
 	#target: FacePose = { ...REST_FACE_POSE };
-	#timing: AvatarTiming = { bodyPace: 1, eyePace: 1, bodyDamping: 0.64 };
+	#timing: AvatarTiming = { bodyPace: 1, eyePace: 1, bodyDamping: 0.64, headPace: 1, headDamping: 0.84 };
 	readonly #personality: Personality;
 
 	constructor(personality: Personality) {
@@ -80,12 +86,6 @@ export class AvatarDynamics {
 		for (const key of KEYS) this.velocity[key] = 0;
 	}
 
-	/** The two lids close a few milliseconds apart, then spring open: no blink loop. */
-	blink(): void {
-		this.velocity.blinkLeft = 108;
-		this.velocity.blinkRight = 92;
-	}
-
 	step(seconds: number): boolean {
 		let moving = false;
 		const dt = clamp(seconds, 0, 0.1);
@@ -94,20 +94,20 @@ export class AvatarDynamics {
 			let frequency = 23 / tempo;
 			let damping = 1;
 			if (key === "yaw" || key === "pitch" || key === "x" || key === "roll") {
-				frequency = (18 - lookDelayMs * 0.065) / tempo;
+				frequency = ((18 - lookDelayMs * 0.065) / tempo) * this.#timing.headPace;
 				damping = 0.84;
 			} else if (SQUASH[key]) {
 				frequency = 18 / tempo;
 				damping = 0.64;
 			} else if (key === "gazeX" || key === "gazeY") {
-				frequency = 34 / tempo;
+				frequency = SACCADE_FREQUENCY / tempo;
 			} else if (key === "blinkLeft" || key === "blinkRight") {
 				frequency = (key === "blinkLeft" ? 40 : 34) / tempo;
 			}
 			if (key !== "blinkLeft" && key !== "blinkRight") {
 				frequency *= BODY[key] ? this.#timing.bodyPace : this.#timing.eyePace;
 				if (SQUASH[key]) damping = this.#timing.bodyDamping;
-				else if (BODY[key]) damping = Math.max(0.84, this.#timing.bodyDamping);
+				else if (BODY[key]) damping = this.#timing.headDamping;
 			}
 			const next = advanceSpring(this.pose[key], this.velocity[key], this.#target[key], dt, frequency, damping);
 			if (Math.abs(next.value - this.#target[key]) < 0.001 && Math.abs(next.velocity) < 0.012) {
@@ -123,17 +123,20 @@ export class AvatarDynamics {
 	}
 }
 
-type FrameTask = (seconds: number) => boolean;
+type FrameTask = (seconds: number) => void;
 const frameTasks = new Set<FrameTask>();
 let frameId: number | null = null;
 let lastFrame = 0;
+/** Like every loop (`cue-clock.ts`): ten frames a second in an unfocused window or under software compositing. */
+function held(): boolean {
+	return document.hasFocus?.() === false || document.documentElement?.dataset.gpu === "software";
+}
 function tick(now: number) {
-	frameId = null;
+	frameId = requestAnimationFrame(tick);
+	if (lastFrame && held() && now - lastFrame < CUE_STEP_MS - 4) return;
 	const elapsed = lastFrame ? (now - lastFrame) / 1000 : 1 / 60;
 	lastFrame = now;
-	for (const task of frameTasks) if (!task(elapsed)) frameTasks.delete(task);
-	if (frameTasks.size) frameId = requestAnimationFrame(tick);
-	else lastFrame = 0;
+	for (const task of frameTasks) task(elapsed);
 }
 function wake(task: FrameTask) {
 	frameTasks.add(task);
@@ -147,34 +150,60 @@ function sleep(task: FrameTask) {
 	lastFrame = 0;
 }
 
-/** Faces in the frame queue: settled, hidden and motion-reduced faces must have left it. */
+/** Faces in the frame loop: hidden, off-screen and motion-reduced faces must have left it. */
 export function activeFaceCount(): number {
 	return frameTasks.size;
 }
 
-/** Drives the contours `BotFace` drew in `node` (its `data-face-part` paths) in place, without React. */
-export function createAvatarRig(node: HTMLElement, seed: string, personality: Personality) {
+/** Whether the one shared loop is asking for frames. */
+export function faceLoopRunning(): boolean {
+	return frameId !== null;
+}
+
+const fixed = (value: number, digits: number) => String(Number(value.toFixed(digits)));
+
+/** Drives the face `BotFace` drew in `node` (its `data-face-part` contours and its wrappers) in place, without React. */
+export function createAvatarRig(node: HTMLElement, seed: string, character: FaceCharacter, life: FaceLife) {
 	const traits = faceTraits(seed);
-	const dynamics = new AvatarDynamics(personality);
-	const director = new AvatarPerformance(dynamics, personality.tempo, personality.latencyMs);
+	const dynamics = new AvatarDynamics(character);
+	const director = new AvatarPerformance(dynamics, character.tempo, character.latencyMs, character.side);
 	const part = (name: string): SVGElement => {
 		const found = node.querySelector<SVGElement>(`[data-face-part="${name}"]`);
 		if (!found) throw new Error(`Missing bot face part: ${name}`);
 		return found;
 	};
-	const head = node.querySelector<HTMLElement>(".omp-face-head");
-	if (!head) throw new Error("Missing bot face head");
+	const layer = (name: string): HTMLElement => {
+		const found = node.querySelector<HTMLElement>(`.omp-face-${name}`);
+		if (!found) throw new Error(`Missing bot face ${name}`);
+		return found;
+	};
+	const head = layer("head");
+	const breath = layer("breath");
+	const gaze = layer("gaze");
+	const ground = layer("ground");
+	const aura = layer("aura");
 	const body = part("body");
 	const clip = part("clip");
 	const left = part("left");
 	const right = part("right");
+	const light = part("light");
 	let active = false;
-	let lastBlink = Number.NEGATIVE_INFINITY;
+	let redraw = false;
+	const drawn: FacePose = { ...REST_FACE_POSE };
 	const set = (element: SVGElement, name: string, value: string) => {
 		if (element.getAttribute(name) !== value) element.setAttribute(name, value);
 	};
+	const style = (element: HTMLElement, name: "transform" | "opacity", value: string) => {
+		if (element.style[name] !== value) element.style[name] = value;
+	};
+	/** The contours, the head's turn and where its light falls, from the springs and the lids. */
 	const draw = () => {
-		const drawing = faceDrawing(traits, dynamics.pose);
+		Object.assign(drawn, dynamics.pose);
+		if (active) {
+			drawn.blinkLeft = Math.max(drawn.blinkLeft, life.frame.blinkLeft);
+			drawn.blinkRight = Math.max(drawn.blinkRight, life.frame.blinkRight);
+		}
+		const drawing = faceDrawing(traits, drawn);
 		head.style.transform = drawing.transform;
 		set(body, "d", drawing.body);
 		set(clip, "d", drawing.body);
@@ -182,38 +211,70 @@ export function createAvatarRig(node: HTMLElement, seed: string, personality: Pe
 		set(left, "transform", drawing.left.transform);
 		set(right, "d", drawing.right.path);
 		set(right, "transform", drawing.right.transform);
+		set(light, "fx", drawing.light.x);
+		set(light, "fy", drawing.light.y);
+	};
+	/** Breath, sway and drift: transforms and opacity only, on wrappers nothing else writes. */
+	const ambient = () => {
+		const { breath: air, sway, driftX, driftY } = life.frame;
+		style(
+			breath,
+			"transform",
+			`translate(${fixed(sway * 0.8, 2)}%, ${fixed(-air * 2, 2)}%) rotateX(${fixed(air * 2, 2)}deg) rotateY(${fixed(sway * 2.4, 2)}deg) scale(${fixed(1 - air * 0.011, 4)}, ${fixed(1 + air * 0.017, 4)})`,
+		);
+		style(gaze, "transform", `translate(${fixed(driftX, 2)}%, ${fixed(driftY, 2)}%)`);
+		// The contact shadow tightens as the body lifts and leans with the head.
+		style(
+			ground,
+			"transform",
+			`translateX(${fixed(sway * 1.4 + dynamics.pose.yaw * 3, 2)}%) scale(${fixed(1 - air * 0.08, 3)}, ${fixed(1 - air * 0.05, 3)})`,
+		);
+		style(ground, "opacity", fixed(clamp(0.86 - air * 0.14, 0, 1), 2));
+		style(aura, "opacity", fixed(clamp(0.76 + air * 0.24, 0, 1), 2));
+	};
+	const still = () => {
+		for (const element of [breath, gaze, ground, aura]) {
+			element.style.removeProperty("transform");
+			element.style.removeProperty("opacity");
+		}
 	};
 	const frame: FrameTask = seconds => {
+		life.step(seconds);
+		const turned = director.live(life.frame);
 		const moving = director.step(seconds);
-		draw();
-		return moving;
+		const lids = life.frame.blinkLeft > 0 || life.frame.blinkRight > 0;
+		// One more after the last movement, so the settled pose is the one on screen.
+		if (turned || moving || lids || redraw) draw();
+		redraw = moving || lids;
+		ambient();
 	};
 	return {
-		update(next: FacePresence, look: AvatarLook, followHead: boolean) {
-			if (director.update(next, look, active, followHead)) wake(frame);
+		update(next: FacePresence) {
+			director.update(next, active);
 			if (!active) draw();
 		},
+		/** Awake faces live in the frame loop; the others show their state's eyes, straight ahead and still. */
 		setActive(next: boolean) {
 			if (active === next) return;
 			active = next;
-			if (!active) sleep(frame);
+			if (active) wake(frame);
+			else {
+				sleep(frame);
+				director.live(null);
+				still();
+			}
 			director.finish();
 			draw();
 		},
-		blink() {
-			if (!active || performance.now() - lastBlink < 900) return;
-			lastBlink = performance.now();
-			dynamics.blink();
-			wake(frame);
-		},
 		notice() {
-			if (active && director.notice()) wake(frame);
+			if (active) director.notice();
 		},
 		touch() {
-			if (active && director.touch()) wake(frame);
+			if (active) director.touch();
 		},
 		dispose() {
 			sleep(frame);
+			still();
 		},
 	};
 }

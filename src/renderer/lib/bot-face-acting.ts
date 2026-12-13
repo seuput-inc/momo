@@ -1,11 +1,12 @@
 /**
  * What a bot's face acts out (adapted from momobot's `app/src/lib/agents/avatar-acting.ts`, MIT;
  * LICENSES/MIT-momobot.txt): each visible state (`FacePresence`) is one whole pose (`presencePose`), and a change of
- * state plays a short, finite phrase of beats (`entryBeats`) into it. A held state never repeats a phrase; nothing here
- * runs on a clock.
+ * state plays a short, finite phrase of beats (`entryBeats`) into it. A held state never repeats a phrase. Between
+ * phrases the face's own life (`bot-face-life.ts`) says where the eyes and the head go; a beat's pose wins over it.
  */
 
 import { clamp, type FacePose, type FacePresence, REST_FACE_POSE } from "./bot-face";
+import type { LifeFrame } from "./bot-face-life";
 import type { AvatarDynamics, AvatarLook } from "./bot-face-rig";
 
 /** A state is one whole expression; the rig blends into it without losing velocity. */
@@ -79,7 +80,17 @@ export function presencePose(state: FacePresence, look: AvatarLook): FacePose {
 	return pose;
 }
 
-export type AvatarTiming = { bodyPace: number; eyePace: number; bodyDamping: number };
+/** `headPace` and `headDamping` are the head's turn after the eyes: soft while it lives, firm while it acts. */
+export type AvatarTiming = {
+	bodyPace: number;
+	eyePace: number;
+	bodyDamping: number;
+	headPace: number;
+	headDamping: number;
+};
+
+/** The head's spring behind the eyes while the face lives: a fraction of its acting pace, with a little overshoot. */
+const HEAD_FOLLOW = { pace: 0.6, damping: 0.8 };
 
 type Phase = "notice" | "anticipate" | "engage" | "inspect" | "hold" | "release" | "settle" | "rest";
 type Beat = {
@@ -89,7 +100,7 @@ type Beat = {
 	timing?: Partial<AvatarTiming>;
 };
 
-const TIMING: Record<FacePresence, AvatarTiming> = {
+const TIMING: Record<FacePresence, Omit<AvatarTiming, "headPace" | "headDamping">> = {
 	idle: { bodyPace: 0.78, eyePace: 0.95, bodyDamping: 0.96 },
 	thinking: { bodyPace: 0.65, eyePace: 0.92, bodyDamping: 0.98 },
 	waiting: { bodyPace: 0.64, eyePace: 0.85, bodyDamping: 1 },
@@ -105,8 +116,7 @@ const beat = (
 ): Beat => ({ phase, milliseconds, pose, timing });
 
 /** Finite acting phrases, started by real state changes. */
-function entryBeats(state: FacePresence, before: FacePresence, from: FacePose, look: AvatarLook): Beat[] {
-	const side = look.x < 0 ? -1 : 1;
+function entryBeats(state: FacePresence, before: FacePresence, from: FacePose, side: 1 | -1): Beat[] {
 	switch (state) {
 		case "thinking":
 			return [
@@ -258,28 +268,67 @@ export class AvatarPerformance {
 	#state: FacePresence = "idle";
 	#look: AvatarLook = { x: 0, y: 0 };
 	#head: AvatarLook = { x: 0, y: 0 };
+	#roll = 0;
+	#open = 0;
+	#skew = 0;
 	#sequence: { name: string; beats: Beat[]; index: number; elapsed: number } | null = null;
 	readonly #driver: AvatarDynamics;
 	readonly #tempo: number;
 	/** How long this face takes to react to a new state, in ms: faces told one thing at once do not move in lockstep. */
 	readonly #latencyMs: number;
+	readonly #side: 1 | -1;
 
-	constructor(driver: AvatarDynamics, tempo: number, latencyMs: number) {
+	constructor(driver: AvatarDynamics, tempo: number, latencyMs: number, side: 1 | -1) {
 		this.#driver = driver;
 		this.#tempo = tempo;
 		this.#latencyMs = latencyMs;
+		this.#side = side;
 	}
 
 	#apply(): boolean {
 		const current = this.#sequence?.beats[this.#sequence.index];
-		this.#driver.setTiming({ ...TIMING[this.#state], ...current?.timing });
-		const eyes = presencePose(this.#state, this.#look);
-		return this.#driver.retarget({
-			...presencePose(this.#state, this.#head),
-			gazeX: eyes.gazeX,
-			gazeY: eyes.gazeY,
-			...current?.pose,
+		const timing = { ...TIMING[this.#state], ...current?.timing };
+		// The eyes get there first: between phrases the head follows on a soft, slightly loose spring.
+		this.#driver.setTiming({
+			...timing,
+			headPace: current ? 1 : HEAD_FOLLOW.pace,
+			headDamping: current ? Math.max(0.84, timing.bodyDamping) : HEAD_FOLLOW.damping,
 		});
+		const eyes = presencePose(this.#state, this.#look);
+		const pose = presencePose(this.#state, this.#head);
+		pose.gazeX = eyes.gazeX;
+		pose.gazeY = eyes.gazeY;
+		pose.roll += this.#roll;
+		pose.leftOpen *= 1 + this.#open + this.#skew;
+		pose.rightOpen *= 1 + this.#open - this.#skew;
+		return this.#driver.retarget(Object.assign(pose, current?.pose));
+	}
+
+	/** Where its own life has the eyes and the head now; true when that moved the springs' targets. */
+	live(frame: LifeFrame | null): boolean {
+		const eyeX = frame?.eyeX ?? 0;
+		const eyeY = frame?.eyeY ?? 0;
+		const headX = frame?.headX ?? 0;
+		const headY = frame?.headY ?? 0;
+		const roll = frame?.roll ?? 0;
+		const open = frame?.open ?? 0;
+		const skew = frame?.skew ?? 0;
+		if (
+			eyeX === this.#look.x &&
+			eyeY === this.#look.y &&
+			headX === this.#head.x &&
+			headY === this.#head.y &&
+			roll === this.#roll &&
+			open === this.#open &&
+			skew === this.#skew
+		)
+			return false;
+		this.#look = { x: eyeX, y: eyeY };
+		this.#head = { x: headX, y: headY };
+		this.#roll = roll;
+		this.#open = open;
+		this.#skew = skew;
+		return this.#apply();
 	}
 
 	#start(name: string, beats: Beat[]): boolean {
@@ -288,18 +337,16 @@ export class AvatarPerformance {
 		return true;
 	}
 
-	/** A new state or look; true when the springs have somewhere to go. `animate` false lands it in one cut. */
-	update(next: FacePresence, look: AvatarLook, animate: boolean, followHead: boolean): boolean {
+	/** A new state; true when the springs have somewhere to go. `animate` false lands it in one cut. */
+	update(next: FacePresence, animate: boolean): boolean {
 		const before = this.#state;
 		this.#state = next;
-		this.#look = look;
-		if (followHead) this.#head = look;
 		if (!animate) {
 			this.finish();
 			return false;
 		}
 		if (before !== next) {
-			const beats = entryBeats(next, before, this.#driver.pose, look);
+			const beats = entryBeats(next, before, this.#driver.pose, this.#side);
 			// The reaction time before an entrance: the face stays where it is, still moving as it was.
 			const still = beat("hold", this.#latencyMs, { ...this.#driver.pose, blinkLeft: 0, blinkRight: 0 });
 			return this.#start("enter", [still, ...beats]);
