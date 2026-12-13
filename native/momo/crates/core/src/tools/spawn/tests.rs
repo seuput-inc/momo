@@ -8,6 +8,25 @@ use tempfile::TempDir;
 
 use super::*;
 
+#[tokio::test]
+async fn the_last_outside_job_can_wake_a_local_task_on_the_last_yield() {
+    use futures_util::FutureExt;
+    use std::cell::Cell;
+
+    let job = Outside::enter();
+    let ready = Cell::new(false);
+    let mut wait = std::pin::pin!(settle(|| ready.get()));
+    // Drive just the waiter up to its last yield. The job ends there, but the task it woke
+    // (e.g. the scheduler arming the next timer) runs only after the waiter polls again.
+    for _ in 0..LOCAL_YIELDS {
+        assert!(wait.as_mut().now_or_never().is_none());
+    }
+    drop(job);
+    assert!(wait.as_mut().now_or_never().is_none());
+    ready.set(true);
+    assert!(wait.await);
+}
+
 /// A folder holding a `#!/bin/sh` file for each of `names` (executable on POSIX).
 fn fake_bin(names: &[&str]) -> TempDir {
     let dir = tempfile::Builder::new()

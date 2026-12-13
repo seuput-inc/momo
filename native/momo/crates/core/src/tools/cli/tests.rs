@@ -889,17 +889,27 @@ async fn keeps_the_4_h_timer_after_a_failure_and_the_failed_tool_waits_out_its_o
     .await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cancelled_update_does_not_back_off() {
     // "a cancelled update does not back off"
     local(async {
         let h = harness(true);
         *h.fake.outcome.borrow_mut() = ToolUpdateOutcome::Cancelled;
-        h.start().await;
-        h.rescan().await.unwrap();
+        // Another updater can hold the process-wide lock past every runnable local task. Tokio
+        // advances its paused clock only once those tasks are waiting, independently of main's clock.
+        let lock = crate::agent::cli_manager::system_update_lock("codex");
+        let held = lock.lock().await;
+        let release = async {
+            until(|| h.tool("codex")["phase"] == "updating").await;
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            drop(held);
+        };
+        tokio::join!(h.start(), release);
         assert_eq!(h.updates(), 1);
+        let tool = h.tool("codex");
+        assert_eq!(tool["phase"], "idle");
+        assert_eq!(tool["last"]["failure"]["reason"], "cancelled");
         h.tick(CHECK_INTERVAL_MS).await;
-        h.rescan().await.unwrap();
         assert_eq!(h.updates(), 2);
         h.tools.close();
     })

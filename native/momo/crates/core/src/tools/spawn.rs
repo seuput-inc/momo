@@ -124,22 +124,30 @@ pub(crate) async fn quiet() {
     settle(|| false).await;
 }
 
+#[cfg(test)]
+const LOCAL_YIELDS: usize = 1_000;
+
 /// Whether `done` held before this thread's tasks and their outside work ran out.
 #[cfg(test)]
 async fn settle(done: impl Fn() -> bool) -> bool {
+    use futures_util::FutureExt;
+
     let jobs = OUTSIDE.with(std::sync::Arc::clone);
     loop {
         let moved = jobs.moved.notified();
-        for _ in 0..1_000 {
+        for _ in 0..LOCAL_YIELDS {
             if done() {
                 return true;
             }
             tokio::task::yield_now().await;
         }
-        if jobs.running.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-            return false;
+        if jobs.running.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+            moved.await;
+        } else if moved.now_or_never().is_none() {
+            // Only a full round without news is quiet. Even the last job can have ended on
+            // the last yield and woken a local task that has yet to run.
+            return done();
         }
-        moved.await;
     }
 }
 
