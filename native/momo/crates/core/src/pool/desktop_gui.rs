@@ -224,6 +224,25 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
     let command = &item["command"];
     let kind = command["type"].as_str().unwrap_or_default();
     let disconnected = || Fault::new("sidecar_not_connected", "The session is not connected");
+    if matches!(
+        kind,
+        "new_session"
+            | "switch_session"
+            | "branch"
+            | "fork"
+            | "switch_leaf"
+            | "fork_from"
+            | "set_model"
+            | "cycle_model"
+    ) {
+        if !ctx.with(|pool| {
+            pool.entry(tab)
+                .is_some_and(|e| e.device.is_none() && !e.hosted_view)
+        }) {
+            return Err(disconnected());
+        }
+        ctx.note_counter(tab, true).await?;
+    }
     // Page-only model controls bypass ipc_command_target. During restart, wait
     // on the exact same tab/lane fence as a state read before taking the target.
     if matches!(

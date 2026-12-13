@@ -346,7 +346,7 @@ pub(crate) struct Tracking {
     pub retry: Option<Retry>,
     pub(super) retry_blocked: bool,
     /// A provider can give its reason before agent_end, then omit it on the final frame.
-    reported_error: Option<String>,
+    pub(super) reported_error: Option<String>,
     /// The session's goal is active (stock's last `goal_updated`): between its turns a relaunch must resume it, since
     /// stock pauses an active goal when the session loads.
     pub goal_active: bool,

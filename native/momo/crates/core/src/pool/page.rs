@@ -52,6 +52,10 @@ pub(super) struct FrameTables {
 pub(super) struct PageStream {
     /// The tab's lane, once main named it.
     pub lane: Option<String>,
+    // A turn can span two lanes. Its terminal frames stay with the tab until
+    // the next start supersedes them or the continuation is refused.
+    quota_generation: u64,
+    quota_end: Vec<Value>,
     /// Main asked for the whole stream (`mainStream`).
     pub main_full: bool,
     /// Subagent frames waiting for their batch.
@@ -63,6 +67,11 @@ pub(super) struct PageStream {
 }
 
 impl PageStream {
+    fn next_turn(&mut self) {
+        self.quota_generation = self.quota_generation.wrapping_add(1);
+        self.quota_end.clear();
+    }
+
     pub(super) fn wired(&mut self, win: i64) {
         if !self.slim.iter().any(|(id, _)| *id == win) {
             self.slim.push((win, Slimmer::new()));
@@ -85,6 +94,9 @@ struct LaneStream {
     /// Only a local omp process has a bridge the desktop can probe.
     omp_pid: Option<u32>,
     drain: EventDrain,
+    /// Do not send a terminal account failure to viewers until rotation decides.
+    quota_frames: Vec<Value>,
+    retry_exhausted: Option<bool>,
     /// The `cmd` of the batch's first event: main fences a batch as it fenced the frames.
     cmd: Option<Value>,
     /// Main's copy of a `message_update` (`sidecar/stream.rs`).
@@ -127,6 +139,7 @@ pub(crate) fn lane_ended(lane: &str) {
     crate::hub::post(move || {
         flush_lane(&lane);
         if let Some((ctx, tab)) = owner_of(&lane) {
+            ctx.flush_lane_error(&tab, &lane);
             ctx.bind_local_lane(&tab, None);
         }
         LANES.with(|lanes| lanes.borrow_mut().remove(&lane));
@@ -326,6 +339,11 @@ pub(crate) fn lane_event(
         }
         "sidecar.spawned" | "sidecar.exited" => {
             flush_lane(lane);
+            if name == "sidecar.exited"
+                && let Some((ctx, tab)) = &owner
+            {
+                ctx.flush_lane_error(tab, lane);
+            }
             if name == "sidecar.spawned"
                 && let Some((_, tab)) = desktop
             {
@@ -407,6 +425,84 @@ pub(crate) fn flush_lane(lane: &str) {
     }
 }
 
+/// Keep the provider error off the page while the pool tries another account.
+/// The rules still see the original projection, even across batch boundaries.
+fn hold_quota_frames(
+    stream: &mut LaneStream,
+    batch: &mut Vec<Value>,
+    backend: crate::agent::BackendId,
+    reported: bool,
+) -> Vec<Value> {
+    use crate::usage::rotation::{explicit, explicit_reason};
+    let held = &mut stream.quota_frames;
+    let mut release = Vec::new();
+    let mut visible = Vec::new();
+    for event in batch.drain(..) {
+        let ty = event["type"].as_str().unwrap_or_default();
+        if ty == "agent_start" {
+            release.clear();
+            held.clear();
+        } else if ty == "auto_retry_start" {
+            stream.retry_exhausted = Some(
+                stream.retry_exhausted == Some(true)
+                    || !held.is_empty()
+                    || event["errorMessage"]
+                        .as_str()
+                        .is_some_and(|s| explicit_reason("", s, backend)),
+            );
+        }
+        let failed = |m: &Value| {
+            m["stopReason"] == "error"
+                && (!held.is_empty()
+                    || m["errorMessage"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map_or(reported || stream.retry_exhausted == Some(true), |s| {
+                            explicit_reason("", s, backend)
+                        }))
+        };
+        let hold = match ty {
+            "notice" => event["level"] == "error" && explicit(&event, backend),
+            "message_start" | "message_end" | "turn_end" => failed(&event["message"]),
+            "agent_end" => {
+                event["isTerminal"] != false
+                    && event["messages"]
+                        .as_array()
+                        .and_then(|ms| ms.iter().rfind(|m| m["role"] == "assistant"))
+                        .is_some_and(failed)
+            }
+            "auto_retry_end" => {
+                let previous = stream.retry_exhausted.take().unwrap_or(false);
+                event["success"] != true
+                    && event["finalError"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map_or(previous || reported || !held.is_empty(), |s| {
+                            explicit_reason("", s, backend)
+                        })
+            }
+            _ => false,
+        };
+        if hold {
+            let end =
+                ty == "auto_retry_end" || (ty == "agent_end" && stream.retry_exhausted.is_none());
+            held.push(event);
+            if end {
+                release.append(held);
+            }
+        } else {
+            if ty == "auto_retry_end" && event["success"] == true {
+                held.clear();
+            } else if matches!(ty, "agent_end" | "auto_retry_end") {
+                visible.append(held);
+            }
+            visible.push(event);
+        }
+    }
+    *batch = visible;
+    release
+}
+
 /// One batch of the lane: to the pool's windows and rules first, then main's projection of it.
 fn emit_batch(lane: &str, batch: Vec<Value>) {
     let owner = owner_of(lane);
@@ -424,6 +520,45 @@ fn emit_batch(lane: &str, batch: Vec<Value>) {
     });
     let pooled = owner.is_some();
     if let Some((ctx, tab)) = owner {
+        let mut batch = batch;
+        if ctx.out.id() == super::DESKTOP
+            && let Some((backend, reported)) = ctx.with(|p| {
+                let entry = p.entry(&tab)?;
+                entry.account_id.as_ref()?;
+                let backend = entry.backend.unwrap_or(crate::agent::BackendId::Omp);
+                let reported = entry
+                    .tracking
+                    .reported_error
+                    .as_deref()
+                    .is_some_and(|s| crate::usage::rotation::explicit_reason("", s, backend));
+                Some((backend, reported))
+            })
+            && (with_stream(lane, |stream| !stream.quota_frames.is_empty())
+                || batch.iter().any(|e| {
+                    matches!(
+                        e["type"].as_str(),
+                        Some("agent_end" | "auto_retry_start" | "auto_retry_end" | "notice")
+                    ) || e["message"]["stopReason"] == "error"
+                }))
+        {
+            let projected = project_events(&batch);
+            let held = with_stream(lane, |stream| {
+                hold_quota_frames(stream, &mut batch, backend, reported)
+            });
+            if !batch.is_empty() {
+                let _ = ctx.page_batch(&tab, super::peer::batch(&ctx, &tab, batch), None);
+            }
+            let turn = ctx.defer_quota(&tab, held);
+            super::spawn(async move {
+                if let Err(err) = ctx.feed_events(&tab, &Value::Array(projected)).await {
+                    eprintln!("momo-core: quota batch: {}", err.message);
+                }
+                if let Some(turn) = turn {
+                    ctx.release_quota(&tab, turn);
+                }
+            });
+            return;
+        }
         let batch = if ctx.out.id() == super::DESKTOP {
             super::peer::batch(&ctx, &tab, batch)
         } else {
@@ -451,6 +586,45 @@ pub(super) fn main_reads_whole(entry: &super::state::Entry) -> bool {
 // ---- the pool's side ----------------------------------------------------------------------------------------------
 
 impl Ctx {
+    fn defer_quota(&self, tab: &str, held: Vec<Value>) -> Option<(u64, u64)> {
+        if held.is_empty() {
+            return None;
+        }
+        self.with(|pool| {
+            let e = pool.entry_mut(tab)?;
+            e.page.quota_end.extend(held);
+            Some((e.seq, e.page.quota_generation))
+        })
+    }
+
+    fn release_quota(&self, tab: &str, turn: (u64, u64)) {
+        if self.with(|pool| {
+            pool.entry(tab).is_some_and(|e| {
+                (e.seq, e.page.quota_generation) == turn && e.quota_retry.is_none()
+            })
+        }) {
+            self.flush_quota(tab);
+        }
+    }
+
+    pub(super) fn flush_quota(&self, tab: &str) {
+        if let Some(held) =
+            self.with(|pool| Some(std::mem::take(&mut pool.entry_mut(tab)?.page.quota_end)))
+            && !held.is_empty()
+        {
+            let _ = self.page_batch(tab, super::peer::batch(self, tab, held), None);
+        }
+    }
+
+    fn flush_lane_error(&self, tab: &str, lane: &str) {
+        let held = with_stream(lane, |stream| {
+            stream.retry_exhausted = None;
+            std::mem::take(&mut stream.quota_frames)
+        });
+        self.defer_quota(tab, held);
+        self.flush_quota(tab);
+    }
+
     fn bind_local_lane(&self, tab: &str, lane: Option<&str>) {
         self.with(|pool| {
             if let Some(entry) = pool.entry_mut(tab)
@@ -531,6 +705,15 @@ impl Ctx {
         events: Vec<Value>,
         host: Option<Vec<Value>>,
     ) -> Vec<Value> {
+        // Fence old asynchronous releases before viewers can see a new start,
+        // even if the new turn is on exactly the same lane.
+        if events.iter().any(|e| e["type"] == "agent_start") {
+            self.with(|pool| {
+                if let Some(entry) = pool.entry_mut(tab) {
+                    entry.page.next_turn();
+                }
+            });
+        }
         let mut batches = self.subagent_batches(tab);
         // The overlay only touches autopilot_update, which project_events ignores.
         let events = events
@@ -1045,4 +1228,166 @@ mod tests {
             json!({"provider": "anthropic-api-key", "errorMessage": "4290 odd"})
         )));
     }
+}
+
+#[test]
+fn quota_frames_wait_for_rotation_across_batches_without_hiding_work() {
+    let backend = crate::agent::BackendId::Omp;
+    let mut stream = LaneStream::default();
+    let mut first = vec![
+        json!({"type":"tool_execution_end"}),
+        json!({"type":"notice","level":"error","code":"insufficient_quota"}),
+    ];
+    assert!(hold_quota_frames(&mut stream, &mut first, backend, false).is_empty());
+    assert_eq!(first, vec![json!({"type":"tool_execution_end"})]);
+    let mut last =
+        vec![json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"error"}]})];
+    let release = hold_quota_frames(&mut stream, &mut last, backend, false);
+    assert!(last.is_empty() && stream.quota_frames.is_empty());
+    assert_eq!(release.len(), 2);
+    assert_eq!(release[1]["type"], "agent_end");
+}
+
+#[test]
+fn quota_retry_end_uses_the_reported_error_if_stock_omits_final_error() {
+    let backend = crate::agent::BackendId::Omp;
+    for reported in [true, false] {
+        let mut stream = LaneStream::default();
+        let mut events = vec![json!({"type":"auto_retry_end","success":false})];
+        if !reported {
+            events.insert(
+                0,
+                json!({"type":"auto_retry_start","errorMessage":"out of credits"}),
+            );
+        }
+        let held = hold_quota_frames(&mut stream, &mut events, backend, reported);
+        assert_eq!(held, [json!({"type":"auto_retry_end","success":false})]);
+        assert!(events.iter().all(|e| e["type"] != "auto_retry_end"));
+    }
+}
+
+#[tokio::test]
+async fn quota_frames_belong_to_one_turn_even_across_a_failed_switch_or_exit() {
+    thread_local! {
+        static SENT: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+    }
+    let take = || SENT.take();
+    let local = crate::hub::Local {
+        ask: |id, q, item| {
+            if q == "switchBackend" {
+                super::ctx_of(id)
+                    .unwrap()
+                    .name_lane("quota-view", Some("quota-replacement".into()));
+                return Box::pin(async {
+                    Ok(json!({"switched":true, "lane":"quota-replacement"}))
+                });
+            }
+            SENT.with_borrow_mut(|out| out.push(json!({"ask":q, "item":item})));
+            Box::pin(async { Ok(Value::Null) })
+        },
+        push: |_, item| SENT.with_borrow_mut(|out| out.push(item)),
+    };
+    crate::hub::open_local(&super::KIND, super::DESKTOP, &json!({}), local).unwrap();
+    let ctx = super::ctx_of(super::DESKTOP).unwrap();
+    let tab = "quota-view";
+    let mut entry = super::state::Entry::new(1, tab.into(), 6, "agent".into(), "ready".into());
+    entry.full = Some(vec![6]);
+    entry.cwd = Some("/work".into());
+    let dir = tempfile::tempdir().unwrap();
+    let registry = crate::accounts::registry_for_dir(dir.path());
+    let [first, second] = super::turn::quota_accounts(&registry);
+    entry.backend = Some(first.backend);
+    entry.account_id = Some(first.id.clone());
+    entry.model_id = Some(first.cached_models[0].id.clone());
+    ctx.with(|p| {
+        p.accounts_override = Some(registry);
+        p.entries.push(entry);
+    });
+    let _commands = crate::sidecar::register_test_command_lane_with_state(
+        &first.id,
+        Some(json!({"messages":[{"role":"user","content":"hello"}]})),
+    );
+    let (_handle, _calls) = crate::sidecar::register_test_bridge_lane("quota-replacement");
+    ctx.name_lane(tab, Some(first.id.clone()));
+    let error = json!({"type":"notice","level":"error","message":"out of credits"});
+    let end = json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"error"}]});
+    let held = vec![error.clone(), end];
+    let stale = ctx.defer_quota(tab, held.clone()).unwrap();
+    let _ = ctx.page_batch(tab, vec![json!({"type":"agent_start"})], None);
+    take();
+    let current = ctx.defer_quota(tab, held.clone()).unwrap();
+    ctx.release_quota(tab, stale);
+    assert!(take().is_empty());
+    // The bridge-only replacement commits but refuses turn_target.
+    ctx.feed_events(tab, &Value::Array(project_events(&held)))
+        .await
+        .unwrap();
+    ctx.with(|p| {
+        let entry = &p.entries[0];
+        assert_eq!(entry.account_id.as_ref(), Some(&second.id));
+        assert!(entry.local_lane.is_some() && !entry.reject_close_busy());
+    });
+    ctx.release_quota(tab, current);
+    let sent = take();
+    let batches: Vec<_> = sent
+        .iter()
+        .filter(|f| f["channel"] == "EVENTS_BATCH")
+        .collect();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0]["data"]["payload"], json!(held));
+
+    // A prompt that got a positive response without agent_start remains held
+    // until the corresponding prompt_result, never a sibling's result.
+    ctx.with(|p| {
+        let e = &mut p.entries[0];
+        let token = e.begin_quota_retry();
+        e.quota_tried.push("spent".into());
+        assert!(
+            e.tracking
+                .run
+                .dispatch_pending_start(token, Some("retry".into()))
+        );
+    });
+    let pending = ctx.defer_quota(tab, held.clone()).unwrap();
+    ctx.release_quota(tab, pending);
+    ctx.feed(tab, "promptNoAgent", &json!({"id":"other"}), false)
+        .await
+        .unwrap();
+    assert!(ctx.with(|p| p.entries[0].busy()));
+    assert!(take().is_empty());
+    ctx.feed(tab, "promptNoAgent", &json!({"id":"retry"}), false)
+        .await
+        .unwrap();
+    assert!(ctx.with(|p| !p.entries[0].reject_close_busy() && p.entries[0].quota_tried.is_empty()));
+    let sent = take();
+    assert_eq!(sent[0]["data"]["payload"], json!(held));
+    assert!(
+        sent.iter()
+            .any(|f| f["channel"] == "TAB_STATUS" && f["data"]["status"] == "ready"),
+        "{sent:?}"
+    );
+    assert!(sent.iter().any(|f| f["ask"] == "onRunningChange"));
+    assert!(
+        sent.iter()
+            .any(|f| f["ask"] == "announce" && f["item"]["activity"]["type"] == "idle")
+    );
+
+    let (frames, _) = tokio::sync::mpsc::unbounded_channel();
+    let events = Events::new(&frames);
+    with_stream("quota-replacement", |stream| {
+        stream.quota_frames.push(error.clone())
+    });
+    lane_event(
+        "quota-replacement",
+        "sidecar.exited",
+        json!({}),
+        None,
+        false,
+        &events,
+    );
+    assert_eq!(take()[0]["data"]["payload"], json!([error]));
+    ctx.flush_lane_error(tab, "quota-replacement");
+    assert!(take().is_empty());
+    crate::sidecar::unregister_test_lane(&first.id);
+    crate::sidecar::unregister_test_lane("quota-replacement");
 }

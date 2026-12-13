@@ -1181,6 +1181,18 @@ fn credit_exhaustion_requires_a_rejection_on_every_backend() {
             json!({"message": CREDIT_ERROR}),
             json!({"message":"Add credits to continue."}),
             json!({"message":"OUT OF CREDITS"}),
+            json!({"message":"Your workspace is out of credits"}),
+            json!({"message":"usage limit"}),
+            json!({"message":"Codex error: usage limit"}),
+            json!({"message":"You've hit your ChatGPT usage limit"}),
+            json!({"message":"You've hit your Codex usage limit"}),
+            json!({"message":"You've hit your 5-hour usage limit"}),
+            json!({"message":"Your workspace has reached its usage limit"}),
+            json!({"message":"API Error: You've hit your Claude limit"}),
+            json!({"message":"API Error: You've hit your weekly limit"}),
+            json!({"message":"no credits remaining"}),
+            json!({"message":"exceeded your current quota"}),
+            json!({"message":"credits exhausted"}),
             json!({"message":"Your credit balance is too low to access this API."}),
             json!({"message":"Your quota has been exceeded."}),
             json!({"code":"insufficient_quota"}),
@@ -1983,4 +1995,38 @@ fn last_known_good_preserved_across_transient_failures_and_clears_on_recovery() 
     assert!(book.clear_auth_failure("acc_claude"));
     let healed = book.overview(&[claude], UsageSort::default(), NOW + 5_000);
     assert_eq!(healed.entries[0].state, UsageState::Ok);
+}
+
+#[test]
+fn codex_workspace_credits_block_the_next_spawn_in_both_modes() {
+    use super::rotation::{Request, RotationPhase, decide};
+    use crate::accounts::RotationStrategy;
+    let accounts = [account("a", CODEX, "Team"), account("b", CODEX, "Pro")];
+    for mode in [RotationStrategy::Quota, RotationStrategy::Drain] {
+        let (_dir, book) = fresh_book();
+        let choose = |id: &str, phase| {
+            decide(
+                &book,
+                &accounts,
+                &Request {
+                    account_id: id.into(),
+                    model: Some("gpt-6.3-astra".into()),
+                    phase: Some(phase),
+                    error: (phase == RotationPhase::Error)
+                        .then(|| json!({"message":"Your workspace is out of credits"})),
+                    ..Default::default()
+                },
+                mode,
+                NOW,
+            )
+        };
+        if mode == RotationStrategy::Drain {
+            book.record_failure("b", "usage probe offline", false, NOW);
+        }
+        assert_eq!(choose("a", RotationPhase::Error)["accountId"], "b");
+        for phase in [RotationPhase::Spawn, RotationPhase::TurnStart] {
+            assert_eq!(choose("a", phase)["accountId"], "b");
+        }
+        assert_eq!(choose("b", RotationPhase::Error)["action"], "stop");
+    }
 }

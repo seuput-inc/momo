@@ -450,7 +450,9 @@ fn pick_best<'a>(
             (include_current || !same_selection(e, current))
                 && !exclude_account_ids.iter().any(|id| id == &e.account_id)
                 && scope_matches(current, e, accounts, model)
-                && eligible_state(&e.state)
+                && (eligible_state(&e.state)
+                    || (matches!(e.state, UsageState::RefreshFailed { .. })
+                        && is_exhausted(current, model, cooldowns, now)))
                 && !is_exhausted(e, model, cooldowns, now)
                 && deduplicated_omp(e, entries)
         })
@@ -464,8 +466,11 @@ fn pick_best<'a>(
         let rb = quota_rank(b, model, now);
         let la = assignments.get(&a.account_id).copied().unwrap_or(0);
         let lb = assignments.get(&b.account_id).copied().unwrap_or(0);
-        ra.band
-            .cmp(&rb.band)
+        // A failed usage probe is a last resort when the source is spent,
+        // never a reason to prefer this login over a known usable sibling.
+        (!eligible_state(&a.state))
+            .cmp(&(!eligible_state(&b.state)))
+            .then_with(|| ra.band.cmp(&rb.band))
             .then_with(|| rb.score.total_cmp(&ra.score))
             .then_with(|| rb.headroom.total_cmp(&ra.headroom))
             .then_with(|| la.cmp(&lb))
@@ -520,6 +525,13 @@ pub fn account_exhausted(code: &str, message: &str) -> bool {
     }
     let exhausted = |text: &str| {
         let text = text.replace(['_', '-'], " ");
+        if text
+            .rsplit(':')
+            .next()
+            .is_some_and(|tail| tail.trim().trim_end_matches('.') == "usage limit")
+        {
+            return true;
+        }
         [
             "out of credit",
             "http 402",
@@ -535,6 +547,16 @@ pub fn account_exhausted(code: &str, message: &str) -> bool {
             "no credits remaining",
             "insufficient quota",
             "exceeded your current quota",
+            "exceeded your usage limit",
+            "reached your usage limit",
+            "hit your usage limit",
+            "hit your chatgpt usage limit",
+            "hit your codex usage limit",
+            "hit your claude usage limit",
+            "hit your 5 hour usage limit",
+            "hit your claude limit",
+            "hit your weekly limit",
+            "reached its usage limit",
             "exceeded your quota",
             "exceeded your billing limit",
             "reached your billing limit",
@@ -621,18 +643,14 @@ pub fn explicit_reason(code: &str, message: &str, backend: BackendId) -> bool {
         return true;
     }
     [
-        "you've hit your usage limit",
-        "you have hit your usage limit",
-        "you've hit your claude usage limit",
         "you've hit your plan limit",
         "account usage limit reached",
         "usage_limit_reached: this ",
         "you've hit your session limit",
-        "you've hit your weekly limit",
         "you've hit your limit",
     ]
     .iter()
-    .any(|text| message.starts_with(text))
+    .any(|text| message.contains(text))
         || [
             "resource_exhausted",
             "rate_limit_error",

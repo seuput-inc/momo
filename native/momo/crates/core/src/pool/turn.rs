@@ -108,6 +108,7 @@ pub(crate) async fn page_target(
     super::on_pool(id, move |ctx| {
         Box::pin(async move {
             let Some(ctx) = ctx else { return Ok(None) };
+            let mut superseded = None;
             let selected = ctx.with(|pool| {
                 let entry = Ctx::entry_for_window(pool, win, tab.as_deref())?;
                 let tab = entry.tab_id.clone();
@@ -124,19 +125,19 @@ pub(crate) async fn page_target(
                     return None;
                 }
                 let entry = pool.entry_mut(&tab)?;
-                let token = entry.tracking.run.begin_pending_start();
-                let ticket = TurnTicket {
-                    pool: ctx.out.id(),
-                    win,
-                    tab,
-                    token,
-                    page_input: false,
-                };
+                let (ticket, cancelled) = TurnTicket::reserve(entry, ctx.out.id(), win);
+                superseded = cancelled;
                 Some((PageTarget::Turn(ticket), entry.command_start()))
             });
             let Some((target, startup)) = selected else {
                 return Ok(None);
             };
+            if let (PageTarget::Turn(ticket), Some(queue)) = (&target, superseded)
+                && let Err(error) = ctx.finish_superseded(&ticket.tab, queue).await
+            {
+                ticket.clear(&ctx, true);
+                return Err(error);
+            }
             if let (PageTarget::Turn(ticket), Some(startup)) = (&target, startup)
                 && let Err(error) = startup.settle(&ctx, win).await
             {
@@ -218,7 +219,14 @@ fn disconnected() -> Fault {
     Fault::new("sidecar_not_connected", "Sidecar not connected")
 }
 
+type SelectionQueue = std::sync::Arc<tokio::sync::Mutex<()>>;
+
 impl Entry {
+    pub(super) fn supersede_quota(&mut self) -> Option<SelectionQueue> {
+        self.cancel_quota_retry()
+            .then(|| self.selection_queue.clone())
+    }
+
     fn rotation_request(&self, error: Option<Value>) -> Option<Request> {
         Some(Request {
             account_id: self.account_id.clone()?,
@@ -263,6 +271,19 @@ impl Entry {
 }
 
 impl TurnTicket {
+    fn reserve(entry: &mut Entry, pool: u64, win: i64) -> (Self, Option<SelectionQueue>) {
+        let cancelled = entry.supersede_quota();
+        entry.stopped_continuation = false;
+        let ticket = Self {
+            pool,
+            win,
+            tab: entry.tab_id.clone(),
+            token: entry.tracking.run.begin_pending_start(),
+            page_input: false,
+        };
+        (ticket, cancelled)
+    }
+
     fn owns(&self, entry: &Entry) -> bool {
         entry.shown_in(self.win)
             && entry.device.is_none()
@@ -397,7 +418,7 @@ impl TurnTicket {
             return Err(Fault::invalid_params("Expected a turn submission"));
         }
         ctx.wait_worker_setup(&self.tab).await?;
-        if kind == "prompt" {
+        if matches!(kind, "prompt" | "abort_and_prompt") {
             self.quota(ctx).await?;
         }
         let (lane, cwd, stock) = ctx
@@ -636,11 +657,11 @@ pub(crate) async fn page_state(
     .await?
 }
 
-#[tokio::test]
-async fn desktop_terminal_limit_cools_the_route_before_the_next_prompt_handoff() {
+#[cfg(test)]
+pub(super) fn quota_accounts(
+    registry: &crate::accounts::AccountRegistry,
+) -> [crate::accounts::RegisteredAccount; 2] {
     use crate::agent::{BackendId, DirectApiProvider};
-    let (profile, ctx) = super::desktop_resume::test_desktop();
-    let registry = crate::accounts::registry_for_dir(profile.path());
     let backend = BackendId::DirectApi(DirectApiProvider::Google);
     let add = |label: &str| {
         registry
@@ -653,12 +674,18 @@ async fn desktop_terminal_limit_cools_the_route_before_the_next_prompt_handoff()
             .account
             .unwrap()
     };
-    let account = add("first");
-    let _fallback = add("second");
+    [add("first"), add("second")]
+}
+
+#[tokio::test]
+async fn desktop_terminal_limit_cools_the_route_before_the_next_prompt_handoff() {
+    let (profile, ctx) = super::desktop_resume::test_desktop();
+    let registry = crate::accounts::registry_for_dir(profile.path());
+    let [account, _] = quota_accounts(&registry);
     ctx.with(|pool| {
         pool.accounts_override = Some(registry.clone());
         let entry = &mut pool.entries[0];
-        entry.backend = Some(backend);
+        entry.backend = Some(account.backend);
         entry.account_id = Some(account.id.clone());
         entry.model_id = Some(account.cached_models[0].id.clone());
     });
@@ -697,4 +724,331 @@ async fn desktop_terminal_limit_cools_the_route_before_the_next_prompt_handoff()
         assert_eq!(entry.account_id.as_ref(), Some(&account.id));
         assert!(!entry.switching_backend);
     });
+}
+
+#[tokio::test]
+async fn quota_worker_continues_until_success_or_all_accounts_reject() {
+    use crate::sidecar;
+    for (mid_turn, exhausted, new_input) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = crate::accounts::registry_for_dir(dir.path());
+        let [first, second] = quota_accounts(&reg);
+        let id = 777 + u64::from(mid_turn) + u64::from(exhausted) + 3 * u64::from(new_input);
+        let local = crate::hub::Local {
+            ask: |id, q, item| {
+                if q == "switchBackend" {
+                    let ctx = super::ctx_of(id).unwrap();
+                    if id != 780 {
+                        assert_eq!(item["initialHistory"][0]["content"], "write a file");
+                    }
+                    if matches!(id, 778 | 779) {
+                        assert_eq!(
+                            item["initialHistory"][1]["content"],
+                            "Completed tool calls: write"
+                        );
+                    }
+                    let lane = item["accountId"].as_str().unwrap();
+                    ctx.name_lane("child", Some(lane.into()));
+                    let answer = json!({"switched":true,"lane":lane});
+                    return Box::pin(async move { Ok(answer) });
+                }
+                Box::pin(async { Ok(Value::Null) })
+            },
+            push: |_, _| {},
+        };
+        crate::hub::open_local(&super::KIND, id, &json!({}), local).unwrap();
+        let ctx = super::ctx_of(id).unwrap();
+        let mut messages = vec![json!({"role":"user","content":"write a file"})];
+        if mid_turn {
+            messages = vec![
+                json!({"role":"toolResult","toolName":"previous_mail"}),
+                json!({"role":"custom","customType":"momo.mail","content":"write a file"}),
+            ];
+            messages
+                .push(json!({"role":"toolResult","toolName":"write","content":"private output"}));
+        }
+        let state = Some(json!({"messages":messages}));
+        let mut old = sidecar::register_test_command_lane_with_state(&first.id, state.clone());
+        let mut next = sidecar::register_test_command_lane_with_state(&second.id, state);
+        let mut entry = Entry::new(1, "child".into(), 6, "agent".into(), "ready".into());
+        entry.backend = Some(first.backend);
+        entry.account_id = Some(first.id.clone());
+        entry.model_id = Some(first.cached_models[0].id.clone());
+        entry.agent_opened = true;
+        ctx.with(|p| {
+            p.accounts_override = Some(reg);
+            p.entries.push(entry)
+        });
+        ctx.name_lane("child", Some(first.id.clone()));
+        let failure = json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"error","errorMessage":"Your workspace is out of credits"}]});
+        let mut events = vec![json!({"type":"agent_start"})];
+        if mid_turn {
+            events.push(json!({"type":"tool_execution_end","toolName":"write"}));
+        }
+        events.push(failure.clone());
+        if new_input {
+            let (ticket, queue) = ctx.with(|p| {
+                let e = &mut p.entries[0];
+                let req = e
+                    .rotation_request(Some(json!({"message":"Your workspace is out of credits"})))
+                    .unwrap();
+                rotation::record_rejection(p.accounts_override.as_ref().unwrap(), &req).unwrap();
+                e.begin_quota_retry();
+                TurnTicket::reserve(e, id, 6)
+            });
+            ctx.finish_superseded("child", queue.unwrap())
+                .await
+                .unwrap();
+            ticket
+                .with_page_input()
+                .prepare(
+                    &ctx,
+                    json!({"type":"prompt","message":"fresh input"}),
+                    sidecar::COMMAND_TIMEOUT,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+        } else {
+            ctx.feed("child", "events", &Value::Array(events), false)
+                .await
+                .unwrap();
+        }
+        let retry = next
+            .try_recv()
+            .expect("second account receives the continuation");
+        assert_eq!(retry["type"], "prompt");
+        if new_input {
+            assert_eq!(retry["message"], "fresh input");
+        } else {
+            assert_eq!(retry["origin"]["surface"], "continuation");
+        }
+        assert!(old.try_recv().is_err());
+        let end = if exhausted {
+            failure
+        } else {
+            json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":"done"}]})
+        };
+        ctx.feed(
+            "child",
+            "events",
+            &json!([{"type":"agent_start"},end]),
+            false,
+        )
+        .await
+        .unwrap();
+        ctx.with(|p| {
+            let e = &p.entries[0];
+            assert_eq!(e.account_id.as_ref(), Some(&second.id));
+            assert_eq!(
+                e.tracking.last_outcome().unwrap()["stopReason"],
+                if exhausted { "error" } else { "stop" }
+            );
+            assert!(!e.reject_close_busy());
+        });
+        assert!(old.try_recv().is_err() && next.try_recv().is_err());
+        sidecar::unregister_test_lane(&first.id);
+        sidecar::unregister_test_lane(&second.id);
+    }
+}
+
+/// An account switch is part of the failed turn. Keep its pending start until
+/// the replacement acknowledges the turn, including across multiple rejections.
+impl Ctx {
+    /// Release the old turn before admitting a new request. Cancellation wakes
+    /// the old selection immediately, but its guard still owns the lane until drop.
+    pub(super) async fn finish_superseded(
+        &self,
+        tab: &str,
+        queue: SelectionQueue,
+    ) -> Result<(), Fault> {
+        self.quota_idle(tab).await?;
+        drop(queue.lock().await);
+        self.with(|pool| {
+            pool.entry(tab)
+                .filter(|e| std::sync::Arc::ptr_eq(&e.selection_queue, &queue))
+                .map(|_| ())
+                .ok_or_else(disconnected)
+        })
+    }
+
+    pub(super) async fn quota_idle(&self, tab: &str) -> Result<(), Fault> {
+        self.flush_quota(tab);
+        self.forward_status(tab).await?;
+        self.on_running_change().await?;
+        self.announce_run(tab).await
+    }
+
+    pub(super) async fn retry_quota(&self, tab: &str, mut request: Request) -> bool {
+        let registry = self
+            .with(|p| p.accounts_override.clone())
+            .unwrap_or_else(crate::accounts::shared_registry);
+        // Publish before yielding to another worker's Spawn or TurnStart.
+        if let Err(err) = rotation::record_rejection(&registry, &request) {
+            eprintln!("momo-core: account cooldown failed: {}", err.message);
+            return false;
+        }
+        let Some((win, token, mut cancelled)) = self.with(|p| {
+            let e = p.entry(tab)?;
+            if e.local_lane.is_none()
+                || e.status != "ready"
+                || e.switching_backend
+                || p.selection_busy(e)
+                || e.tracking.stopped
+                || e.account_id.as_ref() != Some(&request.account_id)
+            {
+                return None;
+            }
+            let e = p.entry_mut(tab)?;
+            let token = e.begin_quota_retry();
+            let cancelled = e.quota_retry.as_ref()?.live.subscribe();
+            e.quota_tried.push(request.account_id.clone());
+            request.exclude_account_ids.clone_from(&e.quota_tried);
+            Some((e.win_id, token, cancelled))
+        }) else {
+            return false;
+        };
+        let ticket = TurnTicket {
+            pool: self.out.id(),
+            win,
+            tab: tab.into(),
+            token,
+            page_input: false,
+        };
+        // The book already carries the reset. Re-evaluate under its lock without
+        // extending the cooldown on each unavailable destination.
+        request.error = None;
+        let result = self
+            .continue_quota(&ticket, registry, request, &mut cancelled)
+            .await;
+        if matches!(result, Ok(true)) {
+            return true;
+        }
+        self.with(|p| {
+            // A new start or an explicit interruption has already taken responsibility.
+            !p.entry_mut(tab)
+                .filter(|e| e.quota_retry.as_ref().is_some_and(|r| r.token == token))
+                .is_some_and(Entry::cancel_quota_retry)
+        })
+    }
+
+    async fn continue_quota(
+        &self,
+        ticket: &TurnTicket,
+        registry: std::sync::Arc<crate::accounts::AccountRegistry>,
+        mut request: Request,
+        cancelled: &mut tokio::sync::watch::Receiver<()>,
+    ) -> Result<bool, Fault> {
+        let tab = &ticket.tab;
+        let win = ticket.win;
+        let token = ticket.token;
+
+        loop {
+            let reg = registry.clone();
+            let (req, decision) = tokio::task::spawn_blocking(move || {
+                let decision = rotation::registered(&reg, &request);
+                (request, decision)
+            })
+            .await
+            .map_err(Fault::internal)?;
+            request = req;
+            let decision = decision?;
+            let Some(account) = decision["accountId"].as_str() else {
+                return Ok(false);
+            };
+            let Some((model, provider)) = request.selected_model(&decision) else {
+                return Ok(false);
+            };
+            let selection = crate::accounts::SetTabSelectionRequest {
+                tab_id: tab.clone(),
+                account_id: account.into(),
+                model_id: model.into(),
+                sub_provider: provider.map(str::to_owned),
+            };
+            if let Err(err) =
+                super::selection::apply_selection(self, win, &selection, Some(token)).await
+            {
+                if !self.with(|p| {
+                    p.entry(tab).is_some_and(|e| {
+                        ticket.owns(e)
+                            && !p.selection_busy_except(e, Some(token))
+                            && e.account_id.as_ref() == Some(&request.account_id)
+                    })
+                }) {
+                    return Err(err);
+                }
+                request.exclude_account_ids.push(account.into());
+                continue;
+            }
+            let lane = self
+                .with(|p| p.entry(tab)?.local_lane.clone())
+                .ok_or_else(disconnected)?;
+            let target = tokio::select! {
+                biased;
+                _ = cancelled.changed() => return Ok(false),
+                target = lane.turn_target() => target?,
+            };
+            let id = format!("gui-m-quota-{token}");
+            self.with(|p| {
+                let e = p
+                    .entry(tab)
+                    .filter(|e| {
+                        ticket.owns(e)
+                            && e.account_id.as_deref() == Some(account)
+                            && e.local_lane.as_ref().is_some_and(|l| l.same_lane(&lane))
+                    })
+                    .ok_or_else(disconnected)?;
+                if p.selection_busy_except(e, Some(token)) {
+                    return Err(disconnected());
+                }
+                p.entry_mut(tab)
+                    .unwrap()
+                    .tracking
+                    .run
+                    .dispatch_pending_start(token, Some(id.clone()))
+                    .then_some(())
+                    .ok_or_else(disconnected)
+            })?;
+            let command = json!({
+                "type":"prompt","id":id,"origin":{"surface":"continuation"},
+                "message":concat!(
+                    "Continue the interrupted request in the conversation above. ",
+                    "Check existing work and tool effects first. ",
+                    "Do not repeat completed actions. Finish only the remaining work."
+                )
+            });
+            let target = target.while_live(cancelled.clone());
+            let response = tokio::select! {
+                biased;
+                _ = cancelled.changed() => return Ok(false),
+                answer = target.submit(token, command, crate::sidecar::COMMAND_TIMEOUT) => answer?,
+            };
+            return Ok(response["success"] == true && response["data"]["agentInvoked"] != false);
+        }
+    }
+}
+
+#[test]
+fn quota_continuation_yields_to_stop_a_new_prompt_or_session_change() {
+    let mut pool = super::state::Pool::default();
+    let mut entry = Entry::new(1, "held".into(), 6, "agent".into(), "ready".into());
+    let token = entry.begin_quota_retry();
+    pool.entries.push(entry);
+    let blocked =
+        |pool: &super::state::Pool| pool.selection_busy_except(&pool.entries[0], Some(token));
+    assert!(!blocked(&pool));
+    pool.entries[0].tracking.stopped = true;
+    assert!(blocked(&pool));
+    pool.entries[0].tracking.stopped = false;
+    pool.entries[0].prompted = 1;
+    assert!(blocked(&pool));
+    pool.entries[0].prompted = 0;
+    pool.entries[0].touched = 1;
+    assert!(blocked(&pool));
 }
