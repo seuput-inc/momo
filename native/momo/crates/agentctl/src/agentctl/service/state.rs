@@ -323,13 +323,10 @@ impl AgentControl {
                 info.total_tokens = tokens.saturating_add(current.pending_tokens);
                 info.output_rate = current.output_rate;
             }
-        } else if let Some(rate) = state
-            .as_ref()
-            .filter(|s| s["isStreaming"] == true)
-            .and_then(|s| s["tokensPerSecond"].as_f64())
-            .filter(|rate| *rate > 0.0)
+        } else if let Some(state) = state.as_ref().filter(|s| s["isStreaming"] == true)
+            && let Some(rate) = state["tokensPerSecond"].as_f64().filter(|rate| *rate > 0.0)
         {
-            info.output_rate = Some((rate, false));
+            info.output_rate = Some((rate, state["estimatedRate"] == true));
         }
         let parsed_state =
             state.and_then(|data| serde_json::from_value::<SessionStateInfo>(data).ok());

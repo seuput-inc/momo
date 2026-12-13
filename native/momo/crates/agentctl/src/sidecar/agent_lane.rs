@@ -2798,6 +2798,10 @@ impl AgentBackend {
 
     /// Authoritative live snapshot of this lane for `botHome` / `itemsLive` (#140).
     pub(super) fn live_snapshot(&self) -> super::LaneLiveSnapshot {
+        self.live_snapshot_at(crate::clock::wall_ms())
+    }
+
+    pub(super) fn live_snapshot_at(&self, now: u64) -> super::LaneLiveSnapshot {
         use crate::agent::turn_state::TurnPhase;
         let model = self.structured_model_info().and_then(|info| {
             let id = info
@@ -2835,9 +2839,7 @@ impl AgentBackend {
             complete: true,
             total_tokens: self.session_tokens,
             pending_tokens: self.output_rate.pending_tokens(),
-            output_rate: phase
-                .as_deref()
-                .and_then(|_| self.output_rate.read(crate::clock::wall_ms())),
+            output_rate: phase.as_deref().and_then(|_| self.output_rate.read(now)),
             phase,
         }
     }
@@ -3082,8 +3084,16 @@ impl AgentBackend {
     }
 
     pub(super) fn begin_turn(&mut self, requested_turn_id: Option<String>) -> (u64, String) {
+        self.begin_turn_at(requested_turn_id, crate::clock::wall_ms())
+    }
+
+    pub(super) fn begin_turn_at(
+        &mut self,
+        requested_turn_id: Option<String>,
+        now: u64,
+    ) -> (u64, String) {
         let (turn_gen, turn_id) = self.turn_state.relock().begin_turn(requested_turn_id);
-        let closed = self.follow_turn(turn_gen, Some(turn_id.clone()));
+        let closed = self.follow_turn(turn_gen, Some(turn_id.clone()), now);
         self.outbox.extend(closed);
         self.note_scope_turn_begun(turn_gen);
         (turn_gen, turn_id)
@@ -3093,7 +3103,9 @@ impl AgentBackend {
     /// backend cancelling the running one) is over for the open chat at once: the approval cards it held close
     /// (their requests answered as cancelled) and a compaction it ran ends unconfirmed, so no window keeps a dead
     /// card or a compaction row, and the pool no longer counts the tab busy compacting.
-    fn follow_turn(&mut self, turn_gen: u64, turn_id: Option<String>) -> Vec<Value> {
+    fn follow_turn(&mut self, turn_gen: u64, turn_id: Option<String>, now: u64) -> Vec<Value> {
+        // ACP may open the transcript only when its first complete tool arrives.
+        self.output_rate.boundary("agent_start", now);
         let was_compacting = self.turn_observer.begin_turn(Some(turn_gen), turn_id);
         let mut frames = self.withdraw_approvals();
         frames.extend(self.withdraw_a2ui_forms());
@@ -3192,7 +3204,7 @@ impl AgentBackend {
             let generated = context::total_tokens(self.backend, usage)
                 .saturating_sub(context::prompt_tokens_of(self.backend, usage));
             if generated > 0 {
-                self.output_rate.commit(generated);
+                self.output_rate.commit(generated, now_ms);
             }
             if prior != self.context_usage.reading {
                 frames.push(json!({"type":"config_update","contextUsageChanged":true}));
@@ -3235,9 +3247,16 @@ impl AgentBackend {
             self.yield_to_instruction();
         }
         for frame in &frames {
-            if let Some(ty) = frame["type"].as_str() {
+            // Native admission owns the generation. Transcript start can
+            // follow usage, and a superseded transcript can end here too.
+            if let Some(ty) = frame["type"].as_str()
+                && !matches!(ty, "agent_start" | "agent_end")
+            {
                 self.output_rate.observe(ty, frame, now_ms);
             }
+        }
+        if matches!(event, AgentEvent::TurnFinished { .. }) {
+            self.output_rate.boundary("agent_end", now_ms);
         }
         frames
     }
@@ -3255,7 +3274,7 @@ impl AgentBackend {
             )
         };
         if in_flight && turn_gen > 0 && self.turn_observer.turn_gen() != Some(turn_gen) {
-            return self.follow_turn(turn_gen, turn_id);
+            return self.follow_turn(turn_gen, turn_id, crate::clock::wall_ms());
         }
         Vec::new()
     }
@@ -4134,6 +4153,10 @@ impl AgentBackend {
                 let closed = self.sync_turn_observer();
                 self.outbox.extend(closed);
                 let speed_state = self.speed_state();
+                let rate = self
+                    .is_streaming()
+                    .then(|| self.output_rate.read(now_ms))
+                    .flatten();
                 let mut data = json!({
                         "sessionId": self.resume_handle.as_ref().map(|h| h.native_id.as_str()).unwrap_or(tab),
                         "sessionFile": self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
@@ -4143,7 +4166,7 @@ impl AgentBackend {
                         "steeringMode": "one-at-a-time",
                         "followUpMode": "one-at-a-time",
                         "interruptMode": "immediate",
-                        "tokensPerSecond": null,
+                        "tokensPerSecond": rate.map(|(value, _)| value),
                         "autoCompactionEnabled": false,
                         "autoRetryEnabled": false,
                         "messageCount": self.transcript.history.len(),
@@ -4167,6 +4190,9 @@ impl AgentBackend {
                         "fastModeActive": speed_state["fastModeActive"],
                         "ultrafastEnabled": speed_state["ultrafastEnabled"],
                 });
+                if matches!(rate, Some((_, true))) {
+                    data["estimatedRate"] = true.into();
+                }
                 if let Some(title) = &self.title {
                     data["sessionName"] = json!(title.text);
                 }

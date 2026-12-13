@@ -1317,3 +1317,105 @@ async fn a_replaced_turns_late_status_null_never_ends_the_current_turns_compacti
     );
     assert_eq!(state(&mut backend)["isCompacting"], false);
 }
+
+/// The items feed test consumes these lane reads. Replay wire records through
+/// the production parsers and the generation gate, including the brief RPC a
+/// viewer uses when it cannot address the lane directly.
+pub(crate) fn worker_meter_snapshots()
+-> Vec<(&'static str, crate::sidecar::LaneLiveSnapshot, Value)> {
+    use crate::agent::backends::AntigravityStreamParser;
+    use crate::agent::parsers::direct_sse::DirectSseParser;
+
+    let mut codex = CodexStreamParser::new();
+    let mut acp = AntigravityStreamParser::new();
+    let mut claude = ClaudeStreamParser::new();
+    let direct = DirectApiProvider::Anthropic;
+    let mut sse = DirectSseParser::new(direct);
+    let cases = [
+        ("codex", BackendId::ProviderCli(ProviderCliKind::Codex),
+            codex.parse_line(r#"{"method":"turn/started","params":{"turn":{"id":"t"}}}"#).unwrap(),
+            // Hidden reasoning and one complete tool input. The receipt
+            // settles it, and command output must never count as generation.
+            [
+                r#"{"method":"item/started","params":{"item":{"type":"commandExecution","id":"c","command":"cargo test"}}}"#,
+                r#"{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"inputTokens":100,"outputTokens":40,"reasoningOutputTokens":30}}}}"#,
+                r#"{"method":"item/commandExecution/outputDelta","params":{"itemId":"c","delta":"running all tests"}}"#,
+            ].iter().flat_map(|line| codex.parse_line(line).unwrap()).collect()),
+        ("antigravity", BackendId::ProviderCli(ProviderCliKind::Antigravity), vec![],
+            // The first ACP update opens the transcript and runs the call
+            // at once. Its usage_update describes context, not generation.
+            [
+                r#"{"method":"session/update","params":{"sessionId":"agy","update":{"sessionUpdate":"tool_call","toolCallId":"tc","title":"Read","rawInput":{"Path":"Cargo.toml"}}}}"#,
+                r#"{"method":"session/update","params":{"sessionId":"agy","update":{"sessionUpdate":"usage_update","used":53000,"size":1048576}}}"#,
+            ].iter().flat_map(|line| acp.parse_line(line).unwrap()).collect()),
+        ("claude", CLAUDE,
+            claude.parse_line(r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan"}}}"#).unwrap(),
+            claude.parse_line(r#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"done"}}}"#).unwrap()),
+        ("direct", BackendId::DirectApi(direct),
+            sse.feed_str("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"read\"}}\n\n").unwrap(),
+            sse.feed_str(concat!(
+                "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call\",\"name\":\"Read\"}}\n\n",
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"p\\\":1}\"}}\n\n",
+            )).unwrap()),
+    ];
+    let mut readings = Vec::new();
+    for (name, id, first, second) in cases {
+        let (mut lane, _) = started_backend(id);
+        let (generation, _) = lane.begin_turn_at(None, 0);
+        lane.active
+            .as_ref()
+            .unwrap()
+            .streaming
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        for (now, events) in [(500, first), (1000, second)] {
+            for event in events {
+                let accepted = lane.accept_event(Some(generation), &event).unwrap();
+                lane.translate_event(&event, accepted, "sess", now).unwrap();
+            }
+        }
+        let snapshot = lane.live_snapshot_at(1000);
+        let remote = state(&mut lane);
+        assert_eq!(
+            remote["tokensPerSecond"].as_f64(),
+            snapshot.output_rate.map(|r| r.0),
+            "{name}"
+        );
+        assert_eq!(lane.live_snapshot_at(3001).output_rate, None);
+        readings.push((name, snapshot, remote));
+    }
+    readings.push((
+        "omp",
+        crate::sidecar::lane::omp_meter_snapshot(),
+        Value::Null,
+    ));
+    readings
+}
+
+#[test]
+fn antigravity_usage_only_steps_exclude_tool_time_and_do_not_count_whole_inputs_twice() {
+    let mut parser = crate::agent::backends::AntigravityStreamParser::new();
+    let (mut lane, _) = started_backend(BackendId::ProviderCli(ProviderCliKind::Antigravity));
+    let (generation, _) = lane.begin_turn_at(None, 0);
+    // Two model calls with no visible deltas, separated by a long tool run.
+    let capture =
+        include_str!("../../../../agent/src/agent/backends/fixtures/antigravity/tool-ask.ndjson");
+    for (now, line) in [0, 0, 4000, 4000, 14000, 18000, 18000]
+        .into_iter()
+        .zip(capture.lines())
+    {
+        for event in parser.parse_line(line).unwrap() {
+            let accepted = lane.accept_event(Some(generation), &event).unwrap();
+            lane.translate_event(&event, accepted, "sess", now).unwrap();
+        }
+        if now == 14000 {
+            assert!(lane.live_snapshot_at(now).output_rate.is_none());
+        }
+    }
+    let snap = lane.live_snapshot_at(18000);
+    assert_eq!(snap.pending_tokens, 0);
+    // agy reports reasoning separately. The tool's ten seconds are excluded.
+    assert_eq!(
+        snap.output_rate,
+        Some(((240.0 + 172.0 + 166.0 + 76.0) / 8.0, true))
+    );
+}

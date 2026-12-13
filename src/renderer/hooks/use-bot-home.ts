@@ -61,6 +61,24 @@ export function useBotHome(
 	const key = JSON.stringify([bot.device ?? null, bot.id]);
 	const enabled = online && active;
 
+	// A stalled host may leave a read pending for much longer than the
+	// lane's idle cutoff. Expire the speed without losing the last total.
+	useEffect(() => {
+		if (!snap?.fresh) return;
+		const expire = () => setSnap(prev => (prev === snap ? { ...snap, fresh: false } : prev));
+		if (!enabled) {
+			expire();
+			return;
+		}
+		if (
+			!Array.from(snap.liveByItem.values()).some(line => line.tokensPerSecond) &&
+			!snap.workers?.some(worker => worker.live?.tokensPerSecond)
+		)
+			return;
+		const timer = setTimeout(expire, 2 * METER_MS);
+		return () => clearTimeout(timer);
+	}, [enabled, snap]);
+
 	useEffect(() => {
 		if (!enabled) return;
 		void refreshKey;

@@ -19,6 +19,7 @@ const LIMITS: &str = "{\"type\":\"ready\",\"supportedProtocolVersions\":[1,2],\"
 
 mod agent_live_work;
 mod agent_turn_contract;
+pub(crate) use agent_turn_contract::worker_meter_snapshots;
 mod wsl_state;
 
 #[test]
