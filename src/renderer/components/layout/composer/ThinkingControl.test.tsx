@@ -17,11 +17,11 @@ import { I18nProvider, translate } from "../../../lib/i18n";
 import { useModelStore } from "../../../stores/model";
 import { useSessionStore } from "../../../stores/session";
 import { useTabsStore } from "../../../stores/tabs";
-import { ThinkingLevelField, useThinkingName } from "./ThinkingControl";
+import { ThinkingLevelField, useThinkingLabel } from "./ThinkingControl";
 
 /** The model chip's level name. */
 function ThinkingName() {
-	return <span data-thinking-name>{useThinkingName()}</span>;
+	return <span data-thinking-name>{useThinkingLabel().name}</span>;
 }
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -121,7 +121,7 @@ afterEach(async () => {
 });
 
 describe("ThinkingLevelField", () => {
-	it("names the resolved Auto value without widening the track labels or changing a queued pick", async () => {
+	it("keeps Auto in the readout and accessible value until another effort is queued", async () => {
 		installMockOmp();
 		useModelStore.setState({
 			thinkingConfigured: "auto",
@@ -131,9 +131,8 @@ describe("ThinkingLevelField", () => {
 		});
 		await mount(<ThinkingLevelField />);
 		const readout = () => document.querySelector("[data-step-value]")?.textContent;
-		expect(field()?.getAttribute("aria-valuetext")).toBe(
-			translate("input.thinking.autoResolved", { level: translate("input.thinking.name.high") }),
-		);
+		expect(readout()).toBe(translate("input.thinking.name.auto"));
+		expect(field()?.getAttribute("aria-valuetext")).toBe(translate("input.thinking.name.auto"));
 		expect(document.querySelector(".omp-step-slider-labels")?.firstChild?.textContent).toBe(
 			translate("input.thinking.name.auto"),
 		);

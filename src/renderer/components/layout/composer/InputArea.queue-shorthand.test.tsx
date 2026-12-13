@@ -1891,16 +1891,14 @@ describe("InputArea run settings and modes", () => {
 		await mount();
 	});
 
-	it("shows Auto until resolved, then its effort, and only the chosen level after a manual pick", async () => {
+	it("keeps Auto after resolution and shows the chosen level after a manual pick", async () => {
 		useModelStore.setState({ model: { provider: "acme", id: "acme-opus-5", name: "Acme Opus 5" } });
 		await mount();
 		const effort = () => document.querySelector("button[data-model-chip] .omp-composer-effort")?.textContent;
 		await act(async () => useModelStore.setState({ thinkingConfigured: "auto" }));
 		expect(effort()).toBe(`· ${translate("input.thinking.name.auto")}`);
 		await act(async () => useModelStore.setState({ thinkingAutoResolved: "xhigh" }));
-		const resolved = translate("input.thinking.autoResolved", { level: translate("input.thinking.name.xhigh") });
-		expect(effort()).toBe(`· ${resolved}`);
-		expect(document.querySelector("[data-model-chip] .sr-only")?.textContent).toContain(resolved);
+		expect(effort()).toBe(`· ${translate("input.thinking.name.auto")}`);
 		await act(async () => useModelStore.setState({ thinkingConfigured: "high" }));
 		expect(effort()).toBe(`· ${translate("input.thinking.name.high")}`);
 	});

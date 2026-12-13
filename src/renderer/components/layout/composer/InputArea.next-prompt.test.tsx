@@ -848,93 +848,15 @@ describe("InputArea suggestions of a tab on another backend", () => {
 	});
 });
 
-describe("InputArea rewrite preview", () => {
-	const wand = () => document.querySelector("[data-rewrite-prompt]");
-	const preview = () => document.querySelector("[data-rewrite-preview]");
-	const apply = () => document.querySelector("[data-rewrite-apply]");
-	const requests = () => rpcCommand.mock.calls.flatMap(([cmd]) => (cmd.type === "rewrite_prompt" ? [cmd] : []));
-
-	it("offers local cleanup of a repeated request after IME composition without calling a model", async () => {
-		await mount();
-		await setBuiltin();
-		vi.useFakeTimers();
-		const request = "이 문제 해결해 줘";
-		await fire("onCompositionStart");
-		await typeInto(`${request}\n${request}`);
-		await advance(1000);
-		expect(preview()).toBeNull();
-		await fire("onCompositionEnd");
-		await advance(1000);
-		expect(requests()).toHaveLength(0);
-		expect(preview()?.textContent).toContain(request);
-		expect(useComposerStore.getState().draft).toBe(`${request}\n${request}`);
-		await click(apply());
-		expect(useComposerStore.getState().draft).toBe(request);
-		await typeInto("    keep this\n    keep this");
-		await advance(1000);
-		expect(preview()).toBeNull();
-	});
-
-	it("previews only on request, then applies as an editable draft without submitting", async () => {
-		await mount();
-		const draft = "버그 고쳐줘 테스트도";
-		const edited = "버그를 수정하고 테스트를 실행해 줘.";
-		await typeInto(draft);
-		expect(requests()).toHaveLength(0);
-		rpcCommand.mockResolvedValueOnce(ok({ text: edited }));
-		await click(wand());
-		expect(requests()).toMatchObject([{ draft }]);
-		expect(preview()?.textContent).toContain(edited);
-		expect(useComposerStore.getState().draft).toBe(draft);
-		await click(apply());
-		expect(useComposerStore.getState().draft).toBe(edited);
-		expect(preview()).toBeNull();
-		expect(rpcCommand.mock.calls.some(([cmd]) => cmd.type === "prompt")).toBe(false);
-	});
-
-	it.each(["edit", "session", "cancel"])(
-		"cancels on %s and ignores even a late reply to the same draft",
-		async reason => {
-			await mount();
-			const draft = "Review this function";
-			await typeInto(draft);
-			const pending = Promise.withResolvers<RpcResponse>();
-			rpcCommand.mockReturnValueOnce(pending.promise);
-			await click(wand());
-			expect(preview()?.getAttribute("data-rewrite-preview")).toBe("pending");
-			if (reason === "edit") {
-				await typeInto("changed");
-				await typeInto(draft);
-			} else if (reason === "session") {
-				await act(async () => useSessionStore.setState({ sessionId: "another" }));
-			} else await click(document.querySelector("[data-rewrite-dismiss]"));
-			expect(rpcCommand).toHaveBeenCalledWith({ type: "cancel_prompt_rewrite", requestId: requests()[0].requestId });
-			await act(async () => pending.resolve(ok({ text: "Late result" })));
-			expect(preview()).toBeNull();
-			expect(useComposerStore.getState().draft).toBe(draft);
-		},
-	);
-
-	it("keeps commands, folded pastes and unsafe output out of the rewrite path", async () => {
-		await mount();
-		for (const text of [
-			"",
-			" /clear",
-			"!echo 1",
-			"$ print(1)",
-			"-> test",
-			"=> test",
-			"see [Paste #1, 2000 chars]",
-			"a".repeat(4001),
-		]) {
-			await typeInto(text);
-			expect(wand()).toBeNull();
-		}
-		await typeInto("Try this");
-		rpcCommand.mockResolvedValueOnce(ok({ text: "!echo yes" }));
-		await click(wand());
-		expect(apply()).toBeNull();
-		expect(preview()?.getAttribute("data-rewrite-preview")).toBe("unavailable");
-		expect(useComposerStore.getState().draft).toBe("Try this");
-	});
+it("keeps a repeated draft intact without offering a rewrite in the toolbar or a preview", async () => {
+	await mount();
+	await setBuiltin();
+	vi.useFakeTimers();
+	const draft = "이 문제 해결해 줘\n이 문제 해결해 줘";
+	await typeInto(draft);
+	expect(document.querySelector("[data-rewrite-prompt]")).toBeNull();
+	await advance(1000);
+	expect(document.querySelector("[data-rewrite-preview]")).toBeNull();
+	expect(useComposerStore.getState().draft).toBe(draft);
+	expect(rpcCommand.mock.calls.some(([cmd]) => cmd.type === "rewrite_prompt")).toBe(false);
 });

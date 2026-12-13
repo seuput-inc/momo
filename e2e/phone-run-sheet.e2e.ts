@@ -210,6 +210,16 @@ for (const width of WIDTHS) {
 		test(`the composer row keeps clear of Stop and Send · ${width} · ${lang}`, async () => {
 			const page = await openPhone({ lang, width });
 			try {
+				await page.evaluate(() =>
+					window.__stores?.model.setState({
+						thinkingConfigured: "auto",
+						thinkingLevel: "high",
+						thinkingAutoResolved: "high",
+					}),
+				);
+				const effort = page.locator("[data-model-chip] .omp-composer-effort");
+				await expect(effort).toBeVisible();
+				await expect(effort).toHaveText(lang === "ko" ? "· 자동" : "· Auto");
 				await expectRowClear(page, "idle");
 				// Idle (the common state) holds every control with no sideways scroll.
 				expect(

@@ -7,7 +7,7 @@
  * on release, so crossing five steps sends one pick; a click a script sends to a step's dot picks that step. `label`
  * is drawn above as a button that opens every step as a dense two-column list (its number, its name, the held one
  * checked): one press picks any step, the names a long ladder cannot spell under its track included, and closes the
- * list. The held step's name (or its more specific `valueLabel`) sits beside the label and `end` after
+ * list. The held step's name sits beside the label and `end` after
  * that (a toggle that belongs to the same value). Under the track each step has a dot; every step is named
  * while they fit (six), a longer ladder names its ends and two between, and the first and last names sit on the
  * track's edges so none is cut.
@@ -43,8 +43,6 @@ export interface StepSliderProps<V extends string> {
 	options: readonly StepSliderOption<V>[];
 	/** The held step; null while none is. */
 	value: V | null;
-	/** A more specific readout for the held step, leaving its track and list labels short. */
-	valueLabel?: string;
 	onChange: (next: V) => void;
 	optionAttr: `data-${string}`;
 	/** The held step stands in for one the ladder does not offer: a press on it still picks it. */
@@ -85,7 +83,6 @@ export function StepSlider<V extends string>({
 	label,
 	options,
 	value,
-	valueLabel,
 	onChange,
 	optionAttr,
 	reselect,
@@ -106,7 +103,6 @@ export function StepSlider<V extends string>({
 	const last = options.length - 1;
 	const heldIndex = options.findIndex(option => option.value === value);
 	const shown = drag ?? heldIndex;
-	const shownLabel = options[shown]?.value === value && valueLabel ? valueLabel : options[shown]?.label;
 	const position = shown < 0 || last <= 0 ? 0 : shown / last;
 	const labelled = new Set(stepSliderLabelled(options.length));
 
@@ -257,7 +253,7 @@ export function StepSlider<V extends string>({
 				<span className="min-w-0 flex-1" />
 				{/* The slider says its own value; this is the sighted reading of it. */}
 				<span aria-hidden className="shrink-0 text-sc-sm font-medium text-(--sc-text) tabular-nums" data-step-value>
-					{shownLabel}
+					{options[shown]?.label}
 				</span>
 				{end}
 			</div>
@@ -268,7 +264,7 @@ export function StepSlider<V extends string>({
 				aria-valuemax={last}
 				aria-valuemin={0}
 				aria-valuenow={Math.max(0, shown)}
-				aria-valuetext={shownLabel ?? ""}
+				aria-valuetext={options[shown]?.label ?? ""}
 				className="omp-step-slider-body"
 				data-dragging={drag !== null || undefined}
 				onClick={() => {

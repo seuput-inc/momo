@@ -397,7 +397,7 @@ describe("model chip", () => {
 	});
 
 	it.each(["ko", "en"] as const)(
-		"shows Auto and its live effort on the chip, in its accessible name and in its tooltip in %s",
+		"keeps Auto alone on the chip, in its accessible name and in its tooltip in %s",
 		async lang => {
 			await loadLocale(lang);
 			setLanguageOverride(lang);
@@ -413,18 +413,21 @@ describe("model chip", () => {
 				await render();
 				const chip = container.querySelector("button[data-model-chip]") as unknown as HTMLElement;
 				expect(chip.querySelector(".omp-composer-model-label")?.textContent).toBe("Sonnet 5.5");
-				const resolved = translate("input.thinking.autoResolved", { level: translate("input.thinking.name.high") });
-				expect(chip.querySelector(".omp-composer-effort")?.textContent).toBe(`· ${resolved}`);
+				const auto = lang === "ko" ? "자동" : "Auto";
+				expect(chip.querySelector(".omp-composer-effort")?.textContent).toBe(`· ${auto}`);
 				expect(chip.querySelector(".sr-only")?.textContent).toBe(
-					translate("input.modelLabelThinking", { model: "Claude Sonnet 5.5", level: resolved }),
+					translate("input.modelLabelThinking", { model: "Claude Sonnet 5.5", level: auto }),
 				);
 				const tip = await tooltipOf(chip);
-				expect(tip).toContain("Claude Sonnet 5.5");
-				expect(tip).toContain(resolved);
+				expect(tip).toContain(
+					translate("input.modelTooltipThinking", {
+						name: "Claude Sonnet 5.5",
+						id: "claude-sonnet-5-5",
+						level: auto,
+					}),
+				);
 				await act(async () => useModelStore.setState({ thinkingLevel: "low", thinkingAutoResolved: "low" }));
-				const low = lang === "ko" ? "자동 · 낮음" : "Auto · Low";
-				expect(chip.querySelector(".omp-composer-effort")?.textContent).toBe(`· ${low}`);
-				expect(chip.querySelector(".sr-only")?.textContent).toContain(low);
+				expect(chip.querySelector(".omp-composer-effort")?.textContent).toBe(`· ${auto}`);
 			} finally {
 				await act(async () => setLanguageOverride(null));
 			}

@@ -282,6 +282,21 @@ describe("phone toolbar", () => {
 
 	const neon = { id: "gemini-4-neon", name: "Gemini 4 Neon", provider: "google" };
 	const sonnet = { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "anthropic" };
+	it("keeps Auto on the phone chip after effort resolution and follows a manual pick", async () => {
+		useModelStore.setState({
+			model: sonnet,
+			availableThinkingLevels: ["low", "high"],
+			thinkingConfigured: "auto",
+			thinkingLevel: "high",
+			thinkingAutoResolved: "high",
+		});
+		await render();
+		const effort = () => q("[data-model-chip] .omp-composer-effort")?.textContent;
+		expect(effort()).toBe(`· ${translate("input.thinking.name.auto")}`);
+		await act(async () => useModelStore.setState({ thinkingConfigured: "low" }));
+		expect(effort()).toBe(`· ${translate("input.thinking.name.low")}`);
+	});
+
 	it.each([
 		{ model: sonnet, route: "anthropic", label: "Sonnet 5.5", mark: "anthropic" },
 		{ model: sonnet, route: "anthropic-api-key-2", label: "Sonnet 5.5", mark: "anthropic" },
