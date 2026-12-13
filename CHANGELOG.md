@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.16.1] - 2026-12-14
+
+Momo를 다시 시작해도 대화별로 선택한 모델이 유지되고, 하위 작업이 진행 중일 때는 상위 대화의 입력창에도 작업 표시가 나타납니다.
+
+- **모델 선택** — 모델 목록에서 `@default`를 제거했습니다. 재시작하거나 대화를 복원할 때 선택한 모델을 유지하고 `Unknown model ID: @default (-32602)` 오류가 발생하던 문제를 고쳤습니다. (#592)
+- **이미지** — A2UI로 이미 표시한 이미지는 같은 답변 하단에 파일 카드로 다시 표시하지 않습니다. (#593)
+- **작업 표시** — 자식 세션, 봇, 원격 워커, 서브에이전트가 작업하는 동안 상위 대화의 입력창에서 작업 애니메이션이 사라지던 문제를 고쳤습니다. (#594)
+- **Google Gemini Ultra 사용량** — 이전 버전의 omp에서 Gemini Ultra 사용량만 조회되지 않으면 `omp` 19.6.0 이상으로 업데이트하라는 안내가 나타납니다. 여러 계정을 함께 쓸 때 다른 계정의 사용량은 그대로 표시합니다. (#595)
+- **봇 사이드바** — 봇 대화의 오른쪽 사이드바에서 작업, 파일 탐색기, 에이전트, Git 변경, 검사, 터미널, 미리보기를 바로 열 수 있습니다. 모바일에서는 메뉴를 정확히 누를 수 있도록 터치 영역을 조정했습니다. (#597)
+
+<!-- en -->
+
+Momo now remembers each chat’s model after a restart and shows when delegated work is still running in the parent chat’s composer.
+
+- **Model selection** — Removed `@default` from the model picker. Restarting Momo or restoring a chat now keeps your selected model and avoids the `Unknown model ID: @default (-32602)` error. (#592)
+- **Images** — Images shown in an A2UI card no longer appear again as file cards at the bottom of the same reply. (#593)
+- **Work indicator** — Fixed an issue where the animation in the parent chat’s composer disappeared while child sessions, bots, remote workers or subagents were still working. (#594)
+- **Google Gemini Ultra usage** — When only Gemini Ultra usage is missing on an older version of `omp`, Momo suggests updating to 19.6.0 or later. Usage for your other accounts stays visible. (#595)
+- **Bot sidebar** — Open Work, File Explorer, Agents, Git Changes, Checks, Terminal and Preview directly from the right sidebar in a bot chat. Adjusted touch targets on mobile to make each menu easier to tap. (#597)
+
 ## [0.16.0] - 2026-12-13
 
 이제 대화에서 3D 모델을 돌려 보고 구조와 치수를 확인하거나 애니메이션을 재생할 수 있습니다.
