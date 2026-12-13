@@ -3,7 +3,10 @@
 use super::*;
 use crate::sessions;
 
-pub async fn native_resume(ctx: &IpcContext, path: &str) -> Result<Value, Fault> {
+pub async fn native_resume(
+    ctx: &IpcContext,
+    path: &str,
+) -> Result<crate::agent::ResumeHandle, Fault> {
     let input = serde_json::from_value(json!({
         "profile":ctx.user_data, "bots":binding().bots, "sessionRef":path
     }))
@@ -13,15 +16,14 @@ pub async fn native_resume(ctx: &IpcContext, path: &str) -> Result<Value, Fault>
             "Native session journal root unavailable",
         )
     })?;
-    let answer = sessions::blocking(move || sessions::catalog::native_resume(input)).await?;
-    let value: Value = serde_json::from_str(answer.result.get()).map_err(Fault::internal)?;
-    if value.is_null() {
-        return Err(Fault::new(
-            "session_not_open",
-            "This conversation is available as read-only history.",
-        ));
-    }
-    Ok(value)
+    sessions::blocking(move || sessions::catalog::tab_resume(input))
+        .await?
+        .ok_or_else(|| {
+            Fault::new(
+                "session_not_open",
+                "This conversation is available as read-only history.",
+            )
+        })
 }
 
 /// Match the requested file only. A failed read is not an invitation to open in the caller's folder.

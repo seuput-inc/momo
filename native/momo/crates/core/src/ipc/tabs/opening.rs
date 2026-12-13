@@ -47,16 +47,23 @@ pub(crate) fn resume(
     path: Option<&str>,
     backend: Option<BackendId>,
 ) -> Result<Option<ResumeHandle>, Fault> {
-    let (Some(value), Some(path)) = (payload.get("resumeHandle"), path) else {
+    let (Some(value), Some(path)) = (payload.get("resumeHandle").filter(|v| !v.is_null()), path)
+    else {
         return Ok(None);
     };
-    if backend.is_none_or(|b| b == BackendId::Omp) {
+    if path.starts_with("momo-journal:") || backend.is_none_or(|b| b == BackendId::Omp) {
         return Ok(None);
     }
-    let mut handle: ResumeHandle = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
-    if Some(handle.backend) != backend
-        || handle.native_id != path
-        || !native_session_id(path)
+    let handle: ResumeHandle = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+    if Some(handle.backend) != backend || handle.native_id != path {
+        return Err(invalid());
+    }
+    validate(handle).map(Some)
+}
+
+fn validate(mut handle: ResumeHandle) -> Result<ResumeHandle, Fault> {
+    let path = &handle.native_id;
+    if !native_session_id(path)
         || (path.contains(':')
             && !(matches!(handle.backend, BackendId::DirectApi(_)) && direct_id(path)))
     {
@@ -69,7 +76,25 @@ pub(crate) fn resume(
             return Err(invalid());
         }
     }
-    Ok(Some(handle))
+    Ok(handle)
+}
+
+/// Only the owning host may turn an opaque ID into launch credentials.
+/// A journal ref identifies its backend. A bare ID must agree with any backend supplied.
+pub(crate) async fn owner_resume(
+    ctx: &IpcContext,
+    file: &str,
+    backend: Option<BackendId>,
+) -> Result<Option<ResumeHandle>, Fault> {
+    let journal = file.starts_with("momo-journal:");
+    if !journal && !native_session_id(file) {
+        return Ok(None);
+    }
+    let handle = sessions::native_resume(ctx, file).await?;
+    if !journal && backend.is_some_and(|b| b != handle.backend) {
+        return Err(invalid());
+    }
+    validate(handle).map(Some)
 }
 
 fn text(v: &Value, field: &str) -> Option<String> {
@@ -79,14 +104,14 @@ fn text(v: &Value, field: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-pub(super) fn spawn(ctx: IpcContext, mut payload: Value, home: bool) -> Handled {
+pub(super) fn spawn(ctx: IpcContext, payload: Value, home: bool) -> Handled {
     Box::pin(async move {
         let Some(win) = pool_window(&ctx) else {
             return Ok(Some(Value::Null));
         };
         let device = text(&payload, "device");
         let mut path = text(&payload, "sessionPath");
-        let mut journal = false;
+
         if device.is_none()
             && let Some(file) = path.as_deref()
             && (file.starts_with("momo-live:") || file.starts_with("momo-journal:"))
@@ -109,13 +134,6 @@ pub(super) fn spawn(ctx: IpcContext, mut payload: Value, home: bool) -> Handled 
                 )
                 .await
                 .map(Some);
-            }
-            if let Some(file) = path.as_deref().filter(|s| s.starts_with("momo-journal:")) {
-                let saved = sessions::native_resume(&ctx, file).await?;
-                payload["backend"] = saved["backend"].clone();
-                payload["resumeHandle"] = saved["resumeHandle"].clone();
-                path = Some(text(&saved["resumeHandle"], "nativeId").ok_or_else(invalid)?);
-                journal = true;
             }
         }
         let backend = match payload.get("backend") {
@@ -153,7 +171,7 @@ pub(super) fn spawn(ctx: IpcContext, mut payload: Value, home: bool) -> Handled 
                 return Ok(Some(reply));
             }
             if device.is_none()
-                && !journal
+                && !file.starts_with("momo-journal:")
                 && let Some(lane) = sessions::hosted_lanes()
                     .into_iter()
                     .find(|lane| lane["sessionPath"] == file)
@@ -162,6 +180,14 @@ pub(super) fn spawn(ctx: IpcContext, mut payload: Value, home: bool) -> Handled 
                 return pool::attach_hosted(win, owner, file.into(), text(&payload, "kind"))
                     .await
                     .map(Some);
+            }
+            if device.is_none()
+                && request.resume_handle.is_none()
+                && let Some(handle) = owner_resume(&ctx, file, backend).await?
+            {
+                request.session_path = Some(handle.native_id.clone());
+                request.backend = Some(handle.backend);
+                request.resume_handle = Some(handle);
             }
             if let Some(handle) = &request.resume_handle {
                 if let Some(cwd) = &handle.cwd {
@@ -250,11 +276,32 @@ pub(super) fn bot(ctx: IpcContext, request: &Value, home: bool) -> Handled {
     })
 }
 
+fn missing_folder(folder: &str) -> Fault {
+    Fault::new(
+        "session_folder_missing",
+        format!("The folder this session belongs in no longer exists: {folder}"),
+    )
+}
+
+fn native_window(handle: &ResumeHandle, kind: &Value) -> Value {
+    // The ordinary window target carries only a path. Restore a single verified tab
+    // so the backend, account and handle survive the shell's window round trip.
+    json!({"layout":{"version":1,"activeIndex":0,"tabs":[{
+        "sessionPath":handle.native_id,"backend":handle.backend,"accountId":handle.account_id(),
+        "resumeHandle":handle,"cwd":handle.cwd,"kind":if kind == "chat" {"chat"} else {"agent"}
+    }]}})
+}
+
+async fn focus_owner(window: &Value) -> Result<bool, Fault> {
+    let Some(owner) = window.as_i64().filter(|id| *id > 0) else {
+        return Ok(false);
+    };
+    crate::ipc::shell_request("win.focus", &json!({"win":owner})).await
+}
+
 pub(super) async fn new_window(ctx: IpcContext, target: &Value) -> Result<Value, Fault> {
     use crate::ipc::shell_request;
-    if let Some(owner) = target["ownerWindow"].as_i64().filter(|id| *id > 0)
-        && shell_request::<bool>("win.focus", &json!({"win":owner})).await?
-    {
+    if focus_owner(&target["ownerWindow"]).await? {
         return Ok(json!(true));
     }
     let mut request = json!({});
@@ -267,6 +314,24 @@ pub(super) async fn new_window(ctx: IpcContext, target: &Value) -> Result<Value,
             request["device"] = json!(host);
         }
         if let Some(path) = text(target, "sessionPath") {
+            if device.is_none()
+                && let Some(handle) = owner_resume(&ctx, &path, None).await?
+            {
+                if path != handle.native_id {
+                    let held =
+                        pool::ipc_session_owner(None, handle.native_id.clone(), None).await?;
+                    if focus_owner(&held["winId"]).await? {
+                        return Ok(json!(true));
+                    }
+                }
+                let folder = handle.cwd.as_ref().ok_or_else(invalid)?;
+                if !tokio::fs::metadata(folder).await.is_ok_and(|d| d.is_dir()) {
+                    return Err(missing_folder(&folder.to_string_lossy()));
+                }
+                return shell_request::<bool>("win.open", &native_window(&handle, &target["kind"]))
+                    .await
+                    .map(Value::Bool);
+            }
             let info = if let Some(host) = &device {
                 if native_session_id(&path) {
                     json!({"kind":target["kind"]})
@@ -299,13 +364,7 @@ pub(super) async fn new_window(ctx: IpcContext, target: &Value) -> Result<Value,
                 request["kind"] = json!("chat");
             } else {
                 if info["missing"] == true {
-                    return Err(Fault::new(
-                        "session_folder_missing",
-                        format!(
-                            "The folder this session belongs in no longer exists: {}",
-                            info["folder"].as_str().unwrap_or_default()
-                        ),
-                    ));
+                    return Err(missing_folder(info["folder"].as_str().unwrap_or_default()));
                 }
                 cwd = text(&info, "folder").or(cwd);
                 request["kind"] = json!("agent");
@@ -332,6 +391,32 @@ mod tests {
         assert!(direct_id("direct:12345678-0123-abcd-EF01-abcdef123456"));
         assert!(!direct_id("direct:bad"));
         assert!(!direct_id("direct:12345678-0123-abcd-EF01-abcdef12345Z"));
+    }
+
+    #[test]
+    fn new_window_restores_the_verified_native_tab_with_its_account() {
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        let mut handle = ResumeHandle::new(backend, "thread");
+        handle.cwd = Some("/saved/project".into());
+        handle.set_account_id("owner");
+        let request = native_window(&handle, &json!("chat"));
+        let tab = &request["layout"]["tabs"][0];
+        assert_eq!(tab["sessionPath"], "thread");
+        assert_eq!(tab["backend"], json!(backend));
+        assert_eq!(tab["accountId"], "owner");
+        assert_eq!(tab["kind"], "chat");
+        assert_eq!(tab["cwd"], "/saved/project");
+        assert_eq!(tab["resumeHandle"], json!(handle));
+        assert!(
+            resume(tab, Some("momo-journal:codex:ref"), Some(backend))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            resume(&json!({"resumeHandle":null}), Some("thread"), Some(backend))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

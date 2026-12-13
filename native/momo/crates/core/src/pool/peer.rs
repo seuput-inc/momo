@@ -467,38 +467,38 @@ async fn open(
             let mut file = path.map(str::to_string);
             let mut kind = params["kind"].as_str().unwrap_or("agent").to_string();
             let mut cwd = params["cwd"].as_str().unwrap_or_default().to_string();
-            let mut launch = params.clone();
-            if let Some(reference) = path {
-                if reference.starts_with("momo-live:") || reference.starts_with("momo-journal:") {
-                    let row = crate::sessions::ipc::catalog_row(caller.clone(), reference).await?;
-                    if let Some(live) = row["ownerTabId"]
-                        .as_str()
-                        .filter(|_| row["liveRef"].is_string())
-                    {
-                        target = Some(live.to_string());
-                    } else {
-                        file = Some(row["path"].as_str().ok_or_else(missing)?.to_string());
-                    }
-                }
-                if let Some(saved) = file.as_deref().filter(|s| s.starts_with("momo-journal:")) {
-                    let restored = crate::sessions::ipc::native_resume(caller, saved).await?;
-                    launch["backend"] = restored["backend"].clone();
-                    launch["resumeHandle"] = restored["resumeHandle"].clone();
-                    file = Some(
-                        launch["resumeHandle"]["nativeId"]
-                            .as_str()
-                            .ok_or_else(invalid)?
-                            .to_string(),
-                    );
+
+            if let Some(reference) = path
+                && (reference.starts_with("momo-live:") || reference.starts_with("momo-journal:"))
+            {
+                let row = crate::sessions::ipc::catalog_row(caller.clone(), reference).await?;
+                if let Some(live) = row["ownerTabId"]
+                    .as_str()
+                    .filter(|_| row["liveRef"].is_string())
+                {
+                    target = Some(live.to_string());
+                } else {
+                    file = Some(row["path"].as_str().ok_or_else(missing)?.to_string());
                 }
             }
             if target.is_none() {
-                let backend = launch
+                use crate::ipc::tabs::opening;
+                let mut backend = params
                     .get("backend")
                     .map(|b| serde_json::from_value(b.clone()).map_err(|_| invalid()))
                     .transpose()?;
-                let resume_handle =
-                    crate::ipc::tabs::opening::resume(&launch, file.as_deref(), backend)?;
+                let mut resume_handle = opening::resume(params, file.as_deref(), backend)?;
+                // Only a handle recovered here may select a local account for a peer.
+                let mut account_id = None;
+                if resume_handle.is_none()
+                    && let Some(path) = file.as_deref()
+                    && let Some(handle) = opening::owner_resume(caller, path, backend).await?
+                {
+                    file = Some(handle.native_id.clone());
+                    backend = Some(handle.backend);
+                    account_id = handle.account_id().map(str::to_owned);
+                    resume_handle = Some(handle);
+                }
                 if let Some(handle) = &resume_handle {
                     if let Some(folder) = &handle.cwd {
                         cwd = folder.to_string_lossy().into_owned();
@@ -554,6 +554,7 @@ async fn open(
                     session_path: file,
                     defer_start: true,
                     backend,
+                    account_id,
                     resume_handle,
                     worker_route: params.get("workerRoute").filter(|_| fresh).cloned(),
                     ..Default::default()
