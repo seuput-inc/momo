@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.15.1] - 2026-12-13
+
+휴대폰에서 다른 앱을 쓰거나 화면 잠금을 해제한 뒤 Momo로 돌아오면 대화가 멈추던 문제를 고쳤습니다.
+
+- **모바일 연결 복구** — 모바일 웹과 PWA에서 절전 전에 쌓인 이벤트 때문에 끊긴 연결을 유지하던 문제를 고쳤습니다. 복귀 후 2.5초 안에 `pong` 응답이 없으면 즉시 연결을 교체합니다. 재시도 대기 시간을 초기화하고 미완료 RPC를 정리한 뒤 현재 탭과 대화를 다시 동기화합니다. (#571)
+- **페어링 기기와 모델명** — 페어링된 모바일 웹에서 인증 정보를 노출하지 않고 원격 기기의 오케스트레이션 역할과 사용량을 조회하고(`workspace`) 역할을 편집할 수 있습니다(`settings-write`). 모바일 입력창은 Antigravity 캐시와 원격 기기에서 불러온 Gemini 4 Neon을 모두 브랜드 심볼과 함께 `4 Neon`으로 표시합니다. (#572)
+- **할당량 원장** — 기존 영수증 데이터를 그대로 스트리밍해 기기 잠금을 보유하는 동안 원장을 다시 조립하는 비용을 줄였습니다. 부하가 클 때도 Windows 경합 테스트가 안정적으로 실행되도록 했습니다. (#570)
+
+<!-- en -->
+
+We fixed a freeze when you return to Momo after switching apps or unlocking your phone.
+
+- **Mobile reconnection** — Buffered events from before sleep could keep a dead connection open in the mobile browser or PWA. If no `pong` arrives within 2.5 seconds of your return, Momo immediately replaces the connection, resets the retry delay, clears pending RPCs and resyncs the current tab and conversation. (#571)
+- **Paired devices and model names** — On the paired mobile web page, you can now view a remote computer’s orchestration roles and usage (`workspace`) and edit roles (`settings-write`) without exposing credentials. The mobile composer shows Gemini 4 Neon as `4 Neon` alongside its brand symbol whether the model comes from the Antigravity cache or a remote computer. (#572)
+- **Quota ledger** — Streaming existing receipt bytes directly reduces the work needed to rebuild the ledger while holding the device lock. We also made Windows contention tests more reliable under heavy load. (#570)
+
 ## [0.15.0] - 2026-12-13
 
 봇이 지난 작업에서 배운 스킬과 기억을 다음 작업에 활용하고, 작업이 진행되는 동안 추론 강도를 스스로 조절합니다.
