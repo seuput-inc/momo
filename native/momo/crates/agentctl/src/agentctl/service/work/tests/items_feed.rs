@@ -1666,3 +1666,67 @@ async fn bot_home_surfaces_live_background_jobs_and_watch_schedules_identically_
     assert_eq!(bg[3]["kind"], "schedule");
     assert!(bg[3]["startedAtMs"].as_u64().is_some());
 }
+
+#[tokio::test]
+async fn backend_output_reaches_local_and_paired_item_meters() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../../sidecar/tests/item-rates.json")).unwrap();
+    for (name, snap, state) in crate::sidecar::tests::worker_meter_snapshots() {
+        let lane = format!("test-wire-meter-{name}");
+        let responder = crate::sidecar::register_test_live_lane(&lane, snap);
+        let root = Scratch::new();
+        let mut world = bot_world("demo");
+        let worker = &mut world["tabs"][3];
+        worker["busy"] = json!(true);
+        worker["status"] = json!("running");
+        worker["laneTab"] = json!(lane);
+        // The link still names the worker's original id after promotion.
+        worker["formerIds"] = json!(["/s/work.jsonl"]);
+        worker["sessionPath"] = json!("promoted");
+        let (host, _) = rig(world.clone(), Caps::default(), main_of(|_, _| None));
+        own_rows(&host, &root, name);
+        let home = host
+            .items_query(json!({"protocol":2,"device":null,"action":"botHome","bot":"b"}))
+            .await
+            .unwrap();
+        let peer = host
+            .items_answer_from(&json!({"protocol":2,"action":"itemsLive","bot":"b"}))
+            .await
+            .unwrap();
+        crate::sidecar::unregister_test_lane(&lane);
+        responder.abort();
+        assert_eq!(home["live"][0]["session"], "promoted", "{name}");
+        for row in [&home["live"][0], &peer["live"][0]] {
+            assert_eq!(row["item"], fixture[name]["item"], "{name}");
+            assert_eq!(row["usageTotal"], fixture[name]["usageTotal"], "{name}");
+            assert_eq!(
+                row["tokensPerSecond"].as_f64(),
+                fixture[name]["tokensPerSecond"].as_f64(),
+                "{name}"
+            );
+            assert_eq!(
+                row["estimatedRate"], fixture[name]["estimatedRate"],
+                "{name}"
+            );
+        }
+        if !state.is_null() {
+            world["tabs"][3]["laneTab"] = Value::Null;
+            let (viewer, _) = rig(
+                world,
+                Caps::default(),
+                main_of(move |method, args| {
+                    (method == "command" && args["command"]["type"] == "get_state")
+                        .then(|| json!({"success":true,"data":state}))
+                }),
+            );
+            own_rows(&viewer, &root, name);
+            let remote = viewer
+                .items_answer_from(&json!({"protocol":2,"action":"botHome","bot":"b"}))
+                .await
+                .unwrap();
+            for key in ["tokensPerSecond", "estimatedRate"] {
+                assert_eq!(remote["live"][0][key], home["live"][0][key], "{name}");
+            }
+        }
+    }
+}

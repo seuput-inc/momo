@@ -2,6 +2,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import meters from "../../../../native/momo/crates/agentctl/src/sidecar/tests/item-rates.json";
 import type { Bot, BotsRequest, BotsState, Item } from "../../../shared/bots";
 import { parseItemsV2Reply, projectLegacyItemsV2 } from "../../../shared/items-v2";
 import { useChatInspector } from "../../hooks/use-chat-inspector";
@@ -953,6 +954,42 @@ describe("the bot Home's items in progress (#79)", () => {
 		},
 	);
 
+	it.each([undefined, "paired-host"])("shows the five lane readings and their particle speeds on %s", async device => {
+		vi.useFakeTimers();
+		useBotsStore.setState({ hostLive: () => true });
+		const readings = Object.values(meters);
+		let index = 0;
+		window.omp.bots.itemsV2 = async (host, request) => {
+			if (request.action !== "botHome" || host !== (device ?? null)) throw new Error("unexpected read");
+			const line = readings[index++];
+			// After the last reading the connection stalls without rejecting.
+			if (!line) return new Promise<never>(() => {});
+			return parseItemsV2Reply(request, {
+				protocol: 2,
+				bot: bot.id,
+				workers: [{ ...runner, state: "idle", itemId: line.item }],
+				live: [line],
+				routines: [],
+				identity: { specialty: null, soulExists: true, memoryExists: true },
+			});
+		};
+		const row = await show({ ...bot, device }, [{ ...linked, device, id: meters.codex.item }], Boolean(device));
+		const rate = () => row(meters.codex.item)?.querySelector("[data-inspector-item-rate]")?.textContent;
+		const field = () => row(meters.codex.item)?.querySelector("[data-item-particles]");
+		for (const reading of readings) {
+			const speed = reading.tokensPerSecond;
+			expect(rate()).toBe(`${"estimatedRate" in reading ? "~" : ""}${speed < 10 ? speed.toFixed(1) : speed} tok/s`);
+			expect(field()?.getAttribute("data-item-particles")).toBe("flowing");
+			expect(Number(field()?.getAttribute("data-particles-period"))).toBe(
+				itemParticleField(speed, reading.usageTotal).periodMs,
+			);
+			await act(async () => vi.advanceTimersByTimeAsync(1000));
+		}
+		await act(async () => vi.advanceTimersByTimeAsync(1000));
+		expect(rate()).toBeUndefined();
+		expect(field()?.getAttribute("data-item-particles")).toBe("idle");
+	});
+
 	it("keeps the rate visible in compact rows and replaces provisional usage on the next botHome read", async () => {
 		vi.useFakeTimers();
 		useBotsStore.setState({ hostLive: () => true });
@@ -962,11 +999,13 @@ describe("the bot Home's items in progress (#79)", () => {
 		];
 		window.omp.bots.itemsV2 = async (_host, request) => {
 			if (request.action !== "botHome") throw new Error("unexpected read");
+			const live = readings.shift();
 			return parseItemsV2Reply(request, {
 				protocol: 2,
 				bot: bot.id,
-				workers: [],
-				live: [{ item: linked.id, ...readings.shift() }],
+				workers: [{ ...runner, state: "working", live }],
+				// The second read only carries the rate on the working session.
+				live: [{ item: linked.id, usageTotal: live?.usageTotal, ...(live?.estimatedRate ? live : {}) }],
 				routines: [],
 				identity: { specialty: null, soulExists: true, memoryExists: true },
 			});

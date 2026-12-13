@@ -430,7 +430,7 @@ function itemWorker(item: ListedItem, workers: readonly BotWorker[]): BotWorker 
  */
 function itemWork(item: ListedItem, workers: readonly BotWorker[], live: boolean): HomeWork | undefined {
 	const worker = itemWorker(item, workers);
-	if (worker?.state === "idle" && worker.branch) return "review";
+	if (!live && worker?.state === "idle" && worker.branch) return "review";
 	return worker?.state === "working" || live ? "running" : undefined;
 }
 
@@ -576,8 +576,10 @@ function WorkingItemRow({
 	const compactModel = model.id ? compactModelText(label) : null;
 	const name = `#${item.number} ${item.title}`;
 	const atWork = worker?.state === "working";
-	const review = worker?.state === "idle" && Boolean(worker.branch);
-	const meter = line ?? (atWork ? workerLive : undefined);
+	// A promoted or additional session can still be producing output while
+	// an older worker on the same item already has a branch for review.
+	const review = !line && worker?.state === "idle" && Boolean(worker.branch);
+	const meter = line?.tokensPerSecond !== undefined ? line : atWork ? workerLive : undefined;
 	const rate = !review && fresh ? meter?.tokensPerSecond : undefined;
 	const since = review
 		? undefined
@@ -976,15 +978,16 @@ export function BotInspectorHome({
 		const closed = item.status === "done";
 		const openHere = () => openItem(owner, itemPlace(bot.id, bot.device, item.id));
 		const linkedWorker = closed ? undefined : itemWorker(item, home.workers);
+		const line = home.liveByItem.get(item.id);
 		if (workingRow(item))
 			return (
 				<WorkingItemRow
 					actions={!sheet}
 					bot={bot}
-					fresh={home.fresh}
+					fresh={home.fresh && (home.authoritative || line?.tokensPerSecond !== undefined)}
 					item={item}
 					key={item.id}
-					line={home.liveByItem.get(item.id)}
+					line={line}
 					onOpen={openHere}
 					online={online}
 					worker={linkedWorker}

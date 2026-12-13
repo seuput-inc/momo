@@ -588,7 +588,7 @@ impl OmpLiveState {
     }
 
     fn observe_frame_at(&mut self, ty: &str, raw: &[u8], now: u64) {
-        self.output_rate.boundary(ty);
+        self.output_rate.boundary(ty, now);
         match ty {
             "token_rate" if self.phase.is_some() => {
                 if let Ok(v) = serde_json::from_slice::<Value>(raw) {
@@ -650,7 +650,7 @@ impl OmpLiveState {
                     self.note_message_model(msg);
                     if ty == "message_end" && msg["role"] == "assistant" {
                         self.output_rate
-                            .commit(msg["usage"]["output"].as_u64().unwrap_or_default());
+                            .commit(msg["usage"]["output"].as_u64().unwrap_or_default(), now);
                     }
                 }
             }
@@ -684,6 +684,10 @@ impl OmpLiveState {
     }
 
     fn snapshot(&self) -> super::LaneLiveSnapshot {
+        self.snapshot_at(now_ms())
+    }
+
+    fn snapshot_at(&self, now: u64) -> super::LaneLiveSnapshot {
         let tool = self
             .active_tools
             .last()
@@ -696,9 +700,19 @@ impl OmpLiveState {
             complete: false,
             total_tokens: 0,
             pending_tokens: self.output_rate.pending_tokens(),
-            output_rate: self.output_rate.read(now_ms()),
+            output_rate: self.output_rate.read(now),
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn omp_meter_snapshot() -> super::LaneLiveSnapshot {
+    let mut live = OmpLiveState::default();
+    live.observe_frame_at("agent_start", b"{}", 0);
+    live.observe_frame_at("message_update", br#"{"message":{"role":"assistant"},"assistantMessageEvent":{"type":"thinking_delta","delta":"plan"}}"#, 500);
+    live.observe_frame_at("message_update", br#"{"message":{"role":"assistant","usage":{"output":15}},"assistantMessageEvent":{"type":"toolcall_delta","delta":"args"}}"#, 1000);
+    live.observe_frame_at("token_rate", br#"{"type":"token_rate","rate":45}"#, 1000);
+    live.snapshot_at(1000)
 }
 
 /// What a test sets apart from the app's lanes (`sidecar.open`'s `tuning`).
@@ -8044,6 +8058,12 @@ mod codex_r10_lane_tests {
         live.observe_frame_at("token_rate", rate, 200);
         assert_eq!(live.output_rate.read(1200), Some((45.0, false)));
         assert_eq!(live.output_rate.read(2201), None);
+        live.observe_frame_at("tool_execution_start", b"{}", 2300);
+        live.observe_frame_at("token_rate", rate, 2400);
+        assert_eq!(live.output_rate.read(2400), None);
+        live.observe_frame_at("tool_execution_end", b"{}", 2500);
+        live.observe_frame_at("token_rate", rate, 2600);
+        assert_eq!(live.output_rate.read(2600), Some((45.0, false)));
     }
 
     #[test]

@@ -1,0 +1,7 @@
+{
+	"codex": { "item": "collision", "usageTotal": 140, "tokensPerSecond": 40, "estimatedRate": true },
+	"antigravity": { "item": "collision", "usageTotal": 6, "tokensPerSecond": 6, "estimatedRate": true },
+	"claude": { "item": "collision", "usageTotal": 2, "tokensPerSecond": 4, "estimatedRate": true },
+	"direct": { "item": "collision", "usageTotal": 3, "tokensPerSecond": 6, "estimatedRate": true },
+	"omp": { "item": "collision", "usageTotal": 15, "tokensPerSecond": 45 }
+}
