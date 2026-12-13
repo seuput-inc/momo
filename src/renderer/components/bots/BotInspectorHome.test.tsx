@@ -1513,6 +1513,47 @@ describe("the bot Home's items in progress (#79)", () => {
 		);
 	});
 
+	it.each([
+		{ device: undefined, sheet: false },
+		{ device: "paired-host", sheet: false },
+		{ device: undefined, sheet: true },
+	])(
+		"moves a branchless worker from idle to review when its done report arrives (#564, %o)",
+		async ({ device, sheet }) => {
+			const owner: Bot = { ...bot, device, workers: [{ ...runner, branch: null, state: "idle" }] };
+			const idle = { ...linked, links: [{ kind: "session", ref: runner.session, state: "done" }] } satisfies Item;
+			const earlier = item("earlier", 1, {});
+			const row = await show(
+				owner,
+				[idle, earlier, waiting, asking].map(it => ({ ...it, device })),
+				sheet,
+			);
+			if (sheet) await click('[data-panel-section="items"] [data-row-hit]');
+			const activity = () => row(idle.id)?.querySelector("[data-inspector-item-activity]")?.textContent;
+			expect(activity()).toBe("Idle");
+			const reported: Item = {
+				...idle,
+				events: [{ id: 1, at: AT, actor: "bot", kind: "worker", state: "done", link: runner.session }],
+			};
+			const feed = projectLegacyItemsV2(
+				{ protocol: 2, action: "itemsFeed" },
+				{ version: "fixture.2", state: { bots: [bot], items: [reported, earlier, waiting, asking] } },
+			);
+			if (feed.kind !== "seed") throw new Error("expected an item feed seed");
+			await act(async () =>
+				useBotsStore.setState({ state: { bots: [owner], items: feed.open.map(it => ({ ...it, device })) } }),
+			);
+			expect(document.querySelector("[data-inspector-open-item]")?.getAttribute("data-inspector-open-item")).toBe(
+				idle.id,
+			);
+			expect(row(idle.id)?.getAttribute("data-inspector-item-state")).toBe("review");
+			expect(activity()).toBe("Worker done · Pending review");
+			expect(row(idle.id)?.querySelector("[data-inspector-item-elapsed], [data-particles]")).toBeNull();
+			expect(row(waiting.id)?.textContent).toContain("Waiting");
+			expect(document.querySelector(`[data-inspector-needs-you="${asking.id}"]`)).not.toBeNull();
+		},
+	);
+
 	it.each([false, true])("keeps review status and tokens without a Merge button (sheet=%s)", async sheet => {
 		const owner: Bot = { ...bot, workers: [{ ...runner, state: "idle" }] };
 		const row = await show(owner, [{ ...linked, usageTotal: 18_400 }], sheet);

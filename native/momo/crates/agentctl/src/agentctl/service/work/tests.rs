@@ -2845,6 +2845,17 @@ async fn an_outside_callers_open_in_a_bot_folder_takes_the_bot_model_only_while_
     for pool in [false, true] {
         let root = Scratch::new();
         if pool {
+            // The registry prunes references to deleted accounts on read (#562).
+            let accounts = ["acc_a","acc_b","acc_c"].map(|id| json!({
+                "id":id,"kind":"omp","backend":{"kind":"omp"},"label":id,"enabled":true,
+                "storageSpec":{"kind":"omp_profile","isolated":true,"relative_dir":format!("omp/{id}")},
+                "status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1
+            }));
+            std::fs::write(
+                root.0.join("accounts.json"),
+                json!({"version":2,"revision":1,"accounts":accounts}).to_string(),
+            )
+            .unwrap();
             std::fs::write(
                 root.0.join("orchestration.json"),
                 json!({
@@ -6775,4 +6786,80 @@ async fn a_restored_worker_s_turn_that_never_took_its_dispatch_is_told_as_a_prob
     assert_eq!(mails.len(), 2, "{mails:?}");
     assert!(mails[1].contains("Checks pass."), "{}", mails[1]);
     assert!(mails[1].contains("dispatch=\"d3\""), "{}", mails[1]);
+}
+
+#[tokio::test]
+async fn a_tool_only_turn_cannot_repeat_an_old_verdict_or_spend_the_next_turn_wakeup() {
+    let mut state = silent_family(json!({}));
+    let (control, asked) = rig(
+        state.clone(),
+        Caps::default(),
+        main_of(|method, args| {
+            if method != "command" {
+                return None;
+            }
+            match args["command"]["type"].as_str()? {
+                "get_last_assistant_text" => {
+                    Some(json!({"success":true,"data":{"text":"Earlier.\nResult: ok"}}))
+                }
+                "get_transcript_page" => {
+                    Some(json!({"success":true,"data":{"totalMessages":3,"messages":[
+                        {"role":"assistant","content":"Earlier.\nResult: ok"},
+                        {"role":"user","attribution":"agent","content":"Try again"},
+                        {"role":"assistant","content":[{"type":"toolCall","id":"c","name":"bash","arguments":{}}]}
+                    ]}}))
+                }
+                _ => None,
+            }
+        }),
+    );
+    control.mailbox.seed("kid00001", 1);
+    for turn in [1, 2] {
+        state["tabs"][1]["lastRun"]["id"] = json!(turn);
+        state["tabs"][1]["closeTurn"]["turn"] = json!(turn);
+        crate::ports::apply_state(control.host.port(), turn, &state.to_string()).unwrap();
+        control.auto_close("main0001").await.unwrap();
+        control.auto_close("main0001").await.unwrap();
+    }
+    let wakes = mails_to(&asked, "main0001");
+    assert_eq!(wakes.len(), 2, "{wakes:?}");
+    assert_ne!(wakes[0]["details"]["id"], wakes[1]["details"]["id"]);
+    for wake in wakes {
+        let text = wake["content"].as_str().unwrap();
+        assert!(!text.contains("Earlier."), "{text}");
+        assert!(text.contains("without an answer"), "{text}");
+        assert_eq!(wake["delivery"]["triggerTurn"], true);
+    }
+}
+
+#[tokio::test]
+async fn aborted_and_failed_turns_wake_once_each_even_when_the_sweep_missed_the_start() {
+    let mut state = silent_family(json!({}));
+    let (port, lines) = port_for(state.clone());
+    let asked = play_main(port.clone(), lines, main_of(|_, _| None));
+    let control = AgentControl::new(
+        port,
+        Caps::default(),
+        &Files::default(),
+        Tuning {
+            failure_settle_ms: 0,
+            ..Default::default()
+        },
+        system_clock(),
+    )
+    .unwrap();
+    control.mailbox.seed("kid00001", 1);
+    for (turn, reason) in [(1, "error"), (2, "aborted"), (3, "error")] {
+        state["tabs"][1]["lastRun"] = json!({"id":turn,"stopReason":reason});
+        state["tabs"][1]["closeTurn"]["turn"] = json!(turn);
+        crate::ports::apply_state(control.host.port(), turn, &state.to_string()).unwrap();
+        control.auto_close("main0001").await.unwrap();
+        control.auto_close("main0001").await.unwrap();
+        let wakes = mails_to(&asked, "main0001");
+        assert_eq!(wakes.len(), turn as usize, "{reason} {wakes:?}");
+        let last = wakes.last().unwrap();
+        assert_eq!(last["details"]["kind"], "blocked");
+        assert_eq!(last["delivery"]["triggerTurn"], true);
+        assert!(last["content"].as_str().unwrap().contains(reason));
+    }
 }

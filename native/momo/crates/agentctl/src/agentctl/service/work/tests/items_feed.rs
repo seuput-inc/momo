@@ -46,6 +46,112 @@ fn peer_feed(host: &AgentControl, since: Option<&Value>) -> Value {
 }
 
 #[tokio::test]
+async fn a_paired_worker_finishes_after_receipt_and_wakes_its_sleeping_bot_once() {
+    use crate::agentctl::journal::send_outbox::OutboxSend;
+    use crate::agentctl::service::JournalFile;
+
+    let root = Scratch::new();
+    let files = Files {
+        send_outbox: Some(JournalFile::default()),
+        ..bot_files(&root)
+    };
+    let mut world = bot_world(root.0.to_str().unwrap());
+    world["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+    world["tabs"][1]["status"] = "asleep".into();
+    world["tabs"][2]["sessionPath"] = "/s/work.jsonl".into();
+    world["tabs"][2]["busy"] = true.into();
+    world["tabs"][3]["device"] = "peer".into();
+    world["tabs"][3]["autoClosable"] = true.into();
+    world["tabs"][3]["lastRun"] = json!({"id":1,"stopReason":"stop","reply":"Checked on peer."});
+    world["devices"] = json!([{"id":"peer","name":"Peer","state":"online"}]);
+    let mails = Mails::default();
+    let (host, asked) = rig_files(
+        world.clone(),
+        Caps {
+            sent_marks: true,
+            ..Default::default()
+        },
+        &files,
+        bots_main(mails.clone(), |method, args| {
+            (method == "sentMarks" && args["tabId"] == "work1")
+                .then(|| json!({"instance":"peer-1","journaled":args["marks"]}))
+        }),
+    );
+    own_rows(&host, &root, "Check on peer");
+    let work = serde_json::from_value(json!({
+        "generation":1, "effectKey":"open-1", "requestedBy":"/s/bot.jsonl",
+        "acceptedTab":"work1", "session":"/s/work.jsonl", "device":"peer"
+    }))
+    .unwrap();
+    host.items().commit_work("collision", work).unwrap();
+    let local = host.host.state().tabs[2].clone();
+    assert!(host.working_item_done_reminder(&local).is_none());
+    host.item_worker_report(&local, "done", "Wrong computer.", "local")
+        .await
+        .unwrap();
+    assert!(
+        peer_feed(&host, None)["open"][0]
+            .get("workerDone")
+            .is_none()
+    );
+    host.send_outbox
+        .as_ref()
+        .unwrap()
+        .try_keep(OutboxSend::new(
+            "[momo dispatch d1:".into(),
+            Some(1),
+            "/s/work.jsonl".into(),
+            Some("peer".into()),
+            "/s/bot.jsonl".into(),
+            "check".into(),
+            "check".into(),
+            host.now(),
+        ))
+        .unwrap();
+    host.auto_close("bot1").await.unwrap();
+    assert!(!host.mailbox.dispatch_finished("work1", "bot1"));
+    assert!(mails_to(&asked, "bot1").is_empty());
+    host.redeliver_sends().await.unwrap();
+    host.auto_close("bot1").await.unwrap();
+    assert!(host.mailbox.dispatch_finished("work1", "bot1"));
+    assert_eq!(peer_feed(&host, None)["open"][0]["workerDone"], true);
+    assert!(mails_to(&asked, "bot1").is_empty());
+    world["tabs"][1]["status"] = "ready".into();
+    crate::ports::apply_state(host.host.port(), 1, &world.to_string()).unwrap();
+    host.redeliver_mail_now().await;
+    host.auto_close("bot1").await.unwrap();
+    host.redeliver_mail_now().await;
+    assert!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, args)| method == "start" && args["tabId"] == "bot1")
+    );
+    let wake = &mails_to(&asked, "bot1")[0];
+    assert_eq!(wake["delivery"]["triggerTurn"], true);
+    assert_eq!(wake["details"]["kind"], "done");
+    assert_eq!(wake["details"]["dispatch"], "d1");
+    assert!(
+        wake["content"]
+            .as_str()
+            .unwrap()
+            .contains("Checked on peer.")
+    );
+    assert_eq!(
+        delivered(&mails, wake["details"]["id"].as_str().unwrap()),
+        1
+    );
+    assert!(host.host.outbox().unwrap().pending().is_empty());
+    world["tabs"][2]["busy"] = false.into();
+    world["tabs"][3]["busy"] = true.into();
+    crate::ports::apply_state(host.host.port(), 2, &world.to_string()).unwrap();
+    let updated = peer_feed(&host, None);
+    assert_eq!(updated["open"][0]["live"], true);
+    assert!(updated["open"][0].get("workerDone").is_none());
+}
+
+#[tokio::test]
 async fn seeds_prune_local_chat_aliases_and_keep_the_complete_worker_history_private() {
     use crate::agentctl::journal::bots::{BotWorker, ChatPin, WORKERS_KEPT};
     let root = Scratch::new();

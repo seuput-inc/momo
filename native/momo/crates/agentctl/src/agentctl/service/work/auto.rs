@@ -400,7 +400,15 @@ impl AgentControl {
             let reported = if matches!(cleanup, Some(Cleanup::Merged | Cleanup::ItemClosed)) {
                 false
             } else {
-                self.auto_done(caller, tabs, tab, &facts, &answer).await?
+                self.auto_done(
+                    caller,
+                    tabs,
+                    tab,
+                    &facts,
+                    &answer,
+                    item_finished == Some(false),
+                )
+                .await?
             };
             // A problem child's tab holds the only live trace of its failure, and a throwaway child's session goes
             // with its tab: the report just sent is read in the opener's next turn, so the tab closes in a later
@@ -469,7 +477,7 @@ impl AgentControl {
     /// `#autoDone`: a child whose turn ended well and sent its opener no finishing/decision report on
     /// the current dispatch wakes its opener once:
     /// - When it ended with a verdict line (`Result: ok` / `Result: problem — <reason>`) or is
-    ///   disposable (`throwaway`), main sends its `done` report through `report` (custody line,
+    ///   disposable (`throwaway`), or belongs to an open item, main sends its `done` report through `report` (custody line,
     ///   outbox, dedupe id, delivery).
     /// - When it ended without a verdict line and without calling `momo_report` (`done`, `review`,
     ///   `blocked`, `question`), main sends a fallback `momo-mail` wakeup to the opener with the last
@@ -485,6 +493,7 @@ impl AgentControl {
         tab: &ControlTab,
         facts: &AutoCloseFacts,
         answer: &str,
+        open_item: bool,
     ) -> R<bool> {
         if !facts.opened_by_agent
             || !facts.idle
@@ -514,7 +523,7 @@ impl AgentControl {
         // An ordinary idle edge leaves a question open. A final worker verdict is itself
         // the done report, even when the worker raised a blocker earlier in the turn.
         let verdict = parse_worker_result(Some(answer)).is_some();
-        if !verdict && state.as_ref().is_some_and(|state| state.waiting) {
+        if (!verdict || !facts.answered) && state.as_ref().is_some_and(|state| state.waiting) {
             return Ok(false);
         }
         // Only a finishing or decision report of this dispatch stands for the turn: a milestone's
@@ -540,10 +549,24 @@ impl AgentControl {
         if self.mem().auto_done_for.get(&tab.tab_id) == Some(&dispatch_key) {
             return Ok(false);
         }
-        if facts.throwaway || verdict {
-            if self.moved(tab) {
+        // A worker can rest while waiting for its own children, including on a managed item.
+        if !facts.throwaway && !verdict {
+            let state = self.host.state();
+            let children = self.children_of(&tab.tab_id);
+            if state
+                .tabs
+                .iter()
+                .any(|open| children.contains(&open.tab_id) && (open.busy || waits(open)))
+            {
                 return Ok(false);
             }
+        }
+        if self.moved(tab) {
+            return Ok(false);
+        }
+        // An item needs the same dispatch receipt and worker event even without a Result line.
+        // The bot still owns review and closure. This only records the end of the worker turn.
+        if facts.throwaway || verdict || open_item {
             self.report(
                 tab,
                 tabs,
@@ -559,18 +582,6 @@ impl AgentControl {
                 .auto_done_for
                 .insert(tab.tab_id.clone(), dispatch_key);
             return Ok(true);
-        }
-        // It ended its turn to wait for sessions it opened itself: that rest is deliberate, and their reports wake it.
-        let own_at_work = {
-            let state = self.host.state();
-            let children = self.children_of(&tab.tab_id);
-            state
-                .tabs
-                .iter()
-                .any(|open| children.contains(&open.tab_id) && (open.busy || waits(open)))
-        };
-        if own_at_work || self.moved(tab) {
-            return Ok(false);
         }
         let custody_future = async {
             match &tab.worktree {
@@ -606,13 +617,8 @@ impl AgentControl {
         let id = {
             let sender_id = tab.session_path.as_deref().unwrap_or(&tab.tab_id);
             let receiver_id = caller.session_path.as_deref().unwrap_or(&caller.tab_id);
-            let joined = [
-                sender_id,
-                receiver_id,
-                "idle_without_report",
-                dispatch.as_deref().unwrap_or(""),
-            ]
-            .join("\u{0}");
+            let joined =
+                [sender_id, receiver_id, "idle_without_report", &dispatch_key].join("\u{0}");
             let digest = Sha256::digest(joined.as_bytes());
             digest
                 .iter()
@@ -793,12 +799,26 @@ impl AgentControl {
         let session_last = session.as_ref().and_then(|session| session.last.as_deref());
         // The transcript speaks where this launch saw nothing (restored, asleep) and for an answer without a
         // verdict line, whose final `done` report may stand for it.
-        let transcript =
-            if !down && (asleep || tab.restored || parse_worker_result(session_last).is_none()) {
-                Some(self.transcript(tab, asleep).await)
-            } else {
-                None
-            };
+        let run_reply = tab
+            .last_run
+            .as_ref()
+            .and_then(|run| run.reply.as_deref())
+            .filter(|s| !s.trim().is_empty());
+        let transcript = if !down
+            && (asleep
+                || tab.restored
+                || run_reply.is_none()
+                || parse_worker_result(session_last).is_none())
+        {
+            Some(self.transcript(tab, asleep).await)
+        } else {
+            None
+        };
+        // get_last_assistant_text skips empty and tool-only replies and can return a
+        // previous turn's verdict. Prefer the ending of this turn when we can see it.
+        let saw_assistant = transcript
+            .as_ref()
+            .is_some_and(|rows| rows.iter().any(|row| row.role == "assistant"));
         let ending: Option<TranscriptEnding> = transcript.as_deref().map(transcript_ending);
         // The live transcript page only covers the most recent messages. Before disposing of
         // a restored session (or deleting the saved session of a restored worktree worker whose
@@ -834,10 +854,17 @@ impl AgentControl {
         // A turn that ended with no word or call after the message it was handed never took it (its backend ended the
         // turn before the reply, #185): the last answer is an earlier message's, never told as this one's.
         let unreplied = ending.as_ref().is_some_and(|e| !e.replied);
-        let last = session_last
-            .or_else(|| tab.last_run.as_ref().and_then(|run| run.reply.as_deref()))
-            .or_else(|| ending.as_ref().and_then(|e| e.last.as_deref()))
-            .filter(|_| !unreplied);
+        let last = match run_reply {
+            // The pool caps its preview, so use the full reply if it matches.
+            Some(reply) => Some(
+                session_last
+                    .filter(|text| text.starts_with(reply))
+                    .unwrap_or(reply),
+            ),
+            None if saw_assistant => ending.as_ref().and_then(|e| e.last.as_deref()),
+            None => session_last,
+        }
+        .filter(|_| !unreplied);
         let branch = self.branch_landing(tab).await;
         let stop_reason = tab
             .last_run

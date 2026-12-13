@@ -764,15 +764,19 @@ fn opener_on(
     }
 }
 
-#[tokio::test]
-async fn all_supported_worker_backends_reserve_and_dispatch_one_managed_item() {
-    for backend in [
+fn worker_backends() -> [Value; 5] {
+    [
         json!({"kind":"provider_cli","provider":"antigravity"}),
         json!({"kind":"provider_cli","provider":"claude_code"}),
         json!({"kind":"provider_cli","provider":"codex"}),
         json!({"kind":"direct_api","provider":"open_ai"}),
         json!({"kind":"omp"}),
-    ] {
+    ]
+}
+
+#[tokio::test]
+async fn all_supported_worker_backends_reserve_and_dispatch_one_managed_item() {
+    for backend in worker_backends() {
         let root = Scratch::new();
         let receiver = Receiver::default();
         let (control, asked, _) = ada(
@@ -1034,4 +1038,85 @@ async fn direct_api_parent_dispatches_one_managed_item_open_from_its_own_convers
     assert_eq!(work.accepted_tab.as_deref(), Some("work1"));
     assert_eq!(work.session.as_deref(), Some("/s/work.jsonl"));
     assert_eq!(work.generation, 1);
+}
+
+// A normal item stays open for the coordinator, even after the result arrives.
+#[tokio::test]
+async fn idle_item_workers_finish_once_with_or_without_progress_on_every_backend() {
+    for backend in worker_backends() {
+        for reply in ["Checked.\nResult: ok", "Checked.", ""] {
+            let root = Scratch::new();
+            let receiver = Receiver::default();
+            let (control, asked, _) = ada(
+                &root,
+                Mails::default(),
+                opener_on(receiver.clone(), backend.clone()),
+            )
+            .await;
+            *receiver.lock().unwrap() = Some(control.clone());
+            let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
+            world["tabs"][1]["backend"] = backend.clone();
+            world["tabs"][3]["backend"] = backend.clone();
+            crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+            let id = add(&control, "Review the result", None).await;
+            let (args, call) = open(&id, "worker-dispatch");
+            let opened = control.run("bot1", "momo_session_open", args, call).await;
+            assert!(!opened.is_error, "{}", opened.text);
+            world["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+            world["tabs"][3]["autoClosable"] = true.into();
+            world["tabs"][3]["lastRun"] = json!({"id":1,"stopReason":"stop","reply":reply});
+            crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
+            if !reply.contains("Result:") {
+                let progress = control
+                    .run(
+                        "work1",
+                        "momo_report",
+                        json!({"kind":"progress","text":"halfway","dispatch":"d1"}),
+                        None,
+                    )
+                    .await;
+                assert!(!progress.is_error, "{}", progress.text);
+            }
+            for _ in 0..2 {
+                control.auto_close("bot1").await.unwrap();
+            }
+            let wakes: Vec<_> = mails_to(&asked, "bot1")
+                .into_iter()
+                .filter(|m| m["delivery"]["triggerTurn"] == true)
+                .collect();
+            assert_eq!(wakes.len(), 1, "{backend} {reply} {wakes:?}");
+            let wake = &wakes[0];
+            assert_eq!(wake["details"]["kind"], "done");
+            assert_eq!(wake["details"]["dispatch"], "d1");
+            assert!(
+                wake["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains(if reply.is_empty() {
+                        "without an answer"
+                    } else {
+                        reply
+                    })
+            );
+            assert!(
+                control.mailbox.dispatch_finished("work1", "bot1"),
+                "{backend} {reply}"
+            );
+            let row = control.items().get(&id).unwrap().clone();
+            assert_eq!(row.status, "working");
+            assert_eq!(
+                row.events
+                    .iter()
+                    .filter(|e| e.kind == "worker" && e.state.as_deref() == Some("done"))
+                    .count(),
+                1
+            );
+            let seed = control
+                .items_query_from(&json!({"action":"itemsFeed","protocol":2}))
+                .unwrap();
+            assert_eq!(seed["open"][0]["workerDone"], true, "{seed}");
+            receiver.lock().unwrap().take();
+            control.host.port().close();
+        }
+    }
 }

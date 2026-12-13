@@ -562,6 +562,18 @@ mod peer_tests {
         assert_eq!(switched["result"]["code"], "switch_failed");
         assert_ne!(switched["result"]["error"], "tab_not_found");
         assert!(seen.try_recv().is_err());
+        // A peer's worker sweep can confirm delivery on the same bound lane.
+        let receipt = json!({"type":"agent_control_sent","marks":["[momo dispatch d1:"]});
+        let answer = wire
+            .request("tab.command", json!({"rtab":"r1","command":receipt}))
+            .await;
+        assert_eq!(answer["result"]["success"], true, "{answer}");
+        assert_eq!(seen.try_recv().unwrap(), receipt);
+        let denied = wire
+            .request("tab.command", json!({"rtab":"missing","command":receipt}))
+            .await;
+        assert_ne!(denied["ok"], true);
+        assert!(seen.try_recv().is_err());
         // These GUI requests must reach the mapped adapter once. The native
         // lane owns the result, including thinking, without an OMP bridge.
         for command in [
