@@ -44,7 +44,12 @@ fn refused(message: impl ToString) -> Fault {
     Fault::new("schedule_not_dispatched", message.to_string())
 }
 
-fn configure_turn(spec: &mut SessionSpec, models: &[AccountModelDescriptor], auto_approve: bool) {
+fn configure_turn(
+    spec: &mut SessionSpec,
+    models: &[AccountModelDescriptor],
+    auto_approve: bool,
+    mut input: TurnInput,
+) -> TurnInput {
     spec.approval_mode = if auto_approve {
         ApprovalMode::FullAccess
     } else {
@@ -69,9 +74,26 @@ fn configure_turn(spec: &mut SessionSpec, models: &[AccountModelDescriptor], aut
         }
     }
     // Auto is a Momo selection. Only concrete levels advertised for this account's model go on the wire.
-    spec.effort = spec.effort.take().filter(|level| {
-        level != "auto" && model.is_some_and(|m| m.reasoning_efforts.contains(level))
-    });
+    let levels = model
+        .map(|m| m.reasoning_efforts.as_slice())
+        .unwrap_or_default();
+    if spec.effort.as_deref() == Some("auto") {
+        spec.effort = crate::agent::effort::classify(
+            &input.prompt,
+            false,
+            crate::agent::effort::Role::Chat,
+            levels,
+        );
+        if matches!(spec.backend, Some(BackendId::DirectApi(_)))
+            && crate::accounts::models::supports_auto(levels)
+        {
+            input.auto_levels = levels.to_vec();
+        }
+    } else {
+        spec.effort = spec.effort.take().filter(|level| levels.contains(level));
+    }
+    input.effort.clone_from(&spec.effort);
+    input
 }
 
 pub(super) async fn launch(call: &Call) -> Result<Reply, Fault> {
@@ -101,7 +123,12 @@ pub(super) async fn launch(call: &Call) -> Result<Reply, Fault> {
     let registered = crate::accounts::get_registered_account(&p.account_id)
         .filter(|a| a.enabled && a.backend == p.backend)
         .ok_or_else(|| refused("The selected schedule account is unavailable."))?;
-    configure_turn(&mut spec, &registered.cached_models, p.auto_approve);
+    let input = configure_turn(
+        &mut spec,
+        &registered.cached_models,
+        p.auto_approve,
+        TurnInput::text(prompt),
+    );
     let mut log = OpenOptions::new()
         .append(true)
         .create(true)
@@ -118,7 +145,7 @@ pub(super) async fn launch(call: &Call) -> Result<Reply, Fault> {
         let result = turn(
             adapter.as_ref(),
             spec,
-            prompt,
+            input,
             &mut log,
             &mut facts,
             cancelled,
@@ -162,13 +189,11 @@ struct RunFacts {
 async fn turn(
     adapter: &dyn AgentAdapter,
     mut spec: SessionSpec,
-    prompt: String,
+    input: TurnInput,
     log: &mut Option<File>,
     facts: &mut RunFacts,
     mut cancelled: oneshot::Receiver<()>,
 ) -> Result<i32, String> {
-    let mut input = TurnInput::text(prompt);
-    input.effort.clone_from(&spec.effort);
     crate::agent::backends::detect::with_host_tool_env(&mut spec.env).await;
     let mut session = tokio::select! {
         biased;

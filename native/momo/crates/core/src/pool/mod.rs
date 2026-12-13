@@ -871,6 +871,7 @@ impl Ctx {
             "sessionPath":item["sessionPath"],"backend":item["backend"],"prefsFile":prefs,
             "accountId":selected["accountId"],"model":selected["model"],"subProvider":selected["subProvider"],
             "speed":selected["speed"],"effort":selected["effort"],"accountsDir":profile,
+            "effortRole":saved["workerRoute"]["role"].as_str().or_else(|| saved["role"].as_str()),
             "resumeHandle":item["resumeHandle"],"sessionTitle":saved["sessionTitle"]["text"],
             "sessionTitleSource":saved["sessionTitle"]["source"],
         });

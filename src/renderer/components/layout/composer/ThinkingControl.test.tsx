@@ -121,6 +121,27 @@ afterEach(async () => {
 });
 
 describe("ThinkingLevelField", () => {
+	it("names the resolved Auto value without widening the track labels or changing a queued pick", async () => {
+		installMockOmp();
+		useModelStore.setState({
+			thinkingConfigured: "auto",
+			thinkingLevel: "high",
+			thinkingAutoResolved: "high",
+			availableThinkingLevels: ["low", "medium", "high"],
+		});
+		await mount(<ThinkingLevelField />);
+		const readout = () => document.querySelector("[data-step-value]")?.textContent;
+		expect(field()?.getAttribute("aria-valuetext")).toBe(
+			translate("input.thinking.autoResolved", { level: translate("input.thinking.name.high") }),
+		);
+		expect(document.querySelector(".omp-step-slider-labels")?.firstChild?.textContent).toBe(
+			translate("input.thinking.name.auto"),
+		);
+		await act(async () => useModelStore.setState({ nextTurn: { effort: "medium" } }));
+		expect(readout()).toBe(translate("input.thinking.name.medium"));
+		expect(setThinkingLevelMock).not.toHaveBeenCalled();
+	});
+
 	it("shows the latest effort immediately but leaves the running turn unchanged until it stops", async () => {
 		installMockOmp();
 		useModelStore.setState({

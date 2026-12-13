@@ -5172,6 +5172,7 @@ export const en: Record<string, string> = {
 	"bridgeHealth.feature.accountRotation": "Even account rotation",
 	"bridgeHealth.feature.creditSpend": "Credit use off (a spent plan doesn't run on credits)",
 	"bridgeHealth.feature.thinkingDefault": "Auto thinking by default",
+	"bridgeHealth.feature.adaptiveEffort": "Adaptive reasoning effort",
 	"bridgeHealth.feature.delegation": "Delegation strength",
 	"bridgeHealth.feature.mcp": "MCP servers",
 	"bridgeHealth.feature.mcpToggle": "Turn an MCP server on or off",

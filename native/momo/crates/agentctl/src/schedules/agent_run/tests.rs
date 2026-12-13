@@ -33,15 +33,29 @@ fn only_the_selected_models_concrete_efforts_reach_the_adapter() {
             spec.backend = Some(backend);
             spec.model = Some("default".into());
             spec.effort = Some(requested.into());
-            configure_turn(&mut spec, std::slice::from_ref(&model), false);
+            configure_turn(
+                &mut spec,
+                std::slice::from_ref(&model),
+                false,
+                TurnInput::text("debug the error"),
+            );
             assert_eq!(
                 spec.effort.as_deref(),
-                levels.contains(&requested).then_some(requested),
+                if requested == "auto" {
+                    Some("high")
+                } else {
+                    levels.contains(&requested).then_some(requested)
+                },
                 "{backend} {requested}"
             );
             spec.model = Some("unlisted".into());
             spec.effort = Some(requested.into());
-            configure_turn(&mut spec, std::slice::from_ref(&model), false);
+            configure_turn(
+                &mut spec,
+                std::slice::from_ref(&model),
+                false,
+                TurnInput::text("debug the error"),
+            );
             assert!(spec.effort.is_none());
         }
     }
@@ -121,12 +135,17 @@ async fn run(
         mode,
     };
     let mut spec = SessionSpec::new("schedule", ".");
-    configure_turn(&mut spec, &[], mode == ApprovalMode::FullAccess);
+    let input = configure_turn(
+        &mut spec,
+        &[],
+        mode == ApprovalMode::FullAccess,
+        TurnInput::text("prompt"),
+    );
     let (_cancel, cancelled) = oneshot::channel();
     let result = turn(
         &adapter,
         spec,
-        "prompt".into(),
+        input,
         &mut None,
         &mut RunFacts::default(),
         cancelled,

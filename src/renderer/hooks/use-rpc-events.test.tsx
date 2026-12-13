@@ -29,6 +29,7 @@ import type {
 	TodoPhase,
 } from "../../shared/rpc-types";
 import { TurnStatusRow } from "../components/chat/ChatStream";
+import { ThinkingLevelField } from "../components/layout/composer/ThinkingControl";
 import { formatClock } from "../lib/format";
 import { I18nProvider, translate } from "../lib/i18n";
 import { useAutopilotStore } from "../stores/autopilot";
@@ -515,6 +516,28 @@ afterEach(async () => {
 });
 
 describe("useRpcEvents thinking selection sync", () => {
+	it.each([true, false])("renders each tool round's effort without changing Auto (native %s)", async nativeBackend => {
+		const { emitBatch } = installMockOmp();
+		await mount(
+			<>
+				<RpcEventsProbe />
+				<ThinkingLevelField />
+			</>,
+		);
+		await act(async () =>
+			useModelStore.setState({ nativeBackend, availableThinkingLevels: ["low", "high", "xhigh"] }),
+		);
+		for (const level of ["low", "high", "xhigh", "low"] as const) {
+			await act(async () => {
+				emitBatch([{ type: "thinking_level_changed", thinkingLevel: level, configured: "auto", resolved: level }]);
+			});
+			expect(document.querySelector("[data-thinking-option=auto]")?.hasAttribute("data-held")).toBe(true);
+			expect(document.querySelector("[data-step-value]")?.textContent).toBe(
+				translate("input.thinking.autoResolved", { level: translate(`input.thinking.name.${level}`) }),
+			);
+		}
+	});
+
 	it("replaces a stale auto selector when an explicit level event omits configured", async () => {
 		const { emitBatch } = installMockOmp();
 		await mount(<RpcEventsProbe />);

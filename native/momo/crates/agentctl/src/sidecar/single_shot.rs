@@ -1,4 +1,4 @@
-//! Tool-disabled, ephemeral helper sessions for prompt suggestions and reasoning selection.
+//! Tool-disabled, ephemeral helper sessions for prompt suggestions.
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -175,46 +175,16 @@ fn fast_helper(registry: &AdapterRegistry, accounts: &AccountRegistry) -> FastHe
     )
 }
 
-fn lightweight(
-    models: &[crate::accounts::AccountModelDescriptor],
-) -> Option<&crate::accounts::AccountModelDescriptor> {
-    const TIERS: &[&str] = &["nano", "lite", "haiku", "flash", "mini"];
-    models
-        .iter()
-        .filter_map(|model| {
-            let id = model.id.to_ascii_lowercase();
-            let rank = TIERS.iter().position(|tier| {
-                id.split(|c: char| !c.is_ascii_alphanumeric())
-                    .any(|word| word == *tier)
-            })?;
-            Some(((rank, &model.id, &model.sub_provider), model))
-        })
-        .min_by_key(|(key, _)| *key)
-        .map(|(_, model)| model)
-}
-
-/// Suggestions report an unusable configured role. A thinking judge can fall back to its own account.
 pub(super) fn helper(
     registry: &AdapterRegistry,
     accounts: &AccountRegistry,
-    mut own: Own,
-    judge: bool,
+    own: Own,
     cwd: PathBuf,
 ) -> Result<Helper, Failure> {
     let (adapter, chosen, role) = match fast_helper(registry, accounts) {
         FastHelper::Ready(adapter, chosen) => (adapter, chosen, "fastHelper"),
-        FastHelper::Unavailable(failure) if !judge => return Err(failure),
-        FastHelper::Unconfigured | FastHelper::Unavailable(_) => {
-            if judge
-                && let Some(account) = own
-                    .account_id
-                    .as_deref()
-                    .and_then(|id| accounts.get_account(id))
-                && let Some(model) = lightweight(&account.cached_models)
-            {
-                own.model = Some(model.id.clone());
-                own.sub_provider.clone_from(&model.sub_provider);
-            }
+        FastHelper::Unavailable(failure) => return Err(failure),
+        FastHelper::Unconfigured => {
             let adapter = registry.get(own.backend).ok_or_else(|| {
                 Failure::new(
                     "no_model",
@@ -235,28 +205,19 @@ pub(super) fn helper(
         }
     };
     let mut chosen = chosen;
-    if judge || (chosen.backend != BackendId::Omp && chosen.effort.as_deref() == Some("auto")) {
-        chosen.effort = if chosen.backend == BackendId::Omp {
-            Some("off".into())
-        } else {
-            chosen
-                .account_id
-                .as_deref()
-                .and_then(|id| accounts.get_account(id))
-                .and_then(|a| {
-                    a.cached_models.into_iter().find(|m| {
-                        chosen.model.as_ref().is_some_and(|id| m.answers_to(id))
-                            && (chosen.sub_provider.is_none()
-                                || m.sub_provider == chosen.sub_provider)
-                    })
+    if chosen.effort.as_deref() == Some("auto") {
+        let model = chosen
+            .account_id
+            .as_deref()
+            .and_then(|id| accounts.get_account(id))
+            .and_then(|a| {
+                a.cached_models.into_iter().find(|m| {
+                    chosen.model.as_ref().is_some_and(|id| m.answers_to(id))
+                        && (chosen.sub_provider.is_none() || m.sub_provider == chosen.sub_provider)
                 })
-                .and_then(|m| {
-                    m.reasoning_efforts
-                        .into_iter()
-                        .filter(|l| !l.is_empty() && l != "auto")
-                        .min_by_key(|l| crate::accounts::models::ladder_rank(l))
-                })
-        };
+            });
+        chosen.effort =
+            model.and_then(|m| crate::agent::effort::clamp("minimal", &m.reasoning_efforts));
     }
     // Stock omp names a model `<provider>/<id>` (the picker keeps the provider apart as `subProvider`), as main's
     // `resolveAccountSelection` spells it for an OMP tab.

@@ -5156,6 +5156,7 @@ export const ko: Record<string, string> = {
 	"bridgeHealth.feature.accountRotation": "균등 계정 순환",
 	"bridgeHealth.feature.creditSpend": "크레딧 사용 끄기 (한도를 다 쓴 요금제는 크레딧으로 이어 쓰지 않음)",
 	"bridgeHealth.feature.thinkingDefault": "기본 자동 사고 수준",
+	"bridgeHealth.feature.adaptiveEffort": "자동 추론 강도 조절",
 	"bridgeHealth.feature.delegation": "위임 강도",
 	"bridgeHealth.feature.mcp": "MCP 서버",
 	"bridgeHealth.feature.mcpToggle": "MCP 서버 켜고 끄기",

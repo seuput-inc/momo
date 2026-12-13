@@ -66,7 +66,14 @@ function wrapPrompt(session: object, recorder: TurnStageRecorder): void {
 		try {
 			result = await (original as AsyncMethod).apply(this, args);
 		} catch (error) {
-			recorder.promptSettled(setup, error);
+			// Recent stock throws on a prompt dropped during setup (including
+			// auto effort). A cost-gate refusal still carries an actual error.
+			const dropped =
+				error instanceof Error &&
+				error.name === "PromptDroppedError" &&
+				"refusal" in error &&
+				error.refusal === undefined;
+			recorder.promptSettled(setup, dropped ? undefined : error);
 			throw error;
 		}
 		recorder.promptSettled(setup);

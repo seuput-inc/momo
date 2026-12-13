@@ -635,6 +635,7 @@ struct ClaudeInput {
     turn_gen: u64,
     stdin: ChildStdin,
     steered: bool,
+    effort_seq: u64,
 }
 
 struct ClaudeSessionRuntime {
@@ -1074,6 +1075,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 turn_gen,
                 stdin,
                 steered: false,
+                effort_seq: 0,
             });
 
             let runtime_bg = Arc::clone(&runtime);
@@ -1314,10 +1316,22 @@ impl AgentAdapter for ClaudeCliAdapter {
                     backend,
                     capability: "mid_turn_steer".to_owned(),
                 })?;
-            tokio::time::timeout(
-                Duration::from_secs(5),
-                write_user_message(&mut pipe.stdin, &input.prompt, &input.attachments),
-            )
+            tokio::time::timeout(Duration::from_secs(5), async {
+                // Claude Code merges flag settings with the launch settings.
+                // Keep this line and its user message on the same input lock.
+                if let Some(level) = input.steer_effort() {
+                    pipe.effort_seq += 1;
+                    let update = serde_json::json!({
+                        "type":"control_request",
+                        "request_id":format!("momo-effort-{}-{level}",pipe.effort_seq),
+                        "request":{"subtype":"apply_flag_settings","settings":{"effortLevel":level}}
+                    });
+                    pipe.stdin
+                        .write_all(format!("{update}\n").as_bytes())
+                        .await?;
+                }
+                write_user_message(&mut pipe.stdin, &input.prompt, &input.attachments).await
+            })
             .await
             .map_err(|_| AgentError::Timeout {
                 operation: "writing to Claude Code".to_owned(),
@@ -2210,9 +2224,11 @@ mod tests {
 set -e
 IFS= read -r first
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"path":"file"}}]}}'
+IFS= read -r settings
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"momo-effort-1-high"}}'
 IFS= read -r second
 IFS= read -r third
-printf '%s\n' "$first" "$second" "$third" > inputs
+printf '%s\n' "$first" "$settings" "$second" "$third" > inputs
 echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}'
 if test -f separate; then
   echo '{"type":"result","subtype":"success"}'
@@ -2254,7 +2270,10 @@ cat >/dev/null
                             Err(AgentError::UnsupportedCapability { .. })
                         ));
                         input.prompt = "also\ncheck".into();
+                        input.auto_levels = vec!["low".into(), "high".into()];
+                        input.effort = Some("high".into());
                         adapter.steer(&session, input.clone()).await.unwrap();
+                        input.auto_levels.clear();
                         input.prompt.clear();
                         input.attachments = crate::agent::attachments::pictures();
                         adapter.steer(&session, input.clone()).await.unwrap();
@@ -2280,6 +2299,8 @@ cat >/dev/null
                 frames,
                 [
                     claude_user_message("read", &[]),
+                    serde_json::json!({"type":"control_request","request_id":"momo-effort-1-high",
+                        "request":{"subtype":"apply_flag_settings","settings":{"effortLevel":"high"}}}),
                     claude_user_message("also\ncheck", &[]),
                     claude_user_message("", &input.attachments),
                 ]

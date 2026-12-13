@@ -316,7 +316,7 @@ pub(super) struct AgentTranscriptBridge {
     timestamp_ms: u64,
     model: Option<String>,
     /// The reasoning effort the lane sent with the turn's prompt (`TurnInput.effort`): the chosen level, or the one
-    /// an `auto` chat's judge settled on. It goes on each reply as `thinkingLevel` (the line under a finished turn
+    /// an `auto` chat resolved for this round. It goes on each reply as `thinkingLevel` (the line under a finished turn
     /// names it); `None` when the turn named none, and its replies then carry no key.
     effort: Option<String>,
     text: String,
@@ -1281,7 +1281,9 @@ impl AgentTranscriptBridge {
         let mut frames = Vec::new();
         self.clock_ms = self.clock_ms.max(now_ms);
         match event {
-            AgentEvent::SessionStateChanged { .. } | AgentEvent::Usage { .. } => {}
+            AgentEvent::SessionStateChanged { .. }
+            | AgentEvent::EffortChanged { .. }
+            | AgentEvent::Usage { .. } => {}
             AgentEvent::TurnStarted { .. } => {
                 self.settle_superseded(session_id, turn_gen, &mut frames);
             }
@@ -1547,7 +1549,9 @@ impl AgentTranscriptBridge {
                 };
                 self.finish_turn(stop_reason, &mut frames);
             }
-            AgentEvent::SessionStateChanged { .. } | AgentEvent::Usage { .. } => {}
+            AgentEvent::SessionStateChanged { .. }
+            | AgentEvent::EffortChanged { .. }
+            | AgentEvent::Usage { .. } => {}
         }
         frames
     }
@@ -1819,6 +1823,7 @@ impl TurnGenState {
                 return false;
             }
             return match event {
+                AgentEvent::EffortChanged { .. } => self.active_turn_in_flight,
                 AgentEvent::TurnStarted { turn_id, .. } => {
                     if !self.active_turn_in_flight {
                         return false;
@@ -2324,7 +2329,6 @@ impl AgentBackend {
     fn set_effort(&mut self, effort: Option<String>) {
         self.thinking_level = effort.clone().filter(|e| e != "auto");
         self.thinking_configured = effort;
-        self.judge.invalidate_choice();
         self.stamp_effort();
     }
 
@@ -2360,11 +2364,38 @@ impl AgentBackend {
         input.sub_provider = effective_sub_provider.clone();
         input.sub_provider_override = Some(effective_sub_provider);
         input.speed = self.turn_speed();
-        input.effort = self
-            .thinking_level
-            .clone()
-            .filter(|level| self.turn_levels(request).contains(level));
+        let levels = self.turn_levels(request);
+        if self.thinking_configured.as_deref() == Some("auto") {
+            input.effort =
+                self.local_effort(&input.prompt, !input.attachments.is_empty(), &levels, false);
+            if crate::accounts::models::supports_auto(&levels) {
+                input.auto_levels = levels;
+            }
+            // A live steer can still be refused. Only publish the new level
+            // once the adapter confirms the change on the active turn.
+            if input.turn_id.is_none() && self.active_turn_in_flight() {
+                return;
+            }
+            let frame = self.resolved_frame(input.effort.clone());
+            self.outbox.push(frame);
+        } else {
+            input.effort = self
+                .thinking_level
+                .clone()
+                .filter(|level| levels.contains(level));
+        }
         self.transcript.set_turn_effort(input.effort.clone());
+    }
+
+    fn resolved_frame(&mut self, level: Option<String>) -> Value {
+        self.thinking_level = level;
+        self.stamp_effort();
+        let mut frame = json!({"type":"thinking_level_changed","configured":"auto"});
+        if let Some(level) = &self.thinking_level {
+            frame["thinkingLevel"] = json!(level);
+            frame["resolved"] = json!(level);
+        }
+        frame
     }
 
     /// What a turn says about speed: the chat's speed on a model that has tiers, nothing on one that has none.
@@ -3196,6 +3227,13 @@ impl AgentBackend {
         now_ms: u64,
     ) -> Vec<Value> {
         let mut frames = self.sync_turn_observer();
+        if let AgentEvent::EffortChanged { level } = event {
+            if self.thinking_configured.as_deref() == Some("auto") {
+                self.transcript.set_turn_effort(Some(level.clone()));
+                frames.push(self.resolved_frame(Some(level.clone())));
+            }
+            return frames;
+        }
         if let AgentEvent::Usage { usage } = event {
             let prior = self.context_usage.reading;
             self.record_usage(usage);
@@ -4593,8 +4631,7 @@ impl AgentBackend {
                     )
                 };
                 // Advance the generation synchronously. The adapter's turn gate
-                // waits for cancellation, never for an MCP tool's result. Keep
-                // the active effort choice instead of running a second judge.
+                // waits for cancellation, never for an MCP tool's result.
                 let replacing = judge
                     && running
                     && single_input
@@ -4782,9 +4819,9 @@ impl AgentBackend {
                     self.transcript
                         .deliver_prompts(session, turn_gen, &mut self.outbox);
                 }
+                self.choose_turn_options(parsed, &mut input);
                 self.include_mail_notes(&mut input);
                 self.include_bot_note(&mut input);
-                self.choose_turn_options(parsed, &mut input);
                 let response_command = if wire_command == "steer" {
                     "steer"
                 } else {

@@ -804,6 +804,9 @@ pub struct TurnInput {
     /// Concrete effort for this request, or omitted for the backend default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Model ladder for local round decisions. Empty for manual levels and fixed models.
+    #[serde(skip)]
+    pub auto_levels: Vec<String>,
     /// A host-issued restriction on this one turn ([`TurnPermissionScope`]); never set from model output or prompt
     /// text. It narrows the session's approval mode for this turn only and is gone with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -815,6 +818,14 @@ pub struct TurnInput {
 }
 
 impl TurnInput {
+    /// Only a locally resolved level from this model's ladder may update a running CLI.
+    pub(crate) fn steer_effort(&self) -> Option<&str> {
+        self.effort
+            .as_ref()
+            .filter(|level| self.auto_levels.contains(level))
+            .map(String::as_str)
+    }
+
     pub fn text(prompt: impl Into<String>) -> Self {
         Self {
             turn_id: None,
@@ -827,6 +838,7 @@ impl TurnInput {
             system_prompt: None,
             speed: None,
             effort: None,
+            auto_levels: Vec::new(),
             permission_scope: None,
             autopilot_guard: None,
         }
@@ -1096,6 +1108,9 @@ impl TokenUsage {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
+    EffortChanged {
+        level: String,
+    },
     TurnStarted {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
@@ -1281,6 +1296,12 @@ impl<'de> Deserialize<'de> for AgentEvent {
                     block_index: p.block_index,
                 })
                 .map_err(serde::de::Error::custom),
+            "effort_changed" => payload["level"]
+                .as_str()
+                .map(|level| Self::EffortChanged {
+                    level: level.to_owned(),
+                })
+                .ok_or_else(|| serde::de::Error::missing_field("level")),
             "thinking_delta" => serde_json::from_value::<DeltaPayload>(payload)
                 .map(|p| Self::ThinkingDelta {
                     text: p.text,
@@ -1348,6 +1369,7 @@ impl<'de> Deserialize<'de> for AgentEvent {
                 &[
                     "turn_started",
                     "text_delta",
+                    "effort_changed",
                     "thinking_delta",
                     "tool_call_started",
                     "tool_call_delta",
@@ -1689,6 +1711,9 @@ mod tests {
             AgentEvent::TextDelta {
                 text: "hello".to_owned(),
                 block_index: Some(0),
+            },
+            AgentEvent::EffortChanged {
+                level: "medium".into(),
             },
             AgentEvent::ThinkingDelta {
                 text: "pondering".to_owned(),

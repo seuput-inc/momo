@@ -81,7 +81,7 @@ import type { DictationPhase } from "./DictationOverlay";
 import { keepFocus } from "./keep-focus";
 import { RunChip } from "./RunChip";
 import { sendSlot } from "./send-slot";
-import { useThinkingName, useThinkingSelector } from "./ThinkingControl";
+import { useThinkingName } from "./ThinkingControl";
 
 /** Settings row of the stock `stt.enabled` switch; the + menu's Dictation item opens it while dictation is off (stock owns the setting, nothing here writes it). */
 const STT_SETTING_TARGET = "agent:setting-stt.enabled";
@@ -274,8 +274,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const ompModel = activeCoordinator?.account.backend.kind === "omp" ? activeCoordinator.model : null;
 	const ompVendorKey = phone && !accountsPending ? (ompModel?.subProvider ?? ompModel?.provider) : undefined;
 	const ompVendor = ompVendorKey && ompVendorKey !== "omp" ? { id: ompVendorKey, name: ompVendorKey } : null;
-	// The chip beside the provider's mark leaves the brand word out ("Claude Opus 5.5" → "Opus 5.5") and names Auto
-	// alone, not the effort Auto picked; the tooltip, the accessible name and the picker keep both in full.
+	// Beside the provider's mark the chip leaves the brand word out ("Claude Opus 5.5" → "Opus 5.5").
 	const chipProvider = accountsPending
 		? null
 		: activeCoordinator
@@ -300,8 +299,6 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const hasActiveModel = Boolean(
 		!accountsPending && (activeCoordinator || (model && !settingUp && !localAccountsActive)),
 	);
-	const thinking = useThinkingSelector();
-	const chipThinking = thinking === "auto" && supportsThinking ? t("input.thinking.name.auto") : thinkingName;
 	// The chat's speed tier rides the chip as a glyph and in its tooltip and name: Fast outline, Ultrafast filled.
 	const fastModeEnabled = useModelStore(s => s.fastModeEnabled);
 	const ultrafastEnabled = useModelStore(s => s.ultrafastEnabled);
@@ -613,7 +610,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 						</span>
 						{!noRegisteredAccounts && hasActiveModel && supportsThinking && (
 							<span aria-hidden className="omp-composer-effort shrink-0 font-normal text-(--sc-text-subtle)">
-								· {chipThinking}
+								· {thinkingName}
 							</span>
 						)}
 						{chipSpeed && (

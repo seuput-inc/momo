@@ -47,6 +47,14 @@ export function useThinkingSelector(): ThinkingSelector {
 	return picked ?? (adjustable ? "auto" : "off");
 }
 
+/** Never apply the running turn's effort to a queued model or effort selection. */
+function useAutoEffortLabel(t: ReturnType<typeof useT>) {
+	const level = useModelStore(s =>
+		s.thinkingConfigured === "auto" && !s.nextTurn ? s.thinkingAutoResolved : undefined,
+	);
+	return level ? t("input.thinking.autoResolved", { level: effortLabel(t, level) }) : undefined;
+}
+
 /**
  * The model picker's effort row: its label, the held level's name and `end` (the speed toggles) on one line over the
  * step slider, nothing under it but the steps' names.
@@ -59,6 +67,7 @@ export function ThinkingLevelField({ levels, end }: { levels?: readonly Thinking
 	const reported = useModelStore(pickerLevels);
 	const available = levels ?? reported;
 	const current = useThinkingSelector();
+	const autoLabel = useAutoEffortLabel(t);
 	const picked = useModelStore(pickerEffort);
 	const nativeBackend = useModelStore(pickerNative);
 	const labelId = useId();
@@ -94,6 +103,7 @@ export function ThinkingLevelField({ levels, end }: { levels?: readonly Thinking
 				reselect={reselect}
 				rootAttrs={{ "data-thinking-level": true }}
 				value={held}
+				valueLabel={autoLabel}
 			/>
 		);
 	}
@@ -212,21 +222,19 @@ export function SpeedModeField() {
 	);
 }
 
-/** The thinking level as the composer names it: Auto names the effort it picked once stock has classified a turn. */
+/** The chip, tooltip and accessible name all follow the latest resolved effort. */
 export function useThinkingName(): string {
 	const t = useT();
 	const thinking = useThinkingSelector();
 	const picked = useModelStore(pickerEffort);
-	const autoResolved = useModelStore(s => (s.nextTurn ? undefined : s.thinkingAutoResolved));
+	const autoLabel = useAutoEffortLabel(t);
 	const available = useModelStore(pickerLevels);
 	const nativeBackend = useModelStore(pickerNative);
 	if (available.length === 0) return t("input.thinking.name.off");
 	// A provider CLI's lane with no level picked runs at its CLI's default, never "off" (see ThinkingLevelField).
 	if (nativeBackend && available.length < 2 && !(picked && (available as readonly string[]).includes(picked)))
 		return t("input.thinking.name.default");
-	return thinking === "auto" && autoResolved
-		? t("input.thinking.autoResolved", { level: effortLabel(t, autoResolved) })
-		: effortLabel(t, thinking);
+	return autoLabel ?? effortLabel(t, thinking);
 }
 
 /** The speed tiers that are on: what the Run chip shows as a glyph and spells in its name. */

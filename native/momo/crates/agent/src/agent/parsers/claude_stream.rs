@@ -190,6 +190,21 @@ impl ClaudeStreamParser {
             Some("assistant") => self.handle_assistant(obj, &mut events),
             Some("user") => self.handle_user(obj, &mut events),
             Some("control_request") => self.handle_control_request(obj, &mut events),
+            Some("control_response") => {
+                let response = &value["response"];
+                if response["subtype"] == "success"
+                    && let Some((_, level)) = response["request_id"]
+                        .as_str()
+                        .and_then(|id| id.strip_prefix("momo-effort-"))
+                        .and_then(|id| id.split_once('-'))
+                    && crate::accounts::models::ladder_rank(level)
+                        <= crate::accounts::models::ladder_rank("ultra")
+                {
+                    events.push(AgentEvent::EffortChanged {
+                        level: level.into(),
+                    });
+                }
+            }
             Some("rate_limit_event") => {
                 if let Some(window) = crate::usage::normalize::claude_rate_limit_window(&value) {
                     if let Some(at) = window.resets_at_ms {

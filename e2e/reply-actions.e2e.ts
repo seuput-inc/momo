@@ -2,7 +2,7 @@
  * Reply actions on the fake omp with the stock PTY natives. One turn (stock
  * auto thinking classifies it high) answers with a web, a mail and a path
  * link, Korean glued to bold and to a bare URL, and a bash fence. The model
- * chip reads "Auto" and its name "Auto · High"; the bold survives and the URL stops
+ * chip and its accessible name read "Auto · High". The bold survives and the URL stops
  * before the Korean; right-clicking each link offers its menu (Preview and
  * Open act); "Run in terminal" types the fence into the tab's terminal. In
  * the composer, `$` offers the fixture's skill and inserts stock's
@@ -105,13 +105,9 @@ for (const language of variants(["en", "ko"] as const))
 				await input.press("Enter");
 				const reply = page.locator(".omp-transcript-content .markdown-body").filter({ hasText: "0.118%" });
 				await expect(reply).toBeVisible({ timeout: 30_000 });
-				// The chip shows Auto alone; the effort Auto picked stays in its accessible name.
-				await expect(page.locator("[data-model-chip] .omp-composer-effort")).toHaveText(
-					`· ${text.autoHigh.split(" · ")[0]}`,
-				);
-				// The name says the account too (#58): the test profile's OMP account.
+				await expect(page.locator("[data-model-chip] .omp-composer-effort")).toHaveText(`· ${text.autoHigh}`);
 				await expect(page.locator("[data-model-chip]")).toHaveAccessibleName(
-					new RegExp(`Local fixture · OMP · ${text.autoHigh}`),
+					new RegExp(`Local fixture · ${text.autoHigh}`),
 				);
 
 				// CJK: the bold survives glued Korean; the bare URL stops before it.

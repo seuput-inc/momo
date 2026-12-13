@@ -59,12 +59,28 @@ const ANSWER = [
 	{ type: "message_stop" },
 ];
 
+function readFile(id: string, path: string) {
+	return [
+		ANSWER[0],
+		{ type: "content_block_start", index: 0, content_block: { type: "tool_use", name: "read", id, input: {} } },
+		{
+			type: "content_block_delta",
+			index: 0,
+			delta: { type: "input_json_delta", partial_json: JSON.stringify({ path }) },
+		},
+		ANSWER[3],
+		{ type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } },
+		ANSWER[5],
+	];
+}
+
 interface Provider {
 	url: string;
 	/** `answer`: a normal reply; `silent`: the request is accepted and never answered. */
 	mode: "answer" | "silent";
 	/** When each request arrived (`Date.now()`), in order. */
 	arrivals: number[];
+	reads: string[];
 	/** Closes the listening socket, so the next connection is refused. */
 	stop(): Promise<void>;
 	/** Listens again on the same port. */
@@ -78,6 +94,7 @@ async function startProvider(): Promise<Provider> {
 		url: "",
 		mode: "answer",
 		arrivals: [],
+		reads: [],
 		stop: async () => {
 			const closing = server;
 			server = undefined;
@@ -94,7 +111,9 @@ async function startProvider(): Promise<Provider> {
 					provider.arrivals.push(Date.now());
 					if (provider.mode === "silent") return;
 					res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-					res.end(ANSWER.map(chunk => `event: ${chunk.type}\ndata: ${JSON.stringify(chunk)}\n\n`).join(""));
+					const file = provider.reads.shift();
+					const answer = file ? readFile(`tool_${provider.arrivals.length}`, file) : ANSWER;
+					res.end(answer.map(chunk => `event: ${chunk.type}\ndata: ${JSON.stringify(chunk)}\n\n`).join(""));
 				});
 			});
 			server = created;
@@ -420,4 +439,65 @@ describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
 			page.messages.filter(message => message.role === "assistant").map(message => message.thinkingLevel),
 		).toEqual([undefined, "high", "low"]);
 	}, 240_000);
+
+	it("uses local effort for automatic turns and re-evaluates before each tool continuation", async () => {
+		const provider = await startProvider();
+		cleanups.push(() => provider.stop());
+		const isolated = mkdtempSync(join(tmpdir(), "momo-adaptive-effort-"));
+		chmodSync(isolated, 0o700);
+		cleanups.push(() => removeWhenFree(isolated));
+		const run = await startOmp(provider, isolated, slowHandlerExtension(isolated, join(isolated, "slow")));
+		const { unavailable } = await run.bridge.request<{ unavailable: Array<{ feature: string }> }>("capabilities", {});
+		expect(unavailable.filter(entry => entry.feature === "adaptiveEffort")).toEqual([]);
+		expect((await run.send({ type: "set_session_name", name: "adaptive effort" })).success).toBe(true);
+		expect((await run.send({ type: "set_model", provider: "fake", modelId: "m2" })).success).toBe(true);
+		const requests: Frame[] = [];
+		const answers: Promise<boolean>[] = [];
+		run.bridge.onEvent(event => {
+			if (event.type !== "adaptive_effort") return;
+			requests.push(event as Frame);
+			answers.push(
+				run.bridge.request<boolean>("adaptive_effort.resolve", {
+					id: event.id,
+					level: ["low", "high", "low", "high"][requests.length - 1],
+				}),
+			);
+		});
+		expect((await run.send({ type: "set_thinking_level", level: "auto" })).success).toBe(true);
+		writeFileSync(join(isolated, "ok.txt"), "success");
+		provider.reads.push("missing.txt", "ok.txt");
+		const first = provider.arrivals.length;
+		await (await run.prompt("hello"))();
+		expect(requests).toMatchObject([
+			{ prompt: "hello", images: false, levels: expect.arrayContaining(["low", "high"]) },
+			{ tools: [{ name: "read", error: true }] },
+			{ tools: [{ name: "read", error: false }] },
+		]);
+		expect(await Promise.all(answers)).toEqual([true, true, true]);
+		expect(provider.arrivals.length - first).toBe(3);
+		const resolved = run.frames.filter(
+			frame => frame.type === "thinking_level_changed" && frame.configured === "auto" && frame.resolved,
+		);
+		expect(resolved.map(frame => frame.resolved)).toEqual(["low", "high", "low"]);
+		expect((await run.send({ type: "get_state" })).data).toMatchObject({
+			thinkingLevel: "low",
+			configuredThinkingLevel: "auto",
+		});
+		const replies = run.frames
+			.filter(frame => frame.type === "message_end")
+			.map(frame => frame.message as { role?: string; thinkingLevel?: string })
+			.filter(message => message.role === "assistant");
+		expect(replies.map(message => message.thinkingLevel)).toEqual(["low", "high", "low"]);
+		const long = "a".repeat(4095);
+		await (await run.prompt(`${long}🙂middle🙂${long}`))();
+		expect(requests[3].prompt).toBe(`${long}�\n�${long}`);
+		expect((await run.send({ type: "get_state" })).data).toMatchObject({
+			thinkingLevel: "high",
+			configuredThinkingLevel: "auto",
+		});
+		await (await run.prompt("ultrathink"))();
+		expect((await run.send({ type: "set_thinking_level", level: "high" })).success).toBe(true);
+		await (await run.prompt("hello again"))();
+		expect(requests).toHaveLength(4);
+	}, 120_000);
 });

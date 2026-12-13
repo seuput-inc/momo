@@ -717,7 +717,7 @@ pub fn app_server_initialize_frame(request_id: u64) -> Value {
                 "version": env!("CARGO_PKG_VERSION"),
             },
             "capabilities": {
-                "experimentalApi": false,
+                "experimentalApi": true, // turn/settings/update for live auto effort
                 "requestAttestation": false,
             },
         }
@@ -3166,8 +3166,28 @@ impl AgentAdapter for CodexCliAdapter {
                 })?
                 .ok_or_else(unavailable)?;
             let thread = runtime.thread_id().ok_or_else(unavailable)?;
-            // Only input joins the running turn. Keep its approval requests, model and
-            // instructions, and do not allocate a second turn in the generation tracker.
+            // turn/steer itself accepts only input. Publish effort for later steps
+            // of this exact turn. An older server may reject the optional update,
+            // which must never lose or duplicate the instruction.
+            if let Some(level) = input.steer_effort()
+                && let Ok(answer) = runtime
+                    .app_server_request(json!({
+                        "jsonrpc":"2.0", "id":runtime.next_id(), "method":"turn/settings/update",
+                        "params":{"threadId":thread,"turnId":turn,"effort":level}
+                    }))
+                    .await
+                && answer["status"] == "applied"
+            {
+                let _ = runtime
+                    .event_tx
+                    .send((
+                        input.turn_gen,
+                        AgentEvent::EffortChanged {
+                            level: level.into(),
+                        },
+                    ))
+                    .await;
+            }
             let result = runtime
                 .app_server_request(json!({
                     "jsonrpc": "2.0",
@@ -4713,6 +4733,9 @@ url = "http://127.0.0.1:9/mcp"
                         "sandbox": sandbox,
                     }}));
                 }
+                Some("turn/settings/update") => {
+                    out.push(json!({"id":id,"result":{"status":"applied"}}));
+                }
                 Some("turn/steer") => {
                     let mut state = state.lock().unwrap();
                     let expected = &params["expectedTurnId"];
@@ -4894,8 +4917,16 @@ url = "http://127.0.0.1:9/mcp"
         for text in ["one", "two"] {
             let mut input = TurnInput::text(text);
             input.turn_gen = Some(7);
+            input.auto_levels = vec!["low".into(), "high".into()];
+            input.effort = Some("high".into());
             adapter.steer(&session, input).await.unwrap();
+            let update = next_seen(&mut seen, |f| f["method"] == "turn/settings/update").await;
+            assert_eq!(update["params"]["effort"], "high");
             let frame = next_seen(&mut seen, |f| f["method"] == "turn/steer").await;
+            assert_eq!(
+                update["params"]["turnId"],
+                frame["params"]["expectedTurnId"]
+            );
             assert_eq!(frame["params"]["input"][0]["text"], text);
         }
         adapter.stop(&mut session).await.unwrap();
