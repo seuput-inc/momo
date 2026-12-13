@@ -38,7 +38,7 @@ async function showRoutine(page: Page, id: string) {
 	await page.locator("[data-sidebar-bots-open]").click();
 	await page.locator(`[data-bots-page-detail="${id}"]`).click();
 	const pane = page.locator(`[data-bot-pane="${id}"]`);
-	await pane.getByRole("tab", { name: "Activity" }).click();
+	await pane.getByRole("tab", { name: "Settings", exact: true }).click();
 	return pane.locator("[data-bot-automations] .omp-list-row").filter({ hasText: label });
 }
 

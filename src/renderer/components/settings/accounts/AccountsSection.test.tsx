@@ -1162,6 +1162,7 @@ describe("AccountsSection", () => {
 			label: "Fresh New Core Account",
 		};
 		let resolveStaleUpdate!: (val: { ok: boolean; account: RegisteredAccount }) => void;
+		const orchSaveStarted = Promise.withResolvers<void>();
 		let resolveStaleOrchSave!: (val: {
 			ok: boolean;
 			config: ReturnType<typeof useOrchestrationStore.getState>["config"];
@@ -1179,6 +1180,7 @@ describe("AccountsSection", () => {
 				update: () =>
 					new Promise(resolve => {
 						resolveStaleOrchSave = resolve;
+						orchSaveStarted.resolve();
 					}),
 			},
 		});
@@ -1202,7 +1204,9 @@ describe("AccountsSection", () => {
 			defaultCoordinator: { accountId: "acct_mut_old", modelId: "claude-opus-4-6" },
 		});
 
-		// Core restarts into `core-new` rev 0 before the mutations resolve!
+		// Saving prepares the config asynchronously. Restart only once the update reached the old core.
+		await orchSaveStarted.promise;
+
 		useAccountsStore.getState().applySnapshot({ accounts: [acctNew], revision: 0, coreInstanceId: "core-new" });
 		useOrchestrationStore.getState().applySnapshot({
 			config: {
