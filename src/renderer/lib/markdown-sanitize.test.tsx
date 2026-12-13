@@ -22,6 +22,26 @@ function render(content: string): string {
 	);
 }
 
+describe("Windows drive links", () => {
+	it.each([
+		"[x](c:foo)",
+		"[x](c://example.com/x)",
+		"[x](c:%2f%2Fexample.com/x)",
+		"[x](c:%5C%5cexample.com/x)",
+		"[x](c:/%5cexample.com/x)",
+		'<a href="c:foo">x</a>',
+		'<a href="c:\\\\example.com/x">x</a>',
+	])("keeps %s inert without a self-navigation href", source => {
+		const { document } = parseHTML(render(source));
+		expect(document.documentElement.textContent).toContain("x");
+		expect(document.querySelector("a[href]")).toBeNull();
+	});
+
+	it("still routes a single encoded separator to the local file handler", () => {
+		expect(render("[x](c:%5Cshots%5Cface.png)")).toContain('href="file:///c:/shots/face.png"');
+	});
+});
+
 describe("markdown sanitize class lockdown", () => {
 	it("drops arbitrary classes from raw spans (overlay hijack)", () => {
 		const html = render('<span class="fixed inset-0 z-[70] bg-black">covered</span>');

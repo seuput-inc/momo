@@ -10,6 +10,7 @@
 import {
 	type ActionListener,
 	type ActionPayload,
+	DataModel,
 	MessageProcessor,
 	RELAXED_VALIDATION,
 	type RendererErrorMessage,
@@ -49,6 +50,8 @@ export interface A2uiCall {
 	/** The bridge refused the payload, so nothing of it was shown. */
 	refused: boolean;
 	answer?: A2uiAnswer;
+	/** Display-only surfaces confirmed by this tool result. */
+	shown?: readonly string[];
 }
 
 /** A call whose arguments are still streaming: the tools store's pending entry and its key. */
@@ -102,6 +105,7 @@ export function a2uiCalls(
 			const details = parseA2uiToolResult(message, message.isError);
 			// A refused payload returns `{errors}`; a Stop throws, with no details, and its card stays drawn.
 			if (message.isError && details && "errors" in details) calls[at] = { ...call, refused: true };
+			else if (!message.isError && details && "shown" in details) calls[at] = { ...call, shown: details.shown };
 			else if (!message.isError && details && "action" in details)
 				calls[at] = { ...call, answer: details.action as unknown as A2uiAnswer };
 		}
@@ -141,8 +145,64 @@ function envelopeTarget(value: unknown): { surfaceId: string; kind: (typeof ENVE
 	return { surfaceId: body.surfaceId, kind };
 }
 
+/**
+ * Some transcripts carry an Image URL pointer. Replay only confirmed display-only surfaces, as
+ * literal strings from the agent's recorded updates. Never bind a URL to the live form, a submitted
+ * answer or a function. The catalog and both tool validators still require a literal.
+ */
+function replayImageUrls(calls: readonly A2uiCall[]) {
+	const models = new Map<string, DataModel>();
+	function resolve(id: string, path: string): unknown {
+		let model = models.get(id);
+		if (!model) {
+			model = new DataModel();
+			for (const call of calls) {
+				if (!call.shown?.includes(id) || call.refused) continue;
+				for (const message of call.messages) {
+					const target = envelopeTarget(message);
+					if (typeof target === "string" || target.kind !== "updateDataModel" || target.surfaceId !== id) continue;
+					const update = isObject(message) && message.updateDataModel;
+					if (!isObject(update)) continue;
+					model.set(typeof update.path === "string" ? update.path : "/", update.value);
+				}
+			}
+			models.set(id, model);
+		}
+		return model.get(path);
+	}
+	function replay(call: A2uiCall, value: unknown, urls: string[]) {
+		if (!call.shown || !isObject(value) || !isObject(value.updateComponents)) return value;
+		const update = value.updateComponents;
+		const id = update.surfaceId;
+		if (typeof id !== "string" || !call.shown.includes(id) || !Array.isArray(update.components)) return value;
+		const components = update.components.map((component: unknown) => {
+			if (!isObject(component) || component.component !== "Image" || !isObject(component.url)) return component;
+			const path = component.url["@path"];
+			if (typeof path !== "string" || !path.startsWith("/") || Object.keys(component.url).length !== 1)
+				return component;
+			try {
+				const url = resolve(id, path);
+				if (typeof url === "string") {
+					urls.push(url);
+					return { ...component, url };
+				}
+			} catch {
+				// An invalid pointer or update stays invalid for the processor to report.
+			}
+			return component;
+		});
+		return { ...value, updateComponents: { ...update, components } };
+	}
+	return (call: A2uiCall) => {
+		const urls: string[] = [];
+		const resolved = call.shown ? { ...call, messages: call.messages.map(value => replay(call, value, urls)) } : call;
+		return { id: call.key, steps: stepsOf(resolved), urls };
+	};
+}
+
 interface Applied {
 	id: string;
+	urls: string[];
 	steps: number;
 }
 
@@ -192,7 +252,7 @@ export class A2uiSession {
 	}
 
 	sync(calls: readonly A2uiCall[]): void {
-		const plan = calls.filter(call => !call.refused).map(call => ({ id: call.key, steps: stepsOf(call) }));
+		const plan = calls.filter(call => !call.refused).map(replayImageUrls(calls));
 		const last = this.#applied.length - 1;
 		const grows =
 			this.#applied.length <= plan.length &&
@@ -200,7 +260,11 @@ export class A2uiSession {
 				const next = plan[i];
 				// Only the newest applied call can still grow (streaming, then its answer); the others are settled.
 				return (
-					next?.id === done.id && (i === last ? next.steps.length >= done.steps : next.steps.length === done.steps)
+					next?.id === done.id &&
+					// A confirmed or updated path may change an earlier literal without adding a step there.
+					done.urls.length === next.urls.length &&
+					done.urls.every((url, i) => url === next.urls[i]) &&
+					(i === last ? next.steps.length >= done.steps : next.steps.length === done.steps)
 				);
 			});
 		let changed = false;
@@ -208,11 +272,11 @@ export class A2uiSession {
 			this.#reset();
 			changed = true;
 		}
-		for (const [i, { id, steps }] of plan.entries()) {
+		for (const [i, { id, steps, urls }] of plan.entries()) {
 			const done = this.#applied[i]?.steps ?? 0;
 			if (done === steps.length && this.#applied[i]) continue;
 			for (const step of steps.slice(done)) this.#apply(id, step);
-			this.#applied[i] = { id, steps: steps.length };
+			this.#applied[i] = { id, steps: steps.length, urls };
 			changed = true;
 		}
 		if (changed) this.#notify();

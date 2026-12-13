@@ -18,8 +18,10 @@ import type {
 	IpcFsReadImageResult,
 	IpcFsReadResult,
 } from "../../../../shared/ipc-types";
+import type { AgentMessage } from "../../../../shared/rpc-types";
 import { I18nProvider } from "../../../lib/i18n";
 import { MarkdownRenderer, preloadMarkdownPipeline } from "../../../lib/markdown";
+import { useMessagesStore } from "../../../stores/messages";
 import { useSessionStore } from "../../../stores/session";
 import { SessionRuntimeProvider } from "../../../stores/session-runtime-context";
 import { type ToolEntry, useToolsStore } from "../../../stores/tools";
@@ -135,6 +137,7 @@ afterEach(async () => {
 	container?.remove();
 	useUiStore.setState({ filePreviewPath: null });
 	useToolsStore.getState().reset();
+	useMessagesStore.getState().reset();
 	useSessionStore.setState({ cwd: "" });
 	vi.restoreAllMocks();
 	Reflect.deleteProperty(globalThis, "IntersectionObserver");
@@ -370,6 +373,89 @@ describe("files a reply names", () => {
 		expect(thumbs).toHaveLength(1);
 		expect(thumbs[0]?.querySelector("img")?.getAttribute("src")).toBe(PNG);
 		expect(fs.readImage.mock.calls).toEqual([["./out/chart.svg"]]);
+	});
+
+	it.each(["mediaPath", "argument"])(
+		"preserves raw tool %s characters when comparing Markdown file URLs",
+		async source => {
+			install();
+			useSessionStore.setState({ cwd: "/repo" });
+			const shown = ["a.png#1.png", "b.png?2.png", "issue #593/shot.png", "shot:1.png", "literal%20space.png"];
+			const other = ["a.png", "b.png", "literal space.png"];
+			const transcript: AgentMessage[] = shown.flatMap((path): AgentMessage[] => [
+				{
+					role: "assistant",
+					content: [
+						{
+							type: "toolCall",
+							id: path,
+							name: "read",
+							arguments: { path: source === "argument" ? path : "unused.png" },
+						},
+					],
+				},
+				{
+					role: "toolResult",
+					toolCallId: path,
+					toolName: "read",
+					details: source === "mediaPath" ? { mediaPath: `/repo/${path}` } : {},
+					content: [{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }],
+				},
+			]);
+			const message: AgentMessage = {
+				role: "assistant",
+				content: [...shown, ...other].map(path => `[file](file:///repo/${encodeURIComponent(path)})`).join(" "),
+			};
+			transcript.push(message);
+			useToolsStore.getState().hydrateMessages(transcript);
+			useMessagesStore.setState({ messages: transcript });
+			await mount(<MessageBubble message={message} />);
+			expect(
+				[...container.querySelectorAll("[data-reply-files] .omp-file-card-name")].map(el => el.textContent),
+			).toEqual(other);
+		},
+	);
+
+	it("matches a paired /blob picture by its source file, keeping unreadable images and the next turn's links", async () => {
+		install();
+		useSessionStore.setState({ cwd: "C:\\work" });
+		const transcript: AgentMessage[] = [
+			{ role: "user", content: "Show the results" },
+			{
+				role: "assistant",
+				content: ["read", "missing"].map(id => ({
+					type: "toolCall",
+					id,
+					name: "read",
+					arguments: { path: `${id}.png` },
+				})),
+			},
+			{
+				role: "toolResult",
+				toolCallId: "read",
+				toolName: "read",
+				details: { mediaPath: "file:///c:/work/%ED%95%9C%20image.png?rev=1" },
+				content: [{ type: "image", data: "", blobUrl: "/blob/tok_1-A", mimeType: "image/png" }],
+			},
+			{
+				role: "toolResult",
+				toolCallId: "missing",
+				toolName: "read",
+				content: [{ type: "image", data: "", mimeType: "image/png" }],
+			},
+			{ role: "user", steering: true, content: "Link them, too" },
+		];
+		const message: AgentMessage = {
+			role: "assistant",
+			content: "[A](./folder/../한%20image.png) [B](missing.png) [C](next.png)",
+		};
+		transcript.push(message, { role: "user", content: "Next" }, { role: "assistant", content: "![later](next.png)" });
+		useToolsStore.getState().hydrateMessages(transcript);
+		useMessagesStore.setState({ messages: transcript });
+		await mount(<MessageBubble message={message} />);
+		expect(
+			[...container.querySelectorAll("[data-reply-files] .omp-file-card-name")].map(name => name.textContent),
+		).toEqual(["missing.png", "next.png"]);
 	});
 
 	it("shows a picture it cannot read as a compact file chip, never a broken image", async () => {

@@ -265,6 +265,35 @@ describe("A2uiSession", () => {
 		expect(notified).toBe(1);
 	});
 
+	it("replays a confirmed Image pointer from recorded updates only, never from form edits or a refused payload", () => {
+		const surfaceId = "picture";
+		const create = assistant("image", [
+			env({ createSurface: { surfaceId } }),
+			env({
+				updateComponents: {
+					surfaceId,
+					components: [{ id: "root", component: "Image", url: { "@path": "/files/0" } }],
+				},
+			}),
+			env({ updateDataModel: { surfaceId, value: { files: ["first.png"] } } }),
+		]);
+		const session = fold([create]);
+		const url = () => session.surface(surfaceId)?.componentsModel.get("root")?.properties.url;
+		expect(url()).toBeUndefined();
+		const confirmed = [create, result("image", { shown: [surfaceId] })];
+		session.sync(a2uiCalls(confirmed));
+		expect(url()).toBe("first.png");
+		session.surface(surfaceId)?.dataModel.set("/files/0", "typed.png");
+		expect(url()).toBe("first.png");
+		const update = assistant("update", [
+			env({ updateDataModel: { surfaceId, path: "/files/0", value: "final.png" } }),
+		]);
+		session.sync(a2uiCalls([...confirmed, update, result("update", { shown: [surfaceId] })]));
+		expect(url()).toBe("final.png");
+		session.sync(a2uiCalls([create, result("image", { errors: [] }, true)]));
+		expect(url()).toBeUndefined();
+	});
+
 	it("drops a call the bridge refused, even after it was drawn while streaming", () => {
 		const session = new A2uiSession("en-US");
 		session.sync(a2uiCalls([], [{ id: "c1", key: "c1", args: { messages: [...CHART, {}] } }]));

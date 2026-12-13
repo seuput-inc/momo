@@ -969,7 +969,7 @@ export const MessageBubble = memo(function MessageBubble({
 					</div>
 				)}
 				{blocks}
-				<ReplyFiles references={references} />
+				<ReplyFiles references={references} message={message} />
 				{failure && (
 					<TurnErrorNotice
 						claudeRoute={route?.provider === message.provider ? route : undefined}
