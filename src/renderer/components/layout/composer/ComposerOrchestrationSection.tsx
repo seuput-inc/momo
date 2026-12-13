@@ -6,6 +6,8 @@
  */
 import { ArrowUpRight, Workflow } from "lucide-react";
 import { Fragment, useEffect } from "react";
+import { useShellInput } from "../../../hooks/use-shell-mode";
+import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { showSettingsOf } from "../../../lib/settings-device";
 import { useFocusedHost } from "../../../stores/remote";
@@ -15,10 +17,12 @@ import { HostOfflineNotice } from "../../remote/HostScope";
 
 import { AccountTargetNotice, useAccountTarget } from "../../settings/accounts/account-target";
 import { ASSIGNABLE_ROLES } from "../../settings/orchestration/OrchestrationRolesCard";
-import { RoleModelPool } from "../../settings/orchestration/RoleModelPool";
+import { ROLE_STACK_GRID, RoleModelPool } from "../../settings/orchestration/RoleModelPool";
 
 export default function ComposerOrchestrationSection({ onClose }: { onClose(): void }) {
 	const t = useT();
+	// A finger's 32 px icons do not fit the pointer's five columns beside a label: each role is a block of its own.
+	const stacked = useShellInput() === "touch";
 	const host = useFocusedHost();
 	const device = host?.deviceId;
 	const online = host?.online ?? true;
@@ -86,13 +90,23 @@ export default function ComposerOrchestrationSection({ onClose }: { onClose(): v
 				) : accounts.accounts.some(account => account.enabled) ? (
 					// One grid for every role: a label column as wide as the longest role, then the model lines' five columns
 					// (model, effort, speed, ×, +), which each `RoleModelPool` line takes as its own (subgrid), so every
-					// role's controls sit under the role's above it.
-					<div className="grid grid-cols-[auto_minmax(0,1fr)_auto_auto_auto_auto] items-start gap-x-1 gap-y-1">
+					// role's controls sit under the role's above it. On touch the roles are stacked blocks on the four
+					// columns of `ROLE_STACK_GRID`, each naming itself.
+					<div
+						className={cx(
+							"items-start",
+							stacked
+								? cx(ROLE_STACK_GRID, "gap-y-3")
+								: "grid grid-cols-[auto_minmax(0,1fr)_auto_auto_auto_auto] gap-x-1 gap-y-1",
+						)}
+					>
 						{ASSIGNABLE_ROLES.map(role => (
 							<Fragment key={role}>
-								<span className="flex min-h-(--sc-button-sm) items-center pr-2 text-sc-xs text-(--sc-text-muted)">
-									{t(`orchestration.role.${role}.title`)}
-								</span>
+								{!stacked && (
+									<span className="flex min-h-(--sc-button-sm) items-center pr-2 text-sc-xs text-(--sc-text-muted)">
+										{t(`orchestration.role.${role}.title`)}
+									</span>
+								)}
 								<RoleModelPool
 									align="start"
 									accounts={accounts.accounts}
@@ -100,6 +114,7 @@ export default function ComposerOrchestrationSection({ onClose }: { onClose(): v
 									role={role}
 									device={device}
 									disabled={roles.saving}
+									stacked={stacked}
 									onChange={models => void roles.setRole(role, models)}
 								/>
 							</Fragment>

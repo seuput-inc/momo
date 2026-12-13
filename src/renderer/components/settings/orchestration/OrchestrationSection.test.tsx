@@ -315,12 +315,14 @@ describe("OrchestrationSection", () => {
 			orchestration: { get: async () => ({ config, revision: 1 }) },
 		});
 		await mount(<OrchestrationSection />);
+		// A phone's role is a stacked block: its line takes the card grid's columns, 12 px apart, and holds no +.
+		const line = container?.querySelector("[data-role-model-remove]")?.closest("[data-role-model-row]");
+		expect(line?.classList.contains("grid-cols-subgrid")).toBe(true);
+		expect(line?.closest("[data-orchestration-roles]")?.classList.contains("gap-x-3")).toBe(true);
+		expect(line?.querySelector('[data-role-cell="add"]')).toBeNull();
 		expect(
-			container
-				?.querySelector("[data-role-model-remove]")
-				?.closest("[data-role-model-row]")
-				?.classList.contains("gap-3"),
-		).toBe(true);
+			container?.querySelector('[data-orchestration-role="worker"] [data-role-head] [data-role-cell="add"]'),
+		).not.toBeNull();
 		const buttons = container?.querySelectorAll("[data-fallback-step] button");
 		expect(buttons).toHaveLength(3);
 		expect(buttons?.[0].parentElement?.classList.contains("gap-3")).toBe(true);

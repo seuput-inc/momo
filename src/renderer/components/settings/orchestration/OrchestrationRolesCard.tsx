@@ -6,12 +6,14 @@ import {
 	type OrchestrationConfig,
 	type OrchestrationRoleKey,
 } from "../../../../shared/orchestration";
+import { useShellMode } from "../../../hooks/use-shell-mode";
+import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { Banner, Button } from "../../common";
 import { SettingRow } from "../../common/SettingRow";
 
 import { useSettingsNavigate } from "../settings-navigation";
-import { RoleModelPool } from "./RoleModelPool";
+import { ROLE_STACK_GRID, RoleModelPool } from "./RoleModelPool";
 
 export interface OrchestrationRolesCardProps {
 	accounts: readonly RegisteredAccount[];
@@ -33,6 +35,8 @@ export function OrchestrationRolesCard({
 	const t = useT();
 	const navigate = useSettingsNavigate();
 	const activeAccounts = enabledAccounts(accounts);
+	// A phone has no room for a label beside the model line: each role is a block of its own, as in the Run sheet.
+	const stacked = useShellMode() === "phone";
 
 	if (activeAccounts.length === 0) {
 		return (
@@ -56,6 +60,26 @@ export function OrchestrationRolesCard({
 		);
 	}
 
+	const pool = (role: (typeof ASSIGNABLE_ROLES)[number]) => (
+		<RoleModelPool
+			accounts={activeAccounts}
+			className={stacked ? "py-2" : undefined}
+			config={config}
+			role={role}
+			device={device}
+			disabled={saving}
+			key={role}
+			stacked={stacked}
+			onChange={models => void onChangeRole(role, models)}
+		/>
+	);
+	if (stacked) {
+		return (
+			<div data-orchestration-roles="true" className={cx(ROLE_STACK_GRID, "divide-y divide-(--sc-line)")}>
+				{ASSIGNABLE_ROLES.map(pool)}
+			</div>
+		);
+	}
 	return (
 		<div data-orchestration-roles="true" className="divide-y divide-(--sc-line)">
 			{ASSIGNABLE_ROLES.map(role => (
@@ -64,16 +88,7 @@ export function OrchestrationRolesCard({
 					className="py-1"
 					compactControl
 					label={t(`orchestration.role.${role}.title`)}
-					control={
-						<RoleModelPool
-							accounts={activeAccounts}
-							config={config}
-							role={role}
-							device={device}
-							disabled={saving}
-							onChange={models => void onChangeRole(role, models)}
-						/>
-					}
+					control={pool(role)}
 				/>
 			))}
 		</div>
