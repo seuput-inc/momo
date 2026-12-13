@@ -252,7 +252,7 @@ pub fn entry_size(path: &Path, meta: &fs::Metadata) -> Result<u64, Fault> {
 }
 
 /// Shorter waits when main needs the file in the same tick.
-pub(super) const SYNC_RETRY_MS: [u64; 6] = [10, 20, 40, 80, 160, 320];
+pub const SYNC_RETRY_MS: [u64; 6] = [10, 20, 40, 80, 160, 320];
 
 /// Waits of a refused rename: 20 ms doubling, about 5 s in all.
 pub(super) const RENAME_RETRY_MS: [u64; 8] = [20, 40, 80, 160, 320, 640, 1_280, 2_560];
@@ -443,6 +443,79 @@ pub fn write_durable(
     file: &Path,
     write: impl FnOnce(&mut io::BufWriter<fs::File>) -> io::Result<()>,
 ) -> Result<(), Fault> {
+    write_durable_checked(file, write, |_| Ok(()))
+}
+
+/// A transient access error must never look like an absent primary or backup.
+pub fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Fault> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(fault(&e, "read", path)),
+    }
+}
+
+/// Only a parseable backup is a recovery candidate. A read error is not permission
+/// to replace a potentially good copy with defaults.
+pub fn read_backup<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, Fault> {
+    Ok(read_optional(path)?.and_then(|raw| serde_json::from_slice(&raw).ok()))
+}
+
+/// Preserve even an empty damaged file without opening a gap at the primary name.
+/// The store lock serializes repairs of the same path.
+pub fn quarantine(
+    path: &Path,
+    bytes: &[u8],
+    extension: impl Fn(u64) -> String,
+) -> Result<PathBuf, Fault> {
+    let mut stamp = crate::clock::wall_ms();
+    loop {
+        let target = path.with_added_extension(extension(stamp));
+        if !target
+            .try_exists()
+            .map_err(|e| fault(&e, "stat", &target))?
+        {
+            write_durable(&target, |writer| writer.write_all(bytes))?;
+            return Ok(target);
+        }
+        stamp += 1;
+    }
+}
+
+/// Verify the flushed bytes and their schema before rotating any backup. A bad proposal,
+/// short write or failed backup drops the staged file without ever unlinking the primary.
+pub fn write_json<T: serde::de::DeserializeOwned>(
+    file: &Path,
+    bytes: &[u8],
+    before_replace: impl FnOnce(T) -> Result<(), Fault>,
+) -> Result<(), Fault> {
+    if let Some(parent) = file.parent() {
+        make_dirs(parent, 0o700)?;
+    }
+    write_durable_checked(
+        file,
+        |writer| writer.write_all(bytes),
+        |temp| {
+            let staged = fs::read(temp).map_err(|e| fault(&e, "read", temp))?;
+            if staged != bytes {
+                return Err(Fault::new(
+                    "io",
+                    format!("failed to verify {}", file.display()),
+                ));
+            }
+            let document = serde_json::from_slice(&staged).map_err(|err| {
+                Fault::new("invalid_json", format!("invalid {}: {err}", file.display()))
+            })?;
+            before_replace(document)
+        },
+    )
+}
+
+fn write_durable_checked(
+    file: &Path,
+    write: impl FnOnce(&mut io::BufWriter<fs::File>) -> io::Result<()>,
+    check: impl FnOnce(&Path) -> Result<(), Fault>,
+) -> Result<(), Fault> {
     let (mut staged, handle) = atomic_temp(file, Some(0o600))?;
     let mut writer = io::BufWriter::with_capacity(256 * 1024, handle);
     write(&mut writer)
@@ -450,6 +523,7 @@ pub fn write_durable(
         .and_then(|()| writer.get_ref().sync_all())
         .map_err(|e| fault(&e, "write", &staged.path))?;
     drop(writer);
+    check(&staged.path)?;
     #[cfg(windows)]
     let replace = |staged: &mut Staged, file: &Path| {
         crate::sys::replace_durable(&staged.path, file)?;

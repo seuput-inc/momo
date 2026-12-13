@@ -193,7 +193,7 @@ fn empty_discovery_env() -> DiscoveryEnv {
 }
 
 // Import tests must never discover a developer's actual CLI or look for credentials in their home.
-fn isolated_registry(profile: impl AsRef<std::path::Path>) -> AccountRegistry {
+pub(super) fn isolated_registry(profile: impl AsRef<std::path::Path>) -> AccountRegistry {
     let profile = profile.as_ref();
     AccountRegistry::new(profile)
         .with_discovery_env(empty_discovery_env())
@@ -1993,6 +1993,68 @@ async fn all_12_ipc_handlers_round_trip_wire_contract() {
     assert_eq!(removed["clearedRoles"], json!(["defaultCoordinator"]));
 }
 
+#[test]
+fn first_saved_accounts_and_roles_survive_nul_damage_without_reviving_removed_accounts() {
+    let profile = tempfile::tempdir().unwrap();
+    let reg = isolated_registry(profile.path());
+    reg.ensure_initialized().unwrap();
+    let account = reg
+        .add_omp(AddOmpRequest {
+            label: "Saved".into(),
+            mode: OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap();
+    let role = AccountModelRef {
+        account_id: account.id.clone(),
+        model_id: account.cached_models[0].id.clone(),
+        sub_provider: account.cached_models[0].sub_provider.clone(),
+        speed: Default::default(),
+        effort: None,
+    };
+    assert!(
+        reg.orchestration_update(OrchestrationConfig {
+            default_coordinator: Some(role.clone()),
+            ..Default::default()
+        })
+        .ok
+    );
+    for path in [reg.accounts_file(), reg.orchestration_file()] {
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(fs::read(path.with_added_extension("bak")).unwrap(), bytes);
+        fs::write(path, vec![0; bytes.len()]).unwrap();
+    }
+    assert_eq!(
+        AccountRegistry::load_accounts_readonly(profile.path())[0].id,
+        account.id
+    );
+    assert!(
+        fs::read(reg.accounts_file())
+            .unwrap()
+            .iter()
+            .all(|b| *b == 0)
+    );
+    let fresh = isolated_registry(profile.path());
+    assert_eq!(fresh.list().unwrap().accounts[0].id, account.id);
+    assert_eq!(
+        fresh
+            .orchestration_get()
+            .unwrap()
+            .config
+            .default_coordinator,
+        Some(role)
+    );
+    assert!(fresh.remove(&account.id).ok);
+    fs::write(reg.accounts_file(), [0; 128]).unwrap();
+    assert!(
+        isolated_registry(profile.path())
+            .list()
+            .unwrap()
+            .accounts
+            .is_empty()
+    );
+}
+
 fn check_registry_recovery(bytes: &[u8], backup: bool) {
     let profile = tempfile::tempdir().unwrap();
     let reg = isolated_registry(profile.path());
@@ -2006,6 +2068,8 @@ fn check_registry_recovery(bytes: &[u8], backup: bool) {
         let valid = serde_json::to_vec_pretty(&doc).unwrap();
         if backup {
             fs::write(path.with_added_extension("bak"), &valid).unwrap();
+        } else {
+            fs::remove_file(path.with_added_extension("bak")).unwrap();
         }
         originals.push(valid);
         fs::write(path, bytes).unwrap();
@@ -2016,7 +2080,7 @@ fn check_registry_recovery(bytes: &[u8], backup: bool) {
     for path in &paths {
         let doc: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(doc["revision"], if backup { 42 } else { 0 });
-        if !bytes.iter().all(u8::is_ascii_whitespace) {
+        {
             let prefix = format!("{}.corrupt.", path.file_name().unwrap().to_string_lossy());
             let saved = fs::read_dir(profile.path())
                 .unwrap()
@@ -2139,6 +2203,8 @@ async fn unreadable_backups_fail_closed_without_overwriting() {
 
     // 2. Corrupt `orchestration.json` (with valid `accounts.json`): MUST fail closed without overwriting.
     fs::remove_file(reg.accounts_file()).unwrap();
+    // The first account write now requires a usable backup destination too.
+    fs::remove_dir(reg.accounts_file().with_added_extension("bak")).unwrap();
     let reg2 = Arc::new(isolated_registry(profile.path()));
     let added = reg2.add_api(AddApiRequest {
         backend: BackendId::DirectApi(DirectApiProvider::Google),
@@ -3090,11 +3156,13 @@ echo 2.0.0
         legacy_list.accounts[0].custom_base_url.as_deref(),
         Some("https://proxy.example.com:8443/v1")
     );
-    let rewritten_disk = fs::read_to_string(legacy_dir.path().join("accounts.json")).unwrap();
-    assert!(
-        !rewritten_disk.contains("topsecret") && !rewritten_disk.contains("leak123"),
-        "sanitized accounts.json must be rewritten to disk immediately so legacy tokens do not linger"
-    );
+    for name in ["accounts.json", "accounts.json.bak"] {
+        let rewritten_disk = fs::read_to_string(legacy_dir.path().join(name)).unwrap();
+        assert!(
+            !rewritten_disk.contains("topsecret") && !rewritten_disk.contains("leak123"),
+            "{name} must not retain legacy tokens"
+        );
+    }
 }
 
 #[tokio::test]

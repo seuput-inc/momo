@@ -559,7 +559,7 @@ pub fn ipc_accounts_remove(ctx: IpcContext, args: Vec<Value>) -> Handled {
         let reg = registry_for(ctx.user_data.as_deref());
         // `reg.remove` emits `accounts.changed` (with `removedAccountId`) + `orchestration.changed`
         // immediately after metadata commit even if post-commit file cleanup hits an OS error.
-        let response = reg.remove(&req.id);
+        let response = reg.remove_after_release(req.id).await;
         to_ipc_value(&response)
     })
 }
@@ -774,7 +774,7 @@ fn rpc_accounts_remove(call: Call) -> Answer {
     Box::pin(async move {
         let req: AccountIdRequest = call.params()?;
         let reg = super::shared_registry();
-        let res = reg.remove(&req.id);
+        let res = reg.remove_after_release(req.id).await;
         Reply::json(&res)
     })
 }

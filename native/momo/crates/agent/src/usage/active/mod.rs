@@ -604,11 +604,15 @@ where
             if !due(&user_data, &target, force, now) {
                 continue;
             }
+            let Some(profile) = registry.use_profile(&target.account_id) else {
+                continue;
+            };
             let (tx, rx) = tokio::sync::watch::channel(false);
             inflight.insert(key.clone(), rx);
             let guard = InFlightGuard { key, tx };
             let reading = read(target.clone());
             tasks.spawn(async move {
+                let _profile = profile;
                 let outcome = tokio::time::timeout(READ_BOUND, reading)
                     .await
                     .unwrap_or_else(|_| Outcome::failed("timeout"));

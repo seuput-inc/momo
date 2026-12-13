@@ -4,7 +4,6 @@
 use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -24,8 +23,9 @@ use crate::agent::backends::direct_api::validate_direct_api_url;
 use crate::agent::journal::now_unix_ms;
 use crate::agent::service::redact_secrets;
 use crate::agent::types::{BackendId, DirectApiProvider, ProviderCliKind};
-use crate::disk::tree::{make_dirs, write_atomic_if, write_durable};
+use crate::disk::tree::{quarantine, read_backup, read_optional, write_atomic_if, write_json};
 
+use super::cleanup::{self, ProfileUsers};
 use super::models::curated_models_for;
 use super::secrets::SecretVault;
 use super::types::{
@@ -388,6 +388,7 @@ impl Drop for Reauthentication {
 }
 
 struct RegistryState {
+    profile_users: HashMap<String, ProfileUsers>,
     reauthenticating: HashSet<String>,
     accounts_doc: AccountsDocument,
     orchestration_doc: OrchestrationDocument,
@@ -404,6 +405,7 @@ impl AccountRegistry {
             user_data,
             vault,
             state: StdMutex::new(RegistryState {
+                profile_users: HashMap::new(),
                 reauthenticating: HashSet::new(),
                 accounts_doc: AccountsDocument::default(),
                 orchestration_doc: OrchestrationDocument::default(),
@@ -631,29 +633,36 @@ impl AccountRegistry {
         self.user_data.join(PENDING_CLEANUP_FILE_NAME)
     }
 
-    fn record_pending_cleanup(&self, item: PendingAccountCleanup) -> Result<(), String> {
-        if item.secret_ref.is_none() && item.relative_dir.is_none() {
-            return Ok(());
+    fn pending_cleanups(&self) -> Result<Vec<PendingAccountCleanup>, String> {
+        match read_optional(&self.pending_cleanup_file()).map_err(|err| err.message)? {
+            Some(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|err| format!("failed to parse pending cleanup queue: {err}")),
+            None => Ok(Vec::new()),
         }
-        let _lock = self.cleanup_lock.relock();
+    }
+
+    fn save_pending_cleanups(&self, items: &[PendingAccountCleanup]) -> Result<(), String> {
         let path = self.pending_cleanup_file();
-        let mut items: Vec<PendingAccountCleanup> = if path.exists() {
-            let bytes = fs::read(&path)
-                .map_err(|err| format!("failed to read pending cleanup queue: {err}"))?;
-            serde_json::from_slice(&bytes)
-                .map_err(|err| format!("failed to parse pending cleanup queue: {err}"))?
-        } else {
-            Vec::new()
-        };
+        if items.is_empty() {
+            return match fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(err.to_string()),
+            };
+        }
+        let bytes = serde_json::to_vec_pretty(items)
+            .map_err(|err| format!("failed to serialize pending cleanup queue: {err}"))?;
+        save_document::<Vec<PendingAccountCleanup>>(&path, &bytes)
+            .map_err(|fault| format!("failed to persist pending cleanup queue: {}", fault.message))
+    }
+
+    fn record_pending_cleanup(&self, item: PendingAccountCleanup) -> Result<(), String> {
+        let _lock = self.cleanup_lock.relock();
+        let mut items = self.pending_cleanups()?;
         if !items.contains(&item) {
             items.push(item);
         }
-        let bytes = serde_json::to_vec_pretty(&items)
-            .map_err(|err| format!("failed to serialize pending cleanup queue: {err}"))?;
-        write_atomic_if(&path, &bytes, Some(0o600), 0o700, &|| true).map_err(|fault| {
-            format!("failed to persist pending cleanup queue: {}", fault.message)
-        })?;
-        Ok(())
+        self.save_pending_cleanups(&items)
     }
 
     fn update_pending_cleanup(
@@ -662,14 +671,7 @@ impl AccountRegistry {
         replacement: Option<PendingAccountCleanup>,
     ) {
         let _lock = self.cleanup_lock.relock();
-        let path = self.pending_cleanup_file();
-        if !path.exists() {
-            return;
-        }
-        let Ok(bytes) = fs::read(&path) else {
-            return;
-        };
-        let Ok(mut items) = serde_json::from_slice::<Vec<PendingAccountCleanup>>(&bytes) else {
+        let Ok(mut items) = self.pending_cleanups() else {
             return;
         };
         items.retain(|entry| entry != original);
@@ -679,11 +681,7 @@ impl AccountRegistry {
         {
             items.push(rep);
         }
-        if items.is_empty() {
-            let _ = fs::remove_file(&path);
-        } else if let Ok(out) = serde_json::to_vec_pretty(&items) {
-            let _ = write_atomic_if(&path, &out, Some(0o600), 0o700, &|| true);
-        }
+        let _ = self.save_pending_cleanups(&items);
     }
 
     /// Retries any deferred vault secret / isolated directory deletions recorded before/during
@@ -692,25 +690,18 @@ impl AccountRegistry {
     /// defers cleanup whenever `accounts.json` cannot be read (NEVER treating a read error as an
     /// empty active set!).
     pub fn sweep_pending_cleanups(&self) -> usize {
-        let _state = self.state.relock();
+        let state = self.state.relock();
         let Ok(loaded) = read_accounts_doc(&self.accounts_file(), Load::Strict) else {
             return 0;
         };
-        self.sweep_pending_cleanups_with_active(&loaded.doc.accounts)
+        self.sweep_pending_cleanups_with_active(&loaded.doc.accounts, &state.profile_users)
     }
 
     /// Returns `true` if `accounts-pending-cleanup.json` still holds an unfinished cleanup
     /// tombstone for `account_id` (or if the queue file exists and cannot be read/parsed).
     fn has_pending_cleanup_for(&self, account_id: &str) -> bool {
         let _lock = self.cleanup_lock.relock();
-        let path = self.pending_cleanup_file();
-        if !path.exists() {
-            return false;
-        }
-        let Ok(bytes) = fs::read(&path) else {
-            return true;
-        };
-        let Ok(items) = serde_json::from_slice::<Vec<PendingAccountCleanup>>(&bytes) else {
+        let Ok(items) = self.pending_cleanups() else {
             return true;
         };
         items
@@ -718,20 +709,28 @@ impl AccountRegistry {
             .any(|item| item.account_id.as_deref() == Some(account_id))
     }
 
-    fn sweep_pending_cleanups_with_active(&self, active_accounts: &[StoredAccount]) -> usize {
-        let _lock = self.cleanup_lock.relock();
-        let path = self.pending_cleanup_file();
-        if !path.exists() {
-            return 0;
+    /// A cancel can run again after the metadata was already removed. Never bypass a
+    /// tombstone that is waiting on another user, even if the directory still exists.
+    fn cleanup_cancelled_profile(&self, id: &str, dir: &Path) -> Result<(), String> {
+        self.sweep_pending_cleanups();
+        if self.has_pending_cleanup_for(id) {
+            return Err(format!(
+                "deferred cleanup for unverified account `{id}` is still pending"
+            ));
         }
-        let Ok(bytes) = fs::read(&path) else {
-            return 0;
-        };
-        let Ok(items) = serde_json::from_slice::<Vec<PendingAccountCleanup>>(&bytes) else {
+        cleanup::remove_profile(&self.user_data, dir)
+    }
+
+    fn sweep_pending_cleanups_with_active(
+        &self,
+        active_accounts: &[StoredAccount],
+        users: &HashMap<String, ProfileUsers>,
+    ) -> usize {
+        let _lock = self.cleanup_lock.relock();
+        let Ok(items) = self.pending_cleanups() else {
             return 0;
         };
         if items.is_empty() {
-            let _ = fs::remove_file(&path);
             return 0;
         }
         // R6 P1-6: Build live registered sets from `accounts.json` so a pre-commit tombstone left
@@ -768,6 +767,16 @@ impl AccountRegistry {
                 // deleting its vault secret or profile directory!
                 continue;
             }
+            // A concurrent cancellation sweep must not race the remover waiting for a reader.
+            if item
+                .account_id
+                .as_ref()
+                .and_then(|id| users.get(id))
+                .is_some_and(|user| user.removing || user.busy())
+            {
+                remaining.push(item);
+                continue;
+            }
             let mut next_secret = item.secret_ref;
             let mut next_dir = item.relative_dir;
             if let Some(sref) = &next_secret
@@ -775,20 +784,11 @@ impl AccountRegistry {
             {
                 next_secret = None;
             }
-            if let Some(rel) = &next_dir {
-                match resolve_isolated_dir_verified(&self.user_data, rel) {
-                    Ok(dir) if !dir.exists() => {
-                        next_dir = None;
-                    }
-                    Ok(dir) if fs::remove_dir_all(&dir).is_ok() => {
-                        next_dir = None;
-                    }
-                    Ok(_) => {}
-                    Err(_) => {
-                        // Drop invalid/symlink-escaped tombstone path rather than looping forever.
-                        next_dir = None;
-                    }
-                }
+            if let Some(rel) = &next_dir
+                && let Ok(dir) = resolve_isolated_dir(&self.user_data, rel)
+                && cleanup::remove_profile(&self.user_data, &dir).is_ok()
+            {
+                next_dir = None;
             }
             if next_secret.is_none() && next_dir.is_none() {
                 cleaned += 1;
@@ -800,11 +800,7 @@ impl AccountRegistry {
                 });
             }
         }
-        if remaining.is_empty() {
-            let _ = fs::remove_file(&path);
-        } else if let Ok(out) = serde_json::to_vec_pretty(&remaining) {
-            let _ = write_atomic_if(&path, &out, Some(0o600), 0o700, &|| true);
-        }
+        let _ = self.save_pending_cleanups(&remaining);
         cleaned
     }
 
@@ -885,6 +881,9 @@ impl AccountRegistry {
                 return;
             };
             for snapshot in pending {
+                let Some(_profile) = reg.use_profile(&snapshot.id) else {
+                    continue;
+                };
                 let dir = {
                     let guard = reg.state.relock();
                     guard
@@ -1152,6 +1151,7 @@ impl AccountRegistry {
 
     async fn discover_catalog(self: &Arc<Self>, id: &str, force: bool) -> Result<bool, String> {
         use super::types::{CatalogStamp, ModelsSource};
+        let _profile = self.use_profile(id).ok_or("Account not found.")?;
         let account = self.get_account(id).ok_or("Account not found.")?;
         let session = self.resolve_session(id)?;
         let host_omp = matches!(
@@ -1487,7 +1487,10 @@ impl AccountRegistry {
         guard.accounts_loaded = true;
         guard.accounts_sanitization_dirty = sanitization_dirty;
         if !reset {
-            let _ = self.sweep_pending_cleanups_with_active(&guard.accounts_doc.accounts);
+            let _ = self.sweep_pending_cleanups_with_active(
+                &guard.accounts_doc.accounts,
+                &guard.profile_users,
+            );
         }
         Ok(())
     }
@@ -1550,30 +1553,56 @@ impl AccountRegistry {
     }
 
     fn persist_accounts(&self, doc: &AccountsDocument) -> Result<(), String> {
-        self.persist_document(ACCOUNTS_FILE_NAME, doc)
+        // The initial empty registry is not a useful recovery point. Neither are
+        // removed accounts (their secrets may be gone) or unsanitized legacy URLs.
+        self.persist_document(ACCOUNTS_FILE_NAME, doc, |old| {
+            (old.revision != 0 || !old.accounts.is_empty())
+                && old.accounts.iter().all(|account| {
+                    doc.accounts.iter().any(|current| current.id == account.id)
+                        && account
+                            .custom_base_url
+                            .as_deref()
+                            .and_then(sanitize_stored_custom_base_url)
+                            == account.custom_base_url
+                })
+        })
     }
 
     fn persist_orchestration(&self, doc: &OrchestrationDocument) -> Result<(), String> {
-        self.persist_document(ORCHESTRATION_FILE_NAME, doc)
+        self.persist_document(ORCHESTRATION_FILE_NAME, doc, |_| true)
     }
 
     fn persist_document<T: Serialize + serde::de::DeserializeOwned>(
         &self,
         name: &str,
         doc: &T,
+        keep_previous: impl Fn(&T) -> bool,
     ) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(doc)
             .map_err(|err| format!("failed to serialize {name}: {err}"))?;
-        make_dirs(&self.user_data, 0o700).map_err(|e| e.message)?;
         let path = self.user_data.join(name);
-        if let Some(previous) = read_optional(&path)? {
-            if serde_json::from_slice::<T>(&previous).is_ok() {
-                save_document(&path.with_added_extension("bak"), &previous)?;
-            } else {
-                preserve_corrupt(&path, &previous)?;
+        let backup = path.with_added_extension("bak");
+        write_json::<T>(&path, &bytes, |_| {
+            if let Some(previous) = read_optional(&path)? {
+                match serde_json::from_slice::<T>(&previous) {
+                    Ok(old) if keep_previous(&old) => {
+                        return save_document::<T>(&backup, &previous);
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        preserve_corrupt(&path, &previous)?;
+                        if read_backup::<T>(&backup)?
+                            .as_ref()
+                            .is_some_and(keep_previous)
+                        {
+                            return Ok(());
+                        }
+                    }
+                }
             }
-        }
-        save_document(&path, &bytes)
+            save_document::<T>(&backup, &bytes)
+        })
+        .map_err(|fault| fault.message)
     }
 
     fn effective_discovery_env(&self) -> DiscoveryEnv {
@@ -1708,6 +1737,21 @@ impl AccountRegistry {
             return false;
         }
         guard.accounts_doc.accounts.iter().any(|acct| acct.enabled)
+    }
+
+    /// Hold a profile across an async CLI or usage probe. A stale work list cannot open a
+    /// profile after its metadata commit, even during the grace period before deletion.
+    pub(crate) fn use_profile(&self, id: &str) -> Option<Arc<()>> {
+        let mut state = self.state.relock();
+        self.ensure_accounts_loaded(&mut state).ok()?;
+        state.accounts_doc.accounts.iter().find(|a| a.id == id)?;
+        Some(
+            state
+                .profile_users
+                .entry(id.to_owned())
+                .or_default()
+                .acquire(),
+        )
     }
 
     /// Looks up a single registered account by ID (wire representation).
@@ -2609,7 +2653,12 @@ impl AccountRegistry {
                                 // R7 P1-11 & R8 P2-15: Check metadata removal result BEFORE touching
                                 // the profile dir; if metadata or dir removal fails, keep `bg_login_id`
                                 // in `pending_logins` so a subsequent `add_cli_cancel` retry can complete it!
-                                let rm = registry.remove(&bg_account_id);
+                                let rm = registry.remove_with(
+                                    &bg_account_id,
+                                    Some(&bg_login_id),
+                                    |dir| fs::remove_dir_all(dir),
+                                    std::thread::sleep,
+                                );
                                 if !rm.ok {
                                     cleanup_succeeded = false;
                                     eprintln!(
@@ -2620,16 +2669,13 @@ impl AccountRegistry {
                                     );
                                 }
                             }
-                            if cleanup_succeeded && registry.get_account(&bg_account_id).is_none() {
-                                if verify_no_symlink_escape(&registry.user_data, &bg_dir).is_err()
-                                    || (bg_dir.exists() && fs::remove_dir_all(&bg_dir).is_err())
-                                {
-                                    cleanup_succeeded = false;
-                                }
-                                let _ = registry.sweep_pending_cleanups();
-                                if registry.has_pending_cleanup_for(&bg_account_id) {
-                                    cleanup_succeeded = false;
-                                }
+                            if cleanup_succeeded
+                                && registry.get_account(&bg_account_id).is_none()
+                                && registry
+                                    .cleanup_cancelled_profile(&bg_account_id, &bg_dir)
+                                    .is_err()
+                            {
+                                cleanup_succeeded = false;
                             }
                         }
                         if cleanup_succeeded {
@@ -2940,26 +2986,11 @@ impl AccountRegistry {
                     };
                 }
             }
-            if self.get_account(&account_id).is_none() {
-                if let Err(err) = verify_no_symlink_escape(&self.user_data, &account_dir) {
-                    clear_cancelling();
-                    return AddCliCancelResponse::refused(err);
-                }
-                if account_dir.exists()
-                    && let Err(err) = fs::remove_dir_all(&account_dir)
-                {
-                    clear_cancelling();
-                    return AddCliCancelResponse::refused(format!(
-                        "failed to remove unverified account directory: {err}"
-                    ));
-                }
-                let _ = self.sweep_pending_cleanups();
-                if self.has_pending_cleanup_for(&account_id) {
-                    clear_cancelling();
-                    return AddCliCancelResponse::refused(format!(
-                        "deferred cleanup for unverified account `{account_id}` is still pending"
-                    ));
-                }
+            if self.get_account(&account_id).is_none()
+                && let Err(err) = self.cleanup_cancelled_profile(&account_id, &account_dir)
+            {
+                clear_cancelling();
+                return AddCliCancelResponse::refused(err);
             }
         }
         // Cleanup succeeded: now remove `login_id` from `pending_logins` and record terminal status.
@@ -3268,7 +3299,7 @@ impl AccountRegistry {
     /// Re-verifies a registered account's binary, isolation dir, and encrypted credentials.
     pub async fn verify(self: &Arc<Self>, id: &str) -> AccountMutationResponse {
         let env = self.effective_discovery_env();
-        let snapshot = {
+        let (snapshot, _profile) = {
             let mut guard = self.state.relock();
             if let Err(err) = self.ensure_accounts_loaded(&mut guard) {
                 return AccountMutationResponse::refused(redact_secrets(&err));
@@ -3278,7 +3309,14 @@ impl AccountRegistry {
                 return AccountMutationResponse::refused(format!("account `{id}` not found"));
             };
 
-            guard.accounts_doc.accounts[pos].clone()
+            (
+                guard.accounts_doc.accounts[pos].clone(),
+                guard
+                    .profile_users
+                    .entry(id.to_owned())
+                    .or_default()
+                    .acquire(),
+            )
         };
         let mut acct = snapshot.clone();
         let now = now_unix_ms();
@@ -3430,8 +3468,24 @@ impl AccountRegistry {
     /// Removes a registered account, deletes its isolated profile dir and encrypted secret,
     /// cleans up all dangling references in `OrchestrationConfig`, and reports `clearedRoles`.
     pub fn remove(&self, id: &str) -> RemoveAccountResponse {
+        self.remove_with(id, None, |dir| fs::remove_dir_all(dir), std::thread::sleep)
+    }
+
+    pub(super) fn remove_with(
+        &self,
+        id: &str,
+        reaped_login: Option<&str>,
+        delete: impl FnMut(&Path) -> std::io::Result<()>,
+        mut sleep: impl FnMut(Duration),
+    ) -> RemoveAccountResponse {
         let mut guard = self.state.relock();
-        if guard.reauthenticating.contains(id) {
+        if guard.reauthenticating.contains(id)
+            || self.pending_logins.relock().iter().any(|(login, entry)| {
+                entry.account_id == id
+                    && Some(login.as_str()) != reaped_login
+                    && !*entry.exit_rx.borrow()
+            })
+        {
             return RemoveAccountResponse::refused("Cancel the pending login first.");
         }
         if let Err(err) = self
@@ -3505,8 +3559,11 @@ impl AccountRegistry {
         if orch_changed {
             guard.orchestration_doc = next_orch;
         }
+        let users = guard.profile_users.entry(id.to_owned()).or_default();
+        users.removing = true;
+        users.servers = crate::agent::backends::shared_server::notify_account_changed(id);
+        let users = users.clone();
         drop(guard);
-        crate::agent::backends::shared_server::notify_account_changed(id);
 
         // R16 B2a: Main reads an open tab's saved session once it hears of the removal, by which time the profile below
         // may be gone: what those sessions hold is kept first.
@@ -3525,6 +3582,16 @@ impl AccountRegistry {
         // 4. Now that metadata removal is durably committed and subscribers notified, delete
         // encrypted secret from vault and isolated profile dir (strictly verified under
         // `<userData>/accounts/`). Narrow or clear the pre-recorded tombstone once deleted!
+        if verified_dir.is_some() && !users.wait(&mut sleep) {
+            if let Some(entry) = self.state.relock().profile_users.get_mut(id) {
+                entry.removing = false;
+            }
+            return RemoveAccountResponse {
+                ok: false,
+                cleared_roles,
+                error: Some("Account profile is still in use. Cleanup deferred.".into()),
+            };
+        }
         let mut pending_secret: Option<String> = None;
         let mut pending_dir: Option<String> = None;
         let mut cleanup_errors: Vec<String> = Vec::new();
@@ -3537,15 +3604,11 @@ impl AccountRegistry {
         }
 
         if let Some(dir) = &verified_dir
-            && dir.exists()
-            && let Err(err) = fs::remove_dir_all(dir)
+            && let Err(err) = cleanup::remove_dir(&self.user_data, dir, delete, sleep)
         {
             pending_dir = removed.storage_spec.relative_dir().map(str::to_owned);
-            cleanup_errors.push(format!(
-                "failed to delete isolated account directory: {err}"
-            ));
+            cleanup_errors.push(err);
         }
-
         if pending_secret.is_some() || pending_dir.is_some() {
             self.update_pending_cleanup(
                 &tombstone,
@@ -3555,6 +3618,7 @@ impl AccountRegistry {
                     relative_dir: pending_dir,
                 }),
             );
+            self.state.relock().profile_users.remove(id);
             return RemoveAccountResponse {
                 ok: false,
                 cleared_roles,
@@ -3565,6 +3629,7 @@ impl AccountRegistry {
         if has_tombstone {
             self.update_pending_cleanup(&tombstone, None);
         }
+        self.state.relock().profile_users.remove(id);
         let _ = self.sweep_pending_cleanups();
         RemoveAccountResponse {
             ok: true,
@@ -3768,31 +3833,15 @@ enum Load {
     Strict,
 }
 
-fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("failed to read {}: {e}", path.display())),
-    }
+fn save_document<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<(), crate::server::Fault> {
+    write_json::<T>(path, bytes, |_| Ok(()))
 }
 
-fn save_document(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    write_durable(path, |writer| writer.write_all(bytes))
-        .map_err(|fault| format!("failed to persist {}: {}", path.display(), fault.message))
-}
-
-fn preserve_corrupt(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if bytes.iter().all(u8::is_ascii_whitespace) {
-        return Ok(());
-    }
-    let mut stamp = now_unix_ms();
-    loop {
-        let target = path.with_added_extension(format!("corrupt.{stamp}.bak"));
-        if !target.try_exists().map_err(|err| err.to_string())? {
-            return save_document(&target, bytes);
-        }
-        stamp += 1;
-    }
+fn preserve_corrupt(path: &Path, bytes: &[u8]) -> Result<PathBuf, crate::server::Fault> {
+    quarantine(path, bytes, |stamp| format!("corrupt.{stamp}.bak"))
 }
 
 /// The flag marks a reset without a trustworthy active account set. Only the locked
@@ -3801,22 +3850,34 @@ fn read_document<T: Default + Serialize + serde::de::DeserializeOwned>(
     path: &Path,
     mode: Load,
 ) -> Result<(T, bool), String> {
-    let Some(bytes) = read_optional(path)? else {
+    let Some(bytes) = read_optional(path).map_err(|fault| fault.message)? else {
         return Ok((T::default(), false));
     };
+    let backup_path = path.with_added_extension("bak");
     match serde_json::from_slice(&bytes) {
-        Ok(doc) => return Ok((doc, false)),
+        Ok(doc) => {
+            if matches!(mode, Load::Repair)
+                && matches!(read_backup::<T>(&backup_path), Ok(None))
+                && let Err(err) = save_document::<T>(&backup_path, &bytes)
+            {
+                eprintln!("[accounts] could not seed backup: {}", err.message);
+            }
+            return Ok((doc, false));
+        }
         Err(err) if matches!(mode, Load::Strict) => return Err(err.to_string()),
         Err(_) => {}
     }
-    let backup = read_optional(&path.with_added_extension("bak"))?
-        .and_then(|raw| serde_json::from_slice::<T>(&raw).ok());
+    let backup = read_backup::<T>(&backup_path).map_err(|fault| fault.message)?;
     let reset = backup.is_none();
     let doc = backup.unwrap_or_default();
     if matches!(mode, Load::Repair) {
-        preserve_corrupt(path, &bytes)?;
+        let aside = preserve_corrupt(path, &bytes).map_err(|fault| fault.message)?;
         let replacement = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
-        save_document(path, &replacement)?;
+        if reset {
+            save_document::<T>(&backup_path, &replacement).map_err(|fault| fault.message)?;
+        }
+        save_document::<T>(path, &replacement).map_err(|fault| fault.message)?;
+        crate::prefs::record_recovery(path, &aside, !reset, None);
     }
     Ok((doc, reset))
 }

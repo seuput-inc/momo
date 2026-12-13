@@ -199,7 +199,7 @@ impl<T> LeaseQueue<T> {
     }
 }
 
-type DrainHook = Box<dyn Fn(&str) -> bool + Send + Sync>;
+type DrainHook = Box<dyn Fn(&str, &mut Vec<watch::Receiver<bool>>) -> bool + Send + Sync>;
 type ProfileEvictHook =
     Box<dyn Fn(&Path) -> Option<Vec<tokio::sync::watch::Receiver<bool>>> + Send + Sync>;
 
@@ -219,7 +219,9 @@ pub fn account_revision(account_id: Option<&str>) -> u64 {
 
 /// Registers a pool drain callback invoked whenever an account's credentials or configuration
 /// change. Returning `false` unregisters the hook (when its owning pool has been dropped).
-pub fn register_drain_hook(hook: impl Fn(&str) -> bool + Send + Sync + 'static) {
+fn register_drain_hook(
+    hook: impl Fn(&str, &mut Vec<watch::Receiver<bool>>) -> bool + Send + Sync + 'static,
+) {
     let mut hooks = DRAIN_HOOKS.relock();
     hooks.push(Box::new(hook));
 }
@@ -236,15 +238,17 @@ pub fn register_profile_evict_hook(
 
 /// Bumps `account_id`'s credential/config revision and drains every pooled shared server bound to
 /// that account across all live adapters. Active leases finish cleanly; idle servers shut down
-/// immediately.
-pub fn notify_account_changed(account_id: &str) {
+/// immediately. Removal waits on the exit watches before deleting a server's working directory.
+pub fn notify_account_changed(account_id: &str) -> Vec<watch::Receiver<bool>> {
     {
         let mut revs = ACCOUNT_REVISIONS.relock();
         let next = revs.entry(account_id.to_owned()).or_insert(0);
         *next = next.saturating_add(1);
     }
     let mut hooks = DRAIN_HOOKS.relock();
-    hooks.retain(|hook| hook(account_id));
+    let mut exits = Vec::new();
+    hooks.retain(|hook| hook(account_id, &mut exits));
+    exits
 }
 
 /// Evicts any idle (0-lease) pooled ACP servers holding an ephemeral auth token under `profile_dir`
@@ -451,11 +455,11 @@ impl<S: PooledServer> SharedPool<S> {
             }),
         });
         let weak = Arc::downgrade(&pool);
-        register_drain_hook(move |account_id| {
+        register_drain_hook(move |account_id, exits| {
             let Some(pool) = weak.upgrade() else {
                 return false;
             };
-            pool.drain_account(account_id);
+            pool.drain_where(|k| S::account_of(k) == Some(account_id), exits);
             true
         });
         pool
@@ -620,9 +624,20 @@ impl<S: PooledServer> SharedPool<S> {
     }
 
     /// Retires every active server whose key matches; idle ones shut down at once.
-    fn drain_where(&self, matches: impl Fn(&S::Key) -> bool) {
+    fn drain_where(
+        &self,
+        matches: impl Fn(&S::Key) -> bool,
+        exits: &mut Vec<watch::Receiver<bool>>,
+    ) {
         let to_shutdown: Vec<Arc<S>> = {
             let mut state = self.state.relock();
+            exits.extend(
+                state
+                    .draining
+                    .iter()
+                    .filter(|server| matches(server.key()))
+                    .map(|server| server.exited().clone()),
+            );
             let matching: Vec<S::Key> = state
                 .active
                 .keys()
@@ -632,6 +647,7 @@ impl<S: PooledServer> SharedPool<S> {
             let mut immediate = Vec::new();
             for key in matching {
                 if let Some(server) = state.active.remove(&key) {
+                    exits.push(server.exited().clone());
                     if server.mark_draining() {
                         immediate.push(server);
                     } else {
@@ -648,7 +664,7 @@ impl<S: PooledServer> SharedPool<S> {
 
     /// Marks every active server bound to `account_id` as draining; idle ones shut down at once.
     pub fn drain_account(&self, account_id: &str) {
-        self.drain_where(|k| S::account_of(k) == Some(account_id));
+        self.drain_where(|k| S::account_of(k) == Some(account_id), &mut Vec::new());
     }
 
     /// Shuts down at once the idle (0-lease) servers whose key matches and returns their exit watches.
@@ -685,7 +701,7 @@ impl<S: PooledServer> SharedPool<S> {
     /// active leases finish cleanly).
     pub fn bump_revision_and_drain_all(&self) -> u64 {
         let next = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
-        self.drain_where(|_| true);
+        self.drain_where(|_| true, &mut Vec::new());
         next
     }
 
