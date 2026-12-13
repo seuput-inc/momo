@@ -23,6 +23,7 @@ import {
 	type OrchestrationConfig,
 	type OrchestrationRoleKey,
 	type OrchestrationUpdateResponse,
+	pruneAccountFromOrchestration,
 	roleModels,
 	withRoleModels,
 } from "../../shared/orchestration";
@@ -173,17 +174,38 @@ export async function removeAccountAction(ctx: AccountsOpCtx, id: string): Promi
 /** The latest `saveOrchestrationAction`: only it settles `saving` / `saveError` (R11 P2-11). */
 const orchestrationSaves = new WeakMap<OrchestrationOpCtx["set"], number>();
 
-/** Older hosts reject the whole update for one stale Auto, even in a hidden role or fallback.
- * Use this target's catalog and leave the last good snapshot untouched if the save fails. */
-function normalizeAuto(config: OrchestrationConfig, { loaded, accounts }: AccountsStoreState): OrchestrationConfig {
-	if (!loaded) return config;
-	const next = structuredClone(config);
-	const refs = [
-		...ORCHESTRATION_ROLES.flatMap(role => roleModels(next, role)),
-		...next.fallback.defaultChain,
-		...Object.values(next.fallback.roleChains).flat(),
+function orchestrationRefs(config: OrchestrationConfig) {
+	return [
+		...ORCHESTRATION_ROLES.flatMap(role => roleModels(config, role)),
+		...config.fallback.defaultChain,
+		...Object.values(config.fallback.roleChains).flat(),
 	];
-	for (const ref of refs) {
+}
+
+/** Older hosts may return dangling roles and then refuse the entire save. Confirm missing
+ * accounts against the target computer before removing anything from its saved pool. */
+async function prepareOrchestration(ctx: OrchestrationOpCtx, config: OrchestrationConfig) {
+	const target = ctx.getAccounts();
+	if (!target.loaded) return config;
+	const saved = ctx.get();
+	const missing = new Set(
+		orchestrationRefs(saved.config)
+			.map(ref => ref.accountId)
+			.filter(id => !target.accounts.some(account => account.id === id)),
+	);
+	let next = structuredClone(config);
+	if (missing.size) {
+		await target.load(true);
+		const refreshed = ctx.getAccounts();
+		if (refreshed.loaded && !refreshed.error && refreshed.coreInstanceId === saved.coreInstanceId) {
+			for (const id of missing) {
+				if (!refreshed.accounts.some(account => account.id === id))
+					next = pruneAccountFromOrchestration(next, id).config;
+			}
+		}
+	}
+	const { accounts } = ctx.getAccounts();
+	for (const ref of orchestrationRefs(next)) {
 		if (ref.effort === "auto" && !roleEffortOptions(accounts, ref).includes("auto")) delete ref.effort;
 	}
 	return next;
@@ -206,7 +228,7 @@ export async function saveOrchestrationAction(
 	ctx.set({ saving: true, saveError: null });
 	try {
 		const res = await api.update({
-			config: normalizeAuto(nextConfig, ctx.getAccounts()),
+			config: await prepareOrchestration(ctx, nextConfig),
 			...(expectedRevision !== undefined ? { expectedRevision } : {}),
 		});
 		const current = ctx.get();

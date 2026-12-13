@@ -191,7 +191,11 @@ describe("orchestration in the Run chip", () => {
 			backend: { kind: "omp" },
 			cachedModels: [{ id: "model", name: "Work model", provider: "openai" }],
 		};
-		const config = useOrchestrationStore.getState().config;
+		// An older desktop can send a deleted Worker account. Saving another role must
+		// clear it from the entire payload while retaining the selected model.
+		const removed = { accountId: "removed", modelId: "old" };
+		const initial = useOrchestrationStore.getState().config;
+		const config = { ...initial, worker: removed, fallback: { ...initial.fallback, defaultChain: [removed] } };
 		const update = vi.fn(async ({ config: next }) => ({ ok: true, config: next, revision: 2 }));
 		const api = {
 			accounts: { list: async () => ({ accounts: [account], revision: 1 }) },
@@ -216,12 +220,12 @@ describe("orchestration in the Run chip", () => {
 				await vi.dynamicImportSettled();
 			});
 			const panel = document.querySelector(`[role="dialog"] [data-orchestration-section][aria-label="${label}"]`);
-			expect(panel?.querySelectorAll("[data-role-model]")).toHaveLength(4);
+			expect(panel?.querySelectorAll("[data-orchestration-role]")).toHaveLength(4);
 			if (device) {
 				expect(target).toHaveBeenCalledWith(device);
 				expect(panel?.textContent).toContain("데스크탑");
 			}
-			for (const role of ["worker", "review", "fastHelper", "design"]) {
+			for (const role of ["review", "worker", "fastHelper", "design"]) {
 				const trigger = panel?.querySelector<HTMLButtonElement>(
 					`[data-orchestration-role="${role}"] [data-role-model]`,
 				);
@@ -232,6 +236,17 @@ describe("orchestration in the Run chip", () => {
 					model?.click();
 					await vi.dynamicImportSettled();
 				});
+				if (role === "review") {
+					expect(update).toHaveBeenCalledWith(
+						expect.objectContaining({
+							expectedRevision: 1,
+							config: expect.objectContaining({
+								worker: null,
+								fallback: expect.objectContaining({ defaultChain: [] }),
+							}),
+						}),
+					);
+				}
 				expect(update).toHaveBeenLastCalledWith(
 					expect.objectContaining({
 						config: expect.objectContaining({
