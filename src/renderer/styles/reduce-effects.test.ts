@@ -35,7 +35,12 @@ describe("reduce visual effects", () => {
 		expect(rule('html[data-effects="reduced"][data-mica="true"] .omp-session-sidebar')).toMatch(
 			/background:\s*var\(--sc-surface-sidebar\)/,
 		);
-		// Every blur in the stylesheets is a backdrop-filter, which the universal rule removes.
+	});
+
+	it("turns off the large bot face's contour blur without changing its motion", () => {
+		expect(all).toMatch(/html\[data-effects="reduced"\]\s*\{\s*--bot-edge-filter:\s*none;/);
+		expect(all).toMatch(/\.omp-face-edge\s*\{\s*filter:\s*var\(--bot-edge-filter, blur\(4cqi\)\)/);
+		// Direct filter blurs would bypass both the backdrop rule and the contour switch.
 		expect(all.match(/(?<!backdrop-)filter:\s*blur/g) ?? []).toEqual([]);
 	});
 
@@ -43,7 +48,7 @@ describe("reduce visual effects", () => {
 		const motion = Array.from(all.matchAll(/@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\n\}/g), m => m[0]);
 		expect(motion.length).toBeGreaterThan(0);
 		for (const block of motion) expect(block).not.toContain("data-effects");
-		const effects = Array.from(css.matchAll(/html\[data-effects="reduced"\][^{]*\{[^}]*\}/g), m => m[0]).join("\n");
+		const effects = Array.from(all.matchAll(/html\[data-effects="reduced"\][^{]*\{[^}]*\}/g), m => m[0]).join("\n");
 		expect(effects).not.toMatch(/transition|animation|--sc-duration/);
 	});
 });

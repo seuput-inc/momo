@@ -75,11 +75,13 @@
 	transform-origin: top left;
 	scale: 0.5;
 }
-/* Soften the contour falloff at larger sizes. Sidebar faces keep their sharp edges
-   and never need a filter on a moving path. */
+/* Small faces and reduced effects keep the contour sharp without filtering a moving path. */
+html[data-effects="reduced"] {
+	--bot-edge-filter: none;
+}
 @container (width >= 40px) {
 	.omp-face-edge {
-		filter: blur(4cqi);
+		filter: var(--bot-edge-filter, blur(4cqi));
 	}
 }
 /* Set into the surface: only a little parallax over the shell. */
