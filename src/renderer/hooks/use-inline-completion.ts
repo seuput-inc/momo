@@ -14,7 +14,7 @@ export interface InlineCompletionOptions {
 }
 
 export interface InlineCompletion {
-	/** Shared with explicit draft editing so it cannot take a partial IME syllable. */
+	/** Direct send stays unavailable during IME composition. */
 	composing: boolean;
 	/** The muted continuation to render after the draft, only while it is valid for the current draft. */
 	ghost: string | null;

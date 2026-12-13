@@ -41,7 +41,6 @@ function Held({ start, onPick, reselect }: { start: Level | null; onPick: (next:
 			options={options}
 			reselect={reselect}
 			value={value}
-			valueLabel={value === "auto" ? "Auto · High" : undefined}
 		/>
 	);
 }
@@ -107,7 +106,7 @@ describe("StepSlider", () => {
 	it("picks the step nearest a press on the track, and a drag across several steps once, on release", async () => {
 		const onPick = vi.fn();
 		await mounted(<Held onPick={onPick} start="auto" />, async document => {
-			expect(document.querySelector("[data-step-value]")?.textContent).toBe("Auto · High");
+			expect(document.querySelector("[data-step-value]")?.textContent).toBe("Auto");
 			await pointer(document, "pointerdown", 52);
 			// The step under the pointer shows before it is picked.
 			expect(document.querySelector("[data-step-value]")?.textContent).toBe("Medium");

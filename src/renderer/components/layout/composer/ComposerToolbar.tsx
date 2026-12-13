@@ -29,7 +29,6 @@ import {
 	Plus,
 	Sparkles,
 	Square,
-	WandSparkles,
 	Zap,
 } from "lucide-react";
 import {
@@ -82,7 +81,7 @@ import type { DictationPhase } from "./DictationOverlay";
 import { keepFocus } from "./keep-focus";
 import { RunChip } from "./RunChip";
 import { sendSlot } from "./send-slot";
-import { useThinkingName } from "./ThinkingControl";
+import { useThinkingLabel } from "./ThinkingControl";
 
 /** Settings row of the stock `stt.enabled` switch; the + menu's Dictation item opens it while dictation is off (stock owns the setting, nothing here writes it). */
 const STT_SETTING_TARGET = "agent:setting-stt.enabled";
@@ -144,8 +143,6 @@ export interface ComposerToolbarProps {
 	onFilesPicked: (event: ChangeEvent<HTMLInputElement>) => void;
 	onOpenHistory: () => void;
 	onOpenSkills: () => void;
-	onRewrite?: () => void;
-	rewriteOpen?: boolean;
 	/** The draft's `!` (bash) / `$` (python) mode, if any. */
 	composerMode: ComposerInputMode | undefined;
 	/** The draft is a `->` / `=>` queue shorthand; `queueSplitCount` > 1 when it splits into that many messages. */
@@ -180,8 +177,6 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	onFilesPicked,
 	onOpenHistory,
 	onOpenSkills,
-	onRewrite,
-	rewriteOpen,
 	composerMode,
 	composerExcluded,
 	queued,
@@ -260,7 +255,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const recording = dictationPhase !== "idle";
 	const keymapOverrides = useUiStore(s => s.keymapOverrides);
 	const stopping = useComposerStore(s => s.stopping);
-	const thinkingName = useThinkingName();
+	const { name: thinkingName, auto: autoThinking } = useThinkingLabel();
 	const micPress = useMicPress(onMic, onMicDown, onMicUp);
 	const supportsThinking = useModelStore(s => pickerLevels(s).length > 0);
 	// While first-run setup runs or the accounts registry is still loading, never flash a stale
@@ -596,6 +591,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 					<Button
 						className="omp-composer-chip omp-composer-fold-4 min-w-0 max-w-64 shrink!"
 						data-model-chip
+						data-auto-thinking={(hasActiveModel && autoThinking) || undefined}
 						title={hasActiveModel && !noRegisteredAccounts ? modelLabel : undefined}
 						data-model-chip-empty={noRegisteredAccounts ? "true" : undefined}
 						data-model-standin={standInLine ? "" : undefined}
@@ -647,18 +643,6 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 					</Button>
 				</Tooltip>
 				{!settingUp && <ContextUsagePopover variant={phone ? "sheet" : "ring"} />}
-				{onRewrite && !recording && !settingUp && (
-					<IconButton
-						{...hold}
-						icon={<WandSparkles />}
-						size={touchInput ? "lg" : "md"}
-						label={t("input.rewrite.start")}
-						disabled={rewriteOpen}
-						tooltip={!rewriteOpen}
-						data-rewrite-prompt
-						onClick={onRewrite}
-					/>
-				)}
 				{micAtOldSpot && (
 					<IconButton
 						{...hold}

@@ -2,7 +2,7 @@
  * Reply actions on the fake omp with the stock PTY natives. One turn (stock
  * auto thinking classifies it high) answers with a web, a mail and a path
  * link, Korean glued to bold and to a bare URL, and a bash fence. The model
- * chip and its accessible name read "Auto · High". The bold survives and the URL stops
+ * chip and its accessible name read "Auto". The bold survives and the URL stops
  * before the Korean; right-clicking each link offers its menu (Preview and
  * Open act); "Run in terminal" types the fence into the tab's terminal. In
  * the composer, `$` offers the fixture's skill and inserts stock's
@@ -20,7 +20,7 @@ type Theme = "light" | "dark";
 
 const TEXT = {
 	en: {
-		autoHigh: "Auto · High",
+		auto: "Auto",
 		menu: "Link actions",
 		preview: "Open in Preview",
 		browser: "Open in browser",
@@ -35,7 +35,7 @@ const TEXT = {
 		skillOff: "The gone skill isn't on, so it goes as plain text.",
 	},
 	ko: {
-		autoHigh: "자동 · 높음",
+		auto: "자동",
 		menu: "링크 메뉴",
 		preview: "미리보기에서 열기",
 		browser: "브라우저에서 열기",
@@ -90,7 +90,7 @@ async function launch(
 
 for (const language of variants(["en", "ko"] as const))
 	for (const theme of variants(["light", "dark"] as const))
-		test(`reply link menus, CJK markdown, run in terminal, $ skills and Auto · level (${language} ${theme})`, async () => {
+		test(`reply link menus, CJK markdown, run in terminal, $ skills and Auto thinking (${language} ${theme})`, async () => {
 			test.setTimeout(150_000);
 			const { app, page, profile } = await launch(language, theme);
 			const text = TEXT[language];
@@ -105,9 +105,9 @@ for (const language of variants(["en", "ko"] as const))
 				await input.press("Enter");
 				const reply = page.locator(".omp-transcript-content .markdown-body").filter({ hasText: "0.118%" });
 				await expect(reply).toBeVisible({ timeout: 30_000 });
-				await expect(page.locator("[data-model-chip] .omp-composer-effort")).toHaveText(`· ${text.autoHigh}`);
+				await expect(page.locator("[data-model-chip] .omp-composer-effort")).toHaveText(`· ${text.auto}`);
 				await expect(page.locator("[data-model-chip]")).toHaveAccessibleName(
-					new RegExp(`Local fixture · ${text.autoHigh}`),
+					new RegExp(`Local fixture · ${text.auto}(?! · )`),
 				);
 
 				// CJK: the bold survives glued Korean; the bare URL stops before it.

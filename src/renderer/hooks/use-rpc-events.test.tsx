@@ -516,7 +516,7 @@ afterEach(async () => {
 });
 
 describe("useRpcEvents thinking selection sync", () => {
-	it.each([true, false])("renders each tool round's effort without changing Auto (native %s)", async nativeBackend => {
+	it.each([true, false])("tracks resolved effort while displaying Auto (native %s)", async nativeBackend => {
 		const { emitBatch } = installMockOmp();
 		await mount(
 			<>
@@ -532,9 +532,8 @@ describe("useRpcEvents thinking selection sync", () => {
 				emitBatch([{ type: "thinking_level_changed", thinkingLevel: level, configured: "auto", resolved: level }]);
 			});
 			expect(document.querySelector("[data-thinking-option=auto]")?.hasAttribute("data-held")).toBe(true);
-			expect(document.querySelector("[data-step-value]")?.textContent).toBe(
-				translate("input.thinking.autoResolved", { level: translate(`input.thinking.name.${level}`) }),
-			);
+			expect(useModelStore.getState()).toMatchObject({ thinkingLevel: level, thinkingAutoResolved: level });
+			expect(document.querySelector("[data-step-value]")?.textContent).toBe(translate("input.thinking.name.auto"));
 		}
 	});
 

@@ -52,7 +52,6 @@ import { useComposerMenu } from "./use-composer-menu";
 import { useComposerPaste } from "./use-composer-paste";
 import { useComposerSubmit } from "./use-composer-submit";
 import { useComposerSuggestions } from "./use-composer-suggestions";
-import { usePromptRewrite } from "./use-prompt-rewrite";
 import { useStableCallback } from "./use-stable-callback";
 
 /**
@@ -189,27 +188,6 @@ export function InputArea() {
 		textareaRef,
 		complete: nextPromptView.completeInline,
 	});
-	const canUsePromptActions =
-		routeReady &&
-		!inline.composing &&
-		status === "ready" &&
-		!isStreaming &&
-		!sendsHeld &&
-		!sending &&
-		!submissionUncertain &&
-		!menu &&
-		!pasteMenu &&
-		!editingQueued &&
-		!blockedBy;
-	const rewrite = usePromptRewrite({
-		text,
-		automatic: nextPromptView.builtin && focusedPane,
-		dropInline: inline.drop,
-		owner: `${runtimeTabId}:${sessionId}:${sessionFile}`,
-		enabled: canUsePromptActions,
-		textareaRef,
-		placeDraft,
-	});
 	// New and empty sessions start with the caret in the composer, unless
 	// something else (a dialog, another field) already holds focus. The end of
 	// first-run setup counts as a new start: its button unmounted with focus on it.
@@ -303,7 +281,20 @@ export function InputArea() {
 	);
 	// The separate Send now action never dispatches a command, overwrites a
 	// draft, or picks up pictures attached while the suggestion was visible.
-	const directSend = canUsePromptActions && nextPromptView.builtin && !pictureSlots.length;
+	const directSend =
+		nextPromptView.builtin &&
+		!pictureSlots.length &&
+		routeReady &&
+		!inline.composing &&
+		status === "ready" &&
+		!isStreaming &&
+		!sendsHeld &&
+		!sending &&
+		!submissionUncertain &&
+		!menu &&
+		!pasteMenu &&
+		!editingQueued &&
+		!blockedBy;
 	const sendChip = useStableCallback((chip: string) => {
 		const composer = (sessionRuntimeStore<ComposerStore>(runtimeTabId, "composer") ?? useComposerStore).getState();
 		if (
@@ -523,7 +514,6 @@ export function InputArea() {
 								{t("input.deliveryUnknown")}
 							</Banner>
 						)}
-						{rewrite.banner}
 						<ComposerEditBanner onCancel={cancelQueueEdit} />
 						<ComposerRestoredQueue onSettled={focusField} />
 						<ComposerOutbox onSettled={focusField} />
@@ -578,8 +568,6 @@ export function InputArea() {
 							onOpenFilePicker={openFilePicker}
 							onOpenHistory={openHistorySearch}
 							onOpenSkills={openSkillPicker}
-							onRewrite={rewrite.start}
-							rewriteOpen={!!rewrite.banner}
 							onSend={sendFromToolbar}
 							onStop={stopFromToolbar}
 							onStopAndSend={dictation.stopAndSend}

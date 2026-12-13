@@ -589,13 +589,13 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 
 @container omp-toolbar (max-width: 620px) {
 	.omp-composer-glyphs,
-	html[data-shell="phone"] .omp-composer-effort {
+	html[data-shell="phone"] [data-model-chip]:not([data-auto-thinking]) .omp-composer-effort {
 		display: none;
 	}
 }
 
 @container omp-toolbar (max-width: 360px) {
-	.omp-composer-effort {
+	:where(html:not([data-shell="phone"])) .omp-composer-effort {
 		display: none;
 	}
 }
@@ -1225,6 +1225,18 @@ html[data-shell="phone"] .omp-composer-fold-4 .omp-composer-model-label {
 	min-width: 5.5em;
 	/* 9.25 em since #253: the Workflow button's 36 px went to the name. */
 	max-width: 9.25em;
+}
+
+/* Only the model name yields space to Auto. At the narrowest widths the mark and Auto stand alone. */
+@container omp-toolbar (max-width: 620px) {
+	html[data-shell="phone"] .omp-composer-send-cluster > [data-auto-thinking] {
+		grid-auto-columns: auto;
+		max-width: 160px;
+	}
+
+	html[data-shell="phone"] [data-auto-thinking] .omp-composer-model-label {
+		min-width: 3.5em;
+	}
 }
 
 @container omp-toolbar (max-width: 340px) {
