@@ -148,7 +148,7 @@ struct Rt {
     /// Debounce timers of the review pushes, per parent tab.
     review_timers: HashMap<String, JoinHandle<()>>,
     /// The review list last sent per parent tab (JSON), so the timer pushes only what changed.
-    review_sent: HashMap<String, String>,
+    review_sent: HashMap<String, Arc<Value>>,
     /// Child tab → the opener whose review list last named it: a child restored by a relaunch has its opener only in
     /// the pool, which forgets it with the tab, and its release must still reach that board.
     listed_in: HashMap<String, String>,

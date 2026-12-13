@@ -45,6 +45,7 @@ use crate::agentctl::rules::custody::custody_of;
 use crate::agentctl::rules::mail::{
     Mail, MailCheck, MailKind, Posted, delivery_for, mail_details, mail_text,
 };
+use crate::agentctl::rules::pickup::parse_worker_result;
 
 mod item_mail;
 
@@ -1111,15 +1112,13 @@ impl AgentControl {
         );
         if mail.waiting
             && !carried_on
-            && !matches!(
-                tab.status,
-                super::types::TabStatus::Exited | super::types::TabStatus::Error
-            )
+            && tab.status.is_up()
+            && !self.worker_revoked(tab)
             && (tab.busy
-                || !tab
-                    .last_run
-                    .as_ref()
-                    .is_some_and(|run| matches!(run.stop_reason.as_str(), "error" | "aborted")))
+                || !tab.last_run.as_ref().is_some_and(|run| {
+                    matches!(run.stop_reason.as_str(), "error" | "aborted")
+                        || parse_worker_result(run.reply.as_deref()).is_some()
+                }))
         {
             fields.insert("waiting".into(), Value::Bool(true));
         }
