@@ -303,6 +303,39 @@ describe("committed transcript ownership", () => {
 		expect(useMessagesStore.getState().messages).toEqual([rewritten]);
 	});
 
+	it("keeps anchors stable across middle insertions, duplicate ids and rewrites in the same commit", () => {
+		const store = createMessagesStore();
+		const [a, b, c, d, tail] = ["a", "b", "c", "d", "tail"].map(userMessage);
+		const original = [a, b, { ...a, content: "duplicate" }, tail];
+		store.setState({ messages: original });
+		const rewritten = { ...c, content: "corrected" };
+		const last = userMessage("last");
+		store.getState().applyEvents([{ type: "agent_end", messages: [a, c, b, d, rewritten, last] }]);
+		expect(store.getState().messages).toEqual([a, rewritten, last, b, d, original[2], tail]);
+		expect(store.getState().lastAppended).toEqual([rewritten, last, d]);
+		expect(original).toHaveLength(4);
+	});
+
+	it("scans a large transcript once for a batch of commits", () => {
+		const store = createMessagesStore();
+		let reads = 0;
+		const messages = Array.from({ length: 512 }, (_, i) => ({
+			...userMessage(String(i)),
+			get entryId() {
+				reads++;
+				return String(i);
+			},
+		}));
+		store.setState({ messages });
+		store
+			.getState()
+			.applyEvents([
+				{ type: "agent_end", messages: Array.from({ length: 256 }, (_, i) => userMessage(`new-${i}`)) },
+			]);
+		expect(store.getState().messages).toHaveLength(768);
+		expect(reads).toBeLessThanOrEqual(messages.length * 2);
+	});
+
 	it("does not erase a live response without a persisted replacement", () => {
 		const transient: AgentMessage = { role: "custom", customType: "notice", content: "temporary", timestamp: 1 };
 		useMessagesStore.getState().applyEvents([{ type: "message_end", message: transient }]);
@@ -356,6 +389,41 @@ describe("late and replayed deliveries", () => {
 		expect(store.getState().liveMessages).toEqual([read]);
 	});
 
+	it("indexes replay candidates in a backlog, including earlier deliveries, until the next commit", () => {
+		const store = createMessagesStore();
+		let visits = 0;
+		const messages: AgentMessage[] = Array.from({ length: 256 }, (_, i) => ({
+			role: "assistant",
+			get timestamp() {
+				visits++;
+				return 1000 + i;
+			},
+		}));
+		store.setState({ messages: [...messages, committedRead] });
+		const incoming = Array.from(
+			{ length: 128 },
+			(_, i): AgentMessage => ({
+				role: "assistant",
+				content: String(i),
+				timestamp: 2000 + i,
+			}),
+		);
+		const ends: AgentSessionEvent[] = incoming.map(message => ({ type: "message_end", message }));
+		store.getState().applyEvents([...ends, ...ends, { type: "message_end", message: read }]);
+		expect(visits).toBeLessThanOrEqual(messages.length * 6);
+		expect(store.getState().liveMessages).toEqual(incoming);
+		const last = incoming.at(-1) as AgentMessage;
+		store
+			.getState()
+			.applyEvents([
+				...ends,
+				{ type: "agent_end", messages: [committedRead] },
+				{ type: "message_end", message: last },
+				{ type: "message_end", message: read },
+			]);
+		expect(store.getState().liveMessages).toEqual([last]);
+	});
+
 	it("never reopens the stream of a message that already ended", () => {
 		const store = createMessagesStore();
 		store.getState().applyEvents([{ type: "message_end", message: read }]);
@@ -395,6 +463,14 @@ describe("late and replayed deliveries", () => {
 		store.getState().applyEvents([{ ...metadata, target: { path: "a.ts" } }]);
 		expect(store.getState().readTargets).toBe(targets);
 
+		store.getState().applyEvents([
+			{ ...metadata, toolCallId: "r2" },
+			{ ...metadata, toolCallId: "r3" },
+			{ type: "agent_end", messages: [committedRead] },
+			{ ...metadata, toolCallId: "next" },
+		]);
+		expect([...targets.keys()]).toEqual(["r1"]);
+		expect([...store.getState().readTargets.keys()]).toEqual(["next"]);
 		store.getState().applyEvents([{ type: "agent_end", messages: [committedRead] }]);
 		expect(store.getState().readTargets.size).toBe(0);
 	});

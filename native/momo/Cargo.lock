@@ -1483,7 +1483,6 @@ name = "momo-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "flate2",
  "futures-util",
  "http-body-util",
  "hyper",

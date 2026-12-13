@@ -5,7 +5,7 @@
  * receive: it holds this computer's summaries at a version and applies the next change on it, or reads them whole
  * when it holds none or missed a change. Dependency-free: main, the renderer and the paired link share it.
  */
-import type { AgentSource, ExtensionUIRequest, SidecarRestartProgress, SubagentSnapshot } from "./rpc-types";
+import type { AgentSource, SidecarRestartProgress, SubagentSnapshot } from "./rpc-types";
 
 /** A tab's status as a row reads it: the sidecar's, `running` while a turn or its background work runs. */
 export type SummaryStatus = "asleep" | "starting" | "ready" | "running" | "exited" | "error" | "restarting" | "waiting";
@@ -24,21 +24,6 @@ export interface SummaryRequest {
 	kind: SummaryAsk;
 	label: string;
 	askedAt: number;
-}
-
-export function requestHeadline(request: ExtensionUIRequest): string {
-	let text: string | undefined;
-	switch (request.method) {
-		case "ask":
-			text = request.questions?.[0]?.question || request.questions?.[0]?.header;
-			break;
-		case "select":
-		case "confirm":
-		case "input":
-		case "editor":
-			text = request.title;
-	}
-	return typeof text === "string" ? (text.split("\n", 1)[0]?.trim().slice(0, 240) ?? "") : "";
 }
 
 /**
@@ -213,12 +198,3 @@ export function summaryAgentSnapshot(agent: SummaryAgent): SubagentSnapshot {
 		...(agent.sessionFile ? { sessionFile: agent.sessionFile } : {}),
 	};
 }
-
-/** The subagents of a summary that run now (not waiting, not failed): the row's filled pill. */
-export function runningAgentCount(summary: Pick<SessionSummary, "agents"> | undefined): number {
-	let count = 0;
-	for (const agent of summary?.agents ?? []) if (RUNNING[agent.status]) count++;
-	return count;
-}
-
-const RUNNING: Record<string, true> = { started: true, running: true, pending: true };

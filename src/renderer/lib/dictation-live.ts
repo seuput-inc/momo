@@ -6,6 +6,7 @@
  */
 import type { SttStreamWords } from "../../../resources/gui-bridge/stt-language-contracts";
 import type { TranscribeAudioResult } from "../../shared/rpc-types";
+import { bytesToBase64 } from "./base64";
 import { captureContext, METER_BARS, STT_SAMPLE_RATE } from "./dictation-capture";
 import { translate } from "./i18n";
 import {
@@ -208,13 +209,6 @@ function joinSamples(chunks: readonly Float32Array[]): Float32Array {
 		offset += chunk.length;
 	}
 	return joined;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-	let binary = "";
-	const chunkSize = 0x8000;
-	for (let i = 0; i < bytes.length; i += chunkSize) binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-	return btoa(binary);
 }
 
 // ---------------------------------------------------------------------------

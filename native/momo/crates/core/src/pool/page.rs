@@ -508,7 +508,7 @@ impl Ctx {
         host: Option<Vec<Value>>,
     ) -> Vec<Value> {
         let mut batches = self.subagent_batches(tab);
-        let read = host.unwrap_or_else(|| events.clone());
+        // The overlay only touches autopilot_update, which project_events ignores.
         let events = events
             .into_iter()
             .map(|event| {
@@ -520,7 +520,7 @@ impl Ctx {
             })
             .collect();
         batches.push(Batch::Events(events));
-        self.page_out(tab, batches, Some(read))
+        self.page_out(tab, batches, host)
     }
 
     /// A tab's status: the lane's own, or main's for a tab without a lane.
@@ -610,8 +610,6 @@ impl Ctx {
         });
     }
 
-    /// Sends the batches in order; an events batch is then projected for the rules (`feed events`), whose
-    /// `TAB_STATUS` follows it.
     /// Sends the batches in order and answers what the pool's own rules read of the events among them (the projection
     /// for `feed("events")`), for the caller to feed: at once when main fed the batch, as a task on the lane's tick.
     fn page_out(&self, tab: &str, batches: Vec<Batch>, read: Option<Vec<Value>>) -> Vec<Value> {
@@ -624,8 +622,8 @@ impl Ctx {
                 }
                 Batch::Events(events) => {
                     self.model_wait_tab_events(tab, &events);
-                    self.send_events(tab, &events);
                     projected.extend(project_events(read.as_deref().unwrap_or(&events)));
+                    self.send_events(tab, events);
                     read = None;
                 }
             }
@@ -652,7 +650,7 @@ impl Ctx {
 
     /// `EVENTS_BATCH` to every window wired to the tab, each slimmed by its own slimmer; windows that stand at the
     /// same message get one push.
-    fn send_events(&self, tab: &str, events: &[Value]) {
+    fn send_events(&self, tab: &str, events: Vec<Value>) {
         type Group = (Vec<i64>, Option<std::sync::Arc<[Value]>>);
         let groups = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
@@ -664,7 +662,7 @@ impl Ctx {
                 let Some((_, slim)) = entry.page.slim.iter_mut().find(|(id, _)| *id == win) else {
                     continue;
                 };
-                let out = slim.slim_shared(events, &mut shared);
+                let out = slim.slim_shared(&events, &mut shared);
                 let same = groups.iter_mut().find(|(_, known)| match (known, &out) {
                     (None, None) => true,
                     (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
@@ -677,16 +675,14 @@ impl Ctx {
             }
             Some(groups)
         });
+        // There is at most one unslimmed group. Move the original events into its envelope.
+        let mut events = events;
         for (wins, out) in groups.into_iter().flatten() {
             let payload = match out {
                 Some(out) => Value::Array(out.to_vec()),
-                None => Value::Array(events.to_vec()),
+                None => Value::Array(std::mem::take(&mut events)),
             };
-            self.send(
-                wins,
-                "EVENTS_BATCH",
-                json!({"tabId": tab, "payload": payload}),
-            );
+            self.send(wins, "EVENTS_BATCH", tab_payload(tab, payload));
         }
     }
 
@@ -699,7 +695,7 @@ impl Ctx {
     fn send_shown(&self, tab: &str, key: &str, payload: Value) {
         let wins = self.with(|pool| pool.entry(tab).and_then(|entry| entry.full.clone()));
         if let Some(wins) = wins {
-            self.send(wins, key, json!({"tabId": tab, "payload": payload}));
+            self.send(wins, key, tab_payload(tab, payload));
         }
     }
 
@@ -714,6 +710,13 @@ impl Ctx {
         }
         frame
     }
+}
+
+/// Move the payload directly into the frame. json! would serialize the entire batch a second time.
+fn tab_payload(tab: &str, payload: Value) -> Value {
+    let mut frame = json!({"tabId": tab});
+    frame["payload"] = payload;
+    frame
 }
 
 // ---- what the rules read of a batch ------------------------------------------------------------------------------
@@ -945,10 +948,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_tab_envelope_reuses_the_message_buffer() {
+        let payload = json!([{"content": "stream"}]);
+        let original = payload[0]["content"].as_str().unwrap().as_ptr();
+        let frame = tab_payload("tab", payload);
+        assert_eq!(frame["tabId"], "tab");
+        assert_eq!(
+            frame["payload"][0]["content"].as_str().unwrap().as_ptr(),
+            original
+        );
+    }
+
+    #[test]
     fn projects_what_the_rules_read() {
         let events = vec![
             json!({"type": "message_update", "message": {"role": "assistant"}}),
             json!({"type": "agent_start", "extra": 1}),
+            json!({"type": "autopilot_update", "status": {"busy": true}}),
             json!({"type": "message_end", "message": {"role": "user", "content": [{"type": "text", "text": "hi"}, {"type": "image"}]}}),
             json!({"type": "agent_end", "isTerminal": false, "messages": [
                 {"role": "user", "content": "q"},

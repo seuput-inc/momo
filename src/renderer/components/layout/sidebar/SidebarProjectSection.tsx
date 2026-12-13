@@ -94,8 +94,3 @@ export function SidebarProjectSection({ device, name, count }: { device?: string
 		</div>
 	);
 }
-
-/** Whether a project group folds its projects away. */
-export function useSectionFolded(device: string | undefined, name: string | undefined): boolean {
-	return useSidebarFolds(s => (name ? s.groups[projectSectionFold(device, name)] === true : false));
-}

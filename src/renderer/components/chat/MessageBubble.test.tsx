@@ -1092,6 +1092,19 @@ describe("MessageBubble long prompts", () => {
 			expect(container.querySelector("[data-prompt-folded]")).toBeNull();
 			expect(toggle?.textContent).toBe("Show less");
 			expect(container.querySelectorAll("[data-prompt-fold-toggle]")).toHaveLength(1);
+			// Virtualization removes the row while it is outside the viewport.
+			await act(async () => root.render(null));
+			await act(async () =>
+				root.render(
+					<I18nProvider>
+						<MessageBubble message={{ role: "user", content: long, timestamp: 77 }} />
+						<MessageBubble message={{ role: "user", id: "other", content: long, timestamp: 77 }} />
+					</I18nProvider>,
+				),
+			);
+			expect([...container.querySelectorAll("[data-prompt-fold-toggle]")].map(button => button.textContent)).toEqual(
+				["Show less", "Show full message"],
+			);
 		} finally {
 			await act(async () => root.unmount());
 			container.remove();

@@ -138,17 +138,3 @@ export function CardActions({ start, children }: { start?: ReactNode; children?:
 		</div>
 	);
 }
-
-/** The card's round avatar slot: a bot's face, a connector's mark or a plain icon. */
-export function CardAvatar({ children, compact = false }: { children: ReactNode; compact?: boolean }) {
-	return (
-		<div
-			className={cx(
-				"relative flex shrink-0 items-center justify-center rounded-full border border-(--sc-line) bg-(--sc-surface-elevated)",
-				compact ? "size-6" : "mt-0.5 size-8",
-			)}
-		>
-			{children}
-		</div>
-	);
-}

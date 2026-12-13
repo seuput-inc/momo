@@ -481,6 +481,15 @@ describe("the bot Home's operations", () => {
 					state: "working",
 				},
 				{
+					session: "/s/other-match.jsonl",
+					tabId: "linked-tab",
+					title: "Another matching worker",
+					cwd: "/w/other",
+					branch: "review",
+					since: AT,
+					state: "idle",
+				},
+				{
 					session: "/s/plain.jsonl",
 					title: "Plain worker",
 					cwd: "/w/plain",
@@ -492,7 +501,10 @@ describe("the bot Home's operations", () => {
 		};
 		const linkedItem = item("work-2", 2, {
 			title: "Tidy the changelog",
-			links: [{ kind: "session", ref: "/s/run.jsonl" }],
+			links: [
+				{ kind: "session", ref: "/s/run.jsonl" },
+				{ kind: "session", ref: "linked-tab" },
+			],
 		});
 		useBotsStore.setState({ state: { bots: [withWorkers], items: [linkedItem] } });
 		window.omp.bots.itemsV2 = async (_device, request) =>
@@ -512,6 +524,11 @@ describe("the bot Home's operations", () => {
 			row => row.querySelector("span.font-medium")?.textContent,
 		);
 		expect(unlinkedTitles).toEqual(["Plain worker"]);
+		expect(
+			globalThis.document
+				.querySelector('[data-inspector-open-item="work-2"]')
+				?.getAttribute("data-inspector-item-state"),
+		).toBe("working");
 		expect(globalThis.document.body.textContent).not.toContain("Before starting, reset to dev");
 	});
 

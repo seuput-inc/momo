@@ -1,5 +1,4 @@
-//! A kind for main's tests of the hub connection (`src/main/core/hub.test.ts`), as `core.echo` is the wire's: it
-//! pushes, waits, asks and answers on command, and holds nothing else.
+//! Test-only hub kind for the in-process connection tests in `tests.rs`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -66,43 +65,12 @@ fn probe_call(id: u64, method: &str, params: &RawValue) -> Outcome {
             out.push(&json!({"k": "mark"}));
             Outcome::done()
         }
-        // Holds the hub thread for `ms`, as a blocking write or a slow page-in would, then answers `ms`.
-        "stall" => {
-            std::thread::sleep(std::time::Duration::from_millis(
-                params["ms"].as_u64().unwrap_or(0),
-            ));
-            Outcome::ok(&params["ms"])
-        }
         // Asks main and answers what main said; then pushes `after`.
         "ask" => Outcome::Later(Box::pin(async move {
             let answer = out.ask("probe", &json!({"x": 1})).await?;
             out.push(&json!({"k": "after"}));
             Ok(answer)
         })),
-        // Asks main for a promise's value: a call that awaits it is a call main must not wait for.
-        "askLater" => Outcome::Later(Box::pin(async move {
-            out.ask_later("probe", &json!({"x": 2})).await
-        })),
-        // Asks main and, in the same job, tells it `poke`: main's handling of `poke` calls in while the answer to the
-        // question is on its way, so this call's own answer can reach main inside that nested call.
-        "askPoke" => {
-            let answer = out.ask("probe", &json!({"x": 3}));
-            out.push(&json!({"k": "poke"}));
-            Outcome::Later(answer)
-        }
-        // Asks main and tells it `poke` in the same job, then answers once `fire` came: main's handling of `poke`
-        // fires it, so this call's answer comes right behind that nested call's.
-        "askWaitPoke" => {
-            let (fire, fired) = oneshot::channel();
-            PROBES.with(|probes| probes.borrow_mut().get_mut(&id).unwrap().waiting = Some(fire));
-            let answer = out.ask("probe", &json!({"x": 4}));
-            out.push(&json!({"k": "poke"}));
-            Outcome::Later(Box::pin(async move {
-                let _ = answer.await?;
-                let _ = fired.await;
-                Ok(json!("woke"))
-            }))
-        }
         _ => Outcome::fault("no_method", method.to_string()),
     }
 }

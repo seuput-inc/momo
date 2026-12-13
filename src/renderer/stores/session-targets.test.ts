@@ -22,7 +22,7 @@ const FALLBACK = { name: "app", artwork: null, head: null };
 
 beforeEach(() => {
 	vi.useFakeTimers();
-	Object.assign(globalThis, { window: { omp: { sessions: { targets, artwork } } } });
+	Object.assign(globalThis, { window: Object.assign(new EventTarget(), { omp: { sessions: { targets, artwork } } }) });
 });
 
 afterEach(() => {
@@ -81,6 +81,67 @@ describe("session targets", () => {
 		requestSessionTargets("host", [{ ...rows[0], stamp: "2" }]);
 		await vi.advanceTimersByTimeAsync(0);
 		expect(targets).toHaveBeenCalledTimes(2);
+	});
+
+	it("refreshes only mounted views, sharing overlapping rows and removing the final focus listener", async () => {
+		const removed = vi.spyOn(window, "removeEventListener");
+		targets.mockResolvedValue({});
+		const a = { sessionPath: "a", cwd: "/a" };
+		const b = { sessionPath: "b", cwd: "/b" };
+		const sidebar = requestSessionTargets("host", [{ ...a, stamp: "1" }, b]);
+		const board = requestSessionTargets("host", [a]);
+		const local = requestSessionTargets(undefined, [a]);
+		targets.mockClear();
+		window.dispatchEvent(new Event("focus"));
+		expect(targets.mock.calls).toEqual([
+			[[a, b], "host"],
+			[[a], undefined],
+		]);
+		sidebar();
+		local();
+		targets.mockClear();
+		window.dispatchEvent(new Event("focus"));
+		expect(targets.mock.calls).toEqual([[[a], "host"]]);
+		board();
+		window.dispatchEvent(new Event("focus"));
+		expect(targets).toHaveBeenCalledTimes(1);
+		expect(removed).toHaveBeenCalledWith("focus", expect.any(Function));
+		await vi.advanceTimersByTimeAsync(0);
+	});
+
+	it("ignores stale replies and failures even when a focus refresh asks for the same stamp", async () => {
+		const first = Promise.withResolvers<SessionTargets>();
+		const second = Promise.withResolvers<SessionTargets>();
+		const row = { sessionPath: "s", cwd: "/repo", stamp: "1" };
+		const target = { path: "/repo", repository: null, head: null };
+		targets.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockResolvedValue({ s: target });
+		requestSessionTargets("host", [row]);
+		window.dispatchEvent(new Event("focus"));
+		window.dispatchEvent(new Event("focus"));
+		await vi.advanceTimersByTimeAsync(0);
+		first.resolve({ s: null });
+		second.reject(new Error("offline"));
+		await vi.advanceTimersByTimeAsync(TARGETS_RETRY_MS + 1);
+		requestSessionTargets("host", [row]);
+		expect(targets).toHaveBeenCalledTimes(3);
+		expect(useSessionTargets.getState().targets[targetKey("host", "s")]).toEqual(target);
+	});
+
+	it("does not replace inline artwork with an earlier picture lookup", async () => {
+		const slow = Promise.withResolvers<SessionArtworks>();
+		const row = { sessionPath: "s", cwd: "/repo" };
+		const target = { path: "/repo", repository: { root: "/repo", name: "repo" }, head: null };
+		const picture = { src: PNG, source: "repository" } as const;
+		artwork.mockReturnValueOnce(slow.promise);
+		targets.mockResolvedValueOnce({ s: target }).mockResolvedValueOnce({ s: { ...target, artwork: picture } });
+		requestSessionTargets(undefined, [row]);
+		await vi.advanceTimersByTimeAsync(0);
+		window.dispatchEvent(new Event("focus"));
+		await vi.advanceTimersByTimeAsync(0);
+		slow.resolve({ "/repo": null });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(artwork).toHaveBeenCalledTimes(1);
+		expect(useSessionTargets.getState().artworks[targetKey(undefined, "/repo")]).toEqual(picture);
 	});
 
 	it("keeps a row on its fallback when the computer cannot answer, and asks again only after the wait", async () => {

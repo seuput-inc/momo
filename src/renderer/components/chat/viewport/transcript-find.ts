@@ -90,15 +90,6 @@ function drawTexts(message: AgentMessage, render: (element: ReactElement) => str
 	}
 }
 
-/** Whether a row needs no drawing: it is indexed, or it is not a prompt or a reply. */
-export function rowIndexed(row: Row): boolean {
-	return (
-		row.kind !== "message" ||
-		(row.message.role !== "user" && row.message.role !== "assistant") ||
-		indexed.has(row.message)
-	);
-}
-
 /** Draws and folds a row once (its cost is one row's drawing); undefined until {@link prepareFind} finished. */
 function indexRow(row: Row): FoldedText[] | undefined {
 	if (row.kind !== "message") return [];

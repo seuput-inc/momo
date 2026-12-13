@@ -7,7 +7,6 @@
 import type { CostSplit } from "../../../../shared/agent-control";
 import { RESTART_CUT_STATUS } from "../../../../shared/restart-cuts";
 import type { SubagentSnapshot } from "../../../../shared/rpc-types";
-import { isLiveSubagentStatus } from "../../panels/subagent-graph";
 
 /** What a child is: a subagent of the session, a session opened in a worktree, or a plain opened session. */
 export type FamilyKind = "subagent" | "worktree" | "session";
@@ -239,11 +238,4 @@ export interface ChildUsage {
 /** The tooltip line a child's model and role read as ("anthropic/claude-x · @task"); "" when unknown. */
 export function childUsageText(model?: string, role?: string): string {
 	return [model, role && `@${role}`].filter(Boolean).join(" · ");
-}
-
-/** Live subagents in a roster. */
-export function countLiveSubagents(subagents: ReadonlyMap<string, SubagentSnapshot>): number {
-	let count = 0;
-	for (const agent of subagents.values()) if (isLiveSubagentStatus(agent.status)) count++;
-	return count;
 }

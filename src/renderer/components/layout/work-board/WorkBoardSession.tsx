@@ -293,7 +293,7 @@ function useSessionHead(): SessionHead | null {
 	const origin = useProjectOrigins(state => (device ? undefined : state.origins[cwd]));
 	const maps = useSessionTargets();
 	useEffect(() => {
-		if (sessionPath && !chat) requestSessionTargets(device, [{ sessionPath, cwd }]);
+		if (sessionPath && !chat) return requestSessionTargets(device, [{ sessionPath, cwd }]);
 	}, [device, sessionPath, cwd, chat]);
 	if (!sessionPath || chat) return null;
 	return resolveRowTarget(maps, device, sessionPath, targetFromOrigin(origin, "")).head;

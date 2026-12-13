@@ -124,11 +124,20 @@ const FETCH_TIMEOUT_MS: u64 = 60_000;
 /// Each `ls-remote` of `rename_unpushed` (main's budget for the rename counts two per remote).
 const LS_REMOTE_MS: u64 = 30_000;
 
-/// Per main checkout, when its default branch was last fetched. One fetch at a time per repository: a create that
+/// Per main checkout and reference, when it was last fetched. One fetch at a time per key: a create that
 /// follows a prefetch still running waits for it, then skips its own.
 type LastFetch = Arc<tokio::sync::Mutex<Option<Instant>>>;
 static FETCHES: LazyLock<Mutex<HashMap<(String, String), LastFetch>>> =
     LazyLock::new(Default::default);
+
+/// Keep an active fetch (including its waiters) or a result that still suppresses another fetch.
+/// Never wait for a per-ref lock while holding the registry lock.
+fn keep_fetch(slot: &LastFetch) -> bool {
+    Arc::strong_count(slot) > 1
+        || slot
+            .try_lock()
+            .is_ok_and(|last| last.is_some_and(|at| at.elapsed() < FETCH_FRESH))
+}
 
 /// What fetching the remote default branch before a `default`-based worktree did: `behind` counts the commits the
 /// fetch brought, `subjects` the newest three of them; `fetched` is false when a fetch under 30 s old was reused or
@@ -176,11 +185,14 @@ async fn fetch_base(git: &Git, primary: &str, reference: &str) -> Result<BaseFet
     let Some(branch) = reference.strip_prefix("origin/") else {
         return Ok(report);
     };
-    let slot = FETCHES
-        .relock()
-        .entry((primary.to_owned(), reference.to_owned()))
-        .or_default()
-        .clone();
+    let slot = {
+        let mut fetches = FETCHES.relock();
+        fetches.retain(|_, slot| keep_fetch(slot));
+        fetches
+            .entry((primary.to_owned(), reference.to_owned()))
+            .or_default()
+            .clone()
+    };
     let mut last = slot.lock().await;
     if last.is_some_and(|at| at.elapsed() < FETCH_FRESH) {
         return Ok(report);
@@ -204,6 +216,7 @@ async fn fetch_base(git: &Git, primary: &str, reference: &str) -> Result<BaseFet
         }
     }
     *last = Some(Instant::now());
+    drop(last);
     report.fetched = true;
     let after = rev_parse(git, primary, reference).await?;
     if let (Some(old), Some(new)) = (before, after)
@@ -469,7 +482,18 @@ fn free_folder(scope: Scope, path: PathBuf) -> Result<Option<String>, Fault> {
     if path.exists() {
         return Ok(None);
     }
-    let parent = path.parent().expect("a candidate has a folder name");
+    let path = path.into_os_string().into_string().map_err(|_| {
+        refuse(
+            "worktree_create_failed",
+            "The worktree path is not valid UTF-8",
+        )
+    })?;
+    let parent = Path::new(&path).parent().ok_or_else(|| {
+        refuse(
+            "worktree_create_failed",
+            "The worktree path has no parent folder",
+        )
+    })?;
     live(&scope)?;
     let parent_text = parent.to_string_lossy();
     if parent_text.contains('\0') {
@@ -478,11 +502,7 @@ fn free_folder(scope: Scope, path: PathBuf) -> Result<Option<String>, Fault> {
     std::fs::create_dir_all(parent)
         .map_err(|error| NodeError::new(&error, "mkdir", Some(&parent_text)).fault(Codes::None))?;
     live(&scope)?;
-    Ok(Some(
-        path.into_os_string()
-            .into_string()
-            .expect("UTF-8 worktree location"),
-    ))
+    Ok(Some(path))
 }
 
 pub(super) async fn add(params: AddParams, scope: Scope) -> Result<Added, Fault> {
@@ -1991,6 +2011,19 @@ mod fetch_tests {
     use crate::git::scm::test_support::{repo_at, sh};
     use std::path::PathBuf;
 
+    #[test]
+    fn fetch_cache_releases_idle_keys_but_keeps_waiters_and_recent_successes() {
+        let slot = LastFetch::default();
+        assert!(!keep_fetch(&slot));
+        let waiting = Arc::clone(&slot);
+        assert!(keep_fetch(&slot));
+        drop(waiting);
+        *slot.try_lock().unwrap() = Some(Instant::now());
+        assert!(keep_fetch(&slot));
+        *slot.try_lock().unwrap() = Some(Instant::now() - FETCH_FRESH);
+        assert!(!keep_fetch(&slot));
+    }
+
     /// A bare `origin`, a clone of it (so `origin/HEAD` names `origin/main`), and the repository that pushes to it.
     fn remote_and_clone(name: &str) -> (PathBuf, PathBuf) {
         let dir =
@@ -2159,6 +2192,22 @@ mod add_tests {
     use super::*;
     use crate::git::run::test_support::runner;
     use crate::git::scm::test_support::{repo_at, sh};
+
+    #[test]
+    fn malformed_worktree_locations_fail_before_mkdir() {
+        let invalid = |path| {
+            assert_eq!(
+                free_folder(Scope::detached(), path).unwrap_err().code,
+                "worktree_create_failed"
+            );
+        };
+        invalid(PathBuf::new());
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            invalid(PathBuf::from(std::ffi::OsString::from_vec(vec![0xff])));
+        }
+    }
 
     /// A repository with `apps/web`, `docs` and a root file, and its `.momo/sparse` naming `web`.
     fn monorepo(name: &str) -> PathBuf {

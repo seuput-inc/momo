@@ -1,23 +1,30 @@
-/**
- * Main's client of the core's `tools` hub kind (`native/momo/crates/core/src/tools`): machine setup, the omp, tool
- * CLI and extension updaters and their schedule as one owner on one queue (slice G, T2). Main keeps what only it has:
- * the typed IPC forwards call these methods, the state items go to the windows (`onState`), the log lines into
- * `gui-runtime.jsonl`, and the core's questions are answered by `asks`. The contract is the module header of
- * `tools/mod.rs`; `index.ts` opens one instance and `ipc.ts` forwards the IPC channels to it.
- */
+/** The setup and omp update checks exercise the native tools queue through the hub. */
+import type { McpLiveChange } from "../../../resources/gui-bridge/extensions/mcp-contracts";
 import type { CliUpdateState } from "../../../src/shared/cli-update";
 import type { ExtensionUpdateState } from "../../../src/shared/extension-update";
 import type { RuntimeErrorSource } from "../../../src/shared/ipc-types";
 import type { OmpUpdateState } from "../../../src/shared/omp-update";
-import type { GitAslrResult, SetupItemState, SetupPlatform, SetupState } from "../../../src/shared/setup";
+import type { SetupPlatform, SetupState } from "../../../src/shared/setup";
 import { type HubItem, hub } from "../core/hub";
 import { core, isHubGivenUp } from "../core/process";
-import type { ExtensionApplyPlan } from "../extension-reload";
 import type { OmpResolution } from "../omp-runtime";
 import { writeRuntimeLog } from "../runtime-log";
-import { StepStalledError, writeStall } from "../serial-chain";
 
-export interface ToolsOpts {
+interface ExtensionApplyPlan {
+	/** Skills, commands or plugin files changed: run the `/reload-plugins` reload. */
+	reload: boolean;
+	/** A plugin that binds at session creation changed: restart the tab (implies the reload). */
+	restart: boolean;
+	/** MCP servers whose package or binary changed: reconnect them. */
+	reconnect: string[];
+	/**
+	 * MCP configuration or credentials another session changed (the core's pool/mcp_live.rs): the bridge's `mcp_sync` brings the
+	 * tab's connections to what disk says, touching only what moved.
+	 */
+	mcp?: McpLiveChange;
+}
+
+interface ToolsOpts {
 	platform: SetupPlatform;
 	arch: string;
 	toolsDir: string;
@@ -53,17 +60,17 @@ export interface ToolsOpts {
 	driveCwds?: Record<string, string>;
 }
 
-export interface ToolsState {
+interface ToolsState {
 	setup: SetupState;
 	omp: OmpUpdateState;
 	cli: CliUpdateState;
 	ext: ExtensionUpdateState;
 }
 
-export type ToolsPart = keyof ToolsState;
+type ToolsPart = keyof ToolsState;
 
 /** What the instance tells main. */
-export type ToolsItem =
+type ToolsItem =
 	| { k: "state"; part: ToolsPart; state: ToolsState[ToolsPart] }
 	| { k: "log"; source: RuntimeErrorSource; message: string; details: Record<string, unknown> }
 	| { k: "stalled"; chain: string; label: string; ms: number }
@@ -73,7 +80,7 @@ export type ToolsItem =
 	| { k: "ompUpdated"; version: string };
 
 /** What the core asks main, until the owners of these move into the core; each may answer with a promise. */
-export interface ToolsAsks {
+interface ToolsAsks {
 	/**
 	 * Setup's detection of omp: main's resolution (`systemOmp()`), resolved again (`refreshSystemOmp()`) when `fresh`
 	 * (every detection after the launch's first, which follows an install or an update).
@@ -97,7 +104,7 @@ export interface ToolsAsks {
 	workspaceDirs(): string[] | Promise<string[]>;
 }
 
-export interface ToolsClientDeps {
+interface ToolsClientDeps {
 	opts: ToolsOpts;
 	asks: ToolsAsks;
 	/** A part changed: send it to the windows and paired devices. */
@@ -177,9 +184,18 @@ export class ToolsClient {
 				writeRuntimeLog({ source: item.source, message: item.message, details: item.details });
 				return;
 			case "stalled":
-				writeStall(new StepStalledError(item.chain, item.label, item.ms));
+				try {
+					writeRuntimeLog({
+						source: "chain-stall",
+						message: `${item.chain}: ${item.label} stopped after ${item.ms} ms`,
+						details: { level: "warn", chain: item.chain, step: item.label, ms: item.ms },
+					});
+				} catch {
+					// A log failure must not interrupt processing of the remaining items.
+				}
 				return;
 			case "timer":
+				clearTimeout(this.#timers.get(item.timer));
 				this.#timers.set(
 					item.timer,
 					setTimeout(() => {
@@ -229,73 +245,24 @@ export class ToolsClient {
 	close(): void {
 		this.#offReady?.();
 		this.#offReady = null;
-		if (this.#id === null) return;
 		this.#started = false;
-		hub().call(this.#id, "close");
-		hub().close(this.#id);
+		const id = this.#id;
 		this.#id = null;
-		this.#clearTimers();
-	}
-
-	/** This computer's Cancel: false when nothing ran. */
-	setupCancel(): boolean {
-		return hub().call<boolean>(this.#instance(), "setup.cancel");
+		if (id === null) return;
+		try {
+			hub().call(id, "close");
+		} finally {
+			this.#clearTimers();
+			hub().close(id);
+		}
 	}
 
 	setupRetry(item: unknown): Promise<unknown> {
 		return hub().callLater(this.#instance(), "setup.retry", { item });
 	}
 
-	/** A connection the person starts installs its missing tool now; answers the item once that attempt ended. */
-	installForConnection(item: unknown): Promise<SetupItemState> {
-		return hub().callLater<SetupItemState>(this.#instance(), "setup.installForConnection", { item });
-	}
-
-	/** The Git item's Mandatory ASLR override (`setup:git-aslr`); answers `GitAslrResult`. */
-	setupGitAslr(action: unknown): Promise<GitAslrResult> {
-		return hub().callLater<GitAslrResult>(this.#instance(), "setup.gitAslr", { action });
-	}
-
 	/** Update now for omp: joins a pass that runs or waits. */
 	ompNow(): Promise<unknown> {
 		return hub().callLater(this.#instance(), "omp.now");
-	}
-
-	/** BridgeHealth: setup's retry of an omp it holds missing or broken, else the omp updater's repair pass. */
-	ompRepair(): Promise<unknown> {
-		return hub().callLater(this.#instance(), "omp.repair");
-	}
-
-	/** `toolsAutoUpdate` or `ompFollowVerified` changed. */
-	ompPrefChanged(): void {
-		hub().call(this.#instance(), "omp.prefChanged");
-	}
-
-	cliNow(id?: unknown): Promise<unknown> {
-		return hub().callLater(this.#instance(), "cli.now", { id: id ?? null });
-	}
-
-	/** Settings opened: list the tools again (the rows arrive as a state item). */
-	cliRescan(): Promise<unknown> {
-		return hub().callLater(this.#instance(), "cli.rescan");
-	}
-
-	/** `toolsAutoUpdate` changed: the state again, and a check now when it turned on in a scheduled launch. */
-	cliPrefChanged(): void {
-		hub().call(this.#instance(), "cli.prefChanged");
-	}
-
-	extNow(key?: unknown): Promise<unknown> {
-		return hub().callLater(this.#instance(), "ext.now", { key: key ?? null });
-	}
-
-	/** List the extensions again without checking (Settings opened); answers when listed. */
-	extRescan(): Promise<unknown> {
-		return hub().callLater(this.#instance(), "ext.rescan");
-	}
-
-	/** `toolsAutoUpdate` changed: turning it on checks the extensions at once. */
-	extPrefChanged(): void {
-		hub().call(this.#instance(), "ext.prefChanged");
 	}
 }

@@ -6,6 +6,7 @@
  */
 import { FileDown, FileUp } from "lucide-react";
 import { useState } from "react";
+import { bytesToBase64 } from "../../lib/base64";
 import { useT } from "../../lib/i18n";
 import { chordOwner, formatChord, type KeymapOverrides } from "../../lib/keymap";
 import {
@@ -24,13 +25,6 @@ import { readLocalTextFile } from "./shared";
 /** A file read to a preview: its text, and the shortcuts its changes were measured against. */
 type Opened = Extract<KeymapFileRead, { ok: true }> & { file: string; text: string; base: KeymapOverrides };
 
-/** UTF-8 text as base64, the form the save dialog writes (`system.saveImage`, which saves any file type). */
-function base64(text: string): string {
-	let binary = "";
-	for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
-	return btoa(binary);
-}
-
 export function KeymapFileActions() {
 	const t = useT();
 	const [opened, setOpened] = useState<Opened | null>(null);
@@ -47,7 +41,7 @@ export function KeymapFileActions() {
 			const outcome: { saved: boolean; error?: string } = await window.omp.system.saveImage(
 				KEYMAP_FILE_NAME,
 				"application/json",
-				base64(text),
+				bytesToBase64(new TextEncoder().encode(text)),
 			);
 			if (outcome.error) throw new Error(outcome.error);
 			if (outcome.saved) toast({ variant: "success", message: t("hotkeys.file.saved") });

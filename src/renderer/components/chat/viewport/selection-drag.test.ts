@@ -43,7 +43,7 @@ function fakeWindow() {
 }
 
 describe("installSelectionDrag", () => {
-	it("starts on a real drag, scrolls while held past the bottom edge, and ends on pointer up", () => {
+	it.each(["pointerup", "pointercancel", "blur", "released"])("scrolls only near the edge and stops on %s", end => {
 		const win = fakeWindow();
 		let onDown: ((event: PointerEvent) => void) | undefined;
 		const scroller = {
@@ -73,7 +73,15 @@ describe("installSelectionDrag", () => {
 		win.frames.shift()!();
 		expect(scroller.scrollTop).toBeGreaterThan(0);
 
-		win.fire("pointerup", { ...base });
+		win.fire("pointermove", { ...base, clientX: 10, clientY: 400 });
+		win.frames.shift()!();
+		expect(win.frames).toHaveLength(0);
+		win.fire("pointermove", { ...base, clientX: 10, clientY: 760 });
+		expect(win.frames).toHaveLength(1);
+		if (end === "released") win.fire("pointermove", { ...base, buttons: 0 });
+		else win.fire(end, base);
+		expect(win.frames).toHaveLength(0);
+		expect(win.listeners.get("blur")?.size).toBe(0);
 		expect(onEnd).toHaveBeenCalledTimes(1);
 		expect(win.listeners.get("pointermove")?.size).toBe(0);
 		dispose();

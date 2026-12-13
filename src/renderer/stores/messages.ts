@@ -72,7 +72,7 @@ export interface MessagesStore {
 	setSharedTab: (shared: boolean) => void;
 	/**
 	 * Texts this window sent on a shared tab without a local echo (an explicit follow-up): their deliveries
-	 * are this window's own, not another viewer's (`appendLiveMessages`).
+	 * are this window's own, not another viewer's (`recordDelivery`).
 	 */
 	ownSends: string[];
 	noteOwnSend: (text: string) => void;
@@ -147,12 +147,10 @@ function holds(list: readonly AgentMessage[], message: AgentMessage, partial: bo
 
 /** A committed prompt keeps the "from another viewer" mark its live delivery carried (a reload names the sender). */
 function withViewerOrigins(committed: AgentMessage[], live: readonly AgentMessage[]): AgentMessage[] {
-	const flagged = live.filter(message => message.fromOtherViewer);
-	if (flagged.length === 0) return committed;
+	const flagged = new Set(live.filter(message => message.fromOtherViewer).map(userText));
+	if (flagged.size === 0) return committed;
 	return committed.map(message =>
-		message.role === "user" &&
-		!message.fromOtherViewer &&
-		flagged.some(entry => userText(entry) === userText(message))
+		message.role === "user" && !message.fromOtherViewer && flagged.has(userText(message))
 			? { ...message, fromOtherViewer: true }
 			: message,
 	);
@@ -171,38 +169,35 @@ export function userText(message: AgentMessage): string {
  * claim that echo. A private tab's opening prompt can still be expanded by the host.
  * `ownSends` holds explicit follow-ups sent without echoes and is consumed in place.
  */
-function appendLiveMessages(
+function recordDelivery(
 	messages: AgentMessage[],
-	delivered: AgentMessage[],
+	message: AgentMessage,
 	shared: boolean,
 	ownSends: string[],
-): AgentMessage[] {
-	let next = messages;
-	for (const message of delivered) {
-		const text = message.role === "user" ? userText(message) : "";
-		let optimisticIndex = -1;
-		if (message.role === "user") {
-			optimisticIndex = next.findIndex(entry => isWaitingEcho(entry) && userText(entry) === text);
-			if (optimisticIndex < 0 && !shared && !message.steering)
-				optimisticIndex = next.findIndex(entry => isWaitingEcho(entry) && !entry.steering);
-		}
-		if (optimisticIndex >= 0) {
-			const optimistic = next[optimisticIndex];
-			next = [...next];
-			next[optimisticIndex] = {
-				...message,
-				optimistic: true,
-				optimisticDelivered: true,
-				optimisticAfterEntryId: optimistic?.optimisticAfterEntryId,
-			};
-			continue;
-		}
-		const own = shared && message.role === "user" ? ownSends.indexOf(text) : -1;
-		if (own >= 0) ownSends.splice(own, 1);
-		const fromOther = shared && message.role === "user" && own < 0 && message.promptFrom === undefined;
-		next = [...next, fromOther ? { ...message, fromOtherViewer: true } : message];
+): AgentMessage {
+	if (message.role !== "user") {
+		messages.push(message);
+		return message;
 	}
-	return next;
+	const text = userText(message);
+	let index = messages.findIndex(entry => isWaitingEcho(entry) && userText(entry) === text);
+	if (index < 0 && !shared && !message.steering)
+		index = messages.findIndex(entry => isWaitingEcho(entry) && !entry.steering);
+	if (index >= 0) {
+		messages[index] = {
+			...message,
+			optimistic: true,
+			optimisticDelivered: true,
+			optimisticAfterEntryId: messages[index]?.optimisticAfterEntryId,
+		};
+		return messages[index];
+	}
+	const own = shared ? ownSends.indexOf(text) : -1;
+	if (own >= 0) ownSends.splice(own, 1);
+	const fromOther = shared && own < 0 && message.promptFrom === undefined;
+	const delivered: AgentMessage = fromOther ? { ...message, fromOtherViewer: true } : message;
+	messages.push(delivered);
+	return delivered;
 }
 
 /** Match the delivered prompt after its anchor, without consuming an unrelated queued prompt. */
@@ -213,9 +208,11 @@ function optimisticUserWasCommitted(message: AgentMessage, fetched: AgentMessage
 			? -1
 			: fetched.findIndex(entry => entry.entryId === message.optimisticAfterEntryId);
 	if (message.optimisticAfterEntryId !== null && anchorIndex < 0) return false;
-	return fetched
-		.slice(anchorIndex + 1)
-		.some(entry => entry.entryId !== undefined && sameMessageContent(message, entry));
+	for (let i = anchorIndex + 1; i < fetched.length; i++) {
+		const entry = fetched[i];
+		if (entry.entryId !== undefined && sameMessageContent(message, entry)) return true;
+	}
+	return false;
 }
 
 /**
@@ -229,25 +226,42 @@ function upsertCommittedMessages(
 	committed: AgentMessage[],
 	inserted: Set<AgentMessage>,
 ): AgentMessage[] {
-	const persisted = committed.filter(message => message.entryId);
-	if (persisted.length === 0) return current;
+	// Index only this commit's ids. A transcript can contain two copies of an id; replace the first.
+	const positions = new Map<string, number>();
+	for (const { entryId } of committed) if (entryId) positions.set(entryId, -1);
+	if (!positions.size) return current;
 	const next = [...current];
+	for (const [index, { entryId }] of current.entries()) {
+		if (entryId && positions.get(entryId) === -1) positions.set(entryId, index);
+	}
+	// Appending and replacing need no reordering. For an insertion in the middle, keep successor
+	// indices so later inserts never shift the suffix or invalidate the positions above.
+	let following: number[] | undefined;
 	let previous = -1;
-	for (const message of persisted) {
-		const index = next.findIndex(entry => entry.entryId === message.entryId);
+	for (const message of committed) {
+		if (!message.entryId) continue;
+		const index = positions.get(message.entryId) ?? -1;
 		if (index >= 0) {
-			// A message this batch added and the batch commits again is still new.
 			if (inserted.has(next[index])) inserted.add(message);
 			next[index] = message;
 			previous = index;
 			continue;
 		}
-		const at = previous >= 0 ? previous + 1 : next.length;
-		next.splice(at, 0, message);
+		const at = next.length;
+		if (previous >= 0 && (following || previous + 1 < at)) {
+			following ??= next.map((_, i) => (i + 1 < at ? i + 1 : -1));
+			following[at] = following[previous];
+			following[previous] = at;
+		}
+		next.push(message);
+		positions.set(message.entryId, at);
 		inserted.add(message);
 		previous = at;
 	}
-	return next;
+	if (!following) return next;
+	const ordered: AgentMessage[] = [];
+	for (let i = 0; i >= 0; i = following[i]) ordered.push(next[i]);
+	return ordered;
 }
 
 /**
@@ -263,8 +277,9 @@ function shownBetweenRuns(
 	const ids = new Set(committed.flatMap(message => (message.entryId ? [message.entryId] : [])));
 	const shown = live.filter(message => message.role === "custom" && message.entryId && !ids.has(message.entryId));
 	if (shown.length === 0) return { before: [], after: [] };
-	const starts = committed.flatMap(message => (typeof message.timestamp === "number" ? [message.timestamp] : []));
-	const runStart = starts.length > 0 ? Math.min(...starts) : Number.POSITIVE_INFINITY;
+	let runStart = Number.POSITIVE_INFINITY;
+	for (const message of committed)
+		if (typeof message.timestamp === "number") runStart = Math.min(runStart, message.timestamp);
 	return {
 		before: shown.filter(message => typeof message.timestamp !== "number" || message.timestamp <= runStart),
 		after: shown.filter(message => typeof message.timestamp === "number" && message.timestamp > runStart),
@@ -329,6 +344,32 @@ export const createMessagesStore = () =>
 				streamingTextBlocks = EMPTY_MESSAGE_STREAM.streamingTextBlocks;
 				streamingThinking = "";
 			}
+			// A normal stream frame needs at most a couple of scans. For a backlog of deliveries
+			// index just the requested identities, then add live rows as they arrive. A commit replaces the snapshot.
+			let scans = 0;
+			let delivered: Map<string, AgentMessage[]> | undefined;
+			function remember(entry: AgentMessage) {
+				if (!delivered || isWaitingEcho(entry)) return;
+				const id = messageIdentity(entry);
+				if (id !== undefined) delivered.get(id)?.push(entry);
+			}
+			function alreadyDelivered(message: AgentMessage, partial: boolean) {
+				if (!delivered) {
+					if (++scans <= 3) return holds(messages, message, partial) || holds(liveMessages, message, partial);
+					delivered = new Map();
+					for (const event of events) {
+						if (event.type !== "message_start" && event.type !== "message_update" && event.type !== "message_end")
+							continue;
+						const id = messageIdentity(event.message);
+						if (id !== undefined && !delivered.has(id)) delivered.set(id, []);
+					}
+					for (const list of [messages, liveMessages]) for (const entry of list) remember(entry);
+				}
+				const id = messageIdentity(message);
+				const matches = id === undefined ? undefined : delivered.get(id);
+				return matches !== undefined && holds(matches, message, partial);
+			}
+			let changedTargets: Map<string, ReadGroupTarget | null> | undefined;
 			let transcriptResync = false;
 			const inserted = new Set<AgentMessage>();
 			const now = Date.now();
@@ -342,14 +383,12 @@ export const createMessagesStore = () =>
 					streamingMessage.timestamp === event.message.timestamp;
 				let redelivered = false;
 				if (event.type === "message_end") {
-					redelivered = holds(messages, event.message, false) || holds(liveMessages, event.message, false);
+					redelivered = alreadyDelivered(event.message, false);
 				} else if (
 					(event.type === "message_start" || event.type === "message_update") &&
 					event.message.role === "assistant"
 				) {
-					redelivered = streamingThis
-						? event.type === "message_start"
-						: holds(messages, event.message, true) || holds(liveMessages, event.message, true);
+					redelivered = streamingThis ? event.type === "message_start" : alreadyDelivered(event.message, true);
 				}
 				if (redelivered) {
 					// A snapshot's copy overtook the end of the stream shown here: that stream closes.
@@ -367,7 +406,10 @@ export const createMessagesStore = () =>
 							readTargets.has(event.toolCallId) &&
 							known?.path === event.target?.path &&
 							known?.selector === event.target?.selector;
-						if (!same) readTargets = new Map(readTargets).set(event.toolCallId, event.target);
+						if (!same) {
+							changedTargets ??= new Map(readTargets);
+							readTargets = changedTargets.set(event.toolCallId, event.target);
+						}
 						break;
 					}
 					case "message_start":
@@ -442,7 +484,8 @@ export const createMessagesStore = () =>
 						break;
 					}
 					case "message_end":
-						liveMessages = appendLiveMessages(liveMessages, [event.message], state.sharedTab, ownSends);
+						if (liveMessages === state.liveMessages) liveMessages = [...liveMessages];
+						remember(recordDelivery(liveMessages, event.message, state.sharedTab, ownSends));
 						if (event.message.role === "assistant") {
 							resetStream(null);
 						}
@@ -452,7 +495,11 @@ export const createMessagesStore = () =>
 						break;
 					case "agent_end":
 						if (event.messages) {
+							delivered = undefined;
+							scans = 0;
 							const committed = withViewerOrigins(event.messages, liveMessages);
+							const persisted = committed.some(message => message.entryId);
+							const missingPrompt = persisted && !committed.some(message => message.role === "user");
 							const shown = shownBetweenRuns(liveMessages, committed);
 							messages = upsertCommittedMessages(messages, shown.before, inserted);
 							const before = messages.length;
@@ -462,8 +509,7 @@ export const createMessagesStore = () =>
 							const prompt =
 								runPrompt !== null &&
 								liveMessages.includes(runPrompt) &&
-								!committed.some(message => message.role === "user") &&
-								committed.some(message => message.entryId) &&
+								missingPrompt &&
 								!optimisticUserWasCommitted(runPrompt, messages)
 									? runPrompt
 									: null;
@@ -472,14 +518,8 @@ export const createMessagesStore = () =>
 								inserted.add(delivered);
 								messages = [...messages.slice(0, before), delivered, ...messages.slice(before)];
 							}
-							if (
-								state.sharedTab &&
-								committed.some(message => message.entryId) &&
-								!committed.some(message => message.role === "user") &&
-								liveMessages.some(isWaitingEcho)
-							)
-								transcriptResync = true;
-							if (committed.some(message => message.entryId)) {
+							if (state.sharedTab && missingPrompt && liveMessages.some(isWaitingEcho)) transcriptResync = true;
+							if (persisted) {
 								// A prompt queued locally after this run ended is not part of its commit.
 								liveMessages = liveMessages.filter(
 									message =>
@@ -488,7 +528,10 @@ export const createMessagesStore = () =>
 										!optimisticUserWasCommitted(message, messages),
 								);
 								// The committed messages carry their read metadata themselves.
-								if (readTargets.size > 0) readTargets = new Map();
+								if (readTargets.size > 0) {
+									changedTargets = new Map();
+									readTargets = changedTargets;
+								}
 							}
 						}
 						resetStream(null);
@@ -529,8 +572,12 @@ export const createMessagesStore = () =>
 		prependPage: page =>
 			set(state => {
 				const ids = new Set(state.messages.flatMap(message => (message.entryId ? [message.entryId] : [])));
+				let existing: Set<AgentMessage> | undefined;
 				const older = page.messages.filter(message => {
-					if (!message.entryId) return !state.messages.includes(message);
+					if (!message.entryId) {
+						existing ??= new Set(state.messages);
+						return !existing.has(message);
+					}
 					if (ids.has(message.entryId)) return false;
 					ids.add(message.entryId);
 					return true;
