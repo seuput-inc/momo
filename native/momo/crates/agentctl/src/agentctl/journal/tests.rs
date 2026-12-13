@@ -15,7 +15,8 @@ use super::mail_outbox::{
 };
 use super::pending_cleanups::{PendingCleanup, PendingCleanups};
 use super::send_outbox::{
-    HandOver, OutboxSend, OwedDeps, SendOutbox, SentAnswer, deliver_owed, redeliver_sends,
+    HandOver, OutboxSend, OwedDeps, SEND_OUTBOX_MAX, SendOutbox, SentAnswer, deliver_owed,
+    redeliver_sends,
 };
 use super::session_fates::{FatedSession, SessionFates, fate_when};
 use super::{Clock, js_number};
@@ -910,28 +911,77 @@ async fn a_withdrawn_queue_lets_the_message_go() {
     assert!(withdrawn.prompts().is_empty());
 }
 
-#[test]
-fn capacity_is_per_receiver_and_never_evicts_an_accepted_send() {
-    let outbox = SendOutbox::with_clock(None, fixed(2_000.0));
-    let limit = super::send_outbox::SEND_OUTBOX_MAX as i64;
-    for n in 1..=limit {
-        outbox.try_keep(send(n)).unwrap();
-    }
-    assert!(outbox.try_keep(send(limit + 1)).is_err());
-    assert_eq!(outbox.pending()[0], send(1));
+fn seed_full_receiver(dir: &Dir, others: impl IntoIterator<Item = OutboxSend>) -> PathBuf {
+    let file = dir.file("send-outbox.json");
+    // All timestamps match. Only insertion order distinguishes the oldest sends.
+    let initial: Vec<_> = others
+        .into_iter()
+        .chain((1..=SEND_OUTBOX_MAX as i64).map(send))
+        .map(|entry| entry.to_json())
+        .collect();
+    std::fs::write(&file, serde_json::to_vec(&initial).unwrap()).unwrap();
+    file
+}
+
+#[tokio::test]
+async fn a_full_receiver_keeps_the_newest_sends_and_replays_them_once_in_order() {
+    let dir = Dir::new();
+    let limit = SEND_OUTBOX_MAX as i64;
     let mut remote = send(1);
     remote.device = Some("other".into());
-    outbox.try_keep(remote.clone()).unwrap();
-    assert!(outbox.try_keep(remote).is_err());
-    outbox.settle("/s/kid.jsonl", None, &send(1).mark);
+    let mut neighbor = send(1);
+    neighbor.session_path = "/s/other.jsonl".into();
+    let file = seed_full_receiver(&dir, [remote.clone(), neighbor.clone()]);
+    let load = || SendOutbox::with_clock(Some(file.clone()), fixed(2_000.0));
+    let outbox = load();
+    let path = "/s/kid.jsonl";
+    assert!(outbox.try_keep(send(1)).is_err());
+    assert_eq!(outbox.owed_to(path, None)[0], send(1));
     outbox.try_keep(send(limit + 1)).unwrap();
-    assert_eq!(outbox.pending().len(), limit as usize + 1);
+    assert_eq!(
+        load().owed_to(path, None),
+        (2..=limit + 1).map(send).collect::<Vec<_>>()
+    );
+
+    for n in limit + 2..=limit + 7 {
+        outbox.try_keep(send(n)).unwrap();
+    }
+    let saved = load();
+    assert_eq!(saved.pending(), outbox.pending());
+    assert_eq!(saved.owed_to(path, Some("other")), [remote]);
+    assert_eq!(saved.owed_to("/s/other.jsonl", None), [neighbor]);
+    let expected: Vec<_> = (8..=limit + 7).map(send).collect();
+    assert_eq!(saved.owed_to(path, None), expected);
+    let omp = Omp::new("new");
+    assert!(deliver_owed(&saved, &omp, path, None).await);
+    assert!(deliver_owed(&load(), &omp, path, None).await);
+    assert_eq!(
+        omp.prompts(),
+        expected
+            .into_iter()
+            .map(|entry| entry.mark)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_failed_commit_at_capacity_preserves_the_oldest_pending_send() {
+    let dir = Dir::new();
+    let file = seed_full_receiver(&dir, []);
+    let limit = SEND_OUTBOX_MAX as i64;
+    let outbox = SendOutbox::with_clock(Some(file.clone()), fixed(2_000.0));
+    let before = outbox.pending();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(outbox.try_keep(send(limit + 1)).is_err());
+    assert_eq!(outbox.pending(), before);
 }
 
 #[tokio::test]
 async fn a_refusal_blocks_later_prompts_but_not_their_journal_receipts() {
     let outbox = SendOutbox::with_clock(None, fixed(2_000.0));
-    for n in 1..=3 {
+    let limit = SEND_OUTBOX_MAX as i64;
+    for n in 1..=limit {
         outbox.try_keep(send(n)).unwrap();
     }
     let mut omp = Omp::new("omp");
@@ -939,7 +989,10 @@ async fn a_refusal_blocks_later_prompts_but_not_their_journal_receipts() {
     omp.journal.lock().unwrap().push(send(2).mark);
     assert!(!deliver_owed(&outbox, &omp, "/s/kid.jsonl", None).await);
     assert_eq!(omp.prompts(), [send(1).mark]);
-    assert_eq!(outbox.pending(), [send(1), send(3)]);
+    // The receipt freed a slot, so the oldest unconfirmed message must survive.
+    outbox.try_keep(send(limit + 1)).unwrap();
+    let expected: Vec<_> = (1..=limit + 1).filter(|&n| n != 2).map(send).collect();
+    assert_eq!(outbox.pending(), expected);
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@
 //! nothing queued lets it go.
 //!
 //! Kept in `<userData>/send-outbox.json` (mode 0o600, written when a message is handed over, never in a quit hook),
-//! up to `SEND_OUTBOX_MAX` per receiver, none older than `SEND_OUTBOX_TTL_MS`.
+//! the newest `SEND_OUTBOX_MAX` per receiver, none older than `SEND_OUTBOX_TTL_MS`.
 //!
 //! Seams: the clock, and `OwedDeps` for what `deliver_owed` asks of the tab pool and the receiver's omp: its methods
 //! answer `None`/`Refused`/`false` where the TypeScript promise rejected (the TypeScript caught every rejection as
@@ -250,19 +250,16 @@ impl State {
         self.entries.retain(|(_, entry)| entry.at >= oldest);
     }
 
-    fn full_for(&self, entry: &OutboxSend) -> bool {
-        self.entries
-            .iter()
-            .filter(|(_, held)| held.addressed_to(&entry.session_path, entry.device.as_deref()))
-            .nth(SEND_OUTBOX_MAX - 1)
-            .is_some()
-    }
-
-    fn text(&self, additional: Option<&OutboxSend>) -> String {
+    fn text(
+        &self,
+        additional: Option<&OutboxSend>,
+        mut keep: impl FnMut(&OutboxSend) -> bool,
+    ) -> String {
         stringify(
             self.entries
                 .iter()
                 .map(|(_, entry)| entry)
+                .filter(|entry| keep(entry))
                 .chain(additional)
                 .map(OutboxSend::to_json)
                 .collect(),
@@ -271,7 +268,7 @@ impl State {
 
     fn save(&self) {
         let Some(file) = &self.file else { return };
-        let text = self.text(None);
+        let text = self.text(None, |_| true);
         if let Err(error) = write_text(file, &text, Some(0o600)) {
             eprintln!("[send-outbox] not saved: {error}");
         }
@@ -327,21 +324,39 @@ impl SendOutbox {
         if state.position(&key).is_some() {
             return Err("A message with this marker is already pending.".into());
         }
-        // A closed or starting receiver cannot confirm its messages yet. Its backlog
-        // must neither block other workers nor be evicted to make room for them.
-        if state.full_for(&entry) {
-            return Err(
-                "The session message outbox is full. Try again after pending messages arrive."
-                    .into(),
-            );
-        }
+        // deliver_owed already settles journal receipts when the receiver is reachable.
+        // Keep the newest pending sends for this receiver, even after two addresses merge.
+        let same_receiver =
+            |held: &OutboxSend| held.addressed_to(&entry.session_path, entry.device.as_deref());
+        let pending = state
+            .entries
+            .iter()
+            .filter(|(_, held)| same_receiver(held))
+            .count();
+        let excess = pending.saturating_sub(SEND_OUTBOX_MAX - 1);
+        // Run the same oldest-first selection for disk and memory. A failed commit
+        // must leave every pending send available for the next delivery.
+        let survivors = || {
+            let mut left = excess;
+            move |held: &OutboxSend| {
+                if left > 0 && same_receiver(held) {
+                    left -= 1;
+                    return false;
+                }
+                true
+            }
+        };
         if let Some(file) = &state.file {
-            let text = state.text(Some(&entry));
+            let text = state.text(Some(&entry), survivors());
             crate::disk::saves::SAVES
                 .commit(file, text.as_bytes(), 0o600)
                 .map_err(|error| {
                     format!("Could not queue the session message: {}", error.message)
                 })?;
+        }
+        if excess > 0 {
+            let mut keep = survivors();
+            state.entries.retain(|(_, held)| keep(held));
         }
         state.entries.push((key, entry));
         Ok(())
@@ -374,7 +389,7 @@ impl SendOutbox {
     #[cfg(test)]
     pub fn keep(&self, entry: OutboxSend) {
         // Legacy capture replay also covers replacing a marker and trimming
-        // an overflowing file. New sends check capacity before insertion.
+        // an overflowing file. New sends apply the limit per receiver.
         let mut state = self.state();
         let key = key_of(&entry);
         if let Some(at) = state.position(&key) {
