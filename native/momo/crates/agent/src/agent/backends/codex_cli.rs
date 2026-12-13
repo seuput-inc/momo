@@ -2304,12 +2304,7 @@ impl CodexSessionRuntime {
 
     /// Records the turn's input: the message, and the record that the turn began (crash recovery).
     fn record_user(&self, input: &TurnInput) -> Result<(), AgentError> {
-        self.transcript.relock().record_user(
-            &input.prompt,
-            &input.attachments,
-            input.turn_id.as_deref(),
-            input.turn_gen,
-        )
+        self.transcript.relock().record_input(input)
     }
 
     /// Ends the turn of generation `turn_gen` whose message Codex never got, with `notice` saying why.
@@ -3186,15 +3181,11 @@ impl AgentAdapter for CodexCliAdapter {
                     .await
                 && answer["status"] == "applied"
             {
-                let _ = runtime
-                    .event_tx
-                    .send((
-                        input.turn_gen,
-                        AgentEvent::EffortChanged {
-                            level: level.into(),
-                        },
-                    ))
-                    .await;
+                let change = AgentEvent::EffortChanged {
+                    level: level.into(),
+                };
+                runtime.observe_event(&change, input.turn_gen)?;
+                let _ = runtime.event_tx.send((input.turn_gen, change)).await;
             }
             let result = runtime
                 .app_server_request(json!({

@@ -220,6 +220,44 @@ function liveFrames(final: AgentMessage): AgentSessionEvent[] {
 const cards = () => host.querySelectorAll("section.omp-execution-group").length;
 const text = () => host.textContent ?? "";
 
+it("keeps the same reply footer through the live batch and a fresh transcript read", async () => {
+	const answer: AgentMessage = {
+		role: "assistant",
+		content: [{ type: "text", text: "Done." }],
+		timestamp: now + 1,
+		model: "gemini-4-neon",
+		reasoningEffort: "high",
+	};
+	await open();
+	await play([
+		{ type: "agent_start" },
+		{ type: "message_end", message: user },
+		{ type: "message_end", message: answer },
+	]);
+	expect(host.querySelector("[data-turn-meta]")).toBeNull();
+	await play([{ type: "agent_end", messages: [user, answer] }]);
+	const footer = () => host.querySelector("[data-turn-meta]")?.textContent;
+	expect(footer()).toContain("gemini-4-neon");
+	expect(footer()).toContain("· High");
+	served = [
+		user,
+		{
+			...answer,
+			entryId: "saved",
+			reasoningEffort: undefined,
+			thinkingLevel: "high",
+			usage: { input: 30, output: 12 },
+		},
+	];
+	await act(async () => {
+		useMessagesStore.getState().reset();
+		await hydrateSession();
+	});
+	expect(footer()).toContain("gemini-4-neon");
+	expect(footer()).toContain("· High");
+	expect(footer()).toContain("30");
+});
+
 describe("a bare NO_REPLY in the transcript", () => {
 	it.each([
 		["end_turn", "end_turn"],

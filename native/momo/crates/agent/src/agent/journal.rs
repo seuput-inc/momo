@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-use super::backends::direct_api::{ConversationMessage, ConversationRole, RecordedToolCall};
+use super::backends::direct_api::{
+    ConversationMessage, ConversationRole, RecordedToolCall, ReplyMeta,
+};
 use super::types::{
     AgentError, AgentEvent, BackendId, ResumeHandle, TokenUsage, TurnAttachment, TurnFinishReason,
     TurnInput,
@@ -1829,6 +1831,19 @@ pub fn conversation_messages_to_omp_transcript_with_timestamps(
                     "isError": msg.is_error,
                 }),
             };
+            if msg.role == ConversationRole::Assistant
+                && let Some(reply) = msg.reply
+            {
+                if let Some(model) = reply.model {
+                    val["model"] = Value::String(model);
+                }
+                if let Some(level) = reply.thinking_level {
+                    val["thinkingLevel"] = Value::String(level);
+                }
+                if !reply.usage.is_empty() {
+                    val["usage"] = Value::Object(reply.usage);
+                }
+            }
             if let Some(&ts) = timestamps.get(idx)
                 && ts > 0
                 && let Some(obj) = val.as_object_mut()
@@ -1906,6 +1921,7 @@ enum PendingCliItem {
     Assistant {
         text: String,
         calls: Vec<PendingCliToolCall>,
+        reply: ReplyMeta,
     },
     Message(ConversationMessage),
 }
@@ -1944,6 +1960,7 @@ pub struct CliTranscriptJournal {
     history: Vec<ConversationMessage>,
     message_timestamps: Vec<u64>,
     pending: Vec<PendingCliItem>,
+    next_reply: ReplyMeta,
     tool_names: HashMap<String, String>,
     /// The open turn's lifecycle records so far: a journal the session moves to mid-turn gets them again.
     turn_log: Vec<TurnCheckpoint>,
@@ -1980,6 +1997,7 @@ impl CliTranscriptJournal {
             history: Vec::new(),
             message_timestamps: Vec::new(),
             pending: Vec::new(),
+            next_reply: ReplyMeta::default(),
             tool_names: HashMap::new(),
             turn_log: Vec::new(),
             pending_checkpoints: Vec::new(),
@@ -2043,6 +2061,19 @@ impl CliTranscriptJournal {
         Ok(())
     }
 
+    /// Snapshot the request before the CLI can answer without naming a model.
+    pub fn record_input(&mut self, input: &TurnInput) -> Result<(), AgentError> {
+        self.record_user(
+            &input.prompt,
+            &input.attachments,
+            input.turn_id.as_deref(),
+            input.turn_gen,
+        )?;
+        self.next_reply.model = input.model_override.clone().or_else(|| self.model.clone());
+        self.next_reply.thinking_level.clone_from(&input.effort);
+        Ok(())
+    }
+
     /// Records the person's message as the input of a new turn (`turn_id`, `turn_gen`: the lane's ids of it). A turn
     /// still open is the one this message replaces: it ends first (aborted, with what it said so far), so the new
     /// turn has its own input record and the old one's late end never closes it.
@@ -2056,6 +2087,7 @@ impl CliTranscriptJournal {
         self.commit_pending_items();
         self.finish_turn(TurnCheckpointOutcome::Aborted);
         self.turn_gen = turn_gen;
+        self.next_reply = ReplyMeta::default();
         let index = self.history.len();
         self.history
             .push(ConversationMessage::user_with_attachments(
@@ -2165,10 +2197,37 @@ impl CliTranscriptJournal {
         }
         match event {
             AgentEvent::TurnStarted {
-                resume_handle: Some(handle),
+                model,
+                resume_handle,
                 ..
-            } => self.bind_native_id(&handle.native_id),
+            } => {
+                if model.is_some() {
+                    self.next_reply.model.clone_from(model);
+                }
+                if let Some(handle) = resume_handle {
+                    self.bind_native_id(&handle.native_id)?;
+                }
+                Ok(())
+            }
+            AgentEvent::EffortChanged { level } => {
+                self.next_reply.thinking_level = Some(level.clone());
+                Ok(())
+            }
             AgentEvent::Usage { usage } => {
+                if let Some(fields) = super::message_usage::message_usage_json(self.backend, usage)
+                {
+                    // A final cost event can follow the last tool result.
+                    let reply = self
+                        .pending
+                        .iter_mut()
+                        .rev()
+                        .find_map(|item| match item {
+                            PendingCliItem::Assistant { reply, .. } => Some(reply),
+                            _ => None,
+                        })
+                        .unwrap_or(&mut self.next_reply);
+                    reply.usage.extend(fields);
+                }
                 let prior = self.context_reading;
                 self.context_reading.observe(usage);
                 self.context_dirty |= prior != self.context_reading;
@@ -2187,14 +2246,12 @@ impl CliTranscriptJournal {
                     Some(PendingCliItem::Assistant {
                         text: so_far,
                         calls,
+                        ..
                     }) if calls.is_empty() => {
                         so_far.push_str(text);
                     }
                     // Text after a tool call is the next step: its own message, after the call's result.
-                    _ => self.pending.push(PendingCliItem::Assistant {
-                        text: text.clone(),
-                        calls: Vec::new(),
-                    }),
+                    _ => self.push_step(text.clone(), Vec::new()),
                 }
                 Ok(())
             }
@@ -2324,11 +2381,18 @@ impl CliTranscriptJournal {
         if let Some(PendingCliItem::Assistant { calls, .. }) = self.pending.last_mut() {
             calls.push(call);
         } else {
-            self.pending.push(PendingCliItem::Assistant {
-                text: String::new(),
-                calls: vec![call],
-            });
+            self.push_step(String::new(), vec![call]);
         }
+    }
+
+    fn push_step(&mut self, text: String, calls: Vec<PendingCliToolCall>) {
+        let reply = ReplyMeta {
+            model: self.next_reply.model.clone(),
+            thinking_level: self.next_reply.thinking_level.clone(),
+            usage: std::mem::take(&mut self.next_reply.usage),
+        };
+        self.pending
+            .push(PendingCliItem::Assistant { text, calls, reply });
     }
 
     /// Whether the open turn already has a start record for `call_id`: a call reported twice starts once.
@@ -2369,7 +2433,7 @@ impl CliTranscriptJournal {
     fn commit_pending_items(&mut self) {
         for item in std::mem::take(&mut self.pending) {
             match item {
-                PendingCliItem::Assistant { text, calls } => {
+                PendingCliItem::Assistant { text, calls, reply } => {
                     let calls: Vec<RecordedToolCall> = calls
                         .into_iter()
                         .map(|c| {
@@ -2382,8 +2446,9 @@ impl CliTranscriptJournal {
                         })
                         .collect();
                     if !text.is_empty() || !calls.is_empty() {
-                        self.history
-                            .push(ConversationMessage::assistant_with_tools(text, calls));
+                        let mut message = ConversationMessage::assistant_with_tools(text, calls);
+                        message.reply = Some(Box::new(reply));
+                        self.history.push(message);
                         self.message_timestamps.push(now_unix_ms());
                     }
                 }
@@ -3175,20 +3240,29 @@ mod tests {
                 Some(Arc::clone(&store)),
                 None,
             );
-            for (prompt, reply) in [
-                ("안녕", "안녕하세요! 무엇을 도와드릴까요?"),
-                ("날씨 알려줘", "맑음"),
+            for (prompt, reply, level) in [
+                ("안녕", "안녕하세요! 무엇을 도와드릴까요?", "low"),
+                ("날씨 알려줘", "맑음", "high"),
             ] {
-                writer.record_user(prompt, &[], None, None).unwrap();
+                let mut input = TurnInput::text(prompt);
+                input.model_override = Some("chosen".into());
+                input.effort = Some(level.into());
+                writer.record_input(&input).unwrap();
                 for event in [
                     AgentEvent::TurnStarted {
                         turn_id: None,
-                        model: None,
+                        model: (level == "high").then(|| "reported".into()),
                         resume_handle: Some(Box::new(ResumeHandle::new(backend, native_id))),
                     },
                     AgentEvent::TextDelta {
                         text: reply.to_owned(),
                         block_index: Some(0),
+                    },
+                    AgentEvent::Usage {
+                        usage: TokenUsage {
+                            output_tokens: 42,
+                            ..Default::default()
+                        },
                     },
                     AgentEvent::TurnFinished {
                         turn_id: None,
@@ -3207,6 +3281,12 @@ mod tests {
                 Some(store),
                 Some(native_id),
             );
+            let replies = restored.omp_messages();
+            assert_eq!(replies[1]["model"], "chosen");
+            assert_eq!(replies[1]["thinkingLevel"], "low");
+            assert_eq!(replies[3]["model"], "reported");
+            assert_eq!(replies[3]["thinkingLevel"], "high");
+            assert_eq!(replies[3]["usage"]["output"], 42);
             let said: Vec<String> = restored
                 .omp_messages()
                 .iter()

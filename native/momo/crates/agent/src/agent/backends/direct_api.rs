@@ -157,6 +157,20 @@ pub struct ConversationMessage {
     pub tool_name: Option<String>,
     #[serde(default)]
     pub is_error: bool,
+    /// Local transcript only. Provider request builders select the content and tools explicitly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<Box<ReplyMeta>>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<String>,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub usage: serde_json::Map<String, Value>,
 }
 
 impl ConversationMessage {
@@ -169,6 +183,7 @@ impl ConversationMessage {
         attachments: Vec<TurnAttachment>,
     ) -> Self {
         Self {
+            reply: None,
             role: ConversationRole::User,
             content: content.into(),
             attachments,
@@ -181,6 +196,7 @@ impl ConversationMessage {
 
     pub fn assistant(content: impl Into<String>) -> Self {
         Self {
+            reply: None,
             role: ConversationRole::Assistant,
             content: content.into(),
             attachments: Vec::new(),
@@ -196,6 +212,7 @@ impl ConversationMessage {
         tool_calls: Vec<RecordedToolCall>,
     ) -> Self {
         Self {
+            reply: None,
             role: ConversationRole::Assistant,
             content: content.into(),
             attachments: Vec::new(),
@@ -213,6 +230,7 @@ impl ConversationMessage {
         is_error: bool,
     ) -> Self {
         Self {
+            reply: None,
             role: ConversationRole::Tool,
             content: output.into(),
             attachments: Vec::new(),
@@ -2708,6 +2726,8 @@ impl AgentAdapter for DirectApiAdapter {
                 if compacted {
                     report_compaction(&tx, my_gen).await;
                 }
+                // Keep the wire model (including provider defaults) unless the provider names a more specific one.
+                let mut reply_model = initial_req.body["model"].as_str().map(str::to_owned);
                 let mut next_req = Some(initial_req);
                 let mut mcp = DirectMcp::default();
                 if turn_spec.user_mcp.is_some()
@@ -2803,10 +2823,12 @@ impl AgentAdapter for DirectApiAdapter {
                     let (round_tx, mut round_rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
                     let forward_tx = tx.clone();
                     let forward_rt = Arc::clone(&runtime_bg);
+                    let requested_model = reply_model.clone();
                     let forward_task = tokio::spawn(async move {
                         // Dropping an in-flight SSE request loses its RoundOutcome. Keep the visible
                         // text and close any partial tool cards without ever executing their arguments.
                         let mut started = false;
+                        let mut reported_model = None;
                         let mut text = String::new();
                         let mut usage = Vec::new();
                         let mut calls = Vec::new();
@@ -2817,8 +2839,12 @@ impl AgentAdapter for DirectApiAdapter {
                                 AgentEvent::TurnStarted {
                                     turn_id,
                                     resume_handle,
-                                    ..
+                                    model,
                                 } => {
+                                    if model.is_none() {
+                                        model.clone_from(&requested_model);
+                                    }
+                                    reported_model.clone_from(model);
                                     started = true;
                                     if let Some(resp_id) = turn_id.as_deref() {
                                         forward_rt.record_provider_response_id(resp_id);
@@ -2842,7 +2868,7 @@ impl AgentAdapter for DirectApiAdapter {
                                 break;
                             }
                         }
-                        (started, text, usage, calls, emitted)
+                        (started, text, usage, calls, emitted, reported_model)
                     });
 
                     let mut redirected = false;
@@ -2856,7 +2882,7 @@ impl AgentAdapter for DirectApiAdapter {
                         }
                     };
                     drop(round_tx);
-                    let (started, text, usage, calls, emitted) =
+                    let (started, text, usage, calls, emitted, reported_model) =
                         forward_task.await.unwrap_or_default();
                     if !emitted
                         && let Some(Err(ref error)) = round_result
@@ -2941,13 +2967,29 @@ impl AgentAdapter for DirectApiAdapter {
                         break;
                     }
 
-                    if !outcome.tool_calls.is_empty() {
-                        if let Err(error) =
-                            runtime_bg.record_message(ConversationMessage::assistant_with_tools(
-                                outcome.assistant_text,
-                                outcome.tool_calls.clone(),
-                            ))
-                        {
+                    if reported_model.is_some() {
+                        reply_model = reported_model;
+                    }
+                    if !outcome.assistant_text.is_empty() || !outcome.tool_calls.is_empty() {
+                        let mut message = ConversationMessage::assistant_with_tools(
+                            outcome.assistant_text,
+                            outcome.tool_calls.clone(),
+                        );
+                        let mut meta = ReplyMeta {
+                            model: reply_model.clone(),
+                            thinking_level: turn_spec.effort.clone(),
+                            ..Default::default()
+                        };
+                        for usage in &outcome.usage {
+                            if let Some(fields) = crate::agent::message_usage::message_usage_json(
+                                BackendId::DirectApi(provider),
+                                usage,
+                            ) {
+                                meta.usage.extend(fields);
+                            }
+                        }
+                        message.reply = Some(Box::new(meta));
+                        if let Err(error) = runtime_bg.record_message(message) {
                             emit_turn_error(
                                 &tx,
                                 my_gen,
@@ -2958,13 +3000,6 @@ impl AgentAdapter for DirectApiAdapter {
                             .await;
                             break;
                         }
-                    } else if !outcome.assistant_text.is_empty()
-                        && let Err(error) = runtime_bg
-                            .record_message(ConversationMessage::assistant(outcome.assistant_text))
-                    {
-                        emit_turn_error(&tx, my_gen, &error, input.turn_id.clone(), &runtime_bg)
-                            .await;
-                        break;
                     }
 
                     if redirected {
@@ -4067,6 +4102,19 @@ pub mod tests {
                 .iter()
                 .map(|r| r.body["output_config"]["effort"].as_str().unwrap())
                 .collect();
+            let history = adapter.session_messages(&session).await;
+            let restored: Vec<_> = history
+                .iter()
+                .filter(|m| m["role"] == "assistant")
+                .map(|m| m["thinkingLevel"].as_str().unwrap())
+                .collect();
+            assert_eq!(restored, sent);
+            assert!(
+                history
+                    .iter()
+                    .filter(|m| m["role"] == "assistant")
+                    .all(|m| m["model"] == "claude-sonnet-4-6" && m["usage"]["output"].is_u64())
+            );
             let changed: Vec<_> = events
                 .iter()
                 .filter_map(|event| match event {

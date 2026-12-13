@@ -2384,6 +2384,11 @@ impl AgentBackend {
                 .clone()
                 .filter(|level| levels.contains(level));
         }
+        // Some CLIs start a turn without echoing a model. Seed each new request
+        // (never a live steer) and let a provider's TurnStarted override it.
+        if input.turn_id.is_some() {
+            self.transcript.model.clone_from(&input.model_override);
+        }
         self.transcript.set_turn_effort(input.effort.clone());
     }
 
@@ -9243,6 +9248,48 @@ the task"
             .collect();
         assert_eq!(kinds, ["agent_start", "agent_end"]);
         assert!(!backend.active_turn_in_flight());
+    }
+
+    #[test]
+    fn replies_carry_the_effort_and_model_even_when_the_cli_omits_the_model() {
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        let mut agent = AgentBackend::new(backend, Some("session-default".into()), None, None);
+        agent.set_effort(Some("auto".into()));
+        let mut input = TurnInput::text("inspect");
+        input.turn_id = Some("run".into());
+        agent.choose_turn_options(&json!({"model":"chosen"}), &mut input);
+        let mut frames = Vec::new();
+        for event in [
+            AgentEvent::TurnStarted {
+                turn_id: input.turn_id,
+                model: None,
+                resume_handle: None,
+            },
+            AgentEvent::EffortChanged {
+                level: "high".into(),
+            },
+            AgentEvent::TextDelta {
+                text: "Done.".into(),
+                block_index: Some(0),
+            },
+            AgentEvent::TurnFinished {
+                turn_id: None,
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            },
+        ] {
+            frames.extend(agent.translate_current(&event, "s1", 1000));
+        }
+        let end = frames
+            .iter()
+            .find(|frame| frame["type"] == "message_end")
+            .unwrap();
+        assert_eq!(end["message"]["model"], "chosen");
+        assert_eq!(end["message"]["thinkingLevel"], "high");
+        assert_eq!(
+            agent.transcript.all_messages().last(),
+            Some(&end["message"])
+        );
     }
 
     /// A reply names the effort its turn's prompt was sent with (an `auto` chat's judged level included), and a turn

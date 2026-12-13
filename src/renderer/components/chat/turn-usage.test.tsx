@@ -115,8 +115,8 @@ describe("turnUsageRows", () => {
 		expect(shown([...messages, user("three")], true).map(([row]) => textOf(row))).toEqual(["First.", "So far."]);
 	});
 
-	it("draws none for a turn that recorded no usage, and a steer does not split its turn", () => {
-		expect(shown([user("go"), reply("No figures.")])).toEqual([]);
+	it("draws none for a turn that recorded no metadata, and a steer does not split its turn", () => {
+		expect(shown([user("go"), reply("No figures.", { model: undefined })])).toEqual([]);
 		const turns = shown([
 			user("go"),
 			work("a", { usage: usage(10, 1) }),
@@ -178,6 +178,30 @@ describe("turnUsageRows", () => {
 		);
 		const second = turnUsageRows(changed, buildHistoryRows(changed, "compact"), false, first);
 		expect([...second.values()][0]?.thinkingLevel).toBe("low");
+	});
+
+	it("keeps a model without usage and resolves alternate effort fields on split live replies", () => {
+		const turns = shown([
+			user("one"),
+			reply("First."),
+			user("two"),
+			reply("", {
+				model: "gemini-4-neon",
+				thinkingLevel: "auto",
+				reasoningEffort: "high",
+				content: [
+					{ type: "thinking", thinking: "plan" },
+					{ type: "text", text: "Second." },
+				],
+			}),
+			user("three"),
+			reply("Third.", { thinkingLevel: "auto", thinkingAutoResolved: "low" }),
+		]);
+		expect(turns.map(([row, meta]) => [textOf(row), meta.model, meta.thinkingLevel])).toEqual([
+			["First.", "claude-opus-5-5", ""],
+			["Second.", "gemini-4-neon", "high"],
+			["Third.", "claude-opus-5-5", "low"],
+		]);
 	});
 
 	it("keeps an unchanged turn's object across rebuilds", () => {
@@ -315,7 +339,14 @@ describe("MessageBubble turn line", () => {
 
 	it("says nothing twice: the detailed usage row, when on, is the reply's line", () => {
 		settings.showTokenUsage = true;
-		const html = render(<MessageBubble message={message} turnUsage={turn} />);
+		const html = render(
+			<MessageBubble
+				message={{ ...message, reasoningEffort: "high" }}
+				turnUsage={{ ...turn, thinkingLevel: "high" }}
+			/>,
+		);
+		expect(html).toContain("· High");
+		expect(html).toContain("Thinking level: High");
 		expect(html).toContain("omp-usage-row");
 		expect(html).not.toContain("data-turn-meta");
 	});

@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, Clock, DollarSign, Zap } from "lucide-react";
 import { useDisplayPreference } from "../../lib/display-preferences";
 import { cx, formatDuration, formatTokens, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
+import { effortLabel } from "../../lib/thinking-label";
 import { ModelLabel, useModelLabel } from "../settings/ModelLabel";
 
 /** Below this the rate is nonsense (cached/instant responses yield absurd tok/s). */
@@ -24,11 +25,22 @@ export interface UsageSource {
 	role?: string;
 	usage?: unknown;
 	model?: string;
+	thinkingLevel?: string;
+	reasoningEffort?: unknown;
+	thinkingAutoResolved?: unknown;
 	/** Provider id the model ran on; absent on slices that only carry the bare model id. */
 	provider?: string;
 	duration?: number;
 	ttft?: number;
 	timestamp?: string | number;
+}
+
+/** Read only the reply's own recorded effort. A configured "auto" is not a result. */
+export function replyEffort(message: UsageSource): string {
+	for (const value of [message.thinkingLevel, message.thinkingAutoResolved, message.reasoningEffort]) {
+		if (typeof value === "string" && value && value !== "auto") return value;
+	}
+	return "";
 }
 
 /**
@@ -108,6 +120,8 @@ export function UsageRow({ message }: { message: UsageSource }) {
 
 	const model = typeof message.model === "string" ? message.model : "";
 	const provider = typeof message.provider === "string" ? message.provider : "";
+	const level = replyEffort(message);
+	const effort = level ? effortLabel(t, level) : "";
 	const durationMs = typeof message.duration === "number" && Number.isFinite(message.duration) ? message.duration : 0;
 	const ttftMs = typeof message.ttft === "number" && Number.isFinite(message.ttft) ? message.ttft : 0;
 	const totalInput = usage.input + usage.cacheWrite;
@@ -135,6 +149,7 @@ export function UsageRow({ message }: { message: UsageSource }) {
 	// Every value with its name, also those the row's width left out.
 	const details = [
 		model && (provider ? `${provider}/${model}` : model),
+		effort && `${t("input.runSettings.thinking")}: ${effort}`,
 		t("chat.usage.inputTokens", { count: totalInput.toLocaleString(uiLocale()) }),
 		t("chat.usage.outputTokens", { count: usage.output.toLocaleString(uiLocale()) }),
 		usage.cacheRead > 0 && t("chat.usage.cachedTokens", { count: usage.cacheRead.toLocaleString(uiLocale()) }),
@@ -153,9 +168,14 @@ export function UsageRow({ message }: { message: UsageSource }) {
 			title={details}
 		>
 			<div className="flex items-center gap-x-3 overflow-hidden whitespace-nowrap [&_svg]:size-(--sc-icon-sm) [&_svg]:shrink-0">
-				{model && (
-					<span className="flex min-w-0" data-usage-segment="model">
-						<ModelLabel provider={provider} label={label} />
+				{(model || effort) && (
+					<span className="flex min-w-0 items-center gap-1" data-usage-segment="model">
+						{model && <ModelLabel provider={provider} label={label} />}
+						{effort && (
+							<span className="shrink-0" data-usage-effort>
+								{model ? `· ${effort}` : effort}
+							</span>
+						)}
 					</span>
 				)}
 				<span className={cx(SEGMENT, DROP.input)} data-usage-segment="input">
