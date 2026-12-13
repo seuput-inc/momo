@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::{RUNTIMES, Runtime, runtime_of};
 use crate::agentctl::journal::bots::{BotRecord, Bots};
-use crate::agentctl::service::host::HostState;
+use crate::agentctl::service::host::{HostState, windows_session_path};
 use crate::server::{Call, Fault, Registry, Reply, at_once};
 
 #[cfg(test)]
@@ -86,12 +86,9 @@ fn target<'a>(
 }
 
 fn valid_path(path: &str) -> bool {
-    let path = Path::new(path);
-    path.is_absolute()
-        && path.extension().is_some_and(|ext| ext == "jsonl")
-        && !path
-            .components()
-            .any(|part| part == std::path::Component::ParentDir)
+    Path::new(path).is_absolute()
+        && Path::new(path).extension().is_some()
+        && crate::sessions::ipc::stock_file(path)
 }
 
 // Accepted paths are absolute and contain no parent traversal. Compare to main's normalized
@@ -104,7 +101,7 @@ fn deleted_path(state: &HostState, path: &str) -> bool {
         })
 }
 
-/// Main resolves a tab's cwd before spawn. Accept macOS's system directory spellings
+/// Main resolves a tab's cwd before spawn. Accept Windows and macOS system spellings
 /// without following any user-controlled symlink or changing a journal path or stock ID.
 pub fn same_bot_cwd(left: &str, right: &str) -> bool {
     fn system_spelling(path: &str) -> &str {
@@ -119,7 +116,16 @@ pub fn same_bot_cwd(left: &str, right: &str) -> bool {
         }
         path
     }
-    left == right || system_spelling(left) == system_spelling(right)
+    if left == right {
+        return true;
+    }
+    if left.starts_with('/') && !left.starts_with("//") {
+        return system_spelling(left) == system_spelling(right);
+    }
+    if let Some(key) = windows_session_path(left) {
+        return windows_session_path(right).as_ref() == Some(&key);
+    }
+    false
 }
 
 fn journal(path: &str) -> Option<File> {

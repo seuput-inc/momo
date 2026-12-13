@@ -1244,4 +1244,97 @@ fn bot_launch_accepts_only_the_system_cwd_alias_on_its_own_host() {
     assert!(!same_bot_cwd("/private/tmp/bot", "/tmp/other"));
     assert!(!same_bot_cwd("/private/tmp/../other", "/tmp/../other"));
     assert!(!same_bot_cwd("/private/custom/bot", "/custom/bot"));
+    let cwd = r"C:\Users\admin\.momo\bots\스풋";
+    assert!(same_bot_cwd(cwd, r"\\?\c:\Users/admin\.momo/bots\스풋"));
+    assert!(!same_bot_cwd(cwd, r"c:/Users/Admin/.momo/bots/스풋"));
+    assert!(!same_bot_cwd(
+        cwd,
+        r"c:/Users/admin/.momo/bots/other/../스풋"
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bot.jsonl");
+    let file = path.to_str().unwrap();
+    header(file, r"\\?\c:\Users/admin\.momo/bots\스풋", "registered");
+    assert!(saved_stock_identity(file, "registered", cwd));
+    assert!(!saved_stock_identity(file, "other", cwd));
+    assert!(!saved_stock_identity(
+        file,
+        "registered",
+        r"C:\Users\admin\.momo\bots\other"
+    ));
+}
+
+#[tokio::test]
+async fn windows_bot_history_binds_the_registered_thread_to_its_journal_and_enabled_owner() {
+    use crate::agent::journal::{JournalHeader, JournalStore, cli_journal_id};
+    use crate::agent::{BackendId, ProviderCliKind};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let folder = r"C:\Users\admin\.momo\bots\스풋";
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let native = "thread-windows";
+    let store = JournalStore::new(root.join("agent-journals"));
+    let write = |thread: &str, cwd: &str, recorded: &str| {
+        let id = cli_journal_id(backend, thread);
+        let mut header = JournalHeader::new(&id, backend);
+        header.cwd = Some(cwd.into());
+        header
+            .metadata
+            .insert("catalogNativeId".into(), recorded.into());
+        header.metadata.insert("accountId".into(), "owner".into());
+        store.create_new(&header).unwrap();
+        crate::sessions::journal_ref(backend, &id)
+    };
+    let reference = write(native, r"\\?\c:\Users/admin\.momo/bots\스풋", native);
+    let other = write("other", folder, "other");
+    let outside = write("outside", r"C:\Users\admin\.momo\bots\other", "outside");
+    let mismatch = write("wrong-id", folder, native);
+    let (host, _, _) = rig(
+        98553,
+        json!({}),
+        Files {
+            bots: Some(root.join("bots.json")),
+            ..Default::default()
+        },
+        |_, _| Err("unexpected stock launch".into()),
+    );
+    host.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "스풋".into(),
+        folder: folder.into(),
+        sessions: vec![native.into(), "outside".into(), "wrong-id".into()],
+        ..Default::default()
+    });
+    home_accounts(root, &[("owner", backend)]);
+    for path in [native, &reference] {
+        let chat = host.saved_native_bot_chat(ADA, path).unwrap();
+        assert_eq!(chat["path"], native);
+        assert_eq!(chat["resumeHandle"]["nativeId"], native);
+        assert_eq!(chat["resumeHandle"]["cwd"], folder);
+        assert_eq!(chat["resumeHandle"]["metadata"]["accountId"], "owner");
+    }
+    for bad in [
+        &other[..],
+        &outside,
+        &mismatch,
+        "wrong-id",
+        "outside",
+        "momo-journal:codex:../thread",
+        &reference.replace("journal:codex:", "journal:claude_code:"),
+    ] {
+        assert!(host.saved_native_bot_chat(ADA, bad).is_err(), "{bad}");
+    }
+    assert_eq!(
+        host.open_home_chat(ADA, false).await.unwrap()["path"],
+        native
+    );
+    let file = root.join("accounts.json");
+    let mut accounts: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    accounts["accounts"][0]["enabled"] = json!(false);
+    std::fs::write(file, accounts.to_string()).unwrap();
+    for path in [native, &reference] {
+        assert!(host.saved_native_bot_chat(ADA, path).is_err());
+    }
+    host.host.port().close();
 }
