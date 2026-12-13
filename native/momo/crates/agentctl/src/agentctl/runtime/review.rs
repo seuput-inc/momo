@@ -27,6 +27,18 @@ impl Runtime {
         if is_outside(tab) {
             return;
         }
+        // A full review can wait on git or a sleeping worker. Retire an old
+        // warning immediately, including for viewers without the child's tab.
+        let last = self.rt().review_sent.get(tab).cloned();
+        if let Some(last) = last
+            && last["items"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row["waiting"] == true))
+        {
+            let mut updated = (*last).clone();
+            self.control.refresh_review_waits(tab, &mut updated);
+            self.publish_review(tab, updated, Some(&last));
+        }
         let mut rt = self.rt();
         if let Some(pending) = rt.review_timers.remove(tab) {
             pending.abort();
@@ -47,19 +59,34 @@ impl Runtime {
     /// list never holds the children (they are tabs of the window that opened them), so these rows are all it knows
     /// of them: without them its work strip said nothing while the children worked.
     pub fn send_review(&self, tab: &str, review: Value) {
+        self.publish_review(tab, review, None);
+    }
+
+    fn publish_review(&self, tab: &str, review: Value, based_on: Option<&Arc<Value>>) {
         // No board shows an outside caller's sessions: it lists them with momo_sessions.
         if is_outside(tab) {
             return;
         }
+        let review = Arc::new(review);
         let items = review
             .get("items")
             .and_then(Value::as_array)
-            .cloned()
+            .map(Vec::as_slice)
             .unwrap_or_default();
         {
             let mut rt = self.rt();
-            rt.review_sent.insert(tab.to_owned(), review.to_string());
-            for item in &items {
+            // A partial update must never replace a newer full review.
+            if let Some(last) = based_on
+                && (last == &review
+                    || !rt
+                        .review_sent
+                        .get(tab)
+                        .is_some_and(|sent| Arc::ptr_eq(sent, last)))
+            {
+                return;
+            }
+            rt.review_sent.insert(tab.to_owned(), review.clone());
+            for item in items {
                 if let Some(child) = item.get("tabId").and_then(Value::as_str) {
                     rt.listed_in.insert(child.to_owned(), tab.to_owned());
                 }
@@ -67,8 +94,8 @@ impl Runtime {
         }
         self.host()
             .port()
-            .tell("reviewSent", &json!({ "tabId": tab, "review": review }));
-        self.send_children(tab, &items);
+            .tell("reviewSent", &json!({ "tabId": tab, "review": *review }));
+        self.send_children(tab, items);
     }
 
     /// The opener's prompt suggestions learn which sessions it opened still run or wait (bridge next-prompt): those run
@@ -163,8 +190,7 @@ impl Runtime {
             {
                 return;
             }
-            let last: Value = serde_json::from_str(&sent).unwrap_or(Value::Null);
-            let moved: Vec<String> = last
+            let moved: Vec<String> = sent
                 .get("items")
                 .and_then(Value::as_array)
                 .into_iter()
@@ -186,21 +212,15 @@ impl Runtime {
             }
             rt.live_reviews.insert(tab.to_owned());
         }
-        let last: Value = serde_json::from_str(&sent).unwrap_or(Value::Null);
         let answer = self
             .control
-            .live_review(tab, last, Some(moved))
+            .live_review(tab, (*sent).clone(), Some(moved))
             .await
             .ok()
             .flatten();
         self.rt().live_reviews.remove(tab);
         if let Some(review) = answer {
-            let review = json_of(&review);
-            let current = self.rt().review_sent.get(tab).cloned();
-            let now = review.to_string();
-            if current.as_deref() == Some(sent.as_str()) && sent != now {
-                self.send_review(tab, review);
-            }
+            self.publish_review(tab, review, Some(&sent));
         }
     }
 }

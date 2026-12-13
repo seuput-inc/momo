@@ -113,8 +113,9 @@ export function openedChildRows(input: {
 			item.state !== "running" &&
 			(item.commitsAhead > 0 || item.uncommitted > 0);
 		const status = openedChildStatus({
-			// A question or blocker its report raised waits on this session (never answered by itself).
-			waiting: tab.awaitingInput !== undefined || item?.waiting === true,
+			waiting:
+				(tab.status === "running" || tab.status === "ready") &&
+				(tab.awaitingInput !== undefined || item?.waiting === true),
 			running: tab.status === "running" || tab.compacting === true,
 			finished: tab.lastRun !== undefined,
 			failed,

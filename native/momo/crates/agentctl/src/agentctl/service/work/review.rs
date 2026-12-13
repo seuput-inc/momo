@@ -11,13 +11,12 @@ use serde_json::{Map, Value, json};
 use super::super::AgentControl;
 use super::super::Spend;
 use super::super::fail::{Fail, R};
-use super::super::host::Deadline;
+use super::super::host::{Deadline, HostState};
 use super::super::js::{one_line, trim};
 use super::super::state::SessionState;
-use super::super::text::{ask_title, current_step, transcript_page, waits};
+use super::super::text::{ask_title, current_step, is_agent_card, transcript_page, waits};
 use super::super::types::{ClosedChild, ControlTab, CostSplit, StoredSession, TabStatus};
 use super::super::util::{Flight, join};
-use super::super::wrap::AGENT_CARD_PREFIX;
 use crate::agentctl::rules::pickup::{WorkerResult, parse_worker_result};
 
 /// A JavaScript number as JSON: a whole one is written without a fraction.
@@ -86,6 +85,53 @@ impl AgentControl {
         })
     }
 
+    fn review_attention(&self, state: &HostState, tab: &ControlTab, item: &mut Map<String, Value>) {
+        item.extend(self.report_fields(state, tab));
+        let card = tab.asks.iter().find(|entry| !is_agent_card(entry));
+        if let Some(card) = card
+            && tab.status.is_up()
+            && !self.worker_revoked(tab)
+        {
+            let title = ask_title(&card.request);
+            let question = trim(&title);
+            item.insert("waiting".into(), json!(true));
+            if !question.is_empty() {
+                item.insert("question".into(), json!(one_line(question, 240)));
+            }
+        }
+    }
+
+    /// Git, transcript and cost reads may finish after a report or even after release.
+    /// Recheck pending attention against the live family without starting another read.
+    pub(crate) fn refresh_review_waits(&self, parent: &str, review: &mut Value) {
+        let Some(items) = review.get_mut("items").and_then(Value::as_array_mut) else {
+            return;
+        };
+        let state = self.host.state();
+        items.retain_mut(|row| {
+            if row["waiting"] != true {
+                return true;
+            }
+            let Some(tab) = state
+                .tabs
+                .iter()
+                .find(|tab| row["tabId"] == tab.tab_id && !tab.hidden)
+            else {
+                return false;
+            };
+            if state.parent_of(&tab.tab_id).is_some_and(|id| id != parent) {
+                return false;
+            }
+            if let Some(item) = row.as_object_mut() {
+                for key in ["waiting", "question", "report"] {
+                    item.shift_remove(key);
+                }
+                self.review_attention(&state, tab, item);
+            }
+            true
+        });
+    }
+
     /// `#reviewItem`: a child's review item, or None when nothing is left to review: an idle child whose branch
     /// landed (its tip is in the parent's branch or the upstream it tracks) with no uncommitted or untracked file,
     /// which ended well and waits on no answer. A landed child with files left over lists only those files.
@@ -150,22 +196,8 @@ impl AgentControl {
         if let Some(conflict) = &conflict {
             item.insert("note".into(), json!(conflict.join(", ")));
         }
-        for (key, value) in self.report_fields(&self.host.state(), tab) {
-            item.insert(key, value);
-        }
-        let card = tab
-            .asks
-            .iter()
-            .find(|entry| !ask_title(&entry.request).starts_with(AGENT_CARD_PREFIX));
-        let waiting = card.is_some() || item.contains_key("waiting");
-        if let Some(card) = card {
-            let title = ask_title(&card.request);
-            let question = trim(&title);
-            item.insert("waiting".into(), json!(true));
-            if !question.is_empty() {
-                item.insert("question".into(), json!(one_line(question, 240)));
-            }
-        }
+        self.review_attention(&self.host.state(), tab, &mut item);
+        let waiting = item.contains_key("waiting");
         let Some(worktree) = &tab.worktree else {
             return Some(Value::Object(item));
         };
@@ -311,7 +343,9 @@ impl AgentControl {
         }
         let items: Vec<Value> = rows.into_iter().filter_map(|(item, _, _)| item).collect();
         let delegation = delegation(&self.host.state(), caller_tab_id);
-        Ok(json!({ "items": items, "usage": usage, "delegation": delegation }))
+        let mut review = json!({ "items": items, "usage": usage, "delegation": delegation });
+        self.refresh_review_waits(caller_tab_id, &mut review);
+        Ok(review)
     }
 
     /// `familyEdits`: what each session `caller_tab_id` opened changed, for its work board's "Changed" row: its
@@ -592,7 +626,9 @@ impl AgentControl {
                 item.insert("step".into(), json!(step));
             }
         }
-        Ok(Some(json!({ "items": items, "usage": usage })))
+        let mut review = json!({ "items": items, "usage": usage });
+        self.refresh_review_waits(caller_tab_id, &mut review);
+        Ok(Some(review))
     }
 
     /// `#cost`: what a session has cost over its whole journal (the title bar's figure). While its omp cannot say

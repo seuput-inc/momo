@@ -2,7 +2,7 @@
  * The sessions an agent opened for a parent session (`shared/agent-control.ts`), with their status, step, clock and
  * report: the board's "Opened sessions" rows and the sidebar family read them. Main pushes the whole list for a
  * parent on every change (`onAgentControlReview`); the board asks once when it mounts through the
- * `agent_control_review` command. Nothing acts on them here: the opener's agent lands or discards its children.
+ * `agent_control_review` command. A local tab change retires obsolete waits before the next full push.
  * With the list comes what every session it opened runs on and has cost (`usage`), the landed ones included.
  */
 import { create } from "zustand";
@@ -13,7 +13,8 @@ import type {
 	AgentReviewItem,
 	AgentReviewResult,
 } from "../../shared/agent-control";
-import { tabAwaitsAccount } from "./tabs";
+import { parseWorkerResult } from "../../shared/agent-control";
+import { type SessionTab, tabAwaitsAccount, useTabsStore } from "./tabs";
 
 interface AgentReviewStore {
 	/** Parent tab → the sessions it opened that still wait or run. */
@@ -29,16 +30,38 @@ interface AgentReviewStore {
 
 const NONE: readonly AgentReviewItem[] = [];
 
+// A review can arrive after a tab status push. Keep a genuine unanswered report
+// through ordinary idle, but never carry it into another turn or a finished result.
+function currentReview(item: AgentReviewItem, tab?: SessionTab, prior?: SessionTab): AgentReviewItem {
+	if (!item.waiting) return item;
+	const resumed =
+		tab?.status === "running" &&
+		(prior?.status === "ready" || (tab.runningSince !== undefined && tab.runningSince > (item.runningSince ?? 0)));
+	const ended =
+		tab?.status === "ready" &&
+		(tab.lastRun?.stopReason === "error" ||
+			tab.lastRun?.stopReason === "aborted" ||
+			parseWorkerResult(tab.lastRun?.reply));
+	const down = tab && tab.status !== "running" && tab.status !== "ready";
+	if (!down && (tab?.awaitingInput || (!tab && item.question) || (!resumed && !ended && item.report?.kind !== "done")))
+		return item;
+	const { waiting, question, ...rest } = item;
+	return rest;
+}
+
 export const useAgentReviewStore = create<AgentReviewStore>()((set, get) => ({
 	byTab: {},
 	usage: {},
 	delegation: {},
-	apply: event =>
+	apply: event => {
+		const tabs = new Map(useTabsStore.getState().tabs.map(tab => [tab.id, tab]));
+		const items = event.items.map(item => currentReview(item, item.foreign ? undefined : tabs.get(item.tabId)));
 		set(state => ({
-			byTab: { ...state.byTab, [event.tabId]: event.items },
+			byTab: { ...state.byTab, [event.tabId]: items },
 			usage: { ...state.usage, ...event.usage },
 			delegation: event.delegation ? { ...state.delegation, [event.tabId]: event.delegation } : state.delegation,
-		})),
+		}));
+	},
 	refresh: async tabId => {
 		// A tab waiting for an account has no omp to ask: the read waits for the account (the surfaces read again then).
 		if (tabAwaitsAccount(tabId)) return false;
@@ -60,6 +83,28 @@ export const useAgentReviewStore = create<AgentReviewStore>()((set, get) => ({
 	},
 	reset: () => set({ byTab: {}, usage: {}, delegation: {} }),
 }));
+
+// Only retire tabs this window actually lost. A viewer can legitimately have
+// a whole family in the review list and just the parent in its own tab list.
+useTabsStore.subscribe((next, previous) => {
+	if (next.tabs === previous.tabs) return;
+	const { byTab } = useAgentReviewStore.getState();
+	const before = new Map(previous.tabs.map(tab => [tab.id, tab]));
+	const after = new Map(next.tabs.map(tab => [tab.id, tab]));
+	const changes: Record<string, readonly AgentReviewItem[]> = {};
+	for (const [parent, items] of Object.entries(byTab)) {
+		if (!items.length) continue;
+		const updated = items.flatMap(item => {
+			if (item.foreign) return item;
+			const prior = before.get(item.tabId);
+			const tab = after.get(item.tabId);
+			if (prior && !tab) return [];
+			return tab === prior ? item : currentReview(item, tab, prior);
+		});
+		if (updated.length !== items.length || updated.some((item, i) => item !== items[i])) changes[parent] = updated;
+	}
+	if (Object.keys(changes).length) useAgentReviewStore.setState({ byTab: { ...byTab, ...changes } });
+});
 
 let subscribed = false;
 

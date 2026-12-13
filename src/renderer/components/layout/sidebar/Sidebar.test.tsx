@@ -3995,9 +3995,59 @@ describe("Sidebar families: the sessions an agent opened", () => {
 		expect(boss().textContent).not.toContain(translate("attention.childWaiting"));
 		await push([{ ...item, waiting: true, report: { kind: "question", text: "Ready?", at: 6 } }]);
 		expect(boss().getAttribute("data-signal")).toBe("waiting");
+		await push([{ ...item, waiting: true, report: { kind: "done", text: "Result: problem", at: 7 } }]);
+		expect(boss().getAttribute("data-signal")).not.toBe("waiting");
+		// A child visible only through its review still needs an answer in the other window.
+		await push([{ ...item, tabId: "other-window", waiting: true }]);
+		expect(boss().getAttribute("data-signal")).toBe("waiting");
 		await push([]);
 		expect(boss().getAttribute("data-signal")).not.toBe("waiting");
 	});
+
+	it.each(["done ok", "done problem", "new turn", "closed", "restarted", "exited"])(
+		"retires a cached worker blocker on %s without waiting for a full review",
+		async transition => {
+			mountFamily();
+			await mount(<Sidebar />);
+			const boss = () => rowFor("Session /work/alpha/two");
+			const item: AgentReviewItem = {
+				tabId: "ta",
+				title: "Worker",
+				state: "running",
+				runningSince: 1,
+				commitsAhead: 0,
+				files: 0,
+				added: 0,
+				removed: 0,
+				uncommitted: 0,
+				answer: "",
+				waiting: true,
+				report: { kind: "blocked", text: "Which target?", at: 5 },
+			};
+			act(() => useAgentReviewStore.getState().apply({ tabId: "t1", items: [item], usage: {} }));
+			await flush();
+			expect(boss().textContent).toContain(translate("attention.childWaiting"));
+			act(() =>
+				useTabsStore.setState(state => ({
+					tabs: state.tabs.flatMap(tab => {
+						if (tab.id !== "ta") return tab;
+						if (transition === "closed") return [];
+						if (transition === "restarted") return { ...tab, status: "asleep" as const };
+						if (transition === "exited") return { ...tab, status: "exited" as const };
+						if (transition === "new turn") return { ...tab, runningSince: 10 };
+						return {
+							...tab,
+							status: "ready" as const,
+							lastRun: { stopReason: "stop", reply: `Result: ${transition.slice(5)}` },
+						};
+					}),
+				})),
+			);
+			await flush();
+			expect(boss().textContent).not.toContain(translate("attention.childWaiting"));
+			expect(useAgentReviewStore.getState().byTab.t1?.some(row => row.waiting)).toBe(false);
+		},
+	);
 
 	it("marks the attached idle boss's row when a session it opened waits, and still lets it be deleted", async () => {
 		mountFamily();

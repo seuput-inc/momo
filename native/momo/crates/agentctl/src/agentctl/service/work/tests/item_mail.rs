@@ -405,3 +405,41 @@ async fn paired_delivery_reconciles_a_lost_reply_without_a_second_metered_comman
         1
     );
 }
+
+#[tokio::test]
+async fn a_revoked_assignment_cannot_restore_an_old_wait_on_a_new_tab() {
+    let root = Scratch::new();
+    let (ctl, _, board) = ada(&root, Mails::default(), |_, _| None).await;
+    let id = item(&ctl, &board).await;
+    assign(&ctl, &id, 1, PATH, None);
+    let mut world = bot_world(&ctl.bot_named("Ada").unwrap().folder);
+    world["parents"] = json!({"restored":{"callerTabId":"bot1"}});
+    world["tabs"][3]["tabId"] = json!("restored");
+    world["tabs"][3]["restored"] = json!(true);
+    world["windowOf"]["restored"] = json!("w");
+    crate::ports::apply_state(ctl.host.port(), 1, &world.to_string()).unwrap();
+    ctl.mailbox
+        .post(Mail::new(
+            "ask",
+            "restored",
+            "Worker",
+            "bot1",
+            MailKind::Question,
+            "Which target?",
+            ctl.now(),
+        ))
+        .await
+        .unwrap();
+    let mut review = ctl.review("bot1").await.unwrap();
+    assert_eq!(review["items"][0]["waiting"], true);
+    let mut work = ctl.items().get(&id).unwrap().work.clone().unwrap();
+    work.revoked = true;
+    ctl.items().commit_work(&id, work).unwrap();
+    ctl.refresh_review_waits("bot1", &mut review);
+    assert!(review["items"][0].get("waiting").is_none());
+    assert!(
+        ctl.review("bot1").await.unwrap()["items"][0]
+            .get("waiting")
+            .is_none()
+    );
+}

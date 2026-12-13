@@ -645,6 +645,20 @@ async fn a_timer_review_of_an_opener_never_starts_while_its_last_one_still_reads
     control.host.port().close();
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_released_child_loses_its_warning_before_the_debounced_read() {
+    let (control, runtime, _) = rig(7_497, family(), Files::default(), quiet_main);
+    runtime.send_review(
+        "boss",
+        json!({"items":[{"tabId":"kid","waiting":true}],"usage":{}}),
+    );
+    let next = state(vec![tab("boss", "/s/boss.jsonl")]);
+    crate::ports::apply_state(control.host.port(), 1, &next.to_string()).unwrap();
+    runtime.activity(activity(ActivityKind::Released, "kid", None));
+    assert_eq!(runtime.rt().review_sent["boss"]["items"], json!([]));
+    control.host.port().close();
+}
+
 #[tokio::test]
 async fn a_running_child_is_read_again_only_when_it_moved_and_a_list_went_out() {
     let (control, runtime, told) = rig(7_421, family(), Files::default(), quiet_main);

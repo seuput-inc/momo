@@ -898,3 +898,73 @@ async fn resuming_or_stopping_retires_a_wait_even_after_the_child_goes_idle() {
     }
     ctl.host.port().close();
 }
+
+#[tokio::test]
+async fn a_delayed_review_cannot_revive_a_done_resumed_or_released_child_wait() {
+    for (i, action) in ["ok", "problem", "send", "prompt", "release"]
+        .into_iter()
+        .enumerate()
+    {
+        let (ctl, _) = rig(
+            9_350 + i as u64,
+            state(vec![tab("a"), busy("b")]),
+            Tuning::default(),
+            main_replies,
+        );
+        ctl.mailbox.seed("b", 1);
+        let sent = ctl
+            .run(
+                "b",
+                "momo_report",
+                json!({"kind":"blocked","text":"Which target?","dispatch":"d1"}),
+                None,
+            )
+            .await;
+        assert!(!sent.is_error, "{}", sent.text);
+        let mut delayed = ctl.review("a").await.unwrap();
+        assert_eq!(delayed["items"][0]["waiting"], true);
+        let mut next = vec![tab("a"), tab("b")];
+        match action {
+            "release" => {
+                next.pop();
+                ctl.released("b", None);
+            }
+            "send" => {
+                let sent = ctl
+                    .run(
+                        "a",
+                        "momo_session_send",
+                        json!({"session":"b","message":"dev"}),
+                        None,
+                    )
+                    .await;
+                assert!(!sent.is_error, "{}", sent.text);
+            }
+            "prompt" => {
+                next[1] = busy("b");
+                next[1]["busySince"] = json!(2);
+            }
+            _ => {
+                let done = ctl
+                    .run(
+                        "b",
+                        "momo_report",
+                        json!({"kind":"done","text":format!("Result: {action}"),"dispatch":"d1"}),
+                        None,
+                    )
+                    .await;
+                assert!(!done.is_error, "{}", done.text);
+            }
+        }
+        crate::ports::apply_state(ctl.host.port(), 1, &state(next).to_string()).unwrap();
+        ctl.refresh_review_waits("a", &mut delayed);
+        assert!(
+            delayed["items"][0].get("waiting").is_none(),
+            "{action}: {delayed}"
+        );
+        if action == "release" {
+            assert_eq!(delayed["items"], json!([]));
+        }
+        ctl.host.port().close();
+    }
+}

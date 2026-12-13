@@ -6318,12 +6318,16 @@ async fn child_that_reported_terminal_or_decision_kind_gets_no_duplicate_fallbac
 
 /// #447: a worker reports `done` mid-turn, then keeps working (builds, e2e checks) for minutes.
 fn settle_rig() -> (AgentControl, Asked) {
+    settle_rig_with_answer("Checks passed.")
+}
+
+fn settle_rig_with_answer(answer: &'static str) -> (AgentControl, Asked) {
     let mut state = silent_family(json!({ "busy": true }));
     state["tabs"][0]["lastRun"] = json!({ "id": 1, "stopReason": "stop" });
     let (control, asked) = rig(
         state,
         Caps::default(),
-        main_of(|method, args| match method {
+        main_of(move |method, args| match method {
             "command" if args["tabId"] == "kid00001" => match args["command"]["type"].as_str() {
                 Some("get_state") => Some(json!({
                     "success": true,
@@ -6331,7 +6335,7 @@ fn settle_rig() -> (AgentControl, Asked) {
                 })),
                 Some("get_last_assistant_text") => Some(json!({
                     "success": true,
-                    "data": { "text": "Checks passed." }
+                    "data": { "text": answer }
                 })),
                 _ => None,
             },
@@ -6354,6 +6358,34 @@ fn settle_world(version: u64, control: &AgentControl, kid: (bool, u64), main: (b
     state["tabs"][0]["busy"] = json!(main.0);
     state["tabs"][0]["lastRun"] = json!({ "id": main.1, "stopReason": "stop" });
     crate::ports::apply_state(control.host.port(), version, &state.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn a_final_verdict_after_a_blocker_delivers_done_and_retires_the_wait() {
+    for (kind, answer) in [
+        ("blocked", "Result: problem — missing access"),
+        ("question", "Result: ok"),
+    ] {
+        let (ctl, asked) = settle_rig_with_answer(answer);
+        let sent = ctl
+            .run(
+                "kid00001",
+                "momo_report",
+                json!({"kind":kind,"text":"Which branch?","dispatch":"d1"}),
+                None,
+            )
+            .await;
+        assert!(!sent.is_error, "{}", sent.text);
+        let mut delayed = ctl.review("main0001").await.unwrap();
+        assert_eq!(delayed["items"][0]["waiting"], true);
+        settle_world(1, &ctl, (false, 2), (true, 1));
+        ctl.auto_close("main0001").await.unwrap();
+        assert_eq!(mails_to(&asked, "main0001").len(), 2);
+        ctl.refresh_review_waits("main0001", &mut delayed);
+        assert_eq!(delayed["items"][0]["report"]["kind"], "done");
+        assert!(delayed["items"][0].get("waiting").is_none());
+        assert!(!ctl.mailbox.state("kid00001", "main0001").unwrap().waiting);
+    }
 }
 
 fn settle_wakes(asked: &Asked) -> Vec<String> {

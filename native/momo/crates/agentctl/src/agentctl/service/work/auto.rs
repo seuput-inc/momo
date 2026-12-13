@@ -511,9 +511,10 @@ impl AgentControl {
         }
         let dispatch = self.mailbox.current(&tab.tab_id);
         let state = self.mailbox.state(&tab.tab_id, &caller.tab_id);
-        // A question or blocker the opener has not answered stays the child's standing word: a done would read as
-        // settled.
-        if state.as_ref().is_some_and(|state| state.waiting) {
+        // An ordinary idle edge leaves a question open. A final worker verdict is itself
+        // the done report, even when the worker raised a blocker earlier in the turn.
+        let verdict = parse_worker_result(Some(answer)).is_some();
+        if !verdict && state.as_ref().is_some_and(|state| state.waiting) {
             return Ok(false);
         }
         // Only a finishing or decision report of this dispatch stands for the turn: a milestone's
@@ -539,7 +540,7 @@ impl AgentControl {
         if self.mem().auto_done_for.get(&tab.tab_id) == Some(&dispatch_key) {
             return Ok(false);
         }
-        if facts.throwaway || parse_worker_result(Some(answer)).is_some() {
+        if facts.throwaway || verdict {
             if self.moved(tab) {
                 return Ok(false);
             }

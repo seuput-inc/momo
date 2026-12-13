@@ -1265,6 +1265,14 @@ impl AgentControl {
             mem.item_stops.insert(key.clone(), flight.clone());
             flight
         };
+        // Revocation can precede process exit by seconds, or match a restored tab by path.
+        let state = self.host.state();
+        if let Some(tab) = Self::local_worker_tab(&state, work)
+            && let Some(parent) = state.parent_of(&tab.tab_id)
+        {
+            self.mailbox.answer_if(&tab.tab_id, parent, |_| true);
+            self.host.review_changed(parent);
+        }
         let ctl = self.clone();
         let work = work.clone();
         let stopped = flight.clone();

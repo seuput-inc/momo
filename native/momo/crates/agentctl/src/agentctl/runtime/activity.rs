@@ -205,14 +205,8 @@ impl Runtime {
             let me = self.clone();
             tokio::spawn(async move {
                 if let Ok(review) = me.control.review(&opener).await {
-                    let last = me
-                        .rt()
-                        .review_sent
-                        .get(&opener)
-                        .cloned()
-                        .unwrap_or_else(|| super::no_review().to_string());
-                    let now = review.to_string();
-                    if last != now {
+                    let last = me.rt().review_sent.get(&opener).cloned();
+                    if last.as_deref().unwrap_or(&super::no_review()) != &review {
                         me.send_review(&opener, review);
                     }
                 }
