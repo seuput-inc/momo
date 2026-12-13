@@ -1618,6 +1618,31 @@ describe("CoordinatorModelPicker", () => {
 				});
 			});
 
+			it("keeps the same concrete model checked when a refresh only lists it on another account", async () => {
+				const selection = { accountId: personal.id, modelId: SONNET.id };
+				await openWith([personal], selection);
+				const checked = () =>
+					document.querySelector('[data-model-id][aria-selected="true"]')?.getAttribute("data-model-id");
+				expect(checked()).toBe(SONNET.id);
+				const refreshed = { ...personal, modelsSource: "live" as const, cachedModels: [FABLE] };
+				await act(async () =>
+					useAccountsStore.getState().applySnapshot({ accounts: [work, refreshed], revision: 2 }),
+				);
+				expect(checked()).toBe(SONNET.id);
+				const retired = translate("modelPicker.retired", { model: SONNET.id });
+				expect(document.body.textContent).not.toContain(retired);
+				expect(useAccountsStore.getState().selectionByTab["tab-accounts"]).toMatchObject(selection);
+				expect(picked()).toEqual([]);
+				await act(async () =>
+					useAccountsStore.getState().applySnapshot({
+						accounts: [{ ...work, customBaseUrl: "https://separate.example.test" }, refreshed],
+						revision: 3,
+					}),
+				);
+				expect(checked()).toBeUndefined();
+				expect(document.body.textContent).toContain(retired);
+			});
+
 			it("lists each model once, with no account headers and no manual account selector bar", async () => {
 				await openWith([personal, work]);
 				expect(rowNames()).toEqual(["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]);

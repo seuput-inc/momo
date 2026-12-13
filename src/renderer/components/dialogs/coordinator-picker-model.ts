@@ -82,18 +82,6 @@ export function providerTabsOf(
 	return tabs.sort((a, b) => compareProviderNames(a.label, b.label) || compareProviderNames(a.id, b.id));
 }
 
-export function startingSelection(
-	tabRef: AccountModelRef | undefined,
-	accounts: readonly RegisteredAccount[],
-	defaultCoordinator: AccountModelRef | null | undefined,
-): AccountModelRef | null {
-	if (tabRef && accounts.some(a => a.id === tabRef.accountId)) return tabRef;
-	if (defaultCoordinator && accounts.some(a => a.id === defaultCoordinator.accountId)) return defaultCoordinator;
-	const first = accounts[0];
-	const model = first?.cachedModels[0];
-	return first && model ? { accountId: first.id, modelId: model.id, subProvider: model.subProvider ?? null } : null;
-}
-
 interface Route {
 	account: RegisteredAccount;
 	model: AccountModelDescriptor;

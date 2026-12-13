@@ -44,8 +44,9 @@ import {
 	useState,
 } from "react";
 import { ipcBackendDisplayName, ipcBackendProviderMarkId } from "../../../../shared/account-channels";
-import { accountDisplayIdentity, findAccountModel } from "../../../../shared/accounts";
+import { enabledAccounts } from "../../../../shared/accounts";
 import { useShellMode } from "../../../hooks/use-shell-mode";
+import { useCoordinatorChip, useCoordinatorSelection } from "../../../lib/coordinator-selection";
 import { useT } from "../../../lib/i18n";
 import type { ComposerInputMode } from "../../../lib/input-modes";
 import { actionKbd } from "../../../lib/keymap";
@@ -206,7 +207,6 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const accountsApi = hasAccountsApi();
 	const accounts = useAccountsStore(s => s.accounts);
 	const accountsLoaded = useAccountsStore(s => s.loaded);
-	const selectionByTab = useAccountsStore(s => s.selectionByTab);
 	const defaultCoordinator = useOrchestrationStore(s => s.config.defaultCoordinator);
 	const runtimeTabId = useRuntimeTabId();
 	const activeTabId = useTabsStore(s => runtimeTabId ?? s.activeTabId);
@@ -219,32 +219,16 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		if (!useOrchestrationStore.getState().loaded) void useOrchestrationStore.getState().load();
 	}, [localAccountsActive]);
 
-	const enabledRegistered = useMemo(() => accounts.filter(account => account.enabled), [accounts]);
+	const enabledRegistered = useMemo(() => enabledAccounts(accounts), [accounts]);
 	const accountsPending = localAccountsActive && !accountsLoaded;
 	const noRegisteredAccounts = localAccountsActive && accountsLoaded && enabledRegistered.length === 0;
-	const activeCoordinator = useMemo(() => {
-		if (!localAccountsActive || !accountsLoaded || enabledRegistered.length === 0) return null;
-		const tabRef = activeTabId ? selectionByTab[activeTabId] : undefined;
-		const candidateRef = pending?.selection ?? tabRef ?? defaultCoordinator ?? null;
-		const matchedAccount =
-			(candidateRef ? enabledRegistered.find(account => account.id === candidateRef.accountId) : undefined) ??
-			enabledRegistered[0];
-		if (!matchedAccount) return null;
-		const matchedModel =
-			(candidateRef && candidateRef.accountId === matchedAccount.id
-				? (findAccountModel(matchedAccount.cachedModels, candidateRef.modelId, candidateRef.subProvider) ??
-					findAccountModel(matchedAccount.cachedModels, candidateRef.modelId))
-				: undefined) ?? matchedAccount.cachedModels[0];
-		return { account: matchedAccount, model: matchedModel ?? null };
-	}, [
-		localAccountsActive,
-		accountsLoaded,
-		enabledRegistered,
-		activeTabId,
-		selectionByTab,
-		defaultCoordinator,
-		pending,
-	]);
+	const current = useCoordinatorSelection(activeTabId, enabledRegistered, defaultCoordinator);
+	const selection = pending?.selection ?? current;
+	const account =
+		localAccountsActive && accountsLoaded && selection
+			? enabledRegistered.find(a => a.id === selection.accountId)
+			: undefined;
+	const activeCoordinator = useCoordinatorChip(activeTabId, account, selection, model);
 
 	/** Agent `stt.enabled` setting: microphone dictation button in the composer. */
 	const sttEnabled = useSettingsStore(s => s.sttEnabled);
@@ -260,11 +244,10 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const supportsThinking = useModelStore(s => pickerLevels(s).length > 0);
 	// While first-run setup runs or the accounts registry is still loading, never flash a stale
 	// host/OMP model; show the neutral prompt until the registry resolves.
-	const coordinatorIdentity = activeCoordinator ? accountDisplayIdentity(activeCoordinator.account, accounts, t) : "";
 	const modelLabel = accountsPending
 		? t("input.chooseModel")
 		: activeCoordinator
-			? activeCoordinator.model?.name || activeCoordinator.model?.id || coordinatorIdentity
+			? activeCoordinator.model.name || activeCoordinator.model.id
 			: model && !settingUp && !localAccountsActive
 				? model.name || model.id
 				: t("input.chooseModel");
@@ -353,7 +336,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 						supportsThinking
 							? t("input.modelTooltipThinking", {
 									name: routeLabel,
-									id: activeCoordinator.model?.id ?? activeCoordinator.account.id,
+									id: activeCoordinator.model.id,
 									level: thinkingName,
 								})
 							: routeLabel,

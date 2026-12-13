@@ -9,10 +9,10 @@
  * moves to another account unasked. Loaded on first use, outside the first screen.
  */
 import { enabledAccounts } from "../../shared/accounts";
-import { startingSelection } from "../components/dialogs/coordinator-picker-model";
 import { useAccountsStore } from "../stores/accounts";
 import { useOrchestrationStore } from "../stores/orchestration";
 import { useTabsStore } from "../stores/tabs";
+import { startingSelection } from "./coordinator-selection";
 
 /** Each tab and selection is tried once: a refused one leaves the banner and the picker to the person. */
 const tried = new Set<string>();

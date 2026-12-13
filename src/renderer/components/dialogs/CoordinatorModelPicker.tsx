@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { enabledAccounts, roleModelEffort, roleModelKey } from "../../../shared/accounts";
 import { isThinkingLevel, type RpcSessionState } from "../../../shared/rpc-types";
 import { refreshModelState } from "../../hooks/session-hydration";
+import { useCoordinatorSelection } from "../../lib/coordinator-selection";
 import { useT } from "../../lib/i18n";
 import { showSettingsOf } from "../../lib/settings-device";
 import { useTabRpc } from "../../lib/tab-rpc";
@@ -20,7 +21,6 @@ import { pickerLevels, queueTurnSelection, selectionMatches } from "../../stores
 import { useUiStore } from "../../stores/ui";
 import { Button, EmptyState, SkeletonRows } from "../common";
 import { AccountTargetNotice, useAccountTarget } from "../settings/accounts/account-target";
-import { startingSelection } from "./coordinator-picker-model";
 import { type CoordinatorOption, ProviderModelList } from "./ProviderModelList";
 import {
 	DEFAULT_SKELETON_WIDTHS,
@@ -77,15 +77,12 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 	const waitingForAccounts = accountsStore(s => s.loading && !s.loaded);
 	const error = accountsStore(s => s.error);
 	const loadAccounts = accountsStore(s => s.load);
-	const tabRef = useAccountsStore(s => s.selectionByTab[effectiveTabId]);
 	const recordTabSelection = useAccountsStore(s => s.recordTabSelection);
 	const defaultCoordinator = orchestrationStore(s => s.config.defaultCoordinator);
 	const loadOrchestration = orchestrationStore(s => s.load);
 	const pending = useModelStore(s => s.nextTurn?.target?.selection);
 	const levels = useModelStore(pickerLevels);
 	const liveModel = useModelStore(chosenModelOf);
-	const tabAccount = useTabsStore(s => s.tabs.find(tab => tab.id === effectiveTabId)?.accountId);
-	const liveAccount = useModelStore(s => s.accountId);
 	const [switchingKey, setSwitchingKey] = useState<string | null>(null);
 
 	useEffect(() => {
@@ -107,28 +104,7 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 	}, [device, effectiveTabId, open, ready, missingModelState, switchingKey, offline]);
 
 	const activeAccounts = useMemo(() => enabledAccounts(accounts), [accounts]);
-	const currentSelection = useMemo(() => {
-		const accountId = liveAccount ?? tabAccount;
-		const account = activeAccounts.find(a => a.id === accountId);
-		// Bot panes can hydrate their runtime without a focused-tab selection event.
-		// A CLI has one catalog. Its RPC provider (e.g. google) is not a sub-provider.
-		if (account && liveModel?.id) {
-			return {
-				accountId: account.id,
-				modelId: liveModel.id,
-				subProvider: account.kind === "provider_cli" ? null : liveModel.subProvider,
-			};
-		}
-		const saved = device
-			? tabRef && activeAccounts.some(a => a.id === tabRef.accountId)
-				? tabRef
-				: null
-			: startingSelection(tabRef, activeAccounts, defaultCoordinator);
-		if (!saved) return null;
-		return activeAccounts.some(a => a.id === saved.accountId && a.kind === "provider_cli")
-			? { ...saved, subProvider: null }
-			: saved;
-	}, [tabRef, activeAccounts, defaultCoordinator, device, liveAccount, liveModel, tabAccount]);
+	const currentSelection = useCoordinatorSelection(effectiveTabId, activeAccounts, defaultCoordinator);
 	const selected = pending ?? currentSelection;
 	const descriptor = selected && roleModelEffort(activeAccounts, selected).model;
 	const fallbackLevels =
@@ -236,6 +212,7 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 		<ModelPickerModal ariaLabel={device ? `${headerTitle} · ${hostName}` : headerTitle} onClose={close} open={open}>
 			<div className="flex h-full min-h-0 flex-col" data-coordinator-model-picker="true">
 				<ProviderModelList
+					allowRotation
 					onClose={close}
 					actions={
 						<>

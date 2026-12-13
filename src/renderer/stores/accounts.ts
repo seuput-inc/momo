@@ -20,6 +20,7 @@ import type {
 } from "../../shared/accounts";
 import type { AccountModelRef } from "../../shared/orchestration";
 import { accountOpsLoader, createRegistrySync, initialRegistry, type RegistryState } from "./account-sync";
+import { useTabsStore } from "./tabs";
 
 export interface AccountsStoreState extends RegistryState {
 	accounts: RegisteredAccount[];
@@ -55,11 +56,18 @@ function pruneSelectionByTab(
 	selectionByTab: Record<string, AccountModelRef>,
 	accounts: readonly RegisteredAccount[],
 ): Record<string, AccountModelRef> {
+	// Paired selections share this per-tab map, but only their host can retire their accounts.
+	const paired = new Set(
+		useTabsStore
+			.getState()
+			.tabs.filter(tab => tab.device)
+			.map(tab => tab.id),
+	);
 	const enabledIds = new Set(accounts.filter(account => account.enabled).map(account => account.id));
 	let changed = false;
 	const next: Record<string, AccountModelRef> = {};
 	for (const [tabId, ref] of Object.entries(selectionByTab)) {
-		if (enabledIds.has(ref.accountId)) {
+		if (paired.has(tabId) || enabledIds.has(ref.accountId)) {
 			next[tabId] = ref;
 		} else {
 			changed = true;
