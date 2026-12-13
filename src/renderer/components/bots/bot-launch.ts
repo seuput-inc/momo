@@ -6,6 +6,7 @@
  * Also the dialogs' store: which bot dialog is open (New bot, Templates, Import, Hand to a bot).
  */
 import { create } from "zustand";
+import type { BotAppearance } from "../../../shared/bot-avatar";
 import type { Bot, BotImportSource } from "../../../shared/bots";
 import { isNativeSessionId } from "../../../shared/native-session";
 import type { ScheduleDraft } from "../../../shared/schedules";
@@ -35,6 +36,7 @@ export interface BotHandOver {
 }
 
 export interface NewBotDraft {
+	avatar?: BotAppearance & { avatarAuto?: true };
 	name: string;
 	device?: string;
 	purpose?: string;
@@ -176,6 +178,7 @@ export async function createBot(draft: NewBotDraft): Promise<Bot> {
 		action: "create",
 		name,
 		...where,
+		...draft.avatar,
 		...(template && words
 			? {
 					soul: words.templateSoul(template.template, name, draft.purpose?.trim() || template.line),

@@ -5,6 +5,7 @@
  * while paused. A working
  * bot shows its working mark at the row's end, never here. Decorative: the row says the state in words.
  */
+import { AVATAR_COLORS } from "../../../shared/bot-avatar";
 import type { Bot } from "../../../shared/bots";
 import type { FacePresence } from "../../lib/bot-face";
 import { cx } from "../../lib/format";
@@ -32,7 +33,7 @@ export function BotAvatar({
 	working = false,
 	className,
 }: {
-	bot: Pick<Bot, "name"> & { id?: string };
+	bot: Pick<Bot, "name" | "avatarColor" | "avatarShape"> & { id?: string };
 	size?: number | string;
 	mark?: BotMark;
 	/** One of its chats is running. */
@@ -43,6 +44,12 @@ export function BotAvatar({
 		<span className={cx("relative inline-flex shrink-0", className)} data-bot-avatar>
 			<BotFace
 				asleep={mark === "paused"}
+				color={
+					bot.avatarColor && Object.hasOwn(AVATAR_COLORS, bot.avatarColor)
+						? AVATAR_COLORS[bot.avatarColor]
+						: undefined
+				}
+				shape={bot.avatarShape}
 				presence={presenceOf(mark, working)}
 				seed={bot.id ?? bot.name}
 				size={size}

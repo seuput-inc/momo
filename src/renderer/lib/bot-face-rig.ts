@@ -7,7 +7,7 @@
  * off-screen or motion-reduced face leaves the loop, and the loop stops with the last one.
  */
 
-import { clamp, type FacePose, type FacePresence, faceDrawing, faceTraits, REST_FACE_POSE } from "./bot-face";
+import { clamp, type FacePose, type FacePresence, type FaceTraits, faceDrawing, REST_FACE_POSE } from "./bot-face";
 import { AvatarPerformance, type AvatarTiming } from "./bot-face-acting";
 import type { FaceCharacter, FaceLife } from "./bot-face-life";
 import { CUE_STEP_MS } from "./cue-clock";
@@ -163,8 +163,7 @@ export function faceLoopRunning(): boolean {
 const fixed = (value: number, digits: number) => String(Number(value.toFixed(digits)));
 
 /** Drives the face `BotFace` drew in `node` (its `data-face-part` contours and its wrappers) in place, without React. */
-export function createAvatarRig(node: HTMLElement, seed: string, character: FaceCharacter, life: FaceLife) {
-	const traits = faceTraits(seed);
+export function createAvatarRig(node: HTMLElement, traits: FaceTraits, character: FaceCharacter, life: FaceLife) {
 	const dynamics = new AvatarDynamics(character);
 	const director = new AvatarPerformance(dynamics, character.tempo, character.latencyMs, character.side);
 	const part = (name: string): SVGElement => {

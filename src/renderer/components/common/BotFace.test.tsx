@@ -3,6 +3,7 @@ import { parseHTML } from "linkedom";
 import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AVATAR_COLORS, AVATAR_SHAPES } from "../../../shared/bot-avatar";
 import { faceDrawing, faceTraits, REST_FACE_POSE } from "../../lib/bot-face";
 import { AvatarPerformance, presencePose } from "../../lib/bot-face-acting";
 import { FaceLife, type FaceMood, faceCharacter, type LifeFrame } from "../../lib/bot-face-life";
@@ -26,7 +27,7 @@ globals.cancelAnimationFrame = (id: number) => clearTimeout(id);
 let root: Root | null = null;
 let host: HTMLElement;
 
-async function mount(element: React.ReactElement): Promise<HTMLElement> {
+async function mount(element: React.ReactNode): Promise<HTMLElement> {
 	host = document.createElement("div") as unknown as HTMLElement;
 	document.body.appendChild(host as never);
 	root = createRoot(host as unknown as Element);
@@ -126,6 +127,33 @@ function correlation(a: number[], b: number[]): number {
 const part = (node: HTMLElement, name: string) => node.querySelector(`[data-face-part="${name}"]`);
 
 describe("a bot's face", () => {
+	it("keeps six distinct silhouettes and their lighting clips when the rig changes pose", async () => {
+		reducedMotion(true);
+		const page = await mount(
+			AVATAR_SHAPES.map(shape => (
+				<BotAvatar
+					key={shape}
+					bot={{ id: "atlas", name: "Atlas", avatarColor: "sky", avatarShape: shape }}
+					size={24}
+				/>
+			)),
+		);
+		const outlines = new Set<string>();
+		for (const [i, node] of [...page.querySelectorAll<HTMLElement>("[data-bot-face]")].entries()) {
+			const traits = faceTraits("atlas", AVATAR_SHAPES[i]);
+			const rest = faceDrawing(traits, REST_FACE_POSE).body;
+			expect(part(node, "body")?.getAttribute("d")).toBe(rest);
+			expect(node.style.getPropertyValue("--bot-body")).toBe(AVATAR_COLORS.sky);
+			outlines.add(rest);
+			const motion = attachBotFace(node, "atlas", "thinking", { traits });
+			const moving = faceDrawing(traits, presencePose("thinking", { x: 0, y: 0 })).body;
+			expect(moving).not.toBe(rest);
+			expect(part(node, "body")?.getAttribute("d")).toBe(moving);
+			expect(part(node, "clip")?.getAttribute("d")).toBe(moving);
+			motion.dispose();
+		}
+		expect(outlines.size).toBe(6);
+	});
 	it("is the same face for the same bot on every device, and another bot's differs", async () => {
 		const page = await mount(
 			<>

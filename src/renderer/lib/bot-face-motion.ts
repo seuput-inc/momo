@@ -10,7 +10,7 @@
  * Every awake face steps in the rig's one shared frame loop. A face off screen, in a hidden window or under reduced
  * motion leaves it, lets go of its timers and its pointer watch, and shows its state's eyes in one cut.
  */
-import type { FacePresence } from "./bot-face";
+import { type FacePresence, type FaceTraits, faceTraits } from "./bot-face";
 import { type FaceCharacter, FaceLife, type FaceMood, faceCharacter } from "./bot-face-life";
 import { type AvatarLook, createAvatarRig } from "./bot-face-rig";
 
@@ -110,6 +110,7 @@ export interface BotFaceMotion {
 }
 
 export interface BotFaceOptions {
+	traits?: FaceTraits;
 	/** Its bot is paused. */
 	asleep?: boolean;
 	/** This instance's own stream of decisions (a test's fixed one); every attached face gets its own otherwise. */
@@ -131,7 +132,7 @@ export function attachBotFace(
 	let shown = presence;
 	const mood = (): FaceMood => (asleep ? "asleep" : shown);
 	const life = new FaceLife(character, options.stream ?? `${seed}:${++instances}:${SESSION}`, mood());
-	const rig = createAvatarRig(node, seed, character, life);
+	const rig = createAvatarRig(node, options.traits ?? faceTraits(seed), character, life);
 	let visible = true;
 	let pointer: AvatarLook | null = null;
 	let pointerAnchor: AvatarLook | null = null;

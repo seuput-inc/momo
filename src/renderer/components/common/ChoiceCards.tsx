@@ -29,6 +29,8 @@ export interface ChoiceCard<V extends string> {
 }
 
 export interface ChoiceCardsProps<V extends string> {
+	/** Compact swatches show only the icon, with the title as their accessible name and tooltip. */
+	swatch?: boolean;
 	options: readonly ChoiceCard<V>[];
 	value: V | null;
 	onChange: (next: V) => void;
@@ -52,6 +54,7 @@ export function ChoiceCards<V extends string>({
 	value,
 	onChange,
 	optionAttr,
+	swatch,
 	disabled,
 	className,
 	...aria
@@ -82,14 +85,16 @@ export function ChoiceCards<V extends string>({
 				className={cx(
 					"min-w-0 text-left transition-colors duration-(--sc-duration-fast)",
 					FOCUS_RING,
-					option.preview
-						? "group/choice flex flex-col gap-1.5 rounded-(--sc-radius-lg) p-1"
-						: cx(
-								"flex flex-col items-start gap-1 rounded-(--sc-radius-lg) border px-2.5 py-2",
-								checked
-									? "border-(--sc-accent) bg-(--sc-selected)"
-									: "border-(--sc-line) bg-transparent enabled:hover:border-(--sc-line-strong)",
-							),
+					swatch
+						? "group/choice flex h-10 items-center justify-center rounded-(--sc-radius-md) enabled:hover:bg-(--sc-hover)"
+						: option.preview
+							? "group/choice flex flex-col gap-1.5 rounded-(--sc-radius-lg) p-1"
+							: cx(
+									"flex flex-col items-start gap-1 rounded-(--sc-radius-lg) border px-2.5 py-2",
+									checked
+										? "border-(--sc-accent) bg-(--sc-selected)"
+										: "border-(--sc-line) bg-transparent enabled:hover:border-(--sc-line-strong)",
+								),
 				)}
 				disabled={disabled || option.disabled}
 				key={option.value}
@@ -100,7 +105,12 @@ export function ChoiceCards<V extends string>({
 				tabIndex={option.value === tabStop ? 0 : -1}
 				type="button"
 			>
-				{option.preview ? (
+				{swatch ? (
+					<>
+						{option.icon}
+						<span className="sr-only">{option.title}</span>
+					</>
+				) : option.preview ? (
 					<>
 						<span
 							aria-hidden
@@ -130,7 +140,7 @@ export function ChoiceCards<V extends string>({
 						{option.title}
 					</span>
 				)}
-				{option.hint ? (
+				{!swatch && option.hint ? (
 					<span
 						className={cx(
 							"text-sc-xs leading-snug text-(--sc-text-muted)",
@@ -142,8 +152,9 @@ export function ChoiceCards<V extends string>({
 				) : null}
 			</button>
 		);
-		return option.tooltip ? (
-			<Tooltip content={option.tooltip} key={option.value}>
+		const tooltip = option.tooltip ?? (swatch && option.title);
+		return tooltip ? (
+			<Tooltip content={tooltip} key={option.value}>
 				{button}
 			</Tooltip>
 		) : (
@@ -152,7 +163,7 @@ export function ChoiceCards<V extends string>({
 	};
 
 	return (
-		<div {...aria} className={cx("grid gap-2", className)} onKeyDown={onKeyDown} role="radiogroup">
+		<div {...aria} className={cx("grid", !swatch && "gap-2", className)} onKeyDown={onKeyDown} role="radiogroup">
 			{options.map(card)}
 		</div>
 	);

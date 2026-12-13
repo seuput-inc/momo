@@ -13,6 +13,7 @@ const tabsState = vi.hoisted(() => ({
 	openTab: vi.fn(async (_args: unknown) => "opened" as string | null),
 }));
 const focusSessionTab = vi.hoisted(() => vi.fn(async (_id: string) => {}));
+const command = vi.hoisted(() => vi.fn());
 const botsState = vi.hoisted(() => ({ bots: [] as { id: string; device?: string; home: string | null }[] }));
 
 vi.mock("../../stores/tabs", () => ({
@@ -26,7 +27,7 @@ vi.mock("../../stores/remote", () => ({
 	},
 }));
 vi.mock("../../stores/bots", () => ({
-	useBotsStore: { getState: () => ({ state: { bots: botsState.bots, remote: [] } }) },
+	useBotsStore: { getState: () => ({ command, state: { bots: botsState.bots, remote: [] } }) },
 }));
 vi.mock("../../stores/ui", () => ({
 	useUiStore: { getState: () => ({ closeDestination: () => {} }), setState: () => {} },
@@ -34,7 +35,7 @@ vi.mock("../../stores/ui", () => ({
 vi.mock("../../hooks/use-shell-mode", () => ({ drawerModeNow: () => false }));
 vi.mock("../../web/runtime", () => ({ webRuntime: () => false }));
 
-import { openBotChat, openBotHome } from "./bot-launch";
+import { createBot, openBotChat, openBotHome } from "./bot-launch";
 
 describe("openBotHome", () => {
 	beforeEach(() => {
@@ -97,4 +98,13 @@ describe("openBotHome", () => {
 		});
 		expect(focusSessionTab).not.toHaveBeenCalled();
 	});
+});
+
+it("sends the preview on a paired create and keeps the host's final assignment", async () => {
+	const made = { id: "bot-new", name: "Nova", folder: "/far/nova", avatarShape: "cloud", avatarColor: "mint" };
+	command.mockResolvedValueOnce({ remote: [{ device: "far", bots: [made] }] });
+	const avatar = { avatarColor: "iris", avatarShape: "cat", avatarAuto: true } as const;
+	const result = await createBot({ name: "Nova", device: "far", avatar });
+	expect(command).toHaveBeenCalledWith({ action: "create", device: "far", name: "Nova", ...avatar });
+	expect(result).toEqual({ ...made, device: "far" });
 });

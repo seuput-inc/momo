@@ -27,6 +27,7 @@ use super::bots_share::Kind;
 use super::items::item_store_error;
 use super::schedule::is_absolute;
 use crate::agentctl::journal::attachments::sha256_hex;
+use crate::agentctl::journal::bots::avatar::Avatar;
 use crate::agentctl::journal::bots::{
     BotRecord, BotWorker, Bots, STALE_DAYS, WORKERS_KEPT, WorkerOrigin, host_mcp_of, slug,
     specialty,
@@ -100,7 +101,12 @@ fn allowed_create_fields(request: &Value, action: &str) -> bool {
     request.as_object().is_some_and(|fields| {
         fields.iter().all(|(key, value)| match key.as_str() {
             "action" | "name" => value.is_string(),
-            "purpose" | "soul" | "kickoff" if action == "create" => value.is_string(),
+            "purpose" | "soul" | "kickoff" | "avatarColor" | "avatarShape"
+                if action == "create" =>
+            {
+                value.is_string()
+            }
+            "avatarAuto" if action == "create" => value == true,
             "model" if action == "create" => true,
             "routines" if action == "create" => value.is_array(),
             "skills" if action == "create" => value.as_array().is_some_and(|skills| {
@@ -629,6 +635,9 @@ impl AgentControl {
     ) -> R<BotRecord> {
         let mut bots = self.bots();
         let mut bot = self.prepare_bot(&bots, name, folder)?;
+        Avatar::default()
+            .for_create(bots.all(), true)
+            .apply(&mut bot);
         bot.model = model
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -2566,8 +2575,12 @@ impl AgentControl {
                 {
                     return Ok(Value::Null);
                 }
+                let avatar = Avatar::parse(&request)
+                    .map_err(Fail::Tool)?
+                    .for_create(bots.all(), request["avatarAuto"] == true);
                 let mut bot =
                     self.prepare_bot(&bots, request["name"].as_str().unwrap_or(""), folder)?;
+                avatar.apply(&mut bot);
                 if let Some(receipt) = &receipt {
                     bot.peer_create = Some(PeerCreate {
                         session_id: None,
@@ -2697,6 +2710,7 @@ impl AgentControl {
                 }
             }
             "update" => {
+                let avatar = Avatar::parse(&request).map_err(Fail::Tool)?;
                 let bot = self.bot_named(&id)?;
                 let owner = request.get("pairedWeb") != Some(&Value::Bool(true));
                 if !owner && request.get("reach").is_some() && bot.undecided_reach() {
@@ -2772,6 +2786,7 @@ impl AgentControl {
                     .as_ref()
                     .is_some_and(|allowed| *allowed != bot.host_mcp);
                 self.edit_bot(&bot.id, reach, owner, |record| {
+                    avatar.apply(record);
                     if let Some(approval) = approval {
                         record.chat_approval = approval;
                     }
