@@ -6,7 +6,12 @@
 import { ipcBackendDisplayName, ipcBackendProviderMarkId } from "../../../shared/account-channels";
 import { accountListProvider } from "../../../shared/account-provider";
 import type { ProviderInfo } from "../../../shared/rpc-types";
-import { primaryWindow, type UsageEntry, type UsageWindowInfo } from "../../../shared/usage-overview";
+import {
+	primaryWindow,
+	refreshFailureCode,
+	type UsageEntry,
+	type UsageWindowInfo,
+} from "../../../shared/usage-overview";
 import { formatSpan, formatSpanCompact } from "../../lib/format";
 import { shortProviderName } from "../settings/providers/provider-groups";
 import {
@@ -154,12 +159,20 @@ const UPDATE_TO_KEY: Record<string, string> = {
  * the provider's `name`; any other message (a sign-in error stock reported) as it came.
  */
 export function failureText(message: string, name: string, t: Translate): string {
-	const at = message.indexOf(":");
-	const code = at < 0 ? message : message.slice(0, at);
-	const detail = at < 0 ? "" : message.slice(at + 1);
+	const { code, detail } = refreshFailureCode(message);
 	if (detail && Object.hasOwn(UPDATE_TO_KEY, code)) return t(UPDATE_TO_KEY[code], { detail });
 	const key = FAILURE_KEY[code];
 	return key ? t(key, { name, detail }) : message;
+}
+
+/**
+ * A failed read's short status word: "Update required" while only a newer omp or agy reads the account (`omp_update`,
+ * `agy_update`, with or without a version), else "Refresh failed". The full reason stays `failureText`'s.
+ */
+export function refreshFailedKey(message: string): string {
+	return Object.hasOwn(UPDATE_TO_KEY, refreshFailureCode(message).code)
+		? "usageView.state.updateRequired"
+		: "usageView.state.refreshFailed";
 }
 
 export function windowLabel(window: UsageWindowInfo, t: Translate, separator = " "): string {

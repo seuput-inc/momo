@@ -397,15 +397,29 @@ describe("the usage popover", () => {
 		);
 		await openPopover();
 		// An omp the person has to update is no transient failure: earlier figures keep the row's state and the mark.
+		// The row says so in two words in both modes (#603), never the vague "Refresh failed"; its tooltip, the status
+		// bar's mark and the detail keep the whole reason.
+		const reason = "Update omp to 19.6.0 or later to read this account's usage.";
+		for (const mode of ["detailed", "compact"]) {
+			await click(panel()?.querySelector(`[data-usage-mode-option="${mode}"]`));
+			const state = rows()[0]?.querySelector("[data-usage-state]");
+			expect(state?.textContent).toBe("Update required");
+			expect(state?.getAttribute("data-usage-state")).toBe("refresh_failed");
+		}
 		const row = rows()[0];
-		expect(row?.querySelector("[data-usage-state]")?.textContent).toBe("Refresh failed");
-		expect(container.querySelector("[data-usage-attention]")?.getAttribute("data-usage-attention")).toBe(
-			"refresh_failed",
-		);
+		expect(row?.textContent).not.toContain("Refresh failed");
+		// The row's tooltip on keyboard focus (linkedom knows no `:focus-visible`: this focus comes from the keyboard).
+		const button = row?.querySelector("button") as HTMLElement;
+		const matches = button.matches.bind(button);
+		vi.spyOn(button, "matches").mockImplementation(selector => selector === ":focus-visible" || matches(selector));
+		await act(async () => button.dispatchEvent(new Event("focusin", { bubbles: true })));
+		expect(document.querySelector("[role=tooltip]")?.textContent).toBe(reason);
+		await act(async () => button.dispatchEvent(new Event("focusout", { bubbles: true })));
+		const mark = container.querySelector("[data-usage-attention]");
+		expect(mark?.getAttribute("data-usage-attention")).toBe("refresh_failed");
+		expect(mark?.getAttribute("title")).toMatch(/: Update required$/);
 		const detail = await openDetail(row);
-		expect(detail?.querySelector("[data-usage-detail-state]")?.textContent).toContain(
-			"Update omp to 19.6.0 or later to read this account's usage.",
-		);
+		expect(detail?.querySelector("[data-usage-detail-state]")?.textContent).toContain(reason);
 	});
 
 	it("asks for an omp update in plain words when the core names no version", async () => {
@@ -990,7 +1004,7 @@ describe("whose usage and when it is read", () => {
 
 		// Permanent setup failure (agy_update) and confirmed auth_expired still show their state text.
 		const agyRow = rows().find(row => row.getAttribute("data-usage-entry") === "acct_agy");
-		expect(agyRow?.querySelector("[data-usage-state]")?.textContent).toBe("Refresh failed");
+		expect(agyRow?.querySelector("[data-usage-state]")?.textContent).toBe("Update required");
 		const codexRow = rows().find(row => row.getAttribute("data-usage-entry") === "acct_codex");
 		expect(codexRow?.querySelector("[data-usage-state]")?.textContent).toBe("Sign-in expired");
 

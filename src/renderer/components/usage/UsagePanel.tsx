@@ -48,6 +48,7 @@ import {
 	hasUsageProvider,
 	nameCounts,
 	percentText,
+	refreshFailedKey,
 	resetCompact,
 	resetText,
 	windowLabel,
@@ -129,16 +130,19 @@ export function CompactWindow({
 }
 
 const STATE_KEY: Record<string, string> = {
-	refresh_failed: "usageView.state.refreshFailed",
 	auth_expired: "usageView.state.authExpired",
 	no_data: "usageView.state.noData",
 	unsupported: "usageView.state.unsupported",
 };
 
-/** The row's quiet status word, or null for a measured row (including LKG during transient failure). */
+/**
+ * The row's quiet status word, or null for a measured row (including LKG during transient failure). A read only a
+ * newer omp or agy can make says "Update required" (#603); its tooltip and the detail keep the whole reason.
+ */
 export function entryStateText(entry: UsageEntry, t: Translate, off = false): string | null {
 	if (off) return t("usageView.state.off");
 	if (entry.state.state === "ok" || isSuppressedTransientFailure(entry)) return null;
+	if (entry.state.state === "refresh_failed") return t(refreshFailedKey(entry.state.message));
 	const key = STATE_KEY[entry.state.state];
 	return key ? t(key) : null;
 }
