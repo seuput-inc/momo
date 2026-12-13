@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.14.3] - 2026-12-13
+
+앱을 재시작하거나 원격 탭을 열거나 새 창을 복원할 때 세션이 열리지 않던 오류를 수정했습니다. (#534)
+
+Momo가 `momo-journal:` 가상 세션과 핸들이 없는 네이티브 세션 ID를 `Invalid session path` 오류로 거부하던 문제를 해결했습니다.
+
+<!-- en -->
+
+Fixed a bug that prevented sessions from opening when restarting Momo, opening a remote tab, or restoring a new window. (#534)
+
+Momo previously rejected `momo-journal:` virtual sessions and native session IDs without handles with an `Invalid session path` error.
+
 ## [0.14.2] - 2026-12-13
 
 여러 계정과 백엔드에서 쓰는 모델이 한 줄로 표시되고, 한도에 도달하면 사용 가능한 다른 계정이나 백엔드로 자동 전환됩니다. (#518)
