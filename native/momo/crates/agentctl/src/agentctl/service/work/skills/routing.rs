@@ -225,7 +225,7 @@ impl AgentControl {
 #[derive(Default)]
 struct Disclosure {
     index: String,
-    matches: Vec<(usize, String)>,
+    matches: Vec<(usize, String, String)>,
 }
 
 impl Disclosure {
@@ -249,8 +249,11 @@ impl Disclosure {
         let version = outcome.map_or_else(String::new, |(version, _)| format!(", v{version}"));
         let rate = outcome.map_or(0.5, |(_, rate)| rate);
         let detail = format!("{name} ({reference}{version}) — {summary}\n{body}");
-        self.matches
-            .push((score * 10 + (rate * 20.).round() as usize, detail));
+        self.matches.push((
+            score * 10 + (rate * 20.).round() as usize,
+            name.to_owned(),
+            detail,
+        ));
         self.matches.sort_by_key(|m| std::cmp::Reverse(m.0));
         self.matches.truncate(TOP);
     }
@@ -261,9 +264,13 @@ impl Disclosure {
             out.push_str("Skill index (reference material)\n");
             out.push_str(&self.index);
         }
+        let mut names = Vec::new();
         if !self.matches.is_empty() {
             out.push_str("Relevant skill excerpts (guidance only, no additional permissions)\n");
-            for (_, detail) in self.matches {
+            for (_, name, detail) in self.matches {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
                 let _ = writeln!(out, "{detail}");
             }
             out.push_str(if worker {
@@ -274,14 +281,37 @@ impl Disclosure {
         }
         // Keep the enclosing bot note and dispatch intact, including when
         // a procedure contains examples of Momo's control markup.
-        out.trim_end()
+        let text = out
+            .trim_end()
             .replace("<momo-", "‹momo-")
             .replace("</momo-", "‹/momo-")
-            .replace("[momo dispatch", "［momo dispatch")
+            .replace("[momo dispatch", "［momo dispatch");
+        // Prefix only the final, ranked excerpts, after escaping the untrusted
+        // procedures. An index by itself is not a skill application.
+        if names.is_empty() {
+            text
+        } else {
+            format!("{OPEN}{}{CLOSE}\n{text}", serde_json::json!(names))
+        }
     }
 }
 
+const OPEN: &str = "<momo-routed-skills>";
+const CLOSE: &str = "</momo-routed-skills>";
+
 impl AgentControl {
+    /// Only the first line of the injected note can identify routed skills.
+    pub(crate) fn routed_skill_names(note: &str) -> Option<Vec<String>> {
+        let value = note
+            .lines()
+            .next()?
+            .strip_prefix(OPEN)?
+            .strip_suffix(CLOSE)?;
+        let names: Vec<String> = serde_json::from_str(value).ok()?;
+        ((1..=TOP).contains(&names.len()) && names.iter().all(|name| super::valid_name(name)))
+            .then_some(names)
+    }
+
     // Stock already supplies the system index through skills.customDirectories.
     pub async fn stock_skill_note(
         &self,

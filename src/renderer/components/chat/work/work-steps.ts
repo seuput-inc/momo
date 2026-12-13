@@ -11,6 +11,7 @@
  * follows (the card's end, or a reply) stay one row however many there are.
  */
 import type { AgentMessage, MessageContent, ReadGroupTarget, ToolCallContent } from "../../../../shared/rpc-types";
+import { learningActivity, readSkill } from "../../../lib/learning-activity";
 import { isRenderableMessageText } from "../../../lib/messages";
 import { collapsibleReadTarget, type ReadGroupEntry, type ReadGroupUsage } from "../../../lib/read-group";
 import { toolEntryKey } from "../../../stores/tools";
@@ -143,7 +144,7 @@ function foldReads(items: readonly StepItem[], readTargets?: ReadonlyMap<string,
 		run = [];
 	};
 	for (const item of items) {
-		if (item.kind === "call" && item.call.name === "read") {
+		if (item.kind === "call" && item.call.name === "read" && !readSkill(item.call.name, item.call.arguments)) {
 			const read = collapsibleReadTarget(
 				"__ompReadGroup" in item.call.arguments || !readTargets?.has(item.call.id)
 					? item.call.arguments
@@ -225,6 +226,12 @@ export function itemCallKeys(item: StepItem): string[] {
 	return item.kind === "call" ? [item.key] : item.kind === "reads" ? item.entries.map(entry => entry.toolKey) : [];
 }
 
+/** A skill or memory action stays visible even inside a run with a single intent. */
+function groupingIntent(call: ToolCallContent): string | undefined {
+	const intent = stepIntent(call);
+	return intent && !learningActivity(call.name, call.arguments) ? intent : undefined;
+}
+
 /**
  * A card's step rows (a running card groups each batch of messages on its own). Two or more consecutive calls of one
  * intent become a `StepGroup`; every other call stays a row of its own, reads fold wherever two or more are
@@ -244,7 +251,7 @@ export function groupSteps(
 	let index = 0;
 	while (index < items.length) {
 		const item = items[index];
-		const label = item?.kind === "call" ? stepIntent(item.call) : undefined;
+		const label = item?.kind === "call" ? groupingIntent(item.call) : undefined;
 		if (!item || !label) {
 			if (item) loose.push(item);
 			index++;
@@ -261,7 +268,7 @@ export function groupSteps(
 			}
 			if (
 				candidate?.kind !== "call" ||
-				stepIntent(candidate.call)?.toLocaleLowerCase() !== label.toLocaleLowerCase()
+				groupingIntent(candidate.call)?.toLocaleLowerCase() !== label.toLocaleLowerCase()
 			)
 				break;
 			run.push(...pending, candidate);

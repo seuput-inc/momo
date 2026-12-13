@@ -2,6 +2,7 @@ import {
 	AppWindow,
 	Ban,
 	BookMarked,
+	BookOpen,
 	Bot,
 	Braces,
 	Brain,
@@ -46,6 +47,7 @@ import { agentDesktopCommand, agentDesktopSummary, isAgentDesktopTool } from "..
 import { idleChunk, lazyChunk } from "../../lib/chunk-load";
 import { resultDetails, sanitizeToolText } from "../../lib/format";
 import { translate } from "../../lib/i18n";
+import { learningActivity } from "../../lib/learning-activity";
 import { decodeXdevPayload, xdevDispatch, xdevInnerResult, xdevWriteTarget } from "../../lib/xdev";
 import { Skeleton } from "../common";
 import { acpFileTitlePath, editArgumentPaths, editArgumentSummary, hasUriScheme, projectPath } from "./edit-args";
@@ -604,6 +606,8 @@ export interface ToolHeader {
 	labelParams?: Record<string, string>;
 	icon: LucideIcon;
 	activity: ToolActivity;
+	/** Learning steps name their action even when the agent supplied an intent. */
+	learning?: boolean;
 	/** Visible target text (command, pattern, query…); for file tools, the full path. */
 	target: string;
 	/** Set when the target is a file path: the row shows the file name first, its folder muted. */
@@ -630,6 +634,16 @@ export function getToolHeader(name: string, args: Record<string, unknown>, cwd =
 		activity: info?.activity ?? "other",
 		target: "",
 	};
+	const learning = learningActivity(name, args);
+	if (learning) {
+		return {
+			...header,
+			learning: true,
+			labelKey: learning.labelKey,
+			icon: learning.kind === "skill" ? BookOpen : Brain,
+			target: clipCardText(learning.target ?? ""),
+		};
+	}
 	// `mcp__server_tool` (direct or as an `xd://` device) reads as "server · tool" with a plug.
 	const desktop = !info && isAgentDesktopTool(tool);
 	const mcp = info || desktop ? null : parseMcpToolName(tool);

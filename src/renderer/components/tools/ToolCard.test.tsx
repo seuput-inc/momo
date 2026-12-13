@@ -183,6 +183,41 @@ const visible = (node: Element | null): string =>
 				.join("")
 		: "";
 
+describe("Skill and memory rows", () => {
+	it.each([
+		[
+			"MCP Tool momo_skill",
+			{ action: "patch", name: "release-check", reason: "hidden" },
+			"Patch skill",
+			"release-check",
+			"book-open",
+		],
+		["mcp__momo__momo_skill", { action: "create", name: "qa", body: "hidden" }, "Create skill", "qa", "book-open"],
+		[
+			"call_mcp_tool",
+			{ ServerName: "momo", ToolName: "momo_recall", Arguments: '{"query":"prior runs"}' },
+			"Recall memory",
+			"prior runs",
+			"brain",
+		],
+		["read", { path: "skills/review/SKILL.md:1-20" }, "Use skill", "review", "book-open"],
+		[
+			"write",
+			{ path: "xd://momo_memory", content: '{"action":"add","text":"release notes\\nhidden"}' },
+			"Save memory",
+			"release notes",
+			"brain",
+		],
+	])("restores %s with an icon, action and target", async (name, args, label, target, icon) => {
+		const { root, row } = await renderRow(finished("c", name, args, "Checking"), name, args);
+		expect(row.querySelector(".omp-tool-name")?.textContent).toBe(label);
+		expect(row.querySelector(".omp-tool-summary")?.textContent).toBe(`· ${target}`);
+		expect(row.querySelector(`.lucide-${icon}`)).toBeTruthy();
+		expect(visible(row)).not.toMatch(/MCP Tool|hidden/);
+		await act(async () => root.unmount());
+	});
+});
+
 describe("ToolCard rows by intent", () => {
 	it.each([
 		["bash", { command: "bun run check:types" }, "Checking the types", "bun run check:types", "Run command"],

@@ -62,7 +62,7 @@ import { BotCardsInRun, RunBotCards, useBotChat } from "./bots/bot-card-kind";
 import { compactBotHistory, hasStreamingReply, quietMarker, withoutBareNoReply } from "./bots/quiet-turns";
 import {
 	buildHistoryRowKeys,
-	buildHistoryRows,
+	buildTranscriptHistory,
 	buildTranscriptRowKeys,
 	claimRowEntrances,
 	createRowEntranceState,
@@ -268,9 +268,9 @@ function SessionTranscript() {
 	// The previous build's rows by key: rebuilt rows that did not change keep their
 	// object so the memoized row components skip them (see reuseTranscriptRows).
 	const builtRowsRef = useRef<ReadonlyMap<string, HistoryRow>>(new Map());
-	const historyRows = useMemo<HistoryRow[]>(() => {
+	const { historyRows, streamingWork } = useMemo(() => {
 		const visible = hiddenCount > 0 ? displayMessages.slice(hiddenCount) : displayMessages;
-		const built = buildHistoryRows(
+		const { rows: built, routedSkills } = buildTranscriptHistory(
 			// A bot chat folds routine quiet turns first; any remaining bare NO_REPLY answer draws nothing anywhere.
 			withoutBareNoReply(botChat && transcriptDetail === "compact" ? compactBotHistory(visible) : visible),
 			transcriptDetail,
@@ -285,7 +285,10 @@ function SessionTranscript() {
 		const keys = buildHistoryRowKeys(merged);
 		const reused = reuseTranscriptRows(builtRowsRef.current, merged, keys);
 		builtRowsRef.current = new Map(reused.map((row, index) => [keys[index] ?? "", row]));
-		return reused;
+		return {
+			historyRows: reused,
+			streamingWork: routedSkills.length ? { ...STREAMING_WORK_ROW, routedSkills } : STREAMING_WORK_ROW,
+		};
 	}, [botChat, displayMessages, hiddenCount, transcriptDetail, todoHistory, expandedProcessKeys, readTargets]);
 	// Each work card's turn: which of a card's failures the work ended on is its whole turn's to say (`TurnScope`).
 	const workTurnsRef = useRef<ReadonlyMap<HistoryRow, WorkTurnRow>>(new Map());
@@ -1189,7 +1192,7 @@ function SessionTranscript() {
 						live
 						onExpandedChange={updateProcessExpanded}
 						reveal={stepReveal?.rowKey === workKey ? stepReveal : null}
-						row={STREAMING_WORK_ROW}
+						row={streamingWork}
 						rowKey={workKey}
 					/>
 				),
@@ -1418,7 +1421,7 @@ function SessionTranscript() {
 													live
 													onExpandedChange={updateProcessExpanded}
 													reveal={stepReveal?.rowKey === rowKey ? stepReveal : null}
-													row={STREAMING_WORK_ROW}
+													row={streamingWork}
 													rowKey={rowKey}
 													streaming
 												/>
@@ -1614,7 +1617,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 		liveCards.length === 0
 			? row.toolCallIds
 			: [...row.toolCallIds, ...liveCards.map(card => card.id).filter(id => !known.has(id))];
-	const hasWork = row.messages.length > 0 || liveCards.length > 0 || hasThinking;
+	const hasWork = row.messages.length > 0 || liveCards.length > 0 || hasThinking || !!row.routedSkills?.length;
 	return (
 		<>
 			{streaming && answerFirst && hasText ? <StreamingReply /> : null}
@@ -1631,6 +1634,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 								output={output}
 								notes={row.notes}
 								leadingSkills={row.skills}
+								routedSkills={row.routedSkills}
 								superseded={superseded}
 								stepCount={row.stepCount + liveCards.length + (hasThinking ? 1 : 0)}
 								thinkingLive={hasThinking && !hasText}

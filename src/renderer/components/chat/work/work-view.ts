@@ -3,6 +3,7 @@ import { CHECKOUT_REFUSAL_PREFIX } from "../../../../../resources/gui-bridge/mod
 import type { AgentMessage, AgentProgress } from "../../../../shared/rpc-types";
 import { TURN_EDIT_TOOLS } from "../../../../shared/turn-edits";
 import { extractResultImages, resultDetails, resultText } from "../../../lib/format";
+import { readSkill } from "../../../lib/learning-activity";
 import { devServerUrl } from "../../../lib/panel-auto-open";
 import { asRecord } from "../../../lib/wire-value";
 import { callIdOfEntryKey, type ToolEntry } from "../../../stores/tools";
@@ -32,6 +33,8 @@ export function workNarrative(
 	wireIntent?: string,
 	cwd = "",
 ): string {
+	const header = getToolHeader(tool, args, cwd);
+	if (header.learning && header.labelKey) return [t(header.labelKey), header.target].filter(Boolean).join(" · ");
 	for (const intent of [wireIntent, args.intent, progress?.currentToolIntent, progress?.lastIntent, args.i]) {
 		if (typeof intent === "string" && intent.trim() && !GENERIC_INTENT.test(intent.trim())) return intent.trim();
 	}
@@ -54,7 +57,6 @@ export function workNarrative(
 			? t("chat.work.runningAgentsMore", { names: shown, count: names.length - 3 })
 			: t("chat.work.runningAgents", { names: shown });
 	}
-	const header = getToolHeader(tool, args, cwd);
 	const label = header.labelKey ? t(header.labelKey, header.labelParams) : header.tool;
 	// Stock labels a cell by its title, else "running <language>" (eval.ts): "Run code js" named
 	// the wire token, and "Run code Count rows" put a label before the title.
@@ -248,19 +250,7 @@ export function guardRefusal(entry: ToolEntry): string | null {
 	return what.length > PROTECTION_MAX ? `${what.slice(0, PROTECTION_MAX - 1)}…` : what;
 }
 
-/** `skill://tdd`, `skill://poteto-mode/playbooks/bug-fix.md`, `skill://how:1-40` → the skill's name. */
-const SKILL_URI = /^skill:\/\/([^/:?#\s]+)/;
-/**
- * `/Users/me/.claude/skills/tdd/SKILL.md`, `skills/tdd/SKILL.md:1-40`, `…/SKILL.md:raw`, `…/SKILL.md:1-40:raw`,
- * `C:\x\skills\tdd\SKILL.md` → the folder's name. A read's selector (lines, `raw`) follows the path in any order.
- */
-const SKILL_FILE = /(?:^|[\\/])skills[\\/]([^\\/:]+)[\\/]SKILL\.md(?::(?:raw|[\d,+-]*))*$/;
-
-/** The skill a read path names, whatever skills root it sits in; undefined for any other path. */
-export function skillOfPath(path: string): string | undefined {
-	const trimmed = path.trim();
-	return SKILL_URI.exec(trimmed)?.[1] ?? SKILL_FILE.exec(trimmed)?.[1];
-}
+export { skillOfPath } from "../../../lib/learning-activity";
 
 /** The skill a stock `skill-prompt` custom message names (`details.name`): a `/skill:<name>` prompt or an injected one. */
 export function skillPromptName(message: AgentMessage): string | undefined {
@@ -328,10 +318,7 @@ export function workOutcomes(
 			continue;
 		const details = resultDetails(entry.result);
 		if (details?.source === "interrupt_skipped") continue;
-		const skill =
-			entry.toolName === "read" && !entry.isError && typeof entry.args.path === "string"
-				? skillOfPath(entry.args.path)
-				: undefined;
+		const skill = entry.isError ? undefined : readSkill(entry.toolName, entry.args)?.name;
 		if (skill && !skills.has(skill))
 			skills.set(skill, { name: skill, ...(agentName ? { agentName } : {}), ...(toolCallId ? { toolCallId } : {}) });
 		const refusal = guardRefusal(entry);
