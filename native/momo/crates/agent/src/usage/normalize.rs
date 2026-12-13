@@ -184,10 +184,10 @@ fn stock_status(limit: &Map<String, Value>) -> WindowStatus {
 }
 
 /// One stock limit as a window; `None` for one that measures nothing.
-fn stock_window(limit: &Map<String, Value>) -> Option<UsageWindow> {
+fn stock_window(provider: &str, limit: &Map<String, Value>) -> Option<UsageWindow> {
     let id = text(limit, &["id"]).unwrap_or_default();
     let mut parts = id.splitn(3, ':');
-    let _provider = parts.next();
+    let first = parts.next().unwrap_or_default();
     let middle = parts.next().unwrap_or_default();
     let scope = parts.next().unwrap_or_default();
     // "omp usage --json" keeps amount, window and scope nested. The tab bridge
@@ -210,7 +210,12 @@ fn stock_window(limit: &Map<String, Value>) -> Option<UsageWindow> {
         return None;
     }
     let label = text(limit, &["label"]).unwrap_or_default();
-    let model = stock_scope.and_then(|s| text(s, &["modelId"]));
+    // Google AI Ultra ids are <model>:tokens. The bridge flattens
+    // scope.modelId away, so using "tokens" as the key erased every model but one.
+    let model = stock_scope.and_then(|s| text(s, &["modelId"])).or_else(|| {
+        (provider == "google-ai-ultra" && window_id == "allowance" && !first.is_empty())
+            .then_some(first)
+    });
     let label = if let Some(model) = model {
         kind = WindowKind::Model;
         if label.is_empty() { model } else { label }.to_owned()
@@ -281,7 +286,7 @@ pub fn stock_readings(reports: &[Value]) -> Vec<Reading> {
                 .flatten()
                 .filter_map(Value::as_object)
                 .filter(|limit| credits_limit.is_none() || text(limit, &["id"]) != credits_limit)
-                .filter_map(stock_window)
+                .filter_map(|limit| stock_window(&provider, limit))
                 .collect();
             dedupe_windows(&mut windows);
             let metadata = report.get("metadata").and_then(Value::as_object);

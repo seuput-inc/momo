@@ -191,6 +191,9 @@ pub struct CatalogStamp {
     /// a host OMP account's probe never writes over it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub models_from_session: bool,
+    /// Provider IDs registered in this isolated OMP profile, independent of model availability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omp_providers: Option<std::collections::BTreeSet<String>>,
 }
 
 /// Wire-facing registered account representation.

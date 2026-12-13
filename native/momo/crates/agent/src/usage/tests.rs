@@ -366,6 +366,59 @@ fn one_omp_account_lists_each_sign_in_and_drops_one_it_stops_reporting() {
 }
 
 #[test]
+fn isolated_usage_tracks_registered_providers_and_keeps_partial_model_reports() {
+    let (_dir, book) = fresh_book();
+    let mut omp = account("acc_omp", BackendId::Omp, "omp");
+    omp.storage = AccountStorageSummary::OmpProfile { isolated: true };
+    omp.catalog.omp_providers = Some(["anthropic".into(), "google-ai-ultra".into()].into());
+    let entries = |account: &RegisteredAccount| {
+        book.overview(std::slice::from_ref(account), UsageSort::default(), NOW)
+            .entries
+    };
+    book.record_failure(&omp.id, "no_report", false, NOW);
+    let failed = entries(&omp);
+    assert_eq!(failed.len(), 2);
+    assert!(failed.iter().all(
+        |r| matches!(r.provider.as_str(), "anthropic" | "google-ai-ultra")
+            && !r.account_label.contains("profile")
+            && matches!(r.state, UsageState::RefreshFailed { .. })
+    ));
+    let google = json!({"provider":"google-ai-ultra","limits":[
+        {"id":"gemini-pro:tokens","label":"Pro","usedFraction":0.8,"windowId":"allowance","resetsAt":NOW+DAY},
+        {"id":"gemini-flash:tokens","label":"Flash","usedFraction":0.2,"windowId":"allowance","resetsAt":NOW+HOUR}
+    ]});
+    let ambient = json!({"provider":"openai-codex","limits":[{"id":"5h","usedFraction":0.9}]});
+    assert!(book.ingest_profile(&omp, stock_readings(&[google, ambient]), NOW));
+    let measured = entries(&omp);
+    assert_eq!(measured.len(), 1);
+    let row = &measured[0];
+    assert_eq!(row.provider, "google-ai-ultra");
+    assert_eq!(row.state, UsageState::Ok);
+    assert_eq!(row.windows.len(), 2);
+    assert!(row.windows.iter().all(|w| w.kind == WindowKind::Model));
+    assert_eq!(row.primary.as_deref(), Some("gemini-pro:tokens"));
+    assert_eq!(row.next_reset_ms, Some(NOW + DAY));
+    assert_eq!(row.peak, Some(0.8));
+    assert!(book.ingest_profile(
+        &omp,
+        stock_readings(&[
+            claude_report("fixture@example.invalid", 0.25, 0.0, None),
+            json!({"provider":"google-ai-ultra","limits":[]})
+        ]),
+        NOW + 1
+    ));
+    assert!(entries(&omp).contains(row));
+    omp.catalog
+        .omp_providers
+        .as_mut()
+        .unwrap()
+        .remove("google-ai-ultra");
+    let after_sign_out = entries(&omp);
+    assert_eq!(after_sign_out.len(), 1);
+    assert_eq!(after_sign_out[0].provider, "anthropic");
+}
+
+#[test]
 fn primary_window_peak_and_next_reset() {
     let (_dir, book) = fresh_book();
     let omp = account("acc_omp", BackendId::Omp, "omp");
@@ -989,6 +1042,9 @@ fn registered_rotation_is_always_on_and_handles_missing_omp_sub_provider() {
     let now = crate::clock::now_ms();
     let book = book_for_dir(profile.path());
     for (id, percent) in [(&a, 1.0), (&b, 0.4)] {
+        let env = reg.resolve_session(id).unwrap().isolated_env;
+        let dir = std::path::Path::new(&env["OMP_AGENT_DIR"]);
+        std::fs::write(dir.join("models.yml"), "providers: {anthropic: {}}").unwrap();
         let report = json!({"provider":"anthropic","fetchedAt":now,"limits":[{"id":"5h","windowId":"5h","usedFraction":percent,"resetsAt":now+HOUR}]});
         assert!(ingest_stock(
             &reg,

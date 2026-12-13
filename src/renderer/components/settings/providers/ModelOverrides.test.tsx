@@ -75,7 +75,7 @@ async function mount(): Promise<void> {
 	await act(async () => {
 		root?.render(
 			<I18nProvider>
-				<ModelOverrides catalog={catalog} />
+				<ModelOverrides catalog={catalog} accountId="fixture-profile" />
 			</I18nProvider>,
 		);
 	});
@@ -117,7 +117,7 @@ describe("ModelOverrides", () => {
 		await act(async () => button(translate("modelOverrides.resetLabel", { model: "anthropic/claude-x" }))?.click());
 		await act(async () => button(translate("modelOverrides.resetConfirm"))?.click());
 		await flush();
-		expect(setModelOverride).toHaveBeenCalledWith("anthropic", "claude-x", null, undefined);
+		expect(setModelOverride).toHaveBeenCalledWith("anthropic", "claude-x", null, undefined, "fixture-profile");
 	});
 
 	it("overrides a picked model's context window, levels and their wire values", async () => {
@@ -143,6 +143,7 @@ describe("ModelOverrides", () => {
 			"gpt-y",
 			{ contextWindow: 200_000, thinking: { mode: "effort", efforts: ["low", "high"], effortMap: { high: "max" } } },
 			undefined,
+			"fixture-profile",
 		);
 	});
 

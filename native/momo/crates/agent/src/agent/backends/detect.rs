@@ -728,6 +728,9 @@ pub const AMBIENT_AUTH_ENV_VARS: &[&str] = &[
     "ANTIGRAVITY_GEMINI_DIR",
     "OMP_AGENT_DIR",
     "PI_CODING_AGENT_DIR",
+    "OMP_PROFILE",
+    "PI_PROFILE",
+    "PI_CONFIG_DIR",
 ];
 
 /// Case-insensitive uppercase prefixes for provider ambient auth env vars (UTF-8 safe).

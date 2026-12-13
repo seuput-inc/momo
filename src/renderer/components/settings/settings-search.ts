@@ -152,7 +152,13 @@ export function searchSettings({
 			key: `schema:${entry.path}`,
 			title: curated ? t(`settings.field.${entry.path}`) : schemaLabel(entry),
 			location: sectionLabel(owner),
-			target: custom ? `${owner}:${custom.sub}` : owner,
+			target: custom
+				? `${owner}:${custom.sub}`
+				: owner === "accounts"
+					? /^(codexResets|claudeResets)\./.test(entry.path)
+						? "accounts:reset-passes"
+						: "accounts:providers"
+					: owner,
 			rowId: custom?.rowId ?? `setting-${entry.path}`,
 			path: entry.path,
 			haystack: `${curated ? allLanguages(`settings.field.${entry.path}`) : ""} ${schemaText}`,

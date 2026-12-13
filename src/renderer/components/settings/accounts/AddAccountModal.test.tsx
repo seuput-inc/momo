@@ -225,6 +225,10 @@ describe("AddAccountModal › OMP", () => {
 		});
 		expect(signIn.start).toHaveBeenCalledTimes(1);
 		expect(signIn.start).toHaveBeenCalledWith("openai-codex");
+		expect(useProviderConnection).toHaveBeenCalledWith(expect.any(Function), undefined, {
+			accountId: "acct_omp_new",
+			device: undefined,
+		});
 		expect(onAdded).not.toHaveBeenCalled();
 
 		// Another pick stays in the same account and session.
@@ -290,7 +294,7 @@ describe("AddAccountModal › OMP", () => {
 			const host = fakeHost([...loginProviders, ultra]);
 			await mount(host, { device, deviceName: device });
 			await click('[data-wizard-category="omp"]');
-			expect(host.listProviders).toHaveBeenCalledWith(device);
+			expect(host.listProviders).toHaveBeenCalledWith(device, { rosterOnly: true });
 			await click('[data-provider-connect="google-ai-ultra"]');
 			expect(signIn.start).not.toHaveBeenCalled();
 			expect(document.querySelector('[data-provider-connect="google-ai-ultra"]')).toBeNull();

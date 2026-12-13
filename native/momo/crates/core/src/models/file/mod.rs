@@ -289,7 +289,7 @@ impl Stock for StockLane {
 }
 
 /// `models.yml` in the agent folder, `models.yaml` while only that exists.
-fn models_path(dir: &Path) -> PathBuf {
+pub(super) fn models_path(dir: &Path) -> PathBuf {
     let preferred = dir.join("models.yml");
     let legacy = dir.join("models.yaml");
     if !preferred.exists() && legacy.exists() {

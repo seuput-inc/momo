@@ -70,6 +70,8 @@ export const RegisteredAccountSchema = z.object({
 	customBaseUrl: z.optional(z.nullable(z.string())),
 	modelsRefreshedAt: z.optional(z.nullable(z.number())),
 	modelsSource: z.optional(z.enum(["live", "fallback"])),
+	/** Only the registered routes of an isolated profile. An empty list means no sign-in. */
+	ompProviders: z.optional(z.array(z.string())),
 	modelsCliVersion: z.optional(z.nullable(z.string())),
 	cachedModels: z.array(AccountModelDescriptorSchema),
 	status: AccountStatusSchema,
@@ -289,7 +291,11 @@ export function groupAccountsByProvider(
 	const groups = new Map<string, Map<RegisteredAccount, Set<string>>>();
 	for (const account of accounts) {
 		const providers = new Set<string>();
-		if (account.backend.kind === "omp") {
+		if (account.backend.kind === "omp" && account.ompProviders) {
+			// A session catalog can also contain local models and stale routes. Use the
+			// profile's registrations even while its model or usage refresh is pending.
+			for (const id of account.ompProviders) providers.add(id);
+		} else if (account.backend.kind === "omp") {
 			if (profile?.accountId === account.id) {
 				for (const id of profile.providers) providers.add(id);
 			}
@@ -327,10 +333,7 @@ function primaryIdentity(account: RegisteredAccount, t?: (key: OmpProfileKey) =>
 	if (who) return who;
 	if (account.storage.kind === "omp_profile") {
 		const isolated = account.storage.isolated;
-		return (
-			t?.(isolated ? "accounts.storage.isolatedOmp" : "accounts.storage.existingOmp") ??
-			(isolated ? "Isolated OMP profile" : "Existing host OMP")
-		);
+		return t?.(isolated ? "accounts.storage.isolatedOmp" : "accounts.storage.existingOmp") ?? "OMP";
 	}
 	if (account.backend.kind === "direct_api" && account.customBaseUrl) {
 		try {
@@ -348,11 +351,13 @@ export function accountDisplayIdentity(
 	account: RegisteredAccount,
 	accounts: readonly RegisteredAccount[],
 	t?: (key: OmpProfileKey) => string,
+	service?: string,
 ): string {
-	const name = primaryIdentity(account, t);
+	const primary = primaryIdentity(account, t);
+	const name = service || primary;
 	const key = ipcBackendKey(account.backend);
 	const peers = accounts.filter(
-		other => other.id !== account.id && ipcBackendKey(other.backend) === key && primaryIdentity(other, t) === name,
+		other => other.id !== account.id && ipcBackendKey(other.backend) === key && primaryIdentity(other, t) === primary,
 	);
 	if (!peers.length) return name;
 	let length = 6;

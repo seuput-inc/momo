@@ -4,7 +4,8 @@ import { useTabPollKey } from "../../hooks/use-tab-poll";
 import { useTabsStore } from "../../stores/tabs";
 import { useUsageOverviewStore } from "../../stores/usage-overview";
 
-import { compareUsageProviders } from "./usage-display";
+import { compareProviderNames } from "../settings/providers/provider-marks";
+import { compareUsageProviders, hasUsageProvider, usageCompany } from "./usage-display";
 
 interface ProviderGroup {
 	key: string;
@@ -50,15 +51,20 @@ function representative(candidates: UsageEntry[], selected: string | undefined, 
 	return available[0]?.entry ?? candidates.find(entry => entry.active) ?? candidates[0];
 }
 
+export function useFocusedUsageAccountId() {
+	const tabId = useTabPollKey();
+	return useTabsStore(s => s.tabs.find(tab => tab.id === tabId)?.accountId);
+}
+
 export function useUsageProviderGroups() {
 	const entries = useUsageOverviewStore(s => s.overview?.entries);
 	const sort = useUsageOverviewStore(s => s.sort);
 	const hidden = useUsageOverviewStore(s => s.hidden);
-	const tabId = useTabPollKey();
-	const selected = useTabsStore(s => s.tabs.find(tab => tab.id === tabId)?.accountId);
+	const selected = useFocusedUsageAccountId();
 	return useMemo(() => {
 		const groups = new Map<string, ProviderGroup>();
 		for (const entry of entries ?? []) {
+			if (!hasUsageProvider(entry)) continue;
 			const key = `${entry.backend.kind}:${entry.provider}`;
 			const group = groups.get(key);
 			if (group) group.entries.push(entry);
@@ -74,10 +80,12 @@ export function useUsageProviderGroups() {
 			if (warning) group.warning = warning;
 			byRepresentative.set(group.representative, group);
 		}
-		// Keep core usage ranking intact. Name order follows the companies shown in Settings.
+		// Companies always follow Settings A–Z. Within each, the person's chosen
+		// order ranks services and their sign-ins without blending separate quotas.
 		const ordered = (entries ?? []).flatMap(entry => byRepresentative.get(entry) ?? []);
-		if (sort.key !== "name") return ordered;
-		const direction = sort.order === "asc" ? 1 : -1;
-		return ordered.sort((a, b) => direction * compareUsageProviders(a.representative, b.representative));
+		if (sort.key === "name") ordered.sort((a, b) => compareUsageProviders(a.representative, b.representative));
+		return [...Map.groupBy(ordered, group => usageCompany(group.representative))]
+			.sort(([a], [b]) => compareProviderNames(a, b))
+			.map(([company, services]) => ({ company, services }));
 	}, [entries, hidden, selected, sort]);
 }

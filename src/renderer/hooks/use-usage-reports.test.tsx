@@ -32,6 +32,12 @@ function Surface({ name }: { name: string }) {
 
 let root: Root;
 
+function selectProfile(accountId: string, device?: string) {
+	useTabsStore.setState({
+		tabs: [{ id: "tab-1", accountId, device, kind: "agent", status: "ready", cwd: "/", unreadDone: false }],
+	});
+}
+
 async function render(names: string[]): Promise<void> {
 	await act(async () => root.render(names.map(name => <Surface key={name} name={name} />)));
 }
@@ -41,7 +47,7 @@ beforeEach(() => {
 	getUsage.mockClear();
 	Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
 	Reflect.set(window, "omp", { rpc: { getUsage } });
-	useTabsStore.setState({ activeTabId: "tab-1" });
+	useTabsStore.setState({ activeTabId: "tab-1", tabs: [] });
 	useSessionStore.setState({ status: "ready" });
 	root = createRoot(document.createElement("div") as unknown as Element);
 });
@@ -116,7 +122,7 @@ describe("useUsageReports", () => {
 	});
 });
 
-describe("useUsageReports without an OMP account (#58)", () => {
+describe("useUsageReports scoped to the OMP account (#58, #579)", () => {
 	class Memory {
 		readonly map = new Map<string, string>();
 		get length() {
@@ -160,9 +166,62 @@ describe("useUsageReports without an OMP account (#58)", () => {
 		expect(snapshots().read("usage", "local", "reports")).toBeNull();
 	});
 
-	it("still paints them for an OMP account the person added", async () => {
+	it("never adopts the host's previous usage when a new OMP account is added", async () => {
 		useAccountsStore.setState({ loaded: true, accounts: [ompAccount] });
+		selectProfile(ompAccount.id);
 		await render(["sidebar"]);
-		expect(seen.sidebar).toEqual([legacy]);
+		expect(seen.sidebar).toBeNull();
+		expect(snapshots().read("usage", "local", "reports")).toBeNull();
+	});
+
+	it("restores only this profile's own last read on the same device and forgets it on removal", async () => {
+		const other = { ...ompAccount, id: "acc_other" };
+		useAccountsStore.setState({ loaded: true, accounts: [ompAccount, other] });
+		selectProfile(ompAccount.id);
+		useSessionStore.setState({ status: "ready" });
+		await render(["sidebar"]);
+		await act(async () => vi.advanceTimersByTimeAsync(1_500));
+		await render([]);
+		useSessionStore.setState({ status: "error" });
+		await render(["sidebar"]);
+		expect(seen.sidebar).toEqual([report]);
+		await act(async () => selectProfile(other.id));
+		expect(seen.sidebar).toBeNull();
+		await act(async () => selectProfile(ompAccount.id, "remote"));
+		expect(seen.sidebar).toBeNull();
+		await act(async () => selectProfile(ompAccount.id));
+		expect(seen.sidebar).toEqual([report]);
+		await act(async () => useAccountsStore.setState({ accounts: [other] }));
+		expect(seen.sidebar).toBeNull();
+		expect(snapshots().read("usage", "local", `reports:${ompAccount.id}`)).toBeNull();
+		expect(getUsage).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps a delayed refresh on its original account when the tab switches in place", async () => {
+		const other = { ...ompAccount, id: "acc_other" };
+		useAccountsStore.setState({ loaded: true, accounts: [ompAccount, other] });
+		selectProfile(ompAccount.id);
+		useSessionStore.setState({ status: "ready" });
+		let refresh!: () => Promise<UsageRead>;
+		function RefreshSurface() {
+			refresh = useUsageRead();
+			return <Surface name="sidebar" />;
+		}
+		await act(async () => root.render(<RefreshSurface />));
+		const pending = Promise.withResolvers<Awaited<ReturnType<typeof getUsage>>>();
+		getUsage.mockImplementationOnce(() => pending.promise);
+		const old = refresh();
+		const fresh = { ...report, provider: "google-ai-ultra", account: "new@example.com" };
+		getUsage.mockResolvedValueOnce({ success: true, data: { reports: [fresh] } });
+		await act(async () => selectProfile(other.id));
+		expect(seen.sidebar).toEqual([fresh]);
+		pending.resolve({ success: true, data: { reports: [report] } });
+		await act(async () => {
+			await old;
+		});
+		expect(seen.sidebar).toEqual([fresh]);
+		await act(async () => vi.advanceTimersByTimeAsync(1_500));
+		expect(snapshots().read("usage", "local", `reports:${ompAccount.id}`)?.value).toEqual([report]);
+		expect(snapshots().read("usage", "local", `reports:${other.id}`)?.value).toEqual([fresh]);
 	});
 });

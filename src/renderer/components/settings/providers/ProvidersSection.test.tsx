@@ -460,36 +460,6 @@ describe("ProvidersSection", () => {
 		expect(document.querySelector('[data-inline-notice="danger"]')).not.toBeNull();
 	});
 
-	it("names a models.yml provider the sidecar lists no models for", async () => {
-		listProviders.mockResolvedValueOnce({ providers: [config("my-proxy")], options: fixtureProviderOptions });
-		getProviders.mockResolvedValueOnce(
-			providersResponse(snapshot([row("anthropic", { modelCount: 4 })], { generation: 5 })),
-		);
-		useSessionStore.setState({ status: "ready" });
-		await mount(<ProvidersSection />);
-		expect(text()).toContain("my-proxy");
-		expect(text()).toContain(translate("providerList.noModels"));
-	});
-
-	it("tells a keyless models.yml entry with models that it needs a key, not that it has no models", async () => {
-		// The real omp (stock auth: apiKey by default) lists no models for an entry without a key.
-		const model = { id: "local-model" };
-		listProviders.mockResolvedValueOnce({
-			providers: [
-				config("keyless", { hasApiKey: false, models: [model] }),
-				config("open-server", { hasApiKey: false, auth: "none", models: [model] }),
-			],
-			options: fixtureProviderOptions,
-		});
-		getProviders.mockResolvedValueOnce(providersResponse(snapshot([row("anthropic")], { generation: 5 })));
-		useSessionStore.setState({ status: "ready" });
-		await mount(<ProvidersSection />);
-		const rowText = (id: string) => document.querySelector(`[data-custom-provider="${id}"]`)?.textContent ?? "";
-		expect(rowText("keyless")).toContain(translate("providerList.needsKey"));
-		expect(rowText("keyless")).not.toContain(translate("providerList.noModels"));
-		expect(rowText("open-server")).toContain(translate("providerList.notLoaded"));
-	});
-
 	it("lists every provider to add as one compact grid, sorted by company, and searches across it", async () => {
 		const tail = Array.from({ length: 30 }, (_, index) =>
 			row(`tail-${index}`, { authenticated: false, loginAvailable: true }),
@@ -612,39 +582,6 @@ describe("ProvidersSection", () => {
 			expect(shown.at(-1)?.id).toBe("settings-models-accounts");
 			expect(useUiStore.getState().providerFocus).toBeNull();
 		});
-	});
-
-	it("opens the custom endpoint form in place of the list (no dialog)", async () => {
-		useSessionStore.setState({ status: "ready" });
-		await mount(<ProvidersSection />);
-		await act(async () => button(translate("providerList.addCustom"))?.click());
-		expect(document.querySelector('[role="dialog"]')).toBeNull();
-		expect(text()).toContain(translate("providerCfg.title.add"));
-		await act(async () => button(translate("providerCfg.form.cancel"))?.click());
-		expect(useUiStore.getState().providerForm).toBeNull();
-	});
-
-	it("brings the edited endpoint, or Add custom endpoint, back into view when the form closes", async () => {
-		listProviders.mockResolvedValue({ providers: [config("my-proxy")], options: fixtureProviderOptions });
-		useSessionStore.setState({ status: "ready" });
-		const shown: Element[] = [];
-		const originalScroll = elementPrototype.scrollIntoView;
-		elementPrototype.scrollIntoView = function (this: Element) {
-			shown.push(this);
-		};
-		try {
-			await mount(<ProvidersSection />);
-			await act(async () => button(translate("providers.editFor", { provider: "my-proxy" }))?.click());
-			expect(text()).toContain(translate("providerCfg.title.edit"));
-			await act(async () => button(translate("providerCfg.form.cancel"))?.click());
-			expect(shown.at(-1)?.closest("[data-custom-provider]")?.getAttribute("data-custom-provider")).toBe("my-proxy");
-
-			await act(async () => button(translate("providerList.addCustom"))?.click());
-			await act(async () => button(translate("providerCfg.form.cancel"))?.click());
-			expect(shown.at(-1)?.hasAttribute("data-custom-add")).toBe(true);
-		} finally {
-			elementPrototype.scrollIntoView = originalScroll;
-		}
 	});
 
 	it("signs in inline: the key prompt renders masked in the row and answers omp directly", async () => {
@@ -790,19 +727,11 @@ describe("ProvidersSection", () => {
 		expect(button(translate("providerList.login.retry"))).toBeDefined();
 	});
 
-	it("offers 'Edit config' only for this device's models.yml, and reads the host's file on a remote tab", async () => {
+	it.each([undefined, HOST_ID])("reads only the selected profile's models.yml on %s", async device => {
 		useSessionStore.setState({ status: "ready" });
-		focusTab(undefined);
-		await mount(<ProvidersSection />);
-		expect(button(translate("providers.editConfig"))).toBeDefined();
-		expect(listProviders).toHaveBeenLastCalledWith(undefined);
-		await act(async () => roots.pop()?.unmount());
-
-		focusTab(HOST_ID);
-		await mount(<ProvidersSection />);
-		expect(button(translate("providers.editConfig"))).toBeUndefined();
-		expect(button(translate("providerList.addCustom"))).toBeDefined();
-		expect(listProviders).toHaveBeenLastCalledWith(HOST_ID);
+		focusTab(device);
+		await mount(<ProvidersSection accountId="profile" />);
+		expect(listProviders).toHaveBeenLastCalledWith(device, "profile");
 	});
 
 	it("honors Cancel before an API-key prompt arrives", async () => {
@@ -1342,7 +1271,7 @@ describe("ProviderAccounts", () => {
 		};
 	}
 
-	it("omits the inline OMP picker and offers one endpoint action even with an empty catalog", async () => {
+	it("omits the inline picker, custom endpoints and advanced drawer from Accounts", async () => {
 		const profile = ompProfile("google");
 		Reflect.set(window.omp, "accounts", { list: async () => ({ accounts: [profile], revision: 1 }) });
 		try {
@@ -1359,11 +1288,12 @@ describe("ProviderAccounts", () => {
 			).toBeNull();
 			expect(text()).not.toContain(translate("providers.picker.none"));
 			expect(button(translate("providers.add"))).toBeUndefined();
-			const customButtons = [...document.querySelectorAll("button")].filter(
-				el => el.textContent?.trim() === translate("providerList.addCustom"),
-			);
-			expect(customButtons).toHaveLength(1);
-			expect(customButtons[0]).toBe(document.querySelector("#settings-models-custom [data-custom-add]"));
+			expect(button(translate("providerList.addCustom"))).toBeUndefined();
+			expect(
+				document.querySelector(
+					"#settings-models-custom, #settings-models-account-pools, #settings-models-overrides, #settings-accounts details",
+				),
+			).toBeNull();
 		} finally {
 			Reflect.deleteProperty(window.omp, "accounts");
 			useAccountsStore.getState().reset();

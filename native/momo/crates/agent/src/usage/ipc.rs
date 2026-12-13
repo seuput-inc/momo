@@ -132,11 +132,11 @@ struct FailureParams {
     auth: bool,
 }
 
-/// An OMP account's registered, enabled account record, or why its reading is not taken.
+/// Refresh profile ownership first: a tab can sign in or out before the next catalog read.
 fn omp_account(registry: &AccountRegistry, id: &str) -> Option<RegisteredAccount> {
-    registry
-        .get_account(id)
-        .filter(|account| account.enabled && account.kind == AccountRuntimeKind::Omp)
+    registry.list().ok()?.accounts.into_iter().find(|account| {
+        account.id == id && account.enabled && account.kind == AccountRuntimeKind::Omp
+    })
 }
 
 /// Stock's reports of a tab of `accountId`: taken only for a registered, enabled OMP account.
@@ -144,14 +144,23 @@ pub fn ingest_stock(registry: &AccountRegistry, book: &UsageBook, params: &Value
     let Ok(params) = serde_json::from_value::<IngestStockParams>(params.clone()) else {
         return false;
     };
-    if omp_account(registry, &params.account_id).is_none() {
+    ingest_reports(registry, book, &params.account_id, &params.reports)
+}
+
+/// The live desktop bridge already has the account binding and the decoded reports.
+pub fn ingest_reports(
+    registry: &AccountRegistry,
+    book: &UsageBook,
+    account_id: &str,
+    reports: &[Value],
+) -> bool {
+    let Some(account) = omp_account(registry, account_id) else {
         return false;
+    };
+    let readings = stock_readings(reports);
+    if book.ingest_profile(&account, readings, crate::clock::now_ms()) {
+        registry.record_sign_in(account_id, true);
     }
-    let readings = stock_readings(&params.reports);
-    if !readings.is_empty() {
-        registry.record_sign_in(&params.account_id, true);
-    }
-    book.ingest_stock(&params.account_id, readings, crate::clock::now_ms());
     true
 }
 

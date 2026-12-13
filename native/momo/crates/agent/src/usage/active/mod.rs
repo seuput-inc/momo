@@ -499,9 +499,14 @@ pub fn apply(
 ) {
     match outcome {
         Outcome::Stock { readings, .. } => {
-            if !readings.is_empty() {
+            if readings.is_empty() {
+                // A successful snapshot with no usage endpoint retires an
+                // old no_report without fabricating quota or a sign-in.
+                book.clear_failure(&target.account_id, false);
+            } else if let Some(account) = registry.get_account(&target.account_id)
+                && book.ingest_profile(&account, readings, now)
+            {
                 registry.record_sign_in(&target.account_id, true);
-                book.ingest_stock(&target.account_id, readings, now);
             }
         }
         Outcome::Reading(reading) => {

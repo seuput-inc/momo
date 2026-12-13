@@ -1689,7 +1689,6 @@ export const ko: Record<string, string> = {
 	"providers.discoveryFailed": "일부 모델 목록을 새로고침하지 못했어요: {details}",
 	"providers.discoveryUnavailable": "모델 목록을 사용할 수 없음",
 	"providers.logout": "로그아웃",
-	"providers.editConfig": "설정 편집",
 	"providers.loginSuccess": "{provider}에 로그인했어요",
 	"providers.logoutSuccess": "{provider}에서 로그아웃했어요",
 	"providers.logoutKept":
@@ -8018,7 +8017,6 @@ export const ko: Record<string, string> = {
 	"settings.models.compare": "모델 비교",
 	"settings.models.compareShow": "펼치기",
 	"settings.models.compareHide": "접기",
-	"settings.models.custom": "직접 추가한 엔드포인트",
 	"modelOverrides.title": "모델 재정의",
 	"modelOverrides.add": "모델 재정의",
 	"modelOverrides.empty": "재정의한 모델이 없어요.",
@@ -8073,10 +8071,6 @@ export const ko: Record<string, string> = {
 	"providerList.addCustom": "엔드포인트 직접 추가",
 	"providerList.noMatch": "‘{query}’와 일치하는 프로바이더가 없어요",
 	"providerList.section.connected": "연결됨",
-	"providerList.noModels": "models.yml에 있지만 아직 모델이 없어요. 편집해서 모델을 추가하세요.",
-	"providerList.needsKey":
-		"모델을 쓰려면 API 키가 필요해요. 편집해서 키를 넣거나, 키 없이 쓰는 서버라면 인증 방식을 none으로 바꾸세요.",
-	"providerList.notLoaded": "에이전트가 모델을 불러오지 못했어요. 엔드포인트를 확인한 뒤 새로고침해 주세요.",
 	"providerList.login.retry": "다시 시도",
 	"providerList.login.cancelFailed": "로그인을 취소하지 못했어요",
 	"providerList.login.failed": "{provider}에 연결하지 못했어요",

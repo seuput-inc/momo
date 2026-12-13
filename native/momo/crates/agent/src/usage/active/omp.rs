@@ -63,11 +63,30 @@ fn profile(dir: &Path) -> Option<Profile> {
     Some(result)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Snapshot {
+    reports: Vec<Value>,
+    // Stock only lists accounts with an actual usage adapter here. A local
+    // login without an endpoint is not a failed read.
+    #[serde(default)]
+    accounts_without_usage: Vec<Value>,
+}
+
+fn snapshot(bytes: &[u8], success: bool) -> Result<Snapshot, &'static str> {
+    // A failure beside a usable report must never discard that report.
+    match serde_json::from_slice::<Snapshot>(bytes) {
+        Ok(snapshot) if success || !snapshot.reports.is_empty() => Ok(snapshot),
+        _ if !success => Err("no_report"),
+        _ => Err("unreadable"),
+    }
+}
+
 async fn stock(
     registry: &AccountRegistry,
     target: &Target,
     dir: &Path,
-) -> Result<Vec<Value>, &'static str> {
+) -> Result<Snapshot, &'static str> {
     let mut env = target.env.clone();
     for key in ["PI_CODING_AGENT_DIR", "OMP_AGENT_DIR"] {
         env.insert(key.into(), dir.to_string_lossy().into_owned());
@@ -102,16 +121,10 @@ async fn stock(
             .read_to_end(&mut bytes)
             .await
             .map_err(|_| "unreadable")?;
-        if size as u64 > LIMIT || !child.wait().await.is_ok_and(|s| s.success()) {
+        if size as u64 > LIMIT {
             return Err("no_report");
         }
-        #[derive(Deserialize)]
-        struct Snapshot {
-            reports: Vec<Value>,
-        }
-        serde_json::from_slice::<Snapshot>(&bytes)
-            .map(|s| s.reports)
-            .map_err(|_| "unreadable")
+        snapshot(&bytes, child.wait().await.is_ok_and(|s| s.success()))
     }
     .await;
     tree.terminate_and_wait(&mut child).await;
@@ -163,7 +176,10 @@ pub(super) async fn read(registry: &AccountRegistry, target: &Target) -> Outcome
     }
 
     let reports = stock(registry, target, &dir).await;
-    let mut readings = stock_readings(reports.as_deref().unwrap_or_default());
+    let mut readings = reports
+        .as_ref()
+        .map(|s| stock_readings(&s.reports))
+        .unwrap_or_default();
     readings.retain(|r| profile.providers.contains(&r.provider) && !r.windows.is_empty());
     let mut hold = Hold::None;
     if !readings.iter().any(|r| r.provider == GEMINI) {
@@ -212,7 +228,19 @@ pub(super) async fn read(registry: &AccountRegistry, target: &Target) -> Outcome
         }
     }
     if readings.is_empty() {
-        return Outcome::failed(reports.err().unwrap_or("no_report"));
+        let snapshot = match reports {
+            Ok(snapshot) => snapshot,
+            Err(reason) => return Outcome::failed(reason),
+        };
+        if profile.providers.contains(GEMINI)
+            || snapshot.accounts_without_usage.iter().any(|a| {
+                a["provider"]
+                    .as_str()
+                    .is_some_and(|provider| profile.providers.contains(provider))
+            })
+        {
+            return Outcome::failed("no_report");
+        }
     }
     Outcome::Stock { readings, hold }
 }
@@ -220,6 +248,119 @@ pub(super) async fn read(registry: &AccountRegistry, target: &Target) -> Outcome
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_partial_stock_failure_keeps_usable_reports() {
+        let body = br#"{"reports":[{"provider":"google-ai-ultra"}],"accountsWithoutUsage":[{"provider":"other"}]}"#;
+        let partial = snapshot(body, false).unwrap();
+        assert_eq!(partial.reports[0]["provider"], "google-ai-ultra");
+        assert!(snapshot(br#"{"reports":[]}"#, false).is_err());
+        assert!(snapshot(b"broken", true).is_err());
+    }
+
+    // Bun's preload supplies the provider replies before stock loads. No real
+    // user files, credentials, or upstream requests participate in this test.
+    #[tokio::test]
+    #[ignore = "requires installed stock omp with Google AI Ultra usage"]
+    async fn stock_omp_measures_each_oauth_provider_without_a_tab_or_host_sign_in() {
+        use crate::accounts::{AddOmpRequest, OmpAddMode};
+        use crate::usage::{UsageSort, UsageState, active, book_for_dir};
+        use std::fs;
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("host");
+        let registry = AccountRegistry::new(home.join("momo")).with_host_home(&home);
+        let account = registry
+            .add_omp(AddOmpRequest {
+                label: "OMP".into(),
+                mode: OmpAddMode::Isolated,
+            })
+            .account
+            .unwrap();
+        let mut target = active::targets(&registry, &[], false).pop().unwrap();
+        let dir = std::path::PathBuf::from(&target.env["OMP_AGENT_DIR"]);
+        for name in [
+            "HOME",
+            "USERPROFILE",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "OMP_DAEMON_DIR",
+        ] {
+            target
+                .env
+                .insert(name.into(), home.to_string_lossy().into_owned());
+        }
+        for (key, value) in [
+            ("OMP_AUTH_ENCRYPT", "false"),
+            ("OMP_DAEMON_IDLE_GRACE_MS", "0"),
+            ("OTEL_SDK_DISABLED", "true"),
+            ("HTTP_PROXY", "http://127.0.0.1:1"),
+            ("HTTPS_PROXY", "http://127.0.0.1:1"),
+            ("ALL_PROXY", "http://127.0.0.1:1"),
+        ] {
+            target.env.insert(key.into(), value.into());
+        }
+        fs::write(dir.join("bunfig.toml"), "preload = [\"./quota.ts\"]\n").unwrap();
+        fs::write(dir.join("quota.ts"), r#"
+globalThis.fetch = async url => {
+  const path = new URL(String(url)).pathname;
+  const resetTime = "2100-01-01T00:00:00Z";
+  if (path.endsWith(":getUsagePerUserQuota")) return Response.json({quotaItems:[{type:"TOKENS",resetTime,remainingPercentage:87.5}]});
+  if (path.endsWith("/oauth/usage")) return Response.json({five_hour:{utilization:46,resets_at:resetTime}});
+  if (path.endsWith("/wham/usage")) return Response.json({rate_limit:{primary_window:{limit_window_seconds:18000,used_percent:66,reset_at:4102444800}}});
+  return Response.json({});
+};
+"#).unwrap();
+        stock(&registry, &target, &dir).await.unwrap(); // Initialize stock's schema.
+        let db = rusqlite::Connection::open(dir.join("agent.db")).unwrap();
+        let add = |provider: &str| {
+            db.execute("INSERT INTO auth_credentials(provider,credential_type,data) VALUES(?1,'oauth',?2)",
+                [provider, r#"{"type":"oauth","access":"fixture","refresh":"fixture","expires":4102444800000,"email":"fixture@example.invalid","accountId":"fixture"}"#]).unwrap();
+        };
+        add("unsupported-auxiliary");
+        let book = book_for_dir(registry.user_data());
+        let now = crate::clock::now_ms();
+        book.record_failure(&account.id, "no_report", false, now);
+        let unsupported = read(&registry, &target).await;
+        assert!(matches!(&unsupported, Outcome::Stock { readings, .. } if readings.is_empty()));
+        active::apply(&registry, &book, &target, unsupported, now);
+        let overview = || {
+            book.overview(
+                &registry.list().unwrap().accounts,
+                UsageSort::default(),
+                now,
+            )
+        };
+        assert_eq!(overview().entries[0].state, UsageState::NoData);
+        let expected = [
+            ("google-ai-ultra", 0.125),
+            ("anthropic", 0.46),
+            ("openai-codex", 0.66),
+        ];
+        for (id, _) in expected {
+            add(id);
+        }
+        drop(db);
+        registry.list().unwrap();
+        active::apply(
+            &registry,
+            &book,
+            &target,
+            read(&registry, &target).await,
+            now,
+        );
+        let entries = overview().entries;
+        assert_eq!(entries.len(), 3);
+        for (id, used) in expected {
+            let row = entries.iter().find(|r| r.provider == id).unwrap();
+            assert_eq!(row.account_id, account.id);
+            assert_eq!(row.state, UsageState::Ok);
+            assert_eq!(row.peak, Some(used));
+            assert_eq!(row.next_reset_ms, Some(4102444800000));
+            if id == "google-ai-ultra" {
+                assert!(row.windows.len() > 1);
+            }
+        }
+    }
 
     #[test]
     fn gemini_user_quota_keeps_each_model_and_inverts_remaining_share() {

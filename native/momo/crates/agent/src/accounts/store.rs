@@ -297,7 +297,7 @@ pub fn is_path_isolation_env_key(key: &str) -> bool {
 }
 
 /// Validates a single isolated environment variable entry fail-closed.
-/// Only provider-specific isolation paths and the Antigravity file-storage switch are accepted;
+/// Only provider-specific isolation paths and fixed profile switches are accepted;
 /// arbitrary extra env vars are rejected.
 pub fn validate_isolated_env_entry(key: &str, value: &str) -> Result<(), String> {
     if key.is_empty()
@@ -307,13 +307,18 @@ pub fn validate_isolated_env_entry(key: &str, value: &str) -> Result<(), String>
     {
         return Err(format!("invalid isolated env var key `{key}`"));
     }
+    if matches!(key, "OMP_PROFILE" | "PI_PROFILE") {
+        return (value == "default")
+            .then_some(())
+            .ok_or_else(|| format!("isolated env var `{key}` must be `default`"));
+    }
     if key == "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" {
         if value == "true" {
             return Ok(());
         }
         return Err(format!("isolated env var `{key}` must be `true`"));
     }
-    if !is_path_isolation_env_key(key) {
+    if !is_path_isolation_env_key(key) && key != "PI_CONFIG_DIR" {
         return Err(format!("unexpected non-isolation env var key `{key}`"));
     }
     if value.trim().is_empty() || value.bytes().any(|b| matches!(b, b'\0' | b'\r' | b'\n')) {
@@ -322,7 +327,11 @@ pub fn validate_isolated_env_entry(key: &str, value: &str) -> Result<(), String>
         ));
     }
     let path = Path::new(value);
-    if !path.is_absolute() {
+    if key == "PI_CONFIG_DIR" {
+        if !path.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err("PI_CONFIG_DIR must be relative to the host home".into());
+        }
+    } else if !path.is_absolute() {
         return Err(format!("isolated env var `{key}` must be an absolute path"));
     }
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -490,8 +499,8 @@ impl AccountRegistry {
     }
 
     /// Refreshes `cached_models` strictly for `account_id` when supplied (never clobbering
-    /// other isolated OMP accounts!). When `account_id` is `None`, updates only if there is a
-    /// single registered OMP account or an `existing_host` OMP account.
+    /// other isolated OMP accounts!). A catalog with no owner can only belong to
+    /// an explicitly registered host, even when there is just one isolated account.
     pub fn sync_omp_models_for_account(
         &self,
         account_id: Option<&str>,
@@ -572,11 +581,6 @@ impl AccountRegistry {
             let mut guard = self.state.relock();
             self.ensure_accounts_loaded(&mut guard)?;
             let mut next_doc = guard.accounts_doc.clone();
-            let omp_count = next_doc
-                .accounts
-                .iter()
-                .filter(|acct| acct.backend == BackendId::Omp)
-                .count();
             let mut matched = false;
             let mut updated = false;
             for acct in &mut next_doc.accounts {
@@ -585,29 +589,27 @@ impl AccountRegistry {
                 }
                 let matches_target = match account_id {
                     Some(target_id) => acct.id == target_id,
-                    None => {
-                        omp_count == 1
-                            || matches!(
-                                acct.storage_spec,
-                                AccountStorageSpec::OmpProfile {
-                                    isolated: false,
-                                    ..
-                                }
-                            )
-                    }
+                    None => matches!(
+                        acct.storage_spec,
+                        AccountStorageSpec::OmpProfile {
+                            isolated: false,
+                            ..
+                        }
+                    ),
                 };
                 if matches_target {
                     matched = true;
-                    let mut scoped = normalized.clone();
-                    self.filter_omp_catalog(&acct.storage_spec, &mut scoped);
-                    if acct.cached_models != scoped
+                    let before = std::mem::replace(&mut acct.cached_models, normalized.clone());
+                    let previous_providers = acct.catalog.omp_providers.take();
+                    self.refresh_omp_profile(acct);
+                    if acct.catalog.omp_providers != previous_providers
+                        || acct.cached_models != before
                         || acct.catalog.models_source != super::types::ModelsSource::Live
                         || !acct.catalog.models_from_session
                     {
                         acct.catalog.models_source = super::types::ModelsSource::Live;
                         acct.catalog.models_from_session = true;
                         acct.catalog.models_refreshed_at = Some(now_unix_ms());
-                        acct.cached_models = scoped;
                         acct.updated_at_ms = now_unix_ms();
                         updated = true;
                     }
@@ -1284,14 +1286,15 @@ impl AccountRegistry {
                 }
             }
         }
-        self.filter_omp_catalog(&acct.storage_spec, &mut models);
         acct.cached_models = models;
         acct.catalog = CatalogStamp {
             models_source: ModelsSource::Live,
             models_refreshed_at: Some(now_unix_ms()),
             models_cli_version: version,
             models_from_session: false,
+            omp_providers: None,
         };
+        self.refresh_omp_profile(acct);
         self.commit_accounts(&mut guard, doc)?;
         drop(guard);
         super::ipc::notify_accounts_changed(self, None, None);
@@ -1331,34 +1334,33 @@ impl AccountRegistry {
             .max_by_key(|copy| copy.fetched_at)
     }
 
-    /// Catalogs from older cores (and already-running sessions) may contain host-discovered Bedrock.
-    fn filter_omp_catalog(
-        &self,
-        spec: &AccountStorageSpec,
-        models: &mut Vec<AccountModelDescriptor>,
-    ) -> bool {
-        use super::omp_policy::{BEDROCK_PROVIDERS, unregistered};
+    /// Re-check registrations even when the picker catalog hasn't changed. A sign-out
+    /// must retire its Settings row without removing local models from existing sessions.
+    fn refresh_omp_profile(&self, account: &mut StoredAccount) -> bool {
+        use super::omp_policy::{BEDROCK_PROVIDERS, registered};
         let AccountStorageSpec::OmpProfile {
             isolated: true,
-            relative_dir: Some(rel),
-        } = spec
+            relative_dir,
+        } = &account.storage_spec
         else {
             return false;
         };
-        let matches = |model: &AccountModelDescriptor, provider: &str| {
-            model.provider == provider || model.sub_provider.as_deref() == Some(provider)
-        };
-        if !models
-            .iter()
-            .any(|model| BEDROCK_PROVIDERS.iter().any(|id| matches(model, id)))
-        {
-            return false;
-        }
-        let blocked = resolve_isolated_dir_verified(&self.user_data, rel)
-            .map_or_else(|_| BEDROCK_PROVIDERS.to_vec(), |dir| unregistered(&dir));
-        let before = models.len();
-        models.retain(|model| !blocked.iter().any(|id| matches(model, id)));
-        before != models.len()
+        let active = relative_dir
+            .as_deref()
+            .and_then(|rel| resolve_isolated_dir_verified(&self.user_data, rel).ok())
+            .map(|dir| registered(&dir))
+            .unwrap_or_default();
+        // Older cores and already-running sessions can publish ambient Bedrock.
+        let before = account.cached_models.len();
+        account.cached_models.retain(|model| {
+            !BEDROCK_PROVIDERS.iter().any(|id| {
+                (model.provider == *id || model.sub_provider.as_deref() == Some(*id))
+                    && !active.contains(*id)
+            })
+        });
+        let changed = account.catalog.omp_providers.as_ref() != Some(&active);
+        account.catalog.omp_providers = Some(active);
+        changed || before != account.cached_models.len()
     }
 
     fn codex_relative_dir(account: &StoredAccount) -> Option<&str> {
@@ -1400,7 +1402,7 @@ impl AccountRegistry {
         // Backfill curated OMP models for any existing OMP account persisted with an empty list.
         let mut backfilled = false;
         for acct in &mut doc.accounts {
-            if self.filter_omp_catalog(&acct.storage_spec, &mut acct.cached_models) {
+            if self.refresh_omp_profile(acct) {
                 acct.catalog.models_refreshed_at = None;
                 backfilled = true;
             }
@@ -1646,7 +1648,7 @@ impl AccountRegistry {
                 }
             }
             for account in &mut guard.accounts_doc.accounts {
-                if self.filter_omp_catalog(&account.storage_spec, &mut account.cached_models) {
+                if self.refresh_omp_profile(account) {
                     account.catalog.models_refreshed_at = None;
                     changed = true;
                 }
@@ -1954,6 +1956,23 @@ impl AccountRegistry {
                     let dir_str = dir.to_string_lossy().into_owned();
                     validate_isolated_env_entry("OMP_AGENT_DIR", &dir_str)?;
                     validate_isolated_env_entry("PI_CODING_AGENT_DIR", &dir_str)?;
+                    // Stock pi-utils/dirs gives a named profile priority over PI_CODING_AGENT_DIR.
+                    // Pin default (also across dotenv loading) without changing HOME for tools.
+                    for key in ["OMP_PROFILE", "PI_PROFILE"] {
+                        isolated_env.insert(key.into(), "default".into());
+                    }
+                    // Stock also loads <config root>/.env even with an agent directory.
+                    // PI_CONFIG_DIR is relative to the OS home, never an absolute path.
+                    // A redirected app-data folder can even be on another drive. In
+                    // that case reserve a per-account config name instead of ~/.omp.
+                    let root = self
+                        .effective_host_home()
+                        .and_then(|home| dir.strip_prefix(home).ok())
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| PathBuf::from(".momo/accounts").join(rel));
+                    let root = root.to_string_lossy();
+                    validate_isolated_env_entry("PI_CONFIG_DIR", &root)?;
+                    isolated_env.insert("PI_CONFIG_DIR".into(), root.into_owned());
                     isolated_env.insert("OMP_AGENT_DIR".to_owned(), dir_str.clone());
                     isolated_env.insert("PI_CODING_AGENT_DIR".to_owned(), dir_str);
                 }
@@ -3108,7 +3127,10 @@ impl AccountRegistry {
             identity: AccountIdentity::default(),
             storage_spec,
             custom_base_url: None,
-            catalog: Default::default(),
+            catalog: super::types::CatalogStamp {
+                omp_providers: created_dir.as_ref().map(|_| Default::default()),
+                ..Default::default()
+            },
             cached_models: curated_models_for(BackendId::Omp),
             status: status.clone(),
             created_at_ms: now,

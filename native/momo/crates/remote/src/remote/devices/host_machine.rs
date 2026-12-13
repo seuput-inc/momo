@@ -37,6 +37,8 @@ pub enum Input {
     Resources,
     Cli,
     Stats,
+    /// Profile-scoped model requests. Omit the device argument on this host.
+    Account(&'static Input),
     Provider,
     Delete,
     Override,
@@ -103,6 +105,12 @@ impl Input {
             }
             Self::Stats => {
                 vec![object! { path: Text(1,512), params: Optional(&STRINGS) }.read(params)?]
+            }
+            Self::Account(operation) => {
+                let mut args = operation.args(params)?;
+                args.push(Value::Null);
+                args.push(Text(1, 128).read(&params["accountId"])?);
+                args
             }
             Self::Provider => vec![PROVIDER.read(&params["input"])?],
             Self::Delete => vec![Text(1, ANY).read(&params["id"])?],
@@ -247,6 +255,32 @@ mod tests {
             None
         );
         assert_eq!(Resources.args(&json!({"detail":null})), None);
+    }
+
+    #[test]
+    fn account_models_require_an_id_and_never_forward_a_device_or_directory() {
+        let input = json!({"id":"p","api":"api","baseUrl":"","models":[]});
+        let mut params = json!({
+            "device":"other","dir":"/outside","accountId":"acc_test",
+            "input":input,"id":"p","provider":"p","modelId":"m","override":null
+        });
+        for (operation, mut expected) in [
+            (Account(&Read), vec![]),
+            (Account(&Provider), vec![input]),
+            (Account(&Delete), vec![json!("p")]),
+            (
+                Account(&Override),
+                vec![json!("p"), json!("m"), Value::Null],
+            ),
+        ] {
+            expected.extend([Value::Null, json!("acc_test")]);
+            assert_eq!(operation.args(&params), Some(expected));
+            assert_eq!(operation.args(&json!({})), None);
+        }
+        for invalid in [Value::Null, json!(""), json!(42), json!("x".repeat(129))] {
+            params["accountId"] = invalid;
+            assert!(Account(&Provider).args(&params).is_none());
+        }
     }
 
     #[test]

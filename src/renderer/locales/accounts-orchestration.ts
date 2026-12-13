@@ -36,6 +36,10 @@ export const accountsOrchestrationEn = {
 	"accounts.field.baseUrlOptional": "Base URL (optional)",
 	"accounts.field.baseUrlRequired": "Base URL (required)",
 	"accounts.remove.confirmTitle": "Remove {label}?",
+	"accounts.remove.hostOmp":
+		"This disconnects all providers in this OMP profile from Momo and clears their orchestration roles. The sign-ins on this computer stay intact.",
+	"accounts.remove.multipleOmp":
+		"This removes every sign-in in this OMP profile and clears their orchestration roles. To disconnect just one sign-in, use its own menu.",
 	"accounts.remove.confirmDesc":
 		"This disconnects {label} from Momo and clears any orchestration roles using it. Stored credentials for this account will be deleted.",
 	"accounts.verified": "{label} verified",
@@ -134,6 +138,10 @@ export const accountsOrchestrationKo: Record<keyof typeof accountsOrchestrationE
 	"accounts.field.baseUrlOptional": "기본 URL (선택)",
 	"accounts.field.baseUrlRequired": "기본 URL (필수)",
 	"accounts.remove.confirmTitle": "{label} 계정을 삭제할까요?",
+	"accounts.remove.hostOmp":
+		"이 OMP 프로필의 모든 프로바이더 연결을 Momo에서 끊고 오케스트레이션 역할 지정을 비워요. 컴퓨터에 저장된 로그인 정보는 유지돼요.",
+	"accounts.remove.multipleOmp":
+		"이 OMP 프로필에 저장된 모든 로그인 정보를 삭제하고 오케스트레이션 역할 지정을 비워요. 하나만 연결 해제하려면 해당 로그인 항목의 메뉴를 사용하세요.",
 	"accounts.remove.confirmDesc":
 		"Momo에서 {label} 연결을 끊고 이 계정을 쓰던 오케스트레이션 역할 지정을 비워요. 저장된 인증 정보도 함께 삭제해요.",
 	"accounts.verified": "{label} 계정을 확인했어요",

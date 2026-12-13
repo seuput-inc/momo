@@ -13,6 +13,7 @@ import { useUsageOverviewStore } from "../../../stores/usage-overview";
 import { Badge, ProgressBar } from "../../common";
 import { entryStateText } from "../../usage/UsagePanel";
 import { percentText, resetCompact, resetText, windowLabel, windowPools } from "../../usage/usage-display";
+import { accountRouteLabel } from "../providers/provider-marks";
 
 type Translate = ReturnType<typeof useT>;
 
@@ -100,7 +101,7 @@ export function AccountUsageNotes(props: AccountUsageProps) {
 	const t = useT();
 	const { own, off, now, activeHere } = useAccountUsage(props);
 	return own
-		.filter(entry => !isSignIn(entry))
+		.filter(entry => !isSignIn(entry) || (!entry.credential && own.length === 1))
 		.map(entry => (
 			<EntryNotes
 				activeHere={activeHere}
@@ -163,7 +164,7 @@ export function AccountUsageWindows(props: AccountUsageProps) {
 	const { own, off, now, activeHere } = useAccountUsage(props);
 	const rows = own.flatMap(entry => {
 		const windows = off ? [] : liveWindows(entry, now);
-		const signIn = isSignIn(entry);
+		const signIn = isSignIn(entry) && (own.length > 1 || Boolean(entry.credential));
 		// A sign-in with nothing to say (no window, no chip) is left out; the providers list below names them all.
 		const noted = signIn && (windows.length > 0 || stateWord(entry, t, off) !== null || entry.cooldownUntilMs);
 		return windows.length > 0 || noted ? [{ entry, windows, signIn }] : [];
@@ -177,7 +178,9 @@ export function AccountUsageWindows(props: AccountUsageProps) {
 						{signIn && (
 							<div className="col-span-full flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 not-first:mt-1">
 								<span className="truncate font-medium text-(--sc-text-secondary)">
-									{[entry.provider, entry.credential].filter(Boolean).join(" · ")}
+									{[own.length > 1 && accountRouteLabel(entry.backend, entry.provider), entry.credential]
+										.filter(Boolean)
+										.join(" · ")}
 								</span>
 								<EntryNotes
 									activeHere={activeHere}

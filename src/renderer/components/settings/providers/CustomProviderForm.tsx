@@ -36,6 +36,7 @@ const isValidHttpUrl = (value: string) => {
 };
 
 export interface CustomProviderFormProps {
+	accountId?: string;
 	editing: CustomProviderView | null;
 	existing: readonly CustomProviderView[];
 	options: CustomProviderOptions;
@@ -43,7 +44,14 @@ export interface CustomProviderFormProps {
 	onCancel: () => void;
 }
 
-export function CustomProviderForm({ editing, existing, options, onSaved, onCancel }: CustomProviderFormProps) {
+export function CustomProviderForm({
+	accountId,
+	editing,
+	existing,
+	options,
+	onSaved,
+	onCancel,
+}: CustomProviderFormProps) {
 	const t = useT();
 	const device = useFocusedTabDevice();
 	const refreshProviders = useModelStore(state => state.refreshProviders);
@@ -204,7 +212,7 @@ export function CustomProviderForm({ editing, existing, options, onSaved, onCanc
 		setSubmitError(null);
 		await runSubmit(async () => {
 			try {
-				await window.omp.models.upsertProvider(input, device);
+				await window.omp.models.upsertProvider(input, device, accountId);
 				await refreshCatalogOrWarn(refreshProviders, t, input.id);
 				onSaved(input.id);
 			} catch (cause) {

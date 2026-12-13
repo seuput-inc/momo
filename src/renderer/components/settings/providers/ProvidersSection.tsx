@@ -1,4 +1,4 @@
-import { CircleDashed, FileCode2, KeyRound, LogOut, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { KeyRound, LogOut, Plus, RefreshCw } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useState } from "react";
 import { CLAUDE_API_URL, isClaudeKeyAccount } from "../../../../../resources/gui-bridge/claude-key-models";
 import { accountListProvider } from "../../../../shared/account-provider";
@@ -12,17 +12,8 @@ import { useModelStore } from "../../../stores/model";
 import { useFocusedTabDevice } from "../../../stores/remote";
 import { toast, toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
-import {
-	Badge,
-	Button,
-	ConfirmDialog,
-	type ContextMenuItem,
-	IconButton,
-	InlineNotice,
-	ListRow,
-	Spinner,
-} from "../../common";
-import { SettingsAdvanced, SettingsSection } from "../SettingsLayout";
+import { Badge, Button, ConfirmDialog, type ContextMenuItem, IconButton, InlineNotice } from "../../common";
+import { SettingsSection } from "../SettingsLayout";
 import { RetryNotice, runTabRpc, useBusyAction, useConfirm } from "../shared";
 import { AccountPoolsEditor } from "./AccountPoolsEditor";
 import { useProviderConnection } from "./ClaudeConnection";
@@ -37,9 +28,8 @@ import {
 	ProviderAccountRows,
 	useProviderAccounts,
 } from "./ProviderAccounts";
-import { authLabel, type ProviderCatalog, unlistedCustomReason, useProviderCatalog } from "./ProviderList";
+import { authLabel, useProviderCatalog } from "./ProviderList";
 import { type ProviderLogin, ProviderLoginPanel } from "./ProviderLogin";
-import { ProviderMark } from "./ProviderMark";
 import { ProviderPicker } from "./ProviderPicker";
 import { providerDiscoveryErrors } from "./provider-catalog";
 import { buildProviderGroups, listsAccounts, type ProviderGroup, shortProviderName } from "./provider-groups";
@@ -151,108 +141,6 @@ function ConnectedProviderRows(p: {
 	);
 }
 
-function CustomEndpoints({
-	catalog,
-	busyProvider,
-	onEdit,
-	onDelete,
-}: {
-	catalog: ProviderCatalog;
-	busyProvider: string | null;
-	onEdit: (config: CustomProviderView) => void;
-	onDelete: (config: CustomProviderView) => void;
-}) {
-	const t = useT();
-	const device = useFocusedTabDevice();
-	const openProviderConfig = useUiStore(state => state.openProviderConfig);
-	const configs = catalog.customConfigs.filter(config => !config.builtin && !isClaudeKeyAccount(config));
-	const listed = new Map(catalog.providers.map(provider => [provider.id, provider]));
-	return (
-		<SettingsSection
-			actions={
-				<>
-					{device === undefined && (
-						<Button
-							icon={<FileCode2 />}
-							onClick={() =>
-								void window.omp.models
-									.openConfig()
-									.catch(cause => toastError({ title: t("providers.editConfig"), error: cause }))
-							}
-							size="sm"
-							variant="ghost"
-						>
-							{t("providers.editConfig")}
-						</Button>
-					)}
-					<Button
-						data-custom-add
-						icon={<Plus />}
-						onClick={() => openProviderConfig()}
-						size="sm"
-						variant="secondary"
-					>
-						{t("providerList.addCustom")}
-					</Button>
-				</>
-			}
-			id="settings-models-custom"
-			title={t("settings.models.custom")}
-		>
-			{catalog.configError && <InlineNotice title={catalog.configError} tone="warning" />}
-			{configs.length > 0 && (
-				<ul>
-					{configs.map(config => {
-						const provider = listed.get(config.id);
-						const description = [
-							provider === undefined ? unlistedCustomReason(config, t) : modelCountLabel(provider.modelCount, t),
-							config.baseUrl,
-						]
-							.filter(Boolean)
-							.join(" · ");
-						return (
-							<li key={config.id}>
-								<ListRow
-									actions={
-										busyProvider === config.id ? undefined : (
-											<>
-												<IconButton
-													icon={<Pencil />}
-													label={t("providers.editFor", { provider: config.id })}
-													onClick={() => onEdit(config)}
-													size="sm"
-												/>
-												<IconButton
-													icon={<Trash2 />}
-													label={t("providerCfg.list.deleteFor", { provider: config.id })}
-													onClick={() => onDelete(config)}
-													size="sm"
-												/>
-											</>
-										)
-									}
-									description={description}
-									leading={<ProviderMark neutral provider={{ id: config.id, name: config.id }} />}
-									meta={
-										busyProvider === config.id ? (
-											<Spinner size="sm" spin />
-										) : provider === undefined ? (
-											<CircleDashed aria-hidden className="size-(--sc-icon-sm) text-(--sc-warning)" />
-										) : undefined
-									}
-									onClick={() => onEdit(config)}
-									rowProps={{ "data-custom-provider": config.id }}
-									title={config.id}
-								/>
-							</li>
-						);
-					})}
-				</ul>
-			)}
-		</SettingsSection>
-	);
-}
-
 export interface CredentialRow {
 	providerId: string;
 	row: ReactNode;
@@ -260,13 +148,15 @@ export interface CredentialRow {
 
 export function ProvidersSection({
 	pollMs = 2_500,
-	advancedSettings,
-	modelSettings,
+	accountId,
+	sub,
+	onChanged,
 	accountList,
 }: {
 	pollMs?: number;
-	advancedSettings?: ReactNode;
-	modelSettings?: ReactNode;
+	accountId?: string;
+	sub?: string;
+	onChanged?: () => Promise<unknown>;
 	/** Settings owns adding accounts through its dialog. A legacy host has no registry to embed. */
 	accountList?: null | {
 		actions: (refresh: () => Promise<unknown>) => ReactNode;
@@ -278,7 +168,7 @@ export function ProvidersSection({
 	const device = useFocusedTabDevice();
 	const pickerId = useId();
 	const standalone = accountList === undefined;
-	const catalog = useProviderCatalog({ pollMs });
+	const catalog = useProviderCatalog({ pollMs, accountId });
 	const discoveryStates = useModelStore(state => state.discoveryStates);
 	const refreshProviders = useModelStore(state => state.refreshProviders);
 	const providerForm = useUiStore(state => state.providerForm);
@@ -299,10 +189,15 @@ export function ProvidersSection({
 	const { providers, load } = catalog;
 	const usagePolls = useUsage(feed => feed.polls, !(providerForm && catalog.options) && providers.some(listsAccounts));
 
+	const reloadAccount = useCallback(async () => {
+		const fresh = await load(true);
+		await onChanged?.();
+		return fresh;
+	}, [load, onChanged]);
 	const onConnected = useCallback(
 		async (providerId: string) => {
 			const before = providers.find(provider => provider.id === providerId);
-			await load(true);
+			await reloadAccount();
 			setAccountsRevision(revision => revision + 1);
 			if (!before?.authenticated) setPickerOpen(null);
 			toast({
@@ -310,24 +205,13 @@ export function ProvidersSection({
 				message: t("providers.loginSuccess", { provider: before ? shortProviderName(before) : providerId }),
 			});
 		},
-		[load, providers, t],
+		[reloadAccount, providers, t],
 	);
-	const { login, claudePanel, retryLogin } = useProviderConnection(onConnected);
-	const [returnTo, setReturnTo] = useState<string | null>(null);
-	const { customConfigs, loading: reloading } = catalog;
-
-	useEffect(() => {
-		if (providerForm || returnTo === null || reloading) return;
-		if (returnTo && !customConfigs.some(config => config.id === returnTo)) return;
-		const section = document.getElementById("settings-models-custom");
-		const row = returnTo
-			? Array.from(document.querySelectorAll<HTMLElement>("[data-custom-provider]")).find(
-					item => item.dataset.customProvider === returnTo,
-				)
-			: section?.querySelector<HTMLElement>("[data-custom-add]");
-		focusTarget(row, Boolean(returnTo));
-		setReturnTo(null);
-	}, [providerForm, returnTo, customConfigs, reloading]);
+	const { login, claudePanel, retryLogin } = useProviderConnection(
+		onConnected,
+		undefined,
+		accountId ? { accountId, device } : undefined,
+	);
 
 	const providerFocus = useUiStore(state => state.providerFocus);
 	const clearProviderFocus = useUiStore(state => state.clearProviderFocus);
@@ -362,7 +246,7 @@ export function ProvidersSection({
 		void runProvider(provider.id, async () => {
 			const res = await runTabRpc(() => tabRpc.disconnectProvider(provider.id), t("providers.logoutFailed"));
 			if (!res.ok) return;
-			const fresh = await load(true);
+			const fresh = await reloadAccount();
 			setAccountsRevision(revision => revision + 1);
 			toast({
 				variant: "success",
@@ -380,11 +264,11 @@ export function ProvidersSection({
 	const deleteConfig = (config: CustomProviderView) =>
 		void runProvider(config.id, async () => {
 			try {
-				await window.omp.models.deleteProvider(config.id, device);
+				await window.omp.models.deleteProvider(config.id, device, accountId);
 				await refreshCatalogOrWarn(refreshProviders, t);
 				toast({ variant: "success", message: t("providerCfg.toast.deleted", { id: config.id }) });
 				deleteConfirm.cancel();
-				await load();
+				await reloadAccount();
 			} catch (cause) {
 				toastError({ title: t("providerCfg.toast.deleteFailed"), error: cause });
 			}
@@ -392,19 +276,16 @@ export function ProvidersSection({
 
 	if (providerForm && catalog.options) {
 		return (
-			<SettingsSection id="settings-models-custom">
+			<SettingsSection id="settings-models-accounts">
 				<CustomProviderForm
+					accountId={accountId}
 					editing={providerForm.edit}
 					existing={catalog.customConfigs}
 					key={providerForm.edit?.id ?? "new"}
-					onCancel={() => {
-						setReturnTo(providerForm.edit?.id ?? "");
-						closeProviderForm();
-					}}
+					onCancel={closeProviderForm}
 					onSaved={providerId => {
 						toast({ variant: "success", message: t("providerCfg.toast.saved", { id: providerId }) });
-						setReturnTo(providerId);
-						void load();
+						void reloadAccount();
 						closeProviderForm();
 					}}
 					options={catalog.options}
@@ -439,7 +320,7 @@ export function ProvidersSection({
 				layout={rowLayout}
 				login={login}
 				onAccounts={onAccounts}
-				onChanged={() => load(true)}
+				onChanged={reloadAccount}
 				onConnect={provider => void login.start(provider.id)}
 				onDelete={deleteConfirm.ask}
 				onEdit={openProviderConfig}
@@ -475,6 +356,7 @@ export function ProvidersSection({
 				id="settings-models-accounts"
 				title={t(accountList ? "accounts.section.title" : "settings.models.providers")}
 			>
+				{catalog.configError && <InlineNotice title={catalog.configError} tone="warning" />}
 				{catalog.error && (
 					<RetryNotice
 						detail={catalog.error}
@@ -579,21 +461,14 @@ export function ProvidersSection({
 					title={t("providerCfg.delete.title")}
 				/>
 			</SettingsSection>
-			<CustomEndpoints
-				busyProvider={busyProvider}
-				catalog={catalog}
-				onDelete={deleteConfirm.ask}
-				onEdit={config => openProviderConfig(config)}
-			/>
-			{modelSettings}
-			<SettingsAdvanced>
-				{advancedSettings}
+			{/* Open a requested settings search result directly. The account list has no advanced drawer. */}
+			{sub === "account-pools" && (
 				<AccountPoolsEditor
 					providers={connected.map(provider => ({ provider, result: accountResults[provider.id] ?? null }))}
 					sidecarReady={catalog.sidecarReady}
 				/>
-				<ModelOverrides catalog={catalog} />
-			</SettingsAdvanced>
+			)}
+			{sub === "overrides" && <ModelOverrides catalog={catalog} accountId={accountId} />}
 		</>
 	);
 }

@@ -3703,22 +3703,23 @@ export interface OmpApi {
 		/** The paired browser's theme-color. */
 		setThemeColor?(color: string): void;
 	};
-	/** The agent's models.yml on `device` (a paired host; absent = this device). */
+	/** The agent’s models.yml on the selected device. An account id scopes access to its profile. */
 	models: {
-		listProviders(device?: string): Promise<CustomProvidersConfig>;
+		listProviders(device?: string, scope?: string | { rosterOnly: true }): Promise<CustomProvidersConfig>;
 		/**
 		 * This computer's omp holds a credential (stored, or an API key in the environment it gets); null when
 		 * it cannot tell yet. Read without a session, so a true first run is known before omp boots.
 		 */
 		signedIn(): Promise<boolean | null>;
-		upsertProvider(input: CustomProviderInput, device?: string): Promise<void>;
-		deleteProvider(id: string, device?: string): Promise<void>;
+		upsertProvider(input: CustomProviderInput, device?: string, accountId?: string): Promise<void>;
+		deleteProvider(id: string, device?: string, accountId?: string): Promise<void>;
 		/** Write (or with `null`, remove) one model's `modelOverrides` entry under `provider` (B43). */
 		setModelOverride(
 			provider: string,
 			modelId: string,
 			override: ModelOverrideInput | null,
 			device?: string,
+			accountId?: string,
 		): Promise<void>;
 		/** Opens this device's file only; a paired host's fails with code `remote_path_native`. */
 		openConfig(device?: string): Promise<{ path: string; opened: boolean }>;

@@ -239,7 +239,7 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
             .settle(ctx, item["win"].as_i64().ok_or_else(disconnected)?)
             .await?;
     }
-    let (cwd, lane, omp, session) = ctx
+    let (cwd, lane, omp, session, usage_binding) = ctx
         .with(|pool| {
             let entry = pool.entry(tab)?;
             if entry.device.is_some() || entry.hosted_view {
@@ -253,6 +253,11 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
                     .as_ref()
                     .is_none_or(|b| b.kind() == crate::agent::BackendKind::Omp),
                 entry.session_id.clone(),
+                entry
+                    .account_id
+                    .as_ref()
+                    .filter(|_| kind == "get_usage" && !entry.switching_backend)
+                    .map(|id| (id.clone(), entry.switch_gen)),
             ))
         })
         .ok_or_else(disconnected)?;
@@ -511,6 +516,24 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
         timeout,
     )
     .await?;
+    // A session can be replaced while stock refreshes its provider reports.
+    // Only the original OMP lane can publish them, never a page-supplied account id.
+    if omp
+        && let Some((account_id, generation)) = usage_binding
+        && let Some(reports) = data["reports"].as_array().filter(|rows| !rows.is_empty())
+        && let Some(owner) = ctx.with(|pool| {
+            let entry = pool.entry(tab)?;
+            (!entry.switching_backend
+                && entry.switch_gen == generation
+                && entry.account_id.as_ref() == Some(&account_id)
+                && entry.local_lane.as_ref()?.same_lane(lane.as_ref()?))
+            .then(|| pool.accounts_override.clone())
+        })
+    {
+        let registry = owner.unwrap_or_else(crate::accounts::shared_registry);
+        let book = crate::usage::book_for_dir(registry.user_data());
+        crate::usage::ipc::ingest_reports(&registry, &book, &account_id, reports);
+    }
     if let Some(mode) = saved_approval(command, &data)? {
         let file = ctx
             .with(|pool| {
