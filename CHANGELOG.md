@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.15.0] - 2026-12-13
+
+봇이 지난 작업에서 배운 스킬과 기억을 다음 작업에 활용하고, 작업이 진행되는 동안 추론 강도를 스스로 조절합니다.
+
+- **자동 추론** — 로컬 Rust 엔진이 요청과 도구 실행 결과에 따라 추론 단계를 실시간으로 조절합니다. 작업에 따라 필요한 도구를 동적으로 골라 에이전트에 제공합니다. (#538, #544)
+- **스킬과 기억** — 반복해서 성공한 작업에서 스킬을 자동으로 추출하고 버전과 성공률을 기록합니다(`momo_skill`). 관련 스킬을 골라 봇과 작업자에게 전달합니다. 기억을 한곳에서 관리하고(`momo_memory`), FTS5로 지난 대화도 검색합니다(`momo_recall`). 봇 설정에서 학습한 스킬과 기억을 관리할 수 있습니다. (#540–#542, #544)
+- **응답 속도** — 탭 전환, 모델 선택, 세션 검색, 봇과 계정별 모델 조회를 응답 시간 100ms 이하를 목표로 최적화했습니다. 프롬프트 개선안과 추천을 캐시에 저장하고 대화 맥락을 구성하는 시간도 줄였습니다. 발신함(`send_outbox`)은 수신자별 한도에 도달하면 가장 오래된 메시지부터 정리합니다. (#545–#547)
+- **봇 얼굴과 입력창** — 3D 봇이 스스로 시선을 옮기고 움직임에 맞춰 스프링처럼 부드럽게 흔들립니다. 무광 클레이 얼굴 6종과 8가지 색으로 만든 48개 조합에서 직접 고르거나, 남은 조합 중 하나를 무작위로 배정받을 수 있습니다. 입력창의 입자는 작업량에 따라 움직입니다. (#555–#557)
+- **봇과 채팅** — 봇 페이지와 채팅 사이드바를 할 일 목록·채팅·설정 세 탭으로 통일하고 중복된 활동 탭을 없앴습니다. 새 채팅도 하위 목록에 표시됩니다. 작업 블록의 아이콘으로 스킬과 기억 사용을, 작업자 보고의 `#보드번호`로 해당 작업을 확인할 수 있습니다. (#548, #552, #558–#560)
+- **작업 상태** — 도구 실행 중에도 입력창 상태바에 생성 속도(tok/s)가 정수로 표시됩니다. 브랜드 심볼 옆 모델명을 줄이고 완료된 답변 아래에 모델명과 추론 강도를 다시 표시합니다. 모바일 실행 설정과 오케스트레이션 화면에서 항목이 가려지거나 줄이 어긋나는 문제를 고쳤습니다. (#549, #550, #554, #561)
+- **권한과 계정** — 기본 권한인 전체(Full Access)가 의도치 않게 바뀌지 않도록 했습니다. 소유자가 지정한 앱을 제거하거나 외부 폴더를 정리할 수 있습니다. 계정을 삭제하면 오케스트레이션에서 해당 계정 연결을 정리하고, 기존 설정에 남은 잘못된 연결도 복구합니다. (#562, #567)
+- **작업자 보고** — 모든 에이전트 백엔드와 원격 페어링에서 작업 완료 보고가 누락돼 대기 상태로 남는 문제를 줄였습니다. 완료 보고가 오면 절전 중인 상위 세션을 깨우고, 완료된 작업자(✓)는 사이드바에서 자동으로 정리합니다. Windows 원격 봇 세션의 경로 처리와 삭제 오류도 고쳤습니다. (#551, #553, #564, #566)
+
+<!-- en -->
+
+Bots now draw on skills and memories from previous tasks and adjust their reasoning effort as they work.
+
+- **Automatic reasoning** — A local Rust engine adjusts reasoning effort in real time based on your request and tool results. Agents receive a selection of tools relevant to the task. (#538, #544)
+- **Skills and memory** — Bots turn repeated successes into reusable skills, track versions and success rates (`momo_skill`), and share relevant skills with workers. They manage memories in one place (`momo_memory`) and search past conversations with FTS5 (`momo_recall`). You can manage learned skills and memories in bot settings. (#540–#542, #544)
+- **Responsiveness** — We optimized tab switching, model selection, session search, bot lookups and per-account model lists to target a response within 100 ms. Momo caches prompt rewrites and suggestions and assembles conversation context faster. When a recipient’s outbox (`send_outbox`) reaches capacity, the oldest message for that recipient is removed first. (#545–#547)
+- **Bot faces and composer** — 3D bots shift their gaze independently and move with spring physics. Choose from 48 combinations of six matte clay faces and eight colors, or let Momo randomly assign an unused combination. Particles in the composer respond to the workload. (#555–#557)
+- **Bots and chats** — The bot page and chat sidebar now share three tabs (Items, Chats and Settings). We removed the duplicate Activity tab and restored missing chats in the list. Icons in work blocks show when bots use skills or memory. Worker reports include the board item number. (#548, #552, #558–#560)
+- **Work status** — The composer shows whole tokens per second (tok/s) even during tool calls. Shorter model names appear beside brand symbols, and completed replies once again show the model and reasoning effort. We fixed clipping and wrapping in mobile Run settings and orchestration controls. (#549, #550, #554, #561)
+- **Permissions and accounts** — Full Access stays selected by default and allows owners to request removal of specific apps and cleanup of designated external folders. Removing an account clears its orchestration references. Momo also repairs stale references in saved settings. (#562, #567)
+- **Worker reports** — Improved completion reporting across all agent backends and paired devices so finished tasks are less likely to stay marked as waiting. Reports wake sleeping parent sessions, and completed workers (✓) clear from the sidebar automatically. Fixed path and deletion errors for remote bot sessions on Windows. (#551, #553, #564, #566)
+
 ## [0.14.4] - 2026-12-13
 
 긴 대화와 봇 목록을 더 빠르게 표시하고, 원격 연결이 끊겼다가 복구돼도 봇 답변의 이미지를 다시 불러옵니다.
