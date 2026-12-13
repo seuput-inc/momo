@@ -10,6 +10,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AccountsListResponse, RegisteredAccount } from "../../../../shared/accounts";
 import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../../lib/i18n";
 import { formatShortcut } from "../../../lib/keymap";
 import { useAccountsStore } from "../../../stores/accounts";
@@ -526,6 +527,119 @@ describe("model chip", () => {
 			useOrchestrationStore.getState().reset();
 		}
 	});
+
+	it.each(["stock", "bot", "before hydration", "paired"])(
+		"keeps the open %s tab's model across account additions, new defaults and catalog reloads",
+		async scenario => {
+			const previous = Reflect.get(window, "omp");
+			const neon = { id: "gemini-4-neon", name: "Gemini 4 Neon", provider: "google" };
+			const other = { id: "other", name: "Another model", provider: "google" };
+			const profile: RegisteredAccount = {
+				id: "existing",
+				kind: "omp",
+				backend: { kind: "omp" },
+				label: "OMP",
+				enabled: true,
+				storage: { kind: "omp_profile", isolated: true },
+				cachedModels: [{ ...neon, subProvider: neon.provider }],
+				status: { state: "ready" },
+				createdAtMs: 1,
+				updatedAtMs: 1,
+			};
+			const account: RegisteredAccount =
+				scenario === "bot"
+					? {
+							...profile,
+							kind: "provider_cli",
+							backend: { kind: "provider_cli", provider: "antigravity" },
+							storage: { kind: "managed_cli_home", isolated: true },
+							cachedModels: [neon],
+						}
+					: profile;
+			const added = {
+				...profile,
+				id: "added",
+				cachedModels: [other, { ...neon, name: "Other account", subProvider: "google" }],
+			};
+			let push!: (snapshot: AccountsListResponse) => void;
+			const setSelection = vi.fn();
+			Reflect.set(window, "omp", {
+				...previous,
+				tabs: { setSelection },
+				accounts: {
+					list: async () => ({ accounts: [account], revision: 1 }),
+					onChanged: (cb: typeof push) => {
+						push = cb;
+						return () => {};
+					},
+				},
+				orchestration: { get: async () => ({ config: useOrchestrationStore.getState().config, revision: 1 }) },
+			});
+			useAccountsStore.getState().reset();
+			useOrchestrationStore.getState().reset();
+			try {
+				const tabId = "held";
+				const paired = scenario === "paired";
+				const owner = paired ? "remote-account" : account.id;
+				const selection = { accountId: owner, modelId: neon.id, subProvider: neon.provider };
+				const status = {
+					tabId,
+					cwd: "",
+					status: "ready" as const,
+					kind: "chat" as const,
+					device: paired ? "host" : undefined,
+					botChatId: scenario === "bot" ? "bot" : undefined,
+					...(scenario === "before hydration" ? selection : { accountId: owner }),
+				};
+				useTabsStore.getState().applyTabStatus(status);
+				useTabsStore.setState({ activeTabId: tabId });
+				if (paired) useAccountsStore.getState().recordTabSelection(tabId, selection);
+				if (scenario === "bot")
+					useAccountsStore.getState().recordTabSelection(tabId, { accountId: owner, modelId: other.id });
+				if (scenario !== "before hydration")
+					useModelStore.setState({ model: neon, accountId: scenario === "stock" ? null : owner });
+				await useAccountsStore.getState().load();
+				await render();
+				const label = () => container.querySelector(".omp-composer-model-label")?.textContent;
+				const initial = label();
+				expect(initial).toContain("4 Neon");
+				await act(async () => {
+					push({ accounts: [added, account], revision: 2 });
+					useOrchestrationStore.getState().applySnapshot({
+						config: {
+							...useOrchestrationStore.getState().config,
+							defaultCoordinator: { accountId: added.id, modelId: other.id },
+						},
+						revision: 2,
+					});
+				});
+				expect(label()).toBe(initial);
+				if (paired) expect(useAccountsStore.getState().selectionByTab[tabId]).toEqual(selection);
+				for (const [index, cachedModels] of [[other], [other, ...account.cachedModels]].entries()) {
+					await act(async () => {
+						push({ accounts: [{ ...account, cachedModels }, added], revision: 3 + index });
+						useModelStore.getState().applyCatalogUpdate({
+							type: "model_catalog_update",
+							models: cachedModels,
+							generation: index + 1,
+							providers: [],
+							discoveryStates: [],
+							refreshPending: false,
+						});
+					});
+					expect(label()).toBe(initial);
+				}
+				if (scenario !== "before hydration") expect(useModelStore.getState().model).toBe(neon);
+				expect(setSelection).not.toHaveBeenCalled();
+			} finally {
+				Reflect.set(window, "omp", previous);
+				await act(async () => {
+					useAccountsStore.getState().reset();
+					useOrchestrationStore.getState().reset();
+				});
+			}
+		},
+	);
 
 	it("does not flash stale host/OMP models while accounts are loading and names only the model (no account) with several accounts of one provider", async () => {
 		const prevOmp = (window as unknown as { omp: Record<string, unknown> }).omp;

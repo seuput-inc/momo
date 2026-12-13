@@ -25,6 +25,7 @@ import { useAccountsStore } from "../stores/accounts";
 import { useAutopilotStore } from "../stores/autopilot";
 import { type MessagesStore, mergeFetchedTranscript, useMessagesStore } from "../stores/messages";
 import {
+	chosenModelOf,
 	type ModelSelection,
 	type ModelStore,
 	sameModelSelection,
@@ -137,11 +138,12 @@ export function applySessionState(state: RpcSessionState, fallbackName?: string,
 	if (runtime) runtime.recovering = false;
 	if (useSessionStore.getState().sessionId !== state.sessionId) useSubagentGraphStore.getState().reset();
 	useModelStore.getState().setFromState(state);
-	if (runtime?.tabId && state.accountId && state.model?.id) {
+	const chosen = chosenModelOf(useModelStore.getState());
+	if (runtime?.tabId && state.accountId && chosen?.id) {
 		useAccountsStore.getState().recordTabSelection(runtime.tabId, {
 			accountId: state.accountId,
-			modelId: state.model.id,
-			subProvider: state.model.subProvider ?? null,
+			modelId: chosen.id,
+			subProvider: chosen.subProvider ?? null,
 		});
 	}
 	useSessionStore.getState().setFromState(state);

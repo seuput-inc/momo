@@ -5,6 +5,7 @@ import {
 	findAccountModel,
 	modelTabOf,
 	type RegisteredAccount,
+	roleModelKey,
 } from "../../../shared/accounts";
 import type { AccountModelRef } from "../../../shared/orchestration";
 import { pickerSearchUsesKeyboard, useShellInput } from "../../hooks/use-shell-mode";
@@ -92,6 +93,8 @@ export function ProviderModelList(p: {
 	open: boolean;
 	activeAccounts: readonly RegisteredAccount[];
 	currentSelection?: AccountModelRef | null;
+	/** An open chat can keep its model through rotation. A settings role must match its saved route. */
+	allowRotation?: boolean;
 	device?: string;
 	switchingKey?: string | null;
 	disabled?: boolean;
@@ -115,12 +118,29 @@ export function ProviderModelList(p: {
 		selectedAccount && currentSelection
 			? findAccountModel(selectedAccount.cachedModels, currentSelection.modelId, currentSelection.subProvider)
 			: undefined;
+	// A catalog replacement can leave the same concrete model on a different route. Check its
+	// row without changing the held account passed to autoRoute or saving a new selection.
+	const alternate = useMemo(() => {
+		if (!p.allowRotation || !selectedAccount || !currentSelection || currentModel) return;
+		const key = roleModelKey(activeAccounts, currentSelection);
+		for (const account of activeAccounts) {
+			if (account.status.state !== "ready") continue;
+			const model = account.cachedModels.find(
+				m => m.id === currentSelection.modelId && accountModelKey(account, m) === key,
+			);
+			if (model) return { account, model, key };
+		}
+	}, [p.allowRotation, activeAccounts, selectedAccount, currentSelection, currentModel]);
 	const catalog = catalogFor(activeAccounts, t);
 	const { providers } = catalog;
 	const showTabs = providers.length > 1;
-	const homeTab =
-		selectedAccount &&
-		modelTabOf(selectedAccount, currentModel?.subProvider ?? currentModel?.provider ?? currentSelection?.subProvider);
+	const homeTab = alternate
+		? modelTabOf(alternate.account, alternate.model.subProvider ?? alternate.model.provider)
+		: selectedAccount &&
+			modelTabOf(
+				selectedAccount,
+				currentModel?.subProvider ?? currentModel?.provider ?? currentSelection?.subProvider,
+			);
 	const viewTab =
 		providers.find(item => item.id === (pickedTab ?? homeTab)) ??
 		(selectedAccount && providers.find(item => item.accounts.includes(selectedAccount))) ??
@@ -191,7 +211,7 @@ export function ProviderModelList(p: {
 		seedHighlight.current = true;
 	}, [open]);
 
-	const currentKey = selectedAccount && currentModel ? accountModelKey(selectedAccount, currentModel) : undefined;
+	const currentKey = selectedAccount && currentModel ? accountModelKey(selectedAccount, currentModel) : alternate?.key;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: seed highlight once the current model appears.
 	useEffect(() => {
 		if (!seedHighlight.current) return;
@@ -205,7 +225,7 @@ export function ProviderModelList(p: {
 		nav.setActiveIndex(index);
 	}, [currentKey, indexByKey, query]);
 
-	const retiredSelection = currentSelection && selectedAccount?.modelsSource === "live" && !currentModel;
+	const retiredSelection = currentSelection && selectedAccount?.modelsSource === "live" && !currentModel && !alternate;
 
 	return (
 		<div className="flex h-full min-h-0 flex-1 flex-col" data-provider-model-picker>

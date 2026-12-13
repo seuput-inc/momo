@@ -2178,6 +2178,9 @@ export interface IpcTabInfo {
 	resumeHandle?: unknown;
 	/** Registered account id currently bound to this tab, when selected via accounts. */
 	accountId?: string;
+	/** The pool's bound selection, available before a session answers get_state. */
+	modelId?: string;
+	subProvider?: string;
 	/** Present on GET_TABS for the tab main currently routes as active. */
 	active?: boolean;
 	/** Present on GET_TABS for the one or two tabs whose full stream is visible. */

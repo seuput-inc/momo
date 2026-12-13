@@ -32,6 +32,7 @@ import { TurnStatusRow } from "../components/chat/ChatStream";
 import { ThinkingLevelField } from "../components/layout/composer/ThinkingControl";
 import { formatClock } from "../lib/format";
 import { I18nProvider, translate } from "../lib/i18n";
+import { useAccountsStore } from "../stores/accounts";
 import { useAutopilotStore } from "../stores/autopilot";
 import type { ExtensionUiStore } from "../stores/extension-ui";
 import { type MessagesStore, useMessagesStore } from "../stores/messages";
@@ -588,6 +589,33 @@ describe("useRpcEvents thinking selection sync", () => {
 });
 
 describe("useRpcEvents model switch sync", () => {
+	it("records the chosen model when a tab hydrates during a temporary fallback", async () => {
+		const { commandForTab } = installTabRoutedMockOmp();
+		const tab = "t-fallback";
+		seedReadyTab(tab);
+		const original = commandForTab.getMockImplementation()!;
+		const chosenModel = { id: "claude-sonnet-4-6", provider: "anthropic", subProvider: "anthropic" };
+		commandForTab.mockImplementation(async (id, command) =>
+			command.type === "get_state"
+				? settledState({
+						accountId: "owner",
+						chosenModel,
+						model: { id: "stand-in", provider: "google" },
+					})
+				: original(id, command),
+		);
+		try {
+			await hydrateTabSession(tab);
+			expect(useAccountsStore.getState().selectionByTab[tab]).toEqual({
+				accountId: "owner",
+				modelId: chosenModel.id,
+				subProvider: chosenModel.subProvider,
+			});
+		} finally {
+			useAccountsStore.getState().reset();
+		}
+	});
+
 	it("lands a model switch whose get_state races a trailing event from the same batch", async () => {
 		const { emitTabBatch, commandForTab } = installTabRoutedMockOmp();
 		useTabsStore.setState({
