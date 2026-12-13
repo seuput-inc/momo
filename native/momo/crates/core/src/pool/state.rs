@@ -435,6 +435,8 @@ pub(super) struct StopWait {
 pub(super) struct Pool {
     /// Only the pool opened by the shell has an in-process desktop owner.
     pub desktop: Option<super::Desktop>,
+    /// Set on committed quit, before the shell stops lanes and releases windows.
+    pub quitting: bool,
     pub stop_log: Option<crate::logs::StopLog>,
     pub epoch: u64,
     /// The clock of the call being served: main's `Date.now()`.

@@ -1279,6 +1279,37 @@ impl Inst {
         });
     }
 
+    fn pending_marker<'a>(&self, ctx: &'a RunCtx) -> Option<&'a Mk> {
+        let own = ctx.own.as_ref()?;
+        let still = self
+            .st
+            .borrow()
+            .pending
+            .get(&ctx.tab)
+            .is_some_and(|pending| Rc::ptr_eq(pending, own));
+        (still && !self.superseded(ctx) && !self.called_off(ctx)).then_some(own)
+    }
+
+    /// A session switch, Stop or a replacement run must not alert the old opener.
+    fn continuation_failed(&self, ctx: &RunCtx, error: &str) {
+        if !self.frozen()
+            && let Some(own) = self.pending_marker(ctx)
+            && let Some(fact) = self.fact_for(&ctx.tab)
+            && !fact.running
+            && !fact.stopped
+            && fact.session_file.as_deref() == Some(own.borrow().d.session_path.as_str())
+        {
+            self.report_failure(&own.borrow().d, error);
+        }
+    }
+
+    fn report_failure(&self, marker: &MarkerData, error: &str) {
+        if marker.peer.is_none() {
+            self.push(json!({"k":"continuationFailed", "tab":marker.tab,
+                "session":marker.session_path, "startedAt":marker.started_at, "error":error}));
+        }
+    }
+
     fn superseded(&self, ctx: &RunCtx) -> bool {
         ctx.own
             .as_ref()
@@ -1293,17 +1324,7 @@ impl Inst {
     /// tab tries again, up to the attempt bound, and past that the marker still waits in the file for the next launch.
     /// A try someone called off, a superseded one or one whose marker already left `pending` fails nothing.
     fn failed_try(&self, ctx: &RunCtx) -> Option<(u32, bool)> {
-        let own = ctx.own.as_ref()?;
-        let still = self
-            .st
-            .borrow()
-            .pending
-            .get(&ctx.tab)
-            .is_some_and(|pending| Rc::ptr_eq(pending, own));
-        if self.superseded(ctx) || self.called_off(ctx) || !still {
-            return None;
-        }
-        let serial = own.borrow().serial;
+        let serial = self.pending_marker(ctx)?.borrow().serial;
         let mut st = self.st.borrow_mut();
         let attempt = st.failures.get(&serial).copied().unwrap_or(0) + 1;
         st.failures.insert(serial, attempt);
@@ -1337,8 +1358,12 @@ impl Inst {
         let listener = listen.then(|| self.next_id());
         // A question main answers with a promise: what it wakes continues in the microtasks of its answer, wherever the
         // task that asks started.
+        let relaunch = listen && self.st.borrow().pending.contains(tab);
         let answer = self
-            .ask_later("startTab", json!({"tab": tab, "listener": listener}))
+            .ask_later(
+                "startTab",
+                json!({"tab": tab, "listener": listener, "relaunch":relaunch}),
+            )
             .await?;
         let Some(map) = object(&answer) else {
             return Ok(None);
@@ -1479,10 +1504,17 @@ impl Inst {
             own,
             person_took_over: Cell::new(false),
         };
+        let mut start_error = None;
         let sidecar = if self.stale(&ctx).await? {
             None
         } else {
-            self.start_tab(&tab, true).await?
+            match self.start_tab(&tab, true).await {
+                Ok(sidecar) => sidecar,
+                Err(error) => {
+                    start_error = Some(error.message);
+                    None
+                }
+            }
         };
         let ready = match &sidecar {
             Some((sidecar, listener)) => self.when_ready(&tab, sidecar, *listener).await?,
@@ -1493,7 +1525,12 @@ impl Inst {
         }
         if sidecar.is_none() || !ready || self.called_off(&ctx) {
             return self
-                .not_continued(&ctx, sidecar.map(|(sidecar, _)| sidecar.id), ready)
+                .not_continued(
+                    &ctx,
+                    sidecar.map(|(sidecar, _)| sidecar.id),
+                    ready,
+                    start_error,
+                )
                 .await;
         }
         let Some((sidecar, _)) = sidecar else {
@@ -1627,6 +1664,28 @@ impl Inst {
             if opened > 0 {
                 details.insert("opened".into(), json!(opened));
             }
+            if !started && !matches!(unanswered, Some((_, true))) {
+                if replay_blocked {
+                    me.continuation_failed(
+                        &ctx,
+                        "The backend blocked replay of the interrupted turn.",
+                    );
+                } else if let Some(reason) =
+                    ["restoreError", "retryError", "restoreCode", "retryCode"]
+                        .into_iter()
+                        .find_map(|key| failures.get(key)?.as_str().filter(|s| !s.is_empty()))
+                {
+                    me.continuation_failed(&ctx, reason);
+                } else if action == Action::Restore && opened == 0 {
+                    // A backend may have lost its journal and answer both commands
+                    // successfully without starting anything. The assignment owner
+                    // can distinguish a completed worker from an unfinished one.
+                    me.continuation_failed(
+                        &ctx,
+                        "The backend found no interrupted turn to continue.",
+                    );
+                }
+            }
             details.extend(failures);
             if let Some((attempt, retrying)) = unanswered {
                 details.insert("attempt".into(), json!(attempt));
@@ -1671,6 +1730,7 @@ impl Inst {
         ctx: &RunCtx,
         sidecar: Option<u64>,
         ready: bool,
+        start_error: Option<String>,
     ) -> R<bool> {
         let env = self.look(Some(&ctx.tab), ALL).await?;
         Ok(self.stretch(env, |me| {
@@ -1682,6 +1742,15 @@ impl Inst {
             let mut details = Map::new();
             details.insert("tab".into(), json!(ctx.tab));
             details.insert("action".into(), json!(ctx.action.name()));
+            if !ready {
+                let reason = start_error
+                    .as_deref()
+                    .unwrap_or("The worker process did not become ready.");
+                me.continuation_failed(ctx, reason);
+                if start_error.is_some() {
+                    details.insert("startError".into(), json!(reason));
+                }
+            }
             details.insert("ready".into(), json!(ready));
             details.insert("cancelled".into(), json!(me.called_off(ctx)));
             if let Some((attempt, retrying)) = failed {
@@ -2686,12 +2755,19 @@ impl Inst {
             };
             let tab_id = match found.clone().or_else(|| unwritten.clone()) {
                 Some(tab) => Some(tab),
-                None => self
-                    .ask("openTab", json!({"marker": marker}))
-                    .await?
-                    .as_str()
-                    .filter(|tab| !tab.is_empty())
-                    .map(str::to_owned),
+                None => match self.ask("openTab", json!({"marker": marker})).await {
+                    Ok(value) => {
+                        let tab = value.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+                        if tab.is_none() {
+                            self.report_failure(marker, "The saved session could not be reopened.");
+                        }
+                        tab
+                    }
+                    Err(error) => {
+                        self.report_failure(marker, &error.message);
+                        None
+                    }
+                },
             };
             let mut details = Map::new();
             details.insert("session".into(), json!(marker.session_path));

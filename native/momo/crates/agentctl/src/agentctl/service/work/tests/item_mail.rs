@@ -443,3 +443,59 @@ async fn a_revoked_assignment_cannot_restore_an_old_wait_on_a_new_tab() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn resume_failure_reaches_the_assigning_chat_once_and_ignores_a_replaced_worker() {
+    let root = Scratch::new();
+    let (ctl, asked, board) = ada_in(&root, &files(&root), Mails::default(), |_, _| None).await;
+    let id = item(&ctl, &board).await;
+    assign(&ctl, &id, 7, PATH, None);
+    for _ in 0..2 {
+        ctl.worker_resume_failed(PATH, 1.0, "The worker branch is missing.")
+            .unwrap();
+        ctl.deliver_item_mail("/s/bot.jsonl").await;
+    }
+    assert!(ctl.items().pending_mail().unwrap().is_empty());
+    ctl.items()
+        .change(&id, |row| {
+            let done = row.event(
+                "2026-12-13T00:00:00.000Z",
+                "bot",
+                "worker",
+                Some("finished"),
+            );
+            done.state = Some("done".into());
+            done.link = Some(PATH.into());
+        })
+        .unwrap();
+    ctl.worker_resume_failed(PATH, 2.0, "Already completed")
+        .unwrap();
+    ctl.deliver_item_mail("/s/bot.jsonl").await;
+    assign(&ctl, &id, 8, "/s/other.jsonl", None);
+    ctl.worker_resume_failed(PATH, 2.0, "Stale marker").unwrap();
+    ctl.deliver_item_mail("/s/bot.jsonl").await;
+    let store = ctl.items();
+    let row = store.get(&id).unwrap();
+    assert!(row.work.as_ref().unwrap().authorized());
+    let reports = row
+        .events
+        .iter()
+        .filter(|e| e.state.as_deref() == Some("blocked"))
+        .collect::<Vec<_>>();
+    assert_eq!(reports.len(), 1);
+    let asked = asked.lock().unwrap();
+    let messages = asked
+        .iter()
+        .filter(|(q, args)| q == "mail" && args["details"]["kind"] == "blocked")
+        .collect::<Vec<_>>();
+    assert_eq!(messages.len(), 1);
+    let (_, args) = messages[0];
+    assert_eq!(args["tabId"], "bot1");
+    assert_eq!(args["details"]["itemSession"], "/s/bot.jsonl");
+    assert_eq!(args["details"]["id"], json!(reports[0].report));
+    assert_eq!(args["delivery"]["triggerTurn"], true);
+    let text = args["details"]["text"].as_str().unwrap();
+    assert!(
+        text.contains("#1") && text.contains("unfinished") && text.contains("branch is missing")
+    );
+}

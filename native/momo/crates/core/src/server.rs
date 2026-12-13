@@ -77,6 +77,7 @@ pub fn registry() -> Registry {
     });
     registry.add("desktop.finalize", |call| {
         Box::pin(async move {
+            crate::pool::freeze_desktop(&call.events).await?;
             crate::pool::finalize_worktrees(call).await?;
             Reply::json(&())
         })
@@ -85,6 +86,7 @@ pub fn registry() -> Registry {
         // The shell keeps this connection (including its port and the terminal worker) alive
         // through window closes and the last flush. Do not run the connection's EOF cleanup here.
         Box::pin(async move {
+            crate::pool::freeze_desktop(&call.events).await?;
             let closing = close_background(&call.events).await;
             closing.await?;
             Reply::json(&())
