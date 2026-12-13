@@ -405,7 +405,7 @@ impl TurnTicket {
         if kind == "prompt" {
             self.quota(ctx).await?;
         }
-        let (lane, cwd) = ctx
+        let (lane, cwd, stock) = ctx
             .with(|pool| {
                 let entry = pool
                     .entry(&self.tab)
@@ -413,6 +413,8 @@ impl TurnTicket {
                 Some((
                     entry.local_lane.clone()?,
                     entry.cwd.clone().unwrap_or_default(),
+                    entry.backend.unwrap_or(crate::agent::BackendId::Omp)
+                        == crate::agent::BackendId::Omp,
                 ))
             })
             .ok_or_else(disconnected)?;
@@ -481,6 +483,18 @@ impl TurnTicket {
                     )
                     .await;
             }
+        }
+        // Stock owns its system skill list. Send only the matched procedures
+        // with this prompt, after the original typed text has been observed.
+        if stock
+            && self.pool == super::DESKTOP
+            && kind == "prompt"
+            && let Ok(control) = crate::agentctl::service::instance(super::desktop_control::PORT)
+            && let Some(enriched) = control
+                .stock_skill_note(&self.tab, &cwd, session.as_deref(), text)
+                .await
+        {
+            command["message"] = Value::String(enriched);
         }
         let id = format!("gui-m-page-{}", self.token);
         command["id"] = json!(id);

@@ -1169,9 +1169,24 @@ impl AgentControl {
             }
             _ => None,
         };
+        // Enrich the delivered brief before wrapping and journaling it. The
+        // objective, task title and dispatch marker retain their original roles.
+        let skills = match (bot_spawn, child.as_ref(), message) {
+            (Some(_), Some(tab), Some(text)) if !reopened && joined.is_none() => {
+                self.bot_skill_context(caller, text, Some(tab)).await
+            }
+            _ => String::new(),
+        };
         let mut first = message.map(|message| {
+            let enriched;
+            let brief = if skills.is_empty() {
+                message
+            } else {
+                enriched = format!("{message}\n\n{skills}");
+                &enriched
+            };
             let Some(number) = dispatch_number else {
-                let prompt = caller.wrap_message(message, &caller.title, None);
+                let prompt = caller.wrap_message(brief, &caller.title, None);
                 return (
                     None,
                     json!({ "type": "set_goal", "objective": message, "message": prompt }),
@@ -1181,7 +1196,7 @@ impl AgentControl {
             let command = json!({
                 "type": "prompt",
                 "message": caller.wrap_message(
-                    &with_dispatch(message, Some(&dispatch), None),
+                    &with_dispatch(brief, Some(&dispatch), None),
                     &caller.title,
                     Some(&dispatch),
                 ),
