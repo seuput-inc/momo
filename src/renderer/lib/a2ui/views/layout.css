@@ -1,0 +1,32 @@
+/* Bound both sides of the 8px gap, including the live card's final Skip outside the surface.
+   Grow the controls themselves: the kit's ::after starts inside the border. */
+html[data-input="touch"] :is([data-a2ui-surface], [data-a2ui-skip]) {
+	--hit-gap-x: var(--sc-space-2);
+	--hit-gap-y: var(--sc-space-2);
+}
+
+html[data-input="touch"] :is([data-a2ui-action], [data-a2ui-skip]) {
+	min-inline-size: var(--sc-row-touch);
+	min-block-size: var(--sc-row-touch);
+}
+
+/* Only block children share the free space. A common wrap threshold keeps mixed blocks equal too,
+   independent of child padding, caption length and canvas size. Reset it for each nested row. */
+[data-a2ui-row] {
+	--a2ui-block-min: 8rem;
+}
+
+[data-a2ui-row]:has(> :where([data-a2ui-block]:not([data-a2ui-block="Stat"]))) {
+	--a2ui-block-min: 13rem;
+}
+
+[data-a2ui-row]:has(> [data-a2ui-block="Model3D"]) {
+	--a2ui-block-min: 18rem;
+}
+
+[data-a2ui-block] {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	flex: 1 1 0;
+	min-width: min(100%, var(--a2ui-block-min));
+}

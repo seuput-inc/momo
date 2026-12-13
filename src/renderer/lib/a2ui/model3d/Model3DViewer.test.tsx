@@ -5,6 +5,7 @@
  * leaves. The stage here is a recorder; three.js draws only in a browser.
  */
 
+import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -207,6 +208,7 @@ describe("Model3DViewer", () => {
 			"immersive:false",
 		]);
 		const controls = document.querySelector("[data-a2ui-model3d-controls]");
+		expect(controls?.classList.contains("omp-floating")).toBe(true);
 		expect(controls?.getAttribute("role")).toBe("group");
 		expect([...(controls?.querySelectorAll("button") ?? [])].map(entry => entry.getAttribute("aria-label"))).toEqual([
 			"View",
@@ -293,6 +295,8 @@ describe("Model3DViewer", () => {
 		await click(menuItems().find(entry => entry.textContent === "Model info"));
 
 		const stats = document.querySelector("[data-a2ui-model3d-stats]");
+		expect(stats?.classList.contains("omp-floating")).toBe(true);
+		expect(stats?.classList.contains("text-sc-xs")).toBe(true);
 		expect(stats?.getAttribute("aria-label")).toBe("Model info");
 		expect([...(stats?.querySelectorAll("dt") ?? [])].map(entry => entry.textContent)).toEqual([
 			"Triangles",
@@ -394,6 +398,20 @@ describe("Model3DViewer", () => {
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
 		expect(document.querySelector("[data-a2ui-model3d-stage]")).toBe(stage);
 		expect(calls.some(call => call.startsWith("load") || call.startsWith("open") || call === "dispose")).toBe(false);
+	});
+
+	it("keeps toolbar and playback buttons at least one touch row across and high", () => {
+		const css = readFileSync(new URL("./viewer.css", import.meta.url), "utf8");
+		for (const [bar, width] of [
+			["controls", "min-inline-size"],
+			["timeline", "width"],
+		]) {
+			const rule = css
+				.split(`html[data-input="touch"] [data-a2ui-model3d-${bar}] [data-icon-button] {`)[1]
+				?.split("}")[0];
+			expect(rule).toContain(`${width}: var(--sc-row-touch)`);
+			expect(rule).toContain("height: var(--sc-row-touch)");
+		}
 	});
 
 	it("plays the clip the agent names, with a timeline, speeds and a clip picker only for a model with clips", async () => {

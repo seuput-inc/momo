@@ -168,7 +168,9 @@ export function Model3DView({ props }: ViewProps) {
 					<Model3DFallback reason="unreadable" />
 				</div>
 			)}
-			{description && <figcaption className="mt-1 text-sc-sm text-(--sc-text-muted)">{description}</figcaption>}
+			{description && (
+				<figcaption className="mt-1 text-sc-xs wrap-anywhere text-(--sc-text-muted)">{description}</figcaption>
+			)}
 		</figure>
 	);
 }

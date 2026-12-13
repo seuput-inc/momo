@@ -16,6 +16,7 @@
  *   camera and its WebGL context stay as they are.
  */
 
+import "./viewer.css";
 import {
 	Box,
 	Camera,
@@ -195,16 +196,16 @@ function Readout({ stats }: { stats: ModelStats }) {
 	return (
 		<dl
 			aria-label={t("a2ui.model3d.stats")}
-			className="pointer-events-none absolute top-2 left-2 m-0 flex max-w-[min(15rem,calc(100%-1rem))] flex-wrap gap-x-2.5 gap-y-0.5 rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-popover) px-2 py-1 text-sc-xs tabular-nums"
+			className="pointer-events-none absolute top-1.5 left-1.5 m-0 flex max-w-[min(17rem,calc(100%-0.75rem))] flex-wrap gap-x-1.5 @min-[30rem]:max-w-[calc(100%-0.75rem)] rounded-(--sc-radius-md) border border-(--sc-line) omp-floating px-1.5 py-0.5 text-sc-xs tabular-nums shadow-none"
 			data-a2ui-model3d-stats=""
 		>
 			{figures.map(([label, value]) => (
-				<div className="flex gap-1" key={label}>
+				<div className="flex gap-0.5" key={label}>
 					<dt className="text-(--sc-text-muted)">{label}</dt>
 					<dd className="m-0 text-(--sc-text)">{value}</dd>
 				</div>
 			))}
-			<div className="flex basis-full gap-1">
+			<div className="flex gap-0.5">
 				<dt className="text-(--sc-text-muted)">{t("a2ui.model3d.stats.size")}</dt>
 				<dd className="m-0 text-(--sc-text)" data-a2ui-model3d-size="">
 					{size}
@@ -215,7 +216,7 @@ function Readout({ stats }: { stats: ModelStats }) {
 }
 
 const BAR =
-	"pointer-events-auto flex min-w-0 items-center gap-0.5 rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-popover) p-0.5";
+	"pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center rounded-(--sc-radius-md) border border-(--sc-line) omp-floating p-0.5 shadow-none";
 
 function Viewer({
 	path,
@@ -415,7 +416,7 @@ function Viewer({
 
 	const chrome = (
 		<div
-			className="absolute inset-0"
+			className="@container absolute inset-0"
 			data-a2ui-model3d-background={backdrop ?? "surface"}
 			data-a2ui-model3d-view=""
 			ref={view}
@@ -429,11 +430,11 @@ function Viewer({
 			{stage && stats && <Readout stats={stage.stats} />}
 			{stage && (
 				// The rows span the frame so they may use its whole width on a phone; only the rows take the pointer.
-				<div className="pointer-events-none absolute inset-x-2 bottom-2 flex flex-col items-center gap-1">
+				<div className="pointer-events-none absolute inset-x-1.5 bottom-1.5 flex flex-col items-center gap-1">
 					{clips.length > 0 && (
 						<div
 							aria-label={t("a2ui.model3d.animation")}
-							className={`${BAR} w-full max-w-md flex-wrap gap-1`}
+							className={`${BAR} w-full max-w-md gap-1`}
 							data-a2ui-model3d-timeline=""
 							role="group"
 						>
@@ -447,7 +448,7 @@ function Viewer({
 							<input
 								aria-label={t("a2ui.model3d.timeline")}
 								aria-valuetext={`${clock(Math.min(time, duration))} / ${clock(duration)}`}
-								className="min-w-32 flex-1 cursor-pointer accent-(--sc-accent)"
+								className="min-w-[min(6rem,100%)] flex-1 cursor-pointer accent-(--sc-accent)"
 								max={duration}
 								min={0}
 								onChange={event => seek(Number(event.target.value))}
@@ -459,7 +460,7 @@ function Viewer({
 								{clock(Math.min(time, duration))} / {clock(duration)}
 							</span>
 							{/* On a narrow frame these wrap to a line of their own, so the timeline keeps room to drag. */}
-							<div className="ms-auto flex shrink-0 items-center gap-1">
+							<div className="ms-auto flex max-w-full items-center gap-1">
 								<Select
 									aria-label={t("a2ui.model3d.speed")}
 									className="w-[4.75rem]"
@@ -484,7 +485,12 @@ function Viewer({
 							</div>
 						</div>
 					)}
-					<div aria-label={t("a2ui.model3d.controls")} className={BAR} data-a2ui-model3d-controls="" role="group">
+					<div
+						aria-label={t("a2ui.model3d.controls")}
+						className={`${BAR} justify-center gap-0.5`}
+						data-a2ui-model3d-controls=""
+						role="group"
+					>
 						<MenuButton
 							icon={<Box />}
 							items={viewItems}

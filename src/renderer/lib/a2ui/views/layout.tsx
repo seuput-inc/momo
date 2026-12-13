@@ -1,5 +1,6 @@
 /** A2UI's containers on the kit: Row, Column, List, Card, Tabs, Modal, Divider (docs/design/a2ui.md §2 table). */
 
+import "./layout.css";
 import { useState } from "react";
 import { Button, Card, Modal, Tabs } from "../../../components/common";
 import { cx } from "../../format";
@@ -32,7 +33,7 @@ function children(props: Record<string, unknown>) {
 
 function flexClasses(props: Record<string, unknown>, row: boolean): string {
 	return cx(
-		"flex min-w-0 gap-3",
+		"flex min-w-0 gap-2",
 		row ? "flex-row flex-wrap" : "flex-col",
 		JUSTIFY[String(props.justify)],
 		ALIGN[String(props.align)] ?? (row ? "items-center" : "items-stretch"),
@@ -41,9 +42,12 @@ function flexClasses(props: Record<string, unknown>, row: boolean): string {
 
 export function RowView({ props }: ViewProps) {
 	return (
-		<div className={flexClasses(props, true)}>
+		<div
+			className={cx(flexClasses(props, true), !props.align && "[&>[data-a2ui-block]]:self-stretch")}
+			data-a2ui-row=""
+		>
 			{children(props).map(child => (
-				<NodeView key={child.instanceId} node={child} />
+				<NodeView key={child.instanceId} node={child} inRow />
 			))}
 		</div>
 	);
@@ -75,7 +79,11 @@ export function ListView({ props }: ViewProps) {
 }
 
 export function CardView({ props }: ViewProps) {
-	return <Card padding="md">{isNode(props.child) ? <NodeView node={props.child} /> : null}</Card>;
+	return (
+		<Card className="min-w-0 p-2" padding="none">
+			{isNode(props.child) ? <NodeView node={props.child} /> : null}
+		</Card>
+	);
 }
 
 export function DividerView({ props }: ViewProps) {
@@ -94,7 +102,7 @@ export function TabsView({ props }: ViewProps) {
 	if (active > last) setActive(last);
 	const shown = tabs[active];
 	return (
-		<div className="flex min-w-0 flex-col gap-3">
+		<div className="flex min-w-0 flex-col gap-2">
 			<Tabs
 				activeId={String(active)}
 				ariaLabel={t("a2ui.tabs")}
@@ -115,7 +123,7 @@ export function ModalView({ props }: ViewProps) {
 	const [open, setOpen] = useState(false);
 	return (
 		<>
-			<Button className="self-start" onClick={() => setOpen(true)} variant="secondary">
+			<Button data-a2ui-action className="self-start" onClick={() => setOpen(true)} variant="secondary">
 				{isNode(props.trigger) ? <NodeView inline node={props.trigger} /> : t("a2ui.open")}
 			</Button>
 			<Modal ariaLabel={t("a2ui.dialog")} onClose={() => setOpen(false)} open={open}>
