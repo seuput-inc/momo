@@ -352,6 +352,17 @@ describe("one action button", () => {
 });
 
 describe("model chip", () => {
+	it("keeps the full GPT name in the title and accessible name beside the compact label", async () => {
+		const model = { provider: "openai-codex", id: "gpt-6.3-astra", name: "GPT-6.3-Astra" };
+		useModelStore.setState({ model });
+		await render();
+		const chip = container.querySelector("button[data-model-chip]");
+		expect(chip?.querySelector('[data-provider-mark="openai"]')).not.toBeNull();
+		expect(chip?.querySelector(".omp-composer-model-label")?.textContent).toBe("6.3 Astra");
+		expect(chip?.getAttribute("title")).toBe(model.name);
+		expect(chip?.querySelector(".sr-only")?.textContent).toContain(model.name);
+	});
+
 	it("says Model · Thinking and spells both in its name; data-model-chip stays", async () => {
 		useModelStore.setState({
 			model: { provider: "acme", id: "sonnet-5-5", name: "Sonnet 5.5" },

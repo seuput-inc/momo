@@ -10,13 +10,12 @@ import { ArrowDown, ArrowUp } from "lucide-react";
 import { formatTokens, uiLocale } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { effortLabel } from "../../../lib/thinking-label";
-import { ModelLabel, useModelLabel } from "../../settings/ModelLabel";
+import { ChatModelLabel } from "../../settings/ModelLabel";
 import type { TurnUsage } from "../turn-usage";
 
 export function TurnMeta({ usage }: { usage: TurnUsage }) {
 	const t = useT();
 	const { model, provider } = usage;
-	const label = useModelLabel(provider, model);
 	const tokens = usage.input + usage.output + usage.cacheRead > 0;
 	const effort = usage.thinkingLevel ? effortLabel(t, usage.thinkingLevel) : "";
 	if (!model && !effort && !tokens) return null;
@@ -39,7 +38,7 @@ export function TurnMeta({ usage }: { usage: TurnUsage }) {
 				<span className="omp-turn-meta-model">
 					{model && (
 						<span className="flex min-w-0" data-turn-meta-part="model">
-							<ModelLabel label={label} provider={provider} />
+							<ChatModelLabel provider={provider} id={model} />
 						</span>
 					)}
 					{effort && (

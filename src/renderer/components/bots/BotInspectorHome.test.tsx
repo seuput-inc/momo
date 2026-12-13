@@ -16,7 +16,6 @@ import { type SessionTab, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { BotToolCard } from "../chat/bots/BotCards";
 import { PanelToggle } from "../layout/PanelToggle";
-import { compactModelLabel, compactModelText } from "../settings/providers/provider-marks";
 import { BotInspectorHome } from "./BotInspectorHome";
 import { BotsPage } from "./BotsPage";
 import { botPageTab, openBotPage, useBotPage } from "./bot-page";
@@ -907,8 +906,10 @@ describe("the bot Home's items in progress (#79)", () => {
 			expect(line?.querySelector("[data-inspector-item-activity]")?.textContent).toBe(
 				"Bash · bun test src/renderer",
 			);
-			expect(line?.querySelector("[data-inspector-item-side]")?.textContent).toBe(
-				compactModelText(compactModelLabel({ provider: "anthropic", id: "claude-opus-5-5" })),
+			expect(line?.querySelector("[data-inspector-item-side]")?.textContent).toBe("Opus 5.5");
+			expect(line?.querySelector('[data-inspector-item-side] [data-provider-mark="anthropic"]')).not.toBeNull();
+			expect(line?.querySelector("[data-inspector-item-side] [title]")?.getAttribute("title")).toBe(
+				"claude-opus-5-5",
 			);
 			// The mark and the clock say it runs: the status word is gone, and the worker is named by the item alone.
 			expect(line?.textContent).not.toContain("Working");
@@ -964,10 +965,10 @@ describe("the bot Home's items in progress (#79)", () => {
 			const activity = () => row(linked.id)?.querySelector("[data-inspector-item-activity]")?.textContent;
 			const side = () => row(linked.id)?.querySelector("[data-inspector-item-side]")?.textContent;
 			expect(activity()).toBe("Bash · cargo test");
-			expect(side()).toBe(compactModelText(compactModelLabel({ provider: "anthropic", id: "claude-opus-5-5" })));
+			expect(side()).toBe("Opus 5.5");
 			await act(async () => vi.advanceTimersByTimeAsync(1000));
 			expect(activity()).toBe("Edit · main.rs");
-			expect(side()).toBe(compactModelText(compactModelLabel({ provider: "openai", id: "gpt-5.4" })));
+			expect(side()).toBe("5.4");
 			expect(asks).toEqual([device ?? null, device ?? null]);
 		},
 	);
@@ -1334,7 +1335,7 @@ describe("the bot Home's items in progress (#79)", () => {
 				});
 			};
 			const row = await show({ ...bot, device, workers: [thinkingWorker] }, [{ ...linked, device }]);
-			const expectedModel = compactModelText(compactModelLabel({ provider: "anthropic", id: "claude-opus-5-5" }));
+			const expectedModel = "Opus 5.5";
 			expect(row(linked.id)?.querySelector("[data-inspector-item-activity]")?.textContent).toBe("Thinking…");
 			expect(row(linked.id)?.querySelector("[data-inspector-item-side]")?.textContent).toBe(expectedModel);
 			expect(globalThis.document.querySelector('[data-panel-section="workers"]')).toBeNull();

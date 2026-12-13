@@ -236,6 +236,13 @@ afterEach(() => {
 });
 
 describe("TurnMeta", () => {
+	it("pairs a bare Gemini id with its mark and preserves the full id on hover", () => {
+		const html = render(<TurnMeta usage={{ ...turn, model: "gemini-4-neon", provider: "", models: [] }} />);
+		expect(html).toContain('data-provider-mark="gemini"');
+		expect(html).toContain(">4 Neon<");
+		expect(html).toContain('title="gemini-4-neon"');
+	});
+
 	it("shows the model's catalog name without its provider, and the turn's tokens, with the rest in the tooltip", () => {
 		models.availableModels = [
 			{ provider: "anthropic", id: "claude-opus-5-5", name: "Claude Opus 5.5" },

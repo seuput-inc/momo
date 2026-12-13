@@ -74,7 +74,7 @@ import {
 	Tooltip,
 } from "../../common";
 import { ProviderMark } from "../../settings/providers/ProviderMark";
-import { chipModelName } from "../../settings/providers/provider-marks";
+import { chatModelLabel } from "../../settings/providers/provider-marks";
 import { ComposerSend } from "./ComposerLive";
 import { ComposerModeExtras } from "./ComposerModes";
 import { ContextUsagePopover } from "./ContextUsagePopover";
@@ -297,7 +297,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		!localAccountsActive &&
 		chipProvider &&
 		modelProviderGroup(chipProvider.id) === "anthropic-api-key";
-	const rawChipLabel = chipProvider ? chipModelName(chipProvider, modelLabel) : modelLabel;
+	const rawChipLabel = chipProvider ? chatModelLabel(chipProvider.id, modelLabel).name : modelLabel;
 	// Accounts of one provider pool and rotate on their own, so the chip names the model and the thinking level only:
 	// no account label or email (#54).
 	const routeLabel = apiKeyRoute ? t("modelPicker.apiModel", { model: modelLabel }) : modelLabel;
@@ -594,6 +594,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 					<Button
 						className="omp-composer-chip omp-composer-fold-4 min-w-0 max-w-64 shrink!"
 						data-model-chip
+						title={hasActiveModel && !noRegisteredAccounts ? modelLabel : undefined}
 						data-model-chip-empty={noRegisteredAccounts ? "true" : undefined}
 						data-model-standin={standInLine ? "" : undefined}
 						icon={chipIcon ?? <Cpu aria-hidden />}

@@ -326,6 +326,32 @@ export function chipModelName(provider: { id: string; name: string }, name: stri
 	return brands.some(word => word.localeCompare(lead, undefined, { sensitivity: "base" }) === 0) ? rest : name;
 }
 
+const CHAT_FAMILIES: Record<string, { provider: string; mark: MarkId }> = {
+	gpt: { provider: "openai", mark: "openai" },
+	claude: { provider: "anthropic", mark: "anthropic" },
+	gemini: { provider: "google", mark: "gemini" },
+};
+
+/** Chat and live work can show a version alone. Keep the family when a different service's mark is drawn. */
+export function chatModelLabel(provider: string, title: string) {
+	const match = /^(gpt|claude|gemini)[-\s]+(.+)$/i.exec(title.trim());
+	const family = match?.[1]?.toLowerCase();
+	const vendor = family ? CHAT_FAMILIES[family] : undefined;
+	// Some recorded turns and live workers supply just the model id.
+	const id = provider || vendor?.provider || "";
+	const brand = { id, name: id };
+	const rest = match?.[2];
+	if (!rest || !vendor || providerBrand(brand).mark !== vendor.mark) {
+		return { provider: id, name: chipModelName(brand, title), title };
+	}
+	// Humanize raw ids, preserving catalog casing, acronyms and snapshot dates.
+	const name = rest
+		.replace(/(?:^|(?<=[a-z]-))(\d{1,2})-(\d{1,2})\b/i, "$1.$2")
+		.replace(/-(?=[a-z])|(?<=[a-z])-(?=\d)/gi, " ")
+		.replace(/(^| )[a-z]/g, first => first.toUpperCase());
+	return { provider: id, name, title };
+}
+
 export interface ModelRef {
 	provider: string;
 	id: string;
