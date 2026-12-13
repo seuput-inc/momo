@@ -435,6 +435,95 @@ for (const engine of ["pixel8", "webkit"] as const) {
 	});
 }
 
+/**
+ * The sheet's Orchestration section with Worker on one model and Design on two (#549: at 390 px the lines wrapped and
+ * dropped the lightning, × and + onto a second line, differently on each): every model line is ONE 32 px line whose
+ * controls share a centre, + sits in the role's head, nothing overflows sideways, and the sheet ends well under its
+ * last row, "Model roles", so the row scrolls clear of the gesture bar on a phone that reports no bottom inset.
+ */
+for (const width of WIDTHS) {
+	test(`the Run sheet's role lines never wrap and its last row clears the bottom · ${width}`, async () => {
+		if (!browser) throw new Error("no browser");
+		const context = await browser.newContext({
+			...devices["Pixel 8"],
+			viewport: { width, height: 844 },
+			screen: { width, height: 844 },
+		});
+		const page = await context.newPage();
+		page.on("pageerror", error => {
+			throw error;
+		});
+		try {
+			await page.goto(`${origin}/harness.html?theme=dark&lang=ko&accounts=claude`);
+			await expect(page.locator("[data-titlebar-session-name]")).toBeVisible({ timeout: 45_000 });
+			await page.waitForFunction(() => window.__stores?.model !== undefined, undefined, { timeout: 45_000 });
+			await page.evaluate(async () => {
+				window.__stores?.session.setState({ status: "ready", isStreaming: false });
+				const ref = (modelId: string, effort?: string) => ({
+					accountId: "acct_claude_personal",
+					modelId,
+					subProvider: null,
+					...(effort ? { effort } : {}),
+				});
+				const { config } = await window.omp.orchestration.get();
+				await window.omp.orchestration.update({
+					config: {
+						...config,
+						worker: ref("claude-fable-5-2", "high"),
+						review: null,
+						fastHelper: null,
+						design: ref("claude-fable-5-2", "xhigh"),
+						roleAlternates: { design: [ref("claude-sonnet-5-5")] },
+					},
+				});
+			});
+			const sheet = await openRun(page);
+			await expect(sheet.locator("[data-orchestration-section] [data-role-model-row]")).toHaveCount(5);
+			const report = await sheet.evaluate(node => {
+				const scroller = node.closest<HTMLElement>(".omp-action-sheet");
+				if (!scroller) return null;
+				scroller.scrollTop = scroller.scrollHeight;
+				const rows = Array.from(node.querySelectorAll("[data-orchestration-section] [data-role-model-row]"));
+				const last = Array.from(node.querySelectorAll("[data-run-sheet-row]")).at(-1);
+				return {
+					overflow: scroller.scrollWidth - scroller.clientWidth,
+					rows: rows.map(row => {
+						const box = row.getBoundingClientRect();
+						const controls = Array.from(row.querySelectorAll("button, select")).map(control => {
+							const own = control.getBoundingClientRect();
+							return { middle: own.top + own.height / 2, right: own.right };
+						});
+						return {
+							height: box.height,
+							spread:
+								Math.max(...controls.map(control => control.middle)) -
+								Math.min(...controls.map(control => control.middle)),
+							past: Math.max(...controls.map(control => control.right)) - box.right,
+							adds: row.querySelectorAll('[data-role-cell="add"]').length,
+						};
+					}),
+					heads: node.querySelectorAll('[data-role-head] [data-role-cell="add"]').length,
+					clearance: scroller.getBoundingClientRect().bottom - (last?.getBoundingClientRect().bottom ?? 0),
+					inset: parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--safe-b")) || 0,
+				};
+			});
+			if (!report) throw new Error("the Run sheet is not an action sheet");
+			expect(report.overflow, "no sideways overflow").toBeLessThanOrEqual(0);
+			for (const row of report.rows) {
+				expect(row.height, "a model line is one 32 px line").toBeLessThanOrEqual(33);
+				expect(row.spread, "the line's controls share one centre").toBeLessThanOrEqual(1);
+				expect(row.past, "no control passes the line's edge").toBeLessThanOrEqual(0.5);
+				expect(row.adds, "+ is not on a model line").toBe(0);
+			}
+			expect(report.heads, "Worker and Design each head their block with +").toBe(2);
+			expect(report.clearance - report.inset, "room under Model roles beyond the inset").toBeGreaterThanOrEqual(24);
+			await captureSheet(page, "sheet-orchestration", { width });
+		} finally {
+			await context.close();
+		}
+	});
+}
+
 /** The desktop popover is the same one-line rows at its own width. */
 for (const lang of ["ko", "en"] as const) {
 	for (const theme of ["dark", "light"] as const) {
