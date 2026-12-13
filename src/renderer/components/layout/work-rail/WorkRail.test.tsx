@@ -10,7 +10,7 @@ import { I18nProvider } from "../../../lib/i18n";
 import { useTabsStore } from "../../../stores/tabs";
 import { useTodoStore } from "../../../stores/todo";
 import { useUiStore } from "../../../stores/ui";
-import { botRailModel, sessionRailActive, todoRail } from "./work-rail-model";
+import { botRailModel, sessionRailActive, todoRail, workerRate } from "./work-rail-model";
 
 const { document, window, Element, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -27,6 +27,7 @@ Object.assign(window, {
 	cancelAnimationFrame: (handle: ReturnType<typeof setTimeout>) => clearTimeout(handle),
 });
 Reflect.set(window, "omp", {
+	bots: { itemsV2: async () => ({ workers: bots.bot?.workers ?? [], live: [] }) },
 	rpc: {
 		getJobs: vi.fn(async () => ({ type: "response", command: "get_jobs", success: true, data: { rows: [] } })),
 	},
@@ -83,7 +84,7 @@ const bots = vi.hoisted(() => ({
 }));
 vi.mock("../../../lib/bots-source", () => ({ useBotsAvailable: () => bots.bot !== null }));
 vi.mock("../../../stores/bots", () => ({
-	useBotsStore: (select: (state: unknown) => unknown) => select({ state: { bots: [] } }),
+	useBotsStore: (select: (state: unknown) => unknown) => select({ state: { bots: [] }, hostLive: () => true }),
 	botOfSession: () => bots.bot ?? undefined,
 	botOfFolder: () => undefined,
 	listedBotItems: () => bots.items,
@@ -294,7 +295,7 @@ describe("WorkRail: one fact, one place", () => {
 		bots.items = [
 			{ id: "i1", number: 1, title: "CI cache", status: "needs_you" },
 			{ id: "i2", number: 2, title: "Release notes", status: "working" },
-			// A question has its own bar above the composer (BotQuestionsDock): the rail neither counts nor lists it.
+			// Count questions while keeping their quick replies in BotQuestionsDock.
 			{
 				id: "i3",
 				number: 3,
@@ -304,14 +305,14 @@ describe("WorkRail: one fact, one place", () => {
 			},
 		];
 		await mount();
-		expect(part("needs")?.textContent).toBe("Needs you 1CI cache");
+		expect(part("needs")?.textContent).toBe("2");
 		// A mark and a figure each; the words are the part's name.
 		expect(part("running")?.textContent).toBe("1");
 		expect(part("running")?.getAttribute("aria-label")).toBe("Running 1");
 		expect(part("merge-ready")?.textContent).toBe("1");
 		expect(part("merge-ready")?.getAttribute("aria-label")).toBe("To merge 1");
-		expect(part("items")?.textContent).toBe("1");
-		expect(part("items")?.getAttribute("aria-label")).toBe("Items 1");
+		expect(part("waiting")).toBeNull();
+		expect(part("rate")).toBeNull();
 		expect(part("routines")).toBeNull();
 		await act(async () => part("merge")?.click());
 		expect(actions.handToTab).toHaveBeenCalledWith("t1", expect.objectContaining({ mode: "append" }));
@@ -325,9 +326,31 @@ describe("WorkRail: one fact, one place", () => {
 		expect(actions.handToTab.mock.calls[1]?.[1].text).not.toContain("Session cleanup");
 		await act(async () => part("reply")?.click());
 		expect(actions.showBotItemInPanel).toHaveBeenCalledWith(expect.objectContaining({ id: "momo" }), "i1");
-		await act(async () => part("items")?.click());
+		await act(async () => part("running")?.click());
 		expect(actions.revealBotPanel).toHaveBeenCalledOnce();
 	});
+});
+
+it("uses the host item number in the rail's merge request", async () => {
+	bots.bot = {
+		id: "momo",
+		name: "Momo",
+		workers: [
+			{
+				session: "s2",
+				title: "Session cleanup",
+				cwd: "/w",
+				branch: "agent-52",
+				since: "",
+				state: "idle",
+				itemNumber: 52,
+				itemTitle: "Release notes",
+			},
+		],
+	};
+	await mount();
+	await act(async () => part("merge")?.click());
+	expect(actions.handToTab.mock.calls[0]?.[1].text).toContain("#52 Release notes");
 });
 
 describe("WorkRail hides while idle (#73)", () => {
@@ -355,7 +378,7 @@ describe("WorkRail hides while idle (#73)", () => {
 				bots.items = [PLANNED, { id: "i4", number: 4, title: "Release notes", status: "working" }];
 				await mount();
 				expect(rail()).not.toBeNull();
-				expect(part("items")).not.toBeNull();
+				expect(part("waiting")?.textContent).toBe("1");
 			});
 
 			it("shows a bot's rail for a question, a worker at work or a branch to merge", async () => {
@@ -367,7 +390,7 @@ describe("WorkRail hides while idle (#73)", () => {
 				bots.items = [PLANNED];
 				bots.bot = { id: "momo", name: "Momo", workers: [{ ...IDLE_WORKER, state: "working" }] };
 				await mount();
-				expect(part(phone ? "workers" : "running")).not.toBeNull();
+				expect(part("running")).not.toBeNull();
 				await act(async () => root.unmount());
 				bots.bot = { id: "momo", name: "Momo", workers: [{ ...IDLE_WORKER, branch: "agent-5a04" }] };
 				await mount();
@@ -413,7 +436,6 @@ describe("WorkRail hides while idle (#73)", () => {
 });
 
 describe("WorkRail on a phone: one dense line that opens the sheet (#72)", () => {
-	const line = () => pane.querySelector("[data-rail-open-sheet]")?.textContent;
 	const WORKERS: BotWorker[] = [
 		{ session: "s0", title: "Older run", cwd: "/w", branch: null, since: "", state: "working" },
 		{ session: "s1", title: "Before starting, reset to dev", cwd: "/w", branch: null, since: "", state: "working" },
@@ -428,52 +450,57 @@ describe("WorkRail on a phone: one dense line that opens the sheet (#72)", () =>
 	};
 	const OPEN = { id: "i2", number: 2, title: "Release notes", status: "working" };
 
-	it("names a bot's workers, the newest one at work by its item, and the open items", async () => {
+	it("shows the same icon counts and live mean in the single sheet button and the desktop parts", async () => {
 		asPhone();
-		bots.bot = { id: "momo", name: "Momo", workers: WORKERS };
-		bots.items = [OPEN];
-		linked.titles = { s1: "#72 Phone rail" };
+		const workers = WORKERS.map((worker, i) => ({
+			...worker,
+			live: { tokensPerSecond: [40, 56, 900][i], estimatedRate: i === 1 },
+		}));
+		bots.bot = { id: "momo", name: "Momo", workers };
+		bots.items = [ASK, OPEN, { ...OPEN, status: "waiting" }, { ...OPEN, status: "planned" }];
 		await mount();
 		expect(rail()?.hasAttribute("data-compact")).toBe(true);
-		expect(line()).toBe("Workers 3·#72 Phone railItems 1");
-		// No part is a control of its own: the whole line is the one button, and no board disclosure stands beside it
-		// (#121: one way in).
-		expect(pane.querySelectorAll("button[data-rail-part]")).toHaveLength(0);
-		expect(pane.querySelector("[data-board-host]")).toBeNull();
+		expect(rail()?.textContent).not.toMatch(/Workers|Items|CI cache|Before starting/);
+		expect(part("running")?.textContent).toBe("2");
+		expect(part("needs")?.textContent).toBe("1");
+		expect(part("waiting")?.textContent).toBe("2");
+		expect(part("merge-ready")?.textContent).toBe("1");
+		expect(part("rate")?.textContent).toBe("~48 tok/s");
 		expect(pane.querySelectorAll("button")).toHaveLength(1);
-		// The rail names the workers, so the transcript's line per child steps aside.
 		expect(railHoldsWorkers).toBe(true);
-		// A worker no item names keeps its session's title.
-		await act(async () => root.unmount());
-		linked.titles = {};
-		await mount();
-		expect(line()).toBe("Workers 3·Before starting, reset to devItems 1");
+		await resizeRail(800);
+		expect(part("rate")?.textContent).toBe("~48 tok/s");
+		expect(part("reply")).toBeNull();
+		await act(async () => part("rate")?.click());
+		expect(actions.revealBotPanel).toHaveBeenCalledOnce();
 	});
 
-	it("leads with an item waiting on the owner, the workers a count after it; a question stays in its own bar", async () => {
-		asPhone();
-		bots.bot = { id: "momo", name: "Momo", workers: WORKERS };
-		bots.items = [{ ...ASK, question: undefined }, OPEN];
-		await mount();
-		expect(line()).toBe("Needs you 1·CI cacheWorkers 3");
-		expect(part("items")).toBeNull();
-		await act(async () => root.unmount());
-		bots.items = [ASK, OPEN];
-		await mount();
-		expect(line()).toBe("Workers 3·Before starting, reset to devItems 1");
+	it("averages each generating session once and omits the rate when no worker streams", () => {
+		const worker = (tokensPerSecond: number) => ({ ...WORKERS[0]!, live: { tokensPerSecond } });
+		const silent = [
+			...WORKERS,
+			worker(0),
+			worker(-1),
+			worker(Number.NaN),
+			worker(Infinity),
+			{ ...WORKERS[2]!, live: { tokensPerSecond: 99 } },
+		];
+		expect(workerRate(silent)).toBeNull();
+		expect(workerRate([])).toBeNull();
+		expect(workerRate([worker(0.49)])).toBeNull();
+		expect(workerRate([worker(7.5)])).toEqual({ rate: 8, estimated: false });
+		expect(workerRate([worker(7.5), { ...worker(8.49), session: "second" }])).toEqual({ rate: 8, estimated: false });
+		expect(workerRate([...silent, worker(42), worker(56)])).toEqual({ rate: 42, estimated: false });
 	});
 
-	it("says what waits to merge once no worker runs, and the items alone without workers", async () => {
+	it("keeps in-progress items visible without a worker", async () => {
 		asPhone();
-		bots.bot = { id: "momo", name: "Momo", workers: [WORKERS[2]!] };
+		bots.bot = { id: "momo", name: "Momo", workers: [] };
 		bots.items = [OPEN];
 		await mount();
-		expect(line()).toBe("Workers 1To merge 1Items 1");
-		await act(async () => root.unmount());
-		bots.bot = { id: "momo", name: "Momo", workers: [] };
-		await mount();
-		expect(line()).toBe("Items 1");
-		// No worker to name: the transcript keeps its lines.
+		expect(part("running")?.textContent).toBe("1");
+		expect(part("needs")).toBeNull();
+		expect(part("waiting")).toBeNull();
 		expect(railHoldsWorkers).toBe(false);
 	});
 
@@ -636,7 +663,7 @@ describe("WorkRail: its own width is the one switch, on a phone and a desktop al
 		};
 		bots.items = [{ id: "i2", number: 2, title: "Release notes", status: "working" }];
 		await mount();
-		expect(opener()?.textContent).toBe("Workers 1·Session cleanupItems 1");
+		expect(part("running")?.textContent).toBe("1");
 		expect(railHoldsWorkers).toBe(true);
 		// Wide, the rail still counts them and its panel lists them: the transcript's lines stay aside at every width.
 		await resizeRail(800);
@@ -711,20 +738,20 @@ describe("work-rail-model", () => {
 			state,
 		});
 		const model = botRailModel({
-			open: ["q", "a", "b"],
+			waiting: 2,
 			needs: ["q"],
 			workers: [worker("working", null), worker("idle", "one"), worker("idle", null), worker("closed", "two")],
 			routines: 2,
 		});
-		expect(model).toMatchObject({ running: 1, workers: 3, items: 2, routines: 2, empty: false });
-		expect(model.lead?.state).toBe("working");
+		expect(model).toMatchObject({ running: 1, workers: 3, waiting: 2, routines: 2, empty: false });
+
 		expect(model.mergeable.map(entry => entry.branch)).toEqual(["one"]);
-		expect(botRailModel({ open: [], needs: [], workers: [], routines: 0 }).empty).toBe(true);
+		expect(botRailModel({ waiting: 0, needs: [], workers: [], routines: 0 }).empty).toBe(true);
 	});
 
 	it("holds a bot's rail empty without a question, a worker at work, a merge or an item in progress (#73)", () => {
 		const idle: BotWorker = { session: "s", title: "", cwd: "/", branch: null, since: "", state: "idle" };
-		const base = { open: ["a", "b"], needs: [] as string[], workers: [idle], routines: 3 };
+		const base = { waiting: 2, needs: [] as string[], workers: [idle], routines: 3 };
 		expect(botRailModel(base).empty).toBe(true);
 		expect(botRailModel({ ...base, working: 1 }).empty).toBe(false);
 		expect(botRailModel({ ...base, needs: ["a"] }).empty).toBe(false);

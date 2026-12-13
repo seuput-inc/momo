@@ -9,7 +9,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Bot, BotWorker } from "../../shared/bots";
 import { ITEMS_LINKED_MAX, type ItemsV2Request } from "../../shared/items-v2";
 import type { OpenedChildRow } from "../components/layout/work-board/opened-children";
-import { type ItemLink, linkedItemTitle } from "../lib/item-links";
+import { type ItemLink, linkedItemTitle, newestItemLink } from "../lib/item-links";
 import { botOfFolder, botOfSession, useBotsStore } from "../stores/bots";
 import { cachedItemQuery, queryItems } from "../stores/item-query";
 import { useTabsStore } from "../stores/tabs";
@@ -90,6 +90,32 @@ export function useItemLinks(bot: string | undefined, device: string | undefined
 		}
 		return links;
 	}, [loaded, plan]);
+}
+
+/** Mail keeps the sender's host tab id even when its display title changes. Resolve only on this chat's host. */
+export function useMailItemNumber(tabId: string | null, sender: string | undefined): number | undefined {
+	const tab = useTabsStore(s => s.tabs.find(entry => entry.id === tabId));
+	const bot = useBotsStore(s =>
+		tab && sender && sender !== "momo"
+			? (botOfSession(s.state.bots, tab.sessionPath ?? tab.pendingSessionPath, tab.device) ??
+				botOfFolder(s.state.bots, tab.cwd, tab.device))
+			: undefined,
+	);
+	const worker = (bot?.workers ?? bot?.workerLinks)?.find(row => row.tabId === sender || row.session === sender);
+	const number = worker && "itemNumber" in worker ? worker.itemNumber : undefined;
+	// A saved report can outlive the worker list. Ask for the exact sender key and any known session alias.
+	const session = worker?.session ?? sender;
+	const key =
+		bot && sender && session && number === undefined
+			? linkSessionKey(
+					new Map([
+						[sender, session],
+						[session, session],
+					]),
+				)
+			: "";
+	const links = useItemLinks(bot?.id, bot?.device, key);
+	return number ?? newestItemLink(links, session)?.number;
 }
 
 /** The title each of a bot's workers is shown by: its item's, else undefined (the caller keeps the session's). */

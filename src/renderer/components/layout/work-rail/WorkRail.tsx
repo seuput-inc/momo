@@ -9,17 +9,14 @@
  * items and routines alone do not raise it); a session with an open todo, changes, a running or failed check, a port or an agent
  * (`sessionRailActive`; a clean branch's name alone does not). The panel's own button still opens the panel or sheet.
  *
- * - A bot's chat (B1): `● Needs you N  item | Reply | ◌ N | ⑂ N | Merge | ☰ N | ↻ N`: the workers at work, the
- *   branches to merge, the open items and the routines are a mark and a figure each, their words the part's name and
- *   tooltip. Its Needs you counts the items waiting without a question (a question has its own bar above the composer,
- *   `BotQuestionsDock`). Reply (the item opened in the panel) and Merge (the merge asked in the bot's own message
- *   box, as the panel's Merge does) act from the rail in one click; every other part opens the panel on the bot's Home.
+ * - A bot's chat counts running workers, items needing attention (including questions), planned/waiting items
+ *   and branches to merge. The rate is the average across workers streaming now. The wide rail also keeps Reply,
+ *   Merge and the routines. Questions with their own dock keep their quick replies there.
  * - A project session (B2): `branch ↑N | ◌ N/M current todo | +A −D | ✓ N/M | ● :port | Agents N`, each part opening
  *   the panel's view that holds it (Work, Changes, Checks, Preview) or the sidebar's agents.
  * - Any rail narrower than `COMPACT_RAIL_PX` (C1; #415: one switch, the rail's own width, so a phone and a desktop
  *   window made narrow draw the same line and sheet): one summary line over a full 1 px hairline, its facts parted by middle dots and never left blank (a
- *   bot's `● Needs you N · item · Workers N`, else `◌ Workers N · the item or title of the newest one at work ·
- *   Items M`; a session's `branch ↑N · ◌ Todos N/M · +A −D · Agents N`, the branch alone giving way), ending in a
+ *   bot's status counts and speed; a session's `branch ↑N · ◌ Todos N/M · +A −D · Agents N`, the branch alone giving way), ending in a
  *   chevron. The whole line is one way in (#121, the owner's phone: the chevron used to open the board as a second
  *   card over the line while the line opened a sheet): a tap or a swipe up opens the one bottom sheet
  *   (`WorkRailSheet`): the usage meters, the panel's own view and the board's zones that view does not list, at touch
@@ -34,18 +31,7 @@
  * rail marks its pane (`data-work-rail`) so the dock's twins of what it says (the todo card's peek, the island) step
  * aside without a `:has()` on the pane.
  */
-import {
-	Bot as BotIcon,
-	Check,
-	ChevronUp,
-	FileDiff,
-	GitBranch,
-	GitMerge,
-	ListTodo,
-	Repeat,
-	Rocket,
-	X,
-} from "lucide-react";
+import { Bot as BotIcon, Check, ChevronUp, FileDiff, GitBranch, GitMerge, Repeat, Rocket, X } from "lucide-react";
 import {
 	lazy,
 	type MouseEvent,
@@ -61,6 +47,7 @@ import {
 import { type Bot, itemsNeedingYou } from "../../../../shared/bots";
 import { PHONE_WIDTH_PX } from "../../../hooks/shell-queries";
 import { useBackgroundJobs } from "../../../hooks/use-background-jobs";
+import { useBotHome } from "../../../hooks/use-bot-home";
 import { revealBotPanel } from "../../../hooks/use-chat-inspector";
 import { useWorkerItemTitles } from "../../../hooks/use-item-links";
 import { useOpenedChildren } from "../../../hooks/use-opened-children";
@@ -80,6 +67,8 @@ import { useTodoStore } from "../../../stores/todo";
 import { type InspectorTab, useUiStore } from "../../../stores/ui";
 import { useWorkBoardStore } from "../../../stores/work-board";
 import { botAutomations, useSchedulesOf } from "../../bots/bot-automations";
+import { workerDisplayTitle } from "../../bots/bot-workers";
+import { ItemStatusIcon } from "../../bots/items/ItemStatusIcon";
 import { isClosed } from "../../bots/items/item-model";
 import { showBotItemInPanel } from "../../bots/items/item-place";
 import { PanelErrorBoundary, StatusDot, WorkingArc } from "../../common";
@@ -88,7 +77,7 @@ import { useBoardReveal } from "../work-board/board-reveal";
 import { useBoardStatus } from "../work-board/board-status";
 import { devServers } from "../work-board/session-board";
 import { useRecentChecks } from "../work-board/use-turn-check";
-import { botRailModel, sessionRailActive, todoRail } from "./work-rail-model";
+import { botRailModel, sessionRailActive, todoRail, workerRate } from "./work-rail-model";
 
 // The sheet holds the panel's views (BotInspectorHome, WorkSummaryPanel) and the board: loaded on the first tap, never
 // on a phone's first screen.
@@ -142,7 +131,13 @@ function Part({
 	const className = cx("omp-work-rail-part", flex && "omp-work-rail-part--flex", act && "omp-work-rail-part--act");
 	if (line || !onClick)
 		return (
-			<span className={className} data-rail-part={name}>
+			<span
+				className={className}
+				data-rail-part={name}
+				role={label ? "img" : undefined}
+				aria-label={label}
+				title={label}
+			>
 				{children}
 			</span>
 		);
@@ -160,13 +155,6 @@ function Part({
 		</button>
 	);
 }
-
-/** The middle dot between two facts of the summary line. */
-const dot = (
-	<span aria-hidden className="omp-work-rail-faint">
-		·
-	</span>
-);
 
 /** An upward drag at least this long on the summary line pulls the sheet up, as a tap does. */
 const SWIPE_UP_PX = 24;
@@ -206,7 +194,7 @@ function SummaryLine({ children, bot }: { children: ReactNode; bot: Bot | undefi
 			<button
 				aria-expanded={sheet}
 				aria-haspopup="dialog"
-				aria-label={t("workRail.openSheet")}
+				aria-label={bot ? undefined : t("workRail.openSheet")}
 				className="omp-work-rail-line"
 				data-rail-open-sheet=""
 				data-state={status.state}
@@ -223,6 +211,7 @@ function SummaryLine({ children, bot }: { children: ReactNode; bot: Bot | undefi
 				ref={line}
 				type="button"
 			>
+				{bot && <span className="sr-only">{t("workRail.openSheet")}</span>}
 				{children}
 				<span aria-hidden className="omp-work-rail-open">
 					{status.run && <Rocket className="omp-work-rail-icon" data-rail-run="" />}
@@ -325,6 +314,21 @@ function RailFrame({
 	);
 }
 
+/** Keep the live clock and its renders inside the meter, mounted only while the rail reports work. */
+function BotRate({ bot, line, home }: { bot: Bot; line: boolean; home: () => void }) {
+	const t = useT();
+	const online = useBotsStore(s => s.hostLive(bot.device));
+	const snapshot = useBotHome(bot, { online, active: true, hasRunningWork: true });
+	const average = snapshot.fresh ? workerRate(snapshot.workers) : null;
+	if (!average) return null;
+	const rate = `${average.estimated ? "~" : ""}${average.rate}`;
+	return (
+		<Part name="rate" line={line} label={t("chat.meter.average", { rate })} onClick={home}>
+			<span className="text-(--sc-text-muted) tabular-nums">{t("chat.meter.rate", { rate })}</span>
+		</Part>
+	);
+}
+
 function BotRail({ bot, tabId }: { bot: Bot; tabId: string | null }) {
 	const t = useT();
 	// The state itself, not the filtered list: a fresh array per read would re-render without end.
@@ -334,17 +338,13 @@ function BotRail({ bot, tabId }: { bot: Bot; tabId: string | null }) {
 	const routines = botAutomations(bot, schedules).length;
 	const model = useMemo(() => {
 		const listed = items.filter(item => !item.closedAt && !isClosed(item.status));
-		// A question folds into its own bar above the composer (`BotQuestionsDock`): one fact, one place.
-		const asking = new Set(itemsNeedingYou(listed, null, Date.now()).filter(item => item.question));
-		const open = listed.filter(item => !asking.has(item));
-		const needs = itemsNeedingYou(open, null, Date.now());
-		const working = open.filter(item => item.status === "working").length;
-		return botRailModel({ open, needs, workers: bot.workers ?? [], routines, working });
+		const needs = itemsNeedingYou(listed, null, Date.now());
+		const working = listed.filter(item => item.status === "working").length;
+		const waiting = listed.filter(item => item.status === "planned" || item.status === "waiting").length;
+		return botRailModel({ waiting, needs, workers: bot.workers ?? [], routines, working });
 	}, [items, bot.workers, routines]);
-	// The workers the rail names: the merges it asks for and, on the summary line, the one at work.
-	const named = useMemo(() => (model.lead ? [...model.mergeable, model.lead] : model.mergeable), [model]);
-	const itemTitle = useWorkerItemTitles(bot, named);
-	const first = model.needs[0];
+	const itemTitle = useWorkerItemTitles(bot, model.mergeable);
+	const first = model.needs.find(item => !item.question);
 	if (model.empty) return null;
 	const home = () => revealBotPanel(bot);
 	const reply = () => {
@@ -353,115 +353,69 @@ function BotRail({ bot, tabId }: { bot: Bot; tabId: string | null }) {
 	const mergeable = model.mergeable[0];
 	const merge = () => {
 		if (!mergeable || !tabId) return;
-		const title = itemTitle(mergeable) || mergeable.title || t("bots.chats.untitled");
+		const title = workerDisplayTitle(mergeable, itemTitle(mergeable), t("bots.chats.untitled"));
 		handToTab(tabId, {
 			text: t("bots.inspector.workerMergeAsk", { title, branch: mergeable.branch ?? "" }),
 			mode: "append",
 		});
 	};
-	const leadTitle = model.lead ? itemTitle(model.lead) || model.lead.title : "";
-	const asks = model.needs.length > 0;
-	const line = (
+	const counts = (line: boolean) => (
 		<>
-			{asks && (
-				<Part flex name="needs" line>
-					<StatusDot decorative tone="attention" />
-					<b>{t("workRail.needs", { count: model.needs.length })}</b>
-					{dot}
-					{first && <span className="omp-work-rail-quiet">{first.title}</span>}
+			{model.running > 0 && (
+				<Part line={line} label={t("workRail.running", { count: model.running })} name="running" onClick={home}>
+					<ItemStatusIcon status="working" live />
+					<b>{model.running}</b>
 				</Part>
 			)}
-			{model.workers > 0 && (
-				<Part flex={!asks && !!leadTitle} name="workers" line>
-					{model.running > 0 ? <WorkingArc state="turn" /> : null}
-					{asks ? (
-						<span>{t("workRail.workers", { count: model.workers })}</span>
-					) : (
-						<b>{t("workRail.workers", { count: model.workers })}</b>
-					)}
-					{!asks && leadTitle && (
-						<>
-							{dot}
-							<span className="omp-work-rail-quiet">{leadTitle}</span>
-						</>
-					)}
+			{model.needs.length > 0 && (
+				<Part line={line} label={t("workRail.needs", { count: model.needs.length })} name="needs" onClick={home}>
+					<ItemStatusIcon status="needs_you" />
+					<b>{model.needs.length}</b>
 				</Part>
 			)}
-			{!asks && !model.lead && model.mergeable.length > 0 && (
-				<Part name="merge-ready" line>
-					<span>{t("workRail.mergeReady", { count: model.mergeable.length })}</span>
+			{!line && first && (
+				<Part act name="reply" onClick={reply}>
+					{t("workRail.reply")}
 				</Part>
 			)}
-			{!asks && model.items > 0 && (
-				<Part name="items" line>
-					<span>{t("workRail.items", { count: model.items })}</span>
+			{model.waiting > 0 && (
+				<Part line={line} label={t("dock.island.waiting", { count: model.waiting })} name="waiting" onClick={home}>
+					<ItemStatusIcon status="waiting" />
+					<span>{model.waiting}</span>
 				</Part>
 			)}
-			{!asks && model.workers === 0 && model.routines > 0 && (
-				<Part name="routines" line>
-					<span>{t("workRail.routines", { count: model.routines })}</span>
+			{model.mergeable.length > 0 && (
+				<Part
+					line={line}
+					label={t("workRail.mergeReady", { count: model.mergeable.length })}
+					name="merge-ready"
+					onClick={home}
+				>
+					<GitMerge aria-hidden className="omp-work-rail-icon text-(--sc-success)" />
+					<span>{model.mergeable.length}</span>
 				</Part>
 			)}
+			{!line && mergeable && tabId && (
+				<Part act name="merge" onClick={merge}>
+					{t("workRail.merge")}
+				</Part>
+			)}
+			{!line && model.routines > 0 && (
+				<Part label={t("workRail.routines", { count: model.routines })} name="routines" onClick={home}>
+					<Repeat aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
+					<span>{model.routines}</span>
+				</Part>
+			)}
+			{bot.workers?.some(worker => worker.state === "working") && <BotRate bot={bot} line={line} home={home} />}
 		</>
 	);
 	return (
 		<RailFrame
 			bot={bot}
-			line={line}
+			line={counts(true)}
 			parts={
 				<>
-					{first && (
-						<>
-							<Part flex label={t("workRail.openPanel")} name="needs" onClick={home}>
-								<StatusDot decorative tone="attention" />
-								<b>{t("workRail.needs", { count: model.needs.length })}</b>
-								<span className="omp-work-rail-quiet">{first.title}</span>
-							</Part>
-							<Part act name="reply" onClick={reply}>
-								{t("workRail.reply")}
-							</Part>
-						</>
-					)}
-					{model.running > 0 && (
-						<Part
-							flex={!first}
-							label={t("workRail.running", { count: model.running })}
-							name="running"
-							onClick={home}
-						>
-							<WorkingArc state="turn" />
-							<span>{model.running}</span>
-						</Part>
-					)}
-					{model.mergeable.length > 0 && (
-						<>
-							<Part
-								label={t("workRail.mergeReady", { count: model.mergeable.length })}
-								name="merge-ready"
-								onClick={home}
-							>
-								<GitMerge aria-hidden className="omp-work-rail-icon text-(--sc-success)" />
-								<span>{model.mergeable.length}</span>
-							</Part>
-							{tabId && (
-								<Part act name="merge" onClick={merge}>
-									{t("workRail.merge")}
-								</Part>
-							)}
-						</>
-					)}
-					{model.items > 0 && (
-						<Part label={t("workRail.items", { count: model.items })} name="items" onClick={home}>
-							<ListTodo aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
-							<span>{model.items}</span>
-						</Part>
-					)}
-					{model.routines > 0 && (
-						<Part label={t("workRail.routines", { count: model.routines })} name="routines" onClick={home}>
-							<Repeat aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
-							<span>{model.routines}</span>
-						</Part>
-					)}
+					{counts(false)}
 					<span aria-hidden className="omp-work-rail-fill" />
 				</>
 			}
