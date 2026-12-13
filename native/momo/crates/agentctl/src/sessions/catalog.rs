@@ -1163,7 +1163,9 @@ mod tests {
         ] {
             let journal = cli_journal_id(backend, id);
             let mut header = JournalHeader::new(&journal, backend);
-            header.cwd = Some(cwd.canonicalize().unwrap());
+            // CliTranscriptJournal keeps the launch spelling. Canonicalizing just the journal
+            // expands the Windows runner's 8.3 temp path and breaks the lexical Home check.
+            header.cwd = Some(cwd.to_owned());
             header.metadata.insert("catalogNativeId".into(), id.into());
             store.create_new(&header).unwrap();
             message(&store, &journal);
@@ -1178,6 +1180,7 @@ mod tests {
         assert_eq!(listed.len(), 2, "{listed:?}");
         let bot = listed.iter().find(|row| row["path"] == reference).unwrap();
         assert_eq!(bot["botChatId"], "games");
+        assert_eq!(bot["cwd"], json!(folder));
         assert_eq!(bot["heldOnHost"], true);
         assert!(!bot.to_string().contains(&handle.native_id));
         assert_eq!(bot["title"], "게임즈 home chat");
