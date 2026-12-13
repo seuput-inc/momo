@@ -715,6 +715,34 @@ struct McpClient {
     seq: u64,
 }
 
+// Windows' bare executable lookup misses npm's npx.cmd. Search only absolute
+// PATH entries, without adding the checkout. Give the resolved file and
+// separate arguments to Rust's batch launcher so it handles cmd.exe escaping.
+#[cfg(any(windows, test))]
+fn windows_stdio_program(
+    command: &str,
+    runtime: &BTreeMap<String, String>,
+    server: &BTreeMap<String, String>,
+) -> PathBuf {
+    let given = Path::new(command);
+    if command.contains(['\\', '/', ':']) || given.extension().is_some() {
+        return given.to_owned();
+    }
+    let path = server
+        .iter()
+        .rev()
+        .chain(runtime.iter().rev())
+        .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+        .map(|(_, value)| std::ffi::OsString::from(value))
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    let dirs: Vec<_> = std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .collect();
+    let names = momo_base::launch::launcher_names(command, "win32");
+    detect::find_in_dirs(&dirs, &names, true).unwrap_or_else(|| given.to_owned())
+}
+
 impl McpClient {
     async fn connect(transport: UserMcpTransport, root: &Path) -> Option<Self> {
         let connection = match transport {
@@ -725,10 +753,12 @@ impl McpClient {
                 cwd,
             } => {
                 use std::process::Stdio;
-                let mut cmd = Command::new(command);
                 let mut runtime_env = BTreeMap::new();
                 detect::with_host_tool_env(&mut runtime_env).await;
                 runtime_env.retain(|key, _| !key.to_ascii_uppercase().starts_with("MOMO_"));
+                #[cfg(windows)]
+                let command = windows_stdio_program(&command, &runtime_env, &env);
+                let mut cmd = Command::new(command);
                 cmd.envs(runtime_env);
                 detect::scrub_ambient_auth_command(&mut cmd, &[]);
                 for key in std::env::vars_os().map(|(key, _)| key) {
@@ -1027,6 +1057,61 @@ impl DirectMcp {
 pub(crate) mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn windows_stdio_finds_the_npm_shim_on_the_servers_path_and_keeps_explicit_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let npm = dir.path().join("스풋 도구");
+        fs::create_dir(&npm).unwrap();
+        let env = |key: &str, path: &Path| {
+            BTreeMap::from([(key.to_owned(), path.to_string_lossy().into_owned())])
+        };
+        let runtime = env("PATH", dir.path());
+        let server = env("Path", &npm);
+        fs::write(dir.path().join("npx.exe"), "").unwrap();
+        fs::write(npm.join("npx"), "#!/bin/sh").unwrap();
+        let resolve = |name| windows_stdio_program(name, &runtime, &server);
+        assert_eq!(resolve("npx"), Path::new("npx"));
+        fs::write(npm.join("npx.cmd"), "").unwrap();
+        assert_eq!(resolve("npx"), npm.join("npx.cmd"));
+        fs::write(npm.join("npx.exe"), "").unwrap();
+        assert_eq!(resolve("npx"), npm.join("npx.exe"));
+        for name in [r".\npx", "npx.cmd", "tools/npx", r"C:\tools\npx"] {
+            assert_eq!(resolve(name), Path::new(name));
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_stdio_starts_a_batch_shim_with_one_quoted_argument() {
+        let dir = tempfile::tempdir().unwrap();
+        let npm = dir.path().join("스풋 도구");
+        fs::create_dir(&npm).unwrap();
+        fs::write(
+            npm.join("momo-fixture-mcp.cmd"),
+            concat!(
+                "@echo off\r\n",
+                "if not \"%~1\"==\"mcp & data\" exit /b 1\r\n",
+                "set /p init=\r\n",
+                "echo {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}\r\n",
+                "set /p notification=\r\n"
+            ),
+        )
+        .unwrap();
+        let transport = UserMcpTransport::Stdio {
+            command: "momo-fixture-mcp".to_owned(),
+            args: vec!["mcp & data".to_owned()],
+            env: BTreeMap::from([("Path".to_owned(), npm.to_string_lossy().into_owned())]),
+            cwd: None,
+        };
+        let client = timeout(
+            Duration::from_secs(10),
+            McpClient::connect(transport, dir.path()),
+        )
+        .await
+        .expect("the batch shim did not respond");
+        assert!(client.is_some());
+    }
 
     #[cfg(unix)]
     #[tokio::test]

@@ -3056,6 +3056,31 @@ fn paired_bot_world(folder: &str, home: &str) -> Value {
 }
 
 #[tokio::test]
+async fn a_paired_bot_home_never_resolves_its_saved_id_on_another_computer() {
+    let root = Scratch::new();
+    let path = r"\\?\c:\스풋게임즈\chat_same1234.jsonl";
+    let (control, _, _) = ada(&root, Mails::default(), move |method, args| match method {
+        "botHome" => Some(json!({"path":path,"name":"스풋"})),
+        "stored" if args["device"] == "mac1" => Some(json!([{
+            "id":"same1234","path":"C:/스풋게임즈/chat_same1234.jsonl","heldOnHost":true,
+        }])),
+        "spawn" if args["request"]["device"] == "mac1" => Some(json!({"tabId":"yuyu1"})),
+        _ => None,
+    })
+    .await;
+    let mut world = paired_bot_world(&root.0.join("ada").to_string_lossy(), "");
+    world["tabs"][2]["sessionPath"] = json!("/local/chat_same1234.jsonl");
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    let tabs = control.host.state().tabs.clone();
+    let target = control
+        .bot_target(&tabs[0], &tabs, "스풋@맥북")
+        .await
+        .unwrap();
+    assert_eq!(target.tab_id, "yuyu1");
+    assert_eq!(target.device.as_deref(), Some("mac1"));
+}
+
+#[tokio::test]
 async fn a_paired_bot_whose_home_is_a_native_conversation_is_its_open_tab_there() {
     let root = Scratch::new();
     let home = "0b9f6c1e-2c33-4f1d-9a51-7d1c2f0e4a10";

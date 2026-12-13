@@ -174,20 +174,24 @@ fn join(base: &Path, tail: &str) -> PathBuf {
     resolve(Path::new(&joined))
 }
 
-/// The last segment of `raw` as node's `path.basename` reads it, backslashes already turned into `/`.
-fn basename(raw: &str) -> &str {
-    #[cfg(windows)]
-    let raw = match raw.as_bytes() {
-        [drive, b':', ..] if drive.is_ascii_alphabetic() => &raw[2..],
-        _ => raw,
-    };
-    raw.trim_end_matches('/').rsplit('/').next().unwrap_or("")
-}
-
 /// One path segment safe to create: no separators or control characters, no leading dots, not too long.
 pub fn safe_name(raw: &str) -> String {
+    safe_name_for(raw, cfg!(windows))
+}
+
+fn safe_name_for(raw: &str, windows: bool) -> String {
+    const MAX_UNITS: usize = 200;
+    // Node's path.win32.basename also drops a leading drive on a drive-relative path.
+    let raw = match raw.as_bytes() {
+        [drive, b':', ..] if windows && drive.is_ascii_alphabetic() => &raw[2..],
+        _ => raw,
+    };
     let slashed = raw.replace('\\', "/");
-    let cleaned: String = basename(&slashed)
+    let cleaned: String = slashed
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
         .chars()
         .filter(|ch| !ch.is_control())
         .collect();
@@ -195,11 +199,37 @@ pub fn safe_name(raw: &str) -> String {
         .trim_start_matches('.')
         .trim_matches(super::auth::js_space);
     let units: Vec<u16> = cleaned.encode_utf16().collect();
-    let name = if units.len() > 200 {
-        String::from_utf16_lossy(&units[units.len() - 200..])
+    let mut name = if units.len() > MAX_UNITS {
+        String::from_utf16_lossy(&units[units.len() - MAX_UNITS..])
     } else {
         cleaned.to_owned()
     };
+    if windows {
+        // A phone or another computer can send a name Win32 cannot create. Check the
+        // final segment after shortening, since the cut can expose a device name.
+        name = name
+            .trim_matches([' ', '.'])
+            .replace(['<', '>', ':', '"', '|', '?', '*'], "_");
+        let stem = name
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(' ')
+            .to_ascii_lowercase();
+        let port = stem
+            .strip_prefix("com")
+            .or_else(|| stem.strip_prefix("lpt"));
+        if matches!(
+            stem.as_str(),
+            "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" | "clock$"
+        ) || port.is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n))
+        {
+            if crate::utf16_len(&name) == MAX_UNITS {
+                name.remove(0);
+            }
+            name.insert(0, '_');
+        }
+    }
     if name.is_empty() {
         "upload".to_owned()
     } else {
@@ -1007,6 +1037,30 @@ mod tests {
             Ok(_) => 0,
             Err(failure) => failure.status,
         }
+    }
+
+    #[test]
+    fn windows_uploads_keep_one_usable_filename_from_the_sending_device() {
+        for (raw, expected) in [
+            ("스풋게임즈/스풋?.txt", "스풋_.txt"),
+            (r"C:\스풋\보고서 09:20.pdf", "보고서 09_20.pdf"),
+            (r#"a<b>"c|d*e. "#, "a_b__c_d_e"),
+            (" . . ", "upload"),
+            ("NUL .txt", "_NUL .txt"),
+            ("Con.log.bak", "_Con.log.bak"),
+            ("LPT³.png", "_LPT³.png"),
+            ("com1", "_com1"),
+            ("COM10", "COM10"),
+            ("한글 이름.png", "한글 이름.png"),
+        ] {
+            assert_eq!(safe_name_for(raw, true), expected, "{raw:?}");
+        }
+        let long = format!("xCON.{}.txt", "가".repeat(192));
+        let stored = safe_name_for(&long, true);
+        assert!(stored.starts_with('_') && stored.ends_with(".txt"));
+        assert_eq!(crate::utf16_len(&stored), 200);
+        assert_eq!(safe_name_for("스풋?.txt", false), "스풋?.txt");
+        assert_eq!(safe_name_for("NUL.txt", false), "NUL.txt");
     }
 
     #[test]

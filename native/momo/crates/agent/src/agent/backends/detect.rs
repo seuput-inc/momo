@@ -1983,7 +1983,11 @@ fn candidate_filenames(stem: &str, env: &DiscoveryEnv) -> Vec<String> {
     exts.into_iter().map(|ext| format!("{stem}{ext}")).collect()
 }
 
-fn find_in_dirs(dirs: &[PathBuf], names: &[String], is_windows: bool) -> Option<PathBuf> {
+pub(in crate::agent) fn find_in_dirs(
+    dirs: &[PathBuf],
+    names: &[String],
+    is_windows: bool,
+) -> Option<PathBuf> {
     for dir in dirs {
         if dir.as_os_str().is_empty() {
             continue;

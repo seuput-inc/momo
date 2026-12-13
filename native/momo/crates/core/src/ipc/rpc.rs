@@ -370,7 +370,9 @@ fn peer_command(command: &Value) -> bool {
         return false;
     }
     match command["type"].as_str() {
-        None | Some("agent_control_item_mail") => false,
+        None | Some("agent_control_item_mail" | "agent_control_worker" | "agent_control_aside") => {
+            false
+        }
         Some(kind) if LocalCommand::is_page_abort(kind) => {
             LocalCommand::page_abort(command).is_some()
         }
@@ -811,7 +813,13 @@ mod tests {
                 assert!(!peer_command(&forged));
             }
         }
-        assert!(!peer_command(&json!({"type":"agent_control_item_mail"})));
+        for kind in [
+            "agent_control_item_mail",
+            "agent_control_worker",
+            "agent_control_aside",
+        ] {
+            assert!(!peer_command(&json!({"type":kind})));
+        }
         assert!(!peer_command(
             &json!({"type":"read_image_blob","origin":"forged"})
         ));

@@ -574,6 +574,20 @@ mod peer_tests {
             .await;
         assert_ne!(denied["ok"], true);
         assert!(seen.try_recv().is_err());
+        // An attached view can send an aside, but cannot turn a person's
+        // existing session into a worker or select a different lane.
+        let aside = json!({"type":"agent_control_aside","message":"스풋게임즈"});
+        let reply = wire
+            .request("tab.command", json!({"rtab":"r1","command":aside}))
+            .await;
+        assert_eq!(reply["result"]["success"], true, "{reply}");
+        assert_eq!(seen.try_recv().unwrap(), aside);
+        let mark = json!({"type":"agent_control_worker","from":"모모","worktree":false});
+        let denied = wire
+            .request("tab.command", json!({"rtab":"r1","command":mark}))
+            .await;
+        assert_eq!(denied["error"]["code"], "remote_blocked", "{denied}");
+        assert!(seen.try_recv().is_err());
         // These GUI requests must reach the mapped adapter once. The native
         // lane owns the result, including thinking, without an OMP bridge.
         for command in [
@@ -645,7 +659,33 @@ mod peer_tests {
             .await;
         assert_eq!(fresh["result"]["attached"], false, "{fresh}");
         assert_eq!(fresh["result"]["viewing"], false);
+        let (bridge, mut calls) = crate::sidecar::register_test_bridge_lane("paired-worker-bridge");
+        peer::test_worker_bridge(wire.peer.clone(), "r2".into()).await;
+        let mut managed = mark.clone();
+        managed["managed"] = json!(true);
+        let denied = wire
+            .request("tab.command", json!({"rtab":"r2","command":managed}))
+            .await;
+        assert_eq!(denied["error"]["code"], "remote_blocked");
+        let worker = wire
+            .request("tab.command", json!({"rtab":"r2","command":mark}))
+            .await;
+        assert_eq!(worker["result"]["success"], true, "{worker}");
+        assert_eq!(
+            calls.try_recv().unwrap(),
+            (
+                "agent_control.worker".into(),
+                json!({"from":"모모","worktree":false})
+            )
+        );
         peer::test_finish(wire.peer.clone(), "r2".into()).await;
+        let late = wire
+            .request("tab.command", json!({"rtab":"r2","command":mark}))
+            .await;
+        assert_eq!(late["error"]["code"], "remote_blocked");
+        assert!(calls.try_recv().is_err());
+        crate::sidecar::unregister_test_lane("paired-worker-bridge");
+        bridge.abort();
         let initial = wire.tab_event("r2", "status").await["hostTurn"].take();
         let end = wire.tab_event("r2", "events").await[1]["hostTurn"].take();
         assert_eq!(initial["turn"], 0);
@@ -664,6 +704,7 @@ mod peer_tests {
         wire.revoke();
         let revoked = wire.request("tab.open", open).await;
         assert_eq!(revoked["error"]["code"], "remote_blocked");
+        peer::test_hosted_caller().await;
         peer::test_close().await;
     }
 }

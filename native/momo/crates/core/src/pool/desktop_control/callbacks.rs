@@ -206,7 +206,14 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
         }
         "release" => {
             let win = window(ctx, tab)?;
-            if win <= 0 {
+            if win <= 0
+                && !(win == pool::peer::HOST
+                    && ctx.with(|p| {
+                        p.entry(tab).is_some_and(|e| {
+                            e.device.is_some() && e.viewers.is_empty() && e.device_views.is_empty()
+                        })
+                    }))
+            {
                 return Ok(json!(false));
             }
             let closed = pool::ipc_close_tab(
@@ -510,10 +517,17 @@ fn worker_backend(ctx: &Ctx, caller: &str, route: &Value) -> R<crate::agent::Bac
 
 async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
     let win = window(ctx, caller)?;
-    let backend = worker_backend(ctx, caller, &request["workerRoute"])?;
-    if !request["backend"].is_null() && request["backend"] != json!(backend) {
-        return Ok(json!({"backendChanged":"The session backend changed."}));
-    }
+    // Only the destination can resolve a worker's account and orchestration role.
+    let backend = if request["device"].is_string() {
+        backend(ctx, caller)?;
+        None
+    } else {
+        let selected = worker_backend(ctx, caller, &request["workerRoute"])?;
+        if !request["backend"].is_null() && request["backend"] != json!(selected) {
+            return Ok(json!({"backendChanged":"The session backend changed."}));
+        }
+        Some(selected)
+    };
     let caller_cwd = ctx
         .with(|p| p.entry(caller)?.cwd.clone())
         .or_else(|| {
@@ -541,6 +555,7 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
             session_path: path.map(str::to_owned),
             device: device.map(str::to_owned),
             restore_saved: request["restoreSaved"] == true,
+            worker_route: request.get("workerRoute").cloned(),
             role,
             ..Default::default()
         };
@@ -567,7 +582,15 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         if reply["refusal"] == "folder-missing" {
             return Ok(json!({"folderMissing":reply}));
         }
-        let id = reply["tabId"].as_str().ok_or_else(gone)?;
+        if let Some(owner) = reply["ownerTabId"].as_str() {
+            return Err(Fault::new(
+                "session_open_in_tab",
+                format!("This session is already open in tab {owner}."),
+            ));
+        }
+        let id = reply["tabId"].as_str().ok_or_else(|| {
+            Fault::new("spawn_failed", "The desktop could not open this session.")
+        })?;
         if let Some(parent) = opener {
             ctx.set_tab_opener(id, Some(&parent)).await?;
         }
@@ -602,7 +625,7 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         opener,
         worktree: reply.get("worktree").cloned(),
         role,
-        backend: Some(backend),
+        backend,
         worker_route: request.get("workerRoute").cloned(),
         task: request["task"].as_str().map(str::to_owned),
         ..Default::default()
@@ -678,19 +701,30 @@ pub(in crate::pool) async fn command(
     timeout: Duration,
 ) -> R<Value> {
     let kind = request["type"].as_str().ok_or_else(gone)?.to_owned();
-    // A paired worker has no local lane. Read the same attached tab as the
-    // viewer, including receipts that unblock the opener's completion sweep.
-    if matches!(
-        kind.as_str(),
-        "get_state"
-            | "get_last_assistant_text"
-            | "get_transcript_page"
-            | "get_session_stats"
-            | "agent_control_sent"
-    ) && ctx.with(|p| {
+    // Paired tabs have a device handle instead of a local lane, including
+    // temporary joins made by a hosted bot. Keep internal-only RPCs local.
+    if ctx.with(|p| {
         p.entry(tab)
             .is_some_and(|e| e.device.is_some() && !e.hosted_view)
     }) {
+        if !matches!(
+            kind.as_str(),
+            "get_state"
+                | "get_last_assistant_text"
+                | "get_transcript_page"
+                | "get_session_stats"
+                | "agent_control_sent"
+                | "prompt"
+                | "agent_control_aside"
+                | "agent_control_worker"
+                | "get_available_models"
+                | "get_model_roles"
+                | "set_model"
+                | "set_goal"
+                | "abort"
+        ) {
+            return Err(unsupported(&kind));
+        }
         return pool::desktop_paired::ask(
             ctx,
             tab,
@@ -876,4 +910,85 @@ fn worker_branch_preserves_the_last_component_and_custom_prefix() {
         split_branch(None, "x"),
         ("momo/agent/".into(), "agent-x".into())
     );
+}
+
+// Share the peer loopback's process-lifetime desktop.
+#[cfg(test)]
+pub(crate) async fn test_hosted_caller() {
+    use pool::peer::HOST;
+    on_pool(Some(DESKTOP), |ctx| {
+        Box::pin(async move {
+            let ctx = ctx.unwrap();
+            ctx.with(|p| {
+                p.windows.entry(HOST).or_default();
+                let mut caller = pool::state::Entry::new(
+                    p.next_seq(),
+                    "hosted-24".into(),
+                    HOST,
+                    "agent".into(),
+                    "ready".into(),
+                );
+                caller.cwd = Some("/bots/home".into());
+                p.entries.push(caller);
+            });
+            let opened = spawn(
+                &ctx,
+                "hosted-24",
+                &json!({
+                    "device":"desktop","folder":r"C:\Users\admin\스풋게임즈",
+                    "workerRoute":{"role":"worker","slot":3}
+                }),
+            )
+            .await
+            .unwrap();
+            let tab = opened["tabId"].as_str().unwrap();
+            let state = super::snapshot(&ctx).await.unwrap();
+            let row = state["observed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["row"]["tabId"] == tab)
+                .unwrap();
+            assert_eq!(row["opener"], "hosted-24");
+            assert_eq!(row["webEdits"], "unreported");
+            assert_eq!(row["row"]["cwd"], r"C:\Users\admin\스풋게임즈");
+            let send = |kind: &str| {
+                command(
+                    &ctx,
+                    tab,
+                    json!({"type":kind,"message":"안녕"}),
+                    Duration::from_secs(30),
+                )
+            };
+            // The book has not connected yet. A live remote tab must reach the same
+            // transport as get_state, never the local lane's tab_closed branch.
+            for kind in [
+                "get_state",
+                "prompt",
+                "agent_control_aside",
+                "agent_control_worker",
+                "set_model",
+                "abort",
+            ] {
+                let error = send(kind).await.unwrap_err();
+                assert_eq!(error.code, "remote_offline", "{kind}: {}", error.message);
+            }
+            assert_eq!(
+                send("agent_turn_scope").await.unwrap_err().code,
+                "unsupported"
+            );
+            let args = json!({"tabId":tab, "callerTabId":"hosted-24"});
+            ctx.with(|p| {
+                p.entry_mut(tab).unwrap().device_views.push(17);
+            });
+            assert_eq!(dispatch(&ctx, "release", &args).await.unwrap(), false);
+            ctx.with(|p| {
+                p.entry_mut(tab).unwrap().device_views.clear();
+            });
+            assert_eq!(dispatch(&ctx, "release", &args).await.unwrap(), true);
+            assert_eq!(send("prompt").await.unwrap_err().code, "tab_closed");
+        })
+    })
+    .await
+    .unwrap();
 }

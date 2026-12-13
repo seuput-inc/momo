@@ -240,23 +240,32 @@ impl Proc {
         done
     }
 
+    // A wedged child can leave the writer blocked in write_all with its queue full.
+    // Keep End ordered after prior writes, but count waiting for space against the grace.
+    async fn end_stdin_within_grace(&self, wait: Duration) -> bool {
+        let grace = self.within_grace(wait);
+        tokio::pin!(grace);
+        tokio::select! {
+            _ = self.stdin.send(StdinMsg::End) => grace.await,
+            exited = &mut grace => exited,
+        }
+    }
+
     async fn run_stop(&self, stdin_grace: Duration) {
         let Some(pid) = self.pid else { return };
         self.hold
             .relock()
             .begin(Instant::now() + self.timing.hold_max);
-        if !stdin_grace.is_zero() {
-            let _ = self.stdin.send(StdinMsg::End).await;
-            if self.within_grace(stdin_grace).await {
-                return;
-            }
+        if !stdin_grace.is_zero() && self.end_stdin_within_grace(stdin_grace).await {
+            return;
         }
-        if cfg!(windows) {
-            let _ = self.stdin.send(StdinMsg::End).await;
+        let exited = if cfg!(windows) {
+            self.end_stdin_within_grace(self.timing.grace).await
         } else {
             let _ = self.signals.send(Signal::Term).await;
-        }
-        if self.within_grace(self.timing.grace).await {
+            self.within_grace(self.timing.grace).await
+        };
+        if exited {
             return;
         }
         eprintln!("[omp-stop] omp {pid} still runs after its stop's grace: killing it");
@@ -307,7 +316,7 @@ fn kill_tree(
             Err(_) => false,
         };
         if !killed && !*exited.borrow() {
-            let _ = stdin.send(StdinMsg::End).await;
+            let _ = stdin.try_send(StdinMsg::End);
             let _ = signals.send(Signal::Term).await;
         }
     });
@@ -392,6 +401,26 @@ mod tests {
         assert_eq!(waits("(up to s)(up to 4 x)(up to 12 s) tail"), [(32, 12.0)]);
         assert_eq!(waits("(up to (up to 9 s)"), [(18, 9.0)]);
         assert!(waits("up to 5 s").is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_stdin_queue_cannot_block_the_stops_deadline_or_hide_an_exit() {
+        let (stdin, mut queue) = mpsc::channel(1);
+        assert!(stdin.try_send(StdinMsg::Line(vec![1])).is_ok());
+        let (exit, exited) = watch::channel(false);
+        let (signals, _) = mpsc::channel(1);
+        let proc = Proc::new(None, exited, stdin, signals, Timing::default());
+        let grace = Duration::from_secs(1);
+        let wait = || tokio::time::timeout(grace * 2, proc.end_stdin_within_grace(grace));
+        assert!(
+            !wait()
+                .await
+                .expect("a full queue must not prevent escalation")
+        );
+        exit.send_replace(true);
+        assert!(wait().await.expect("an exited child must end the wait"));
+        assert!(matches!(queue.try_recv(), Ok(StdinMsg::Line(_))));
+        assert!(queue.try_recv().is_err());
     }
 
     // ---- real processes: the cases of `omp-stop.test.ts` ------------------------------------------------------------
