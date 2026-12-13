@@ -506,6 +506,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn handleless_tab_and_window_require_the_owner_profile_before_opening() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        // No profile is bound. A native open must fail at the journal boundary,
+        // never fall back to the stock header reader or the caller's folder.
+        let bare = json!({"sessionPath":"thread-without-handle","cwd":"/untrusted"});
+        let journal = json!({"sessionPath":"momo-journal:codex:example"});
+        for result in [
+            ipc_spawn(ctx(Some(17), None), vec![bare.clone()]).await,
+            opening::new_window(ctx(Some(17), None), &bare)
+                .await
+                .map(Some),
+            opening::new_window(ctx(Some(17), None), &journal)
+                .await
+                .map(Some),
+        ] {
+            assert_eq!(result.unwrap_err().code, "sessions_unavailable");
+        }
+        for path in ["../thread", "sub/thread", r"C:\thread"] {
+            let result = ipc_spawn(ctx(Some(17), None), vec![json!({"sessionPath":path})]).await;
+            assert_eq!(result.unwrap_err().code, "invalid_session_path");
+        }
+    }
+
+    #[tokio::test]
     async fn fresh_tabs_reject_an_unknown_backend_before_opening_a_lane() {
         let fault = ipc_spawn(
             ctx(Some(17), None),

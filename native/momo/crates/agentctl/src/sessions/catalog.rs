@@ -653,11 +653,20 @@ pub(super) fn native_resume(input: Lookup) -> Result<Reply, Fault> {
     )
 }
 
-/// An unattended wake has a native id, not a sidebar row. Reopen only one matching, owned journal.
-fn wake_resume(input: Lookup) -> Result<Reply, Fault> {
+/// Page opens and paired hosts cannot claim a bot session through its raw ID.
+pub(super) fn tab_resume(input: Lookup) -> Result<Option<ResumeHandle>, Fault> {
+    if input.session_ref.starts_with(JOURNAL) {
+        let (audience, _, header) = verified(input)?;
+        return Ok(resume(&header, &audience.accounts));
+    }
+    by_native_id(input, false)
+}
+
+/// Without a backend-qualified reference, only one visible, owned journal may match.
+fn by_native_id(input: Lookup, allow_bot: bool) -> Result<Option<ResumeHandle>, Fault> {
     let session = &input.session_ref;
     if !crate::schedules::rules::native_session_id(session) {
-        return Err(unavailable("Invalid native wake session"));
+        return Err(unavailable("Invalid native session"));
     }
     let (audience, store) = Audience::load(input.scope)?;
     let mut found = None;
@@ -670,18 +679,18 @@ fn wake_resume(input: Lookup) -> Result<Reply, Fault> {
         };
         if let Some(header) = store
             .header(&id)
-            .map_err(|_| unavailable("Unreadable wake journal"))?
+            .map_err(|_| unavailable("Unreadable native journal"))?
             && header.backend == backend
             && header.version == JOURNAL_FORMAT_VERSION
-            && audience.native_visible(&header, true)
+            && audience.native_visible(&header, allow_bot)
             && let Some(handle) = resume(&header, &audience.accounts)
             && handle.native_id == *session
             && found.replace(handle).is_some()
         {
-            return Err(unavailable("Ambiguous native wake session"));
+            return Err(unavailable("Ambiguous native session"));
         }
     }
-    Reply::json(&found)
+    Ok(found)
 }
 
 #[derive(Default, Serialize)]
@@ -968,7 +977,9 @@ pub(super) fn register(registry: &mut Registry) {
         }))
     });
     registry.add("sessions.wakeResume", |call| {
-        Box::pin(super::blocking(move || wake_resume(call.params()?)))
+        Box::pin(super::blocking(move || {
+            Reply::json(&by_native_id(call.params()?, true)?)
+        }))
     });
     registry.add("sessions.editNativeJournal", |call| {
         Box::pin(super::blocking(move || {
@@ -1243,6 +1254,68 @@ mod tests {
                 .iter()
                 .any(|s| s["sessionRef"] == "momo-live:once" && s["heldOnHost"].is_null())
         );
+    }
+
+    #[test]
+    fn tab_resume_requires_one_visible_journal_and_its_enabled_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let native = "thread-without-handle";
+        let store = JournalStore::new(root.join("agent-journals"));
+        let add = |provider| {
+            let backend = BackendId::ProviderCli(provider);
+            let id = cli_journal_id(backend, native);
+            let mut header = JournalHeader::new(&id, backend);
+            header.cwd = Some(root.to_owned());
+            header
+                .metadata
+                .insert("catalogNativeId".into(), native.into());
+            header
+                .metadata
+                .insert("accountId".into(), provider.to_string());
+            store.create_new(&header).unwrap();
+            journal_ref(backend, &id)
+        };
+        let lookup = |path: &str| {
+            let mut query = scope(root);
+            query["sessionRef"] = json!(path);
+            tab_resume(serde_json::from_value(query).unwrap())
+        };
+        let accounts = |enabled| {
+            let rows = ["codex", "claude_code"].map(|provider| json!({
+                "id":provider,"kind":"provider_cli","backend":{"kind":"provider_cli","provider":provider},
+                "label":provider,"enabled":enabled,"status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1,
+                "storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":format!("{provider}/fixture"),
+                    "env_var":"HOME","secret_ref":provider}
+            }));
+            std::fs::write(
+                root.join("accounts.json"),
+                json!({"version":2,"revision":1,"accounts":rows}).to_string(),
+            )
+            .unwrap();
+        };
+        let reference = add(ProviderCliKind::Codex);
+        accounts(false);
+        assert!(lookup(native).unwrap().is_none());
+        assert!(lookup(&reference).unwrap().is_none());
+        accounts(true);
+        let handle = lookup(native).unwrap().unwrap();
+        assert_eq!(handle.native_id, native);
+        assert_eq!(handle.cwd.as_deref(), Some(root));
+        assert_eq!(handle.account_id(), Some("codex"));
+        assert_eq!(lookup(&reference).unwrap(), Some(handle.clone()));
+        assert!(lookup("missing").unwrap().is_none());
+        for bad in [
+            "../thread",
+            r"C:\thread",
+            "a.jsonl",
+            "momo-journal:codex:../thread",
+        ] {
+            assert!(lookup(bad).is_err(), "{bad}");
+        }
+        add(ProviderCliKind::ClaudeCode);
+        assert!(lookup(native).is_err());
+        assert_eq!(lookup(&reference).unwrap(), Some(handle));
     }
 
     #[test]
