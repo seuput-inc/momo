@@ -1,14 +1,15 @@
 import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
-import { act } from "react";
+import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { faceDrawing, faceTraits, REST_FACE_POSE } from "../../lib/bot-face";
-import { presencePose } from "../../lib/bot-face-acting";
+import { AvatarPerformance, presencePose } from "../../lib/bot-face-acting";
+import { FaceLife, type FaceMood, faceCharacter, type LifeFrame } from "../../lib/bot-face-life";
 import { attachBotFace, CHEER_MS } from "../../lib/bot-face-motion";
-import { AvatarDynamics, activeFaceCount } from "../../lib/bot-face-rig";
+import { AvatarDynamics, activeFaceCount, faceLoopRunning } from "../../lib/bot-face-rig";
 import { BotAvatar } from "../bots/BotAvatar";
-import { BotFace, faceClock } from "./BotFace";
+import { BotFace } from "./BotFace";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;
@@ -47,7 +48,80 @@ afterEach(async () => {
 	host?.remove();
 	vi.useRealTimers();
 	Object.defineProperty(document, "hidden", { configurable: true, value: false });
+	delete globals.IntersectionObserver;
 });
+
+/** The four bots of the owner's sidebar. */
+const ROSTER = ["bot-yuyu", "bot-momo", "bot-seuput", "bot-hwamulin"];
+const HZ = 60;
+
+function live(bot: string, mood: FaceMood = "idle", stream = `${bot}:1`): FaceLife {
+	return new FaceLife(faceCharacter(bot), stream, mood);
+}
+
+/** Steps `life` for `seconds`, handing each frame to `each`. */
+function run(life: FaceLife, seconds: number, each?: (frame: LifeFrame, at: number) => void, hz = HZ): void {
+	for (let i = 0; i < seconds * hz; i++) {
+		life.step(1 / hz);
+		each?.(life.frame, (i + 1) / hz);
+	}
+}
+
+/** Every place the eyes settled on, in order. */
+function fixations(life: FaceLife, seconds: number, hz = HZ): { x: number; y: number; at: number }[] {
+	const seen = [{ x: life.frame.eyeX, y: life.frame.eyeY, at: 0 }];
+	run(
+		life,
+		seconds,
+		(frame, at) => {
+			const last = seen[seen.length - 1];
+			if (frame.eyeX !== last.x || frame.eyeY !== last.y) seen.push({ x: frame.eyeX, y: frame.eyeY, at });
+		},
+		hz,
+	);
+	return seen;
+}
+
+/** Each blink's start and length in seconds, and how many times the lid closed in it. */
+function blinks(life: FaceLife, seconds: number): { at: number; length: number; dips: number }[] {
+	const seen: { at: number; length: number; dips: number }[] = [];
+	let open = true;
+	let closing = false;
+	let before = 0;
+	run(
+		life,
+		seconds,
+		(frame, at) => {
+			const lid = frame.blinkLeft;
+			if (lid > 0 && open) seen.push({ at, length: 0, dips: 0 });
+			const current = seen[seen.length - 1];
+			if (lid > 0) {
+				current.length = at - current.at;
+				if (lid > before && !closing) current.dips++;
+				closing = lid > before;
+			} else closing = false;
+			open = lid === 0;
+			before = lid;
+		},
+		240,
+	);
+	return seen;
+}
+
+function correlation(a: number[], b: number[]): number {
+	const mean = (list: number[]) => list.reduce((sum, value) => sum + value, 0) / list.length;
+	const ma = mean(a);
+	const mb = mean(b);
+	let cross = 0;
+	let va = 0;
+	let vb = 0;
+	for (let i = 0; i < a.length; i++) {
+		cross += (a[i] - ma) * (b[i] - mb);
+		va += (a[i] - ma) ** 2;
+		vb += (b[i] - mb) ** 2;
+	}
+	return cross / Math.sqrt(va * vb);
+}
 
 const part = (node: HTMLElement, name: string) => node.querySelector(`[data-face-part="${name}"]`);
 
@@ -81,13 +155,14 @@ describe("a bot's face", () => {
 	it("is two eyes on matte clay: no mouth, cheeks, glossy highlight or sparkle", async () => {
 		const page = await mount(<BotFace seed="bot-1" presence="happy" />);
 		const face = page.querySelector("[data-bot-face]") as HTMLElement;
-		expect(face.querySelectorAll("[data-face-part]")).toHaveLength(5);
+		expect(face.querySelectorAll("[data-face-part]")).toHaveLength(6);
 		expect(face.querySelectorAll("path")).toHaveLength(4);
 		const css = readFileSync(new URL("../../styles/bot-face.css", import.meta.url), "utf8");
 		expect(`${face.innerHTML}${css}`).not.toMatch(/mouth|cheek|spark|flash|pink/);
 	});
 
 	it("shows its state's eyes in one cut under reduced motion, without a frame", async () => {
+		vi.useFakeTimers();
 		reducedMotion(true);
 		const page = await mount(<BotFace seed="bot-1" />);
 		const node = page.querySelector("[data-bot-face]") as HTMLElement;
@@ -96,50 +171,129 @@ describe("a bot's face", () => {
 			faceDrawing(faceTraits("bot-1"), presencePose(presence, { x: 0, y: 0 }));
 		expect(part(node, "left")?.getAttribute("d")).toBe(still("troubled").left.path);
 		motion.update("thinking");
+		vi.advanceTimersByTime(5000);
 		expect(part(node, "body")?.getAttribute("d")).toBe(still("thinking").body);
 		expect(part(node, "left")?.getAttribute("d")).toBe(still("thinking").left.path);
+		expect(node.querySelector<HTMLElement>(".omp-face-head")?.style.transform).toBe(still("thinking").transform);
+		// No breath, no drift, no frame asked for, no timer kept.
+		for (const layer of ["breath", "gaze", "ground", "aura"])
+			expect(node.querySelector(`.omp-face-${layer}`)?.getAttribute("style") ?? "").toBe("");
 		expect(activeFaceCount()).toBe(0);
+		expect(faceLoopRunning()).toBe(false);
+		expect(vi.getTimerCount()).toBe(0);
 		expect(node.dataset.faceLive).toBeUndefined();
 		motion.dispose();
 	});
 
-	it("keeps no timer and no frame while its window is hidden", async () => {
+	it("keeps no timer and no frame while its window is hidden, and lives again when it shows", async () => {
 		vi.useFakeTimers();
 		reducedMotion(false);
-		Object.defineProperty(document, "hidden", { configurable: true, value: true });
 		const page = await mount(<BotFace seed="bot-1" />);
 		const node = page.querySelector("[data-bot-face]") as HTMLElement;
 		const motion = attachBotFace(node, "bot-1", "idle");
-		motion.update("thinking");
-		motion.update("idle");
+		vi.advanceTimersByTime(2000);
+		expect(activeFaceCount()).toBe(1);
+		Object.defineProperty(document, "hidden", { configurable: true, value: true });
+		document.dispatchEvent(new Event("visibilitychange"));
 		expect(vi.getTimerCount()).toBe(0);
 		expect(activeFaceCount()).toBe(0);
+		expect(faceLoopRunning()).toBe(false);
 		expect(node.dataset.faceLive).toBeUndefined();
-		// The state still reads, settled in one cut: the thinking squint, not the rest pose.
+		expect(node.querySelector(".omp-face-breath")?.getAttribute("style") ?? "").toBe("");
+		// The state still reads, settled in one cut: the thinking squint, not the rest pose, and it stays put.
 		motion.update("thinking");
-		expect(vi.getTimerCount()).toBe(0);
-		expect(part(node, "left")?.getAttribute("d")).not.toBe(
-			faceDrawing(faceTraits("bot-1"), REST_FACE_POSE).left.path,
+		const hidden = node.innerHTML;
+		expect(part(node, "left")?.getAttribute("d")).toBe(
+			faceDrawing(faceTraits("bot-1"), presencePose("thinking", { x: 0, y: 0 })).left.path,
 		);
+		vi.advanceTimersByTime(5000);
+		expect(node.innerHTML).toBe(hidden);
+		expect(vi.getTimerCount()).toBe(0);
 		Object.defineProperty(document, "hidden", { configurable: true, value: false });
 		document.dispatchEvent(new Event("visibilitychange"));
 		expect(node.dataset.faceLive).toBe("thinking");
+		expect(activeFaceCount()).toBe(1);
+		vi.advanceTimersByTime(2000);
+		expect(node.innerHTML).not.toBe(hidden);
 		motion.dispose();
+		expect(faceLoopRunning()).toBe(false);
 	});
 
-	it("moves while awake and then settles, leaving the frame queue", async () => {
+	it("pauses off screen and resumes in view, through one shared observer", async () => {
 		vi.useFakeTimers();
 		reducedMotion(false);
-		const page = await mount(<BotFace seed="bot-1" />);
-		const node = page.querySelector("[data-bot-face]") as HTMLElement;
-		const motion = attachBotFace(node, "bot-1", "idle");
-		motion.update("waiting");
+		const observers: { report: (entries: { target: Element; isIntersecting: boolean }[]) => void }[] = [];
+		globals.IntersectionObserver = class {
+			constructor(report: (entries: { target: Element; isIntersecting: boolean }[]) => void) {
+				observers.push({ report });
+			}
+			observe() {}
+			unobserve() {}
+			disconnect() {}
+		};
+		const page = await mount(
+			<>
+				<BotFace seed="a" />
+				<BotFace seed="b" />
+			</>,
+		);
+		const nodes = [...page.querySelectorAll<HTMLElement>("[data-bot-face]")];
+		const motions = nodes.map(node => attachBotFace(node, node.dataset.botFace!, "idle"));
+		expect(observers).toHaveLength(1);
+		expect(activeFaceCount()).toBe(2);
+		observers[0].report([{ target: nodes[0] as unknown as Element, isIntersecting: false }]);
 		expect(activeFaceCount()).toBe(1);
-		const rest = faceDrawing(faceTraits("bot-1"), REST_FACE_POSE).body;
+		const paused = nodes[0].innerHTML;
 		vi.advanceTimersByTime(3000);
+		expect(nodes[0].innerHTML).toBe(paused);
+		observers[0].report([{ target: nodes[1] as unknown as Element, isIntersecting: false }]);
 		expect(activeFaceCount()).toBe(0);
-		expect(part(node, "body")?.getAttribute("d")).not.toBe(rest);
-		motion.dispose();
+		expect(vi.getTimerCount()).toBe(0);
+		observers[0].report([{ target: nodes[0] as unknown as Element, isIntersecting: true }]);
+		expect(activeFaceCount()).toBe(1);
+		vi.advanceTimersByTime(3000);
+		expect(nodes[0].innerHTML).not.toBe(paused);
+		for (const motion of motions) motion.dispose();
+	});
+
+	it("steps every awake face in one shared frame loop and never re-renders React", async () => {
+		vi.useFakeTimers();
+		reducedMotion(false);
+		let commits = 0;
+		const page = await mount(
+			<Profiler id="faces" onRender={() => commits++}>
+				{ROSTER.map(bot => (
+					<BotFace key={bot} seed={bot} />
+				))}
+			</Profiler>,
+		);
+		const nodes = [...page.querySelectorAll<HTMLElement>("[data-bot-face]")];
+		const requested = vi.spyOn(globalThis, "requestAnimationFrame");
+		const motions = nodes.map(node => attachBotFace(node, node.dataset.botFace!, "idle"));
+		expect(commits).toBe(1);
+		const seen = nodes.map(() => new Set<string>());
+		const frames = 600;
+		for (let i = 0; i < frames; i++) {
+			vi.advanceTimersByTime(16);
+			// One pending frame for all four faces, and nothing else scheduled.
+			expect(vi.getTimerCount()).toBe(1);
+			nodes.forEach((node, at) => {
+				seen[at].add(
+					`${part(node, "left")?.getAttribute("transform")}|${node.querySelector<HTMLElement>(".omp-face-breath")?.style.transform}`,
+				);
+			});
+		}
+		expect(activeFaceCount()).toBe(4);
+		expect(requested.mock.calls.length).toBeLessThanOrEqual(frames + 1);
+		// Ten seconds of life on every face, written straight to the DOM.
+		for (const frames of seen) expect(frames.size).toBeGreaterThan(300);
+		expect(commits).toBe(1);
+		for (const motion of motions) motion.dispose();
+		expect(activeFaceCount()).toBe(0);
+		expect(vi.getTimerCount()).toBe(0);
+		// A disposed face is the drawn one again, without the engine's transforms.
+		expect(nodes[0].querySelector(".omp-face-breath")?.getAttribute("style") ?? "").toBe("");
+		requested.mockRestore();
 	});
 
 	it("uses independent lighting for each copy and keeps the custom body fill", async () => {
@@ -163,54 +317,38 @@ describe("a bot's face", () => {
 		expect(part(faces[1], "body")?.getAttribute("style")).toContain("var(--sc-text-muted)");
 	});
 
-	it("varies glances per bot including rests without scheduling idle work", async () => {
-		vi.useFakeTimers();
-		reducedMotion(false);
-		const page = await mount(
-			<>
-				<BotFace seed="a" />
-				<BotFace seed="b" />
-				<BotFace seed="a" />
-			</>,
-		);
-		const sequences = [...page.querySelectorAll<HTMLElement>("[data-bot-face]")].map(node => {
-			const motion = attachBotFace(node, node.dataset.botFace!, "idle");
-			const gaze = node.querySelector<HTMLElement>(".omp-face-gaze")!;
-			const sample = () => {
-				gaze.dispatchEvent(Object.assign(new Event("animationiteration"), { animationName: "omp-face-glance" }));
-				return Number.parseFloat(gaze.style.getPropertyValue("--bot-look-x"));
-			};
-			const sequence = Array.from({ length: 32 }, sample);
-			motion.dispose();
-			expect(sample()).toBe(sequence.at(-1));
-			return sequence;
-		});
-		expect(sequences[0]).toEqual(sequences[2]);
-		expect(sequences[1]).not.toEqual(sequences[0]);
-		expect(sequences[0]).toContain(0);
-		expect(Math.min(...sequences[0])).toBeLessThan(0);
-		expect(Math.max(...sequences[0])).toBeGreaterThan(0);
-		expect(vi.getTimerCount()).toBe(0);
-		expect(activeFaceCount()).toBe(0);
-	});
-
-	it("turns the head with the pointer and settles back when it leaves", async () => {
+	it("follows the pointer with its eyes and head, then finds its own way back", async () => {
 		vi.useFakeTimers();
 		reducedMotion(false);
 		const page = await mount(<BotFace seed="a" size={80} />);
 		const node = page.querySelector<HTMLElement>("[data-bot-face]")!;
 		const head = node.querySelector<HTMLElement>(".omp-face-head")!;
+		const turn = () => {
+			const [, pitch, yaw] = head.style.transform.match(/rotateX\((.+?)deg\) rotateY\((.+?)deg\)/) ?? [];
+			return { pitch: Number(pitch), yaw: Number(yaw) };
+		};
 		vi.spyOn(node, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 80, height: 80 } as DOMRect);
-		const motion = attachBotFace(node, "a", "idle");
-		const rest = head.style.transform;
+		const motion = attachBotFace(node, "a", "idle", { stream: "pointer" });
+		// Up and to the right of the face.
 		window.dispatchEvent(Object.assign(new Event("pointermove"), { clientX: 75, clientY: 10 }));
-		vi.advanceTimersByTime(2200);
-		expect(node.hasAttribute("data-face-tracking")).toBe(true);
-		expect(head.style.transform).toMatch(/rotateX\([1-9].*rotateY\([1-9]/);
+		vi.advanceTimersByTime(1500);
+		for (let i = 0; i < 8; i++) {
+			vi.advanceTimersByTime(500);
+			expect(turn().yaw).toBeGreaterThan(3);
+			expect(turn().pitch).toBeGreaterThan(2);
+		}
+		const held = part(node, "left")?.getAttribute("transform");
 		document.dispatchEvent(new Event("pointerleave"));
-		vi.advanceTimersByTime(2200);
-		expect(node.hasAttribute("data-face-tracking")).toBe(false);
-		expect(head.style.transform).toBe(rest);
+		const after = new Set<string>();
+		let away = false;
+		for (let i = 0; i < 40; i++) {
+			vi.advanceTimersByTime(500);
+			after.add(head.style.transform);
+			away ||= turn().yaw < 1;
+		}
+		expect(away).toBe(true);
+		expect(after.size).toBeGreaterThan(5);
+		expect(part(node, "left")?.getAttribute("transform")).not.toBe(held);
 		motion.dispose();
 	});
 
@@ -225,8 +363,7 @@ describe("a bot's face", () => {
 		vi.advanceTimersByTime(CHEER_MS);
 		expect(node.dataset.faceLive).toBe("idle");
 		motion.update("thinking");
-		node.dataset.faceMood = "asleep";
-		motion.update("idle");
+		motion.update("idle", true);
 		expect(node.dataset.faceLive).toBe("idle");
 		motion.dispose();
 		expect(node.dataset.faceLive).toBeUndefined();
@@ -236,16 +373,241 @@ describe("a bot's face", () => {
 		const poses = [30, 60, 120].map(hz => {
 			const rig = new AvatarDynamics({ tempo: 1, lookDelayMs: 60, latencyMs: 0 });
 			rig.retarget(presencePose("thinking", { x: 0.9, y: 0.2 }));
-			rig.blink();
 			for (let i = 0; i < hz / 2; i++) rig.step(1 / hz);
 			return rig.pose;
 		});
 		for (const pose of poses.slice(1))
 			for (const key of Object.keys(pose) as (keyof typeof pose)[]) expect(pose[key]).toBeCloseTo(poses[0][key], 3);
 	});
+
+	it("moves the eyes first and lets the head and its light follow on a softer spring", () => {
+		const dynamics = new AvatarDynamics({ tempo: 1, lookDelayMs: 60, latencyMs: 0 });
+		const director = new AvatarPerformance(dynamics, 1, 0, 1);
+		const glance = {
+			...live("bot-1").frame,
+			eyeX: 0.9,
+			eyeY: -0.4,
+			headX: 0.5,
+			headY: -0.2,
+			roll: 0,
+			open: 0,
+			skew: 0,
+		};
+		expect(director.live(glance)).toBe(true);
+		expect(director.live(glance)).toBe(false);
+		const reached = (seconds: number) => {
+			for (let i = 0; i < seconds * 120; i++) director.step(1 / 120);
+			return { eyes: dynamics.pose.gazeX / 0.9, head: dynamics.pose.yaw / 0.5 };
+		};
+		// A tenth of a second in, the eyes are almost there and the head has barely left.
+		const early = reached(0.1);
+		expect(early.eyes).toBeGreaterThan(0.9);
+		expect(early.head).toBeLessThan(0.2);
+		const traits = faceTraits("bot-1");
+		expect(faceDrawing(traits, dynamics.pose).light).not.toEqual(faceDrawing(traits, REST_FACE_POSE).light);
+		let peak = 0;
+		for (let i = 0; i < 20; i++) peak = Math.max(peak, reached(0.1).head);
+		// It arrives, having overshot a little on the way: a head, not a servo.
+		expect(peak).toBeGreaterThan(1.005);
+		expect(dynamics.pose.yaw).toBeCloseTo(0.5, 2);
+		expect(dynamics.pose.gazeX).toBeCloseTo(0.9, 3);
+	});
 });
 
-describe("a bot's face between the rig's moves (styles/bot-face.css)", () => {
+describe("a bot's own life (lib/bot-face-life.ts)", () => {
+	it("gives every bot a temperament of its own, the same on every device", () => {
+		const characters = ROSTER.map(bot => faceCharacter(bot));
+		expect(characters).toEqual(ROSTER.map(bot => faceCharacter(bot)));
+		for (const key of ["tempo", "patience", "curiosity", "reach", "headShare", "blink", "breath", "sway"] as const)
+			expect(new Set(characters.map(character => character[key])).size).toBe(ROSTER.length);
+	});
+
+	it("never has two bots side by side look the same way or move on the same beat", () => {
+		const lives = ROSTER.map(bot => live(bot));
+		const tracks = lives.map(() => ({ x: [] as number[], y: [] as number[], breath: [] as number[] }));
+		const shots: string[][] = [];
+		const closed = lives.map(() => [] as number[]);
+		for (let i = 0; i <= 120 * HZ; i++) {
+			// The owner's four moments: 0 s, 1.5 s, 3 s and 4.5 s.
+			if ([0, 1.5, 3, 4.5].includes(i / HZ))
+				shots.push(lives.map(life => `${life.frame.eyeX.toFixed(3)},${life.frame.eyeY.toFixed(3)}`));
+			lives.forEach((life, at) => {
+				life.step(1 / HZ);
+				tracks[at].x.push(life.frame.eyeX);
+				tracks[at].y.push(life.frame.eyeY);
+				tracks[at].breath.push(life.frame.breath);
+				closed[at].push(life.frame.blinkLeft > 0.5 ? 1 : 0);
+			});
+		}
+		// At each moment the four look four different ways, and none of them holds one place throughout.
+		for (const shot of shots) expect(new Set(shot).size).toBe(ROSTER.length);
+		for (let bot = 0; bot < ROSTER.length; bot++)
+			expect(new Set(shots.map(shot => shot[bot])).size).toBeGreaterThan(1);
+		for (let a = 0; a < ROSTER.length; a++)
+			for (let b = a + 1; b < ROSTER.length; b++) {
+				expect(Math.abs(correlation(tracks[a].x, tracks[b].x))).toBeLessThan(0.25);
+				expect(Math.abs(correlation(tracks[a].y, tracks[b].y))).toBeLessThan(0.25);
+				expect(Math.abs(correlation(tracks[a].breath, tracks[b].breath))).toBeLessThan(0.25);
+				// Their lids are almost never down together.
+				const together = closed[a].filter((lid, at) => lid && closed[b][at]).length;
+				const either = closed[a].filter((lid, at) => lid || closed[b][at]).length;
+				expect(together / either).toBeLessThan(0.1);
+			}
+	});
+
+	it("makes two copies of one bot the same character doing different things", () => {
+		const first = fixations(live("bot-yuyu", "idle", "bot-yuyu:1"), 60);
+		const again = fixations(live("bot-yuyu", "idle", "bot-yuyu:1"), 60);
+		const second = fixations(live("bot-yuyu", "idle", "bot-yuyu:2"), 60);
+		expect(again).toEqual(first);
+		expect(second.slice(0, 8)).not.toEqual(first.slice(0, 8));
+		const shared = second.filter(spot => first.some(other => other.x === spot.x && other.y === spot.y));
+		expect(shared).toHaveLength(0);
+	});
+
+	it("keeps finding new places to look, all around, with unequal pauses and no period", () => {
+		for (const bot of ROSTER) {
+			const seen = fixations(live(bot), 300);
+			expect(seen.length).toBeGreaterThan(90);
+			// No fixed list of places: every fixation is a point of its own.
+			expect(new Set(seen.map(spot => `${spot.x},${spot.y}`)).size).toBe(seen.length);
+			const far = seen.filter(spot => Math.hypot(spot.x, spot.y) > 0.3);
+			for (const [sx, sy] of [
+				[1, 1],
+				[1, -1],
+				[-1, 1],
+				[-1, -1],
+			])
+				expect(far.filter(spot => spot.x * sx > 0 && spot.y * sy > 0).length).toBeGreaterThan(4);
+			// And often straight at the person.
+			expect(seen.filter(spot => Math.hypot(spot.x, spot.y) < 0.15).length).toBeGreaterThan(10);
+			for (const spot of seen) expect(Math.hypot(spot.x, spot.y)).toBeLessThanOrEqual(1.1501);
+			const pauses = seen.slice(1).map((spot, at) => spot.at - seen[at].at);
+			expect(new Set(pauses.map(pause => pause.toFixed(2))).size).toBeGreaterThan(40);
+			expect(Math.min(...pauses)).toBeLessThan(0.8);
+			expect(Math.max(...pauses)).toBeGreaterThan(4);
+			// Ten spread-out time windows, ten different mean directions.
+			const windows = Array.from({ length: 10 }, (_, at) => seen.filter(spot => Math.floor(spot.at / 30) === at));
+			const means = windows.map(spots => (spots.reduce((sum, spot) => sum + spot.x, 0) / spots.length).toFixed(2));
+			expect(new Set(means).size).toBeGreaterThan(7);
+		}
+	});
+
+	it("takes its decisions on its own clock, whatever the display's refresh rate", () => {
+		const at60 = fixations(live("bot-momo"), 40, 60).map(({ x, y }) => ({ x, y }));
+		const at144 = fixations(live("bot-momo"), 40, 144).map(({ x, y }) => ({ x, y }));
+		expect(at144.slice(0, 15)).toEqual(at60.slice(0, 15));
+	});
+
+	it("blinks at uneven intervals: single, double and slow", () => {
+		for (const bot of ROSTER) {
+			const seen = blinks(live(bot), 600);
+			expect(seen.length).toBeGreaterThan(60);
+			expect(seen.filter(blink => blink.dips === 1 && blink.length < 0.4).length).toBeGreaterThan(20);
+			expect(seen.filter(blink => blink.dips === 2).length).toBeGreaterThan(4);
+			expect(seen.filter(blink => blink.dips === 1 && blink.length > 0.48).length).toBeGreaterThan(2);
+			const gaps = seen.slice(1).map((blink, at) => blink.at - seen[at].at);
+			const mean = gaps.reduce((sum, gap) => sum + gap, 0) / gaps.length;
+			const spread = Math.sqrt(gaps.reduce((sum, gap) => sum + (gap - mean) ** 2, 0) / gaps.length);
+			expect(spread / mean).toBeGreaterThan(0.35);
+			expect(Math.max(...gaps) / Math.min(...gaps)).toBeGreaterThan(4);
+		}
+	});
+
+	it("breathes without a period: no two breaths the same depth or length", () => {
+		const life = live("bot-seuput");
+		const peaks: { at: number; depth: number }[] = [];
+		let before = life.frame.breath;
+		let rising = false;
+		run(life, 240, (frame, at) => {
+			if (rising && frame.breath < before) peaks.push({ at, depth: before });
+			rising = frame.breath > before;
+			before = frame.breath;
+		});
+		const depths = peaks.map(peak => peak.depth).filter(depth => depth > 0.3);
+		expect(depths.length).toBeGreaterThan(30);
+		expect(new Set(depths.map(depth => depth.toFixed(3))).size).toBeGreaterThan(depths.length * 0.9);
+		expect(Math.max(...depths) - Math.min(...depths)).toBeGreaterThan(0.3);
+	});
+
+	it("lives each state differently: reading while working, facing the person who is needed", () => {
+		const measure = (mood: FaceMood) => {
+			let front = 0;
+			let down = 0;
+			let frames = 0;
+			let glances = 0;
+			let lids = 0;
+			let breath = 0;
+			for (const bot of ROSTER) {
+				const life = live(bot, mood);
+				glances += fixations(life, 300).length;
+				lids += blinks(live(bot, mood), 300).length;
+				run(live(bot, mood), 300, frame => {
+					frames++;
+					if (Math.hypot(frame.eyeX, frame.eyeY) < 0.2) front++;
+					if (frame.eyeY > 0.05) down++;
+					breath = Math.max(breath, Math.abs(frame.breath));
+				});
+			}
+			return { front: front / frames, down: down / frames, glances, lids, breath };
+		};
+		const idle = measure("idle");
+		const working = measure("thinking");
+		const needsYou = measure("waiting");
+		const failed = measure("troubled");
+		const paused = measure("asleep");
+		// Working: far more, shorter fixations along lines below the middle, and fewer blinks.
+		expect(working.glances).toBeGreaterThan(idle.glances * 2);
+		expect(working.down).toBeGreaterThan(idle.down + 0.2);
+		expect(working.lids).toBeLessThan(idle.lids * 0.85);
+		// Needs you: at the person most of the time.
+		expect(needsYou.front).toBeGreaterThan(0.6);
+		expect(needsYou.front).toBeGreaterThan(idle.front * 1.6);
+		// Failed: averted and blinking more.
+		expect(failed.down).toBeGreaterThan(idle.down + 0.1);
+		expect(failed.lids).toBeGreaterThan(idle.lids * 1.2);
+		// Paused: only a slow, deep breath.
+		expect(paused.glances).toBe(ROSTER.length);
+		expect(paused.lids).toBe(0);
+		expect(paused.breath).toBeGreaterThan(idle.breath);
+	});
+
+	it("turns a change of state into behaviour at once, from wherever it was", () => {
+		const life = live("bot-hwamulin", "idle");
+		run(life, 5);
+		life.setMood("thinking");
+		const working = fixations(life, 20);
+		expect(working[1].at).toBeLessThan(0.5);
+		expect(working.length).toBeGreaterThan(20);
+		life.setMood("asleep");
+		expect(life.frame).toMatchObject({ eyeX: 0, eyeY: 0, headX: 0, headY: 0, roll: 0 });
+		life.setMood("idle");
+		expect(fixations(life, 20).length).toBeGreaterThan(3);
+	});
+
+	it("follows a pointer with the eyes at once and the head after a pause, then comes back by itself", () => {
+		const life = live("bot-momo");
+		const pointer = { x: 0.8, y: -0.5 };
+		life.attend(pointer);
+		life.step(1 / HZ);
+		expect(life.frame).toMatchObject({ eyeX: 0.8, eyeY: -0.5 });
+		const headBefore = { x: life.frame.headX, y: life.frame.headY };
+		expect(headBefore.x / 0.8).not.toBeCloseTo(faceCharacter("bot-momo").headShare, 3);
+		run(life, 1);
+		expect(life.frame.headX).toBeCloseTo(0.8 * faceCharacter("bot-momo").headShare, 6);
+		// It tracks the pointer wherever it goes, without glancing away.
+		life.attend({ x: -0.6, y: 0.3 });
+		run(life, 6, frame => expect(frame).toMatchObject({ eyeX: -0.6, eyeY: 0.3 }));
+		life.attend(null);
+		const after = fixations(life, 30);
+		expect(after[0]).toMatchObject({ x: -0.6, y: 0.3 });
+		expect(after[1].at).toBeGreaterThan(0.2);
+		expect(after[1].at).toBeLessThan(0.8);
+		expect(after.length).toBeGreaterThan(5);
+	});
+});
+
+describe("a bot's face stylesheet (styles/bot-face.css)", () => {
 	const css = readFileSync(new URL("../../styles/bot-face.css", import.meta.url), "utf8");
 	const mood = (node: HTMLElement) => node.querySelector("[data-bot-face]")?.getAttribute("data-face-mood");
 
@@ -262,82 +624,30 @@ describe("a bot's face between the rig's moves (styles/bot-face.css)", () => {
 		);
 		const moods = [...page.querySelectorAll("[data-bot-avatar]")].map(node => mood(node as HTMLElement));
 		expect(moods).toEqual(["idle", "thinking", "waiting", "asleep", "troubled"]);
-		// The CSS life waits for the rig, which never loads in a test run.
+		// The face's life waits for the rig, which never loads in a test run.
 		expect(page.querySelector("[data-face-live]")).toBeNull();
 	});
 
-	it("gives each bot its own clock, so two faces side by side never blink together", async () => {
-		const page = await mount(
-			<>
-				<BotAvatar bot={{ id: "bot-yuyu", name: "유유" }} />
-				<BotAvatar bot={{ id: "bot-momo", name: "모모" }} />
-				<BotAvatar bot={{ id: "bot-yuyu", name: "유유" }} />
-			</>,
-		);
-		const clocks = ([...page.querySelectorAll("[data-bot-face]")] as HTMLElement[]).map(face => [
-			face.style.getPropertyValue("--bot-phase"),
-			face.style.getPropertyValue("--bot-tempo"),
-		]);
-		expect(clocks[0]).toEqual(clocks[2]);
-		expect(clocks[0]).not.toEqual(clocks[1]);
-		for (let i = 0; i < 40; i++) {
-			const { "--bot-phase": phase, "--bot-tempo": tempo } = faceClock(`bot-${i}`);
-			expect(phase).toMatch(/^-\d+ms$/);
-			expect(Number.parseInt(phase.slice(1), 10)).toBeLessThan(12_000);
-			expect(Number(tempo)).toBeGreaterThanOrEqual(0.88);
-			expect(Number(tempo)).toBeLessThanOrEqual(1.16);
-		}
-		const phases = new Set(Array.from({ length: 40 }, (_, i) => faceClock(`bot-${i}`)["--bot-phase"]));
-		expect(phases.size).toBeGreaterThan(36);
+	it("holds no keyframes, no animation and no per-bot clock: the life is the engine's", async () => {
+		expect(css).not.toMatch(/@keyframes|animation|--bot-phase|--bot-tempo|--bot-look/);
+		const page = await mount(<BotFace seed="bot-1" presence="thinking" />);
+		expect(page.querySelector("[data-bot-face]")?.getAttribute("style")).not.toMatch(/--bot-(phase|tempo)/);
 	});
 
-	it("loops only on a live face, each on its bot's phase and tempo", () => {
-		const loops = [...css.matchAll(/([^{}]+)\{[^{}]*animation:([^;]*infinite[^;]*);/g)];
-		expect(loops.map(([, , value]) => value.match(/omp-face-[a-z]+/)?.[0]).sort()).toEqual([
-			"omp-face-blink",
-			"omp-face-doze",
-			"omp-face-float",
-			"omp-face-focus",
-			"omp-face-glance",
-			"omp-face-perk",
-			"omp-face-pulse",
-			"omp-face-read",
-		]);
-		for (const [, selector, value] of loops) {
-			expect(selector).toMatch(/\[data-face-live(?:="\w+")?\]/);
-			expect(value).toContain("var(--bot-tempo, 1)");
-			expect(value).toContain("var(--bot-phase, 0s)");
-		}
-	});
-
-	it("keeps the contact shadow on the same uneven beats as the two breaths", () => {
-		const beats = (name: string) =>
-			[
-				...css
-					.split(`@keyframes omp-face-${name} {`)[1]
-					.split("\n}")[0]
-					.matchAll(/^\s*(\d+)% \{/gm),
-			].map(match => Number(match[1]));
-		expect(beats("shadow")).toEqual(beats("float"));
-		expect(beats("float").length).toBeGreaterThan(4);
-		expect(css).toMatch(
-			/\[data-face-live\] \.omp-face-breath,\s*\[data-face-live\]::before\s*\{\s*animation: omp-face-float/,
-		);
-	});
-
-	it("rests every loop and the hover under reduced motion", () => {
+	it("rests the hover under reduced motion", () => {
 		const block = css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
 		expect(block).toContain("[data-bot-face] *");
-		expect(block).toContain("animation: none !important");
 		expect(block).toContain("transition: none !important");
 	});
 
-	it("wraps the rig's contours in the groups the CSS moves, never the rig's own", async () => {
+	it("wraps the contours in the layers the engine moves, which React never transforms", async () => {
 		const page = await mount(<BotFace seed="bot-1" />);
-		const eyes = page.querySelector(".omp-face-hop .omp-face-gaze .omp-face-eyes");
+		const eyes = page.querySelector(".omp-face-hop .omp-face-breath .omp-face-head .omp-face-gaze .omp-face-eyes");
 		expect(eyes?.querySelector('[data-face-part="left"]')).not.toBeNull();
-		expect(page.querySelector('.omp-face-hop .omp-face-head [data-face-part="character"]')).not.toBeNull();
-		for (const group of page.querySelectorAll(".omp-face-hop, .omp-face-gaze, .omp-face-eyes"))
-			expect(group.getAttribute("transform")).toBeNull();
+		expect(page.querySelector('.omp-face-head [data-face-part="character"]')).not.toBeNull();
+		expect(page.querySelector("[data-bot-face] > .omp-face-ground")).not.toBeNull();
+		expect(page.querySelector(".omp-face-head > .omp-face-aura")).not.toBeNull();
+		for (const layer of page.querySelectorAll(".omp-face-ground, .omp-face-breath, .omp-face-gaze, .omp-face-aura"))
+			expect(layer.getAttribute("style")).toBeNull();
 	});
 });

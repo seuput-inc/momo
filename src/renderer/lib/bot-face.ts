@@ -3,7 +3,8 @@
  * character in its own 32-unit coordinates whose look (body colour, roundness, eye size, gap, height and tilt) comes
  * from a seed, the bot's id, so the same bot has the same face on every device. `faceDrawing` turns those traits and a
  * pose into the SVG contours; `REST_FACE_POSE` is the face at rest, what the first paint, reduced motion and the test
- * captures show. The rig (`bot-face-rig.ts`, loaded on demand) moves the same contours in place.
+ * captures show. The rig (`bot-face-rig.ts`, loaded on demand) moves the same contours in place, led by the face's own
+ * life (`bot-face-life.ts`).
  */
 
 export const FACE_VIEWBOX = 32;
@@ -160,6 +161,9 @@ function eyePath(width: number, height: number, curve: number): string {
 	].join(" ");
 }
 
+/** The top-left light's focus on the body at rest, in percent of its box. */
+const REST_LIGHT = { x: 33, y: 23 };
+
 export function faceDrawing(traits: FaceTraits, pose: FacePose) {
 	const eye = (side: -1 | 1) => {
 		const left = side === -1;
@@ -188,5 +192,7 @@ export function faceDrawing(traits: FaceTraits, pose: FacePose) {
 		transform: `translate(${round((pose.x * 100) / FACE_VIEWBOX)}%, ${round((pose.y * 100) / FACE_VIEWBOX)}%) rotateZ(${round(pose.roll)}deg) rotateX(${round(-pose.pitch * 10)}deg) rotateY(${round(pose.yaw * 13)}deg)`,
 		left: eye(-1),
 		right: eye(1),
+		// Where the one soft light falls on the clay: it leans a little with the head.
+		light: { x: `${round(REST_LIGHT.x + pose.yaw * 5)}%`, y: `${round(REST_LIGHT.y + pose.pitch * 4)}%` },
 	};
 }
