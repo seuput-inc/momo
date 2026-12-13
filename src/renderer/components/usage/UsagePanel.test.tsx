@@ -386,6 +386,41 @@ describe("the usage popover", () => {
 		expect(detailPanel()).toBeNull();
 	});
 
+	it("says which omp reads a Google AI Ultra sign-in its omp could not measure, over earlier figures too", async () => {
+		overview = overviewOf(
+			[
+				ompEntry("google-ai-ultra", "first", [usageWindow("7d", 0.4, 5 * DAY)], {
+					state: { state: "refresh_failed", message: "omp_update:19.6.0" },
+				}),
+			],
+			1,
+		);
+		await openPopover();
+		// An omp the person has to update is no transient failure: earlier figures keep the row's state and the mark.
+		const row = rows()[0];
+		expect(row?.querySelector("[data-usage-state]")?.textContent).toBe("Refresh failed");
+		expect(container.querySelector("[data-usage-attention]")?.getAttribute("data-usage-attention")).toBe(
+			"refresh_failed",
+		);
+		const detail = await openDetail(row);
+		expect(detail?.querySelector("[data-usage-detail-state]")?.textContent).toContain(
+			"Update omp to 19.6.0 or later to read this account's usage.",
+		);
+	});
+
+	it("asks for an omp update in plain words when the core names no version", async () => {
+		overview = overviewOf(
+			[ompEntry("google-ai-ultra", "first", [], { state: { state: "refresh_failed", message: "omp_update" } })],
+			1,
+		);
+		await openPopover();
+		const detail = await openDetail(rows()[0]);
+		const text = detail?.querySelector("[data-usage-detail-state]")?.textContent;
+		expect(text).toContain("Update omp to read this account's usage.");
+		expect(text).not.toContain("{detail}");
+		expect(text).not.toContain("to  or later");
+	});
+
 	it("opens a measured row's detail, the footer's details on every account, and manages accounts", async () => {
 		overview = screenshot();
 		const openInsights = vi.fn();

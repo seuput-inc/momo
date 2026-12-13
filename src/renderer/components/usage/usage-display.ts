@@ -135,11 +135,18 @@ const FAILURE_KEY: Record<string, string> = {
 	timeout: "usageView.failure.timeout",
 	agy_missing: "usageView.failure.agyMissing",
 	agy_update: "usageView.failure.agyUpdate",
+	omp_update: "usageView.failure.ompUpdate",
 	no_quota: "usageView.failure.noQuota",
 	server: "usageView.failure.server",
 	no_report: "usageView.failure.noReport",
 	credential: "usageView.failure.credential",
 	binary_missing: "usageView.failure.binaryMissing",
+};
+
+/** An update code that names the release reading the account (`omp_update:19.6.0`) and the message saying so. */
+const UPDATE_TO_KEY: Record<string, string> = {
+	agy_update: "usageView.failure.agyUpdateTo",
+	omp_update: "usageView.failure.ompUpdateTo",
 };
 
 /**
@@ -150,7 +157,7 @@ export function failureText(message: string, name: string, t: Translate): string
 	const at = message.indexOf(":");
 	const code = at < 0 ? message : message.slice(0, at);
 	const detail = at < 0 ? "" : message.slice(at + 1);
-	if (code === "agy_update" && detail) return t("usageView.failure.agyUpdateTo", { detail });
+	if (detail && Object.hasOwn(UPDATE_TO_KEY, code)) return t(UPDATE_TO_KEY[code], { detail });
 	const key = FAILURE_KEY[code];
 	return key ? t(key, { name, detail }) : message;
 }

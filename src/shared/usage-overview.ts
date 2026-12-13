@@ -144,6 +144,7 @@ export function primaryWindow(entry: UsageEntry): UsageWindowInfo | undefined {
 const PERMANENT_REFRESH_FAILURE_CODES = new Set([
 	"agy_missing",
 	"agy_update",
+	"omp_update",
 	"binary_missing",
 	"signin_scope",
 	"no_quota",
