@@ -41,6 +41,9 @@ use super::bots::bot_context;
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::items::{MemoryAuthor, MemoryChange};
 
+mod curator;
+use curator::editable_lines;
+
 pub const MEMORY_FILE: &str = "MEMORY.md";
 const ARCHIVE_FILE: &str = "memory/archive.md";
 /// How long a line a tidy-up moved out is kept from coming back (Orca's `READD_GUARD_MS`).
@@ -850,6 +853,10 @@ fn topic_ok(topic: &str) -> bool {
 
 type Skipped = Vec<String>;
 
+fn loss_cap(count: usize) -> usize {
+    ((count as f64 * MAX_LOSS).floor() as usize).max(1)
+}
+
 /// Works out a tidy-up of `memory` from `ops` (Orca's `checkTidyUpOps`): a change it cannot make is skipped with its
 /// reason, never the run. The plan when any change applies, and the reasons of the skipped ones.
 pub fn plan_tidy(
@@ -863,7 +870,6 @@ pub fn plan_tidy(
             "A tidy-up takes at most {TIDY_CHANGES_MAX} changes."
         ));
     }
-    let lines: Vec<&str> = memory.lines().collect();
     let all = facts(memory);
     let key = |fact: &Fact| fact.text.to_lowercase();
     let group = |fact: &Fact| -> Vec<usize> {
@@ -872,18 +878,8 @@ pub fn plan_tidy(
             .map(|other| other.index)
             .collect()
     };
-    let above = |index: usize| -> Option<&str> {
-        lines[..index]
-            .iter()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .copied()
-    };
-    let secretish = |fact: &Fact| {
-        crate::redact::secret_like(fact.raw) != fact.raw
-            || above(fact.index).is_some_and(|line| crate::redact::secret_like(line) != line)
-    };
-    let loss_cap = ((all.len() as f64 * MAX_LOSS).floor() as usize).max(1);
+    let editable = editable_lines(memory, &all);
+    let loss_cap = loss_cap(all.len());
     let mut lost = 0;
     let mut used: BTreeSet<usize> = BTreeSet::new();
     let mut gone: BTreeSet<usize> = BTreeSet::new();
@@ -926,7 +922,7 @@ pub fn plan_tidy(
                         .into(),
                 );
             }
-            if secretish(fact) {
+            if !editable.contains(&fact.index) {
                 return Err(
                     "names a line that looks like a secret, or sits under one; only your owner moves it"
                         .into(),
@@ -1025,6 +1021,25 @@ pub fn plan_tidy(
     if gone.is_empty() {
         return Ok((None, skipped));
     }
+    let mut files: Vec<(String, Vec<String>)> = topics
+        .into_iter()
+        .map(|(topic, lines)| (format!("memory/{topic}.md"), lines))
+        .collect();
+    let mut plan = tidy_removals(memory, &gone, archived, notes, stamp);
+    files.append(&mut plan.files);
+    plan.files = files;
+    plan.skipped.clone_from(&skipped);
+    Ok((Some(plan), skipped))
+}
+
+fn tidy_removals(
+    memory: &str,
+    gone: &BTreeSet<usize>,
+    archived: Vec<String>,
+    notes: Vec<String>,
+    stamp: &str,
+) -> TidyPlan {
+    let lines = memory.lines().collect::<Vec<_>>();
     let kept_lines: Vec<&str> = lines
         .iter()
         .enumerate()
@@ -1035,10 +1050,7 @@ pub fn plan_tidy(
     if memory.ends_with('\n') || after.is_empty() {
         after.push('\n');
     }
-    let mut files: Vec<(String, Vec<String>)> = topics
-        .into_iter()
-        .map(|(topic, lines)| (format!("memory/{topic}.md"), lines))
-        .collect();
+    let mut files = Vec::new();
     if !archived.is_empty() {
         files.push((ARCHIVE_FILE.to_owned(), archived));
     }
@@ -1052,15 +1064,12 @@ pub fn plan_tidy(
         },
     );
     change.notes = notes;
-    Ok((
-        Some(TidyPlan {
-            after,
-            files,
-            change,
-            skipped: skipped.clone(),
-        }),
-        skipped,
-    ))
+    TidyPlan {
+        after,
+        files,
+        change,
+        skipped: Vec::new(),
+    }
 }
 
 /// `line` without the mark the code adds when it files one in the archive, exactly as it writes it
@@ -1419,14 +1428,7 @@ impl AgentControl {
             let change = memory_change(&known, &now_text, by);
             let at = self.now();
             let kept = if guarded {
-                let moved: Vec<String> = self
-                    .items()
-                    .memory_history(&bot.id, at)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|row| row.change.by.kind == "tidy" && row.at >= at - READD_GUARD_MS)
-                    .flat_map(|row| row.change.removed)
-                    .collect();
+                let moved = self.recently_tidied(bot, at);
                 keep_out(&change.added, &moved, &owner_words)
             } else {
                 Vec::new()
@@ -1456,6 +1458,16 @@ impl AgentControl {
             self.mem().memory_known.insert(bot.id.clone(), final_text);
             take_runs(self);
         }
+    }
+
+    fn recently_tidied(&self, bot: &BotRecord, at: f64) -> Vec<String> {
+        self.items()
+            .memory_history(&bot.id, at)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| row.change.by.kind == "tidy" && row.at >= at - READD_GUARD_MS)
+            .flat_map(|row| row.change.removed)
+            .collect()
     }
 
     /// Files `lines` in `memory/archive.md` first (a line is never lost), then takes them out of MEMORY.md while it

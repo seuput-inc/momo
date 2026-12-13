@@ -258,6 +258,17 @@ pub fn stored_title(row: &StoredSession) -> String {
     "(untitled)".to_owned()
 }
 
+/// A calendar date as UTC midnight. Round-trip to reject normalized dates like February 31.
+pub(super) fn utc_date(value: &str) -> Option<f64> {
+    if value.len() != 10 {
+        return None;
+    }
+    let ms = crate::clock::parse_iso(value)?;
+    crate::clock::iso(ms as u64)
+        .starts_with(value)
+        .then_some(ms)
+}
+
 /// Calls whose effect a second run would repeat: recorded. Reads and a notification are not.
 pub fn mutates(tool: Tool, args: &Value) -> bool {
     let action = args.get("action").and_then(Value::as_str);
@@ -270,6 +281,7 @@ pub fn mutates(tool: Tool, args: &Value) -> bool {
             Some("list" | "offer" | "connectors" | "offer_connector")
         ),
         Tool::Item => !matches!(action, Some("list" | "show" | "claim")),
+        Tool::Memory => action != Some("read"),
         Tool::Room => action == Some("post"),
         _ => false,
     }

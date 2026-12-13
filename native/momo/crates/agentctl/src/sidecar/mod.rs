@@ -31,6 +31,7 @@ mod aside;
 mod auto_title;
 mod bot;
 mod bot_rules;
+pub(crate) use bot_rules::memory_line_budget;
 pub mod bridge;
 mod browser_rules;
 mod chips;

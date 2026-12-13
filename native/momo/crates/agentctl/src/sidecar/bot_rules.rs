@@ -81,6 +81,10 @@ pub(super) fn discovery_tools() -> &'static str {
     TOOLS.get_or_init(|| format!("{}\n{A2UI_HINT}", section_text().tools))
 }
 
+pub(crate) fn memory_line_budget() -> usize {
+    section_text().memory_cap
+}
+
 fn section_text() -> &'static Section {
     static SECTION: std::sync::OnceLock<Section> = std::sync::OnceLock::new();
     SECTION.get_or_init(|| serde_json::from_str(SECTION_JSON).expect("bot-section.json"))

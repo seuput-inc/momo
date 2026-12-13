@@ -615,3 +615,116 @@ async fn a_paired_computer_reads_the_memory_history_and_a_failed_upkeep_update_i
         "tried again and brought over"
     );
 }
+
+#[tokio::test]
+async fn momo_memory_edits_exact_facts_and_curates_without_changing_owner_rules() {
+    let root = Scratch::new();
+    let initial = "# Memory\nOwner note\n- 2026-01-01 Rule: no uploads\n- 2026-01-02 tea at 3\n- 2026-01-03 tea at 3\n";
+    let (ctl, bot, folder) = ada_with_memory(&root, &Turns::default(), initial).await;
+    let call = |args| ctl.run("bot1", "momo_memory", args, None);
+    let add = json!({"action":"add","text":"Build with Rust"});
+    let result = call(add.clone()).await;
+    assert!(!result.is_error, "{}", result.text);
+    let text = call(json!({"action":"read"})).await.text;
+    assert!(text.contains("- 2026-01-03 tea at 3") && !text.contains("01-02"));
+    assert!(read(&folder, "memory/archive.md").contains("01-02 tea at 3"));
+    assert!(
+        history(&ctl, &bot)
+            .await
+            .iter()
+            .any(|row| row["by"]["kind"] == "tidy")
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&call(add).await.text).unwrap()["changed"],
+        false
+    );
+    let line = text.lines().last().unwrap();
+    assert!(line.ends_with("Build with Rust"));
+    let updated = call(json!({"action":"update","line":line,"text":"Build with cargo"})).await;
+    assert!(!updated.is_error, "{}", updated.text);
+    for line in [line, "Owner note", "- 2026-01-01 Rule: no uploads"] {
+        assert!(call(json!({"action":"delete","line":line})).await.is_error);
+    }
+    let current = read(&folder, "MEMORY.md");
+    assert!(
+        !call(json!({"action":"delete","line":current.lines().last()}))
+            .await
+            .is_error
+    );
+    assert!(!read(&folder, "MEMORY.md").contains("Build"));
+    for text in ["password=example12345", "one\ntwo", "2026-01-01 predated"] {
+        assert!(call(json!({"action":"add","text":text})).await.is_error);
+    }
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn momo_recall_filters_fts5_and_journal_matches_before_limiting_results() {
+    let (control, asked) = rig(
+        family(),
+        Caps::default(),
+        main_of(|method, args| match method {
+            "memory.query" => Some(json!({"workspace":"default","project":"demo","result":{
+            "conclusion_hits":[
+                {"session_id":"hidden","excerpt":"must not leak","created_at":"2026-02-01"},
+                {"session_id":"outside","excerpt":"too old","created_at":"2026-01-31"},
+                {"session_id":"found","excerpt":"cache solution","created_at":"2026-02-01T09:00:00Z"}],
+            "hits":[{"path":"gotchas/undated.md","snippet":"undated"}]}})),
+            "stored" => Some(json!([
+                {"id":"hidden","path":"momo-journal:hidden","hidden":true,"cwd":"/repo","modified":"2026-02-01"},
+                {"id":"wrong","path":"momo-journal:wrong","cwd":"/other","modified":"2026-02-01"},
+                {"id":"late","path":"momo-journal:late","cwd":"/repo","modified":"2026-02-02"},
+                {"id":"ok","path":"momo-journal:ok","cwd":"/repo","modified":"2026-02-01"},
+                {"id":"also","path":"momo-journal:also","cwd":"/repo","modified":"2026-02-01"},
+                {"id":"irrelevant","path":"momo-journal:irrelevant","cwd":"/repo","modified":"2026-02-01"},
+                {"id":"stock","path":"time_stock.jsonl","cwd":"/repo","snippet":"cache fixed in omp","modified":"2026-02-01"}
+            ])),
+            "memory.journal" => Some(match args["sessionPath"].as_str().unwrap() {
+                "momo-journal:ok" => {
+                    json!([{"role":"assistant","content":"Fixed the CACHE by clearing it"}])
+                }
+                "momo-journal:also" => {
+                    json!([{"role":"user","content":"cache invalidation fixed"}])
+                }
+                "momo-journal:irrelevant" => json!([{"role":"user","content":"unrelated"}]),
+                _ => panic!("opened excluded session"),
+            }),
+            _ => None,
+        }),
+    );
+    let (text, error) = run(
+        &control,
+        "momo_recall",
+        json!({"query":"cache fixed","since":"2026-02-01","until":"2026-02-02","limit":4}),
+    )
+    .await;
+    assert!(!error, "{text}");
+    let result: Value = serde_json::from_str(&text).unwrap();
+    let mut ids: Vec<_> = result["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| hit["session"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["also", "found", "ok", "stock"]);
+    assert_eq!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == "memory.journal")
+            .count(),
+        3
+    );
+    assert!(
+        run(
+            &control,
+            "momo_recall",
+            json!({"query":"fix","since":"2026-02-31"})
+        )
+        .await
+        .1
+    );
+    control.host.port().close();
+}

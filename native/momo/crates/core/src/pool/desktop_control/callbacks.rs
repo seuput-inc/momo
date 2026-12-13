@@ -127,6 +127,19 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
             )
             .await;
         }
+        "memory.journal" => {
+            // This reader enforces the agent-hidden list, including aliases before CLI promotion.
+            return crate::sessions::ipc::peer::request(
+                stored::profile(ctx)?,
+                "sessions.messages",
+                args.clone(),
+            )
+            .await;
+        }
+        "memory.query" => {
+            let profile = stored::profile(ctx)?.user_data.ok_or_else(no_desktop)?;
+            return crate::mcp_hub::recall(&profile.join("ai-memory/recall.json"), args).await;
+        }
         "stored" => return stored::list(ctx, args).await,
         "storedMessages" => return stored::messages(ctx, &args["session"]).await,
         "recordClosed" | "closedChildren" => stored::record(ctx, args)?,

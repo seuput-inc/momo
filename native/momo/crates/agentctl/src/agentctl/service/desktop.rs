@@ -183,3 +183,68 @@ impl HostPort {
         });
     }
 }
+
+#[tokio::test]
+async fn direct_api_host_exposes_and_executes_the_same_memory_tools_as_omp_and_cli() {
+    use crate::agent::types::{BackendId, DirectApiProvider};
+    let dir = tempfile::tempdir().unwrap();
+    let backend = BackendId::DirectApi(DirectApiProvider::OpenAi);
+    let session = "direct-api-memory-test";
+    let lane = "memory-lane";
+    let state = json!({"enabled":true,"windowOf":{"memory-tab":"win"},"tabs":[{
+        "tabId":"memory-tab","title":"Memory","cwd":dir.path(),"status":"ready",
+        "laneTab":lane,"sessionPath":session,"backend":backend
+    }]});
+    let (port, _lines) = super::tests::port_for(state.clone());
+    let params = json!({"port":port.id(),"state":state,"hostTools":TOOLS["hostTools"],"guiTools":TOOLS["guiTools"]});
+    super::start(
+        serde_json::from_str(&params.to_string()).unwrap(),
+        port.clone(),
+        Some(|method, _| {
+            let result = match method {
+                "stored" => json!([]),
+                _ => Value::Null,
+            };
+            Box::pin(async move { Ok(result) })
+        }),
+    )
+    .unwrap();
+    let (control, tab) = super::native_host(lane, backend, session).unwrap();
+    for (name, args) in [
+        ("momo_memory", json!({"action":"add","text":"Cache fixed"})),
+        ("momo_recall", json!({"query":"cache"})),
+    ] {
+        assert!(
+            host_tools(true)
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == name)
+        );
+        assert!(
+            !host_tools(false)
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == name)
+        );
+        let schema = control
+            .native_tools()
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap();
+        assert_eq!(schema.input_schema, TOOLS["arguments"][name]);
+        let call = serde_json::from_value(
+            json!({"callId":name,"name":name,"arguments":args,"cwd":dir.path()}),
+        )
+        .unwrap();
+        let answer = control.native_tool(&tab, lane, session, &call).await;
+        assert!(!answer.is_error, "{}", answer.text);
+    }
+    assert!(
+        std::fs::read_to_string(dir.path().join("MEMORY.md"))
+            .unwrap()
+            .contains("Cache fixed")
+    );
+    port.close();
+}
