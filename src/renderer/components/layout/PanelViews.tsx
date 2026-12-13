@@ -14,8 +14,8 @@ import { LiveAgents } from "../agents/LiveAgents";
 export { PanelDockControls } from "./PanelDock";
 
 import { BotChats } from "../bots/BotChats";
-import { BotConnectorsSection } from "../bots/BotConnectors";
 import { BotInspectorHome } from "../bots/BotInspectorHome";
+import { BotSettings } from "../bots/BotSettings";
 import { EmptyState, ErrorDetail, SkeletonRows } from "../common";
 import { DiffPanel } from "../panels/DiffPanel";
 import { FilesPanel } from "../panels/FilesPanel";
@@ -49,7 +49,6 @@ function WorkspaceChecks() {
 
 export function PanelView({ panelTab, subagent, plugin = null }: PanelViewProps) {
 	const bot = useInspectorBot();
-	const t = useT();
 	return (
 		<>
 			{panelTab === "work" && <WorkSummaryPanel />}
@@ -60,16 +59,12 @@ export function PanelView({ panelTab, subagent, plugin = null }: PanelViewProps)
 			{panelTab === "agents" && <LiveAgents />}
 			{panelTab === "checks" && <WorkspaceChecks />}
 			{panelTab === "bot-home" && bot && <BotInspectorHome bot={bot} />}
-			{panelTab === "bot-chats" && bot && <BotChats bot={bot} />}
-			{panelTab === "bot-connectors" &&
-				bot &&
-				(bot.device ? (
-					<EmptyState title={t("panel.inspector.remoteConnectors")} />
-				) : (
-					<div className="overflow-auto p-4">
-						<BotConnectorsSection bot={bot} />
-					</div>
-				))}
+			{/* The bot page's Chats and Settings, as its tabs show them; each scrolls inside the panel. */}
+			{(panelTab === "bot-chats" || panelTab === "bot-settings") && bot && (
+				<div className="min-h-0 min-w-0 flex-1 overflow-auto" data-inspector-bot-view={panelTab}>
+					{panelTab === "bot-chats" ? <BotChats bot={bot} /> : <BotSettings bot={bot} />}
+				</div>
+			)}
 			{panelTab === "subagent" && <SubagentPanel subagent={subagent} />}
 			{panelTab === "plugin" && <PluginPanelSlot panel={plugin} />}
 		</>

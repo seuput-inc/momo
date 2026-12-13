@@ -67,7 +67,7 @@ import { modelRefOf } from "../settings/providers/provider-marks";
 import { automationName, botAutomations, useSchedulesOf } from "./bot-automations";
 import { type HomeWork, homeItemOrder } from "./bot-home-order";
 import { useBusy } from "./bot-kit";
-import { botPageKey, openBotFile } from "./bot-page";
+import { botPageKey, openBotFile, openBotFileInPanel } from "./bot-page";
 import { roundedBotRate } from "./bot-rate";
 import { canOpenWorker, openBotWorker, stopBotWorker, workerDisplayTitle } from "./bot-workers";
 import { ItemParticles } from "./ItemParticles";
@@ -287,10 +287,13 @@ function HomeSection({
 	summary,
 	figure,
 	end,
+	headless,
 	preview,
 	children,
 }: {
 	sheet: boolean;
+	/** On a wide window the panel's tab already names it. */
+	headless?: boolean;
 	name: string;
 	icon: ReactNode;
 	label: string;
@@ -305,7 +308,7 @@ function HomeSection({
 			{children}
 		</SheetFold>
 	) : (
-		<PanelSection end={end} figure={figure} label={label} name={name}>
+		<PanelSection end={end} figure={figure} headless={headless} label={label} name={name}>
 			{children}
 		</PanelSection>
 	);
@@ -839,9 +842,10 @@ function Routines({ bot, routines, sheet }: { bot: Bot; routines: readonly BotHo
 
 /**
  * Identity in one line (#164): the section's name, then SOUL.md and MEMORY side by side, each opening its file in the
- * bot's Settings. The same line on a wide window and in the phone's sheet: there is nothing more to fold away.
+ * bot's Settings (the panel's own Settings tab; from the phone's sheet, the bot's page). The same line on a wide window
+ * and in the phone's sheet: there is nothing more to fold away.
  */
-function Identity({ bot, identity }: { bot: Bot; identity: BotHomeIdentity | null }) {
+function Identity({ bot, identity, sheet }: { bot: Bot; identity: BotHomeIdentity | null; sheet: boolean }) {
 	const t = useT();
 	const specialty = identity?.specialty ?? bot.specialty ?? undefined;
 	const files = [
@@ -857,7 +861,10 @@ function Identity({ bot, identity }: { bot: Bot; identity: BotHomeIdentity | nul
 						<span className="flex" data-bot-identity={entry.file} key={entry.file}>
 							<Button
 								icon={entry.icon}
-								onClick={() => openBotFile(bot.id, entry.file, bot.device)}
+								// The panel has the bot's Settings beside its chat; the phone's sheet has no tabs, so it opens the page.
+								onClick={() =>
+									sheet ? openBotFile(bot.id, entry.file, bot.device) : openBotFileInPanel(entry.file)
+								}
 								size="sm"
 								title={entry.tooltip}
 								variant="ghost"
@@ -1162,6 +1169,7 @@ export function BotInspectorHome({
 			)}
 			{sheetWork}
 			<HomeSection
+				headless
 				icon={<ListTodo aria-hidden />}
 				label={t("bots.pane.items")}
 				name="items"
@@ -1185,7 +1193,7 @@ export function BotInspectorHome({
 			</HomeSection>
 			<BackgroundTasks tasks={home.backgroundTasks} />
 			<Routines bot={bot} routines={home.routines} sheet={sheet} />
-			<Identity bot={bot} identity={home.identity} />
+			<Identity bot={bot} identity={home.identity} sheet={sheet} />
 		</div>
 	);
 }

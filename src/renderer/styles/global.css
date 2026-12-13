@@ -347,8 +347,9 @@ html[data-desktop-chrome="caption"] body > .omp-dialog-overlay {
 	border-bottom: var(--sc-hairline) solid var(--sc-line);
 }
 
-/* The docked panel's views (the 5.2 panel head, sheets A1/A2), a bot chat's and a project session's alike: the shown
-   view is its icon and its name on the selected wash, the others an icon each; no line under it. */
+/* The docked panel's views (the 5.2 panel head, sheets A1/A2): the shown view is its icon and its name on the
+   selected wash, the others an icon each; no line under it. A bot chat's head holds the bot page's tabs instead
+   (`BotTabs`, `[data-bot-views]`), which these rules do not reach. */
 .omp-inspector [data-panel-views] {
 	gap: var(--sc-space-0-5);
 }

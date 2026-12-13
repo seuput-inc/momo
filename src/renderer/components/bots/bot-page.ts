@@ -45,6 +45,15 @@ export function openBotFile(botId: string, file: BotFilePage, device?: string): 
 	openBotPage(botId, "settings", device);
 }
 
+/**
+ * Shows that file in the Settings tab of the side panel beside the bot's chat, where the panel's Identity row asked
+ * for it: the chat stays in view.
+ */
+export function openBotFileInPanel(file: BotFilePage): void {
+	useBotPage.setState({ filePage: file });
+	useUiStore.getState().setPanelTab("bot-settings");
+}
+
 /** Shows a group's room on the Bots page. */
 export function openRoomPage(roomId: string): void {
 	useBotPage.setState({ roomId });
