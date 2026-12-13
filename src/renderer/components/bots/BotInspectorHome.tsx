@@ -72,7 +72,7 @@ import { roundedBotRate } from "./bot-rate";
 import { canOpenWorker, openBotWorker, stopBotWorker, workerDisplayTitle } from "./bot-workers";
 import { ItemParticles } from "./ItemParticles";
 import { ItemInspector } from "./items/ItemInspector";
-import { ItemStatusIcon, itemLive } from "./items/ItemStatusIcon";
+import { ItemStatusIcon, itemLive, itemWorkerDone } from "./items/ItemStatusIcon";
 import { isClosed, questionLine } from "./items/item-model";
 import { itemPlace, panelItemsOwner, parseItemPlace } from "./items/item-place";
 import { openItem, useItemsUi } from "./items/item-store";
@@ -473,13 +473,12 @@ function homeWorkers({ ids, refs, open }: ReturnType<typeof itemLinks>, workers:
 	return { linked, unlinked };
 }
 
-/**
- * What the item's row shows of its worker, for the list's order (`homeItemOrder`): finished with a branch to review
- * and merge, or at work now (its worker's state, or the host's live line of it).
- */
-function itemWork(worker: BotWorker | undefined, live: boolean): HomeWork | undefined {
-	if (!live && worker?.state === "idle" && worker.branch) return "review";
-	return worker?.state === "working" || live ? "running" : undefined;
+/** Sort and draw the same state. A live session takes precedence over an earlier worker's result.
+ * A branchless worker needs a done report before its idle row can be ready for review. */
+function itemWork(item: ListedItem, worker: BotWorker | undefined, live: boolean): HomeWork | undefined {
+	if (live || worker?.state === "working") return "running";
+	if ((worker?.state === "idle" && worker.branch) || itemWorkerDone(item)) return "review";
+	return undefined;
 }
 
 const GENERIC_PATH_ROOTS = new Set(["users", "home", "tmp", "var", "private", "opt", "etc"]);
@@ -584,8 +583,8 @@ const epochOf = (iso: string): number | undefined => Date.parse(iso) || undefine
  * An item in progress, in two lines (#79, centralized in #140). Over: its mark, number and title, and at the end how
  * long it has run (from the host's live clock, else since the worker/item started); under the pointer that clock gives
  * its place to the worker's Open and Stop. Under: what the worker does now in one line (from the host's live snapshot)
- * and its plan's progress or its model. A worker that finished with a branch turns the row to the done mark, "Ready to
- * review and merge", with no clock. While it is at work its background carries `ItemParticles`, a field
+ * and its plan's progress or its model. A worker ready for review shows the done mark with no clock.
+ * While it is at work its background carries `ItemParticles`, a field
  * that moves by the row's tok/s and fills by its token total; a row ready to merge has none.
  */
 function WorkingItemRow({
@@ -620,9 +619,7 @@ function WorkingItemRow({
 	const compactModel = model.id ? <ChatModelLabel {...model} /> : null;
 	const name = `#${item.number} ${item.title}`;
 	const atWork = worker?.state === "working";
-	// A promoted or additional session can still be producing output while
-	// an older worker on the same item already has a branch for review.
-	const review = !line && worker?.state === "idle" && Boolean(worker.branch);
+	const review = itemWork(item, worker, Boolean(line)) === "review";
 	const meter = line?.tokensPerSecond ? line : atWork ? workerLive : undefined;
 	const sample = !review && fresh ? meter?.tokensPerSecond : undefined;
 	const rate = roundedBotRate(sample);
@@ -630,7 +627,7 @@ function WorkingItemRow({
 		? undefined
 		: (line?.since ?? (atWork ? epochOf(worker.since) : undefined) ?? epochOf(item.updatedAt));
 	const activity = review
-		? t("bots.inspector.itemReview")
+		? t(worker?.branch ? "bots.inspector.itemReview" : "bots.items.status.workerDone")
 		: (callLine(mergedLive) ??
 			phaseLabel(mergedLive.phase, t) ??
 			(atWork || line
@@ -944,7 +941,8 @@ export function BotInspectorHome({
 	// One state reads together (#323): what waits for its merge, what a worker is at, then the rest by status.
 	const links = useMemo(() => itemLinks(items, done.rows), [items, done.rows]);
 	const { linked, unlinked: unlinkedWorkers } = useMemo(() => homeWorkers(links, home.workers), [links, home.workers]);
-	const rest = homeItemOrder(unasked, item => itemWork(linked.get(item), home.liveByItem.has(item.id)));
+	const workOf = (item: ListedItem) => itemWork(item, linked.get(item), home.liveByItem.has(item.id));
+	const rest = homeItemOrder(unasked, workOf);
 
 	// If live `botHome` or `itemsPage` contradicts `itemsFeed` (closed items still listed open, or active live items
 	// absent from the open feed), force a full authoritative seed once for that mismatch (#233).
@@ -1008,16 +1006,8 @@ export function BotInspectorHome({
 			</div>
 		);
 	}
-	// The two-line row at work: the item in progress, or a worker of it at work or finished with a branch to merge.
-	const workingRow = (item: ListedItem) => {
-		if (item.status === "done") return false;
-		const worker = linked.get(item);
-		return (
-			item.status === "working" ||
-			worker?.state === "working" ||
-			(worker?.state === "idle" && Boolean(worker.branch))
-		);
-	};
+	const workingRow = (item: ListedItem) =>
+		item.status === "working" || (!isClosed(item.status) && workOf(item) !== undefined);
 	const itemRow = (item: ListedItem) => {
 		const closed = item.status === "done";
 		const openHere = () => openItem(owner, itemPlace(bot.id, bot.device, item.id));

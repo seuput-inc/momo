@@ -994,6 +994,27 @@ async fn serve(
             if !cmd["type"].as_str().is_some_and(|s| !s.is_empty()) {
                 return Err(invalid());
             }
+            // The delivery receipt lives in the host's lane, never in the viewer.
+            // Accept only the read for the tab resolved on this authenticated link.
+            if cmd["type"] == "agent_control_sent" {
+                let marks = cmd["marks"]
+                    .as_array()
+                    .filter(|marks| {
+                        marks.len() <= crate::agentctl::journal::send_outbox::SEND_OUTBOX_MAX
+                            && marks
+                                .iter()
+                                .all(|m| m.as_str().is_some_and(|s| !s.is_empty()))
+                    })
+                    .ok_or_else(invalid)?;
+                drop(guard);
+                return super::desktop_control::command(
+                    &ctx,
+                    &tab,
+                    json!({"type":"agent_control_sent","marks":marks}),
+                    std::time::Duration::from_secs(30),
+                )
+                .await;
+            }
             let request = json!({"tabId":tab,"command":cmd,"timeoutMs":params["timeoutMs"]});
             if cmd["type"] == "login_cancel"
                 && !ctx.with(|p| {

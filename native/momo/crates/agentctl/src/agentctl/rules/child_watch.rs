@@ -111,6 +111,7 @@ pub struct WatchFacts {
     pub down: Option<String>,
     /// Its last turn ended `error`: the error.
     pub failed: Option<String>,
+    pub turn: Option<u64>,
     /// Stock's provider retry its running turn is in: attempt, of, error.
     pub retrying: Option<(u32, u32, String)>,
     /// Main's own retry of its failed turn.
@@ -172,6 +173,7 @@ pub struct ChildWatch {
     /// When a pass first saw the failure nothing retried: main may arm its retry a moment after the turn ends, so the
     /// failure stands only once it held for `failure_settle_ms`.
     pub failed_since: Option<f64>,
+    pub failed_turn: Option<u64>,
     pub settling_since: Option<f64>,
     pub question: Option<String>,
     /// The opener ran a turn since the question reached it.
@@ -240,6 +242,12 @@ impl ChildWatch {
             });
         }
 
+        // A short turn can start and finish between sweeps without a Running observation.
+        if facts.turn != self.failed_turn {
+            self.failed_turn = facts.turn;
+            self.told.remove("turn:failed");
+            self.failed_since = None;
+        }
         let error = facts.failed.clone().unwrap_or_default();
         match facts.armed {
             Some(armed) if armed.limit => {

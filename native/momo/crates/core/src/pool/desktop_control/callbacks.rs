@@ -677,6 +677,27 @@ pub(in crate::pool) async fn command(
     timeout: Duration,
 ) -> R<Value> {
     let kind = request["type"].as_str().ok_or_else(gone)?.to_owned();
+    // A paired worker has no local lane. Read the same attached tab as the
+    // viewer, including receipts that unblock the opener's completion sweep.
+    if matches!(
+        kind.as_str(),
+        "get_state"
+            | "get_last_assistant_text"
+            | "get_transcript_page"
+            | "get_session_stats"
+            | "agent_control_sent"
+    ) && ctx.with(|p| {
+        p.entry(tab)
+            .is_some_and(|e| e.device.is_some() && !e.hosted_view)
+    }) {
+        return pool::desktop_paired::ask(
+            ctx,
+            tab,
+            "rpc",
+            &json!({"command":request,"timeoutMs":timeout.as_millis()}),
+        )
+        .await;
+    }
     if matches!(kind.as_str(), "set_goal" | "agent_control_aside") {
         ctx.wait_worker_setup(tab).await?;
     }

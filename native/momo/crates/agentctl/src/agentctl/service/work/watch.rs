@@ -42,10 +42,20 @@ impl AgentControl {
             return;
         }
         let dispatch = self.mailbox.current(&tab.tab_id).unwrap_or_default();
+        let aborted = tab
+            .last_run
+            .as_ref()
+            .is_some_and(|run| run.stop_reason == "aborted");
         let failed = tab
             .last_run
             .as_ref()
-            .filter(|run| run.stop_reason == "error")
+            .filter(|run| {
+                run.stop_reason == "error"
+                    || (aborted
+                        && !tab.recovering()
+                        && !tab.busy
+                        && !matches!(tab.status, TabStatus::Error | TabStatus::Exited))
+            })
             .map(|run| {
                 [
                     run.error_message.as_deref(),
@@ -57,7 +67,11 @@ impl AgentControl {
                 .into_iter()
                 .flatten()
                 .find(|reason| !reason.trim().is_empty())
-                .unwrap_or("The provider ended the turn without a reason.")
+                .unwrap_or(if aborted {
+                    "the turn was aborted"
+                } else {
+                    "the provider gave no reason"
+                })
                 .to_owned()
             });
         let down = match tab.status {
@@ -115,6 +129,7 @@ impl AgentControl {
             dispatch: dispatch.clone(),
             down,
             failed,
+            turn: tab.last_run.as_ref().and_then(|run| run.id),
             retrying: tab
                 .retry_saga
                 .as_ref()
@@ -167,8 +182,12 @@ impl AgentControl {
     ) {
         let child = tab.name().to_owned();
         let key = format!(
-            "{}:{dispatch}:{}",
+            "{}:{dispatch}:{}:{}",
             tab.session_path.as_deref().unwrap_or(&tab.tab_id),
+            tab.last_run
+                .as_ref()
+                .and_then(|run| run.id)
+                .unwrap_or_default(),
             self.now() as i64
         );
         let mut instruction = None;
@@ -196,6 +215,10 @@ impl AgentControl {
                     ),
                 )
             }
+            Tell::Failed(_) if tab.last_run.as_ref().is_some_and(|run| run.stop_reason == "aborted") => (
+                MailKind::Blocked,
+                "Momo: the worker's turn was aborted. Check the unfinished work with momo_session_read and respect any stop request before continuing.".to_owned(),
+            ),
             Tell::Failed(error) => {
                 let answer = tab
                     .last_run

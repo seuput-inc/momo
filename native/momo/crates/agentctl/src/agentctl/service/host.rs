@@ -943,9 +943,10 @@ impl Host {
                 tab.device.clone(),
             ))
         });
-        // A paused bot's chat: kept above, handed over by the pass that runs when the bot is resumed.
+        // Paused chats wait for resume. A sleeping receiver has no lane until it
+        // starts again. In both cases the outbox hands over the same id later.
         if let Some((_, _, Some(path), device)) = &kept
-            && self.holds(path, device.as_deref())
+            && (self.holds(path, device.as_deref()) || self.start_for_mail(tab_id, delivery))
         {
             return Ok(false);
         }
@@ -960,6 +961,21 @@ impl Host {
             outbox.settle(&id);
         }
         Ok(held)
+    }
+
+    /// Start an asleep receiver only for a queued message that calls for a turn.
+    pub(super) fn start_for_mail(&self, tab_id: &str, delivery: MailDelivery) -> bool {
+        if delivery.trigger_turn
+            && self
+                .state()
+                .tabs
+                .iter()
+                .any(|tab| tab.tab_id == tab_id && tab.status == TabStatus::Asleep)
+        {
+            self.start(tab_id);
+            return true;
+        }
+        false
     }
 
     /// One report to a tab's omp; the bridge's answer (`{duplicate, journaled}` for an id it already holds or queued).

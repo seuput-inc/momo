@@ -303,6 +303,29 @@ fn managed_target(work: &ItemWork, target: &str) -> bool {
         || crate::agent::journal::is_pending_native_id(target)
 }
 
+/// A managed session path belongs to its assigned computer, even when a
+/// different local session happens to have the same path.
+fn item_link_tab<'a>(
+    state: &'a HostState,
+    item: &ItemRecord,
+    target: &str,
+) -> Option<&'a ControlTab> {
+    if let Some(work) = item
+        .work
+        .as_ref()
+        .filter(|work| managed_target(work, target))
+    {
+        return work_tab(state, work);
+    }
+    link_tab(state, target)
+}
+
+fn accepts_report(item: &ItemRecord, caller: &ControlTab) -> bool {
+    item.work
+        .as_ref()
+        .is_none_or(|work| work.authorized() && matches_work(caller, work))
+}
+
 /// The same worker can be linked by its saved session, current tab and former tab ids.
 pub(super) fn item_sessions<'a>(
     state: &'a HostState,
@@ -310,21 +333,13 @@ pub(super) fn item_sessions<'a>(
 ) -> Vec<(&'a ControlTab, u64)> {
     let mut sessions = Vec::new();
     let mut seen = HashMap::<&str, usize>::new();
-    let managed = item.work.as_ref().and_then(|work| work_tab(state, work));
     for link in item
         .links
         .iter()
         .rev()
         .filter(|link| link.kind == "session")
     {
-        let Some(tab) = managed
-            .filter(|_| {
-                item.work
-                    .as_ref()
-                    .is_some_and(|work| managed_target(work, &link.target))
-            })
-            .or_else(|| link_tab(state, &link.target))
-        else {
+        let Some(tab) = item_link_tab(state, item, &link.target) else {
             continue;
         };
         let index = *seen.entry(&tab.tab_id).or_insert_with(|| {
@@ -333,7 +348,7 @@ pub(super) fn item_sessions<'a>(
         });
         sessions[index].1 = sessions[index].1.max(link.total_tokens.unwrap_or_default());
     }
-    if let Some(tab) = managed
+    if let Some(tab) = item.work.as_ref().and_then(|work| work_tab(state, work))
         && !seen.contains_key(tab.tab_id.as_str())
     {
         sessions.push((tab, 0));
@@ -384,7 +399,7 @@ pub(super) fn read_facts(
         .enumerate()
         .filter(|(_, link)| link.kind == "session")
     {
-        let status = match link_tab(state, &link.target) {
+        let status = match item_link_tab(state, item, &link.target) {
             Some(tab) => {
                 if let Some(retry) = tab.scheduled_retry.as_ref().filter(|retry| retry.limit) {
                     earliest = earliest.min(retry.at);
@@ -1455,12 +1470,7 @@ impl AgentControl {
                 if item.status != "working" {
                     return None;
                 }
-                let authorized = item.work.as_ref().is_none_or(|work| {
-                    work.authorized()
-                        && (work.accepted_tab.as_deref() == Some(caller.tab_id.as_str())
-                            || path.is_some() && work.session.as_deref() == path)
-                });
-                authorized.then_some(item.number)
+                accepts_report(item, caller).then_some(item.number)
             })
             .collect();
         numbers.sort_unstable();
@@ -1503,14 +1513,9 @@ impl AgentControl {
             .linking(&targets, now)
             .into_iter()
             .filter(|id| {
-                store.get(id).is_some_and(|item| {
-                    item.is_open()
-                        && item.work.as_ref().is_none_or(|work| {
-                            work.authorized()
-                                && (work.accepted_tab.as_deref() == Some(caller.tab_id.as_str())
-                                    || path.is_some() && work.session.as_deref() == path.as_deref())
-                        })
-                })
+                store
+                    .get(id)
+                    .is_some_and(|item| item.is_open() && accepts_report(item, caller))
             })
             .collect();
         if ids.is_empty() {

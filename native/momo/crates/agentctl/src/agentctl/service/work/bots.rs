@@ -212,6 +212,9 @@ impl RedeliverDeps for OutboxTabs<'_> {
     }
 
     async fn send(&self, tab_id: &str, mail: &OutboxMail) -> Option<MailAnswer> {
+        if self.host.start_for_mail(tab_id, mail.delivery) {
+            return None;
+        }
         self.host.redeliver_mail(tab_id, mail).await
     }
 }
