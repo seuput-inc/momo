@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { gitSync, initRepo, initRepoWithRemote } from "../e2e/fixture/test-repos";
 import { withoutGitSelectors } from "../src/shared/git-env";
+import { nativeBinPath } from "./tooling/native-bin";
 
 const SCRIPT = path.join(import.meta.dirname, "agent-commit.sh");
 
@@ -52,6 +53,10 @@ describe.skipIf(process.platform === "win32")("agent-commit.sh", () => {
 	});
 
 	describe("a finished work branch on a bare origin", () => {
+		// The publish-work.ts subprocess bypasses vitest-native. Stage its core at collection
+		// so a cold build doesn't count against a test or hook timeout.
+		if (process.platform !== "win32") nativeBinPath("momo-core");
+
 		const branch = "omp/agent/finished";
 		let origin: string;
 		let accepted: string;
