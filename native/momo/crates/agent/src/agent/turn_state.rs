@@ -293,7 +293,9 @@ impl TurnObserver {
         }
         let was_compacting = self.compacting;
         match event {
-            AgentEvent::TurnStarted { .. } | AgentEvent::Usage { .. } => {}
+            AgentEvent::TurnStarted { .. }
+            | AgentEvent::EffortChanged { .. }
+            | AgentEvent::Usage { .. } => {}
             AgentEvent::ThinkingDelta { .. } => self.progress(TurnPhase::Thinking),
             AgentEvent::TextDelta { .. } => self.progress(TurnPhase::Responding),
             AgentEvent::ToolCallStarted {

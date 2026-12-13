@@ -235,7 +235,10 @@ impl CodexSharedServer {
             self.rpc_waiters.relock().remove(&id);
             return Err(error);
         }
-        let timeout = if method == "turn/steer" {
+        let timeout = if method == "turn/settings/update" {
+            // Optional effort update. Never hold a steer behind an older server.
+            std::time::Duration::from_millis(250)
+        } else if method == "turn/steer" {
             STEER_TIMEOUT
         } else {
             APP_SERVER_HANDSHAKE_TIMEOUT

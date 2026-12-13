@@ -29,6 +29,7 @@ use url::{Host, Position, Url};
 
 use super::detect::{TurnCancelSlot, resolve_env_base_url_in};
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
+use crate::agent::effort::Adaptive;
 use crate::agent::journal::{
     JournalEntry, JournalHeader, JournalStore, TurnCheckpoint, TurnCheckpointOutcome,
     accumulate_usage, format_direct_resume_id, now_unix_ms, parse_direct_journal_id,
@@ -1918,6 +1919,31 @@ async fn report_compaction(tx: &mpsc::Sender<(Option<u64>, AgentEvent)>, turn_ge
     }
 }
 
+struct RoundEffort {
+    level: Option<String>,
+    auto: Option<(Adaptive, Vec<String>)>,
+}
+
+impl RoundEffort {
+    fn new(input: &TurnInput) -> Self {
+        let auto = input
+            .effort
+            .as_deref()
+            .filter(|_| !input.auto_levels.is_empty())
+            .map(|initial| (Adaptive::new(initial), input.auto_levels.clone()));
+        Self {
+            level: input.effort.clone(),
+            auto,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Steering {
+    active: Option<u64>,
+    pending_effort: Option<RoundEffort>,
+}
+
 struct DirectSessionRuntime {
     spec: SessionSpec,
     event_tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
@@ -1927,7 +1953,7 @@ struct DirectSessionRuntime {
     resume_handle: StdMutex<ResumeHandle>,
     active_cancel: TurnCancelSlot,
     /// Serializes a lane's steer with the last check for input before the turn closes.
-    steerable: StdMutex<Option<u64>>,
+    steering: StdMutex<Steering>,
     /// History length through the latest steer. A request already containing it must not be restarted.
     steered_through: watch::Sender<usize>,
     approval_mode: StdMutex<ApprovalMode>,
@@ -1989,15 +2015,15 @@ impl DirectSessionRuntime {
     }
 
     fn cancel_active_turn(&self) -> bool {
-        *self.steerable.relock() = None;
+        *self.steering.relock() = Steering::default();
         self.active_cancel.cancel()
     }
 
     /// A completed HTTP request cannot have seen messages written after its snapshot. Either take
     /// another round or close admission while still holding the same lock as `steer`.
     fn continue_after_reply(&self, turn_gen: Option<u64>, sent: usize) -> bool {
-        let mut active = self.steerable.relock();
-        if *active != turn_gen {
+        let mut steering = self.steering.relock();
+        if steering.active != turn_gen {
             return false;
         }
         if self.history.relock()[sent..]
@@ -2006,7 +2032,7 @@ impl DirectSessionRuntime {
         {
             return true;
         }
-        *active = None;
+        steering.active = None;
         false
     }
 
@@ -2123,8 +2149,9 @@ impl DirectSessionRuntime {
         event: AgentEvent,
     ) {
         let _ = self
-            .steerable
+            .steering
             .relock()
+            .active
             .take_if(|active| Some(*active) == turn_gen);
         // A call the turn made and never answered (a stop mid-tool, the round limit, an error) gets its result now:
         // the next request never carries a `tool_use` without its `tool_result`.
@@ -2531,7 +2558,7 @@ impl AgentAdapter for DirectApiAdapter {
                 total_usage: StdMutex::new(initial_usage),
                 resume_handle: StdMutex::new(handle.clone()),
                 active_cancel: TurnCancelSlot::new(),
-                steerable: StdMutex::new(None),
+                steering: StdMutex::default(),
                 steered_through: watch::Sender::new(0),
                 approval_mode: StdMutex::new(initial_mode),
                 allow_session_grants: AtomicBool::new(initial_allow_session),
@@ -2632,7 +2659,7 @@ impl AgentAdapter for DirectApiAdapter {
                     .map(str::to_owned),
             };
             // This turn's standing instructions go in the request's own system field, never into the history.
-            let turn_spec = std::sync::Arc::new({
+            let mut turn_spec = Box::new({
                 let mut spec = runtime.spec.clone();
                 if let Some(system) = input.system_prompt.as_deref() {
                     spec.system_prompt = Some(system.to_owned());
@@ -2670,7 +2697,10 @@ impl AgentAdapter for DirectApiAdapter {
             let my_gen = input.turn_gen;
             let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
             let mut steers = runtime.steered_through.subscribe();
-            *runtime.steerable.relock() = my_gen;
+            *runtime.steering.relock() = Steering {
+                active: my_gen,
+                pending_effort: None,
+            };
 
             let runtime_bg = Arc::clone(&runtime);
             tokio::spawn(async move {
@@ -2704,6 +2734,7 @@ impl AgentAdapter for DirectApiAdapter {
 
                 let mut tool_rounds = 0;
                 let mut round = 0;
+                let mut effort = RoundEffort::new(&input);
                 loop {
                     let http_req = match next_req.take() {
                         Some(req) => req,
@@ -2711,7 +2742,17 @@ impl AgentAdapter for DirectApiAdapter {
                             // The journal records arrival order. On the wire the reply and its tool
                             // results precede every steer that the previous request could not see.
                             let sent = messages.len();
-                            messages.extend_from_slice(&runtime_bg.history.relock()[sent..]);
+                            {
+                                // Take the latest steer and its effort in the same snapshot. It
+                                // supersedes the interrupted batch, including its cancelled tools.
+                                let mut steering = runtime_bg.steering.relock();
+                                messages.extend_from_slice(&runtime_bg.history.relock()[sent..]);
+                                if let Some(reset) = steering.pending_effort.take() {
+                                    effort = reset;
+                                }
+                            }
+                            let level_changed = turn_spec.effort != effort.level;
+                            turn_spec.effort.clone_from(&effort.level);
                             messages[sent..]
                                 .sort_by_key(|message| message.role == ConversationRole::User);
                             let (wire, changed) = runtime_bg.projection.relock().project(
@@ -2731,7 +2772,19 @@ impl AgentAdapter for DirectApiAdapter {
                                 input.model_override.as_deref(),
                                 effective_sub_provider.as_deref(),
                             ) {
-                                Ok(req) => req,
+                                Ok(req) => {
+                                    if level_changed && let Some(level) = &effort.level {
+                                        let _ = tx
+                                            .send((
+                                                my_gen,
+                                                AgentEvent::EffortChanged {
+                                                    level: level.clone(),
+                                                },
+                                            ))
+                                            .await;
+                                    }
+                                    req
+                                }
                                 Err(error) => {
                                     emit_turn_error(
                                         &tx,
@@ -3334,6 +3387,11 @@ impl AgentAdapter for DirectApiAdapter {
                                 ))
                                 .await;
                             budget.observe(&call, &output, is_error);
+                            if let Some((adaptive, _)) = &mut effort.auto {
+                                let command =
+                                    call.arguments["command"].as_str().unwrap_or_default();
+                                adaptive.observe(&call.name, command, &output, is_error);
+                            }
                             let confirmed = TurnCheckpoint::tool_result(
                                 &call.call_id,
                                 Some(&call.name),
@@ -3396,6 +3454,11 @@ impl AgentAdapter for DirectApiAdapter {
                             .await;
                         break;
                     }
+                    if let Some((adaptive, levels)) = &mut effort.auto
+                        && let Some(next) = adaptive.next_round(levels)
+                    {
+                        effort.level = Some(next);
+                    }
                 }
 
                 runtime_bg.active_cancel.finish(turn_gen);
@@ -3415,18 +3478,20 @@ impl AgentAdapter for DirectApiAdapter {
         Box::pin(async move {
             let runtime = runtime?;
             crate::agent::attachments::validate(backend, &input.attachments)?;
-            let active = runtime.steerable.relock();
+            let mut steering = runtime.steering.relock();
             // Untagged callers also use this method to seed a session's history while idle.
-            if input.turn_gen.is_some() && input.turn_gen != *active {
+            if input.turn_gen.is_some() && input.turn_gen != steering.active {
                 return Err(AgentError::UnsupportedCapability {
                     backend,
                     capability: "mid_turn_steer".to_owned(),
                 });
             }
+            let effort = RoundEffort::new(&input);
             let index = runtime.record_message(ConversationMessage::user_with_attachments(
                 input.prompt,
                 input.attachments,
             ))?;
+            steering.pending_effort = Some(effort);
             runtime.steered_through.send_replace(index + 1);
             Ok(())
         })
@@ -3966,6 +4031,57 @@ pub mod tests {
         assert!(changed && wire[0].content.contains("first goal"));
         assert_eq!(wire.last().unwrap().content, "latest");
         assert!(tool_results_adjacent(&wire));
+    }
+
+    #[tokio::test]
+    async fn auto_effort_adapts_between_requests_while_manual_effort_stays_fixed() {
+        let ws = tempfile::tempdir().unwrap();
+        fs::write(ws.path().join("note.txt"), "hello").unwrap();
+        for auto in [true, false] {
+            let transport = Arc::new(ScriptedSseTransport::new(vec![
+                tool_use_round("read1"),
+                tool_use_round("read2"),
+                scripted_round(&[("fail1", "read_file", r#"{"path":"missing"}"#)]),
+                scripted_round(&[("fail2", "read_file", r#"{"path":"missing"}"#)]),
+                scripted_round(&[]),
+            ]));
+            let adapter = DirectApiAdapter::new(
+                DirectApiProvider::Anthropic,
+                Arc::new(LocalToolExecutor::with_root(ws.path())),
+            )
+            .with_api_key("test")
+            .with_transport(transport.clone());
+            let mut session = adapter
+                .start(SessionSpec::new("round-effort", ws.path()))
+                .await
+                .unwrap();
+            let mut input = TurnInput::text("inspect");
+            input.effort = Some("medium".into());
+            if auto {
+                input.auto_levels = ["low", "medium", "high", "xhigh"].map(String::from).into();
+            }
+            adapter.send_turn(&session, input).await.unwrap();
+            let events = finished_turn(session.events_mut().unwrap()).await;
+            let requests = transport.captured();
+            let sent: Vec<_> = requests
+                .iter()
+                .map(|r| r.body["output_config"]["effort"].as_str().unwrap())
+                .collect();
+            let changed: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    AgentEvent::EffortChanged { level } => Some(level.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if auto {
+                assert_eq!(sent, ["medium", "low", "low", "high", "xhigh"]);
+                assert_eq!(changed, ["low", "high", "xhigh"]);
+            } else {
+                assert_eq!(sent, ["medium"; 5]);
+                assert!(changed.is_empty());
+            }
+        }
     }
 
     #[tokio::test]
@@ -6176,6 +6292,8 @@ pub mod tests {
         let mut events = session.take_events().unwrap();
         let mut input = TurnInput::text("read");
         input.turn_gen = Some(5);
+        input.effort = Some("low".into());
+        input.auto_levels = ["low", "medium", "high"].map(String::from).into();
         adapter.send_turn(&session, input).await.unwrap();
         loop {
             let ev = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
@@ -6194,6 +6312,8 @@ pub mod tests {
         }
         let mut steer = TurnInput::text("also check");
         steer.turn_gen = Some(4);
+        steer.effort = Some("medium".into());
+        steer.auto_levels = ["low", "medium", "high"].map(String::from).into();
         assert!(matches!(
             adapter.steer(&session, steer.clone()).await,
             Err(AgentError::UnsupportedCapability { .. })
@@ -6215,6 +6335,11 @@ pub mod tests {
         );
         let requests = transport.captured();
         assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].body["output_config"]["effort"], "low");
+        assert_eq!(requests[1].body["output_config"]["effort"], "medium");
+        assert!(seen.iter().any(|event| matches!(
+            event, AgentEvent::EffortChanged { level } if level == "medium"
+        )));
         let wire = requests[1].body["messages"].as_array().unwrap();
         assert_eq!(wire.len(), 4);
         for (index, id) in ["tu_live", "tu_next"].into_iter().enumerate() {

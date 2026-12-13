@@ -222,6 +222,8 @@ const LOADERS: Readonly<Record<string, () => Promise<unknown>>> = {
 	"@oh-my-pi/pi-utils": () => import("@oh-my-pi/pi-utils"),
 	"@oh-my-pi/pi-utils/ar": () => import("@oh-my-pi/pi-utils/ar"),
 	"@oh-my-pi/pi-coding-agent/session/context-usage": () => import("@oh-my-pi/pi-coding-agent/session/context-usage"),
+	"@oh-my-pi/pi-coding-agent/session/magic-keywords": () => import("@oh-my-pi/pi-coding-agent/session/magic-keywords"),
+	"@oh-my-pi/pi-coding-agent/session/model-controls": () => import("@oh-my-pi/pi-coding-agent/session/model-controls"),
 	"@oh-my-pi/pi-coding-agent/session/messages": () => import("@oh-my-pi/pi-coding-agent/session/messages"),
 	"@oh-my-pi/pi-coding-agent/utils/title-card": () => import("@oh-my-pi/pi-coding-agent/utils/title-card"),
 	"@oh-my-pi/pi-coding-agent/utils/title-settings": () => import("@oh-my-pi/pi-coding-agent/utils/title-settings"),

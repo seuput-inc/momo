@@ -103,7 +103,7 @@ impl AgentBackend {
         self.queue_changed();
     }
 
-    /// While the effort judge was working, the provider hadn't received the initial prompt yet.
+    /// Before dispatch, the provider has not received the initial prompt yet.
     /// Send the instructions together, preserving the individual messages in the transcript.
     pub(super) fn include_instructions(&mut self, input: &mut TurnInput, tab: &str, now_ms: u64) {
         let session = self

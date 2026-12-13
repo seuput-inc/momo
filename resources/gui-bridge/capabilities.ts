@@ -64,6 +64,7 @@ export const FEATURES = {
 	visuals: "Diagram instructions (Mermaid, SVG)",
 	accountRotation: "Account rotation (even, quota re-rank at turn start and between model calls)",
 	creditSpend: "Credit use off: an account whose plan is spent does not run on credits or extra usage",
+	adaptiveEffort: "Adaptive reasoning effort",
 	thinkingDefault: "Auto thinking by default",
 	delegation: "Delegation strength (Solo to Swarm)",
 	mcp: "MCP server list",
@@ -1189,6 +1190,33 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 		pkg: ["MAIN_AGENT_ID"],
 		modules: {
 			[UTILS]: ["postmortem.quit()", "postmortem.exitProcess()", "postmortem.NATIVE_PROCESS_EXIT"],
+		},
+	},
+	/** The main session's live auto selector and loop stream, wrapped in adaptive-effort.ts. */
+	adaptiveEffort: {
+		session: [
+			"configuredThinkingLevel()",
+			"isAborting",
+			"isDisposed",
+			"model",
+			"settings",
+			"agent.streamFn()",
+			"sessionManager.appendThinkingLevelChange()",
+		],
+		modules: {
+			[`${AGENT}/config/registry`]: ["lookup()"],
+			[`${AGENT}/session/magic-keywords`]: ["containsMagicKeyword()"],
+			[`${AGENT}/session/model-controls`]: [
+				"ModelControls.prototype.configuredThinkingLevel()",
+				"ModelControls.prototype.getAvailableEffortSelectors()",
+				"ModelControls.prototype.applyChillax()",
+				"ModelControls.prototype.applyAutoThinkingLevel()",
+				"ModelControls.prototype.restoreThinkingSnapshot()",
+				"ModelControls.prototype.settleAutoThinkingLevel()",
+				"ModelControls.prototype.isAutoThinking",
+				"ModelControls.prototype.thinkingLevel",
+				"ModelControls.prototype.autoResolvedThinkingLevel",
+			],
 		},
 	},
 	/**

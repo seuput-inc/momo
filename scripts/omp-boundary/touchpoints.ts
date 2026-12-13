@@ -1561,6 +1561,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		stock: [
 			"@oh-my-pi/pi-utils",
 			"agent.abort",
+			"PromptDroppedError.refusal",
 			"agent.streamFn",
 			"extensionRunner.emitBeforeAgentStart",
 			"postmortem.quit",
@@ -1893,6 +1894,30 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"agent_end",
 		],
 		tests: ["scripts/tooling/bridge-turn-scope.test.ts"],
+	},
+	{
+		id: "B71",
+		area: "bridge",
+		contract: "internal",
+		summary:
+			"In-memory wrappers of the main session's ModelControls and agent.streamFn apply the core's automatic effort to each turn and tool round.",
+		files: [
+			"resources/gui-bridge/adaptive-effort.ts",
+			"resources/gui-bridge/omp/pi-coding-agent/session/model-controls.ts",
+			"resources/gui-bridge/omp/pi-coding-agent/session/magic-keywords.ts",
+			"resources/gui-bridge/capabilities.ts",
+			"resources/gui-bridge/health.ts",
+		],
+		stock: [
+			"@oh-my-pi/pi-coding-agent/session/model-controls",
+			"@oh-my-pi/pi-coding-agent/session/magic-keywords",
+			"@oh-my-pi/pi-coding-agent/config/registry",
+			"ModelControls.applyAutoThinkingLevel",
+			"ModelControls.applyChillax",
+			"AgentSession.configuredThinkingLevel",
+			"agent.streamFn",
+		],
+		tests: ["scripts/tooling/bridge-turn-stages-stock.test.ts", "scripts/tooling/bridge-capabilities.test.ts"],
 	},
 	{
 		id: "H01",

@@ -815,6 +815,7 @@ pub struct OpenParams {
     /// keeps its own.
     #[serde(default)]
     pub effort: Option<String>,
+    pub effort_role: Option<String>,
     /// Explicit approval mode (`tools.approvalMode` string or `ApprovalMode` variant) for non-OMP tabs.
     #[serde(default)]
     pub approval_mode: Option<String>,
@@ -1229,6 +1230,7 @@ pub struct Lane {
     omp_turn_active: bool,
     /// Live OMP turn state (active tool, phase, model) captured from stdout frames.
     omp_live: OmpLiveState,
+    omp_effort: Option<crate::agent::effort::Adaptive>,
     /// Optional per-lane account registry override (when `accountsDir` was passed to `sidecar.open`).
 
     /// Multi-backend runtime state (defaults to `BackendId::Omp` for legacy sidecar path).
@@ -1389,6 +1391,7 @@ impl Lane {
             stream: Stream::default(),
             omp_turn_active: false,
             omp_live: OmpLiveState::default(),
+            omp_effort: None,
             agent: {
                 let mut agent = AgentBackend::new(
                     backend,
@@ -1397,6 +1400,7 @@ impl Lane {
                     params.resume_handle,
                 )
                 .with_saved_title(params.session_title, params.session_title_source.as_deref());
+                agent.judge.role = params.effort_role;
                 agent.control_env = crate::agent::types::control_env(&params.control_env);
                 if let Some(tag) = params.process_tag {
                     agent
@@ -1989,7 +1993,32 @@ impl Lane {
                     .as_ref()
                     .is_some_and(|r| r.spawn_id == spawn_id)
                 {
-                    if frame.ty.as_deref() == Some("item_work_check") {
+                    // Private bridge exchange. Never forward prompt/tool samples to the UI or logs.
+                    if frame.ty.as_deref() == Some("adaptive_effort") {
+                        if bridge
+                            && !self.quiet
+                            && let Some(run) = self.running.as_ref()
+                            && let Ok(round) =
+                                serde_json::from_slice::<super::thinking::OmpRound>(&frame.raw)
+                        {
+                            let level =
+                                round.resolve(&self.agent, run.bot.is_some(), &mut self.omp_effort);
+                            let bridge = run.bridge.clone();
+                            let params = serde_json::value::to_raw_value(
+                                &json!({"id": round.id, "level": level}),
+                            )
+                            .ok();
+                            tokio::spawn(async move {
+                                let _ = bridge
+                                    .request(
+                                        "adaptive_effort.resolve",
+                                        params,
+                                        Some(Duration::from_secs(1)),
+                                    )
+                                    .await;
+                            });
+                        }
+                    } else if frame.ty.as_deref() == Some("item_work_check") {
                         if bridge && !self.quiet {
                             self.check_item_tool(&frame);
                         }
@@ -3581,17 +3610,6 @@ impl Lane {
                 Err(Fault::new("superseded", "Turn was superseded")),
             );
         } else {
-            if self.agent.thinking_configured.as_deref() == Some("auto") {
-                let mut frame = json!({"type":"thinking_level_changed","configured":"auto"});
-                if let Some(level) = &self.agent.thinking_level {
-                    frame["thinkingLevel"] = json!(level);
-                    frame["resolved"] = json!(level);
-                }
-                self.emit_frame(value_frame(&frame), None);
-            }
-            if let Some(handle) = self.agent.take_changed_handle() {
-                self.emit("sidecar.resumeHandle", json!({"resumeHandle":handle}));
-            }
             self.dispatch_held_turn(done.request, done.seq, done.reply);
         }
     }
@@ -4015,7 +4033,7 @@ impl Lane {
                 let frames = self.agent.take_outbox();
                 self.emit_agent_frames(&frames);
             }
-            // A steer keeps the effort of the turn it joined.
+            // A queued steer has already been admitted. Resolve it at dispatch too.
             let judge = !item.steering();
             let (seq, next) = (item.seq, item.request);
             let dispatched = self.agent.dispatch_request(
@@ -6581,6 +6599,7 @@ impl Lane {
         self.stream.reset();
         self.omp_turn_active = false;
         self.omp_live.clear_turn();
+        self.omp_effort = None;
         self.generation += 1;
         self.slow_epoch += 1;
         self.slow = false;
@@ -7005,6 +7024,7 @@ mod codex_r10_lane_tests {
             stream: Stream::default(),
             omp_turn_active: false,
             omp_live: OmpLiveState::default(),
+            omp_effort: None,
 
             agent,
             suggest: super::super::suggest::Suggest::default(),

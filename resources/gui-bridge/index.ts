@@ -266,6 +266,7 @@ const AREAS: readonly Area[] = [
 	{ name: "kept-jobs", features: ["keptJobs"], load: () => import("./kept-jobs") },
 	{ name: "exit-drain", features: ["exitDrain"], load: () => import("./exit-drain") },
 	{ name: "turn-stages", features: ["turnStages"], load: () => import("./turn-stages") },
+	{ name: "adaptive-effort", features: ["adaptiveEffort"], load: () => import("./adaptive-effort") },
 	{ name: "ask-form", features: ["askForm"], load: () => import("./ask-form") },
 	{ name: "image-subscription", features: ["imageSubscription"], load: () => import("./image-subscription") },
 ];
