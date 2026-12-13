@@ -1766,6 +1766,101 @@
 				"body"
 			]
 		},
+		"catalog_component_Model3D": {
+			"type": "object",
+			"description": "An interactive 3D viewer of one model file (glTF, OBJ, FBX, STL, PLY, COLLADA) for looking an asset over: the person turns it, zooms, picks a view and a shading, shows its grid, axes, bounds, bones and measures, plays its animation clips and saves a picture.",
+			"properties": {
+				"component": {
+					"const": "Model3D"
+				},
+				"url": {
+					"type": "string",
+					"description": "The absolute file path, file:// URL or https:// URL of a model file: .glb, .gltf, .obj (its .mtl beside it is read too), .fbx, .stl, .ply or .dae. A literal: a data binding cannot build it."
+				},
+				"description": {
+					"$ref": "#/$defs/DynamicString",
+					"description": "A one-line caption under the viewer, also its name for screen readers."
+				},
+				"height": {
+					"type": "number",
+					"description": "The viewer's height in px, kept between 160 and 720.",
+					"default": 340
+				},
+				"renderMode": {
+					"type": "string",
+					"description": "How the model is shaded at first: lit materials (pbr), its base colours and textures alone (unlit), its wire mesh (wireframe) or its surface normals (normals).",
+					"enum": [
+						"pbr",
+						"unlit",
+						"wireframe",
+						"normals"
+					],
+					"default": "pbr"
+				},
+				"wireframe": {
+					"type": "boolean",
+					"description": "Whether the model is drawn as its wire mesh: the same as renderMode \"wireframe\", which wins when both are set.",
+					"default": false
+				},
+				"showGrid": {
+					"type": "boolean",
+					"description": "Whether a ground grid is drawn under the model.",
+					"default": false
+				},
+				"showAxes": {
+					"type": "boolean",
+					"description": "Whether the X, Y and Z axes are drawn at the model's base.",
+					"default": false
+				},
+				"showBounds": {
+					"type": "boolean",
+					"description": "Whether the model's bounding box is drawn around it.",
+					"default": false
+				},
+				"showSkeleton": {
+					"type": "boolean",
+					"description": "Whether a rigged model's bones are drawn over it.",
+					"default": false
+				},
+				"showStats": {
+					"type": "boolean",
+					"description": "Whether the model's measures are shown over it: triangles, vertices, meshes, materials, bones and its size.",
+					"default": false
+				},
+				"background": {
+					"type": "string",
+					"description": "What is behind the model: a dark or a light backdrop, or a checker. Without it, the chat's own surface.",
+					"enum": [
+						"dark",
+						"light",
+						"checker"
+					]
+				},
+				"autoRotate": {
+					"type": "boolean",
+					"description": "Whether the model turns by itself until the person takes over.",
+					"default": false
+				},
+				"animation": {
+					"description": "The animation to play at once: a clip's name, or true for the model's first clip. Clips stay selectable in the viewer either way.",
+					"oneOf": [
+						{
+							"type": "string"
+						},
+						{
+							"type": "boolean"
+						}
+					]
+				},
+				"weight": {
+					"$ref": "#/$defs/catalog_Weight"
+				}
+			},
+			"required": [
+				"component",
+				"url"
+			]
+		},
 		"catalog_function_required": {
 			"type": "object",
 			"description": "Checks that the value is not null, undefined, or empty.",
@@ -2326,6 +2421,9 @@
 				},
 				{
 					"$ref": "#/$defs/catalog_component_Callout"
+				},
+				{
+					"$ref": "#/$defs/catalog_component_Model3D"
 				}
 			],
 			"discriminator": {

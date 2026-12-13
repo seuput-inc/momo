@@ -73,6 +73,69 @@ describe.skipIf(!stockSource("pi-ai", "utils/schema/json-schema-validator.ts"))(
 			expect(paths.ok).toEqual([]);
 			expect(paths.refused).toEqual(["refused", "refused", "refused", "refused", "refused"]);
 		});
+
+		it("take the 3D model viewer with its props and refuse a bound url or a prop of another type", () => {
+			const validator = stockSource("pi-ai", "utils/schema/json-schema-validator.ts");
+			const verdicts = runStock<{ ok: unknown[]; refused: string[] }>(`
+			import { checkA2uiMessages } from ${JSON.stringify(resolve("resources/gui-bridge/modes/a2ui-core.ts"))};
+			import { validateJsonSchemaValue } from ${JSON.stringify(validator)};
+			const surface = components => [{ version: "1.0", createSurface: { surfaceId: "s", catalogId: "https://github.com/seuput-inc/momo/a2ui/v1", components } }];
+			const model = { id: "root", component: "Model3D", url: "/m/hero.glb" };
+			const ok = [
+				model,
+				{ ...model, description: { "@path": "/caption" }, height: 480, autoRotate: true, showGrid: true, wireframe: false, animation: "Walk", weight: 1 },
+				{ ...model, url: "/m/hero.fbx", renderMode: "unlit", showAxes: true, showBounds: true, showSkeleton: true, showStats: true, background: "checker" },
+				...["pbr", "unlit", "wireframe", "normals"].map(renderMode => ({ ...model, renderMode })),
+				...["dark", "light", "checker"].map(background => ({ ...model, background })),
+				...["obj", "fbx", "stl", "ply", "dae", "gltf"].map(suffix => ({ ...model, url: "/m/hero." + suffix })),
+				{ ...model, animation: true },
+				{ ...model, animation: false },
+				{ ...model, height: 1 },
+				{ ...model, height: 99999 },
+			].flatMap(component => checkA2uiMessages(surface([component]), validateJsonSchemaValue));
+			const refused = [
+				{ id: "root", component: "Model3D" },
+				{ ...model, url: { "@path": "/secret" } },
+				{ ...model, url: "/m/hero.mtl" },
+				{ ...model, height: "tall" },
+				{ ...model, autoRotate: "yes" },
+				{ ...model, showGrid: 1 },
+				{ ...model, wireframe: { "@path": "/w" } },
+				{ ...model, animation: 3 },
+				{ ...model, animation: { "@path": "/clip" } },
+				{ ...model, renderMode: "toon" },
+				{ ...model, background: { "@path": "/bg" } },
+				{ ...model, showAxes: "yes" },
+				{ ...model, showBounds: 1 },
+				{ ...model, showSkeleton: { "@path": "/s" } },
+				{ ...model, showStats: "on" },
+				{ ...model, camera: "top" },
+			].map(component => {
+				const errors = checkA2uiMessages(surface([component]), validateJsonSchemaValue);
+				return errors.length > 0 ? errors[0].path.split("/").pop() : "accepted";
+			});
+			console.log(JSON.stringify({ ok, refused }));
+		`);
+			expect(verdicts.ok).toEqual([]);
+			expect(verdicts.refused).toEqual([
+				"url",
+				"url",
+				"url",
+				"height",
+				"autoRotate",
+				"showGrid",
+				"wireframe",
+				"animation",
+				"animation",
+				"renderMode",
+				"background",
+				"showAxes",
+				"showBounds",
+				"showSkeleton",
+				"showStats",
+				"camera",
+			]);
+		});
 	},
 );
 
@@ -133,6 +196,11 @@ async function startProvider(calls: Record<string, ToolStep>) {
 			body += chunk;
 		});
 		req.on("end", () => {
+			// A newer omp first lists the provider's models (`GET /v1/models`, no body); this one serves chat only.
+			if (req.method !== "POST") {
+				res.writeHead(404).end();
+				return;
+			}
 			const parsed = JSON.parse(body) as {
 				messages: Array<{ role: string; content: unknown }>;
 				tools?: Array<{ function?: { name?: string } }>;

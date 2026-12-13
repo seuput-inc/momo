@@ -17,6 +17,17 @@ import {
 	type PriorCall,
 	type SchemaValidate,
 } from "../../resources/gui-bridge/modes/a2ui-core";
+import {
+	MODEL3D_BACKGROUNDS,
+	MODEL3D_FORMATS,
+	MODEL3D_HEIGHT,
+	MODEL3D_RENDER_MODES,
+	MODEL3D_URL_MESSAGE,
+	model3dBackground,
+	model3dFormat,
+	model3dHeight,
+	model3dRenderMode,
+} from "../../resources/gui-bridge/modes/a2ui-model3d-contracts";
 import { A2UI_SCHEMA_PACKAGE_DIR, a2uiSchemaText, buildA2uiSchema } from "../../scripts/gen-a2ui-schema";
 
 /**
@@ -136,6 +147,78 @@ describe("an a2ui call", () => {
 		);
 	});
 
+	it("takes a 3D model only as a model file, named by a literal url", () => {
+		const model = (url: unknown) => check([create("m", [{ id: "root", component: "Model3D", url }])]).errors;
+		for (const url of [
+			"/Users/me/game/house.glb",
+			"file:///Users/me/game/hero.gltf",
+			"C:\\game\\assets\\Hero.GLB",
+			"models/tree.gltf",
+			"https://example.com/assets/hero.glb?v=3#top",
+			"/Users/me/game/crate.obj",
+			"/Users/me/game/Knight.FBX",
+			"file:///Users/me/print/bracket.stl",
+			"scans/room.ply",
+			"https://example.com/assets/rig.dae?v=2",
+		]) {
+			expect(model(url), url).toEqual([]);
+		}
+		for (const url of [
+			"/home/me/.ssh/id_rsa",
+			"/models/house.mtl",
+			"/models/house.usdz",
+			"/models/house.glb.exe",
+			"data:model/gltf-binary;base64,Z2xURg==",
+			"https://example.com/house.png#.glb",
+			"file:///models/house.png?x=.gltf",
+			"",
+		]) {
+			expect(model(url), url).toEqual([
+				{
+					code: "VALIDATION_FAILED",
+					surfaceId: "m",
+					path: "/messages/0/createSurface/components/0/url",
+					message: MODEL3D_URL_MESSAGE,
+				},
+			]);
+		}
+		// A binding is the schema's to refuse (stock's validator, bridge-a2ui-stock.test.ts); the core adds no second error.
+		expect(model({ "@path": "/secret" })).toEqual([]);
+	});
+
+	it("reads a model's format from its suffix and keeps the viewer's height in range", () => {
+		expect(model3dFormat("a/B.GLB")).toBe("glb");
+		expect(model3dFormat("file:///a/b.gltf?x#y")).toBe("gltf");
+		expect(model3dFormat("//host/share/b.glb?x")).toBe("glb");
+		// In a plain path `?` and `#` are file name characters.
+		expect(model3dFormat("notes#1.glb")).toBe("glb");
+		expect(model3dFormat("a.glb?x")).toBeUndefined();
+		expect(model3dFormat("C:\\a.glb#x")).toBeUndefined();
+		expect(model3dFormat("a.glb\n")).toBeUndefined();
+		expect(model3dFormat("a.glbx")).toBeUndefined();
+		expect(MODEL3D_FORMATS).toEqual(["glb", "gltf", "obj", "fbx", "stl", "ply", "dae"]);
+		for (const format of MODEL3D_FORMATS) {
+			expect(model3dFormat(`/m/a.${format}`)).toBe(format);
+			expect(model3dFormat(`/m/a.${format.toUpperCase()}`)).toBe(format);
+		}
+		// A material library is a model's side file, never the model; a suffix is the whole word after the last dot.
+		for (const other of ["/m/a.mtl", "/m/a.objx", "/m/a.xobj", "/m/obj", "/m/a.", "/m/a.fbx.bak"]) {
+			expect(model3dFormat(other), other).toBeUndefined();
+		}
+		expect(MODEL3D_RENDER_MODES.map(model3dRenderMode)).toEqual(["pbr", "unlit", "wireframe", "normals"]);
+		expect(["toon", "", undefined, true, "PBR"].map(model3dRenderMode)).toEqual(Array(5).fill(undefined));
+		expect(MODEL3D_BACKGROUNDS.map(model3dBackground)).toEqual(["dark", "light", "checker"]);
+		expect(["studio", "", undefined, 1].map(model3dBackground)).toEqual(Array(4).fill(undefined));
+
+		expect(MODEL3D_HEIGHT).toEqual({ default: 340, min: 160, max: 720 });
+		expect([undefined, "480", Number.NaN, Number.POSITIVE_INFINITY, null].map(model3dHeight)).toEqual([
+			340, 340, 340, 340, 340,
+		]);
+		expect([1, 159.6, 160, 340.4, 720, 721, 99_999, -5].map(model3dHeight)).toEqual([
+			160, 160, 160, 340, 720, 720, 720, 160,
+		]);
+	});
+
 	it("refuses renderer functions for the agent, v0.8 and unversioned messages", () => {
 		const call = { version: "1.0", callRendererFunction: { functionCallId: "f", callFunction: { "@call": "x" } } };
 		expect(check([call]).errors[0].path).toBe("/messages/0/callRendererFunction");
@@ -233,7 +316,7 @@ describe("the tool description", () => {
 	it("says when to draw a surface instead of a markdown table, and keeps owner approvals on momo_item", () => {
 		const description = a2uiToolDescription();
 		expect(description).toContain(A2UI_USE_HINT);
-		for (const name of ["Progress", "Stat", "Table", "Chart", "Card", "ChoicePicker"]) {
+		for (const name of ["Progress", "Stat", "Table", "Chart", "Card", "Model3D", "ChoicePicker"]) {
 			expect(A2UI_USE_HINT).toContain(`(${name}`);
 			expect(A2UI_COMPONENT_NAMES).toContain(name);
 		}
@@ -243,6 +326,14 @@ describe("the tool description", () => {
 	it("is the same hint momo_a2ui gives chats on other backends (agentctl service/a2ui.rs)", () => {
 		const rust = readFileSync("native/momo/crates/agentctl/src/agentctl/service/a2ui.rs", "utf8");
 		expect(rust).toContain(`pub const A2UI_USE_HINT: &str = ${JSON.stringify(A2UI_USE_HINT)};`);
+		// The 3D viewer's props in one line, and the same refusal text for a url that names no model file.
+		expect(a2uiToolDescription()).toContain(
+			"Model3D(url*, description, height, renderMode: pbr|unlit|wireframe|normals, wireframe, showGrid, showAxes, showBounds, showSkeleton, showStats, background: dark|light|checker, autoRotate, animation)",
+		);
+		expect(rust).toContain(`pub const MODEL3D_URL_MESSAGE: &str = ${JSON.stringify(MODEL3D_URL_MESSAGE)};`);
+		expect(rust).toContain(
+			`pub const MODEL3D_FORMATS: [&str; ${MODEL3D_FORMATS.length}] = ${JSON.stringify(MODEL3D_FORMATS).replaceAll(",", ", ")};`,
+		);
 	});
 });
 

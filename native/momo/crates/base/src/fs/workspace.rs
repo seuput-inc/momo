@@ -422,6 +422,102 @@ mod tests {
         assert_eq!(reply["code"], "image_too_large");
     }
 
+    /// The chat's `Model3D` viewer reads its model (`.glb`, `.gltf`, `.obj` and its `.mtl`, `.fbx`, `.stl`, `.ply`,
+    /// `.dae`) through the viewer's binary read on every surface: this computer's tab, a paired host's tab (base64 in
+    /// one link frame) and, through this computer, the phone's page.
+    #[tokio::test]
+    async fn a_3d_model_is_read_with_its_type_inside_the_tab_folder_and_under_the_link_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Some(dir.path().to_string_lossy().into_owned());
+        let glb = b"glTF\x02\0\0\0\x0c\0\0\0";
+        let gltf = br#"{"asset":{"version":"2.0"}}"#;
+        std::fs::create_dir(dir.path().join("models")).unwrap();
+        std::fs::write(dir.path().join("models/house.glb"), glb).unwrap();
+        std::fs::write(dir.path().join("models/scene.gltf"), gltf).unwrap();
+        // A picture renamed to a model keeps the type its bytes have.
+        std::fs::write(dir.path().join("models/fake.glb"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let obj = b"mtllib crate.mtl\nv 0 0 0\n";
+        let mtl = b"newmtl wood\nKd 1 1 1\n";
+        let fbx = b"Kaydara FBX Binary  \0\x1a\0\xe8\x1c\0\0";
+        let stl = b"solid bracket\nendsolid bracket\n";
+        let ply = b"ply\nformat ascii 1.0\nend_header\n";
+        let dae = br#"<?xml version="1.0"?><COLLADA version="1.4.1"/>"#;
+        for (name, body) in [
+            ("crate.obj", obj.as_slice()),
+            ("crate.mtl", mtl),
+            ("knight.fbx", fbx),
+            ("bracket.stl", stl),
+            ("room.ply", ply),
+            ("rig.dae", dae),
+            ("fake.fbx", b"PK\x03\x04"),
+        ] {
+            std::fs::write(dir.path().join("models").join(name), body).unwrap();
+        }
+
+        let cases: [(&str, &str, &[u8]); 10] = [
+            ("models/house.glb", "model/gltf-binary", glb),
+            ("models/scene.gltf", "model/gltf+json", gltf),
+            ("models/fake.glb", "image/png", b"\x89PNG\r\n\x1a\n"),
+            ("models/crate.obj", "model/obj", obj),
+            ("models/crate.mtl", "model/mtl", mtl),
+            ("models/knight.fbx", "application/vnd.autodesk.fbx", fbx),
+            ("models/bracket.stl", "model/stl", stl),
+            ("models/room.ply", "application/x-ply", ply),
+            ("models/rig.dae", "model/vnd.collada+xml", dae),
+            ("models/fake.fbx", "application/zip", b"PK\x03\x04"),
+        ];
+        for (path, mime, body) in cases {
+            let (local, bytes) = Read::Binary
+                .local(root.clone(), json!({"path":path}), String::new())
+                .await;
+            assert_eq!(local["ok"], true, "{local}");
+            assert_eq!(local["mime"], mime, "{path}");
+            assert_eq!(bytes.as_deref(), Some(body), "{path}");
+
+            let peer = Read::peer_binary(root.clone(), json!({"path":path}), None).await;
+            assert_eq!(peer["ok"], true, "{peer}");
+            assert_eq!(peer["mime"], mime, "{path}");
+            let sent = base64::engine::general_purpose::STANDARD
+                .decode(peer["data"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(sent, body, "{path}");
+        }
+
+        // A relative model path never leaves the tab's folder, on this computer or a paired host.
+        for outside in [
+            "../outside.glb",
+            "models/../../outside.glb",
+            "../outside.fbx",
+            "models/../../textures/skin.mtl",
+        ] {
+            let (local, bytes) = Read::Binary
+                .local(root.clone(), json!({"path":outside}), String::new())
+                .await;
+            assert_eq!(local["code"], "path_escapes_workspace", "{outside}");
+            assert_eq!(bytes.as_deref(), Some(&[][..]));
+            let peer = Read::peer_binary(root.clone(), json!({"path":outside}), None).await;
+            assert_eq!(peer["ok"], false);
+            assert_eq!(peer["code"], "path_escapes_workspace", "{outside}");
+            assert_eq!(peer["data"], "");
+        }
+        // Without a folder a relative path names nothing.
+        let peer = Read::peer_binary(None, json!({"path":"models/house.glb"}), None).await;
+        assert_eq!(peer["code"], "no_workspace");
+
+        // A model over the link's frame is refused with its size and type before any of its bytes are read.
+        let large = dir.path().join("models/large.glb");
+        std::fs::File::create(&large)
+            .unwrap()
+            .set_len(11 * 1024 * 1024 + 1)
+            .unwrap();
+        let peer = Read::peer_binary(root, json!({"path":large}), None).await;
+        assert_eq!(peer["ok"], false);
+        assert_eq!(peer["code"], "file_too_large");
+        assert_eq!(peer["mime"], "model/gltf-binary");
+        assert_eq!(peer["size"], 11 * 1024 * 1024 + 1);
+        assert_eq!(peer["data"], "");
+    }
+
     #[test]
     fn a_tab_without_a_folder_cannot_resolve_a_relative_read_or_shell_path() {
         assert_eq!(
