@@ -3,6 +3,8 @@ import { readClaudeApiRoute } from "../../../resources/gui-bridge/claude-api-rou
 import type { AutopilotStatus } from "../../../resources/gui-bridge/modes/autopilot-contracts";
 import type { CheckoutPeers } from "../../../resources/gui-bridge/modes/checkout-peers-contracts";
 import type { NextPromptState } from "../../../resources/gui-bridge/modes/next-prompt-contracts";
+import { findAccountModel } from "../../shared/accounts";
+import { concreteModel, concreteModelId, legacyModelAlias } from "../../shared/model-restore";
 import type {
 	AgentMessage,
 	MessagesPage,
@@ -84,6 +86,40 @@ function writeUsage(state: RpcSessionState): void {
 	}));
 }
 
+/** Only an older local host can use this registry. A paired tab resolves against its own catalog in the picker. */
+function restoredModel(state: RpcSessionState): ModelInfo | undefined {
+	const tabId = focusedSessionRuntime()?.tabId;
+	if (!tabId || !state.accountId) return;
+	const tab = useTabsStore.getState().tabs.find(t => t.id === tabId);
+	if (!tab || tab.device || tab.accountId !== state.accountId) return;
+	const alias = legacyModelAlias(state.model?.id) ?? tab.modelAlias;
+	if (!alias) return;
+	const registry = useAccountsStore.getState();
+	const account = registry.accounts.find(a => a.id === state.accountId);
+	if (!account) return;
+	const saved = registry.selectionByTab[tabId];
+	const id = tab.modelId ?? (saved?.accountId === account.id ? concreteModelId(saved.modelId) : undefined);
+	const row = findAccountModel(account.cachedModels, id ?? alias, tab.subProvider);
+	if (row && (id || row.aliases?.some(legacyModelAlias))) return row;
+}
+
+/** A legacy core may briefly report a role selector on wake. Only this session's own choice can fill that gap. */
+function sessionModelState(state: RpcSessionState): RpcSessionState {
+	const modelMissing = state.model && !concreteModelId(state.model.id);
+	const chosenMissing = state.chosenModel && !concreteModelId(state.chosenModel.id);
+	if (!modelMissing && !chosenMissing) return state;
+	const current = useModelStore.getState();
+	const sessionId = useSessionStore.getState().sessionId;
+	const sameSession =
+		(!sessionId || sessionId === state.sessionId) && (!current.accountId || current.accountId === state.accountId);
+	const previous = sameSession ? chosenModelOf(current) : null;
+	return {
+		...state,
+		model: modelMissing ? (previous ?? restoredModel(state) ?? state.model) : state.model,
+		chosenModel: chosenMissing ? null : state.chosenModel,
+	};
+}
+
 /**
  * Apply usage (already reconciled with native notifications) and the composer
  * modes when other session events overtook a snapshot.
@@ -96,7 +132,7 @@ function writeUsage(state: RpcSessionState): void {
 function writeEventlessState(state: RpcSessionState, selectionUntouched: boolean): void {
 	writeUsage(state);
 	useSessionStore.setState(snapshotModeState(state));
-	if (selectionUntouched) useModelStore.setState(snapshotModelSelection(state));
+	if (selectionUntouched) useModelStore.setState(snapshotModelSelection(sessionModelState(state)));
 }
 
 /** A native call or compaction observed after this request started wins, including while hydration awaits its transcript. */
@@ -137,7 +173,7 @@ export function applySessionState(state: RpcSessionState, fallbackName?: string,
 	const runtime = focusedSessionRuntime();
 	if (runtime) runtime.recovering = false;
 	if (useSessionStore.getState().sessionId !== state.sessionId) useSubagentGraphStore.getState().reset();
-	useModelStore.getState().setFromState(state);
+	useModelStore.getState().setFromState(sessionModelState(state));
 	const chosen = chosenModelOf(useModelStore.getState());
 	if (runtime?.tabId && state.accountId && chosen?.id) {
 		useAccountsStore.getState().recordTabSelection(runtime.tabId, {
@@ -227,7 +263,7 @@ export async function refreshModelState(
 			return;
 		const state = withLatestUsage(res.data as RpcSessionState, session?.getState(), before?.nativeUsageUpdate);
 		withSessionRuntime(tabId, () => {
-			useModelStore.getState().setFromState(state);
+			useModelStore.getState().setFromState(sessionModelState(state));
 			// Another model means another context window, so the usage ring has to
 			// follow the switch even though the token count did not change.
 			writeUsage(state);
@@ -240,7 +276,7 @@ export async function refreshModelState(
 function asModelInfo(value: unknown): ModelInfo | undefined {
 	if (typeof value !== "object" || value === null) return undefined;
 	const candidate = value as ModelInfo;
-	return typeof candidate.provider === "string" && typeof candidate.id === "string" ? candidate : undefined;
+	return typeof candidate.provider === "string" ? concreteModel(candidate) : undefined;
 }
 
 /**

@@ -47,7 +47,7 @@ import { useToastStore } from "../stores/toast";
 import { selectTodoCardVisible, type TodoStore, useTodoStore } from "../stores/todo";
 import { type ToolsStore, useToolsStore } from "../stores/tools";
 import { useUiStore } from "../stores/ui";
-import { loadOlderTranscript, recoverTabSession } from "./session-hydration";
+import { applyModelInfo, loadOlderTranscript, recoverTabSession } from "./session-hydration";
 import { attachTabSession, hydrateSession, hydrateTabSession, useRpcEvents } from "./use-rpc-events";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -589,6 +589,38 @@ describe("useRpcEvents thinking selection sync", () => {
 });
 
 describe("useRpcEvents model switch sync", () => {
+	it("keeps the Antigravity Home choice while its backend wakes without a catalog", async () => {
+		const { commandForTab } = installTabRoutedMockOmp();
+		const tab = "home";
+		seedReadyTab(tab);
+		const original = commandForTab.getMockImplementation()!;
+		const model = sessionRuntimeStore<ModelStore>(tab, "model")!;
+		const neon = { id: "gemini-4-neon", provider: "google" };
+		const selector = { id: "@default", provider: "google" };
+		model.setState({ model: neon, accountId: "owner", availableModels: [] });
+		commandForTab.mockImplementation(async (id, command) =>
+			command.type === "get_state"
+				? settledState({
+						sessionFile: "momo-journal:antigravity:home",
+						backend: { kind: "antigravity" },
+						accountId: "owner",
+						model: selector,
+					})
+				: original(id, command),
+		);
+		try {
+			await hydrateTabSession(tab);
+			applyModelInfo(selector, tab);
+			expect(model.getState().model).toEqual(neon);
+			expect(useAccountsStore.getState().selectionByTab[tab]).toMatchObject({
+				accountId: "owner",
+				modelId: neon.id,
+			});
+		} finally {
+			useAccountsStore.getState().reset();
+		}
+	});
+
 	it("records the chosen model when a tab hydrates during a temporary fallback", async () => {
 		const { commandForTab } = installTabRoutedMockOmp();
 		const tab = "t-fallback";

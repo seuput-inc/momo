@@ -780,6 +780,13 @@ impl SessionSpec {
         }
     }
 
+    /// An unresolved role selector must never mask the session's concrete model.
+    pub fn effective_model<'a>(&'a self, model_override: Option<&'a str>) -> Option<&'a str> {
+        model_override
+            .and_then(super::concrete_model)
+            .or_else(|| self.model.as_deref().and_then(super::concrete_model))
+    }
+
     /// The speed a turn runs at: its own when it names one, else the session's.
     pub fn effective_speed(&self, turn: Option<&TurnInput>) -> SpeedMode {
         turn.and_then(|input| input.speed).unwrap_or(self.speed)

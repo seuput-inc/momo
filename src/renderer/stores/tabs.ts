@@ -67,6 +67,7 @@ import type {
 	SessionKind,
 	TabStatus,
 } from "../../shared/ipc-types";
+import { concreteModelId, legacyModelAlias } from "../../shared/model-restore";
 import { isNonFileSessionKey } from "../../shared/native-session";
 import { pathBaseName, worktreeKindOf } from "../../shared/project-origin";
 import { BLOCKING_UI_METHODS, type ExtensionUIRequest, type RpcSessionState } from "../../shared/rpc-types";
@@ -143,6 +144,8 @@ export interface SessionTab {
 	backend?: IpcAgentBackendId;
 	accountId?: string;
 	modelId?: string;
+	/** For display while waiting for an older host's catalog. Never a model id or snapshot field. */
+	modelAlias?: "default";
 	subProvider?: string;
 	/** The core's resume handle for this tab's session (`IpcTabInfo.resumeHandle`): Reopen Closed Tab hands it back. */
 	resumeHandle?: unknown;
@@ -609,6 +612,9 @@ function projectSessionTab(
 	sessionChanged: boolean,
 	completedInBackground: boolean,
 ): SessionTab {
+	const incoming = concreteModelId(info.modelId);
+	const keepModel = !incoming && !sessionChanged && info.accountId && info.accountId === previous?.accountId;
+	const modelId = keepModel ? previous.modelId : incoming;
 	return {
 		id: info.tabId,
 		cwd: info.cwd || previous?.cwd || "",
@@ -616,8 +622,11 @@ function projectSessionTab(
 		compacting: info.compacting ?? previous?.compacting ?? false,
 		kind: info.kind ?? previous?.kind ?? "agent",
 		accountId: info.accountId,
-		modelId: info.modelId,
-		subProvider: info.subProvider,
+		modelId,
+		modelAlias: modelId
+			? undefined
+			: (legacyModelAlias(info.modelId) ?? (keepModel ? previous.modelAlias : undefined)),
+		subProvider: keepModel ? previous.subProvider : info.subProvider,
 		...(info.backend !== undefined
 			? { backend: info.backend }
 			: previous?.backend !== undefined

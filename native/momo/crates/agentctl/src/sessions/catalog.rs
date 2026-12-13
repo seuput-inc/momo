@@ -706,12 +706,13 @@ pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
 }
 
 pub(super) fn native_resume(input: Lookup) -> Result<Reply, Fault> {
-    let (audience, _, header) = verified(input)?;
-    Reply::json(
-        &resume(&header, &audience.accounts).map(
-            |handle| json!({"backend":header.backend,"resumeHandle":handle,"model":header.model}),
-        ),
-    )
+    let (audience, store, header) = verified(input)?;
+    Reply::json(&resume(&header, &audience.accounts).map(|handle| {
+        let model = store
+            .resume_model(&handle, handle.account_id())
+            .or(header.model);
+        json!({"backend":header.backend,"resumeHandle":handle,"model":model})
+    }))
 }
 
 /// Page opens and paired hosts cannot claim a bot session through its raw ID.

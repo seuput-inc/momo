@@ -34,6 +34,20 @@ pub mod turn_state;
 pub mod types;
 pub mod user_mcp;
 
+/// Same contract as `concreteModelId` in src/shared/model-restore.ts. Only the
+/// stock selector is reserved after a slash: `vendor/default` is a real id.
+pub fn concrete_model(model: &str) -> Option<&str> {
+    static PLACEHOLDER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        // ECMAScript whitespace includes BOM but excludes NEXT LINE.
+        let pattern =
+            r"(?i)^(?:@?default(?:\s+model)?|기본값|기본\s*모델)(?:\s*\([^)]*\))?$|/@default$";
+        regex::Regex::new(&pattern.replace(r"\s", r"[\s\uFEFF&&[^\u0085]]"))
+            .expect("model placeholder pattern")
+    });
+    let model = crate::fs::order::js_trim(model);
+    (!model.is_empty() && !PLACEHOLDER.is_match(model)).then_some(model)
+}
+
 pub use adapter::{
     AgentAdapter, AgentEventStream, AgentSession, BoxFuture, LivenessClock, TurnLiveness,
 };

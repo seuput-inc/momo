@@ -51,6 +51,7 @@ pub struct BotRecord {
     /// Session files of its chats on this computer, oldest first.
     pub sessions: Vec<String>,
     pub paused: bool,
+    #[serde(default, deserialize_with = "crate::agent::journal::read_model")]
     pub model: Option<String>,
     /// Optional execution backend override; `None` runs its chats on the account pool's default (`effective_backend`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -212,6 +213,19 @@ impl BotRecord {
 
     pub fn undecided_reach(&self) -> bool {
         self.all_paired.is_none() && self.reach.is_empty()
+    }
+
+    fn apply_change(&mut self, change: impl FnOnce(&mut Self)) {
+        let previous = self.model.clone();
+        change(self);
+        // An explicit clear is valid. Ignore unresolved selectors even in a combined reach update.
+        if self
+            .model
+            .as_deref()
+            .is_some_and(|m| crate::agent::concrete_model(m).is_none())
+        {
+            self.model = previous;
+        }
     }
 
     /// The provider changed the id of this conversation. Keep its position and
@@ -521,7 +535,12 @@ impl Bots {
         self.bots.iter().find(|bot| bot.has_session(session))
     }
 
-    pub fn add(&mut self, bot: BotRecord) {
+    pub fn add(&mut self, mut bot: BotRecord) {
+        bot.model = bot
+            .model
+            .as_deref()
+            .and_then(crate::agent::concrete_model)
+            .map(str::to_owned);
         self.bots.push(bot);
         self.save();
     }
@@ -529,7 +548,7 @@ impl Bots {
     /// Changes the bot `id` and saves; its record as it is now.
     pub fn change(&mut self, id: &str, change: impl FnOnce(&mut BotRecord)) -> Option<BotRecord> {
         let bot = self.bots.iter_mut().find(|bot| bot.id == id)?;
-        change(bot);
+        bot.apply_change(change);
         let changed = bot.clone();
         self.save();
         Some(changed)
@@ -550,7 +569,7 @@ impl Bots {
             return Err("Only the owner on this computer can set this bot's legacy access.".into());
         }
         let before = bot.clone();
-        change(bot);
+        bot.apply_change(change);
         bot.all_paired = Some(false);
         bot.reach = reach;
         bot.legacy_peer_request = None;
@@ -926,6 +945,74 @@ mod backend_tests {
         OrchestrationConfig, RegisteredAccount,
     };
     use crate::agent::{BackendId, DirectApiProvider, ProviderCliKind};
+
+    const PLACEHOLDERS: &[&str] = &[
+        "@default",
+        "default",
+        "Default Model",
+        "기본값",
+        "@DEFAULT",
+        "google/@DEFAULT",
+    ];
+
+    #[test]
+    fn legacy_bot_models_are_filtered_before_the_next_registry_save() {
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join("bots.json");
+        let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        let records: Vec<_> = PLACEHOLDERS
+            .iter()
+            .enumerate()
+            .map(|(i, model)| {
+                serde_json::json!({
+                    "id":format!("bot-{i}"), "name":"Home", "folder":format!("/bot/{i}"),
+                    "backend":backend, "model":model,
+                })
+            })
+            .collect();
+        std::fs::write(&file, serde_json::to_vec(&records).unwrap()).unwrap();
+        let mut bots = Bots::new(Some(file.clone()));
+        assert_eq!(bots.all().len(), records.len());
+        assert!(bots.all().iter().all(|bot| bot.model.is_none()));
+        bots.change("bot-0", |bot| bot.paused = true);
+        let saved = read_array(&file);
+        assert_eq!(saved.len(), records.len());
+        assert!(saved.iter().all(|bot| bot["model"].is_null()));
+    }
+
+    #[test]
+    fn a_default_selector_cannot_overwrite_the_bot_model() {
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join("bots.json");
+        let mut bots = Bots::new(Some(file.clone()));
+        bots.add(BotRecord {
+            id: "bot".into(),
+            name: "Home".into(),
+            folder: "/bot".into(),
+            backend: Some(BackendId::ProviderCli(ProviderCliKind::Antigravity)),
+            model: Some("gemini-4-neon".into()),
+            ..BotRecord::default()
+        });
+        for &model in PLACEHOLDERS {
+            let changed = bots
+                .change("bot", |bot| bot.model = Some(model.into()))
+                .unwrap();
+            assert_eq!(changed.model.as_deref(), Some("gemini-4-neon"), "{model}");
+        }
+        bots.change_reach("bot", vec!["peer".into()], true, |bot| {
+            bot.model = Some("Default Model".into());
+        })
+        .unwrap()
+        .unwrap();
+        let mut restored = Bots::new(Some(file));
+        assert_eq!(restored.find("bot").unwrap().reach, ["peer"]);
+        assert_eq!(
+            restored.find("bot").unwrap().model.as_deref(),
+            Some("gemini-4-neon")
+        );
+        restored.change("bot", |bot| bot.model = None);
+        assert_eq!(restored.find("bot").unwrap().model, None);
+    }
 
     fn account(id: &str, backend: BackendId) -> RegisteredAccount {
         RegisteredAccount {

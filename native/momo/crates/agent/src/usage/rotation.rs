@@ -71,6 +71,20 @@ pub struct Request {
     pub exclude_account_ids: Vec<String>,
 }
 
+impl Request {
+    /// A rotation without a concrete destination model keeps the original route as a unit.
+    pub fn selected_model<'a>(&'a self, decision: &'a Value) -> Option<(&'a str, Option<&'a str>)> {
+        use crate::agent::concrete_model;
+        if let Some(id) = decision["modelId"].as_str().and_then(concrete_model) {
+            return Some((id, decision["subProvider"].as_str()));
+        }
+        Some((
+            concrete_model(self.model.as_deref()?)?,
+            self.provider.as_deref(),
+        ))
+    }
+}
+
 /// Identifies the Antigravity quota pool (`"gemini"` vs `"claude_gpt"`) for a model id.
 pub fn antigravity_pool(model: Option<&str>) -> Option<&'static str> {
     let raw = model?.trim();
@@ -279,9 +293,8 @@ fn destination_model<'a>(
         .map_or(raw, |m| m.id.as_str());
     // Resolve aliases on the source only. A destination's "default" might
     // resolve to a different version. Match the picker's concrete catalog ID.
-    if matches!(id, "" | "@default")
-        || (matches!(id, "default" | "auto")
-            && provider_key(provider_of(current)) != provider_key(provider_of(next)))
+    if crate::agent::concrete_model(id).is_none()
+        || (id == "auto" && provider_key(provider_of(current)) != provider_key(provider_of(next)))
     {
         return None;
     }
@@ -316,10 +329,10 @@ fn scope_matches(
     {
         return false;
     }
-    match model {
+    match model.and_then(crate::agent::concrete_model) {
         Some(id) => {
             destination_model(source, a, dest, b, id).is_some()
-                || (same_route && (dest.cached_models.is_empty() || id == "@default"))
+                || (same_route && dest.cached_models.is_empty())
         }
         None => same_route,
     }
@@ -702,7 +715,7 @@ fn find_current_index(
         explicit_provider.or_else(|| {
             infer_omp_provider(
                 &req.account_id,
-                req.model.as_deref(),
+                req.model.as_deref().and_then(crate::agent::concrete_model),
                 req.error.as_ref(),
                 accounts,
                 entries,
@@ -781,7 +794,7 @@ fn snapshot(
         if !explicit(error, current.backend) {
             return None;
         }
-        let model = req.model.as_deref();
+        let model = req.model.as_deref().and_then(crate::agent::concrete_model);
         let until = parse_error_reset(error, current, model, &book.active_cooldowns(now), now)
             .unwrap_or_else(|| now.saturating_add(DEFAULT_COOLDOWN_MS));
         book.cool_down(&current.account_id, &cooldown_scope(current, model), until);
@@ -817,7 +830,7 @@ pub(super) fn decide(
     let Some((entries, index)) = snapshot(book, accounts, req, now) else {
         return json!({"action":"stay"});
     };
-    let model = req.model.as_deref();
+    let model = req.model.as_deref().and_then(crate::agent::concrete_model);
     let cooldowns = book.active_cooldowns(now);
     let assignments = book.assignments_snapshot();
     let phase = req.phase.unwrap_or(if req.error.is_some() {

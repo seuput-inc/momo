@@ -1104,10 +1104,8 @@ pub fn build_antigravity_command(
     if let Some(level) = turn.and_then(|input| input.effort.as_ref()) {
         args.extend(["--effort".to_owned(), level.clone()]);
     }
-    let effective_model = turn
-        .and_then(|input| input.model_override.as_deref())
-        .filter(|model| !model.is_empty())
-        .or_else(|| spec.model.as_deref().filter(|model| !model.is_empty()));
+    let effective_model =
+        spec.effective_model(turn.and_then(|input| input.model_override.as_deref()));
     if let Some(model) = effective_model {
         args.push("--model".to_owned());
         args.push(model.to_owned());
@@ -3054,12 +3052,7 @@ async fn ensure_acp_session(
     turn: &TurnInput,
 ) -> Result<(Arc<AcpServerLease>, String, u64), AgentError> {
     let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
-    let effective_model = turn
-        .model_override
-        .as_deref()
-        .filter(|m| !m.is_empty())
-        .or_else(|| runtime.spec.model.as_deref().filter(|m| !m.is_empty()))
-        .map(str::to_owned);
+    let effective_model = runtime.spec.effective_model(turn.model_override.as_deref());
     let effective_effort = turn
         .effort
         .as_deref()
@@ -3595,7 +3588,7 @@ async fn ensure_acp_session(
             capability: format!("agy acp session mode `{desired_mode_id}`"),
         });
     }
-    if let Some(model) = effective_model.as_deref()
+    if let Some(model) = effective_model
         && handle.applied_model.as_deref() != Some(model)
     {
         apply_acp_model(handle, model).await?;
@@ -3862,14 +3855,12 @@ impl AgentAdapter for AntigravityCliAdapter {
                 journal_handle.set_account_id(account.clone());
             }
             let session_id = spec.session_id.clone();
-            let transcript = CliTranscriptJournal::new(
+            let transcript = super::open_cli_transcript(
                 backend,
-                spec.cwd.clone(),
-                spec.model.clone(),
+                &mut spec,
                 journal_store,
-                Some(&journal_handle.native_id),
-            )
-            .with_account(spec.account_id.clone());
+                Some(&journal_handle),
+            );
 
             // A pending conversation has reached no agy yet: what a switch handed over still goes with its first turn.
             let handoff_history = if is_pending_conversation(&journal_handle.native_id) {
@@ -4063,7 +4054,10 @@ impl AgentAdapter for AntigravityCliAdapter {
                 if my_gen.is_some() {
                     let started = AgentEvent::TurnStarted {
                         turn_id: input.turn_id.clone(),
-                        model: input.model_override.clone(),
+                        model: runtime_bg
+                            .spec
+                            .effective_model(input.model_override.as_deref())
+                            .map(str::to_owned),
                         resume_handle: runtime_bg.current_resume_handle().map(Box::new),
                     };
                     let _ = send_tagged(&tx, my_gen, &runtime_bg, started).await;
@@ -5958,6 +5952,64 @@ done"#,
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn acp_default_role_resumes_the_journal_model_or_leaves_the_server_in_charge() {
+        for saved in [Some("gemini-4-neon"), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(JournalStore::new(dir.path().join("journal")));
+            let body = fake_acp_script(dir.path(), "edit");
+            let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body))
+                .with_journal_store(Arc::clone(&store));
+            let handle = ResumeHandle::new(adapter.id(), "conv-acp-1");
+            let id = handle.journal_id().unwrap();
+            let mut header = crate::agent::JournalHeader::new(&id, adapter.id());
+            header.model = saved.map(str::to_owned);
+            let path = store.create_new(&header).unwrap();
+            let mut spec = SessionSpec::new("restarted", dir.path());
+            spec.approval_mode = ApprovalMode::FullAccess;
+            spec.model = Some("google/@DEFAULT".into());
+            let mut session = adapter.resume(handle, spec).await.unwrap();
+            let mut events = session.take_events().unwrap();
+            let mut input = TurnInput::text("continue");
+            input.model_override = Some("@default".into());
+            adapter.send_turn(&session, input).await.unwrap();
+            let seen = until_finished(&mut events).await;
+            adapter.stop(&mut session).await.unwrap();
+            let frames = std::fs::read_to_string(dir.path().join("rpc.log")).unwrap();
+            assert!(
+                !frames.to_ascii_lowercase().contains("@default"),
+                "{frames}"
+            );
+            assert!(frames.contains("session/resume"), "{frames}");
+            assert_eq!(
+                frames.contains("session/set_model"),
+                saved.is_some(),
+                "{frames}"
+            );
+            if let Some(model) = saved {
+                assert!(frames.contains(model), "{frames}");
+            }
+            assert!(
+                matches!(
+                    seen.last(),
+                    Some(AgentEvent::TurnFinished {
+                        reason: TurnFinishReason::Completed,
+                        ..
+                    })
+                ),
+                "{seen:?}"
+            );
+            assert!(
+                !std::fs::read_to_string(path)
+                    .unwrap()
+                    .to_ascii_lowercase()
+                    .contains("@default")
+            );
+            assert_eq!(store.load(&id).unwrap().last_model(), saved);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn acp_full_access_runs_tools_without_prompts_or_mode_notice() {
         let dir = tempfile::tempdir().unwrap();
         let body = fake_acp_script(dir.path(), "edit").replace("NEED_ASK=0", "NEED_ASK=1");
@@ -7182,6 +7234,7 @@ done"#,
         let mut events = session.take_events().unwrap();
 
         let mut turn1 = TurnInput::text("turn 1");
+        turn1.model_override = Some("@default".into());
         turn1.effort = Some("xhigh".to_owned());
         adapter.send_turn(&session, turn1).await.unwrap();
         let seen1 = until_finished(&mut events).await;
@@ -7217,6 +7270,7 @@ done"#,
         adapter.stop(&mut session).await.unwrap();
 
         let logged = std::fs::read_to_string(&rpc_log).unwrap();
+        assert!(!logged.contains("@default"), "{logged}");
         assert!(
             logged.contains(r#""configId":"thought_level""#),
             "must use real `thought_level` option id: {logged}"

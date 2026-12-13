@@ -341,12 +341,7 @@ pub fn build_codex_exec_command(
     const SKIP_GIT_CHECK: &str = "--skip-git-repo-check";
     args.push(SKIP_GIT_CHECK.to_owned());
 
-    let effective_model = turn
-        .model_override
-        .as_deref()
-        .filter(|model| !model.is_empty())
-        .or_else(|| spec.model.as_deref().filter(|model| !model.is_empty()));
-    if let Some(model) = effective_model {
+    if let Some(model) = spec.effective_model(turn.model_override.as_deref()) {
         args.push("--model".to_owned());
         args.push(model.to_owned());
     }
@@ -756,7 +751,7 @@ impl AppServerThread<'_> {
             "cwd".to_owned(),
             Value::String(self.cwd.to_string_lossy().into_owned()),
         );
-        if let Some(model) = self.model.filter(|m| !m.is_empty()) {
+        if let Some(model) = self.model.and_then(crate::agent::concrete_model) {
             params.insert("model".to_owned(), Value::String(model.to_owned()));
         }
         params.insert(
@@ -963,7 +958,7 @@ pub fn app_server_turn_start_frame(
     let mut params = serde_json::Map::new();
     params.insert("threadId".to_owned(), json!(thread_id));
     params.insert("input".to_owned(), app_server_input(prompt, attachments));
-    if let Some(model) = model.filter(|m| !m.is_empty()) {
+    if let Some(model) = model.and_then(crate::agent::concrete_model) {
         params.insert("model".to_owned(), json!(model));
     }
     // The level as the catalog (`model/list` `supportedReasoningEfforts`) spells it: `xhigh`, `max` and `ultra` are
@@ -2749,14 +2744,7 @@ impl AgentAdapter for CodexCliAdapter {
                 spec.resume = Some(pending);
             }
             let session_id = spec.session_id.clone();
-            let transcript = CliTranscriptJournal::new(
-                backend,
-                spec.cwd.clone(),
-                spec.model.clone(),
-                journal_store,
-                spec.resume.as_ref().map(|h| h.native_id.as_str()),
-            )
-            .with_account(spec.account_id.clone());
+            let transcript = super::open_cli_transcript(backend, &mut spec, journal_store, None);
             // The pending id belongs to Momo's journal until Codex starts its first thread.
             let pending = spec
                 .resume

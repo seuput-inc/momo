@@ -75,7 +75,7 @@ pub fn build_omp_command(
         args.push(session_path.to_owned());
     }
 
-    if let Some(model) = spec.model.as_deref().filter(|model| !model.is_empty()) {
+    if let Some(model) = spec.effective_model(None) {
         args.push("--model".to_owned());
         args.push(model.to_owned());
     }

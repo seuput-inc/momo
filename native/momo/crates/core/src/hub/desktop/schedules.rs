@@ -381,22 +381,22 @@ fn selected(
     model: &str,
     role: Option<&AccountModelRef>,
 ) -> (BackendId, AccountModelRef) {
-    let model_id = if model.trim().is_empty() {
-        account
-            .cached_models
-            .first()
-            .map(|m| m.id.clone())
-            .unwrap_or_default()
-    } else {
-        model.trim().to_owned()
-    };
-    let sub_provider = role.and_then(|r| r.sub_provider.clone()).or_else(|| {
-        account
-            .cached_models
-            .iter()
-            .find(|row| row.answers_to(&model_id))
-            .and_then(|row| row.sub_provider.clone())
+    let model = crate::agent::concrete_model(model);
+    let row = account.cached_models.iter().find_map(|row| {
+        let id = crate::agent::concrete_model(&row.id)?;
+        model
+            .is_none_or(|id| row.answers_to(id))
+            .then_some((id, row))
     });
+    let model_id = model
+        .or_else(|| row.map(|(id, _)| id))
+        .unwrap_or_default()
+        .to_owned();
+    // A role's provider belongs to its own model. A fallback row can use a different one.
+    let sub_provider = model
+        .and(role)
+        .and_then(|r| r.sub_provider.clone())
+        .or_else(|| row.and_then(|(_, row)| row.sub_provider.clone()));
     (
         account.backend,
         AccountModelRef {
@@ -475,15 +475,23 @@ fn select(
             "The selected schedule account or backend is unavailable. Update it in Settings › Schedules.",
         ));
     };
-    if model.is_empty() && first.id == fallback.1.account_id {
-        return Ok(fallback);
-    }
+    let Some(model) = crate::agent::concrete_model(model) else {
+        return Ok(if first.id == fallback.1.account_id {
+            fallback
+        } else {
+            selected(first, "", None)
+        });
+    };
     for account in &accounts {
         for row in &account.cached_models {
+            if crate::agent::concrete_model(&row.id).is_none() {
+                continue;
+            }
             let matched = if row.answers_to(model) {
                 model
             } else if let Some((provider, bare)) = model.split_once('/')
                 && (row.provider == provider || row.sub_provider.as_deref() == Some(provider))
+                && crate::agent::concrete_model(bare).is_some()
                 && row.answers_to(bare)
             {
                 bare
@@ -596,16 +604,10 @@ impl Services {
                 .to_string_lossy()
                 .into_owned(),
         ]);
-        let mut model = selection.model_id;
-        if !model.is_empty() {
-            if let Some(sub) = selection.sub_provider.filter(|s| !s.is_empty())
-                && model != "@default"
-                && !model
-                    .split_once('/')
-                    .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case(&sub))
-            {
-                model = format!("{sub}/{model}");
-            }
+        if let Some(model) = crate::sidecar::omp_model_selector(
+            Some(&selection.model_id),
+            selection.sub_provider.as_deref(),
+        ) {
             args.extend(["--model".to_owned(), model]);
         }
         if let Some(effort) = effort.filter(|s| !s.is_empty()) {
@@ -864,6 +866,49 @@ mod tests {
     }
 
     #[test]
+    fn schedule_default_role_skips_placeholder_rows_and_keeps_real_ids() {
+        for alias in [
+            "default",
+            "Default Model",
+            "기본값",
+            "@DEFAULT",
+            "google/@DEFAULT",
+        ] {
+            let api: RegisteredAccount = serde_json::from_value(json!({
+                "id":"api","kind":"direct_api","backend":{"kind":"direct_api","provider":"open_router"},
+                "enabled":true,"storage":{"kind":"encrypted_secret"},"label":"API","status":{"state":"ready"},
+                "cachedModels":[
+                    {"id":alias,"name":alias,"provider":"google","subProvider":"stale","aliases":["alias"]},
+                    {"id":"gemini-4-neon","name":"4 Neon","provider":"google","subProvider":"google","aliases":["default"]}
+                ],
+                "createdAtMs":0,"updatedAtMs":0
+            })).unwrap();
+            let config = OrchestrationConfig {
+                default_coordinator: Some(AccountModelRef {
+                    account_id: "api".into(),
+                    model_id: alias.into(),
+                    sub_provider: Some("stale".into()),
+                    effort: None,
+                    speed: Default::default(),
+                }),
+                ..Default::default()
+            };
+            let resolve = |selector: &str| {
+                select(vec![api.clone()], config.clone(), selector)
+                    .unwrap()
+                    .1
+            };
+            let fallback = resolve(alias);
+            assert_eq!(fallback.model_id, "gemini-4-neon");
+            assert_eq!(fallback.sub_provider.as_deref(), Some("google"));
+            assert_eq!(resolve(&format!("account:api:{alias}")), fallback);
+            for id in ["Default (v2) Pro", "google/default"] {
+                assert_eq!(resolve(id).model_id, id);
+            }
+        }
+    }
+
+    #[test]
     fn model_selection_keeps_role_options_and_explicit_account_boundaries() {
         let resolve = |selector: &str| {
             let mut disabled = account("off", "one");
@@ -886,6 +931,8 @@ mod tests {
             .map(|(_, selected)| selected)
         };
         assert_eq!(resolve("").unwrap().effort.as_deref(), Some("high"));
+        assert_eq!(resolve("@default").unwrap(), resolve("").unwrap());
+        assert_eq!(resolve("account:first:@default").unwrap().model_id, "model");
         assert_eq!(resolve("model").unwrap().account_id, "team");
         let specific = resolve("backend:omp:one/alias").unwrap();
         assert_eq!(specific.account_id, "first");

@@ -12,6 +12,7 @@ import { z } from "zod/mini";
 import { ipcBackendDisplayName, ipcBackendKey } from "./account-channels";
 import { accountListProvider, modelListKey } from "./account-provider";
 import { type BackendId, BackendIdSchema } from "./agent-backends";
+import { concreteModel, concreteModelId, concreteModels, legacyModelAlias } from "./model-restore";
 import { type AccountModelRef, accountModelRefKey, SpeedModeSchema } from "./orchestration";
 import type { UsageEntry } from "./usage-overview";
 
@@ -214,13 +215,20 @@ export function findAccountModel(
 	subProvider?: string | null,
 ): AccountModelDescriptor | undefined {
 	const rows = subProvider ? models.filter(model => (model.subProvider ?? null) === subProvider) : models;
-	return (
+	if (modelId && !concreteModelId(modelId)) {
+		// Only Claude's bare "default" names an alias. A stock role selector has no such binding.
+		const target = legacyModelAlias(modelId)
+			? rows.find(model => model.aliases?.some(legacyModelAlias) && concreteModelId(model.id))
+			: undefined;
+		return concreteModel(target ?? rows.find(model => concreteModelId(model.id)));
+	}
+	return concreteModel(
 		rows.find(model => modelAnswersTo(model, modelId)) ??
-		rows.find(
-			model =>
-				modelId.startsWith(`${model.id}-`) &&
-				(model.reasoningEfforts ?? []).includes(modelId.slice(model.id.length + 1)),
-		)
+			rows.find(
+				model =>
+					modelId.startsWith(`${model.id}-`) &&
+					(model.reasoningEfforts ?? []).includes(modelId.slice(model.id.length + 1)),
+			),
 	);
 }
 
@@ -235,7 +243,10 @@ export function roleModelEffort(
 ): { model: AccountModelDescriptor | undefined; effort: string | undefined } {
 	const account = accounts.find(candidate => candidate.id === ref.accountId);
 	const model = account && findAccountModel(account.cachedModels, ref.modelId, ref.subProvider);
-	const implied = model && !modelAnswersTo(model, ref.modelId) ? ref.modelId.slice(model.id.length + 1) : undefined;
+	const implied =
+		model && concreteModelId(ref.modelId) && !modelAnswersTo(model, ref.modelId)
+			? ref.modelId.slice(model.id.length + 1)
+			: undefined;
 	return { model, effort: ref.effort ?? implied };
 }
 
@@ -321,9 +332,14 @@ export function groupAccountsByProvider(
 	return groups;
 }
 
+export function withConcreteModels(account: RegisteredAccount): RegisteredAccount {
+	const cachedModels = concreteModels(account.cachedModels);
+	return cachedModels === account.cachedModels ? account : { ...account, cachedModels };
+}
+
 /** Accounts eligible to serve models in Coordinator/Orchestration pickers. */
 export function enabledAccounts(accounts: readonly RegisteredAccount[]): RegisteredAccount[] {
-	return accounts.filter(account => account.enabled);
+	return accounts.filter(account => account.enabled).map(withConcreteModels);
 }
 
 type OmpProfileKey = "accounts.storage.isolatedOmp" | "accounts.storage.existingOmp";

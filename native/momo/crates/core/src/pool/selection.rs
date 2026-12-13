@@ -11,7 +11,7 @@ use super::state::{Ctx, Entry, Pool, R, fault};
 use crate::accounts::{AccountRegistry, ResolvedAccountSession, SetTabSelectionRequest};
 use crate::agent::stock_tail::MAIL_CUSTOM_TYPE;
 use crate::agent::types::HistoryMessage;
-use crate::agent::{BackendId, DirectApiProvider, ResumeHandle};
+use crate::agent::{BackendId, DirectApiProvider, ResumeHandle, concrete_model};
 use crate::server::Fault;
 use crate::sidecar::{self, LaneEvent, LocalCommand, LocalLane};
 
@@ -83,16 +83,15 @@ pub(super) async fn feed_desktop(ctx: &Ctx, tab: &str, lane: &str, event: &LaneE
             if let Some(account) = data["accountId"].as_str().filter(|id| !id.is_empty())
                 && let Ok(backend) = serde_json::from_value::<BackendId>(data["backend"].clone())
             {
-                let model = data["model"]
-                    .as_str()
-                    .filter(|model| !model.is_empty())
-                    .unwrap_or("@default");
+                // Ready can precede a provider's first model report. Never manufacture a
+                // selection here: the pool publishes this value and writes it to both layouts.
+                let model = data["model"].as_str().and_then(concrete_model);
                 ctx.record_tab_selection(
                     win,
                     tab,
                     Some(account),
                     Some(backend),
-                    Some(model),
+                    model,
                     data["subProvider"].as_str(),
                     false,
                     true,
@@ -263,7 +262,16 @@ pub(super) async fn apply_selection(
     let binding = registry
         .resolve_session(&request.account_id)
         .map_err(failed)?;
-    let target = Choice::requested(&registry, &binding, request);
+    let requested = concrete_model(&request.model_id)
+        .map(|id| (id.to_owned(), request.sub_provider.clone()))
+        .or_else(|| ctx.selection_fallback(tab, &binding, &registry, &request.model_id));
+    let (model, provider) = requested.unzip();
+    let target = Choice::new(
+        binding.backend,
+        binding.account_id,
+        model,
+        provider.flatten(),
+    );
     Change::reserve(ctx, win, tab, target, token)?
         .apply(&registry)
         .await
@@ -346,6 +354,38 @@ struct Choice {
     provider: Option<String>,
 }
 
+impl Ctx {
+    /// A role sent back by an older viewer cannot replace a chat's model, even
+    /// before a sleeping lane has had a chance to read its resume journal.
+    pub(super) fn selection_fallback(
+        &self,
+        tab: &str,
+        binding: &ResolvedAccountSession,
+        registry: &AccountRegistry,
+        requested: &str,
+    ) -> Option<(String, Option<String>)> {
+        let (same, current) = self.with(|pool| {
+            let entry = pool.entry(tab)?;
+            let same = entry.backend.unwrap_or(BackendId::Omp) == binding.backend
+                && entry.account_id.as_ref() == Some(&binding.account_id)
+                && !waiting(entry);
+            let current = entry
+                .model_id
+                .as_deref()
+                .and_then(concrete_model)
+                .map(|id| (id.to_owned(), entry.sub_provider.clone()));
+            Some((same, current))
+        })?;
+        if same {
+            return current;
+        }
+        registry
+            .claude_alias_model(&binding.account_id, requested)
+            .map(|id| (id, None))
+            .or_else(|| registry.default_model_for(&binding.account_id))
+    }
+}
+
 impl Choice {
     fn new(
         backend: BackendId,
@@ -360,7 +400,7 @@ impl Choice {
             .map(str::to_owned);
         let router =
             |s: &str| s.eq_ignore_ascii_case("openrouter") || s.eq_ignore_ascii_case("open_router");
-        let mut model = model.map(|id| id.trim().to_owned());
+        let mut model = model.as_deref().and_then(concrete_model).map(str::to_owned);
         if backend == BackendId::DirectApi(DirectApiProvider::OpenRouter)
             && provider.as_deref().is_some_and(router)
         {
@@ -374,7 +414,10 @@ impl Choice {
                 let sub = provider.get_or_insert_with(|| prefix.to_owned());
                 // OpenRouter's own ids (openrouter/auto, openrouter/free) include
                 // that prefix, as do upstream ids under a different provider.
-                if !router(prefix) && sub.eq_ignore_ascii_case(prefix) {
+                if !router(prefix)
+                    && sub.eq_ignore_ascii_case(prefix)
+                    && concrete_model(rest).is_some()
+                {
                     model = Some(rest.to_owned());
                 }
             }
@@ -385,34 +428,6 @@ impl Choice {
             model,
             provider,
         }
-    }
-
-    fn requested(
-        registry: &AccountRegistry,
-        binding: &ResolvedAccountSession,
-        request: &SetTabSelectionRequest,
-    ) -> Self {
-        let choice = Self::new(
-            binding.backend,
-            binding.account_id.clone(),
-            Some(request.model_id.clone()),
-            request.sub_provider.clone(),
-        );
-        if choice.backend == BackendId::Omp
-            && choice.model.as_deref() == Some("@default")
-            && let Some(default) = registry
-                .get_account(&choice.account)
-                .and_then(|account| account.cached_models.into_iter().next())
-                .filter(|m| m.id != "@default")
-        {
-            return Self::new(
-                choice.backend,
-                choice.account,
-                Some(default.id),
-                default.sub_provider,
-            );
-        }
-        choice
     }
 
     fn resolve(&self, registry: &AccountRegistry) -> R<ResolvedAccountSession> {
@@ -712,13 +727,9 @@ impl<'a> Change<'a> {
         let same = self.previous.as_ref().is_some_and(|prev| {
             prev.account == self.target.account && prev.backend == self.target.backend
         });
-        if same
-            && self.target.backend == BackendId::Omp
-            && self.target.model.as_deref() == Some("@default")
-        {
-            return Err(failed(
-                "Cannot select @default alias on a live session; choose a concrete model",
-            ));
+        if same && self.target.model.is_none() {
+            // No concrete selection to send. The provider keeps its own current model.
+            return Ok(());
         }
         if same && self.current(|entry| entry.status == "asleep")? {
             self.ctx.ensure_started(self.tab).await?;
@@ -1007,6 +1018,35 @@ impl Drop for Candidate {
     }
 }
 
+/// Older layouts used `model` and some stored a role selector in `modelId`.
+pub(super) fn saved_model(tab: &Value) -> Option<String> {
+    saved_model_with(tab, |alias| {
+        if tab["device"].is_string() {
+            return None;
+        }
+        let account = tab["accountId"]
+            .as_str()
+            .or_else(|| tab["resumeHandle"]["metadata"]["accountId"].as_str())?;
+        crate::accounts::shared_registry().claude_alias_model(account, alias)
+    })
+}
+
+/// Look up the alias only when neither legacy field already holds a concrete choice.
+fn saved_model_with(tab: &Value, resolve: impl FnOnce(&str) -> Option<String>) -> Option<String> {
+    let mut fields = ["modelId", "model"]
+        .into_iter()
+        .filter_map(|key| tab[key].as_str());
+    fields
+        .clone()
+        .find_map(concrete_model)
+        .map(str::to_owned)
+        .or_else(|| {
+            fields
+                .find(|s| crate::accounts::models::is_default_alias(s))
+                .and_then(resolve)
+        })
+}
+
 /// Resolve the account before opening a native lane. A saved owner always wins
 /// over a role or a process-wide default. The lane rechecks its isolation at
 /// spawn, including a switch that raced account removal.
@@ -1019,16 +1059,22 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
     let saved = &item["restoredAccount"];
     let handle = serde_json::from_value::<ResumeHandle>(item["resumeHandle"].clone()).ok();
     let owner = handle.as_ref().and_then(ResumeHandle::account_id);
-    if let Some(id) = owner {
-        if saved["accountId"].as_str().is_some_and(|saved| saved != id) {
-            return Err(failed("Resume handle belongs to another account"));
-        }
-        if !saved["accountId"].is_string() {
-            return Ok(json!({"accountId":id}));
-        }
+    let recorded = saved["accountId"].as_str();
+    if owner.zip(recorded).is_some_and(|(id, saved)| id != saved) {
+        return Err(failed("Resume handle belongs to another account"));
     }
-    if saved["accountId"].is_string() {
-        return Ok(saved.clone());
+    if let Some(id) = owner.or(recorded) {
+        let mut selection = saved.clone();
+        if let Some(map) = selection.as_object_mut() {
+            map.remove("modelId");
+        }
+        selection["accountId"] = json!(id);
+        let model = saved_model_with(saved, |alias| registry.claude_alias_model(id, alias));
+        if model.is_none() && (saved["modelId"].is_string() || saved["model"].is_string()) {
+            selection["subProvider"] = Value::Null;
+        }
+        selection["model"] = json!(model);
+        return Ok(selection);
     }
     let accounts = registry.list().map_err(failed)?.accounts;
     let config = registry.orchestration_get().map_err(failed)?.config;
@@ -1066,8 +1112,9 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
             .iter()
             .filter(eligible)
             .find(|a| a.id == r.account_id && a.status == AccountStatus::Ready)?;
+        let model = concrete_model(&r.model_id)?;
         Some(
-            json!({"accountId":r.account_id,"model":r.model_id,"subProvider":r.sub_provider,"speed":r.speed,"effort":r.effort}),
+            json!({"accountId":r.account_id,"model":model,"subProvider":r.sub_provider,"speed":r.speed,"effort":r.effort}),
         )
     };
     for lookup in options.order() {
@@ -1126,9 +1173,22 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
                 )
             })
         {
+            // A saved conversation without a recorded owner still gets its journal
+            // model on wake, even when this account already has a catalog.
+            if same {
+                let model = saved_model_with(saved, |alias| {
+                    registry.claude_alias_model(&account.id, alias)
+                });
+                if handle.is_some() || model.is_some() {
+                    return Ok(
+                        json!({"accountId":account.id,"model":model,"subProvider":model.as_ref().map(|_| &saved["subProvider"])}),
+                    );
+                }
+            }
             let default = account
                 .cached_models
-                .first()
+                .iter()
+                .find(|row| concrete_model(&row.id).is_some())
                 .filter(|_| !same || account.backend != BackendId::Omp);
             return Ok(
                 json!({"accountId":account.id,"model":default.map(|m|&m.id),"subProvider":default.and_then(|m|m.sub_provider.as_ref())}),
@@ -1195,6 +1255,99 @@ fn worker_facts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_owner_keeps_the_saved_model_before_any_catalog_is_ready() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let mut handle = ResumeHandle::new(backend, "home");
+        handle.set_account_id("agy");
+        let item = json!({"resumeHandle":handle, "backend":backend,
+            "restoredAccount":{"modelId":"@default","model":"google/gemini-4-neon"}});
+        let selected = select_launch(&registry, &item).unwrap();
+        assert_eq!(selected["accountId"], "agy");
+        assert_eq!(selected["model"], "google/gemini-4-neon");
+        assert_eq!(saved_model(&json!({"modelId":"@default"})), None);
+    }
+
+    #[test]
+    fn legacy_claude_tab_uses_the_account_alias_even_when_it_is_not_first() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode);
+        std::fs::write(registry.accounts_file(), json!({"version":2,"revision":0,"accounts":[{
+            "id":"claude","kind":"provider_cli","backend":backend,"label":"Claude Code","enabled":true,
+            "storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":"claude_code/fixture","env_var":"CLAUDE_CONFIG_DIR"},
+            "status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1,"modelsSource":"live",
+            "cachedModels":[{"id":"sonnet","name":"Sonnet","provider":"anthropic"},
+                {"id":"opus","name":"Opus","provider":"anthropic","aliases":["default"]}]
+        }]}).to_string()).unwrap();
+        let mut item =
+            json!({"backend":backend,"restoredAccount":{"accountId":"claude","modelId":"default"}});
+        assert_eq!(select_launch(&registry, &item).unwrap()["model"], "opus");
+        item["restoredAccount"]["model"] = json!("sonnet");
+        assert_eq!(select_launch(&registry, &item).unwrap()["model"], "sonnet");
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_ready_event_preserves_the_model_even_on_account_rotation() {
+        let profile = tempfile::tempdir().unwrap();
+        let owner = crate::hub::Local {
+            ask: |_, _, _| Box::pin(async { Ok(Value::Null) }),
+            push: |_, _| {},
+        };
+        crate::hub::open_local(&super::super::KIND, 592, &json!({}), owner).unwrap();
+        let ctx = super::super::ctx_of(592).unwrap();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let backend = BackendId::DirectApi(DirectApiProvider::Google);
+        let account = registry
+            .add_api(crate::accounts::AddApiRequest {
+                backend,
+                label: "second".into(),
+                api_key: "test-second".into(),
+                custom_base_url: None,
+            })
+            .account
+            .unwrap();
+        ctx.with(|pool| {
+            pool.accounts_override = Some(registry.clone());
+            let mut entry = Entry::new(1, "held".into(), 6, "agent".into(), "ready".into());
+            entry.cwd = Some("/bot".into());
+            entry.page.lane = Some("active".into());
+            entry.backend = Some(backend);
+            entry.account_id = Some("first".into());
+            entry.model_id = Some("gemini-4-neon".into());
+            entry.sub_provider = Some("google".into());
+            pool.entries.push(entry);
+        });
+        let binding = registry.resolve_session(&account.id).unwrap();
+        assert_eq!(
+            ctx.selection_fallback("held", &binding, &registry, "@default"),
+            Some((account.cached_models[0].id.clone(), None))
+        );
+        for model in [
+            Value::Null,
+            json!("@default"),
+            json!(""),
+            json!("Default Model"),
+            json!("google/@DEFAULT"),
+        ] {
+            let event = LaneEvent {
+                name: "sidecar.agentBackend".into(),
+                bin: None,
+                data: json!({"backend":backend,"accountId":account.id,"model":model}),
+            };
+            feed_desktop(&ctx, "held", "active", &event).await.unwrap();
+            ctx.with(|pool| {
+                let entry = &pool.entries[0];
+                assert_eq!(entry.account_id.as_ref(), Some(&account.id));
+                assert_eq!(entry.model_id.as_deref(), Some("gemini-4-neon"));
+                assert_eq!(entry.sub_provider.as_deref(), Some("google"));
+                assert_eq!(pool.tab_status(entry, "/bot")["modelId"], "gemini-4-neon");
+            });
+        }
+    }
 
     #[test]
     fn a_new_desktop_selects_a_registered_backend_and_never_redirects_a_pinned_worker() {
@@ -1383,18 +1536,18 @@ mod tests {
                 "openrouter/anthropic/sonnet",
             ),
             (
+                "vendor/default",
+                None,
+                "vendor/default",
+                "vendor",
+                "vendor/default",
+            ),
+            (
                 "openrouter/auto",
                 None,
                 "openrouter/auto",
                 "openrouter",
                 "openrouter/auto",
-            ),
-            (
-                "@default",
-                Some("anthropic"),
-                "@default",
-                "anthropic",
-                "@default",
             ),
         ] {
             let target = Choice::new(

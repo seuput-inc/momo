@@ -41,6 +41,12 @@ afterEach(() => {
 });
 
 describe("UsageRow TTFT and time segments", () => {
+	it("keeps token counts without a legacy role selector in the row or tooltip", () => {
+		const html = render({ ...baseMessage, model: "@default", provider: "google" });
+		expect(html).not.toContain("@default");
+		expect(html).toContain("1,200 input tokens");
+	});
+
 	it("renders TTFT when the message carries it", () => {
 		const html = render({ ...baseMessage, ttft: 350 });
 		expect(html).toContain("TTFT");

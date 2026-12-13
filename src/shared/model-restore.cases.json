@@ -1,0 +1,23 @@
+{
+	"placeholders": [
+		"",
+		"  ",
+		"default",
+		" Default ",
+		"@default",
+		"@DEFAULT",
+		"google/@DeFaUlT",
+		"vendor/nested/@DEFAULT",
+		"Default Model",
+		"@DEFAULT MODEL",
+		"기본값",
+		"기본 모델",
+		"기본모델",
+		"Default (recommended)",
+		"Default(recommended)",
+		"Default Model (recommended)",
+		"기본값(권장)",
+		"Default\uFEFFModel"
+	],
+	"concrete": ["Default (v2) Pro", "Default(recommended) Pro", "vendor/default", "google/gemini-4-neon", "my-default", "기본 모델 Pro"]
+}

@@ -6,6 +6,7 @@
  */
 import { isClaudeKeyProvider } from "../../../resources/gui-bridge/claude-key-id";
 import { codexAccountAccess } from "../../../resources/gui-bridge/codex-picker-contracts";
+import { concreteModel, concreteModels } from "../../shared/model-restore";
 import type { ModelInfo, ProviderInfo } from "../../shared/rpc-types";
 import { chosenModelOf, type ModelSelection, type ModelStore } from "../stores/model";
 import { snapshotNs, snapshots } from "./snapshot-cache";
@@ -43,7 +44,7 @@ function readCatalog(ns: string): CatalogSnapshot | null {
 	const catalog = snapshots().read<CatalogSnapshot>("models", ns, "catalog")?.value;
 	if (!catalog || !Array.isArray(catalog.availableModels)) return null;
 	return {
-		availableModels: catalog.availableModels.map(row =>
+		availableModels: concreteModels(catalog.availableModels).map(row =>
 			row.pickerAvailability || codexAccountAccess(row) || isClaudeKeyProvider(row.provider)
 				? { ...row, pickerAvailability: "account-unverified" }
 				: row,
@@ -71,7 +72,8 @@ export function seedModelStore(
 	}
 	if (state.model === null && sessionKey) {
 		const selection = snapshots().read<Partial<ModelSelection>>("models", ns, selectionKey(sessionKey))?.value;
-		if (selection && typeof selection === "object") store.setState(selection);
+		const model = concreteModel(selection?.model);
+		if (model) store.setState({ ...selection, model });
 	}
 }
 
@@ -79,14 +81,15 @@ export function writeModelSnapshot(device: string | undefined, sessionKey: strin
 	const ns = snapshotNs(device);
 	if (state.availableModels.length > 0)
 		snapshots().write<CatalogSnapshot>("models", ns, "catalog", {
-			availableModels: state.availableModels,
+			availableModels: concreteModels(state.availableModels),
 			providers: state.providers,
 		});
-	if (sessionKey && state.model) {
+	const chosen = concreteModel(chosenModelOf(state));
+	if (sessionKey && chosen) {
 		const selection: Partial<ModelSelection> = {};
 		for (const field of SELECTION_FIELDS) Object.assign(selection, { [field]: state[field] });
 		// A fallback that answers is never what the session reopens on: the next first frame names the person's model.
-		selection.model = chosenModelOf(state);
+		selection.model = chosen;
 		snapshots().write("models", ns, selectionKey(sessionKey), selection);
 	}
 }

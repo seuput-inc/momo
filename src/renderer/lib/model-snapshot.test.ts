@@ -117,6 +117,23 @@ describe("model snapshot", () => {
 		expect(next.getState().model).toEqual(saved);
 	});
 
+	it("ignores a legacy selector on reload and never replaces a saved Antigravity choice with it", () => {
+		const key = "path:momo-journal:antigravity:home";
+		const selector = model("@default");
+		snapshots().write("models", "local", `sel:${key}`, { model: selector });
+		const store = createModelStore();
+		seedModelStore(store, undefined, key);
+		expect(store.getState().model).toBeNull();
+		const neon = { id: "gemini-4-neon", provider: "google" };
+		store.setState({ model: neon });
+		writeModelSnapshot(undefined, key, store.getState());
+		store.setState({ model: selector });
+		writeModelSnapshot(undefined, key, store.getState());
+		const reopened = createModelStore();
+		seedModelStore(reopened, undefined, key);
+		expect(reopened.getState().model).toEqual(neon);
+	});
+
 	it("keeps selections per session and catalogs per host", () => {
 		const live = createModelStore();
 		live.setState({ availableModels: [model("a")], model: model("a") });

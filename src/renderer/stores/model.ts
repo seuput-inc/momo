@@ -1,4 +1,5 @@
 import { createStore } from "zustand/vanilla";
+import { concreteModel, concreteModelId, concreteModels, legacyModelAlias } from "../../shared/model-restore";
 import type {
 	AvailableModelsResult,
 	ClaudeApiRoute,
@@ -21,6 +22,7 @@ export interface ModelStore {
 	nativeBackend: boolean;
 	accountId: string | null;
 	model: ModelInfo | null;
+	modelAlias?: "default";
 	claudeApiRoute: ClaudeApiRoute | null;
 	/**
 	 * The person's model while stock runs the session on a stand-in (a retry fallback; `get_state.chosenModel`): what
@@ -84,6 +86,7 @@ const SELECTION_KEYS = [
 	"nativeBackend",
 	"accountId",
 	"model",
+	"modelAlias",
 	"claudeApiRoute",
 	"chosenModel",
 	"thinkingLevel",
@@ -121,11 +124,12 @@ export function speedModeOptions(state: Pick<ModelStore, "fastModeSupported" | "
 /** The selection half of a `get_state` snapshot. */
 export function snapshotModelSelection(state: RpcSessionState): ModelSelection {
 	return {
-		model: state.model ?? null,
+		model: concreteModel(state.model) ?? null,
+		modelAlias: legacyModelAlias(state.model?.id),
 		accountId: state.accountId ?? null,
 		nativeBackend: Boolean(state.backend && state.backend.kind !== "omp"),
 		claudeApiRoute: state.claudeApiRoute ?? null,
-		chosenModel: state.chosenModel ?? null,
+		chosenModel: concreteModel(state.chosenModel) ?? null,
 		thinkingLevel: state.thinkingLevel,
 		thinkingConfigured: state.thinkingConfigured,
 		availableThinkingLevels: state.availableThinkingLevels ?? [],
@@ -142,7 +146,8 @@ export function snapshotModelSelection(state: RpcSessionState): ModelSelection {
 
 /** The model the person chose for the session: the one a fallback stands in for, else the one answering. */
 export function chosenModelOf(state: Pick<ModelStore, "model" | "chosenModel">): ModelInfo | null {
-	return state.chosenModel ?? state.model;
+	if (state.chosenModel && concreteModelId(state.chosenModel.id)) return state.chosenModel;
+	return state.model && concreteModelId(state.model.id) ? state.model : null;
 }
 
 /** True when nothing wrote the selection between two reads of one store. */
@@ -165,6 +170,7 @@ const initialState = {
 	nativeBackend: false,
 	accountId: null,
 	model: null as ModelInfo | null,
+	modelAlias: undefined,
 	claudeApiRoute: null as ClaudeApiRoute | null,
 	chosenModel: null as ModelInfo | null,
 	thinkingLevel: undefined as ThinkingLevel | undefined,
@@ -227,7 +233,7 @@ export const createModelStore = (command: TabCommand = activeTabCommand) =>
 			if (!response.success) throw new Error(response.error);
 			const data = response.data as Partial<ProvidersResult> | undefined;
 			return {
-				models: data?.models,
+				models: data?.models && concreteModels(data.models),
 				providers: data?.providers,
 				discoveryStates: data?.discoveryStates,
 				refreshPending: data?.refreshPending,
@@ -274,7 +280,7 @@ export const createModelStore = (command: TabCommand = activeTabCommand) =>
 			},
 			applyCatalogUpdate: update =>
 				applyCatalog({
-					models: update.models,
+					models: update.models && concreteModels(update.models),
 					providers: update.providers,
 					discoveryStates: update.discoveryStates,
 					refreshPending: update.refreshPending,

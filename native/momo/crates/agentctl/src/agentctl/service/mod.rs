@@ -2591,6 +2591,19 @@ pub(crate) fn bot_chat_approval(cwd: &str) -> Option<String> {
     bot_setting(cwd, |bot| bot.chat_approval.clone()).flatten()
 }
 
+pub(crate) fn bot_chat_model(cwd: &str, backend: crate::agent::BackendId) -> Option<String> {
+    bot_setting(cwd, |bot| {
+        if bot.backend.is_some_and(|configured| configured != backend) {
+            return None;
+        }
+        bot.model
+            .as_deref()
+            .and_then(crate::agent::concrete_model)
+            .map(str::to_owned)
+    })
+    .flatten()
+}
+
 fn bot_setting<T>(cwd: &str, read: impl Fn(&BotRecord) -> T) -> Option<T> {
     let controls: Vec<_> = INSTANCES.relock().values().cloned().collect();
     controls

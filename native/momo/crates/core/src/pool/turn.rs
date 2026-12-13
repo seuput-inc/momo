@@ -308,13 +308,8 @@ impl TurnTicket {
         }
         if decision["action"] == "switch"
             && let Some(account) = decision["accountId"].as_str()
-            && let Some(model) = decision["modelId"].as_str().or(request.model.as_deref())
+            && let Some((model, provider)) = request.selected_model(&decision)
         {
-            let provider = if decision["modelId"].is_string() {
-                decision["subProvider"].as_str()
-            } else {
-                request.provider.as_deref()
-            };
             if ctx.with(|pool| pool.desktop.is_some()) {
                 return super::selection::apply_selection(
                     ctx,

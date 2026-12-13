@@ -1614,11 +1614,119 @@ fn a_role_saved_on_the_claude_default_alias_keeps_its_effort_and_fast() {
     });
     assert!(saved.ok, "{:?}", saved.error);
     let worker = reg.orchestration_get().unwrap().config.worker.unwrap();
-    assert_eq!(worker.model_id, "default");
+    assert_eq!(worker.model_id, "opus");
     assert_eq!(worker.effort.as_deref(), Some("max"));
     assert_eq!(worker.speed, crate::agent::SpeedMode::Fast);
     let listed = reg.list().unwrap();
     assert_eq!(listed.accounts[0].cached_models[1].aliases, ["default"]);
+}
+
+#[test]
+fn model_placeholders_match_the_renderer() {
+    let cases: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../src/shared/model-restore.cases.json"
+    ))
+    .unwrap();
+    for key in ["placeholders", "concrete"] {
+        for case in cases[key].as_array().unwrap() {
+            let id = case.as_str().unwrap();
+            assert_eq!(
+                super::models::placeholder(id),
+                key == "placeholders",
+                "{id:?}"
+            );
+            assert_eq!(
+                crate::agent::concrete_model(id),
+                (key == "concrete").then_some(id),
+                "{id:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn legacy_catalog_and_roles_recover_only_real_models_on_the_saved_account() {
+    let profile = tempfile::tempdir().unwrap();
+    let reg = isolated_registry(profile.path());
+    let account = reg
+        .add_api(AddApiRequest {
+            backend: BackendId::DirectApi(DirectApiProvider::Google),
+            label: "Google".into(),
+            api_key: "test-google-account-key".into(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(reg.accounts_file()).unwrap()).unwrap();
+    let old = json!({"accountId":account.id, "modelId":"@default"});
+    let config = json!({"defaultCoordinator":old, "roleAlternates":{"worker":[old]},
+        "fallback":{"defaultChain":[old], "roleChains":{"worker":[old]}}});
+    fs::write(
+        reg.orchestration_file(),
+        json!({"version":1,"revision":5,"config":config}).to_string(),
+    )
+    .unwrap();
+    let rows = &mut doc["accounts"][0]["cachedModels"];
+    *rows = json!([
+        {"id":"@default","name":"기본값","provider":"google"},
+        {"id":"default","name":"Default Model","provider":"google"},
+        {"id":"google/@default","name":"Default","provider":"google"}
+    ]);
+    fs::write(reg.accounts_file(), doc.to_string()).unwrap();
+    let pending = isolated_registry(profile.path());
+    assert!(
+        pending
+            .orchestration_get()
+            .unwrap()
+            .config
+            .default_coordinator
+            .is_none()
+    );
+    assert!(
+        pending
+            .get_account(&account.id)
+            .unwrap()
+            .cached_models
+            .is_empty()
+    );
+    let id = "google/gemini-4-neon";
+    doc["accounts"][0]["cachedModels"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"id":id,"name":"Default","provider":"google","aliases":["@default","default"]}),
+            json!({"id":"router/default","name":"Router","provider":"google"}),
+        ]);
+    fs::write(reg.accounts_file(), doc.to_string()).unwrap();
+    let reg = isolated_registry(profile.path());
+    let readonly = AccountRegistry::load_accounts_readonly(profile.path());
+    let refs = AccountRegistry::load_orchestration_readonly(profile.path());
+    let loaded = reg.orchestration_get().unwrap();
+    assert_eq!(refs, loaded.config);
+    assert_eq!(loaded.revision, 5);
+    assert!(refs.worker.is_none());
+    assert_eq!(refs.default_coordinator.unwrap().model_id, id);
+    assert_eq!(refs.role_alternates["worker"][0].model_id, id);
+    assert_eq!(refs.fallback.default_chain[0].model_id, id);
+    assert_eq!(refs.fallback.role_chains["worker"][0].model_id, id);
+    let models = reg.get_account(&account.id).unwrap().cached_models;
+    assert_eq!(readonly[0].cached_models, models);
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].name, id);
+    assert!(models[0].aliases.is_empty());
+    assert_eq!(models[1].id, "router/default");
+    assert!(
+        reg.orchestration_update(serde_json::from_value(config).unwrap())
+            .ok
+    );
+    for path in [reg.accounts_file(), reg.orchestration_file()] {
+        assert!(!fs::read_to_string(path).unwrap().contains("@default"));
+    }
+    assert!(
+        super::curated_models_for(BackendId::DirectApi(DirectApiProvider::OpenAiCompatible))
+            .is_empty()
+    );
 }
 
 #[test]
@@ -3856,8 +3964,20 @@ fn codex_r6_utf8_env_scrub_safe_tombstone_vs_active_account_and_openrouter_auto(
         )
         .unwrap()
     );
+    let mut models = reg2.get_account(&omp_acct.id).unwrap().cached_models;
+    models.push(AccountModelDescriptor {
+        id: "vendor/default".into(),
+        provider: "vendor".into(),
+        sub_provider: Some("vendor".into()),
+        ..models[0].clone()
+    });
+    assert!(
+        reg2.sync_omp_models_for_account(Some(&omp_acct.id), models)
+            .unwrap()
+    );
     let synced = reg2.get_account(&omp_acct.id).unwrap();
     let ids: Vec<&str> = synced.cached_models.iter().map(|m| m.id.as_str()).collect();
+    assert!(ids.contains(&"vendor/default"));
     assert!(
         ids.contains(&"openrouter/auto"),
         "openrouter/auto must be preserved intact, got: {ids:?}"

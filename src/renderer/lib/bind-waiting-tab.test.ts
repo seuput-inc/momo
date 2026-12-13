@@ -51,6 +51,59 @@ afterEach(() => {
 });
 
 describe("bindWaitingTab", () => {
+	it("keeps a concrete coordinator selection while the account catalog is still empty", async () => {
+		const choice = { accountId: omp.id, modelId: "gemini-4-neon", subProvider: "google" };
+		useAccountsStore.setState({ accounts: [{ ...omp, cachedModels: [] }] });
+		useOrchestrationStore.setState({
+			config: { ...useOrchestrationStore.getState().config, defaultCoordinator: choice },
+		});
+		seed({ id: "cold", needsAccount: true });
+		expect(await bindWaitingTab("cold")).toBe(true);
+		expect(setSelection).toHaveBeenCalledWith({ tabId: "cold", ...choice });
+	});
+
+	it("skips a stale orchestration target with only placeholders and starts on the next active model", async () => {
+		const stale = { ...omp, id: "stale", cachedModels: [{ ...omp.cachedModels[0], id: "default" }] };
+		useAccountsStore.setState({ accounts: [stale, omp] });
+		useOrchestrationStore.setState({
+			config: {
+				...useOrchestrationStore.getState().config,
+				defaultCoordinator: { accountId: stale.id, modelId: "default" },
+			},
+		});
+		seed({ id: "stale-role", needsAccount: true });
+		expect(await bindWaitingTab("stale-role")).toBe(true);
+		expect(setSelection).toHaveBeenCalledWith(
+			expect.objectContaining({
+				accountId: omp.id,
+				modelId: "claude-sonnet-4-6",
+			}),
+		);
+	});
+
+	it("resolves a legacy default to the configured account's first real model before sending IPC", async () => {
+		const account = {
+			...omp,
+			id: "preferred",
+			cachedModels: [{ ...omp.cachedModels[0], id: "@default" }, ...omp.cachedModels],
+		};
+		useAccountsStore.setState({ accounts: [omp, account] });
+		useOrchestrationStore.setState({
+			config: {
+				...useOrchestrationStore.getState().config,
+				defaultCoordinator: { accountId: account.id, modelId: "@default" },
+			},
+		});
+		seed({ id: "fresh", needsAccount: true });
+		expect(await bindWaitingTab("fresh")).toBe(true);
+		expect(setSelection).toHaveBeenCalledWith({
+			tabId: "fresh",
+			accountId: account.id,
+			modelId: "claude-sonnet-4-6",
+			subProvider: "anthropic",
+		});
+	});
+
 	it("starts a waiting tab on the model its picker shows checked, once", async () => {
 		seed({ id: "t1", needsAccount: true });
 		expect(await bindWaitingTab("t1")).toBe(true);
