@@ -59,6 +59,7 @@ pub(super) struct Acquire {
 /// The sanitized page request after resolving any local catalog reference.
 #[derive(Default)]
 pub(crate) struct PageTab {
+    pub agent_opened: bool,
     pub resume_handle: Option<crate::agent::ResumeHandle>,
     pub restore_saved: bool,
     pub chat_home: Option<String>,
@@ -226,6 +227,7 @@ pub(crate) async fn spawn_page_tab(
                     kind: if request.chat { "chat" } else { "agent" }.into(),
                     session_path: request.session_path,
                     fresh,
+                    agent_opened: fresh && request.agent_opened,
                     placeholder: fresh && request.placeholder,
                     role: request.role,
                     backend: request.backend,

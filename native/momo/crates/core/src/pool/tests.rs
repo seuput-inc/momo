@@ -2090,6 +2090,31 @@ async fn a_project_picker_holds_one_entry_and_only_local_changes_write_desktop_d
 }
 
 #[tokio::test]
+async fn only_fresh_paired_workers_carry_agent_creation_into_the_control_snapshot() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("parent", 1, None, true).await;
+    for (agent_opened, session_path, expected) in [
+        (true, None, true),
+        (false, None, false),
+        (true, Some("existing-thread".to_string()), false),
+    ] {
+        let request = super::PageTab {
+            device: Some("peer".into()),
+            cwd: Some("/host/work".into()),
+            agent_opened,
+            session_path,
+            ..Default::default()
+        };
+        let opened = main
+            .serve(super::spawn_page_tab(Some(main.instance), 1, request))
+            .await
+            .unwrap();
+        let tab = opened["tabId"].as_str().unwrap();
+        assert_eq!(main.tab_fact(1, tab, "agentOpened").await == true, expected);
+    }
+}
+
+#[tokio::test]
 async fn peer_conversation_reopens_once_even_when_two_windows_request_it_together() {
     let mut main = Main::start(opts()).await;
     for win in [1, -2] {

@@ -227,11 +227,7 @@ async fn a_bot_hands_one_item_to_one_worker_and_keeps_the_single_result_across_a
     assert_eq!(context["items"][0]["number"], 1);
     assert_eq!(context["items"][0]["title"], "Build the tool");
 
-    let bound = || {
-        control
-            .items()
-            .worker_item_finished(None, "work1", &[], Some("/s/work.jsonl"))
-    };
+    let bound = || control.worker_item_finished(&control.host.state().tabs[3]);
     assert_eq!(bound(), Some(false));
     let done = control
         .run(
@@ -244,9 +240,7 @@ async fn a_bot_hands_one_item_to_one_worker_and_keeps_the_single_result_across_a
     assert!(!done.is_error, "{}", done.text);
     assert_eq!(bound(), Some(true));
     assert_eq!(
-        control
-            .items()
-            .worker_item_finished(None, "bot1", &[], Some("/s/bot.jsonl")),
+        control.worker_item_finished(&control.host.state().tabs[1]),
         None
     );
 }
@@ -595,25 +589,25 @@ async fn non_omp_workers_retire_on_item_done_and_merge_across_all_backends() {
         control.observe_bots();
 
         let complete = async {
-            // Alternate between testing momo_item done (even indices) and momo_merge (odd indices).
-            if idx % 2 == 0 {
-                let done = control
-                    .run(
-                        "bot1",
-                        "momo_item",
-                        json!({ "action": "done", "item": item }),
-                        None,
-                    )
-                    .await;
-                assert!(!done.is_error, "{tag}: {}", done.text);
-            } else {
+            if idx % 2 != 0 {
                 let merged = control
                     .run("bot1", "momo_merge", json!({ "session": "work1" }), None)
                     .await;
                 assert!(!merged.is_error, "{tag}: {}", merged.text);
+                assert!(closed.lock().unwrap().is_empty(), "open item after merge");
+                assert!(deleted.lock().unwrap().is_empty());
             }
+            let done = control
+                .run(
+                    "bot1",
+                    "momo_item",
+                    json!({ "action": "done", "item": item }),
+                    None,
+                )
+                .await;
+            assert!(!done.is_error, "{tag}: {}", done.text);
         };
-        // No separate timer pass: closing the item or merging retires this worker.
+        // The merge cannot dispose of an open item's worker. Closing the item can.
         let close_watch = async {
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
             while tokio::time::Instant::now() < deadline {
@@ -882,15 +876,12 @@ async fn worktree_false_pending_promoted_and_restored_native_workers_retire_and_
             Some(real_id.to_owned())
         );
 
-        let done = control
-            .run(
-                "bot1",
-                "momo_item",
-                json!({ "action": "done", "item": item }),
-                None,
-            )
-            .await;
-        assert!(!done.is_error, "{}", done.text);
+        let done = control.run(
+            "bot1",
+            "momo_item",
+            json!({ "action": "done", "item": item }),
+            None,
+        );
 
         let close_watch = async {
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -920,8 +911,9 @@ async fn worktree_false_pending_promoted_and_restored_native_workers_retire_and_
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         };
-        let (auto_res, ()) = tokio::join!(control.auto_close("bot1"), close_watch);
-        auto_res.unwrap();
+        // No timer pass: a non-worktree worker retires in the item operation too.
+        let (done, ()) = tokio::join!(done, close_watch);
+        assert!(!done.is_error, "{}", done.text);
         assert_eq!(*closed.lock().unwrap(), vec!["work1".to_owned()]);
         let rows = deleted.lock().unwrap().clone();
         assert_eq!(rows.len(), 1, "{rows:?}");
@@ -1155,5 +1147,231 @@ async fn worktree_false_pending_promoted_and_restored_native_workers_retire_and_
         assert_eq!(rows[0]["path"], native_id);
         assert_eq!(rows[0]["nativeHandle"]["nativeId"], native_id);
         receiver.lock().unwrap().take();
+    }
+}
+
+#[tokio::test]
+async fn an_open_item_or_unconfirmed_cancel_vetoes_even_throwaway_native_workers() {
+    use crate::agent::{BackendId, ProviderCliKind};
+    let root = Scratch::new();
+    let (control, asked, bot) = ada(&root, Mails::default(), |method, args| match method {
+        "command" if args["command"]["type"] == "get_state" => {
+            Some(json!({"success":true,"data":{"isStreaming":false}}))
+        }
+        "release" => Some(json!(false)),
+        _ => None,
+    })
+    .await;
+    let added = control
+        .run(
+            "bot1",
+            "momo_item",
+            json!({"action":"add","title":"Investigate"}),
+            None,
+        )
+        .await;
+    assert!(!added.is_error, "{}", added.text);
+    let item = control
+        .items()
+        .find(&bot, "#1")
+        .unwrap()
+        .unwrap()
+        .id
+        .clone();
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let native = "thread-566";
+    let journal = crate::sessions::journal_ref(
+        backend,
+        &crate::agent::journal::cli_journal_id(backend, native),
+    );
+    let mut world = opened_world(&control.bot_named("Ada").unwrap().folder);
+    world["tabs"][3] = tab(
+        "work1",
+        json!({
+            "sessionPath":native, "backend":backend, "device":"peer","webEdits":"clean",
+            "autoClosable":true, "lastRun":{"id":1,"stopReason":"stop","reply":"Result: ok"},
+            "closeTurn":{"pool":1,"entry":2,"turn":1}
+        }),
+    );
+    crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
+    let work = serde_json::from_value(json!({
+        "generation":1, "requestedBy":"/s/bot.jsonl", "acceptedTab":"before-restart",
+        "device":"peer", "session":journal, "effectKey":"worker"
+    }))
+    .unwrap();
+    control.items().commit_work(&item, work).unwrap();
+    control.mem().throwaway.insert("work1".into());
+    let tab = control.host.state().tabs[3].clone();
+    for status in ["working", "waiting", "needs_you", "canceled"] {
+        control
+            .items()
+            .change(&item, |row| row.status = status.into())
+            .unwrap();
+        assert_eq!(control.worker_item_finished(&tab), Some(false), "{status}");
+        control.auto_close("bot1").await.unwrap();
+    }
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, _)| matches!(method.as_str(), "release" | "deleteStored"))
+    );
+    control
+        .items()
+        .change(&item, |row| row.work.as_mut().unwrap().released = true)
+        .unwrap();
+    assert_eq!(control.worker_item_finished(&tab), Some(true));
+    control.auto_close("bot1").await.unwrap();
+    assert!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, _)| method == "release")
+    );
+    let mut other = tab.clone();
+    other.device = None;
+    assert_eq!(control.worker_item_finished(&other), None);
+    control
+        .items()
+        .change(&item, |row| {
+            row.work.as_mut().unwrap().session = Some(native.into())
+        })
+        .unwrap();
+    other = tab;
+    other.session_path = Some(journal);
+    assert_eq!(control.worker_item_finished(&other), Some(true));
+    other.former_ids.push("before-restart".into());
+    other.session_path = Some("different-conversation".into());
+    assert_eq!(control.worker_item_finished(&other), Some(false));
+}
+
+#[tokio::test]
+async fn delivered_one_off_work_disappears_from_storage_only_after_a_safe_close() {
+    use crate::agent::{BackendId, ProviderCliKind};
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let native = "reopened-worker";
+    for (case, delete) in [
+        ("done", true),
+        ("automatic", true),
+        ("peer", true),
+        ("untouched-branch", true),
+        ("user", false),
+        ("ordinary", false),
+        ("reopened", false),
+        ("dirty", false),
+        ("unmerged", false),
+        ("restored-user", false),
+        ("review", false),
+        ("problem", false),
+        ("busy", false),
+    ] {
+        let mut world = silent_family(json!({
+            "webEdits":"clean", "userTouched":case=="user", "autoClosable":case!="ordinary",
+            "restored":case=="restored-user", "busy":case=="busy"
+        }));
+        let tree = matches!(case, "untouched-branch" | "dirty" | "unmerged");
+        if !tree {
+            world["tabs"][1]["worktree"] = Value::Null;
+        }
+        if case == "reopened" {
+            world["tabs"][1]["sessionPath"] = json!(native);
+            world["tabs"][1]["backend"] = json!(backend);
+        }
+        if case == "peer" {
+            world["tabs"][1]["device"] = json!("peer");
+            world["tabs"][1]["sessionPath"] = json!("momo-journal:codex:worker");
+        }
+        let (port, lines) = port_for(world.clone());
+        let main = port.clone();
+        let asked = play_main(
+            port.clone(),
+            lines,
+            main_of(move |method, args| match method {
+                "release" => {
+                    let mut next = world.clone();
+                    let tabs = next["tabs"].as_array_mut().unwrap();
+                    tabs.remove(1);
+                    if case == "reopened" {
+                        let journal = crate::sessions::journal_ref(
+                            backend,
+                            &crate::agent::journal::cli_journal_id(backend, native),
+                        );
+                        tabs.push(tab("person", json!({"sessionPath":journal})));
+                    }
+                    crate::ports::apply_state(&main, 10, &next.to_string()).unwrap();
+                    Some(json!(true))
+                }
+                "command" if args["command"]["type"] == "get_last_assistant_text" => {
+                    let text = match case {
+                        "automatic" => "Finished.\nResult: ok",
+                        "problem" => "Result: problem — failed",
+                        _ => "Finished.",
+                    };
+                    Some(json!({"success":true,"data":{"text":text}}))
+                }
+                "storedMessages" => Some(json!([{"role":"user","content":"My own request"}])),
+                "landing" => Some(
+                    json!({"hasWork":case!="untouched-branch","landed":case!="unmerged","clean":case!="dirty"}),
+                ),
+                "removeSafeWorktree" => Some(json!({"removal":"removed"})),
+                "mail" => Some(json!(true)),
+                _ => None,
+            }),
+        );
+        let control = AgentControl::new(
+            port,
+            Caps::default(),
+            &Files::default(),
+            Tuning::default(),
+            system_clock(),
+        )
+        .unwrap();
+        if case != "automatic" {
+            let kind = if case == "review" { "review" } else { "done" };
+            let report = control
+                .run(
+                    "kid00001",
+                    "momo_report",
+                    json!({"kind":kind,"text":"Finished."}),
+                    None,
+                )
+                .await;
+            assert!(!report.is_error, "{case}: {}", report.text);
+        }
+        control.auto_close("main0001").await.unwrap();
+        if case == "automatic" {
+            assert!(
+                !asked
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(method, _)| method == "release")
+            );
+            control.auto_close("main0001").await.unwrap();
+        }
+        let log = asked.lock().unwrap();
+        let deleted: Vec<_> = log
+            .iter()
+            .filter(|(method, _)| method == "deleteStored")
+            .collect();
+        assert_eq!(deleted.len(), usize::from(delete), "{case}: {log:?}");
+        if case == "reopened" {
+            assert!(log.iter().any(|(method, _)| method == "release"));
+        }
+        if delete {
+            assert_eq!(deleted[0].1["onlyIfClosed"], true);
+            assert!(!log.iter().any(|(method, _)| method == "recordClosed"));
+            if case == "peer" {
+                assert_eq!(deleted[0].1["session"]["device"], "peer");
+                assert_eq!(deleted[0].1["session"]["path"], "momo-journal:codex:worker");
+            }
+        }
+        assert_eq!(
+            log.iter().any(|(method, _)| method == "removeSafeWorktree"),
+            tree && delete,
+            "{case}"
+        );
     }
 }

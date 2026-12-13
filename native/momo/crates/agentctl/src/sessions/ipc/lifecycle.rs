@@ -362,6 +362,26 @@ async fn cleanup_stock_file<F: Future<Output = Result<(), Fault>>>(
     Ok(())
 }
 
+// The host checks its own holders. A device cannot know about a reopen in
+// another window or on another computer between the tab close and deletion.
+fn peer_delete(path: &str, payload: &Value, bot: bool) -> (&'static str, Value) {
+    let mut params = json!({"sessionPath":path});
+    if bot && path.ends_with(".jsonl") {
+        params["botCleanup"] = json!(true);
+    }
+    for key in ["backend", "resumeHandle"] {
+        if let Some(value) = payload.get(key) {
+            params[key] = value.clone();
+        }
+    }
+    let method = if payload["onlyIfClosed"] == true {
+        "sessions.deleteIfClosed"
+    } else {
+        "sessions.delete"
+    };
+    (method, params)
+}
+
 async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Result<(), Fault> {
     require_file(path)?;
     let device = device(payload);
@@ -395,16 +415,8 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
 
     let (target, mut closed) = close(ctx.clone(), path, device, payload).await?;
     let backend = if let Some(host) = device {
-        let mut params = json!({"sessionPath":path});
-        if bot && path.ends_with(".jsonl") {
-            params["botCleanup"] = json!(true);
-        }
-        for key in ["backend", "resumeHandle"] {
-            if let Some(value) = payload.get(key) {
-                params[key] = value.clone();
-            }
-        }
-        request(host, "sessions.delete", params, None).await?;
+        let (method, params) = peer_delete(path, payload, bot);
+        request(host, method, params, None).await?;
         DeleteOwner::verified(path, payload).map(|o| o.backend)
     } else if let Some(target) = target {
         let backend = target.backend;
@@ -950,6 +962,62 @@ pub(super) async fn hand_off(ctx: IpcContext, path: &str, host: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn worker_delete_refreshes_the_owner_catalog_and_the_requesting_devices_feed() {
+        let _guard = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (events, _tx, mut frames) = Events::capture();
+        let previous = INDEX.relock().replace(Binding {
+            index: Some("desktop".into()),
+            events: Some(events),
+            ..Default::default()
+        });
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        let path = "worker-delete-notice";
+        let payload = json!({"sessionPath":path,"backend":backend,"onlyIfClosed":true,
+            "resumeHandle":crate::agent::ResumeHandle::new(backend,path)});
+        let result = super::super::tests::worker_delete(dir.path(), payload).await;
+        // A successful paired response uses this same notification on the requester.
+        notify_deleted(path, Some("peer"), Some(backend));
+        *INDEX.relock() = previous;
+        result.unwrap();
+        let mut notices = Vec::new();
+        while let Ok(frame) = frames.try_recv() {
+            notices.push(serde_json::from_slice::<Value>(frame.parts().0).unwrap());
+        }
+        assert!(
+            notices
+                .iter()
+                .any(|n| n["event"] == "sessions.changed" && n["data"]["index"] == "desktop")
+        );
+        assert!(notices.iter().any(|n| n["event"] == "sessions.deleted"
+            && n["data"]["sessionPath"] == path
+            && n["data"]["device"].is_null()));
+        assert!(
+            notices
+                .iter()
+                .any(|n| n["event"] == "sessions.hostStale" && n["data"]["device"] == "peer")
+        );
+    }
+
+    #[test]
+    fn worker_deletion_keeps_the_closed_guard_and_native_owner_on_the_peer() {
+        let owner =
+            json!({"backend":{"kind":"provider_cli","provider":"codex"},"nativeId":"thread"});
+        let payload = json!({"device":"peer","backend":owner["backend"],"resumeHandle":owner,"onlyIfClosed":true});
+        let (method, params) = peer_delete("thread", &payload, false);
+        assert_eq!(method, "sessions.deleteIfClosed");
+        assert_eq!(
+            params,
+            json!({"sessionPath":"thread","backend":owner["backend"],"resumeHandle":owner})
+        );
+        assert_eq!(peer_delete("/s/worker.jsonl", &payload, false).0, method);
+        assert_eq!(
+            peer_delete("/s/person.jsonl", &Value::Null, false).0,
+            "sessions.delete"
+        );
+    }
 
     #[test]
     fn bot_delete_uses_the_owning_profiles_sessions_root_even_after_account_removal() {
