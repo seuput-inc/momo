@@ -132,6 +132,16 @@ async fn a_bot_hands_one_item_to_one_worker_and_keeps_the_single_result_across_a
             Some("/s/work.jsonl")
         );
     }
+    let marks = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, args)| {
+            method == "command" && args["command"]["type"] == "agent_control_worker"
+        })
+        .map(|(_, args)| args["command"]["worktree"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(marks, [json!(false)]);
     let prompts = asked
         .lock()
         .unwrap()

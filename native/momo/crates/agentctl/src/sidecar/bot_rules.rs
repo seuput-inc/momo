@@ -60,15 +60,38 @@ const WORKER_JSON: &str =
 #[derive(Deserialize)]
 struct WorkerContract {
     text: String,
+    checkout: String,
+    plain: String,
+    cleanup: String,
+}
+
+fn contract_words() -> &'static WorkerContract {
+    static CONTRACT: std::sync::OnceLock<WorkerContract> = std::sync::OnceLock::new();
+    CONTRACT.get_or_init(|| serde_json::from_str(WORKER_JSON).expect("worker-contract.json"))
+}
+
+pub(super) fn cleanup_guidance() -> &'static str {
+    &contract_words().cleanup
 }
 
 /// The `<momo-worker>` contract of a chat another session's agent opened: `resources/gui-bridge/worker-contract.json`,
 /// the bridge's `WORKER_CONTRACT` (byte-equal), sent through the same instruction channel as a bot's section.
 pub(super) fn worker_contract() -> &'static str {
-    static CONTRACT: std::sync::OnceLock<WorkerContract> = std::sync::OnceLock::new();
-    &CONTRACT
-        .get_or_init(|| serde_json::from_str(WORKER_JSON).expect("worker-contract.json"))
-        .text
+    static CHECKOUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CHECKOUT.get_or_init(|| {
+        let words = contract_words();
+        words.text.replace("{scope}", &words.checkout)
+    })
+}
+
+pub(super) fn plain_worker_contract() -> &'static str {
+    static PLAIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PLAIN.get_or_init(|| {
+        let words = contract_words();
+        words
+            .text
+            .replace("{scope}", &format!("{}\n- {}", words.plain, words.cleanup))
+    })
 }
 
 /// When to draw an inline card instead of a markdown table, for chats on a backend other than omp (whose bridge says it
@@ -439,6 +462,7 @@ fn without_note(text: &str) -> &str {
 pub(super) fn owner_words(text: &str) -> &str {
     let text = text
         .strip_prefix(worker_contract())
+        .or_else(|| text.strip_prefix(plain_worker_contract()))
         .and_then(|rest| rest.strip_prefix("\n\n"))
         .unwrap_or(text);
     without_note(text)
@@ -605,6 +629,8 @@ mod tests {
         let text = section(&ada("/x/ada", false), Some("I build."));
         for required in [
             "coordinator-only",
+            "worktree: false and an existing working folder outside bot folders and code checkouts",
+            "Only seek elevation for items actually denied by the OS",
             "NEVER directly edit project code",
             "git worktree add",
             "MUST break project work into items with momo_item",

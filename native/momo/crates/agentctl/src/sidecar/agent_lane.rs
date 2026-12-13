@@ -1990,6 +1990,7 @@ fn opens_turn(event: &AgentEvent) -> bool {
 
 /// The resume handle's mark of a worker contract a backend without an instruction channel has not had yet.
 const WORKER_CONTRACT_KEY: &str = "workerContract";
+const PLAIN_WORKER: &str = "no-worktree";
 const PENDING: &str = "pending";
 
 /// The person's own sections of a non-OMP chat's standing instructions: what omp's bridge puts in every system prompt
@@ -2103,6 +2104,8 @@ pub(super) struct AgentBackend {
     /// turn's instruction channel, as omp's bridge registers it as a prompt section. A new session drops it. Kept on
     /// the resume handle (`metadata.worker`), as omp journals it, so a restart or reopen keeps the contract.
     pub worker: bool,
+    /// Only a fresh worker explicitly opened without a worktree. Never a permission grant.
+    plain_worker: bool,
     /// A worker on a backend with no instruction channel (generic PTY) whose conversation does not hold the contract
     /// yet: every prompt carries it ahead of the message until one is delivered. Kept on the handle
     /// (`metadata.workerContract`).
@@ -2199,6 +2202,9 @@ impl AgentBackend {
                 .as_ref()
                 .and_then(|h| h.metadata.get("effort").cloned()),
             worker: resume_handle.as_ref().is_some_and(ResumeHandle::is_worker),
+            plain_worker: resume_handle.as_ref().is_some_and(|h| {
+                h.metadata.get(ResumeHandle::WORKER_KEY).map(String::as_str) == Some(PLAIN_WORKER)
+            }),
             worker_contract_pending: !super::bot_rules::takes_instructions(backend)
                 && resume_handle.as_ref().is_some_and(|h| {
                     h.metadata.get(WORKER_CONTRACT_KEY).map(String::as_str) == Some(PENDING)
@@ -2579,9 +2585,10 @@ impl AgentBackend {
     /// The worker mark on `handle`: a worker's, and whether its contract still waits for the next prompt.
     fn stamp_worker_on(&self, handle: &mut ResumeHandle) {
         if self.worker {
-            handle
-                .metadata
-                .insert(ResumeHandle::WORKER_KEY.into(), "1".into());
+            handle.metadata.insert(
+                ResumeHandle::WORKER_KEY.into(),
+                if self.plain_worker { PLAIN_WORKER } else { "1" }.into(),
+            );
         } else {
             handle.metadata.remove(ResumeHandle::WORKER_KEY);
         }
@@ -2657,6 +2664,20 @@ impl AgentBackend {
         }
     }
 
+    fn maintenance_allowed(&self) -> bool {
+        self.approval_mode == ApprovalMode::FullAccess
+            && self.bot.is_none()
+            && self.autopilot.is_none()
+    }
+
+    fn worker_instructions(&self) -> &'static str {
+        if self.plain_worker && self.maintenance_allowed() {
+            super::bot_rules::plain_worker_contract()
+        } else {
+            super::bot_rules::worker_contract()
+        }
+    }
+
     /// The message a prompt sends: a pending worker contract goes ahead of it on a backend without an instruction
     /// channel, until a turn with it is delivered ([`Self::settle_turn`]).
     fn prompt_text(&mut self, text: String) -> String {
@@ -2668,7 +2689,7 @@ impl AgentBackend {
             "{}
 
 {text}",
-            super::bot_rules::worker_contract()
+            self.worker_instructions()
         )
     }
 
@@ -3459,6 +3480,33 @@ impl AgentBackend {
         *self.approval_policy_shared.relock() = (self.approval_mode, self.allows_session_grants());
     }
 
+    /// Resolve every non-OMP chat before building its first spec, including opens without a
+    /// profile. Only an absent choice means Full Access. Corrupt settings still fail closed.
+    pub(super) fn configure_open_approval(
+        &mut self,
+        explicit: Option<&str>,
+        legacy: Option<&std::path::Path>,
+    ) {
+        use crate::prefs::powers::{self, ApprovalModeConfig};
+        if let Some(raw) = explicit {
+            if self.set_open_approval_mode(raw).is_none() {
+                self.set_approval_setting(powers::APPROVAL_MODE_STRICT);
+            }
+            return;
+        }
+        let configured = powers::momo_approval_mode(
+            self.approval_prefs.as_deref(),
+            self.agent_dir.as_deref().or(legacy),
+        );
+        let mode = match &configured {
+            ApprovalModeConfig::Set(value) => value,
+            ApprovalModeConfig::Unset => ApprovalMode::FullAccess.default_setting_value(),
+            ApprovalModeConfig::LegacyReadOnly => ApprovalMode::ReadOnly.default_setting_value(),
+            ApprovalModeConfig::Invalid(_) => powers::APPROVAL_MODE_STRICT,
+        };
+        self.set_open_approval_mode(mode);
+    }
+
     /// Applies a validated stock `tools.approvalMode` string to this lane (used on open/tests).
     pub(super) fn set_approval_setting(&mut self, raw: &str) -> Option<ApprovalMode> {
         let canonical = ApprovalMode::normalize_setting_value(raw)?;
@@ -3494,11 +3542,14 @@ impl AgentBackend {
         self.approval_mode = next_mode;
         self.approval_setting = Some(canonical.to_owned());
         self.sync_shared_approval_policy();
-        if downgrade {
+        let mut frames = if downgrade {
             self.withdraw_approvals()
         } else {
             Vec::new()
-        }
+        };
+        // Every window and paired viewer should re-read this host lane after a successful save.
+        frames.push(json!({"type":"config_update"}));
+        frames
     }
 
     /// Current stock `tools.approvalMode` setting string for this lane.
@@ -5612,6 +5663,9 @@ impl AgentBackend {
                         "No current managed-item assignment for this worker.",
                     ));
                 }
+                if !self.worker {
+                    self.plain_worker = parsed["worktree"] == false;
+                }
                 self.mark_worker();
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
@@ -5630,11 +5684,13 @@ impl AgentBackend {
                 let mut values = serde_json::Map::new();
                 let mut provenance = serde_json::Map::new();
                 if paths.is_empty() || paths.contains(&"tools.approvalMode") {
-                    let value = self.approval_setting_value().to_owned();
-                    values.insert("tools.approvalMode".to_owned(), Value::from(value.clone()));
+                    values.insert(
+                        "tools.approvalMode".to_owned(),
+                        Value::from(self.approval_setting_value()),
+                    );
                     provenance.insert(
                         "tools.approvalMode".to_owned(),
-                        json!({ "layers": [{ "scope": "global", "value": value }] }),
+                        json!({ "layers": ["runtime"] }),
                     );
                 }
                 if paths.is_empty() || paths.contains(&"retry.enabled") {
@@ -5706,7 +5762,7 @@ impl AgentBackend {
                     "success": true,
                     "data": {
                         "value": canonical,
-                        "provenance": { "layers": [{ "scope": "global", "value": canonical }] },
+                        "provenance": { "layers": ["global"], "globalValue": canonical },
                     },
                 });
                 if let Some(active) = self.active.as_ref() {
@@ -5771,7 +5827,8 @@ impl AgentBackend {
                 {
                     return Err(Fault::new("io", err));
                 }
-                let _ = self.commit_approval_setting(next_mode, &canonical);
+                let frames = self.commit_approval_setting(next_mode, &canonical);
+                self.outbox.extend(frames);
                 Ok(DispatchOutcome::Immediate(response))
             }
             "restore_interrupted" | "retry" => self.continue_interrupted(
@@ -6525,7 +6582,16 @@ impl AgentBackend {
             add(context::InstructionSection {
                 label: "Worker contract",
                 category: "systemPrompt",
-                text: super::bot_rules::worker_contract().to_owned(),
+                text: self.worker_instructions().to_owned(),
+            });
+        } else if self.maintenance_allowed()
+            && self.control_env.contains_key("MOMO_CLI_COMMAND")
+            && super::bot_rules::takes_instructions(self.backend)
+        {
+            add(context::InstructionSection {
+                label: "System maintenance",
+                category: "systemPrompt",
+                text: super::bot_rules::cleanup_guidance().to_owned(),
             });
         }
         // omp's bridge writes its own `<browser>` section; another backend gets Settings' default browser here,
@@ -6635,6 +6701,7 @@ impl AgentBackend {
         self.stopped_mail.clear();
         self.transcript.clear_conversation();
         self.worker = false;
+        self.plain_worker = false;
         self.worker_contract_pending = false;
         self.contract_sent = false;
         // The new conversation holds no digest yet: its first turn carries one.
@@ -8659,6 +8726,55 @@ mod tests {
         assert!(backend.resume_handle.is_none() && !backend.worker);
         let (_, system) = owner_says(&mut backend, &adapter, &inbox, &mut rx, "fresh").await;
         assert_eq!(system, None);
+    }
+
+    #[test]
+    fn only_an_explicit_plain_worker_in_full_access_gets_external_cleanup_across_resume() {
+        let id = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        for (fields, plain) in [
+            (json!({}), false),
+            (json!({"worktree":true}), false),
+            (json!({"worktree":false}), true),
+        ] {
+            let mut lane = AgentBackend::new(id, None, None, None);
+            let (inbox, _rx) = mpsc::unbounded_channel();
+            lane.dispatch_command(
+                &worker_command(fields),
+                "child",
+                "/repo",
+                1,
+                1,
+                0,
+                inbox,
+                &mut None,
+            )
+            .unwrap();
+            let handle = lane.adopt_handle(ResumeHandle::new(id, "thread"));
+            let mut restored = AgentBackend::new(id, None, None, Some(handle));
+            for worker in [&mut lane, &mut restored] {
+                for mode in [
+                    ApprovalMode::FullAccess,
+                    ApprovalMode::Ask,
+                    ApprovalMode::AutoApprove,
+                    ApprovalMode::ReadOnly,
+                ] {
+                    worker.approval_mode = mode;
+                    let text = worker.standing_instructions().unwrap();
+                    let cleanup = plain && mode == ApprovalMode::FullAccess;
+                    assert_eq!(
+                        text.contains("Work only in this session's folder"),
+                        !cleanup
+                    );
+                    assert_eq!(text.contains("msiexec"), cleanup);
+                    assert_eq!(text.contains("Access Denied"), cleanup);
+                    assert!(text.contains("another checkout"));
+                    assert_eq!(
+                        super::super::bot_rules::owner_words(&format!("{text}\n\nbrief")),
+                        "brief"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -12944,6 +13060,47 @@ the task"
     }
 
     #[test]
+    fn approval_defaults_survive_new_sessions_worker_opens_and_backend_changes() {
+        use crate::agent::ProviderCliKind;
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = dir.path().join("prefs.json");
+        for saved in [
+            None,
+            Some("always-ask"),
+            Some("always-ask-cached"),
+            Some("write"),
+            Some("yolo"),
+        ] {
+            if let Some(value) = saved {
+                crate::prefs::powers::write_momo_approval_mode(&prefs, value).unwrap();
+            }
+            for backend in [
+                BackendId::ProviderCli(ProviderCliKind::Antigravity),
+                BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+                BackendId::ProviderCli(ProviderCliKind::Codex),
+                BackendId::DirectApi(DirectApiProvider::Anthropic),
+            ] {
+                let mut lane = AgentBackend::new(backend, None, None, None);
+                lane.approval_prefs = Some(prefs.clone());
+                lane.configure_open_approval(None, None);
+                let value = saved.unwrap_or("yolo");
+                let expected = ApprovalMode::from_setting_value(value).unwrap();
+                lane.mark_worker();
+                assert_eq!(lane.approval_setting_value(), value);
+                assert_eq!(lane.build_spec("worker", "/repo").approval_mode, expected);
+                assert_eq!(
+                    *lane.approval_policy_shared.relock(),
+                    (expected, value != "always-ask")
+                );
+                lane.begin_new_session().unwrap();
+                assert_eq!(lane.build_spec("new", "/repo").approval_mode, expected);
+                lane.configure_open_approval(Some("unrecognized"), None);
+                assert_eq!(lane.approval_setting_value(), "always-ask");
+            }
+        }
+    }
+
+    #[test]
     fn bot_open_approval_reaches_each_non_omp_session_spec() {
         use crate::agent::ProviderCliKind;
         for backend in [
@@ -13108,6 +13265,8 @@ the task"
             panic!("expected immediate response");
         };
         assert_eq!(resp["data"]["value"], "yolo");
+        assert_eq!(resp["data"]["provenance"]["globalValue"], "yolo");
+        assert_eq!(backend.take_outbox(), [json!({"type":"config_update"})]);
         assert_eq!(backend.approval_mode, ApprovalMode::FullAccess);
         assert_eq!(
             crate::prefs::powers::momo_approval_mode(Some(&prefs), None),
@@ -13228,6 +13387,10 @@ the task"
             panic!("expected immediate response");
         };
         assert_eq!(get_resp["data"]["values"]["tools.approvalMode"], "yolo");
+        assert_eq!(
+            get_resp["data"]["provenance"]["tools.approvalMode"]["layers"],
+            json!(["runtime"])
+        );
 
         // B6: Failed disk persistence leaves in-memory state unchanged (transactional).
         // A prefs.json that is a folder cannot be read, on every platform.
@@ -13311,7 +13474,8 @@ the task"
         let open_card =
             approval_lane.translate_current(&approval_requested("req-withdraw"), "s-ask", 0);
         let withdrawn = approval_lane.commit_approval_setting(ApprovalMode::Ask, "always-ask");
-        assert_eq!(withdrawn.len(), 1);
+        assert_eq!(withdrawn.len(), 2);
+        assert_eq!(withdrawn[1]["type"], "config_update");
         assert_eq!(withdrawn[0]["method"], "cancel");
         assert_eq!(withdrawn[0]["targetId"], open_card[0]["id"]);
         assert_eq!(log.recv().await.unwrap(), "req-withdraw:deny");

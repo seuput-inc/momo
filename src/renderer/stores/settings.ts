@@ -36,18 +36,15 @@ export interface SettingsStore {
 	pasteMenuThreshold: number;
 	/** Agent `emojiAutocomplete` setting: `:name:`/emoticon completion and expansion in the composer. */
 	emojiAutocomplete: boolean;
-	setFromState: (state: RpcSessionState, options?: { readOnly?: boolean }) => void;
+	setFromState: (state: RpcSessionState) => void;
 	setApprovalMode: (mode: ApprovalMode) => Promise<void>;
 	/** Re-read the live display settings via get_settings. */
 	syncDisplaySettings: () => Promise<boolean>;
 	/** Re-read the live tools.approvalMode into the store (config_update / TUI edits). */
-	syncApproval: (options?: { readOnly?: boolean }) => Promise<boolean>;
+	syncApproval: () => Promise<boolean>;
 	update: (
 		partial: Partial<
-			Pick<
-				SettingsStore,
-				"approvalMode" | "steeringMode" | "followUpMode" | "interruptMode" | "autoCompaction" | "autoRetry"
-			>
+			Pick<SettingsStore, "steeringMode" | "followUpMode" | "interruptMode" | "autoCompaction" | "autoRetry">
 		>,
 	) => void;
 	reset: () => void;
@@ -77,41 +74,20 @@ const initialState = {
 	emojiAutocomplete: true,
 };
 
-/** Read the live tools.approvalMode config setting into the store. */
+/** The tab's host owns the setting. Hydrating a local or paired tab must never replay a viewer preference. */
 async function syncApprovalMode(
 	set: (partial: Partial<SettingsStore>) => void,
 	command: TabCommand,
 	isCurrent: () => boolean,
-	readOnly: boolean,
 ): Promise<boolean> {
 	try {
-		let res = await command({ type: "get_settings", paths: ["tools.approvalMode"] });
+		const res = await command({ type: "get_settings", paths: ["tools.approvalMode"] });
 		if (!isCurrent() || !res.success) return false;
-		const provenance = (res.data as { provenance?: Record<string, SettingProvenance> } | undefined)?.provenance?.[
-			"tools.approvalMode"
-		];
-		// Only migrate when the core proves that no global, project, or runtime override exists.
-		if (!readOnly && provenance?.layers.length === 0) {
-			const pref = await window.omp.prefs.get("approvalMode");
-			if (!isCurrent()) return false;
-			if (isApprovalMode(pref)) {
-				const migrated = await command({ type: "set_setting", path: "tools.approvalMode", value: pref });
-				if (!migrated.success) return false;
-				await window.omp.prefs.set("approvalMode", null);
-				res = await command({ type: "get_settings", paths: ["tools.approvalMode"] });
-			}
-		}
-		if (!isCurrent()) return false;
-		if (res.success) {
-			const value = (res.data as { values?: Record<string, unknown> } | undefined)?.values?.["tools.approvalMode"];
-			if (isApprovalMode(value)) {
-				set({ approvalMode: value });
-				return true;
-			}
-		}
-		return false;
+		const value = (res.data as { values?: Record<string, unknown> } | undefined)?.values?.["tools.approvalMode"];
+		if (!isApprovalMode(value)) return false;
+		set({ approvalMode: value });
+		return true;
 	} catch {
-		// Settings unreadable - keep the current value.
 		return false;
 	}
 }
@@ -181,20 +157,16 @@ async function syncDisplaySettings(
 
 export const createSettingsStore = (command: TabCommand = activeTabCommand) => {
 	let approvalSyncVersion = 0;
+	let approvalSaveVersion = 0;
 	let displaySyncVersion = 0;
 	// The latest read of each kind since the store was reset: a session state (setFromState, after every get_state)
 	// joins it rather than reading again. A change (config_update, a hydration, a save) reads afresh.
 	let approvalRead: Promise<boolean> | undefined;
 	let displayRead: Promise<boolean> | undefined;
 	return createStore<SettingsStore>()(set => {
-		const syncApproval = (options?: { readOnly?: boolean }): Promise<boolean> => {
+		const syncApproval = (): Promise<boolean> => {
 			const version = ++approvalSyncVersion;
-			approvalRead = syncApprovalMode(
-				set,
-				command,
-				() => version === approvalSyncVersion,
-				options?.readOnly === true,
-			);
+			approvalRead = syncApprovalMode(set, command, () => version === approvalSyncVersion);
 			return approvalRead;
 		};
 		const syncDisplay = (): Promise<boolean> => {
@@ -204,7 +176,7 @@ export const createSettingsStore = (command: TabCommand = activeTabCommand) => {
 		};
 		return {
 			...initialState,
-			setFromState: (state, options) => {
+			setFromState: state => {
 				set({
 					steeringMode: state.steeringMode,
 					followUpMode: state.followUpMode,
@@ -212,26 +184,32 @@ export const createSettingsStore = (command: TabCommand = activeTabCommand) => {
 					autoCompaction: state.autoCompactionEnabled,
 					autoRetry: state.autoRetryEnabled,
 				});
-				void (approvalRead ?? syncApproval(options));
+				void (approvalRead ?? syncApproval());
 				void (displayRead ?? syncDisplay());
 			},
 			setApprovalMode: async mode => {
-				const version = ++approvalSyncVersion;
+				// A config_update (or a paired viewer rehydrating) can start another read before the
+				// save replies. Only a later save or a reset can supersede the write receipt.
+				const version = ++approvalSaveVersion;
+				approvalSyncVersion++;
 				try {
 					const res = await command({ type: "set_setting", path: "tools.approvalMode", value: mode });
-					if (version !== approvalSyncVersion) return;
+					if (version !== approvalSaveVersion) return;
 					if (!res.success) throw new Error(res.error);
 					const data = res.data as { value?: unknown; provenance?: SettingProvenance } | undefined;
-					if (data?.provenance && isApprovalMode(data.value)) set({ approvalMode: data.value });
-					else await syncApproval();
+					if (data?.provenance && isApprovalMode(data.value)) {
+						approvalSyncVersion++;
+						set({ approvalMode: data.value });
+					} else await syncApproval();
 				} catch (error) {
-					if (version === approvalSyncVersion) toastError({ title: translate("settings.saveFailed"), error });
+					if (version === approvalSaveVersion) toastError({ title: translate("settings.saveFailed"), error });
 				}
 			},
 			syncDisplaySettings: syncDisplay,
 			syncApproval,
 			update: partial => set(partial),
 			reset: () => {
+				approvalSaveVersion++;
 				approvalSyncVersion++;
 				displaySyncVersion++;
 				approvalRead = undefined;

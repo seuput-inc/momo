@@ -196,7 +196,7 @@ describe("fake omp settings", () => {
 			const store = createSettingsStore(command);
 			store.setState({ approvalMode: "always-ask", hideThinkingBlock: true, pasteMenuThreshold: 1 });
 			expect(await store.getState().syncDisplaySettings()).toBe(true);
-			expect(await store.getState().syncApproval({ readOnly: true })).toBe(true);
+			expect(await store.getState().syncApproval()).toBe(true);
 			expect(store.getState()).toMatchObject({
 				approvalMode: "yolo",
 				hideThinkingBlock: false,

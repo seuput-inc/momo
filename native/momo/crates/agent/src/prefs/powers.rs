@@ -1,7 +1,6 @@
 //! The one-time "every agent power on" migration (was `src/main/agent-power-migration.ts`). The user's decision,
-//! 29 Oct 2026: agents have every power by default, no setup. It runs once per profile (`VERSION`): every power an
-//! older build or the person had stored off is on again; later changes in Settings are the person's and are never
-//! touched, because the stored version stops a rerun. Main asks for it (`migratePowers`) before its first read.
+//! 29 Oct 2026: agents have every power by default, no setup. The migration runs once per profile
+//! (`VERSION`). Explicit tool approval choices survive even the first migration (#567).
 
 use std::path::Path;
 
@@ -33,25 +32,18 @@ const POWER_PREFS: &[&str] = &[
 /// A config.yml setting (`[section, key]`) and whether a value of it is the on one.
 type StockPower = ([&'static str; 2], fn(&YamlNode) -> bool);
 
-/// Stock settings in config.yml that gate an agent's power. A value that is not the on one is removed so stock's
-/// default (`tools.approvalMode` yolo) and Momo's held default (`computer.enabled`: on for the built-in engine,
-/// held off while an omp runs on agent-desktop, `src/shared/computer-use.ts`) apply again.
-const STOCK_POWERS: &[StockPower] = &[
-    (["computer", "enabled"], |value| {
-        // YAML 1.2's core schema `true`, as the `yaml` package read it.
-        matches!(value, YamlNode::Scalar(scalar) if !scalar.is_quoted() && matches!(scalar.as_string().trim(), "true" | "True" | "TRUE"))
-    }),
-    (
-        ["tools", "approvalMode"],
-        |value| matches!(value, YamlNode::Scalar(scalar) if scalar.as_string() == "yolo"),
-    ),
-];
+/// Never erase the person's explicit tool approval mode. Only the computer-use switch
+/// participates in this one-time config migration.
+const STOCK_POWERS: &[StockPower] = &[(["computer", "enabled"], |value| {
+    // YAML 1.2's core schema `true`, as the `yaml` package read it.
+    matches!(value, YamlNode::Scalar(scalar) if !scalar.is_quoted() && matches!(scalar.as_string().trim(), "true" | "True" | "TRUE"))
+})];
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Report {
     /// Prefs that were stored off and are on again.
     pub prefs: Vec<String>,
-    /// Dotted config.yml keys that were off (or stricter) and were removed.
+    /// Dotted config.yml keys that were off and were removed.
     pub stock: Vec<String>,
     /// Why config.yml was left alone (unreadable, malformed, not writable); the prefs part still ran.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -368,10 +360,10 @@ mod tests {
         let report = migrate(&mut Map::new(), Some(dir.as_path()))
             .unwrap()
             .unwrap();
-        assert_eq!(report.stock, ["computer.enabled", "tools.approvalMode"]);
+        assert_eq!(report.stock, ["computer.enabled"]);
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
-            "theme: dark # mine\ntools:\n  approval:\n    bash: prompt\n"
+            "theme: dark # mine\ntools:\n  approvalMode: always-ask\n  approval:\n    bash: prompt\n"
         );
         #[cfg(unix)]
         {

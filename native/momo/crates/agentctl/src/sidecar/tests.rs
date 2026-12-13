@@ -3027,6 +3027,17 @@ async fn explicit_host_omp_account_starts_a_lane() {
     finish(rig).await;
 }
 
+async fn chat_approval_mode(rig: &mut Rig) -> Value {
+    let settings = rig
+        .tab_call(
+            "sidecar.command",
+            json!({"command":{"type":"get_settings","paths":["tools.approvalMode"]}}),
+        )
+        .await
+        .unwrap();
+    settings["response"]["data"]["values"]["tools.approvalMode"].clone()
+}
+
 #[tokio::test]
 async fn fresh_bot_chat_starts_on_its_registered_account_and_switches_models() {
     let profile = tempfile::tempdir().unwrap();
@@ -3045,22 +3056,16 @@ async fn fresh_bot_chat_starts_on_its_registered_account_and_switches_models() {
     params["accountId"] = json!(account.id);
     params["backend"] = json!(account.backend);
     params["model"] = json!("gemini-2.5-flash");
-    params["approvalMode"] = json!("always-ask");
+    crate::agentctl::service::instance(port)
+        .unwrap()
+        .bots_command(json!({"action":"update","id":BOT,"chatApproval":"always-ask"}))
+        .await
+        .unwrap();
     params["prefsFile"] = json!(profile.path().join("prefs.json"));
     let _open = rig.post("sidecar.openBot", params);
     rig.tab_call("sidecar.start", json!({})).await.unwrap();
     rig.status("ready").await;
-    let settings = rig
-        .tab_call(
-            "sidecar.command",
-            json!({"command":{"type":"get_settings","paths":["tools.approvalMode"]}}),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        settings["response"]["data"]["values"]["tools.approvalMode"],
-        "always-ask"
-    );
+    assert_eq!(chat_approval_mode(&mut rig).await, "always-ask");
     super::set_tab_selection(
         &rig.tab,
         account.id.clone(),
@@ -3078,6 +3083,7 @@ async fn fresh_bot_chat_starts_on_its_registered_account_and_switches_models() {
         .unwrap();
     let data = &state["response"]["data"];
     assert_eq!(data["model"]["id"], "gemini-2.5-pro");
+    assert_eq!(chat_approval_mode(&mut rig).await, "always-ask");
     assert_eq!(data["accountId"], account.id);
     assert_eq!(
         rig.tab_call("sidecar.currentBotChat", json!({}))
@@ -3131,6 +3137,7 @@ async fn pinned_stock_bot_starts_on_its_registered_direct_account_with_history()
     let _open = rig.post("sidecar.openBot", params);
     rig.tab_call("sidecar.start", json!({})).await.unwrap();
     rig.status("ready").await;
+    assert_eq!(chat_approval_mode(&mut rig).await, "yolo");
     let history = rig
         .tab_call(
             "sidecar.command",

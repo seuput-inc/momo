@@ -118,7 +118,7 @@
                 "additionalProperties": false
               }
             ],
-            "description": "true: give the session its own git worktree and branch, so parallel sessions never edit the same files."
+            "description": "Use true for an isolated git worktree and branch. For owner-requested system maintenance use false with a stable folder outside bot folders and code checkouts. The worker retains its own approval mode."
           },
           "throwaway": {
             "type": "boolean",

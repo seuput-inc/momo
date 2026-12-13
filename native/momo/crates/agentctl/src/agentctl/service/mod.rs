@@ -66,7 +66,7 @@ use self::types::{
 };
 use self::util::{Flight, OrderedMap};
 use crate::agentctl::journal::attachments::AttachmentStore;
-use crate::agentctl::journal::bots::Bots;
+use crate::agentctl::journal::bots::{BotRecord, Bots};
 use crate::agentctl::journal::call_journal::{CallBegin, CallJournal, CallRecord, CallResult};
 use crate::agentctl::journal::connector_replies::ReplyReceipts as ConnectorReplies;
 use crate::agentctl::journal::items::Items;
@@ -2564,10 +2564,20 @@ pub fn host_worker_load() -> usize {
 /// every bot's folder: a non-OMP chat of a bot gets only the person's omp MCP servers its owner allows
 /// (`agent::user_mcp`), as an omp chat does (`MOMO_BOT_HOST_MCP`).
 pub fn bot_host_mcp(cwd: &str) -> Option<Option<Vec<String>>> {
+    bot_setting(cwd, |bot| bot.host_mcp.clone())
+}
+
+/// A restored chat or replacement backend may have no fresh bot grant. As for the OMP launch
+/// flags, resolve the owner's choice on the host by folder, never from a viewer's snapshot.
+pub(crate) fn bot_chat_approval(cwd: &str) -> Option<String> {
+    bot_setting(cwd, |bot| bot.chat_approval.clone()).flatten()
+}
+
+fn bot_setting<T>(cwd: &str, read: impl Fn(&BotRecord) -> T) -> Option<T> {
     let controls: Vec<_> = INSTANCES.relock().values().cloned().collect();
     controls
         .iter()
-        .find_map(|ctl| ctl.bots().of_folder(cwd).map(|bot| bot.host_mcp.clone()))
+        .find_map(|ctl| ctl.bots().of_folder(cwd).map(&read))
 }
 
 pub fn revoked_native_session(lane: &str, session: Option<&str>) -> bool {

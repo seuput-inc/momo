@@ -843,6 +843,7 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 			"agent.hasQueuedAsides()",
 		],
 		modules: {
+			[`${AGENT}/config/registry`]: ["lookup()", "Setting.prototype.get()"],
 			"@oh-my-pi/pi-ai": ["completeSimple()"],
 			[`${AGENT}/config/model-roles`]: ["roleCandidatePool()"],
 			[`${AGENT}/config/model-resolver`]: ["resolveRoleChain()"],
@@ -876,7 +877,13 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 			"sessionManager.appendCustomEntry()",
 		],
 		modules: {
-			[`${AGENT}/config/registry`]: ["lookup()"],
+			[`${AGENT}/config/registry`]: [
+				"lookup()",
+				"Setting.prototype.get()",
+				"Setting.prototype.provenance()",
+				"Setting.prototype.override()",
+				"Setting.prototype.clearOverride()",
+			],
 		},
 	},
 	/** modes/output-style.ts: the same public hook as the reply language. */

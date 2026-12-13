@@ -313,6 +313,13 @@ fn session_env(profile: &Path, prefs: &Value, suppressed: bool) -> Env {
         ("MOMO_MEMORY".into(),profile.join("ai-memory").join("recall.json").to_string_lossy().into_owned()),
         ("PONYTAIL_DEFAULT_MODE".into(),"full".into()),
     ]);
+    // Stock already defaults to yolo. Only pass a stricter host choice to an unconfigured
+    // OMP session. A CLI flag would also mask later writes in the same session.
+    if let Some(mode @ ("write" | "always-ask" | "always-ask-cached")) =
+        prefs[momo_base::paths::APPROVAL_MODE_PREF].as_str()
+    {
+        vars.insert("MOMO_APPROVAL_MODE".into(), mode.into());
+    }
     if let Some(mode @ ("solo" | "assisted" | "collaborative" | "swarm")) =
         prefs["delegationMode"].as_str()
     {
@@ -698,6 +705,31 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(&env["MOMO_NEXT_PROMPT"]).unwrap(),
             json!({"suggestions":true,"inline":false})
+        );
+    }
+
+    #[test]
+    fn approval_default_is_stock_full_access_unless_the_host_chose_a_stricter_mode() {
+        for mode in [
+            "default",
+            "yolo",
+            "write",
+            "always-ask",
+            "always-ask-cached",
+        ] {
+            let env = session_env(
+                Path::new("profile"),
+                &json!({"agentApprovalMode":mode,"approvalMode":"write"}),
+                false,
+            );
+            assert_eq!(
+                env.get("MOMO_APPROVAL_MODE").map(String::as_str),
+                (!matches!(mode, "default" | "yolo")).then_some(mode)
+            );
+        }
+        assert!(
+            !session_env(Path::new("profile"), &json!({}), false)
+                .contains_key("MOMO_APPROVAL_MODE")
         );
     }
 

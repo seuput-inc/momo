@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 describe("settings store display sync", () => {
-	it("reads approval without migrating preferences during loss recovery", async () => {
+	it("never copies a stale viewer setting into a fresh local or paired tab", async () => {
 		const writes = vi.fn();
 		const prefs = { get: vi.fn(async () => "write"), set: vi.fn(async () => {}) };
 		Reflect.set(ompGlobal.window.omp, "prefs", prefs);
@@ -42,10 +42,50 @@ describe("settings store display sync", () => {
 			};
 		};
 		const store = createSettingsStore(command);
-		expect(await Reflect.apply(store.getState().syncApproval, undefined, [{ readOnly: true }])).toBe(true);
+		expect(await store.getState().syncApproval()).toBe(true);
 		expect(store.getState().approvalMode).toBe("yolo");
 		expect(writes).not.toHaveBeenCalled();
+		expect(prefs.get).not.toHaveBeenCalled();
 		expect(prefs.set).not.toHaveBeenCalled();
+	});
+
+	it("keeps Full Access through a concurrent snapshot, then honors the host's next explicit change", async () => {
+		const saved = Promise.withResolvers<RpcResponse>();
+		const earlier = Promise.withResolvers<RpcResponse>();
+		const command = vi
+			.fn<(request: RpcCommand) => Promise<RpcResponse>>()
+			.mockReturnValueOnce(saved.promise)
+			.mockReturnValueOnce(earlier.promise)
+			.mockReturnValueOnce(success({ "tools.approvalMode": "always-ask" }));
+		const store = createSettingsStore(command);
+		store.setState({ approvalMode: "write" });
+		const save = store.getState().setApprovalMode("yolo");
+		const read = store.getState().syncApproval();
+		saved.resolve({
+			type: "response",
+			command: "set_setting",
+			success: true,
+			data: { value: "yolo", provenance: { layers: [] } },
+		});
+		await save;
+		earlier.resolve(await success({ "tools.approvalMode": "write" }));
+		await read;
+		expect(store.getState().approvalMode).toBe("yolo");
+		await store.getState().syncApproval();
+		expect(store.getState().approvalMode).toBe("always-ask");
+	});
+
+	it("isolates tab snapshots and drops a replaced backend's pending replies after reset", async () => {
+		const old = Promise.withResolvers<RpcResponse>();
+		const active = createSettingsStore(() => old.promise);
+		const other = createSettingsStore(() => success({ "tools.approvalMode": "always-ask-cached" }));
+		const read = active.getState().syncApproval();
+		await other.getState().syncApproval();
+		active.getState().reset();
+		old.resolve(await success({ "tools.approvalMode": "write" }));
+		expect(await read).toBe(false);
+		expect(active.getState().approvalMode).toBe("yolo");
+		expect(other.getState().approvalMode).toBe("always-ask-cached");
 	});
 
 	it("does not report an incomplete display-settings read as fresh", async () => {
