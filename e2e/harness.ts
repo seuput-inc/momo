@@ -363,9 +363,9 @@ export async function mailReports(
 }
 
 /**
- * The main agent of `page`'s focused tab (or of `tabId`) calls an Momo control tool (the fake omp runs
- * `fixture:host-tool:<name> <json>` and records the `host_tool_result` it gets in `record`);
- * resolves with the result the agent gets back.
+ * Call a control tool from the focused tab (or `tabId`) and read the fake omp's recorded result.
+ * A bash command uses the existing turn origin. A prompt starts a person's turn and holds it
+ * open until the tool returns, even if a report arrives meanwhile.
  */
 export async function controlToolCaller(page: Page, record: string, tabId?: string) {
 	const tabs = await page.evaluate(() => window.omp.tabs.list());
@@ -378,11 +378,21 @@ export async function controlToolCaller(page: Page, record: string, tabId?: stri
 				const result = frame.result as { content?: { text?: string }[] } | undefined;
 				return { text: result?.content?.[0]?.text ?? "", isError: frame.isError === true };
 			});
-	return async (name: string, args: Record<string, unknown> = {}): Promise<{ text: string; isError: boolean }> => {
+	return async (
+		name: string,
+		args: Record<string, unknown> = {},
+		via: "bash" | "prompt" = "bash",
+	): Promise<{ text: string; isError: boolean }> => {
 		const before = (await results()).length;
 		const response = await page.evaluate(
-			([id, command]) => window.omp.rpc.commandForTab(id, { type: "bash", command }),
-			[main, `fixture:host-tool:${name} ${JSON.stringify(args)}`] as const,
+			([id, via, call]) =>
+				window.omp.rpc.commandForTab(
+					id,
+					via === "prompt"
+						? { type: "prompt", message: `fixture blocking tool:${call}` }
+						: { type: "bash", command: `fixture:host-tool:${call}` },
+				),
+			[main, via, `${name} ${JSON.stringify(args)}`] as const,
 		);
 		expect(response).toMatchObject({ success: true });
 		await expect.poll(async () => (await results()).length, { timeout: 90_000 }).toBe(before + 1);
