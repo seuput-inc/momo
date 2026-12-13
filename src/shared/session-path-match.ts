@@ -49,11 +49,7 @@ export function normalizeSessionPathKey(path: string, options?: SessionPathMatch
 	return key;
 }
 
-/**
- * Keys already worked out, per host kind: the sidebar compares every tab with every session on each render, so the
- * same few hundred paths are normalized again and again (the sidebar-rows invariants went from 2.7 s to 19 s without
- * this). Cleared whole when full, so it never grows past a bound.
- */
+/** Keys already worked out, per host kind, across repeated reads of a listing. Cleared whole when full. */
 const KEY_CACHE_LIMIT = 4096;
 const WINDOWS_KEYS = new Map<string, string>();
 const POSIX_KEYS = new Map<string, string>();
@@ -104,13 +100,47 @@ export const sameSessionPath = (
 ): boolean =>
 	Boolean(a && b && (a === b || normalizeSessionPathKey(a, options) === normalizeSessionPathKey(b, options)));
 
+/** The first matching item, like `find` with sameSessionPath, for every row of one listing. */
+export function indexBySessionPath<T>(
+	items: readonly T[],
+	pathOf: (item: T) => string | undefined,
+	options?: SessionPathMatchOptions,
+): (path: string | undefined) => T | undefined {
+	const paths = new Map<string, T>();
+	const host = { windows: options?.windows ?? defaultWindowsHost() };
+	for (const item of items) {
+		const path = pathOf(item);
+		if (!path) continue;
+		const key = normalizeSessionPathKey(path, host);
+		if (!paths.has(key)) paths.set(key, item);
+	}
+	return path => (path && paths.size ? paths.get(normalizeSessionPathKey(path, host)) : undefined);
+}
+
+interface SessionPathTab {
+	id: string;
+	sessionPath?: string;
+	device?: string;
+	ghost?: boolean;
+}
+
+const openPath = (tab: SessionPathTab, device?: string) =>
+	!tab.ghost && tab.device === device ? tab.sessionPath : undefined;
+
+/** The same lookup as findSessionTab across a whole session list. */
+export function indexSessionTabs<T extends SessionPathTab>(
+	tabs: readonly T[],
+	device?: string,
+	options?: SessionPathMatchOptions,
+) {
+	return indexBySessionPath(tabs, tab => openPath(tab, device), options);
+}
+
 /** Find a non-ghost open tab in this window holding `sessionPath` on `device` (undefined = local). */
-export const findSessionTab = <T extends { id: string; sessionPath?: string; device?: string; ghost?: boolean }>(
+export const findSessionTab = <T extends SessionPathTab>(
 	tabs: readonly T[],
 	sessionPath: string | undefined | null,
 	device?: string,
 	options?: SessionPathMatchOptions,
 ): T | undefined =>
-	sessionPath
-		? tabs.find(tab => !tab.ghost && tab.device === device && sameSessionPath(tab.sessionPath, sessionPath, options))
-		: undefined;
+	sessionPath ? tabs.find(tab => sameSessionPath(openPath(tab, device), sessionPath, options)) : undefined;

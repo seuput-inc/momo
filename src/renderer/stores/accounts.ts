@@ -91,6 +91,9 @@ export function createAccountsStore(getApi = accountsApi) {
 			isRetiredCoreInstance: sync.isRetiredCoreInstance,
 		};
 		const initial = () => ({ ...initialRegistry, accounts: [], selectionByTab: {} });
+		// Picker, Run and Settings revalidate the same host's catalog on open. A forced read after
+		// a mutation must still go to the core, even when the preceding revalidation has not finished.
+		let refreshing: Promise<RegisteredAccount[]> | undefined;
 		return {
 			...initial(),
 
@@ -104,7 +107,18 @@ export function createAccountsStore(getApi = accountsApi) {
 						selectionByTab: pruneSelectionByTab(state.selectionByTab, snapshot.accounts),
 					};
 				}),
-			load: sync.load,
+			load(force, revalidateModels) {
+				if (!force || !revalidateModels) {
+					if (force) refreshing = undefined;
+					return sync.load(force, revalidateModels);
+				}
+				if (refreshing && get().loading) return refreshing;
+				const request = sync.load(true, true).finally(() => {
+					if (refreshing === request) refreshing = undefined;
+				});
+				refreshing = request;
+				return request;
+			},
 
 			probeHost: () => runOps(m => m.probeHostAction(getApi())),
 			addCliStart: req => runOps(m => m.addCliStartAction(ctx, req)),
@@ -121,6 +135,7 @@ export function createAccountsStore(getApi = accountsApi) {
 			},
 
 			reset: () => {
+				refreshing = undefined;
 				sync.reset();
 				set(initial());
 			},

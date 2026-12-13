@@ -17,7 +17,7 @@ export interface UiTodoPhase extends Omit<TodoPhase, "tasks"> {
  * the session's first hydration, rendered as a transcript snapshot row. The
  * first setPhases after a reset is hydration (get_state pull), never a
  * change; later identical re-applies (every agent_end re-pulls state) are
- * deduped by semantic fingerprint so the archive only carries real edits.
+ * compared by name, content and status so the archive only carries real edits.
  */
 export interface TodoSnapshot {
 	id: string;
@@ -95,33 +95,48 @@ const initialState = {
  * out) must never throw here, because `applySessionState` runs inside the tab's ready sync and a throw skipped the
  * rest of it (clearing a stale stream, the approval read, the queue read).
  */
-function normalizePhases(phases: readonly TodoPhase[] | null | undefined): UiTodoPhase[] {
-	if (!Array.isArray(phases)) return [];
-	return phases.map((phase, phaseIndex) => {
+function normalizePhases(phases: readonly TodoPhase[] | null | undefined, previous: UiTodoPhase[]): UiTodoPhase[] {
+	if (!Array.isArray(phases)) return previous.length ? [] : previous;
+	const next = phases.map((phase: TodoPhase, phaseIndex) => {
+		const old = previous[phaseIndex];
 		const existingPhaseId = "id" in phase && typeof phase.id === "string" ? phase.id : null;
 		const phaseId = existingPhaseId ?? `phase:${phaseIndex}:${phase.name}`;
 		const tasks: readonly TodoTask[] = Array.isArray(phase.tasks) ? phase.tasks : [];
-		return {
-			...phase,
-			id: phaseId,
-			tasks: tasks.map((task, taskIndex) => ({
-				...task,
-				id: "id" in task && typeof task.id === "string" ? task.id : `${phaseId}:task:${taskIndex}`,
-			})),
-		};
+		const normalized = tasks.map((task, taskIndex) => {
+			const prior = old?.tasks[taskIndex];
+			const id = "id" in task && typeof task.id === "string" ? task.id : `${phaseId}:task:${taskIndex}`;
+			return prior && prior.id === id && prior.content === task.content && prior.status === task.status
+				? prior
+				: { ...task, id };
+		});
+		return old &&
+			old.id === phaseId &&
+			old.name === phase.name &&
+			old.tasks.length === normalized.length &&
+			normalized.every((task, index) => task === old.tasks[index])
+			? old
+			: { ...phase, id: phaseId, tasks: normalized };
 	});
+	return next.length === previous.length && next.every((phase, index) => phase === previous[index]) ? previous : next;
 }
 
-/** Semantic identity of a phase list — ids are UI-assigned and must not count as change. */
-function fingerprintPhases(
-	phases: readonly { name: string; tasks: readonly { content: string; status: string }[] }[],
-): string {
-	return JSON.stringify(phases.map(phase => [phase.name, phase.tasks.map(task => [task.content, task.status])]));
-}
-
-/** Todo identity without progress — status-only changes update one transcript row. */
-function fingerprintTodo(phases: readonly { name: string; tasks: readonly { content: string }[] }[]): string {
-	return JSON.stringify(phases.map(phase => [phase.name, phase.tasks.map(task => task.content)]));
+/** UI ids never enter history. For coalescing progress within a turn, ignore status too. */
+function sameTodo(left: TodoPhase[], right: TodoPhase[], includeStatus: boolean): boolean {
+	return (
+		left.length === right.length &&
+		left.every((phase, index) => {
+			const other = right[index]!;
+			return (
+				phase === other ||
+				(phase.name === other.name &&
+					phase.tasks.length === other.tasks.length &&
+					phase.tasks.every((task, i) => {
+						const prior = other.tasks[i]!;
+						return task.content === prior.content && (!includeStatus || task.status === prior.status);
+					}))
+			);
+		})
+	);
 }
 
 /** Pending, running, or blocked work keeps the dock card up; completed/abandoned tasks are closed. */
@@ -136,8 +151,14 @@ export const createTodoStore = () =>
 		...initialState,
 		setPhases: phases => {
 			const state = get();
-			const next = normalizePhases(phases);
-			const changed = state.historyHydrated && fingerprintPhases(next) !== fingerprintPhases(state.phases);
+			const next = normalizePhases(phases, state.phases);
+			if (
+				state.historyHydrated &&
+				next === state.phases &&
+				((!state.reminderVisible && !state.reminderTodos.length) || hasOpenTask(next))
+			)
+				return;
+			const changed = state.historyHydrated && !sameTodo(next, state.phases, true);
 			const live = {
 				phases: next,
 				historyHydrated: true,
@@ -158,9 +179,7 @@ export const createTodoStore = () =>
 			}));
 			const previous = state.history.at(-1);
 			const snapshot: TodoSnapshot =
-				previous &&
-				previous.epoch === state.historyEpoch &&
-				fingerprintTodo(previous.phases) === fingerprintTodo(archivedPhases)
+				previous && previous.epoch === state.historyEpoch && sameTodo(previous.phases, archivedPhases, false)
 					? { ...previous, phases: archivedPhases }
 					: {
 							id: `todo-snapshot-${Date.now()}-${state.history.length}`,

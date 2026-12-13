@@ -5807,3 +5807,90 @@ echo {"claudeAiOauth":{"accessToken":"fixture","expiresAt":4102444800000,"subscr
         "completed"
     );
 }
+
+fn managed_codex_fixture() -> (tempfile::TempDir, PathBuf) {
+    let profile = tempfile::tempdir().unwrap();
+    let reg = super::registry_for_dir(profile.path());
+    let home = profile.path().join("accounts/codex/fixture");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(reg.accounts_file(), json!({"version":2,"revision":1,"accounts":[{
+        "id":"fixture","kind":"provider_cli","backend":{"kind":"provider_cli","provider":"codex"},
+        "label":"Codex","enabled":true,"status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1,
+        "storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":"codex/fixture","env_var":"CODEX_HOME"},
+        "modelsSource":"fallback","cachedModels":[]
+    }]}).to_string()).unwrap();
+    (profile, home)
+}
+
+#[tokio::test]
+async fn warm_list_updates_fallback_tiers_once_without_writing_the_account() {
+    let (profile, home) = managed_codex_fixture();
+    let reg = super::registry_for_dir(profile.path());
+    let list = || async {
+        ipc_accounts_list(test_ctx(profile.path().to_path_buf()), vec![])
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let write = |tier: &str| {
+        fs::write(home.join("models_cache.json"), json!({"models":[{
+        "slug":"model","display_name":"Model","visibility":"list","service_tiers":[{"id":tier}]
+    }]}).to_string()).unwrap()
+    };
+    write("priority");
+    let first = list().await;
+    let stored = fs::read(reg.accounts_file()).unwrap();
+    write("ultrafast");
+    let next = list().await;
+    assert_eq!(
+        next["revision"].as_u64().unwrap(),
+        first["revision"].as_u64().unwrap() + 1
+    );
+    assert_eq!(
+        next["accounts"][0]["cachedModels"][0]["serviceTiers"],
+        json!(["ultrafast"])
+    );
+    assert_eq!(list().await, next);
+    assert_eq!(fs::read(reg.accounts_file()).unwrap(), stored);
+}
+
+/// Includes the managed catalog read, the account projection and encoding the IPC response.
+#[tokio::test]
+#[ignore = "opt-in latency measurement"]
+async fn ipc_latency_accounts_with_managed_models() {
+    let (profile, home) = managed_codex_fixture();
+    // The registry map holds weak references. Keep the profile alive across requests.
+    let _registry = super::registry_for_dir(profile.path());
+    let models: Vec<_> = (0..100)
+        .map(|i| {
+            json!({
+                "slug":format!("model-{i}"),"display_name":format!("Model {i}"),"visibility":"list",
+                "base_instructions":"x".repeat(8192)
+            })
+        })
+        .collect();
+    fs::write(
+        home.join("models_cache.json"),
+        json!({"models":models}).to_string(),
+    )
+    .unwrap();
+    let mut samples = Vec::new();
+    for _ in 0..100 {
+        let ctx = test_ctx(profile.path().to_path_buf());
+        let start = std::time::Instant::now();
+        let listed = ipc_accounts_list(ctx, vec![]).await.unwrap().unwrap();
+        std::hint::black_box(serde_json::to_vec(&listed).unwrap());
+        samples.push(start.elapsed());
+        assert_eq!(
+            listed["accounts"][0]["cachedModels"]
+                .as_array()
+                .unwrap()
+                .len(),
+            100
+        );
+    }
+    samples.sort_unstable();
+    eprintln!("accounts:list p95={:?} p99={:?}", samples[94], samples[98]);
+    assert!(samples[94] <= Duration::from_millis(50));
+    assert!(samples[98] <= Duration::from_millis(100));
+}

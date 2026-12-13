@@ -22,6 +22,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import type { SettingEntry } from "../../../shared/rpc-types";
 import { useShellMode } from "../../hooks/use-shell-mode";
 import { useBotsAvailable } from "../../lib/bots-source";
+import { idleChunk } from "../../lib/chunk-load";
 import { cx } from "../../lib/format";
 import { useLang, useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
@@ -80,20 +81,22 @@ import {
 import { SettingsDataProvider, useSettingsDataLoader } from "./settings-data";
 import { SettingsNavigationProvider } from "./settings-navigation";
 import { searchSettings } from "./settings-search";
-import { SettingsErrorBanner, useAsyncRead } from "./shared";
+import { RpcSkeleton, SettingsErrorBanner, useAsyncRead } from "./shared";
 import { UpdatesAdvancedFooter, UpdatesSection } from "./UpdatesSection";
 import { WorkspaceSection } from "./WorkspaceSection";
 import { WorktreeBranchPrefixRow } from "./WorktreeBranchPrefixRow";
 
-const LazyAccountsSection = lazy(() =>
-	import("./accounts/AccountsSection").then(m => ({ default: m.AccountsSection })),
-);
+const AccountsSection = idleChunk(
+	() => import("./accounts/AccountsSection").then(m => m.AccountsSection),
+	() => <RpcSkeleton widths={[60, 48, 56]} />,
+).Component;
 const LazyEphemeralVmsSection = lazy(() =>
 	import("./EphemeralVmsSection").then(m => ({ default: m.EphemeralVmsSection })),
 );
-const LazyOrchestrationSection = lazy(() =>
-	import("./orchestration/OrchestrationSection").then(m => ({ default: m.OrchestrationSection })),
-);
+const OrchestrationSection = idleChunk(
+	() => import("./orchestration/OrchestrationSection").then(m => m.OrchestrationSection),
+	() => <RpcSkeleton widths={[60, 52, 64]} />,
+).Component;
 
 const SECTION_ICONS: Record<SettingsSectionId, LucideIcon> = {
 	general: SlidersHorizontal,
@@ -363,17 +366,9 @@ export function SettingsPage() {
 			case "keyboard":
 				return <KeyboardSection query={query} />;
 			case "accounts":
-				return (
-					<Suspense fallback={null}>
-						<LazyAccountsSection {...hostProps} />
-					</Suspense>
-				);
+				return <AccountsSection {...hostProps} />;
 			case "orchestration":
-				return (
-					<Suspense fallback={null}>
-						<LazyOrchestrationSection {...hostProps} />
-					</Suspense>
-				);
+				return <OrchestrationSection {...hostProps} />;
 			case "devicePermissions":
 				return <MacPermissionRows key={host?.deviceId ?? "local"} device={host?.deviceId} />;
 			case "permissions":

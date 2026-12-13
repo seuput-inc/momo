@@ -5,6 +5,7 @@
  * state is visible, so an empty tail never reads as "nothing else matched".
  */
 
+import { performance } from "node:perf_hooks";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -19,9 +20,12 @@ import { useSessionStore } from "../../stores/session";
 import { useSidebarProjects } from "../../stores/sidebar-projects";
 import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
+import { reportLatency } from "../../test-support/interaction-latency";
+import { installPickerViewport } from "../../test-support/picker-viewport";
 import { SessionPickerDialog } from "./SessionPickerDialog";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
+installPickerViewport(HTMLElement.prototype, 48);
 Object.assign(globalThis as Record<string, unknown>, {
 	document,
 	window,
@@ -80,13 +84,18 @@ async function mount(): Promise<void> {
 	await flush();
 }
 
-async function type(value: string): Promise<void> {
+function field() {
 	const input = document.body.querySelector(
 		`input[aria-label="${translate("sessionPicker.searchLabel")}"]`,
 	) as unknown as Record<string, unknown>;
-	Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set?.call(input, value);
 	const key = Object.getOwnPropertyNames(input).find(name => name.startsWith("__reactProps$"));
-	const props = (key ? input[key] : {}) as { onChange?: (event: object) => void };
+	const props = (key ? input[key] : {}) as { onChange?: (event: object) => void; onKeyDown?: (event: object) => void };
+	return { input, props };
+}
+
+async function type(value: string): Promise<void> {
+	const { input, props } = field();
+	Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set?.call(input, value);
 	await act(async () => props.onChange?.({ target: input, currentTarget: input }));
 }
 
@@ -111,6 +120,25 @@ afterEach(async () => {
 });
 
 describe("SessionPickerDialog content search", () => {
+	it("ignores a late transcript hit after the query shrinks below the search threshold", async () => {
+		await mount();
+		await type("retry");
+		await flush(250);
+		expect(search).toHaveBeenCalledTimes(1);
+		await type("q");
+		await act(async () => pendingSearch?.resolve([{ path: "/s/b.jsonl", snippet: "stale" }]));
+		expect(rows()).toHaveLength(1);
+		expect(rows()[0]).toContain("Queue retry design");
+	});
+
+	it("cancels a pending transcript lookup on close", async () => {
+		await mount();
+		await type("retry");
+		await act(async () => useUiStore.getState().closeSessionPicker());
+		await flush(500);
+		expect(search).not.toHaveBeenCalled();
+	});
+
 	it("adds transcript-only hits with the matching text after title hits", async () => {
 		await mount();
 		await type("retry");
@@ -151,6 +179,65 @@ describe("SessionPickerDialog automatic titles", () => {
 });
 
 describe("SessionPickerDialog listing", () => {
+	const longList = () =>
+		Array.from({ length: 2500 }, (_, i) => session(String(i), `${i % 2 === 0 ? "Orange" : "Violet"} task ${i}`));
+
+	it("mounts only the viewport and keeps the keyboard target mounted across grouped results", async () => {
+		list.mockResolvedValueOnce(longList());
+		const previous = useTabsStore.getState().tabs;
+		useTabsStore.setState({
+			tabs: [
+				{
+					id: "open",
+					cwd: "/work/app",
+					status: "ready",
+					sessionPath: "/s/1.jsonl",
+					kind: "agent",
+					unreadDone: false,
+				},
+			],
+		});
+		const highlighted = () =>
+			document.getElementById(document.querySelector('[role="combobox"]')!.getAttribute("aria-activedescendant")!);
+		const key = (key: string) => act(async () => field().props.onKeyDown?.({ key, preventDefault: () => {} }));
+		try {
+			await mount();
+			expect(rows().length).toBeLessThan(50);
+			expect(highlighted()?.textContent).toContain("Violet task 1");
+			expect(highlighted()?.getAttribute("aria-setsize")).toBe("2500");
+			await key("End");
+			expect(highlighted()?.textContent).toContain("Violet task 2499");
+			expect(highlighted()?.getAttribute("aria-posinset")).toBe("2500");
+			await key("Home");
+			expect(highlighted()?.textContent).toContain("Violet task 1");
+			await type("orange task 2498");
+			expect(rows()).toHaveLength(1);
+			expect(highlighted()?.textContent).toContain("Orange task 2498");
+		} finally {
+			await act(async () => {
+				useTabsStore.setState({ tabs: previous });
+			});
+		}
+	});
+
+	it.runIf(process.env.MOMO_INTERACTION_PERF === "1")(
+		"times query changes in the mounted picker",
+		async () => {
+			list.mockResolvedValueOnce(longList());
+			await mount();
+			const samples: number[] = [];
+			for (let i = -5; i < 100; i++) {
+				const query = i % 2 === 0 ? "orange" : "violet";
+				const start = performance.now();
+				await type(query);
+				if (i >= 0) samples.push(performance.now() - start);
+				expect(rows()[0]?.toLowerCase()).toContain(query);
+			}
+			reportLatency("Session picker input to React commit, 2500 sessions", samples, 100);
+		},
+		60_000,
+	);
+
 	it("shows a registered bot and a moved project conversation, and drops the deleted bot", async () => {
 		const state = useBotsStore.getState().state,
 			lists = useSidebarProjects.getState().lists;
@@ -232,6 +319,8 @@ describe("SessionPickerDialog extras", () => {
 		await act(async () => chip.click());
 		expect(rows()).toHaveLength(1);
 		expect(document.body.querySelector("[data-session-picker-open]")).not.toBeNull();
-		useTabsStore.setState({ tabs: [] });
+		await act(async () => {
+			useTabsStore.setState({ tabs: [] });
+		});
 	});
 });

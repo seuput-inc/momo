@@ -88,7 +88,6 @@ import { useSettingsStore } from "./stores/settings";
 import { useStarterGuideStore } from "./stores/starter-guide";
 import {
 	focusedPaneKey,
-	steppingFromTabId,
 	stripTabsOf,
 	useActiveTabKind,
 	useSessionTabs,
@@ -763,7 +762,7 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 					}
 					const ids = stripTabsOf(state).map(tab => tab.id);
 					if (ids.length < 2) return;
-					const from = steppingFromTabId(state);
+					const from = state.activeTabId;
 					const index = from ? ids.indexOf(from) : -1;
 					void state.switchTab(ids[(index + step + ids.length) % ids.length]);
 					return;

@@ -12,6 +12,7 @@ import { isChatWorkspace, workspaceRepoName } from "./momo-paths";
 import { isMomoWorktreeFolder, pathBaseName, type WorktreeKind } from "./project-origin";
 import {
 	findSessionTab,
+	indexBySessionPath,
 	isWindowsDrivePath,
 	normalizeSessionPathKey,
 	type SessionPathMatchOptions,
@@ -248,49 +249,56 @@ export interface FamilySession {
 
 export { findSessionTab, isWindowsDrivePath, normalizeSessionPathKey, type SessionPathMatchOptions, sameSessionPath };
 
+type LookupTab = Pick<FamilyTab, "id" | "sessionPath" | "sessionId"> & {
+	ghost?: boolean;
+	backend?: { kind: string; provider?: string };
+};
+type LookupRow = FamilySession & Pick<SessionInfo, "sessionRef" | "device" | "ownerTabId" | "viewPath" | "backendKind">;
+
 /**
- * The tab a row's session is open in, for every list (this computer's rows, a paired computer's section, the opener
- * rule): the tab a live row is, else the tab on the session's file (main reports it with every get_state), else the tab
- * on its id (stock sends the id only with a rare session_info_update). The file outranks the id: a tab whose id is late
- * never takes another tab's row.
+ * Resolve every row against one tab list. A local owner, exact provider view or exact ref takes precedence over the
+ * live tab, then an aliased path, then a session id (which stock can report late). Keep the first tab for each key
+ * even if two windows' stand-ins name the same session.
  */
-export function tabOfRow<
-	T extends {
-		id: string;
-		sessionPath?: string;
-		sessionId?: string;
-		ghost?: boolean;
-		backend?: { kind: string; provider?: string };
-	},
->(
+export function indexRowTabs<T extends LookupTab>(tabs: readonly T[], options?: SessionPathMatchOptions) {
+	const byId = new Map<string, T>();
+	const byRef = new Map<string, T>();
+	const byProvider = new Map<string, Map<string, T>>();
+	const bySessionId = new Map<string, T>();
+	const byPath = indexBySessionPath(tabs, tab => (tab.ghost ? undefined : tab.sessionPath), options);
+	for (const tab of tabs) {
+		if (tab.ghost) continue;
+		if (!byId.has(tab.id)) byId.set(tab.id, tab);
+		if (tab.sessionId !== undefined && !bySessionId.has(tab.sessionId)) bySessionId.set(tab.sessionId, tab);
+		if (!tab.sessionPath) continue;
+		if (!byRef.has(tab.sessionPath)) byRef.set(tab.sessionPath, tab);
+		const provider = tab.backend?.provider;
+		if (!provider) continue;
+		let views = byProvider.get(provider);
+		if (!views) {
+			views = new Map();
+			byProvider.set(provider, views);
+		}
+		if (!views.has(tab.sessionPath)) views.set(tab.sessionPath, tab);
+	}
+	return (session: LookupRow): T | undefined =>
+		(!session.device && session.ownerTabId ? byId.get(session.ownerTabId) : undefined) ??
+		(session.viewPath && session.backendKind
+			? byProvider.get(session.backendKind)?.get(session.viewPath)
+			: undefined) ??
+		(session.sessionRef ? byRef.get(session.sessionRef) : undefined) ??
+		(session.liveTabId ? byId.get(session.liveTabId) : undefined) ??
+		byPath(session.path) ??
+		bySessionId.get(session.id);
+}
+
+/** One-off lookup. List renders share the same index across rows. */
+export function tabOfRow<T extends LookupTab>(
 	tabs: readonly T[],
-	session: {
-		path: string;
-		id: string;
-		liveTabId?: string;
-		sessionRef?: string;
-		device?: string;
-		ownerTabId?: string;
-		viewPath?: string;
-		backendKind?: string;
-	},
+	session: LookupRow,
 	options?: SessionPathMatchOptions,
 ): T | undefined {
-	return (
-		(!session.device && session.ownerTabId
-			? tabs.find(tab => !tab.ghost && tab.id === session.ownerTabId)
-			: undefined) ??
-		(session.viewPath && session.backendKind
-			? tabs.find(
-					tab =>
-						!tab.ghost && tab.sessionPath === session.viewPath && tab.backend?.provider === session.backendKind,
-				)
-			: undefined) ??
-		(session.sessionRef ? tabs.find(tab => !tab.ghost && tab.sessionPath === session.sessionRef) : undefined) ??
-		(session.liveTabId ? tabs.find(tab => !tab.ghost && tab.id === session.liveTabId) : undefined) ??
-		tabs.find(tab => !tab.ghost && sameSessionPath(tab.sessionPath, session.path, options)) ??
-		tabs.find(tab => !tab.ghost && tab.sessionId !== undefined && tab.sessionId === session.id)
-	);
+	return indexRowTabs(tabs, options)(session);
 }
 
 /**
@@ -311,9 +319,12 @@ export function openerOfSessions(
 	chosenParents: ReadonlyMap<string, string> = new Map(),
 	options?: SessionPathMatchOptions,
 ): Map<string, string> {
+	if (!recordedOpeners.size && !chosenParents.size && !tabs.some(tab => tab.openedBy || tab.openedBySession))
+		return new Map();
 	const sessionOf = new Map<string, FamilySession>();
+	const tabFor = indexRowTabs(tabs, options);
 	for (const session of sessions) {
-		const tab = tabOfRow(tabs, session, options);
+		const tab = tabFor(session);
 		if (tab && !sessionOf.has(tab.id)) sessionOf.set(tab.id, session);
 	}
 	const known = new Set(sessions.map(session => session.path));
@@ -389,6 +400,8 @@ export function remoteOpenedChildren(
 	rows: Pick<SidebarRows, "sessions" | "rootOf">,
 	options?: SessionPathMatchOptions,
 ): Map<string, string> {
+	if (!tabs.some(tab => tab.device !== undefined && !tab.openedByDevice && (tab.openedBy || tab.openedBySession)))
+		return new Map();
 	const local = new Set(rows.sessions.map(session => session.path));
 	const rootOf = (path: string): string | undefined => {
 		const resolved = local.has(path)
@@ -426,9 +439,14 @@ export function familyRows(
 }
 
 /** Stock's own `created` (the session header's timestamp): fixed for a session's life, unlike `modified`. */
+const createdTimes = new WeakMap<SessionInfo, number>();
 function createdAt(session: SessionInfo): number {
+	const cached = createdTimes.get(session);
+	if (cached !== undefined) return cached;
 	const timestamp = Date.parse(session.created);
-	return Number.isFinite(timestamp) ? timestamp : 0;
+	const time = Number.isFinite(timestamp) ? timestamp : 0;
+	createdTimes.set(session, time);
+	return time;
 }
 
 /** Oldest first; equal times break by path so the order never flickers. */
@@ -498,22 +516,33 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	// viewer still lists a row there; or git has not answered yet) makes no group of its own. A session there a tab uses
 	// is a row of the listed project its `<repo>` folder names; any other is only a row under its opener, if any.
 	const listedProjects = facts.projects.filter(project => !project.missing).map(project => project.path);
-	const unnamed = (cwd: string) =>
-		isMomoWorktreeFolder(cwd) && facts.folder(cwd).project === undefined && !listedProjects.includes(cwd);
-	const projectOfFolder = new Map<string, string | undefined>();
-	const projectOf = (cwd: string): string | undefined => {
-		if (projectOfFolder.has(cwd)) return projectOfFolder.get(cwd);
-		const project = unnamed(cwd) ? workspaceProjectOf(cwd, listedProjects) : facts.folder(cwd).project;
-		projectOfFolder.set(cwd, project);
-		return project;
+	// A large group can have thousands of rows for the same folder. Its origin and worktree
+	// status are constant during one projection, but can change on the next project update.
+	const folders = new Map<
+		string,
+		{ info: FolderFacts; unnamed: boolean; project: string | undefined; worktree: boolean }
+	>();
+	const folderOf = (cwd: string) => {
+		let known = folders.get(cwd);
+		if (!known) {
+			const info = facts.folder(cwd);
+			const worktree = isMomoWorktreeFolder(cwd);
+			const unnamed = worktree && info.project === undefined && !listedProjects.includes(cwd);
+			known = { info, worktree, unnamed, project: unnamed ? workspaceProjectOf(cwd, listedProjects) : info.project };
+			folders.set(cwd, known);
+		}
+		return known;
 	};
-	const strayFolder = (cwd: string) => unnamed(cwd) && projectOf(cwd) === undefined;
+	const projectOf = (cwd: string) => folderOf(cwd).project;
+	const strayFolder = (cwd: string) => folderOf(cwd).unnamed && projectOf(cwd) === undefined;
 	const stray = (session: RowSession) => {
-		const cwd = runParent.get(session.path) ?? session.cwd;
-		return unnamed(cwd) && (!inUse(session) || projectOf(cwd) === undefined);
+		const folder = folderOf(runParent.get(session.path) ?? session.cwd);
+		return folder.unnamed && (!inUse(session) || folder.project === undefined);
 	};
-	const finished = (session: RowSession) =>
-		facts.folder(session.cwd).gone && isMomoWorktreeFolder(session.cwd) && !inUse(session);
+	const finished = (session: RowSession) => {
+		const folder = folderOf(session.cwd);
+		return folder.info.gone && folder.worktree && !inUse(session);
+	};
 
 	// Where a session sits never depends on who holds it: selecting a row opens or wakes a tab on it, and a row that
 	// moved then (an archived one leaving the Archived section, a loose child joining its project's rows) moved under
@@ -525,7 +554,11 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 			!facts.nested.has(session.path),
 	);
 	const listed: RowSession[] = withContent.filter(session => !facts.archived.has(session.id));
-	const made = new Set(withContent.flatMap(session => [session.path, session.id]));
+	const made = new Set<string>();
+	for (const session of withContent) {
+		made.add(session.path);
+		made.add(session.id);
+	}
 	const live: RowSession[] = [];
 	for (const tab of facts.tabs) {
 		const row = { cwd: tab.cwd, path: tab.sessionPath ?? "" };
@@ -604,7 +637,8 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	// Bots section takes only while it draws it (`sidebarBotProjection`). Whether the viewer knows that chat (a tab on
 	// the bot's Home makes a row of it before the index lists it) never moves the worker, nor drops it from a removed
 	// project it is running in (#179: the bot's Home open on one viewer emptied the host's section there).
-	const byPath = new Map(code.map(session => [session.path, session]));
+	const byPath = new Map<string, RowSession>();
+	if (rootOf.size) for (const session of code) byPath.set(session.path, session);
 	for (const [child, root] of rootOf) {
 		const opener = byPath.get(root);
 		const session = byPath.get(child);
@@ -621,7 +655,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	// project key that IS a session's folder under another spelling is that folder.
 	const spelled = new Map<string, string>();
 	for (const session of code) {
-		const { project, root } = facts.folder(session.cwd);
+		const { project, root } = folderOf(session.cwd).info;
 		if (project === undefined && root !== undefined && (root === session.cwd || root.endsWith(session.cwd)))
 			spelled.set(root, session.cwd);
 	}
@@ -651,7 +685,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		const failed = session.status === "error" || session.status === "aborted";
 		if (!failed && !session.childProblem && (session.restoredFamily !== undefined || session.liveTabId !== undefined))
 			continue;
-		const folder = facts.folder(session.cwd);
+		const folder = folderOf(session.cwd).info;
 		if (
 			session.childProblem ||
 			facts.closed.has(session.path) ||
@@ -764,7 +798,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	const missing = new Set<string>();
 	for (const project of facts.projects) {
 		// A Momo worktree folder that is gone was a worktree, never a project (main drops it; an older host may not).
-		if (isMomoWorktreeFolder(project.path) && (project.missing || facts.folder(project.path).gone)) continue;
+		if (isMomoWorktreeFolder(project.path) && (project.missing || folderOf(project.path).info.gone)) continue;
 		const key = keyOf(project.path);
 		addedAt.set(key, project.addedAt);
 		if (project.missing) missing.add(key);
@@ -845,50 +879,65 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		})
 		.flat();
 
-	const query = facts.query.trim().toLocaleLowerCase();
+	const chats = inListOrder(
+		sessions.filter(session => isChat(session)),
+		CHATS_ORDER_KEY,
+	);
+	const archived = facts.sessions
+		.filter(session => facts.archived.has(session.id) && facts.hasContent(session))
+		.toSorted(byCreated);
+	const folderMissing = new Set<string>();
+	const heldPaths = new Set<string>();
+	for (const session of code) {
+		if (folderOf(session.cwd).info.gone && !finished(session)) folderMissing.add(session.path);
+		if (held(session)) heldPaths.add(session.path);
+	}
+	return filterSidebarRows(
+		{
+			sessions,
+			listed,
+			code,
+			allGroups,
+			groups: allGroups,
+			chats,
+			archived,
+			children,
+			rootOf,
+			runParent,
+			folderMissing,
+			held: heldPaths,
+		},
+		facts.query,
+		facts,
+	);
+}
+
+/** Filter the sorted tree without redoing tab matching, grouping, family construction or sorting on every keystroke. */
+export function filterSidebarRows(
+	rows: SidebarRows,
+	filter: string,
+	facts: Pick<SidebarFacts, "titleOf" | "nameOf">,
+): SidebarRows {
+	const query = filter.trim().toLocaleLowerCase();
+	if (!query) return rows;
+	const { children, allGroups } = rows;
 	const matches = (session: RowSession) =>
-		!query ||
 		facts.titleOf(session).toLocaleLowerCase().includes(query) ||
 		(session.autoTitle ?? "").toLocaleLowerCase().includes(query) ||
 		session.cwd.toLocaleLowerCase().includes(query);
 	// A session matches when it does or when something it opened does: its family shows with it.
 	const familyMatches = (session: RowSession) => matches(session) || (children.get(session.path) ?? []).some(matches);
-	const groups = query
-		? allGroups.flatMap(group => {
-				if (facts.nameOf(group.cwd).toLocaleLowerCase().includes(query)) return [{ ...group, sleeping: [] }];
-				const shown = {
-					...group,
-					sessions: group.sessions.filter(familyMatches),
-					folded: group.folded.filter(matches),
-					sleeping: [],
-				};
-				return shown.sessions.length + shown.folded.length > 0 ? [shown] : [];
-			})
-		: allGroups;
-	const chats = inListOrder(
-		sessions.filter(session => isChat(session) && matches(session)),
-		CHATS_ORDER_KEY,
-	);
-	const archived = facts.sessions
-		.filter(session => facts.archived.has(session.id) && facts.hasContent(session) && matches(session))
-		.toSorted(byCreated);
-	const folderMissing = new Set(
-		code.flatMap(session => (facts.folder(session.cwd).gone && !finished(session) ? [session.path] : [])),
-	);
-	return {
-		sessions,
-		listed,
-		code,
-		allGroups,
-		groups,
-		chats,
-		archived,
-		children,
-		rootOf,
-		runParent,
-		folderMissing,
-		held: new Set(code.filter(held).map(session => session.path)),
-	};
+	const groups = allGroups.flatMap(group => {
+		if (facts.nameOf(group.cwd).toLocaleLowerCase().includes(query)) return [{ ...group, sleeping: [] }];
+		const shown = {
+			...group,
+			sessions: group.sessions.filter(familyMatches),
+			folded: group.folded.filter(matches),
+			sleeping: [],
+		};
+		return shown.sessions.length + shown.folded.length > 0 ? [shown] : [];
+	});
+	return { ...rows, groups, chats: rows.chats.filter(matches), archived: rows.archived.filter(matches) };
 }
 
 /**

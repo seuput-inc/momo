@@ -15,23 +15,33 @@
  */
 
 import { ChevronDown, SlidersHorizontal, Turtle, Zap } from "lucide-react";
-import { Suspense, useEffect, useRef, useState } from "react";
-import { lazyChunk } from "../../../lib/chunk-load";
+import { useEffect, useRef, useState } from "react";
+import { idleChunk } from "../../../lib/chunk-load";
 import { useT } from "../../../lib/i18n";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useSettingsStore } from "../../../stores/settings";
 import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
-import { Button, Popover, Tooltip } from "../../common";
+import { Button, Popover, Skeleton, Tooltip } from "../../common";
 import { APPROVAL_ICONS, ApprovalModeField, FullAccessConfirmDialog } from "./ApprovalControl";
 import { type ComposerModeId, MODE_ICONS, ModesSection, useComposerModes } from "./ComposerModes";
 import { DelegationField, useDelegation } from "./DelegationField";
 import { useSpeedState } from "./ThinkingControl";
 
-// Not on the first screen and past its JavaScript budget: loaded when the popover first renders it.
-const RunSettings = lazyChunk(() => import("./RunSettings"));
-const OrchestrationSection = lazyChunk(() => import("./ComposerOrchestrationSection"));
-const RunAdvisorRow = lazyChunk(() => import("./AdvisorUsageRow").then(module => ({ default: module.RunAdvisorRow })));
+// Warm the code off the first screen. The mounted sections still own their live reads.
+const RunSettings = idleChunk(
+	() => import("./RunSettings").then(m => m.default),
+	() => <Skeleton className="h-14" />,
+).Component;
+const OrchestrationSection = idleChunk(
+	() => import("./ComposerOrchestrationSection").then(m => m.default),
+	() => <Skeleton className="h-24" />,
+).Component;
+// A session with no advisor activity has no row to reserve space for.
+const RunAdvisorRow = idleChunk(
+	() => import("./AdvisorUsageRow").then(m => m.RunAdvisorRow),
+	() => null,
+).Component;
 
 export function RunChip() {
 	const t = useT();
@@ -169,15 +179,9 @@ export function RunChip() {
 					{delegation.mode !== null && (
 						<DelegationField mode={delegation.mode} onPick={next => void delegation.pick(next)} />
 					)}
-					<Suspense fallback={null}>
-						<RunAdvisorRow open={open} />
-					</Suspense>
-					<Suspense fallback={null}>
-						<OrchestrationSection onClose={close} />
-					</Suspense>
-					<Suspense fallback={null}>
-						<RunSettings onClose={close} />
-					</Suspense>
+					<RunAdvisorRow open={open} />
+					<OrchestrationSection onClose={close} />
+					<RunSettings onClose={close} />
 				</div>
 			</Popover>
 			<FullAccessConfirmDialog onClose={() => setConfirmFullAccess(false)} open={confirmFullAccess} />

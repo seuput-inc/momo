@@ -100,15 +100,25 @@ function haystack(session: SessionInfo): string {
 	return text;
 }
 
+// One parse per row and one collation rule across all keystrokes on the same session list.
+const modifiedTimes = new WeakMap<SessionInfo, number>();
+const titleOrder = new Intl.Collator(undefined, { sensitivity: "base" });
+
+function modifiedAt(session: SessionInfo): number {
+	let time = modifiedTimes.get(session);
+	if (time === undefined) {
+		time = Date.parse(session.modified);
+		modifiedTimes.set(session, time);
+	}
+	return time;
+}
+
 function compareRecency(a: SessionInfo, b: SessionInfo): number {
-	return Date.parse(b.modified) - Date.parse(a.modified);
+	return modifiedAt(b) - modifiedAt(a);
 }
 
 function compareAlpha(a: SessionInfo, b: SessionInfo): number {
-	return (
-		(a.title ?? a.firstMessage).localeCompare(b.title ?? b.firstMessage, undefined, { sensitivity: "base" }) ||
-		compareRecency(a, b)
-	);
+	return titleOrder.compare(a.title ?? a.firstMessage, b.title ?? b.firstMessage) || compareRecency(a, b);
 }
 
 /**
@@ -168,4 +178,20 @@ export function mergeContentMatches(
 	const seen = new Set(ranked.map(session => session.path));
 	const extra = sessions.filter(session => contentPaths.has(session.path) && !seen.has(session.path));
 	return extra.length === 0 ? ranked : [...ranked, ...extra];
+}
+
+/** Preserve the ranked order within each picker group. One indexed tab lookup per candidate. */
+export function partitionSessions<T>(
+	ranked: readonly SessionInfo[],
+	tabFor: (path: string) => T | undefined,
+	passes?: (row: SessionInfo, tab: T | undefined) => boolean,
+) {
+	const held: SessionInfo[] = [];
+	const rest: SessionInfo[] = [];
+	for (const session of ranked) {
+		const tab = tabFor(session.path);
+		if (passes && !passes(session, tab)) continue;
+		(tab ? held : rest).push(session);
+	}
+	return { held, rest };
 }

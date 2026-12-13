@@ -47,9 +47,10 @@ import { openBotChat } from "../components/bots/bot-launch";
 import { attachTabSession, hydrateSession, hydrateTabSession, refreshSessionState } from "../hooks/use-rpc-events";
 import { translate } from "../lib/i18n";
 import { closeTabsInScope } from "../lib/tab-close";
-import { useTabHistoryStore } from "../lib/tab-history";
+import { installTabHistory, useTabHistoryStore } from "../lib/tab-history";
 import { acceptsActiveTabEvents } from "../lib/tab-routing";
 import { readUnreadMarks, UNREAD_MARKS_KEY } from "../lib/unread-marks";
+import { reportLatency } from "../test-support/interaction-latency";
 import { routeCommands } from "../test-support/route-commands";
 import { useBotsStore } from "./bots";
 import { type ComposerStore, useComposerStore } from "./composer";
@@ -73,7 +74,6 @@ import {
 	restoreTabExtensionUiRequests,
 	type SessionTab,
 	settleTabExtensionUiRequests,
-	steppingFromTabId,
 	stripTabsOf,
 	tabChipLabel,
 	tabChipParts,
@@ -282,6 +282,7 @@ function resetAll(): void {
 
 afterEach(() => {
 	resetAll();
+	useTabHistoryStore.setState(useTabHistoryStore.getInitialState());
 	vi.restoreAllMocks();
 	({ omp, emitTabStatus } = installMockOmp());
 });
@@ -992,76 +993,82 @@ describe("tabs store switch", () => {
 		expect(useComposerStore.getState().images.map(image => image.content.data)).toEqual(["failed-image", "image-t0"]);
 	});
 
-	it("paints a tab that ran in the background at its present, not the moment it was left", async () => {
+	it("shows the cached running tab before either IPC answers, then refreshes once after routing", async () => {
 		seedTabs();
-		useTabsStore.getState().applyTabStatus({ kind: "agent", tabId: "t1", cwd: "/beta", status: "running" });
-		omp.rpc.getTranscriptPage.mockResolvedValueOnce(ok({ messages: [msg("advanced")], totalMessages: 1 }));
-		let painted: AgentMessage[] | undefined;
-		const unsubscribe = useTabsStore.subscribe(state => {
-			if (state.activeTabId !== "t1" || painted) return;
-			painted = sessionRuntimeStore<MessagesStore>("t1", "messages")?.getState().messages ?? [];
+		useTabsStore.getState().applyTabStatus(tabInfo("t1", "/beta", "running"));
+		const cached = msg("cached");
+		sessionRuntimeStore<MessagesStore>("t1", "messages")!.setState({ messages: [cached] });
+		const route = Promise.withResolvers<boolean>();
+		const started = Promise.withResolvers<void>();
+		const page = Promise.withResolvers<RpcResponse>();
+		omp.tabs.setActive.mockReturnValueOnce(route.promise);
+		omp.rpc.getTranscriptPage.mockImplementationOnce(() => {
+			started.resolve();
+			return page.promise;
 		});
+
+		const switching = useTabsStore.getState().switchTab("t1");
+		expect(useTabsStore.getState().activeTabId).toBe("t1");
+		expect(useMessagesStore.getState().messages[0]).toBe(cached);
+		expect(useSessionStore.getState()).toMatchObject({ isStreaming: true, status: "ready" });
+		expect(acceptsActiveTabEvents()).toBe(false);
 		await useTabsStore.getState().switchTab("t1");
-		unsubscribe();
-		expect(JSON.stringify(painted)).toContain("advanced");
+		expect(omp.rpc.getTranscriptPage).not.toHaveBeenCalled();
+
+		route.resolve(true);
+		await started.promise;
+		expect(acceptsActiveTabEvents()).toBe(true);
+		expect(useMessagesStore.getState().messages[0]).toBe(cached);
+		page.resolve(ok({ messages: [msg("advanced")], totalMessages: 1 }));
+		await switching;
+		expect(useMessagesStore.getState().messages).toEqual([msg("advanced")]);
+		expect(useSessionStore.getState().isStreaming).toBe(false);
+		expect(omp.tabs.setActive).toHaveBeenCalledTimes(1);
+		expect(omp.rpc.getTranscriptPage).toHaveBeenCalledTimes(1);
 	});
 
-	it("paints a background-running tab from its entry when its present is slow, then refetches", async () => {
+	it("steps past a running tab while its refresh is pending without losing focus to the late reply", async () => {
 		seedTabs();
-		// t1's run kept going in the background; the pool reported it.
-		useTabsStore.getState().applyTabStatus({ kind: "agent", tabId: "t1", cwd: "/beta", status: "running" });
-		vi.useFakeTimers();
+		useTabsStore.getState().applyTabStatus(tabInfo("t1", "/beta", "running"));
+		const started = Promise.withResolvers<void>();
+		const page = Promise.withResolvers<RpcResponse>();
+		omp.rpc.getTranscriptPage.mockImplementationOnce(() => {
+			started.resolve();
+			return page.promise;
+		});
+		const switching = useTabsStore.getState().switchTab("t1");
+		await started.promise;
+		const state = useTabsStore.getState();
+		const ids = stripTabsOf(state).map(tab => tab.id);
+		await state.switchTab(ids[ids.indexOf(state.activeTabId!) + 1]!);
+		page.resolve(ok({ messages: [msg("late")] }));
+		await switching;
+		expect(useTabsStore.getState().activeTabId).toBe("t2");
+		expect(useMessagesStore.getState().messages).toEqual([]);
+		expect(omp.tabs.setActive).toHaveBeenLastCalledWith("t2");
+	});
+
+	it("updates recent tabs only for navigation or membership changes", async () => {
+		seedTabs();
+		const stop = installTabHistory();
 		try {
-			const gate = Promise.withResolvers<RpcResponse>();
-			omp.rpc.getTranscriptPage.mockReturnValueOnce(gate.promise);
-			const switching = useTabsStore.getState().switchTab("t1");
-			await vi.advanceTimersByTimeAsync(0);
-			// Its present is on the way: the tab being left stays in view meanwhile.
-			expect(useTabsStore.getState().activeTabId).toBe("t0");
-			await vi.advanceTimersByTimeAsync(100);
-			// The wait is short: the run paints live from the tab entry before get_state confirms it.
-			expect(useTabsStore.getState().activeTabId).toBe("t1");
-			expect(useSessionStore.getState().isStreaming).toBe(true);
-			expect(useSessionStore.getState().status).toBe("ready");
-			gate.resolve(ok({ messages: [] }));
-			await switching;
-			// Hydrate's get_state (mock: not streaming) is authoritative afterwards…
-			expect(useSessionStore.getState().isStreaming).toBe(false);
-			// …from the one fetch, begun after the route attached (a fetch begun before it could miss events).
-			expect(omp.rpc.getTranscriptPage).toHaveBeenCalledTimes(1);
-			expect(omp.tabs.setActive.mock.invocationCallOrder[0]).toBeLessThan(
-				omp.rpc.getTranscriptPage.mock.invocationCallOrder[0] ?? 0,
-			);
+			const initial = useTabHistoryStore.getState();
+			useTabsStore.getState().applyTabStatus(tabInfo("t1", "/beta", "running"));
+			expect(useTabHistoryStore.getState()).toBe(initial);
+			await useTabsStore.getState().switchTab("t1");
+			expect(useTabHistoryStore.getState().mru).toEqual(["t1", "t0", "t2"]);
+			useTabsStore.setState(state => ({ tabs: [state.tabs[1]!, state.tabs[2]!, { ...state.tabs[0]!, id: "new" }] }));
+			expect(useTabHistoryStore.getState().mru).toEqual(["t1", "t2", "new"]);
 		} finally {
-			vi.useRealTimers();
+			stop();
 		}
 	});
 
-	it("steps from the tab a switch is on its way to while that tab's present loads", async () => {
+	it("returns to the previous tab when the destination closes while its transcript is loading", async ({
+		onTestFinished,
+	}) => {
 		seedTabs();
-		useTabsStore.getState().applyTabStatus({ kind: "agent", tabId: "t1", cwd: "/beta", status: "running" });
-		vi.useFakeTimers();
-		try {
-			const gate = Promise.withResolvers<RpcResponse>();
-			omp.rpc.getTranscriptPage.mockReturnValueOnce(gate.promise);
-			const switching = useTabsStore.getState().switchTab("t1");
-			await vi.advanceTimersByTimeAsync(0);
-			// t0 is still shown; a second ⇧⌘] must start from t1, not land on t1 again.
-			expect(useTabsStore.getState().activeTabId).toBe("t0");
-			expect(steppingFromTabId(useTabsStore.getState())).toBe("t1");
-			gate.resolve(ok({ messages: [] }));
-			await vi.advanceTimersByTimeAsync(100);
-			await switching;
-			expect(steppingFromTabId(useTabsStore.getState())).toBe("t1");
-			await useTabsStore.getState().switchTab("t2");
-			expect(steppingFromTabId(useTabsStore.getState())).toBe("t2");
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it("keeps the old route when the destination closes while its transcript is loading", async () => {
-		seedTabs();
+		onTestFinished(installTabHistory());
 		useTabsStore.getState().applyTabStatus(tabInfo("t1", "/beta", "running"));
 		const started = Promise.withResolvers<void>();
 		const page = Promise.withResolvers<RpcResponse>();
@@ -3663,7 +3670,7 @@ describe("remembered splits", () => {
 		expect(useTabsStore.getState().rememberedSplits).toEqual([]);
 	});
 
-	it("still switches to a background-running session when a ratio step lands while its present loads", async () => {
+	it("keeps the old split remembered when a late ratio step lands during a running tab refresh", async () => {
 		await threePanes();
 		useTabsStore.getState().applyTabStatus({ kind: "agent", tabId: "t3", cwd: "/project", status: "running" });
 		vi.useFakeTimers();
@@ -3672,7 +3679,7 @@ describe("remembered splits", () => {
 			omp.rpc.getTranscriptPage.mockReturnValueOnce(gate.promise);
 			const switching = useTabsStore.getState().switchTab("t3");
 			await vi.advanceTimersByTimeAsync(0);
-			// A divider drag (or ⌘-bracket step) re-sizes the split on screen while t3's present is on the way.
+			// A late divider drag from the old view cannot rewrite the remembered split.
 			useTabsStore.getState().setSplitRatio(0.4);
 			gate.resolve(ok({ messages: [] }));
 			await vi.advanceTimersByTimeAsync(300);
@@ -4908,4 +4915,61 @@ describe("agent-opened tabs with no opener (#162)", () => {
 		await useTabsStore.getState().reconcileTabs();
 		expect(stripTabsOf(useTabsStore.getState()).map(tab => tab.id)).toEqual(["mine", "other"]);
 	});
+});
+
+it.runIf(process.env.MOMO_INTERACTION_PERF === "1")(
+	"times selection while a running tab's page is pending",
+	async () => {
+		seedTabs();
+		const stop = installTabHistory();
+		const samples: number[] = [];
+		try {
+			for (let i = 0; i < 100; i++) {
+				const id = i % 2 ? "t0" : "t1";
+				useTabsStore.getState().applyTabStatus(tabInfo(id, "/project", "running"));
+				const page = Promise.withResolvers<RpcResponse>();
+				omp.rpc.getTranscriptPage.mockReturnValueOnce(page.promise);
+				const visible = Promise.withResolvers<number>();
+				const unsubscribe = useTabsStore.subscribe(state => {
+					if (state.activeTabId === id) visible.resolve(performance.now());
+				});
+				const start = performance.now();
+				const switching = useTabsStore.getState().switchTab(id);
+				samples.push((await visible.promise) - start);
+				unsubscribe();
+				page.resolve(ok({ messages: [] }));
+				await switching;
+			}
+			reportLatency("Running tab selection", samples);
+		} finally {
+			stop();
+		}
+	},
+	30_000,
+);
+
+it.runIf(process.env.MOMO_INTERACTION_PERF === "1")("times status updates with 2000 tabs in recent history", () => {
+	const tabs = Array.from(
+		{ length: 2000 },
+		(_, i): SessionTab => ({
+			kind: "agent",
+			id: String(i),
+			cwd: "/project",
+			status: "ready",
+			unreadDone: false,
+		}),
+	);
+	useTabsStore.setState({ tabs, activeTabId: "0" });
+	const stop = installTabHistory();
+	try {
+		const samples: number[] = [];
+		for (let i = 0; i < 200; i++) {
+			const start = performance.now();
+			useTabsStore.getState().applyTabStatus(tabInfo("1", "/project", i % 2 ? "ready" : "running"));
+			samples.push(performance.now() - start);
+		}
+		reportLatency("Tab status with recent history", samples);
+	} finally {
+		stop();
+	}
 });

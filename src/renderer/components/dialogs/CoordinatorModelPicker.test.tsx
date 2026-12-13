@@ -1,5 +1,5 @@
 import { parseHTML } from "linkedom";
-import { act } from "react";
+import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccountModelDescriptor, RegisteredAccount } from "../../../shared/accounts";
@@ -23,12 +23,15 @@ import { useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { useUsageOverviewStore } from "../../stores/usage-overview";
+import { measureFirstCommit } from "../../test-support/interaction-latency";
+import { installPickerViewport } from "../../test-support/picker-viewport";
 import { CoordinatorModelPicker } from "./CoordinatorModelPicker";
 import { ModelPicker } from "./ModelPicker";
 
 const { document, window, Event, HTMLElement, Node, Element } = parseHTML("<html><body></body></html>");
 // linkedom has no layout: the picker scrolls its highlighted row (the model in use on open) into view.
 Reflect.set(HTMLElement.prototype, "scrollIntoView", () => {});
+installPickerViewport(HTMLElement.prototype, 28);
 Object.assign(globalThis as Record<string, unknown>, {
 	document,
 	window,
@@ -42,13 +45,17 @@ Object.assign(globalThis as Record<string, unknown>, {
 let container: HTMLElement | null = null;
 let root: Root | null = null;
 
-afterEach(async () => {
+async function unmountPicker() {
 	if (root) {
 		await act(async () => root?.unmount());
 		root = null;
 	}
 	container?.remove();
 	container = null;
+}
+
+afterEach(async () => {
+	await unmountPicker();
 	document.body.innerHTML = "";
 	Reflect.deleteProperty(window, "omp");
 	useAccountsStore.getState().reset();
@@ -424,8 +431,7 @@ describe("CoordinatorModelPicker", () => {
 				}
 				expect(setSelection).not.toHaveBeenCalled();
 				expect(commandForTab).not.toHaveBeenCalled();
-				await act(async () => root?.unmount());
-				root = null;
+				await unmountPicker();
 				ensureTabRuntime("elsewhere");
 				setFocusedSessionRuntime("elsewhere");
 				useTabsStore.getState().applyTabStatus({ ...info, status: "ready" });
@@ -1209,6 +1215,7 @@ describe("CoordinatorModelPicker", () => {
 				expect(commandForTab).toHaveBeenCalledWith(tab, { type: "get_state", brief: true }, undefined);
 				expect(targetModel.id).not.toBe(oldModel.id);
 			} finally {
+				await unmountPicker();
 				setFocusedSessionRuntime(null);
 				useTabsStore.getState().reset();
 				useRemoteStore.setState({ state: null });
@@ -1279,6 +1286,129 @@ describe("CoordinatorModelPicker", () => {
 				props.onKeyDown({ key: name, preventDefault() {}, nativeEvent: { isComposing: false } }),
 			);
 		};
+
+		function largeCatalog() {
+			return {
+				...codex,
+				cachedModels: Array.from({ length: 1000 }, (_, i) => ({
+					id: `gpt-${i}`,
+					name: `GPT ${i}`,
+					provider: "openai-codex",
+				})),
+			};
+		}
+
+		it("shows a bounded set of options from cache while revalidating, including distant keyboard targets", async () => {
+			const account = largeCatalog();
+			const list = vi.fn(() => new Promise(() => {}));
+			Reflect.set(window, "omp", { accounts: { list } });
+			useAccountsStore.getState().applySnapshot({ accounts: [account], revision: 1 });
+			useAccountsStore.getState().recordTabSelection("large", { accountId: account.id, modelId: "gpt-750" });
+			useUiStore.setState({ modelPickerOpen: true });
+			await mount("large");
+			expect(list).toHaveBeenCalledWith(true);
+			const highlighted = () =>
+				document
+					.getElementById(fieldProps().input.getAttribute("aria-activedescendant")!)
+					?.getAttribute("data-model-id");
+			expect(highlighted()).toBe("gpt-750");
+			expect(rowNames().length).toBeLessThan(50);
+			const current = document.querySelector('[data-model-id="gpt-750"]')!;
+			expect(current.getAttribute("aria-setsize")).toBe("1000");
+			expect(current.getAttribute("aria-posinset")).toBe("751");
+			const listbox = document.querySelector<HTMLElement>('[role="listbox"]')!;
+			await act(async () => {
+				listbox.scrollTop = 500 * 28;
+				listbox.dispatchEvent(new Event("scroll"));
+			});
+			expect(rowNames()).toContain("GPT 500");
+			expect(highlighted()).toBe("gpt-750");
+			await key("Home");
+			expect(highlighted()).toBe("gpt-0");
+			await key("End");
+			expect(highlighted()).toBe("gpt-999");
+			await typeQuery("gpt-555");
+			expect(rowNames()).toEqual(["GPT 555"]);
+			expect(highlighted()).toBe("gpt-555");
+		});
+
+		it("reuses offscreen labels on reopen and rebuilds them for the next snapshot", async () => {
+			const account = largeCatalog();
+			const label = vi.fn(() => "Offscreen");
+			Object.defineProperty(account.cachedModels[900], "name", { get: label });
+			Reflect.set(window, "omp", { accounts: { list: () => new Promise(() => {}) } });
+			useAccountsStore.getState().applySnapshot({ accounts: [account], revision: 1 });
+			document.documentElement.dataset.gpu = "software";
+			try {
+				useUiStore.setState({ modelPickerOpen: true });
+				await mount("large");
+				expect(label).toHaveBeenCalled();
+				await act(async () => useUiStore.getState().closeModelPicker());
+				expect(document.querySelector("[data-model-option]")).toBeNull();
+				label.mockClear();
+				await act(async () => useUiStore.getState().openModelPicker());
+				expect(rowNames()).toContain("GPT 0");
+				expect(label).not.toHaveBeenCalled();
+				const replacement = largeCatalog();
+				replacement.cachedModels[0].name = "Updated";
+				await act(async () => useAccountsStore.getState().applySnapshot({ accounts: [replacement], revision: 2 }));
+				expect(rowNames()).toContain("Updated");
+			} finally {
+				delete document.documentElement.dataset.gpu;
+			}
+		});
+
+		it("keeps keyboard indices global across provider groups during search", async () => {
+			const account = largeCatalog();
+			const other = {
+				...agy,
+				cachedModels: [{ id: "other", name: "GPT Other", provider: "google" }],
+			};
+			await open([account, other], { accountId: account.id, modelId: "gpt-0" });
+			await typeQuery("GPT");
+			expect(groupHeaders()).toEqual(["Google", "OpenAI"]);
+			await key("End");
+			const active = document.getElementById(fieldProps().input.getAttribute("aria-activedescendant")!);
+			expect(active?.getAttribute("data-model-id")).toBe("gpt-999");
+			expect(active?.getAttribute("data-option-index")).toBe("1000");
+		});
+
+		it.runIf(process.env.MOMO_INTERACTION_PERF === "1")(
+			"measures cached model picker open",
+			async () => {
+				const account = largeCatalog();
+				const snapshot = { accounts: [account], revision: 1 };
+				let refresh: PromiseWithResolvers<typeof snapshot>;
+				Reflect.set(window, "omp", { accounts: { list: () => refresh.promise } });
+				useAccountsStore.getState().applySnapshot(snapshot);
+				const timings = measureFirstCommit();
+				await mount("large", () => (
+					<Profiler id="picker" onRender={timings.onRender}>
+						<CoordinatorModelPicker />
+					</Profiler>
+				));
+				// Drop the exit animation so each opening has to mount the full visible list.
+				document.documentElement.dataset.gpu = "software";
+				try {
+					for (let i = -5; i < 100; i++) {
+						refresh = Promise.withResolvers();
+						if (i >= 0) timings.start();
+						await act(async () => useUiStore.getState().openModelPicker());
+						if (i >= 0) timings.stop();
+						expect(document.querySelector("[data-model-option]")).not.toBeNull();
+						await act(async () => {
+							useUiStore.getState().closeModelPicker();
+							refresh.resolve(snapshot);
+						});
+						expect(document.querySelector("[data-model-option]")).toBeNull();
+					}
+				} finally {
+					delete document.documentElement.dataset.gpu;
+				}
+				timings.report("Cached model picker, 1000 models");
+			},
+			60_000,
+		);
 
 		it("matches the local live CLI family over stale tab state and recovers the catalog ladder", async () => {
 			const neon = { ...agy.cachedModels[0], reasoning: true, reasoningEfforts: ["low", "medium", "high", "xhigh"] };
@@ -1502,8 +1632,7 @@ describe("CoordinatorModelPicker", () => {
 				await openWith([personal, work]);
 				await clickRow("Sonnet 5.5");
 				expect(picked()).toEqual([["personal", SONNET.id]]);
-				await act(async () => root?.unmount());
-				root = null;
+				await unmountPicker();
 				usage([usageRow("personal", [["five_hour", 1]]), usageRow("work", [["five_hour", 0.3]])]);
 				await openWith([personal, work]);
 				await clickRow("Sonnet 5.5");

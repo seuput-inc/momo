@@ -515,6 +515,23 @@ pub(super) struct ClaudeCatalogCopy {
     pub alias_targets: Vec<(String, String)>,
 }
 
+/// Provider catalogs contain large prompt fields we skip. Parsing a bounded slice lets serde
+/// skip them in bulk while the registry refreshes, without a per-byte reader loop.
+fn read_catalog<T: serde::de::DeserializeOwned>(file: fs::File) -> Option<T> {
+    use std::io::Read;
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > LIMIT {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > LIMIT as usize {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
 /// Reads a [`ClaudeCatalogCopy`]. A model the running CLI is too old for (`min_claude_code_version` above
 /// `cli_version`) or a hidden one is left out, and an id listed twice is listed once; a copy that lists no model left
 /// is still a copy (the newest one decides, even when it adds nothing). `None` only for a file that is not one.
@@ -524,7 +541,6 @@ pub(super) fn claude_cache_models(
 ) -> Option<ClaudeCatalogCopy> {
     use serde::Deserialize;
     use serde_json::Value;
-    use std::io::{BufReader, Read};
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Cache {
@@ -560,12 +576,7 @@ pub(super) fn claude_cache_models(
         effort_levels: Vec<String>,
         max_input_tokens: Option<u64>,
     }
-    const MAX_BYTES: u64 = 8 * 1024 * 1024;
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_BYTES {
-        return None;
-    }
-    let cache: Cache = serde_json::from_reader(BufReader::new(file.take(MAX_BYTES))).ok()?;
+    let cache: Cache = read_catalog(file)?;
     let mut models: Vec<AccountModelDescriptor> = Vec::new();
     for m in cache.catalog.config.models {
         if m.hidden
@@ -715,7 +726,6 @@ pub(super) fn codex_cache_models(
     home: &Path,
 ) -> Option<Vec<AccountModelDescriptor>> {
     use serde::Deserialize;
-    use std::io::{BufReader, Read};
     #[derive(Deserialize)]
     struct Catalog {
         models: Vec<Row>,
@@ -734,13 +744,7 @@ pub(super) fn codex_cache_models(
     struct Tier {
         id: String,
     }
-    const MAX_BYTES: u64 = 8 * 1024 * 1024;
-    let file = codex_cache_file(user_data, home)?;
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_BYTES {
-        return None;
-    }
-    let catalog: Catalog = serde_json::from_reader(BufReader::new(file.take(MAX_BYTES))).ok()?;
+    let catalog: Catalog = read_catalog(codex_cache_file(user_data, home)?)?;
     let rows: Vec<_> = catalog
         .models
         .into_iter()
@@ -912,6 +916,21 @@ mod tests {
             settle_stored_claude_aliases(vec![claude("default", "Default (recommended)")]),
             [claude("default", "Default (recommended)")]
         );
+    }
+
+    #[test]
+    fn provider_catalog_rejects_invalid_and_oversized_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("catalog.json");
+        let read = || read_catalog::<serde_json::Value>(fs::File::open(&path).unwrap());
+        fs::write(&path, b"{} trailing").unwrap();
+        assert!(read().is_none());
+        fs::write(&path, b"{}").unwrap();
+        assert_eq!(read(), Some(serde_json::json!({})));
+        let mut padded = b"{}".to_vec();
+        padded.resize(8 * 1024 * 1024 + 1, b' ');
+        fs::write(&path, padded).unwrap();
+        assert!(read().is_none());
     }
 
     /// The catalog copy lists an id once, reads `fast_mode: false` as no Fast and carries each model's input limit.

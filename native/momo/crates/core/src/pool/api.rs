@@ -1729,87 +1729,104 @@ impl Ctx {
             return Ok(Value::Null);
         }
         let cwd = self.cwd_of(tab).await?;
-        Ok(self.summary_facts_with(tab, ask, &cwd))
+        Ok(self.with(|pool| {
+            pool.entry(tab).map_or(Value::Null, |entry| {
+                Self::summary_facts_with(pool, entry, ask, &cwd)
+            })
+        }))
     }
 
     /// The facts of every source `summarySources` named (`[{tab, ask}]`), in one question for their folders: what the
     /// summary builder reads of each tab when it rebuilds, in one call. A tab that is gone reads null.
     pub(super) async fn summary_facts_all(&self, sources: &[(String, Option<String>)]) -> R<Value> {
-        let live: Vec<String> = self.with(|pool| {
+        let live = self.with(|pool| {
+            let ids: HashSet<_> = pool.entries.iter().map(|entry| &entry.tab_id).collect();
             sources
                 .iter()
-                .filter(|(tab, _)| pool.has(tab))
-                .map(|(tab, _)| tab.clone())
-                .collect()
+                .map(|(tab, _)| tab)
+                .filter(|tab| ids.contains(tab))
+                .collect::<HashSet<_>>()
         });
-        let facts = self.location_facts(&live).await?;
-        Ok(Value::Array(
-            sources
+        let external = self
+            .external_locations(|entry| live.contains(&entry.tab_id))
+            .await?;
+        Ok(self.with(|pool| {
+            // Index after the callback so closed tabs vanish. Keep source order, duplicate
+            // requests (with independent asks) and the null slot of a missing tab.
+            let entries: HashMap<_, _> = pool
+                .entries
                 .iter()
-                .map(|(tab, ask)| match facts.get(tab.as_str()) {
-                    Some(fact) if self.with(|pool| pool.has(tab)) => {
-                        let cwd = fact["cwd"].as_str().unwrap_or("").to_string();
-                        self.summary_facts_with(tab, ask.as_deref(), &cwd)
-                    }
-                    _ => Value::Null,
-                })
-                .collect(),
-        ))
+                .filter(|entry| live.contains(&entry.tab_id))
+                .map(|entry| (&entry.tab_id, entry))
+                .collect();
+            Value::Array(
+                sources
+                    .iter()
+                    .map(|(tab, ask)| {
+                        let Some(entry) = entries.get(tab) else {
+                            return Value::Null;
+                        };
+                        let cwd = match &entry.cwd {
+                            Some(cwd) => cwd.as_str(),
+                            None => match external.get(tab.as_str()) {
+                                Some(fact) => fact["cwd"].as_str().unwrap_or_default(),
+                                None => return Value::Null,
+                            },
+                        };
+                        Self::summary_facts_with(pool, entry, ask.as_deref(), cwd)
+                    })
+                    .collect(),
+            )
+        }))
     }
 
-    fn summary_facts_with(&self, tab: &str, ask: Option<&str>, cwd: &str) -> Value {
-        let cwd = cwd.to_string();
-        self.with(|pool| {
-            let Some(entry) = pool.entry(tab) else {
-                return Value::Null;
-            };
-            let payload = pool.tab_status(entry, &cwd);
-            let mut facts = Map::new();
-            facts.insert("sessionPath".into(), opt(entry.session_file.clone()));
-            facts.insert("tabId".into(), Value::from(entry.tab_id.clone()));
-            facts.insert("cwd".into(), payload["cwd"].clone());
-            facts.insert("kind".into(), Value::from(entry.kind.clone()));
-            facts.insert("status".into(), payload["status"].clone());
-            for key in ["settling", "compacting"] {
-                if payload.get(key).and_then(Value::as_bool) == Some(true) {
-                    facts.insert(key.into(), Value::from(true));
-                }
+    fn summary_facts_with(pool: &Pool, entry: &Entry, ask: Option<&str>, cwd: &str) -> Value {
+        let payload = pool.tab_status(entry, cwd);
+        let mut facts = Map::new();
+        facts.insert("sessionPath".into(), opt(entry.session_file.clone()));
+        facts.insert("tabId".into(), Value::from(entry.tab_id.clone()));
+        facts.insert("cwd".into(), payload["cwd"].clone());
+        facts.insert("kind".into(), Value::from(entry.kind.clone()));
+        facts.insert("status".into(), payload["status"].clone());
+        for key in ["settling", "compacting"] {
+            if payload.get(key).and_then(Value::as_bool) == Some(true) {
+                facts.insert(key.into(), Value::from(true));
             }
-            if let Some(since) = payload.get("runningSince") {
-                facts.insert("since".into(), since.clone());
+        }
+        if let Some(since) = payload.get("runningSince") {
+            facts.insert("since".into(), since.clone());
+        }
+        if let Some(ask) = ask {
+            facts.insert("ask".into(), Value::from(ask));
+        }
+        for key in ["awaitingConnection", "sessionHeld", "queued"] {
+            if payload.get(key).and_then(Value::as_bool) == Some(true) {
+                facts.insert(key.into(), Value::from(true));
             }
-            if let Some(ask) = ask {
-                facts.insert("ask".into(), Value::from(ask));
-            }
-            for key in ["awaitingConnection", "sessionHeld", "queued"] {
-                if payload.get(key).and_then(Value::as_bool) == Some(true) {
-                    facts.insert(key.into(), Value::from(true));
-                }
-            }
-            if let Some(failure) = &entry.failure {
-                facts.insert("failure".into(), failure.clone());
-            }
-            if let Some(id) = &entry.session_id {
-                facts.insert("sessionId".into(), Value::from(id.clone()));
-            }
-            if let Some(title) = entry
-                .title
-                .clone()
-                .flatten()
-                .filter(|title| !title.is_empty())
-            {
-                facts.insert("title".into(), Value::from(title));
-            }
-            if let Some(title) = entry
-                .auto_title
-                .clone()
-                .flatten()
-                .filter(|title| !title.is_empty())
-            {
-                facts.insert("autoTitle".into(), Value::from(title));
-            }
-            Value::Object(facts)
-        })
+        }
+        if let Some(failure) = &entry.failure {
+            facts.insert("failure".into(), failure.clone());
+        }
+        if let Some(id) = &entry.session_id {
+            facts.insert("sessionId".into(), Value::from(id.clone()));
+        }
+        if let Some(title) = entry
+            .title
+            .clone()
+            .flatten()
+            .filter(|title| !title.is_empty())
+        {
+            facts.insert("title".into(), Value::from(title));
+        }
+        if let Some(title) = entry
+            .auto_title
+            .clone()
+            .flatten()
+            .filter(|title| !title.is_empty())
+        {
+            facts.insert("autoTitle".into(), Value::from(title));
+        }
+        Value::Object(facts)
     }
 
     fn local_entry_opener(pool: &Pool, entry: &Entry) -> Option<String> {

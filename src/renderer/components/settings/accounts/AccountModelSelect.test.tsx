@@ -7,7 +7,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RegisteredAccount } from "../../../../shared/accounts";
+import { accountModelKey, type RegisteredAccount } from "../../../../shared/accounts";
 import { I18nProvider } from "../../../lib/i18n";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -63,6 +63,33 @@ afterEach(async () => {
 });
 
 describe("AccountModelSelect", () => {
+	it("filters the catalog only when the role picker opens", async () => {
+		host = document.createElement("div");
+		document.body.appendChild(host);
+		root = createRoot(host);
+		const exclusions = new Set([accountModelKey(agy, agy.cachedModels[0])]);
+		const checked = vi.spyOn(exclusions, "has");
+		await act(async () =>
+			root?.render(
+				<I18nProvider>
+					<AccountModelSelect
+						accounts={[agy]}
+						ariaLabel="Worker"
+						excludeKeys={exclusions}
+						onChange={vi.fn()}
+						placeholder="Choose"
+						value={null}
+					/>
+				</I18nProvider>,
+			),
+		);
+		expect(checked).not.toHaveBeenCalled();
+		await act(async () => host?.querySelector<HTMLButtonElement>("[data-role-model]")?.click());
+		expect(
+			[...document.querySelectorAll("[data-model-option]")].map(row => row.getAttribute("data-model-id")),
+		).toEqual(["gemini-4-carbon"]);
+	});
+
 	it("shows a role saved on an Antigravity effort row as its family's option", async () => {
 		host = document.createElement("div") as unknown as HTMLElement;
 		document.body.appendChild(host as never);

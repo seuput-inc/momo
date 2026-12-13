@@ -12,7 +12,7 @@ import type {
 	RpcSessionState,
 } from "../../shared/rpc-types";
 import { workTurnStartedAt } from "../components/chat/work/work-turn";
-import { MODEL_WRITE_DELAY_MS, seedModelStore, writeModelSnapshot } from "../lib/model-snapshot";
+import { MODEL_WRITE_DELAY_MS, type ModelSeedBatch, seedModelStore, writeModelSnapshot } from "../lib/model-snapshot";
 import { reportRuntimeError } from "../lib/runtime-errors";
 import {
 	reuseSeededRows,
@@ -872,17 +872,20 @@ export function snapshotIdentity(tab: SessionTab) {
 }
 
 /** The tab's last known page paints before the live read answers (a restored or re-opened session, a cold start). */
-function seedFromSnapshot(tabId: string, { messages, session, tools, model }: HydrationStores): void {
-	const tab = useTabsStore.getState().tabs.find(entry => entry.id === tabId);
-	if (!tab) return;
+function seedFromSnapshot(
+	tab: SessionTab,
+	{ messages, session, tools, model }: HydrationStores,
+	batch?: ModelSeedBatch,
+): void {
+	const tabId = tab.id;
 	// The tab knows its folder before its omp reports one: the title bar's project and the sidebar's rows (and the
 	// selected one) read it, so without it the first frame showed "Chats" and an empty list, a frame later the project.
 	if (session && !session.getState().cwd && tab.cwd) session.setState({ cwd: tab.cwd });
-	if (model) seedModelStore(model, tab.device, transcriptKey(snapshotIdentity(tab)));
-	if (!messages) return;
 	const identity = snapshotIdentity(tab);
-	const rows = seedTranscript(messages, identity);
 	const key = transcriptKey(identity);
+	if (model) seedModelStore(model, tab.device, key, batch);
+	if (!messages) return;
+	const rows = seedTranscript(messages, identity);
 	if (key)
 		transcriptProbe.set(tabId, {
 			...transcriptProbe.get(tabId),
@@ -909,16 +912,19 @@ export const transcriptProbe = new Map<
 export function installTranscriptSeeding(): () => void {
 	const done = new Map<string, string>();
 	const run = (tabs: readonly SessionTab[]) => {
+		const catalogs: ModelSeedBatch = new Map();
 		for (const tab of tabs) {
 			const key = transcriptKey(snapshotIdentity(tab));
 			if (!key || done.get(tab.id) === key || isTabClosed(tab.id)) continue;
 			done.set(tab.id, key);
 			ensureTabRuntime(tab.id);
-			seedFromSnapshot(tab.id, runtimeStores(tab.id));
+			seedFromSnapshot(tab, runtimeStores(tab.id), catalogs);
 		}
 	};
 	run(useTabsStore.getState().tabs);
-	return useTabsStore.subscribe(state => run(state.tabs));
+	return useTabsStore.subscribe((state, previous) => {
+		if (state.tabs !== previous.tabs) run(state.tabs);
+	});
 }
 
 const watchedTranscripts = new WeakSet<SessionRuntime>();
@@ -961,7 +967,8 @@ async function loadTabSession(
 	hydrationVersions.set(runtime, version);
 	const isCurrent = (): boolean => hydrationVersions.get(runtime) === version && sessionRuntime(tabId) === runtime;
 	const stores = runtimeStores(tabId);
-	seedFromSnapshot(tabId, stores);
+	const tab = useTabsStore.getState().tabs.find(entry => entry.id === tabId);
+	if (tab) seedFromSnapshot(tab, stores);
 	watchTranscript(tabId, runtime, stores);
 	const before = captureHydrationBaseline(stores);
 

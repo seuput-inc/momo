@@ -1355,13 +1355,19 @@ impl AccountRegistry {
         before != models.len()
     }
 
-    fn codex_models(&self, account: &StoredAccount) -> Option<Vec<AccountModelDescriptor>> {
+    fn codex_relative_dir(account: &StoredAccount) -> Option<&str> {
         if account.backend != BackendId::ProviderCli(ProviderCliKind::Codex) {
             return None;
         }
-        let dir =
-            resolve_isolated_dir_verified(&self.user_data, account.storage_spec.relative_dir()?)
-                .ok()?;
+        account.storage_spec.relative_dir()
+    }
+
+    fn codex_models(&self, account: &StoredAccount) -> Option<Vec<AccountModelDescriptor>> {
+        self.codex_models_in(Self::codex_relative_dir(account)?)
+    }
+
+    fn codex_models_in(&self, relative_dir: &str) -> Option<Vec<AccountModelDescriptor>> {
+        let dir = resolve_isolated_dir_verified(&self.user_data, relative_dir).ok()?;
         super::models::codex_cache_models(&self.user_data, &dir)
     }
 
@@ -1595,18 +1601,49 @@ impl AccountRegistry {
         // A picker refresh also sees tiers reported since this core started. The Codex cache
         // belongs to its account and a read of the account list must not write to disk.
         if refresh && already_loaded {
+            // Reading a managed catalog can involve several MB of CLI instructions. Keep only
+            // its location while locked, and discard the read if a mutation or live discovery won.
+            let revision = guard.accounts_doc.revision;
+            let pending: Vec<_> = guard
+                .accounts_doc
+                .accounts
+                .iter()
+                .enumerate()
+                .filter(|(_, account)| {
+                    account.enabled
+                        && account.catalog.models_source == super::types::ModelsSource::Fallback
+                })
+                .filter_map(|(index, account)| {
+                    Some((
+                        index,
+                        account.id.clone(),
+                        Self::codex_relative_dir(account)?.to_owned(),
+                    ))
+                })
+                .collect();
             let mut changed = false;
+            if !pending.is_empty() {
+                drop(guard);
+                let catalogs: Vec<_> = pending
+                    .into_iter()
+                    .filter_map(|(index, id, dir)| Some((index, id, self.codex_models_in(&dir)?)))
+                    .collect();
+                guard = self.state.relock();
+                if guard.accounts_doc.revision == revision {
+                    for (index, id, models) in catalogs {
+                        if let Some(account) = guard.accounts_doc.accounts.get_mut(index)
+                            && account.id == id
+                            && account.cached_models != models
+                        {
+                            account.cached_models = models;
+                            changed = true;
+                        }
+                    }
+                }
+            }
             for account in &mut guard.accounts_doc.accounts {
                 if self.filter_omp_catalog(&account.storage_spec, &mut account.cached_models) {
                     account.catalog.models_refreshed_at = None;
-                    changed = true;
-                }
-                if account.enabled
-                    && account.catalog.models_source == super::types::ModelsSource::Fallback
-                    && let Some(models) = self.codex_models(account)
-                    && account.cached_models != models
-                {
-                    account.cached_models = models;
                     changed = true;
                 }
             }

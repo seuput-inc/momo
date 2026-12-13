@@ -7,7 +7,7 @@ import {
 	type RegisteredAccount,
 } from "../../../shared/accounts";
 import type { AccountModelRef } from "../../../shared/orchestration";
-import { pickerSearchUsesKeyboard } from "../../hooks/use-shell-mode";
+import { pickerSearchUsesKeyboard, useShellInput } from "../../hooks/use-shell-mode";
 import { useT } from "../../lib/i18n";
 import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { BackendMark } from "../agent-backends/BackendMark";
@@ -16,11 +16,76 @@ import { ProviderMark } from "../settings/providers/ProviderMark";
 import { sameNameSuffixes } from "../settings/providers/provider-marks";
 import { autoRoute, type PickerRow, type PickerTab, pickerRows, providerTabsOf } from "./coordinator-picker-model";
 import { ModelOptionRow, ModelSearchBar, usePickerNav } from "./picker-shell";
+import { VirtualPickerRows } from "./VirtualPickerRows";
 
 export interface CoordinatorOption {
 	key: string;
 	account: RegisteredAccount;
 	model: AccountModelDescriptor;
+}
+
+const modelKey = (row: PickerRow) => row.key;
+
+type Translate = ReturnType<typeof useT>;
+
+function buildListing(
+	activeAccounts: readonly RegisteredAccount[],
+	accountId: string | undefined,
+	providers: PickerTab[],
+	viewTab: PickerTab | undefined,
+	query: string,
+	t: Translate,
+) {
+	const ordered = [...activeAccounts].sort((a, b) => Number(b.id === accountId) - Number(a.id === accountId));
+	const rows = pickerRows(ordered, query.trim() ? providers : viewTab ? [viewTab] : [], query, t);
+	const byTab = new Map<string, { tab: PickerTab; rows: PickerRow[] }>();
+	for (const row of rows) {
+		let entry = byTab.get(row.tab);
+		if (!entry) {
+			const tab = providers.find(item => item.id === row.tab);
+			if (!tab) continue;
+			entry = { tab, rows: [] };
+			byTab.set(row.tab, entry);
+		}
+		entry.rows.push(row);
+	}
+	const sections = [...byTab.values()].map(section => ({
+		...section,
+		suffixes: sameNameSuffixes(section.rows.map(r => r.model)),
+	}));
+	const flatOptions = sections.flatMap(s => s.rows);
+	const indexByKey = new Map(flatOptions.map((row, i) => [row.key, i]));
+	return { sections, flatOptions, indexByKey };
+}
+
+// Each immutable snapshot retains its provider tabs and the last unfiltered list across modal mounts.
+// Routing still reads live usage and the current selection at render and click time.
+const catalogs = new WeakMap<readonly RegisteredAccount[], ReturnType<typeof createCatalog>>();
+
+function createCatalog(accounts: readonly RegisteredAccount[], t: Translate) {
+	const providers = providerTabsOf(accounts, t);
+	let cached:
+		| { accountId: string | undefined; tab: PickerTab | undefined; listing: ReturnType<typeof buildListing> }
+		| undefined;
+	return {
+		providers,
+		t,
+		list(accountId: string | undefined, tab: PickerTab | undefined, query: string) {
+			if (query.trim()) return buildListing(accounts, accountId, providers, tab, query, t);
+			if (cached && cached.accountId === accountId && cached.tab === tab) return cached.listing;
+			const listing = buildListing(accounts, accountId, providers, tab, "", t);
+			cached = { accountId, tab, listing };
+			return listing;
+		},
+	};
+}
+
+function catalogFor(accounts: readonly RegisteredAccount[], t: Translate) {
+	const cached = catalogs.get(accounts);
+	if (cached?.t === t) return cached;
+	const catalog = createCatalog(accounts, t);
+	catalogs.set(accounts, catalog);
+	return catalog;
 }
 
 export function ProviderModelList(p: {
@@ -38,6 +103,7 @@ export function ProviderModelList(p: {
 }) {
 	const { open, activeAccounts, currentSelection, device, switchingKey, selectOption } = p;
 	const disabled = p.disabled ?? false;
+	const touch = useShellInput() === "touch";
 	const t = useT();
 	const usageEntries = useUsageOverviewStore(s => (s.device === device ? s.overview?.entries : undefined));
 	const [query, setQuery] = useState("");
@@ -49,7 +115,8 @@ export function ProviderModelList(p: {
 		selectedAccount && currentSelection
 			? findAccountModel(selectedAccount.cachedModels, currentSelection.modelId, currentSelection.subProvider)
 			: undefined;
-	const providers = useMemo(() => providerTabsOf(activeAccounts, t), [activeAccounts, t]);
+	const catalog = catalogFor(activeAccounts, t);
+	const { providers } = catalog;
 	const showTabs = providers.length > 1;
 	const homeTab =
 		selectedAccount &&
@@ -77,33 +144,10 @@ export function ProviderModelList(p: {
 		[providers],
 	);
 
-	const orderedAccounts = useMemo(
-		() =>
-			[...activeAccounts].sort(
-				(a, b) => (currentSelection?.accountId === a.id ? 0 : 1) - (currentSelection?.accountId === b.id ? 0 : 1),
-			),
-		[activeAccounts, currentSelection?.accountId],
+	const { sections, flatOptions, indexByKey } = useMemo(
+		() => catalog.list(currentSelection?.accountId, viewTab, query),
+		[catalog, currentSelection?.accountId, viewTab, query],
 	);
-	const rows = useMemo(
-		() => pickerRows(orderedAccounts, searching ? providers : viewTab ? [viewTab] : [], query, t),
-		[orderedAccounts, providers, viewTab, searching, query, t],
-	);
-	const sections = useMemo(() => {
-		const byTab = new Map<string, { tab: PickerTab; rows: PickerRow[] }>();
-		for (const row of rows) {
-			let entry = byTab.get(row.tab);
-			if (!entry) {
-				const tab = providers.find(item => item.id === row.tab);
-				if (!tab) continue;
-				entry = { tab, rows: [] };
-				byTab.set(row.tab, entry);
-			}
-			entry.rows.push(row);
-		}
-		return [...byTab.values()];
-	}, [rows, providers]);
-	const flatOptions = useMemo(() => sections.flatMap(s => s.rows), [sections]);
-	const indexByKey = useMemo(() => new Map(flatOptions.map((row, i) => [row.key, i])), [flatOptions]);
 
 	const optionFor = (row: PickerRow) => ({
 		key: row.key,
@@ -184,7 +228,7 @@ export function ProviderModelList(p: {
 				<InlineNotice title={t("modelPicker.retired", { model: currentSelection.modelId })} tone="warning" />
 			)}
 			<div
-				className="min-h-0 flex-1 overflow-y-auto p-1"
+				className="relative min-h-0 flex-1 overflow-y-auto p-1"
 				id={nav.listboxId}
 				ref={nav.listRef}
 				role={flatOptions.length > 0 ? "listbox" : undefined}
@@ -193,9 +237,8 @@ export function ProviderModelList(p: {
 					(flatOptions.length === 0 ? (
 						<EmptyState size="sm" title={t("modelPicker.noMatch", { query })} />
 					) : (
-						sections.map(({ tab, rows: sectionRows }) => {
-							const suffixes = sameNameSuffixes(sectionRows.map(r => r.model));
-							const items = sectionRows.map(row => {
+						sections.map(({ tab, rows: sectionRows, suffixes }) => {
+							const render = (row: PickerRow, index: number) => {
 								const option = optionFor(row);
 								const services = [...new Set(row.routes.map(route => route.label))];
 								const { account, model, label, subProvider } = option;
@@ -229,6 +272,8 @@ export function ProviderModelList(p: {
 										onClick={() => void selectOption(option)}
 										optionIndex={indexByKey.get(row.key)}
 										rowAttrs={{
+											"aria-posinset": String(index + 1),
+											"aria-setsize": String(sectionRows.length),
 											"data-model-account-id": account.id,
 											"data-model-id": model.id,
 											"data-model-sub-provider": model.subProvider ?? undefined,
@@ -238,7 +283,18 @@ export function ProviderModelList(p: {
 										switching={switchingKey === row.key}
 									/>
 								);
-							});
+							};
+							const items = (
+								<VirtualPickerRows
+									key={tab.id}
+									rows={sectionRows}
+									itemKey={modelKey}
+									estimate={touch ? 44 : 28}
+									initialHeight={576}
+									active={nav.activeIndex - indexByKey.get(sectionRows[0].key)!}
+									render={render}
+								/>
+							);
 							return sections.length > 1 ? (
 								<OptionGroup data-model-provider-group={tab.id} key={tab.id} label={tab.label}>
 									{items}

@@ -49,14 +49,16 @@ import {
 	nativeDeleteTargetOf,
 } from "../../../../shared/native-session";
 import { autopilotRunOf, worktreeKindOf, worktreeLabel } from "../../../../shared/project-origin";
-import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
+import { indexBySessionPath, sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
 import { hostedSummaries, type SessionSummary, unsavedSessionKey } from "../../../../shared/session-summary";
 import type { FooterPin } from "../../../../shared/sidebar-prefs";
 import { isLocalWindowsProject, profileScopedSessions, tabInForeignProject } from "../../../../shared/sidebar-projects";
 import {
 	CHATS_ORDER_KEY,
 	familyRows,
+	filterSidebarRows,
 	holdRows,
+	indexRowTabs,
 	isChatSession,
 	type RowGroup,
 	type RowSession,
@@ -64,7 +66,6 @@ import {
 	rowsWaiting,
 	type SidebarFacts,
 	sameSessionPath,
-	tabOfRow,
 } from "../../../../shared/sidebar-rows";
 import { splitTabIds } from "../../../../shared/split-layout";
 import { useHostSessionLists } from "../../../hooks/use-host-session-lists";
@@ -249,6 +250,28 @@ import { useSidebarListMotion } from "./use-sidebar-list-motion";
  * rename, pin, or delete.
  */
 type SidebarSession = RowSession;
+
+/** Let Collapse mount the chat rows. A folded bot only needs its summary. */
+function LocalBotChats({
+	chats,
+	workers,
+	renderRow,
+}: {
+	chats: readonly SidebarSession[];
+	workers?: ReadonlyMap<string, readonly SidebarSession[]>;
+	renderRow: (session: SidebarSession, nested: boolean) => ReactNode;
+}) {
+	return chats.map(session => (
+		<Fragment key={session.sessionRef ?? session.path}>
+			{renderRow(session, true)}
+			{workers?.has(session.path) && (
+				<div className="pl-3" data-bot-worker-rows={session.path}>
+					{workers.get(session.path)?.map(worker => renderRow(worker, true))}
+				</div>
+			)}
+		</Fragment>
+	));
+}
 
 interface WorkspaceGroup extends RowGroup {
 	name: string;
@@ -852,6 +875,19 @@ export function Sidebar({
 			for (const worker of bot.workers ?? []) openers.set(worker.session, worker.openedBySession);
 		return openers;
 	}, [localBots]);
+	const tabForSession = useMemo(() => indexRowTabs(localTabs), [localTabs]);
+	// A tab's worktree binding can be known before git places the folder, including on a ghost tab.
+	const runTab = useMemo(() => {
+		const forFile = indexBySessionPath(localTabs, tab => tab.sessionPath);
+		const forWorktree = indexBySessionPath(localTabs, tab => tab.worktree?.path);
+		return (session: RowSession) =>
+			(session.liveTabId === undefined
+				? forFile(session.path)
+				: localTabs.find(tab => tab.id === session.liveTabId || sameSessionPath(tab.sessionPath, session.path))) ??
+			forWorktree(session.cwd);
+	}, [localTabs]);
+	// Selection only affects the row projection when keeping the current session awake.
+	const awakeTabId = hideSleeping ? activeTabId : null;
 	const rowFacts = useMemo<SidebarFacts>(
 		() => ({
 			// What main recorded of who opened each, as a host says it of its rows to a device.
@@ -908,10 +944,7 @@ export function Sidebar({
 				const fromGit = autopilotRunOf(origin?.worktree?.branch ?? null);
 				if (origin && fromGit) return { child: fromGit.child, key: `${origin.root}\n${fromGit.run}` };
 				// The tab of this session, else any tab bound to its folder: the binding names the folder's run.
-				const tab =
-					localTabs.find(
-						entry => entry.id === session.liveTabId || sameSessionPath(entry.sessionPath, session.path),
-					) ?? localTabs.find(entry => sameSessionPath(entry.worktree?.path, session.cwd));
+				const tab = runTab(session);
 				const fromTab = autopilotRunOf(tab?.worktree?.branch ?? null);
 				return tab?.worktree && fromTab
 					? { child: fromTab.child, key: `${tab.worktree.baseCwd}\n${fromTab.run}` }
@@ -929,7 +962,7 @@ export function Sidebar({
 				sort: sessionSort,
 				hideSleeping,
 			},
-			query: filter,
+			query: "",
 			nameOf: key => groupAliases[key] ?? projectName(key).name,
 			// This computer's summary of each row (any window's tab, or a paired device's here; a tab of this window
 			// whose omp has named no file yet by that tab), as the row itself reads it.
@@ -942,7 +975,7 @@ export function Sidebar({
 							: summaryByPath.get(unsavedSessionKey(session.liveTabId))),
 					session,
 				),
-			current: session => tabOfRow(localTabs, session)?.id === activeTabId,
+			current: session => tabForSession(session)?.id === awakeTabId,
 			now: minute,
 		}),
 		[
@@ -968,13 +1001,14 @@ export function Sidebar({
 			groupOrder,
 			heldByOtherWindows,
 			sessionOrder,
-			filter,
+			runTab,
+			tabForSession,
 			groupAliases,
 			projectGroups,
 			sessionParents,
 			sessionSort,
 			hideSleeping,
-			activeTabId,
+			awakeTabId,
 			minute,
 		],
 	);
@@ -1011,8 +1045,9 @@ export function Sidebar({
 			hideSleeping,
 		],
 	);
-	const rows = useHeld(family.rows, holdRows, ownOrder, pointing);
-	const rowsHeldBack = rows === family.rows ? 0 : rowsWaiting(rows, family.rows);
+	const filtered = useMemo(() => filterSidebarRows(family.rows, filter, rowFacts), [family, filter, rowFacts]);
+	const rows = useHeld(filtered, holdRows, ownOrder, pointing);
+	const rowsHeldBack = rows === filtered ? 0 : rowsWaiting(rows, filtered);
 	const { listed: listedSessions, sessions: allSessions, code: codeSessions, chats: chatSessions } = rows;
 	const {
 		runParent: runParentOf,
@@ -1223,8 +1258,6 @@ export function Sidebar({
 			),
 		);
 	};
-	// The row's tab, by the one rule every list reads (`tabOfRow`).
-	const tabForSession = (session: SidebarSession) => tabOfRow(localTabs, session);
 	const isCurrentSession = (session: SidebarSession) => {
 		const tab = tabForSession(session);
 		return tab !== undefined && tab.id === activeTabId;
@@ -3018,16 +3051,7 @@ export function Sidebar({
 						) : (
 							<>
 								{homeMissing && <BotHomeRow bot={bot} sidebar />}
-								{shown.map(session => (
-									<Fragment key={session.sessionRef ?? session.path}>
-										{renderSessionRow(session, true)}
-										{tree?.children.has(session.path) && (
-											<div className="pl-3" data-bot-worker-rows={session.path}>
-												{tree.children.get(session.path)?.map(worker => renderSessionRow(worker, true))}
-											</div>
-										)}
-									</Fragment>
-								))}
+								<LocalBotChats chats={shown} workers={tree?.children} renderRow={renderSessionRow} />
 							</>
 						),
 						chatCount: bot.device ? Math.max(1, bot.sessions.length) : shown.length + Number(homeMissing),

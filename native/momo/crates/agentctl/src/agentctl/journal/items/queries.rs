@@ -260,17 +260,21 @@ impl Feed {
 }
 
 impl Items {
-    /// Bot prompts list only this bot's open rows, in their original insertion order.
-    pub fn bot_open(&self, bot: &str) -> impl Iterator<Item = &ItemRecord> {
-        let mut positions: Vec<_> = self
-            .feed
-            .bots
-            .get(bot)
-            .into_iter()
+    /// Keep insertion order across boards without scanning any of the archived rows.
+    fn open_in_order<'a>(
+        &'a self,
+        indexes: impl Iterator<Item = &'a BotIndex>,
+    ) -> impl Iterator<Item = &'a ItemRecord> {
+        let mut positions: Vec<_> = indexes
             .flat_map(|idx| idx.open.iter().map(|id| self.by_id[id]))
             .collect();
         positions.sort_unstable();
         positions.into_iter().map(|at| &self.items[at])
+    }
+
+    /// Bot prompts list only this bot's open rows, in their original insertion order.
+    pub fn bot_open(&self, bot: &str) -> impl Iterator<Item = &ItemRecord> {
+        self.open_in_order(self.feed.bots.get(bot).into_iter())
     }
 
     /// Every currently open item across all bots, read from the feed's open index without a full table scan.
@@ -424,9 +428,7 @@ impl Items {
             .filter(|n| *n <= feed.changes.len() as u64);
         let Some(n) = changes else {
             let open: Vec<_> = self
-                .items
-                .iter()
-                .filter(|i| i.is_open())
+                .open_in_order(feed.bots.values())
                 .map(|item| summary(item, self.after_number(item)))
                 .collect();
             let counts: Map<_, _> = feed

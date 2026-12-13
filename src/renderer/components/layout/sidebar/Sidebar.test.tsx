@@ -6194,7 +6194,7 @@ describe("Sidebar device sections", () => {
 			const openTab = vi.fn(async () => "t-new");
 			const switchTab = vi.fn(async () => {});
 			const splitTab = vi.fn(async () => {});
-			useTabsStore.setState({ openTab, switchTab, splitTab });
+			await act(async () => useTabsStore.setState({ openTab, switchTab, splitTab }));
 			try {
 				await fire(hostRow("/s/app/one.jsonl"), "onContextMenu");
 				await fire(menuItem("Open in new window"), "onClick");
@@ -8070,13 +8070,13 @@ describe("Sidebar device sections", () => {
 		const target = window as unknown as { dispatchEvent: (event: Event) => boolean };
 		const original = target.dispatchEvent;
 		target.dispatchEvent = event => dispatched.push(event) > 0;
-		const record = row() as unknown as Record<string, unknown>;
-		const propsKey = Object.getOwnPropertyNames(record).find(key => key.startsWith("__reactProps$"));
-		const props = propsKey ? (record[propsKey] as Record<string, (event: unknown) => void>) : {};
-		props.onDragStart?.({ dataTransfer: { effectAllowed: "", setDragImage() {}, setData() {} } });
-		props.onDragEnd?.({});
+		try {
+			await drag(row(), "onDragStart");
+			await drag(row(), "onDragEnd");
+		} finally {
+			target.dispatchEvent = original;
+		}
 		const drags = dispatched.map(event => [event.type, (event as CustomEvent).detail]);
-		target.dispatchEvent = original;
 		expect(drags).toEqual([
 			["omp:tab-drag", { tabId: "tr" }],
 			["omp:tab-drag", { tabId: null }],

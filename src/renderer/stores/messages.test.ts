@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { AgentMessage, AgentSessionEvent } from "../../shared/rpc-types";
+import { reportLatency } from "../test-support/interaction-latency";
 import { createMessagesStore, mergeFetchedTranscript, useMessagesStore } from "./messages";
 
 const streamingMessage: AgentMessage = {
@@ -29,6 +30,20 @@ function userMessage(entryId: string): AgentMessage {
 beforeEach(() => useMessagesStore.getState().reset());
 
 describe("older transcript pages", () => {
+	it("keeps a waiting echo stable through an idle refresh and matches duplicate deliveries one for one", () => {
+		const store = createMessagesStore();
+		const echo: AgentMessage = { ...userMessage("waiting"), optimistic: true };
+		const delivery = userMessage("delivered");
+		store.setState({ liveMessages: [delivery, echo, { ...delivery }] });
+		store.getState().reconcileFetched([delivery]);
+		expect(store.getState().liveMessages).toEqual([echo, delivery]);
+		store.getState().clearDeliveredLiveMessages();
+		const before = store.getState();
+		expect(before.liveMessages).toEqual([echo]);
+		before.clearDeliveredLiveMessages();
+		expect(store.getState()).toBe(before);
+	});
+
 	it("prepends in transcript order and dedupes entry ids without a live-arrival signal", () => {
 		const store = createMessagesStore();
 		const newest = userMessage("newest");
@@ -673,3 +688,23 @@ describe("a tab another window shows too (multi-viewer)", () => {
 		expect(store.getState().liveMessages[0]?.fromOtherViewer).toBeUndefined();
 	});
 });
+
+it.runIf(process.env.MOMO_INTERACTION_PERF === "1")(
+	"times returning to a long loaded transcript",
+	() => {
+		const store = createMessagesStore();
+		const messages = Array.from({ length: 20_000 }, (_, i) => ({ ...userMessage(String(i)), timestamp: i }));
+		store.setState({ messages });
+		const samples: number[] = [];
+		for (let i = 0; i < 200; i++) {
+			const fetched = messages.slice();
+			const start = performance.now();
+			const state = store.getState();
+			state.reconcileFetched(mergeFetchedTranscript(fetched, messages, state.messages));
+			state.clearDeliveredLiveMessages();
+			samples.push(performance.now() - start);
+		}
+		reportLatency("Reconcile 20k retained messages", samples);
+	},
+	30_000,
+);

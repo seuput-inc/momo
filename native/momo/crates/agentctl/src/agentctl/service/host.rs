@@ -81,6 +81,10 @@ pub struct Tombstones {
     pub local_by_id: Option<HashMap<String, f64>>,
     #[serde(skip)]
     local_canonical_by_path: HashMap<String, f64>,
+    /// A legacy snapshot may omit local ids. Some(at) is the first local deletion,
+    /// None an id only a peer deleted. Complete snapshots need no fallback entries.
+    #[serde(skip)]
+    local_id_fallback: HashMap<String, Option<f64>>,
 }
 
 impl Tombstones {
@@ -90,7 +94,18 @@ impl Tombstones {
         local_by_id: Option<HashMap<String, f64>>,
     ) -> Self {
         let mut local_canonical_by_path = HashMap::new();
+        let mut local_id_fallback = HashMap::new();
         for entry in &by_path {
+            if let Some(id) = saved_session_id(&entry.path)
+                && local_by_id
+                    .as_ref()
+                    .is_none_or(|local| entry.device.is_none() && !local.contains_key(id))
+            {
+                let at = local_id_fallback.entry(id.to_owned()).or_insert(None);
+                if entry.device.is_none() {
+                    at.get_or_insert(entry.at);
+                }
+            }
             if entry.device.is_none() {
                 let key = canonical_local_path_key(&entry.path);
                 local_canonical_by_path
@@ -108,6 +123,7 @@ impl Tombstones {
             by_id,
             local_by_id,
             local_canonical_by_path,
+            local_id_fallback,
         }
     }
 }
@@ -572,6 +588,9 @@ impl HostState {
                 .iter()
                 .find(|entry| entry.device.as_deref() == device && entry.path == path)
                 .map(|entry| entry.at),
+            // Resolving an alias may stat several ancestors for each missing file. There
+            // can be no local match in a fresh profile or one with only peer deletions.
+            None if self.deleted.local_canonical_by_path.is_empty() => None,
             None => self
                 .deleted
                 .local_canonical_by_path
@@ -587,34 +606,15 @@ impl HostState {
 
     /// `deletedAt({id})` scoped strictly to THIS computer (never matching a remote/paired host's deletion).
     pub fn deleted_local_id(&self, id: &str) -> Option<f64> {
-        if let Some(local_by_id) = &self.deleted.local_by_id {
-            if let Some(&at) = local_by_id.get(id) {
-                return Some(at);
-            }
-            return self
-                .deleted
-                .by_path
-                .iter()
-                .find(|entry| entry.device.is_none() && saved_session_id(&entry.path) == Some(id))
-                .map(|entry| entry.at);
+        if let Some(at) = self.deleted.local_id_fallback.get(id) {
+            return *at;
         }
-        if let Some(entry) = self
-            .deleted
-            .by_path
-            .iter()
-            .find(|entry| entry.device.is_none() && saved_session_id(&entry.path) == Some(id))
-        {
-            return Some(entry.at);
-        }
-        if self
-            .deleted
-            .by_path
-            .iter()
-            .any(|entry| entry.device.is_some() && saved_session_id(&entry.path) == Some(id))
-        {
-            return None;
-        }
-        self.deleted.by_id.get(id).copied()
+        self.deleted
+            .local_by_id
+            .as_ref()
+            .unwrap_or(&self.deleted.by_id)
+            .get(id)
+            .copied()
     }
 
     /// `schedules(device)` is not null.

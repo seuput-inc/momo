@@ -338,8 +338,7 @@ impl AgentControl {
             let worker_items = collect_worker_items(&items, &bots, &state.tabs);
             (items.v1(now), worker_items)
         };
-        let mut snapshot = self.bot_metadata(&bots, &state, now, BotView::Legacy, &worker_items);
-        snapshot["items"] = Value::Array(
+        let rows = Value::Array(
             items
                 .iter()
                 .map(|item| {
@@ -349,12 +348,14 @@ impl AgentControl {
                 })
                 .collect(),
         );
+        let mut snapshot = self.bot_metadata(bots, &state, now, BotView::Legacy, &worker_items);
+        snapshot["items"] = rows;
         snapshot
     }
 
     pub(super) fn bot_metadata(
         &self,
-        bots: &[BotRecord],
+        bots: Vec<BotRecord>,
         state: &super::super::host::HostState,
         now: f64,
         view: BotView,
@@ -378,60 +379,53 @@ impl AgentControl {
                 .collect()
         };
         let bots_json: Vec<Value> = bots
-            .iter()
-            .map(|bot| {
-                let mut value = serde_json::to_value(bot).unwrap_or(Value::Null);
+            .into_iter()
+            .map(|mut bot| {
+                // Consume the read snapshot. Never encode the entire worker history only
+                // to replace it with the visible tail, or encode private receipts and pins.
+                let workers = std::mem::take(&mut bot.workers);
+                let pins = std::mem::take(&mut bot.chat_pins);
+                let native_home = bot.home_handle.take().is_some();
+                let peer_create = bot.peer_create.take();
+                bot.creation_receipt = None;
+                let mut value = serde_json::to_value(&bot).unwrap_or(Value::Null);
                 if let Some(fields) = value.as_object_mut() {
-                    fields.remove("creationReceipt");
-                    fields.remove("peerCreate");
                     fields.insert("itemReceipts".into(), Value::Bool(true));
-                    fields.remove("chatPins");
-                    fields.remove("homeHandle");
-                    let pruned_keys: HashSet<String> = bot
-                        .chat_pins
+                    // Path tombstones already compare canonical keys. Only a pin deleted
+                    // by saved id needs its aliases added to that set.
+                    let pruned_keys: HashSet<String> = pins
                         .iter()
-                        .filter(|pin| {
-                            state.deleted_at_path(&pin.path, None).is_some()
-                                || state.deleted_local_id(&pin.id).is_some()
-                        })
+                        .filter(|pin| state.deleted_local_id(&pin.id).is_some())
                         .map(|pin| super::super::host::canonical_local_path_key(&pin.path))
                         .collect();
-                    let live_pin = bot
-                        .chat_pins
+                    let deleted = |path: &str| {
+                        state.deleted_at_path(path, None).is_some()
+                            || (!pruned_keys.is_empty()
+                                && pruned_keys
+                                    .contains(&super::super::host::canonical_local_path_key(path)))
+                    };
+                    let live_pin = pins
                         .iter()
                         .filter(|pin| bot.home.as_ref() == Some(&pin.path))
-                        .chain(&bot.chat_pins)
-                        .find(|pin| {
-                            !pruned_keys
-                                .contains(&super::super::host::canonical_local_path_key(&pin.path))
-                        });
-                    if bot.home_handle.is_some() {
+                        .chain(&pins)
+                        .find(|pin| !deleted(&pin.path));
+                    if native_home {
                         fields.insert("chatHome".into(), json!(bot.home));
                     } else if let Some(home) = live_pin {
                         fields.insert("chatHome".into(), json!(home.path));
                     }
-                    let live_sessions: Vec<&String> = bot
-                        .sessions
-                        .iter()
-                        .filter(|path| {
-                            !pruned_keys
-                                .contains(&super::super::host::canonical_local_path_key(path))
-                                && state.deleted_at_path(path, None).is_none()
-                        })
-                        .collect();
+                    let live_sessions: Vec<&String> =
+                        bot.sessions.iter().filter(|path| !deleted(path)).collect();
                     if live_sessions.len() != bot.sessions.len() {
                         fields.insert("sessions".into(), json!(live_sessions));
                     }
-                    if bot.home.as_deref().is_some_and(|home| {
-                        pruned_keys.contains(&super::super::host::canonical_local_path_key(home))
-                            || state.deleted_at_path(home, None).is_some()
-                    }) {
+                    if bot.home.as_deref().is_some_and(deleted) {
                         let replacement = live_pin
                             .map(|pin| pin.path.as_str())
                             .or_else(|| live_sessions.first().map(|path| path.as_str()));
                         fields.insert("home".into(), json!(replacement));
                     }
-                    if let Some(peer) = &bot.peer_create {
+                    if let Some(peer) = &peer_create {
                         let pending = if bot.home.is_none() {
                             Some("home")
                         } else if let Some(mail) = peer.mail.as_ref().filter(|mail| !mail.journaled)
@@ -452,27 +446,29 @@ impl AgentControl {
                     value["specialty"] = json!(said);
                 }
                 let item_links = worker_items.get(&bot.id);
-                value["workers"] = json!(
-                    bot.workers
+                value["workers"] = Value::Array(
+                    workers
                         .iter()
-                        .skip(bot.workers.len().saturating_sub(WORKERS_KEPT))
+                        .skip(workers.len().saturating_sub(WORKERS_KEPT))
                         .map(|worker| worker_json(worker, &state.tabs, item_links))
-                        .collect::<Vec<Value>>()
+                        .collect(),
                 );
                 if view == BotView::Peer {
                     super::bots_share::peer_bot(value)
                 } else {
-                    value["launch"] = json!(self.bot_launch(bot, view == BotView::Legacy));
+                    value["launch"] = json!(self.bot_launch(&bot, view == BotView::Legacy));
                     value
                 }
             })
             .collect();
-        if view == BotView::Peer {
-            json!({ "bots": bots_json })
-        } else {
-            let rooms = serde_json::to_value(self.rooms().all()).unwrap_or_else(|_| json!([]));
-            json!({ "bots": bots_json, "rooms": rooms, "looks": looks })
+        let mut metadata = json!({});
+        metadata["bots"] = Value::Array(bots_json);
+        if view != BotView::Peer {
+            metadata["rooms"] =
+                serde_json::to_value(self.rooms().all()).unwrap_or_else(|_| json!([]));
+            metadata["looks"] = Value::Array(looks);
         }
+        metadata
     }
 
     /// The flags each chat of `bot` starts with (main adds them to every spawn in its folder): the approval mode its

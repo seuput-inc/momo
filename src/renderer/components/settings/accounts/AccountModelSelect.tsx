@@ -45,13 +45,15 @@ export function AccountModelSelect({
 }: AccountModelSelectProps) {
 	const [open, setOpen] = useState(false);
 	const activeAccounts = useMemo(() => {
+		// Run and Settings draw a trigger per slot. Only the open one needs to scan all models.
+		if (!open) return [];
 		const enabled = enabledAccounts(accounts);
 		if (!excludeKeys?.size) return enabled;
 		return enabled.map(account => ({
 			...account,
 			cachedModels: account.cachedModels.filter(model => !excludeKeys.has(accountModelKey(account, model))),
 		}));
-	}, [accounts, excludeKeys]);
+	}, [accounts, excludeKeys, open]);
 	const currentModel = value && roleModelEffort(accounts, value).model;
 	const label = currentModel?.name || value?.modelId || inheritLabel || placeholder;
 	// The mark the model's row wears in the list this opens (`ProviderModelList`): its route's, else its account's.

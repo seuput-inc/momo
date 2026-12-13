@@ -769,6 +769,28 @@ fn receipt_proves_the_requested_item_and_question_even_after_tail_rollover() {
 }
 
 #[test]
+fn open_feed_merges_boards_in_insertion_order_even_after_reopening() {
+    let mut store = Items::new(None).unwrap();
+    store.add(item("z", "b", 1)).unwrap();
+    store.add(item("a", "other", 1)).unwrap();
+    store.add(item("y", "b", 2)).unwrap();
+    let open = |items: &Items| {
+        items.feed_rows(None)["open"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    store.change("z", |row| row.status = "done".into()).unwrap();
+    assert_eq!(open(&store), ["a", "y"]);
+    store
+        .change("z", |row| row.status = "working".into())
+        .unwrap();
+    assert_eq!(open(&store), ["z", "a", "y"]);
+}
+
+#[test]
 fn summary_and_delta_preserve_question_time_tail_and_insertion_order() {
     let mut store = Items::new(None).unwrap();
     let mut row = item("z", "b", 1);

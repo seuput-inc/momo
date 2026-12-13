@@ -1078,7 +1078,7 @@ impl AgentControl {
                 }
             }
             let metadata = self.bot_metadata(
-                &records,
+                records,
                 state,
                 now,
                 if peer { BotView::Peer } else { BotView::Local },
