@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.15.2] - 2026-12-13
+
+페어링한 다른 컴퓨터의 봇이나 열린 세션에 메시지를 보내거나 새 워커를 열 때 탭이 사라졌다는 오류가 뜨던 문제를 고쳤습니다.
+
+- **원격 봇과 세션** — 원격 명령(`prompt`, `agent_control_aside`, `agent_control_worker`)을 보내고 받는 과정을 수정해 `This session's tab is gone.` 오류(`TAB_GONE`)를 해결했습니다. 여러 기기에 같은 세션 ID가 있어도 메시지가 이 컴퓨터의 세션으로 잘못 전달되지 않습니다. (#574)
+- **Windows 호환성** — 한글 폴더 이름을 포함한 Windows 경로와 업로드 파일명 처리를 개선했습니다. MCP 배치 파일 실행, 프로세스 종료 대기, 임시 탭 정리도 개선했습니다. (#574)
+
+<!-- en -->
+
+We fixed a missing-tab error that could prevent you from messaging a bot or an open session on a paired computer or starting a new worker there.
+
+- **Remote bots and sessions** — We fixed how paired computers send and receive commands (`prompt`, `agent_control_aside`, `agent_control_worker`) to resolve the `This session's tab is gone.` error (`TAB_GONE`). When multiple devices share a session ID, messages now reach the selected computer instead of going to a local session. (#574)
+- **Windows compatibility** — Momo now handles Windows paths, including Korean folder names, and uploaded filenames more reliably. We also improved how Momo runs MCP batch files, waits for processes to exit and cleans up temporary tabs. (#574)
+
 ## [0.15.1] - 2026-12-13
 
 휴대폰에서 다른 앱을 쓰거나 화면 잠금을 해제한 뒤 Momo로 돌아오면 대화가 멈추던 문제를 고쳤습니다.
