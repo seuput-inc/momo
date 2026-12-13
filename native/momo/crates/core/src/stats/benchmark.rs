@@ -36,6 +36,13 @@ fn bounded(options: &Value, name: &str, max: u32) -> Result<String, Fault> {
         })
 }
 
+/// Validate before reserving model calls. The host, never the sender, sets the weight.
+pub(crate) fn weight(options: &Value) -> Result<u64, Fault> {
+    args(options)?;
+    Ok(options["models"].as_array().unwrap().len() as u64
+        * options["runs"].as_f64().unwrap() as u64)
+}
+
 /// The supervisor supplies argv[0] and the fixed 'bench' subcommand.
 fn args(options: &Value) -> Result<Vec<String>, Fault> {
     let models = options["models"]

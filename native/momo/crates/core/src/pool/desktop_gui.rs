@@ -406,16 +406,9 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
         | "remove_orphan_worktree" => {
             return repository::stored(ctx, &events()?, folder()?, command).await;
         }
-        "worktree_create" => {
-            return repository::create(
-                &events()?,
-                folder()?,
-                command,
-                super::desktop_autopilot::recorded_folders().await?,
-            )
-            .await;
+        "worktree_create" | "worktree_prepare" => {
+            return repository::checkout(ctx, tab, folder()?, command).await;
         }
-        "worktree_prepare" => return repository::prepare(&events()?, folder()?, command).await,
         "worktree_name_suggest" => {
             params = json!({"text":command["text"].as_str().unwrap_or_default().chars().take(4000).collect::<String>()});
             "suggest_title"

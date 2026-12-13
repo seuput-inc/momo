@@ -1,6 +1,7 @@
 //! Computer-to-computer views. A device gets an opaque reference to a local
 //! pool entry, never a window selector, lane id or another device's rtab.
 //! The pool owns process lifetime, file exclusivity, questions and run state.
+mod preview;
 use super::{Ctx, DESKTOP, R, no_desktop, on_pool, windows::Acquire};
 use crate::remote::{self, devices::routes::WireRequest};
 use crate::server::{Events, Fault, Scope};
@@ -62,6 +63,7 @@ impl View {
 impl Drop for View {
     fn drop(&mut self) {
         self.detach();
+        preview::forget(self.id);
         crate::terminal::local().release(|owner| owner == format!("peer:{}", self.id));
     }
 }
@@ -440,6 +442,7 @@ async fn open(
                 ));
             }
             if let Some(mut view) = b.views.remove(&old) {
+                preview::forget(view.id);
                 view.former.push(old.1);
                 b.views.insert(key.clone(), view);
             }
@@ -767,6 +770,21 @@ pub(crate) async fn waiting_account_target(
     .await
 }
 
+pub(crate) async fn workspace(peer: String, rtab: String, link: u64) -> R<Option<String>> {
+    on_pool(Some(DESKTOP), move |ctx| {
+        Box::pin(async move {
+            let (tab, id, _) = lookup(&(peer, rtab), link)?;
+            ctx.ok_or_else(no_desktop)?.with(|p| {
+                p.entry(&tab)
+                    .filter(|e| e.device.is_none() && e.device_views.contains(&id))
+                    .map(|e| e.cwd.clone())
+                    .ok_or_else(missing)
+            })
+        })
+    })
+    .await?
+}
+
 pub(crate) async fn request(
     events: Events,
     host: String,
@@ -888,9 +906,16 @@ async fn serve(
         .ok_or_else(missing)?;
     let lane = || lane.as_ref().ok_or_else(missing);
     match method.as_str() {
-        crate::fs::workspace::READ_IMAGE => {
+        name if name.starts_with("fs.")
+            || name.starts_with("host.fs.")
+            || name.starts_with("host.files.") =>
+        {
             drop(guard);
-            return Ok(crate::fs::workspace::peer_image(cwd, params).await);
+            return crate::ipc::fs::serve_peer(name, cwd, params, wire.link, &caller, events).await;
+        }
+        name if name.starts_with("host.previewRelay.") || name.starts_with("host.portTunnel.") => {
+            drop(guard);
+            return preview::request(&ctx, &tab, id, wire.link, name, &params).await;
         }
         "tab.start" => {
             ctx.ensure_started(&tab).await?;
@@ -996,6 +1021,16 @@ async fn serve(
             // prompts, Stop or an extension response behind another RPC.
             drop(guard);
             let mut result = crate::ipc::rpc::from_peer(caller, win, request, wire.key).await;
+            if let Ok(reply) = &result
+                && reply["success"] == true
+                && lookup(&key, wire.link).is_ok_and(|(_, held, _)| held == id)
+            {
+                match cmd["type"].as_str() {
+                    Some("browser_relay_start") => preview::remember(id, &reply["data"]),
+                    Some("browser_relay_stop") => preview::forget(id),
+                    _ => {}
+                }
+            }
             // Stock does not know the host's registered account. A ready replacement
             // can overtake a state read, so only decorate the lane that answered.
             if cmd["type"] == "get_state"

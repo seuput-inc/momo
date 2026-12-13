@@ -402,6 +402,19 @@ pub(super) fn peer_request(
             name if name.starts_with("sessions.") => {
                 return sessions::request(events, peer, method, params).await;
             }
+            name if name.starts_with("host.git.") => {
+                return super::peer_services::git(name, params).await;
+            }
+            "host.item.artifact" | "host.artifacts.read" => {
+                return svc.artifact(&method, &peer, params, wire.link).await;
+            }
+            "host.modelSetup.run"
+            | "host.modelSetup.status"
+            | "host.modelSetup.abort"
+            | "host.bench.abort"
+            | "host.bench.run" => {
+                return svc.paired_run(&method, peer, params, wire).await;
+            }
             "host.projects.command" => {
                 return crate::routines::sidebar_projects::ipc_command(
                     svc.session_context(Some(peer)),
@@ -417,12 +430,14 @@ pub(super) fn peer_request(
             }
             "terminal.shells" => return crate::stock::terminal_shells().await,
             name if name.starts_with("tab.")
+                || name.starts_with("host.previewRelay.")
+                || name.starts_with("host.portTunnel.")
+                || name.starts_with("host.files.")
+                || name.starts_with("host.fs.")
+                || (name.starts_with("fs.") && name != "fs.listDirs")
                 || matches!(
                     name,
-                    "tabs.kept"
-                        | "terminal.request"
-                        | "host.signIn.callback"
-                        | crate::fs::workspace::READ_IMAGE
+                    "tabs.kept" | "terminal.request" | "host.signIn.callback"
                 ) =>
             {
                 return crate::pool::peer::request(events, id, peer, method, params, wire).await;

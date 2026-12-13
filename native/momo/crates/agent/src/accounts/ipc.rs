@@ -27,15 +27,19 @@ pub fn clear_main_events_for_test() {
     *MAIN_EVENTS.relock() = None;
 }
 
-/// Send the active profile's snapshot to desktop windows and any RPC subscriber.
+/// A standalone registry can have a private RPC subscriber but must never
+/// publish its accounts or orchestration to another profile's pages.
+fn active_profile(reg: &AccountRegistry) -> bool {
+    super::is_profile_configured() && reg.user_data() == super::shared_registry().user_data()
+}
+
 pub fn notify_accounts_changed(
     reg: &AccountRegistry,
     disabled_account_id: Option<&str>,
     removed_account_id: Option<&str>,
 ) {
     let events = MAIN_EVENTS.relock().clone();
-    let desktop =
-        super::is_profile_configured() && reg.user_data() == super::shared_registry().user_data();
+    let desktop = active_profile(reg);
     if !desktop && events.is_none() {
         return;
     };
@@ -57,14 +61,16 @@ pub fn notify_accounts_changed(
         events.send("accounts.changed", &payload);
     }
     if desktop {
-        momo_base::ipc::pages::broadcast("accounts:changed", payload);
+        momo_remote::pages::broadcast("accounts:changed", payload);
     }
 }
 
 pub fn notify_orchestration_changed(reg: &AccountRegistry) {
-    let Some(events) = MAIN_EVENTS.relock().clone() else {
+    let events = MAIN_EVENTS.relock().clone();
+    let desktop = active_profile(reg);
+    if !desktop && events.is_none() {
         return;
-    };
+    }
     let Ok(orch) = reg.orchestration_get() else {
         return;
     };
@@ -73,7 +79,12 @@ pub fn notify_orchestration_changed(reg: &AccountRegistry) {
         "config": orch.config,
         "revision": orch.revision,
     });
-    events.send("orchestration.changed", &payload);
+    if let Some(events) = events {
+        events.send("orchestration.changed", &payload);
+    }
+    if desktop {
+        momo_remote::pages::broadcast("orchestration:changed", payload);
+    }
 }
 
 /// Notify the subscriber only for the shared profile.

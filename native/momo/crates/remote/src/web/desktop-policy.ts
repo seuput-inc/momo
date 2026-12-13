@@ -1,12 +1,6 @@
 // Run with Bun after changing the paired page's channel policy. A packaged core
 // has no TypeScript loader. Do not infer permission from the desktop manifest.
 
-import {
-	HOST_ONLY_COMMANDS,
-	MODEL_COMMAND_TYPES,
-	QUOTA_FREE_COMMAND_TYPES,
-} from "../../../../../../src/main/remote/quota-commands";
-import { IPC_POLICY, RPC_COMMAND_PERMISSIONS } from "../../../../../../src/main/web/ipc-policy";
 import { BOTS_COMMAND, ITEMS_V2_QUERY } from "../../../../../../src/shared/bots";
 import { IPC_COMMANDS as c, IPC_EVENTS as e } from "../../../../../../src/shared/ipc-types";
 import {
@@ -21,6 +15,11 @@ import { WEB_DEVICE_CHANNELS as device, WEB_HOST_CHANNELS as host } from "../../
 import { WEB_BUILD_META, WEB_PROTOCOL_VERSION } from "../../../../../../src/shared/web-protocol";
 import labels from "../../../tauri-shell/src/native_labels.json" with { type: "json" };
 
+// The explicit grants and command classifications now live in the packaged
+// JSON itself. Refresh only fields owned by shared code. A new channel must
+// be classified there deliberately (ipc-contract.test.ts).
+const file = Bun.file(`${import.meta.dir}/desktop-policy.json`);
+const { policy, rpcPermissions, hostOnly, modelCommands, freeCommands } = await file.json();
 const config = {
 	host,
 	device,
@@ -56,17 +55,17 @@ const config = {
 		tabList: e.TAB_LIST_CHANGED,
 		pictures: [e.EVENTS_BATCH, e.SUBAGENT_FRAMES],
 	},
-	rpcPermissions: RPC_COMMAND_PERMISSIONS,
-	hostOnly: [...HOST_ONLY_COMMANDS],
+	rpcPermissions,
+	hostOnly,
 	protocol: WEB_PROTOCOL_VERSION,
 	features: { push: true, preview: true, upload: true, passkey: false },
-	policy: IPC_POLICY,
+	policy,
 	buildMeta: WEB_BUILD_META,
 	presets: WEB_GRANT_PRESETS,
 	title: labels["push.test.title"],
 	body: labels["push.test.body"],
-	modelCommands: MODEL_COMMAND_TYPES,
-	freeCommands: QUOTA_FREE_COMMAND_TYPES,
+	modelCommands,
+	freeCommands,
 	ipc: {
 		BENCH_RUN: c.BENCH_RUN,
 		MODEL_SETUP_RUN: c.MODEL_SETUP_RUN,
@@ -79,7 +78,6 @@ const config = {
 		SESSIONS_MESSAGES: c.SESSIONS_MESSAGES,
 	},
 };
-const file = Bun.file(`${import.meta.dir}/desktop-policy.json`);
 const contents = `${JSON.stringify(config, null, "\t")}\n`;
 if (Bun.argv.includes("--check")) {
 	if ((await file.text()) !== contents) throw new Error("Run bun native/momo/crates/remote/src/web/desktop-policy.ts");

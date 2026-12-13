@@ -11,7 +11,14 @@ use crate::web::{blobs, router, uploads};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::FutureExt;
 use serde_json::{Value, json, value::to_raw_value};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+
+/// Only the shell calls that the paired page actually forwards after its
+/// browser overrides. The router already checked direction and grants.
+static PAIRED_SHELL: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../ipc/paired-shell.json"))
+        .expect("paired shell channels")
+});
 use tokio::task::JoinSet;
 
 fn forbidden(reason: &str) -> Fault {
@@ -245,6 +252,15 @@ impl Services {
             return Err(forbidden("This preference is private"));
         }
         let caller = caller(event, window, &args)?;
+        if let Some(dir) = ch.as_str().and_then(|key| PAIRED_SHELL.get(key)) {
+            if *dir != event["dir"] {
+                return Err(forbidden("Invalid shell channel direction"));
+            }
+            let request = json!({"caller":caller,"channel":ch,"dir":dir,"args":args});
+            return crate::ipc::shell_request("ipc.paired", &request)
+                .await
+                .map(Some);
+        }
         let charge = charge(event, &mut args)?;
         if let Some(Charge { id, weight }) = &charge {
             let reserved = quota::reserve(&self.profile, Which::Web, device, id, *weight)?;

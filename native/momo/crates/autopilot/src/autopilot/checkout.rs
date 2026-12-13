@@ -167,6 +167,7 @@ pub async fn create(events: &Events, command: &Value, taken: Vec<String>) -> Res
             base,
             source,
             taken,
+            wait_id: None,
             sparse: None,
             preparation: if command["type"] == "worker" {
                 Preparation::Worker
@@ -193,6 +194,7 @@ struct Checkout<'a> {
     base: Option<&'a str>,
     source: Value,
     taken: Vec<String>,
+    wait_id: Option<&'a str>,
     sparse: Option<&'a str>,
     preparation: Preparation,
 }
@@ -229,6 +231,7 @@ pub async fn create_page(
             base,
             source,
             taken,
+            wait_id: command["requestId"].as_str(),
             sparse,
             preparation: if command["prepare"] == false {
                 Preparation::Separate
@@ -248,6 +251,7 @@ async fn add(events: &Events, checkout: Checkout<'_>) -> Result<Value, Fault> {
         base,
         source,
         taken,
+        wait_id,
         sparse,
         preparation,
     } = checkout;
@@ -258,7 +262,7 @@ async fn add(events: &Events, checkout: Checkout<'_>) -> Result<Value, Fault> {
     let plan = serde_json::to_value(plan).map_err(Fault::internal)?;
     let primary = input(&plan["primary"])?;
     let id = momo_base::snowflake::next();
-    let params = json!({"id":id,"git":git_input(&runner),"primary":primary,"baseCwd":cwd,
+    let params = json!({"id":id,"waitId":wait_id,"git":git_input(&runner),"primary":primary,"baseCwd":cwd,
         "root":paths::workspaces_root(&paths::momo_home()),"slug":slug,"branchPrefix":prefix,
         "source":source,"startPoint":plan["startPoint"],"taken":taken,
         "sparse":sparse,"seedBudgetMs":(preparation != Preparation::Separate).then_some(runner.timeout_ms),"addTimeoutMs":300_000});
@@ -299,7 +303,7 @@ pub async fn prepare(events: &Events, args: &Value) -> Result<Value, Fault> {
     let primary = input(&args["primary"])?;
     let tree = input(&args["tree"])?;
     let runner = runner().await?;
-    let params = json!({"git":git_input(&runner),"primary":primary,"target":tree,"budgetMs":runner.timeout_ms,"admit":true});
+    let params = json!({"git":git_input(&runner),"primary":primary,"target":tree,"budgetMs":runner.timeout_ms,"admit":true,"waitId":args["requestId"]});
     let seed = call(events, "git.worktreeSeed", params).await?;
     let setup = setup(&Git::new(runner, step_scope()), primary, tree).await?;
     Ok(json!({"seed":seed,"setup":setup}))

@@ -60,14 +60,17 @@ fn push(_: u64, item: Value) {
             }
         }
         Some("state") => {
-            let channel = match item["part"].as_str() {
-                Some("setup") => "setup:state",
-                Some("omp") => "omp-update:state",
-                Some("cli") => "cli-update:state",
-                Some("ext") => "extension-update:state",
+            let state = item["state"].clone();
+            match item["part"].as_str() {
+                Some("setup") => crate::pages::broadcast("setup:state", state),
+                Some("omp") => {
+                    crate::hub::desktop::omp_update_changed(&state);
+                    crate::pages::broadcast("omp-update:state", state);
+                }
+                Some("cli") => crate::pages::broadcast("cli-update:state", state),
+                Some("ext") => crate::pages::broadcast("extension-update:state", state),
                 _ => return,
             };
-            momo_base::ipc::pages::broadcast(channel, item["state"].clone());
             if item["part"] != "setup" {
                 return;
             }

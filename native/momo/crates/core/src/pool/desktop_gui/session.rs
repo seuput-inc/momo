@@ -25,6 +25,7 @@ fn stock_command(kind: &str, c: &Value) -> Option<Value> {
         "set_model" => &["modelId", "provider", "subProvider", "accountId"],
         "cycle_model" if c["direction"] != "backward" => &[],
         "compact" | "handoff" => &["customInstructions"],
+        "branch" if c["entryId"].as_str().is_some_and(|id| !id.is_empty()) => &["entryId"],
         "fork" | "get_login_providers" | "live_stop" | "get_session_stats" => &[],
         "login" => &["providerId"],
         "logout" if c["all"] != true => &["providerId", "credentialId"],
@@ -123,7 +124,7 @@ impl Session<'_> {
     async fn note_session_change(&self, ctx: &Ctx, tab: &str, kind: &str, data: &Value) -> R<()> {
         let unstarted = match kind {
             "new_session" => true,
-            "switch_session" => false,
+            "switch_session" | "branch" => false,
             _ => return Ok(()),
         };
         if data["cancelled"] != true
@@ -443,6 +444,9 @@ async fn session_changes_and_typed_lines_update_unstarted_on_the_current_lane() 
         ("new_session", false, true),
         ("get_state", false, true),
         ("switch_session", true, true),
+        ("branch", true, true),
+        ("branch", false, false),
+        ("new_session", false, true),
         ("switch_session", false, false),
     ] {
         session
@@ -498,6 +502,15 @@ async fn session_changes_and_typed_lines_update_unstarted_on_the_current_lane() 
 
 #[test]
 fn stock_only_receives_the_contract_fields() {
+    assert_eq!(
+        stock_command(
+            "branch",
+            &json!({"entryId":"row","type":"prompt","itemTab":"other"})
+        ),
+        Some(json!({"type":"branch","entryId":"row"}))
+    );
+    assert!(stock_command("branch", &json!({})).is_none());
+    assert!(stock_command("branch", &json!({"entryId":""})).is_none());
     assert_eq!(
         stock_command(
             "set_model",

@@ -37,6 +37,10 @@ impl Ctx {
             }
             "status" => self.feed_status(tab, payload, from_link).await,
             "hostRun" => self.feed_host_run(tab, payload).await,
+            "worktreeWait" => {
+                self.worktree_wait(tab, payload.clone());
+                Ok(())
+            }
             "sessionDeleted" => self.feed_session_deleted(tab, payload).await,
             "folderGone" => self.close_finished(&[tab.to_string()]).await,
             "shownElsewhere" => self.shown_elsewhere(tab, payload).await,
@@ -125,6 +129,12 @@ impl Ctx {
             "resumeHandle" => self.feed_resume_handle(tab, payload).await,
             "backendResolved" => self.feed_backend_resolved(tab, payload).await,
             other => Err(fault("no_event", format!("The pool hears no `{other}`"))),
+        }
+    }
+
+    pub(super) fn worktree_wait(&self, tab: &str, payload: Value) {
+        if let Some(wins) = self.with(|pool| pool.entry(tab).map(Pool::windows_of)) {
+            self.send(wins, "WORKTREE_WAIT", payload);
         }
     }
 

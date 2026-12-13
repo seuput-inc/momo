@@ -15,10 +15,12 @@ mod memory;
 mod schedules;
 pub(crate) use memory::memory_launch;
 pub(crate) use schedules::{routine_activity, wake_done};
+mod peer_services;
 mod web;
 pub(crate) use web::{WEB_LAYOUT, save_web_layout};
 mod page;
 
+use crate::pages::broadcast;
 use crate::server::{Call, Events, Fault, PushCall, Registry, Scope};
 use momo_base::relock::Relock;
 use serde_json::{Value, json, value::to_raw_value};
@@ -61,6 +63,12 @@ fn active() -> Option<Arc<Services>> {
         .as_ref()
         .map(|d| d.services.clone())
         .filter(|s| !s.scope.cancelled())
+}
+
+pub(crate) fn push_desktop(method: &str, params: Value) {
+    if let Some(svc) = active() {
+        svc.push(method, params, None);
+    }
 }
 
 pub(crate) async fn call_desktop(method: &str, params: Value) -> R<Value> {
@@ -144,6 +152,8 @@ impl Desktop {
     async fn stop(self) {
         let svc = &self.services;
         svc.scope.cancel();
+        crate::disk::full::WATCH.paired(None);
+        let _ = svc.call("logs.close", json!({"watcher":1})).await;
         let _ = svc.call("sessions.close", json!({"index":"desktop"})).await;
         let (tx, rx) = tokio::sync::oneshot::channel();
         super::post(move || {
@@ -215,6 +225,21 @@ impl Services {
         }
     }
     async fn open(self: &Arc<Self>) -> R<Value> {
+        crate::disk::full::WATCH.paired(Some(self.events.clone()));
+        // Use the same feed for log:snapshot and live batches. A missing log
+        // directory is normal before the first run and must not prevent boot.
+        if let Ok(agent) = std::path::absolute(momo_base::fs::path::omp_agent_dir())
+            && let Err(error) = self
+                .call(
+                    "logs.start",
+                    json!({
+                        "watcher":1, "root":agent.with_file_name("logs"), "nextSequence":0
+                    }),
+                )
+                .await
+        {
+            eprintln!("momo-core: cannot start the log watcher: {}", error.message);
+        }
         self.call(
             "sessions.watch",
             json!({"index":"desktop","root":momo_base::fs::path::omp_agent_dir().join("sessions"),
@@ -278,6 +303,21 @@ impl Services {
             };
             self.session_event(&mut pending, name, &data);
             match name {
+                crate::disk::full::STATE => {
+                    self.push(
+                        "web.diskFullState",
+                        json!({"host":1, "files":data["files"]}),
+                        None,
+                    );
+                }
+                "logs.lines"
+                    if data["watcher"] == 1
+                        && data["batch"]["lines"]
+                            .as_array()
+                            .is_some_and(|lines| !lines.is_empty()) =>
+                {
+                    broadcast("log:line", data["batch"].clone());
+                }
                 "remote.devices.peerLimitsSet" => self.bots.homes_changed.notify_waiters(),
                 "routines.itemsLegacyDemand" => self.legacy_demand(data["active"] == true),
                 "remote.client.notice" => self.bot_notice(&mut pending, &data),
@@ -364,19 +404,33 @@ pub(crate) fn projects_changed(shell: &Events, state: &Value) {
     broadcast("sidebar-projects:state", json!({"state":state}));
 }
 
-fn broadcast(channel: &str, data: Value) {
-    crate::pages::send(&crate::web::router::paired_windows(), channel, &data);
-    momo_base::ipc::pages::broadcast(channel, data);
+pub(crate) fn omp_update_changed(state: &Value) {
+    if let Some(owner) = active().and_then(|svc| svc.links()) {
+        owner.announce(
+            |_| true,
+            crate::remote::devices::notices::OMP_UPDATE_EVENT,
+            state.clone(),
+        );
+    }
 }
 
 async fn dispatch(method: &str, params: Value, events: Events) -> R<Value> {
+    dispatch_bin(method, params, None, events).await
+}
+
+pub(crate) async fn dispatch_bin(
+    method: &str,
+    params: Value,
+    bin: Option<Vec<u8>>,
+    events: Events,
+) -> R<Value> {
     let handler = HANDLERS
         .get()
         .and_then(|r| r.get(method))
         .ok_or_else(|| Fault::new("no_handler", method))?;
     let reply = handler(Call {
         params: to_raw_value(&params).map_err(Fault::internal)?,
-        bin: None,
+        bin,
         events,
         scope: Scope::detached(),
     })
@@ -476,6 +530,7 @@ mod peer_tests {
         );
         // A viewer may read reply images before starting a command on this lane.
         let shot = check_paired_images(&mut wire, &bot, home.path()).await;
+        peer_services::tests::check(&mut wire, &bot).await;
         let start = wire.request("tab.start", json!({"rtab":"r1"})).await;
         assert_eq!(start["ok"], true, "{start}");
         let state = wire

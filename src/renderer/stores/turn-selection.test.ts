@@ -65,6 +65,17 @@ describe("turn selection", () => {
 			});
 		},
 	);
+	it("retries a picker refusal when ready arrived before the queued change was registered", async () => {
+		const { session, runtime, rpc } = runningTab();
+		session.setState({ isStreaming: false, runStatusVersion: 1 });
+		const apply = vi.fn(async () => true);
+		queueTurnSelection(id, { target: { model, nativeBackend: true, apply } }, true);
+		await runtime.command({ type: "prompt", message: "next" });
+		expect(apply).toHaveBeenCalledOnce();
+		expect(apply.mock.invocationCallOrder[0]).toBeLessThan(rpc.mock.invocationCallOrder[0]!);
+		expect(sessionRuntimeStore<ModelStore>(id, "model")?.getState().nextTurn).toBeNull();
+	});
+
 	it("does not miss a host ready reading that overtakes a busy reply", async () => {
 		const { session, runtime, rpc } = runningTab();
 		const settling = Promise.withResolvers<"busy">();
@@ -82,6 +93,51 @@ describe("turn selection", () => {
 		await runtime.command({ type: "prompt", message: "next" });
 		expect(apply).toHaveBeenCalledTimes(2);
 		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["set_thinking_level", "prompt"]);
+	});
+	it("applies a newer account pick when the old request rejects before the next prompt", async () => {
+		const { session, runtime, rpc } = runningTab();
+		const pending = Promise.withResolvers<boolean>();
+		const first = vi.fn(() => pending.promise);
+		const second = vi.fn(async () => true);
+		queueTurnSelection(id, { target: { model, nativeBackend: true, apply: first } });
+		session.setState({ isStreaming: false });
+		await Promise.resolve();
+		expect(first).toHaveBeenCalledOnce();
+		queueTurnSelection(id, { target: { model, nativeBackend: true, apply: second } });
+		const sent = runtime.command({ type: "prompt", message: "next" });
+		pending.reject(new Error("first account unavailable"));
+		await sent;
+		expect(second).toHaveBeenCalledOnce();
+		expect(second.mock.invocationCallOrder[0]).toBeLessThan(rpc.mock.invocationCallOrder[0]!);
+		expect(sessionRuntimeStore<ModelStore>(id, "model")?.getState().nextTurn).toBeNull();
+	});
+	it("keeps a newer pick made while the first model's effort is being set", async () => {
+		const { session, runtime, rpc } = runningTab();
+		const started = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		rpc.mockImplementationOnce(async () => {
+			started.resolve();
+			await finish.promise;
+			return {
+				type: "response",
+				command: "set_thinking_level",
+				success: true,
+				data: { thinkingLevel: "high", thinkingConfigured: "high" },
+			};
+		});
+		const first = vi.fn(async () => true);
+		const second = vi.fn(async () => true);
+		queueTurnSelection(id, { target: { model, nativeBackend: true, apply: first } });
+		queueTurnSelection(id, { effort: "high" });
+		session.setState({ isStreaming: false });
+		await started.promise;
+		queueTurnSelection(id, { target: { model: { ...model, id: "final" }, nativeBackend: true, apply: second } });
+		const sent = runtime.command({ type: "prompt", message: "next" });
+		finish.resolve();
+		await sent;
+		expect(first).toHaveBeenCalledOnce();
+		expect(second).toHaveBeenCalledOnce();
+		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["set_thinking_level", "set_thinking_level", "prompt"]);
 	});
 	it("drops a queued switch when the tab is reopened before the idle batch settles", async () => {
 		const { session, rpc } = runningTab();

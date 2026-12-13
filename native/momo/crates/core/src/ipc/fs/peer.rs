@@ -15,6 +15,93 @@ pub(super) use upload::{register, upload, window_closed};
 // HOST_UPLOAD_PART_BYTES and HOST_DOWNLOAD_PART_BYTES, bounded by the link's JSON frame.
 const PART: usize = 8 * 1024 * 1024;
 
+/// The host takes the workspace from the authenticated view, never params.cwd.
+/// Reuse the desktop's read, mutation, search and upload limits and validation.
+pub(crate) async fn serve(
+    method: &str,
+    cwd: Option<String>,
+    params: Value,
+    link: u64,
+    caller: &IpcContext,
+    events: crate::server::Events,
+) -> Result<Value, Fault> {
+    use crate::fs::workspace;
+    use momo_base::relock::Relock;
+    let invalid = || Fault::invalid_params(format!("Invalid {method} parameters"));
+    match method {
+        workspace::READ_IMAGE => Ok(workspace::peer_image(cwd, params).await),
+        "host.fs.readBinary" => Ok(Read::peer_binary(cwd, params, None).await),
+        "host.fs.readRange" => {
+            let offset = params["offset"]
+                .as_u64()
+                .filter(|n| *n <= download::DESKTOP_MAX)
+                .ok_or_else(invalid)?;
+            let length = params["length"]
+                .as_u64()
+                .filter(|n| *n <= PART as u64)
+                .ok_or_else(invalid)?;
+            Ok(Read::peer_binary(cwd, params, Some((offset, length))).await)
+        }
+        "fs.mutate" => {
+            super::edit(
+                cwd.ok_or_else(workspace::no_workspace)?,
+                params["mutation"].clone(),
+                None,
+            )
+            .await
+        }
+        "fs.search" => super::search_workspace(cwd, &params["request"])
+            .await?
+            .ok_or_else(invalid),
+        "host.files.upload" | "host.files.uploadPart" => {
+            let split = method == "host.files.uploadPart";
+            let name = params["name"]
+                .as_str()
+                .filter(|s| (1..=1024).contains(&s.encode_utf16().count()))
+                .ok_or_else(invalid)?;
+            let data = params["dataBase64"].as_str().ok_or_else(invalid)?;
+            let limit = if split { PART } else { upload::FRAME };
+            if data.len() > limit.div_ceil(3) * 4 {
+                return Err(invalid());
+            }
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .map_err(|_| invalid())?;
+            if bytes.len() > limit {
+                return Err(invalid());
+            }
+            // Single frames use the same checked store and error codes as final parts.
+            let (upload, index, last) = if split {
+                (
+                    params["upload"]
+                        .as_str()
+                        .filter(|s| (8..=64).contains(&s.encode_utf16().count()))
+                        .ok_or_else(invalid)?
+                        .to_owned(),
+                    params["index"]
+                        .as_u64()
+                        .filter(|n| *n < (1 << 53))
+                        .ok_or_else(invalid)?,
+                    params["last"].as_bool().ok_or_else(invalid)?,
+                )
+            } else {
+                (crate::web::uploads::uuid(), 0, true)
+            };
+            let args = json!({"name":name,"owner":link,"deviceId":caller.caller.device_id,
+                "userData":caller.user_data,"upload":upload,"index":index,"last":last});
+            crate::hub::desktop::dispatch_bin("remote.uploadPart", args, Some(bytes), events).await
+        }
+        _ => {
+            let op = [Read::List, Read::Text, Read::Stat]
+                .into_iter()
+                .find(|op| op.method() == method)
+                .ok_or_else(invalid)?;
+            let locale = super::CONFIG.relock().list_locale.clone();
+            Ok(op.local(cwd, params, locale).await.0)
+        }
+    }
+}
+
 pub(super) struct Peer<'a> {
     device: &'a str,
     tab: &'a str,

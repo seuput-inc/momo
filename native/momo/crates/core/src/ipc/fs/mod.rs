@@ -4,6 +4,7 @@ mod notebook;
 mod peer;
 pub(super) use notebook::request as notebook;
 pub(crate) use peer::read as read_peer;
+pub(crate) use peer::serve as serve_peer;
 
 use super::{Handled, HandledBin, IpcContext, shell, shell_request};
 use crate::fs::{
@@ -19,13 +20,6 @@ use std::sync::{LazyLock, Mutex};
 /// The copies "Save a copy" wrote on this computer: only these are revealed for `fs:reveal-copy` (its toast's "Reveal
 /// in Finder", whatever tab is in front).
 static SAVED_COPIES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
-
-/// `fs:changed` to every desktop window (the shell's `pages.broadcast`) and every paired page (its router), as main's
-/// `everywhere` sent it.
-fn everywhere(channel: &str, data: Value) {
-    crate::pages::send(&crate::web::router::paired_windows(), channel, &data);
-    momo_base::ipc::pages::broadcast(channel, data);
-}
 
 /// What a write that landed took away from where it was (main's `fsChangeGone`): the entries a move (or its undo, or
 /// the answer `moveResult` found) moved, the renamed or trashed one; none for a new entry. `None` for a write that
@@ -68,7 +62,7 @@ fn tell_changed(
     if let Some(origin) = origin {
         event["origin"] = origin.into();
     }
-    everywhere("fs:changed", event);
+    crate::pages::broadcast("fs:changed", event);
 }
 
 pub(crate) enum Workspace {
@@ -306,16 +300,19 @@ pub(super) fn mutate(ctx: IpcContext, args: Vec<Value>) -> Handled {
             Workspace::Local(Some(root)) if !root.is_empty() => root,
             _ => return Ok(Some(workspace::failure(workspace::no_workspace()))),
         };
-        let mut result = workspace::edit(root.clone(), mutation.clone()).await;
-        if let Some(path) = result.as_object_mut().and_then(|o| o.remove("trashPath"))
-            && let Err(fault) =
-                shell_request::<Value>("shell.trashItem", &json!({"path":path})).await
-        {
-            return Ok(Some(json!({"ok":false,"error":fault.message})));
-        }
-        tell_changed(&root, None, &mutation, &result, origin);
-        Ok(Some(result))
+        edit(root, mutation, origin).await.map(Some)
     })
+}
+
+async fn edit(root: String, mutation: Value, origin: Option<String>) -> Result<Value, Fault> {
+    let mut result = workspace::edit(root.clone(), mutation.clone()).await;
+    if let Some(path) = result.as_object_mut().and_then(|o| o.remove("trashPath"))
+        && let Err(fault) = shell_request::<Value>("shell.trashItem", &json!({"path":path})).await
+    {
+        return Ok(json!({"ok":false,"error":fault.message}));
+    }
+    tell_changed(&root, None, &mutation, &result, origin);
+    Ok(result)
 }
 
 fn desktop_stock() -> Result<(&'static str, crate::server::Events), Fault> {
@@ -370,40 +367,43 @@ pub(super) fn search(ctx: IpcContext, args: Vec<Value>) -> Handled {
             }
             Workspace::Local(root) => root,
         };
-        let Some(root) = root.filter(|s| !s.is_empty()) else {
-            return Ok(Some(
-                json!({"ok":false,"code":"no_workspace","error":"No workspace","files":0,"matches":[],"limited":false}),
-            ));
-        };
-        let request = &p["request"];
-        let Some(mut params) = search_params(request) else {
-            return Ok(Some(
-                json!({"ok":false,"code":"invalid_path","error":"Invalid search","files":0,"matches":[],"limited":false}),
-            ));
-        };
-        let (host, events) = desktop_stock()?;
-        params["root"] = root.into();
-        match crate::stock::request_in_process(
-            &events,
-            host,
-            "search.text",
-            &params,
-            std::time::Duration::from_secs(30),
-        )
-        .await
-        {
-            Ok(result) if result["invalidRegex"].is_string() => Ok(Some(
-                json!({"ok":false,"code":"invalid_regex","error":result["invalidRegex"],"files":0,"matches":[],"limited":false}),
-            )),
-            Ok(mut result) => {
-                result["ok"] = true.into();
-                Ok(Some(result))
-            }
-            Err(fault) => Ok(Some(
-                json!({"ok":false,"files":0,"matches":[],"limited":false,"error":fault.message}),
-            )),
-        }
+        search_workspace(root, &p["request"]).await
     })
+}
+
+async fn search_workspace(root: Option<String>, request: &Value) -> Result<Option<Value>, Fault> {
+    let Some(root) = root.filter(|s| !s.is_empty()) else {
+        return Ok(Some(
+            json!({"ok":false,"code":"no_workspace","error":"No workspace","files":0,"matches":[],"limited":false}),
+        ));
+    };
+    let Some(mut params) = search_params(request) else {
+        return Ok(Some(
+            json!({"ok":false,"code":"invalid_path","error":"Invalid search","files":0,"matches":[],"limited":false}),
+        ));
+    };
+    let (host, events) = desktop_stock()?;
+    params["root"] = root.into();
+    match crate::stock::request_in_process(
+        &events,
+        host,
+        "search.text",
+        &params,
+        std::time::Duration::from_secs(30),
+    )
+    .await
+    {
+        Ok(result) if result["invalidRegex"].is_string() => Ok(Some(
+            json!({"ok":false,"code":"invalid_regex","error":result["invalidRegex"],"files":0,"matches":[],"limited":false}),
+        )),
+        Ok(mut result) => {
+            result["ok"] = true.into();
+            Ok(Some(result))
+        }
+        Err(fault) => Ok(Some(
+            json!({"ok":false,"files":0,"matches":[],"limited":false,"error":fault.message}),
+        )),
+    }
 }
 
 /// Convert the attachment through the installed omp worker, the same image path used for a phone photo.

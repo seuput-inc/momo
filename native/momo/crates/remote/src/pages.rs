@@ -36,6 +36,21 @@ pub fn pushed() -> u64 {
     crate::hub::pushed()
 }
 
+/// Shared state reaches the paired router (which enforces each device's grants)
+/// and every desktop document. Desktop-only state uses ipc::pages directly.
+pub fn broadcast(channel: &str, data: Value) {
+    broadcast_except(channel, data, None);
+}
+
+pub fn broadcast_except(channel: &str, data: Value, except: Option<i64>) {
+    let mut paired = crate::web::router::paired_windows();
+    paired.retain(|win| Some(*win) != except);
+    if !paired.is_empty() {
+        send(&paired, channel, &data);
+    }
+    momo_base::ipc::pages::broadcast_except(channel, data, except);
+}
+
 /// `data` on `channel` (an `IPC_EVENTS` value) to every window of `wins`, its JSON written once.
 pub fn send(wins: &[i64], channel: &str, data: &Value) {
     let Ok(text) = serde_json::to_vec(data) else {

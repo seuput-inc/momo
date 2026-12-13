@@ -79,6 +79,13 @@ fn publish(event: &str, data: Value) {
 }
 
 fn changed(ctx: &IpcContext, effect: Value) {
+    // The private mirror receives extra effects such as logging information.
+    // Other pages receive only the key and read their own preference overlay.
+    momo_remote::pages::broadcast_except(
+        "prefs:changed",
+        json!({"key":effect["key"]}),
+        ctx.caller.window,
+    );
     publish(
         "prefs.changed",
         json!({"window":ctx.caller.window,"effect":effect}),

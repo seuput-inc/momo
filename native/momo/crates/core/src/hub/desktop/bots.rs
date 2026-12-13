@@ -125,7 +125,17 @@ pub(super) async fn request(
 /// A second attempt can only reuse a charge when the recipient also dedupes
 /// that same id. Returning false means this invocation must never refund it.
 pub(crate) fn reserve(profile: &Path, device: &str, id: &str, replay_charged: bool) -> R<bool> {
-    let result = quota::reserve(profile, Which::Peers, device, id, 1)?;
+    reserve_requests(profile, device, id, 1, replay_charged)
+}
+
+pub(super) fn reserve_requests(
+    profile: &Path,
+    device: &str,
+    id: &str,
+    requests: u64,
+    replay_charged: bool,
+) -> R<bool> {
+    let result = quota::reserve(profile, Which::Peers, device, id, requests)?;
     if result["ok"] == true {
         return Ok(true);
     }

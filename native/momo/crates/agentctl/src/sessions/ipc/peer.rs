@@ -166,6 +166,10 @@ pub async fn request(ctx: IpcContext, method: &str, mut params: Value) -> Result
     }
     let path = params["sessionPath"].as_str().unwrap_or_default();
     match method {
+        "sessions.handoff.folder"
+        | "sessions.handoff.put"
+        | "sessions.handoff.commit"
+        | "sessions.handoff.abort" => return lifecycle::receive(ctx, method, &params).await,
         "sessions.list" => return list(ctx, &params).await,
         "sessions.search" => {
             let index = binding();
@@ -268,6 +272,62 @@ mod tests {
             .is_err()
         );
     }
+    #[tokio::test]
+    async fn paired_handoff_uses_the_host_profile_and_authenticated_sender() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = |device: &str| IpcContext {
+            caller: serde_json::from_value(json!({"key":"peer","deviceId":device})).unwrap(),
+            user_data: Some(dir.path().to_owned()),
+        };
+        let folder = request(
+            ctx("one"),
+            "sessions.handoff.folder",
+            json!({"cwd":dir.path(),"origin":null}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(folder["folder"], json!(dir.path()));
+        let part = json!({"id":"transfer-123","rel":"session.jsonl","dataBase64":"e30K","offset":0,
+            "userData":"wrong","from":"spoof"});
+        let received = request(ctx("one"), "sessions.handoff.put", part.clone())
+            .await
+            .unwrap();
+        assert_eq!(received["received"], 3);
+        assert_eq!(
+            std::fs::read(dir.path().join("handoff-in/transfer-123/session.jsonl")).unwrap(),
+            b"{}\n"
+        );
+        assert_eq!(
+            request(ctx("two"), "sessions.handoff.abort", part.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "handoff_unknown"
+        );
+        let aborted = request(ctx("one"), "sessions.handoff.abort", part.clone())
+            .await
+            .unwrap();
+        assert_eq!(aborted["state"], "aborted");
+        assert_eq!(
+            request(ctx("one"), "sessions.handoff.put", part)
+                .await
+                .unwrap_err()
+                .code,
+            "handoff_aborted"
+        );
+        assert_eq!(
+            request(
+                ctx("one"),
+                "sessions.handoff.commit",
+                json!({"id":"transfer-123","cwd":"relative","fileName":"a.jsonl"})
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "invalid_params"
+        );
+    }
+
     #[tokio::test]
     async fn paired_session_requests_do_not_forward_mutations_or_follow_relative_files() {
         for (method, payload) in [

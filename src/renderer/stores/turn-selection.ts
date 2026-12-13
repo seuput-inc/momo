@@ -109,18 +109,28 @@ export function queueTurnSelection(
 		try {
 			// Reduce the whole batch first. An immediate retry can follow agent_end.
 			await Promise.resolve();
+			let applied: TurnModel | undefined;
 			while (current()) {
 				if (busy()) return;
 				const pick = model.getState().nextTurn;
 				if (!pick) return;
 				const version = session.getState().runStatusVersion;
-				const result = pick.target ? await pick.target.apply() : true;
+				let result: boolean | "busy" = true;
+				if (pick.target && pick.target !== applied) {
+					// Treat a lost reply like a refused pick. A different account
+					// selected in the meantime still has to run before the prompt.
+					result = await pick.target.apply().catch(error => {
+						toastError({ title: translate("modelPicker.failed"), error });
+						return false;
+					});
+				}
 				if (result === "busy") {
 					// The host may still be settling after agent_end. Don't miss a ready
 					// reading that arrived while its refusal was in flight.
 					if (session.getState().runStatusVersion === version) return;
 					continue;
 				}
+				if (result) applied = pick.target;
 				const latest = model.getState().nextTurn;
 				if (!latest) return;
 				if (latest.target !== pick.target) continue;
@@ -138,6 +148,8 @@ export function queueTurnSelection(
 						destination ? createTabRpc(destination.command) : window.omp.rpc,
 						latest.effort,
 					);
+					// A picker can still replace the model or effort during its RPC.
+					if (model.getState().nextTurn !== latest) continue;
 				}
 				break;
 			}
@@ -149,7 +161,7 @@ export function queueTurnSelection(
 			applying = false;
 		}
 	};
-	const off = session.subscribe(() => {
+	const whenIdle = () => {
 		if (applying) return;
 		if (!current()) {
 			model.setState({ nextTurn: null });
@@ -158,12 +170,16 @@ export function queueTurnSelection(
 		if (busy()) return;
 		const done = flush();
 		if (tabId) holdTurnCommands(tabId, done);
-	});
+	};
+	const off = session.subscribe(whenIdle);
 	const reset = model.subscribe(state => {
 		if (!state.nextTurn) {
 			off();
 			reset();
 		}
 	});
+	// A pick made while the tab looked idle can receive "busy" after the host's
+	// final ready push. Recheck once now, then wait for a new status on refusal.
+	if (hostBusy) whenIdle();
 	return true;
 }

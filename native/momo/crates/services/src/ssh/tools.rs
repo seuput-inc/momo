@@ -407,7 +407,7 @@ pub(super) fn open(
         env,
         None,
         Some(owner.clone()),
-        Arc::new(crate::ipc::pages::broadcast),
+        Arc::new(momo_remote::pages::broadcast),
     ));
     if let Some(old) = open.replace(Arc::clone(&tools)) {
         old.dispose();

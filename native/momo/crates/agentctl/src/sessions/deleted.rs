@@ -404,14 +404,26 @@ impl Store {
     }
 
     /// The transfers still pending, oldest first.
-    fn pending_handoffs(&self) -> Vec<Value> {
+    fn transfers(&self) -> impl Iterator<Item = (&str, &Handoff)> {
         self.order
             .iter()
             .filter_map(|key| self.entries.get(key))
             .filter_map(|entry| {
                 let handoff = entry.handoff.as_ref().filter(|h| h.to.is_none())?;
-                Some(json!({ "path": entry.path, "id": handoff.id, "device": handoff.device }))
+                Some((entry.path.as_str(), handoff))
             })
+    }
+
+    fn pending_handoffs(&self) -> Vec<Value> {
+        self.transfers()
+            .map(|(path, handoff)| json!({ "path": path, "id": handoff.id, "device": handoff.device }))
+            .collect()
+    }
+
+    fn pending_for(&self, host: &str) -> Vec<(String, String)> {
+        self.transfers()
+            .filter(|(_, h)| h.device == host)
+            .map(|(path, h)| (path.to_owned(), h.id.clone()))
             .collect()
     }
 
@@ -522,6 +534,11 @@ pub(super) fn begin_handoff(path: &str, id: &str, device: &str) -> Result<(), Fa
     with(current.as_deref(), |store| {
         store.begin_handoff(path, id, device, now_ms())
     })
+}
+
+pub(super) fn pending_for(host: &str) -> Vec<(String, String)> {
+    let current = stores().current.clone();
+    with(current.as_deref(), |store| store.pending_for(host))
 }
 
 pub(super) fn pending(path: &str, id: Option<&str>) -> bool {
@@ -831,6 +848,8 @@ mod tests {
         let again = Store::load(Some(file.clone()));
         assert!(again.get("/work/a.jsonl", None).is_some());
         let path = node_resolve("/work/a.jsonl");
+        assert!(again.pending_for("other").is_empty());
+        assert_eq!(again.pending_for("mini"), [(path.clone(), "t1".into())]);
         assert_eq!(
             again.pending_handoffs(),
             [json!({ "path": path, "id": "t1", "device": "mini" })]
@@ -855,6 +874,7 @@ mod tests {
         let moved = Store::load(Some(file));
         assert!(moved.get("/work/a.jsonl", None).is_some());
         assert!(moved.pending_handoffs().is_empty());
+        assert!(moved.pending_for("mini").is_empty());
         assert_eq!(
             moved.list(),
             [

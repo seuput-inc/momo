@@ -82,6 +82,8 @@ static ROUTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 /// A lane's batch and main's slimmer (hub thread).
 #[derive(Default)]
 struct LaneStream {
+    /// Only a local omp process has a bridge the desktop can probe.
+    omp_pid: Option<u32>,
     drain: EventDrain,
     /// The `cmd` of the batch's first event: main fences a batch as it fenced the frames.
     cmd: Option<Value>,
@@ -209,14 +211,29 @@ pub(crate) fn lane_event(
         match name {
             "sidecar.session" => super::peer::emit(tab, "session", &data["identity"]),
             "sidecar.resumeHandle" => super::peer::emit(tab, "resumeHandle", &data["resumeHandle"]),
-            "sidecar.bridgeState" => super::peer::emit(
-                tab,
-                "bridge",
-                &json!({
-                    "ompVersion": crate::stock::desktop_env().get("OMP_VERSION").cloned().unwrap_or_default(),
-                    "connected": data["connected"]==true,"error":data["error"].as_str().unwrap_or_default()
-                }),
-            ),
+            "sidecar.bridgeState" => {
+                let version = crate::tools::active_instance()
+                    .and_then(|tools| {
+                        crate::tools::omp::state(&tools)["installed"]
+                            .as_str()
+                            .map(str::to_owned)
+                    })
+                    .or_else(|| crate::stock::desktop_env().get("OMP_VERSION").cloned())
+                    .unwrap_or_default();
+                if let Some(pid) = with_stream(lane, |stream| stream.omp_pid)
+                    && !version.is_empty()
+                {
+                    crate::hub::bridge_health::probe(lane, pid, &version, &data);
+                }
+                super::peer::emit(
+                    tab,
+                    "bridge",
+                    &json!({
+                        "ompVersion":version, "connected":data["connected"]==true,
+                        "error":data["error"].as_str().unwrap_or_default()
+                    }),
+                );
+            }
             _ => {}
         }
         if matches!(
@@ -314,7 +331,14 @@ pub(crate) fn lane_event(
             {
                 super::peer::spawned(tab);
             }
-            with_stream(lane, |stream| stream.main.reset());
+            with_stream(lane, |stream| {
+                stream.main.reset();
+                stream.omp_pid = if name == "sidecar.spawned" && data["executionHost"].is_null() {
+                    data["pid"].as_u64().and_then(|pid| pid.try_into().ok())
+                } else {
+                    None
+                };
+            });
         }
         _ => {}
     }

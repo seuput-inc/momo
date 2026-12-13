@@ -262,6 +262,7 @@ impl Services {
             }
             let events = self.events.clone();
             hub::post(move || session_list::attach(key, events));
+            ipc::resume_handoffs(device);
         } else {
             if links.get(device).is_none_or(|(client, _)| *client != id) {
                 return;
@@ -293,6 +294,14 @@ impl Services {
         }
         let data = &notice["data"];
         match notice["kind"].as_str() {
+            Some("ompUpdate") => broadcast(
+                "host-omp-update:state",
+                json!({"device":device,"state":data}),
+            ),
+            Some("schedules") => broadcast(
+                "host-schedules:state",
+                json!({"device":device,"state":data}),
+            ),
             Some("summaries") => broadcast(
                 "sessions:summaries-changed",
                 json!({"device":device,"change":data}),

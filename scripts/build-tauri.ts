@@ -52,6 +52,7 @@ function sourceFiles(): Map<string, string> {
 		"native/momo/crates/core/src/owner.rs",
 		"native/momo/crates/base/src/fs/path.rs",
 		"native/momo/crates/core/src/ipc/channels.json",
+		"native/momo/crates/core/src/ipc/paired-shell.json",
 		"native/momo/Cargo.toml",
 		"native/momo/.cargo/config.toml",
 		"scripts/mac-strip.ts",

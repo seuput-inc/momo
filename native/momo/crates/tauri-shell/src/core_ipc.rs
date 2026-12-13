@@ -952,6 +952,7 @@ type PortAsk = fn(&str, &Value) -> Result<Value, crate::wire::WireError>;
 /// `unknown_method`.
 fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
     Some(match method {
+        "ipc.paired" => (AskThread::Blocking, crate::ipc_router::paired),
         "net.online" => (AskThread::Blocking, |_, _| {
             Ok(json!(crate::native_services::system::online()))
         }),
@@ -1316,7 +1317,6 @@ fn caller_json(caller: &Caller) -> Value {
             "connId": Value::Null,
             "deviceId": Value::Null,
         }),
-        #[cfg(test)]
         Caller::Main {
             key,
             window,
@@ -1518,6 +1518,7 @@ mod tests {
         for method in [
             "shell.trashItem",
             "fs.saveDestination",
+            "ipc.paired",
             "net.online",
             "macPermissions.status",
             "macPermissions.request",

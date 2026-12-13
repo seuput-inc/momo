@@ -150,7 +150,7 @@ impl Service {
         if let Some(port) = &self.port {
             port.tell("changed", state);
         } else {
-            crate::ipc::pages::broadcast(STATE_CHANNEL, state.clone());
+            natives::broadcast(STATE_CHANNEL, state.clone());
         }
     }
 

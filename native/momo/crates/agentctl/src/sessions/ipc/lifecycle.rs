@@ -471,6 +471,108 @@ fn manifest(root: &Path, path: &Path, blobs: &Path) -> Result<Vec<Part>, Fault> 
     Ok(parts)
 }
 
+/// The link supplies the sender, this profile supplies storage, and only stock
+/// decides where to install the journal. Never forward the peer's raw object.
+pub(super) async fn receive(ctx: IpcContext, method: &str, params: &Value) -> Result<Value, Fault> {
+    use crate::remote::handoff;
+    let invalid = || Fault::invalid_params("Invalid session handover");
+    let text = |key: &str, max: usize| {
+        params[key]
+            .as_str()
+            .filter(|s| !s.is_empty() && !s.contains('\0') && s.encode_utf16().count() <= max)
+            .map(str::to_owned)
+            .ok_or_else(invalid)
+    };
+    if method == "sessions.handoff.folder" {
+        let cwd = text("cwd", 4096)?;
+        let origin = if params["origin"].is_null() {
+            None
+        } else {
+            Some(text("origin", 2048)?)
+        };
+        if origin.is_none() {
+            let folder = (absolute(&cwd)
+                && tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir()))
+            .then_some(cwd);
+            return Ok(json!({"folder":folder}));
+        }
+        let projects =
+            crate::routines::sidebar_projects::ipc_command(ctx, vec![json!({"action":"get"})])
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+        let candidates = projects["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["missing"] != true)
+            .filter_map(|p| p["path"].as_str().map(str::to_owned))
+            .collect();
+        let git = git_runner().await?;
+        let runner = crate::git::run::Git::new(git.clone(), Scope::detached());
+        let folder = handoff::folder(
+            handoff::FolderParams {
+                git,
+                cwd,
+                origin,
+                candidates,
+            },
+            &runner,
+        )
+        .await;
+        return Ok(json!({"folder":folder}));
+    }
+    let of = handoff::Of {
+        id: text("id", 64)?,
+        from: ctx.caller.device_id.ok_or_else(invalid)?,
+        user_data: ctx.user_data.ok_or_else(invalid)?,
+    };
+    match method {
+        "sessions.handoff.put" => {
+            let part = handoff::Put {
+                of,
+                rel: text("rel", 1024)?,
+                offset: params["offset"]
+                    .as_u64()
+                    .filter(|n| *n <= 1 << 30)
+                    .ok_or_else(invalid)?,
+            };
+            let data = params["dataBase64"]
+                .as_str()
+                .filter(|s| s.len() <= PART_BYTES.div_ceil(3) * 4)
+                .ok_or_else(invalid)?;
+            let bytes = STANDARD.decode(data).map_err(|_| invalid())?;
+            if bytes.len() > PART_BYTES {
+                return Err(invalid());
+            }
+            sessions::blocking(move || handoff::put(&part, &bytes)).await
+        }
+        "sessions.handoff.commit" => {
+            let cwd = text("cwd", 4096)?;
+            let file_name = text("fileName", 255)?;
+            if !absolute(&cwd) {
+                return Err(invalid());
+            }
+            let paths = stock(&binding(), "sessions.handoff_paths", "", Some(&cwd)).await?;
+            let landing = handoff::Commit {
+                of,
+                cwd,
+                file_name,
+                session_dir: paths["sessionDir"].as_str().ok_or_else(invalid)?.into(),
+                blobs_dir: paths["blobsDir"].as_str().ok_or_else(invalid)?.into(),
+            };
+            let result = sessions::blocking(move || handoff::commit(&landing)).await?;
+            if let Some(path) = result["sessionPath"].as_str() {
+                changed(vec![path.to_owned()]);
+            }
+            Ok(result)
+        }
+        "sessions.handoff.abort" => sessions::blocking(move || handoff::abort(&of)).await,
+        _ => Err(invalid()),
+    }
+}
+
 async fn send_part(host: &str, id: &str, part: Part) -> Result<(), Fault> {
     let mut file = sessions::blocking(move || {
         let source = sessions::open_checked(&part.file).ok_or_else(invalid)?;
@@ -577,8 +679,58 @@ async fn reconcile(path: &str, id: &str, host: &str) -> (Settlement, bool) {
     }
 }
 
+/// A previous generation may never have received its commit reply. Only the
+/// authenticated destination can settle the pending tombstone. Claim before
+/// asking so reconnect cannot abort a transfer still uploading here.
+pub fn resume_handoffs(host: &str) {
+    for (path, id) in deleted::pending_for(host) {
+        let Ok(claim) = Mutation::begin(&path, None) else {
+            continue;
+        };
+        if !deleted::pending(&path, Some(&id)) {
+            continue;
+        }
+        let host = host.to_owned();
+        tokio::spawn(async move {
+            let _claim = claim;
+            let (result, again) = reconcile(&path, &id, &host).await;
+            if matches!(result, Settlement::Moved { .. }) {
+                finish(&path, &host).await;
+            } else if again {
+                retry(path, id, host);
+            }
+        });
+    }
+}
+
+/// A reconnect can probe again while the previous retry sleeps. Keep one
+/// background loop per transfer even across repeated link changes.
+struct Retry(String);
+
+static RETRIES: std::sync::LazyLock<Mutex<HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+impl Retry {
+    fn claim(id: &str) -> Option<Self> {
+        RETRIES
+            .relock()
+            .insert(id.to_owned())
+            .then(|| Self(id.to_owned()))
+    }
+}
+
+impl Drop for Retry {
+    fn drop(&mut self) {
+        RETRIES.relock().remove(&self.0);
+    }
+}
+
 fn retry(path: String, id: String, host: String) {
+    let Some(ticket) = Retry::claim(&id) else {
+        return;
+    };
     tokio::spawn(async move {
+        let _ticket = ticket;
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
             if !deleted::pending(&path, Some(&id)) {
@@ -696,6 +848,15 @@ pub(super) async fn hand_off(ctx: IpcContext, path: &str, host: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_reconnects_do_not_multiply_handoff_retries() {
+        let ticket = Retry::claim("transfer-1").unwrap();
+        assert!(Retry::claim("transfer-1").is_none());
+        assert!(Retry::claim("transfer-2").is_some());
+        drop(ticket);
+        assert!(Retry::claim("transfer-1").is_some());
+    }
 
     #[test]
     fn native_delete_requires_a_unique_matching_backend_and_handle() {
