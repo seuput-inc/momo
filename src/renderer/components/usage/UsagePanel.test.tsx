@@ -428,7 +428,12 @@ describe("the usage popover", () => {
 		useUiStore.setState({ openInsights, openAccounts });
 		await openPopover();
 		const codex = await openDetail(rows()[2]);
-		expect(codex?.querySelector("[data-usage-detail-window]")?.textContent).toMatch(/^5h· resets in 2[89]d .*6%$/);
+		const window = codex?.querySelector("[data-usage-detail-window]");
+		expect(window?.textContent).toMatch(/^5h6%2[89]d/);
+		expect(window?.getAttribute("title")).toMatch(/^resets in 2[89]d/);
+		expect(window?.querySelector('[role="progressbar"]')?.getAttribute("aria-valuetext")).toBe(
+			`6% · ${window?.getAttribute("title")}`,
+		);
 		// One way to the history: the footer, never a link on each account.
 		expect(codex?.querySelector("[data-usage-detail-history]")).toBeNull();
 		await click(panel()?.querySelector("[data-usage-details] button"));
@@ -438,6 +443,41 @@ describe("the usage popover", () => {
 		await click(strip());
 		await click(panel()?.querySelector("[data-usage-manage] button"));
 		expect(openAccounts).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps both compact countdowns and a separate usage toggle on each of four Codex accounts", async () => {
+		overview = overviewOf(
+			[0, 0.25, 0.78, 1].map((used, i) =>
+				cliEntry(
+					`codex-${i}`,
+					`account${i}@example.com`,
+					[usageWindow("5h", used, 4 * HOUR + 30_000), usageWindow("7d", 0.64, 5 * DAY + 8 * HOUR + 30_000)],
+					{
+						backend: { kind: "provider_cli", provider: "codex" },
+						provider: "codex",
+						plan: { tier: "team", label: "Team" },
+						source: "codex_usage",
+						fetchedAtMs: Date.now(),
+					},
+				),
+			),
+		);
+		await openPopover();
+		const detail = await openDetail(rows()[0]);
+		const accounts = [...(detail?.querySelectorAll("[data-usage-account]") ?? [])];
+		expect(accounts).toHaveLength(4);
+		for (const [i, account] of accounts.entries()) {
+			const name = account.querySelector("h4");
+			expect(name?.textContent).toBe(`account${i}@example.com`);
+			expect(name?.getAttribute("aria-description")).toBe("Updated just now · Read from ChatGPT");
+			expect(account.textContent).not.toContain("Updated");
+			expect(account.querySelector("[data-usage-plan]")?.textContent).toBe("Team");
+			const windows = [...account.querySelectorAll("[data-usage-detail-window]")];
+			expect(windows.map(w => w.textContent)).toEqual([`5h${[0, 25, 78, 100][i]}%4h`, "Weekly64%5d 8h"]);
+		}
+		await click(accounts[1]?.querySelector("[data-usage-toggle]"));
+		expect(accounts[1]?.querySelector("[data-usage-detail-window]")).toBeNull();
+		expect(detail?.querySelectorAll("[data-usage-detail-window]")).toHaveLength(6);
 	});
 
 	it("shows the focused Claude Code account once in both modes and one warning for its failed siblings", async () => {
@@ -568,11 +608,20 @@ describe("Antigravity's quota pools", () => {
 			"7d:3p",
 			"5h:3p",
 		]);
-		expect(windows[0]?.textContent).toMatch(/^Gemini · Weekly· resets in 5d [12]h.*20%$/);
-		expect(windows[2]?.textContent).toMatch(/^Claude\/GPT · Weekly· resets in 2d [89]h.*50%$/);
-		expect(windows[3]?.textContent).toBe("Claude/GPT · 5h0%");
-		expect(windows.every(w => w.querySelector('[role="progressbar"]'))).toBe(true);
-		expect(detail?.querySelector("[data-usage-detail-updated]")?.textContent).toBe("Updated 1m ago · Read by agy");
+		expect(windows[0]?.textContent).toMatch(/^Weekly20%5d [12]h$/);
+		expect(windows[2]?.textContent).toMatch(/^Weekly50%2d [89]h$/);
+		expect(windows[3]?.textContent).toBe("5h0%");
+		expect(windows.map(w => w.querySelector('[role="progressbar"]')?.getAttribute("aria-label"))).toEqual([
+			"Gemini Weekly",
+			"Gemini 5h",
+			"Claude/GPT Weekly",
+			"Claude/GPT 5h",
+		]);
+		expect(detail?.querySelector("[data-usage-detail-windows]")?.textContent).toMatch(
+			/^GeminiWeekly.*Claude\/GPTWeekly/,
+		);
+		expect(detail?.querySelector("h4")?.getAttribute("aria-description")).toBe("Updated 1m ago · Read by agy");
+		expect(detail?.textContent).not.toContain("Read by agy");
 	});
 
 	it("Compact shows both pools' weekly windows, never the 5h ones, in the row; Detailed brings all four back", async () => {

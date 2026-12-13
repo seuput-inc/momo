@@ -6,12 +6,12 @@ import { useT } from "../../lib/i18n";
 import { useNowTick } from "../../lib/now-tick";
 import { useUiStore } from "../../stores/ui";
 import { useUsageOverviewStore } from "../../stores/usage-overview";
-import { IconButton, ListRow, ProgressBar } from "../common";
+import { Badge, IconButton, ListRow, Tooltip } from "../common";
 import { CreditsFigure } from "../settings/providers/AccountQuota";
 import { ProviderMark } from "../settings/providers/ProviderMark";
-import { entryStateText, OmpUsageBadge } from "./UsagePanel";
+import { CompactWindow, entryStateText, OmpUsageBadge } from "./UsagePanel";
 import { UsageRefresh } from "./UsageRefresh";
-import { type EntryIdentity, failureText, percentText, resetText, usageAccount, windowLabel } from "./usage-display";
+import { type EntryIdentity, failureText, usageAccount, windowPools } from "./usage-display";
 
 export default function UsageProviderDetail({
 	entries,
@@ -39,7 +39,7 @@ export default function UsageProviderDetail({
 			className="omp-usage-detail flex min-w-0 flex-col"
 			data-usage-detail-panel
 		>
-			<div className="flex items-start gap-2 px-2 pt-1 pb-2">
+			<div className="flex items-center gap-2 px-2 pt-1 pb-2">
 				<IconButton
 					className="omp-usage-detail-back"
 					data-usage-detail-back
@@ -48,7 +48,7 @@ export default function UsageProviderDetail({
 					onClick={onClose}
 					size="sm"
 				/>
-				<ProviderMark className="mt-0.5" provider={identity.mark} />
+				<ProviderMark provider={identity.mark} />
 				<div className="flex min-w-0 flex-1 flex-col">
 					<h3 className="flex min-w-0 items-baseline gap-1 text-sc-md font-semibold text-(--sc-text)">
 						<span className="truncate" title={identity.account}>
@@ -90,6 +90,9 @@ function AccountDetail({
 }) {
 	const t = useT();
 	const measured = entry.windows.filter(window => window.used !== undefined);
+	// A pool gets its own column, so long names like Claude/GPT are written once above the short gauges.
+	const pools = windowPools(measured);
+	const columns = pools.length === 1 && !pools[0]?.group ? measured.length : pools.length;
 	const read = entry.fetchedAtMs;
 	const updated =
 		read === undefined
@@ -97,94 +100,79 @@ function AccountDetail({
 			: now - read < 60_000
 				? t("usageView.detail.justNow")
 				: t("usageView.accounts.updated", { time: formatSpan(now - read) });
+	const metadata = entry.source ? `${updated} · ${t(`usageView.source.${entry.source}`)}` : updated;
 	const state = entryStateText(entry, t, off);
 	const failure =
 		entry.state.state === "refresh_failed" && !isSuppressedTransientFailure(entry) && entry.state.message
 			? failureText(entry.state.message, providerName, t)
 			: null;
 	return (
-		<section className="border-t border-(--sc-line)" data-usage-account={entry.key}>
-			<div className="px-2 pt-2">
-				<div className="flex min-w-0 items-start gap-1">
-					<h4 className="min-w-0 flex-1 wrap-anywhere text-sc-sm font-medium">
-						{usageAccount(entry)}
-						{entry.active && (
-							<span className="text-(--sc-success)" data-usage-in-use>
-								{" "}
-								· {t("usage.inUse")}
-							</span>
-						)}
-						{entry.plan && (
-							<span
-								className="shrink-0 font-normal text-sc-sm text-(--sc-text-muted)"
-								data-usage-plan={entry.plan.tier}
-							>
-								· {entry.plan.label}
-							</span>
-						)}
-					</h4>
-					<IconButton
-						className="-mt-0.5 shrink-0 text-(--sc-text-muted)"
-						data-usage-toggle={off ? "on" : "off"}
-						icon={
-							off ? (
-								<PowerOff aria-hidden className="size-(--sc-icon-sm)" />
-							) : (
-								<Power aria-hidden className="size-(--sc-icon-sm)" />
-							)
-						}
-						label={t(off ? "usageView.detail.turnOn" : "usageView.detail.turnOff")}
-						onClick={() => useUsageOverviewStore.getState().setHidden(entry.accountId, !off)}
-						size="sm"
-					/>
+		<section
+			className="@container border-t border-(--sc-line) px-2 pt-1 pb-2 text-sc-xs"
+			data-usage-account={entry.key}
+		>
+			<div className="flex min-w-0 items-center gap-2">
+				<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+					<Tooltip content={metadata} describe={false}>
+						<h4 aria-description={metadata} className="min-w-0 wrap-anywhere text-sc-sm font-medium" tabIndex={0}>
+							{usageAccount(entry)}
+						</h4>
+					</Tooltip>
+					{entry.plan && (
+						<Badge size="xs" data-usage-plan={entry.plan.tier}>
+							{entry.plan.label}
+						</Badge>
+					)}
+					{entry.active && (
+						<span className="text-(--sc-success)" data-usage-in-use>
+							{t("usage.inUse")}
+						</span>
+					)}
+					{entry.credits && <CreditsFigure compact="column" credits={entry.credits} />}
 				</div>
-				<span className="truncate text-sc-xs text-(--sc-text-muted)" data-usage-detail-updated>
-					{updated}
-					{entry.source && ` · ${t(`usageView.source.${entry.source}`)}`}
-				</span>
-				{entry.credits && <CreditsFigure compact="column" credits={entry.credits} />}
+				<IconButton
+					className="shrink-0 text-(--sc-text-muted)"
+					data-usage-toggle={off ? "on" : "off"}
+					icon={
+						off ? (
+							<PowerOff aria-hidden className="size-(--sc-icon-sm)" />
+						) : (
+							<Power aria-hidden className="size-(--sc-icon-sm)" />
+						)
+					}
+					label={t(off ? "usageView.detail.turnOn" : "usageView.detail.turnOff")}
+					onClick={() => useUsageOverviewStore.getState().setHidden(entry.accountId, !off)}
+					size="sm"
+				/>
 			</div>
-			<div className="flex flex-col gap-3 border-t border-(--sc-line) px-2 py-3" data-usage-detail-windows>
-				{state && (
-					<p
-						className={cx(
-							"text-sc-sm",
-							entry.state.state === "ok" || off ? "text-(--sc-text-muted)" : "text-(--sc-warning)",
-						)}
-						data-usage-detail-state={off ? "off" : entry.state.state}
-						title={failure ?? undefined}
-					>
-						{state}
-						{failure && <span className="block text-sc-xs text-(--sc-text-muted)">{failure}</span>}
-					</p>
-				)}
-				{off ? (
-					<p className="text-sc-xs text-(--sc-text-muted)">{t("usageView.detail.offNote")}</p>
-				) : measured.length === 0 ? (
-					!state && <p className="text-sc-xs text-(--sc-text-muted)">{t("usageView.detail.empty")}</p>
-				) : (
-					measured.map(window => {
-						const label = windowLabel(window, t, " · ");
-						const reset = resetText(window.resetsAtMs, now, t);
-						return (
-							<div
-								className="flex min-w-0 flex-col gap-1.5"
-								data-usage-detail-window={window.id}
-								key={window.id}
-							>
-								<div className="flex min-w-0 items-baseline gap-1 text-sc-sm">
-									<span className="shrink-0 font-semibold text-(--sc-text)">{label}</span>
-									{reset && <span className="min-w-0 truncate text-(--sc-text-muted)">· {reset}</span>}
-									<span className="ml-auto shrink-0 pl-2 font-semibold text-(--sc-text) tabular-nums">
-										{percentText(window.used)}
-									</span>
-								</div>
-								<ProgressBar ariaLabel={label} height={6} value={Math.min(1, window.used ?? 0)} valueText="" />
-							</div>
-						);
-					})
-				)}
-			</div>
+			{state && (
+				<p
+					className={cx("wrap-anywhere", off ? "text-(--sc-text-muted)" : "text-(--sc-warning)")}
+					data-usage-detail-state={off ? "off" : entry.state.state}
+				>
+					{state}
+					{failure && ` · ${failure}`}
+				</p>
+			)}
+			{off ? (
+				<p className="text-(--sc-text-muted)">{t("usageView.detail.offNote")}</p>
+			) : measured.length === 0 ? (
+				!state && <p className="text-(--sc-text-muted)">{t("usageView.detail.empty")}</p>
+			) : (
+				<div
+					className={cx("grid gap-x-4 gap-y-1 tabular-nums", columns > 1 && "@min-[31em]:grid-cols-2")}
+					data-usage-detail-windows
+				>
+					{pools.map(({ group, windows }) => (
+						<div key={group ?? ""} className={group ? "grid min-w-0 content-start gap-y-1" : "contents"}>
+							{group && <span className="wrap-anywhere font-medium text-(--sc-text-secondary)">{group}</span>}
+							{windows.map(window => (
+								<CompactWindow detail key={window.id} now={now} t={t} window={window} />
+							))}
+						</div>
+					))}
+				</div>
+			)}
 		</section>
 	);
 }

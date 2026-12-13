@@ -8,7 +8,7 @@
  * Detailed draws every window of a row under it, each with its bar; Compact keeps each row to its leading window's
  * share, bar and countdown (an account with pools, Antigravity: each pool's weekly window, a line each). A row (or
  * its ›) opens all accounts of that provider in a detail panel beside the list (`UsageProviderDetail`, its own chunk; in place of the list
- * where there is no room): every window's full bar and reset, when it was read, a header icon that turns its usage off, and
+ * where there is no room): every window's bar and countdown, the reading's age and source on the account heading, a power toggle, and
  * Settings › Accounts. The footer opens Insights › Usage and Settings › Accounts. No registered account is a quiet
  * prompt to add one, never an error.
  */
@@ -51,6 +51,7 @@ import {
 	resetCompact,
 	resetText,
 	windowLabel,
+	windowLengthLabel,
 } from "./usage-display";
 import { useUsageProviderGroups } from "./use-usage-provider-groups";
 
@@ -80,6 +81,49 @@ function WindowGauge({ window, t, wide = false }: { window: UsageWindowInfo; t: 
 				valueText=""
 			/>
 			<span className="shrink-0 font-medium text-(--sc-text) tabular-nums">{percentText(window.used)}</span>
+		</span>
+	);
+}
+
+/** The same four cells in the compact summary and each account's detail grid. */
+export function CompactWindow({
+	window,
+	now,
+	t,
+	detail = false,
+}: {
+	window: UsageWindowInfo;
+	now: number;
+	t: Translate;
+	detail?: boolean;
+}) {
+	const label = windowLabel(window, t);
+	const percent = percentText(window.used);
+	const reset = detail ? resetText(window.resetsAtMs, now, t) : null;
+	return (
+		<span
+			className={
+				detail
+					? "grid min-w-0 grid-cols-[minmax(1.8em,auto)_minmax(1.5rem,1fr)_4.25ch_7.25ch] items-center gap-x-1.5"
+					: "contents"
+			}
+			data-usage-compact-window={detail ? undefined : window.id}
+			data-usage-detail-window={detail ? window.id : undefined}
+			title={reset ?? undefined}
+		>
+			<span className={cx("text-(--sc-text-muted)", detail ? "min-w-0 wrap-anywhere" : "justify-self-end")}>
+				{detail && window.group ? windowLengthLabel(window, t) : label}
+			</span>
+			<ProgressBar
+				ariaLabel={label}
+				ariaValueText={reset ? `${percent} · ${reset}` : undefined}
+				className={detail ? "min-w-0" : "w-12 shrink-0"}
+				height={4}
+				value={Math.min(1, window.used ?? 0)}
+				valueText=""
+			/>
+			<span className="justify-self-end font-medium text-(--sc-text)">{percent}</span>
+			<span className="text-(--sc-text-muted)">{resetCompact(window.resetsAtMs, now) ?? reset}</span>
 		</span>
 	);
 }
@@ -174,23 +218,9 @@ function EntryRow({
 				className="grid shrink-0 grid-cols-[repeat(4,auto)] items-center gap-x-1.5 gap-y-0.5 text-sc-xs tabular-nums"
 				data-usage-compact
 			>
-				{compactShown.map(window => {
-					const label = windowLabel(window, t);
-					return (
-						<span className="contents" data-usage-compact-window={window.id} key={window.id}>
-							<span className="justify-self-end text-(--sc-text-muted)">{label}</span>
-							<ProgressBar
-								ariaLabel={label}
-								className="w-12 shrink-0"
-								height={4}
-								value={Math.min(1, window.used ?? 0)}
-								valueText=""
-							/>
-							<span className="justify-self-end font-medium text-(--sc-text)">{percentText(window.used)}</span>
-							<span className="text-(--sc-text-muted)">{resetCompact(window.resetsAtMs, now)}</span>
-						</span>
-					);
-				})}
+				{compactShown.map(window => (
+					<CompactWindow key={window.id} now={now} t={t} window={window} />
+				))}
 			</span>
 		) : null;
 	return (
