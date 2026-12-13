@@ -40,6 +40,7 @@ const { MarkdownRenderer, preloadMarkdownPipeline } = await import("./markdown")
 
 const { TabRuntimeProvider } = await import("./tab-runtime-provider");
 const { deleteSessionRuntime } = await import("../stores/session-runtime-context");
+const { useRemoteStore } = await import("../stores/remote");
 const { useTabsStore } = await import("../stores/tabs");
 
 let container: InstanceType<typeof HTMLElement>;
@@ -71,7 +72,8 @@ afterEach(async () => {
 	await act(async () => root?.unmount());
 	container?.remove();
 	document.body.innerHTML = "";
-	readImage.mockClear();
+	readImage.mockReset();
+	useRemoteStore.getState().reset();
 	deleteSessionRuntime("remote-tab");
 	useTabsStore.setState({ tabs: [], activeTabId: null });
 });
@@ -108,6 +110,40 @@ it("reads decoded reply pictures through the paired pane even when a local tab h
 		paths.map(path => `data:image/png;base64,${btoa(path)}`),
 	);
 	expect(container.querySelector(".omp-md-image-chip")?.textContent).toContain("missing");
+});
+
+it("recovers failed bot pictures after the phone and the host tab reconnect without rereading loaded pictures", async () => {
+	const tabId = "remote-tab";
+	const tab = {
+		id: tabId,
+		device: "host-b",
+		cwd: "/Users/sample/.momo/bots/home",
+		status: "ready",
+		kind: "agent",
+		unreadDone: false,
+	} as const;
+	useTabsStore.setState({ tabs: [{ ...tab, status: "starting" }], activeTabId: tabId });
+	const path = "/Users/sample/momo/workspaces/project/screen.png";
+	const detached = { ok: false, dataUrl: null, mime: null, size: 0, error: "unknown_tab" } as const;
+	readImage.mockResolvedValueOnce(detached);
+	await render(`![shot](${path})\n![logo](./logo.png)`, tabId);
+	expect(readImage).not.toHaveBeenCalled();
+	await act(async () => useTabsStore.setState({ tabs: [tab] }));
+	expect(container.querySelectorAll("img")).toHaveLength(1);
+
+	await act(async () => useRemoteStore.setState({ awaitingReconnectState: true }));
+	readImage.mockResolvedValueOnce(detached);
+	await act(async () => useRemoteStore.setState({ awaitingReconnectState: false }));
+	expect(readImage.mock.calls).toEqual([
+		[path, tabId],
+		["./logo.png", tabId],
+		[path, tabId],
+	]);
+	await act(async () => useTabsStore.setState({ tabs: [{ ...tab, status: "starting" }] }));
+	await act(async () => useTabsStore.setState({ tabs: [tab] }));
+	expect(readImage.mock.calls.slice(3)).toEqual([[path, tabId]]);
+	expect(container.querySelectorAll("img")).toHaveLength(2);
+	expect(container.querySelector(".omp-md-image-chip")).toBeNull();
 });
 
 describe("figure rows in a reply", () => {

@@ -398,7 +398,7 @@ mod peer_tests {
     use crate::pool::peer;
     use crate::remote::devices::routes::Loopback;
 
-    async fn check_paired_images(wire: &mut Loopback, root: &Path) {
+    async fn check_paired_images(wire: &mut Loopback, root: &Path, home: &Path) -> Value {
         let folder = root.join("Application Support");
         std::fs::create_dir(&folder).unwrap();
         let file = folder.join("preview.png");
@@ -425,17 +425,37 @@ mod peer_tests {
             wire.request("fs.readImage", request).await["error"]["code"],
             "unknown_tab"
         );
+
+        // Absolute references in a bot reply belong to the host, even outside the bot's cwd.
+        let workspace = home.join("momo/workspaces/app/task/화면.png");
+        for file in [
+            home.join("projects/app/chart.png"),
+            home.join("Library/Application Support/momo/artifacts/preview.png"),
+            workspace.clone(),
+        ] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"\x89PNG\r\n\x1a\n").unwrap();
+            let shot = json!({"rtab":"r1","path":file});
+            let read = wire.request("fs.readImage", shot).await;
+            assert_eq!(
+                read["result"]["dataUrl"], "data:image/png;base64,iVBORw0KGgo=",
+                "{read}"
+            );
+        }
+        json!({"rtab":"r1","path":workspace})
     }
 
     #[tokio::test]
     async fn paired_tab_binds_one_local_lane_replays_status_and_cannot_drive_another_tab() {
         let _lock = crate::ipc::TEST_LOCK.lock().await;
         crate::server::registry();
-        let dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let bot = home.path().join(".momo/bots/유유");
+        std::fs::create_dir_all(&bot).unwrap();
         let (events, frames, rx) = Events::capture();
-        let mut wire = Loopback::open(dir.path(), events.clone(), web::peer_request).await;
-        let _fixture = sessions::Fixture::new(dir.path(), events.clone(), frames, rx, wire.id);
-        let mut seen = peer::test_owner(events, dir.path().into()).await;
+        let mut wire = Loopback::open(&bot, events.clone(), web::peer_request).await;
+        let _fixture = sessions::Fixture::new(&bot, events.clone(), frames, rx, wire.id);
+        let mut seen = peer::test_owner(events, bot.clone()).await;
         let open = json!({"sessionRef":"/test/held.jsonl","ownerDeviceId":wire.host,"rtab":"r1"});
         let denied = wire
             .request(
@@ -455,7 +475,7 @@ mod peer_tests {
             "/test/held.jsonl"
         );
         // A viewer may read reply images before starting a command on this lane.
-        check_paired_images(&mut wire, dir.path()).await;
+        let shot = check_paired_images(&mut wire, &bot, home.path()).await;
         let start = wire.request("tab.start", json!({"rtab":"r1"})).await;
         assert_eq!(start["ok"], true, "{start}");
         let state = wire
@@ -534,8 +554,15 @@ mod peer_tests {
         wire.reconnect().await;
         let detached = wire.request("tab.command", turn.clone()).await;
         assert_eq!(detached["error"]["code"], "unknown_tab");
+        let detached = wire.request("fs.readImage", shot.clone()).await;
+        assert_eq!(detached["error"]["code"], "unknown_tab");
         let rebound = wire.request("tab.open", open.clone()).await;
         assert_eq!(rebound["result"], opened["result"]);
+        let restored = wire.request("fs.readImage", shot).await;
+        assert_eq!(
+            restored["result"]["dataUrl"],
+            "data:image/png;base64,iVBORw0KGgo="
+        );
         assert_eq!(
             wire.tab_event("r1", "session").await["sessionFile"],
             "/test/held.jsonl"
@@ -545,10 +572,7 @@ mod peer_tests {
         let gone = wire.request("tab.command", turn).await;
         assert_eq!(gone["error"]["code"], "unknown_tab");
         let fresh = wire
-            .request(
-                "tab.open",
-                json!({"cwd":dir.path(),"rtab":"r2","fresh":true}),
-            )
+            .request("tab.open", json!({"cwd":bot,"rtab":"r2","fresh":true}))
             .await;
         assert_eq!(fresh["result"]["attached"], false, "{fresh}");
         assert_eq!(fresh["result"]["viewing"], false);

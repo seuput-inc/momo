@@ -20,6 +20,7 @@ import {
 	type ReactNode,
 	useContext,
 	useEffect,
+	useEffectEvent,
 	useMemo,
 	useState,
 	useSyncExternalStore,
@@ -37,6 +38,7 @@ import { ZoomableImage } from "../components/common/ZoomableImage";
 import { chatMediaKind, chatReferenceKind, fileUrlPath, localFilePath } from "../components/tools/media/chat-media";
 import { FileCard } from "../components/tools/media/FileCard";
 import { ChatMedia } from "../components/tools/media/ToolMedia";
+import { useRemoteStore } from "../stores/remote";
 import { useRuntimeTabId } from "../stores/session-runtime-context";
 import { useTabsStore } from "../stores/tabs";
 import { toastError } from "../stores/toast";
@@ -809,15 +811,31 @@ const MARKDOWN_IMAGE_ROW_CLASS = "omp-md-image";
 /** What a local picture's read gave: its data URL, false when it failed; absent while it runs. */
 type ImageReads = ReadonlyMap<string, string | false>;
 
-/** Reads `paths` (fs.readImage: this device's file, or the paired host's for its tab) once each while they stay the same. */
+/** A snapshot can paint before the phone reconnects or the host binds the tab on its new link.
+ * Keep successful pictures in place across either transition and retry only missing ones. */
 function useImageReads(paths: readonly string[]): ImageReads {
 	const tabId = useRuntimeTabId();
-	const [reads, setReads] = useState<ImageReads>(new Map());
-	const key = JSON.stringify(paths);
+	const device = useTabsStore(state => state.tabs.find(tab => tab.id === tabId)?.device);
+	const attaching = useTabsStore(state => {
+		const tab = state.tabs.find(entry => entry.id === tabId);
+		return (
+			tab?.ghost ||
+			(!!tab?.device && (tab.status === "asleep" || tab.status === "starting" || tab.status === "restarting"))
+		);
+	});
+	const link = useRemoteStore(state =>
+		state.awaitingReconnectState
+			? "connecting"
+			: device && state.state?.hosts.find(entry => entry.deviceId === device)?.state,
+	);
+	const key = JSON.stringify([tabId, device, paths]);
+	const [state, setState] = useState<{ key: string; reads: ImageReads }>(() => ({ key, reads: new Map() }));
+	const reads = state.key === key ? state.reads : new Map<string, string | false>();
+	const missing = useEffectEvent(() => [...new Set(paths)].filter(path => !reads.get(path)));
 	useEffect(() => {
+		if (attaching || (link && link !== "online")) return;
 		let cancelled = false;
-		setReads(current => (current.size === 0 ? current : new Map()));
-		for (const path of new Set<string>(JSON.parse(key))) {
+		for (const path of missing()) {
 			window.omp.fs
 				.readImage(path, tabId ?? undefined)
 				.then(
@@ -825,13 +843,17 @@ function useImageReads(paths: readonly string[]): ImageReads {
 					() => false as const,
 				)
 				.then(read => {
-					if (!cancelled) setReads(current => new Map(current).set(path, read));
+					if (cancelled) return;
+					setState(current => ({
+						key,
+						reads: new Map(current.key === key ? current.reads : undefined).set(path, read),
+					}));
 				});
 		}
 		return () => {
 			cancelled = true;
 		};
-	}, [key, tabId]);
+	}, [key, tabId, attaching, link]);
 	return reads;
 }
 
