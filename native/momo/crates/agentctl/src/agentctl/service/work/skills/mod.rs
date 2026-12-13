@@ -3,6 +3,7 @@
 //! also serve sessions with no omp process.
 pub(super) mod episode;
 mod history;
+mod routing;
 use history::History;
 pub(crate) use history::Store;
 
@@ -29,6 +30,13 @@ impl Scope {
             Self::Project => "project",
         }
     }
+    fn key(self, bot: Option<&str>, root: &Path, name: &str) -> String {
+        match self {
+            Self::Bot => format!("bot:{}:{name}", bot.expect("bot chat")),
+            Self::Project => format!("project:{}:{name}", root.display()),
+        }
+    }
+
     fn dir(self) -> &'static str {
         match self {
             Self::Bot => crate::paths::BOT_SKILLS,
@@ -165,10 +173,7 @@ impl AgentControl {
             return fail("The skill root must be a real folder.");
         }
         let root = fs::canonicalize(folder).map_err(|e| Fail::other(e.to_string()))?;
-        let key = |scope: Scope, name: &str| match scope {
-            Scope::Bot => format!("bot:{}:{name}", bot.expect("bot chat")),
-            Scope::Project => format!("project:{}:{name}", root.display()),
-        };
+        let key = |scope: Scope, name: &str| scope.key(bot, &root, name);
         if args.action != "list" {
             let name = required("name", &args.name)?;
             let result = store.apply(folder, scope, &key(scope, name), args, self.now() as u64)?;
@@ -224,14 +229,7 @@ impl Store {
             .describe(name, scope.label(), None);
         // Show a one-line index hint, including hand-written skills. The
         // complete original frontmatter is always available through view.
-        let mut lines = body.lines();
-        if lines.next() == Some("---")
-            && let Some(line) = lines
-                .take_while(|line| *line != "---")
-                .find_map(|line| line.strip_prefix("description:"))
-        {
-            let description = serde_json::from_str::<String>(line.trim())
-                .unwrap_or_else(|_| line.trim().to_owned());
+        if let Some(description) = routing::Document::parse(&body).description {
             summary["description"] = json!(super::one_line(&description, 500));
         }
         Ok(Some(summary))

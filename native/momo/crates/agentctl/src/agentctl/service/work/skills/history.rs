@@ -16,6 +16,7 @@ use crate::disk::saves::{remove_kept, waiting_content};
 pub(crate) struct Store {
     dir: Option<PathBuf>,
     volatile: HashMap<String, History>,
+    pub(super) index: super::routing::Index,
 }
 
 impl Store {
@@ -23,6 +24,7 @@ impl Store {
         Self {
             dir: items.map(|p| p.with_file_name("skill-history")),
             volatile: HashMap::new(),
+            index: Default::default(),
         }
     }
 
@@ -141,6 +143,10 @@ impl Counts {
 }
 
 impl History {
+    pub(super) fn success_rate(&self) -> Option<f64> {
+        self.current.counts.rate()
+    }
+
     pub(super) fn version(&self) -> u32 {
         self.current.version
     }

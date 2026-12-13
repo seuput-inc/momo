@@ -187,6 +187,9 @@ async fn skill_rejects_invalid_paths_linked_directories_and_files() {
             let reply = control.run("bot1", TOOL, args, None).await;
             assert!(reply.is_error && !reply.text.contains("private"));
         }
+        let state = control.host.state();
+        let prompt = control.bot_skill_context(&state.tabs[1], NAME, None).await;
+        assert!(!prompt.contains("private") && !prompt.contains(NAME));
         assert_eq!(fs::read_to_string(secret).unwrap(), "private");
     }
 }
@@ -270,4 +273,147 @@ async fn skill_candidates_use_completed_steps_owner_corrections_and_repeated_wor
                 .is_some_and(|s| s.contains("owner correction") && s.contains("patch"))
     }));
     assert!(!root.0.join("ada/skills").exists());
+}
+
+#[tokio::test]
+async fn routing_keeps_the_index_small_and_uses_only_current_outcomes() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    let state = control.host.state();
+    let owner = &state.tabs[1];
+    for name in ["alpha", "beta", "gamma", "delta"] {
+        call(&control, json!({"action":"create","name":name,"description":"Audit invoice totals","body":format!("Procedure {name}\n{}", "x".repeat(10000))})).await;
+    }
+    let idle = control.bot_skill_context(owner, "hello", None).await;
+    assert!(idle.contains("alpha — Audit invoice totals") && idle.contains("momo-mobile-emulator"));
+    assert!(!idle.contains("Procedure") && idle.len() < 1000, "{idle}");
+    let task = "Audit invoice totals";
+    let stock =
+        |text| control.stock_skill_note("bot1", &owner.cwd, owner.session_path.as_deref(), text);
+    assert!(stock("hello").await.is_none());
+    let note = stock(task).await.unwrap();
+    assert!(
+        note.starts_with("Audit invoice totals\n\n<momo-bot-note>")
+            && note.contains("Procedure")
+            && !note.contains("Skill index")
+    );
+    for (name, success) in [("alpha", false), ("gamma", true)] {
+        call(&control, json!({"action":"record_outcome","name":name,"success":success,"reason":"private feedback"})).await;
+    }
+    let routed = control.bot_skill_context(owner, task, None).await;
+    assert_eq!(routed.matches("Procedure").count(), 3);
+    assert!(!routed.contains("Procedure alpha") && !routed.contains("private feedback"));
+    assert!(routed.find("Procedure gamma").unwrap() < routed.find("Procedure beta").unwrap());
+    assert!(routed.contains("record_outcome") && routed.len() < 5000);
+    assert!(
+        control
+            .bot_skill_context(owner, "/help", None)
+            .await
+            .is_empty()
+    );
+    assert!(
+        control
+            .bot_skill_context(&state.tabs[0], task, None)
+            .await
+            .is_empty()
+    );
+    call(
+        &control,
+        json!({"action":"patch","name":"alpha","reason":"stale","workaround":"Retry once"}),
+    )
+    .await;
+    let fresh = control.bot_skill_context(owner, task, None).await;
+    assert!(fresh.contains("Procedure alpha") && fresh.contains("v2"));
+    let mut peer = state.tabs[3].clone();
+    peer.device = Some("other".into());
+    assert!(
+        control
+            .bot_skill_context(owner, task, Some(&peer))
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn project_paths_tags_manual_skills_and_builtins_route_without_model_calls() {
+    let root = Scratch::new();
+    let (control, _, id) = ada(&root, Mails::default(), approve).await;
+    let project = root.0.join("project");
+    let dir = project.join(".momo/skills/verify-widget");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("SKILL.md");
+    fs::write(&path,"---\r\ndescription: Widget checks\r\ntags:\r\n  - 배포\r\npaths: [src/widget.rs]\r\n---\r\nCheck fixture.").unwrap();
+    control.bots().change(&id, |bot| {
+        bot.skill_projects = vec![project.to_string_lossy().into_owned()]
+    });
+    let state = control.host.state();
+    let owner = &state.tabs[1];
+    for task in ["배포를 도와줘", r"fix src\widget.rs", "verify-widget"] {
+        let routed = control.bot_skill_context(owner, task, None).await;
+        assert!(routed.contains("Check fixture."), "{task} {routed}");
+    }
+    fs::write(
+        &path,
+        "---\ndescription: Widget checks\ndisable-model-invocation: true\n---\nManual only",
+    )
+    .unwrap();
+    let routed = control
+        .bot_skill_context(owner, "verify-widget", None)
+        .await;
+    assert!(!routed.contains("Manual only"));
+    let mobile = control
+        .bot_skill_context(owner, "Launch Android emulator", None)
+        .await;
+    assert!(
+        mobile.contains("momo skills get momo-mobile-emulator"),
+        "{mobile}"
+    );
+}
+
+#[tokio::test]
+async fn worker_open_delivers_only_matches_inside_the_original_dispatch() {
+    let root = Scratch::new();
+    let receiver = Arc::new(Mutex::new(None));
+    let worker = bot_flow::worker_main(receiver.clone());
+    let (control, asked, _) = ada(&root, Mails::default(), move |method, args| {
+        approve(method, args).or_else(|| worker(method, args))
+    })
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    call(&control, create()).await;
+    call(&control,json!({"action":"create","scope":"project","name":"invoice","description":"Review invoice","body":"Unrelated procedure"})).await;
+    let added = control
+        .run(
+            "bot1",
+            "momo_item",
+            json!({"action":"add","title":"Release"}),
+            None,
+        )
+        .await;
+    assert!(!added.is_error, "{}", added.text);
+    let opened = control
+        .run(
+            "bot1",
+            "momo_session_open",
+            json!({"item":"1","worktree":false,"message":"Run release-check now."}),
+            None,
+        )
+        .await;
+    receiver.lock().unwrap().take();
+    assert!(!opened.is_error, "{}", opened.text);
+    let calls = asked.lock().unwrap();
+    let mut prompts = calls
+        .iter()
+        .filter(|(method, args)| method == "command" && args["command"]["type"] == "prompt");
+    let message = prompts.next().unwrap().1["command"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(
+        message.contains("Run release-check now.")
+            && message.contains("1. Check logs.")
+            && message.contains("momo dispatch d1"),
+        "{message}"
+    );
+    assert!(!message.contains("invoice") && !message.contains("Skill index"));
+    assert!(prompts.next().is_none());
 }

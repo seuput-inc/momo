@@ -4821,6 +4821,13 @@ impl AgentBackend {
                 }
                 self.choose_turn_options(parsed, &mut input);
                 self.include_mail_notes(&mut input);
+                let skill_owner = self.bot.as_ref().and_then(|_| {
+                    crate::agentctl::service::native_lane(
+                        tab,
+                        self.backend,
+                        self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
+                    )
+                });
                 self.include_bot_note(&mut input);
                 let response_command = if wire_command == "steer" {
                     "steer"
@@ -4829,6 +4836,20 @@ impl AgentBackend {
                 };
                 let reply = reply.take();
                 tokio::spawn(async move {
+                    if let Some((control, owner)) = skill_owner {
+                        let context = control
+                            .bot_skill_context(
+                                &owner,
+                                super::bot_rules::owner_words(&input.prompt),
+                                None,
+                            )
+                            .await;
+                        if !context.is_empty() {
+                            let system = input.system_prompt.get_or_insert_default();
+                            system.push_str("\n\n");
+                            system.push_str(&context);
+                        }
+                    }
                     let mut submitted = false;
                     let send_result = if let Some((adapter, session, _)) = active_triple {
                         let guard = session.lock().await;
