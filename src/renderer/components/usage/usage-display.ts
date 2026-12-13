@@ -167,7 +167,7 @@ export function windowLabel(window: UsageWindowInfo, t: Translate, separator = "
 	return window.group ? `${window.group}${separator}${length}` : length;
 }
 
-function windowLengthLabel(window: UsageWindowInfo, t: Translate): string {
+export function windowLengthLabel(window: UsageWindowInfo, t: Translate): string {
 	switch (window.kind) {
 		case "five_hour":
 			return t("usageView.window.fiveHour");
