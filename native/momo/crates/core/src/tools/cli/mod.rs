@@ -657,7 +657,11 @@ async fn check(tools: &Rc<Tools>, ctx: &Ctx, id: &'static str, deps: &DetectDeps
     set(tools, id, |state| state.phase = "updating");
     // Never beside the CLI manager's in-place update of the same tool (a CLI account's `claude update`).
     let lock = crate::agent::cli_manager::system_update_lock(id);
-    let one = lock.lock().await;
+    let one = {
+        // A different runtime may own this process-wide lock. Track only the wait, not the update.
+        let _outside = super::spawn::Outside::enter();
+        lock.lock().await
+    };
     // What may have changed while it waited: "Keep tools up to date" turned off, the other updater brought the tool
     // up to date, a session started.
     if scheduled && !tools.auto_update() {
