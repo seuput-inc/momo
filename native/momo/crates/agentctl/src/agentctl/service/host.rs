@@ -1019,9 +1019,9 @@ impl Host {
         }))
     }
 
-    /// `botHome {device, name}`: the home chat file of the bot `name` on paired host `device`, which refuses unless this
-    /// computer is in that bot's reach.
-    pub async fn bot_home(&self, device: &str, name: &str, from_bot: bool) -> R<String> {
+    /// The paired host checks reach and returns its Home, including the native resume handle
+    /// when available. Only the requested computer can own the returned session.
+    pub async fn bot_home(&self, device: &str, name: &str, from_bot: bool) -> R<StoredSession> {
         let mut params = json!({ "name": name });
         if from_bot {
             params["fromBot"] = Value::Bool(true);
@@ -1032,12 +1032,26 @@ impl Host {
             params["device"] = device.into();
             self.ask("botHome", params).await?
         };
-        match answer.get("path").and_then(Value::as_str) {
-            Some(path) => Ok(path.to_owned()),
-            None => Err(Fail::other(
-                "The paired computer did not name the bot's home chat.",
-            )),
+        let invalid = || Fail::other("The paired computer did not name the bot's home chat.");
+        let path = answer["path"]
+            .as_str()
+            .filter(|p| !p.is_empty())
+            .ok_or_else(invalid)?;
+        let native_handle: Option<crate::agent::ResumeHandle> =
+            serde_json::from_value(answer["resumeHandle"].clone()).map_err(|_| invalid())?;
+        if native_handle
+            .as_ref()
+            .is_some_and(|h| h.native_id != path || h.is_worker())
+        {
+            return Err(invalid());
         }
+        Ok(StoredSession {
+            path: path.to_owned(),
+            title: answer["name"].as_str().unwrap_or(name).to_owned(),
+            device: Some(device.to_owned()),
+            native_handle,
+            ..StoredSession::default()
+        })
     }
 
     /// `botsCommand {device, request}`: the owner's change to a bot or item of paired host `device`, which that host
@@ -1324,8 +1338,22 @@ impl Host {
 
     /// `stored(device, query)`: saved sessions on this computer or a paired host.
     pub async fn stored(&self, device: Option<&str>, query: Option<&str>) -> R<Vec<StoredSession>> {
+        self.stored_rows(device, query, false).await
+    }
+
+    /// The public list can identify a bot's Home. It is not a generic
+    /// reopen or deletion target, which must resolve through the bot registry.
+    pub(super) async fn stored_rows(
+        &self,
+        device: Option<&str>,
+        query: Option<&str>,
+        for_agents: bool,
+    ) -> R<Vec<StoredSession>> {
         let rows: Vec<ListedSession> = self
-            .ask("stored", json!({ "device": device, "query": query }))
+            .ask(
+                "stored",
+                json!({ "device": device, "query": query, "forAgents": for_agents }),
+            )
             .await?;
         // The answer carries main's snapshot of the same moment: the summaries the rows are read against.
         Ok(self.state().stored_rows(device, query, rows))

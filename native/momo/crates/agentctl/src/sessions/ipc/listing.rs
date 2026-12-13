@@ -658,8 +658,7 @@ fn attach_lanes(facts: &mut Value) -> Vec<Value> {
     lanes
 }
 
-pub(super) fn decorate(rows: &mut [Value], facts: &Value) {
-    let hosted = hosted();
+fn held_paths<'a>(facts: &'a Value, hosted: &'a Hosted) -> HashSet<&'a str> {
     let mut held: HashSet<&str> = facts["held"]
         .as_array()
         .into_iter()
@@ -672,6 +671,16 @@ pub(super) fn decorate(rows: &mut [Value], facts: &Value) {
             .iter()
             .filter_map(|r| r["sessionPath"].as_str()),
     );
+    held
+}
+
+pub(super) fn agent_held_paths(facts: &Value) -> Value {
+    json!(held_paths(facts, &hosted()))
+}
+
+pub(super) fn decorate(rows: &mut [Value], facts: &Value) {
+    let hosted = hosted();
+    let held = held_paths(facts, &hosted);
     let mut openers: HashMap<&str, &str> = hosted
         .openers
         .iter()

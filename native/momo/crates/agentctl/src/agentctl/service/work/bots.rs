@@ -17,7 +17,7 @@ use super::super::host::{Deadline, Host};
 use super::super::resolve::{OpenOptions, journal_refs};
 use super::super::types::{
     BotArgs, ControlDevice, ControlTab, LOOK_PROMPT_OPENING, ScheduleDraft, ScheduleFrequency,
-    SendArgs, TabStatus,
+    SendArgs, StoredSession, TabStatus,
 };
 use super::bot_files;
 use super::bot_first_run::{ChatFacts, bot_command, first_run_home};
@@ -25,6 +25,7 @@ use super::bot_package;
 use super::bots_share::Kind;
 use super::items::item_store_error;
 use super::schedule::is_absolute;
+use crate::agent::ResumeHandle;
 use crate::agentctl::journal::attachments::sha256_hex;
 use crate::agentctl::journal::bots::avatar::Avatar;
 use crate::agentctl::journal::bots::{
@@ -2044,8 +2045,62 @@ impl AgentControl {
             self.bots_changed();
             return fail(reason);
         }
-        let home = Self::message_home(bot, Some(device), Some(label))?;
-        Ok(json!({ "path": home, "name": bot.name }))
+        let bot = bot.clone();
+        let profile = bots.profile().map(Path::to_owned);
+        drop(bots);
+        let home = Self::message_home(&bot, Some(device), Some(label))?;
+        let state = self.host.state();
+        // The Home may predate homeHandle. Only recover a handle for this
+        // registered conversation, never another chat in the same folder.
+        let mut handle = bot
+            .home_handle
+            .as_ref()
+            .filter(|h| names_home(h, home))
+            .cloned()
+            .or_else(|| {
+                let profile = profile.as_deref()?;
+                super::bot_home::stored_native(profile, &bot, home)
+            });
+        if let Some(h) = &mut handle {
+            h.cwd = Some(bot.folder.clone().into());
+        }
+        let path = handle.as_ref().map_or(home, |h| &h.native_id);
+        if [home, path]
+            .iter()
+            .any(|p| state.deleted_at_path(p, None).is_some())
+        {
+            return fail("This bot conversation was deleted.");
+        }
+        let hidden = state
+            .prefs_file
+            .as_deref()
+            .map(crate::sessions::ipc::peer::hidden_paths)
+            .transpose()
+            .map_err(|e| Fail::other(e.message))?
+            .unwrap_or_default();
+        if hidden
+            .iter()
+            .any(|p| same_home(p, home) || same_home(p, path))
+            || state.tabs.iter().any(|tab| {
+                tab.device.is_none()
+                    && tab.hidden
+                    && tab
+                        .session_path
+                        .as_deref()
+                        .is_some_and(|p| same_home(p, path))
+            })
+            || profile
+                .as_deref()
+                .zip(handle.as_ref())
+                .is_some_and(|(dir, h)| crate::sessions::agent_journal_hidden(dir, &hidden, h))
+        {
+            return fail("The user hid that session from other agents.");
+        }
+        let mut answer = json!({ "path": path, "name": bot.name });
+        if let Some(handle) = handle {
+            answer["resumeHandle"] = json!(handle);
+        }
+        Ok(answer)
     }
 
     pub(super) fn message_home<'a>(
@@ -2136,35 +2191,28 @@ impl AgentControl {
         let from_bot = super::super::messages::sender(&self.bots(), caller)
             .1
             .is_some();
-        let path = self.host.bot_home(&device.id, name, from_bot).await?;
-        let target = match remote_home_tab(tabs, &device.id, &path) {
-            Some(tab) => tab,
+        let home = self.host.bot_home(&device.id, name, from_bot).await?;
+        let target = match tabs.iter().find(|tab| holds_home(tab, &home)) {
+            Some(tab) => tab.clone(),
             None => {
-                // A stock id can also exist here or on a third computer. Resolve
-                // the home only against the catalog of the bot that answered.
-                let rows = self
-                    .over_link(Some(&device.id), || {
-                        self.host.stored(Some(&device.id), None)
-                    })
+                // tab.open on the authenticated host joins a live holder or
+                // resumes this exact Home, even before its first index row.
+                let joined = self
+                    .join_resolved(caller, &home, home.native_handle.clone())
                     .await?;
-                let journals = journal_refs(&path);
-                let mut homes = rows.into_iter().filter(|row| {
-                    same_home(&row.path, &path)
-                        || journals.contains(&row.path)
-                        || row
-                            .native_handle
-                            .as_ref()
-                            .is_some_and(|h| h.native_id == path)
-                });
-                let Some(row) = homes.next() else {
-                    return fail("The paired computer does not list the bot's home chat.");
-                };
-                if homes.next().is_some() {
-                    return fail(
-                        "More than one session matches this bot's home on the paired computer.",
-                    );
+                if joined.viewing {
+                    self.remember_joined(caller, &joined);
                 }
-                self.join_stored(caller, &row, "send to").await?
+                if joined.device != home.device
+                    || (joined
+                        .session_path
+                        .as_deref()
+                        .is_some_and(|p| !p.is_empty())
+                        && !holds_home(&joined, &home))
+                {
+                    return fail("The paired tab no longer holds this bot's home chat.");
+                }
+                joined
             }
         };
         if target.tab_id == caller.tab_id {
@@ -3170,22 +3218,42 @@ fn same_home(path: &str, home: &str) -> bool {
             .is_some_and(|key| windows_session_path(path).as_ref() == Some(&key))
 }
 
-/// The open tab of paired computer `device` that holds the home chat `home`: a stock file by its path, a native
-/// conversation by its id.
-fn remote_home_tab(tabs: &[ControlTab], device: &str, home: &str) -> Option<ControlTab> {
-    tabs.iter()
-        .find(|tab| {
-            tab.device.as_deref() == Some(device)
-                && (tab
-                    .session_path
-                    .as_deref()
-                    .is_some_and(|path| same_home(path, home))
-                    || tab
-                        .native_handle
-                        .as_ref()
-                        .is_some_and(|handle| handle.native_id == home))
+fn names_home(handle: &ResumeHandle, path: &str) -> bool {
+    path == handle.native_id
+        || path.starts_with("momo-journal:")
+            && handle
+                .journal_id()
+                .is_some_and(|id| crate::sessions::journal_ref(handle.backend, &id) == path)
+}
+
+/// A native id can exist on another computer, backend or account.
+fn holds_home(tab: &ControlTab, home: &StoredSession) -> bool {
+    if tab.device != home.device {
+        return false;
+    }
+    if let Some(expected) = &home.native_handle {
+        if tab.backend.is_some_and(|b| b != expected.backend) {
+            return false;
+        }
+        if let Some(live) = &tab.native_handle {
+            return live.backend == expected.backend
+                && live.native_id == expected.native_id
+                && expected.compatible_with_account(live.account_id());
+        }
+        return tab
+            .session_path
+            .as_deref()
+            .is_some_and(|path| names_home(expected, path));
+    }
+    // Older peers returned only a path, which may be the underlying native id.
+    tab.native_handle
+        .as_ref()
+        .is_some_and(|h| names_home(h, &home.path))
+        || tab.session_path.as_deref().is_some_and(|path| {
+            same_home(path, &home.path)
+                || path.starts_with("momo-journal:")
+                    && journal_refs(&home.path).iter().any(|j| j == path)
         })
-        .cloned()
 }
 
 #[test]

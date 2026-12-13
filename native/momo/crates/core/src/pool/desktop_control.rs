@@ -17,6 +17,8 @@ mod callbacks;
 mod stored;
 pub(super) use callbacks::command;
 #[cfg(test)]
+pub(super) use callbacks::invoke as test_invoke;
+#[cfg(test)]
 pub(crate) use callbacks::test_hosted_caller;
 
 pub(super) static IPC: std::sync::LazyLock<crate::server::Registry> =

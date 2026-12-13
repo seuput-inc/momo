@@ -43,7 +43,8 @@ use crate::remote::events::slim::Slimmer;
 use crate::server::{Call, Events, Fault, PushCall, Registry, Reply};
 
 /// The names a host may send a tab (`TAB_EVENT_NAMES`, app-protocol.ts): an older device drops the rest.
-const TAB_EVENT_NAMES: [&str; 29] = [
+const TAB_EVENT_NAMES: [&str; 30] = [
+    "workerReport",
     "status",
     "events",
     "extensionUi",
@@ -347,6 +348,7 @@ fn feeds_of(
             let mut feeds: Feeds = Vec::new();
             let mut add = |event: &'static str, payload: Value| feeds.push((event, payload, false));
             match name.as_str() {
+                "workerReport" => add("workerReport", arg.clone()),
                 "hostRun" => add("hostRun", arg.clone()),
                 "worktreeWait" => add("worktreeWait", arg.clone()),
                 "sessionDeleted" => add("sessionDeleted", arg.clone()),

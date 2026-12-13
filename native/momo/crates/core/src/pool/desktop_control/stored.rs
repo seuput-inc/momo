@@ -67,37 +67,37 @@ pub(super) fn record(ctx: &Ctx, req: &Value) -> R<()> {
 pub(super) async fn list(ctx: &Ctx, req: &Value) -> R<Value> {
     let profile = profile(ctx)?;
     let device = req["device"].as_str();
-    let payload = json!({"scope":"global","device":device});
-    let mut list = ipc::ipc_sessions_list(profile.clone(), vec![payload])
-        .await?
-        .ok_or_else(no_desktop)?;
+    let for_agents = req["forAgents"] == true;
+    let mut list = if for_agents {
+        ipc::peer::agent_sessions(profile.clone(), device, None).await?
+    } else {
+        let payload = json!({"scope":"global","device":device});
+        ipc::ipc_sessions_list(profile.clone(), vec![payload])
+            .await?
+            .ok_or_else(no_desktop)?
+    };
     let snippets = if let Some(query) = req["query"].as_str() {
-        let hits = ipc::ipc_sessions_search(
-            profile,
-            vec![json!({"scope":"global","device":device,"query":query})],
-        )
-        .await?;
-        hits.iter()
-            .filter_map(Value::as_array)
+        let hits = ipc::peer::agent_sessions(profile, device, Some(query)).await?;
+        hits.as_array()
+            .into_iter()
             .flatten()
             .filter_map(|hit| Some((hit["path"].as_str()?.to_owned(), hit["snippet"].clone())))
             .collect()
     } else {
         std::collections::HashMap::new()
     };
-    let hidden = crate::prefs::get(&prefs(ctx)?, "sidebar.agentHidden")?;
-    let paths = hidden
-        .as_ref()
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect::<std::collections::HashSet<_>>();
+    let paths = if !for_agents && device.is_none() {
+        ipc::peer::hidden_paths(&prefs(ctx)?)?
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>()
+    } else {
+        Default::default()
+    };
     for row in list.as_array_mut().ok_or_else(no_desktop)? {
         let Some(path) = row["path"].as_str() else {
             return Err(no_desktop());
         };
-        let hidden = row["agentHidden"] == true || device.is_none() && paths.contains(path);
+        let hidden = row["agentHidden"] == true || paths.contains(path);
         let owner = ctx.session_owner(path, device);
         let snippet = snippets.get(path).cloned();
         row["hidden"] = json!(hidden);

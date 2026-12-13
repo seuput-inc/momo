@@ -478,6 +478,9 @@ pub struct WorkerRoute {
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpawnRequest {
+    /// A paired bot host's authorized Home. Generic reopen requests pass only the session path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_handle: Option<crate::agent::ResumeHandle>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worker_route: Option<WorkerRoute>,
     #[serde(skip_serializing_if = "Option::is_none")]

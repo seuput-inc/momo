@@ -177,6 +177,10 @@ fn hands_the_pool_its_events_and_the_hosts_only_where_they_differ() {
 
 #[test]
 fn maps_each_event_to_the_pools_feeds() {
+    let report = json!({"id":4,"opener":"parent","args":{"kind":"progress","text":"working"}});
+    assert!(TAB_EVENT_NAMES.contains(&"workerReport"));
+    let (fed, _, _) = feeds(event("workerReport", report.clone()));
+    assert_eq!(fed, vec![("workerReport", report, false)]);
     let ask = json!({"method": "input", "id": "ask-1", "title": "Name?"});
     let (fed, name, _) = feeds(event("extensionUi", ask.clone()));
     assert_eq!(name, "extensionUi");

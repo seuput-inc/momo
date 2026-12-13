@@ -37,7 +37,7 @@ fn unsupported(method: &str) -> Fault {
     )
 }
 
-pub(super) fn invoke(method: &str, args: Value) -> desktop::Response {
+pub(in crate::pool) fn invoke(method: &str, args: Value) -> desktop::Response {
     let method = method.to_string();
     Box::pin(async move {
         on_pool(Some(DESKTOP), move |ctx| {
@@ -351,6 +351,7 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
             let value=ipc(ctx,"ipc.call",json!({"caller":{"key":format!("agent-{win}"),"window":win,"nativeWindow":false},"dir":dir,"channel":channel,"args":params})).await?;
             return Ok(value["value"].clone());
         }
+        "workerReport" => return pool::peer::report(tab, &args["args"]).await,
         "mail" => {
             if runtime::is_outside(tab) {
                 crate::control::desktop::mail(
@@ -549,7 +550,20 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         }
         let path = request["sessionPath"].as_str();
         let device = request["device"].as_str();
+        // A paired bot's Home can be absent from the general catalog. Use the
+        // same account-bound resume path as opening it from the Bots page.
+        let resume_handle = if device.is_some() && request["join"] == true {
+            let backend = request["resumeHandle"]
+                .get("backend")
+                .map(|value| serde_json::from_value(value.clone()).map_err(Fault::invalid_params))
+                .transpose()?;
+            crate::ipc::tabs::opening::resume(request, path, backend)?
+        } else {
+            None
+        };
         let mut descriptor = pool::PageTab {
+            backend: resume_handle.as_ref().map(|h| h.backend),
+            resume_handle,
             agent_opened: opener.is_some() && path.is_none(),
             cwd: folder,
             session_path: path.map(str::to_owned),
@@ -717,6 +731,7 @@ pub(in crate::pool) async fn command(
                 | "prompt"
                 | "agent_control_aside"
                 | "agent_control_worker"
+                | "agent_control_attachment"
                 | "get_available_models"
                 | "get_model_roles"
                 | "set_model"
@@ -724,6 +739,14 @@ pub(in crate::pool) async fn command(
                 | "abort"
         ) {
             return Err(unsupported(&kind));
+        }
+        if kind == "agent_control_worker"
+            && let Some(parent) = ctx.with(|p| {
+                let worker = p.entry(tab).filter(|e| e.agent_opened)?;
+                super::opener(p, worker).map(str::to_owned)
+            })
+        {
+            request["reportOpener"] = parent.into();
         }
         return pool::desktop_paired::ask(
             ctx,

@@ -3081,6 +3081,105 @@ async fn a_paired_bot_home_never_resolves_its_saved_id_on_another_computer() {
 }
 
 #[tokio::test]
+async fn a_paired_antigravity_home_accepts_a_send_before_the_catalog_lists_it() {
+    let root = Scratch::new();
+    let cwd = r"\\?\C:\Users\owner\봇\스풋게임즈";
+    let id = "0b9f6c1e-2c33-4f1d-9a51-7d1c2f0e4a10";
+    let mut handle = crate::agent::ResumeHandle::new(
+        crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
+        id,
+    );
+    handle.set_account_id("owner");
+    let journal = crate::sessions::journal_ref(handle.backend, &handle.journal_id().unwrap());
+    let (host, _) = started_with(
+        &root,
+        json!([{
+            "id":"games", "name":"스풋게임즈", "folder":cwd, "home":id,
+            "homeHandle":handle, "reach":["mini"]
+        }]),
+    );
+    let answer = host.bot_home("스풋게임즈", "mini", None, false).unwrap();
+    handle.cwd = Some(cwd.into());
+    assert_eq!(answer["resumeHandle"], json!(handle));
+    // The same UUID on the sender must never receive either message.
+    let mut world = bot_world("/bots/local");
+    world["devices"] = json!([{"id":"win","name":"데스크탑","state":"online"}]);
+    world["tabs"][2]["sessionPath"] = json!(id);
+    let (port, lines) = port_for(world.clone());
+    let sender = AgentControl::new(
+        port.clone(),
+        Caps::default(),
+        &Files::default(),
+        Tuning::default(),
+        system_clock(),
+    )
+    .unwrap();
+    // The desktop creates a view on the first send. The next send finds
+    // that same conversation under the device's journal reference.
+    world["tabs"].as_array_mut().unwrap().push(tab(
+        "gamesTab",
+        json!({
+            "device":"win", "cwd":cwd, "sessionPath":journal, "backend":handle.backend, "busy":true
+        }),
+    ));
+    world["windowOf"]["gamesTab"] = json!("w");
+    let asked = play_main(
+        port.clone(),
+        lines,
+        bots_main(Mails::default(), move |method, _| match method {
+            "botHome" => Some(answer.clone()),
+            "spawn" => {
+                crate::ports::apply_state(&port, 1, &world.to_string()).unwrap();
+                Some(json!({"tabId":"gamesTab"}))
+            }
+            _ => None,
+        }),
+    );
+    for message in ["first", "second"] {
+        let (text, error) = run(
+            &sender,
+            "momo_session_send",
+            json!({"session":"bot:스풋게임즈@데스크탑","message":message}),
+        )
+        .await;
+        assert!(!error, "{text}");
+    }
+    let asked = asked.lock().unwrap();
+    let spawns: Vec<_> = asked
+        .iter()
+        .filter(|(m, _)| m == "spawn")
+        .map(|(_, a)| &a["request"])
+        .collect();
+    assert_eq!(spawns.len(), 1);
+    assert_eq!(spawns[0]["join"], true);
+    assert_eq!(spawns[0]["device"], "win");
+    assert_eq!(spawns[0]["sessionPath"], id);
+    assert_eq!(spawns[0]["resumeHandle"], json!(handle));
+    assert!(!asked.iter().any(|(m, _)| m == "stored"));
+    let deliveries: Vec<_> = asked
+        .iter()
+        .filter(|(m, a)| m == "command" && a["command"]["type"] == "prompt")
+        .map(|(_, a)| a["tabId"].as_str().unwrap())
+        .collect();
+    assert_eq!(deliveries, ["gamesTab", "gamesTab"]);
+    let prefs = root.0.join("prefs.json");
+    crate::prefs::set(
+        prefs.to_str().unwrap(),
+        "sidebar.agentHidden",
+        json!([journal]),
+    )
+    .unwrap();
+    crate::ports::apply_state(host.host.port(), 1, &json!({"prefsFile":prefs}).to_string())
+        .unwrap();
+    assert!(
+        host.bot_home("스풋게임즈", "mini", None, false)
+            .unwrap_err()
+            .message()
+            .contains("hid")
+    );
+}
+
+#[tokio::test]
 async fn a_paired_bot_whose_home_is_a_native_conversation_is_its_open_tab_there() {
     let root = Scratch::new();
     let home = "0b9f6c1e-2c33-4f1d-9a51-7d1c2f0e4a10";

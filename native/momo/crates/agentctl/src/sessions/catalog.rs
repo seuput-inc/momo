@@ -80,7 +80,11 @@ impl Audience {
         !self.foreign.iter().any(|root| folder.starts_with(root))
     }
 
-    fn native_visible(&self, header: &JournalHeader, allow_bot: bool) -> bool {
+    fn native_visible(
+        &self,
+        header: &JournalHeader,
+        allow_bot: impl FnOnce(&str, &str) -> bool,
+    ) -> bool {
         if self.managed.iter().any(|id| {
             AdapterRegistry::journal_id(header.backend, id).as_deref() == Some(&header.journal_id)
         }) {
@@ -117,7 +121,7 @@ impl Audience {
             && self.visible(cwd)
             && match self.bots.owner(cwd, native_id.as_deref(), None) {
                 None => true,
-                Some(Some(_)) => allow_bot,
+                Some(Some(id)) => allow_bot(id, cwd),
                 Some(None) => false,
             }
     }
@@ -195,6 +199,8 @@ fn row(path: &str, cwd: &str, title: Option<&String>, stamp: i64) -> Value {
 #[derive(Deserialize)]
 struct AgentFilter {
     hidden: Vec<String>,
+    #[serde(default)]
+    held: HashSet<String>,
     search: Option<JournalSearch>,
 }
 
@@ -254,6 +260,29 @@ fn journal_hidden(hidden: &[String], path: &str, header: &JournalHeader) -> bool
     })
 }
 
+/// An agent can ask for a registered Home before it has a list row. Apply
+/// the very same hidden aliases, including a previous provisional id.
+pub(crate) fn agent_journal_hidden(
+    profile: &Path,
+    hidden: &[String],
+    handle: &ResumeHandle,
+) -> bool {
+    if hidden.is_empty() {
+        return false;
+    }
+    let Some(id) = handle.journal_id() else {
+        return hidden.contains(&handle.native_id);
+    };
+    let path = journal_ref(handle.backend, &id);
+    match JournalStore::new(profile.join("agent-journals")).header(&id) {
+        Ok(Some(header)) if header.backend == handle.backend => {
+            journal_hidden(hidden, &path, &header)
+        }
+        Ok(None) => hidden.contains(&handle.native_id) || hidden.contains(&path),
+        _ => true,
+    }
+}
+
 struct NativeRows {
     rows: BTreeMap<String, Value>,
     ready: bool,
@@ -286,10 +315,18 @@ fn native_rows(
                         continue;
                     }
                 };
-                if !audience.native_visible(&header, false) {
+                let path = journal_ref(header.backend, &id);
+                // The bot service owns opening, history and edits. An agent's
+                // stored list may identify the registered Home by its journal.
+                let mut home = None;
+                if !audience.native_visible(&header, |id, cwd| {
+                    if agent.is_some_and(|filter| filter.search.is_none()) {
+                        home = audience.bots.native_home(id, cwd, &header, &path);
+                    }
+                    home.is_some()
+                }) {
                     continue;
                 }
-                let path = journal_ref(header.backend, &id);
                 if let Some((_, old, _)) = pending_alias(&header) {
                     promoted.insert(old, path.clone());
                 }
@@ -324,6 +361,10 @@ fn native_rows(
                 }
                 item["catalogHistory"] = json!(true);
                 item["historyOnly"] = json!(resume(&header, &audience.accounts).is_none());
+                if let Some((id, name)) = home {
+                    item["botChatId"] = json!(id);
+                    item["title"] = json!(crate::agentctl::service::work::home_chat_title(name));
+                }
                 if let Some(agent) = agent {
                     if journal_hidden(&agent.hidden, &path, &header) {
                         if agent.search.is_some() {
@@ -339,6 +380,13 @@ fn native_rows(
                             continue;
                         };
                         item["snippet"] = json!(snippet);
+                    } else if agent.held.contains(&native_id)
+                        && AdapterRegistry::journal_id(header.backend, &native_id).as_ref()
+                            == Some(&id)
+                    {
+                        // The pool holds the provider id. Keep only the verified
+                        // journal reference in an agent's copy of the list.
+                        item["heldOnHost"] = json!(true);
                     }
                 }
                 rows.insert(path, item);
@@ -634,7 +682,7 @@ fn verified(input: Lookup) -> Result<(Audience, JournalStore, JournalHeader), Fa
     let missing = || unavailable("Saved conversation unavailable");
     let (audience, store) = Audience::load(input.scope)?;
     let header = referenced_header(&store, &input.session_ref)
-        .filter(|h| audience.native_visible(h, false))
+        .filter(|h| audience.native_visible(h, |_, _| false))
         .ok_or_else(missing)?;
     if journal_hidden(&input.hidden, &input.session_ref, &header) {
         return Err(missing());
@@ -695,7 +743,7 @@ fn by_native_id(input: Lookup, allow_bot: bool) -> Result<Option<ResumeHandle>, 
             .map_err(|_| unavailable("Unreadable native journal"))?
             && header.backend == backend
             && header.version == JOURNAL_FORMAT_VERSION
-            && audience.native_visible(&header, allow_bot)
+            && audience.native_visible(&header, |_, _| allow_bot)
             && let Some(handle) = resume(&header, &audience.accounts)
             && handle.native_id == *session
             && found.replace(handle).is_some()
@@ -1094,6 +1142,72 @@ mod tests {
     }
 
     #[test]
+    fn agent_list_includes_only_registered_antigravity_home_and_ordinary_journals() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        let store = JournalStore::new(root.join("agent-journals"));
+        let folder = root.join("bots").join("게임즈");
+        std::fs::create_dir_all(&folder).unwrap();
+        let handle = ResumeHandle::new(backend, "home-thread");
+        let home = handle.journal_id().unwrap();
+        let reference = journal_ref(backend, &home);
+        std::fs::write(
+            root.join("bots.json"),
+            json!([{"id":"games","name":"게임즈","folder":folder,"home":handle.native_id,"homeHandle":handle}]).to_string(),
+        ).unwrap();
+        for (id, cwd) in [
+            ("home-thread", folder.as_path()),
+            ("side-chat", folder.as_path()),
+            ("regular", root),
+        ] {
+            let journal = cli_journal_id(backend, id);
+            let mut header = JournalHeader::new(&journal, backend);
+            header.cwd = Some(cwd.canonicalize().unwrap());
+            header.metadata.insert("catalogNativeId".into(), id.into());
+            store.create_new(&header).unwrap();
+            message(&store, &journal);
+        }
+        let rows = |hidden: Value| {
+            let mut params = scope(root);
+            params["hidden"] = hidden;
+            params["held"] = json!([handle.native_id]);
+            agent_rows(serde_json::from_value(params).unwrap()).unwrap()
+        };
+        let listed = rows(json!([]));
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        let bot = listed.iter().find(|row| row["path"] == reference).unwrap();
+        assert_eq!(bot["botChatId"], "games");
+        assert_eq!(bot["heldOnHost"], true);
+        assert!(!bot.to_string().contains(&handle.native_id));
+        assert_eq!(bot["title"], "게임즈 home chat");
+        assert!(listed.iter().any(|row| row["path"] == journal_ref(backend, &cli_journal_id(backend, "regular"))));
+        for id in [&handle.native_id, &reference] {
+            let hidden = rows(json!([id]));
+            let bot = hidden.iter().find(|row| row["path"] == reference).unwrap();
+            assert_eq!(bot["agentHidden"], true);
+            assert!(bot["title"].is_null());
+            assert!(agent_journal_hidden(
+                root,
+                std::slice::from_ref(id),
+                &handle
+            ));
+        }
+        // A listing grants neither history nor generic resume for the bot.
+        let mut query = scope(root);
+        query["sessionRef"] = json!(reference);
+        assert!(history(serde_json::from_value(query.clone()).unwrap()).is_err());
+        assert!(tab_resume(serde_json::from_value(query).unwrap()).is_err());
+        assert_eq!(
+            read(root, Value::Null, json!([]))["sessions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
     fn antigravity_first_prompt_without_provider_id_survives_error_restart_and_automatic_title() {
         use crate::agent::journal::{
             CliTranscriptJournal, TurnCheckpointOutcome, new_pending_handle,
@@ -1159,6 +1273,7 @@ mod tests {
         for hidden in [saved_path, handle.native_id] {
             let filter = AgentFilter {
                 hidden: vec![hidden.clone()],
+                held: HashSet::new(),
                 search: None,
             };
             let found = native_rows(root, &audience, &store, Some(&filter));

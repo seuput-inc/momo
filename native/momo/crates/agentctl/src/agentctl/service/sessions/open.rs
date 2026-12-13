@@ -801,6 +801,7 @@ impl AgentControl {
             .spawn(
                 &caller.tab_id,
                 &SpawnRequest {
+                    resume_handle: None,
                     item_open: opening_item.as_ref().map(|open| open.effect.clone()),
                     folder: if session_path.is_some() {
                         None

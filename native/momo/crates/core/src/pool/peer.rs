@@ -2,9 +2,11 @@
 //! pool entry, never a window selector, lane id or another device's rtab.
 //! The pool owns process lifetime, file exclusivity, questions and run state.
 mod preview;
+mod reports;
 use super::{Ctx, DESKTOP, R, no_desktop, on_pool, windows::Acquire};
 use crate::remote::{self, devices::routes::WireRequest};
 use crate::server::{Events, Fault, Scope};
+pub(super) use reports::{receive_report, report};
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -24,6 +26,8 @@ struct View {
     owner: bool,
     // Only this peer's newly created session can accept the worker contract.
     fresh: bool,
+    // The device is the authenticated peer in this view's Key, never a tool argument.
+    worker: Option<reports::Worker>,
     scope: Scope,
     shown: bool,
     observing: bool,
@@ -588,6 +592,7 @@ async fn open(
                     id,
                     link: Some(link),
                     owner,
+                    worker: None,
                     fresh: owner && path.is_none() && params["fresh"] == true,
                     scope: Scope::detached(),
                     shown: true,
@@ -653,6 +658,7 @@ async fn open(
     );
     send("scheduledRetry", &snapshot["scheduledRetry"]);
     send("cutOff", &snapshot["cutOff"]);
+    reports::replay(key);
     Ok(json!({"cwd":cwd,"kind":kind,"attached":attached,"viewing":!owner}))
 }
 
@@ -987,6 +993,9 @@ async fn serve(
         }
         "tab.sideChannel" => {
             let frame = &params["frame"];
+            if frame["type"] == "workerReportResult" {
+                return reports::answer(&key, frame);
+            }
             if frame["type"] != "extension_ui_response" || !frame["id"].is_string() {
                 return Err(blocked());
             }
@@ -1034,6 +1043,30 @@ async fn serve(
                         &format!("tab:{}", wire.key),
                         false,
                     )?;
+                }
+                let opener = if worker {
+                    reports::opener(&key, &params)?
+                } else {
+                    None
+                };
+                drop(guard);
+                let reply = super::desktop_control::command(
+                    &ctx,
+                    &tab,
+                    cmd.clone(),
+                    crate::sidecar::COMMAND_TIMEOUT,
+                )
+                .await?;
+                if reply["success"] == true
+                    && let Some(parent) = opener
+                {
+                    reports::bind(&key, id, parent)?;
+                }
+                return Ok(reply);
+            }
+            if cmd["type"] == "agent_control_attachment" {
+                if !reports::requested_attachment(&key, cmd) {
+                    return Err(blocked());
                 }
                 drop(guard);
                 return super::desktop_control::command(
@@ -1180,6 +1213,8 @@ async fn serve(
 
 #[cfg(test)]
 pub(crate) use super::desktop_control::test_hosted_caller;
+#[cfg(test)]
+pub(crate) use reports::test_worker_reports;
 
 #[cfg(test)]
 pub(crate) async fn test_owner(
