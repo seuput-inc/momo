@@ -87,7 +87,7 @@ allow-list beside the marker.
 | An image that opens full size | `ZoomableImage` | your own viewer |
 | Content that zooms with two fingers on a touch screen (an opened file) | `PinchZoomArea` | the browser's page zoom (the page never zooms) |
 | Ages, costs, account usage | `TimeAgo`, `CostAmount`, `UsageGauges` | formatting them again |
-| Work going on | `LiveText`/`LiveSweep` (`LiveShimmer`), `WorkingArc` | a new animation |
+| Work going on | `LiveText` (`LiveShimmer`) on a title, `WorkingArc` in a status lane, `ParticleField` (`field` from `particle-field.ts` scales; `capacity` to fade dots in and out) behind a box whose work has figures | a new animation |
 | Text that changes in place (an automatic title evolving) | `SwapText` (`scope` names what it belongs to) | a fade of your own |
 | A title editor's ask-for-a-title button | `AutoTitleButton` | a sparkle button of your own |
 | A code a phone camera reads (pairing) | `QrCode` (drawn locally, never by an image service) | an image URL |

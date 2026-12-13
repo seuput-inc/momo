@@ -1,22 +1,22 @@
 /**
- * The "work is going on" cue: a soft light sweeping across what is already on screen, never a new word, a new
- * element that takes space or a border light. A working session's own title shimmers (a sidebar session row, a split
- * pane's header: `LiveText`), and the composer box's background carries the same light at the same pace (`LiveSweep`).
+ * The "work is going on" cue on a title: a soft light sweeping across words that are already on screen, never a new
+ * word, a new element that takes space or a border light. A working session's own title shimmers (a sidebar session
+ * row, a split pane's header: `LiveText`). The composer box says the same with its particle field
+ * (`layout/composer/ComposerLive.tsx`), which reads the same states.
  *
  * States (the one rule is `layout/live-work.ts`):
  * - `turn`: the work in front runs. The full sweep.
  * - `background`: the turn is idle and work it started still runs. The same sweep at the same pace, fainter.
- * - `waiting`: it waits on the person. No sweep; the text (or the box) holds a still warning colour.
+ * - `waiting`: it waits on the person. No sweep; the text holds a still warning colour.
  * - `null`: nothing works. Plain text, nothing drawn.
  *
  * Every sweep shares one phase: the animation's delay is set from the document's clock when the work starts, so a
  * row that starts later sweeps in step with the others and a turn ↔ background change never restarts it (same
- * animation, same duration, only the colours differ). Cost rules (components.css `.omp-live-text`/`.omp-live-sweep`):
- * every light moves by transform alone, so the compositor draws each frame and nothing repaints. The box's light is
- * one band; a title's is a copy of its own words in a masked window that slides across while the copy slides back
- * (the letters stay put, the soft band passes over them). Both rest while the window is hidden (`data-paused`), and
- * reduced motion draws still text and a still tint; software compositing (`html[data-gpu="software"]`) keeps
- * the sweep, held to ten frames a second by lib/cue-clock.ts.
+ * animation, same duration, only the colours differ). Cost rules (components.css `.omp-live-text`): the light moves by
+ * transform alone, so the compositor draws each frame and nothing repaints. It is a copy of the title's own words in a
+ * masked window that slides across while the copy slides back (the letters stay put, the soft band passes over them).
+ * It rests while the window is hidden (`data-paused`), and reduced motion draws still text; software compositing
+ * (`html[data-gpu="software"]`) keeps the sweep, held to ten frames a second by lib/cue-clock.ts.
  */
 import { type CSSProperties, type ReactElement, type ReactNode, useMemo, useSyncExternalStore } from "react";
 import { cx } from "../../lib/format";
@@ -87,11 +87,4 @@ export function LiveText({
 			)}
 		</span>
 	);
-}
-
-/** The light across a box's background (the composer); mount it first inside the box. Nothing while idle. */
-export function LiveSweep({ state }: { state: LiveState | null }): ReactElement | null {
-	const attrs = useLiveAttrs(state);
-	if (state === null) return null;
-	return <span aria-hidden className="omp-live-sweep" {...attrs} />;
 }

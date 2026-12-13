@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-	itemParticleField,
-	itemParticles,
-	PARTICLE_FULL_RATE,
-	particleEnergy,
-	particleRichness,
-} from "./item-particles";
+import { itemParticleField, PARTICLE_FULL_RATE, particleEnergy, particleRichness } from "./item-particles";
 
 describe("an item's particle field from its figures", () => {
 	it("only breathes with no rate: zero, missing, below the row's floor, or not a number", () => {
@@ -58,32 +52,5 @@ describe("an item's particle field from its figures", () => {
 		expect(field.opacity).toBeLessThanOrEqual(0.45);
 		expect(field.glow).toBeLessThanOrEqual(1);
 		expect(itemParticleField(0, 0).opacity).toBeGreaterThan(0.1);
-	});
-});
-
-describe("an item's particles", () => {
-	it("are the same for the same item, differ between items, and stay inside the row", () => {
-		const first = itemParticles("item-a", 18);
-		expect(itemParticles("item-a", 18)).toEqual(first);
-		expect(itemParticles("item-b", 18)).not.toEqual(first);
-		expect(first).toHaveLength(18);
-		for (const particle of first) {
-			expect(particle.x).toBeGreaterThanOrEqual(0);
-			expect(particle.x).toBeLessThan(1);
-			expect(particle.y).toBeGreaterThanOrEqual(0.12);
-			expect(particle.y).toBeLessThanOrEqual(0.88);
-			expect(particle.alpha).toBeGreaterThanOrEqual(0.55);
-			expect(particle.alpha).toBeLessThanOrEqual(1);
-		}
-		expect(new Set(first.map(particle => particle.x)).size).toBe(18);
-	});
-
-	it("keep every earlier particle in place as the count grows, and clamp the count", () => {
-		const few = itemParticles("item-a", 5);
-		const many = itemParticles("item-a", 14);
-		expect(many.slice(0, 5)).toEqual(few);
-		expect(few.every(particle => particle.depth <= 1)).toBe(true);
-		expect(itemParticles("item-a", 400)).toHaveLength(18);
-		expect(itemParticles("item-a", -3)).toEqual([]);
 	});
 });

@@ -4,7 +4,8 @@
  * a running row's own title shimmers (`LiveText`, two transforms: a masked window and the words going back), an idle one's
  * stays plain and one that waits for an answer holds a still warning colour, a session whose turn ended while its
  * subagents still work shimmers fainter at the same pace, the family chip's count and a running child's dot hold
- * still, the composer's background carries the same sweep (one transform), and under reduced motion nothing moves.
+ * still, the composer's background carries its particle field (transform, translate and opacity only), and under reduced
+ * motion nothing moves.
  * No border light anywhere. `MOMO_ROW_GLOW=<dir>` also writes the sidebar captures; `MOMO_WORKING_SHOTS=<dir>`
  * writes every surface × theme × language, with frame strips of the motion and the composer while typing in a turn.
  */
@@ -235,27 +236,56 @@ for (const surface of SURFACES)
 		});
 
 for (const surface of SURFACES)
-	test(`the composer's background sweeps while a turn runs, fainter for background work, still while waiting (${surface.name})`, async () => {
+	test(`the composer draws its particle field while a turn runs and for background work, behind the text (${surface.name})`, async () => {
 		test.setTimeout(120_000);
 		const page = await openHarness(surface, "light", false);
 		if (surface.name === "phone") await page.keyboard.press("Escape");
 		const box = page.locator(".omp-composer-box").first();
-		const sweep = box.locator(":scope > .omp-live-sweep");
-		await expect(sweep).toHaveCount(0);
+		const cue = box.locator(":scope > .omp-composer-particles");
+		await expect(cue).toHaveCount(0);
 		await setSession(page, { isStreaming: true });
-		await expect(sweep).toHaveAttribute("data-working", "turn");
-		// Behind the box's content, never over the text; one transform loop.
-		await expect(sweep).toHaveCSS("z-index", "-1");
-		await expect(sweep).toHaveCSS("pointer-events", "none");
-		const loops = (await runningAnimations(page)).filter(animation => animation.name === "omp-live-shine-sweep");
-		expect(loops).toEqual([{ name: "omp-live-shine-sweep", inSidebar: false, duration: 3000, props: ["transform"] }]);
-		// Typing during the turn: the text stays above the light.
+		await expect(cue).toHaveAttribute("data-working", "turn");
+		// Behind the box's content, never over the text; inside the box at this width.
+		await expect(cue).toHaveCSS("z-index", "-1");
+		await expect(cue).toHaveCSS("pointer-events", "none");
+		await expect(cue).toHaveAttribute("aria-hidden", "true");
+		const [outer, inner] = await Promise.all([box.boundingBox(), cue.boundingBox()]);
+		expect(inner?.width).toBeLessThanOrEqual(outer?.width ?? 0);
+		// Its loops: the rim's breath and each depth's drift and bob, nothing that repaints.
+		const loops = (await runningAnimations(page)).filter(animation => !animation.inSidebar);
+		const mine = loops.filter(animation => /^omp-(particles|composer-rim)-/.test(animation.name));
+		expect(new Set(mine.map(animation => animation.name))).toEqual(
+			new Set(["omp-composer-rim-breathe", "omp-particles-drift", "omp-particles-bob"]),
+		);
+		expect(
+			mine
+				.flatMap(animation => animation.props)
+				.filter(prop => !["opacity", "transform", "translate"].includes(prop)),
+		).toEqual([]);
+		// Typing during the turn: the text stays above the field.
 		const field = box.locator("textarea").first();
 		await field.fill("Check the attachments again");
-		await expect(sweep).toHaveAttribute("data-working", "turn");
+		await expect(cue).toHaveAttribute("data-working", "turn");
 		await setSubagents(page, [RUNNING_AGENT]);
 		await setSession(page, { isStreaming: false });
-		await expect(sweep).toHaveAttribute("data-working", "background");
+		await expect(cue).toHaveAttribute("data-working", "background");
+		// The work ends: the field fades out and leaves the plain box.
+		await setSubagents(page, []);
+		await expect(cue).toHaveCount(0);
+		await page.context().close();
+	});
+
+for (const surface of SURFACES)
+	test(`reduced motion keeps the composer's rim still and draws no particle (${surface.name})`, async () => {
+		test.setTimeout(120_000);
+		const page = await openHarness(surface, "light", true);
+		if (surface.name === "phone") await page.keyboard.press("Escape");
+		const cue = page.locator(".omp-composer-box").first().locator(":scope > .omp-composer-particles");
+		await setSession(page, { isStreaming: true });
+		await expect(cue).toHaveAttribute("data-working", "turn");
+		await expect(cue.locator(".omp-composer-particles-rim")).toBeVisible();
+		await expect(cue.locator(".omp-particles")).toBeHidden();
+		expect(await cue.evaluate(layer => layer.getAnimations({ subtree: true }).length)).toBe(0);
 		await page.context().close();
 	});
 

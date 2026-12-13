@@ -65,7 +65,7 @@ export { type KeyHint, KeyHints, type KeyHintsProps } from "./KeyHints";
 export { LangSwitcher, type LangSwitcherProps } from "./LangSwitcher";
 export { LinkButton, type LinkButtonProps } from "./LinkButton";
 export { ListRow, type ListRowProps } from "./ListRow";
-export { LIVE_PERIOD_MS, type LiveState, LiveSweep, LiveText, useWindowVisible } from "./LiveShimmer";
+export { LIVE_PERIOD_MS, type LiveState, LiveText, useWindowVisible } from "./LiveShimmer";
 export { MarkdownComposer, type MarkdownComposerProps } from "./MarkdownComposer";
 export {
 	MasterDetail,
@@ -79,6 +79,7 @@ export { OptionRow, type OptionRowProps } from "./OptionRow";
 export { PageLayout, type PageLayoutProps } from "./PageLayout";
 export { PanelErrorBoundary } from "./PanelErrorBoundary";
 export { PanelSection, type PanelSectionProps } from "./PanelSection";
+export { ParticleField } from "./ParticleField";
 export { PathText, type PathTextProps } from "./PathText";
 export { PinchZoomArea } from "./PinchZoomArea";
 export { Popover, type PopoverPlacement, type PopoverProps, PopoverSurface } from "./Popover";

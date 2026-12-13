@@ -994,11 +994,11 @@ describe("the bot Home's items in progress (#79)", () => {
 		};
 		const row = await show({ ...bot, device }, [{ ...linked, device, id: meters.codex.item }], Boolean(device));
 		const rate = () => row(meters.codex.item)?.querySelector("[data-inspector-item-rate]")?.textContent;
-		const field = () => row(meters.codex.item)?.querySelector("[data-item-particles]");
+		const field = () => row(meters.codex.item)?.querySelector("[data-particles]");
 		for (const reading of readings) {
 			const speed = reading.tokensPerSecond;
 			expect(rate()).toBe(`${"estimatedRate" in reading ? "~" : ""}${Math.round(speed)} tok/s`);
-			expect(field()?.getAttribute("data-item-particles")).toBe("flowing");
+			expect(field()?.getAttribute("data-particles")).toBe("flowing");
 			expect(Number(field()?.getAttribute("data-particles-period"))).toBe(
 				itemParticleField(speed, reading.usageTotal).periodMs,
 			);
@@ -1006,7 +1006,7 @@ describe("the bot Home's items in progress (#79)", () => {
 		}
 		await act(async () => vi.advanceTimersByTimeAsync(1000));
 		expect(rate()).toBeUndefined();
-		expect(field()?.getAttribute("data-item-particles")).toBe("idle");
+		expect(field()?.getAttribute("data-particles")).toBe("idle");
 	});
 
 	it("keeps the working rate and particle drift through Bash and clears both for review", async () => {
@@ -1033,14 +1033,12 @@ describe("the bot Home's items in progress (#79)", () => {
 		const row = await show(bot, [linked]);
 		for (const expected of ["~48", "~48", "~48", "53"]) {
 			expect(row(linked.id)?.querySelector("[data-inspector-item-rate]")?.textContent).toBe(`${expected} tok/s`);
-			expect(row(linked.id)?.querySelector("[data-item-particles]")?.getAttribute("data-item-particles")).toBe(
-				"flowing",
-			);
+			expect(row(linked.id)?.querySelector("[data-particles]")?.getAttribute("data-particles")).toBe("flowing");
 			await act(async () => vi.advanceTimersByTimeAsync(1000));
 		}
 		expect(row(linked.id)?.getAttribute("data-inspector-item-state")).toBe("review");
 		expect(row(linked.id)?.querySelector("[data-inspector-item-rate]")).toBeNull();
-		expect(row(linked.id)?.querySelector("[data-item-particles]")).toBeNull();
+		expect(row(linked.id)?.querySelector("[data-particles]")).toBeNull();
 	});
 
 	it("keeps the rate visible in compact rows and replaces provisional usage on the next botHome read", async () => {
@@ -1103,15 +1101,15 @@ describe("the bot Home's items in progress (#79)", () => {
 			});
 		};
 		const row = await show(bot, [linked, heavy, waiting, done]);
-		const field = (id: string) => row(id)?.querySelector("[data-item-particles]");
-		const dots = (id: string) => field(id)?.querySelectorAll("[data-item-particle]").length;
+		const field = (id: string) => row(id)?.querySelector("[data-particles]");
+		const dots = (id: string) => field(id)?.querySelectorAll("[data-particle]").length;
 		const period = (id: string) => Number(field(id)?.getAttribute("data-particles-period"));
 		// A light item with no output: a few dots on one depth, breathing in place.
-		expect(field(linked.id)?.getAttribute("data-item-particles")).toBe("idle");
+		expect(field(linked.id)?.getAttribute("data-particles")).toBe("idle");
 		expect(dots(linked.id)).toBe(itemParticleField(undefined, 21_000).count);
 		expect(field(linked.id)?.getAttribute("data-particles-layers")).toBe("1");
 		// A heavy one streaming: many dots over three depths, drifting at its rate's pace.
-		expect(field(heavy.id)?.getAttribute("data-item-particles")).toBe("flowing");
+		expect(field(heavy.id)?.getAttribute("data-particles")).toBe("flowing");
 		expect(dots(heavy.id)).toBeGreaterThan(dots(linked.id) ?? 0);
 		expect(field(heavy.id)?.getAttribute("data-particles-layers")).toBe("3");
 		expect(period(heavy.id)).toBe(itemParticleField(63.2, 7_800_000).periodMs);
@@ -1124,21 +1122,21 @@ describe("the bot Home's items in progress (#79)", () => {
 		// The next reading moves both fields: the first starts to flow and fills, the second falls back to breathing.
 		const before = dots(linked.id) ?? 0;
 		await act(async () => vi.advanceTimersByTimeAsync(1000));
-		expect(field(linked.id)?.getAttribute("data-item-particles")).toBe("flowing");
+		expect(field(linked.id)?.getAttribute("data-particles")).toBe("flowing");
 		expect(dots(linked.id)).toBeGreaterThan(before);
 		expect(period(linked.id)).toBe(itemParticleField(12, 1_200_000).periodMs);
-		expect(field(heavy.id)?.getAttribute("data-item-particles")).toBe("idle");
+		expect(field(heavy.id)?.getAttribute("data-particles")).toBe("idle");
 		// Waiting and done rows stay plain.
-		expect(row("wait-4")?.querySelector("[data-item-particles]")).toBeNull();
-		expect(globalThis.document.querySelector('[data-inspector-done-item="done-1"] [data-item-particles]')).toBeNull();
-		expect(globalThis.document.querySelectorAll("[data-item-particles]").length).toBe(2);
+		expect(row("wait-4")?.querySelector("[data-particles]")).toBeNull();
+		expect(globalThis.document.querySelector('[data-inspector-done-item="done-1"] [data-particles]')).toBeNull();
+		expect(globalThis.document.querySelectorAll("[data-particles]").length).toBe(2);
 	});
 
 	it("draws no particles behind a row whose worker finished with a branch", async () => {
 		const reviewer = { ...runner, state: "idle" as const };
 		const row = await show({ ...bot, workers: [reviewer] }, [{ ...linked, usageTotal: 2_400_000 }]);
 		expect(row(linked.id)?.getAttribute("data-inspector-item-state")).toBe("review");
-		expect(row(linked.id)?.querySelector("[data-item-particles]")).toBeNull();
+		expect(row(linked.id)?.querySelector("[data-particles]")).toBeNull();
 	});
 
 	it("hides zero readings and drops a stale rate while keeping the total during a retry", async () => {
