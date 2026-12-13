@@ -197,6 +197,10 @@ impl Runtime {
     /// neither the auto-close pass nor the work board's review list would otherwise notice that a child's work landed
     /// (it leaves the queue) or appeared (it joins).
     pub fn sweep_all(self: &Arc<Self>) {
+        // A finished item's worker no opener reaches, or whose tab is gone, from this launch or an earlier one,
+        // retires here (#602).
+        let control = self.control.clone();
+        tokio::spawn(async move { control.retire_leftovers().await });
         for opener in self.openers() {
             self.sweep_soon(&opener);
             if is_outside(&opener) || !self.rt().sweep_reviews.insert(opener.clone()) {

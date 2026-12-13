@@ -55,6 +55,25 @@ fn momo_made(roots: &Roots, real: &str) -> bool {
         })
 }
 
+/// Whether the worktree folder `folder` is one Momo made below `home` (`momo_made` on both real paths): what a
+/// cleanup that knows only a session's folder may offer git's safe removal. A person's own linked worktree elsewhere,
+/// and a folder or root that cannot be read, are not.
+pub async fn momo_made_below(home: &Path, folder: &Path) -> bool {
+    async fn real(path: PathBuf) -> Option<String> {
+        crate::fs::disk::real(path)
+            .await
+            .map(|real| real.to_string_lossy().into_owned())
+    }
+    let Some(folder) = real(folder.to_path_buf()).await else {
+        return false;
+    };
+    let roots = Roots {
+        workspaces: real(crate::paths::workspaces_root(home)).await,
+        legacy: real(crate::paths::legacy_worktrees_root(home)).await,
+    };
+    momo_made(&roots, &folder)
+}
+
 // The old readdir checked names, not file types. An unreadable root contributed nothing.
 fn visit_gui_entries(root: &str, mut visit: impl FnMut(OsString)) -> std::io::Result<()> {
     for entry in std::fs::read_dir(root)? {
@@ -664,6 +683,31 @@ mod tests {
             },
             &at(home.join("Momo").join("Workspaces").join("app").join("fix"))
         ));
+    }
+
+    /// #602: a retired worker's folder is Momo's only below the home's own worktree folders, read on real paths (a
+    /// link to it counts, a person's worktree elsewhere and a missing folder do not).
+    #[tokio::test]
+    async fn knows_a_momo_worktree_folder_below_the_home_on_real_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let made = crate::paths::workspaces_root(&home).join("app").join("fix");
+        let legacy = crate::paths::legacy_worktrees_root(&home).join("gui-fix-1234567");
+        let mine = root.path().join("work").join("fix");
+        for folder in [&made, &legacy, &mine] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        assert!(momo_made_below(&home, &made).await);
+        assert!(momo_made_below(&home, &legacy).await);
+        assert!(!momo_made_below(&home, &mine).await);
+        assert!(!momo_made_below(&home, &made.join("src")).await);
+        assert!(!momo_made_below(&home, &made.with_file_name("gone")).await);
+        #[cfg(unix)]
+        {
+            let link = root.path().join("link");
+            std::os::unix::fs::symlink(&made, &link).unwrap();
+            assert!(momo_made_below(&home, &link).await);
+        }
     }
 
     #[cfg(unix)]
