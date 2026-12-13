@@ -8,7 +8,7 @@ import { variants } from "./harness";
 
 // Prompt suggestions on a phone (touch input, Chromium device emulation on the dev harness): the best candidate
 // is the first chip of ONE sideways-scrolling row above the field, never the placeholder; a tap fills the field
-// without sending; a long press offers "Send now"; no key hints; no inline completion requests.
+// without sending; no key hints; no inline completion requests.
 // MOMO_SUGGEST_TOUCH=<dir> writes the en/ko light captures (the task's /tmp/suggest-touch/).
 
 const captures = process.env.MOMO_SUGGEST_TOUCH;
@@ -144,16 +144,13 @@ for (const lang of variants<Lang>(["en", "ko"], () => true)) {
 			}
 		});
 
-		test("a long press offers Send now, and typing hides the row", async () => {
+		test("a long press adds no action and typing hides the row", async () => {
 			const page = await openPhone(lang);
 			try {
 				await chips(page).nth(0).dispatchEvent("contextmenu");
-				const sendNow = page.locator("[data-next-chip-send]");
-				await expect(sendNow).toBeVisible();
-				await capture(page, `${lang}-light-send-now`);
-				// Anything else tapped dismisses it without sending.
-				await page.locator("header").first().dispatchEvent("pointerdown");
-				await expect(sendNow).toHaveCount(0);
+				await expect(suggestionGroup(page).getByRole("button")).toHaveCount(CANDIDATES[lang].length);
+				expect(await draft(page)).toBe("");
+				expect(await unhandled(page)).not.toContain("rpc:prompt");
 				await field(page).fill("a");
 				await expect(suggestionGroup(page)).toHaveAttribute("data-away", "true");
 			} finally {

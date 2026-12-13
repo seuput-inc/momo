@@ -99,7 +99,6 @@ const chipButtons = () =>
 	Array.from(
 		document.querySelectorAll(".omp-next-chips:not([data-away]) [data-next-chip]"),
 	) as unknown as TestElement[];
-const sendNowButton = () => document.querySelector("[data-next-chip-send]") as unknown as TestElement | null;
 const placeholder = () => findTextarea().getAttribute("placeholder");
 
 async function typeInto(value: string): Promise<void> {
@@ -235,20 +234,13 @@ describe("InputArea prompt suggestions on touch", () => {
 		expect(chipButtons()).toHaveLength(0);
 	});
 
-	it("a long press offers Send now, which sends the chip's text as it is", async () => {
+	it("a long press leaves only the original chips and sends nothing", async () => {
 		await mount();
 		await suggest("best one", "second option");
-		expect(sendNowButton()).toBeNull();
 		await fire("onContextMenu", chipButtons()[0]);
-		const sendNow = sendNowButton();
-		expect(sendNow?.textContent).toBe(translate("input.chips.sendNow"));
+		expect(document.querySelectorAll(".omp-next-chips button")).toHaveLength(2);
 		expect(useComposerStore.getState().draft).toBe("");
-		vi.useFakeTimers();
-		await fire("onClick", sendNow);
-		await advance(0);
-		expect(sendNowButton()).toBeNull();
-		const sent = [...prompt.mock.calls, ...rpcCommand.mock.calls.map(([command]) => [command])];
-		expect(JSON.stringify(sent)).toContain("best one");
+		expect(prompt).not.toHaveBeenCalled();
 	});
 
 	it("hides the row while typing and with no suggestions", async () => {
@@ -258,20 +250,6 @@ describe("InputArea prompt suggestions on touch", () => {
 		expect(chipButtons()).toHaveLength(1);
 		await typeInto("a");
 		expect(chipButtons()).toHaveLength(0);
-	});
-
-	it("disarms Send now when the choice changes or a draft begins", async () => {
-		await mount();
-		await suggest("best one", "second option");
-		await fire("onContextMenu", chipButtons()[0]);
-		expect(sendNowButton()).not.toBeNull();
-		await suggest("different option", "second option");
-		expect(sendNowButton()).toBeNull();
-		await fire("onContextMenu", chipButtons()[0]);
-		await typeInto("new draft");
-		await typeInto("");
-		expect(sendNowButton()).toBeNull();
-		expect(prompt).not.toHaveBeenCalled();
 	});
 
 	it("on a phone the chips are one row of their own above the box (no status row), and typing hides them", async () => {
@@ -311,9 +289,5 @@ describe("InputArea prompt suggestions on touch", () => {
 		expect(chipButtons()[0]?.getAttribute("aria-keyshortcuts")).toBe("Alt+1");
 		expect(document.body.textContent).toContain(translate("input.suggestion.accept"));
 		expect(document.querySelector(".omp-next-chips")?.getAttribute("data-touch")).toBeNull();
-		const directSend = sendNowButton();
-		expect(directSend).not.toBeNull();
-		await fire("onContextMenu", chipButtons()[0]);
-		expect(sendNowButton()).toBe(directSend);
 	});
 });

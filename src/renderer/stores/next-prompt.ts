@@ -79,15 +79,11 @@ const letGo = new Map<string, string[]>();
 /** Identities of let-go suggestions remembered per session. */
 const LET_GO_KEPT = 8;
 
-/** A journal or a paired host can predate the current cleaner. Direct sends may only carry
+/** A journal or a paired host can predate the current cleaner. Only suggest
  * a single visible message, never a command or a reference to this window's paste buffer. */
 function suggestionKey(line: string): string {
 	if (typeof line !== "string" || /[\r\n]/.test(line) || line.includes("[Paste #")) return "";
 	return candidateKey(line);
-}
-
-export function isSendableSuggestion(text: string): boolean {
-	return suggestionKey(text) !== "";
 }
 
 function messageCandidates(candidates: readonly string[]): string[] {

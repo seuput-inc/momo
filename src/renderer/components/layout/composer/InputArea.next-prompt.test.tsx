@@ -247,6 +247,10 @@ describe("InputArea built-in suggestion placeholder", () => {
 		await setBuiltin();
 		await suggest("run the tests", "show the diff");
 		expect(placeholder()).toBe("run the tests");
+		expect(document.querySelector("[data-composer-field-row] button")).toBeNull();
+		expect(document.querySelector("[data-composer-field-row]")?.textContent).toContain(
+			translate("input.suggestion.accept"),
+		);
 
 		expect((await press({ key: "Tab" })).prevented).toBe(true);
 		expect(useComposerStore.getState().draft).toBe("run the tests");
@@ -299,7 +303,6 @@ describe("InputArea legacy next-prompt widget", () => {
 		await setBuiltin(null);
 		await pushWidget("legacy widget");
 		expect(placeholder()).toBe("legacy widget");
-		expect(document.querySelector("[data-next-chip-send]")).toBeNull();
 		await act(async () =>
 			useSessionStore.setState({ nextPrompt: { ...BUILTIN, suggestions: false, inline: false } }),
 		);
@@ -317,94 +320,18 @@ describe("InputArea legacy next-prompt widget", () => {
 		expect(useComposerStore.getState().draft).toBe("legacy widget");
 	});
 
-	it("never upgrades a remembered widget to an immediately sendable suggestion", async () => {
+	it("hides a remembered widget while built-in suggestions are enabled", async () => {
 		await mount();
 		await setBuiltin(null);
 		await pushWidget("legacy widget");
 		await setBuiltin();
 		expect(placeholder()).toBe(translate("input.placeholder.idle"));
-		expect(document.querySelector("[data-next-chip-send]")).toBeNull();
 		await setBuiltin(null);
 		expect(placeholder()).toBe("legacy widget");
 	});
 });
 
 describe("InputArea suggestion chips", () => {
-	it.each([
-		["[data-composer-field-row]", "Run the tests"],
-		[".omp-next-chips", "Show the diff"],
-	])("sends the exact suggestion from %s, clears the row and returns focus", async (selector, text) => {
-		await mount();
-		await setBuiltin();
-		await suggest("Run the tests", "Show the diff");
-		expect(document.querySelectorAll("[data-next-chip-send]")).toHaveLength(2);
-		const action = document.querySelector(`${selector} [data-next-chip-send]`);
-		expect(action?.getAttribute("aria-label")).toBe(`${translate("input.chips.sendNow")} · ${text}`);
-		vi.useFakeTimers();
-		await click(action);
-		await advance(0); // useComposerSubmit hands off after the composer clears.
-		expect(window.omp.rpc.prompt).toHaveBeenCalledExactlyOnceWith(text, [], "steer");
-		expect(useComposerStore.getState().draft).toBe("");
-		expect(document.querySelector("[data-next-chip-send]")).toBeNull();
-		expect(focusLog.at(-1)).toBe(findTextarea());
-	});
-
-	it("keeps Send now next to the selected chip in the keyboard order", async () => {
-		await mount();
-		await setBuiltin();
-		await suggest("best one", "second option", "third option");
-		const actions = document.querySelectorAll(".omp-next-chips [data-next-chip-send]");
-		expect(document.querySelectorAll("[data-next-chip-send]")).toHaveLength(3);
-		await press({ key: "ArrowDown" });
-		await press({ key: "ArrowRight" }, chipButtons()[0]);
-		expect(actions[0]?.getAttribute("tabindex")).toBe("-1");
-		expect(actions[1]?.getAttribute("tabindex")).toBe("0");
-		await press({ key: "Escape" }, actions[1]);
-		expect(focusLog.at(-1)).toBe(findTextarea());
-		expect(window.omp.rpc.prompt).not.toHaveBeenCalled();
-	});
-
-	it("ignores stale Send now presses and never takes a new draft or picture along", async () => {
-		await mount();
-		await setBuiltin();
-		await suggest("First option", "Old option");
-		vi.useFakeTimers();
-		const pressSend = () => propsOf(document.querySelector(".omp-next-chips [data-next-chip-send]")).onClick;
-		const old = pressSend();
-		await suggest("First option", "New option");
-		await act(async () => old?.({}));
-		const current = pressSend();
-		await fire("onCompositionStart");
-		await act(async () => current?.({}));
-		expect(document.querySelector("[data-next-chip-send]")).toBeNull();
-		await fire("onCompositionEnd");
-		await typeInto("unfinished draft");
-		await act(async () => current?.({}));
-		expect(useComposerStore.getState().draft).toBe("unfinished draft");
-		await typeInto("");
-		await act(async () =>
-			useComposerStore.getState().setImages([
-				{
-					content: { type: "image", mimeType: "image/png", data: "AQ==" },
-					preview: "data:image/png;base64,AQ==",
-				},
-			]),
-		);
-		await act(async () => current?.({}));
-		expect(document.querySelector("[data-next-chip-send]")).toBeNull();
-		expect(useComposerStore.getState().images).toHaveLength(1);
-		await advance(0);
-		expect(window.omp.rpc.prompt).not.toHaveBeenCalled();
-		await act(async () => useComposerStore.getState().setImages([]));
-		const send = pressSend();
-		await act(async () => {
-			send?.({});
-			send?.({});
-		});
-		await advance(0);
-		expect(window.omp.rpc.prompt).toHaveBeenCalledExactlyOnceWith("New option", [], "steer");
-	});
-
 	it("renders the runner-ups as labelled buttons above the composer box", async () => {
 		await mount();
 		await setBuiltin();
@@ -413,6 +340,7 @@ describe("InputArea suggestion chips", () => {
 		expect(group.getAttribute("aria-label")).toBe(translate("input.chips.label"));
 		const buttons = chipButtons();
 		expect(buttons).toHaveLength(2);
+		expect(document.querySelectorAll(".omp-next-chips button")).toHaveLength(2);
 		expect(buttons[0]?.getAttribute("aria-label")).toBe(
 			translate("input.chips.chip", { index: 1, text: "second option" }),
 		);
@@ -437,6 +365,7 @@ describe("InputArea suggestion chips", () => {
 		await click(chipButtons()[0]);
 		expect(useComposerStore.getState().draft).toBe("second option");
 		expect(focusLog.at(-1)).toBe(findTextarea());
+		expect(window.omp.rpc.prompt).not.toHaveBeenCalled();
 		expect(chipButtons()).toHaveLength(0);
 	});
 

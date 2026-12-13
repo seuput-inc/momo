@@ -14,8 +14,6 @@ export interface InlineCompletionOptions {
 }
 
 export interface InlineCompletion {
-	/** Direct send stays unavailable during IME composition. */
-	composing: boolean;
 	/** The muted continuation to render after the draft, only while it is valid for the current draft. */
 	ghost: string | null;
 	/** Requests started so far — the measurable cost (scheduler.started). */
@@ -110,7 +108,6 @@ export function useInlineCompletion(options: InlineCompletionOptions): InlineCom
 	}, [scheduler]);
 
 	return {
-		composing,
 		ghost: visibleGhost,
 		started: () => scheduler.started,
 		accept: () => {

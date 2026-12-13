@@ -17,7 +17,7 @@ import { useTabRpc } from "../../../lib/tab-rpc";
 import { type ComposerStore, useComposerStore } from "../../../stores/composer";
 import { useFirstRunStore } from "../../../stores/first-run";
 import { useMessagesStore } from "../../../stores/messages";
-import { isSendableSuggestion, useNextPromptStore } from "../../../stores/next-prompt";
+import { useNextPromptStore } from "../../../stores/next-prompt";
 import { useSessionStore } from "../../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useActiveTabKind, useTabsStore } from "../../../stores/tabs";
@@ -279,41 +279,6 @@ export function InputArea() {
 		},
 		[dispatchSend, queueEdit.save, runtimeTabId, images.length, nextPromptKey],
 	);
-	// The separate Send now action never dispatches a command, overwrites a
-	// draft, or picks up pictures attached while the suggestion was visible.
-	const directSend =
-		nextPromptView.builtin &&
-		!pictureSlots.length &&
-		routeReady &&
-		!inline.composing &&
-		status === "ready" &&
-		!isStreaming &&
-		!sendsHeld &&
-		!sending &&
-		!submissionUncertain &&
-		!menu &&
-		!pasteMenu &&
-		!editingQueued &&
-		!blockedBy;
-	const sendChip = useStableCallback((chip: string) => {
-		const composer = (sessionRuntimeStore<ComposerStore>(runtimeTabId, "composer") ?? useComposerStore).getState();
-		if (
-			!directSend ||
-			textareaRef.current?.value !== "" ||
-			composer.draft ||
-			composer.pictureSlots.length ||
-			composer.sending ||
-			composer.editingQueued ||
-			composer.submissionUncertain ||
-			!nextPromptKey ||
-			!useNextPromptStore.getState().suggestions[nextPromptKey]?.candidates.includes(chip) ||
-			!(shownPrompt === chip || (chipsShown && chipList.includes(chip))) ||
-			!isSendableSuggestion(chip)
-		)
-			return;
-		send(chip);
-		focusField();
-	});
 	/** The send of the latest render: a take transcribed later sends what the composer holds then (pictures, mode, run). */
 	const sendRef = useRef(send);
 	useEffect(() => {
@@ -472,7 +437,6 @@ export function InputArea() {
 							chips={chipList}
 							handleRef={chipsRef}
 							onPick={pickChip}
-							onSend={directSend ? sendChip : undefined}
 							touch={touchInput}
 							onReturn={() => textareaRef.current?.focus()}
 						/>
@@ -543,7 +507,6 @@ export function InputArea() {
 							placeholder={placeholder}
 							setText={setText}
 							suggestionHint={showSuggestionHint}
-							onSendSuggestion={directSend ? sendChip : undefined}
 							text={text}
 							textareaRef={textareaRef}
 						/>
