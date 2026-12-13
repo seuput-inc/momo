@@ -60,7 +60,6 @@ import { cachedItemQuery, queryItems } from "../../stores/item-query";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
-import { formatTokenRate } from "../chat/TurnOutputMeter";
 import { Button, EmptyState, IconButton, LinkButton, ListRow, PanelSection, StatusDot, WorkingArc } from "../common";
 import { oneLine } from "../layout/work-board/opened-children";
 import { useModelLabel } from "../settings/ModelLabel";
@@ -69,6 +68,7 @@ import { automationName, botAutomations, useSchedulesOf } from "./bot-automation
 import { type HomeWork, homeItemOrder } from "./bot-home-order";
 import { useBusy } from "./bot-kit";
 import { botPageKey, openBotFile } from "./bot-page";
+import { roundedBotRate } from "./bot-rate";
 import { canOpenWorker, openBotWorker, stopBotWorker, workerDisplayTitle } from "./bot-workers";
 import { ItemParticles } from "./ItemParticles";
 import { ItemInspector } from "./items/ItemInspector";
@@ -555,16 +555,13 @@ function ItemTokens({ total, rate, estimated }: { total?: number; rate?: number;
 					{formatTokens(total)}
 				</span>
 			)}
-			{rate != null && rate >= 0.05 && (
+			{rate !== undefined && (
 				<span
 					className="shrink-0 whitespace-nowrap text-sc-xs text-(--sc-text-subtle) tabular-nums"
 					data-inspector-item-rate
 					title={estimated ? t("chat.meter.estimatedTitle") : undefined}
 				>
-					{t(
-						estimated ? "modelPicker.speed" : "chat.meter.rate",
-						estimated ? { value: formatTokenRate(rate) } : { rate: formatTokenRate(rate) },
-					)}
+					{t(estimated ? "modelPicker.speed" : "chat.meter.rate", estimated ? { value: rate } : { rate })}
 				</span>
 			)}
 		</>
@@ -624,7 +621,8 @@ function WorkingItemRow({
 	// an older worker on the same item already has a branch for review.
 	const review = !line && worker?.state === "idle" && Boolean(worker.branch);
 	const meter = line?.tokensPerSecond !== undefined ? line : atWork ? workerLive : undefined;
-	const rate = !review && fresh ? meter?.tokensPerSecond : undefined;
+	const sample = !review && fresh ? meter?.tokensPerSecond : undefined;
+	const rate = roundedBotRate(sample);
 	const since = review
 		? undefined
 		: (line?.since ?? (atWork ? epochOf(worker.since) : undefined) ?? epochOf(item.updatedAt));
@@ -650,7 +648,7 @@ function WorkingItemRow({
 			data-inspector-open-item={item.id}
 		>
 			{/* At work only: a row ready to merge is as still as the waiting and done ones. */}
-			{!review && <ItemParticles seed={item.id} tokens={total} tokensPerSecond={rate} />}
+			{!review && <ItemParticles seed={item.id} tokens={total} tokensPerSecond={sample} />}
 			<span className="flex h-lh shrink-0 items-center text-sc-sm">
 				{review ? (
 					<Check aria-hidden className="size-3.5 text-(--sc-success)" />

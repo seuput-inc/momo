@@ -11,6 +11,7 @@ export function readMailPrefix(text: string) {
 	const attrs = new Map(Array.from(match[2].matchAll(/\s([\w-]+)="([^"]*)"/g), m => [m[1], m[2]]));
 	return {
 		id: match[1],
+		session: attrs.get("from"),
 		from: attrs.get("title") || attrs.get("from") || "",
 		kind: attrs.get("kind") || "note",
 		body: match[3].trim(),

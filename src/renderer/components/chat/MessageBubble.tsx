@@ -720,6 +720,7 @@ export const MessageBubble = memo(function MessageBubble({
 				<AgentCommunication
 					id={mail.id ?? `mail:${message.timestamp}:${mail.from}`}
 					from={mail.from}
+					session={mail.session}
 					kind={mail.kind}
 					text={mail.body}
 				>
@@ -879,6 +880,7 @@ export const MessageBubble = memo(function MessageBubble({
 			<AgentCommunication
 				id={`agent:${agentSent.session || agentSent.from}:${message.timestamp}`}
 				from={agentSent.from}
+				session={agentSent.session}
 				kind="message"
 				text={agentSent.body}
 			>

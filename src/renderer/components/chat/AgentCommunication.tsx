@@ -1,9 +1,11 @@
 import { Activity, Ban, CircleCheck, CircleHelp, ClipboardCheck, MessagesSquare, Send } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
+import { useMailItemNumber } from "../../hooks/use-item-links";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { rememberedMailOpen, rememberMailOpen } from "../../lib/mail-open";
 import { markdownPlainText } from "../../lib/markdown-plain";
+import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { Collapse, DisclosureButton, StatusDot } from "../common";
 import { MailWorkProvider, useMailWork } from "./mail-work";
 
@@ -21,17 +23,24 @@ export function AgentCommunication({
 	id,
 	kind,
 	from,
+	session,
+	itemNumber,
 	text,
 	children,
 }: {
 	id: string;
 	kind: string;
 	from: string;
+	session?: string;
+	itemNumber?: number;
 	text: string;
 	children: ReactNode;
 }) {
 	const t = useT();
 	const bodyId = useId();
+	const linked = useMailItemNumber(useRuntimeTabId(), itemNumber === undefined ? session : undefined);
+	const number = itemNumber ?? linked;
+	const title = from || t("settings.navHeading.agent");
 	const [open, setOpen] = useState(() => rememberedMailOpen(id) ?? false);
 	// The run this mail woke, folded into its row (`mail-work.ts`): its state on the line, its card in the body.
 	const work = useMailWork();
@@ -67,7 +76,12 @@ export function AgentCommunication({
 					data-agent-sent={type === "message" || undefined}
 					className="max-w-[35%] shrink-0 truncate font-medium text-(--sc-text-secondary)"
 				>
-					{from || t("settings.navHeading.agent")}
+					{number !== undefined && (
+						<span className="text-(--sc-text-muted) tabular-nums" data-mail-item={number}>
+							#{number}{" "}
+						</span>
+					)}
+					{number === undefined ? title : title.replace(new RegExp(`^#${number}(?:\\s+|$)`), "")}
 				</span>
 				<span className="min-w-0 flex-1 truncate">{summary}</span>
 				{work?.live ? (

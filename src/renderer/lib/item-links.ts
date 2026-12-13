@@ -14,12 +14,20 @@ export function itemLinkTitle(link: Pick<ItemLink, "number" | "title">): string 
 }
 
 /** The item a session is shown by among `links`: its newest one, when several name it. */
+export function newestItemLink(
+	links: readonly ItemLink[] | undefined,
+	session: string | undefined,
+): ItemLink | undefined {
+	if (!session || !links) return undefined;
+	let newest: ItemLink | undefined;
+	for (const link of links) if (link.session === session && (!newest || link.number > newest.number)) newest = link;
+	return newest;
+}
+
 export function linkedItemTitle(
 	links: readonly ItemLink[] | undefined,
 	session: string | undefined,
 ): string | undefined {
-	if (!session || !links) return undefined;
-	let newest: ItemLink | undefined;
-	for (const link of links) if (link.session === session && (!newest || link.number > newest.number)) newest = link;
+	const newest = newestItemLink(links, session);
 	return newest && itemLinkTitle(newest);
 }

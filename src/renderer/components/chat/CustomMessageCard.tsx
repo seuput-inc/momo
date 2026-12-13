@@ -925,7 +925,7 @@ export function MailNote({ message }: { message: AgentMessage }) {
 	const details = resultDetails(message);
 	if (isSilentMailReceipt(details)) return null;
 	const savedText = str(details?.text);
-	const envelope = savedText ? null : readMailPrefix(resultText(message));
+	const envelope = savedText && details?.from ? null : readMailPrefix(resultText(message));
 	const text = savedText ?? envelope?.body ?? "";
 	const kind = str(details?.kind) ?? envelope?.kind ?? "note";
 	const from = str(details?.fromTitle) || str(details?.from) || envelope?.from || "";
@@ -940,7 +940,20 @@ export function MailNote({ message }: { message: AgentMessage }) {
 			)
 		: [];
 	return (
-		<AgentCommunication id={id} kind={kind} from={from} text={text}>
+		<AgentCommunication
+			id={id}
+			kind={kind}
+			from={from}
+			text={text}
+			session={details?.fromBot ? undefined : str(details?.from) || envelope?.session}
+			itemNumber={
+				typeof details?.itemNumber === "number" &&
+				Number.isSafeInteger(details.itemNumber) &&
+				details.itemNumber > 0
+					? details.itemNumber
+					: undefined
+			}
+		>
 			<MarkdownRenderer content={text} />
 			{files.length > 0 && (
 				<div className="min-w-0">

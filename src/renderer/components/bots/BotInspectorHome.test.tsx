@@ -995,7 +995,7 @@ describe("the bot Home's items in progress (#79)", () => {
 		const field = () => row(meters.codex.item)?.querySelector("[data-item-particles]");
 		for (const reading of readings) {
 			const speed = reading.tokensPerSecond;
-			expect(rate()).toBe(`${"estimatedRate" in reading ? "~" : ""}${speed < 10 ? speed.toFixed(1) : speed} tok/s`);
+			expect(rate()).toBe(`${"estimatedRate" in reading ? "~" : ""}${Math.round(speed)} tok/s`);
 			expect(field()?.getAttribute("data-item-particles")).toBe("flowing");
 			expect(Number(field()?.getAttribute("data-particles-period"))).toBe(
 				itemParticleField(speed, reading.usageTotal).periodMs,
@@ -1012,7 +1012,8 @@ describe("the bot Home's items in progress (#79)", () => {
 		useBotsStore.setState({ hostLive: () => true });
 		const readings = [
 			{ usageTotal: 2180, tokensPerSecond: 36.7, estimatedRate: true },
-			{ usageTotal: 2010, tokensPerSecond: 32 },
+			{ usageTotal: 2010, tokensPerSecond: 7.5 },
+			{ usageTotal: 2010, tokensPerSecond: 0.49, estimatedRate: true },
 		];
 		window.omp.bots.itemsV2 = async (_host, request) => {
 			if (request.action !== "botHome") throw new Error("unexpected read");
@@ -1034,7 +1035,9 @@ describe("the bot Home's items in progress (#79)", () => {
 		expect(rate()?.textContent).toBe("~37 tok/s");
 		expect(total()).toBe("2.2k");
 		await act(async () => vi.advanceTimersByTimeAsync(1000));
-		expect(rate()?.textContent).toBe("32 tok/s");
+		expect(rate()?.textContent).toBe("8 tok/s");
+		await act(async () => vi.advanceTimersByTimeAsync(1000));
+		expect(rate()).toBeNull();
 		expect(total()).toBe("2.0k");
 	});
 

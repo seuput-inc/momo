@@ -5,6 +5,8 @@
 import type { BotWorker } from "../../../../shared/bots";
 import type { TodoPhase } from "../../../../shared/rpc-types";
 
+import { roundedBotRate } from "../../bots/bot-rate";
+
 export interface BotRailModel<Item> {
 	/** Open items waiting on the owner's answer, in the order the panel lists them. */
 	needs: readonly Item[];
@@ -12,12 +14,10 @@ export interface BotRailModel<Item> {
 	running: number;
 	/** Every worker the bot has not closed. */
 	workers: number;
-	/** The worker the summary line names: the newest one at work. */
-	lead?: BotWorker;
 	/** Finished workers with a branch: the merges the rail can ask for, newest first. */
 	mergeable: readonly BotWorker[];
-	/** Other open items (not waiting on the owner). */
-	items: number;
+	/** Planned items and items waiting on a dependency. */
+	waiting: number;
 	routines: number;
 	/**
 	 * Nothing to act on or watch now (#73): no question, no worker at work, no branch to merge, no item in progress.
@@ -27,30 +27,45 @@ export interface BotRailModel<Item> {
 }
 
 export function botRailModel<Item>(input: {
-	open: readonly Item[];
+	waiting: number;
 	needs: readonly Item[];
 	workers: readonly BotWorker[];
 	routines: number;
-	/** How many of `open` are in progress (status `working`). */
+	/** In-progress items when the host lists no running workers. */
 	working?: number;
 }): BotRailModel<Item> {
 	const needs = input.needs;
-	const working = input.workers.filter(worker => worker.state === "working");
-	const running = working.length;
-	const lead = working.at(-1);
+	const running = input.workers.filter(worker => worker.state === "working").length || input.working || 0;
+
 	const workers = input.workers.filter(worker => worker.state !== "closed").length;
 	const mergeable = input.workers.filter(worker => worker.state === "idle" && !!worker.branch).toReversed();
-	const items = input.open.length - needs.length;
+
 	return {
 		needs,
 		running,
 		workers,
-		...(lead && { lead }),
 		mergeable,
-		items,
+		waiting: input.waiting,
 		routines: input.routines,
-		empty: needs.length === 0 && running === 0 && mergeable.length === 0 && (input.working ?? 0) === 0,
+		empty: needs.length === 0 && running === 0 && mergeable.length === 0,
 	};
+}
+
+/** One sample per streaming worker session. Item lines may aggregate several workers, so never average those. */
+export function workerRate(workers: readonly BotWorker[]) {
+	const seen = new Set<string>();
+	let sum = 0;
+	let estimated = false;
+	for (const worker of workers) {
+		const rate = worker.live?.tokensPerSecond;
+		if (worker.state !== "working" || !rate || rate <= 0 || !Number.isFinite(rate) || seen.has(worker.session))
+			continue;
+		seen.add(worker.session);
+		sum += rate;
+		estimated ||= !!worker.live?.estimatedRate;
+	}
+	const rate = seen.size ? roundedBotRate(sum / seen.size) : undefined;
+	return rate === undefined ? null : { rate, estimated };
 }
 
 export interface TodoRail {

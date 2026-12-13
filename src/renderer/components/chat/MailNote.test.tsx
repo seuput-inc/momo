@@ -2,15 +2,19 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseHTML } from "linkedom";
-import { act } from "react";
+import { act, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { wrapAgentMessage } from "../../../shared/agent-control";
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
 import { resetMailOpenForTest } from "../../lib/mail-open";
 import { useBotsStore } from "../../stores/bots";
+import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
+import { useTabsStore } from "../../stores/tabs";
 import { BotNote } from "./bots/BotCards";
 import { MailNote } from "./CustomMessageCard";
+import { MessageBubble } from "./MessageBubble";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;
@@ -50,7 +54,7 @@ const done: AgentMessage = {
 let container: TestElement;
 let root: Root;
 
-async function mount(message: AgentMessage, Card = MailNote): Promise<void> {
+async function mount(message: AgentMessage, Card: ComponentType<{ message: AgentMessage }> = MailNote): Promise<void> {
 	container = document.createElement("div") as unknown as TestElement;
 	document.body.appendChild(container as never);
 	root = createRoot(container as unknown as Element);
@@ -77,6 +81,124 @@ beforeEach(() => {
 
 afterEach(async () => {
 	await unmount();
+});
+
+const bot = {
+	id: "bot-id",
+	name: "Bea",
+	folder: "/fixture/bea",
+	home: null,
+	sessions: [],
+	paused: false,
+	model: null,
+	autoApprove: false,
+	reach: [],
+	staleDays: null,
+	lookAround: null,
+	tidy: null,
+	quiet: [],
+	createdAt: "",
+};
+
+function openBot(device?: string) {
+	const worker = {
+		session: "/worker",
+		tabId: "abc",
+		title: "Part A",
+		cwd: "/w",
+		state: "working" as const,
+		branch: null,
+		since: "",
+	};
+	const local = { ...bot, workers: [{ ...worker, itemNumber: 250 }] };
+	const remote = { ...bot, device: "paired", workers: [{ ...worker, itemNumber: 547 }] };
+	useBotsStore.setState({ state: { bots: [local, remote], items: [] } });
+	useTabsStore.setState({
+		tabs: [{ id: "home", cwd: bot.folder, device, status: "ready", kind: "agent", unreadDone: false }],
+	});
+	setFocusedSessionRuntime("home");
+}
+
+describe("worker item in a bot chat", () => {
+	afterEach(() => {
+		setFocusedSessionRuntime(null);
+		useTabsStore.getState().reset();
+		useBotsStore.getState().reset();
+	});
+
+	it("keeps the saved title alongside the host worker number", async () => {
+		openBot();
+		await mount(done, BotNote);
+		expect(toggle()?.textContent).toContain("#250 Part A");
+	});
+
+	it("reads a restored envelope by sender id on the paired host, independently of its title", async () => {
+		openBot("paired");
+		await mount(
+			{
+				role: "user",
+				content: [
+					{ type: "text", text: '<momo-mail from="abc" title="Original" kind="progress">Update</momo-mail>' },
+				],
+				timestamp: 2,
+			},
+			MessageBubble,
+		);
+		expect(toggle()?.textContent).toContain("#547 Original");
+	});
+
+	it("resolves wrapped messages by session path and avoids a repeated prefix", async () => {
+		openBot();
+		await mount(
+			{
+				role: "user",
+				content: [{ type: "text", text: wrapAgentMessage("Update", "#250 Part A", "/worker") }],
+				timestamp: 2,
+			},
+			MessageBubble,
+		);
+		expect(container.querySelector("[data-mail-item]")?.getAttribute("data-mail-item")).toBe("250");
+		expect(toggle()?.textContent).not.toContain("#250 #250");
+	});
+
+	it("prefers the saved number after a worker moves to another item", async () => {
+		openBot();
+		await mount({ ...done, details: { from: "abc", fromTitle: "Part A", itemNumber: 24, text: "Update" } });
+		expect(toggle()?.textContent).toContain("#24 Part A");
+	});
+
+	it("looks up an archived sender by its exact session key when the worker is no longer listed", async () => {
+		openBot();
+		const previous = Reflect.get(window, "omp");
+		const reads: unknown[] = [];
+		Reflect.set(window, "omp", {
+			bots: {
+				itemsV2: async (device: unknown, request: unknown) => {
+					reads.push([device, request]);
+					return {
+						protocol: 2,
+						links: [
+							{ session: "old", number: 51, title: "Archived" },
+							{ session: "old", number: 50, title: "Older" },
+						],
+					};
+				},
+			},
+		});
+		try {
+			await mount({ ...done, details: { from: "old", fromTitle: "Saved", text: "Update" } });
+			expect(reads).toEqual([[null, { protocol: 2, action: "itemsLinked", bot: bot.id, sessions: ["old"] }]]);
+			expect(toggle()?.textContent).toContain("#51 Saved");
+		} finally {
+			Reflect.set(window, "omp", previous);
+		}
+	});
+
+	it("does not assign a number by matching the title of system mail", async () => {
+		openBot();
+		await mount({ ...done, details: { from: "momo", fromTitle: "Part A", text: "Update" } });
+		expect(container.querySelector("[data-mail-item]")).toBeNull();
+	});
 });
 
 describe("session report disclosure", () => {
@@ -115,22 +237,6 @@ describe("session report disclosure", () => {
 				details: { id: `report-${i}`, kind: "note", from: "tab", fromBot: "bot-id", fromTitle: name, text: name },
 			}));
 			writeFileSync(file, reports.map(message => JSON.stringify(message)).join("\n"));
-			const bot = {
-				id: "bot-id",
-				name: "Bea",
-				folder: "/fixture/bea",
-				home: null,
-				sessions: [],
-				paused: false,
-				model: null,
-				autoApprove: false,
-				reach: [],
-				staleDays: null,
-				lookAround: null,
-				tidy: null,
-				quiet: [],
-				createdAt: "",
-			};
 			useBotsStore.setState({ state: { bots: [bot], items: [] } });
 			const [first, next] = readFileSync(file, "utf8").split("\n");
 			await mount(JSON.parse(first), BotNote);
