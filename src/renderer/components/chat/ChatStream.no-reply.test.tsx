@@ -236,9 +236,14 @@ it("keeps the same reply footer through the live batch and a fresh transcript re
 	]);
 	expect(host.querySelector("[data-turn-meta]")).toBeNull();
 	await play([{ type: "agent_end", messages: [user, answer] }]);
-	const footer = () => host.querySelector("[data-turn-meta]")?.textContent;
-	expect(footer()).toContain("gemini-4-neon");
-	expect(footer()).toContain("· High");
+	const expectFooter = () => {
+		const footer = host.querySelector("[data-turn-meta]");
+		expect(footer?.querySelector('[data-turn-meta-part="model"]')?.textContent).toBe("4 Neon");
+		expect(footer?.querySelector('[data-turn-meta-part="effort"]')?.textContent).toBe("· High");
+		expect(footer?.getAttribute("title")).toContain("gemini-4-neon");
+		return footer;
+	};
+	expectFooter();
 	served = [
 		user,
 		{
@@ -253,9 +258,7 @@ it("keeps the same reply footer through the live batch and a fresh transcript re
 		useMessagesStore.getState().reset();
 		await hydrateSession();
 	});
-	expect(footer()).toContain("gemini-4-neon");
-	expect(footer()).toContain("· High");
-	expect(footer()).toContain("30");
+	expect(expectFooter()?.querySelector('[data-turn-meta-part="tokens"]')?.textContent).toContain("30");
 });
 
 describe("a bare NO_REPLY in the transcript", () => {
@@ -391,7 +394,7 @@ describe("a bare NO_REPLY in the transcript", () => {
 		await play([{ type: "message_end", message: final }, { type: "agent_end" }] as AgentSessionEvent[]);
 		expect(cards()).toBe(1);
 		expect(text()).not.toContain("NO_REPLY");
-		expect(text()).not.toContain("gemini-4-neon");
+		expect(host.querySelector("[data-turn-meta]")).toBeNull();
 		served = [
 			user,
 			{
@@ -404,7 +407,7 @@ describe("a bare NO_REPLY in the transcript", () => {
 		];
 		await act(async () => hydrateSession());
 		expect(text()).not.toContain("NO_REPLY");
-		expect(text()).not.toContain("gemini-4-neon");
+		expect(host.querySelector("[data-turn-meta]")).toBeNull();
 		expect(cards()).toBe(0);
 		expect(host.querySelector(".omp-assistant-turn")).toBeNull();
 	});

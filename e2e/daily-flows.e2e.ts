@@ -1272,9 +1272,12 @@ test("daily flow f: settings, model, diagnostics bundle and autopilot chain with
 			// #58's Coordinator picker: one group per account, the OMP account's omp models in it.
 			await dialog.getByRole("option", { name: /Sonnet 4\.5/ }).click();
 			await expect(dialog).toBeHidden();
-			// An OMP account's chip carries Momo's own mark, so the name stays whole; its name adds the account.
-			await expect(page.locator("[data-model-chip] .omp-composer-model-label")).toHaveText("Claude Sonnet 4.5");
-			await expect(page.locator("[data-model-chip]")).toHaveAccessibleName(/Claude Sonnet 4\.5 · OMP/);
+			// Desktop shows the OMP mark, so the full model name stays visible. The account is omitted.
+			const chip = page.locator("[data-model-chip]");
+			await expect(chip.locator(".omp-composer-model-label")).toHaveText("Claude Sonnet 4.5");
+			await expect(chip).toHaveAttribute("title", "Claude Sonnet 4.5");
+			await expect(chip).toHaveAccessibleName(/Claude Sonnet 4\.5/);
+			await expect(chip).not.toHaveAccessibleName(/\bOMP\b/);
 			await expect.poll(() => flowFModelId(page, tabId)).toBe("claude-sonnet-4-5");
 		});
 

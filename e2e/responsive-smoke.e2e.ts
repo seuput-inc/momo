@@ -129,13 +129,13 @@ test("responsive smoke phone landscape: the session's controls keep their taps a
 			await expect(page.locator("[data-titlebar-session-name]")).toBeVisible({ timeout: 30_000 });
 		}
 		await openSurface(page, surface, PHONE_LANDSCAPE);
-		// Since #58 the model chip names the account too ("Sonnet 4.6 · Claude Code (personal)"): within its 256 px
-		// (`max-w-64`) that name may end in an ellipsis, as long as the chip still says it whole to a screen reader.
+		// A compact model label may ellipsize only if the screen reader still gets the full model name.
 		const chipNamed = await page.evaluate(() => {
 			const chip = document.querySelector("[data-model-chip]");
 			const label = chip?.querySelector(".omp-composer-model-label")?.textContent?.trim() ?? "";
 			const spoken = chip?.querySelector(".sr-only")?.textContent ?? "";
-			return label.length > 0 && spoken.includes(label);
+			const fullName = chip?.getAttribute("title")?.trim() ?? "";
+			return label.length > 0 && fullName.length > 0 && spoken.includes(fullName);
 		});
 		for (const issue of await measure(page, PHONE_LANDSCAPE)) {
 			if (issue.kind === "safe-area") continue;
