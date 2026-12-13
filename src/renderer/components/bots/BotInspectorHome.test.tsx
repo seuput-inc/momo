@@ -7,6 +7,7 @@ import type { Bot, BotsRequest, BotsState, Item } from "../../../shared/bots";
 import { parseItemsV2Reply, projectLegacyItemsV2 } from "../../../shared/items-v2";
 import { useChatInspector } from "../../hooks/use-chat-inspector";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
+import { resetShellModeForTests } from "../../hooks/use-shell-mode";
 import { I18nProvider, loadLocale, setLanguageOverride } from "../../lib/i18n";
 import { TabRuntimeProvider } from "../../lib/tab-runtime-provider";
 import { useBotQuestionsUi } from "../../stores/bot-questions";
@@ -144,6 +145,7 @@ beforeEach(() => {
 
 afterEach(async () => {
 	await act(async () => root.unmount());
+	resetShellModeForTests();
 	useBotPage.setState(useBotPage.getInitialState());
 	useItemsUi.setState({ open: {}, pending: {} });
 	useUiStore.setState(initialUi);
@@ -1581,7 +1583,12 @@ describe("the bot Home's items in progress (#79)", () => {
 describe("the panel beside a bot chat", () => {
 	beforeAll(() => Promise.all([preloadPanelViews(), loadSidebar()]));
 
-	it("shows the bot page's three tabs, Items, Chats and Settings, and each view in the panel (#559)", async () => {
+	async function mountPanel(touch?: "phone" | "tablet-portrait") {
+		if (touch) {
+			vi.stubGlobal("location", { search: `?shell=${touch}&input=touch` });
+			vi.stubGlobal("history", { pushState: vi.fn(), back: vi.fn() });
+			resetShellModeForTests();
+		}
 		useUiStore.setState({ panelVisible: true, panelTab: "bot-home" });
 		await act(async () =>
 			root.render(
@@ -1590,6 +1597,32 @@ describe("the panel beside a bot chat", () => {
 				</I18nProvider>,
 			),
 		);
+		const group = document.querySelector('[data-bot-workspace-views][role="group"]')!;
+		expect(group.getAttribute("aria-label")).toBe("Session tools");
+		const tools = [...group.querySelectorAll("[data-inspector-tab]")];
+		expect(tools.map(tool => tool.getAttribute("data-inspector-tab"))).toEqual([
+			"work",
+			"files",
+			"agents",
+			"diff",
+			"checks",
+			"terminal",
+			"preview",
+		]);
+	}
+
+	function expectTouchBounds() {
+		// Linkedom has no layout. Pin the reach of mobile.css ::after on both sides of the header.
+		// Close has 30 px inside its border + 6 px = the 36 px header. Preview reaches 3 px into 8 px of padding.
+		expect(document.querySelector("[data-panel-close]")?.className).toContain("[--hit-gap-y:6px]!");
+		expect(document.querySelector("[data-bot-workspace-views]")?.className).toContain("pt-2");
+		const preview = document.querySelector('[data-inspector-tab="preview"]');
+		expect(preview?.className).toContain("[--hit-gap-y:8px]!");
+		expect(preview?.className).toContain("[--hit-gap-x:2px]!");
+	}
+
+	it("shows the bot page's three tabs, Items, Chats and Settings, and each view in the panel (#559)", async () => {
+		await mountPanel();
 		const doc = globalThis.document;
 		const tabs = () => [...doc.querySelectorAll("[data-bot-views] [data-tab-id]")];
 		const chosen = () => tabs().find(tab => tab.getAttribute("aria-selected") === "true");
@@ -1597,7 +1630,7 @@ describe("the panel beside a bot chat", () => {
 		expect(tabs().map(tab => tab.getAttribute("data-tab-id"))).toEqual(["items", "chats", "settings"]);
 		expect(tabs().map(tab => tab.textContent)).toEqual(["Items1", "Chats", "Settings"]);
 		expect(chosen()?.getAttribute("data-tab-id")).toBe("items");
-		// Nothing else in the head but the close: no icon views, no second title.
+		// The workspace tools have their own row, leaving the three tabs and close together.
 		expect(doc.querySelector("[data-panel-views]")).toBeNull();
 		expect(doc.querySelectorAll(".omp-panel-topbar button")).toHaveLength(4);
 		expect(doc.querySelector("[data-inspector-bot]")).not.toBeNull();
@@ -1617,22 +1650,56 @@ describe("the panel beside a bot chat", () => {
 			doc.querySelector(`[data-inspector-bot-view="bot-chats"] [data-bot-chats-panel="${bot.id}"]`),
 		).not.toBeNull();
 
-		// A view that is none of the three (a file link opened Files) leaves no tab chosen.
-		await act(async () => useUiStore.setState({ panelTab: "terminal" }));
+		await click('[data-inspector-tab="terminal"]');
 		expect(chosen()).toBeUndefined();
+		expect(doc.querySelector('[data-inspector-tab="terminal"]')?.getAttribute("aria-pressed")).toBe("true");
+		await click('[data-bot-views] [data-tab-id="items"]');
+		expect(chosen()?.getAttribute("data-tab-id")).toBe("items");
+		expect(doc.querySelector('[data-bot-workspace-views] [aria-pressed="true"]')).toBeNull();
+	});
+
+	it("returns from the session tools to each bot tab in the phone sheet (#597)", async () => {
+		await mountPanel("phone");
+		expectTouchBounds();
+		const bar = document.querySelector("[data-panel-tabbar]")!;
+		expect(bar.getAttribute("aria-label")).toBe("Primary views");
+		expect([...bar.querySelectorAll("button")].map(tab => tab.textContent)).toEqual(["Items", "Chats", "Settings"]);
+		for (const [view, target] of [
+			["bot-chats", "[data-bot-chats-panel]"],
+			["bot-settings", "[data-bot-settings]"],
+			["bot-home", "[data-inspector-bot]"],
+		]) {
+			await click('[data-inspector-tab="terminal"]');
+			expect(document.querySelector("[data-panel-title]")?.textContent).toBe("Terminal");
+			expect(bar.querySelector("[aria-current]")).toBeNull();
+			const tab = `[data-panel-tabbar] [data-inspector-tab="${view}"]`;
+			await click(tab);
+			expect(document.querySelector(tab)?.getAttribute("aria-current")).toBe("page");
+			expect(document.querySelector(target)).not.toBeNull();
+			expect(document.querySelector('[data-bot-workspace-views] [aria-pressed="true"]')).toBeNull();
+			expect(useUiStore.getState()).toMatchObject({ panelTab: view, destination: "session" });
+		}
+	});
+
+	it("keeps the paired tablet's bot when switching between tools and Items (#597)", async () => {
+		// Both computers have the same chat path. The panel must follow the active tab's host.
+		const paired = { ...bot, device: "paired-host", id: "remote-maple" };
+		useBotsStore.setState({ state: { bots: [bot, paired], items: [] }, hostLive: () => true });
+		useTabsStore.setState({ tabs: [{ ...botTab, device: paired.device }] });
+		await mountPanel("tablet-portrait");
+		expectTouchBounds();
+		const home = () => document.querySelector("[data-inspector-bot]")?.getAttribute("data-inspector-bot");
+		expect(home()).toBe(paired.id);
+		await click('[data-inspector-tab="terminal"]');
+		expect(useUiStore.getState().panelTab).toBe("terminal");
+		await click('[data-bot-views] [data-tab-id="items"]');
+		expect(home()).toBe(paired.id);
 	});
 
 	it("opens Settings on the file an Identity row asked for", async () => {
 		const file = vi.fn(async () => ({ exists: true, content: "# Maple", mtimeMs: 1, topics: [], history: [] }));
 		Reflect.set(Reflect.get(globalThis.window, "omp").bots, "file", file);
-		useUiStore.setState({ panelVisible: true, panelTab: "bot-home" });
-		await act(async () =>
-			root.render(
-				<I18nProvider>
-					<PanelContainer />
-				</I18nProvider>,
-			),
-		);
+		await mountPanel();
 		await click('[data-bot-identity="soul"] button');
 		expect(file).toHaveBeenCalledWith({ id: bot.id, file: "SOUL.md" });
 		expect(useUiStore.getState().panelTab).toBe("bot-settings");

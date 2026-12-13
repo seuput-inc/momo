@@ -1,5 +1,6 @@
 import {
 	Bot,
+	ClipboardList,
 	Files,
 	GitBranch,
 	GitCompareArrows,
@@ -113,7 +114,7 @@ const PROJECT_VIEWS = [
 ] satisfies { id: InspectorTab; labelKey: string; icon: typeof Files }[];
 /** A bot chat's views: the bot page's three tabs (`BotTabs`), each with the mark the phone's thumb bar draws. */
 const BOT_VIEWS = [
-	{ id: "bot-home", tab: "items", labelKey: "bots.pane.items", icon: ListTodo },
+	{ id: "bot-home", tab: "items", labelKey: "bots.pane.items", icon: ClipboardList },
 	{ id: "bot-chats", tab: "chats", labelKey: "bots.pane.chats", icon: MessagesSquare },
 	{ id: "bot-settings", tab: "settings", labelKey: "bots.pane.settings", icon: Settings2 },
 ] satisfies { id: InspectorTab; tab: BotPageTab; labelKey: string; icon: typeof Files }[];
@@ -121,6 +122,7 @@ const AUX_VIEWS = [
 	{ id: "terminal", labelKey: "panel.tabs.terminal", icon: Terminal },
 	{ id: "preview", labelKey: "panel.tabs.preview", icon: Globe },
 ] as const;
+const WORKSPACE_VIEWS = [...PROJECT_VIEWS, ...AUX_VIEWS];
 const COMPACT_PROJECT_VIEWS = [
 	PROJECT_VIEWS[0],
 	AUX_VIEWS[0],
@@ -140,93 +142,109 @@ function PanelHeader({ bare }: { bare?: boolean }) {
 	const togglePanel = useUiStore(s => s.togglePanel);
 	const bot = useInspectorBot();
 	const compact = useCompactShell();
-	const views = bot ? BOT_VIEWS : compact ? COMPACT_PROJECT_VIEWS : PROJECT_VIEWS;
+	const touch = useShellInput() === "touch";
+	const icons = bot ? WORKSPACE_VIEWS : compact ? COMPACT_PROJECT_VIEWS : PROJECT_VIEWS;
+	const botView = bot && BOT_VIEWS.find(view => view.id === panelTab);
+	const selected = botView ?? icons.find(view => view.id === panelTab);
 	const current =
 		panelTab === "subagent"
 			? SUBAGENT_VIEW
 			: panelTab === "plugin"
 				? PLUGIN_VIEW
-				: (views.find(view => view.id === panelTab) ??
-					PROJECT_VIEWS.find(view => view.id === panelTab) ??
-					AUX_VIEWS.find(view => view.id === panelTab) ??
-					views[0]);
+				: (selected ?? WORKSPACE_VIEWS.find(view => view.id === panelTab) ?? (bot ? BOT_VIEWS[0] : icons[0]));
 	// The pressed view icon beside it already names the view, so the title is said only to screen readers; it shows
 	// where no icon says it (a phone's sheet, whose views are the tab bar under the thumb, and a subagent's transcript).
-	const iconNamed = !bare && views.some(view => view.id === panelTab);
-	const botTabs = bot && !bare;
-	return (
+	const iconNamed = !bare && !!selected;
+	const switcher = (!bare || bot) && (
 		<div
-			className="omp-panel-topbar drag-region relative flex min-h-(--sc-topbar-h) shrink-0 flex-wrap items-center gap-x-1 px-2"
-			data-view-header={iconNamed || undefined}
+			aria-label={t(bot ? "panel.sessionTools" : "panel.primaryViews")}
+			role="group"
+			className={cx(
+				"no-drag shrink-0",
+				bot
+					? "grid auto-cols-fr grid-flow-col justify-items-center border-b border-(--sc-line) px-1 pb-1"
+					: "flex items-center",
+				// A touch near Preview's top corner can snap to Close even when the hit boxes just clear each other.
+				bot && (touch ? "pt-2" : "pt-1"),
+			)}
+			data-panel-views={bot ? undefined : ""}
+			data-bot-workspace-views={bot ? "" : undefined}
 		>
-			<span
-				className="min-w-0 truncate text-sc-sm font-medium text-(--sc-text)"
-				data-panel-title=""
-				title={iconNamed ? undefined : t(current.labelKey)}
-			>
-				<span className={iconNamed ? "sr-only" : undefined}>{t(current.labelKey)}</span>
-			</span>
-			{botTabs && (
-				// The bot page's own strip, on the head's line: a column as wide as the head leaves, which the tabs fit into.
-				<div className="@container/bot-tabs no-drag flex min-w-0 flex-1 flex-col self-end" data-bot-views="">
-					<BotTabs
-						activeId={BOT_VIEWS.find(view => view.id === panelTab)?.tab ?? null}
-						bot={bot}
-						className="border-b-0!"
-						onChange={tab => setPanelTab(BOT_VIEWS.find(view => view.tab === tab)?.id ?? "bot-home")}
+			{/* The pressed view says its name beside its icon (the 5.2 panel head); a compact window keeps icons only. */}
+			{icons.map(view =>
+				!bot && !compact ? (
+					<Button
+						key={view.id}
+						aria-label={t(view.labelKey)}
+						aria-pressed={view.id === panelTab}
+						title={t(view.labelKey)}
+						data-inspector-tab={view.id}
+						icon={<view.icon />}
+						onClick={() => setPanelTab(view.id)}
+						size="sm"
+						variant="ghost"
+					>
+						<span className={view.id === panelTab ? undefined : "sr-only"}>{t(view.labelKey)}</span>
+					</Button>
+				) : (
+					<IconButton
+						key={view.id}
+						data-inspector-tab={view.id}
+						icon={<view.icon />}
+						label={t(view.labelKey)}
+						pressed={panelTab === view.id}
+						// The hit area starts inside the 1 px border. Reach both side edges, including at the corners.
+						className={bot ? "w-full! max-w-11 [--hit-gap-x:2px]! [--hit-gap-y:8px]!" : undefined}
+						onClick={() => setPanelTab(view.id)}
+						size={bot ? "md" : "sm"}
 					/>
-				</div>
+				),
 			)}
-			{!bare && !bot && (
-				<div
-					aria-label={t("panel.primaryViews")}
-					className="no-drag flex shrink-0 items-center"
-					data-panel-views=""
-				>
-					{/* The pressed view says its name beside its icon (the 5.2 panel head); a compact window keeps icons only. */}
-					{views.map(view =>
-						!compact ? (
-							<Button
-								key={view.id}
-								aria-label={t(view.labelKey)}
-								aria-pressed={view.id === panelTab}
-								title={t(view.labelKey)}
-								data-inspector-tab={view.id}
-								icon={<view.icon />}
-								onClick={() => setPanelTab(view.id)}
-								size="sm"
-								variant="ghost"
-							>
-								<span className={view.id === panelTab ? undefined : "sr-only"}>{t(view.labelKey)}</span>
-							</Button>
-						) : (
-							<IconButton
-								key={view.id}
-								data-inspector-tab={view.id}
-								icon={<view.icon />}
-								label={t(view.labelKey)}
-								aria-pressed={panelTab === view.id}
-								onClick={() => setPanelTab(view.id)}
-								size="sm"
-							/>
-						),
-					)}
-				</div>
-			)}
-			<IconButton
-				className="no-drag ml-auto shrink-0"
-				data-panel-close=""
-				icon={bare ? <X /> : <PanelRight />}
-				label={t("panel.close")}
-				onClick={togglePanel}
-				shortcut={actionShortcut("panel.toggle")}
-				size="sm"
-			/>
 		</div>
+	);
+	return (
+		<>
+			<div
+				className="omp-panel-topbar drag-region relative flex min-h-(--sc-topbar-h) shrink-0 flex-wrap items-center gap-x-1 px-2"
+				data-view-header={iconNamed || undefined}
+			>
+				<span
+					className="min-w-0 truncate text-sc-sm font-medium text-(--sc-text)"
+					data-panel-title=""
+					title={iconNamed ? undefined : t(current.labelKey)}
+				>
+					<span className={iconNamed ? "sr-only" : undefined}>{t(current.labelKey)}</span>
+				</span>
+				{bot && !bare && (
+					// The bot page's own strip, on the head's line: a column as wide as the head leaves, which the tabs fit into.
+					<div className="@container/bot-tabs no-drag flex min-w-0 flex-1 flex-col self-end" data-bot-views="">
+						<BotTabs
+							activeId={botView?.tab ?? null}
+							bot={bot}
+							className="border-b-0!"
+							onChange={tab => setPanelTab(BOT_VIEWS.find(view => view.tab === tab)?.id ?? "bot-home")}
+						/>
+					</div>
+				)}
+				{!bot && switcher}
+				{/* Keep the touch reach inside the 36 px header above the bot's Preview button. */}
+				<IconButton
+					className={cx("no-drag ml-auto shrink-0", bot && "[--hit-gap-y:6px]!")}
+					data-panel-close=""
+					icon={bare ? <X /> : <PanelRight />}
+					label={t("panel.close")}
+					onClick={togglePanel}
+					shortcut={actionShortcut("panel.toggle")}
+					size="sm"
+				/>
+			</div>
+			{/* Keep all seven tools on their own line even at the dock's 220 px minimum. */}
+			{bot && switcher}
+		</>
 	);
 }
 
-/** The phone's view switcher: the four views, at the bottom of the full-screen panel, where a thumb is. */
+/** The phone's view switcher: at the bottom of the full-screen panel, where a thumb is. */
 function PanelTabBar() {
 	const t = useT();
 	const panelTab = useUiStore(s => s.panelTab);

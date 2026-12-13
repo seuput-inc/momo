@@ -5421,6 +5421,7 @@ export const ko: Record<string, string> = {
 	"panel.close": "사이드 패널 닫기",
 	"panel.resize": "사이드 패널 크기 조절",
 	"panel.primaryViews": "주요 보기",
+	"panel.sessionTools": "세션 도구",
 	"diffPanel.repositorySummary": "{count}개 파일",
 	"diffPanel.back": "변경된 파일 목록으로 돌아가기",
 	"diffPanel.previous": "이전 파일",
