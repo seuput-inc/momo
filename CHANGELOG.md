@@ -8,6 +8,7 @@
 - **계정 자동 전환** — `Your workspace is out of credits`처럼 크레딧이나 한도가 소진되었다는 오류가 나면 해당 계정을 즉시 제외하고, 같은 모델을 쓸 수 있는 다른 계정으로 바꿔 중단된 턴을 이어서 실행합니다. (#600)
 - **완료된 봇 워커 정리** — 작업이 끝난 봇 워커 세션이 사이드바에 계속 쌓이던 문제를 고쳤습니다. Git 저장소가 아닌 폴더, Windows, 재시작 후 복원된 세션, 탭이 이미 닫힌 저장 세션에서도 완료된 작업의 워커를 안전하게 닫고 정리합니다. 사람이 입력한 세션, 외부 워크트리, 아직 병합되지 않은 작업은 그대로 둡니다. (#602)
 - **사용량 계정 목록** — 사용량 팝오버 오른쪽의 계정 목록을 더 촘촘하게 바꿨습니다. 데스크톱에서는 2열, 모바일에서는 한 행에 맞춰 계정 4~6개를 스크롤 없이 볼 수 있고, Antigravity 항목도 2열로 정렬합니다. (#599)
+- **Google AI Ultra 사용량과 업데이트 표시** — Momo가 설치하고 업데이트하는 검증된 `omp` 버전을 19.6.0으로 올렸습니다. 이전 버전을 쓰던 컴퓨터도 자동으로 19.6.0을 받아 Google AI Ultra 사용량을 바로 읽습니다. 업데이트해야 사용량을 읽을 수 있는 계정은 사용량 팝오버, 계정 목록, 설정 › 계정, 상태 표시줄에서 막연한 "새로고침 실패" 대신 "업데이트 필요"로 표시하고, 툴팁에서 자세한 이유를 보여 줍니다. (#603)
 - **A2UI 카드 정렬** — `Row` 안의 `Stat`, `Model3D`, `Card`, `Image`가 같은 폭으로 나란히 정렬됩니다. 좁은 화면에서는 2×2 또는 한 열로 쌓이고, 버튼은 36px 터치 영역을 갖추며, 3D 미리보기 정보는 두 줄로 간결하게 표시합니다. (#604)
 - **Windows 테스트 안정화** — 간헐적으로 실패하던 Windows E2E 테스트 2개의 타이밍 문제를 근본적으로 고쳤습니다. (#601)
 
@@ -19,6 +20,7 @@ Image generation now runs through an `Image generation` role in orchestration us
 - **Automatic account switching** — When an account runs out of credits or hits its limit (for example `Your workspace is out of credits`), Momo sets that account aside right away, switches to another account that supports the same model and continues the interrupted turn. (#600)
 - **Finished bot workers** — Fixed finished bot worker sessions piling up in the sidebar. Momo now closes and cleans up workers of completed items in folders without Git, on Windows, after a restart and for saved sessions whose tab was already closed. Sessions you typed in, external worktrees and unmerged work stay untouched. (#602)
 - **Usage account list** — The account list on the right of the usage popover is now more compact: two columns on desktop and a tighter row on mobile show four to six accounts without scrolling, and Antigravity entries line up in two columns. (#599)
+- **Google AI Ultra usage and update status** — Momo now installs and updates to the tested `omp` 19.6.0. Computers on an older version get 19.6.0 automatically and read Google AI Ultra usage right away. Accounts that need an update to show their usage now read "Update required" instead of a vague "Refresh failed" in the usage popover, the account list, Settings › Accounts and the status bar, with the full reason in the tooltip. (#603)
 - **A2UI layout** — `Stat`, `Model3D`, `Card` and `Image` inside a `Row` now share the width evenly. On narrow screens they stack as a 2×2 grid or a single column, buttons keep a 36px touch target, and the 3D preview shows its details in two compact lines. (#604)
 - **Windows tests** — Fixed the timing behind two intermittent Windows E2E test failures. (#601)
 
