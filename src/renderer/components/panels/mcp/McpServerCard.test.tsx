@@ -170,7 +170,9 @@ describe("McpServerCard on a tab of another backend (#186)", () => {
 				session: { name: "docs", passed: false, reason: "unsupported", backend: "antigravity" },
 			}),
 		);
-		expect(note()?.textContent).toContain("Not given to this Antigravity session: this backend can't reach it");
+		expect(note()?.textContent).toContain(
+			"Not given to this Antigravity session: check the connection type, working folder or server name",
+		);
 		await act(async () => root?.unmount());
 		root = null;
 		while (document.body.firstChild) document.body.removeChild(document.body.firstChild);

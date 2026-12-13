@@ -16,6 +16,7 @@ import { useWebLinkLost } from "../../web/link-status";
 import { useBotBanner } from "../bots/BotHomeBanner";
 import { Button, IconButton, MenuButton, SessionTitle, Tooltip } from "../common";
 import { PanelToggle } from "./PanelToggle";
+import { SessionBackendMark } from "./SessionBackendMark";
 import { SessionIdentity, SessionRename, sessionCommands } from "./SessionControls";
 import { StatusPill, useSessionStatus } from "./SessionStatus";
 import { SessionUsage } from "./SessionUsage";
@@ -100,6 +101,7 @@ export function WebSessionBar() {
 								size="sm"
 								variant="ghost"
 							>
+								{tab && <SessionBackendMark tab={tab} />}
 								<SessionTitle
 									noTooltip
 									parts={displayParts}

@@ -41,6 +41,7 @@ import { ProviderMark } from "../settings/providers/ProviderMark";
 import { UsageRefresh } from "./UsageRefresh";
 import {
 	compactWindows,
+	compareUsageProviders,
 	entryDistinction,
 	entryIdentity,
 	failureText,
@@ -240,10 +241,12 @@ export function useEntryIdentities(entries: readonly UsageEntry[], providers: re
 		const counts = nameCounts(
 			identities.map((identity, index) => ({ name: identity.name, credential: entries[index]?.credential })),
 		);
-		return entries.map((entry, index) => {
-			const identity = identities[index] as ReturnType<typeof entryIdentity>;
-			return { entry, identity, distinction: entryDistinction(entry, identity.name, counts) };
-		});
+		return entries
+			.map((entry, index) => {
+				const identity = identities[index] as ReturnType<typeof entryIdentity>;
+				return { entry, identity, distinction: entryDistinction(entry, identity.name, counts) };
+			})
+			.sort((a, b) => compareUsageProviders(a.entry, b.entry));
 	}, [entries, providers]);
 }
 

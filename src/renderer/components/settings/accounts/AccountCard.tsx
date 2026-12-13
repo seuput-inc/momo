@@ -8,6 +8,7 @@ import { accountDisplayIdentity, accountListProvider, type RegisteredAccount } f
 import type { UsageEntry } from "../../../../shared/usage-overview";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
+import { BackendMark } from "../../agent-backends/BackendMark";
 import { Badge, ConfirmDialog, IconButton, Switch } from "../../common";
 import { accountProviderName, accountRouteLabel, compareProviderNames } from "../providers/provider-marks";
 import { AccountUsageNotes, type AccountUsageScope, AccountUsageWindows } from "./AccountUsageLimits";
@@ -101,6 +102,9 @@ export function AccountCard({
 						className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [grid-area:id]"
 						data-account-identity
 					>
+						{(account.backend.kind === "omp" || account.backend.provider === "antigravity") && (
+							<BackendMark backend={account.backend} className="size-3.5" />
+						)}
 						<span className="truncate text-sc-md font-medium text-(--sc-text)">{identity}</span>
 						{[...labels].sort(compareProviderNames).map(label => (
 							<Badge data-account-route key={label}>

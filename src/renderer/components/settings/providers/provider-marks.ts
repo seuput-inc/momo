@@ -262,7 +262,9 @@ export interface ProviderBrand {
 }
 
 export function providerBrand(provider: { id: string; name: string }): ProviderBrand {
-	const known = PROVIDER_BRANDS[provider.id];
+	// Resolve registry spellings without collapsing Antigravity into the Google heading.
+	const key = accountProviderKey({ kind: "omp" }, provider.id);
+	const known = PROVIDER_BRANDS[isClaudeKeyProvider(key) ? "anthropic" : key];
 	return known ? { company: known.company, mark: known.mark } : { company: provider.name, mark: null };
 }
 
@@ -364,6 +366,7 @@ const ID_SEPARATOR = /[-_./:@]/;
 
 /** What a row draws before the name: the vendored mark, else the fallback glyph's letter (`ProviderMark`). */
 function drawnMark(provider: string): string {
+	if (provider === "omp") return "omp";
 	return (
 		providerBrand({ id: provider, name: provider }).mark ??
 		`letter:${(Array.from(provider.trim())[0] ?? "?").toUpperCase()}`

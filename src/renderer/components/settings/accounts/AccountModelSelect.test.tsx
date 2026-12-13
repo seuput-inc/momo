@@ -96,6 +96,7 @@ describe("AccountModelSelect", () => {
 		);
 		const trigger = host.querySelector<HTMLButtonElement>("[data-role-model]")!;
 		expect(trigger.textContent).toContain("Gemini 4 Neon");
+		expect(trigger.querySelector('[data-provider-mark="antigravity"]')).not.toBeNull();
 		await act(async () => trigger.click());
 		expect([...document.querySelectorAll("[data-model-provider-tab]")].map(tab => tab.textContent)).toEqual([
 			"Google",

@@ -4,10 +4,17 @@
  * strip, the popover and Insights › Usage.
  */
 import { ipcBackendDisplayName, ipcBackendProviderMarkId } from "../../../shared/account-channels";
+import { accountListProvider } from "../../../shared/account-provider";
 import type { ProviderInfo } from "../../../shared/rpc-types";
 import { primaryWindow, type UsageEntry, type UsageWindowInfo } from "../../../shared/usage-overview";
 import { formatSpan, formatSpanCompact } from "../../lib/format";
 import { shortProviderName } from "../settings/providers/provider-groups";
+import {
+	accountProviderName,
+	accountRouteLabel,
+	compareProviderNames,
+	stockModelCompany,
+} from "../settings/providers/provider-marks";
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 
@@ -28,6 +35,15 @@ export interface EntryIdentity {
 	account: string;
 }
 
+/** Group by company for A–Z while keeping each service’s own quota and mark. */
+export function compareUsageProviders(a: UsageEntry, b: UsageEntry) {
+	const company = (entry: UsageEntry) => accountProviderName(accountListProvider(entry.backend, entry.provider));
+	return (
+		compareProviderNames(company(a), company(b)) ||
+		compareProviderNames(accountRouteLabel(a.backend, a.provider), accountRouteLabel(b.backend, b.provider))
+	);
+}
+
 /** Whose figures an entry holds. */
 export function entryIdentity(entry: UsageEntry, providers: readonly ProviderInfo[]): EntryIdentity {
 	const account = entry.credential ? `${entry.accountLabel} · ${entry.credential}` : entry.accountLabel;
@@ -36,7 +52,10 @@ export function entryIdentity(entry: UsageEntry, providers: readonly ProviderInf
 			return { mark: { id: "omp", name: entry.accountLabel }, name: entry.accountLabel, account };
 		}
 		const info = providers.find(provider => provider.id === entry.provider);
-		const name = shortProviderName(info ?? { id: entry.provider, name: entry.provider });
+		const name =
+			stockModelCompany(entry.provider) === "google"
+				? accountRouteLabel(entry.backend, entry.provider)
+				: shortProviderName(info ?? { id: entry.provider, name: accountRouteLabel(entry.backend, entry.provider) });
 		return { mark: { id: entry.provider, name }, name, account };
 	}
 	const markId = ipcBackendProviderMarkId(entry.backend) ?? entry.provider;

@@ -102,7 +102,13 @@ function ChainEditor({
 								key={accountModelRefKey(ref)}
 							>
 								<Badge variant="default">{index + 1}</Badge>
-								{account && <BackendMark backend={account.backend} className="size-4 shrink-0" />}
+								{account && (
+									<BackendMark
+										backend={account.backend}
+										subProvider={ref.subProvider ?? model?.subProvider ?? model?.provider}
+										className="size-4 shrink-0"
+									/>
+								)}
 								<div className="min-w-0 flex-1">
 									<div className="text-sc-sm font-medium break-words text-(--sc-text)">
 										{account ? accountDisplayIdentity(account, accounts, t) : ref.accountId}

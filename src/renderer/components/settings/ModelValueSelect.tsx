@@ -11,11 +11,14 @@ import { OverlayPortal } from "../common/OverlayPortal";
 import { ProviderMark } from "./providers/ProviderMark";
 import { modelDisplayName } from "./providers/provider-catalog";
 import {
+	accountProviderName,
 	type CompactModelLabel,
 	compactModelLabel,
 	compactModelLabels,
+	compareProviderNames,
 	groupModelsByProvider,
 	type ModelRef,
+	stockModelCompany,
 	stockModelKey,
 	stockModelService,
 	uniqueStockModels,
@@ -32,7 +35,7 @@ export function settingRefKind(path: string): SettingRefKind | null {
 
 export interface ModelValueOption {
 	value: string;
-	alternates?: string[];
+	alternates?: ModelValueOption[];
 	label?: string;
 	suffix?: string;
 	provider?: string;
@@ -63,23 +66,30 @@ export function modelValueGroups(
 	providers: readonly { id: string; name: string }[],
 	labels?: ReadonlyMap<string, CompactModelLabel>,
 ): ModelValueGroup[] {
-	const selectors = new Map<string, Set<string>>();
+	const selectors = new Map<string, Map<string, ModelRef>>();
 	for (const model of models) {
 		const key = stockModelKey(model);
-		const values = selectors.get(key) ?? new Set<string>();
-		values.add(`${model.provider}/${model.id}`);
+		const values = selectors.get(key) ?? new Map<string, ModelRef>();
+		values.set(`${model.provider}/${model.id}`, model);
 		selectors.set(key, values);
 	}
 	const unique = uniqueStockModels(models);
 	const named = labels ?? compactModelLabels(unique);
+	const routeOption = (model: ModelRef) => {
+		const option = modelValueOption(model, named);
+		const service = stockModelService(model.provider);
+		if (service) option.suffix = [service, option.suffix].filter(Boolean).join(" · ");
+		return option;
+	};
 	return groupModelsByProvider(unique, providers).map(group => ({
 		label: group.name,
 		options: group.models.map(model => {
-			const option = modelValueOption(model, named);
+			const option = routeOption(model);
 			const values = selectors.get(stockModelKey(model));
-			if (values && values.size > 1) option.alternates = [...values].filter(value => value !== option.value);
-			const service = stockModelService(model.provider);
-			if (service) option.suffix = [service, option.suffix].filter(Boolean).join(" · ");
+			if (values && values.size > 1)
+				option.alternates = [...values]
+					.filter(([value]) => value !== option.value)
+					.map(([, route]) => routeOption(route));
 			return option;
 		}),
 	}));
@@ -94,13 +104,27 @@ async function modelOptions(read: () => Promise<ProvidersResult>): Promise<Model
 
 async function providerOptions(read: () => Promise<ProvidersResult>): Promise<ModelValueGroup[]> {
 	const { providers } = await read();
-	return [{ label: "", options: providers.map(p => ({ value: p.id, detail: p.name, disabled: p.disabled })) }];
+	const company = (id: string) => accountProviderName(stockModelCompany(id));
+	const options = [...providers]
+		.sort(
+			(a, b) =>
+				compareProviderNames(company(a.id), company(b.id)) ||
+				compareProviderNames(a.name, b.name) ||
+				compareProviderNames(a.id, b.id),
+		)
+		.map(p => ({ value: p.id, provider: p.id, detail: p.name, disabled: p.disabled }));
+	return [{ label: "", options }];
 }
 
 const matches = (option: ModelValueOption, needle: string) =>
-	[option.value, option.label, option.fullName, option.detail, option.suffix, ...(option.alternates ?? [])].some(
-		text => (text ?? "").toLowerCase().includes(needle),
-	);
+	[
+		option.value,
+		option.label,
+		option.fullName,
+		option.detail,
+		option.suffix,
+		...(option.alternates?.map(route => route.value) ?? []),
+	].some(text => (text ?? "").toLowerCase().includes(needle));
 const optionTitle = (option: ModelValueOption) =>
 	option.fullName === undefined ? undefined : `${option.fullName} · ${option.value}`;
 
@@ -358,15 +382,12 @@ export function ModelValueSelect({
 		() =>
 			(groups ?? fetched).map(group => ({
 				...group,
-				options: group.options.map(option =>
-					option.alternates?.includes(value)
-						? {
-								...option,
-								value,
-								alternates: [option.value, ...option.alternates.filter(other => other !== value)],
-							}
-						: option,
-				),
+				options: group.options.map(option => {
+					const selected = option.alternates?.find(route => route.value === value);
+					if (!selected || !option.alternates) return option;
+					const { alternates, ...first } = option;
+					return { ...selected, alternates: [first, ...alternates.filter(route => route !== selected)] };
+				}),
 			})),
 		[groups, fetched, value],
 	);
@@ -399,7 +420,7 @@ export function ModelValueSelect({
 		!allOptions.some(
 			option =>
 				option.value.toLowerCase() === loweredQuery ||
-				option.alternates?.some(other => other.toLowerCase() === loweredQuery),
+				option.alternates?.some(other => other.value.toLowerCase() === loweredQuery),
 		);
 
 	const noun =
@@ -412,7 +433,9 @@ export function ModelValueSelect({
 	// Before a fetched list loads, the store's catalog still names the saved model, so the closed field reads as the
 	// open list will.
 	const shownOption = useMemo(() => {
-		if (currentOption || device !== undefined || kind !== "model" || value === "") return currentOption;
+		if (currentOption || value === "") return currentOption;
+		if (kind === "provider") return { value, provider: value };
+		if (device !== undefined || kind !== "model") return undefined;
 		const known = storeModels.find(model => `${model.provider}/${model.id}` === value);
 		return known ? modelValueOption(known, compactModelLabels(storeModels)) : undefined;
 	}, [currentOption, device, kind, storeModels, value]);

@@ -222,14 +222,7 @@ export function ProviderModelList(p: {
 										isCurrent={row.key === currentKey}
 										key={row.key}
 										leading={
-											subProvider ? (
-												<ProviderMark
-													className="size-4"
-													provider={{ id: subProvider, name: subProvider }}
-												/>
-											) : (
-												<BackendMark backend={account.backend} className="size-4" />
-											)
+											<BackendMark backend={account.backend} subProvider={subProvider} className="size-4" />
 										}
 										name={model.name || model.id}
 										nav={nav}
