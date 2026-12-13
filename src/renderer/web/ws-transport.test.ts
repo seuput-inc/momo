@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { IPC_COMMANDS, IPC_EVENTS } from "../../shared/ipc-types";
 import { WEB_DEVICE_CHANNELS } from "../../shared/web-host";
 import { WEB_PROTOCOL_VERSION, type WebClientFrame, type WebServerFrame } from "../../shared/web-protocol";
 import { loadLocale, setLanguageOverride, translate } from "../lib/i18n";
+import { watchPageLink } from "./link-lifecycle";
 import { UnpairedError } from "./session";
 import {
 	type ResyncCause,
@@ -137,6 +138,181 @@ function setup(overrides: Partial<WsTransportOptions> = {}) {
 	};
 	return { transport, clock, sockets, log, states, last };
 }
+
+function phone() {
+	const page = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
+	const view = new EventTarget();
+	const client = setup({ isVisible: () => page.visibilityState === "visible" });
+	const stop = watchPageLink(client.transport, page, view);
+	const visibility = (state: DocumentVisibilityState) => {
+		page.visibilityState = state;
+		page.dispatchEvent(new Event("visibilitychange"));
+	};
+	client.transport.start();
+	return { ...client, page, view, stop, visibility };
+}
+
+describe("a paired phone returning from sleep", () => {
+	it("requires a pong despite buffered pushes, releases RPCs and catches up on the replacement socket", async () => {
+		const { transport, visibility, view, page, states, clock, last, log } = phone();
+		await settle();
+		const stale = last();
+		stale.serve(HELLO());
+		const pending = transport.invoke(IPC_COMMANDS.GET_TABS);
+		visibility("hidden");
+		clock.now += 8 * 60 * 60 * 1000;
+		visibility("visible");
+		expect(stale.framesOf("presence").at(-1)?.visible).toBe(true);
+		expect(stale.framesOf("ping")).toHaveLength(1);
+		clock.advance(1500);
+		stale.serve({ t: "evt", seq: 1, ch: "old", d: null });
+		stale.serve({ t: "ping" });
+		view.dispatchEvent(new Event("focus"));
+		page.dispatchEvent(new Event("resume"));
+		view.dispatchEvent(new Event("online"));
+		clock.advance(999);
+		expect(stale.framesOf("ping")).toHaveLength(1);
+		expect(stale.closedWith).toBeNull();
+		clock.advance(1);
+		expect(stale.closedWith).toBe(4000);
+		await expect(pending).rejects.toThrow("dropped");
+		await settle();
+		expect(last().protocols).toContain("resume.c1");
+		last().serve(HELLO(true));
+		stale.drop(4401);
+		expect(states).toEqual(["connecting", "open", "reconnecting", "open"]);
+		expect(log.causes).toEqual(["lost-calls"]);
+		expect(last().framesOf("inv")).toHaveLength(0);
+	});
+
+	it.each(["online", "pageshow", "focus", "resume"])("cancels a hidden backoff on %s", async event => {
+		const { page, view, last, clock, log, stop } = phone();
+		await settle();
+		last().serve(HELLO());
+		page.visibilityState = "hidden";
+		for (const wait of [0, 225, 450, 900, 1800, 3600]) {
+			last().drop();
+			clock.advance(wait);
+			await settle();
+		}
+		last().drop();
+		const before = log.tickets;
+		page.visibilityState = "visible";
+		const target = event === "resume" ? page : view;
+		target.dispatchEvent(Object.assign(new Event(event), { persisted: true }));
+		await settle();
+		expect(log.tickets).toBe(before + 1);
+		last().serve(HELLO(true));
+		expect(log.resync).toBe(1);
+		stop();
+		target.dispatchEvent(new Event(event));
+		expect(last().framesOf("ping")).toHaveLength(0);
+	});
+
+	it.each([2, 3])("does not wait for the close event at readyState %i", async readyState => {
+		const { view, last, log } = phone();
+		await settle();
+		last().serve(HELLO());
+		last().readyState = readyState;
+		view.dispatchEvent(new Event("focus"));
+		expect(log.tickets).toBe(2);
+		await settle();
+		last().serve(HELLO(true));
+		expect(log.resync).toBe(1);
+	});
+
+	it("abandons even a fresh handshake across pagehide, once per return", async () => {
+		const { last, view, sockets } = phone();
+		await settle();
+		const before = last();
+		before.readyState = 0;
+		view.dispatchEvent(new Event("pagehide"));
+		view.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+		view.dispatchEvent(new Event("focus"));
+		await settle();
+		expect(before.closedWith).toBe(4000);
+		expect(sockets).toHaveLength(2);
+	});
+
+	it("replaces an interrupted ticket without charging the new attempt for its timeout", async () => {
+		const signals: AbortSignal[] = [];
+		const { transport, last, clock } = setup({
+			fetchTicket: signal => {
+				signals.push(signal);
+				return signals.length === 1 ? new Promise<string>(() => {}) : Promise.resolve("fresh");
+			},
+		});
+		transport.start();
+		transport.setPresence(false);
+		transport.wake();
+		await settle();
+		expect(signals[0]?.aborted).toBe(true);
+		last().serve(HELLO());
+		clock.advance(4000);
+		expect(transport.state).toBe("open");
+		expect(signals).toHaveLength(2);
+	});
+
+	it("retires a socket that throws on the first write after unlock and keeps the next connection live", async () => {
+		const { transport, visibility, last, clock, log } = phone();
+		await settle();
+		const stale = last();
+		stale.serve(HELLO());
+		const pending = transport.invoke(IPC_COMMANDS.GET_TABS);
+		visibility("hidden");
+		stale.send = () => {
+			throw new Error("route gone");
+		};
+		visibility("visible");
+		await expect(pending).rejects.toThrow("dropped");
+		expect(stale.onmessage).toBeNull();
+		expect(stale.onclose).toBeNull();
+		expect(log.tickets).toBe(2);
+		await settle();
+		last().serve(HELLO(true));
+		clock.advance(5000);
+		expect(last().framesOf("ping")).toHaveLength(1);
+	});
+
+	it("keeps retry and open notifications working when an earlier listener throws", async () => {
+		const { transport, last } = phone();
+		await settle();
+		last().serve(HELLO());
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const badge = vi.fn();
+		try {
+			transport.onState(() => {
+				throw new Error("subscriber failed");
+			});
+			transport.onState(badge);
+			last().drop();
+			await settle();
+			last().serve(HELLO(true));
+			expect(badge.mock.calls).toEqual([["reconnecting"], ["open"]]);
+			expect(error).toHaveBeenCalledTimes(2);
+		} finally {
+			error.mockRestore();
+		}
+	});
+
+	it("resumes streams after freeze without visibilitychange and keeps a responsive socket", async () => {
+		const { last, page, clock } = phone();
+		await settle();
+		last().serve(HELLO());
+		page.dispatchEvent(new Event("freeze"));
+		clock.now += 30_000;
+		page.dispatchEvent(new Event("resume"));
+		expect(
+			last()
+				.framesOf("presence")
+				.map(frame => frame.visible),
+		).toEqual([true, false, true]);
+		expect(last().framesOf("ping")).toHaveLength(1);
+		last().serve({ t: "pong" });
+		clock.advance(3000);
+		expect(last().closedWith).toBeNull();
+	});
+});
 
 describe("WsTransport", () => {
 	it("opens with the ticket subprotocol and is open after hello", async () => {
