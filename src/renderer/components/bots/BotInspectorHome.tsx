@@ -620,7 +620,7 @@ function WorkingItemRow({
 	// A promoted or additional session can still be producing output while
 	// an older worker on the same item already has a branch for review.
 	const review = !line && worker?.state === "idle" && Boolean(worker.branch);
-	const meter = line?.tokensPerSecond !== undefined ? line : atWork ? workerLive : undefined;
+	const meter = line?.tokensPerSecond ? line : atWork ? workerLive : undefined;
 	const sample = !review && fresh ? meter?.tokensPerSecond : undefined;
 	const rate = roundedBotRate(sample);
 	const since = review

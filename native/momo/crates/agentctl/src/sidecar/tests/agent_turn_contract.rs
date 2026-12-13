@@ -1393,14 +1393,13 @@ pub(crate) fn worker_meter_snapshots()
                 lane.translate_event(&event, accepted, "sess", now).unwrap();
             }
         }
-        let snapshot = lane.live_snapshot_at(1000);
+        let snapshot = lane.live_snapshot();
         let remote = state(&mut lane);
         assert_eq!(
             remote["tokensPerSecond"].as_f64(),
             snapshot.output_rate.map(|r| r.0),
             "{name}"
         );
-        assert_eq!(lane.live_snapshot_at(3001).output_rate, None);
         readings.push((name, snapshot, remote));
     }
     readings.push((
@@ -1428,10 +1427,10 @@ fn antigravity_usage_only_steps_exclude_tool_time_and_do_not_count_whole_inputs_
             lane.translate_event(&event, accepted, "sess", now).unwrap();
         }
         if now == 14000 {
-            assert!(lane.live_snapshot_at(now).output_rate.is_none());
+            assert_eq!(lane.live_snapshot().output_rate, Some((103.0, true)));
         }
     }
-    let snap = lane.live_snapshot_at(18000);
+    let snap = lane.live_snapshot();
     assert_eq!(snap.pending_tokens, 0);
     // agy reports reasoning separately. The tool's ten seconds are excluded.
     assert_eq!(

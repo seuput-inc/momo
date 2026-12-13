@@ -35,7 +35,7 @@ function itemLiveLines(rows: readonly LiveRow[], before: ReadonlyMap<string, Ite
 
 /** After a failed read (link down or transient host error), wait before retrying. */
 const RETRY_MS = 30_000;
-/** Sample a generating worker before the lane's two-second idle cutoff. Keep quiet homes on the review clock. */
+/** Refresh working sessions once a second. Keep quiet homes on the review clock. */
 const METER_MS = 1_000;
 
 export type BotHomeReply = ItemsV2Reply<{ protocol: 2; action: "botHome"; bot: string }>;
@@ -68,6 +68,22 @@ interface SnapshotState {
 	authoritative: boolean;
 }
 
+// Older hosts may omit the rate while a tool runs. Never carry it across
+// an idle worker, a changed item, or a turn whose elapsed clock restarted.
+function workingRates(workers: readonly BotWorker[], previous: readonly BotWorker[] | null | undefined) {
+	if (!previous) return workers;
+	const bySession = new Map(previous.map(worker => [worker.session, worker]));
+	return workers.map(worker => {
+		const live = worker.live;
+		if (worker.state !== "working" || live?.phase !== "tool_running" || live.tokensPerSecond) return worker;
+		const prior = bySession.get(worker.session);
+		if (prior?.state !== "working" || prior.itemId !== worker.itemId || !prior.live?.tokensPerSecond) return worker;
+		if (live.elapsed !== undefined && live.elapsed < (prior.live.elapsed ?? 0)) return worker;
+		const { tokensPerSecond, estimatedRate } = prior.live;
+		return { ...worker, live: { ...live, tokensPerSecond, estimatedRate } };
+	});
+}
+
 export function useBotHome(
 	bot: Bot,
 	options: {
@@ -82,8 +98,8 @@ export function useBotHome(
 	const key = JSON.stringify([bot.device ?? null, bot.id]);
 	const enabled = online && active;
 
-	// A stalled host may leave a read pending for much longer than the
-	// lane's idle cutoff. Expire the speed without losing the last total.
+	// A pending poll does not end a working turn. Expire unconfirmed item
+	// readings when no working session backs the snapshot.
 	useEffect(() => {
 		if (!snap?.fresh) return;
 		const expire = () => setSnap(prev => (prev === snap ? { ...snap, fresh: false } : prev));
@@ -91,11 +107,8 @@ export function useBotHome(
 			expire();
 			return;
 		}
-		if (
-			!Array.from(snap.liveByItem.values()).some(line => line.tokensPerSecond) &&
-			!snap.workers?.some(worker => worker.live?.tokensPerSecond)
-		)
-			return;
+		if (snap.workers?.some(worker => worker.state === "working")) return;
+		if (!Array.from(snap.liveByItem.values()).some(line => line.tokensPerSecond)) return;
 		const timer = setTimeout(expire, 2 * METER_MS);
 		return () => clearTimeout(timer);
 	}, [enabled, snap]);
@@ -122,7 +135,7 @@ export function useBotHome(
 				setSnap(prev => ({
 					key,
 					fresh: true,
-					workers: reply.workers,
+					workers: workingRates(reply.workers, prev?.key === key && prev.fresh ? prev.workers : null),
 					liveByItem: itemLiveLines(reply.live, prev?.key === key ? prev.liveByItem : NO_LIVE, now),
 					routines: reply.legacy ? null : reply.routines,
 					backgroundTasks: reply.backgroundTasks ?? NO_BACKGROUND,

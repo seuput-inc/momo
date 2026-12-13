@@ -201,6 +201,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	vi.useRealTimers();
 	await act(async () => root?.unmount());
 	container?.remove();
 	useTodoStore.getState().reset();
@@ -473,6 +474,25 @@ describe("WorkRail on a phone: one dense line that opens the sheet (#72)", () =>
 		expect(part("reply")).toBeNull();
 		await act(async () => part("rate")?.click());
 		expect(actions.revealBotPanel).toHaveBeenCalledOnce();
+	});
+
+	it("keeps working sessions in the mean through shell calls and drops idle sessions", async () => {
+		vi.useFakeTimers();
+		asPhone();
+		const first = { ...WORKERS[0]!, live: { tokensPerSecond: 40.2 } };
+		const second = { ...WORKERS[1]!, live: { tokensPerSecond: 55.6, estimatedRate: true } };
+		bots.bot = { id: "momo", name: "Momo", workers: [first, second] };
+		await mount();
+		expect(part("rate")?.textContent).toBe("~48 tok/s");
+		bots.bot.workers = [first, { ...second, live: { phase: "tool_running", tool: "shell" } }];
+		await act(async () => vi.advanceTimersByTimeAsync(4000));
+		expect(part("rate")?.textContent).toBe("~48 tok/s");
+		bots.bot.workers = [first, { ...second, state: "idle" }];
+		await act(async () => vi.advanceTimersByTimeAsync(1000));
+		expect(part("rate")?.textContent).toBe("40 tok/s");
+		bots.bot.workers = [{ ...first, state: "idle" }];
+		await act(async () => vi.advanceTimersByTimeAsync(1000));
+		expect(part("rate")).toBeNull();
 	});
 
 	it("averages each generating session once and omits the rate when no worker streams", () => {

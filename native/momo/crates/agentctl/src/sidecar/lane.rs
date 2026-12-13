@@ -684,10 +684,6 @@ impl OmpLiveState {
     }
 
     fn snapshot(&self) -> super::LaneLiveSnapshot {
-        self.snapshot_at(now_ms())
-    }
-
-    fn snapshot_at(&self, now: u64) -> super::LaneLiveSnapshot {
         let tool = self
             .active_tools
             .last()
@@ -700,7 +696,7 @@ impl OmpLiveState {
             complete: false,
             total_tokens: 0,
             pending_tokens: self.output_rate.pending_tokens(),
-            output_rate: self.output_rate.read(now),
+            output_rate: self.output_rate.read(),
         }
     }
 }
@@ -712,7 +708,7 @@ pub(crate) fn omp_meter_snapshot() -> super::LaneLiveSnapshot {
     live.observe_frame_at("message_update", br#"{"message":{"role":"assistant"},"assistantMessageEvent":{"type":"thinking_delta","delta":"plan"}}"#, 500);
     live.observe_frame_at("message_update", br#"{"message":{"role":"assistant","usage":{"output":15}},"assistantMessageEvent":{"type":"toolcall_delta","delta":"args"}}"#, 1000);
     live.observe_frame_at("token_rate", br#"{"type":"token_rate","rate":45}"#, 1000);
-    live.snapshot_at(1000)
+    live.snapshot()
 }
 
 /// What a test sets apart from the app's lanes (`sidecar.open`'s `tuning`).
@@ -8151,17 +8147,20 @@ mod codex_r10_lane_tests {
         let mut live = OmpLiveState::default();
         let rate = br#"{"type":"token_rate","rate":45}"#;
         live.observe_frame_at("token_rate", rate, 50);
-        assert_eq!(live.output_rate.read(50), None);
+        assert_eq!(live.output_rate.read(), None);
         live.observe_frame_at("agent_start", b"{}", 100);
         live.observe_frame_at("token_rate", rate, 200);
-        assert_eq!(live.output_rate.read(1200), Some((45.0, false)));
-        assert_eq!(live.output_rate.read(2201), None);
+        assert_eq!(live.output_rate.read(), Some((45.0, false)));
+        live.observe_frame_at("token_rate", br#"{"rate":0}"#, 2201);
         live.observe_frame_at("tool_execution_start", b"{}", 2300);
-        live.observe_frame_at("token_rate", rate, 2400);
-        assert_eq!(live.output_rate.read(2400), None);
-        live.observe_frame_at("tool_execution_end", b"{}", 2500);
-        live.observe_frame_at("token_rate", rate, 2600);
-        assert_eq!(live.output_rate.read(2600), Some((45.0, false)));
+        live.observe_frame_at("token_rate", br#"{"rate":999}"#, 2400);
+        assert_eq!(live.snapshot().output_rate, Some((45.0, false)));
+        live.observe_frame_at("tool_execution_end", b"{}", 32500);
+        assert_eq!(live.snapshot().output_rate, Some((45.0, false)));
+        live.observe_frame_at("token_rate", br#"{"rate":51}"#, 32600);
+        assert_eq!(live.snapshot().output_rate, Some((51.0, false)));
+        live.observe_frame_at("agent_end", b"{}", 32700);
+        assert_eq!(live.snapshot().output_rate, None);
     }
 
     #[test]
@@ -8181,20 +8180,20 @@ mod codex_r10_lane_tests {
             live.observe_frame_at("message_update", raw.to_string().as_bytes(), at);
             if at == 1250 {
                 assert_eq!(live.snapshot().pending_tokens, 2);
-                assert_eq!(live.output_rate.read(at), Some((8.0, true)));
+                assert_eq!(live.output_rate.read(), Some((8.0, true)));
             }
         }
         assert_eq!(live.snapshot().pending_tokens, 10);
-        assert_eq!(live.output_rate.read(1750), Some((10_000.0 / 750.0, false)));
+        assert_eq!(live.output_rate.read(), Some((10_000.0 / 750.0, false)));
         live.observe_frame_at(
             "message_end",
             br#"{"message":{"role":"assistant","usage":{"output":15}}}"#,
             1900,
         );
         assert_eq!(live.snapshot().pending_tokens, 0);
-        assert_eq!(live.output_rate.read(1900), Some((20.0, false)));
+        assert_eq!(live.output_rate.read(), Some((20.0, false)));
         live.observe_frame_at("agent_end", b"{}", 1950);
-        assert_eq!(live.output_rate.read(1950), None);
+        assert_eq!(live.output_rate.read(), None);
     }
 
     #[test]
@@ -8220,7 +8219,7 @@ mod codex_r10_lane_tests {
         );
         let snap = live.snapshot();
         assert_eq!(snap.phase.as_deref(), Some("tool_running"));
-        assert_eq!(snap.output_rate, None);
+        assert_eq!(snap.output_rate, Some((32.5, false)));
         assert_eq!(
             snap.tool,
             Some(("bash".into(), json!({"command": "cargo test"})))

@@ -1007,6 +1007,40 @@ describe("the bot Home's items in progress (#79)", () => {
 		expect(field()?.getAttribute("data-item-particles")).toBe("idle");
 	});
 
+	it("keeps the working rate and particle drift through Bash and clears both for review", async () => {
+		vi.useFakeTimers();
+		useBotsStore.setState({ hostLive: () => true });
+		const readings = [
+			{ tokensPerSecond: 47.6, estimatedRate: true },
+			{ phase: "tool_running", tool: "Bash", tokensPerSecond: 0 },
+			{ phase: "tool_running", tool: "Bash" },
+			{ tokensPerSecond: 52.5 },
+		];
+		window.omp.bots.itemsV2 = async (_host, request) => {
+			if (request.action !== "botHome") throw new Error("unexpected read");
+			const live = readings.shift();
+			return parseItemsV2Reply(request, {
+				protocol: 2,
+				bot: bot.id,
+				workers: [{ ...runner, itemId: linked.id, state: live ? "working" : "idle", live }],
+				live: live ? [{ item: linked.id, ...live }] : [],
+				routines: [],
+				identity: { specialty: null, soulExists: true, memoryExists: true },
+			});
+		};
+		const row = await show(bot, [linked]);
+		for (const expected of ["~48", "~48", "~48", "53"]) {
+			expect(row(linked.id)?.querySelector("[data-inspector-item-rate]")?.textContent).toBe(`${expected} tok/s`);
+			expect(row(linked.id)?.querySelector("[data-item-particles]")?.getAttribute("data-item-particles")).toBe(
+				"flowing",
+			);
+			await act(async () => vi.advanceTimersByTimeAsync(1000));
+		}
+		expect(row(linked.id)?.getAttribute("data-inspector-item-state")).toBe("review");
+		expect(row(linked.id)?.querySelector("[data-inspector-item-rate]")).toBeNull();
+		expect(row(linked.id)?.querySelector("[data-item-particles]")).toBeNull();
+	});
+
 	it("keeps the rate visible in compact rows and replaces provisional usage on the next botHome read", async () => {
 		vi.useFakeTimers();
 		useBotsStore.setState({ hostLive: () => true });
