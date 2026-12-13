@@ -1,12 +1,10 @@
 /**
- * A bot's Activity (Orca's `BotActivityPanel.tsx:191-251`): the first screen while a new bot starts, then what needs
- * the person, what it suggests, its automations and its memory's last tidy-up.
+ * Sections around the bot's item list and in Settings.
  *
  * - First screen (`BotFirstScreen.tsx:100-214`, FK-B45): Create bot, Start omp, First message (the core's kickoff),
  *   each with its state; a first message whose turn ended without a word has Try again (`bot-kickoff-retry.ts`).
  * - Needs you (`BotNeedsYouSection.tsx:38-422`, FK-B16): its chats' own prompts (approvals first, then questions,
- *   as their rows read them), then its items set to Needs you; five rows, then Show more. A chat's row opens the
- *   chat, an item's row its item page. Above them, people asking through one of its connectors without being on
+ *   five rows, then Show more). A chat's row opens the chat. Above them, people asking through a connector without being on
  *   its list (Orca's Request access, `bot-access-request.ts:95-107`), each with Allow (they join the list) and Decline.
  * - Suggestions (`BotUpNextSection.tsx:263-340`, Orca's `shared/bots/bot-look-around.ts:142-176`): what its looks
  *   suggested, apart from its items, with a New mark on what came since the owner last saw the list; Start puts its
@@ -34,7 +32,7 @@ import {
 	X,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { type Bot, type BotFile, type BotMemoryRow, type BotSuggestion, itemsNeedingYou } from "../../../shared/bots";
+import type { Bot, BotFile, BotMemoryRow, BotSuggestion } from "../../../shared/bots";
 import { useWorkerItemTitles } from "../../hooks/use-item-links";
 import { useQuestionInbox } from "../../hooks/use-question-inbox";
 import { formatClock } from "../../lib/format";
@@ -42,7 +40,7 @@ import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import type { QuestionRow } from "../../lib/question-inbox";
 import { openInboxRow } from "../../lib/question-inbox-view";
-import { listedBotItems, useBotsStore } from "../../stores/bots";
+import { useBotsStore } from "../../stores/bots";
 import { useRemoteStore } from "../../stores/remote";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
@@ -52,7 +50,6 @@ import {
 	Banner,
 	Button,
 	ConfirmDialog,
-	EmptyState,
 	IconButton,
 	ListRow,
 	Modal,
@@ -70,9 +67,7 @@ import {
 } from "./bot-automations";
 import { toastFailure, useBusy, useShowMore } from "./bot-kit";
 import { type LaunchStep, openBotHome, retryKickoff, useBotLaunch } from "./bot-launch";
-import { openBotPage } from "./bot-page";
 import { canOpenWorker, openBotWorker, workerDisplayTitle } from "./bot-workers";
-import { showBotItem } from "./items/item-place";
 import {
 	lastTidy,
 	legacyRun,
@@ -86,24 +81,10 @@ import {
 
 const ROWS = 5;
 
-export function BotActivity({ bot }: { bot: Bot }) {
-	return (
-		<div className="flex flex-col gap-4 p-4" data-bot-activity={bot.id}>
-			<BotFirstScreen bot={bot} />
-			<NeedsYou bot={bot} />
-			{!bot.device && <Suggestions bot={bot} />}
-			{!bot.device && <Workers bot={bot} />}
-			<Automations bot={bot} />
-			<TidyUp bot={bot} />
-		</div>
-	);
-}
-
-/** One of the Activity's sections: its label (with its count and action) over its rows; `hook` its `data-*` mark. */
+/** One of the bot page's sections: its label (with its count and action) over its rows; `hook` its `data-*` mark. */
 function Section({
 	hook,
 	label,
-	title = label,
 	count,
 	action,
 	className = "flex flex-col gap-1",
@@ -111,7 +92,6 @@ function Section({
 }: {
 	hook: string;
 	label: string;
-	title?: string;
 	count?: number;
 	action?: ReactNode;
 	className?: string;
@@ -120,7 +100,7 @@ function Section({
 	return (
 		<section aria-label={label} className={className} {...{ [`data-${hook}`]: true }}>
 			<SectionLabel action={action} count={count}>
-				{title}
+				{label}
 			</SectionLabel>
 			{children}
 		</section>
@@ -138,7 +118,7 @@ function StepMark({ step }: { step: LaunchStep }) {
  * While a new bot's first run starts: its steps, until its home chat exists and its first message (the core's kickoff)
  * went out; and whenever that first message got no word, with Try again.
  */
-function BotFirstScreen({ bot }: { bot: Bot }) {
+export function BotFirstScreen({ bot }: { bot: Bot }) {
 	const t = useT();
 	const launch = useBotLaunch(s => (bot.device ? undefined : s.launches[bot.id]));
 	const [retrying, retry] = useBusy();
@@ -188,86 +168,45 @@ function BotFirstScreen({ bot }: { bot: Bot }) {
 	);
 }
 
-interface NeedRow {
-	key: string;
-	kind: QuestionRow["source"];
-	title: string;
-	detail: string;
-	open: () => void;
-}
-
-function NeedsYou({ bot }: { bot: Bot }) {
+export function NeedsYou({ bot }: { bot: Bot }) {
 	const t = useT();
-	const state = useBotsStore(s => s.state);
 	const inbox = useQuestionInbox().filter(row => row.bot?.id === bot.id && row.device === bot.device);
 	const askers = inbox.filter(row => row.source === "access");
-	const rows: NeedRow[] = inbox
-		.filter(row => row.source !== "access")
-		.map(row => ({
-			key: row.key,
-			kind: row.source,
-			title: row.title,
-			detail: row.detail,
-			open: () => void openInboxRow(row),
-		}));
-	// An item can be marked Needs you without a question. Keep it here, not in the question inbox.
-	for (const item of itemsNeedingYou(listedBotItems(state, bot.device, bot.id), null, Date.now())) {
-		if (!item.question && !item.closedAt)
-			rows.push({
-				key: item.id,
-				kind: "item",
-				title: item.title,
-				detail: t("bots.needs.item"),
-				open: () => showBotItem(bot, item.id),
-			});
-	}
-	rows.sort(
-		(a, b) =>
-			Number(b.kind === "approval") - Number(a.kind === "approval") ||
-			Number(a.kind === "item") - Number(b.kind === "item"),
-	);
+	// BotItems already lists items that need the owner, including their questions.
+	const rows = inbox
+		.filter(row => row.source === "approval" || row.source === "ask")
+		.sort((a, b) => Number(b.source === "approval") - Number(a.source === "approval"));
 	// Approvals never fold away (Orca's BotNeedsYouSection).
-	const approvals = rows.filter(row => row.kind === "approval").length;
+	const approvals = rows.filter(row => row.source === "approval").length;
 	const { shown, more } = useShowMore(rows, Math.max(ROWS, approvals));
+	if (!rows.length && !askers.length) return null;
 	return (
 		<Section count={rows.length + askers.length} hook="bot-needs-you" label={t("bots.needs.title")}>
 			{askers.map(row => (
 				<AccessAsk key={row.key} row={row} />
 			))}
-			{rows.length === 0 ? (
-				askers.length === 0 && <EmptyState size="row" title={t("bots.needs.none")} />
-			) : (
-				<>
-					{shown.map(row => (
-						<ListRow
-							actions={
-								<Button onClick={row.open} size="sm" variant="ghost">
-									{t("bots.needs.open")}
-								</Button>
-							}
-							actionsOnHover
-							description={row.detail}
-							key={row.key}
-							leading={<StatusDot decorative tone="attention" />}
-							meta={
-								<Badge size="xs" variant={row.kind === "approval" ? "attention" : "default"}>
-									{t(
-										row.kind === "approval"
-											? "attention.approval"
-											: row.kind === "ask"
-												? "attention.question"
-												: "bots.needs.title",
-									)}
-								</Badge>
-							}
-							onClick={row.open}
-							size="sm"
-							title={row.title}
-						/>
-					))}
-					{more}
-				</>
-			)}
+			{shown.map(row => (
+				<ListRow
+					actions={
+						<Button onClick={() => void openInboxRow(row)} size="sm" variant="ghost">
+							{t("bots.needs.open")}
+						</Button>
+					}
+					actionsOnHover
+					description={row.detail}
+					key={row.key}
+					leading={<StatusDot decorative tone="attention" />}
+					meta={
+						<Badge size="xs" variant={row.source === "approval" ? "attention" : "default"}>
+							{t(row.source === "approval" ? "attention.approval" : "attention.question")}
+						</Badge>
+					}
+					onClick={() => void openInboxRow(row)}
+					size="sm"
+					title={row.title}
+				/>
+			))}
+			{more}
 		</Section>
 	);
 }
@@ -315,7 +254,7 @@ function AccessAsk({ row }: { row: Extract<QuestionRow, { source: "access" }> })
 	);
 }
 
-function Suggestions({ bot }: { bot: Bot }) {
+export function Suggestions({ bot }: { bot: Bot }) {
 	const t = useT();
 	const looks = useBotsStore(s => s.state.looks?.find(look => look.bot === bot.id));
 	const command = useBotsStore(s => s.command);
@@ -407,7 +346,7 @@ function Suggestions({ bot }: { bot: Bot }) {
 }
 
 /** The sessions its chats opened or were handed (Orca's `bot-work-store.ts` rows): what each does, and its branch. */
-function Workers({ bot }: { bot: Bot }) {
+export function Workers({ bot }: { bot: Bot }) {
 	const t = useT();
 	const workers = useMemo(() => [...(bot.workers ?? [])].reverse(), [bot.workers]);
 	const unresolved = useMemo(() => workers.filter(w => w.itemNumber === undefined), [workers]);
@@ -447,7 +386,7 @@ function Workers({ bot }: { bot: Bot }) {
 	);
 }
 
-function Automations({ bot }: { bot: Bot }) {
+export function Automations({ bot }: { bot: Bot }) {
 	const t = useT();
 	const schedules = useSchedulesOf(bot.device);
 	const remoteName = useBotHostName(bot.device);
@@ -591,7 +530,7 @@ interface TidyRun {
 	undoable: boolean;
 }
 
-function TidyUp({ bot }: { bot: Bot }) {
+export function TidyUp({ bot }: { bot: Bot }) {
 	const t = useT();
 	const schedules = useSchedulesOf(bot.device);
 	const [memory, setMemory] = useState<BotFile | null>(null);
@@ -677,16 +616,7 @@ function TidyUp({ bot }: { bot: Bot }) {
 	const lineChanges = run?.changes ?? [];
 	const groups = ["Learned", "Merged", "Replaced", "Filed", "Archived"] as const;
 	return (
-		<Section
-			action={
-				<Button onClick={() => openBotPage(bot.id, "settings", bot.device)} size="sm" variant="ghost">
-					{t("bots.tidy.memory")}
-				</Button>
-			}
-			hook="bot-tidy"
-			label={t("bots.tidy.title")}
-			title={t("bots.tidy.section")}
-		>
+		<>
 			{turnedOff !== null && (
 				<Banner
 					actions={
@@ -791,6 +721,6 @@ function TidyUp({ bot }: { bot: Bot }) {
 					</div>
 				</Modal>
 			)}
-		</Section>
+		</>
 	);
 }

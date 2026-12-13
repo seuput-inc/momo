@@ -995,7 +995,7 @@ function vendoredSections(): string {
 			"(Momo's components, item store and core items command, English and Korean strings; the layout and",
 			"behavior re-implemented, no code copied; license text: LICENSES/MIT-orca.txt):",
 			"",
-			"- BotInspectorHome in src/renderer/components/bots/BotActivity.tsx and",
+			"- src/renderer/components/bots/BotInspectorHome.tsx and",
 			"  src/renderer/components/bots/items/ItemInspector.tsx, from",
 			"  src/renderer/src/components/bots/BotActivityPanel.tsx, bots/items/BotItemsSection.tsx and",
 			"  bots/items/BotItemPane.tsx (Needs you above the items, an item opened in place in the side panel)",

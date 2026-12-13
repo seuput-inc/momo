@@ -1,7 +1,7 @@
 import { findSessionTab, sameSessionPath } from "../../shared/session-path-match";
 import { isUnsavedSession, unsavedSessionKey } from "../../shared/session-summary";
 import { isOwnedLocalBotTab, openBotChat } from "../components/bots/bot-launch";
-import { openBotPage } from "../components/bots/bot-page";
+import { botPageKey, openBotPage } from "../components/bots/bot-page";
 import { botChatHome } from "../components/bots/bot-view";
 import { botOfSession, isRegisteredBotSession, useBotsStore } from "../stores/bots";
 import { type ExtensionUiStore, useExtensionUiStore } from "../stores/extension-ui";
@@ -171,8 +171,11 @@ export async function openQuestionInChat(row: QuestionRow): Promise<void> {
 
 export async function openInboxRow(row: QuestionRow): Promise<void> {
 	if (row.source === "item" || row.source === "access") {
-		if (row.source === "access") openBotPage(row.bot.id, "activity", row.bot.device);
-		else {
+		if (row.source === "access") {
+			const { openItem } = await import("../components/bots/items/item-store");
+			openItem(botPageKey(row.bot.id, row.bot.device), null);
+			openBotPage(row.bot.id, "items", row.bot.device);
+		} else {
 			// Keep the item page and its draft/answer code out of the first-screen badge.
 			const { showBotItem } = await import("../components/bots/items/item-place");
 			showBotItem({ id: row.item.bot, device: row.device }, row.item.id);
