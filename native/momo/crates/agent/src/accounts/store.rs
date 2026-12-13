@@ -462,7 +462,13 @@ impl AccountRegistry {
             &user_data.join(ORCHESTRATION_FILE_NAME),
             Load::ReadOnly,
         )
-        .map(|(doc, _)| doc.config)
+        .map(|(mut doc, _)| {
+            let accounts = read_accounts_doc(&user_data.join(ACCOUNTS_FILE_NAME), Load::ReadOnly)
+                .map(|loaded| loaded.doc.accounts)
+                .unwrap_or_default();
+            prune_missing_accounts(&mut doc.config, &accounts);
+            doc.config
+        })
         .unwrap_or_default()
     }
 
@@ -1515,11 +1521,9 @@ impl AccountRegistry {
             return;
         }
         let mut next = guard.orchestration_doc.clone();
-        let mut changed = false;
-        for id in dropped {
-            changed |= !clear_dangling_account_refs(&mut next.config, id).is_empty();
-        }
-        if !changed {
+        if clear_dangling_account_refs(&mut next.config, |id| dropped.iter().any(|d| d == id))
+            .is_empty()
+        {
             return;
         }
         next.revision = next.revision.saturating_add(1);
@@ -3437,7 +3441,9 @@ impl AccountRegistry {
         // an existing account whose vault secret or isolated profile directory was already wiped!
         let prev_orch = guard.orchestration_doc.clone();
         let mut next_orch = prev_orch.clone();
-        let cleared_roles = clear_dangling_account_refs(&mut next_orch.config, id);
+        let mut next_accounts = guard.accounts_doc.clone();
+        next_accounts.accounts.remove(pos);
+        let cleared_roles = prune_missing_accounts(&mut next_orch.config, &next_accounts.accounts);
         let orch_changed = !cleared_roles.is_empty();
         if orch_changed {
             next_orch.revision = next_orch.revision.saturating_add(1);
@@ -3465,8 +3471,6 @@ impl AccountRegistry {
 
         // 3. Persist updated `accounts.json` BEFORE destroying credentials or profile directory;
         // if this fails, roll back the tombstone & prior `orchestration.json` best-effort.
-        let mut next_accounts = guard.accounts_doc.clone();
-        next_accounts.accounts.remove(pos);
         if let Err(err) = self.commit_accounts(&mut guard, next_accounts) {
             if has_tombstone {
                 self.update_pending_cleanup(&tombstone, None);
@@ -3601,6 +3605,17 @@ impl AccountRegistry {
             };
         }
 
+        // Old clients may round-trip the raw document. Only forgive missing IDs already
+        // present at this revision. Newly supplied unknown accounts still fail validation.
+        let state = &mut *guard;
+        let accounts = &state.accounts_doc.accounts;
+        let stale: HashSet<_> = orchestration_refs_mut(&mut state.orchestration_doc.config)
+            .map(|r| r.account_id.as_str())
+            .filter(|id| !accounts.iter().any(|a| a.id == *id))
+            .collect();
+        if !stale.is_empty() {
+            clear_dangling_account_refs(&mut config, |id| stale.contains(id));
+        }
         if let Err(err) = validate_orchestration_refs(&config, &guard.accounts_doc.accounts) {
             return OrchestrationUpdateResponse {
                 ok: false,
@@ -4674,6 +4689,7 @@ fn clamp_model_ref_effort(model_ref: &mut AccountModelRef, accounts: &[StoredAcc
 /// Resolve against the current host catalog without rewriting the document or advancing its revision.
 fn orchestration_snapshot(state: &RegistryState) -> OrchestrationConfig {
     let mut config = state.orchestration_doc.config.clone();
+    prune_missing_accounts(&mut config, &state.accounts_doc.accounts);
     for model_ref in orchestration_refs_mut(&mut config) {
         clamp_model_ref_effort(model_ref, &state.accounts_doc.accounts);
     }
@@ -4704,7 +4720,17 @@ fn orchestration_refs_mut(
     .chain(config.fallback.role_chains.values_mut().flatten())
 }
 
-fn clear_dangling_account_refs(config: &mut OrchestrationConfig, account_id: &str) -> Vec<String> {
+fn prune_missing_accounts(
+    config: &mut OrchestrationConfig,
+    accounts: &[StoredAccount],
+) -> Vec<String> {
+    clear_dangling_account_refs(config, |id| !accounts.iter().any(|a| a.id == id))
+}
+
+fn clear_dangling_account_refs(
+    config: &mut OrchestrationConfig,
+    remove: impl Fn(&str) -> bool,
+) -> Vec<String> {
     let mut cleared = Vec::new();
     for (role, primary) in [
         ("defaultCoordinator", &mut config.default_coordinator),
@@ -4714,35 +4740,37 @@ fn clear_dangling_account_refs(config: &mut OrchestrationConfig, account_id: &st
         ("design", &mut config.design),
     ] {
         let alternates = config.role_alternates.get_mut(role);
-        let primary_removed = primary.as_ref().is_some_and(|r| r.account_id == account_id);
+        let primary_removed = primary.as_ref().is_some_and(|r| remove(&r.account_id));
         if primary_removed {
             *primary = None;
         }
         let mut changed = primary_removed;
         if let Some(pool) = alternates {
             let previous = pool.len();
-            pool.retain(|r| r.account_id != account_id);
+            pool.retain(|r| !remove(&r.account_id));
             changed |= previous != pool.len();
-            if primary.is_none() && !pool.is_empty() {
+            if changed && primary.is_none() && !pool.is_empty() {
                 *primary = Some(pool.remove(0));
+            }
+            if changed && pool.is_empty() {
+                config.role_alternates.remove(role);
             }
         }
         if changed {
             cleared.push(role.to_owned());
         }
     }
-    config.role_alternates.retain(|_, pool| !pool.is_empty());
     let before_default = config.fallback.default_chain.len();
     config
         .fallback
         .default_chain
-        .retain(|r| r.account_id != account_id);
+        .retain(|r| !remove(&r.account_id));
     if config.fallback.default_chain.len() != before_default {
         cleared.push("fallback.defaultChain".to_owned());
     }
     for (role, chain) in &mut config.fallback.role_chains {
         let before = chain.len();
-        chain.retain(|r| r.account_id != account_id);
+        chain.retain(|r| !remove(&r.account_id));
         if chain.len() != before {
             cleared.push(format!("fallback.roleChains.{role}"));
         }

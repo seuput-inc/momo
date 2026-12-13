@@ -173,8 +173,12 @@ describe("OrchestrationSection", () => {
 			},
 		];
 		const update = vi.fn(async ({ config }: { config: OrchestrationConfig }) => ({ ok: true, config, revision: 2 }));
+		// The role's account is missing from the initial cache but still registered on the host.
+		const list = vi
+			.fn(async () => ({ accounts: [...accounts, { ...accounts[0], id: "old_codex" }], revision: 2 }))
+			.mockResolvedValueOnce({ accounts, revision: 1 });
 		const target = {
-			accounts: { list: async () => ({ accounts, revision: 1 }) },
+			accounts: { list },
 			orchestration: { get: async () => ({ config, revision: 1 }), update },
 		};
 		Reflect.set(window, "omp", device ? { accounts: target.accounts, accountTarget: () => target } : target);
@@ -197,6 +201,44 @@ describe("OrchestrationSection", () => {
 		expect(accounts[0].cachedModels).toEqual([]);
 		await act(async () => container?.querySelector<HTMLButtonElement>('[data-role-speed-option="fast"]')?.click());
 		expect(update.mock.calls[0][0].config.worker).toEqual({ ...config.worker, speed: "fast" });
+	});
+
+	it.each(["local", "paired", "phone"])("prunes only missing accounts from an older %s host on save", async view => {
+		const device = view === "paired" ? "windows" : undefined;
+		if (view === "phone") {
+			Reflect.set(window, "location", { search: "?shell=phone&input=touch" });
+			resetShellModeForTests();
+		}
+		const config = emptyOrchestrationConfig();
+		const removed = { accountId: "acct_claude", modelId: "claude-sonnet-4-6" };
+		const valid = { accountId: "acct_codex", modelId: "gpt-5.4" };
+		config.worker = removed;
+		config.roleAlternates = { worker: [removed, valid], review: [removed] };
+		config.fastHelper = removed;
+		config.fallback.enabled = true;
+		config.fallback.defaultChain = [removed, valid];
+		config.fallback.roleChains = { custom: [valid, removed] };
+		const update = vi.fn(async ({ config }: { config: OrchestrationConfig }) => ({ ok: true, config, revision: 2 }));
+		const target = {
+			accounts: { list: async () => ({ accounts: [SAMPLE_ACCOUNTS[1]], revision: 1 }) },
+			orchestration: { get: async () => ({ config, revision: 1 }), update },
+		};
+		const local = { list: vi.fn(async () => ({ accounts: SAMPLE_ACCOUNTS, revision: 1 })) };
+		Reflect.set(window, "omp", device ? { accounts: local, accountTarget: () => target } : target);
+		await mount(<OrchestrationSection device={device} />);
+		await act(async () =>
+			container?.querySelector<HTMLButtonElement>('[data-fallback-trigger="overloaded"]')?.click(),
+		);
+		expect(update).toHaveBeenCalledTimes(1);
+		const saved = update.mock.calls[0][0].config;
+		expect(saved.worker).toEqual(valid);
+		expect(saved.roleAlternates).toBeUndefined();
+		expect(saved.fastHelper).toBeNull();
+		expect(saved.fallback.defaultChain).toEqual([valid]);
+		expect(saved.fallback.roleChains).toEqual({ custom: [valid] });
+		expect(saved.fallback.triggers).toEqual(["rate_limit", "quota_exhausted"]);
+		expect(config.worker).toEqual(removed);
+		expect(local.list).not.toHaveBeenCalled();
 	});
 
 	it("fills individual gaps from enabled matching providers and defers to a refreshed role model", async () => {

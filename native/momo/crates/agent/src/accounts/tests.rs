@@ -1572,6 +1572,74 @@ fn a_role_saved_on_the_claude_default_alias_keeps_its_effort_and_fast() {
 }
 
 #[test]
+fn orchestration_repairs_only_preexisting_missing_accounts_on_read_and_save() {
+    let profile = tempfile::tempdir().unwrap();
+    let reg = isolated_registry(profile.path());
+    let account = reg
+        .add_api(AddApiRequest {
+            backend: BackendId::DirectApi(DirectApiProvider::Google),
+            label: "Remaining".into(),
+            api_key: "test-google-account-key".into(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+    let valid = json!({"accountId": account.id, "modelId": "gemini-2.5-pro"});
+    let missing = json!({"accountId": "acc_removed", "modelId": "old"});
+    let stale = json!({
+        "worker": missing,
+        "fastHelper": missing,
+        "roleAlternates": {"worker": [missing, valid], "design": [missing]},
+        "fallback": {
+            "enabled": true, "triggers": ["rate_limit"],
+            "defaultChain": [missing, valid],
+            "roleChains": {"custom": [valid, missing]}
+        }
+    });
+    let raw = json!({"version": 1, "revision": 7, "config": stale}).to_string();
+    fs::write(reg.orchestration_file(), &raw).unwrap();
+    let reg = isolated_registry(profile.path());
+    let loaded = reg.orchestration_get().unwrap();
+    assert_eq!(loaded.revision, 7);
+    let kept: AccountModelRef = serde_json::from_value(valid).unwrap();
+    assert_eq!(loaded.config.worker.as_ref(), Some(&kept));
+    assert!(loaded.config.fast_helper.is_none());
+    assert!(loaded.config.role_alternates.is_empty());
+    let chain = std::slice::from_ref(&kept);
+    assert_eq!(loaded.config.fallback.default_chain, chain);
+    assert_eq!(loaded.config.fallback.role_chains["custom"], chain);
+    assert_eq!(
+        AccountRegistry::load_orchestration_readonly(profile.path()),
+        loaded.config
+    );
+    assert_eq!(fs::read_to_string(reg.orchestration_file()).unwrap(), raw);
+
+    let mut draft: OrchestrationConfig = serde_json::from_value(stale).unwrap();
+    draft.review = Some(kept.clone());
+    let mut injected = draft.clone();
+    injected.fallback.default_chain.push(AccountModelRef {
+        account_id: "acc_injected".into(),
+        ..kept.clone()
+    });
+    let rejected = reg.orchestration_update_checked(injected, Some(7));
+    assert!(!rejected.ok && rejected.error.unwrap().contains("acc_injected"));
+    let conflict = reg.orchestration_update_checked(draft.clone(), Some(6));
+    assert_eq!(conflict.config.as_ref(), Some(&loaded.config));
+    let saved = reg.orchestration_update_checked(draft.clone(), Some(7));
+    assert!(saved.ok);
+    assert_eq!(saved.revision, 8);
+    let mut expected = loaded.config;
+    expected.review = Some(kept);
+    assert_eq!(saved.config, Some(expected));
+    assert!(
+        !fs::read_to_string(reg.orchestration_file())
+            .unwrap()
+            .contains("acc_removed")
+    );
+    assert!(!reg.orchestration_update_checked(draft, Some(8)).ok);
+}
+
+#[test]
 fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
     let profile = tempfile::tempdir().unwrap();
     let reg = isolated_registry(profile.path());
@@ -1637,10 +1705,11 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
     );
     let cfg = OrchestrationConfig {
         design: Some(role_chains["review"][0].clone()),
-        role_alternates: BTreeMap::from([(
-            "design".into(),
-            vec![role_chains["review"][1].clone()],
-        )]),
+        role_alternates: BTreeMap::from([
+            ("design".into(), role_chains["review"].clone()),
+            ("worker".into(), vec![role_chains["review"][0].clone()]),
+            ("fastHelper".into(), vec![role_chains["review"][0].clone()]),
+        ]),
         rotate_on_usage_limit: true,
         rotation_strategy: crate::accounts::RotationStrategy::Quota,
         default_coordinator: Some(AccountModelRef {
@@ -1726,10 +1795,18 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
             .cleared_roles
             .contains(&"fallback.roleChains.review".to_owned())
     );
-    assert!(!removed.cleared_roles.contains(&"worker".to_owned()));
+    for role in ["worker", "design", "fastHelper"] {
+        assert!(removed.cleared_roles.contains(&role.to_owned()));
+    }
     assert!(!reg_reloaded.vault().has_secret(&a1.id));
 
     let post = reg_reloaded.orchestration_get().unwrap();
+    assert_eq!(post.revision, 2);
+    assert!(
+        !fs::read_to_string(reg.orchestration_file())
+            .unwrap()
+            .contains(&a1.id)
+    );
     assert!(post.config.default_coordinator.is_none());
     assert!(post.config.review.is_none());
     assert_eq!(post.config.design.as_ref().unwrap().account_id, a2.id);
@@ -2583,7 +2660,8 @@ async fn accounts_subscribe_emits_live_events_for_mutations_and_resolve_session(
         "method": "orchestration.update",
         "params": {
             "defaultCoordinator": { "accountId": acct_id, "modelId": "gpt-5.4" },
-            "worker": null,
+            "worker": { "accountId": acct_id, "modelId": "gpt-5.4" },
+            "roleAlternates": { "worker": [{ "accountId": acct_id, "modelId": "gpt-5" }] },
             "review": null,
             "fastHelper": null,
             "fallback": {
@@ -2649,13 +2727,18 @@ async fn accounts_subscribe_emits_live_events_for_mutations_and_resolve_session(
             .iter()
             .any(|(ev, data)| { ev == "accounts.changed" && data["removedAccountId"] == acct_id })
     );
-    assert!(
-        events
-            .iter()
-            .filter(|(ev, _)| ev == "orchestration.changed")
-            .count()
-            >= 2
-    );
+    assert!(events.iter().any(|(ev, data)| {
+        ev == "orchestration.changed"
+            && data["revision"] == 1
+            && data["config"]["worker"]["accountId"] == acct_id
+    }));
+    assert!(events.iter().any(|(ev, data)| {
+        ev == "orchestration.changed"
+            && data["revision"] == 2
+            && data["config"]["worker"].is_null()
+            && data["config"]["defaultCoordinator"].is_null()
+            && data["config"]["roleAlternates"].is_null()
+    }));
 }
 
 #[tokio::test]

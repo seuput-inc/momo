@@ -76,6 +76,7 @@ describe("ComposerOrchestrationSection", () => {
 		let savedConfig: OrchestrationConfig = {
 			...emptyOrchestrationConfig(),
 			worker: { accountId: "acct_agy", modelId: "gemini-4-neon", subProvider: null, effort: "xhigh" },
+			fastHelper: { accountId: "removed", modelId: "old" },
 			review: { accountId: "acct_agy", modelId: "gemini-4-neon-high", subProvider: null },
 			roleAlternates: { worker: [{ accountId: "api", modelId: "gemini-4-neon", subProvider: null }] },
 		};
@@ -135,6 +136,9 @@ describe("ComposerOrchestrationSection", () => {
 			effort: "low",
 		});
 		expect(savedConfig.worker?.effort).toBe("xhigh");
+		expect(savedConfig.fastHelper).toBeNull();
+		expect(savedConfig.roleAlternates?.worker?.[0].accountId).toBe("api");
+		expect(useOrchestrationStore.getState().saveError).toBeNull();
 
 		await act(async () => document.querySelector<HTMLButtonElement>('[data-role-model="Worker"]')!.click());
 		const model = document.querySelector<HTMLButtonElement>("[data-model-option]")!;
@@ -145,7 +149,7 @@ describe("ComposerOrchestrationSection", () => {
 		expect(close).not.toHaveBeenCalled();
 		expect(update).toHaveBeenCalledTimes(1);
 	});
-	it("shows a fast-mode toggle only beside a model with a faster tier, and a press saves the role's tier", async () => {
+	it.each([false, true])("saves the Worker fast-mode toggle with a missing primary: %s", async stale => {
 		const account = {
 			...agy,
 			cachedModels: [
@@ -158,6 +162,12 @@ describe("ComposerOrchestrationSection", () => {
 			worker: { accountId: "acct_agy", modelId: "gpt-6.3-astra", subProvider: null },
 			review: { accountId: "acct_agy", modelId: "gpt-mini", subProvider: null },
 		};
+		if (stale) {
+			const removed = { accountId: "removed", modelId: "old" };
+			savedConfig.roleAlternates = { worker: [savedConfig.worker!] };
+			savedConfig.worker = removed;
+			savedConfig.fallback.roleChains = { review: [removed] };
+		}
 		const update = vi.fn(async ({ config }: { config: OrchestrationConfig }) => {
 			savedConfig = config;
 			return { ok: true, config, revision: update.mock.calls.length + 1 };
@@ -182,10 +192,12 @@ describe("ComposerOrchestrationSection", () => {
 			document.querySelector<HTMLButtonElement>(
 				'[data-orchestration-role="worker"] [data-role-speed-option="fast"]',
 			);
-		expect(fast()?.getAttribute("aria-label")).toBe("Worker · Fast mode");
+		expect(fast()?.getAttribute("aria-label")).toBe(
+			stale ? "Worker · gpt-6.3-astra · Fast mode" : "Worker · Fast mode",
+		);
 		expect(fast()?.getAttribute("aria-pressed")).toBe("false");
 		// On the model's own line, each control in its own column: model, effort, fast, ×, +.
-		const row = document.querySelector('[data-orchestration-role="worker"] [data-role-model-row="0"]')!;
+		const row = fast()!.closest("[data-role-model-row]")!;
 		expect([...row.children].map(child => child.getAttribute("data-role-cell"))).toEqual([
 			"model",
 			"effort",
@@ -212,6 +224,9 @@ describe("ComposerOrchestrationSection", () => {
 			subProvider: null,
 			speed: "fast",
 		});
+		expect(savedConfig.roleAlternates).toBeUndefined();
+		expect(savedConfig.fallback.roleChains).toEqual({});
+		expect(useOrchestrationStore.getState().saveError).toBeNull();
 		expect(fast()?.getAttribute("aria-pressed")).toBe("true");
 		await act(async () => fast()?.click());
 		expect(savedConfig.worker).toEqual({ accountId: "acct_agy", modelId: "gpt-6.3-astra", subProvider: null });
