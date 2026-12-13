@@ -1353,12 +1353,17 @@ pub(crate) fn worker_meter_snapshots()
     let mut sse = DirectSseParser::new(direct);
     let cases = [
         ("codex", BackendId::ProviderCli(ProviderCliKind::Codex),
-            codex.parse_line(r#"{"method":"turn/started","params":{"turn":{"id":"t"}}}"#).unwrap(),
-            // Hidden reasoning and one complete tool input. The receipt
-            // settles it, and command output must never count as generation.
+            // 32s of silent reasoning, then a one-second visible tail. A
+            // resumed thread's running total must never be charged to it.
             [
+                r#"{"method":"turn/started","params":{"turn":{"id":"t"}}}"#,
+                r#"{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"total":{"outputTokens":90000}}}}"#,
+                r#"{"method":"item/agentMessage/delta","params":{"itemId":"a","delta":"Checking"}}"#,
+            ].iter().flat_map(|line| codex.parse_line(line).unwrap()).collect(),
+            [
+                r#"{"method":"item/agentMessage/delta","params":{"itemId":"a","delta":" tests"}}"#,
                 r#"{"method":"item/started","params":{"item":{"type":"commandExecution","id":"c","command":"cargo test"}}}"#,
-                r#"{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"inputTokens":100,"outputTokens":40,"reasoningOutputTokens":30}}}}"#,
+                r#"{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"total":{"outputTokens":91320},"last":{"inputTokens":100,"outputTokens":1320,"reasoningOutputTokens":1280}}}}"#,
                 r#"{"method":"item/commandExecution/outputDelta","params":{"itemId":"c","delta":"running all tests"}}"#,
             ].iter().flat_map(|line| codex.parse_line(line).unwrap()).collect()),
         ("antigravity", BackendId::ProviderCli(ProviderCliKind::Antigravity), vec![],
@@ -1387,7 +1392,12 @@ pub(crate) fn worker_meter_snapshots()
             .unwrap()
             .streaming
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        for (now, events) in [(500, first), (1000, second)] {
+        let (start, end) = if name == "codex" {
+            (32_000, 33_000)
+        } else {
+            (500, 1000)
+        };
+        for (now, events) in [(start, first), (end, second)] {
             for event in events {
                 let accepted = lane.accept_event(Some(generation), &event).unwrap();
                 lane.translate_event(&event, accepted, "sess", now).unwrap();

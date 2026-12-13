@@ -3,22 +3,20 @@
 
 use serde_json::Value;
 
-const IDLE_MS: u64 = 2_000;
 const MIN_SAMPLE_MS: u64 = 100;
 
 #[derive(Default)]
 pub(super) struct OutputRate {
-    // Prefer intervals between chunks. A CLI can send a whole model call in
-    // one batch, in which case only time from request to output is observable.
-    active_ms: u64,
+    // A receipt covers the whole request, including silent reasoning before
+    // or between deltas. Freeze its clock across tools even if usage comes later.
     started: Option<u64>,
-    streamed_ms: u64,
+    last_delta: Option<u64>,
+    pending_ms: u64,
+    committed_ms: u64,
+    committed: u64,
     estimated_time: bool,
     streamed_arguments: bool,
     settled: bool,
-    last_delta: Option<u64>,
-    interrupted: bool,
-    committed: u64,
     pending_bytes: u64,
     partial_output: u64,
     reported: Option<f64>,
@@ -37,48 +35,54 @@ impl OutputRate {
             "agent_end" => *self = Self::default(),
             "tool_execution_end" | "auto_compaction_end" => {
                 self.started = Some(now);
+                self.reported = None;
                 self.settled = false;
                 self.streamed_arguments = false;
             }
-            "tool_execution_start" | "auto_compaction_start" => self.pause(),
+            "tool_execution_start" | "auto_compaction_start" => self.pause(now),
             _ => {}
         }
     }
 
-    // Never use poll time or a tool's running time as a generation interval.
-    fn interval(&self) -> (u64, bool) {
-        if self.streamed_ms < MIN_SAMPLE_MS
-            && let (Some(start), Some(last)) = (self.started, self.last_delta)
-            && last.saturating_sub(start) >= MIN_SAMPLE_MS
-        {
-            return (last - start, true);
-        }
-        (self.streamed_ms, false)
+    fn elapsed(&self, end: Option<u64>) -> u64 {
+        let current = match (self.started, end) {
+            (Some(start), Some(end)) => end.saturating_sub(start),
+            _ => 0,
+        };
+        self.pending_ms.saturating_add(current)
     }
 
-    fn pause(&mut self) {
-        self.held = self.read();
-        let (ms, estimated) = self.interval();
-        self.active_ms = self.active_ms.saturating_add(ms);
-        self.estimated_time |= estimated;
+    fn pause(&mut self, now: u64) {
+        self.pending_ms = self.elapsed(Some(now));
         self.started = None;
-        self.streamed_ms = 0;
-        self.interrupted = true;
-        self.reported = None;
+        self.last_delta = None;
+        self.held = self.read();
     }
 
-    /// The session counter already includes this usage. Replace the provisional
-    /// output for the rate and stop adding it to the board's live total.
+    /// Replace the provisional count and its time together. A receipt without
+    /// a measurable interval must never borrow time from an earlier request.
     pub(super) fn commit(&mut self, output: u64, now: u64) {
-        // A usage-only update can be the first evidence of hidden output.
-        if output > 0 && self.pending_tokens() == 0 {
-            self.last_delta = Some(now);
+        self.held = self.read();
+        // Repeated stock usage adds no time. New output can be the first
+        // evidence of a hidden tail, up to (but never beyond) a tool boundary.
+        let end = if output > self.partial_output {
+            Some(now)
+        } else {
+            self.last_delta
+        };
+        let ms = self.elapsed(end);
+        if output > 0 && ms >= MIN_SAMPLE_MS {
+            self.committed = self.committed.saturating_add(output);
+            self.committed_ms = self.committed_ms.saturating_add(ms);
+            self.estimated_time |= self.pending_bytes == 0 || self.last_delta.is_none();
         }
-        // Capture the provisional reading before clearing it, even when a
-        // backend supplies no final usage.
-        self.pause();
-        self.settled = true;
-        self.committed = self.committed.saturating_add(output);
+        // A fast tool may already have returned before the preceding usage
+        // arrives. Keep timing the next call from where this receipt stops.
+        let resumed = self.pending_ms > 0 && self.started.is_some() && self.last_delta.is_none();
+        self.started = resumed.then_some(now);
+        self.last_delta = None;
+        self.pending_ms = 0;
+        self.settled = !resumed;
         self.pending_bytes = 0;
         self.partial_output = 0;
     }
@@ -103,19 +107,9 @@ impl OutputRate {
                     return;
                 }
                 self.partial_output = self.partial_output.max(output);
-                if !self.interrupted
-                    && let Some(last) = self.last_delta
-                {
-                    match now.checked_sub(last) {
-                        Some(ms) if ms <= IDLE_MS => {
-                            self.streamed_ms = self.streamed_ms.saturating_add(ms)
-                        }
-                        _ => self.reported = None,
-                    }
-                }
+                self.started.get_or_insert(now);
                 self.streamed_arguments |= !delta.is_empty() && event["type"] == "toolcall_delta";
                 self.settled = false;
-                self.interrupted = false;
                 self.last_delta = Some(now);
                 self.pending_bytes = self.pending_bytes.saturating_add(delta.len() as u64);
             }
@@ -135,9 +129,9 @@ impl OutputRate {
                         }
                     }
                 }
-                self.pause();
+                self.pause(now);
             }
-            "token_rate" if !self.interrupted || self.started.is_some() => {
+            "token_rate" if self.started.is_some() => {
                 self.reported = frame["rate"]
                     .as_f64()
                     .filter(|rate| *rate > 0.0)
@@ -166,12 +160,16 @@ impl OutputRate {
     }
 
     fn average(&self) -> Option<(f64, bool)> {
-        let output = self.committed.saturating_add(self.pending_tokens());
-        let (ms, batch) = self.interval();
-        let elapsed = self.active_ms.saturating_add(ms);
-        let estimated =
-            batch || self.estimated_time || (self.pending_bytes > 0 && self.partial_output == 0);
-        if output == 0 || elapsed == 0 || (estimated && elapsed < MIN_SAMPLE_MS) {
+        let mut output = self.committed;
+        let mut elapsed = self.committed_ms;
+        let mut estimated = self.estimated_time;
+        let ms = self.elapsed(self.last_delta);
+        if ms >= MIN_SAMPLE_MS && self.pending_tokens() > 0 {
+            output = output.saturating_add(self.pending_tokens());
+            elapsed = elapsed.saturating_add(ms);
+            estimated |= self.partial_output == 0 || self.pending_bytes == 0;
+        }
+        if output == 0 {
             return None;
         }
         Some((output as f64 * 1000.0 / elapsed as f64, estimated))
@@ -184,19 +182,74 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_short_visible_tail_does_not_set_the_clock_for_hidden_output() {
+        let mut rate = OutputRate::default();
+        rate.boundary("agent_start", 0);
+        let delta = json!({"assistantMessageEvent":{"type":"text_delta","delta":"abcd"}});
+        rate.observe("message_update", &delta, 32_000);
+        rate.observe("message_update", &delta, 33_000);
+        rate.observe(
+            "message_end",
+            &json!({"message":{"role":"assistant"}}),
+            33_000,
+        );
+        rate.boundary("tool_execution_start", 33_000);
+        rate.commit(1320, 45_000);
+        assert_eq!(rate.read().unwrap().0, 40.0);
+        rate.boundary("tool_execution_end", 63_000);
+        assert_eq!(rate.read().unwrap().0, 40.0);
+        rate.commit(80, 65_000);
+        assert_eq!(rate.read().unwrap().0, 40.0);
+    }
+
+    #[test]
+    fn a_receipt_after_tool_return_keeps_the_next_calls_reasoning_time() {
+        let mut rate = OutputRate::default();
+        rate.boundary("agent_start", 0);
+        rate.boundary("tool_execution_start", 1000);
+        rate.boundary("tool_execution_end", 11_000);
+        rate.commit(40, 11_010);
+        let delta = json!({"assistantMessageEvent":{"type":"text_delta","delta":"abcd"}});
+        rate.observe("message_update", &delta, 43_000);
+        rate.observe("message_update", &delta, 44_000);
+        rate.commit(1320, 44_000);
+        assert_eq!(rate.read().unwrap().0, 40.0);
+    }
+
+    #[test]
+    fn usage_after_a_silent_gap_and_an_instant_batch_never_borrow_previous_time() {
+        let mut rate = OutputRate::default();
+        rate.boundary("agent_start", 0);
+        let delta = json!({"assistantMessageEvent":{"type":"thinking_delta","delta":"abcd"}});
+        rate.observe("message_update", &delta, 500);
+        rate.observe("message_update", &delta, 1000);
+        let usage = json!({"assistantMessageEvent":{"partial":{"usage":{"output":1320}}}});
+        rate.observe("message_update", &usage, 33_000);
+        assert_eq!(rate.read().unwrap().0, 40.0);
+        rate.commit(1320, 35_000);
+        rate.boundary("tool_execution_start", 35_000);
+        rate.boundary("tool_execution_end", 40_000);
+        rate.observe("message_update", &usage, 40_001);
+        assert_eq!(rate.pending_tokens(), 1320);
+        assert_eq!(rate.read().unwrap().0, 40.0);
+        rate.commit(1320, 40_001);
+        assert_eq!(rate.read().unwrap().0, 40.0);
+    }
+
+    #[test]
     fn tool_wait_preserves_provisional_output_until_the_turn_ends() {
         let mut rate = OutputRate::default();
         rate.boundary("agent_start", 0);
         let delta = json!({"assistantMessageEvent":{"type":"text_delta","delta":"abcd"}});
         rate.observe("message_update", &delta, 500);
         rate.observe("message_update", &delta, 1000);
-        assert_eq!(rate.read(), Some((4.0, true)));
+        assert_eq!(rate.read(), Some((2.0, true)));
         rate.commit(0, 1100);
         rate.boundary("tool_execution_start", 1200);
         assert_eq!(rate.pending_tokens(), 0);
-        assert_eq!(rate.read(), Some((4.0, true)));
+        assert_eq!(rate.read(), Some((2.0, true)));
         rate.boundary("tool_execution_end", 31000);
-        assert_eq!(rate.read(), Some((4.0, true)));
+        assert_eq!(rate.read(), Some((2.0, true)));
         rate.boundary("agent_end", 32000);
         assert_eq!(rate.read(), None);
     }

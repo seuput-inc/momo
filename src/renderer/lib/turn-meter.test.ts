@@ -45,6 +45,14 @@ describe("stock live meter", () => {
 			]),
 		).toEqual({ tokens: 60, rate: 30 });
 	});
+	it("counts untimed output in the total without charging it to a timed reply", () => {
+		const untimed = { ...assistant, usage: { output: 1280 } };
+		const timed = { ...assistant, usage: { output: 40 }, duration: 1000 };
+		for (const duration of [undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, 50]) {
+			expect(summarizeMessagesOutput([{ ...untimed, duration }, timed])).toEqual({ tokens: 1320, rate: 40 });
+		}
+		expect(summarizeMessagesOutput([untimed])).toEqual({ tokens: 1280, rate: 0 });
+	});
 	it("holds the model's wait from the request until a usable answer, output or the run's end", () => {
 		const sent = { type: "model_request", phase: "sent" } as const;
 		let meter = applyTurnMeterEvent(EMPTY_TURN_METER, { type: "agent_start" }, 0);
