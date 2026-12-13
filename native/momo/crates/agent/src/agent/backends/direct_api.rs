@@ -7,6 +7,9 @@
 //! tool calls and tool results across Anthropic Messages, OpenAI Responses, and OpenRouter /
 //! OpenAI-compatible Chat Completions.
 
+mod toolset;
+
+use self::toolset::{Stage, Toolset};
 use crate::relock::Relock;
 use std::collections::HashMap;
 use std::fmt;
@@ -2609,7 +2612,7 @@ impl AgentAdapter for DirectApiAdapter {
         let tool_executor = Arc::clone(&self.tool_executor);
         let transport = Arc::clone(&self.transport);
         // A session whose model may use no tool (`SessionSpec::disable_tools`) sends no tool definition, and a tool call
-        // the model writes anyway ends the turn unexecuted (`tools.is_empty()` below).
+        // the model writes anyway ends the turn unexecuted (`toolset.schemas.is_empty()` below).
         let mut tools = if runtime.as_ref().is_ok_and(|rt| rt.spec.disable_tools) {
             Vec::new()
         } else {
@@ -2688,8 +2691,14 @@ impl AgentAdapter for DirectApiAdapter {
                 spec
             });
             let mut messages = runtime.history.relock().clone();
-            let mut byte_budget =
-                context_budget(&turn_spec, input.model_override.as_deref(), &tools);
+            let mut stage = Stage::Start;
+            let mut toolset = Toolset::default();
+            toolset.refresh(&tools, &turn_spec, &input, stage);
+            let mut byte_budget = context_budget(
+                &turn_spec,
+                input.model_override.as_deref(),
+                &toolset.schemas,
+            );
             let (wire, compacted) =
                 runtime
                     .projection
@@ -2699,7 +2708,7 @@ impl AgentAdapter for DirectApiAdapter {
                 provider,
                 &turn_spec,
                 &wire,
-                &tools,
+                &toolset.schemas,
                 api_key.as_deref(),
                 input.model_override.as_deref(),
                 effective_sub_provider.as_deref(),
@@ -2745,8 +2754,6 @@ impl AgentAdapter for DirectApiAdapter {
                         found = DirectMcp::discover(&turn_spec,BackendId::DirectApi(provider),&mut tools) => mcp = found,
                     }
                     if mcp.has_tools() {
-                        byte_budget =
-                            context_budget(&turn_spec, input.model_override.as_deref(), &tools);
                         next_req = None;
                     }
                 }
@@ -2769,10 +2776,19 @@ impl AgentAdapter for DirectApiAdapter {
                                 messages.extend_from_slice(&runtime_bg.history.relock()[sent..]);
                                 if let Some(reset) = steering.pending_effort.take() {
                                     effort = reset;
+                                    stage = Stage::Start;
                                 }
                             }
                             let level_changed = turn_spec.effort != effort.level;
                             turn_spec.effort.clone_from(&effort.level);
+                            turn_spec.approval_mode = runtime_bg.current_approval_mode();
+                            if toolset.refresh(&tools, &turn_spec, &input, stage) {
+                                byte_budget = context_budget(
+                                    &turn_spec,
+                                    input.model_override.as_deref(),
+                                    &toolset.schemas,
+                                );
+                            }
                             messages[sent..]
                                 .sort_by_key(|message| message.role == ConversationRole::User);
                             let (wire, changed) = runtime_bg.projection.relock().project(
@@ -2787,7 +2803,7 @@ impl AgentAdapter for DirectApiAdapter {
                                 provider,
                                 &turn_spec,
                                 &wire,
-                                &tools,
+                                &toolset.schemas,
                                 api_key.as_deref(),
                                 input.model_override.as_deref(),
                                 effective_sub_provider.as_deref(),
@@ -3006,7 +3022,7 @@ impl AgentAdapter for DirectApiAdapter {
                         continue;
                     }
 
-                    if outcome.tool_calls.is_empty() || tools.is_empty() {
+                    if outcome.tool_calls.is_empty() || toolset.schemas.is_empty() {
                         let (terminal_turn_id, terminal_reason) = match outcome.terminal_event {
                             Some(AgentEvent::TurnFinished {
                                 turn_id, reason, ..
@@ -3064,6 +3080,9 @@ impl AgentAdapter for DirectApiAdapter {
 
                     let mut cancelled = false;
                     let mut journal_failed = false;
+                    if stage != Stage::Delegating {
+                        stage = Stage::Work;
+                    }
                     let mut calls = outcome.tool_calls.into_iter().peekable();
                     let mut batch = ReadBatch::default();
                     while let Some(call) = calls.next() {
@@ -3164,7 +3183,7 @@ impl AgentAdapter for DirectApiAdapter {
                             Some(STEERED_TOOL_RESULT.to_owned())
                         } else if scope_denial.is_some() {
                             scope_denial
-                        } else if is_read_only_tool(&call.name) {
+                        } else if read || toolset.is_loader(&call.name) {
                             None
                         } else {
                             match approval_mode {
@@ -3305,7 +3324,9 @@ impl AgentAdapter for DirectApiAdapter {
                                     },
                                 ))
                                 .await;
-                            if read {
+                            if toolset.is_loader(&call.name) {
+                                Some(toolset.load(&call.arguments))
+                            } else if read {
                                 batch.start(Arc::clone(&tool_executor), invocation);
                                 None
                             } else {
@@ -3422,6 +3443,13 @@ impl AgentAdapter for DirectApiAdapter {
                                 ))
                                 .await;
                             budget.observe(&call, &output, is_error);
+                            if is_error {
+                                stage = Stage::Recovery;
+                            } else if stage != Stage::Recovery
+                                && call.name.starts_with("momo_session")
+                            {
+                                stage = Stage::Delegating;
+                            }
                             if let Some((adaptive, _)) = &mut effort.auto {
                                 let command =
                                     call.arguments["command"].as_str().unwrap_or_default();

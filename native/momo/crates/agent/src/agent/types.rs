@@ -837,6 +837,9 @@ pub struct TurnInput {
     /// Model ladder for local round decisions. Empty for manual levels and fixed models.
     #[serde(skip)]
     pub auto_levels: Vec<String>,
+    /// The local lane knows whether this turn is a bot or a delegated task, even after a late worker mark.
+    #[serde(skip)]
+    pub tool_role: super::effort::Role,
     /// A host-issued restriction on this one turn ([`TurnPermissionScope`]); never set from model output or prompt
     /// text. It narrows the session's approval mode for this turn only and is gone with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -870,6 +873,7 @@ impl TurnInput {
             speed: None,
             effort: None,
             auto_levels: Vec::new(),
+            tool_role: Default::default(),
             permission_scope: None,
             autopilot_guard: None,
         }

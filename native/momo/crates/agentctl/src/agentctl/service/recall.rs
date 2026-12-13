@@ -284,6 +284,16 @@ impl AgentControl {
             hits.extend(stock);
             hits.truncate(limit);
         }
+        if !hits.is_empty()
+            && !caller.hidden
+            && let Some(bot) = self.bot_of_folder(&caller.cwd)
+            && caller
+                .session_path
+                .as_deref()
+                .is_some_and(|path| bot.has_session(path))
+        {
+            self.mem().bot_recall.insert(bot.id, excerpt(query));
+        }
         Ok(json!({"hits":hits,"notes":notes}).to_string())
     }
 }

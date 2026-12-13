@@ -2364,6 +2364,12 @@ impl AgentBackend {
         input.sub_provider = effective_sub_provider.clone();
         input.sub_provider_override = Some(effective_sub_provider);
         input.speed = self.turn_speed();
+        let role = self.judge.role.as_deref();
+        input.tool_role = crate::agent::effort::Role::for_session(
+            role,
+            self.bot.is_some() || role == Some("defaultCoordinator"),
+            self.worker,
+        );
         let levels = self.turn_levels(request);
         if self.thinking_configured.as_deref() == Some("auto") {
             input.effort =
@@ -6811,6 +6817,133 @@ mod tests {
         )
         .unwrap();
         registry
+    }
+
+    #[tokio::test]
+    async fn tool_role_filters_the_real_desktop_catalog_including_learning_tools() {
+        use crate::agent::backends::direct_api::{build_http_request, test_support::*};
+        use crate::agent::{
+            DirectApiAdapter, ToolExecutionResult, ToolExecutor, ToolInvocation, ToolSchema,
+            builtin_tool_schemas, effort::Role,
+        };
+        struct Desktop;
+        impl ToolExecutor for Desktop {
+            fn list_tools(&self) -> Vec<ToolSchema> {
+                let mut tools: Vec<ToolSchema> =
+                    serde_json::from_value(crate::agentctl::service::desktop::host_tools(true))
+                        .unwrap();
+                tools.extend(builtin_tool_schemas(true));
+                tools.push(a2ui::a2ui_tool_schema());
+                tools
+            }
+            fn execute(
+                &self,
+                call: ToolInvocation,
+            ) -> BoxFuture<'_, Result<ToolExecutionResult, AgentError>> {
+                assert_eq!(call.name, "momo_session_open");
+                Box::pin(async {
+                    Ok(ToolExecutionResult {
+                        output: "worker opened".into(),
+                        is_error: false,
+                    })
+                })
+            }
+        }
+        let provider = DirectApiProvider::Anthropic;
+        let mut lane = AgentBackend::new(BackendId::DirectApi(provider), None, None, None);
+        let mut spec = SessionSpec::new("roles", ".");
+        spec.approval_mode = ApprovalMode::AutoApprove;
+        let all = build_http_request(
+            provider,
+            &spec,
+            &[],
+            &Desktop.list_tools(),
+            Some("test"),
+            None,
+        )
+        .unwrap();
+        let bytes = all.body["tools"].to_string().len();
+        let mut input = TurnInput::text("momo_session_open");
+        for (route, expected, required, omitted) in [
+            (
+                None,
+                Role::Chat,
+                &["momo_a2ui", "momo_session_open", "edit_file"][..],
+                "momo_report",
+            ),
+            (
+                Some("defaultCoordinator"),
+                Role::Coordinator,
+                &[
+                    "momo_item",
+                    "momo_session_open",
+                    "momo_a2ui",
+                    "momo_memory",
+                    "momo_skill",
+                ],
+                "apply_patch",
+            ),
+            (
+                Some("worker"),
+                Role::Worker,
+                &["edit_file", "apply_patch", "run_command", "momo_report"],
+                "momo_a2ui",
+            ),
+            (
+                Some("fastHelper"),
+                Role::FastHelper,
+                &["momo_recall", "momo_report"],
+                "run_command",
+            ),
+            (
+                Some("review"),
+                Role::Review,
+                &["momo_compare", "run_command", "momo_report"],
+                "write_file",
+            ),
+        ] {
+            lane.judge.role = route.map(str::to_owned);
+            lane.choose_turn_options(&Value::Null, &mut input);
+            assert_eq!(input.tool_role, expected);
+            let mut rounds = vec![scripted_round(&[])];
+            if expected == Role::Coordinator {
+                rounds.insert(0, scripted_round(&[("open", "momo_session_open", "{}")]));
+            }
+            let stream = Arc::new(ScriptedSseTransport::new(rounds));
+            let adapter = DirectApiAdapter::new(provider, Arc::new(Desktop))
+                .with_api_key("test")
+                .with_transport(stream.clone());
+            let mut session = adapter.start(spec.clone()).await.unwrap();
+            adapter.send_turn(&session, input.clone()).await.unwrap();
+            finished_turn(session.events_mut().unwrap()).await;
+            let requests = stream.captured();
+            let tools = &requests[0].body["tools"];
+            let has = |name: &str| tools.as_array().unwrap().iter().any(|t| t["name"] == name);
+            for name in ["read_file", "glob", "grep", "load_tools"]
+                .iter()
+                .chain(required)
+            {
+                assert!(has(name), "{expected:?} missing {name}");
+            }
+            assert!(!has(omitted) && !has("momo_schedule"));
+            if expected == Role::Coordinator {
+                assert!(!has("momo_merge"));
+                assert!(
+                    requests[1].body["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|t| t["name"] == "momo_merge")
+                );
+            }
+            let sent = tools.to_string().len();
+            eprintln!("{expected:?}: {sent}/{bytes} bytes");
+            assert!(sent * 10 < bytes * 9, "{expected:?}: {sent}/{bytes} bytes");
+        }
+        lane.judge.role = None;
+        lane.mark_worker();
+        lane.choose_turn_options(&Value::Null, &mut input);
+        assert_eq!(input.tool_role, Role::Worker);
     }
 
     /// A Worker/Review role saved as a family model with its own effort (`AccountModelRef.effort`, sent as

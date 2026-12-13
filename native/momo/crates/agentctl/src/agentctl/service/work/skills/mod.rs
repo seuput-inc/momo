@@ -3,6 +3,7 @@
 //! also serve sessions with no omp process.
 pub(super) mod episode;
 mod history;
+mod learning;
 mod routing;
 use history::History;
 pub(crate) use history::Store;
@@ -252,6 +253,13 @@ impl Store {
         let next = match args.action.as_str() {
             "view" => return Ok(history.describe(name, scope.label(), Some(content))),
             "create" => {
+                if scope == Scope::Bot
+                    && bot_files::read_text(folder, &learning::disabled(name))?.is_some()
+                {
+                    return fail(
+                        "This bot skill is disabled. The owner can enable it in Settings.",
+                    );
+                }
                 let description = required("description", &args.description)?;
                 if description.chars().any(char::is_control)
                     || description.contains(['\u{2028}', '\u{2029}'])
@@ -287,14 +295,7 @@ impl Store {
                 return Ok(history.describe(name, scope.label(), None));
             }
             "delete" => {
-                let path = bot_files::inside(folder, &rel)?;
-                if bot_files::read_text(folder, &rel)? != old {
-                    return fail("Skill changed before deletion.");
-                }
-                fs::remove_file(&path).map_err(|e| Fail::other(e.to_string()))?;
-                // Never recursively remove the user's scripts or references.
-                let _ = fs::remove_dir(path.parent().expect("skill folder"));
-                self.remove(key)?;
+                self.delete_skill(folder, &rel, key, content)?;
                 return Ok(json!({"deleted":name,"scope":scope.label()}));
             }
             _ => return fail("Unknown skill action."),

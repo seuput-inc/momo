@@ -103,7 +103,7 @@ export function BotPane({ bot, facts, onDeleted }: { bot: Bot; facts: BotFacts; 
 					) : (
 						<LinkButton
 							aria-label={t("bots.rename.label", { name: bot.name })}
-							className="self-start truncate text-sc-md font-semibold"
+							className="max-w-full self-start truncate text-sc-md font-semibold"
 							onClick={() => {
 								setDraft(bot.name);
 								setRenaming(true);

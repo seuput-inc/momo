@@ -605,6 +605,45 @@ export interface BotMemoryRow {
 	undoable?: false;
 }
 
+export type BotSkill = {
+	name: string;
+	digest: string;
+	generated: boolean;
+	enabled: boolean;
+	uses: number;
+	successRate: number | null;
+	unavailable?: false;
+};
+
+export type BotLearningRequest =
+	| { op: "skills" }
+	| { op: "memory" | "curate" }
+	| { op: "preview"; name: string; digest: string }
+	| { op: "delete"; name: string; digest: string }
+	| { op: "toggle"; name: string; digest: string; enabled: boolean };
+
+export type BotSkillPreview = {
+	content: string;
+	patches: { version: number; at: number | null; reason: string | null }[];
+};
+
+export type BotLearningMemory = {
+	count: number;
+	lines: number;
+	lineBudget: number;
+	archived: number | null;
+	recent: { date: string; text: string }[];
+	recall: string | null;
+};
+
+type LearningAnswer<R extends BotLearningRequest> = R extends { op: "skills" }
+	? { skills: (BotSkill | { name: string; unavailable: true })[] }
+	: R extends { op: "memory" | "curate" }
+		? BotLearningMemory
+		: R extends { op: "preview" }
+			? BotSkillPreview
+			: null;
+
 export type BotMemoryHistoryRequest = { action: "memoryHistory"; id: string };
 
 /**
@@ -663,24 +702,30 @@ export type BotsCall =
 	| { action: "homeChat"; id: string; session?: string; newChat?: boolean; device?: string }
 	| BotCreateFolder
 	| BotCreateModels
+	| { action: "learning"; id: string; device: string | null; request: BotLearningRequest }
 	| BotMemoryHistoryRequest;
-export type BotsAnswer<C extends BotsCall> = C extends { action: "homeChat" }
-	? BotHomeChat
-	: C extends BotFileRequest
-		? BotFile
-		: C extends BotMemoryHistoryRequest
-			? { history: BotMemoryRow[] }
-			: C extends { action: "importSources" }
-				? { sources: BotImportSource[] }
-				: C extends BotExportRequest
-					? { file: string }
-					: C extends BotCreateFolder
-						? BotFolderPreview
-						: C extends BotCreateModels
-							? ModelRolesResult
-							: C extends { action: "deletePreview" }
-								? BotDeletePreview
-								: BotsState;
+export type BotsAnswer<C extends BotsCall> = C extends {
+	action: "learning";
+	request: infer R extends BotLearningRequest;
+}
+	? LearningAnswer<R>
+	: C extends { action: "homeChat" }
+		? BotHomeChat
+		: C extends BotFileRequest
+			? BotFile
+			: C extends BotMemoryHistoryRequest
+				? { history: BotMemoryRow[] }
+				: C extends { action: "importSources" }
+					? { sources: BotImportSource[] }
+					: C extends BotExportRequest
+						? { file: string }
+						: C extends BotCreateFolder
+							? BotFolderPreview
+							: C extends BotCreateModels
+								? ModelRolesResult
+								: C extends { action: "deletePreview" }
+									? BotDeletePreview
+									: BotsState;
 
 export interface BotsApi {
 	itemsV2<R extends ItemsV2Request>(device: string | null, request: R): Promise<ItemsV2Reply<R>>;
@@ -692,6 +737,7 @@ export interface BotsApi {
 	deletePreview(request: { id: string }): Promise<BotDeletePreview>;
 	artifacts<C extends ItemArtifactsCall>(request: C): Promise<ItemArtifactsAnswer<C>>;
 	file(request: Omit<BotFileRequest, "action">): Promise<BotFile>;
+	learning<R extends BotLearningRequest>(id: string, device: string | null, request: R): Promise<LearningAnswer<R>>;
 	/** The bot's memory journal, newest first (90 days, 1,000 rows at most). */
 	memoryHistory(id: string): Promise<{ history: BotMemoryRow[] }>;
 	importSources(): Promise<{ sources: BotImportSource[] }>;
