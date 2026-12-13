@@ -2834,10 +2834,6 @@ impl AgentBackend {
 
     /// Authoritative live snapshot of this lane for `botHome` / `itemsLive` (#140).
     pub(super) fn live_snapshot(&self) -> super::LaneLiveSnapshot {
-        self.live_snapshot_at(crate::clock::wall_ms())
-    }
-
-    pub(super) fn live_snapshot_at(&self, now: u64) -> super::LaneLiveSnapshot {
         use crate::agent::turn_state::TurnPhase;
         let model = self.structured_model_info().and_then(|info| {
             let id = info
@@ -2875,7 +2871,7 @@ impl AgentBackend {
             complete: true,
             total_tokens: self.session_tokens,
             pending_tokens: self.output_rate.pending_tokens(),
-            output_rate: phase.as_deref().and_then(|_| self.output_rate.read(now)),
+            output_rate: phase.as_deref().and_then(|_| self.output_rate.read()),
             phase,
         }
     }
@@ -4196,7 +4192,7 @@ impl AgentBackend {
                 let speed_state = self.speed_state();
                 let rate = self
                     .is_streaming()
-                    .then(|| self.output_rate.read(now_ms))
+                    .then(|| self.output_rate.read())
                     .flatten();
                 let mut data = json!({
                         "sessionId": self.resume_handle.as_ref().map(|h| h.native_id.as_str()).unwrap_or(tab),
@@ -14189,7 +14185,7 @@ the task"
     }
 
     #[test]
-    fn item_rate_expires_and_replaces_provisional_output_over_generation_intervals() {
+    fn item_rate_holds_and_replaces_provisional_output_over_generation_intervals() {
         use crate::agent::{DirectApiProvider, ProviderCliKind, types::TokenUsage};
         for backend in [
             BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
@@ -14220,9 +14216,7 @@ the task"
                 1100,
             );
             lane.translate_current(&delta, "tab", 1600);
-            assert_eq!(lane.output_rate.read(1600), Some((4.0, true)));
-            // Time spent waiting for a poll must not dilute throughput.
-            assert_eq!(lane.output_rate.read(2000), Some((4.0, true)));
+            assert_eq!(lane.output_rate.read(), Some((4.0, true)));
             assert_eq!(lane.live_snapshot().pending_tokens, 2);
             assert_eq!(lane.live_snapshot().total_tokens, 0);
             lane.translate_current(
@@ -14249,11 +14243,10 @@ the task"
             assert_eq!(lane.live_snapshot().pending_tokens, 3);
             lane.translate_current(&delta, "tab", 2800);
             lane.translate_current(&delta, "tab", 3050);
-            assert_eq!(lane.output_rate.read(3050), Some((5.0, true)));
-            assert_eq!(lane.output_rate.read(5051), None);
+            assert_eq!(lane.output_rate.read(), Some((5.0, true)));
             lane.translate_current(&delta, "tab", 7000);
             lane.translate_current(&delta, "tab", 7250);
-            assert_eq!(lane.output_rate.read(7250), Some((5.6, true)));
+            assert_eq!(lane.output_rate.read(), Some((5.6, true)));
             lane.translate_current(
                 &AgentEvent::Usage {
                     usage: TokenUsage {
@@ -14284,7 +14277,7 @@ the task"
             } else {
                 (275, 36.0)
             };
-            assert_eq!(lane.output_rate.read(7500), Some((rate, false)));
+            assert_eq!(lane.output_rate.read(), Some((rate, false)));
             assert_eq!(lane.live_snapshot().pending_tokens, 0);
             assert_eq!(lane.live_snapshot().total_tokens, total);
             lane.translate_current(
@@ -14296,7 +14289,7 @@ the task"
                 "tab",
                 7600,
             );
-            assert_eq!(lane.output_rate.read(7600), None);
+            assert_eq!(lane.output_rate.read(), None);
             lane.translate_current(
                 &AgentEvent::TurnStarted {
                     turn_id: Some("next".into()),

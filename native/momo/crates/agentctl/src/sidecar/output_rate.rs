@@ -21,7 +21,8 @@ pub(super) struct OutputRate {
     committed: u64,
     pending_bytes: u64,
     partial_output: u64,
-    reported: Option<(u64, f64)>,
+    reported: Option<f64>,
+    held: Option<(f64, bool)>,
 }
 
 impl OutputRate {
@@ -56,6 +57,7 @@ impl OutputRate {
     }
 
     fn pause(&mut self) {
+        self.held = self.read();
         let (ms, estimated) = self.interval();
         self.active_ms = self.active_ms.saturating_add(ms);
         self.estimated_time |= estimated;
@@ -69,15 +71,16 @@ impl OutputRate {
     /// output for the rate and stop adding it to the board's live total.
     pub(super) fn commit(&mut self, output: u64, now: u64) {
         // A usage-only update can be the first evidence of hidden output.
-        // A delayed receipt for visible output must not revive a stale rate.
         if output > 0 && self.pending_tokens() == 0 {
             self.last_delta = Some(now);
         }
+        // Capture the provisional reading before clearing it, even when a
+        // backend supplies no final usage.
+        self.pause();
         self.settled = true;
         self.committed = self.committed.saturating_add(output);
         self.pending_bytes = 0;
         self.partial_output = 0;
-        self.pause();
     }
 
     pub(super) fn observe(&mut self, ty: &str, frame: &Value, now: u64) {
@@ -138,7 +141,7 @@ impl OutputRate {
                 self.reported = frame["rate"]
                     .as_f64()
                     .filter(|rate| *rate > 0.0)
-                    .map(|rate| (now, rate))
+                    .or(self.reported);
             }
             _ => self.boundary(ty, now),
         }
@@ -153,17 +156,16 @@ impl OutputRate {
         }
     }
 
-    pub(super) fn read(&self, now: u64) -> Option<(f64, bool)> {
-        // Stock can report a rate even when no text is visible (e.g. hidden thinking).
-        // Its bridge only emits changes, so continued output also refreshes the sample.
-        if let Some((at, rate)) = self.reported
-            && now.checked_sub(self.last_delta.unwrap_or(at).max(at))? <= IDLE_MS
-        {
-            return Some((rate, false));
-        }
-        if now.checked_sub(self.last_delta?)? > IDLE_MS {
-            return None;
-        }
+    // Polling and tool waits never age a turn's sample. Only output changes
+    // the average, and agent_start / agent_end clear even the fallback.
+    pub(super) fn read(&self) -> Option<(f64, bool)> {
+        self.reported
+            .map(|rate| (rate, false))
+            .or_else(|| self.average())
+            .or(self.held)
+    }
+
+    fn average(&self) -> Option<(f64, bool)> {
         let output = self.committed.saturating_add(self.pending_tokens());
         let (ms, batch) = self.interval();
         let elapsed = self.active_ms.saturating_add(ms);
@@ -182,15 +184,33 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn only_advancing_output_refreshes_usage_only_partials() {
+    fn tool_wait_preserves_provisional_output_until_the_turn_ends() {
+        let mut rate = OutputRate::default();
+        rate.boundary("agent_start", 0);
+        let delta = json!({"assistantMessageEvent":{"type":"text_delta","delta":"abcd"}});
+        rate.observe("message_update", &delta, 500);
+        rate.observe("message_update", &delta, 1000);
+        assert_eq!(rate.read(), Some((4.0, true)));
+        rate.commit(0, 1100);
+        rate.boundary("tool_execution_start", 1200);
+        assert_eq!(rate.pending_tokens(), 0);
+        assert_eq!(rate.read(), Some((4.0, true)));
+        rate.boundary("tool_execution_end", 31000);
+        assert_eq!(rate.read(), Some((4.0, true)));
+        rate.boundary("agent_end", 32000);
+        assert_eq!(rate.read(), None);
+    }
+
+    #[test]
+    fn repeated_partials_and_delayed_usage_do_not_dilute_the_turn_average() {
         let mut rate = OutputRate::default();
         rate.boundary("agent_start", 1000);
         let usage = json!({"assistantMessageEvent":{"partial":{"usage":{"output":20}}}});
         rate.observe("message_update", &usage, 2000);
-        assert_eq!(rate.read(2000), Some((20.0, true)));
+        assert_eq!(rate.read(), Some((20.0, true)));
         rate.observe("message_update", &usage, 4000);
-        assert_eq!(rate.read(4001), None);
+        assert_eq!(rate.read(), Some((20.0, true)));
         rate.commit(20, 4500);
-        assert_eq!(rate.read(4500), None);
+        assert_eq!(rate.read(), Some((20.0, true)));
     }
 }
