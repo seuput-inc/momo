@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.15.3] - 2026-12-13
+
+입력창을 간소화하고 새 계정을 추가할 때 대화별 모델이 바뀌거나 업데이트 후 워커가 맡은 작업을 잃는 문제를 고쳤습니다.
+
+- **입력창** — 프롬프트 개선 버튼과 미리보기를 없애고, 후속 추천 칩과 입력 중 표시되는 제안 옆에서 바로 보내기 버튼을 제거했습니다. 추론 강도를 자동으로 설정하면 입력창에는 `자동`만 표시하고, 완료된 답변 아래에는 실제 모델과 추론 강도를 표시합니다. 후속 추천은 계속 캐시에 저장합니다. (#577, #580)
+- **워커 속도** — 모든 백엔드에서 긴 추론 뒤 한꺼번에 도착한 토큰을 짧은 출력 시간으로만 나누거나 누적 사용량을 중복 집계해 생성 속도(`tok/s`)가 부풀려지던 문제를 고쳤습니다. (#578)
+- **계정과 모델** — omp에 연결하면 예전에 다른 곳에서 로그인한 계정이나 로그인하지 않은 공급자의 모델이 보이던 문제를 고쳤습니다. 사용량도 다시 새로고칠 수 있습니다. 계정과 사용량 목록은 공급자 이름순으로 정렬하고 Antigravity와 Gemini Ultra는 Google 아래에 모았습니다. 계정 설정에서 엔드포인트와 고급 섹션을 없앴습니다. 계정이나 모델을 추가해도 열린 대화의 모델은 바뀌지 않습니다. (#579, #581)
+- **워커 복원** — 자동 업데이트나 예정된 재시작 때 진행 중인 작업의 할당이 취소되던 문제를 고쳤습니다. 작업을 복원하지 못하면 워커를 연 봇에 알립니다. (#582)
+- **설정과 계정 보호** — `prefs.json`·`accounts.json`·`orchestration.json`을 디스크에 동기화하고 검증해 NUL 문자로 인한 손상을 방지하고, 손상된 파일은 백업에서 자동 복구합니다. Windows에서 파일 잠금으로 계정을 삭제하지 못하면 재시도하고 남은 파일은 다음 실행 때 정리합니다. (#583)
+- **원격 봇** — Antigravity를 포함한 원격 봇의 홈 채팅이 저장 목록에서 빠지거나 원격 워커가 `momo_report`로 보고할 상위 세션을 찾지 못하던 문제를 고쳤습니다. (#584)
+- **Windows** — Antigravity 경로 형식을 통일하고 백그라운드에서 인증을 다시 확인합니다. 셸에 UTF-8을 적용하고 알림에 필요한 앱 ID(`AppUserModelID`)를 복구했습니다. (#585)
+
+<!-- en -->
+
+Momo now has a simpler composer, keeps your model selection when you add accounts and preserves worker assignments across updates.
+
+- **Composer** — We removed the prompt rewrite button and preview, along with the send buttons beside follow-up chips and inline suggestions. With automatic reasoning enabled, the composer shows only `Auto`. Completed replies still show the actual model and reasoning effort, and Momo still caches follow-up suggestions. (#577, #580)
+- **Worker speed** — Across all backends, Momo now measures tokens over the matching request interval. Counting cumulative usage twice or dividing a whole batch of tokens by the brief output time after long reasoning could inflate `tok/s`. (#578)
+- **Accounts and models** — We fixed usage refresh failures. Connecting to omp no longer brings in old global sign-ins or models from providers you haven’t signed in to. Account and usage lists now group providers A–Z, with Antigravity and Gemini Ultra under Google. We removed the endpoint and advanced sections from account settings. Adding accounts or models keeps the selected model in each open chat. (#579, #581)
+- **Worker recovery** — Automatic updates and planned restarts now preserve active worker assignments. If recovery fails, Momo notifies the bot that started the worker. (#582)
+- **Settings and accounts** — Momo syncs `prefs.json`, `accounts.json` and `orchestration.json` to disk and verifies them to guard against NUL corruption. It automatically restores damaged files from backups. On Windows, Momo retries account deletion when files are locked and finishes pending cleanup at startup. (#583)
+- **Remote bots** — We fixed missing home chats for remote bots, including Antigravity, in the saved chat list. Remote workers can now find the parent session when sending reports with `momo_report`. (#584)
+- **Windows** — Momo normalizes Antigravity paths and rechecks authentication in the background. Shells now use UTF-8, and we restored the app ID (`AppUserModelID`) required for notifications. (#585)
+
 ## [0.15.2] - 2026-12-13
 
 페어링한 다른 컴퓨터의 봇이나 열린 세션에 메시지를 보내거나 새 워커를 열 때 탭이 사라졌다는 오류가 뜨던 문제를 고쳤습니다.
