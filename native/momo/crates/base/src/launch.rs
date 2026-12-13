@@ -1,7 +1,7 @@
 //! Finding and starting a command-line tool the way each platform runs it: the one implementation of what was
 //! `src/main/spawn.ts` (`findOnPath`, `launcherNames`, `executableName`, `spawnCommand`/`spawnArgs`/`needsShell`). The
-//! core's tool updaters and setup use it directly (`crates/core/src/tools/spawn.rs`); main asks the hub's `launch`
-//! kind (`spec`, `find`, `names`, `executable`), whose rules hold nothing.
+//! core's tool updaters and setup call it directly (`crates/core/src/tools/spawn.rs`). The Bun checks ask the hub
+//! for a launch spec (`scripts/tooling/spawn.ts`).
 //!
 //! Windows starts a native `.exe` directly but a `.cmd`/`.bat` shim (npm's, the fake omp's) only through cmd.exe, and
 //! the bare `<bin>` npm writes beside a shim is a POSIX shell script it cannot start. `platform` is node's
@@ -201,69 +201,10 @@ pub fn launch(bin: &str, args: &[String], platform: &str) -> Launch {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Find {
-    names: Vec<String>,
-    path_env: String,
-    platform: String,
-    #[serde(default)]
-    extra: Vec<String>,
-    #[serde(default)]
-    exclude: Vec<String>,
-    #[serde(flatten)]
-    base: Base,
-}
-
-#[derive(Deserialize)]
-struct Names {
-    name: String,
-    platform: String,
-    /// A tool that may be an npm shim ([`launcher_names`]), else a native binary ([`executable_name`]).
-    #[serde(default)]
-    launcher: bool,
-}
-
-#[derive(Deserialize)]
-struct Executable {
-    files: Vec<String>,
-    platform: String,
-}
-
 fn call(_: u64, method: &str, raw: &RawValue) -> Outcome {
     match method {
         "spec" => match params::<Spec>(raw) {
             Ok(asked) => Outcome::ok(&launch(&asked.bin, &asked.args, &asked.platform)),
-            Err(fault) => Outcome::Now(Err(fault)),
-        },
-        "find" => match params::<Find>(raw) {
-            Ok(asked) => Outcome::ok(&find_on_path(
-                &asked.names,
-                &asked.path_env,
-                &asked.platform,
-                &asked.extra,
-                &asked.exclude,
-                &asked.base,
-            )),
-            Err(fault) => Outcome::Now(Err(fault)),
-        },
-        "names" => match params::<Names>(raw) {
-            Ok(asked) if asked.launcher => {
-                Outcome::ok(&launcher_names(&asked.name, &asked.platform))
-            }
-            Ok(asked) => Outcome::ok(&[executable_name(&asked.name, &asked.platform)]),
-            Err(fault) => Outcome::Now(Err(fault)),
-        },
-        "executable" => match params::<Executable>(raw) {
-            Ok(asked) => {
-                let windows = win32(&asked.platform) || cfg!(windows);
-                let files: Vec<&String> = asked
-                    .files
-                    .iter()
-                    .filter(|file| is_executable_file(Path::new(file), windows))
-                    .collect();
-                Outcome::ok(&files)
-            }
             Err(fault) => Outcome::Now(Err(fault)),
         },
         _ => Outcome::fault("no_method", format!("launch has no {method}")),

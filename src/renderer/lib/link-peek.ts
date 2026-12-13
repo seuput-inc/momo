@@ -3,13 +3,14 @@
  * `native-chat/links/previews/native-chat-hover-preview-cache.ts`, `native-chat-web-link-preview.ts`, MIT). A GitHub
  * issue or pull request is read with the `github` command's `item_peek` (one REST read on the tab's computer, with
  * that computer's `gh`); any other https page through the core's `webPeek.get` (`web_peek` command), which reads only
- * public addresses. Each answer is kept per URL for 10 minutes; a failure is not kept, so the next card asks again.
+ * public addresses. Each answer is kept for up to 10 minutes across the last 256 URLs; a failure is not kept, so the next card asks again.
  */
 import { useEffect, useRef, useState } from "react";
 import type { GithubItemPeek } from "../../shared/github";
 import type { RpcWebPeek } from "../../shared/rpc-types";
 import type { GithubItemLink } from "../../shared/session-links";
 import { github } from "./github";
+import { LruCache } from "./lru-cache";
 
 export const LINK_PEEK_FRESH_MS = 10 * 60_000;
 
@@ -19,7 +20,7 @@ interface Entry {
 	value?: unknown;
 }
 
-const answers = new Map<string, Entry>();
+const answers = new LruCache<Entry>(256);
 
 /** One read per key while its answer is younger than `freshMs`; a failed read is forgotten. */
 function remembered<T>(key: string, freshMs: number, load: () => Promise<T>): Promise<T> {

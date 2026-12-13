@@ -39,6 +39,7 @@ import {
 	Square,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { type Bot, type BotWorker, itemsNeedingYou } from "../../../shared/bots";
 import { activityAt } from "../../../shared/item-activity";
 import type { ItemsV2Request, ListedItem } from "../../../shared/items-v2";
@@ -46,10 +47,10 @@ import {
 	type BotHomeBackgroundTask,
 	type BotHomeIdentity,
 	type BotHomeRoutine,
+	type ItemLiveLine,
 	useBotHome,
 } from "../../hooks/use-bot-home";
 import { useWorkerItemTitles } from "../../hooks/use-item-links";
-import type { ItemLiveLine } from "../../hooks/use-items-live";
 import { cx, formatClock, formatElapsed, formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useNowTick } from "../../lib/now-tick";
@@ -410,26 +411,69 @@ function itemSessionRefs(item: ListedItem): readonly string[] {
 		: item.sessionLinks;
 }
 
-function workerMatchesItem(worker: BotWorker, item: ListedItem): boolean {
-	if (worker.itemId === item.id) return true;
-	const refs = itemSessionRefs(item);
-	return (
-		refs.length > 0 && (refs.includes(worker.session) || (worker.tabId !== undefined && refs.includes(worker.tabId)))
-	);
+/** A live poll changes workers much more often than the archive. Keep its links between polls. */
+function itemLinks(items: readonly ListedItem[], done: readonly ListedItem[]) {
+	const ids = new Set<string>();
+	const refs = new Set<string>();
+	const open = new Map<ListedItem, readonly string[]>();
+	for (const list of [items, done]) {
+		for (const item of list) {
+			ids.add(item.id);
+			const links = itemSessionRefs(item);
+			for (const ref of links) refs.add(ref);
+			if (!item.closedAt && !isClosed(item.status)) open.set(item, links);
+		}
+	}
+	return { ids, refs, open };
 }
 
-/** The worker a bot item's link names: matching host-resolved `itemId`, session ref, or host tab id. */
-function itemWorker(item: ListedItem, workers: readonly BotWorker[]): BotWorker | undefined {
-	const linked = workers.filter(worker => worker.state !== "closed" && workerMatchesItem(worker, item));
-	return linked.findLast(worker => worker.state === "working") ?? linked.at(-1);
+/** Index the links once for sorting and rendering. An item can name several workers, and a worker
+ * may match several rows. Prefer the last working match across all keys, then the last other match. */
+function homeWorkers({ ids, refs, open }: ReturnType<typeof itemLinks>, workers: readonly BotWorker[]) {
+	const byId = new Map<string, number>();
+	const byRef = new Map<string, number>();
+	function preferred(a: number | undefined, b: number | undefined) {
+		if (a === undefined) return b;
+		if (b === undefined) return a;
+		const working = workers[a].state === "working";
+		if (working !== (workers[b].state === "working")) return working ? a : b;
+		return Math.max(a, b);
+	}
+	function remember(index: Map<string, number>, key: string | undefined, i: number) {
+		if (key !== undefined && preferred(index.get(key), i) === i) index.set(key, i);
+	}
+	for (const [i, worker] of workers.entries()) {
+		if (worker.state === "closed") continue;
+		remember(byId, worker.itemId, i);
+		remember(byRef, worker.session, i);
+		remember(byRef, worker.tabId, i);
+	}
+	const linked = new Map<ListedItem, BotWorker>();
+	for (const [item, links] of open) {
+		let best = byId.get(item.id);
+		for (const ref of links) best = preferred(best, byRef.get(ref));
+		if (best !== undefined) linked.set(item, workers[best]);
+	}
+	// Also hide the non-selected matches and those linked only to archived items.
+	const unlinked = workers
+		.filter(
+			worker =>
+				worker.state !== "closed" &&
+				!(worker.itemId !== undefined && ids.has(worker.itemId)) &&
+				!refs.has(worker.session) &&
+				!(worker.tabId !== undefined && refs.has(worker.tabId)),
+		)
+		.reverse();
+	const rank = (worker: BotWorker) => (worker.state === "working" ? 0 : worker.state === "idle" ? 1 : 2);
+	unlinked.sort((a, b) => rank(a) - rank(b));
+	return { linked, unlinked };
 }
 
 /**
  * What the item's row shows of its worker, for the list's order (`homeItemOrder`): finished with a branch to review
  * and merge, or at work now (its worker's state, or the host's live line of it).
  */
-function itemWork(item: ListedItem, workers: readonly BotWorker[], live: boolean): HomeWork | undefined {
-	const worker = itemWorker(item, workers);
+function itemWork(worker: BotWorker | undefined, live: boolean): HomeWork | undefined {
 	if (!live && worker?.state === "idle" && worker.branch) return "review";
 	return worker?.state === "working" || live ? "running" : undefined;
 }
@@ -851,11 +895,11 @@ export function BotInspectorHome({
 	sheetWork?: ReactNode;
 }) {
 	const t = useT();
-	const state = useBotsStore(s => s.state);
 	const owner = panelItemsOwner(bot);
 	const opened = useItemsUi(s => s.open[owner] ?? null);
 	const epoch = useBotsStore(() => itemEpoch(bot.device ?? null));
-	const items = listedBotItems(state, bot.device, bot.id);
+	// ItemFeed replaces individual slots in place. Snapshot this bot so changes to other bots skip Home.
+	const items = useBotsStore(useShallow(s => listedBotItems(s.state, bot.device, bot.id).slice()));
 	const counts = useBotsStore(() => itemCounts(bot.device, bot.id));
 	const itemRev = useBotsStore(s => s.itemRevision(bot.device, bot.id));
 	const online = useBotsStore(s => s.hostLive(bot.device));
@@ -873,7 +917,8 @@ export function BotInspectorHome({
 	);
 	const open = items.filter(item => !item.closedAt && !isClosed(item.status) && !closedIds.has(item.id));
 	const needs = itemsNeedingYou(open, null, Date.now());
-	const unasked = open.filter(item => !needs.includes(item));
+	const needed = new Set(needs);
+	const unasked = open.filter(item => !needed.has(item));
 	const [earlier, setEarlier] = useState(false);
 
 	// Re-read this host's feed when Bot Home opens so a dropped push never leaves stale open items behind (#233).
@@ -892,7 +937,9 @@ export function BotInspectorHome({
 	const refreshKey = `${epoch ?? ""}:${itemRev}:${(bot.workers ?? []).map(w => `${w.session}:${w.state}`).join(",")}`;
 	const home = useBotHome(bot, { online, active: !opened, hasRunningWork, refreshKey });
 	// One state reads together (#323): what waits for its merge, what a worker is at, then the rest by status.
-	const rest = homeItemOrder(unasked, item => itemWork(item, home.workers, home.liveByItem.has(item.id)));
+	const links = useMemo(() => itemLinks(items, done.rows), [items, done.rows]);
+	const { linked, unlinked: unlinkedWorkers } = useMemo(() => homeWorkers(links, home.workers), [links, home.workers]);
+	const rest = homeItemOrder(unasked, item => itemWork(linked.get(item), home.liveByItem.has(item.id)));
 
 	// If live `botHome` or `itemsPage` contradicts `itemsFeed` (closed items still listed open, or active live items
 	// absent from the open feed), force a full authoritative seed once for that mismatch (#233).
@@ -924,15 +971,6 @@ export function BotInspectorHome({
 		syncBotFeed(bot.device ?? null, true);
 	}, [bot.device, feedMismatchKey]);
 
-	// Active workers not linked to any known item render inside the unified Items section so nothing is lost
-	// while linked workers live solely inside their item row (never duplicated, #158).
-	const unlinkedWorkers = useMemo(() => {
-		const active = [...home.workers].reverse().filter(worker => worker.state !== "closed");
-		const knownItems = [...items, ...done.rows];
-		const unlinked = active.filter(worker => !knownItems.some(item => workerMatchesItem(worker, item)));
-		const rank = (worker: BotWorker) => (worker.state === "working" ? 0 : worker.state === "idle" ? 1 : 2);
-		return unlinked.sort((a, b) => rank(a) - rank(b));
-	}, [done.rows, home.workers, items]);
 	const unresolvedUnlinked = useMemo(
 		() => unlinkedWorkers.filter(worker => worker.itemNumber === undefined),
 		[unlinkedWorkers],
@@ -943,11 +981,11 @@ export function BotInspectorHome({
 	const doneRows = useMemo(() => homeItemOrder(done.rows), [done.rows]);
 	const recentDone = useMemo(() => doneRows.slice(0, RECENT_DONE), [doneRows]);
 	const earlierDone = useMemo(() => doneRows.slice(RECENT_DONE), [doneRows]);
-	const order = [...needs, ...rest, ...recentDone, ...(earlier ? earlierDone : [])].map(item =>
-		itemPlace(bot.id, bot.device, item.id),
-	);
 	const [openedBot, openedId] = opened ? parseItemPlace(botPageKey(bot.id, bot.device), opened) : ["", null];
-	if (openedId != null && openedBot === botPageKey(bot.id, bot.device))
+	if (openedId != null && openedBot === botPageKey(bot.id, bot.device)) {
+		const order = [...needs, ...rest, ...recentDone, ...(earlier ? earlierDone : [])].map(item =>
+			itemPlace(bot.id, bot.device, item.id),
+		);
 		return (
 			<div
 				className="flex min-h-0 min-w-0 flex-1 flex-col"
@@ -964,10 +1002,11 @@ export function BotInspectorHome({
 				/>
 			</div>
 		);
+	}
 	// The two-line row at work: the item in progress, or a worker of it at work or finished with a branch to merge.
 	const workingRow = (item: ListedItem) => {
 		if (item.status === "done") return false;
-		const worker = itemWorker(item, home.workers);
+		const worker = linked.get(item);
 		return (
 			item.status === "working" ||
 			worker?.state === "working" ||
@@ -977,7 +1016,7 @@ export function BotInspectorHome({
 	const itemRow = (item: ListedItem) => {
 		const closed = item.status === "done";
 		const openHere = () => openItem(owner, itemPlace(bot.id, bot.device, item.id));
-		const linkedWorker = closed ? undefined : itemWorker(item, home.workers);
+		const linkedWorker = closed ? undefined : linked.get(item);
 		const line = home.liveByItem.get(item.id);
 		if (workingRow(item))
 			return (

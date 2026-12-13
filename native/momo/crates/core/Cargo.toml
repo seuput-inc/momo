@@ -69,10 +69,6 @@ http-body-util = "0.1"
 # 0.11 with the remote link's HKDF (one RustCrypto generation).
 sha2 = "0.11"
 base64 = "0.23"
-# Raw deflate with a preset dictionary (the link's context, `deflateRawSync({dictionary})`): `set_dictionary` needs a
-# zlib backend, which miniz_oxide is not; zlib-rs is zlib in Rust (no C toolchain), and yawc's permessage-deflate
-# shares it.
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # Constant-time compares of a secret (the web edge's own are `crates/remote`'s).
 subtle = "2"
 # The extension seeds' SHA-1 (`ext/seeds.rs`).

@@ -80,7 +80,7 @@ import type { SessionStore } from "../../../stores/session";
 import { useAllSessionLinks } from "../../../stores/session-links";
 import { sessionListFeed } from "../../../stores/session-list";
 import { sessionRuntimeStore } from "../../../stores/session-runtime-context";
-import { ensureSessionTargetsOnFocus, requestSessionTargets, useSessionTargets } from "../../../stores/session-targets";
+import { requestSessionTargets, useSessionTargets } from "../../../stores/session-targets";
 import { setSidebarEntry } from "../../../stores/sidebar-entries";
 import { useSidebarFolds } from "../../../stores/sidebar-folds";
 import { useSidebarPrefs } from "../../../stores/sidebar-prefs";
@@ -138,7 +138,7 @@ import { SidebarFoldSummary } from "./SidebarFoldSummary";
 import { projectSectionFold, SidebarProjectSection } from "./SidebarProjectSection";
 import { SidebarRenameField } from "./SidebarRenameField";
 import { SessionLinksDialog, sessionLinksWords } from "./SidebarSessionLinks";
-import { SidebarSleeping } from "./SidebarSleeping";
+import { SidebarGroupRows } from "./SidebarSleeping";
 import { type FamilyOpened, SidebarLooseChildren, SidebarSubagents, SidebarSubagentsToggle } from "./SidebarSubagents";
 import { SortableProject } from "./SortableProject";
 import { sessionMenuItems } from "./session-menu";
@@ -746,7 +746,6 @@ function DeviceSessions({
 	// What each of the host's sessions works in (picture, branch), asked of the host, as this computer's rows ask it.
 	const sessionTargets = useSessionTargets();
 	useEffect(() => {
-		ensureSessionTargetsOnFocus();
 		const rows = new Map<string, { sessionPath: string; cwd: string; stamp?: string }>();
 		for (const tab of deviceTabs)
 			if (tab.sessionPath && tab.kind !== "chat")
@@ -754,7 +753,7 @@ function DeviceSessions({
 		for (const session of sessions)
 			if (session.kind !== "chat")
 				rows.set(session.path, { sessionPath: session.path, cwd: session.cwd, stamp: session.modified });
-		requestSessionTargets(host.deviceId, [...rows.values()]);
+		return requestSessionTargets(host.deviceId, [...rows.values()]);
 	}, [sessions, deviceTabs, host.deviceId]);
 	// While the pointer is on the sidebar the host's rows keep their places (`sidebar-hold.ts`), as this computer's do.
 	const ownOrder = useMemo(
@@ -1806,14 +1805,9 @@ function DeviceSessions({
 											</div>
 											<Collapse open={!groupCollapsed}>
 												<div className="space-y-px">
-													{group.sessions
-														.filter(session => !group.sleeping.includes(session.path))
-														.map(session => renderRow(session))}
-													{host.state === "online" && (
-														<NewTaskRows cwd={group.cwd} device={host.deviceId} />
-													)}
-													<SidebarSleeping
-														count={group.sleeping.length}
+													<SidebarGroupRows
+														group={group}
+														renderRow={renderRow}
 														onToggle={() =>
 															setWokenGroups(open => {
 																const next = new Set(open);
@@ -1824,10 +1818,10 @@ function DeviceSessions({
 														open={wokenGroups.has(group.cwd)}
 														rovingKey={`device-sleeping:${host.deviceId}:${group.cwd}`}
 													>
-														{group.sessions
-															.filter(session => group.sleeping.includes(session.path))
-															.map(session => renderRow(session))}
-													</SidebarSleeping>
+														{host.state === "online" && (
+															<NewTaskRows cwd={group.cwd} device={host.deviceId} />
+														)}
+													</SidebarGroupRows>
 													<SidebarLooseChildren
 														foldKey={`device-group:${host.deviceId}:${group.cwd}`}
 														opened={group.folded.map(child => ({

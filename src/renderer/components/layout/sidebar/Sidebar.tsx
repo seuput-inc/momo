@@ -119,7 +119,7 @@ import { type SessionStore, useSessionStore } from "../../../stores/session";
 import { useAllSessionLinks } from "../../../stores/session-links";
 import { sessionPortsWords, useSessionPortsPoll, useSessionPortsStore } from "../../../stores/session-ports";
 import { sessionRuntimeStore } from "../../../stores/session-runtime-context";
-import { ensureSessionTargetsOnFocus, requestSessionTargets, useSessionTargets } from "../../../stores/session-targets";
+import { requestSessionTargets, useSessionTargets } from "../../../stores/session-targets";
 import { useSidebarFolds } from "../../../stores/sidebar-folds";
 import { RAIL_PIN_LABEL_KEYS, useSidebarPrefs } from "../../../stores/sidebar-prefs";
 import { useProjectList, useSidebarProjects } from "../../../stores/sidebar-projects";
@@ -218,7 +218,7 @@ import { PinMenu, type PinMenuState, pinMenuHandlers } from "./SidebarPinsSheet"
 import { isProjectSectionFold, projectSectionFold, SidebarProjectSection } from "./SidebarProjectSection";
 import { SidebarRenameField } from "./SidebarRenameField";
 import { SessionLinksDialog, sessionLinksWords } from "./SidebarSessionLinks";
-import { SidebarSleeping } from "./SidebarSleeping";
+import { SidebarGroupRows } from "./SidebarSleeping";
 import { type FamilyOpened, SidebarLooseChildren, SidebarSubagents, SidebarSubagentsToggle } from "./SidebarSubagents";
 import { SidebarUpdateCard } from "./SidebarUpdateCard";
 import { SidebarUsage, useOfferedFooterPins } from "./SidebarUsage";
@@ -753,7 +753,6 @@ export function Sidebar({
 	// a row whose journal moved is asked again (a turn may have switched its branch), a window coming back asks again.
 	const sessionTargets = useSessionTargets();
 	useEffect(() => {
-		ensureSessionTargetsOnFocus();
 		// One query per session: the index's (with its journal's time) outranks a tab's for the same file.
 		const rows = new Map<string, { sessionPath: string; cwd: string; stamp?: string }>();
 		for (const tab of localTabs)
@@ -762,7 +761,7 @@ export function Sidebar({
 		for (const session of sessions)
 			if (!isChatSession(session, defaultWorkspace))
 				rows.set(session.path, { sessionPath: session.path, cwd: session.cwd, stamp: session.modified });
-		requestSessionTargets(undefined, [...rows.values()]);
+		return requestSessionTargets(undefined, [...rows.values()]);
 	}, [sessions, localTabs, defaultWorkspace]);
 	// The tabs that hold this computer's sessions as this window knows them: its own, as the tab list names them (the
 	// focused one included: no second source names its session), and a stand-in for each a paired device runs here. A
@@ -2927,13 +2926,9 @@ export function Sidebar({
 						    install with hundreds of sessions must not build the full DOM per debounced refresh just to hide it. */}
 						<Collapse open={!groupCollapsed}>
 							<div className="space-y-px" data-session-group={group.cwd} data-state="expanded">
-								{group.sessions
-									.filter(session => !group.sleeping.includes(session.path))
-									.map(session => renderSessionRow(session, true))}
-								{/* A task being made joins the bottom, where its session will list (#257). */}
-								<NewTaskRows cwd={group.cwd} />
-								<SidebarSleeping
-									count={group.sleeping.length}
+								<SidebarGroupRows
+									group={group}
+									renderRow={session => renderSessionRow(session, true)}
 									onToggle={() =>
 										setWokenGroups(open => {
 											const next = new Set(open);
@@ -2944,10 +2939,9 @@ export function Sidebar({
 									open={wokenGroups.has(group.cwd)}
 									rovingKey={`sleeping:${group.cwd}`}
 								>
-									{group.sessions
-										.filter(session => group.sleeping.includes(session.path))
-										.map(session => renderSessionRow(session, true))}
-								</SidebarSleeping>
+									{/* A task being made joins the bottom, where its session will list (#257). */}
+									<NewTaskRows cwd={group.cwd} />
+								</SidebarGroupRows>
 								<SidebarLooseChildren foldKey={`group:${group.cwd}`} opened={loose} />
 							</div>
 						</Collapse>

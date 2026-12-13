@@ -48,6 +48,7 @@ import { saveGuiPreference } from "./display-preferences";
 import { cx } from "./format";
 import { useT } from "./i18n";
 import { useLinkMenu } from "./link-menu";
+import { LruCache } from "./lru-cache";
 import { openLocalPath, PathMentionLink, pathLocation, verifyPath } from "./markdown-path-link";
 import { rehypeLocalPaths } from "./markdown-paths";
 import {
@@ -1104,8 +1105,8 @@ const COMPONENTS: Components = {
  * mounts its replies in the commit that shows it; `prewarmMarkdown` renders the
  * ones that commit will need in an earlier, idle task, so the commit reuses them.
  */
-const rendered = new Map<string, ReactElement>();
-const RENDERED_LIMIT = 64;
+// A private image can put a multi-megabyte data URL in the source of just one reply.
+const rendered = new LruCache<ReactElement>(64, 16 * 1024 * 1024);
 
 /**
  * The streaming word fade (markdown-word-fade.tsx) in its own chunk: only a reply that streams uses it, so the phone's
@@ -1165,14 +1166,9 @@ function renderMarkdown(
 ): ReactElement {
 	const key = `${userText ? "u" : "-"}${rawHtml ? "h" : "-"}${katex ? "k" : "-"}${content}`;
 	const cached = rendered.get(key);
-	if (cached) {
-		rendered.delete(key);
-		rendered.set(key, cached);
-		return cached;
-	}
+	if (cached) return cached;
 	const element = buildMarkdown(content, userText, rawHtml, katex);
-	rendered.set(key, element);
-	if (rendered.size > RENDERED_LIMIT) rendered.delete(rendered.keys().next().value ?? "");
+	rendered.set(key, element, key.length);
 	return element;
 }
 

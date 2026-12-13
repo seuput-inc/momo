@@ -39,7 +39,3 @@ export function sessionRoutines(state: SchedulesState, sessionFile: string | nul
 		}
 	return { count: ids.size, running, next };
 }
-
-export function sameSessionRoutines(a: SessionRoutines, b: SessionRoutines): boolean {
-	return a.count === b.count && a.running === b.running && a.next === b.next;
-}

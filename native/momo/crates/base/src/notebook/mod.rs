@@ -86,7 +86,7 @@ struct Inner {
 struct Shared {
     inner: Mutex<Inner>,
     changed: Notify,
-    kill: Notify,
+    stop: Notify,
 }
 
 impl Shared {
@@ -98,14 +98,19 @@ impl Shared {
     }
 }
 
+// The editor sends one cell at a time. Leave room for interrupts even if Python stops reading.
+const INPUT_CAPACITY: usize = 4;
+
+#[derive(Serialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
 enum Input {
-    Line(String),
-    Stop,
+    Execute { run: u64, code: String },
+    Interrupt,
 }
 
 struct Kernel {
     owner: String,
-    input: mpsc::UnboundedSender<Input>,
+    input: mpsc::Sender<Input>,
     shared: Arc<Shared>,
 }
 
@@ -355,29 +360,22 @@ fn start(params: StartParams) -> Result<Value, Fault> {
             stderr: String::new(),
         }),
         changed: Notify::new(),
-        kill: Notify::new(),
+        stop: Notify::new(),
     });
-    let (input, mut inputs) = mpsc::unbounded_channel::<Input>();
+    let (input, mut inputs) = mpsc::channel::<Input>(INPUT_CAPACITY);
 
-    // stdin: commands in order; a stop closes it, and kills the bridge if it is still there after the grace.
-    let writer = shared.clone();
-    tokio::spawn(async move {
-        while let Some(item) = inputs.recv().await {
-            match item {
-                Input::Line(line) => {
-                    if stdin.write_all(line.as_bytes()).await.is_err()
-                        || stdin.flush().await.is_err()
-                    {
-                        break;
-                    }
-                }
-                Input::Stop => break,
+    // The waiter owns this future. A stop drops the pipe and queued cells even mid-write.
+    let write_commands = async move {
+        while let Some(command) = inputs.recv().await {
+            let Ok(mut line) = serde_json::to_vec(&command) else {
+                break;
+            };
+            line.push(b'\n');
+            if stdin.write_all(&line).await.is_err() || stdin.flush().await.is_err() {
+                break;
             }
         }
-        drop(stdin);
-        tokio::time::sleep(STOP_GRACE).await;
-        writer.kill.notify_one();
-    });
+    };
 
     let reader = shared.clone();
     tokio::spawn(async move {
@@ -411,12 +409,20 @@ fn start(params: StartParams) -> Result<Value, Fault> {
 
     let waiter = shared.clone();
     tokio::spawn(async move {
-        let status = tokio::select! {
-            status = child.wait() => status,
-            () = waiter.kill.notified() => {
-                let _ = child.start_kill();
-                child.wait().await
-            }
+        let exited = tokio::select! {
+            status = child.wait() => Some(status),
+            () = waiter.stop.notified() => None,
+            () = write_commands => None,
+        };
+        let status = match exited {
+            Some(status) => status,
+            None => match tokio::time::timeout(STOP_GRACE, child.wait()).await {
+                Ok(status) => status,
+                Err(_) => {
+                    let _ = child.start_kill();
+                    child.wait().await
+                }
+            },
         };
         waiter.update(|inner| {
             let detail = inner.stderr.trim().to_owned();
@@ -487,7 +493,7 @@ fn with_kernel<T>(
     }
 }
 
-fn send(kernel: &Kernel, command: Value) -> Result<(), Fault> {
+fn send(kernel: &Kernel, command: Input) -> Result<(), Fault> {
     let ready = kernel
         .shared
         .inner
@@ -496,10 +502,12 @@ fn send(kernel: &Kernel, command: Value) -> Result<(), Fault> {
     if !ready {
         return Err(Fault::new("notebook_not_ready", "The kernel is not ready"));
     }
-    kernel
-        .input
-        .send(Input::Line(format!("{command}\n")))
-        .map_err(|_| not_found())
+    kernel.input.try_send(command).map_err(|error| match error {
+        mpsc::error::TrySendError::Closed(_) => not_found(),
+        mpsc::error::TrySendError::Full(_) => {
+            Fault::new("notebook_not_ready", "The kernel is not reading commands")
+        }
+    })
 }
 
 fn execute(params: &KernelParams) -> Result<Value, Fault> {
@@ -514,18 +522,24 @@ fn execute(params: &KernelParams) -> Result<Value, Fault> {
         .run
         .ok_or_else(|| Fault::new("invalid_params", "run is required"))?;
     with_kernel(params, |kernel| {
-        send(kernel, json!({ "op": "execute", "run": run, "code": code }))
+        send(
+            kernel,
+            Input::Execute {
+                run,
+                code: code.to_owned(),
+            },
+        )
     })?;
     Ok(json!({}))
 }
 
 fn interrupt(params: &KernelParams) -> Result<Value, Fault> {
-    with_kernel(params, |kernel| send(kernel, json!({ "op": "interrupt" })))?;
+    with_kernel(params, |kernel| send(kernel, Input::Interrupt))?;
     Ok(json!({}))
 }
 
 fn stop_kernel(kernel: Kernel) {
-    let _ = kernel.input.send(Input::Stop);
+    kernel.shared.stop.notify_one();
 }
 
 fn stop(params: &KernelParams) -> Result<Value, Fault> {
@@ -605,14 +619,15 @@ async fn poll(params: KernelParams) -> Result<Value, Fault> {
             if !inner.frames.is_empty() || !live || now >= deadline || inner.lost {
                 let lost = std::mem::take(&mut inner.lost);
                 let (frames, next) = answer_frames(&inner, POLL_MAX_BYTES);
-                return Ok(json!({
+                let mut answer = json!({
                     "state": inner.state,
                     "python": inner.python,
                     "detail": if live { None } else { inner.detail.clone() },
-                    "frames": frames,
                     "next": next,
                     "lost": lost,
-                }));
+                });
+                answer["frames"] = Value::Array(frames);
+                return Ok(answer);
             }
         }
         let _ = tokio::time::timeout_at(deadline, notified).await;

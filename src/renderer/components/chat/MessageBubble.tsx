@@ -18,6 +18,7 @@ import { useDisplayPreference } from "../../lib/display-preferences";
 import { basename, cx, extractResultImage, formatDuration, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { MarkdownRenderer } from "../../lib/markdown";
+import { messageIdentity } from "../../lib/message-identity";
 import { forkSessionFromMessageInNewTab, isRenderableMessageText } from "../../lib/messages";
 import { extractModelMentions, type ModelMentionChip } from "../../lib/model-mentions";
 import { claudeApiKeyLabel, modelProviderGroup } from "../../lib/model-provider-group";
@@ -50,6 +51,7 @@ import { quietMarker, withoutNoReply } from "./bots/quiet-turns";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { CustomMessageCard, isCustomMessageCardType, MailNote, MemoryRecallNote, RecapCard } from "./CustomMessageCard";
 import { DividerRow } from "./cards/DividerRow";
+import { useDisclosure } from "./disclosure-store";
 import { stripVisualDirectiveLines } from "./inline-visual-directive";
 import { type PromptFile, PromptFiles, ReplyFiles } from "./ReplyFiles";
 import { isRestartNote, RestartNote } from "./RestartNote";
@@ -260,9 +262,6 @@ function MentionedFile({ file }: { file: NonNullable<AgentMessage["files"]>[numb
 const PROMPT_FOLD_CHARS = 600;
 const PROMPT_FOLD_LINES = 8;
 
-/** Prompts the reader unfolded, so a row the virtualizer recycles comes back as they left it. */
-const unfoldedPrompts = new Set<string>();
-
 /** Decided from the text alone, so the row's first layout is already its folded one. */
 export function promptFolds(text: string): boolean {
 	return text.length > PROMPT_FOLD_CHARS || text.split("\n").length > PROMPT_FOLD_LINES;
@@ -272,10 +271,19 @@ export function promptFolds(text: string): boolean {
  * A long prompt shows its first lines and "Show full message" (Orca's `NativeChatUserMessageFold.tsx`); one the clip
  * already fits (a long line of short words, measured once laid out) draws no button.
  */
-function PromptFold({ foldKey, text, children }: { foldKey: string; text: string; children: ReactNode }) {
+function PromptFold({ message, text, children }: { message: AgentMessage; text: string; children: ReactNode }) {
+	if (!promptFolds(text)) return <>{children}</>;
+	const id = messageIdentity(message);
+	return (
+		<LongPrompt foldKey={id === undefined ? undefined : `prompt:${id}`} text={text}>
+			{children}
+		</LongPrompt>
+	);
+}
+
+function LongPrompt({ foldKey, text, children }: { foldKey?: string; text: string; children: ReactNode }) {
 	const t = useT();
-	const long = promptFolds(text);
-	const [open, setOpen] = useState(() => unfoldedPrompts.has(foldKey));
+	const { open, setOpen } = useDisclosure(foldKey, false);
 	const [fits, setFits] = useState(false);
 	const clipRef = useRef<HTMLDivElement>(null);
 	const clipId = useId();
@@ -287,13 +295,12 @@ function PromptFold({ foldKey, text, children }: { foldKey: string; text: string
 		if (!found) setRefolded(false);
 	}, [found]);
 	const openedByFind = found && !refolded;
-	const folded = long && !fits && !open && !openedByFind;
+	const folded = !fits && !open && !openedByFind;
 	useLayoutEffect(() => {
 		const clip = clipRef.current;
 		// Unmeasured (no layout yet) keeps the fold.
 		if (folded && clip && clip.scrollHeight > 0) setFits(clip.scrollHeight <= clip.clientHeight);
 	}, [folded]);
-	if (!long) return <>{children}</>;
 	return (
 		<>
 			<div className="omp-prompt-fold" data-prompt-folded={folded ? "" : undefined} id={clipId} ref={clipRef}>
@@ -306,13 +313,7 @@ function PromptFold({ foldKey, text, children }: { foldKey: string; text: string
 						aria-expanded={!folded}
 						data-prompt-fold-toggle
 						onClick={() => {
-							if (folded) {
-								unfoldedPrompts.add(foldKey);
-								setOpen(true);
-								return;
-							}
-							unfoldedPrompts.delete(foldKey);
-							setOpen(false);
+							setOpen(folded);
 							if (openedByFind) setRefolded(true);
 						}}
 						size="sm"
@@ -845,7 +846,7 @@ export const MessageBubble = memo(function MessageBubble({
 							})}
 						</div>
 					)}
-					<PromptFold foldKey={String(message.timestamp)} text={agentSent ? "" : messageText()}>
+					<PromptFold message={message} text={agentSent ? "" : messageText()}>
 						{userMentions.blocks.map((block, i) => {
 							if (block.type === "text") {
 								if (block.text.trim() === "") return null;

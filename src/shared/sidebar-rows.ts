@@ -722,14 +722,14 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		!(children.get(session.path) ?? []).some(child => activityOf(child) !== null);
 
 	const removed = new Set(facts.removed);
-	const drafts = new Map<string, { members: string[]; sessions: RowSession[]; folded: RowSession[] }>();
+	const drafts = new Map<string, { members: Set<string>; sessions: RowSession[]; folded: RowSession[] }>();
 	const draftOf = (key: string, member: string) => {
 		let draft = drafts.get(key);
 		if (!draft) {
-			draft = { members: [], sessions: [], folded: [] };
+			draft = { members: new Set(), sessions: [], folded: [] };
 			drafts.set(key, draft);
 		}
-		if (!draft.members.includes(member)) draft.members.push(member);
+		draft.members.add(member);
 		return draft;
 	};
 	for (const session of code) {
@@ -770,26 +770,39 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		if (project.missing) missing.add(key);
 		draftOf(key, key);
 	}
+	const latest = new Map<string, number>();
 	const ordered = orderByManual(
 		[...drafts].map(([key, draft]): RowGroup => {
 			// The project's own order; an Autopilot run's children follow its row in that order.
 			const sorted = inListOrder(draft.sessions, key);
-			const rows = sorted.filter(session => !runParent.has(session.path));
-			const runChildRows = sorted.filter(session => runParent.has(session.path));
-			const placed = new Set<string>();
-			for (let index = rows.length - 1; index >= 0; index--) {
-				const run = rows[index] as RowSession;
-				const own = runChildRows.filter(child => runParent.get(child.path) === run.cwd);
-				if (own.length === 0 || rows.slice(0, index).some(earlier => earlier.cwd === run.cwd)) continue;
-				placed.add(run.cwd);
-				rows.splice(index + 1, 0, ...own);
+			const byParent = new Map<string, RowSession[]>();
+			for (const row of sorted) {
+				const parent = runParent.get(row.path);
+				if (parent === undefined) continue;
+				const bucket = byParent.get(parent);
+				if (bucket) bucket.push(row);
+				else byParent.set(parent, [row]);
 			}
-			// A child whose run has no row here still lists, at the end.
-			rows.push(...runChildRows.filter(child => !placed.has(runParent.get(child.path) ?? "")));
+			const rows: RowSession[] = [];
+			for (const row of sorted) {
+				if (runParent.has(row.path)) continue;
+				rows.push(row);
+				// Only the first row of a run's folder gets the children.
+				const bucket = byParent.get(row.cwd);
+				if (!bucket) continue;
+				for (const child of bucket) rows.push(child);
+				byParent.delete(row.cwd);
+			}
+			// Keep the relative order of orphaned children, even across different runs.
+			if (byParent.size)
+				for (const row of sorted) {
+					const parent = runParent.get(row.path);
+					if (parent !== undefined && byParent.has(parent)) rows.push(row);
+				}
 			const section = facts.order.projectGroup?.(key);
 			return {
 				cwd: key,
-				members: draft.members,
+				members: [...draft.members],
 				sessions: rows,
 				sleeping: rows.filter(asleep).map(session => session.path),
 				folded: draft.folded.toSorted(byCreated),
@@ -804,8 +817,15 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 			pinned: facts.order.pinnedGroups,
 			manual: facts.order.groupOrder,
 			// An empty project sorts by when it entered the list.
-			recency: group =>
-				Math.max(addedAt.get(group.cwd) ?? 0, ...[...group.sessions, ...group.folded].map(createdAt)),
+			recency: group => {
+				const cached = latest.get(group.cwd);
+				if (cached !== undefined) return cached;
+				let at = addedAt.get(group.cwd) ?? 0;
+				for (const row of group.sessions) at = Math.max(at, createdAt(row));
+				for (const row of group.folded) at = Math.max(at, createdAt(row));
+				latest.set(group.cwd, at);
+				return at;
+			},
 		},
 	);
 	// A group's projects list together, in their own order, where the group's first project stands (Orca's grouped

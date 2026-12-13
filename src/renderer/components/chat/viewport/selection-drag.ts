@@ -60,7 +60,8 @@ export function installSelectionDrag(scroller: HTMLElement, handlers: SelectionD
 		if (!dragging) return;
 		const box = scroller.getBoundingClientRect();
 		const step = edgeScrollStep(pointerY, box.top, box.bottom);
-		if (step !== 0) scroller.scrollTop += step;
+		if (step === 0) return;
+		scroller.scrollTop += step;
 		frame = view.requestAnimationFrame(tick);
 	};
 	const stop = () => {
@@ -69,6 +70,7 @@ export function installSelectionDrag(scroller: HTMLElement, handlers: SelectionD
 		const wasDragging = dragging;
 		press = null;
 		dragging = false;
+		view.removeEventListener("blur", stop);
 		view.removeEventListener("pointermove", onMove, true);
 		view.removeEventListener("pointerup", onUp, true);
 		view.removeEventListener("pointercancel", onUp, true);
@@ -76,12 +78,14 @@ export function installSelectionDrag(scroller: HTMLElement, handlers: SelectionD
 	};
 	const onMove = (event: PointerEvent) => {
 		if (!press || event.pointerId !== press.pointerId) return;
+		if (event.buttons === 0) return stop();
 		pointerY = event.clientY;
-		if (dragging) return;
-		if (Math.hypot(event.clientX - press.x, event.clientY - press.y) < DRAG_THRESHOLD_PX) return;
-		dragging = true;
-		handlers.onStart();
-		frame = view.requestAnimationFrame(tick);
+		if (!dragging) {
+			if (Math.hypot(event.clientX - press.x, event.clientY - press.y) < DRAG_THRESHOLD_PX) return;
+			dragging = true;
+			handlers.onStart();
+		}
+		if (!frame) frame = view.requestAnimationFrame(tick);
 	};
 	const onUp = (event: PointerEvent) => {
 		if (press && event.pointerId === press.pointerId) stop();
@@ -96,6 +100,7 @@ export function installSelectionDrag(scroller: HTMLElement, handlers: SelectionD
 		press = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
 		pointerY = event.clientY;
 		// The window, not the scroller: the pointer leaves it while the drag goes on.
+		view.addEventListener("blur", stop);
 		view.addEventListener("pointermove", onMove, true);
 		view.addEventListener("pointerup", onUp, true);
 		view.addEventListener("pointercancel", onUp, true);

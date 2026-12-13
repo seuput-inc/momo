@@ -736,6 +736,7 @@ describe("every session list reads oldest first", () => {
 			row("/s/later", APP, 9),
 			row("/s/child-2", "/w/child-2", 3),
 			row("/s/run", "/w/run", 1),
+			row("/s/also", "/w/run", 4),
 			row("/s/child-1", "/w/child-1", 2),
 			row("/s/earlier", APP, 0),
 		];
@@ -750,7 +751,7 @@ describe("every session list reads oldest first", () => {
 						? { key: "run", child: true }
 						: null,
 		});
-		expect(app(rows)).toEqual(["/s/earlier", "/s/run", "/s/child-1", "/s/child-2", "/s/later"]);
+		expect(app(rows)).toEqual(["/s/earlier", "/s/run", "/s/child-1", "/s/child-2", "/s/also", "/s/later"]);
 	});
 });
 

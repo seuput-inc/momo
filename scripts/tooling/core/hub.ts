@@ -21,7 +21,6 @@
  * re-seeds itself there.
  */
 import { Worker } from "node:worker_threads";
-import { tookHub } from "../slow-steps";
 import { CoreError, core } from "./process";
 
 /**
@@ -33,7 +32,7 @@ import { CoreError, core } from "./process";
  * 26 Nov 2026: one stall killed the core and cut 13 running turns). A core whose hub thread sits in one job says so
  * every 250 ms (`busy`, the core's `hub/mod.rs`), and main waits for it up to {@link HUB_WAIT_LIMIT_MS}.
  */
-export const HUB_CALL_DEADLINE_MS = 2_000;
+const HUB_CALL_DEADLINE_MS = 2_000;
 
 /**
  * The longest main's thread waits for one answer: while its worker has not reached the hub (the worker thread starts,
@@ -41,7 +40,7 @@ export const HUB_CALL_DEADLINE_MS = 2_000;
  * says its hub thread is busy. Under the hang watchdog's 5 s, the owner's bound on any wait of main's thread; the call
  * is given up past it.
  */
-export const HUB_WAIT_LIMIT_MS = 4_000;
+const HUB_WAIT_LIMIT_MS = 4_000;
 
 /** How often main's blocked thread looks whether the core is still sending (the core beats every 250 ms). */
 const HUB_SLICE_MS = 250;
@@ -51,7 +50,7 @@ const HUB_SLICE_MS = 250;
  * hub thread in one job, before it counts as dead: abandoned, killed and started again. Judged on the worker's thread
  * with the real clock, never by a call main gave up.
  */
-export const HUB_LIVENESS_MS = 10_000;
+const HUB_LIVENESS_MS = 10_000;
 
 /**
  * A request the core has left unanswered this long, with nothing else from the core meanwhile, makes the worker send a
@@ -68,8 +67,8 @@ const PING_BASE = 2 ** 52;
 const GAVE_UP_KEPT = 64;
 
 /** Control words of the shared buffer: [state, length]; the lines follow at {@link DATA_OFFSET}. */
-export const STATE = 0;
-export const LENGTH = 1;
+const STATE = 0;
+const LENGTH = 1;
 /** Set by the worker once its socket reached the hub. */
 const CONNECTED = 2;
 const IDLE = 0;
@@ -77,7 +76,7 @@ const WAITING = 1;
 const READY = 2;
 /** The worker claimed the hand-over and writes it: main waits for READY (a wait main gave up never sees this). */
 const WRITING = 3;
-export const DATA_OFFSET = 16;
+const DATA_OFFSET = 16;
 const INITIAL_BYTES = 1 << 16;
 const MAX_BYTES = 1 << 30;
 
@@ -305,7 +304,7 @@ export interface HubItem {
 }
 
 /** What main does with what one instance tells it. */
-export interface HubInstanceHandler {
+interface HubInstanceHandler {
 	/** An item the instance pushed, in order. */
 	item(item: HubItem): void;
 	/**
@@ -317,17 +316,7 @@ export interface HubInstanceHandler {
 	lost(error: CoreError): void;
 }
 
-/** Per-call timing of main's blocked waits, for the ledger's measurement (`MOMO_HUB_STATS=1` logs it). */
-export interface HubStats {
-	calls: number;
-	/** Every wait's duration in microseconds, in order (kept only while measuring). */
-	waitsUs: number[];
-	totalUs: number;
-	/** Calls per method (kept only while measuring). */
-	methods: Map<string, number>;
-}
-
-export class Connection {
+class Connection {
 	readonly worker: Worker;
 	readonly sab: SharedArrayBuffer;
 	readonly control: Int32Array;
@@ -383,7 +372,7 @@ function callMethod(params: unknown): string {
 	return typeof method === "string" ? method : "hub.call";
 }
 
-export class Hub {
+class Hub {
 	#connection: Connection | null = null;
 	readonly #instances = new Map<number, HubInstanceHandler>();
 	readonly #pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
@@ -400,15 +389,6 @@ export class Hub {
 	 * and never taken for another call's. The oldest go past {@link GAVE_UP_KEPT}.
 	 */
 	readonly #gaveUp = new Map<number, { method: string; at: number }>();
-	readonly stats: HubStats = { calls: 0, waitsUs: [], totalUs: 0, methods: new Map() };
-	measuring = process.env.MOMO_HUB_STATS === "1";
-	/** Where the hub listens: the running core's, or a test's that nobody answers. */
-	readonly #endpoint: () => { address: string; token: string; generation: number };
-
-	constructor(endpoint = () => core().hubEndpoint()) {
-		this.#endpoint = endpoint;
-	}
-
 	/** A new instance id, unique in this process (the core keys instances by it); the instance is opened with {@link open}. */
 	nextId(): number {
 		return ++instanceCount;
@@ -430,25 +410,9 @@ export class Hub {
 		this.#write({ id: ++this.#sequence, method: "hub.close", params: { id } });
 	}
 
-	/**
-	 * Returns once main has handled everything the core told it before now: a rule's continuation that already ran in
-	 * the core (its check passed, its command written) reaches main first. A path that acts on omp by itself, with no
-	 * call into the core, calls this before it acts, as the TypeScript's continuation ran to its send in one tick.
-	 */
-	barrier(): void {
-		this.#call("hub.sync", {});
-	}
-
 	/** A synchronous call of instance `to`'s `method`: its value, after every item it made was handled. */
 	call<T>(to: number, method: string, params: unknown = {}): T {
-		if (this.measuring) this.stats.methods.set(method, (this.stats.methods.get(method) ?? 0) + 1);
-		const started = performance.now();
-		try {
-			return this.#call("hub.call", { to, method, params }) as T;
-		} finally {
-			// With the items the call made handled: all of it held main's thread.
-			tookHub(method, performance.now() - started);
-		}
+		return this.#call("hub.call", { to, method, params }) as T;
 	}
 
 	/**
@@ -490,7 +454,7 @@ export class Hub {
 	#connect(): Connection {
 		const current = this.#connection;
 		if (current && !current.dead) return current;
-		const endpoint = this.#endpoint();
+		const endpoint = core().hubEndpoint();
 		const connection = new Connection(endpoint, endpoint.generation);
 		connection.worker.on("message", () => this.#drain(connection));
 		connection.worker.on("error", error =>
@@ -531,7 +495,6 @@ export class Hub {
 		const connection = this.#connect();
 		const id = ++this.#sequence;
 		this.#post(connection, { id, method, params });
-		this.stats.calls++;
 		this.#depth++;
 		this.#calling.set(id, null);
 		try {
@@ -599,13 +562,7 @@ export class Hub {
 		// Wall time on the real clock, as the worker writes its own (`lossTrace`).
 		const waitedAt = realNow();
 		worker.postMessage({ wait: id });
-		const started = this.measuring ? performance.now() : 0;
 		const outcome = this.#block(connection, waitedAt);
-		if (this.measuring) {
-			const us = Math.round((performance.now() - started) * 1000);
-			this.stats.waitsUs.push(us);
-			this.stats.totalUs += us;
-		}
 		// The worker may claim the hand-over at the same moment: whichever side moves the state from WAITING wins.
 		if (
 			(outcome === "silent" || outcome === "limit") &&
@@ -787,42 +744,4 @@ export function sharedInstance(kind: string, ask: HubInstanceHandler["ask"] = no
 
 function noQuestions(q: string): never {
 	throw new Error(`these rules ask nothing (${q})`);
-}
-
-/** One minute of main's blocked waits on the hub, for the ledger's measurement (`MOMO_HUB_STATS=1`). */
-export interface HubMinute {
-	calls: number;
-	waits: number;
-	p50Us: number;
-	p99Us: number;
-	maxUs: number;
-	totalMs: number;
-	/** The five most called methods, `name:count`. */
-	top: string;
-}
-
-/** The waits recorded since the last read, summarized; they are dropped. Null when nothing was measured. */
-export function takeHubMinute(): HubMinute | null {
-	const { stats } = hub();
-	const waits = stats.waitsUs.splice(0).sort((a, b) => a - b);
-	const calls = stats.calls;
-	const top = [...stats.methods]
-		.sort((a, b) => b[1] - a[1])
-		.slice(0, 5)
-		.map(([name, count]) => `${name}:${count}`)
-		.join(" ");
-	stats.methods.clear();
-	stats.calls = 0;
-	stats.totalUs = 0;
-	if (waits.length === 0) return null;
-	const at = (q: number) => waits[Math.min(waits.length - 1, Math.floor(q * waits.length))] ?? 0;
-	return {
-		calls,
-		waits: waits.length,
-		p50Us: at(0.5),
-		p99Us: at(0.99),
-		maxUs: waits.at(-1) ?? 0,
-		totalMs: Math.round(waits.reduce((sum, us) => sum + us, 0) / 100) / 10,
-		top,
-	};
 }

@@ -89,7 +89,7 @@ fn ready_and_missing_set_the_state_and_outputs_wait_for_the_view() {
             stderr: String::new(),
         }),
         changed: Notify::new(),
-        kill: Notify::new(),
+        stop: Notify::new(),
     };
     take_frame(&shared, br#"{"type":"ready"}"#, true);
     take_frame(
@@ -301,8 +301,9 @@ fn one_poll_answers_at_most_its_bytes_and_acknowledges_only_what_it_answered() {
 /// A stand-in for Python that writes its pid, says ready and then reads nothing, so only a kill ends it.
 #[cfg(unix)]
 fn deaf_python(dir: &Path, pid_file: &Path) {
+    // PATH contains only the fake Python. Use one process and never read its stdin.
     let script = format!(
-        "#!/bin/sh\necho $$ > '{}'\necho '{{\"type\":\"ready\"}}'\ntrap '' TERM\nwhile true; do sleep 1; done\n",
+        "#!/bin/sh\necho $$ > '{}'\necho '{{\"type\":\"ready\"}}'\ntrap '' TERM\nexec /bin/sleep 120\n",
         pid_file.display()
     );
     write_script(dir, "python3", &script);
@@ -354,6 +355,16 @@ async fn a_stopped_bridge_that_ignores_its_closed_stdin_is_killed_after_the_grac
         stop(&stop_as("w8:deaf")).unwrap_err().code,
         "notebook_not_found"
     );
+    // The writer cannot drain a cell larger than the pipe. Stop must bypass it and the full queue.
+    let mut cell = stop_as("w9:deaf");
+    cell.run = Some(1);
+    cell.code = Some("x".repeat(MAX_CODE_BYTES));
+    execute(&cell).unwrap();
+    tokio::task::yield_now().await;
+    let full = (0..=INPUT_CAPACITY)
+        .find_map(|_| interrupt(&cell).err())
+        .unwrap();
+    assert_eq!(full.code, "notebook_not_ready");
     stop(&stop_as("w9:deaf")).unwrap();
     let deadline = std::time::Instant::now() + STOP_GRACE + Duration::from_secs(5);
     while alive(&pid) {

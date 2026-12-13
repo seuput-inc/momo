@@ -1,5 +1,5 @@
 //! What `src/main/spawn.test.ts` held (launcher names, the PATH lookup, the cmd.exe quoting), on the one module, and
-//! the hub kind main asks.
+//! the launch spec used by the setup checks.
 
 use std::path::Path;
 
@@ -190,7 +190,7 @@ fn path_resolve_in_main_on_posix() {
 }
 
 #[test]
-fn main_asks_the_hub_kind_for_a_launch_a_lookup_and_names() {
+fn the_tooling_hub_answers_launch_specs() {
     assert_eq!(
         ask(
             "spec",
@@ -202,46 +202,19 @@ fn main_asks_the_hub_kind_for_a_launch_a_lookup_and_names() {
         ask("spec", json!({"bin": "/bin/omp", "platform": "darwin"})),
         json!({"file": "/bin/omp", "args": [], "shell": false})
     );
-    assert_eq!(
-        ask(
-            "names",
-            json!({"name": "omp", "platform": "win32", "launcher": true})
-        ),
-        json!(["omp.exe", "omp.cmd"])
-    );
-    assert_eq!(
-        ask("names", json!({"name": "gh", "platform": "win32"})),
-        json!(["gh.exe"])
-    );
-    let bin = fake_bin(&["tools/omp.cmd"]);
-    assert_eq!(
-        ask(
-            "find",
-            json!({
-                "names": ["omp.exe", "omp.cmd"],
-                "pathEnv": "tools",
-                "platform": "win32",
-                "cwd": s(bin.path()),
-            })
-        ),
-        json!(s(bin.path().join("tools").join("omp.cmd")))
-    );
-    assert_eq!(
-        ask(
-            "find",
-            json!({"names": ["omp"], "pathEnv": "", "platform": "darwin", "cwd": "/"})
-        ),
-        Value::Null
-    );
-    let found = s(bin.path().join("tools").join("omp.cmd"));
-    assert_eq!(
-        ask(
-            "executable",
-            json!({"files": [s(bin.path()), found, s(bin.path().join("none"))], "platform": "win32"})
-        ),
-        json!([found])
-    );
     let raw = RawValue::from_string("{}".into()).unwrap();
     assert!(matches!(call(1, "spec", &raw), Outcome::Now(Err(_))));
     assert!(matches!(call(1, "other", &raw), Outcome::Now(Err(_))));
+}
+
+#[test]
+fn executable_checks_exclude_directories_and_missing_files() {
+    let bin = fake_bin(&["tools/omp.cmd"]);
+    assert!(!is_executable_file(bin.path(), true));
+    assert!(is_executable_file(&bin.path().join("tools/omp.cmd"), true));
+    assert!(!is_executable_file(&bin.path().join("none"), true));
+    assert_eq!(
+        find_on_path(&["omp".into()], "", "darwin", &[], &[], &Base::default()),
+        None
+    );
 }

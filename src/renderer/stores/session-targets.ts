@@ -41,11 +41,15 @@ export interface SessionTargetRow extends SessionTargetQuery {
 	stamp?: string;
 }
 
-/** What each session was last asked about at (`targetKey` → `cwd\nstamp`), and each root's picture asked for. */
-const asked = new Map<string, string>();
-const askedArtwork = new Set<string>();
+/** The latest lookup for each session and each repository picture. */
+interface Lookup {
+	retryAt?: number;
+}
+type TargetLookup = Lookup & Pick<SessionTargetRow, "cwd" | "stamp">;
+const asked = new Map<string, TargetLookup>();
+const askedArtwork = new Map<string, Lookup>();
 /** The rows each computer's views hold, for the ask on focus. */
-const held = new Map<string, Map<string, SessionTargetRow>>();
+const held = new Set<{ device: string | undefined; rows: readonly SessionTargetRow[] }>();
 const hydrated = new Set<string>();
 
 interface Persisted {
@@ -97,64 +101,85 @@ function persist(device: string | undefined): void {
 	rememberRead(device, SNAPSHOT_KEY, saved);
 }
 
-function forget(keys: readonly string[], from: Map<string, string> | Set<string>): void {
-	setTimeout(() => {
-		for (const key of keys) from.delete(key);
-	}, TARGETS_RETRY_MS);
+/** Failed lookups become eligible at the next ask. No timer has to retain the batch or invalidate a newer read. */
+function reusable(lookup: Lookup | undefined, now: number): boolean {
+	return !!lookup && (lookup.retryAt === undefined || now < lookup.retryAt);
 }
 
 function loadArtwork(device: string | undefined, roots: readonly string[]): void {
 	const api = window.omp?.sessions;
-	const wanted = roots.filter(root => !askedArtwork.has(targetKey(device, root)));
-	if (!api?.artwork || wanted.length === 0) return;
-	for (const root of wanted) askedArtwork.add(targetKey(device, root));
+	if (!api?.artwork || !roots.length) return;
+	const now = Date.now();
+	const wanted = roots.filter(root => !reusable(askedArtwork.get(targetKey(device, root)), now));
 	for (let from = 0; from < wanted.length; from += SESSION_TARGET_BATCH) {
 		const batch = wanted.slice(from, from + SESSION_TARGET_BATCH);
+		const request: Lookup = {};
+		for (const root of batch) askedArtwork.set(targetKey(device, root), request);
 		api.artwork(batch, device)
 			.then(answers => {
+				const active = batch.filter(root => askedArtwork.get(targetKey(device, root)) === request);
+				if (!active.length) return;
 				useSessionTargets.setState(state => ({
 					artworks: {
 						...state.artworks,
-						...Object.fromEntries(batch.map(root => [targetKey(device, root), answers?.[root] ?? null])),
+						...Object.fromEntries(active.map(root => [targetKey(device, root), answers?.[root] ?? null])),
 					},
 				}));
 				persist(device);
 			})
-			.catch(() =>
-				forget(
-					batch.map(root => targetKey(device, root)),
-					askedArtwork,
-				),
-			);
+			.catch(() => {
+				request.retryAt = Date.now() + TARGETS_RETRY_MS;
+			});
 	}
 }
 
-function loadTargets(device: string | undefined, rows: readonly SessionTargetRow[]): void {
+function loadTargets(device: string | undefined, rows: readonly SessionTargetRow[], refresh = false): void {
 	const api = window.omp?.sessions;
 	if (!api?.targets || rows.length === 0) return;
-	for (let from = 0; from < rows.length; from += SESSION_TARGET_BATCH) {
-		const batch = rows.slice(from, from + SESSION_TARGET_BATCH);
+	const now = Date.now();
+	const fresh = [];
+	for (const row of rows) {
+		if (!row.sessionPath) continue;
+		const key = targetKey(device, row.sessionPath);
+		const before = asked.get(key);
+		// An unstamped row (a tab or the work board) accepts any answer for the same folder.
+		if (
+			!refresh &&
+			before?.cwd === row.cwd &&
+			reusable(before, now) &&
+			(row.stamp === undefined || before.stamp === row.stamp)
+		)
+			continue;
+		const request: TargetLookup = { cwd: row.cwd, stamp: row.stamp };
+		asked.set(key, request);
+		fresh.push({ row, key, request });
+	}
+	for (let from = 0; from < fresh.length; from += SESSION_TARGET_BATCH) {
+		const batch = fresh.slice(from, from + SESSION_TARGET_BATCH);
 		api.targets(
-			batch.map(({ sessionPath, cwd }) => ({ sessionPath, cwd })),
+			batch.map(({ row: { sessionPath, cwd } }) => ({ sessionPath, cwd })),
 			device,
 		)
 			.then(answers => {
+				const active = batch.filter(({ key, request }) => asked.get(key) === request);
+				if (!active.length) return;
 				const received = answers && typeof answers === "object" ? answers : {};
 				const pictures: Record<string, SessionArtwork | null> = {};
 				const missing = new Set<string>();
-				for (const row of batch) {
+				for (const { row } of active) {
 					const target = received[row.sessionPath];
 					const root = target?.repository?.root;
 					if (!root) continue;
-					if (target.artwork !== undefined) pictures[targetKey(device, root)] = target.artwork;
-					else missing.add(root);
+					if (target.artwork !== undefined) {
+						const key = targetKey(device, root);
+						askedArtwork.delete(key);
+						pictures[key] = target.artwork;
+					} else missing.add(root);
 				}
 				useSessionTargets.setState(state => ({
 					targets: {
 						...state.targets,
-						...Object.fromEntries(
-							batch.map(row => [targetKey(device, row.sessionPath), received[row.sessionPath] ?? null]),
-						),
+						...Object.fromEntries(active.map(({ key, row }) => [key, received[row.sessionPath] ?? null])),
 					},
 					artworks: { ...state.artworks, ...pictures },
 				}));
@@ -165,61 +190,50 @@ function loadTargets(device: string | undefined, rows: readonly SessionTargetRow
 					[...missing].filter(root => known[targetKey(device, root)] === undefined),
 				);
 			})
-			.catch(() =>
-				forget(
-					batch.map(row => targetKey(device, row.sessionPath)),
-					asked,
-				),
-			);
+			.catch(() => {
+				const retryAt = Date.now() + TARGETS_RETRY_MS;
+				for (const { request } of batch) request.retryAt = retryAt;
+			});
 	}
 }
 
 /**
  * The rows a view shows on one computer: asks about each one not asked about at its folder and stamp yet. Call it with
- * every row the view holds whenever they change; rows asked about already cost nothing.
+ * every row the view holds whenever they change. Release the subscription when the view changes or leaves.
  */
-export function requestSessionTargets(device: string | undefined, rows: readonly SessionTargetRow[]): void {
+export function requestSessionTargets(device: string | undefined, rows: readonly SessionTargetRow[]): () => void {
 	hydrate(device);
-	const ns = device ?? "";
-	let mine = held.get(ns);
-	if (!mine) {
-		mine = new Map();
-		held.set(ns, mine);
-	}
-	const fresh: SessionTargetRow[] = [];
-	for (const row of rows) {
-		if (!row.sessionPath) continue;
-		const key = targetKey(device, row.sessionPath);
-		const before = asked.get(key);
-		// A row with no stamp (a tab, the work board) is answered by any ask about its folder; the list's stamped
-		// row keeps the one held for the focus ask.
-		if (row.stamp === undefined && before?.startsWith(`${row.cwd}\n`)) continue;
-		mine.set(row.sessionPath, row);
-		const at = `${row.cwd}\n${row.stamp ?? ""}`;
-		if (before === at) continue;
-		asked.set(key, at);
-		fresh.push(row);
-	}
-	loadTargets(device, fresh);
+	const view = { device, rows };
+	if (!held.size) window.addEventListener?.("focus", refreshSessionTargets);
+	held.add(view);
+	loadTargets(device, rows);
+	return () => {
+		if (held.delete(view) && !held.size) window.removeEventListener?.("focus", refreshSessionTargets);
+	};
 }
 
 /** Asks again about every row any view holds (the window came back to the front). */
-export function refreshSessionTargets(): void {
-	for (const [ns, rows] of held) loadTargets(ns || undefined, [...rows.values()]);
-}
-
-let focusHooked = false;
-/** Once per page: a window that comes back to the front asks again. */
-export function ensureSessionTargetsOnFocus(): void {
-	if (focusHooked || typeof window === "undefined") return;
-	focusHooked = true;
-	window.addEventListener("focus", refreshSessionTargets);
+function refreshSessionTargets(): void {
+	const byDevice = new Map<string | undefined, Map<string, SessionTargetRow>>();
+	for (const { device, rows } of held) {
+		let mine = byDevice.get(device);
+		if (!mine) {
+			mine = new Map();
+			byDevice.set(device, mine);
+		}
+		for (const row of rows) {
+			if (!row.sessionPath || (row.stamp === undefined && mine.has(row.sessionPath))) continue;
+			mine.set(row.sessionPath, row);
+		}
+	}
+	for (const [device, rows] of byDevice) loadTargets(device, [...rows.values()], true);
 }
 
 /** Tests: forget everything. */
 export function resetSessionTargetsForTest(): void {
 	asked.clear();
 	askedArtwork.clear();
+	if (held.size) window.removeEventListener?.("focus", refreshSessionTargets);
 	held.clear();
 	hydrated.clear();
 	useSessionTargets.setState({ targets: {}, artworks: {} });

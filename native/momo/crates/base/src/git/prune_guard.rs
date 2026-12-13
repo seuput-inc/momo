@@ -10,6 +10,7 @@
 use crate::relock::Relock;
 use std::collections::HashMap;
 use std::future::Future;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -39,48 +40,49 @@ pub fn foreign(gitdir: &str, windows: bool) -> bool {
     }
 }
 
-/// Locks every foreign entry under `<common>/worktrees` that no lock holds; answers the lock files it wrote. None (and
-/// nothing left locked) when an entry cannot be read or a lock cannot be written: the prune must not run then, since
-/// an entry it could not protect may be another system's worktree.
-pub fn lock_foreign(common: &Path, windows: bool) -> Option<Vec<PathBuf>> {
-    let mut written = Vec::new();
+/// Release only our locks, including on a partial setup, cancellation or unwind during the prune.
+#[derive(Default)]
+struct ForeignLocks(Vec<PathBuf>);
+
+impl Drop for ForeignLocks {
+    fn drop(&mut self) {
+        for lock in &self.0 {
+            if std::fs::read_to_string(lock)
+                .is_ok_and(|text| text.trim() == PRUNE_GUARD_LOCK_REASON)
+            {
+                let _ = std::fs::remove_file(lock);
+            }
+        }
+    }
+}
+
+/// Refuse the prune if even one entry could not be protected.
+fn lock_foreign(common: &Path, windows: bool) -> Option<ForeignLocks> {
+    let mut written = ForeignLocks::default();
     let entries = match std::fs::read_dir(common.join("worktrees")) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(written),
         Err(_) => return None,
     };
     for entry in entries {
-        let Ok(entry) = entry else {
-            unlock(&written);
-            return None;
-        };
-        let admin = entry.path();
+        let admin = entry.ok()?.path();
         let lock = admin.join("locked");
         if std::fs::symlink_metadata(&lock).is_ok() {
             continue;
         }
-        let Ok(gitdir) = std::fs::read_to_string(admin.join("gitdir")) else {
-            unlock(&written);
-            return None;
-        };
+        let gitdir = std::fs::read_to_string(admin.join("gitdir")).ok()?;
         if foreign(&gitdir, windows) {
-            if std::fs::write(&lock, PRUNE_GUARD_LOCK_REASON).is_err() {
-                unlock(&written);
+            // Another process can lock the entry between the metadata check and this write.
+            let mut file = std::fs::File::create_new(&lock).ok()?;
+            if file.write_all(PRUNE_GUARD_LOCK_REASON.as_bytes()).is_err() {
+                drop(file);
+                let _ = std::fs::remove_file(lock);
                 return None;
             }
-            written.push(lock);
+            written.0.push(lock);
         }
     }
     Some(written)
-}
-
-/// Removes the locks `lock_foreign` wrote, each only while it still holds its reason.
-pub fn unlock(written: &[PathBuf]) {
-    for lock in written {
-        if std::fs::read_to_string(lock).is_ok_and(|text| text.trim() == PRUNE_GUARD_LOCK_REASON) {
-            let _ = std::fs::remove_file(lock);
-        }
-    }
 }
 
 /// Runs `prune` (a `git worktree prune` of the repository at `cwd`) with the other system's entries locked. None, and
@@ -95,12 +97,15 @@ pub async fn guarded<T>(git: &Git, cwd: &str, prune: impl Future<Output = T>) ->
         .ok()
         .map(|text| PathBuf::from(text.trim()));
     let common = common?;
-    let gate = Arc::clone(REPOS.relock().entry(common.clone()).or_default());
+    let gate = {
+        let mut repos = REPOS.relock();
+        // Every holder and waiter owns a clone.
+        repos.retain(|_, gate| Arc::strong_count(gate) > 1);
+        Arc::clone(repos.entry(common.clone()).or_default())
+    };
     let _held = gate.lock().await;
-    let written = lock_foreign(&common, cfg!(windows))?;
-    let result = prune.await;
-    unlock(&written);
-    Some(result)
+    let _locks = lock_foreign(&common, cfg!(windows))?;
+    Some(prune.await)
 }
 
 #[cfg(test)]
@@ -173,6 +178,21 @@ mod tests {
         let git = git();
         let cwd = repo.to_string_lossy().into_owned();
         let other_lock = admin.join("other").join("locked");
+        // Drop a prune that is still pending. Its temporary locks must go before the next caller starts.
+        {
+            let (entered, waiting) = tokio::sync::oneshot::channel();
+            let pruning = guarded(&git, &cwd, async {
+                entered.send(()).unwrap();
+                std::future::pending::<()>().await
+            });
+            tokio::pin!(pruning);
+            tokio::select! {
+                _ = &mut pruning => panic!("the guard did not start the prune"),
+                result = waiting => result.unwrap(),
+            }
+            assert!(other_lock.exists());
+        }
+        assert!(!other_lock.exists());
         let (locked, pruned) = guarded(&git, &cwd, async {
             let locked = other_lock.exists();
             (locked, git.raw(&cwd, &["worktree", "prune", "-v"]).await)

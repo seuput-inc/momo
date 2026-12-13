@@ -1,6 +1,6 @@
 //! The hub (batch H2: `docs/rust-remaining-units.md` §2.4, 9d–9f): the one thread that runs the subsystems whose rules
 //! main calls synchronously. Its frame (thread, connections, `Kind`, `Out`, the order of what goes to main) is
-//! `momo_base::hub`; this module names the kinds it runs (`kinds`, installed by `install`), keeps the hub's own probe
+//! `momo_base::hub`; this module names the kinds it runs (`kinds`, installed by `install`), keeps the hub's test probe
 //! and desktop slot, and listens where main says (`listen`).
 
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -13,6 +13,7 @@ pub(crate) use desktop::call_desktop;
 pub(crate) mod desktop_slot;
 pub(crate) mod listen;
 mod notification_batch;
+#[cfg(test)]
 mod probe;
 mod session_list;
 mod session_rows;
@@ -26,6 +27,7 @@ pub use listen::listen_from_env;
 /// Every kind the hub runs.
 pub fn kinds() -> &'static [Kind] {
     &[
+        #[cfg(test)]
         probe::KIND,
         crate::agentctl::bot_folder::KIND,
         crate::agentctl::target_answer::KIND,

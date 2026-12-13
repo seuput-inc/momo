@@ -6,11 +6,32 @@
  * Falls back cleanly to `itemsLive` + `bot.workers` when paired with an older host that predates `botHome`.
  */
 import { useEffect, useMemo, useState } from "react";
-import type { Bot, BotWorker } from "../../shared/bots";
+import type { Bot, BotWorker, BotWorkerLive } from "../../shared/bots";
 import type { ItemsV2Reply } from "../../shared/items-v2";
 import { queryItems } from "../stores/item-query";
-import { type ItemLiveLine, itemLiveLines } from "./use-items-live";
 import { LIVE_REVIEW_MS } from "./use-live-review";
+
+/** A clock read again within this of the one shown keeps the one shown: the read's own trip does not move it. */
+const CLOCK_SLACK_MS = 3_000;
+
+/** One item's second line, as the host said it. */
+export interface ItemLiveLine extends Omit<BotWorkerLive, "elapsed"> {
+	/** When its worker's turn started, on this computer's clock. */
+	since?: number;
+}
+
+type LiveRow = ItemsV2Reply<{ protocol: 2; action: "itemsLive"; bot: string }>["live"][number];
+
+function itemLiveLines(rows: readonly LiveRow[], before: ReadonlyMap<string, ItemLiveLine>, now: number) {
+	const lines = new Map<string, ItemLiveLine>();
+	for (const { item, elapsed, ...activity } of rows) {
+		const shown = before.get(item)?.since;
+		const read = elapsed === undefined ? undefined : now - elapsed;
+		const since = read !== undefined && shown !== undefined && Math.abs(read - shown) < CLOCK_SLACK_MS ? shown : read;
+		lines.set(item, { ...activity, since });
+	}
+	return lines;
+}
 
 /** After a failed read (link down or transient host error), wait before retrying. */
 const RETRY_MS = 30_000;
