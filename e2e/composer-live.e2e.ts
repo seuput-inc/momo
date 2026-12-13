@@ -1,10 +1,11 @@
 /**
- * The composer's working cue on the fake omp: a soft light sweeping across the box's background while the main turn
- * runs (Stop), a fainter one plus a still ring and tooltip on Send while the turn is idle but a subagent still runs,
- * and a still warning tint while a question waits on the user. Also pins what the cue costs: its only motion is one
- * transform of the sweep's band (no repaint per frame), the renderer and GPU stay quiet beside it, and a
- * reduced-motion user gets a still indicator. Captures in light/dark × en/ko go to `MOMO_COMPOSER_LIVE_CAPTURES`
- * (default: the test output). The sweep beside the sidebar's shimmering titles: `e2e/row-glow-harness.e2e.ts`.
+ * The composer's working cue on the fake omp: a particle field behind the box's content while the main turn runs
+ * (Stop), the field of the background work alone plus a still ring and tooltip on Send while the turn is idle but a
+ * subagent still runs, and a still warning tint while a question waits on the user. Also pins what the cue costs: its
+ * loops move transform, translate and opacity only (no repaint per frame), the renderer and GPU stay quiet beside it,
+ * and a reduced-motion user gets a still rim and no particle. Captures in light/dark × en/ko go to
+ * `MOMO_COMPOSER_LIVE_CAPTURES` (default: the test output). The field beside the sidebar's shimmering titles:
+ * `e2e/row-glow-harness.e2e.ts`.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -132,14 +133,14 @@ for (const language of variants(["en", "ko"] as const))
 			try {
 				const errors: string[] = [];
 				page.on("pageerror", error => errors.push(error.message));
-				const live = page.locator(".omp-composer-box > .omp-live-sweep");
+				const live = page.locator(".omp-composer-box > .omp-composer-particles");
 				const ring = page.locator(".omp-composer-send-live[data-composer-live]");
 
 				// Idle: nothing moves.
 				await expect(live).toHaveCount(0);
 				await expect(ring).toHaveCount(0);
 
-				// State 1: a turn runs, Stop is the action, the light sweeps.
+				// State 1: a turn runs, Stop is the action, the particles drift.
 				await send(page, "fixture stream");
 				await expect(page.getByRole("button", { name: text.stop })).toBeVisible();
 				await expect(live).toHaveAttribute("data-working", "turn");
@@ -148,11 +149,12 @@ for (const language of variants(["en", "ko"] as const))
 				await page.waitForTimeout(700);
 				await capture("turn");
 
-				// The only motion is the sweep's band, one transform: nothing repaints per frame, and nothing else in the
-				// box loops.
+				// Its only loops are the rim's breath and each depth's drift and bob, on transform, translate and opacity:
+				// nothing repaints per frame.
 				const software = await softwareMarked(page);
-				const animated = await live.evaluate(sweep =>
-					(sweep.parentElement?.getAnimations({ subtree: true }) ?? [])
+				const animated = await live.evaluate(layer =>
+					layer
+						.getAnimations({ subtree: true })
 						.filter(animation => animation.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY)
 						.map(animation => ({
 							name: animation instanceof CSSAnimation ? animation.animationName : "",
@@ -164,11 +166,23 @@ for (const language of variants(["en", "ko"] as const))
 							state: animation.playState,
 						})),
 				);
-				// Software compositing (the app's own `html[data-gpu]` signal) keeps the same loop, held to ten frames a
-				// second by the cue clock (its play state stays running).
-				expect(animated).toEqual([{ name: "omp-live-shine-sweep", props: ["transform"], state: "running" }]);
+				// Software compositing (the app's own `html[data-gpu]` signal) keeps the same loops, held to ten frames a
+				// second by the cue clock (their play state stays running).
+				expect(new Set(animated.map(animation => animation.name))).toEqual(
+					new Set(["omp-composer-rim-breathe", "omp-particles-drift", "omp-particles-bob"]),
+				);
+				expect(animated.every(animation => animation.state === "running")).toBe(true);
+				expect(
+					animated
+						.flatMap(animation => animation.props)
+						.filter(prop => !["opacity", "transform", "translate"].includes(prop)),
+				).toEqual([]);
+				// Under the box's content, taking no pointer, hidden from assistive tech.
+				await expect(live).toHaveCSS("pointer-events", "none");
+				await expect(live).toHaveAttribute("aria-hidden", "true");
+				expect(await live.locator("[data-particle]").count()).toBeGreaterThan(0);
 
-				// Typing during the turn: the light stays behind the text (the field is above it), at the same strength.
+				// Typing during the turn: the particles stay behind the text (the field is above them).
 				const input = page.locator("textarea").first();
 				await input.fill("draft");
 				await expect(live).toHaveAttribute("data-working", "turn");
@@ -181,7 +195,7 @@ for (const language of variants(["en", "ko"] as const))
 				await expect(page.getByRole("button", { name: text.send })).toBeVisible();
 				await expect(live).toHaveCount(0);
 
-				// State 2: idle, but a subagent still runs. Send stays Send, fainter light, a ring with the hint.
+				// State 2: idle, but a subagent still runs. Send stays Send, the field stays, a ring with the hint.
 				await fixture(page, "fixture:subagents");
 				await expect(live).toHaveAttribute("data-working", "background");
 				await expect(ring).toHaveCount(1);
@@ -208,14 +222,16 @@ for (const language of variants(["en", "ko"] as const))
 					await page.waitForTimeout(1000);
 					on = await cpu(app, 4000);
 					await page.evaluate(() =>
-						document.querySelector(".omp-composer-box > .omp-live-sweep")?.setAttribute("data-working", "turn"),
+						document
+							.querySelector(".omp-composer-box > .omp-composer-particles")
+							?.setAttribute("data-working", "turn"),
 					);
 					strong = await cpu(app, 4000);
 					bare = strong;
 					if (software) {
 						// Hidden, not removed: React still owns the node and unmounts it later.
 						await page.evaluate(() => {
-							const cue = document.querySelector<HTMLElement>(".omp-composer-box > .omp-live-sweep");
+							const cue = document.querySelector<HTMLElement>(".omp-composer-box > .omp-composer-particles");
 							if (cue) cue.style.display = "none";
 						});
 						bare = await cpu(app, 4000);
@@ -248,11 +264,24 @@ for (const language of variants(["en", "ko"] as const))
 					}
 				}
 
-				// A question waiting on the user wins over a running turn: the sweep stops, a still warning tint stays.
+				// A question waiting on the user wins over a running turn: no particles, a still warning tint stays.
 				await send(page, "fixture ask");
 				await expect(page.getByRole("dialog").or(page.locator(".omp-prompt-card")).first()).toBeVisible();
 				await expect(live).toHaveAttribute("data-working", "waiting");
-				expect(await live.evaluate(sweep => sweep.getAnimations({ subtree: true }).length)).toBe(0);
+				await expect(live.locator(".omp-particles")).toHaveCount(0);
+				await expect
+					.poll(() =>
+						live.evaluate(
+							layer =>
+								layer
+									.getAnimations({ subtree: true })
+									.filter(
+										animation =>
+											animation.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY,
+									).length,
+						),
+					)
+					.toBe(0);
 				await capture("asking", 260);
 				expect(errors).toEqual([]);
 			} finally {
@@ -261,21 +290,27 @@ for (const language of variants(["en", "ko"] as const))
 			}
 		});
 
-test("reduced motion gets a still indicator, and a hidden window pauses the light", async () => {
+test("reduced motion gets a still rim and no particle, and a hidden window pauses the field", async () => {
 	test.setTimeout(120_000);
 	const { app, page, root } = await launch("en", "light");
 	try {
 		await page.emulateMedia({ reducedMotion: "reduce" });
 		await send(page, "fixture stream");
-		const live = page.locator(".omp-composer-box > .omp-live-sweep");
+		const live = page.locator(".omp-composer-box > .omp-composer-particles");
 		await expect(live).toHaveAttribute("data-working", "turn");
-		// The light's own loop (a turn's spinner keeps turning whatever the light does).
+		// The cue's own loops (a turn's spinner keeps turning whatever the cue does).
 		const loops = () =>
-			live.evaluate(sweep => sweep.getAnimations({ subtree: true }).map(animation => animation.playState));
-		expect(await loops()).toEqual([]);
-		await expect(live).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+			live.evaluate(layer =>
+				layer
+					.getAnimations({ subtree: true })
+					.filter(animation => animation.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY)
+					.map(animation => animation.playState),
+			);
+		await expect.poll(loops).toEqual([]);
+		await expect(live.locator(".omp-composer-particles-rim")).toBeVisible();
+		await expect(live.locator(".omp-particles")).toBeHidden();
 		await page.emulateMedia({ reducedMotion: "no-preference" });
-		// Hardware and software compositing alike get the moving sweep once the media allows motion.
+		// Hardware and software compositing alike get the moving field once the media allows motion.
 		await expect.poll(async () => (await loops()).length > 0).toBe(true);
 		// Every looping cue keeps looping (no still rule leaks from the reduced-motion block).
 		expect((await probeLoops(page)).filter(loop => !loop.infinite).map(loop => loop.cls)).toEqual([]);
@@ -300,7 +335,7 @@ test("software compositing keeps every cue looping, held to ten frames a second 
 		expect(status.startsWith("enabled")).toBe(false);
 		await expect(page.locator("html")).toHaveAttribute("data-gpu", "software");
 		await send(page, "fixture stream");
-		const live = page.locator(".omp-composer-box > .omp-live-sweep");
+		const live = page.locator(".omp-composer-box > .omp-composer-particles");
 		await expect(live).toHaveAttribute("data-working", "turn");
 		// Every looping cue loops there too (the owner, 4 Nov 2026: the Windows PC's software fallback drew still cues
 		// that read as the app having stopped), each held by lib/cue-clock.ts: running, playback rate 0, moved by the
@@ -335,7 +370,7 @@ test("software compositing keeps every cue looping, held to ten frames a second 
 		if (process.env.MOMO_PERFORMANCE === "1") {
 			await page.waitForTimeout(1000);
 			const withCue = await cpu(app, 4000);
-			await page.evaluate(() => document.querySelector(".omp-composer-box > .omp-live-sweep")?.remove());
+			await page.evaluate(() => document.querySelector(".omp-composer-box > .omp-composer-particles")?.remove());
 			await page.waitForTimeout(1000);
 			const without = await cpu(app, 4000);
 			console.log(`composer-live software cpu ${JSON.stringify({ withCue, without })}`);

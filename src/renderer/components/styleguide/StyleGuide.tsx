@@ -73,7 +73,6 @@ import {
 	LangSwitcher,
 	LinkButton,
 	ListRow,
-	LiveSweep,
 	LiveText,
 	MarkdownComposer,
 	MasterDetail,
@@ -84,6 +83,7 @@ import {
 	PageLayout,
 	PanelErrorBoundary,
 	PanelSection,
+	ParticleField,
 	PathText,
 	PinchZoomArea,
 	Popover,
@@ -1753,14 +1753,17 @@ export default function StyleGuide() {
 						</Block>
 					</div>
 					<div className="grid grid-cols-3 gap-6">
-						<Block className="space-y-3 text-sc-sm" label="LiveText · LiveSweep · WorkingArc · SwapText">
+						<Block className="space-y-3 text-sc-sm" label="LiveText · ParticleField · WorkingArc · SwapText">
 							<div className="flex items-center gap-2">
 								<WorkingArc state="turn" />
 								<LiveText state="turn" text="Refactor the session store" />
 							</div>
 							<Card className="relative isolate overflow-hidden" padding="sm">
-								<LiveSweep state="turn" />
-								The light crosses this box while its session works.
+								<ParticleField
+									field={{ flow: "flowing", periodMs: 14_000, count: 12, layers: 3, glow: 0.7, opacity: 0.32 }}
+									seed="styleguide"
+								/>
+								Particles drift behind this box while its session works.
 							</Card>
 							<div className="flex items-center gap-2">
 								<SwapText className="min-w-0 flex-1 truncate" scope="styleguide">

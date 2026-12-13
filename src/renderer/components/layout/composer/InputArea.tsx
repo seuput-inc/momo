@@ -30,7 +30,7 @@ import { CompletionList, CompletionStatus } from "./CompletionList";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerExpandedHeader, useExternalEditor } from "./ComposerExpandedHeader";
 import { ComposerField, ComposerFieldHint } from "./ComposerField";
-import { ComposerLiveSweep } from "./ComposerLive";
+import { ComposerParticles } from "./ComposerLive";
 import { ComposerOutbox } from "./ComposerOutbox";
 import { ComposerPickers } from "./ComposerPickers";
 import { ComposerQueue, ComposerQueueLive } from "./ComposerQueue";
@@ -495,7 +495,7 @@ export function InputArea() {
 						data-composer-draft={text !== "" || undefined}
 						data-drag-active={dragActive || undefined}
 					>
-						<ComposerLiveSweep />
+						<ComposerParticles />
 						{!expanded && <WorkRail />}
 						{drop.mounted && (
 							<div

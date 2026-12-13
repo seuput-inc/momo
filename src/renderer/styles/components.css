@@ -3291,22 +3291,21 @@ html[data-input="touch"]
 	max-width: 100%;
 }
 
-/* "Work is going on" cue (common/LiveShimmer.tsx): a soft light sweeping across what is already on screen, never a
-   border light, a new word or a box that takes space. A working session's own title shimmers (`.omp-live-text`: a
-   sidebar session row, a split pane's header) and the composer box's background carries the same light
-   (`.omp-live-sweep`), at one pace: every sweep runs `--live-period` with a hold at each end, and `--live-delay`
-   (set from the document clock when the work starts) puts every sweep on one shared phase.
+/* "Work is going on" cue on a title (common/LiveShimmer.tsx): a soft light sweeping across words already on screen,
+   never a border light, a new word or a box that takes space. A working session's own title shimmers
+   (`.omp-live-text`: a sidebar session row, a split pane's header), at one pace: every sweep runs `--live-period`
+   with a hold at each end, and `--live-delay` (set from the document clock when the work starts) puts every sweep on
+   one shared phase. The composer box says the same with particles (`.omp-composer-particles`, below).
    - States never retime: `turn` and `background` run the same animation; `background` only lowers the light's
-     contrast. `waiting` stops the sweep and holds a still attention colour (the title) or tint (the box).
+     contrast. `waiting` stops the sweep and holds a still attention colour.
    - Every light moves by transform alone, so the compositor draws each frame and nothing repaints (the title's light
-     as a background position repainted its text every frame: +9 % of a GPU core with four panes streaming). The
-     box's light is one band inside a clipped layer behind the box's content. A title's own glyphs turn transparent
+     as a background position repainted its text every frame: +9 % of a GPU core with four panes streaming). A
+     title's own glyphs turn transparent
      and a copy of its words (`.omp-live-shine-words::before`, `data-text`) draws them inside a window whose static
      mask holds the band; the window slides across while the copy slides back by the same amount, so the letters
      stay put. Window and mask are 250 % of the title's width and the slide covers what the background position
-     did, so band, width and timing are the same. Nothing breathes by opacity and nothing changes layout. */
-.omp-live-text,
-.omp-live-sweep {
+     did, so band, width and timing are the same. Nothing changes layout. */
+.omp-live-text {
 	--live-period: 3s;
 	--live-delay: 0ms;
 }
@@ -3405,69 +3404,81 @@ html[data-input="touch"]
 	}
 }
 
-/* The box's light sits behind its content (`isolation` keeps the negative layer above the box's own background). */
+/* The composer's working cue (layout/composer/ComposerLive.tsx `ComposerParticles`): the shared particle field
+   (particle-field.css) behind the box's content, and a rim glow at its edge, both as strong as the session's work
+   (`--composer-rim`, the field's `--particle-*`; composer-workload.ts). `isolation` keeps the negative layer above
+   the box's own background and under its text and controls. Everything that moves is a transform or an opacity:
+   the field's drift, the rim's breath, and the fades between strengths. */
 .omp-composer-box {
 	isolation: isolate;
 }
 
-.omp-live-sweep {
+.omp-composer-particles {
 	position: absolute;
 	inset: 0;
 	z-index: -1;
 	border-radius: inherit;
 	overflow: hidden;
 	pointer-events: none;
+	/* Orca's working yellow warmed toward the accent: the hue of the rim, the wash and the dots. */
+	--particle-color: color-mix(in srgb, var(--sc-working) 72%, var(--sc-accent));
 }
 
-.omp-live-sweep::before {
+/* The work ending is a slow fade, not a cut (hooks/use-overlay-presence.ts holds the layer for as long). */
+.omp-composer-particles:is(.omp-fade-in, .omp-fade-out) {
+	animation-duration: var(--sc-duration-slow);
+}
+
+/* The rim: a hairline and a soft inner glow, as strong as the work, breathing slowly. The strength fades on the
+   element and the breath runs on its picture, so neither restarts the other. */
+.omp-composer-particles-rim {
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	opacity: var(--composer-rim, 0.3);
+	transition: opacity var(--sc-duration-slow) var(--sc-ease-standard);
+}
+
+.omp-composer-particles-rim::before {
 	content: "";
 	position: absolute;
-	inset-block: 0;
-	left: 0;
-	width: 40%;
-	background: linear-gradient(100deg, transparent, var(--live-sweep-band) 50%, transparent);
-	transform: translateX(-100%);
+	inset: 0;
+	border-radius: inherit;
+	box-shadow:
+		inset 0 0 0 1px color-mix(in srgb, var(--particle-color) 48%, transparent),
+		inset 0 0 20px color-mix(in srgb, var(--particle-color) 24%, transparent);
+	animation: omp-composer-rim-breathe calc(var(--sc-motion-loop) * 10) var(--sc-ease-loop) infinite alternate;
 }
 
-/* Orca's working yellow (the owner's decision, 25 Nov 2026): the box's band is the working hue, as the row's arc is. */
-.omp-live-sweep[data-working="turn"] {
-	--live-sweep-band: color-mix(in srgb, var(--sc-working) 14%, transparent);
+@keyframes omp-composer-rim-breathe {
+	from {
+		opacity: 0.5;
+	}
+	to {
+		opacity: 1;
+	}
 }
 
-.omp-live-sweep[data-working="background"] {
-	--live-sweep-band: color-mix(in srgb, var(--sc-working) 6%, transparent);
+/* The wash rises from the box's foot here, where the row's leans to its end. */
+.omp-composer-particles .omp-particles-wash {
+	background: radial-gradient(
+		90% 120% at 50% 120%,
+		color-mix(in srgb, var(--particle-color) 16%, transparent),
+		transparent 70%
+	);
 }
 
-.omp-live-sweep:is([data-working="turn"], [data-working="background"])::before {
-	animation: omp-live-shine-sweep var(--live-period) linear var(--live-delay) infinite;
-}
-
-.omp-live-sweep[data-working="waiting"] {
+.omp-composer-particles[data-working="waiting"] {
 	background: color-mix(in srgb, var(--sc-attention) 7%, transparent);
-}
-
-.omp-live-sweep[data-working="waiting"]::before {
-	display: none;
-}
-
-@keyframes omp-live-shine-sweep {
-	0%,
-	15% {
-		transform: translateX(-100%);
-	}
-	85%,
-	100% {
-		transform: translateX(250%);
-	}
 }
 
 /* Rest while the window is hidden; go on from there. */
 .omp-live-text[data-paused] :is(.omp-live-shine-window, .omp-live-shine-words),
-.omp-live-sweep[data-paused]::before {
+.omp-composer-particles[data-paused] .omp-composer-particles-rim::before {
 	animation-play-state: paused;
 }
 
-.omp-composer-region--expanded .omp-live-sweep {
+.omp-composer-region--expanded .omp-composer-particles {
 	display: none;
 }
 
@@ -3518,13 +3529,18 @@ html[data-input="touch"]
 	opacity: 0;
 }
 
-/* Reduced motion: no sweep runs. A working title is still text with an accent cast (fainter for background work),
-   the box a still accent tint; waiting keeps its attention colour. Software compositing (`html[data-gpu="software"]`)
-   keeps the sweep and the shine, held to ten frames a second by lib/cue-clock.ts. */
+/* Reduced motion: nothing loops. A working title is still text with an accent cast (fainter for background work);
+   the composer keeps its rim glow, still, as strong as the work, and draws no particle; waiting keeps its attention
+   colour. Software compositing (`html[data-gpu="software"]`) keeps the loops, held to ten frames a second by
+   lib/cue-clock.ts. */
 @media (prefers-reduced-motion: reduce) {
-	.omp-live-sweep[data-working]::before,
+	.omp-composer-particles-rim::before,
 	.omp-live-text[data-working] :is(.omp-live-shine-window, .omp-live-shine-words) {
 		animation: none;
+	}
+
+	.omp-composer-particles .omp-particles {
+		display: none;
 	}
 
 	.omp-live-shine {
@@ -3538,18 +3554,6 @@ html[data-input="touch"]
 
 	.omp-live-text[data-working="background"] {
 		color: color-mix(in srgb, var(--sc-working) 30%, var(--sc-text));
-	}
-
-	.omp-live-sweep::before {
-		display: none;
-	}
-
-	.omp-live-sweep[data-working="turn"] {
-		background: color-mix(in srgb, var(--sc-working) 5%, transparent);
-	}
-
-	.omp-live-sweep[data-working="background"] {
-		background: color-mix(in srgb, var(--sc-working) 3%, transparent);
 	}
 
 	.omp-composer-box[data-composer-glow]::after {
