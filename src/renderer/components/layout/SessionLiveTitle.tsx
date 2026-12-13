@@ -9,7 +9,7 @@
  */
 import { memo, type ReactElement } from "react";
 import type { SessionSummary } from "../../../shared/session-summary";
-import { useOpenedChildren } from "../../hooks/use-opened-children";
+import { useSessionWork } from "../../hooks/use-session-work";
 import type { SessionRun } from "../../lib/session-run";
 import type { TitleParts } from "../../lib/session-title";
 import { type LiveState, SessionTitle } from "../common";
@@ -43,7 +43,7 @@ export function useTabLive(
 	summary: SessionSummary | undefined,
 	run: Pick<SessionRun, "running" | "settling" | "waiting">,
 ): LiveState | null {
-	const opened = useOpenedChildren(tabId).counts.running;
+	const opened = useSessionWork(tabId);
 	return sessionLive({
 		running: run.running,
 		settling: run.settling,

@@ -3,10 +3,13 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Bot, BotWorker } from "../../../../shared/bots";
 import type { RpcAsyncJobItem, RpcJobRow, SubagentSnapshot } from "../../../../shared/rpc-types";
 import { I18nProvider } from "../../../lib/i18n";
 import { EMPTY_TURN_METER } from "../../../lib/turn-meter";
+import { useBotsStore } from "../../../stores/bots";
 import { useExtensionUiStore } from "../../../stores/extension-ui";
+import { useHostedSessionsStore } from "../../../stores/hosted-sessions";
 import { useMessagesStore } from "../../../stores/messages";
 import { useSessionStore } from "../../../stores/session";
 import { useSubagentsStore } from "../../../stores/subagents";
@@ -89,6 +92,8 @@ afterEach(async () => {
 	useSubagentsStore.getState().reset();
 	useExtensionUiStore.getState().clearAll();
 	useTabsStore.getState().reset();
+	useBotsStore.getState().reset();
+	useHostedSessionsStore.setState({ summaries: {} });
 	useSessionStore.setState({ isStreaming: false, contextUsage: null });
 	useMessagesStore.setState({ turnMeter: EMPTY_TURN_METER });
 	Reflect.set(document, "visibilityState", "visible");
@@ -204,6 +209,109 @@ describe("the composer's workload", () => {
 });
 
 describe("ComposerParticles", () => {
+	it("keeps the idle parent's rim, field and Send ring through queue, run and a running grandchild, then clears all three", async () => {
+		vi.useFakeTimers();
+		await mount();
+		const [parent] = useTabsStore.getState().tabs;
+		const child = { ...parent, id: "child", openedBy: parent.id };
+		const grandchild = { ...parent, id: "grandchild", openedBy: child.id, status: "running" as const };
+		for (const tabs of [
+			[parent, { ...child, status: "starting" as const, queued: true as const }],
+			[parent, { ...child, status: "running" as const }],
+			[parent, child, grandchild],
+		]) {
+			await act(async () => useTabsStore.setState({ tabs }));
+			expect(edge()?.getAttribute("data-working")).toBe("background");
+			expect(edge()?.querySelector(".omp-composer-particles-rim")).toBeTruthy();
+			expect(dots()).toBeGreaterThan(0);
+			expect(sendWrap()?.getAttribute("data-composer-live")).toBe("background");
+		}
+		await act(async () => useTabsStore.setState({ tabs: [parent, child] }));
+		expect(sendWrap()?.hasAttribute("data-composer-live")).toBe(false);
+		await settle();
+		expect(edge()).toBeNull();
+	});
+
+	it.each([undefined, "mini"])(
+		"follows a Home worker without a viewer tab on host %s through idle, restart and removal",
+		async device => {
+			vi.useFakeTimers();
+			await mount();
+			const [tab] = useTabsStore.getState().tabs;
+			const worker: BotWorker = {
+				session: "/worker",
+				origin: "handed",
+				title: "",
+				cwd: "/code",
+				branch: null,
+				since: "",
+				state: "working",
+			};
+			const bot = { id: "m", device, home: "/home", sessions: ["/home"], workers: [worker] } as Bot;
+			await act(async () => {
+				useTabsStore.setState({ tabs: [{ ...tab, device, sessionPath: "/home" }] });
+				useBotsStore.setState({ state: { bots: [bot], items: [] } });
+			});
+			expect(edge()?.getAttribute("data-working")).toBe("background");
+			const push = (status: "ready" | "running") =>
+				useHostedSessionsStore.setState({
+					summaries: {
+						[device ?? ""]: {
+							version: "test.1",
+							sessions: [
+								{
+									tabId: "host-worker",
+									sessionPath: "/worker",
+									cwd: "/code",
+									status,
+									kind: "agent",
+									agents: [],
+								},
+							],
+						},
+					},
+				});
+			await act(async () => push("ready"));
+			expect(sendWrap()?.hasAttribute("data-composer-live")).toBe(false);
+			await act(async () => push("running"));
+			expect(sendWrap()?.getAttribute("data-composer-live")).toBe("background");
+			await act(async () => {
+				useHostedSessionsStore.setState({ summaries: {} });
+				useBotsStore.setState({ state: { bots: [{ ...bot, workers: [] }], items: [] } });
+			});
+			await settle();
+			expect(edge()).toBeNull();
+		},
+	);
+
+	it("shows an agent reported by the host before the local roster arrives and stops on the host's next snapshot", async () => {
+		vi.useFakeTimers();
+		await mount();
+		const push = (status: string) =>
+			useHostedSessionsStore.setState({
+				summaries: {
+					"": {
+						version: "test.1",
+						sessions: [
+							{
+								tabId: "t1",
+								sessionPath: "tab:t1",
+								cwd: "/w",
+								status: "ready",
+								kind: "agent",
+								agents: [{ id: "a", agent: "task", index: 0, startedAt: 1, status }],
+							},
+						],
+					},
+				},
+			});
+		await act(async () => push("running"));
+		expect(edge()?.getAttribute("data-working")).toBe("background");
+		await act(async () => push("idle"));
+		await settle();
+		expect(edge()).toBeNull();
+	});
+
 	it("is absent while idle and shows `turn` while the turn runs, with no border light", async () => {
 		await mount();
 		expect(edge()).toBeNull();
