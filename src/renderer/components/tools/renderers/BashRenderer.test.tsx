@@ -169,6 +169,9 @@ describe("BashRenderer", () => {
 		"Backgrounded as job bg_1 (killed once it has run 120s in total; `timeout: 0` disables the deadline); its output is injected into the conversation as a follow-up the moment it finishes. Do NOT poll for it.",
 		"Backgrounded as job bg_1 (no deadline); its output is injected into the conversation as a follow-up the moment it finishes.",
 		"Backgrounded as job bg_1; result will be delivered automatically.",
+		// omp 19.5 on (tools/details/bash.ts formatBackgroundNotice, with and without its reason).
+		"[backgrounded as bg_1, no deadline; result arrives as follow-up; never poll]",
+		"[backgrounded as bg_1 (ready), deadline 120s total; result arrives as follow-up; never poll]",
 	])("strips stock's background notice in any of its wordings: %s", async notice => {
 		await mount(
 			<BashRenderer
@@ -177,8 +180,35 @@ describe("BashRenderer", () => {
 			/>,
 		);
 		expect(container.textContent).toContain("started");
-		expect(container.textContent).not.toContain("Backgrounded as job");
+		expect(container.textContent).not.toMatch(/backgrounded as/i);
 		expect(container.querySelector(".omp-bash-notes")?.textContent).toBe("Background job bg_1");
+	});
+
+	it("strips omp 19.5's bracketed notices, the raw-output footer above them included", async () => {
+		await mount(
+			<BashRenderer
+				args={{ command: "huge-output" }}
+				result={bashResult(
+					"tail of output\n[raw output: local://42.log:raw]\n\n[took 1.23s]\n[timeout clamped: 999s → 5s]\n\n[exit code 2]",
+					{
+						exitCode: 2,
+						wallTimeMs: 1234,
+						timeoutSeconds: 5,
+						requestedTimeoutSeconds: 999,
+						artifactId: "42",
+						meta: { truncation: { direction: "tail" } },
+					},
+				)}
+				isError
+			/>,
+		);
+		expect(container.textContent).toContain("tail of output");
+		for (const notice of ["[raw output:", "[took", "[timeout clamped", "[exit code"]) {
+			expect(container.textContent).not.toContain(notice);
+		}
+		expect(container.querySelector(".omp-bash-badge")?.textContent).toBe("exit 2");
+		expect(container.querySelector(".omp-bash-notes")?.textContent).toContain("Timeout 5s (requested 999s)");
+		expect(container.querySelector(".omp-bash-notes")?.textContent).toContain("Full output saved as artifact 42");
 	});
 
 	it("keeps a line that only looks like another job's notice", async () => {

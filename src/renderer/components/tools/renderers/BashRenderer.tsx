@@ -90,7 +90,7 @@ const LiveLine = memo(function LiveLine({ text, arrived }: { text: string; arriv
  * elapsed and timeout as badges on the command line, the rest as a quiet note.
  */
 
-interface BashParsed {
+export interface BashParsed {
 	output: string;
 	exitCode: number | null;
 	/** Stock's measured wall time; shown as the elapsed badge beside the command. */
@@ -106,36 +106,40 @@ interface BashParsed {
  * Trailer notices the agent appends to the text body. Matched by anchored
  * regex rather than the exact mirror strings: the `details` block decides
  * WHETHER a notice exists (only strip when the wire carries the field), the
- * pattern tolerates rewording on the agent side. Wire append order (bash.ts
- * + enforceInlineByteCap + wrappedExecute): wall time first, then
+ * pattern tolerates rewording on the agent side. Each pattern takes stock's
+ * bracketed wording from omp 19.5 (`[exit code N]`, `[took 1.23s]`,
+ * `[timeout clamped: 999s → 5s]`, `[timed out after 5s]`; tools/details/bash.ts)
+ * and the older sentences a saved session still holds. Wire append order
+ * (bash.ts + enforceInlineByteCap + wrappedExecute): wall time first, then
  * intermediate notices (timeout clamp, pty, truncation), then the exit-code
  * line, then — when the inline byte cap spills — the
- * `[raw output: artifact://N]` footer, and finally wrappedExecute's
+ * `[raw output: local://N.log]` footer, and finally wrappedExecute's
  * `[Showing …]` limit line OUTERMOST. Strip in reverse wire order so each
  * end-anchored match sees the real end of the text.
  */
-const EXIT_CODE_NOTICE_RE = /\n?Command exited with code -?\d+\s*$/;
-const TIMED_OUT_NOTICE_RE = /\n?\[Command timed out(?: after \d+ seconds)?\]\s*$/;
-const TIMEOUT_CLAMP_NOTICE_RE = /\n?Timeout clamped to \d+s \(requested \d+s; [^)\n]*\)\./;
-const WALL_TIME_NOTICE_RE = /\n?Wall time: \d+(?:\.\d+)? seconds/;
+const EXIT_CODE_NOTICE_RE = /\n?(?:Command exited with code -?\d+|\[exit code -?\d+\])\s*$/;
+const TIMED_OUT_NOTICE_RE = /\n?\[(?:Command timed out(?: after \d+ seconds)?|timed out(?: after \d+s)?)\]\s*$/;
+const TIMEOUT_CLAMP_NOTICE_RE =
+	/\n?(?:Timeout clamped to \d+s \(requested \d+s; [^)\n]*\)\.|\[timeout clamped: \d+s → \d+s\])/;
+const WALL_TIME_NOTICE_RE = /\n?(?:Wall time: \d+(?:\.\d+)? seconds|\[took \d+(?:\.\d+)?s\])/;
 
 function stripTrailer(text: string, re: RegExp): string {
 	return text.replace(re, "").trimEnd();
 }
 
 /**
- * Stock's background-job footer is one line starting `Backgrounded as job <id>` then `;` or a
- * space (its deadline), in every wording stock has used. A renderer copy of the background-notice
- * `stripTrailingNotice` in pi-coding-agent ui/tools/bash.tsx `stripNotices`: its matcher is inline
- * and the renderer cannot import stock. bash-notice-stock.test.ts pins it to every notice stock's
- * `formatBackgroundNotice` (tools/details/bash.ts) writes.
+ * Stock's background-job footer is one line: `[backgrounded as <id>` then `,` or a space (its reason) from omp
+ * 19.5, `Backgrounded as job <id>` then `;` or a space (its deadline) before, as a saved session still holds. A
+ * renderer copy of the background-notice `stripTrailingNotice` in pi-coding-agent ui/tools/bash.tsx `stripNotices`:
+ * its matcher is inline and the renderer cannot import stock. bash-notice-stock.test.ts pins it to every notice
+ * stock's `formatBackgroundNotice` (tools/details/bash.ts) writes.
  */
 export function stripBackgroundNotice(text: string, jobId: string): string {
 	const trimmed = text.trimEnd();
 	const lineStart = trimmed.lastIndexOf("\n") + 1;
-	const prefix = `Backgrounded as job ${jobId}`;
-	const next = trimmed[lineStart + prefix.length];
-	return trimmed.startsWith(prefix, lineStart) && (next === ";" || next === " ")
+	const footer = (prefix: string, ends: string) =>
+		trimmed.startsWith(prefix, lineStart) && ends.includes(trimmed[lineStart + prefix.length] ?? "\n");
+	return footer(`[backgrounded as ${jobId}`, ", ") || footer(`Backgrounded as job ${jobId}`, "; ")
 		? trimmed.slice(0, lineStart).trimEnd()
 		: text;
 }
@@ -149,10 +153,14 @@ function stripLastOccurrence(text: string, re: RegExp): string {
 	return (text.slice(0, index) + text.slice(index + last[0].length)).trimEnd();
 }
 
-/** The raw-output footer: `artifact://N` up to omp 18, the `local://N.log` spill from omp 19. */
-const RAW_ARTIFACT_RE = /\n?\[raw output: (?:artifact:\/\/(\d+)|local:\/\/(\d+)\.log)\]\s*$/;
+/**
+ * The raw-output footer: `artifact://N` up to omp 18, the `local://N.log` spill from omp 19, with its `:raw` read
+ * selector from omp 19.5 (output-meta-format.ts `formatRawOutputNotice`).
+ */
+const RAW_ARTIFACT_RE = /\n?\[raw output: (?:artifact:\/\/(\d+)|local:\/\/(\d+)\.log(?::raw)?)\]\s*$/;
 
-function parseBashResult(result: unknown): BashParsed {
+/** A bash result's output without the notices stock appended, and what they said (bash-notice-stock.test.ts). */
+export function parseBashResult(result: unknown): BashParsed {
 	const details = resultDetails(result);
 	let text = resultText(result);
 
@@ -172,11 +180,15 @@ function parseBashResult(result: unknown): BashParsed {
 	// timeout/background/exit/clamp/wall lines.
 	if (meta) text = stripGeneratedOutputNotice(text);
 	let artifactId = asString(details?.artifactId) ?? asString(truncation?.artifactId);
-	const artifactMatch = artifactId ? text.match(RAW_ARTIFACT_RE) : null;
-	if (artifactMatch) {
-		artifactId = artifactMatch[1] ?? artifactMatch[2];
-		text = text.slice(0, artifactMatch.index).trimEnd();
-	}
+	let footer = Boolean(artifactId);
+	const stripArtifact = () => {
+		const match = footer ? text.match(RAW_ARTIFACT_RE) : null;
+		if (!match) return;
+		artifactId = match[1] ?? match[2];
+		text = text.slice(0, match.index).trimEnd();
+		footer = false;
+	};
+	stripArtifact();
 	if (timedOut) text = stripTrailer(text, TIMED_OUT_NOTICE_RE);
 	const backgrounded = asyncInfo?.state === "running" && backgroundJobId ? backgroundJobId : null;
 	if (backgrounded) text = stripBackgroundNotice(text, backgrounded);
@@ -187,6 +199,9 @@ function parseBashResult(result: unknown): BashParsed {
 			: null;
 	if (clamped) text = stripLastOccurrence(text, TIMEOUT_CLAMP_NOTICE_RE);
 	if (wallTimeMs != null) text = stripLastOccurrence(text, WALL_TIME_NOTICE_RE);
+	// From omp 19.5 stock's own card strips the raw-output footer last (ui/tools/bash.tsx `stripNotices`): it may sit
+	// above the notices just removed.
+	stripArtifact();
 
 	return {
 		output: text.trimEnd(),
@@ -202,12 +217,13 @@ function parseBashResult(result: unknown): BashParsed {
 
 /**
  * What a command printed, as the live stage shows it: without the command line a shell echoed
- * first and without stock's "(no output)" stand-in for a command that printed nothing (bash.ts).
+ * first and without stock's "(no output)" stand-in for a command that printed nothing (bash.ts; "(no output, exit
+ * code 0)" for a clean exit from omp 19.5).
  */
 function liveOutputOf(command: string, output: string): string {
 	const echo = [`${command}\n`, `$ ${command}\n`].find(prefix => output.startsWith(prefix));
 	const shown = echo ? output.slice(echo.length) : output;
-	return shown === "(no output)" ? "" : shown;
+	return shown === "(no output)" || shown === "(no output, exit code 0)" ? "" : shown;
 }
 
 /** A command that has printed nothing (yet): the live stage shows its command line alone. */

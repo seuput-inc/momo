@@ -819,16 +819,19 @@ describe.skipIf(!existsSync(omp))("autopilot on stock omp", () => {
 	}, 120_000);
 
 	it("after a SIGKILL of omp, the relaunch names a background bash job the last process started (no session_exit)", async () => {
-		// The turn starts a background job, then the model never answers again: the turn is streaming at the kill.
+		// The turn starts a background job, then the model never answers again: the turn is streaming at the kill. The
+		// tested omp has no bash `async`: a message that arrives while a command runs moves it to the background.
 		const streaming = Promise.withResolvers<void>();
 		const provider = await startProvider(requests => {
-			if (requests.length === 1) return { tool: "bash", args: { command: "sleep 60", async: true } };
+			if (requests.length === 1) return { tool: "bash", args: { command: "sleep 300" } };
 			streaming.resolve();
 			return { hang: true };
 		});
 		cleanups.push(() => provider.close());
 		const before = await startOmp(provider);
 		await before.send({ type: "prompt", message: "start the job" });
+		await before.waitFrame(frame => frame.type === "tool_execution_start" && frame.toolName === "bash");
+		await before.send({ type: "steer", message: "carry on while it runs" });
 		await streaming.promise;
 		expect(provider.requests[1]?.toolResults.join("\n")).toMatch(/bg_|job|backgrounded as sleep-\d+/i);
 		// A crash or SIGKILL: stock journals no `session_exit` (a closed stdin sometimes does not either).

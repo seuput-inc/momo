@@ -407,7 +407,7 @@ if (dir) {
 						}
 					: {};
 			// `settings-omp-tested`: the line naming the tested omp shows only beside another omp than the tested one, and the
-			// fake omp runs the floor, which is the tested omp (src/shared/omp-tested.json). B's omp runs the next release.
+			// fake omp runs the floor, which may be the tested omp (src/shared/omp-tested.json). B's omp runs the next release.
 			const hostOmpVersion = path.join(parent, "host-omp-version");
 			if (surfaces.some(surface => surface.id === "settings-omp-tested")) {
 				await fs.writeFile(hostOmpVersion, `${FIXTURE_NEWER_OMP_VERSION}\n`);

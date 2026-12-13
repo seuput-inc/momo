@@ -33,6 +33,9 @@ const HOST_GATES = [
 	"restrictedFoldersNotProject",
 	"perCallModelAllowNotProject",
 	"unpausedProvidersNotProject",
+	"lspProjectConfigNotProject",
+	"lspLocalBinariesNotProject",
+	"lspWorkspaceDiagnosticsNotProject",
 ];
 
 /**
@@ -53,6 +56,12 @@ const CASES: Record<string, Record<string, unknown>[]> = {
 	usageAwareFallbackEnabled: [{ "retry.usageAwareFallback": true }, { "retry.usageAwareFallback": false }],
 	vimModeEnabled: [{ "tui.vimMode": true }, { "tui.vimMode": false }],
 	composerPredictionsEnabled: [{ "composer.predictions": true }, { "composer.predictions": false }],
+	usageLinesShown: [{ "display.usage.enabled": true }, { "display.usage.enabled": false }],
+	requestUsageShown: [
+		{ "display.usage.enabled": true, "display.usage.items": ["turn.time", "request.cost"] },
+		{ "display.usage.enabled": true, "display.usage.items": ["turn.time"] },
+		{ "display.usage.enabled": false, "display.usage.items": ["request.cost"] },
+	],
 };
 
 interface StockConditions {
@@ -141,6 +150,9 @@ describe("project-supplied global editors", () => {
 		"restrictedFoldersNotProject",
 		"perCallModelAllowNotProject",
 		"unpausedProvidersNotProject",
+		"lspProjectConfigNotProject",
+		"lspLocalBinariesNotProject",
+		"lspWorkspaceDiagnosticsNotProject",
 	])("does not promote a project list through %s", condition => {
 		const entry: SettingEntry = {
 			...gated(condition),

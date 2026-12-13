@@ -5,7 +5,7 @@ import { useT } from "../../lib/i18n";
 import { useModelStore } from "../../stores/model";
 import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { ProviderMark } from "../settings/providers/ProviderMark";
-import { compactWindows, entryIdentity, percentText, windowLabel } from "./usage-display";
+import { compactWindows, entryIdentity, percentText, refreshFailedKey, windowLabel } from "./usage-display";
 
 import { useUsageProviderGroups } from "./use-usage-provider-groups";
 
@@ -47,7 +47,7 @@ export function UsageSummary() {
 							{warning && attention && (
 								<span
 									data-usage-attention={warning.state.state}
-									title={`${attention.account}: ${t(warning.state.state === "auth_expired" ? "usageView.state.authExpired" : "usageView.state.refreshFailed")}`}
+									title={`${attention.account}: ${t(warning.state.state === "refresh_failed" ? refreshFailedKey(warning.state.message) : "usageView.state.authExpired")}`}
 								>
 									<AlertTriangle aria-hidden className="size-(--sc-icon-sm) text-(--sc-warning)" />
 								</span>

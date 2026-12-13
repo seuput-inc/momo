@@ -155,11 +155,15 @@ export function hasMeasuredWindows(entry: UsageEntry): boolean {
 	return entry.windows.some(window => window.used !== undefined);
 }
 
+/** A `refresh_failed` message's code and what follows its first colon (`omp_update:19.6.0` → `omp_update`, `19.6.0`). */
+export function refreshFailureCode(message: string): { code: string; detail: string } {
+	const at = message.indexOf(":");
+	return at < 0 ? { code: message, detail: "" } : { code: message.slice(0, at), detail: message.slice(at + 1) };
+}
+
 /** Whether a `refresh_failed` code represents a permanent setup/CLI issue rather than a transient error. */
 export function isPermanentRefreshFailure(message: string): boolean {
-	const at = message.indexOf(":");
-	const code = at < 0 ? message : message.slice(0, at);
-	return PERMANENT_REFRESH_FAILURE_CODES.has(code);
+	return PERMANENT_REFRESH_FAILURE_CODES.has(refreshFailureCode(message).code);
 }
 
 /**

@@ -1006,7 +1006,7 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 			[`${AGENT}/utils/github`]: ["github.json()"],
 		},
 	},
-	/** modes/background-checks.ts: reads stock `async.enabled` by id. */
+	/** modes/background-checks.ts: reads stock `async.enabled` by id (absent from omp 19.4.10: the tested omp's text). */
 	backgroundChecks: {
 		pkg: ["Settings.instance"],
 		session: ["sessionManager.getBranch()"],
@@ -1185,7 +1185,8 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 	/**
 	 * kept-jobs.ts: the public `tool_call` and `session_shutdown` hooks, the embedded shell's `run` (wrapped once for a
 	 * background job's command, which runs as stock's shell process under `momo keep`), the shell process's command
-	 * line, and the bash tool's job manager, which the relaunch's restore registers a job still running again with.
+	 * line, the bash tool's job manager, which the relaunch's restore registers a job still running again with, and
+	 * stock `async.enabled` by id (an omp before 19.4.10, whose bash takes `async`: the only one whose jobs are kept).
 	 */
 	keptJobs: {
 		pkg: ["MAIN_AGENT_ID"],
@@ -1193,6 +1194,7 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 		modules: {
 			"@oh-my-pi/pi-natives": ["Shell.prototype.run()"],
 			[`${AGENT}/exec/shell-process`]: ["shellProcessCommand()"],
+			[`${AGENT}/config/registry`]: ["lookup()"],
 		},
 	},
 	/**
@@ -1821,14 +1823,15 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 		},
 		prompts: ["security/validate-request.md"],
 	},
-	/** ssh_hosts: stock's discovery, with the host facts its connection manager has cached. */
+	/** ssh_hosts: stock's discovery, with the host facts its connection manager has cached (read from its file). */
 	ssh: {
 		session: ["sessionManager.getCwd()"],
 		modules: {
 			[`${AGENT}/capability/ssh`]: ["sshCapability.id"],
 			[`${AGENT}/discovery`]: ["loadCapability()"],
-			[`${AGENT}/ssh/connection-manager`]: ["getHostInfoForHost()"],
-			[UTILS]: ["$which()"],
+			[`${AGENT}/ssh/connection-manager`]: ["parseHostInfo()"],
+			[`${AGENT}/ssh/utils`]: ["sanitizeHostName()"],
+			[UTILS]: ["$which()", "getRemoteHostDir()"],
 		},
 	},
 	/** ssh_manage create, update and delete: one method, and a host that can be added but not removed is not offered. */
@@ -1839,8 +1842,8 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 			[`${AGENT}/ssh/config-writer`]: [
 				"readSSHConfigFile()",
 				"removeSSHHost()",
-				"updateSSHHost()",
 				"validateHostName()",
+				"writeSSHConfigFile()",
 			],
 			[`${AGENT}/ssh/connection-manager`]: ["invalidateHostMetadata()"],
 			[UTILS]: ["getSSHConfigPath()"],

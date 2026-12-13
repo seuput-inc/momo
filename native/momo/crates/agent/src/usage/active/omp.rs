@@ -421,6 +421,23 @@ mod tests {
         );
     }
 
+    /// The omp Momo's updater moves to unasked is exactly the tested one (`src/shared/omp-tested.json`,
+    /// `tools/omp` `pinned_target`): below the reader's release it held omp 19.6.0 as untested and every Ultra sign-in
+    /// kept asking for an update Momo itself never made (#603).
+    #[test]
+    fn the_tested_omp_reads_google_ai_ultra_usage() {
+        let pin: Value = serde_json::from_str(include_str!(
+            "../../../../../../../src/shared/omp-tested.json"
+        ))
+        .unwrap();
+        let tested = pin["version"].as_str().unwrap();
+        assert!(is_version(tested), "{tested}");
+        assert!(
+            !is_newer(ULTRA_USAGE_OMP, Some(tested)),
+            "tested omp {tested} is below {ULTRA_USAGE_OMP}"
+        );
+    }
+
     /// Another sign-in of the profile that missed its read too, or the Gemini CLI route Momo reads itself, means the
     /// read failed for more than the omp: it stays a passing `no_report`, which keeps the account's last figures and
     /// its place in rotation, never a lasting "update omp" (#595).

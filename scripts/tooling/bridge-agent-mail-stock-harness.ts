@@ -33,7 +33,10 @@ export const TOOL = "TOOL-MARK run";
 /** A prompt whose turn runs two shell calls in one batch (`sleep 3` each), then replies. */
 export const PARALLEL = "PARALLEL-MARK run";
 
-/** A prompt whose turn starts a background shell job (`sleep 300`, `async: true`) and then `wait`s on it. */
+/**
+ * A prompt whose turn starts a long shell call (`sleep 300`) and then `wait`s on its job: the tested omp moves the call
+ * to the background after its 60 s window, or at once when a message arrives (bash `async: true` before omp 19.4.10).
+ */
 export const WAIT = "WAIT-MARK run";
 
 /** A prompt whose turn takes three steps, one shell call each (`sleep 2`), then replies. */
@@ -182,7 +185,7 @@ export async function startProvider(): Promise<Provider> {
 			if (shell && wait && body.includes(WAIT) && results < 2) {
 				reply(
 					results === 0
-						? [{ id: "call_job", name: shell, args: { command: "sleep 300", async: true } }]
+						? [{ id: "call_job", name: shell, args: { command: "sleep 300" } }]
 						: [{ id: "call_wait", name: wait, args: {} }],
 				);
 				return;

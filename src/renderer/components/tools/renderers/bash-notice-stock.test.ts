@@ -3,8 +3,10 @@
  * `stripBackgroundNotice`) against stock: every notice stock's own
  * `formatBackgroundNotice` (pi-coding-agent/src/tools/details/bash.ts) writes comes off exactly
  * as stock's `stripTrailingNotice` (pi-coding-agent/src/tools/output-meta-format.ts) removes it.
- * Stock's matcher, `isBackgroundNotice`, is not exported, and the renderer
- * cannot import stock: both run in Bun over the same texts.
+ * Stock's matcher is inline in its card (ui/tools/bash.tsx `stripNotices`), and the renderer
+ * cannot import stock: both run in Bun over the same texts. The other notices stock appends
+ * (wall time, timeout clamp, exit code, the raw-output footer) come off the card's output too
+ * (`parseBashResult`), as stock's own formatters word them.
  */
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -25,9 +27,14 @@ describe.skipIf(!fs.existsSync(stockRoot))("background notice against stock", ()
 			fs.symlinkSync(stockModules, path.join(dir, "node_modules"), "junction");
 			const script = `
 import assert from "node:assert/strict";
-import { formatBackgroundNotice } from "@oh-my-pi/pi-coding-agent/tools/details/bash";
-import { stripTrailingNotice } from "@oh-my-pi/pi-coding-agent/tools/output-meta-format";
-import { stripBackgroundNotice } from ${JSON.stringify(renderer)};
+import {
+	formatBackgroundNotice,
+	formatExitCodeNotice,
+	formatTimeoutClampNotice,
+	formatWallTimeNotice,
+} from "@oh-my-pi/pi-coding-agent/tools/details/bash";
+import { formatRawOutputNotice, stripTrailingNotice } from "@oh-my-pi/pi-coding-agent/tools/output-meta-format";
+import { parseBashResult, stripBackgroundNotice } from ${JSON.stringify(renderer)};
 const bodies = ["", "server ready", "a\\nb\\n", "started\\n\\n", "  indented"];
 for (const id of ["bg_1", "bg-7", "ev_2"]) {
 	for (const timeout of [undefined, 1, 30, 300]) {
@@ -44,6 +51,24 @@ for (const text of [
 	formatBackgroundNotice("bg_1", 30) + "\\nmore output",
 ]) {
 	assert.equal(stripBackgroundNotice(text, "bg_1"), text);
+}
+// The notices stock's bash tool appends (tools/bash.ts \`#buildCompletedResult\`), in its order, and the byte cap's
+// raw-output footer, around a body: the card shows the body and says the rest from \`details\`.
+const details = { exitCode: 2, wallTimeMs: 1234, timeoutSeconds: 5, requestedTimeoutSeconds: 999, artifactId: "42" };
+const notices = [formatWallTimeNotice(1234), formatTimeoutClampNotice(999, 5)].join("\\n");
+const exit = formatExitCodeNotice(2);
+const raw = formatRawOutputNotice("42");
+for (const body of ["server ready", "a\\nb"]) {
+	for (const text of [
+		\`\${body}\n\n\${notices}\n\n\${exit}\n\${raw}\`,
+		\`\${body}\n\${raw}\n\n\${notices}\n\n\${exit}\`,
+	]) {
+		const parsed = parseBashResult({ content: [{ type: "text", text }], details });
+		assert.equal(parsed.output, body, JSON.stringify(text));
+		assert.equal(parsed.exitCode, 2);
+		assert.equal(parsed.artifactId, "42");
+		assert.deepEqual(parsed.clamped, { timeout: 5, requested: 999 });
+	}
 }
 console.log("stock background notice assertions passed");
 `;

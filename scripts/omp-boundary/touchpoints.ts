@@ -522,7 +522,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "bridge",
 		contract: "internal",
 		summary:
-			"In-memory monkey patch: wraps `AgentSession.prototype.restoreInterruptedTurn`, reads `baseSystemPrompt`, calls `agent.setSystemPrompt` and `extensionRunner.createContext` so prompt sections survive stock's restore path, which bypasses the normal hook.",
+			"In-memory monkey patch: wraps `AgentSession.prototype.restoreInterruptedTurn`, reads `baseSystemPrompt`, calls `agent.setSystemPrompt` and `extensionRunner.createContext` so prompt sections survive stock's restore path, which bypasses the normal hook. Stock's arguments pass through (omp 19.6's `continuing` subagents).",
 		files: ["resources/gui-bridge/prompt-sections.ts"],
 		stock: [
 			"AgentSession.prototype.restoreInterruptedTurn",
@@ -534,6 +534,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"scripts/tooling/bridge-restore-request-stock.test.ts",
 			"scripts/tooling/bridge-restore-card-stock.test.ts",
 			"scripts/tooling/bridge-restore-subagents-stock.test.ts",
+			"scripts/tooling/bridge-prompt-sections.test.ts",
 		],
 	},
 	{
@@ -1560,7 +1561,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "bridge",
 		contract: "internal",
 		summary:
-			"In-memory monkey patch of shutdown and turn tracing: wraps `agent.abort`, `prompt`, `extensionRunner.emitBeforeAgentStart` and `agent.streamFn`, drives `postmortem.quit`/`exitProcess`, and raises stock's `session_shutdown` handler cap so a stop lets a running command finish.",
+			"In-memory monkey patch of shutdown and turn tracing: wraps `agent.abort`, `prompt`, `extensionRunner.emitBeforeAgentStart` and `agent.streamFn`, drives `postmortem.quit`/`exitProcess`, and raises stock's `session_shutdown` handler cap so a stop lets a running command finish. Wraps `AgentSession.prototype.restoreInterruptedTurn` so its first `sessionManager.getBranch()` read leaves out the `tool_execution_start` entries of a cut batch's calls that landed nothing, and stock (which since omp 19.4.1 replays no started batch) reopens the card the quit cut.",
 		files: [
 			"resources/gui-bridge/quit-journal.ts",
 			"resources/gui-bridge/quit-journal-core.ts",
@@ -1584,8 +1585,12 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"testSetSessionShutdownHandlerTimeoutMs",
 			"@oh-my-pi/pi-natives",
 			"Shell.prototype.run",
+			"AgentSession.prototype.restoreInterruptedTurn",
+			"sessionManager.getBranch",
+			"tool_execution_start",
 		],
 		tests: [
+			"scripts/tooling/bridge-quit-journal.test.ts",
 			"scripts/tooling/bridge-exit-drain-stock.test.ts",
 			"scripts/tooling/bridge-turn-stages-stock.test.ts",
 			"scripts/tooling/bridge-agent-mail-restart-stock.test.ts",
@@ -1770,7 +1775,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "bridge",
 		contract: "internal",
 		summary:
-			"In-memory monkey patch of the embedded shell's `Shell.prototype.run`: a main-agent background bash job's command runs as stock's shell process (`shellProcessCommand`, seeded as stock's `#sessionSeed`) under `momo keep`, outside omp, so a relaunch does not end it; the restore registers the job again under its own id with the bash tool's `asyncJobManager`.",
+			"In-memory monkey patch of the embedded shell's `Shell.prototype.run`: a main-agent background bash job's command runs as stock's shell process (`shellProcessCommand`, seeded as stock's `#sessionSeed`) under `momo keep`, outside omp, so a relaunch does not end it; the restore registers the job again under its own id with the bash tool's `asyncJobManager`. Only on an omp whose bash takes `async` (before 19.4.10, which registers `async.enabled`); from 19.4.10 nothing is kept and the relaunch's follow-up names each job it ended with its command.",
 		files: [
 			"resources/gui-bridge/kept-jobs.ts",
 			"resources/gui-bridge/kept-jobs-core.ts",
@@ -1789,6 +1794,8 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"omp __omp_worker_shell_process",
 			"BashTool session.asyncJobManager.register",
 			"tools/bash.ts #sessionSeed",
+			"@oh-my-pi/pi-coding-agent/config/registry",
+			"async.enabled",
 		],
 		tests: ["scripts/tooling/bridge-restore-request-stock.test.ts", "scripts/tooling/bridge-restart.test.ts"],
 	},
@@ -2674,9 +2681,10 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "copy",
 		contract: "internal",
 		disposition: { kind: "registered", reason: "The renderer draws RPC frames and cannot import omp." },
-		summary: "Copy of stock `tools/details/todo` Roman-numeral phase labels (`phaseRomanNumeral`).",
+		summary:
+			"Copy of stock `pi-utils` `romanNumeral`, the Roman-numeral phase labels of `tools/details/todo` (`formatPhaseDisplayName`; its own `phaseRomanNumeral` before omp 19.6).",
 		files: ["src/renderer/components/tools/renderers/TodoRenderer.tsx"],
-		stock: ["@oh-my-pi/pi-coding-agent/tools/details/todo"],
+		stock: ["@oh-my-pi/pi-utils", "@oh-my-pi/pi-coding-agent/tools/details/todo"],
 		tests: ["src/renderer/components/tools/renderers/todo-stock.test.ts"],
 	},
 	{

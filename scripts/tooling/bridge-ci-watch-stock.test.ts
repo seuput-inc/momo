@@ -55,18 +55,22 @@ const PUSH = pushCommand(
 	[REMOTE, `   1f0e2d3..${MAIN_SHORT}  main -> main`, " * [new branch]      feature -> feature"],
 	"main feature",
 );
-/** A push sent to the background: it takes a moment, as a real one does, so its output exists only after the call ends. */
+/**
+ * A push sent to the background: it holds until the test writes `release` in the repo folder, so its output exists only
+ * after the call ended. omp 19.4.10 took bash `async` away; a message moves a running command to the background at
+ * once (stock's steering signal), as the 60 s window does later.
+ */
 const BACKGROUND_PUSH = pushCommand(
 	[REMOTE, " * [new branch]      background -> background"],
 	"background",
-	"sleep 2; ",
+	"while [ ! -e release ]; do sleep 0.1; done; ",
 );
 const FOREGROUND_PUSH = pushCommand([REMOTE, " * [new branch]      foreground -> foreground"], "foreground");
 
 const PUSH_MARK = "PUSH-MARK push main and feature";
 const ASYNC_MARK = "ASYNC-MARK push in the background, then in the foreground";
 
-type Frame = { type: string; message?: { customType?: string } };
+type Frame = { type: string; toolName?: string; message?: { customType?: string } };
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterAll(async () => {
@@ -108,8 +112,7 @@ async function startProvider(): Promise<{ url: string; bodies: string[] }> {
 			bodies.push(body);
 			const results = body.split('"role":"tool"').length - 1;
 			if (body.includes(PUSH_MARK) && results === 0) res.end(toolCall(shell, { command: PUSH }));
-			else if (body.includes(ASYNC_MARK) && results === 0)
-				res.end(toolCall(shell, { command: BACKGROUND_PUSH, async: true }));
+			else if (body.includes(ASYNC_MARK) && results === 0) res.end(toolCall(shell, { command: BACKGROUND_PUSH }));
 			else if (body.includes(ASYNC_MARK) && results === 1) res.end(toolCall(toolNamed("wait") ?? "wait", {}));
 			else if (body.includes(ASYNC_MARK) && results === 2) res.end(toolCall(shell, { command: FOREGROUND_PUSH }));
 			else res.end(sse({ content: "DONE" }, "stop"));
@@ -443,7 +446,16 @@ describe.skipIf(!supported)("CI watch on stock omp", () => {
 		const provider = await startProvider();
 		const folders = newFolders();
 		const session = await startOmp(provider.url, folders);
-		await session.prompt(ASYNC_MARK);
+		const from = session.frames.length;
+		const turn = session.prompt(ASYNC_MARK);
+		turn.catch(() => undefined);
+		const ended = (type: string) => () =>
+			session.frames.slice(from).some(frame => frame.type === type && frame.toolName === "bash");
+		await expect.poll(ended("tool_execution_start"), { timeout: 60_000 }).toBe(true);
+		await session.send({ type: "steer", message: "Carry on while it pushes" });
+		await expect.poll(ended("tool_execution_end"), { timeout: 30_000 }).toBe(true);
+		writeFileSync(join(folders.root, "release"), "");
+		await turn;
 		await expect.poll(() => watches(journal(folders.isolated)).length, { timeout: 30_000 }).toBe(1);
 		// The background push's output did reach the agent (through `wait`), and still made no watch.
 		expect(provider.bodies.some(body => body.includes("background -> background"))).toBe(true);

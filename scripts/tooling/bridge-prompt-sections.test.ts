@@ -40,7 +40,9 @@ describe("prompt assembly", () => {
 					this.systemPrompt = parts;
 				},
 			};
-			async restoreInterruptedTurn() {
+			restoredWith: unknown[] = [];
+			async restoreInterruptedTurn(...args: unknown[]) {
+				this.restoredWith = args;
 				return true;
 			}
 		}
@@ -57,8 +59,11 @@ describe("prompt assembly", () => {
 		expect(withTurnSections(session.baseSystemPrompt, ctx)[0]).toBe("new");
 		session.baseSystemPrompt[0] = "base";
 		keepSectionsOnRestore(Session.prototype);
-		await session.restoreInterruptedTurn();
+		// omp 19.6 passes the subagents that go on as background jobs; the wrapper hands them on.
+		const continuing = { call_task: ["Worker"] };
+		await (session.restoreInterruptedTurn as (continuing: unknown) => Promise<boolean>)(continuing);
 		expect(session.systemPrompt).toEqual(expected);
+		expect(session.restoredWith).toEqual([continuing]);
 		current = "changed";
 		expect(withTurnSections(session.baseSystemPrompt, ctx)).toEqual(["base", "one", "two", "changed"]);
 	});
