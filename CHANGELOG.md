@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.17.0] - 2026-12-14
+
+이제 오케스트레이션의 `이미지 생성` 역할로 구독 계정에서 이미지를 만들 수 있고, 계정의 크레딧이나 한도가 소진되어도 다른 계정으로 바꿔 작업을 이어 갑니다.
+
+- **이미지 생성** — 오케스트레이션에 `이미지 생성` 역할 풀을 추가하고, 이미지 생성 도구(`momo_generate_image`, `generate_image`)가 이 풀을 함께 쓰도록 통합했습니다. 구독 계정(Codex/ChatGPT, Antigravity, Google AI Ultra)과 직접 추가한 API 계정의 한도를 순서대로 사용하고, `momo_session_open(model: "image")`로 이미지 작업을 맡길 수 있습니다. 풀에 계정이 없을 때 유료 API로 자동 과금되지 않습니다. (#596)
+- **계정 자동 전환** — `Your workspace is out of credits`처럼 크레딧이나 한도가 소진되었다는 오류가 나면 해당 계정을 즉시 제외하고, 같은 모델을 쓸 수 있는 다른 계정으로 바꿔 중단된 턴을 이어서 실행합니다. (#600)
+- **완료된 봇 워커 정리** — 작업이 끝난 봇 워커 세션이 사이드바에 계속 쌓이던 문제를 고쳤습니다. Git 저장소가 아닌 폴더, Windows, 재시작 후 복원된 세션, 탭이 이미 닫힌 저장 세션에서도 완료된 작업의 워커를 안전하게 닫고 정리합니다. 사람이 입력한 세션, 외부 워크트리, 아직 병합되지 않은 작업은 그대로 둡니다. (#602)
+- **사용량 계정 목록** — 사용량 팝오버 오른쪽의 계정 목록을 더 촘촘하게 바꿨습니다. 데스크톱에서는 2열, 모바일에서는 한 행에 맞춰 계정 4~6개를 스크롤 없이 볼 수 있고, Antigravity 항목도 2열로 정렬합니다. (#599)
+- **A2UI 카드 정렬** — `Row` 안의 `Stat`, `Model3D`, `Card`, `Image`가 같은 폭으로 나란히 정렬됩니다. 좁은 화면에서는 2×2 또는 한 열로 쌓이고, 버튼은 36px 터치 영역을 갖추며, 3D 미리보기 정보는 두 줄로 간결하게 표시합니다. (#604)
+- **Windows 테스트 안정화** — 간헐적으로 실패하던 Windows E2E 테스트 2개의 타이밍 문제를 근본적으로 고쳤습니다. (#601)
+
+<!-- en -->
+
+Image generation now runs through an `Image generation` role in orchestration using your subscription accounts, and Momo switches to another account and keeps working when one runs out of credits or hits its limit.
+
+- **Image generation** — Added an `Image generation` role pool to orchestration, and the image generation tools (`momo_generate_image`, `generate_image`) now draw from it. Momo works through the limits of your subscription accounts (Codex/ChatGPT, Antigravity, Google AI Ultra) and the API accounts you added yourself, and you can hand off image work with `momo_session_open(model: "image")`. When the pool has no accounts, Momo never falls back to paid API billing on its own. (#596)
+- **Automatic account switching** — When an account runs out of credits or hits its limit (for example `Your workspace is out of credits`), Momo sets that account aside right away, switches to another account that supports the same model and continues the interrupted turn. (#600)
+- **Finished bot workers** — Fixed finished bot worker sessions piling up in the sidebar. Momo now closes and cleans up workers of completed items in folders without Git, on Windows, after a restart and for saved sessions whose tab was already closed. Sessions you typed in, external worktrees and unmerged work stay untouched. (#602)
+- **Usage account list** — The account list on the right of the usage popover is now more compact: two columns on desktop and a tighter row on mobile show four to six accounts without scrolling, and Antigravity entries line up in two columns. (#599)
+- **A2UI layout** — `Stat`, `Model3D`, `Card` and `Image` inside a `Row` now share the width evenly. On narrow screens they stack as a 2×2 grid or a single column, buttons keep a 36px touch target, and the 3D preview shows its details in two compact lines. (#604)
+- **Windows tests** — Fixed the timing behind two intermittent Windows E2E test failures. (#601)
+
 ## [0.16.1] - 2026-12-14
 
 Momo를 다시 시작해도 대화별로 선택한 모델이 유지되고, 하위 작업이 진행 중일 때는 상위 대화의 입력창에도 작업 표시가 나타납니다.
