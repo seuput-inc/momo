@@ -57,6 +57,27 @@ describe("ImageRenderer", () => {
 		expect(container.textContent).toContain("openai-codex · gpt-image-2-codex · 1024x1024 · quality medium");
 	});
 
+	it("shows a pooled result with the provider, dimensions and inline image from the bridge", async () => {
+		const result = {
+			content: [
+				{ type: "text", text: "Generated image" },
+				{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+			],
+			details: {
+				backend: { kind: "omp" },
+				provider: "antigravity-cli",
+				model: "gemini-4-neon",
+				imagePaths: ["/work/new.png"],
+				images: [{ size: "32x64", data: "iVBORw0KGgo=", mimeType: "image/png" }],
+			},
+		};
+		await mount(<ImageRenderer args={{ subject: "a cat" }} result={result} />);
+		expect(container.querySelectorAll("img")).toHaveLength(1);
+		expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+		expect(container.textContent).toContain("antigravity-cli · gemini-4-neon · 32x64");
+		expect(container.textContent).toContain("/work/new.png");
+	});
+
 	it("leaves out what the backend did not report", async () => {
 		await mount(<ImageRenderer args={{ subject: "a cat" }} result={generated({})} />);
 		expect(container.textContent).toContain("openai-codex · gpt-image-2-codex");

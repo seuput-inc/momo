@@ -204,7 +204,7 @@ export const FEATURES = {
 	exitDrain: "An omp that ends by itself finishes its exit cleanup first (a login refresh being saved)",
 	turnStages: "Turn stages recorded when a turn waits long for the model or ends without output (gui-runtime.jsonl)",
 	askForm: "An ask form's paragraphs, tables and pictures on its question card",
-	imageSubscription: "Image generation only on the ChatGPT subscription's image model, never on a billed API key",
+	imageSubscription: "Image generation pool with a ChatGPT subscription fallback",
 	a2ui: "Interactive surfaces the agent draws in the chat (A2UI)",
 } as const;
 
@@ -2314,8 +2314,8 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 			[`${AGENT}/utils/render-utils`]: ["disambiguateDisplayLabels()"],
 		},
 	},
-	/** image-subscription.ts: the public `tool_call` hook (`input`, `block`) only. Imports nothing from omp. */
-	imageSubscription: {},
+	/** Forward the stock name only to the registered RPC host tool. */
+	imageSubscription: { session: ["hasRpcHostTool()", "getToolByName()", "getEnabledToolNames()"] },
 	/**
 	 * modes/a2ui.ts: the extension API's tool registration (the `a2ui` tool, registered on the main bind by index.ts's
 	 * factory) and active tool set (no button waits in a run with `ask` off), its zod for the tool schema, and pi-ai's

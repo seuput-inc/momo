@@ -30,7 +30,7 @@ export const FALLBACK_TRIGGERS = ["rate_limit", "quota_exhausted", "auth_error",
 export const FallbackTriggerSchema = z.enum(FALLBACK_TRIGGERS);
 export type FallbackTrigger = z.infer<typeof FallbackTriggerSchema>;
 
-export const ORCHESTRATION_ROLES = ["defaultCoordinator", "worker", "review", "fastHelper", "design"] as const;
+export const ORCHESTRATION_ROLES = ["defaultCoordinator", "worker", "review", "fastHelper", "design", "image"] as const;
 export type OrchestrationRoleKey = (typeof ORCHESTRATION_ROLES)[number];
 
 export function isOrchestrationRole(value: unknown): value is OrchestrationRoleKey {
@@ -80,6 +80,7 @@ export const OrchestrationConfigSchema = z.object({
 	worker: z.optional(z.nullable(AccountModelRefSchema)),
 	review: z.optional(z.nullable(AccountModelRefSchema)),
 	design: z.optional(z.nullable(AccountModelRefSchema)),
+	image: z.optional(z.nullable(AccountModelRefSchema)),
 	roleAlternates: z.optional(z.record(z.string(), z.array(AccountModelRefSchema))),
 	fastHelper: z.optional(z.nullable(AccountModelRefSchema)),
 	fallback: FallbackConfigSchema,

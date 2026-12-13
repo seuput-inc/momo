@@ -902,6 +902,10 @@ async fn orchestration_get_reads_the_roles_fallback_and_accounts_of_the_computer
     assert!(text.contains("- review (Review): (empty)"), "{text}");
     assert!(text.contains("- design (Design): (empty)"), "{text}");
     assert!(
+        text.contains("- image (Image generation): (empty)"),
+        "{text}"
+    );
+    assert!(
         text.contains("Automatic fallback: off; triggers: rate_limit"),
         "{text}"
     );

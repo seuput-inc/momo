@@ -221,12 +221,13 @@ describe("orchestration in the Run chip", () => {
 				await vi.dynamicImportSettled();
 			});
 			const panel = document.querySelector(`[role="dialog"] [data-orchestration-section][aria-label="${label}"]`);
-			expect(panel?.querySelectorAll("[data-orchestration-role]")).toHaveLength(4);
+			expect(panel?.querySelectorAll("[data-orchestration-role]")).toHaveLength(5);
+			expect(panel?.textContent).toContain(lang === "ko" ? "이미지 생성" : "Image generation");
 			if (device) {
 				expect(target).toHaveBeenCalledWith(device);
 				expect(panel?.textContent).toContain("데스크탑");
 			}
-			for (const role of ["review", "worker", "fastHelper", "design"]) {
+			for (const role of ["review", "worker", "fastHelper", "design", "image"]) {
 				const trigger = panel?.querySelector<HTMLButtonElement>(
 					`[data-orchestration-role="${role}"] [data-role-model]`,
 				);

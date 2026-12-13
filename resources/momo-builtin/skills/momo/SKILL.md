@@ -10,6 +10,7 @@ Use `momo_session_open` and `momo_session_send` so the host records your session
 ## Tools
 
 - `momo_sessions` — `scope` (`window` default, `app`, `stored`, `worktrees`: checkouts per computer as JSON, newer than `since`, only those `select` names), `device`, `folder`, `status`, `mine`, `query`, `limit`: state, step, subagents, todos, your own marked, and paired devices.
+- `momo_generate_image` — create or edit an image from any chat using the Image generation pool. Give `prompt`, optional `aspect_ratio` or `size`, local `reference_images`, and an optional new `output_path` in the working folder. Set `model` only on an explicit user request. The existing `generate_image` shares this pool. Paid API accounts must be selected in the pool. For a separate image session call `momo_session_open` with `model: "image"`.
 - `momo_session_open` — `message`, `folder`, `device`, `model`, `mode`, `worktree`, `throwaway` (a one-off: closed and deleted once its outcome reaches you and its work is safe to remove), `reopen` (`restore` with it); `sessions` for several at once; `show`.
 - `momo_session_send` — `session` or `sessions` (several, or all your open children: skill://momo/references/orchestration.md), `message` (a running session reads it at its next step; nothing holds it until the turn ends), `request_id`, `attachments` (pictures and files along with it: skill://momo/references/orchestration.md).
 - `momo_session_result` — `session` or `sessions`, `wait`, `until` (`all`, `any`), `timeout_seconds`.

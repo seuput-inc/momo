@@ -111,6 +111,50 @@ pub struct Candidate {
     pub effort: Option<String>,
 }
 
+/// Rank a role member using only the registered account's existing usage readings. The caller
+/// supplies local load so session launches and standalone tools share the same quota rules.
+pub fn candidate_for(
+    selection: &crate::accounts::AccountModelRef,
+    usage: &[super::UsageEntry],
+    now: u64,
+    load: f64,
+) -> Candidate {
+    use super::{UsageState, WindowKind, rotation::relevant_windows};
+    let id = &selection.account_id;
+    let model = crate::agent::concrete_model(&selection.model_id);
+    let provider = selection.sub_provider.as_deref();
+    let mut facts = Candidate {
+        model_id: model.map(str::to_owned),
+        effort: selection.effort.clone(),
+        capacity: 1.0,
+        load,
+        ..Default::default()
+    };
+    for entry in usage
+        .iter()
+        .filter(|e| &e.account_id == id && provider.is_none_or(|p| e.provider == p))
+    {
+        if entry.state == UsageState::AuthExpired
+            || entry.cooldown_until_ms.is_some_and(|end| end > now)
+        {
+            facts.hot = true;
+            facts.headroom = Some(0.);
+        } else if entry.state == UsageState::Ok {
+            for window in relevant_windows(entry, model) {
+                let Some(used) = window.used else { continue };
+                let used = if window.resets_at_ms.is_some_and(|end| end <= now) {
+                    0.
+                } else {
+                    used.clamp(0., 1.)
+                };
+                facts.hot |= window.kind == WindowKind::FiveHour && used >= 0.85;
+                facts.headroom = Some(facts.headroom.unwrap_or(1.).min(1. - used));
+            }
+        }
+    }
+    facts
+}
+
 pub fn candidate_score(facts: &Candidate, nature: Option<Nature>) -> f64 {
     let headroom = facts.headroom.unwrap_or(UNKNOWN_HEADROOM);
     let per_account = facts.load / facts.capacity.max(1.0);

@@ -4770,25 +4770,15 @@ fn validate_orchestration_refs(
     config: &OrchestrationConfig,
     accounts: &[StoredAccount],
 ) -> Result<(), String> {
-    for (role, primary) in [
-        ("defaultCoordinator", &config.default_coordinator),
-        ("worker", &config.worker),
-        ("review", &config.review),
-        ("fastHelper", &config.fast_helper),
-        ("design", &config.design),
-    ] {
-        for model in primary
-            .iter()
-            .chain(config.role_alternates.get(role).into_iter().flatten())
-        {
+    for (role, _) in OrchestrationConfig::ROLES {
+        for model in config.role_models(role) {
             validate_model_ref(role, model, accounts)?;
         }
     }
     if config.role_alternates.keys().any(|role| {
-        !matches!(
-            role.as_str(),
-            "defaultCoordinator" | "worker" | "review" | "fastHelper" | "design"
-        )
+        !OrchestrationConfig::ROLES
+            .iter()
+            .any(|(key, _)| key == role)
     }) {
         return Err("unknown orchestration role".to_owned());
     }
@@ -4896,6 +4886,7 @@ fn orchestration_refs_mut(
         &mut config.review,
         &mut config.fast_helper,
         &mut config.design,
+        &mut config.image,
     ]
     .into_iter()
     .flatten()
@@ -4947,6 +4938,7 @@ fn clear_model_refs(
         ("review", &mut config.review),
         ("fastHelper", &mut config.fast_helper),
         ("design", &mut config.design),
+        ("image", &mut config.image),
     ] {
         let alternates = config.role_alternates.get_mut(role);
         let primary_removed = primary.as_ref().is_some_and(&remove);

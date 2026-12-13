@@ -441,7 +441,8 @@ async fn orchestration_roles_are_allocated_once_per_child_before_spawn() {
             "a",
             "momo_session_open",
             json!({"sessions":[
-                {"model":"design"}, {"model":"review"}, {"model":"design"}, {}
+                {"model":"design"}, {"model":"review"}, {"model":"design"}, {},
+                {"model":"image"}, {"model":"Image"}
             ]}),
             None,
         )
@@ -457,6 +458,8 @@ async fn orchestration_roles_are_allocated_once_per_child_before_spawn() {
         json!({"role":"design","slot":1}),
         json!({"role":"review","slot":0}),
         json!({"role":"worker","slot":0}),
+        json!({"role":"image","slot":0}),
+        json!({"role":"image","slot":1}),
     ]
     .map(|r| r.to_string());
     expected.sort();

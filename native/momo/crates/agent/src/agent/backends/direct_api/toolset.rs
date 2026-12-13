@@ -43,7 +43,7 @@ impl Profile {
             "gui_terminal_read" => matches!(role, Worker | Review) && (full || working),
             "gui_visualize" => role == Chat && full,
             "momo_report" => matches!(role, Worker | Review | FastHelper),
-            "momo_recall" => true,
+            "momo_recall" | "momo_generate_image" => true,
             "momo_a2ui" => matches!(role, Coordinator | Chat),
             "momo_skill" => role != FastHelper,
             "momo_memory" => role == Coordinator || (matches!(role, Chat | Worker) && full),
@@ -227,6 +227,9 @@ mod tests {
     #[test]
     fn projection_uses_cost_stage_and_new_mcp_schemas_and_keeps_the_scope() {
         let mut catalog = builtin_tool_schemas(true);
+        let mut image = catalog[0].clone();
+        image.name = "momo_generate_image".into();
+        catalog.push(image);
         let mut spec = SessionSpec::new("chat", ".");
         let mut turn = TurnInput::text("inspect");
         let mut tools = Toolset::default();
@@ -236,6 +239,7 @@ mod tests {
         assert!(tools.refresh(&catalog, &spec, &turn, Stage::Start));
         assert!(json!(tools.schemas).to_string().len() < full);
         assert!(!has(&tools.schemas, "run_command"));
+        assert!(has(&tools.schemas, "momo_generate_image"));
         assert!(!tools.refresh(&catalog, &spec, &turn, Stage::Start));
         assert!(tools.refresh(&catalog, &spec, &turn, Stage::Work));
         assert!(has(&tools.schemas, "run_command"));
@@ -263,6 +267,7 @@ mod tests {
         scoped.refresh(&catalog, &spec, &turn, Stage::Start);
         assert!(has(&scoped.schemas, "run_command"));
         assert!(!has(&scoped.schemas, "edit_file"));
+        assert!(!has(&scoped.schemas, "momo_generate_image"));
         assert!(!has(&scoped.schemas, "mcp__notes__get"));
         assert!(scoped.deferred.is_empty());
     }

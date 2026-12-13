@@ -1088,13 +1088,6 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
     let eligible = |account: &&crate::accounts::RegisteredAccount| {
         account.enabled && (!pinned || account.backend == wanted)
     };
-    let role_ref = |r: &str| match r {
-        "worker" => config.worker.as_ref(),
-        "review" => config.review.as_ref(),
-        "fastHelper" => config.fast_helper.as_ref(),
-        "design" => config.design.as_ref(),
-        _ => config.default_coordinator.as_ref(),
-    };
     let options = super::rules::LaunchAccounts {
         routed,
         pinned,
@@ -1107,16 +1100,14 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
             || item["botChat"]["botChatSessionPath"].is_string()
             || (item["fresh"] != true && !worker),
     };
-    let from_ref = |r: &AccountModelRef| {
-        accounts
-            .iter()
-            .filter(eligible)
-            .find(|a| a.id == r.account_id && a.status == AccountStatus::Ready)?;
-        let model = concrete_model(&r.model_id)?;
-        Some(
-            json!({"accountId":r.account_id,"model":model,"subProvider":r.sub_provider,"speed":r.speed,"effort":r.effort}),
-        )
+    let available = |r: &&AccountModelRef| {
+        concrete_model(&r.model_id).is_some()
+            && accounts
+                .iter()
+                .filter(eligible)
+                .any(|a| a.id == r.account_id && a.status == AccountStatus::Ready)
     };
+    let from_ref = |r: &AccountModelRef| json!({"accountId":r.account_id,"model":concrete_model(&r.model_id),"subProvider":r.sub_provider,"speed":r.speed,"effort":r.effort});
     for lookup in options.order() {
         let same = lookup == "sameBackend";
         if !same {
@@ -1126,13 +1117,22 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
                 "role" => role.unwrap_or("worker"),
                 _ => "worker",
             };
-            let refs = role_ref(key)
-                .into_iter()
-                .chain(config.role_alternates.get(key).into_iter().flatten());
-            let candidates = refs.filter_map(from_ref).collect::<Vec<_>>();
+            let defaults = if key == "image" && config.role_models(key).next().is_none() {
+                crate::agent::image_generation::subscription_defaults(registry, &accounts)
+            } else {
+                Vec::new()
+            };
+            let candidates = config
+                .role_models(key)
+                .chain(&defaults)
+                .filter(available)
+                .collect::<Vec<_>>();
+            if key == "image" && candidates.is_empty() {
+                return Err(failed(crate::agent::image_generation::CHOOSE));
+            }
             if !candidates.is_empty() {
                 if lookup != "routedWorker" || candidates.len() == 1 {
-                    return Ok(candidates[0].clone());
+                    return Ok(from_ref(candidates[0]));
                 }
                 use crate::usage::distribution::pick;
                 let now = crate::clock::now_ms();
@@ -1152,13 +1152,13 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
                     &facts,
                 )
                 .unwrap_or_default();
-                return Ok(candidates[index].clone());
+                return Ok(from_ref(candidates[index]));
             }
             if !matches!(lookup, "coordinator" | "pinnedWorker" | "routedWorker") {
                 continue;
             }
-            if let Some(choice) = config.fallback.default_chain.iter().find_map(from_ref) {
-                return Ok(choice);
+            if let Some(choice) = config.fallback.default_chain.iter().find(available) {
+                return Ok(from_ref(choice));
             }
         }
         let coord = config.default_coordinator.as_ref();
@@ -1198,58 +1198,23 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
     Ok(Value::Null)
 }
 
-/// Use the same scoped windows and scoring as account rotation. No provider request
-/// or model discovery is allowed on this path.
 fn worker_facts(
-    selection: &Value,
+    selection: &crate::accounts::AccountModelRef,
     usage: &[crate::usage::UsageEntry],
     now: u64,
 ) -> crate::usage::distribution::Candidate {
-    use crate::usage::{
-        UsageState, WindowKind, distribution::Candidate, rotation::relevant_windows,
-    };
-    let id = selection["accountId"].as_str().unwrap_or_default();
-    let model = selection["model"].as_str();
-    let provider = selection["subProvider"].as_str();
-    let mut facts = Candidate {
-        model_id: model.map(str::to_owned),
-        effort: selection["effort"].as_str().map(str::to_owned),
-        capacity: 1.0,
-        load: super::ctx_of(super::DESKTOP).map_or(0., |ctx| {
-            ctx.with(|pool| {
-                pool.entries
-                    .iter()
-                    .filter(|e| {
-                        e.account_id.as_deref() == Some(id) && (e.busy() || e.is_starting())
-                    })
-                    .count() as f64
-            })
-        }),
-        ..Default::default()
-    };
-    for entry in usage
-        .iter()
-        .filter(|e| e.account_id == id && provider.is_none_or(|p| e.provider == p))
-    {
-        if entry.state == UsageState::AuthExpired
-            || entry.cooldown_until_ms.is_some_and(|end| end > now)
-        {
-            facts.hot = true;
-            facts.headroom = Some(0.);
-        } else if entry.state == UsageState::Ok {
-            for window in relevant_windows(entry, model) {
-                let Some(used) = window.used else { continue };
-                let used = if window.resets_at_ms.is_some_and(|end| end <= now) {
-                    0.
-                } else {
-                    used.clamp(0., 1.)
-                };
-                facts.hot |= window.kind == WindowKind::FiveHour && used >= 0.85;
-                facts.headroom = Some(facts.headroom.unwrap_or(1.).min(1. - used));
-            }
-        }
-    }
-    facts
+    let load = super::ctx_of(super::DESKTOP).map_or(0., |ctx| {
+        ctx.with(|pool| {
+            pool.entries
+                .iter()
+                .filter(|e| {
+                    e.account_id.as_deref() == Some(selection.account_id.as_str())
+                        && (e.busy() || e.is_starting())
+                })
+                .count() as f64
+        })
+    });
+    crate::usage::distribution::candidate_for(selection, usage, now, load)
 }
 
 #[cfg(test)]
@@ -1347,6 +1312,64 @@ mod tests {
                 assert_eq!(pool.tab_status(entry, "/bot")["modelId"], "gemini-4-neon");
             });
         }
+    }
+
+    #[test]
+    fn image_role_rotates_by_slot_and_skips_an_account_on_cooldown() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let add = |provider, model: &str| {
+            let account = registry
+                .add_api(crate::accounts::AddApiRequest {
+                    backend: BackendId::DirectApi(provider),
+                    label: model.into(),
+                    api_key: "test-image".into(),
+                    custom_base_url: None,
+                })
+                .account
+                .unwrap();
+            json!({"accountId":account.id,"modelId":model})
+        };
+        let first = add(DirectApiProvider::Google, "gemini-4-neon");
+        let second = add(DirectApiProvider::OpenAi, "gpt-6.3-astra");
+        // Even a valid general fallback must not authorize a paid image session.
+        let fallback =
+            serde_json::from_value(json!({"fallback":{"defaultChain":[first]}})).unwrap();
+        assert!(registry.orchestration_update(fallback).ok);
+        assert!(
+            select_launch(
+                &registry,
+                &json!({
+                    "fresh":true, "restoredAccount":{"workerRoute":{"role":"image","slot":0}}
+                })
+            )
+            .is_err()
+        );
+        let config = serde_json::from_value(json!({
+            "image": first, "roleAlternates": {"image": [second]}
+        }))
+        .unwrap();
+        assert!(registry.orchestration_update(config).ok);
+        let launch = |slot: u64| {
+            select_launch(
+                &registry,
+                &json!({
+                    "fresh":true, "restoredAccount":{"workerRoute":{"role":"image","slot":slot}}
+                }),
+            )
+            .unwrap()
+        };
+        assert_eq!(launch(0)["model"], first["modelId"]);
+        assert_eq!(launch(1)["model"], second["modelId"]);
+        assert_eq!(launch(2)["model"], first["modelId"]);
+
+        let usage = crate::usage::book_for_dir(profile.path());
+        usage.cool_down(
+            first["accountId"].as_str().unwrap(),
+            "google",
+            crate::clock::now_ms() + 60_000,
+        );
+        assert_eq!(launch(0)["accountId"], second["accountId"]);
     }
 
     #[test]

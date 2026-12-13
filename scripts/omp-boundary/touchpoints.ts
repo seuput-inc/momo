@@ -1681,16 +1681,21 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 	{
 		id: "B58",
 		area: "bridge",
-		contract: "public",
+		contract: "internal",
 		summary:
-			"Image generation pinned to the subscription's image model: the public tool_call hook revises a generate_image call's `model` and refuses any other, so stock never falls through to a billed provider.",
+			"An in-memory patch wraps the approved generate_image executor to call the image pool. Without a pool the original executor stays pinned to ChatGPT.",
 		files: [
 			"resources/gui-bridge/image-subscription.ts",
 			"resources/gui-bridge/image-subscription-core.ts",
 			"resources/gui-bridge/capabilities.ts",
 		],
-		stock: ["omp://extensions.md#tool_call", "generate_image `model` argument"],
-		tests: ["scripts/tooling/bridge-image-subscription-stock.test.ts"],
+		stock: [
+			"omp://extensions.md#tool_call",
+			"generate_image parameters",
+			"AgentSession.hasRpcHostTool/getToolByName/getEnabledToolNames",
+			"ExtensionToolWrapper.tool.execute",
+		],
+		tests: ["scripts/tooling/bridge-image-subscription-stock.test.ts", "scripts/tooling/image-subscription.test.ts"],
 	},
 	{
 		id: "B59",
@@ -2212,6 +2217,23 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"SecurityStore.openForCwd",
 		],
 		tests: ["scripts/tooling/stock-helper-folder.test.ts"],
+	},
+	{
+		id: "H17",
+		area: "helper",
+		contract: "internal",
+		summary:
+			"A one-shot image request uses stock profile credentials, Google AI Ultra plan requests or the Antigravity CLI image client.",
+		files: ["resources/gui-bridge/stock-helper/image-request.ts"],
+		stock: [
+			"@oh-my-pi/pi-ai",
+			"@oh-my-pi/pi-ai/providers/google-interactions",
+			"@oh-my-pi/pi-utils",
+			"@oh-my-pi/pi-ai/providers/antigravity-cli/credentials",
+			"@oh-my-pi/pi-catalog/models",
+			"@oh-my-pi/pi-coding-agent/sdk",
+		],
+		tests: ["scripts/tooling/image-request.test.ts"],
 	},
 	{
 		id: "H16",
@@ -2749,5 +2771,24 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		files: ["native/momo/crates/base/src/glab/mod.rs"],
 		stock: ["@oh-my-pi/pi-coding-agent/utils/gitlab", "@oh-my-pi/pi-coding-agent/tools/glab-mr"],
 		tests: [],
+	},
+	{
+		id: "C22",
+		area: "copy",
+		contract: "internal",
+		disposition: {
+			kind: "registered",
+			reason: "Native Codex and Direct API image calls must work when omp is absent.",
+		},
+		summary:
+			"Copy of stock's images/shared OpenAI image size and format rules, Codex prompt format directive and token residency header.",
+		files: ["native/momo/crates/agent/src/agent/image_http.rs"],
+		stock: [
+			"@oh-my-pi/pi-ai/images/shared",
+			"@oh-my-pi/pi-ai/images/openai-hosted",
+			"@oh-my-pi/pi-ai/images/openai-images",
+			"@oh-my-pi/pi-catalog/wire/codex",
+		],
+		tests: ["native/momo/crates/agent/src/agent/image_http.rs"],
 	},
 ];

@@ -1,5 +1,5 @@
 //! `orchestration.get` and `orchestration.set`: Settings › Orchestration for an agent. Each role's model pool (the
-//! coordinator, Worker, Review, Fast helper and Design) with every model's reasoning effort (`auto` included), the
+//! coordinator, Worker, Review, Fast helper, Design and Image generation) with every model's reasoning effort (`auto` included), the
 //! automatic fallback, and the switch to another account on a usage limit; on this computer or on a paired one. Both
 //! go through the core's own `accounts:list`, `orchestration:get` and `orchestration:update` (`AppPorts.accounts`),
 //! so the core validates and clamps what is written exactly as it does for the Settings page.
@@ -18,13 +18,7 @@ const ORCHESTRATION_GET: &str = "orchestration:get";
 const ORCHESTRATION_UPDATE: &str = "orchestration:update";
 
 /// The roles in the order Settings › Orchestration shows them: wire key, then name.
-pub const ROLES: [(&str, &str); 5] = [
-    ("defaultCoordinator", "Coordinator"),
-    ("worker", "Worker"),
-    ("review", "Review"),
-    ("fastHelper", "Fast helper"),
-    ("design", "Design"),
-];
+pub const ROLES: [(&str, &str); 6] = crate::accounts::OrchestrationConfig::ROLES;
 
 /// How many models of one account `orchestration.get` lists unless `account` names it.
 const MODELS_SHOWN: usize = 25;
@@ -216,7 +210,7 @@ fn describe(
         .and_then(Value::as_object)
         .unwrap_or(&empty);
     let mut lines = vec![format!(
-        "Orchestration{} (revision {}). A role tries its pool in order; an empty Worker, Review, Fast helper or Design role runs on the calling session's model.",
+        "Orchestration{} (revision {}). Role pools rotate by usage. An empty image pool uses ChatGPT or Antigravity subscriptions. Other empty roles follow the calling session.",
         on_text(device),
         answer.get("revision").and_then(Value::as_u64).unwrap_or(0)
     )];
