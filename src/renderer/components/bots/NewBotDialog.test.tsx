@@ -11,7 +11,8 @@ import { NewBotDialog } from "./NewBotDialog";
 const create = vi.hoisted(() => vi.fn());
 vi.mock("./bot-launch", () => ({ createBot: create, openBotDialog: vi.fn() }));
 vi.mock("../../stores/bots", () => ({
-	useBotsStore: (select: (store: unknown) => unknown) => select({ state: { bots: [{ name: "Courier" }] } }),
+	useBotsStore: (select: (store: unknown) => unknown) =>
+		select({ state: { bots: [{ id: "bot-1", name: "Courier" }] } }),
 }));
 vi.mock("../../stores/remote", () => ({
 	usePairedHosts: () => [{ deviceId: "studio", name: "Studio", state: "online", platform: "darwin" }],
@@ -79,6 +80,20 @@ async function send(selector: string, type: string) {
 }
 
 describe("NewBotDialog", () => {
+	it("previews a shuffle, lets the owner override both choices and submits them together", async () => {
+		await mount({ name: "Atlas", avatar: { avatarShape: "orb", avatarColor: "sky" } });
+		expect(document.querySelectorAll("[data-avatar-shape]")).toHaveLength(6);
+		expect(document.querySelectorAll("[data-avatar-color]")).toHaveLength(8);
+		expect(field("[data-bot-face]").getAttribute("data-face-shape")).toBe("orb");
+		await send("[data-avatar-shuffle]", "click");
+		expect(field("[data-bot-face]").getAttribute("data-face-shape")).not.toBe("orb");
+		await send('[data-avatar-shape="cat"]', "click");
+		await send('[data-avatar-color="iris"]', "click");
+		expect(field("[data-bot-face]").getAttribute("data-face-shape")).toBe("cat");
+		expect(field('[data-avatar-color="iris"]').getAttribute("aria-checked")).toBe("true");
+		await send("form", "submit");
+		expect(create.mock.lastCall?.[0].avatar).toEqual({ avatarColor: "iris", avatarShape: "cat" });
+	});
 	it("keeps a host with only folder preview unavailable without sending a create", async () => {
 		folder.mockImplementationOnce(async () => ({ folder: "/local" }));
 		folder.mockImplementationOnce(async () => ({ folder: "/old" }));
@@ -102,7 +117,16 @@ describe("NewBotDialog", () => {
 		expect(field("input").hasAttribute("aria-invalid")).toBe(false);
 		expect(document.querySelector('[id$="-model"]')).toBeNull();
 		await send("form", "submit");
-		expect(create).toHaveBeenCalledWith({ device: "studio", name: "Courier", purpose: "" });
+		expect(create).toHaveBeenCalledWith({
+			device: "studio",
+			name: "Courier",
+			purpose: "",
+			avatar: {
+				avatarAuto: true,
+				avatarColor: field('[data-avatar-color][aria-checked="true"]').getAttribute("data-avatar-color"),
+				avatarShape: field('[data-avatar-shape][aria-checked="true"]').getAttribute("data-avatar-shape"),
+			},
+		});
 		expect(models).not.toHaveBeenCalled();
 		expect(close).toHaveBeenCalled();
 	});

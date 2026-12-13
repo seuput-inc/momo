@@ -7,10 +7,13 @@
  * life (`bot-face-life.ts`).
  */
 
+import type { AvatarShape } from "../../shared/bot-avatar";
+
 export const FACE_VIEWBOX = 32;
 
 export type FaceTraits = {
 	bodyColor: string;
+	shape?: AvatarShape;
 	/** Cubic circle handles; a little more gives the head a softer square silhouette. */
 	roundness: number;
 	eyeWidth: number;
@@ -104,21 +107,71 @@ export function seededStream(seed: string): () => number {
 	};
 }
 
-export function faceTraits(seed: string): FaceTraits {
+const hueIndex = (sample: number) => Math.floor(sample * HUES.length);
+
+export function legacyHueIndex(seed: string): number {
+	return hueIndex(seededStream(seed)());
+}
+
+export function faceTraits(seed: string, shape?: AvatarShape): FaceTraits {
 	const random = seededStream(seed);
-	const hue = HUES[Math.floor(random() * HUES.length)];
+	const hue = HUES[hueIndex(random())];
 	const chroma = CHROMAS[Math.floor(random() * CHROMAS.length)];
 	const lightness = LIGHTNESSES[Math.floor(random() * LIGHTNESSES.length)];
 	return {
+		shape,
 		bodyColor: `oklch(${lightness} ${chroma} ${hue})`,
 		roundness: round(0.55 + random() * 0.09),
 		eyeWidth: round(3.3 + random() * 0.8),
 		eyeHeight: round(6.8 + random() * 1.4),
 		eyeGap: round(3.7 + random() * 0.7),
-		eyeY: round(-2.1 + random() * 0.9),
+		eyeY: round(-2.1 + random() * 0.9 + (shape ? EYE_OFFSET[shape] : 0)),
 		eyeTilt: round(-3 + random() * 6),
 	};
 }
+
+// Centre the eyes on the mass of the clay below the ears, peak or petals.
+const EYE_OFFSET: Record<AvatarShape, number> = { orb: 0, squircle: 0, capsule: 2, pebble: 2, cat: 2.5, cloud: 1.6 };
+
+// Closed cubic contours in the eyes' 32-unit space. Start at the last endpoint,
+// then bend each pair of control points and its endpoint with the moving shell.
+type Cubic = [number, number, number, number, number, number];
+const CONTOURS: Record<Exclude<AvatarShape, "orb">, Cubic[]> = {
+	squircle: [
+		[11.6, -14, 14, -11.6, 14, 0],
+		[14, 11.6, 11.6, 14, 0, 14],
+		[-11.6, 14, -14, 11.6, -14, 0],
+		[-14, -11.6, -11.6, -14, 0, -14],
+	],
+	capsule: [
+		[-1.5, -8.7, 1.5, -8.7, 4.5, -8.5],
+		[18.7, -8, 18.7, 12.6, 4.5, 13],
+		[1.5, 13.2, -1.5, 13.2, -4.5, 13],
+		[-18.7, 12.6, -18.7, -8, -4.5, -8.5],
+	],
+	pebble: [
+		[8, -15.5, 14, -4, 14, 3],
+		[14, 10, 8, 14, -0.5, 14],
+		[-9, 14, -14.5, 10, -14.5, 4],
+		[-14.5, -2, -3, -13.3, 3, -14.5],
+	],
+	cat: [
+		[-14.5, -1, -14.2, -12.2, -12, -13.7],
+		[-10, -15.1, -6, -10.2, -4.4, -8.8],
+		[-1.5, -9.4, 1.5, -9.4, 4.4, -8.8],
+		[6, -10.2, 10, -15.1, 12, -13.7],
+		[14.2, -12.2, 14.5, -1, 14.5, 2],
+		[14.5, 10, 9, 14, 0, 14],
+		[-9, 14, -14.5, 10, -14.5, 2],
+	],
+	cloud: [
+		[-6, -16.6, 6, -16.6, 7.6, -7.5],
+		[16.6, -8.2, 18.8, 3.6, 11.5, 6.4],
+		[12.5, 14.5, 4.1, 16.7, 0, 12],
+		[-4.1, 16.7, -12.5, 14.5, -11.5, 6.4],
+		[-18.8, 3.6, -16.6, -8.2, -7.6, -7.5],
+	],
+};
 
 /** The outline itself deforms: the face is not a picture scaled inside another circle. */
 function bodyPath(traits: FaceTraits, pose: FacePose): string {
@@ -126,9 +179,22 @@ function bodyPath(traits: FaceTraits, pose: FacePose): string {
 	const w = 14.35 * (1 - stretch * 0.48) * (1 - Math.abs(pose.yaw) * 0.035);
 	const h = 14.35 * (1 + stretch);
 	const b = clamp(pose.bend, -1.4, 1.4);
-	const k = traits.roundness;
-	const upper = w * k * (1 + clamp(pose.crown, -0.25, 0.25));
-	const lower = w * k * (1 - clamp(pose.crown, -0.25, 0.25));
+	const crown = clamp(pose.crown, -0.25, 0.25);
+	if (traits.shape && traits.shape !== "orb") {
+		const curves = CONTOURS[traits.shape];
+		const point = (px: number, py: number) => {
+			const x = px / 14.35;
+			const y = py / 14.35;
+			return `${round(x * w * (1 - y * crown * 0.5) - y * b)} ${round(y * h)}`;
+		};
+		const last = curves[curves.length - 1];
+		let path = `M${point(last[4], last[5])}`;
+		for (const [ax, ay, bx, by, x, y] of curves) path += `C${point(ax, ay)} ${point(bx, by)} ${point(x, y)}`;
+		return `${path}Z`;
+	}
+	const k = traits.shape === "orb" ? 0.5523 : traits.roundness;
+	const upper = w * k * (1 + crown);
+	const lower = w * k * (1 - crown);
 	return [
 		`M${round(b)} ${round(-h)}`,
 		`C${round(upper + b)} ${round(-h)} ${round(w)} ${round(-h * k)} ${round(w)} 0`,

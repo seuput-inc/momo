@@ -5,6 +5,7 @@
 //! What the record does not hold is read when the state is listed: `specialty` from the folder's `SOUL.md`
 //! (`specialty`), the open items and the Needs-you count from `items.rs`.
 
+pub(crate) mod avatar;
 pub mod peer;
 pub mod receipt;
 
@@ -27,6 +28,11 @@ pub const SPECIALTY_CHARS: usize = 120;
 pub struct BotRecord {
     pub id: String,
     pub name: String,
+    /// Absent on legacy bots, whose original face is still drawn from the id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_shape: Option<String>,
     /// Absolute folder its chats run in.
     pub folder: String,
     /// Its home chat's session file; None until its first chat.

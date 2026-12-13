@@ -6,7 +6,9 @@ import { isImeKeyEvent } from "../../lib/ime";
 import { botTemplateWords } from "../../locales/bot-templates";
 import { useBotsStore } from "../../stores/bots";
 import { usePairedHosts, useRemoteStore } from "../../stores/remote";
-import { Banner, BotFace, Button, Checkbox, FieldLabel, Input, Select, TextArea } from "../common";
+import { Banner, Button, Checkbox, FieldLabel, Input, Select, TextArea } from "../common";
+import { BotAppearancePicker } from "./BotAppearancePicker";
+import { chooseAppearance } from "./bot-appearance";
 import { FormDialog, failureText, useFormAction } from "./bot-kit";
 import { createBot, type NewBotDraft, openBotDialog } from "./bot-launch";
 import { freeBotName } from "./bot-view";
@@ -24,6 +26,12 @@ export function NewBotDialog({ draft, onClose }: { draft?: Partial<NewBotDraft>;
 		draft?.importFrom ? undefined : draft?.handOver ? draft.handOver.device : draft?.device,
 	);
 	const allBots = useBotsStore(s => s.state.bots);
+	const [choice, setChoice] = useState(draft?.avatar);
+	const [roll] = useState(Math.random);
+	const avatar = useMemo(
+		() => choice ?? { ...chooseAppearance(allBots, undefined, roll), avatarAuto: true as const },
+		[allBots, choice, roll],
+	);
 	const bots = allBots.filter(bot => (bot.device ?? undefined) === device);
 	const hosts = usePairedHosts();
 	const localName = useRemoteStore(s => s.state?.host.name) || t("bots.new.local");
@@ -165,6 +173,7 @@ export function NewBotDialog({ draft, onClose }: { draft?: Partial<NewBotDraft>;
 			async () => {
 				await createBot({
 					...draft,
+					avatar,
 					device,
 					name,
 					purpose,
@@ -207,7 +216,7 @@ export function NewBotDialog({ draft, onClose }: { draft?: Partial<NewBotDraft>;
 						onClick={() =>
 							openBotDialog({
 								kind: "templates",
-								draft: { ...draft, device, name: name || undefined, purpose: purpose || undefined },
+								draft: { ...draft, avatar, device, name: name || undefined, purpose: purpose || undefined },
 							})
 						}
 						type="button"
@@ -233,9 +242,11 @@ export function NewBotDialog({ draft, onClose }: { draft?: Partial<NewBotDraft>;
 			submitProps={{ "data-new-bot-create": true }}
 			title={t("bots.new.title")}
 		>
-			<div className="mb-2 text-sc-sm text-(--sc-text-muted)">
-				{draft?.handOver ? t("bots.new.forHandOver", { title: draft.handOver.title }) : undefined}
-			</div>
+			{draft?.handOver && (
+				<div className="mb-2 text-sc-sm text-(--sc-text-muted)">
+					{t("bots.new.forHandOver", { title: draft.handOver.title })}
+				</div>
+			)}
 			{nudge && nudgeApp && (
 				<Banner
 					actions={
@@ -258,8 +269,14 @@ export function NewBotDialog({ draft, onClose }: { draft?: Partial<NewBotDraft>;
 					})}
 				</Banner>
 			)}
-			<div className="grid grid-cols-[40px_minmax(0,1fr)] items-center gap-3">
-				<BotFace color="var(--sc-text-muted)" seed={faceSeed} size={40} />
+			<BotAppearancePicker
+				disabled={busy}
+				seed={faceSeed}
+				value={avatar}
+				onChange={patch =>
+					setChoice({ avatarShape: avatar.avatarShape, avatarColor: avatar.avatarColor, ...patch })
+				}
+			>
 				<Input
 					autoFocus
 					data-dialog-autofocus
@@ -274,7 +291,7 @@ export function NewBotDialog({ draft, onClose }: { draft?: Partial<NewBotDraft>;
 					placeholder={t("bots.new.namePlaceholder")}
 					value={name}
 				/>
-			</div>
+			</BotAppearancePicker>
 			<TextArea
 				autoGrow
 				error={

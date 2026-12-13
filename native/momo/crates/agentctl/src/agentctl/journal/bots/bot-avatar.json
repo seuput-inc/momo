@@ -1,0 +1,14 @@
+{
+	"shapes": ["orb", "squircle", "capsule", "pebble", "cat", "cloud"],
+	"legacyColors": ["coral", "apricot", "apricot", "honey", "sage", "mint", "mint", "sky", "sky", "iris", "rose", "rose"],
+	"colors": {
+		"coral": "oklch(0.68 0.14 20)",
+		"apricot": "oklch(0.73 0.135 55)",
+		"honey": "oklch(0.77 0.14 88)",
+		"sage": "oklch(0.71 0.115 145)",
+		"mint": "oklch(0.69 0.11 189)",
+		"sky": "oklch(0.68 0.125 242)",
+		"iris": "oklch(0.65 0.145 288)",
+		"rose": "oklch(0.69 0.135 338)"
+	}
+}

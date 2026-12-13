@@ -75,6 +75,13 @@
 	transform-origin: top left;
 	scale: 0.5;
 }
+/* Soften the contour falloff at larger sizes. Sidebar faces keep their sharp edges
+   and never need a filter on a moving path. */
+@container (width >= 40px) {
+	.omp-face-edge {
+		filter: blur(4cqi);
+	}
+}
 /* Set into the surface: only a little parallax over the shell. */
 .omp-face-gaze {
 	translate: 0 0 9cqi;

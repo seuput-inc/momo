@@ -275,3 +275,86 @@ async fn two_eligible_live_homes_only_pin_one() {
     );
     assert_eq!(bot.sessions.len(), 1);
 }
+
+#[tokio::test]
+async fn avatar_presets_round_trip_through_both_feeds_and_restart() {
+    let root = Scratch::new();
+    let files = kept_files(&root);
+    let start = || {
+        rig_files(quiet_world(), Caps::default(), &files, |_, _| {
+            Ok(Value::Null)
+        })
+        .0
+    };
+    let host = start();
+    let create = json!({"action":"create","name":"Ada","avatarShape":"cat","avatarColor":"mint","avatarAuto":true});
+    let share = host
+        .bots_from(create.clone(), "peer", "Phone", Some("receipt"))
+        .await
+        .unwrap();
+    let row = &share["state"]["bots"][0];
+    assert_eq!(row["avatarColor"], "mint");
+    assert_eq!(row["avatarShape"], "cat");
+    let update = json!({"action":"update","id":row["id"],"avatarShape":"cloud"});
+    let changed = host.bots_from(update, "peer", "Phone", None).await.unwrap();
+    assert_eq!(changed["state"]["bots"][0]["avatarShape"], "cloud");
+    drop(host);
+    let host = start();
+    let local = &host.bots_state()["bots"][0];
+    assert_eq!(local["avatarColor"], "mint");
+    assert_eq!(local["avatarShape"], "cloud");
+    let feed = host
+        .items_query_from(&json!({"protocol":2,"action":"itemsFeed"}))
+        .unwrap();
+    assert_eq!(feed["bots"][0]["avatarColor"], local["avatarColor"]);
+    assert_eq!(feed["bots"][0]["avatarShape"], local["avatarShape"]);
+
+    let mut proposal = create;
+    proposal["name"] = json!("Another");
+    proposal["avatarShape"] = json!("cloud");
+    host.bots_command(proposal.clone()).await.unwrap();
+    let other = host.bot_named("Another").unwrap();
+    assert_ne!(other.avatar_shape.as_deref(), Some("cloud"));
+    assert_ne!(other.avatar_color.as_deref(), Some("mint"));
+    proposal.as_object_mut().unwrap().remove("avatarAuto");
+    proposal["name"] = json!("Manual");
+    host.bots_command(proposal).await.unwrap();
+    let manual = host.bot_named("Manual").unwrap();
+    assert_eq!(manual.avatar_shape.as_deref(), Some("cloud"));
+    assert_eq!(manual.avatar_color.as_deref(), Some("mint"));
+}
+
+#[tokio::test]
+async fn avatar_invalid_requests_leave_the_registry_and_folders_unchanged() {
+    let root = Scratch::new();
+    let files = kept_files(&root);
+    let (host, _) = rig_files(quiet_world(), Caps::default(), &files, |_, _| {
+        Ok(Value::Null)
+    });
+    let bot = host.create_bot("Known", None, None).unwrap();
+    assert!(bot.avatar_shape.is_some() && bot.avatar_color.is_some());
+    for invalid in [
+        json!({"avatarColor":"red"}),
+        json!({"avatarShape":"alien"}),
+        json!({"avatarColor":42}),
+    ] {
+        let mut request = invalid;
+        request["action"] = json!("create");
+        request["name"] = json!("Blocked");
+        assert!(
+            host.bots_from(request.clone(), "peer", "Phone", Some("key"))
+                .await
+                .is_err()
+        );
+        assert!(host.bots_command(request.clone()).await.is_err());
+        request["action"] = json!("update");
+        request["id"] = json!(bot.id);
+        assert!(
+            host.bots_from(request, "peer", "Phone", None)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(host.bots().all(), &[bot]);
+    assert!(!root.0.join("blocked").exists());
+}

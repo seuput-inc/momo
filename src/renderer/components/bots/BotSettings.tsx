@@ -31,7 +31,8 @@ import {
 	Users,
 	X,
 } from "lucide-react";
-import { type ComponentProps, type ReactNode, useEffect, useId, useState } from "react";
+import { type ComponentProps, type ReactNode, startTransition, useEffect, useId, useOptimistic, useState } from "react";
+import type { BotAppearance } from "../../../shared/bot-avatar";
 import { BOT_HOST_MCP_MAX, BOT_SKILL_PROJECTS_MAX, LOOK_EVERY, LOOK_FOCUS_MAX } from "../../../shared/bot-limits";
 import { BOT_QUIET_KINDS, type Bot, type BotFile, type BotQuietKind, type BotsRequest } from "../../../shared/bots";
 import { useT } from "../../lib/i18n";
@@ -61,7 +62,7 @@ import {
 	TextEditor,
 } from "../common";
 import { copyBotPath, exportBot } from "./BotActionsMenu";
-import { BotAvatar } from "./BotAvatar";
+import { BotAppearancePicker } from "./BotAppearancePicker";
 import { BotConnectorsSection } from "./BotConnectors";
 import { BotLearning } from "./BotLearning";
 import { Automations, TidyUp } from "./BotSections";
@@ -112,7 +113,7 @@ function useUpdate(bot: Bot) {
 	const t = useT();
 	const command = useBotsStore(s => s.command);
 	return (change: Omit<Extract<BotsRequest, { action: "update" }>, "action" | "id">) =>
-		void command({ action: "update", id: bot.id, ...change }).catch(toastFailure(t("bots.settings.saveFailed")));
+		command({ action: "update", id: bot.id, ...change }).catch(toastFailure(t("bots.settings.saveFailed")));
 }
 
 /** A group of the settings under its label; `gap` parts its rows (a field group is roomier). */
@@ -228,6 +229,10 @@ function BotSettingsRoot({
 	const id = useId();
 	const update = useUpdate(bot);
 	const [name, setName] = useState(bot.name);
+	const [appearance, preview] = useOptimistic(bot, (current, patch: Partial<BotAppearance>) => ({
+		...current,
+		...patch,
+	}));
 	const [tidyTime, setTidyTime] = useState("03:00");
 	const [focus, setFocus] = useState(bot.lookSetting?.focus ?? "");
 	useEffect(() => setName(bot.name), [bot.name]);
@@ -251,22 +256,32 @@ function BotSettingsRoot({
 					{t("bots.row.paused")}
 				</Banner>
 			)}
-			<Card className="flex items-center gap-3" padding="md">
-				<BotAvatar bot={bot} size={48} />
-				<div className="flex min-w-0 flex-1 flex-col gap-1">
-					<Input
-						aria-label={t("bots.settings.name")}
-						controlSize="sm"
-						maxLength={80}
-						onBlur={() => {
-							if (name.trim() && name.trim() !== bot.name) update({ name: name.trim() });
-							else setName(bot.name);
-						}}
-						onChange={event => setName(event.target.value)}
-						value={name}
-					/>
-					{bot.specialty && <p className="truncate text-sc-xs text-(--sc-text-muted)">{bot.specialty}</p>}
-				</div>
+			<Card className="w-full max-w-lg" padding="md">
+				<BotAppearancePicker
+					seed={bot.id}
+					value={appearance}
+					onChange={patch =>
+						startTransition(async () => {
+							preview(patch);
+							await update(patch);
+						})
+					}
+				>
+					<div className="flex min-w-0 flex-1 flex-col gap-1">
+						<Input
+							aria-label={t("bots.settings.name")}
+							controlSize="sm"
+							maxLength={80}
+							onBlur={() => {
+								if (name.trim() && name.trim() !== bot.name) update({ name: name.trim() });
+								else setName(bot.name);
+							}}
+							onChange={event => setName(event.target.value)}
+							value={name}
+						/>
+						{bot.specialty && <p className="truncate text-sc-xs text-(--sc-text-muted)">{bot.specialty}</p>}
+					</div>
+				</BotAppearancePicker>
 			</Card>
 
 			<Group gap="gap-2" label={t("bots.settings.agent")}>

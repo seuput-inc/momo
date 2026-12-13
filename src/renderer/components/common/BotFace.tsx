@@ -1,6 +1,6 @@
 /**
  * BotFace — a bot's living face (adapted from momobot's `app/src/components/agents/bot-face.tsx` and
- * `abstract-avatar.tsx`, MIT; LICENSES/MIT-momobot.txt): a small character whose body colour, shape and eyes come from
+ * `abstract-avatar.tsx`, MIT; LICENSES/MIT-momobot.txt): a small character whose default colour, shape and eyes come from
  * `seed`, the bot's id, so the same bot has the same face on every device. React draws it at rest and owns its identity;
  * the rig (`lib/bot-face-motion.ts`) is loaded once the page has loaded and moves the same contours in place, without
  * re-rendering: it acts out `presence`, glances at a pointer passing close and gives a little when pressed.
@@ -25,6 +25,7 @@
  * screen or in a hidden window it keeps no timer and asks for no frame. Decorative: whoever draws it names the bot.
  */
 import { type CSSProperties, useEffect, useId, useMemo, useRef } from "react";
+import { AVATAR_SHAPES, type AvatarShape } from "../../../shared/bot-avatar";
 import { FACE_VIEWBOX, type FacePresence, faceDrawing, faceTraits, REST_FACE_POSE } from "../../lib/bot-face";
 import type { FaceMood } from "../../lib/bot-face-life";
 import type * as FaceMotion from "../../lib/bot-face-motion";
@@ -40,8 +41,10 @@ export interface BotFaceProps {
 	/** px, or any CSS length. */
 	size?: number | string;
 	presence?: FacePresence;
-	/** Paints the body in this colour instead of the seed's (a face not drawn for a bot yet); the seed keeps its shape. */
+	/** Paints the body in this colour instead of the seed's. */
 	color?: string;
+	/** Absent on older bots, which retain their seeded outline. */
+	shape?: AvatarShape;
 	/** Its bot is paused: the eyes close (and open a little while hovered). */
 	asleep?: boolean;
 	className?: string;
@@ -61,15 +64,19 @@ function loadRig() {
 	return rigLoad;
 }
 
-export function BotFace({ seed, size = 32, presence = "idle", asleep = false, color, className }: BotFaceProps) {
+export function BotFace({ seed, size = 32, presence = "idle", asleep = false, color, shape, className }: BotFaceProps) {
 	const id = useId();
 	const viewBox = `${-FACE_VIEWBOX / 2} ${-FACE_VIEWBOX / 2} ${FACE_VIEWBOX} ${FACE_VIEWBOX}`;
 	const node = useRef<HTMLSpanElement>(null);
 	const motion = useRef<FaceMotion.BotFaceMotion | null>(null);
 	const latest = useRef({ presence, asleep });
 	latest.current = { presence, asleep };
-	const traits = useMemo(() => faceTraits(seed), [seed]);
+	const traits = useMemo(
+		() => faceTraits(seed, shape && AVATAR_SHAPES.includes(shape) ? shape : undefined),
+		[seed, shape],
+	);
 	const drawing = useMemo(() => faceDrawing(traits, REST_FACE_POSE), [traits]);
+	const sculpted = traits.shape && traits.shape !== "orb";
 	const mood: FaceMood = asleep ? "asleep" : presence;
 
 	useEffect(() => {
@@ -77,14 +84,17 @@ export function BotFace({ seed, size = 32, presence = "idle", asleep = false, co
 		const face = node.current;
 		void loadRig().then(rig => {
 			if (gone || !rig || !face) return;
-			motion.current = rig.attachBotFace(face, seed, latest.current.presence, { asleep: latest.current.asleep });
+			motion.current = rig.attachBotFace(face, seed, latest.current.presence, {
+				asleep: latest.current.asleep,
+				traits,
+			});
 		});
 		return () => {
 			gone = true;
 			motion.current?.dispose();
 			motion.current = null;
 		};
-	}, [seed]);
+	}, [seed, traits]);
 	useEffect(() => motion.current?.update(presence, asleep), [presence, asleep]);
 
 	return (
@@ -93,6 +103,7 @@ export function BotFace({ seed, size = 32, presence = "idle", asleep = false, co
 			className={cx("inline-flex shrink-0", className)}
 			data-bot-face={seed}
 			data-face-mood={mood}
+			data-face-shape={traits.shape ?? "orb"}
 			ref={node}
 			style={{ width: size, height: size, "--bot-body": color ?? traits.bodyColor } as CSSProperties}
 		>
@@ -132,6 +143,13 @@ export function BotFace({ seed, size = 32, presence = "idle", asleep = false, co
 									<stop className="omp-face-rim" offset=".8" stopOpacity="0" />
 									<stop className="omp-face-rim omp-face-rim-edge" offset="1" />
 								</radialGradient>
+								{sculpted && (
+									<linearGradient id={`${id}-edge`} x2="55%" y2="100%">
+										<stop className="omp-face-tint" stopOpacity=".48" />
+										<stop className="omp-face-shade" offset=".5" stopOpacity=".3" />
+										<stop className="omp-face-shade" offset="1" stopOpacity=".62" />
+									</linearGradient>
+								)}
 							</defs>
 							<g data-face-part="character">
 								<path
@@ -143,6 +161,20 @@ export function BotFace({ seed, size = 32, presence = "idle", asleep = false, co
 								{["shell", "bounce", "rim"].map(light => (
 									<use key={light} href={`#${id}-body`} fill={`url(#${id}-${light})`} />
 								))}
+								{/* Grade the light along the actual perimeter, including the ears and the folds between petals. */}
+								{sculpted && (
+									<g
+										className="omp-face-edge"
+										clipPath={`url(#${id})`}
+										fill="none"
+										stroke={`url(#${id}-edge)`}
+										strokeLinejoin="round"
+									>
+										<use href={`#${id}-body`} strokeWidth="6" strokeOpacity=".12" />
+										<use href={`#${id}-body`} strokeWidth="3.5" strokeOpacity=".19" />
+										<use href={`#${id}-body`} strokeWidth="1.6" strokeOpacity=".27" />
+									</g>
+								)}
 							</g>
 						</svg>
 						<span className="omp-face-gaze">

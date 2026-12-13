@@ -1687,6 +1687,21 @@ it("opens a bot on Items with only Items, Chats and Settings, including legacy A
 	expect(useBotPage.getState().tab).toBe("items");
 });
 
+it("edits either axis of a legacy face in bot settings without overwriting the other", async () => {
+	openBotPage(bot.id, "settings");
+	await act(async () =>
+		root.render(
+			<I18nProvider>
+				<BotsPage />
+			</I18nProvider>,
+		),
+	);
+	await click('[data-avatar-shape="cat"]');
+	expect(command).toHaveBeenCalledWith({ action: "update", id: bot.id, avatarShape: "cat" });
+	await click('[data-avatar-color="mint"]');
+	expect(command).toHaveBeenCalledWith({ action: "update", id: bot.id, avatarColor: "mint" });
+});
+
 function HomeTitle() {
 	return <h1>{useCurrentSessionTitle().title}</h1>;
 }

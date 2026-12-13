@@ -9,6 +9,7 @@
  *
  * Dependency-free (types aside).
  */
+import type { BotAppearance } from "./bot-avatar";
 import type { LOOK_EVERY } from "./bot-limits";
 import type { IpcAgentBackendId } from "./ipc-types";
 import type { ItemsV2Reply, ItemsV2Request } from "./items-v2";
@@ -38,7 +39,7 @@ export const ITEM_CLOSED_KEPT_DAYS = 7;
 /** A bot answer ending in this line (any Markdown around it) is a quiet result: nothing is posted or notified. */
 export const NO_REPLY = "NO_REPLY";
 
-export interface Bot {
+export interface Bot extends Partial<BotAppearance> {
 	id: string;
 	/** Read-time capability of this bot's host: itemBatch records the command and its result. */
 	itemReceipts?: true;
@@ -454,6 +455,8 @@ export type BotsRequest =
 	| { action: "allowLegacyPeers"; ids: string[]; allow?: boolean }
 	| ({
 			action: "create";
+			/** The preview was automatic. The host can reassign it if another create took it first. */
+			avatarAuto?: true;
 			name: string;
 			model?: string | null;
 			/** What it is for, `BOT_PURPOSE_MAX` characters at most: its SOUL.md's first paragraph unless `soul` is given. */
@@ -464,8 +467,9 @@ export type BotsRequest =
 			routines?: readonly BotTemplateRoutine[];
 			/** The first message Momo sends its home chat in place of the plain kickoff (a template's, an import's). */
 			kickoff?: string;
-	  } & ({ device: string; folder?: never } | { device?: undefined; folder?: string }))
-	| {
+	  } & Partial<BotAppearance> &
+			({ device: string; folder?: never } | { device?: undefined; folder?: string }))
+	| ({
 			action: "update";
 			id: string;
 			name?: string;
@@ -487,7 +491,7 @@ export type BotsRequest =
 			quiet?: BotQuietKind[];
 			/** Set as home chat: one of the chats the bot lists (`sessions`) becomes its Home. */
 			home?: string;
-	  }
+	  } & Partial<BotAppearance>)
 	| { action: "delete"; id: string; expected: BotDeletePreview }
 	/** The owner's change to an item (`id`), or one move of several (`ids`): each chat is mailed once. */
 	| {
