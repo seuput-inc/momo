@@ -307,6 +307,53 @@ describe("a paired host's bot's chats", () => {
 	});
 	const projects = { projects: [], removed: [], worktrees: {} };
 
+	it("keeps registered native side chats when the host catalog omits bots, and merges a journal by its view path", () => {
+		const ada = bot("ada", {
+			device: "desk",
+			folder: "/bots/ada",
+			home: "thread_home",
+			sessions: ["thread_home", "thread_first", "thread_second"],
+		});
+		const facts = botTreeFacts(projects);
+		const paths = (rows: SessionInfo[]) => botTree(ada, rows, facts).chats.map(chat => chat.path);
+		expect(paths([])).toEqual(["thread_first", "thread_second"]);
+		const journal = (id: string) =>
+			row(`momo-journal:codex:hash-${id}`, ada.folder, {
+				viewPath: id,
+				catalogHistory: true,
+				messageCount: 0,
+				firstMessage: "",
+				title: null,
+			});
+		expect(paths([journal("thread_home"), journal("thread_first")])).toEqual([
+			"thread_home",
+			"thread_first",
+			"thread_second",
+		]);
+		const first = journal("thread_first");
+		expect(botTree(ada, [{ ...first, device: "other", title: "Private" }], facts).chats[0]?.title).toBeNull();
+		expect(botTree(ada, [first], { archived: [first.id] }).chats.map(chat => chat.path)).toEqual(["thread_second"]);
+		expect(botTree(ada, [], { archived: ["thread_first"] }).chats.map(chat => chat.path)).toEqual(["thread_second"]);
+	});
+
+	it("shows a paired empty stock chat only while open and replaces its live row when indexed", () => {
+		const ada = bot("ada", { device: "desk", sessions: ["/s/new.jsonl"] });
+		const tab = {
+			id: "new",
+			cwd: ada.folder,
+			kind: "agent",
+			status: "ready",
+			unreadDone: false,
+			sessionPath: "/s/new.jsonl",
+		} as const;
+		const stock = row(tab.sessionPath, ada.folder, { messageCount: 0, title: null, firstMessage: "" });
+		expect(botTree(ada, [stock], { tabs: [tab] }).chats).toEqual([]);
+		const tabs = [{ ...tab, device: "desk" }];
+		expect(botTree(ada, [stock], { tabs }).chats).toMatchObject([{ liveTabId: "new" }]);
+		const saved = { ...stock, title: "First message" };
+		expect(botTree(ada, [saved], { tabs }).chats).toEqual([saved]);
+	});
+
 	it("lists, by the Windows host's spelling rules, every row its section leaves out", () => {
 		const ada = bot("ada", {
 			device: "desk",

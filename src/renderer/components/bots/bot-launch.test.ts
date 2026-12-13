@@ -13,6 +13,7 @@ const tabsState = vi.hoisted(() => ({
 	openTab: vi.fn(async (_args: unknown) => "opened" as string | null),
 }));
 const focusSessionTab = vi.hoisted(() => vi.fn(async (_id: string) => {}));
+const syncBotFeed = vi.hoisted(() => vi.fn());
 const command = vi.hoisted(() => vi.fn());
 const botsState = vi.hoisted(() => ({ bots: [] as { id: string; device?: string; home: string | null }[] }));
 
@@ -27,6 +28,7 @@ vi.mock("../../stores/remote", () => ({
 	},
 }));
 vi.mock("../../stores/bots", () => ({
+	syncBotFeed,
 	useBotsStore: { getState: () => ({ command, state: { bots: botsState.bots, remote: [] } }) },
 }));
 vi.mock("../../stores/ui", () => ({
@@ -79,7 +81,7 @@ describe("openBotHome", () => {
 		expect(tabsState.openTab).not.toHaveBeenCalled();
 	});
 
-	it("asks the host when the home tab is not open, or when a fresh home is wanted", async () => {
+	it("asks the host when the home tab is not open, and refreshes only that host after a new side chat", async () => {
 		botsState.bots = [{ id: "b1", device: "far", home: "/far/bot/home.jsonl" }];
 		expect(await openBotHome({ id: "b1", folder: "/far/bot", device: "far" })).toBe("opened");
 		expect(tabsState.openTab).toHaveBeenLastCalledWith({
@@ -97,6 +99,7 @@ describe("openBotHome", () => {
 			device: "far",
 		});
 		expect(focusSessionTab).not.toHaveBeenCalled();
+		expect(syncBotFeed).toHaveBeenCalledExactlyOnceWith("far", true);
 	});
 });
 

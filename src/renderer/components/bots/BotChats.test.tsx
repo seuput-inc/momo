@@ -218,28 +218,14 @@ it("New chat on a bot with a Home keeps that Home and lists the new chat under i
 					cwd: "/bots/ada",
 					status: "ready",
 					kind: "agent",
-					sessionPath: "/s/new.jsonl",
+					sessionPath: "momo-pending-abc",
 					unreadDone: false,
 				} satisfies SessionTab,
 			],
 		}));
-		sessionListFeed("global").store.setState({
-			sessions: [
-				...sessions,
-				{
-					...sessions[1]!,
-					id: "new",
-					path: "/s/new.jsonl",
-					title: "",
-					firstMessage: "",
-					messageCount: 0,
-					modified: "2026-11-22T00:00:00Z",
-				},
-			],
-		});
 		return "t-new";
 	});
-	const withNew = { ...bot, sessions: [...bot.sessions, "/s/new.jsonl"] };
+	const withNew = { ...bot, sessions: [...bot.sessions, "momo-pending-abc"] };
 	try {
 		await act(async () =>
 			root.render(
@@ -250,6 +236,8 @@ it("New chat on a bot with a Home keeps that Home and lists the new chat under i
 		);
 		const button = document.querySelector("[data-bot-new-chat]");
 		await act(async () => button?.dispatchEvent(new Event("click", { bubbles: true })));
+		// Neither the stock index nor the ordinary native catalog publishes this bot tab.
+		expect(document.querySelectorAll('[data-bot-chat="side"]')).toHaveLength(2);
 		expect(open).toHaveBeenCalledWith({ cwd: bot.folder, localBot: bot.id, botHome: { id: bot.id, rotate: true } });
 		await act(async () =>
 			root.render(
@@ -265,6 +253,21 @@ it("New chat on a bot with a Home keeps that Home and lists the new chat under i
 		);
 		const titles = rows.slice(1).map(row => row.querySelector("[data-list-row-title]")?.textContent);
 		expect(titles).toEqual([translate("bots.chats.untitled"), "Side chat"]);
+		const confirmed = "thread_abc";
+		await act(async () => {
+			useTabsStore.setState(state => ({
+				tabs: state.tabs.map(tab =>
+					tab.id === "t-new" ? { ...tab, sessionPath: confirmed, title: "First prompt" } : tab,
+				),
+			}));
+			root.render(
+				<I18nProvider>
+					<BotChats bot={{ ...bot, sessions: [...bot.sessions, confirmed] }} />
+				</I18nProvider>,
+			);
+		});
+		expect(document.querySelectorAll('[data-bot-chat="side"]')).toHaveLength(2);
+		expect(document.body.textContent).toContain("First prompt");
 	} finally {
 		open.mockRestore();
 	}

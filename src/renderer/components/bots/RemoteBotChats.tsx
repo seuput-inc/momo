@@ -11,6 +11,7 @@ import { profileScopedSessions } from "../../../shared/sidebar-projects";
 import { useSessionList } from "../../hooks/use-session-list";
 import { useT } from "../../lib/i18n";
 import { sessionDisplayTitle } from "../../lib/session-title";
+import { useSummaryMap } from "../../stores/hosted-sessions";
 import { useHostView } from "../../stores/remote";
 import { useProjectList } from "../../stores/sidebar-projects";
 import { useTabsStore } from "../../stores/tabs";
@@ -36,12 +37,19 @@ export function RemoteBotChats({
 	const pathOptions = useMemo(() => sessionPathOptionsForPlatform(platform), [platform]);
 	const { sessions } = useSessionList("global", bot.device, { read: online });
 	const tabs = useTabsStore(s => s.tabs);
+	const summaries = useSummaryMap(bot.device, pathOptions);
 	const projects = useProjectList(bot.device, online);
 	// The host section's own rows and rule (`SidebarDevices` projects these with `sidebarBotProjection`), so a worker
 	// drawn here is the one that section left out of its project, and none is drawn nowhere.
 	const { chats, children } = useMemo(
-		() => botTree(bot, profileScopedSessions(sessions, projects), botTreeFacts(projects), pathOptions),
-		[bot, sessions, projects, pathOptions],
+		() =>
+			botTree(
+				bot,
+				profileScopedSessions(sessions, projects),
+				{ ...botTreeFacts(projects), tabs, summaries },
+				pathOptions,
+			),
+		[bot, sessions, projects, pathOptions, tabs, summaries],
 	);
 	const home = chats.find(row => sameSessionPath(row.path, bot.home, pathOptions));
 	const render = (session: SessionInfo) => {
@@ -52,7 +60,7 @@ export function RemoteBotChats({
 				key={session.path}
 				buttonProps={{ "data-roving-item": `device-session:${bot.device}:${session.path}`, tabIndex: -1 }}
 				className="omp-sidebar-session-row"
-				meta={<TimeAgo className="text-(--sc-text-subtle)" iso={session.modified} />}
+				meta={session.modified && <TimeAgo className="text-(--sc-text-subtle)" iso={session.modified} />}
 				onClick={() => void openBotChat(bot, session.path, undefined, session.cwd).catch(() => {})}
 				rowProps={{ "data-active": active, "data-current": (active && current) || undefined }}
 				selected={active}

@@ -7,13 +7,14 @@
 import { House, MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { useState } from "react";
 import type { Bot } from "../../../shared/bots";
+import { nativeDeleteTargetOf } from "../../../shared/native-session";
 import { findSessionTab, sameSessionPath } from "../../../shared/session-path-match";
 import { useSessionList } from "../../hooks/use-session-list";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
-import { sessionDisplayTitle, sessionHasContent } from "../../lib/session-title";
+import { sessionDisplayTitle } from "../../lib/session-title";
 import { useBotsStore } from "../../stores/bots";
-import { summariesOf, useHostedSessionsStore } from "../../stores/hosted-sessions";
+import { summariesOf, useHostedSessionsStore, useSummaryMap } from "../../stores/hosted-sessions";
 import { sessionPathOptionsForDevice } from "../../stores/remote";
 import type { SessionStore } from "../../stores/session";
 import { sessionRuntimeStore } from "../../stores/session-runtime-context";
@@ -23,7 +24,7 @@ import { Badge, Button, ConfirmDialog, EmptyState, Input, ListRow, MenuButton, S
 import { BotHomeRow } from "./BotHomeRow";
 import { toastFailure } from "./bot-kit";
 import { openBotChat, openBotHome } from "./bot-launch";
-import { botChatHome } from "./bot-view";
+import { botChatHome, botTree } from "./bot-view";
 
 function isChatBusy(sessionPath: string, device: string | undefined): boolean {
 	const pathOptions = sessionPathOptionsForDevice(device);
@@ -52,7 +53,9 @@ export function BotChats({ bot }: { bot: Bot }) {
 	const isHome = (path: string) => sameSessionPath(path, homePath, pathOptions);
 	const needle = query.trim().toLocaleLowerCase();
 	const showHome = t("bots.chats.home").toLocaleLowerCase().includes(needle);
-	const home = sessions.find(session => isHome(session.path));
+	const summaries = useSummaryMap(bot.device, pathOptions);
+	const { all } = botTree(bot, sessions, { tabs, summaries }, pathOptions);
+	const home = all.find(session => isHome(session.path));
 	const homeTab = findSessionTab(tabs, homePath, bot.device, pathOptions);
 	const status = (tab: typeof homeTab) =>
 		tab && (
@@ -60,17 +63,15 @@ export function BotChats({ bot }: { bot: Bot }) {
 				{t(tab.status === "running" ? "bots.chats.replying" : "bots.chats.open")}
 			</Badge>
 		);
-	const chats = sessions
-		.filter(
-			session =>
-				!isHome(session.path) &&
-				// A chat the bot lists (a former Home among them), or one in its folder: the sidebar's rule.
-				(bot.sessions.some(path => sameSessionPath(path, session.path, pathOptions)) ||
-					sameSessionPath(session.cwd, bot.folder, pathOptions)) &&
-				// A New chat still empty lists while its tab is open, under the Home it was added beside.
-				(sessionHasContent(session) || findSessionTab(tabs, session.path, bot.device, pathOptions) !== undefined),
+	// Registry-only rows have no timestamps. Keep their newest-first order ahead of dated history.
+	const chats = all
+		.filter(session => !isHome(session.path))
+		.reverse()
+		.sort((a, b) =>
+			a.modified && b.modified
+				? Date.parse(b.modified) - Date.parse(a.modified)
+				: Number(!!a.modified) - Number(!!b.modified),
 		)
-		.toSorted((a, b) => Date.parse(b.modified) - Date.parse(a.modified))
 		.filter(session =>
 			(sessionDisplayTitle(session, "") || t("bots.chats.untitled")).toLocaleLowerCase().includes(needle),
 		);
@@ -168,7 +169,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 							actionsOnHover
 							rowProps={{ "data-bot-chat": "side" }}
 							key={session.path}
-							meta={<TimeAgo className="text-(--sc-text-subtle)" iso={session.modified} />}
+							meta={session.modified && <TimeAgo className="text-(--sc-text-subtle)" iso={session.modified} />}
 							onClick={() => openBotChat(bot, session.path)}
 							secondary={status(tab)}
 							size="sm"
@@ -193,15 +194,16 @@ export function BotChats({ bot }: { bot: Bot }) {
 						toast({ variant: "warning", message: t("bots.chats.running") });
 						return;
 					}
-					const tabId = findSessionTab(
+					const tab = findSessionTab(
 						useTabsStore.getState().tabs,
 						target.path,
 						bot.device,
 						sessionPathOptionsForDevice(bot.device),
-					)?.id;
+					);
+					const owner = nativeDeleteTargetOf(target.path, tab);
 					void useTabsStore
 						.getState()
-						.closeDeletedSession(target.path, tabId, { rejectIfBusy: true })
+						.closeDeletedSession(target.path, tab?.id, { rejectIfBusy: true })
 						.then(closed => {
 							if (!closed) {
 								if (isChatBusy(target.path, bot.device)) {
@@ -209,7 +211,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 								}
 								return;
 							}
-							return deleteSession(target.path);
+							return deleteSession(target.path, owner);
 						})
 						.catch(toastFailure(t("bots.chats.deleteFailed")));
 				}}
