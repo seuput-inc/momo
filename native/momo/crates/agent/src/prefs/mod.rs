@@ -7,7 +7,7 @@
 //!   call) is read again before the call, unless a change of the core's own is still on its way to disk.
 //! - **Writes leave the caller's thread.** A change marks the file and hands it to one writer thread, which writes
 //!   the newest whole content (`JSON.stringify(store, undefined, "\t")`, conf's format) through
-//!   `disk::saves::write_kept`: a full disk or quota keeps the content and tries again, and the file is held
+//!   `disk::saves::write_kept_with`: a full disk or quota keeps the content and tries again, and the file is held
 //!   in the disk-full list (`base/src/disk/full.rs`). A rename Windows holds back never holds main's thread or the
 //!   hub's. Another failure is logged; the next change writes the whole content again.
 //! - **Exit.** `flush` waits for the writer before the core exits, so a change main made before it closed the core's
@@ -45,7 +45,6 @@ mod watch;
 
 use crate::relock::Relock;
 use std::collections::HashMap;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant, SystemTime};
@@ -55,7 +54,8 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
-use crate::disk::saves::{disk_full, waiting_content, write_kept};
+use crate::disk::saves::{disk_full, waiting_content, write_kept_with};
+use crate::disk::tree::{quarantine, read_backup, read_optional, write_json};
 use crate::hub::{Kind, Out, Outcome, params, post};
 use crate::server::{Fault, Registry, Reply};
 
@@ -92,8 +92,6 @@ struct State {
     /// A change not yet handed to the disk.
     dirty: bool,
     writing: bool,
-    /// When this core last wrote the file's backup (`<file>.bak`).
-    backed_up: Option<Instant>,
 }
 
 struct Prefs {
@@ -106,88 +104,86 @@ fn stamp(file: &Path) -> Option<Stamp> {
     Some((meta.len(), meta.modified().ok()))
 }
 
-/// The store a file holds: nothing for a file that is not there. A file that is not a JSON object (a disk error, a
-/// hand edit) is moved aside and replaced by its last good copy, or by nothing (`recover`), so a damaged file never
-/// fails every read and the launch with it.
-fn read(file: &Path) -> Result<Map<String, Value>, Fault> {
-    let text = match std::fs::read_to_string(file) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Map::new()),
-        Err(error) => {
-            return Err(Fault::new("io", format!("{}: {error}", file.display())));
-        }
-    };
-    match serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
-        Ok(Value::Object(store)) => Ok(store),
-        _ => recover(file),
-    }
+type Store = Map<String, Value>;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Backup {
+    store: Store,
+    saved_at: Option<i64>,
 }
 
-/// How often a file's backup is written again while the core runs.
-const BACKUP_EVERY: Duration = Duration::from_secs(60 * 60);
-
-fn backup_of(file: &Path) -> PathBuf {
-    let mut name = file.as_os_str().to_owned();
-    name.push(".bak");
-    PathBuf::from(name)
+fn parse(bytes: &[u8]) -> Option<Store> {
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).ok()
 }
 
-fn now_ms() -> i64 {
-    crate::clock::wall_ms() as i64
+fn backup(file: &Path) -> Result<Option<Backup>, Fault> {
+    read_backup(&file.with_added_extension("bak"))
 }
 
-/// Keeps `store` as the file's last good copy, at most once per `BACKUP_EVERY`. An empty store (a file not there yet,
-/// or one emptied by `recover`) never replaces a copy that holds something.
-fn back_up(file: &Path, state: &mut State) {
-    if state.store.is_empty()
-        || state
-            .backed_up
-            .is_some_and(|at| at.elapsed() < BACKUP_EVERY)
-    {
-        return;
-    }
-    state.backed_up = Some(Instant::now());
-    let copy = json!({ "savedAt": now_ms(), "store": state.store });
-    if let Err(fault) = crate::disk::tree::write_atomic_if(
-        &backup_of(file),
+fn back_up(file: &Path, store: &Store) -> Result<(), Fault> {
+    let copy = json!({ "savedAt": crate::clock::wall_ms() as i64, "store": store });
+    write_json::<Backup>(
+        &file.with_added_extension("bak"),
         copy.to_string().as_bytes(),
-        None,
-        0o777,
-        &|| true,
-    ) {
+        |_| Ok(()),
+    )
+}
+
+fn read(file: &Path) -> Result<Store, Fault> {
+    let Some(bytes) = read_optional(file)? else {
+        return Ok(Store::new());
+    };
+    let Some(store) = parse(&bytes) else {
+        return recover(file, &bytes);
+    };
+    // Seed an existing profile that predates backups. A failed attempt must never
+    // suppress the next save's backup or make a healthy profile unreadable.
+    if matches!(backup(file), Ok(None))
+        && let Err(err) = back_up(file, &store)
+    {
         eprintln!(
             "momo-core: no backup of {}: {}",
             file.display(),
-            fault.message
+            err.message
         );
     }
+    Ok(store)
+}
+
+fn preserve(file: &Path, bytes: &[u8]) -> Result<PathBuf, Fault> {
+    quarantine(file, bytes, |stamp| format!("corrupt-{stamp}"))
+}
+
+fn save(file: &Path, bytes: &[u8]) -> Result<(), Fault> {
+    write_json::<Store>(file, bytes, |next| {
+        if let Some(old) = read_optional(file)? {
+            match parse(&old) {
+                Some(previous) if !previous.is_empty() => return back_up(file, &previous),
+                Some(_) => {}
+                None => {
+                    preserve(file, &old)?;
+                }
+            }
+        }
+        // A new store has no previous revision. Never rotate an empty or
+        // damaged primary over an existing good copy.
+        if backup(file)?.is_none_or(|copy| copy.store.is_empty()) {
+            back_up(file, &next)?;
+        }
+        Ok(())
+    })
 }
 
 /// Files put back from their backup (or emptied) since main last asked (`recovered`).
 static RECOVERED: LazyLock<Mutex<Vec<Value>>> = LazyLock::new(Mutex::default);
 
-/// Moves the unreadable file to `<file>.corrupt-<ms>` and writes its backup (or an empty store) in its place.
-/// Approach after Orca (MIT, stablyai/orca: a damaged profile is quarantined and restored from its rolling backup).
-fn recover(file: &Path) -> Result<Map<String, Value>, Fault> {
-    let mut aside = file.as_os_str().to_owned();
-    aside.push(format!(".corrupt-{}", now_ms()));
-    let aside = PathBuf::from(aside);
-    let quarantined = std::fs::rename(file, &aside).ok().and_then(|()| {
-        aside
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-    });
-    let backup = std::fs::read_to_string(backup_of(file))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|copy| match copy.get("store") {
-            Some(Value::Object(store)) => Some((store.clone(), copy.get("savedAt").cloned())),
-            _ => None,
-        });
-    let mut store: Map<String, Value> = backup
-        .as_ref()
-        .map(|(store, _)| store.clone())
-        .unwrap_or_default();
+fn recover(file: &Path, bytes: &[u8]) -> Result<Store, Fault> {
+    let copy = backup(file)?;
+    let restored = copy.is_some();
+    let backup_at = copy.as_ref().and_then(|copy| copy.saved_at);
+    let mut store = copy.map(|copy| copy.store).unwrap_or_default();
+    let aside = preserve(file, bytes)?;
     // A repaired prefs.json is no fresh profile: chats on a backend other than omp ask before acting until the person
     // picks a mode again, never the yolo a fresh profile starts with (`powers::momo_approval_mode`).
     if file.file_name() == Some(std::ffi::OsStr::new("prefs.json")) {
@@ -195,14 +191,35 @@ fn recover(file: &Path) -> Result<Map<String, Value>, Fault> {
             .entry(crate::paths::APPROVAL_MODE_PREF)
             .or_insert_with(|| Value::String(powers::APPROVAL_MODE_STRICT.to_owned()));
     }
-    write_kept(file, document(&store).as_bytes(), None, 0o777)?;
+    // The damaged primary is already quarantined. Do not rotate it on a disk-full retry.
+    write_kept_with(file, document(&store).as_bytes(), |path, bytes| {
+        write_json::<Store>(path, bytes, |next| {
+            if backup(path)?.is_none() {
+                back_up(path, &next)?;
+            }
+            Ok(())
+        })
+    })?;
+    record_recovery(file, &aside, restored, backup_at);
+    Ok(store)
+}
+
+/// One recovery report for the profile's stores. Registry backups and older
+/// preferences without a savedAt field use the backup file's modification time.
+pub(crate) fn record_recovery(file: &Path, aside: &Path, restored: bool, backup_at: Option<i64>) {
+    let backup_at = backup_at.or_else(|| {
+        if !restored {
+            return None;
+        }
+        let meta = std::fs::metadata(file.with_added_extension("bak")).ok()?;
+        Some(crate::fs::disk::mtime_ms(&meta) as i64)
+    });
     RECOVERED.relock().push(json!({
         "file": file.file_name().map(|name| name.to_string_lossy().into_owned()),
-        "quarantined": quarantined,
-        "restored": backup.is_some(),
-        "backupAt": backup.and_then(|(_, at)| at),
+        "quarantined": aside.file_name().map(|name| name.to_string_lossy()),
+        "restored": restored,
+        "backupAt": backup_at,
     }));
-    Ok(store)
 }
 
 /// The files repaired since the last call, each once: `[{file, quarantined, restored, backupAt}]`.
@@ -219,7 +236,6 @@ impl Prefs {
         if state.seen.is_none() || (settled && state.seen != Some(now)) {
             state.store = read(&self.file)?;
             state.seen = Some(now);
-            back_up(&self.file, &mut state);
             let migrated = self.file.file_name() == Some(std::ffi::OsStr::new("prefs.json"))
                 && self
                     .file
@@ -253,13 +269,10 @@ impl Prefs {
         state.dirty = false;
         state.writing = true;
         drop(state);
-        let result = write_kept(&self.file, text.as_bytes(), None, 0o777);
+        let result = write_kept_with(&self.file, text.as_bytes(), save);
         let mut state = self.state.relock();
         state.writing = false;
         state.seen = Some(stamp(&self.file));
-        if result.is_ok() {
-            back_up(&self.file, &mut state);
-        }
         drop(state);
         if let Err(fault) = result
             && !disk_full(&fault)
@@ -371,7 +384,6 @@ fn prefs(file: &str) -> Result<Arc<Prefs>, Fault> {
                 seen: None,
                 dirty: false,
                 writing: false,
-                backed_up: None,
             }),
         })
     })))

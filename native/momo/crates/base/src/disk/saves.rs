@@ -30,10 +30,25 @@ pub fn disk_full(fault: &Fault) -> bool {
     fault.message.starts_with("ENOSPC:") || fault.message.starts_with("EDQUOT:")
 }
 
+/// A retry must repeat the whole save, including validation and backup rotation.
+#[derive(Clone, Copy)]
+enum Method {
+    Atomic(Option<u32>, u32),
+    Store(fn(&Path, &[u8]) -> Result<(), Fault>),
+}
+
+impl Method {
+    fn run(self, saves: &Saves, file: &Path, bytes: &[u8]) -> Result<bool, Fault> {
+        match self {
+            Self::Atomic(mode, dir_mode) => (saves.writer)(file, bytes, mode, dir_mode),
+            Self::Store(write) => write(file, bytes).map(|()| true),
+        }
+    }
+}
+
 struct Kept {
     bytes: Vec<u8>,
-    mode: Option<u32>,
-    dir_mode: u32,
+    method: Method,
     /// The file's place in the disk-full list, let go with what it kept.
     _hold: Hold,
 }
@@ -89,22 +104,29 @@ impl Saves {
         mode: Option<u32>,
         dir_mode: u32,
     ) -> Result<bool, Fault> {
+        self.write_with(file, bytes, Method::Atomic(mode, dir_mode))
+    }
+
+    fn write_with(
+        self: &Arc<Self>,
+        file: &Path,
+        bytes: &[u8],
+        method: Method,
+    ) -> Result<bool, Fault> {
         let turn = self.turn(file);
         let _turn = turn.relock();
-        let result = (self.writer)(file, bytes, mode, dir_mode);
+        let result = method.run(self, file, bytes);
         let mut state = self.lock();
         if matches!(&result, Err(fault) if disk_full(fault)) {
             match state.kept.get_mut(file) {
                 Some(kept) => {
                     kept.bytes = bytes.to_vec();
-                    kept.mode = mode;
-                    kept.dir_mode = dir_mode;
+                    kept.method = method;
                 }
                 None => {
                     let kept = Kept {
                         bytes: bytes.to_vec(),
-                        mode,
-                        dir_mode,
+                        method,
                         _hold: self.watch.hold(file),
                     };
                     state.kept.insert(file.to_path_buf(), kept);
@@ -161,15 +183,15 @@ impl Saves {
         let turn = self.turn(file);
         let held = turn.relock();
         // Only a write of this file changes what it keeps, and that write waits for this turn.
-        let Some((bytes, mode, dir_mode)) = self
+        let Some((bytes, method)) = self
             .lock()
             .kept
             .get(file)
-            .map(|kept| (kept.bytes.clone(), kept.mode, kept.dir_mode))
+            .map(|kept| (kept.bytes.clone(), kept.method))
         else {
             return true;
         };
-        let result = (self.writer)(file, &bytes, mode, dir_mode);
+        let result = method.run(self, file, &bytes);
         if matches!(&result, Err(fault) if disk_full(fault)) {
             return false;
         }
@@ -226,6 +248,16 @@ pub fn write_kept(
     SAVES.write(file, bytes, mode, dir_mode)
 }
 
+/// Like `write_kept`, with a store-specific writer that runs under the same per-file lock
+/// on the initial attempt and every disk-full retry.
+pub fn write_kept_with(
+    file: &Path,
+    bytes: &[u8],
+    write: fn(&Path, &[u8]) -> Result<(), Fault>,
+) -> Result<bool, Fault> {
+    SAVES.write_with(file, bytes, Method::Store(write))
+}
+
 pub fn waiting_content(file: &Path) -> Option<Vec<u8>> {
     SAVES.lock().kept.get(file).map(|kept| kept.bytes.clone())
 }
@@ -241,8 +273,7 @@ pub fn set_waiting_for_test(file: &Path, bytes: Option<&[u8]>) {
                 file.to_path_buf(),
                 Kept {
                     bytes: bytes.to_vec(),
-                    mode: Some(0o600),
-                    dir_mode: 0o700,
+                    method: Method::Atomic(Some(0o600), 0o700),
                     _hold: full::WATCH.hold(file),
                 },
             );
@@ -362,6 +393,26 @@ mod tests {
         assert!(watch.names().is_empty());
         assert!(fs::read_dir(&dir).unwrap().count() == 1, "no temp file");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_full_retry_repeats_the_store_writer_with_the_latest_bytes() {
+        let dir = temp("custom");
+        let path = dir.join("prefs.json");
+        let saves = Saves::manual(Box::new(|_, _, _, _| panic!("lost the store writer")));
+        let method = Method::Store(|file, bytes| {
+            if !file.exists() {
+                return Err(enospc());
+            }
+            super::super::tree::write_json::<serde_json::Value>(file, bytes, |_| Ok(()))
+        });
+        for bytes in [b"1", b"2"] {
+            assert!(saves.write_with(&path, bytes, method).is_err());
+        }
+        fs::write(&path, b"0").unwrap();
+        assert!(saves.retry_once(&path));
+        assert_eq!(fs::read(path).unwrap(), b"2");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

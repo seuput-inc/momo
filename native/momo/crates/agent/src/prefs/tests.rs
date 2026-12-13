@@ -139,7 +139,8 @@ fn a_file_that_is_not_json_is_moved_aside_and_its_last_good_copy_comes_back() {
     set(name, "theme", json!("dark")).unwrap();
     flush(Duration::from_secs(10));
     assert!(dir.path().join("prefs.json.bak").exists());
-    std::fs::write(&file, "{ not json").unwrap();
+    let nul = vec![0; 22_792];
+    std::fs::write(&file, &nul).unwrap();
 
     assert_eq!(get(name, "theme").unwrap(), Some(json!("dark")));
     set(name, "language", json!("ko")).unwrap();
@@ -150,10 +151,7 @@ fn a_file_that_is_not_json_is_moved_aside_and_its_last_good_copy_comes_back() {
         .filter(|name| name.starts_with("prefs.json.corrupt-"))
         .collect();
     assert_eq!(aside.len(), 1);
-    assert_eq!(
-        std::fs::read_to_string(dir.path().join(&aside[0])).unwrap(),
-        "{ not json"
-    );
+    assert_eq!(std::fs::read(dir.path().join(&aside[0])).unwrap(), nul);
 
     // No good copy: the store starts empty.
     let bare = dir.path().join("window-state.json");
@@ -170,8 +168,44 @@ fn a_file_that_is_not_json_is_moved_aside_and_its_last_good_copy_comes_back() {
     assert_eq!(told.len(), 2, "{told:?}");
     assert_eq!(told[0]["file"], json!("prefs.json"));
     assert_eq!(told[0]["restored"], json!(true));
+    assert!(told[0]["backupAt"].as_i64().unwrap() > 0);
     assert_eq!(told[1]["file"], json!("window-state.json"));
     assert_eq!(told[1]["restored"], json!(false));
+}
+
+#[test]
+fn rejected_writes_preserve_the_primary_and_backup_and_retry_rotation_immediately() {
+    use std::fs;
+    let dir = temp();
+    let file = dir.path().join("prefs.json");
+    let bak = file.with_added_extension("bak");
+    let first = br#"{"n":1}"#;
+    let second = br#"{"n":2}"#;
+    let third = br#"{"n":3}"#;
+    super::save(&file, first).unwrap();
+    super::save(&file, second).unwrap();
+    let good = fs::read(&bak).unwrap();
+    assert_eq!(super::backup(&file).unwrap().unwrap().store["n"], 1);
+    for bad in [b"".as_slice(), b"\0\0", b"{", b"[]", b"null"] {
+        assert!(super::save(&file, bad).is_err());
+        assert_eq!(fs::read(&file).unwrap(), second);
+        assert_eq!(fs::read(&bak).unwrap(), good);
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+
+    fs::remove_file(&bak).unwrap();
+    fs::create_dir(&bak).unwrap();
+    assert!(super::save(&file, third).is_err());
+    assert_eq!(fs::read(&file).unwrap(), second);
+    fs::remove_dir(&bak).unwrap();
+    super::save(&file, third).unwrap();
+    assert_eq!(super::backup(&file).unwrap().unwrap().store["n"], 2);
+
+    let good = fs::read(&bak).unwrap();
+    fs::write(&file, [0; 64]).unwrap();
+    super::save(&file, third).unwrap();
+    assert_eq!(fs::read(&bak).unwrap(), good);
+    assert_eq!(fs::read(&file).unwrap(), third);
 }
 
 #[test]
