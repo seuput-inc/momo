@@ -1,7 +1,7 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import meters from "../../../../native/momo/crates/agentctl/src/sidecar/tests/item-rates.json";
 import type { Bot, BotsRequest, BotsState, Item } from "../../../shared/bots";
 import { parseItemsV2Reply, projectLegacyItemsV2 } from "../../../shared/items-v2";
@@ -15,7 +15,9 @@ import { resetSessionListFeeds, sessionListFeed } from "../../stores/session-lis
 import { type SessionTab, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { BotToolCard } from "../chat/bots/BotCards";
+import { PanelContainer, preloadPanelViews } from "../layout/PanelContainer";
 import { PanelToggle } from "../layout/PanelToggle";
+import { loadSidebar } from "../layout/sidebar-chunk";
 import { BotInspectorHome } from "./BotInspectorHome";
 import { BotsPage } from "./BotsPage";
 import { botPageTab, openBotPage, useBotPage } from "./bot-page";
@@ -205,8 +207,9 @@ describe("the side panel's bot Home", () => {
 		]);
 		const listed = [...document.querySelectorAll("[data-inspector-open-item]")];
 		expect(listed.map(row => row.getAttribute("data-inspector-open-item"))).toEqual(["work-2", "w", "p"]);
-		// The section's head is its name alone: no item count, no done count.
-		expect(document.querySelector('[data-panel-section="items"] h3')?.parentElement?.textContent).toBe("Items");
+		// The panel's Items tab names the section: it draws no head of its own, no item count, no done count.
+		expect(document.querySelector('[data-panel-section="items"]')?.getAttribute("aria-label")).toBe("Items");
+		expect(document.querySelector('[data-panel-section="items"] h3')).toBeNull();
 		expect(document.querySelector("[data-inspector-done]")).toBeNull();
 		expect(document.querySelector("[data-bot-automation] [data-list-row-title]")?.textContent).toBe(title);
 		expect(document.querySelector("[data-bot-automations]")?.textContent).not.toContain("Ask Maple in chat");
@@ -765,8 +768,10 @@ describe("the bot Home's operations", () => {
 			"SOUL.md",
 			"MEMORY",
 		]);
+		// The panel's own Settings tab takes the file: the chat stays in view.
 		await click('[data-bot-identity="memory"] button');
-		expect(useBotPage.getState()).toMatchObject({ tab: "settings", filePage: "memory" });
+		expect(useBotPage.getState().filePage).toBe("memory");
+		expect(useUiStore.getState()).toMatchObject({ panelTab: "bot-settings", destination: "session" });
 		useBotPage.setState({ filePage: null });
 	});
 
@@ -793,7 +798,7 @@ describe("the bot Home's operations", () => {
 		expect(order.indexOf("items")).toBeLessThan(order.indexOf("identity"));
 	});
 
-	it("opens SOUL.md in the bot's Settings from Identity", async () => {
+	it("opens SOUL.md in the bot's Settings from Identity: the panel's tab, and from the phone's sheet the bot's page", async () => {
 		await act(async () =>
 			root.render(
 				<I18nProvider>
@@ -802,8 +807,21 @@ describe("the bot Home's operations", () => {
 			),
 		);
 		await click('[data-bot-identity="soul"] button');
+		expect(useBotPage.getState().filePage).toBe("soul");
+		expect(useUiStore.getState()).toMatchObject({ panelTab: "bot-settings", destination: "session" });
+		useBotPage.setState({ filePage: null });
+		useUiStore.setState({ panelTab: "bot-home" });
+
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={bot} sheet />
+				</I18nProvider>,
+			),
+		);
+		await click('[data-bot-identity="soul"] button');
 		expect(useBotPage.getState()).toMatchObject({ tab: "settings", filePage: "soul" });
-		expect(useUiStore.getState().destination).toBe("bots");
+		expect(useUiStore.getState()).toMatchObject({ panelTab: "bot-home", destination: "bots" });
 		useBotPage.setState({ filePage: null });
 	});
 });
@@ -1386,7 +1404,7 @@ describe("the bot Home's items in progress (#79)", () => {
 				),
 			);
 			const doc = globalThis.document;
-			expect(doc.querySelector('[data-panel-section="items"] h3')?.textContent).toBe("할일목록");
+			expect(doc.querySelector('[data-panel-section="items"]')?.getAttribute("aria-label")).toBe("할일목록");
 			expect(doc.querySelector('[data-panel-section="workers"]')).toBeNull();
 			expect(
 				doc.querySelector(`[data-inspector-open-item="${linked.id}"] [data-inspector-item-activity]`)?.textContent,
@@ -1516,6 +1534,68 @@ describe("the bot Home's items in progress (#79)", () => {
 		const folded = globalThis.document.querySelector('[data-inspector-open-item="work-2"]');
 		expect(folded?.querySelector("[data-inspector-item-activity]")).not.toBeNull();
 		expect(folded?.querySelector("[data-inspector-item-actions]")).toBeNull();
+	});
+});
+
+describe("the panel beside a bot chat", () => {
+	beforeAll(() => Promise.all([preloadPanelViews(), loadSidebar()]));
+
+	it("shows the bot page's three tabs, Items, Chats and Settings, and each view in the panel (#559)", async () => {
+		useUiStore.setState({ panelVisible: true, panelTab: "bot-home" });
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<PanelContainer />
+				</I18nProvider>,
+			),
+		);
+		const doc = globalThis.document;
+		const tabs = () => [...doc.querySelectorAll("[data-bot-views] [data-tab-id]")];
+		const chosen = () => tabs().find(tab => tab.getAttribute("aria-selected") === "true");
+		// The same strip as the bot's page: its three tabs in its order, the question count on Items.
+		expect(tabs().map(tab => tab.getAttribute("data-tab-id"))).toEqual(["items", "chats", "settings"]);
+		expect(tabs().map(tab => tab.textContent)).toEqual(["Items1", "Chats", "Settings"]);
+		expect(chosen()?.getAttribute("data-tab-id")).toBe("items");
+		// Nothing else in the head but the close: no icon views, no second title.
+		expect(doc.querySelector("[data-panel-views]")).toBeNull();
+		expect(doc.querySelectorAll(".omp-panel-topbar button")).toHaveLength(4);
+		expect(doc.querySelector("[data-inspector-bot]")).not.toBeNull();
+
+		await click('[data-bot-views] [data-tab-id="settings"]');
+		expect(useUiStore.getState().panelTab).toBe("bot-settings");
+		expect(chosen()?.getAttribute("data-tab-id")).toBe("settings");
+		expect(
+			doc.querySelector(`[data-inspector-bot-view="bot-settings"] [data-bot-settings="${bot.id}"]`),
+		).not.toBeNull();
+		// The page it would have left for stays closed.
+		expect(useUiStore.getState().destination).toBe("session");
+
+		await click('[data-bot-views] [data-tab-id="chats"]');
+		expect(useUiStore.getState().panelTab).toBe("bot-chats");
+		expect(
+			doc.querySelector(`[data-inspector-bot-view="bot-chats"] [data-bot-chats-panel="${bot.id}"]`),
+		).not.toBeNull();
+
+		// A view that is none of the three (a file link opened Files) leaves no tab chosen.
+		await act(async () => useUiStore.setState({ panelTab: "terminal" }));
+		expect(chosen()).toBeUndefined();
+	});
+
+	it("opens Settings on the file an Identity row asked for", async () => {
+		const file = vi.fn(async () => ({ exists: true, content: "# Maple", mtimeMs: 1, topics: [], history: [] }));
+		Reflect.set(Reflect.get(globalThis.window, "omp").bots, "file", file);
+		useUiStore.setState({ panelVisible: true, panelTab: "bot-home" });
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<PanelContainer />
+				</I18nProvider>,
+			),
+		);
+		await click('[data-bot-identity="soul"] button');
+		expect(file).toHaveBeenCalledWith({ id: bot.id, file: "SOUL.md" });
+		expect(useUiStore.getState().panelTab).toBe("bot-settings");
+		expect(globalThis.document.querySelector("[data-inspector-bot-view] [data-bot-file]")).not.toBeNull();
 	});
 });
 

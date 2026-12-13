@@ -35,6 +35,10 @@ test("project and bot conversations keep their own inspector on reopen and on re
 		const views = panel.locator("[data-panel-views]");
 		const selected = (name: string) =>
 			expect(views.getByRole("button", { name, exact: true })).toHaveAttribute("aria-pressed", "true");
+		// A bot chat's panel wears the bot page's three tabs in place of the view icons.
+		const botTabs = panel.locator("[data-bot-views]");
+		const selectedTab = (name: string) =>
+			expect(botTabs.getByRole("tab", { name, exact: true })).toHaveAttribute("aria-selected", "true");
 		const capture = async (name: string) => {
 			await expect(panel).toHaveCSS("width", "280px");
 			await expect(panel).toHaveAttribute("aria-busy", "false");
@@ -71,7 +75,7 @@ test("project and bot conversations keep their own inspector on reopen and on re
 				await cdp.send("CSS.enable");
 				const { root } = await cdp.send("DOM.getDocument");
 				const selector =
-					'aside.omp-inspector :is([data-files-search-mode], [data-bot-views] button[aria-pressed="true"])';
+					'aside.omp-inspector :is([data-files-search-mode], [data-bot-views] [role="tab"][aria-selected="true"])';
 				const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector });
 				const result = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
 				fonts.push(...result.fonts.map(font => font.postScriptName));
@@ -144,7 +148,8 @@ test("project and bot conversations keep their own inspector on reopen and on re
 		await page.locator('[data-bot-row="bot-courier"]').click();
 		await expect.poll(async () => path.normalize((await active())?.cwd ?? "")).toBe(path.normalize(folder));
 		await say("Show the project status.");
-		await selected("Home");
+		await selectedTab("Items");
+		await expect(botTabs.getByRole("tab")).toHaveText(["Items", "Chats", "Settings"]);
 		await expect(panel.locator('[data-inspector-bot="bot-courier"]')).toContainText("Courier");
 		await expect(panel.getByRole("button", { name: "Look around", exact: true })).toBeVisible();
 		await expect(panel.getByRole("button", { name: /^Ask Courier in chat/ })).toBeVisible();
@@ -167,17 +172,17 @@ test("project and bot conversations keep their own inspector on reopen and on re
 		await more.click();
 		await menu.getByRole("menuitem", { name: "Resume bot" }).click();
 		await expect(panel.locator("[data-inspector-bot] header")).not.toContainText("Paused");
-		await views.getByRole("button", { name: "Chats", exact: true }).click();
+		await botTabs.getByRole("tab", { name: "Chats", exact: true }).click();
 		await panel.locator("[data-panel-close]").click();
 		await expect(panel).toHaveCount(0);
 		await toggle.click();
-		await selected("Chats");
+		await selectedTab("Chats");
 		if (!project?.sessionPath) throw new Error("Project conversation was not saved");
 		const projectRow = page.locator(`[data-session-path=${JSON.stringify(project.sessionPath)}]`).first();
 		await projectRow.click();
 		await selected("Source Control");
 		await page.locator('[data-bot-row="bot-courier"]').click();
-		await selected("Chats");
+		await selectedTab("Chats");
 
 		const grip = panel.getByRole("separator", { name: "Resize side panel" });
 		await grip.focus();

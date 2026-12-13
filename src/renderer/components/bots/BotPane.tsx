@@ -7,18 +7,19 @@
  */
 import { House, Settings2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { type Bot, itemsNeedingYou } from "../../../shared/bots";
+import type { Bot } from "../../../shared/bots";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
-import { listedBotItems, refreshBots, useBotsStore } from "../../stores/bots";
+import { refreshBots, useBotsStore } from "../../stores/bots";
 import { toastError } from "../../stores/toast";
-import { Banner, Button, IconButton, Input, LinkButton, Tabs } from "../common";
+import { Banner, Button, IconButton, Input, LinkButton } from "../common";
 import { BotActionsMenu, setBotPaused } from "./BotActionsMenu";
 import { BotAvatar } from "./BotAvatar";
 import { BotChats } from "./BotChats";
 import { BotOwner, useBotHostName, useOfflineBotHosts } from "./BotOwner";
 import { BotFirstScreen, NeedsYou, Suggestions, Workers } from "./BotSections";
 import { BotSettings } from "./BotSettings";
+import { BotTabs } from "./BotTabs";
 import { openBotHome } from "./bot-launch";
 import { botPageKey, botPageTab, useBotPage } from "./bot-page";
 import type { BotFacts } from "./bot-view";
@@ -49,12 +50,6 @@ export function BotPane({ bot, facts, onDeleted }: { bot: Bot; facts: BotFacts; 
 		});
 	};
 	const mark = bot.paused ? "paused" : facts.needsYou > 0 ? "needsYou" : facts.failed ? "failed" : null;
-	const state = useBotsStore(s => s.state);
-	const openItems = itemsNeedingYou(
-		listedBotItems(state, bot.device, bot.id).filter(item => !item.stale),
-		null,
-		Date.now(),
-	).length;
 	// A paired host's bot lives there: while the host's link stays lost its page shows the last copy and says so.
 	const hostName = useBotHostName(bot.device);
 	const offline = useOfflineBotHosts().has(bot.device ?? "");
@@ -127,18 +122,12 @@ export function BotPane({ bot, facts, onDeleted }: { bot: Bot; facts: BotFacts; 
 				/>
 				<BotActionsMenu bot={bot} />
 			</div>
-			<Tabs
+			<BotTabs
 				activeId={tab}
-				ariaLabel={bot.name}
+				bot={bot}
 				className="border-b border-(--sc-line) px-4 pt-1"
 				data-bot-pane-tabs
-				onChange={id => useBotPage.setState({ tab: botPageTab(id) })}
-				tabs={[
-					{ id: "items", label: t("bots.pane.items"), badge: openItems > 0 ? openItems : undefined },
-					{ id: "chats", label: t("bots.pane.chats") },
-					{ id: "settings", label: t("bots.pane.settings") },
-				]}
-				variant="underline"
+				onChange={tab => useBotPage.setState({ tab })}
 			/>
 			<div className="flex min-h-0 flex-1 flex-col" role="tabpanel">
 				{tab === "items" && (

@@ -4,14 +4,13 @@ import {
 	GitBranch,
 	GitCompareArrows,
 	Globe,
-	House,
 	ListChecks,
 	ListTodo,
 	MessagesSquare,
 	PanelRight,
 	PanelsTopLeft,
-	Plug,
 	Puzzle,
+	Settings2,
 	Terminal,
 	X,
 } from "lucide-react";
@@ -29,6 +28,8 @@ import { actionShortcut } from "../../lib/keymap";
 import { SessionRuntimeProvider, sessionRuntime } from "../../stores/session-runtime-context";
 import { type PaneView, paneViewLeaf, useTabsStore } from "../../stores/tabs";
 import { CLOSED_FILE_VIEW, type InspectorTab, useUiStore } from "../../stores/ui";
+import { BotTabs } from "../bots/BotTabs";
+import type { BotPageTab } from "../bots/bot-page";
 import { Button, IconButton, PanelErrorBoundary, Sheet } from "../common";
 import { PanelActionsContext } from "../panels/PanelChrome";
 import type { DockedPanelShown } from "./DockedPanel";
@@ -110,12 +111,12 @@ const PROJECT_VIEWS = [
 	{ id: "diff", labelKey: "panel.inspector.sourceControl", icon: GitBranch },
 	{ id: "checks", labelKey: "chat.work.copy.checks", icon: ListChecks },
 ] satisfies { id: InspectorTab; labelKey: string; icon: typeof Files }[];
+/** A bot chat's views: the bot page's three tabs (`BotTabs`), each with the mark the phone's thumb bar draws. */
 const BOT_VIEWS = [
-	{ id: "bot-home", labelKey: "panel.inspector.home", icon: House },
-	{ id: "bot-connectors", labelKey: "bots.connectors.title", icon: Plug },
-	{ id: "bot-chats", labelKey: "bots.pane.chats", icon: MessagesSquare },
-	{ id: "files", labelKey: "panel.tabs.files", icon: Files },
-] satisfies { id: InspectorTab; labelKey: string; icon: typeof Files }[];
+	{ id: "bot-home", tab: "items", labelKey: "bots.pane.items", icon: ListTodo },
+	{ id: "bot-chats", tab: "chats", labelKey: "bots.pane.chats", icon: MessagesSquare },
+	{ id: "bot-settings", tab: "settings", labelKey: "bots.pane.settings", icon: Settings2 },
+] satisfies { id: InspectorTab; tab: BotPageTab; labelKey: string; icon: typeof Files }[];
 const AUX_VIEWS = [
 	{ id: "terminal", labelKey: "panel.tabs.terminal", icon: Terminal },
 	{ id: "preview", labelKey: "panel.tabs.preview", icon: Globe },
@@ -152,6 +153,7 @@ function PanelHeader({ bare }: { bare?: boolean }) {
 	// The pressed view icon beside it already names the view, so the title is said only to screen readers; it shows
 	// where no icon says it (a phone's sheet, whose views are the tab bar under the thumb, and a subagent's transcript).
 	const iconNamed = !bare && views.some(view => view.id === panelTab);
+	const botTabs = bot && !bare;
 	return (
 		<div
 			className="omp-panel-topbar drag-region relative flex min-h-(--sc-topbar-h) shrink-0 flex-wrap items-center gap-x-1 px-2"
@@ -164,16 +166,26 @@ function PanelHeader({ bare }: { bare?: boolean }) {
 			>
 				<span className={iconNamed ? "sr-only" : undefined}>{t(current.labelKey)}</span>
 			</span>
-			{!bare && (
+			{botTabs && (
+				// The bot page's own strip, on the head's line: a column as wide as the head leaves, which the tabs fit into.
+				<div className="@container/bot-tabs no-drag flex min-w-0 flex-1 flex-col self-end" data-bot-views="">
+					<BotTabs
+						activeId={BOT_VIEWS.find(view => view.id === panelTab)?.tab ?? null}
+						bot={bot}
+						className="border-b-0!"
+						onChange={tab => setPanelTab(BOT_VIEWS.find(view => view.tab === tab)?.id ?? "bot-home")}
+					/>
+				</div>
+			)}
+			{!bare && !bot && (
 				<div
 					aria-label={t("panel.primaryViews")}
 					className="no-drag flex shrink-0 items-center"
-					data-bot-views={bot ? true : undefined}
 					data-panel-views=""
 				>
 					{/* The pressed view says its name beside its icon (the 5.2 panel head); a compact window keeps icons only. */}
 					{views.map(view =>
-						bot || !compact ? (
+						!compact ? (
 							<Button
 								key={view.id}
 								aria-label={t(view.labelKey)}

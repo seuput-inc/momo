@@ -72,7 +72,7 @@ export const CLOSED_FILE_VIEW: Pick<
  * What the side panel shows: a session view or one subagent's transcript (`panelSubagent`). The subagent view stays
  * out of `PANEL_TABS`, which feeds the default-view setting and the `panel.*` shortcuts.
  */
-export type InspectorTab = PanelTab | "work" | "agents" | "checks" | "bot-home" | "bot-connectors" | "bot-chats";
+export type InspectorTab = PanelTab | "work" | "agents" | "checks" | "bot-home" | "bot-chats" | "bot-settings";
 
 /**
  * The view an ordinary (project) session's panel opens on: the Work summary (WorkSummaryPanel: worktree, todos,

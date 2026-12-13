@@ -32,7 +32,10 @@ export function BotAppearancePicker({
 	const shape = value.avatarShape ?? "orb";
 	const color = value.avatarColor;
 	return (
-		<div className="flex w-full min-w-0 flex-col gap-1 [--hit-gap-x:0px] [--hit-gap-y:4px]" data-bot-appearance>
+		<div
+			className="@container/appearance flex w-full min-w-0 flex-col gap-1 [--hit-gap-x:0px] [--hit-gap-y:4px]"
+			data-bot-appearance
+		>
 			<div className="mb-1 grid grid-cols-[56px_minmax(0,1fr)_auto] items-center gap-3 pr-1.5">
 				<BotAvatar bot={{ name: seed, avatarShape: value.avatarShape, avatarColor: color }} size={56} />
 				{children}
@@ -71,7 +74,8 @@ export function BotAppearancePicker({
 			<ChoiceCards
 				swatch
 				aria-label={t("bots.avatar.color")}
-				className="grid-cols-8"
+				// Eight 20 px colours need 176 px; the side panel at its narrowest has less, so they take two rows there.
+				className="grid-cols-8 @max-[176px]/appearance:grid-cols-4"
 				disabled={disabled}
 				onChange={avatarColor => onChange({ avatarColor })}
 				optionAttr="data-avatar-color"
