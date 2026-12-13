@@ -5437,6 +5437,7 @@ export const en: Record<string, string> = {
 	"panel.close": "Close side panel",
 	"panel.resize": "Resize side panel",
 	"panel.primaryViews": "Primary views",
+	"panel.sessionTools": "Session tools",
 	"diffPanel.repositorySummary": "{count} file{plural}",
 	"diffPanel.back": "Back to changed files",
 	"diffPanel.previous": "Previous file",
