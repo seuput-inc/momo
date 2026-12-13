@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.16.0] - 2026-12-13
+
+이제 대화에서 3D 모델을 돌려 보고 구조와 치수를 확인하거나 애니메이션을 재생할 수 있습니다.
+
+- **3D 모델 뷰어** — `momo_a2ui`의 `Model3D`가 확장자로 7가지 형식(`.glb`, `.gltf`, `.obj`와 `.mtl`, `.fbx`, `.stl`, `.ply`, `.dae`)을 구분합니다. 첫 화면 번들에 3D 엔진과 로더를 추가하지 않고 모델을 열 때 필요한 코드만 불러옵니다. 로컬·페어링 기기·모바일에서 기존 파일 경로(`fs.readBinary`·`/blob`)로 읽어 메모리에서 해석합니다. 외부 요청 없이 모델 폴더에서 텍스처와 동반 파일을 읽고, Windows 절대 경로가 남아 있으면 같은 이름의 파일을 찾습니다. (#586)
+- **시점과 표시** — 마우스나 터치로 360° 회전하고 확대·축소할 수 있습니다. 정면·후면·좌우·상단·사선(¾) 시점과 초기화, 전체 화면, 배경 전환, PNG 저장을 지원합니다. PBR·Unlit·와이어프레임·노멀 모드를 전환하고 경계 상자·격자·축·스켈레톤을 겹쳐 볼 수 있습니다. (#586)
+- **애니메이션과 치수** — 클립을 골라 재생하거나 일시 정지하고, 타임라인을 드래그하거나 속도(0.25~2배)를 바꿀 수 있습니다. 화면에 삼각형·정점·메시·재질·본 개수와 너비×높이×깊이를 표시합니다. 단위가 정해진 모델은 미터로 표시합니다. (#586)
+- **Windows CI** — 테스트에서 전역 CLI 잠금 대기를 추적하고 마지막 실행 양보 시점의 경합을 해결해 테스트 결과를 더 일관되게 만들었습니다. (#589)
+
+<!-- en -->
+
+You can now rotate 3D models, inspect their structure and dimensions, and play animations right in chat.
+
+- **3D model viewer** — The new `Model3D` viewer in `momo_a2ui` recognizes seven formats by extension (`.glb`, `.gltf`, `.obj` with `.mtl`, `.fbx`, `.stl`, `.ply`, `.dae`). It loads the engine and required format loaders on demand, adding no engine or loader bytes to the initial bundle. On local, paired and mobile devices, it reads files through `fs.readBinary` and `/blob` and parses them in memory. Textures and companion files come from the model folder without external requests. For absolute Windows texture paths, it also looks for a matching filename there. (#586)
+- **Views and overlays** — Orbit 360° and zoom with a mouse or touch. Choose front, back, left, right, top or three-quarter views, reset the camera, go full screen, change the background or save a PNG. Switch between PBR, unlit, wireframe and normal views and overlay the bounding box, grid, axes or rig skeleton. (#586)
+- **Animation and dimensions** — Select a clip, play or pause it, scrub the timeline and adjust speed from 0.25× to 2×. The on-screen display shows triangle, vertex, mesh, material and bone counts plus width × height × depth, in meters when the model defines its units. (#586)
+- **Windows CI** — Tests now track waits for global CLI locks and handle a race at the final yield, making results more consistent. (#589)
+
 ## [0.15.3] - 2026-12-13
 
 입력창을 간소화하고 새 계정을 추가할 때 대화별 모델이 바뀌거나 업데이트 후 워커가 맡은 작업을 잃는 문제를 고쳤습니다.
