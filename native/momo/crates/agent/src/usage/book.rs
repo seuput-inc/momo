@@ -318,7 +318,8 @@ impl UsageBook {
             if auth_only {
                 f.auth || f.message == "renews_on_run"
             } else {
-                f.message == "no_report"
+                // A read that measured nothing, or an omp too old to (#595): an answered read settles both.
+                f.message == "no_report" || f.message.split(':').next() == Some("omp_update")
             }
         });
         if !stale {
@@ -630,7 +631,12 @@ pub fn is_permanent_failure(message: &str) -> bool {
     let code = message.split(':').next().unwrap_or(message);
     matches!(
         code,
-        "agy_missing" | "agy_update" | "binary_missing" | "signin_scope" | "no_quota"
+        "agy_missing"
+            | "agy_update"
+            | "omp_update"
+            | "binary_missing"
+            | "signin_scope"
+            | "no_quota"
     )
 }
 

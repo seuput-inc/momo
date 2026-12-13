@@ -9,7 +9,6 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::fs::error::uv_code;
 use crate::fs::order::js_trim;
-use crate::json::whole_surrogates;
 use crate::run::{KILL_GRACE, terminate};
 use crate::server::{Call, Fault, Reply, Scope};
 use crate::sidecar::omp_command;
@@ -102,16 +101,8 @@ enum Probe {
 
 /// A neighboring Bun/npm layout can supply the engine floor but not this executable's version.
 pub(crate) async fn installed_version(cwd: &Path, bin: &str) -> Option<String> {
-    let target = tokio::fs::canonicalize(cwd.join(bin)).await.ok()?;
-    let dir = target.parent().unwrap_or(&target);
-    let file = dir.parent().unwrap_or(dir).join("package.json");
-    let bytes = tokio::fs::read(file).await.ok()?;
-    let text = String::from_utf8_lossy(&bytes);
-    let manifest: Value = serde_json::from_str(&whole_surrogates(&text)).ok()?;
-    if manifest.get("name")?.as_str()? != "@oh-my-pi/pi-coding-agent" {
-        return None;
-    }
-    version_in(manifest.get("version")?.as_str()?).map(str::to_owned)
+    let version = momo_base::setup::omp::package_version(&cwd.join(bin)).await?;
+    version_in(&version).map(str::to_owned)
 }
 
 pub(super) async fn read_pipe(pipe: impl AsyncRead + Unpin, max: u64) -> io::Result<Vec<u8>> {

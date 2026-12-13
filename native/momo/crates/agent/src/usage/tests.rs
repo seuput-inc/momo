@@ -418,6 +418,101 @@ fn isolated_usage_tracks_registered_providers_and_keeps_partial_model_reports() 
     assert_eq!(after_sign_out[0].provider, "anthropic");
 }
 
+/// omp 19.6.0's Google AI Ultra report, as it read the owner's account on 14 Dec 2026 (identity removed): one
+/// account-wide monthly allowance; `modelUsages` is each model's share of what was spent, not a limit of its own.
+#[test]
+fn google_ai_ultra_reads_its_monthly_allowance_and_draws_no_model_share_as_a_limit() {
+    let (_dir, book) = fresh_book();
+    let mut omp = account("acc_omp", BackendId::Omp, "omp");
+    omp.storage = AccountStorageSummary::OmpProfile { isolated: true };
+    omp.catalog.omp_providers = Some(["google-ai-ultra".into()].into());
+    let resets = NOW + 18 * DAY;
+    let report = json!({"provider":"google-ai-ultra","fetchedAt":NOW,"limits":[{
+        "id":"monthly","label":"Monthly allowance",
+        "scope":{"provider":"google-ai-ultra","accountId":"fixture","windowId":"monthly"},
+        "window":{"id":"monthly","label":"Monthly","resetsAt":resets},
+        "amount":{"used":0.1,"limit":100,"remaining":99.9,"usedFraction":0.001,"remainingFraction":0.999,"unit":"percent"},
+        "status":"ok",
+        "modelUsages":[{"modelId":"gemini-4-neon","usedPercentage":100}]
+    }],"metadata":{"accountId":"fixture","credentialId":1}});
+    book.record_failure(&omp.id, "omp_update:19.6.0", false, NOW - 1);
+    assert!(book.ingest_profile(&omp, stock_readings(&[report]), NOW));
+    let entries = book
+        .overview(std::slice::from_ref(&omp), UsageSort::default(), NOW)
+        .entries;
+    assert_eq!(entries.len(), 1);
+    let row = &entries[0];
+    assert_eq!(row.state, UsageState::Ok);
+    assert_eq!(row.windows.len(), 1);
+    let window = &row.windows[0];
+    assert_eq!(
+        (
+            window.id.as_str(),
+            window.kind,
+            window.used,
+            window.resets_at_ms
+        ),
+        ("monthly", WindowKind::Monthly, Some(0.001), Some(resets))
+    );
+    assert_eq!(row.primary.as_deref(), Some("monthly"));
+    assert_eq!(row.next_reset_ms, Some(resets));
+}
+
+/// An omp too old to read Google AI Ultra is no passing hiccup: figures read before (another sign-in, an older omp)
+/// stay on the row, but it says why it stopped (#595).
+#[test]
+fn an_omp_too_old_for_ultra_is_named_over_the_last_known_figures() {
+    let (_dir, book) = fresh_book();
+    let omp = account("acc_omp", BackendId::Omp, "omp");
+    book.ingest_stock(
+        "acc_omp",
+        stock_readings(&[claude_report("a@example.com", 0.4, 0.0, None)]),
+        NOW - 1,
+    );
+    let state = |message: &str| {
+        book.record_failure("acc_omp", message, false, NOW);
+        let entry = book
+            .overview(std::slice::from_ref(&omp), UsageSort::default(), NOW)
+            .entries
+            .remove(0);
+        assert!(!entry.windows.is_empty(), "{message}: the figures stay");
+        entry.state
+    };
+    assert_eq!(
+        state("omp_update:19.6.0"),
+        UsageState::RefreshFailed {
+            message: "omp_update:19.6.0".into()
+        }
+    );
+    // A passing miss over the same figures stays quiet.
+    assert_eq!(state("no_report"), UsageState::Ok);
+}
+
+/// An omp that now answers with nothing to measure settles the "update omp" it was asked for, as it settles a missed
+/// read; a refused sign-in is the account's to settle and stays (#595).
+#[test]
+fn an_answered_read_retires_an_omp_update_but_not_a_refused_sign_in() {
+    let (_dir, book) = fresh_book();
+    let omp = account("acc_omp", BackendId::Omp, "omp");
+    let state = |message: &str, auth: bool| {
+        book.record_failure("acc_omp", message, auth, NOW - 1);
+        let cleared = book.clear_failure("acc_omp", false);
+        let state = book
+            .overview(std::slice::from_ref(&omp), UsageSort::default(), NOW)
+            .entries
+            .remove(0)
+            .state;
+        (cleared, state)
+    };
+    assert_eq!(
+        state("omp_update:19.6.0", false),
+        (true, UsageState::NoData)
+    );
+    assert_eq!(state("omp_update", false), (true, UsageState::NoData));
+    assert_eq!(state("no_report", false), (true, UsageState::NoData));
+    assert_eq!(state("401", true), (false, UsageState::AuthExpired));
+}
+
 #[test]
 fn primary_window_peak_and_next_reset() {
     let (_dir, book) = fresh_book();
