@@ -32,7 +32,7 @@ export function useComposerSuggestions({
 	sessionId: string | null;
 	/** Touch (no Tab, →, ↓, Alt+N, Esc): the best candidate is the FIRST CHIP, never the placeholder, so one
 	 * text is never shown twice; no inline ghost requests at all (the phone keyboard has its own suggestions
-	 * and IME composition dominates). A tap on a chip fills the field, a long press offers "send now". */
+	 * and IME composition dominates). A tap on a chip fills the field. */
 	touchInput: boolean;
 	/** The field is narrower than a hint fits on one line (a pane of a split): the best candidate leads the chips
 	 * there too, since a placeholder the field cannot hold is cut (a suggestion kept across a relaunch showed so). */

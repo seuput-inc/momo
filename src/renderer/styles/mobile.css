@@ -519,11 +519,6 @@ html[data-input="touch"] .omp-next-chips[data-touch] .omp-next-chip {
 	user-select: none;
 }
 
-html[data-input="touch"] .omp-next-chips[data-touch] .omp-next-chip-send {
-	border-color: var(--sc-accent);
-	background: var(--sc-accent);
-	color: var(--sc-accent-fg);
-}
 html[data-input="touch"] .omp-attach-strip[data-touch] {
 	flex-wrap: nowrap;
 	max-height: none;
