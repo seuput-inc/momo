@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -8,6 +9,69 @@ import { A2uiSurfaceBody } from "../A2uiSurfaceBody";
 import { click, mounted, sessionOf } from "./views-test-kit";
 
 describe("A2UI containers", () => {
+	it("bounds the reach of a form and its adjacent Skip and gives both a full touch row", () => {
+		const css = readFileSync(new URL("./layout.css", import.meta.url), "utf8");
+		const reach = css.split(":is([data-a2ui-surface], [data-a2ui-skip]) {")[1]?.split("}")[0];
+		expect(reach).toContain("--hit-gap-y: var(--sc-space-2)");
+		expect(reach).toContain("--hit-gap-x: var(--sc-space-2)");
+		const actions = css.split(":is([data-a2ui-action], [data-a2ui-skip]) {")[1]?.split("}")[0];
+		expect(actions).toContain("min-block-size: var(--sc-row-touch)");
+		expect(actions).toContain("min-inline-size: var(--sc-row-touch)");
+	});
+
+	it("shares Row space among block children only and honors an explicit weight", async () => {
+		const blocks = [
+			{ id: "stat", component: "Stat", label: "Count", value: "1" },
+			{ id: "a", component: "Model3D", url: "/a.glb", description: "A" },
+			{ id: "b", component: "Model3D", url: "/b.glb", description: "The longer caption" },
+			{ id: "image", component: "Image", url: "data:image/png;base64,iVBORw0KGgo=" },
+			{ id: "note", component: "Callout", body: "Note" },
+			{ id: "table", component: "Table", columns: [{ key: "x", label: "X" }], rows: [] },
+			{
+				id: "chart",
+				component: "Chart",
+				kind: "bar",
+				series: [{ label: "N", values: [1] }],
+				labels: ["Count"],
+				description: "One",
+			},
+			{ id: "card", component: "Card", child: "label", weight: 2 },
+		];
+		const session = sessionOf([
+			{ id: "root", component: "Row", justify: "spaceBetween", children: [...blocks.map(b => b.id), "badge"] },
+			...blocks,
+			{ id: "label", component: "Text", text: "Card" },
+			{ id: "badge", component: "Badge", label: "Done" },
+		]);
+		await mounted(session, true, document => {
+			const items = [...document.querySelectorAll<HTMLElement>("[data-a2ui-row] > [data-a2ui-block]")];
+			expect(items.map(item => item.dataset.a2uiBlock)).toEqual(blocks.map(block => block.component));
+			expect(items.at(-1)?.style.flexGrow).toBe("2");
+			expect(items[1]?.textContent).toContain("A");
+			expect(items[2]?.textContent).toContain("The longer caption");
+		});
+	});
+
+	it("leaves headers, small images and button groups at their natural width", async () => {
+		const session = sessionOf([
+			{ id: "root", component: "Column", children: ["header", "actions"] },
+			{ id: "header", component: "Row", justify: "spaceBetween", children: ["avatar", "title", "badge"] },
+			{ id: "avatar", component: "Image", variant: "avatar", url: "data:image/png;base64,iVBORw0KGgo=" },
+			{ id: "title", component: "Text", text: "Review" },
+			{ id: "badge", component: "Badge", label: "Ready" },
+			{ id: "actions", component: "Row", justify: "end", children: ["go", "stop"] },
+			{ id: "go", component: "Button", child: "yes", action: { event: { name: "yes" } } },
+			{ id: "stop", component: "Button", child: "no", action: { event: { name: "no" } } },
+			{ id: "yes", component: "Text", text: "Go" },
+			{ id: "no", component: "Text", text: "Stop" },
+		]);
+		await mounted(session, false, document => {
+			expect(document.querySelector("[data-a2ui-block]")).toBeNull();
+			expect(document.querySelector("[data-a2ui-row].justify-between")?.textContent).toBe("ReviewReady");
+			expect(document.querySelectorAll("[data-a2ui-row].justify-end > button[data-a2ui-action]")).toHaveLength(2);
+		});
+	});
+
 	it("selects the last remaining tab after a shrink and keeps it selected when tabs return", async () => {
 		const tabs = ["One", "Two", "Three"].map((title, i) => ({ title, child: `p${i}` }));
 		const session = sessionOf([
@@ -64,7 +128,7 @@ describe("A2UI containers", () => {
 					</I18nProvider>,
 				),
 			);
-			const open = () => document.querySelector("button");
+			const open = () => document.querySelector("button[data-a2ui-action]");
 			await click(open());
 			const dialog = () => document.querySelector('[role="dialog"]');
 			const submit = () => dialog()?.querySelector("button:not([data-dialog-close])") ?? null;

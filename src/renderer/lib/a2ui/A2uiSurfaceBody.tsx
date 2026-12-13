@@ -120,7 +120,7 @@ export function A2uiSurfaceBody({
 	if (surfaces.length === 0 && (!showErrors || errors.length === 0)) return null;
 
 	return (
-		<div className={cx("flex min-w-0 flex-col gap-3", className)} data-a2ui-system-surface={surfaceTestId ?? ""}>
+		<div className={cx("flex min-w-0 flex-col gap-2", className)} data-a2ui-system-surface={surfaceTestId ?? ""}>
 			{showErrors && errors.length > 0 ? (
 				<InlineNotice
 					detail={errors.map(e => e.error.message).join("\n")}

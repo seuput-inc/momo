@@ -136,7 +136,7 @@ export function TextView({ props, inline }: ViewProps & { inline?: boolean }) {
 	return (
 		<div
 			className={cx(
-				"min-w-0",
+				"min-w-0 [&>.markdown-body>:first-child]:mt-0! [&>.markdown-body>:last-child]:mb-0!",
 				props.variant === "caption" &&
 					"text-sc-sm text-(--sc-text-muted) [&>.markdown-body]:[font:inherit]! [&>.markdown-body]:text-inherit!",
 			)}
@@ -158,9 +158,9 @@ const IMAGE_VARIANTS = {
 	icon: ["w-(--sc-icon-lg)", "aspect-square"],
 	avatar: ["w-12", "aspect-square rounded-full"],
 	smallFeature: ["w-32", "aspect-4/3 rounded-(--sc-radius-md)"],
-	mediumFeature: ["w-64", "aspect-4/3 rounded-(--sc-radius-md)"],
-	largeFeature: ["w-full max-w-xl", "aspect-video rounded-(--sc-radius-md)"],
-	header: ["w-full", "aspect-3/1 rounded-(--sc-radius-md)"],
+	mediumFeature: ["w-full", "max-h-52 aspect-4/3 rounded-(--sc-radius-md)"],
+	largeFeature: ["w-full", "max-h-80 aspect-video rounded-(--sc-radius-md)"],
+	header: ["w-full", "max-h-48 aspect-3/1 rounded-(--sc-radius-md)"],
 };
 
 export function ImageView({ props }: ViewProps) {
@@ -172,14 +172,14 @@ export function ImageView({ props }: ViewProps) {
 	const fit =
 		typeof props.fit === "string" && Object.hasOwn(IMAGE_FITS, props.fit)
 			? IMAGE_FITS[props.fit as keyof typeof IMAGE_FITS]
-			: IMAGE_FITS.fill;
+			: IMAGE_FITS.contain;
 	return (
 		<MarkdownImage
 			alt={readText(props.description)}
 			src={typeof url === "string" ? url : undefined}
 			thumbnail={{
 				thumbClassName: width,
-				className: cx("block w-full", shape, fit),
+				className: cx("block w-full object-center", shape, fit),
 			}}
 		/>
 	);

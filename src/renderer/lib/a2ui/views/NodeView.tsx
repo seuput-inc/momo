@@ -47,8 +47,17 @@ export const A2UI_VIEWS: Record<string, View> = {
 	Model3D: Model3DView,
 };
 
+// Size each child when its own props resolve. A streaming placeholder or a changed Image variant
+// can update without its parent Row rendering again.
+const ROW_BLOCKS = new Set(["Stat", "Model3D", "Card", "Callout", "Chart", "Table"]);
+
+function isRowBlock(type: string, variant: unknown): boolean {
+	if (type === "Image") return variant !== "icon" && variant !== "avatar" && variant !== "smallFeature";
+	return ROW_BLOCKS.has(type);
+}
+
 /** `inline`: inside a button or a dialog trigger, where a Text is the label's words and a Button its label. */
-export function NodeView({ node, inline }: { node: ComponentNode; inline?: boolean }) {
+export function NodeView({ node, inline, inRow }: { node: ComponentNode; inline?: boolean; inRow?: boolean }) {
 	const t = useT();
 	const props = useSignal(node.props);
 	if (node.state === "pending") return <Skeleton className="h-5 w-full" />;
@@ -63,5 +72,12 @@ export function NodeView({ node, inline }: { node: ComponentNode; inline?: boole
 	}
 	const weight = typeof props.weight === "number" && props.weight > 0 ? props.weight : undefined;
 	const view = <View inline={inline} node={node} props={props} />;
+	if (inRow && isRowBlock(node.type, props.variant)) {
+		return (
+			<div data-a2ui-block={node.type} style={{ flexGrow: weight }}>
+				{view}
+			</div>
+		);
+	}
 	return weight ? <div style={{ flex: `${weight} 1 0`, minWidth: 0 }}>{view}</div> : view;
 }

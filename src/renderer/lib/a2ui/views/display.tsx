@@ -23,6 +23,9 @@ function tone(value: unknown, fallback: Tone): Tone {
 		: fallback;
 }
 
+// Keep the dense 16px badge above the responsive audit's text floor.
+const BADGE_TEXT = "text-sc-xs! leading-none!";
+
 const BADGE_VARIANT: Record<Tone, BadgeVariant> = {
 	neutral: "default",
 	accent: "accent",
@@ -41,7 +44,12 @@ const TONE_COLOR: Record<Tone, string> = {
 
 export function BadgeView({ props }: ViewProps) {
 	return (
-		<Badge className="w-fit tabular-nums" truncate variant={BADGE_VARIANT[tone(props.tone, "neutral")]}>
+		<Badge
+			className={cx("w-fit tabular-nums", BADGE_TEXT)}
+			size="xs"
+			truncate
+			variant={BADGE_VARIANT[tone(props.tone, "neutral")]}
+		>
 			{readText(props.label)}
 		</Badge>
 	);
@@ -57,8 +65,8 @@ export function ProgressView({ props }: ViewProps) {
 	const count =
 		props.max === undefined ? "" : `${amount.toLocaleString(uiLocale())} / ${max.toLocaleString(uiLocale())}`;
 	return (
-		<div className="min-w-0 space-y-1.5 tabular-nums" data-a2ui-progress>
-			<div className="flex flex-wrap items-baseline gap-x-2 text-sc-sm">
+		<div className="min-w-0 space-y-1 tabular-nums" data-a2ui-progress>
+			<div className="flex flex-wrap items-baseline gap-x-1.5 text-sc-xs">
 				{label && <span className="min-w-0 flex-1 wrap-anywhere text-(--sc-text-secondary)">{label}</span>}
 				{count && <span className="wrap-anywhere text-(--sc-text-muted)">{count}</span>}
 				<strong className="min-w-[5ch] text-right font-semibold">{percent}</strong>
@@ -84,13 +92,13 @@ export function StatView({ props }: ViewProps) {
 	const caption = readText(props.caption);
 	return (
 		<Card
-			className="flex min-w-[min(8rem,100%)] flex-1 flex-col gap-1 self-stretch tabular-nums"
+			className="flex min-w-0 flex-col gap-0.5 px-2 py-1.5 tabular-nums"
 			data-a2ui-stat
-			padding="sm"
+			padding="none"
 			surface="2"
 		>
 			<span className="truncate text-sc-xs text-(--sc-text-muted)">{readText(props.label)}</span>
-			<span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+			<span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
 				<span className="min-w-0 text-sc-xl font-semibold wrap-anywhere text-(--sc-text)">
 					{parts ? (
 						<>
@@ -102,7 +110,12 @@ export function StatView({ props }: ViewProps) {
 					)}
 				</span>
 				{delta && (
-					<Badge className="max-w-full" variant={BADGE_VARIANT[tone(props.tone, "neutral")]} data-a2ui-delta>
+					<Badge
+						className={cx("max-w-full", BADGE_TEXT)}
+						size="xs"
+						variant={BADGE_VARIANT[tone(props.tone, "neutral")]}
+						data-a2ui-delta
+					>
 						{Direction && <Direction aria-hidden />}
 						<span className="truncate" title={delta}>
 							{delta}
@@ -152,7 +165,7 @@ export function TableView({ props }: ViewProps) {
 	const rows = (Array.isArray(rawRows) ? rawRows : [])
 		.slice(0, TABLE_MAX_ROWS)
 		.map(row => (typeof row === "object" && row !== null ? (row as Record<string, unknown>) : {}));
-	const cell = props.compact === true ? "px-2 py-1" : "px-3 py-2";
+	const cell = props.compact === true ? "px-1.5 py-0.5" : "px-2 py-1";
 	return (
 		<Card className="min-w-0 overflow-x-auto" padding="none" data-a2ui-table>
 			<table className="w-full border-collapse text-sc-sm tabular-nums">
@@ -190,7 +203,13 @@ export function TableView({ props }: ViewProps) {
 										)}
 										key={column.key}
 									>
-										{status ? <Badge size={props.compact === true ? "xs" : "sm"}>{text}</Badge> : text}
+										{status ? (
+											<Badge className={BADGE_TEXT} size="xs">
+												{text}
+											</Badge>
+										) : (
+											text
+										)}
 									</td>
 								);
 							})}
@@ -238,15 +257,15 @@ export function CalloutView({ props }: ViewProps) {
 	return (
 		<div
 			aria-label={title || t(`markdown.alert.${alert}`)}
-			className="flex min-w-0 items-start gap-2 rounded-(--sc-radius-md) border-l-2 px-3 py-2"
+			className="flex min-w-0 items-start gap-1.5 rounded-(--sc-radius-md) border-l-2 px-2 py-1.5"
 			data-a2ui-callout={kind}
 			role="note"
 			style={{ borderColor: `var(--sc-${color})`, backgroundColor: `var(--sc-${color}-soft)`, color: ink }}
 		>
 			<Icon aria-hidden className="mt-0.5 size-(--sc-icon-md) shrink-0" />
 			<div className="min-w-0 flex-1 space-y-0.5 wrap-anywhere">
-				{title && <p className="m-0 text-sc-md font-semibold">{title}</p>}
-				<div className="text-(--sc-text) [&_.markdown-body>:first-child]:mt-0! [&_.markdown-body>:last-child]:mb-0!">
+				{title && <p className="m-0 text-sc-sm font-semibold">{title}</p>}
+				<div className="text-sc-sm text-(--sc-text) [&_.markdown-body]:[font:inherit]! [&_.markdown-body>:first-child]:mt-0! [&_.markdown-body>:last-child]:mb-0!">
 					<MarkdownRenderer content={readText(props.body)} />
 				</div>
 			</div>

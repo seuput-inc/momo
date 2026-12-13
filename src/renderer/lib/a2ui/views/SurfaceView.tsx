@@ -41,7 +41,7 @@ export function SurfaceView({
 	}, [surface]);
 	return (
 		<A2uiViewContext.Provider value={{ surface, inert, pressedId, submission, primaryId: firstPrimary(surface) }}>
-			<div className="flex min-w-0 flex-col gap-3" data-a2ui-surface={surface.id}>
+			<div className="flex min-w-0 flex-col gap-2" data-a2ui-surface={surface.id}>
 				{resolver && !resolver.disposed ? <Root resolver={resolver} /> : <Skeleton className="h-16 w-full" />}
 			</div>
 		</A2uiViewContext.Provider>

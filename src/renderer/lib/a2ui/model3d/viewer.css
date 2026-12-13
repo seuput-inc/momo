@@ -1,0 +1,44 @@
+/* Let the seven icons fill a phone width up to the full touch target. Below that, keep
+   a full row's touch height and width and stop the invisible reach between neighbours, even on a wrapped line. */
+html[data-input="touch"] [data-a2ui-model3d-controls] {
+	width: min(100%, calc(7 * var(--sc-touch-target)));
+}
+
+html[data-input="touch"] [data-a2ui-model3d-controls] [data-icon-button] {
+	flex: 1 0 auto;
+	min-inline-size: var(--sc-row-touch);
+	max-width: var(--sc-touch-target);
+	height: var(--sc-row-touch);
+	--hit-gap-x: var(--sc-space-0-5);
+	--hit-gap-y: var(--sc-space-0-5);
+}
+
+html[data-input="touch"] [data-a2ui-model3d-timeline] [data-icon-button] {
+	width: var(--sc-row-touch);
+	height: var(--sc-row-touch);
+	--hit-gap-x: var(--sc-space-1);
+	--hit-gap-y: var(--sc-space-1);
+}
+
+@container (width < 18rem) {
+	/* Tighten the spaces around the dimensions before wrapping the English readout. */
+	[data-a2ui-model3d-stats] {
+		column-gap: var(--sc-space-1);
+		padding-inline: var(--sc-space-1);
+	}
+
+	[data-a2ui-model3d-size] {
+		word-spacing: -0.15em;
+	}
+
+	/* At 268px inside a phone card, seven 36px actions fit by sharing edges.
+	   Still narrower frames wrap the actions instead of shrinking or clipping them. */
+	html[data-input="touch"] [data-a2ui-model3d-controls] {
+		column-gap: 0;
+		padding-inline: 1px;
+	}
+
+	html[data-input="touch"] [data-a2ui-model3d-controls] > span[aria-hidden] {
+		display: none;
+	}
+}

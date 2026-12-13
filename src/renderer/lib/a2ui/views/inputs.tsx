@@ -61,6 +61,7 @@ export function ButtonView({ node, props, inline }: ViewProps & { inline?: boole
 		<Button
 			className="self-start"
 			wrap
+			data-a2ui-action
 			data-a2ui-pressed={pressed ? "" : undefined}
 			disabled={inert || errors.length > 0 || !action}
 			disabledReason={reason}

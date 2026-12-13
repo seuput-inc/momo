@@ -155,7 +155,7 @@ export function A2uiCard({ toolCallId, live = false }: { toolCallId: string; liv
 	});
 	return (
 		<div
-			className="flex min-w-0 flex-col gap-3"
+			className="flex min-w-0 flex-col gap-2"
 			data-a2ui-call={callId}
 			data-a2ui-card={toolCallId}
 			data-a2ui-live={answering ? "" : undefined}
