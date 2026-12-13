@@ -2,6 +2,9 @@
 
 #[path = "../src/accelerator.rs"]
 mod accelerator;
+#[cfg(windows)]
+#[path = "../src/aumid.rs"]
+mod aumid;
 #[path = "../src/clipboard_password.rs"]
 mod clipboard_password;
 #[path = "../src/conn.rs"]

@@ -63,10 +63,11 @@ async function launch(
 	await fs.mkdir(root);
 	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));
-	// This machine's own models.yml entry: Settings › Models lists the one of the focused tab's machine.
+	// Accounts lists connected providers. The signed-out fixture reads the manual models
+	// with a test key from this machine's models.yml instead of reporting its shared fixture account.
 	await fs.writeFile(
 		path.join(agent, "models.yml"),
-		`providers:\n  ${customProvider}:\n    baseUrl: http://127.0.0.1:9/v1\n    api: openai-completions\n    models:\n      - id: ${customProvider}-model\n`,
+		`providers:\n  ${customProvider}:\n    baseUrl: http://127.0.0.1:9/v1\n    api: openai-completions\n    apiKey: fixture-only\n    models:\n      - id: ${customProvider}-model\n`,
 	);
 	const record = path.join(root, "record.jsonl");
 	const bin = await fixtureOmp(root);
@@ -86,6 +87,7 @@ async function launch(
 			MOMO_REMOTE_PORT: String(port),
 			MOMO_TEST_REMOTE_LOOPBACK: "1",
 			MOMO_TEST_LOGIN: "1",
+			MOMO_TEST_SIGNED_OUT: "1",
 			...tailscale.env,
 			...env,
 		},
@@ -221,17 +223,19 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 
 		// ── Settings follow the focused tab: B's machine settings, A's app settings ──
 		const settings = a.locator("[data-settings-page]");
-		const openModels = async () => {
+		const hostProvider = settings.locator('[data-provider-row="host-b-provider"]');
+		const localProvider = settings.locator('[data-provider-row="host-a-provider"]');
+		const openAccounts = async () => {
 			await a.keyboard.press("ControlOrMeta+Comma");
 			await settings.locator('[data-settings-section="accounts"]').click();
 		};
-		await openModels();
+		await openAccounts();
 		await expect(a.locator(`[data-settings-device-banner="${deviceId}"]`)).toContainText(
 			"These are Host B's settings.",
 		);
-		await expect(settings.getByText("host-b-provider", { exact: true })).toBeVisible();
-		await expect(settings.getByText("host-a-provider", { exact: true })).toHaveCount(0);
-		await expect(settings.getByRole("button", { name: "Edit config" })).toHaveCount(0);
+		await expect(hostProvider).toBeVisible();
+		await expect(localProvider).toHaveCount(0);
+		await expect(settings.locator("[data-add-account-button]")).toBeEnabled();
 		await expect(settings.locator('[data-settings-nav="appearance"] [data-this-device-tag]')).toBeVisible();
 		await expect(settings.locator('[data-settings-nav="accounts"] [data-this-device-tag]')).toHaveCount(0);
 
@@ -260,16 +264,16 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 		expect(clientFrames).not.toContainEqual(expect.objectContaining({ type: "login" }));
 		expect(clientFrames).not.toContainEqual(expect.objectContaining({ value: redirect }));
 
-		// A local tab: A's own models.yml, no device banner, "Edit config" back.
+		// A local tab shows A's own connected provider without the device banner.
 		await a.keyboard.press("Escape");
 		await expect(settings).toHaveCount(0);
 		await switchView(startTab);
-		await openModels();
-		await expect(settings.getByText("host-a-provider", { exact: true })).toBeVisible();
-		await expect(settings.getByText("host-b-provider", { exact: true })).toHaveCount(0);
+		await openAccounts();
+		await expect(localProvider).toBeVisible();
+		await expect(hostProvider).toHaveCount(0);
 		await expect(a.locator("[data-settings-device-banner]")).toHaveCount(0);
 		await expect(a.locator("[data-this-device-tag]")).toHaveCount(0);
-		await expect(settings.getByRole("button", { name: "Edit config" })).toBeVisible();
+		await expect(settings.locator("[data-add-account-button]")).toBeEnabled();
 		await a.keyboard.press("Escape");
 		await expect(settings).toHaveCount(0);
 		// Once prompted, the host-owned row also focuses the same remote view.
@@ -301,15 +305,14 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 			)
 			.toBe("starting");
 		// Accounts and agent settings belong to B. Appearance still belongs to A.
-		await openModels();
+		await openAccounts();
 		await expect(a.locator("[data-host-offline]")).toContainText("Host B is offline");
-		await expect(settings.getByText("host-b-provider", { exact: true })).toHaveCount(0);
-		await expect(settings.getByText("host-a-provider", { exact: true })).toHaveCount(0);
+		await expect(settings.locator("[data-add-account-button], [data-provider-row]")).toHaveCount(0);
 		await settings.locator('[data-settings-section="appearance"]').click();
 		await expect(a.locator("[data-host-offline]")).toHaveCount(0);
 		await settings.locator('[data-settings-section="agent"]').click();
 		await expect(a.locator("[data-host-offline]")).toContainText("Host B is offline");
-		await expect(settings.getByText("host-b-provider", { exact: true })).toHaveCount(0);
+		await expect(hostProvider).toHaveCount(0);
 		expect(client.errors).toEqual([]);
 	} finally {
 		if (host) await exitApp(host.app);
