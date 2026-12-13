@@ -109,6 +109,8 @@ fn quiet(program: &Path, args: &[&str]) -> Command {
     // Never let the CLI's own background updater race Momo's version check.
     command.env("DISABLE_AUTOUPDATER", "1");
     command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    #[cfg(windows)]
+    crate::agent::backends::detect::apply_agy_homes(&mut command, program, &Default::default());
     no_window(&mut command);
     command
 }

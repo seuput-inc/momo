@@ -270,6 +270,12 @@ pub fn classify_failure_with_context(
     if is_permanent_oauth_error(&lower) {
         return Outcome::signed_out("signed_out");
     }
+    // A local profile lookup can report "not logged in" as a consequence.
+    // Repeating the same command cannot repair its path or prove token expiry.
+    if lower.contains(".gemini must be an absolute path") || lower.contains("failed to get cs path")
+    {
+        return Outcome::failed("credential");
+    }
     let recoverable_auth = live_session_active || has_refresh_token;
     for line in text.lines() {
         let Some(at) = line.find("AGY_ERROR:") else {
@@ -383,10 +389,20 @@ async fn host_signed_in() -> HostSignIn {
     keychain_item_presence().await
 }
 
-/// Whether `env` is an isolated account's (its own agy home, file token storage forced).
-fn isolated(env: &BTreeMap<String, String>) -> bool {
-    env.contains_key("ANTIGRAVITY_GEMINI_DIR")
-        && env.contains_key("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+/// Reload after waiting for the account lock. A stale or incomplete target must
+/// never route a managed read to the host login or lease a different account's file.
+fn account_env(registry: &AccountRegistry, target: &Target) -> Option<BTreeMap<String, String>> {
+    let session = registry.resolve_session(&target.account_id).ok()?;
+    if session.backend != BackendId::ProviderCli(ProviderCliKind::Antigravity)
+        || registry.user_data() != target.user_data
+    {
+        return None;
+    }
+    if session.isolated_env.is_empty() {
+        return target.env.is_empty().then_some(session.isolated_env);
+    }
+    crate::agent::backends::antigravity::managed_root(&session.isolated_env)?;
+    Some(session.isolated_env)
 }
 
 /// Whether agy's own Keychain item (`gemini` / `antigravity`) exists; its secret is not read.
@@ -523,10 +539,12 @@ pub async fn read_with(registry: Arc<AccountRegistry>, target: &Target, binary: 
     let _account_guard = mutex.lock().await;
 
     // Version and credential checks use the ordinary session environment. Disable agy's updater for this probe.
-    let mut env = target.env.clone();
+    let Some(mut env) = account_env(&registry, target) else {
+        return Outcome::failed("credential");
+    };
+    let isolated = !env.is_empty();
     env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned());
     crate::agent::backends::detect::with_host_tool_env(&mut env).await;
-    let isolated = isolated(&env);
     let mut host_keychain_sign_in = false;
     if !isolated {
         let sign_in = host_signed_in().await;
@@ -556,7 +574,7 @@ pub async fn read_with(registry: Arc<AccountRegistry>, target: &Target, binary: 
     let live_session_active =
         isolated && crate::agent::backends::antigravity::has_active_antigravity_lease(&env);
     // Held until agy has exited: the token file stays for the read, and is gone after it unless a session holds it.
-    let _lease = if isolated {
+    let lease = if isolated {
         match crate::agent::backends::antigravity::materialize_antigravity_auth(
             registry,
             &target.account_id,
@@ -571,8 +589,8 @@ pub async fn read_with(registry: Arc<AccountRegistry>, target: &Target, binary: 
     } else {
         None
     };
-    let token_path = if isolated {
-        Some(PathBuf::from(&env["ANTIGRAVITY_GEMINI_DIR"]).join(crate::accounts::store::AGY_TOKEN))
+    let token_path = if let Some(lease) = &lease {
+        Some(lease.auth_path.clone())
     } else {
         super::home_dir().map(|h| h.join(".gemini").join(crate::accounts::store::AGY_TOKEN))
     };
@@ -587,6 +605,17 @@ pub async fn read_with(registry: Arc<AccountRegistry>, target: &Target, binary: 
             return Outcome::failed("credential");
         };
         let home = home.to_string_lossy().into_owned();
+        #[cfg(windows)]
+        {
+            // Some Windows home lookups prefer this pair to USERPROFILE.
+            let Some(std::path::Component::Prefix(prefix)) = Path::new(&home).components().next()
+            else {
+                return Outcome::failed("credential");
+            };
+            let (drive, path) = home.split_at(prefix.as_os_str().len());
+            env.insert("HOMEDRIVE".into(), drive.into());
+            env.insert("HOMEPATH".into(), path.into());
+        }
         env.insert("HOME".into(), home.clone());
         env.insert("USERPROFILE".into(), home);
         vec!["usage".into(), "--json".into()]

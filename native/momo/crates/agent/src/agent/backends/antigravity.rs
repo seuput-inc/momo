@@ -323,6 +323,14 @@ fn check_agy_version(
     })
 }
 
+/// Both are required. Without forced file storage, a managed directory can
+/// still select the host's keyring.
+pub(crate) fn managed_root(env: &BTreeMap<String, String>) -> Option<&Path> {
+    let root = env.get("ANTIGRAVITY_GEMINI_DIR")?;
+    let file_store = env.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")?;
+    (file_store == "true" && Path::new(root).is_absolute()).then(|| Path::new(root))
+}
+
 /// agy reads ACP settings, conversations and the file token from this directory.
 pub fn pin_acp_profile(command: &mut CliCommandSpec, env: &BTreeMap<String, String>) {
     if let Some(directory) = env.get("ANTIGRAVITY_GEMINI_DIR") {
@@ -3665,10 +3673,10 @@ impl Drop for EphemeralAntigravityAuth {
 /// Whether another live session or probe currently holds the materialized credential lease for
 /// this isolated Antigravity account (`ANTIGRAVITY_GEMINI_DIR`).
 pub fn has_active_antigravity_lease(env: &BTreeMap<String, String>) -> bool {
-    let Some(root) = env.get("ANTIGRAVITY_GEMINI_DIR") else {
+    let Some(root) = managed_root(env) else {
         return false;
     };
-    let path = PathBuf::from(root).join(crate::accounts::store::AGY_TOKEN);
+    let path = root.join(crate::accounts::store::AGY_TOKEN);
     let active = ACTIVE_LOGINS.relock();
     active.get(&path).is_some_and(|(count, _)| *count > 0)
 }
@@ -3680,10 +3688,9 @@ pub fn materialize_antigravity_auth(
 ) -> Result<EphemeralAntigravityAuth, AgentError> {
     let mut active = ACTIVE_LOGINS.relock();
     let invalid = |message| AgentError::InvalidSpec { message };
-    let root = env
-        .get("ANTIGRAVITY_GEMINI_DIR")
-        .ok_or_else(|| invalid("Missing Antigravity account home.".into()))?;
-    let path = PathBuf::from(root).join(crate::accounts::store::AGY_TOKEN);
+    let root =
+        managed_root(env).ok_or_else(|| invalid("Missing Antigravity account home.".into()))?;
+    let path = root.join(crate::accounts::store::AGY_TOKEN);
     crate::accounts::verify_no_symlink_escape(registry.user_data(), &path).map_err(invalid)?;
     if let Some((count, _)) = active.get_mut(&path) {
         *count += 1;
@@ -3692,6 +3699,8 @@ pub fn materialize_antigravity_auth(
             .resolve_antigravity_secret(account_id)
             .map_err(invalid)?
             .ok_or_else(|| invalid("Sign in to this Antigravity account.".into()))?;
+        crate::accounts::store::prepare_agy_conversations(registry.user_data(), root)
+            .map_err(invalid)?;
         crate::disk::tree::write_atomic_if(&path, text.as_bytes(), Some(0o600), 0o700, &|| true)
             .map_err(|e| invalid(e.message))?;
         active.insert(path.clone(), (1, text));

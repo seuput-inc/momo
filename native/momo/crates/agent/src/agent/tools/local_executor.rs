@@ -950,6 +950,43 @@ fn root_delete_refusal(command: &str) -> Option<&'static str> {
     None
 }
 
+/// run_command reads both pipes as UTF-8. Change only this child's private console, keep the code
+/// page announcement out of its output and leave the requested command last for its exit code.
+#[cfg(any(windows, test))]
+fn windows_shell_line(command: &str) -> String {
+    // Match only a direct PowerShell invocation. In particular, never parse switches in script
+    // arguments (-File), after another command, or override an explicit -OutputFormat.
+    static POWERSHELL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r#"(?i)^[ \t]*(?:"(?:[^"\r\n]*[\\/])?(?:powershell|pwsh)(?:\.exe)?"|"#,
+            r#"(?:[^"\s&|<>^]*[\\/])?(?:powershell|pwsh)(?:\.exe)?)"#,
+            r"(?:[ \t]+-(?:noprofile|nop|nologo|noninteractive|noni|sta|mta|(?:executionpolicy|ep|windowstyle)[ \t]+\w+))*",
+            r"[ \t]+(-(?:command|c|encodedcommand|enc|e))[ \t]+",
+        ))
+        .expect("PowerShell command prefix")
+    });
+    let mut line = String::from(r#""%SystemRoot%\System32\chcp.com" 65001 >nul 2>&1 & "#);
+    if let Some(args) = POWERSHELL.captures(command) {
+        let flag = args.get(1).unwrap();
+        let script = &command[args.get(0).unwrap().end()..];
+        // Text also prevents Windows PowerShell serializing redirected progress as CLIXML for
+        // -EncodedCommand. Leave the caller's encoded payload and stdin mode (-) intact.
+        line.push_str(&command[..flag.start()]);
+        line.push_str("-OutputFormat Text ");
+        line.push_str(flag.as_str());
+        line.push(' ');
+        if flag.as_str()[..2].eq_ignore_ascii_case("-c") && script.trim() != "-" {
+            // -Command joins the remaining arguments. Supply a separate, quoted statement so
+            // cmd.exe sees the caller's original quotes, pipes and redirections unchanged.
+            line.push_str(r#""$OutputEncoding=[System.Text.UTF8Encoding]::new($false); [Console]::InputEncoding=$OutputEncoding; [Console]::OutputEncoding=$OutputEncoding;" "#);
+        }
+        line.push_str(script);
+    } else {
+        line.push_str(command);
+    }
+    line
+}
+
 async fn exec_run_command(
     root: &Path,
     args: &Value,
@@ -976,14 +1013,8 @@ async fn exec_run_command(
     let timeout = command_timeout(args, policy);
 
     #[cfg(windows)]
-    let mut cmd = {
-        let comspec =
-            std::env::var_os("ComSpec").unwrap_or_else(|| std::ffi::OsString::from("cmd.exe"));
-        let mut c = Command::new(comspec);
-        use std::os::windows::process::CommandExt as _;
-        c.as_std_mut().raw_arg(format!("/d /s /c \"{command}\""));
-        c
-    };
+    let mut cmd =
+        Command::from(momo_services::supervise::shell_command(&windows_shell_line(command), &[]).0);
     #[cfg(not(windows))]
     let mut cmd = {
         let mut c = Command::new("sh");
@@ -1473,6 +1504,61 @@ mod tests {
             "{}",
             result.output
         );
+    }
+
+    #[test]
+    fn windows_shell_changes_the_code_page_without_reinterpreting_cmd_or_script_arguments() {
+        for command in [
+            r#"echo "한글 & text">"quoted output.txt" && exit /b 17"#,
+            r#"echo powershell -c "hello""#,
+            r#"powershell -File "my script.ps1" -Command verb"#,
+            r#"pwsh -OutputFormat XML -Command "Write-Output 3""#,
+        ] {
+            assert_eq!(
+                windows_shell_line(command),
+                format!(r#""%SystemRoot%\System32\chcp.com" 65001 >nul 2>&1 & {command}"#),
+            );
+        }
+        let script = r#""'한글' | findstr .; exit 17" 2>errors.txt"#;
+        for prefix in [
+            "powershell.exe -NoProfile -NonInteractive -Command",
+            "PwSh -c",
+            r#""C:\Program Files\PowerShell\7\pwsh.exe" -ExecutionPolicy Bypass -C"#,
+        ] {
+            let line = windows_shell_line(&format!("{prefix} {script}"));
+            assert!(line.contains("-OutputFormat Text "), "{line}");
+            assert!(line.contains("$OutputEncoding=[System.Text.UTF8Encoding]::new($false);"));
+            assert!(line.contains("[Console]::InputEncoding=$OutputEncoding;"));
+            assert!(line.contains("[Console]::OutputEncoding=$OutputEncoding;"));
+            assert!(line.ends_with(script));
+        }
+        let encoded = windows_shell_line("powershell -NoProfile -EncodedCommand MQArADEA");
+        assert!(
+            encoded.ends_with("powershell -NoProfile -OutputFormat Text -EncodedCommand MQArADEA")
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_run_command_returns_utf8_without_setup_output_and_keeps_exit_code() {
+        let ws = tempfile::tempdir().unwrap();
+        for (command, expected) in [
+            ("echo 한글&exit /b 17", "한글"),
+            (
+                r#"powershell.exe -NoProfile -NonInteractive -Command "'한글' | findstr.exe .; exit 17""#,
+                "한글",
+            ),
+        ] {
+            let result = LocalToolExecutor::default()
+                .execute(invoke(ws.path(), "run_command", json!({"command":command})))
+                .await
+                .unwrap();
+            assert!(result.is_error);
+            assert_eq!(
+                result.output.replace("\r\n", "\n"),
+                format!("exit_code: 17\nstdout:\n{expected}\n"),
+            );
+        }
     }
 
     #[cfg(windows)]
