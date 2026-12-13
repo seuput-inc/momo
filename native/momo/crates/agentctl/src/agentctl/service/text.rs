@@ -1864,7 +1864,7 @@ mod tests {
     fn tool_activity_label_shortens_traversal_and_home_paths() {
         assert_eq!(
             tool_activity_label(
-                "File ../../../../../../Users/choejinseo/momo/workspaces/momo/agent-7bd3cf64/src/renderer/components/bots/BotInspectorHome.tsx",
+                "File ../../../../../../Users/devuser/momo/workspaces/momo/agent-7bd3cf64/src/renderer/components/bots/BotInspectorHome.tsx",
                 &json!({}),
                 None,
             ),
@@ -1872,8 +1872,8 @@ mod tests {
         );
         assert_eq!(
             tool_activity_label(
-                "File ../../../../../../Users/choejinseo/momo/workspaces/momo/agent-7bd3cf64/src/renderer/components/bots/BotInspectorHome.tsx",
-                &json!({"Path": "/Users/choejinseo/momo/workspaces/momo/agent-7bd3cf64/src/renderer/components/bots/BotInspectorHome.tsx"}),
+                "File ../../../../../../Users/devuser/momo/workspaces/momo/agent-7bd3cf64/src/renderer/components/bots/BotInspectorHome.tsx",
+                &json!({"Path": "/Users/devuser/momo/workspaces/momo/agent-7bd3cf64/src/renderer/components/bots/BotInspectorHome.tsx"}),
                 None,
             ),
             ("File".into(), Some("BotInspectorHome.tsx".into()))
@@ -1881,7 +1881,7 @@ mod tests {
         assert_eq!(
             tool_activity_label(
                 "Bash",
-                &json!({"command": "cat /Users/choejinseo/momo/workspaces/momo/README.md"}),
+                &json!({"command": "cat /Users/devuser/momo/workspaces/momo/README.md"}),
                 None,
             ),
             ("Bash".into(), Some("cat momo/README.md".into()))
