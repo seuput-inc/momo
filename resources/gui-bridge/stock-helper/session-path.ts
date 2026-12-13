@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 const realPathNative = typeof realpathSync.native === "function" ? realpathSync.native : realpathSync;
 
@@ -14,8 +14,8 @@ function errorCode(error: unknown): string | undefined {
  * NEVER unconditionally lowercasing directory or file names so case-sensitive directories on Windows
  * keep distinct entries intact.
  */
-function normalizeDriveCase(p: string): string {
-	if (process.platform !== "win32") return p;
+function normalizeDriveCase(p: string, windows = process.platform === "win32"): string {
+	if (!windows) return p;
 	return /^[a-z]:/.test(p) ? `${p[0]!.toUpperCase()}${p.slice(1)}` : p;
 }
 
@@ -58,17 +58,30 @@ export function canonicalLocalPath(absPath: string): string {
 	return realPathOrAncestor(resolved) ?? resolved;
 }
 
-/**
- * Strict containment check between OS-canonical paths (produced by `realPathNative` / `realPathOrAncestor`).
- * Compares path prefixes case-preservingly after normalizing only the Windows drive letter, so
- * case-sensitive Windows directories never collapse distinct entries.
- */
-function isStrictlyInsideRoot(realTarget: string, realRoot: string): boolean {
-	const target = normalizeDriveCase(realTarget);
-	const root = normalizeDriveCase(realRoot);
-	const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
-	if (target.length <= prefix.length) return false;
-	return target.startsWith(prefix);
+// A long Windows leaf may have a verbatim prefix even when its root does not.
+// Compare the two realpaths in one spelling, keeping the originals for I/O.
+function comparisonKey(real: string, windows: boolean): string {
+	if (!windows) return real;
+	const path = real.replaceAll("/", "\\");
+	const plain = path.startsWith("\\\\?\\UNC\\")
+		? `\\\\${path.slice(8)}`
+		: /^\\\\\?\\[a-z]:\\/i.test(path)
+			? path.slice(4)
+			: path;
+	return normalizeDriveCase(plain, true);
+}
+
+/** Strict containment of canonical realpaths, preserving case-sensitive directory names. */
+export function isStrictlyInsideRoot(
+	realTarget: string,
+	realRoot: string,
+	windows = process.platform === "win32",
+): boolean {
+	const target = comparisonKey(realTarget, windows);
+	const root = comparisonKey(realRoot, windows);
+	const sep = windows ? "\\" : "/";
+	const prefix = root.endsWith(sep) ? root : root + sep;
+	return target.length > prefix.length && target.startsWith(prefix);
 }
 
 /** Resolve `sessionsRoot` to its canonical realpath (or ancestor + suffix when not yet created). */

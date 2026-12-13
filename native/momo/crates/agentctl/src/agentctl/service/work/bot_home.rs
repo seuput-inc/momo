@@ -9,13 +9,31 @@ use super::super::{
 use crate::accounts::AccountStatus;
 use crate::agent::{AdapterRegistry, BackendId, ResumeHandle};
 use crate::agentctl::journal::bots::{BotRecord, ChatPin};
+use crate::agentctl::runtime::same_bot_cwd;
+use crate::schedules::rules::native_session_id;
 use serde_json::{Value, json};
 
 fn reply(bot: &BotRecord, path: &str, handle: Option<&ResumeHandle>) -> Value {
     json!({"cwd":bot.folder,"path":path,"resumeHandle":handle})
 }
 
+fn bot_folder(path: Option<&Path>, bot: &BotRecord) -> bool {
+    path.and_then(Path::to_str)
+        .is_some_and(|cwd| same_bot_cwd(cwd, &bot.folder))
+}
+
 fn stored_native(profile: &Path, bot: &BotRecord, path: &str) -> Option<ResumeHandle> {
+    if path.starts_with("momo-journal:") {
+        let mut handle = crate::sessions::bot_journal_resume(profile, path)?;
+        if !bot_folder(handle.cwd.as_deref(), bot) || !native_session_id(&handle.native_id) {
+            return None;
+        }
+        handle.cwd = Some(bot.folder.clone().into());
+        return Some(handle);
+    }
+    if !native_session_id(path) {
+        return None;
+    }
     let store = crate::agent::journal::JournalStore::new(profile.join("agent-journals"));
     let mut found = None;
     for &backend in crate::agent::registry::DEFAULT_PREFERENCE_ORDER {
@@ -27,10 +45,15 @@ fn stored_native(profile: &Path, bot: &BotRecord, path: &str) -> Option<ResumeHa
         };
         if let Ok(Some(header)) = store.header(&id)
             && header.backend == backend
-            && header.cwd.as_deref() == Some(Path::new(&bot.folder))
+            && header.version == crate::agent::journal::JOURNAL_FORMAT_VERSION
+            && header
+                .metadata
+                .get("catalogNativeId")
+                .is_none_or(|native| native == path)
+            && bot_folder(header.cwd.as_deref(), bot)
         {
             let mut handle = ResumeHandle::new(backend, path);
-            handle.cwd = header.cwd;
+            handle.cwd = Some(bot.folder.clone().into());
             if let Some(account) = header.metadata.get("accountId") {
                 handle.set_account_id(account);
             }
@@ -65,7 +88,11 @@ fn layout_handles(profile: &Path, bot: &BotRecord) -> Vec<ResumeHandle> {
         .filter_map(|window| window["tabs"].as_array())
         .flatten()
         .filter(|tab| {
-            tab["device"].is_null() && tab["cwd"] == bot.folder && tab["openedBy"].is_null()
+            tab["device"].is_null()
+                && tab["cwd"]
+                    .as_str()
+                    .is_some_and(|cwd| same_bot_cwd(cwd, &bot.folder))
+                && tab["openedBy"].is_null()
         })
         .filter_map(|tab| {
             serde_json::from_value::<ResumeHandle>(tab["resumeHandle"].clone())
@@ -121,7 +148,7 @@ impl AgentControl {
                 && !tab.hidden
                 && !tab.session_moved
                 && tab.status.is_up()
-                && tab.cwd == bot.folder
+                && same_bot_cwd(&tab.cwd, &bot.folder)
                 && tab.opened_by_session.is_none()
                 && state.parent_of(&tab.tab_id).is_none()
                 && tab.bot_chat_id.as_ref().is_none_or(|id| id == &bot.id)
@@ -151,9 +178,9 @@ impl AgentControl {
                     h.native_id != path
                         || h.backend == BackendId::Omp
                         || h.is_worker()
-                        || h.cwd
-                            .as_deref()
-                            .is_some_and(|folder| folder != Path::new(cwd))
+                        || h.cwd.as_deref().is_some_and(|folder| {
+                            folder.to_str().is_none_or(|path| !same_bot_cwd(path, cwd))
+                        })
                 }
                 None => !Path::new(path).is_absolute(),
             }
@@ -191,23 +218,43 @@ impl AgentControl {
     /// A history or notification click names a specific native chat, including a former Home.
     pub fn saved_native_bot_chat(&self, id: &str, session: &str) -> R<Value> {
         let bots = self.bots();
+        let journal = session.starts_with("momo-journal:");
         let bot = bots
             .find(id)
-            .filter(|b| b.id == id && b.moving.is_none() && b.has_session(session))
+            .filter(|b| b.id == id && b.moving.is_none() && (journal || b.has_session(session)))
             .ok_or_else(|| Fail::Tool("Unknown bot conversation".into()))?;
-        if self.host.state().deleted_at_path(session, None).is_some()
-            || crate::sessions::deleted::has(session, None)
-        {
-            return fail("This bot conversation was deleted.");
-        }
-        let handle = bot
+        let mut handle = bot
             .home_handle
             .as_ref()
-            .filter(|h| h.native_id == session)
+            .filter(|h| !journal && h.native_id == session)
             .cloned()
             .or_else(|| stored_native(bots.profile()?, bot, session))
+            .filter(|h| !journal || bot.has_session(&h.native_id) || bot.has_session(session))
+            .filter(|h| {
+                !journal
+                    || !bots
+                        .all()
+                        .iter()
+                        .any(|other| other.id != id && other.has_session(&h.native_id))
+            })
             .ok_or_else(|| Fail::Tool("Bot conversation unavailable".into()))?;
-        Ok(reply(bot, session, Some(&handle)))
+        let state = self.host.state();
+        if [session, &handle.native_id].into_iter().any(|path| {
+            state.deleted_at_path(path, None).is_some()
+                || crate::sessions::deleted::has_of(path, None, Some(handle.backend))
+        }) {
+            return fail("This bot conversation was deleted.");
+        }
+        if !journal
+            && let Some(account) = handle.account_id()
+            && !bots.profile().is_some_and(|profile| {
+                crate::sessions::enabled_accounts(profile).get(account) == Some(&handle.backend)
+            })
+        {
+            return fail("Bot conversation unavailable");
+        }
+        handle.cwd = Some(bot.folder.clone().into());
+        Ok(reply(bot, &handle.native_id, Some(&handle)))
     }
 
     /// The owner's Set as home chat: one of the bot's own chats becomes its Home, and the
@@ -305,7 +352,7 @@ impl AgentControl {
                 .await
                 .map_err(|e| Fail::Tool(e.message))?
                 .filter(|next| {
-                    next.cwd.as_deref() == Some(Path::new(&bot.folder))
+                    bot_folder(next.cwd.as_deref(), &bot)
                         && bot.home_handle.as_ref().is_none_or(|old| {
                             old.native_id == previous
                                 && old.compatible_with_account(next.account_id())
@@ -342,7 +389,7 @@ impl AgentControl {
                         .iter()
                         .filter(|tab| {
                             tab.device.is_none()
-                                && tab.cwd == bot.folder
+                                && same_bot_cwd(&tab.cwd, &bot.folder)
                                 && tab.bot_chat_id.as_deref() == Some(id)
                         })
                         .filter_map(|tab| tab.session_path.as_ref()),
@@ -360,15 +407,21 @@ impl AgentControl {
                         continue;
                     }
                     None
-                } else if let Some(h) = bot.home_handle.as_ref().filter(|h| h.native_id == *path) {
+                } else if let Some(h) = bot
+                    .home_handle
+                    .as_ref()
+                    .filter(|h| !path.starts_with("momo-journal:") && h.native_id == *path)
+                {
                     let mut handle = h.clone();
                     handle.cwd = Some(bot.folder.clone().into());
                     Some(handle)
                 } else if let Some(h) = stored_native(&profile, &bot, path) {
                     Some(h)
+                } else if path.starts_with("momo-journal:") {
+                    continue;
                 } else if let Some(tab) = state.tabs.iter().find(|t| {
                     t.device.is_none()
-                        && t.cwd == bot.folder
+                        && same_bot_cwd(&t.cwd, &bot.folder)
                         && t.session_path.as_ref() == Some(path)
                 }) {
                     tab.backend.filter(|b| *b != BackendId::Omp).map(|b| {
@@ -379,7 +432,14 @@ impl AgentControl {
                 } else {
                     continue;
                 };
-                resolved = Some((path.clone(), handle));
+                let session = handle.as_ref().map_or(path, |h| &h.native_id);
+                if session != path
+                    && (state.deleted_at_path(session, None).is_some()
+                        || crate::sessions::deleted::has(session, None))
+                {
+                    continue;
+                }
+                resolved = Some((session.clone(), handle));
                 break;
             }
         }
@@ -395,7 +455,7 @@ impl AgentControl {
                 let Some(header) = store.header(&id).map_err(|e| Fail::Tool(e.to_string()))? else {
                     continue;
                 };
-                if header.cwd.as_deref() != Some(Path::new(&bot.folder)) {
+                if !bot_folder(header.cwd.as_deref(), &bot) {
                     continue;
                 }
                 let handle = match header.backend {
@@ -452,7 +512,7 @@ impl AgentControl {
                     .is_none_or(|key| (modified, &path) > (key.0, &key.1))
                 {
                     let mut handle = handle;
-                    handle.cwd = header.cwd;
+                    handle.cwd = Some(bot.folder.clone().into());
                     if let Some(account) = header.metadata.get("accountId") {
                         handle.set_account_id(account);
                     }
@@ -537,7 +597,7 @@ impl AgentControl {
                         rows.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
                         rows.into_iter().find(|row| {
                             row.device.is_none()
-                                && row.cwd == bot.folder
+                                && same_bot_cwd(&row.cwd, &bot.folder)
                                 && row.bot_chat_id.as_ref().is_none_or(|owner| owner == id)
                                 && !self
                                     .bots()

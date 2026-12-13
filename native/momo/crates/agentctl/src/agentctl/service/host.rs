@@ -1594,6 +1594,30 @@ fn strip_windows_verbatim_prefix(path: &str) -> String {
     }
 }
 
+/// Lexical Windows session paths can cross a link to macOS. Check components
+/// before normalization, which would otherwise erase traversal. Only disk
+/// and UNC paths have a portable spelling (never a device namespace or ADS).
+pub fn windows_session_path(path: &str) -> Option<String> {
+    let path = path.replace('/', "\\");
+    let plain = strip_windows_verbatim_prefix(&path);
+    let tail = if is_windows_drive_path(&plain) {
+        &plain[3..]
+    } else {
+        let unc = plain.strip_prefix(r"\\")?;
+        let mut parts = unc.split('\\');
+        if !(0..2).all(|_| parts.next().is_some_and(|part| !part.is_empty())) {
+            return None;
+        }
+        unc
+    };
+    if tail.contains(['\0', ':', '?', '*', '"', '<', '>', '|'])
+        || tail.split('\\').any(|part| part.ends_with(['.', ' ']))
+    {
+        return None;
+    }
+    Some(normalize_windows_path(&plain))
+}
+
 /// Normalize a Windows drive or UNC path lexically: strips `\\?\`, normalizes `/` to `\`, collapses
 /// `.` and `..` dot-segments (without popping past the drive or share root), and normalizes ONLY the
 /// Windows drive letter to ASCII uppercase (matching `GetFinalPathNameByHandleW` / `session-path.ts`)

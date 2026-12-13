@@ -24,7 +24,9 @@ pub use listing::{
     Identity, catalog_row, hosted_lanes, hosted_opening, install_publications, label_lane,
     summary_facts,
 };
-pub use opening::{bot_launch, native_resume, restore_folder, stock_occupied, stored_folder};
+pub use opening::{
+    bot_launch, native_resume, restore_folder, stock_file, stock_occupied, stored_folder,
+};
 
 /// Inputs supplied by the desktop index, never by a page.
 #[derive(Clone, Default, Deserialize)]

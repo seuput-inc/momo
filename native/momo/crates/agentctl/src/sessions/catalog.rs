@@ -37,6 +37,14 @@ struct Audience {
     bots: BotFolders,
 }
 
+pub(crate) fn enabled_accounts(profile: &Path) -> HashMap<String, BackendId> {
+    crate::accounts::AccountRegistry::load_accounts_readonly(profile)
+        .into_iter()
+        .filter(|account| account.enabled)
+        .map(|account| (account.id, account.backend))
+        .collect()
+}
+
 impl Audience {
     fn load(scope: Scope) -> Result<(Self, JournalStore), Fault> {
         let bots = scope
@@ -48,11 +56,7 @@ impl Audience {
             .ok_or_else(|| unavailable("Worker registry unavailable"))?;
         Ok((
             Self {
-                accounts: crate::accounts::AccountRegistry::load_accounts_readonly(&scope.profile)
-                    .into_iter()
-                    .filter(|account| account.enabled)
-                    .map(|account| (account.id, account.backend))
-                    .collect(),
+                accounts: enabled_accounts(&scope.profile),
                 bots,
                 foreign,
                 managed,
@@ -96,22 +100,26 @@ impl Audience {
             return false;
         }
 
+        let Some(cwd) = header.cwd.as_deref().and_then(Path::to_str) else {
+            return false;
+        };
+        // A verbatim Windows path can contain forward slashes which Path
+        // would otherwise treat as part of a component during validation.
+        #[cfg(windows)]
+        let Some(ref cwd) = crate::agentctl::service::host::windows_session_path(cwd) else {
+            return false;
+        };
+        #[cfg(not(windows))]
+        if !Path::new(cwd).is_absolute() || cwd.split('/').any(|part| part == "..") {
+            return false;
+        }
         header.backend != BackendId::Omp
-            && header.cwd.as_deref().is_some_and(|p| {
-                #[cfg(windows)]
-                if !matches!(p.components().next(),Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(),std::path::Prefix::Disk(_)|std::path::Prefix::UNC(_,_)|std::path::Prefix::VerbatimDisk(_)|std::path::Prefix::VerbatimUNC(_,_))) {return false;}
-                p.is_absolute()
-                    && p.components()
-                        .all(|part| part != std::path::Component::ParentDir)
-                    && p.to_str().is_some_and(|cwd| {
-                        self.visible(cwd)
-                            && match self.bots.owner(cwd, native_id.as_deref(), None) {
-                                None => true,
-                                Some(Some(_)) => allow_bot,
-                                Some(None) => false,
-                            }
-                    })
-            })
+            && self.visible(cwd)
+            && match self.bots.owner(cwd, native_id.as_deref(), None) {
+                None => true,
+                Some(Some(_)) => allow_bot,
+                Some(None) => false,
+            }
     }
 }
 
@@ -603,25 +611,30 @@ pub(super) fn list(input: List) -> Result<Reply, Fault> {
     )
 }
 
+fn referenced_header(store: &JournalStore, reference: &str) -> Option<JournalHeader> {
+    let (backend, id) = reference.strip_prefix(JOURNAL)?.split_once(':')?;
+    if validate_journal_id(id).ok()? != id {
+        return None;
+    }
+    store
+        .header(id)
+        .ok()?
+        .filter(|h| h.version == JOURNAL_FORMAT_VERSION && h.backend.canonical_name() == backend)
+}
+
+/// Only the bot service can match a bot journal to its registered conversation.
+/// Ordinary tab, search and history requests still exclude bot journals.
+pub(crate) fn bot_journal_resume(profile: &Path, reference: &str) -> Option<ResumeHandle> {
+    let store = JournalStore::new(profile.join("agent-journals"));
+    let header = referenced_header(&store, reference)?;
+    resume(&header, &enabled_accounts(profile))
+}
+
 fn verified(input: Lookup) -> Result<(Audience, JournalStore, JournalHeader), Fault> {
     let missing = || unavailable("Saved conversation unavailable");
-    let (backend, id) = input
-        .session_ref
-        .strip_prefix(JOURNAL)
-        .and_then(|s| s.split_once(':'))
-        .ok_or_else(missing)?;
-    if validate_journal_id(id).ok() != Some(id) {
-        return Err(missing());
-    }
     let (audience, store) = Audience::load(input.scope)?;
-    let header = store
-        .header(id)
-        .map_err(|_| missing())?
-        .filter(|h| {
-            h.version == JOURNAL_FORMAT_VERSION
-                && h.backend.canonical_name() == backend
-                && audience.native_visible(h, false)
-        })
+    let header = referenced_header(&store, &input.session_ref)
+        .filter(|h| audience.native_visible(h, false))
         .ok_or_else(missing)?;
     if journal_hidden(&input.hidden, &input.session_ref, &header) {
         return Err(missing());

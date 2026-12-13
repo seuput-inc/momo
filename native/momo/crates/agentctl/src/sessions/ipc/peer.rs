@@ -213,7 +213,7 @@ pub async fn request(ctx: IpcContext, method: &str, mut params: Value) -> Result
         "sessions.targets" => ipc_sessions_targets(ctx, vec![params]),
         "sessions.artwork" => ipc_sessions_artwork(ctx, vec![params]),
         "sessions.pullRequest" => ipc_sessions_pull_request(ctx, vec![params]),
-        _ if !valid_path(path) || !(native || (absolute(path) && path.ends_with(".jsonl"))) => {
+        _ if !valid_path(path) || !(native || (absolute(path) && stock_file(path))) => {
             return Err(invalid());
         }
         "sessions.kindFor" | "sessions.folder" => {

@@ -14,18 +14,25 @@ fn invalid() -> Fault {
     )
 }
 
-fn clean_folder(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    let unc = s.strip_prefix(r"\\").is_some_and(|tail| {
-        let mut parts = tail.split(['/', '\\']);
-        (0..2).all(|_| parts.next().is_some_and(|part| !part.is_empty()))
-    });
-    (unc || (s.starts_with('/') && !s.starts_with("//"))
-        || (bytes.first().is_some_and(u8::is_ascii_alphabetic)
-            && bytes.get(1) == Some(&b':')
-            && matches!(bytes.get(2), Some(b'/' | b'\\'))))
-        && !s.contains('\0')
-        && !s.split(['/', '\\']).any(|s| matches!(s, "." | ".."))
+fn clean_folder(s: &str) -> Option<String> {
+    if s.starts_with('/') && !s.starts_with("//") {
+        return (!s.contains('\0') && !s.split(['/', '\\']).any(|s| matches!(s, "." | "..")))
+            .then(|| s.to_owned());
+    }
+    crate::agentctl::service::host::windows_session_path(s)
+}
+
+/// Both remote entry points leave native IDs and WSL references to tab.open.
+/// Only a stock file needs the owning computer's kind and folder probes.
+fn remote_stock_file(path: &str) -> Result<bool, Fault> {
+    if native_session_id(path) || matches!(crate::wsl_copy::reference::parse_ref(path), Some(Ok(_)))
+    {
+        return Ok(false);
+    }
+    if sessions::stock_file(path) {
+        return Ok(true);
+    }
+    Err(Fault::new("invalid_session_path", "Invalid session path"))
 }
 
 fn direct_id(path: &str) -> bool {
@@ -72,8 +79,14 @@ fn validate(mut handle: ResumeHandle) -> Result<ResumeHandle, Fault> {
     if let Some(folder) = handle.cwd.as_deref() {
         if folder.as_os_str().is_empty() {
             handle.cwd = None;
-        } else if !folder.to_str().is_some_and(clean_folder) {
-            return Err(invalid());
+        } else {
+            handle.cwd = Some(
+                folder
+                    .to_str()
+                    .and_then(clean_folder)
+                    .ok_or_else(invalid)?
+                    .into(),
+            );
         }
     }
     Ok(handle)
@@ -230,11 +243,8 @@ pub(super) fn spawn(ctx: IpcContext, payload: Value, home: bool) -> Handled {
                         request.cwd = Some(folder);
                     }
                 }
-            } else if !(native_session_id(file)
-                || file.ends_with(".jsonl")
-                || matches!(crate::wsl_copy::reference::parse_ref(file), Some(Ok(_))))
-            {
-                return Err(Fault::new("invalid_session_path", "Invalid session path"));
+            } else {
+                remote_stock_file(file)?;
             }
         }
         Ok(Some(
@@ -333,7 +343,7 @@ pub(super) async fn new_window(ctx: IpcContext, target: &Value) -> Result<Value,
                     .map(Value::Bool);
             }
             let info = if let Some(host) = &device {
-                if native_session_id(&path) {
+                if !remote_stock_file(&path)? {
                     json!({"kind":target["kind"]})
                 } else {
                     use crate::remote::devices::host_call::page_request;
@@ -386,6 +396,35 @@ pub(super) async fn new_window(ctx: IpcContext, target: &Value) -> Result<Value,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_bot_targets_keep_the_owner_and_the_verified_conversation() {
+        let folder = r"C:\Users\admin\.momo\bots\스풋";
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        let mut handle = ResumeHandle::new(backend, "thread");
+        handle.cwd = Some(r"\\?\c:\Users/admin\.momo/bots\스풋".into());
+        handle.set_account_id("owner");
+        let payload = json!({"resumeHandle":handle});
+        let verified = resume(&payload, Some("thread"), Some(backend))
+            .unwrap()
+            .unwrap();
+        let window = native_window(&verified, &json!("agent"));
+        let tab = &window["layout"]["tabs"][0];
+        assert_eq!(tab["cwd"], folder);
+        assert_eq!(tab["accountId"], "owner");
+        assert_eq!(tab["sessionPath"], "thread");
+        assert!(remote_stock_file(r"\\?\c:\Users/admin\.momo/bots\스풋\chat.JSONL").unwrap());
+        for key in ["thread", "momo-journal:codex:cli-codex-0123"] {
+            assert!(!remote_stock_file(key).unwrap());
+        }
+        for bad in [
+            r"C:chat.jsonl",
+            r"\\?\C:\bots/../chat.jsonl",
+            "momo-journal:codex:../thread",
+        ] {
+            assert!(remote_stock_file(bad).is_err());
+        }
+    }
+
     #[test]
     fn direct_conversation_ids_are_uuid_shaped() {
         assert!(direct_id("direct:12345678-0123-abcd-EF01-abcdef123456"));
@@ -442,6 +481,6 @@ mod tests {
             payload["resumeHandle"]["cwd"] = json!(bad);
             assert!(resume(&payload, Some("thread"), Some(backend)).is_err());
         }
-        assert!(clean_folder(r"C:\repo") && clean_folder(r"\\host\share\repo"));
+        assert!(clean_folder(r"C:\repo").is_some() && clean_folder(r"\\host\share\repo").is_some());
     }
 }

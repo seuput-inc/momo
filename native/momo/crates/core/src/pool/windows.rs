@@ -94,7 +94,7 @@ pub(crate) async fn spawn_page_tab(
             if let (Some(path), Some(device)) = (&request.session_path, &request.device) {
                 // Provider conversation ids and issued WSL references are resolved by tab.open.
                 // Only a stock file has a stamped kind and a recorded folder to check first.
-                if path.ends_with(".jsonl") {
+                if crate::sessions::ipc::stock_file(path) {
                     let kind = crate::remote::devices::host_call::page_request(
                         device,
                         "sessions.kindFor",

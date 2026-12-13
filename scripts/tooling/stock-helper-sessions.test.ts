@@ -6,6 +6,19 @@ import * as path from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { isStrictlyInsideRoot } from "../../resources/gui-bridge/stock-helper/session-path";
+
+it("compares Windows realpaths with different drive, separator and verbatim spellings", () => {
+	const root = "C:\\Users\\admin\\.omp\\agent\\sessions";
+	const chat = "\\\\?\\c:\\Users/admin\\.omp\\agent\\sessions\\스풋\\chat.jsonl";
+	expect(isStrictlyInsideRoot(chat, root, true)).toBe(true);
+	expect(isStrictlyInsideRoot(`${root}/스풋/chat.jsonl`, `\\\\?\\${root}`, true)).toBe(true);
+	expect(isStrictlyInsideRoot("\\\\?\\UNC\\server\\share\\chat.jsonl", "\\\\server\\share", true)).toBe(true);
+	for (const other of [root, `${root}-other\\chat.jsonl`, chat.replace("admin", "Admin"), chat.replace("c:", "D:")]) {
+		expect(isStrictlyInsideRoot(other, root, true)).toBe(false);
+	}
+});
+
 const tempDirs: string[] = [];
 const children: ChildProcessWithoutNullStreams[] = [];
 

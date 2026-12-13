@@ -1,7 +1,29 @@
 //! A page may name a conversation. Its path, kind, saved folder and bot grant
 //! must be resolved using the application's index and service identities.
 use super::*;
+use crate::agentctl::service::host::windows_session_path;
 use crate::sessions;
+
+/// The client can check the wire spelling, but only the owner can check
+/// membership in its actual sessions root through the stock worker.
+pub fn stock_file(path: &str) -> bool {
+    local_file(path, !path.starts_with('/') || path.starts_with("//")).is_some()
+}
+
+fn local_file(path: &str, windows: bool) -> Option<String> {
+    if windows {
+        if !path.rsplit_once('.')?.1.eq_ignore_ascii_case("jsonl") {
+            return None;
+        }
+        return windows_session_path(path);
+    }
+    (path.starts_with('/')
+        && !path.starts_with("//")
+        && path.ends_with(".jsonl")
+        && !path.contains('\0')
+        && !path.split('/').any(|part| matches!(part, "." | "..")))
+    .then(|| momo_base::fs::path::resolve(false, path, ""))
+}
 
 pub async fn native_resume(
     ctx: &IpcContext,
@@ -44,7 +66,8 @@ pub async fn stored_folder(ctx: &IpcContext, path: &str) -> Result<Value, Fault>
         return Ok(json!({"kind":"agent","folder":registration.cwd,"missing":missing}));
     }
     let index = binding();
-    let path = index.stock_path(path)?;
+    let path = local_file(path, cfg!(windows))
+        .ok_or_else(|| Fault::new("invalid_session_path", "Invalid session path"))?;
     let directory = stock(&index, "sessions.list_directory", &path, None).await?;
     let row = directory
         .as_array()
@@ -53,7 +76,7 @@ pub async fn stored_folder(ctx: &IpcContext, path: &str) -> Result<Value, Fault>
         .find(|row| {
             row["path"]
                 .as_str()
-                .is_some_and(|file| index.resolve(file) == path)
+                .is_some_and(|file| local_file(file, cfg!(windows)).as_ref() == Some(&path))
         });
     let Some(row) = row else {
         return Ok(json!({"kind":"agent","folder":null,"missing":false}));
@@ -66,6 +89,17 @@ pub async fn stored_folder(ctx: &IpcContext, path: &str) -> Result<Value, Fault>
     let answer = sessions::blocking(move || sessions::kind(&params)).await?;
     let label: Value = serde_json::from_str(answer.result.get()).map_err(Fault::internal)?;
     let folder = row["cwd"].as_str().filter(|cwd| !cwd.is_empty());
+    // Verbatim paths do not interpret '/' as a separator on Windows. Use the
+    // same checked spelling for the directory probe and the eventual tab.
+    #[cfg(windows)]
+    let folder = folder
+        .map(|cwd| {
+            windows_session_path(cwd)
+                .ok_or_else(|| Fault::new("invalid_session_path", "Invalid session path"))
+        })
+        .transpose()?;
+    #[cfg(windows)]
+    let folder = folder.as_deref();
     let missing = match folder {
         Some(cwd) => !tokio::fs::metadata(cwd).await.is_ok_and(|d| d.is_dir()),
         None => false,
@@ -104,10 +138,10 @@ pub async fn restore_folder(
 /// worker failure or a missing worker all leave the current tab in place.
 pub async fn stock_occupied(path: &str) -> bool {
     let index = binding();
-    let (Some(root), Some((host, events)), Ok(path)) = (
+    let (Some(root), Some((host, events)), Some(path)) = (
         &index.sessions_root,
         crate::stock::desktop(),
-        index.stock_path(path),
+        local_file(path, cfg!(windows)),
     ) else {
         return true;
     };
@@ -133,4 +167,40 @@ pub async fn bot_launch(id: &str, path: Option<&str>) -> Result<Value, Fault> {
         .ok_or_else(|| Fault::new("routines_unavailable", "Bot service is not available"))?;
     let (id, path) = (id.to_owned(), path.map(str::to_owned));
     sessions::blocking(move || crate::agentctl::runtime::bot_chat_launch(port, id, path)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_stock_paths_are_checked_before_normalization_on_either_platform() {
+        let file = r"C:\Users\admin\.momo\bots\스풋\chat.jsonl";
+        for spelling in [
+            file,
+            r"c:/Users\admin/.momo\bots/스풋/chat.jsonl",
+            r"\\?\C:\Users\admin\.momo\bots\스풋\chat.jsonl",
+        ] {
+            assert!(stock_file(spelling));
+            assert_eq!(local_file(spelling, true).as_deref(), Some(file));
+            assert_eq!(local_file(spelling, false), None);
+        }
+        assert!(stock_file(r"C:\sessions\chat.JSONL"));
+        assert!(stock_file(r"\\?\UNC\host\share\chat.jsonl"));
+        assert!(!stock_file("/sessions/chat.JSONL"));
+        for bad in [
+            r"C:chat.jsonl",
+            r"C:\work\../chat.jsonl",
+            r"\\?\c:\bots\..\chat.jsonl",
+            r"\\.\pipe\chat.jsonl",
+            r"\\?\GLOBALROOT\chat.jsonl",
+            r"C:\bots\chat:stream.jsonl",
+            "momo-journal:codex:../chat.jsonl",
+            "/sessions/../chat.jsonl",
+            "chat.jsonl",
+            "momo-journal:codex:thread",
+        ] {
+            assert!(!stock_file(bad), "{bad}");
+        }
+    }
 }
