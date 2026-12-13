@@ -101,9 +101,16 @@ test(reopenChild, { tag: "@smoke" }, async () => {
 			await expect(childRow).toHaveCount(0);
 		};
 		await runWhileFolded(originalChild);
-		const firstStop = await openChild("momo_session_stop", { session: originalChild });
+		// The person typed into the child. Its brief's automatic report can already have woken
+		// the opener, so run Stop inside a fresh user turn instead of relying on "hello".
+		const firstStop = await openChild("momo_session_stop", { session: originalChild }, "prompt");
 		expect(firstStop.isError, firstStop.text).toBe(false);
-		await expect.poll(async () => (await hostTabs()).find(t => t.tabId === originalChild)?.status).toBe("ready");
+		await expect
+			.poll(async () => {
+				const tabs = await hostTabs();
+				return [originalOpener, originalChild].map(id => tabs.find(t => t.tabId === id)?.status);
+			})
+			.toEqual(["ready", "ready"]);
 		await exitApp(host.app);
 		expect(host.errors).toEqual([]);
 		host = undefined;

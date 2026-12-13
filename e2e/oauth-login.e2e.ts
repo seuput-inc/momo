@@ -26,6 +26,7 @@ import {
 	exitApp,
 	pressShortcutUntilVisible,
 	readRecords,
+	recordsOfType,
 	startClaudeSubscription,
 	variants,
 	watchExternalOpens,
@@ -257,6 +258,18 @@ for (const first of ["subscription", "key"] as const) {
 	});
 }
 
+// ProviderLogin sends the leftover paste cancellation asynchronously. The success UI can paint
+// before the fake records it. Count all replies to the paste so a second answer fails too.
+async function expectPasteCancelledOnce(record: string) {
+	await expect
+		.poll(async () =>
+			(await recordsOfType(record, "extension_ui_response"))
+				.filter(frame => typeof frame.id === "string" && frame.id.startsWith("fixture-login-input-"))
+				.map(frame => frame.cancelled),
+		)
+		.toEqual([true]);
+}
+
 for (const [language, theme] of variants([
 	["en", "light"],
 	["en", "dark"],
@@ -311,12 +324,7 @@ for (const [language, theme] of variants([
 			).toBeVisible();
 			await expect(anthropic.locator("[data-login-progress]")).toHaveCount(0);
 			// The paste request stock left open was answered for it, and never became a chat card.
-			const frames = await readRecords(record);
-			const pasteId = frames.findLast(
-				frame => frame.type === "extension_ui_response" && frame.cancelled === true,
-			)?.id;
-			expect(pasteId).toMatch(/^fixture-login-input-/);
-			expect(frames.filter(frame => frame.type === "extension_ui_response" && frame.id === pasteId)).toHaveLength(1);
+			await expectPasteCancelledOnce(record);
 			await page.keyboard.press("Escape");
 			await expect(page.locator("[data-settings-page]")).toHaveCount(0);
 			await expect(page.locator("[data-prompt-card]")).toHaveCount(0);
@@ -394,13 +402,7 @@ test("a reload mid-sign-in leaves no chat card and the panel shows the sign-in a
 		await expect(page.getByText(tr("en", "providers.loginSuccess", { provider: "Claude" }))).toBeVisible();
 		await expect(anthropic.locator("[data-login-progress]")).toHaveCount(0);
 		// The leftover paste was answered once for stock, by the page that took the sign-in over.
-		await expect
-			.poll(async () =>
-				(await readRecords(record)).filter(
-					frame => frame.type === "extension_ui_response" && frame.cancelled === true,
-				),
-			)
-			.toHaveLength(1);
+		await expectPasteCancelledOnce(record);
 		await expect(page.locator("[data-prompt-card]")).toHaveCount(0);
 		expect(errors).toEqual([]);
 	} finally {
