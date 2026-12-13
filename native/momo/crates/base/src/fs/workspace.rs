@@ -15,18 +15,13 @@ pub fn no_workspace() -> Fault {
     Fault::new("no_workspace", "No workspace")
 }
 
-/// Node's resolveWithin uses the supplied spelling of the root and a whole separator boundary.
+/// Compare whole components so Windows roots can mix separators just like the resolved target.
 pub fn within(root: &str, target: &str) -> Result<String, Fault> {
     if root.is_empty() {
         return Err(no_workspace());
     }
     let resolved = path::resolve(cfg!(windows), target, root);
-    if resolved == root
-        || resolved.strip_prefix(root).is_some_and(|suffix| {
-            root.ends_with(std::path::MAIN_SEPARATOR)
-                || suffix.starts_with(std::path::MAIN_SEPARATOR)
-        })
-    {
+    if Path::new(&resolved).starts_with(root) {
         Ok(resolved)
     } else {
         Err(Fault::new(
@@ -385,6 +380,21 @@ pub async fn resolve_media(root: Option<String>, target: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_bot_root_separators_preserve_the_workspace_boundary() {
+        let home = tempfile::tempdir().unwrap();
+        let bot = home.path().join(".momo/bots/유유");
+        let root = bot.to_str().unwrap();
+        let image = "Application Support/preview.png";
+        assert_eq!(Path::new(&within(root, image).unwrap()), bot.join(image));
+        for outside in ["../preview.png", "../유유2/preview.png"] {
+            assert_eq!(
+                within(root, outside).unwrap_err().code,
+                "path_escapes_workspace"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn paired_images_check_paths_and_the_link_limit_before_reading_bytes() {

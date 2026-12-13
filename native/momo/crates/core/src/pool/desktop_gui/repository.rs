@@ -301,7 +301,7 @@ pub(super) async fn checkout(ctx: &super::Ctx, tab: &str, cwd: &str, cmd: &Value
         tokio::select! {
             biased;
             Some(frame) = rx.recv() => {
-                let Ok(event) = serde_json::from_slice::<Value>(frame.parts().0) else {continue};
+                let Ok(event) = serde_json::from_slice::<Value>(&frame.into_parts().0) else {continue};
                 if let Some(wait) = wait_frame(&event, step) {
                     pending = (!wait["wait"].is_null()).then(|| wait["requestId"].clone());
                     publish(wait);

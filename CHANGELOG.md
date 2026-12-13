@@ -10,6 +10,7 @@
 - 원격 탭이 다시 연결되면 누락된 봇 답변 이미지를 재요청합니다. (#535)
 - 아웃박스의 미확인 메시지 200건 한도를 수신자별로 적용해 한 수신자의 대기 메시지가 다른 수신자에게 보내는 메시지를 막지 않습니다. (#536)
 - 작업자가 출력을 묶어서 보낼 때도 할 일 목록에 실시간 생성 속도(tok/s)가 표시되도록 집계부터 원격 화면까지 전달 과정을 수정했습니다. (#537)
+- Direct API에서 사용할 수 있는 코딩 도구를 늘리고 대화 맥락 관리와 MCP 도구 실행을 지원합니다. (#543)
 
 <!-- en -->
 
@@ -21,6 +22,7 @@ Long chats and bot lists load faster, and images in bot replies load again when 
 - Remote tabs now request missing bot reply images again after reconnecting. (#535)
 - The outbox now allows 200 unconfirmed messages per recipient, so one recipient’s backlog no longer blocks sends to others. (#536)
 - Fixed live token rates (tok/s) from worker output tracking through to remote task lists, including when workers send output in batches. (#537)
+- Expanded the coding tools available through the Direct API and added support for managing conversation context and running MCP tools. (#543)
 
 ## [0.14.3] - 2026-12-13
 
