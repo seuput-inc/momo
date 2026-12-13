@@ -33,7 +33,7 @@ struct SnapshotRaw<'a> {
 }
 
 /// Zero-copy string key: `serde_json` calls `visit_borrowed_str` only when the JSON string contains no escapes, so
-/// `Cow::Borrowed` skips both allocation on read and escape scanning on write.
+/// `Cow::Borrowed` avoids allocating a string for each lookup candidate.
 struct JsonKey<'a>(Cow<'a, str>);
 
 impl<'de: 'a, 'a> Deserialize<'de> for JsonKey<'a> {
@@ -176,51 +176,40 @@ impl Daily {
 
 fn write_snapshot(
     writer: &mut impl Write,
-    capacity_hint: usize,
+    saved: &[u8],
     usage: &[Daily],
     entries: &[(Cow<'_, str>, &RawValue)],
     replaced: Option<(usize, &Receipt)>,
     appended: Option<(&str, &Receipt)>,
 ) -> io::Result<()> {
-    let mut buf = Vec::with_capacity(capacity_hint.saturating_add(512));
-    buf.extend_from_slice(b"{\"usage\":");
-    serde_json::to_writer(&mut buf, usage)?;
-    buf.extend_from_slice(b",\"reservations\":{");
-    let mut first = true;
-    for (idx, (key, raw)) in entries.iter().enumerate() {
-        if !first {
-            buf.push(b',');
+    writer.write_all(br#"{"usage":"#)?;
+    serde_json::to_writer(&mut *writer, usage)?;
+    writer.write_all(br#","reservations":{"#)?;
+    if let (Some((key, first)), Some((_, last))) = (entries.first(), entries.last()) {
+        // RawValue borrows the original bytes in map order. Re-encode only the first key
+        // (it may have been unescaped), then stream the entire span including intervening
+        // commas and keys straight to the buffered file, splitting only at a refund.
+        serde_json::to_writer(&mut *writer, key)?;
+        writer.write_all(b":")?;
+        let offset = |raw: &RawValue| raw.get().as_ptr().addr() - saved.as_ptr().addr();
+        let mut start = offset(first);
+        if let Some((index, receipt)) = replaced {
+            let old = entries[index].1;
+            writer.write_all(&saved[start..offset(old)])?;
+            serde_json::to_writer(&mut *writer, receipt)?;
+            start = offset(old) + old.get().len();
         }
-        first = false;
-        match key {
-            Cow::Borrowed(s) => {
-                buf.push(b'"');
-                buf.extend_from_slice(s.as_bytes());
-                buf.extend_from_slice(b"\":");
-            }
-            Cow::Owned(s) => {
-                serde_json::to_writer(&mut buf, s)?;
-                buf.push(b':');
-            }
-        }
-        if let Some((target, receipt)) = replaced
-            && idx == target
-        {
-            serde_json::to_writer(&mut buf, receipt)?;
-        } else {
-            buf.extend_from_slice(raw.get().as_bytes());
-        }
+        writer.write_all(&saved[start..offset(last) + last.get().len()])?;
     }
     if let Some((key, receipt)) = appended {
-        if !first {
-            buf.push(b',');
+        if !entries.is_empty() {
+            writer.write_all(b",")?;
         }
-        serde_json::to_writer(&mut buf, key)?;
-        buf.push(b':');
-        serde_json::to_writer(&mut buf, receipt)?;
+        serde_json::to_writer(&mut *writer, key)?;
+        writer.write_all(b":")?;
+        serde_json::to_writer(&mut *writer, receipt)?;
     }
-    buf.extend_from_slice(b"}}");
-    writer.write_all(&buf)
+    writer.write_all(b"}}")
 }
 
 pub(super) fn apply(
@@ -351,11 +340,10 @@ pub(super) fn apply(
         }
         Action::SetLimits(_) | Action::View => unreachable!("not a ledger mutation"),
     };
-    let capacity_hint = saved_bytes.as_ref().map_or(0, Vec::len);
     tree::write_durable(path, |writer| {
         write_snapshot(
             writer,
-            capacity_hint,
+            saved_bytes.as_deref().unwrap_or_default(),
             &snapshot.usage,
             &snapshot.reservations.0,
             replaced.as_ref().map(|(idx, r)| (*idx, r)),
@@ -366,5 +354,6 @@ pub(super) fn apply(
         Ok(())
     })
     .map_err(|e| storage(e.message))?;
+    drop(lock); // Release the next writer before freeing the snapshot and its index.
     Ok((answer, patch))
 }
