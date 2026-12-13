@@ -35,7 +35,13 @@ import { MermaidBlock } from "../components/chat/MermaidBlock";
 import { SvgBlock } from "../components/chat/SvgBlock";
 import { Checkbox } from "../components/common/Checkbox";
 import { ZoomableImage } from "../components/common/ZoomableImage";
-import { chatMediaKind, chatReferenceKind, fileUrlPath, localFilePath } from "../components/tools/media/chat-media";
+import {
+	chatMediaKind,
+	chatReferenceKind,
+	fileUrlPath,
+	localFilePath,
+	WINDOWS_DRIVE_PATH,
+} from "../components/tools/media/chat-media";
 import { FileCard } from "../components/tools/media/FileCard";
 import { ChatMedia } from "../components/tools/media/ToolMedia";
 import { useRemoteStore } from "../stores/remote";
@@ -135,8 +141,6 @@ type SanitizeSchema = NonNullable<Parameters<typeof rehypeSanitize>[0]>;
 // attribute not listed here is dropped. hast-util-sanitize shallow-merges over
 // the GitHub default schema, so every field that must differ from the default
 // is set explicitly.
-/** `C:\…` or `C:/…` (the backslash percent-encoded once Markdown parsed it): a Windows path, which a URL parser reads as the scheme `c:`. */
-const WINDOWS_DRIVE_PATH = /^[a-z]:(?:[\\/]|%5c)/i;
 /** Every drive letter as sanitize's protocol check spells it (exact case): `C`, `c`, … */
 const WINDOWS_DRIVES = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].flatMap(letter => [letter, letter.toLowerCase()]);
 
@@ -242,7 +246,7 @@ const SANITIZE_SCHEMA: SanitizeSchema = {
 	clobberPrefix: MARKDOWN_ID_PREFIX,
 	protocols: {
 		// local: is the session's local:// store, resolved by stock through the bridge.
-		href: ["http", "https", "mailto", "file", "local"],
+		href: ["http", "https", "mailto", "file", "local", ...WINDOWS_DRIVES],
 		// data: keeps inline base64 images; file: is resolved to a workspace /
 		// absolute read by the MarkdownImage component (protocol stripped). A
 		// Windows drive (`C:\shot.png`) is a path, not a scheme (chat-media.ts
@@ -343,7 +347,11 @@ const URL_TRANSFORM: NonNullable<Options["urlTransform"]> = (url, key, node) => 
 	if (key === "src" && tag === "img" && (/^(data|blob|file):/i.test(url) || WINDOWS_DRIVE_PATH.test(url))) return url;
 	if (key === "src" && (tag === "video" || tag === "audio") && (/^file:/i.test(url) || WINDOWS_DRIVE_PATH.test(url)))
 		return url;
-	if (key === "href" && tag === "a" && /^(file|local):/i.test(url)) return url;
+	if (key === "href" && tag === "a") {
+		if (/^(file|local):/i.test(url)) return url;
+		// Keep a raw drive link clickable through the local file handler. Never emit a custom scheme.
+		if (WINDOWS_DRIVE_PATH.test(url)) return `file:///${url.replace(/\\|%5c|%2f/gi, "/")}`;
+	}
 	return defaultUrlTransform(url);
 };
 
@@ -479,7 +487,7 @@ function MarkdownLink({ href, children, node: _node, ...props }: ComponentPropsW
 			<LinkPeek href={href}>
 				<a
 					{...props}
-					href={href}
+					href={href || undefined}
 					onClick={onClick}
 					onContextMenu={onContextMenu}
 					className="text-[var(--sc-md-link)] underline decoration-[var(--sc-md-link-url)] hover:decoration-[var(--sc-md-link)]"
@@ -796,7 +804,10 @@ export function classifyImageSrc(src: string | undefined): MarkdownImageSrc {
 	// filenames — all resolve through the workspace/absolute read, decoded as a
 	// file URL's path is: Markdown percent-encodes a destination (`C:\a b.png`
 	// arrives as `C:%5Ca%20b.png`).
-	const path = fileUrlPath(src);
+	// A cache suffix belongs to the URL of a picture. Other consumers (notably Model3D)
+	// require the literal path to end in their file suffix.
+	const bare = src.replace(/[?#].*$/, "");
+	const path = fileUrlPath(bare !== src && chatReferenceKind(bare) === "image" ? bare : src);
 	if (/^[\\/]{2}/.test(path)) return { kind: "none" };
 	return { kind: "local", path };
 }

@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { A2UI_CATALOG_ID } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import type { AgentMessage, AgentSessionEvent, RpcCommand, RpcResponse } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
+import { preloadMarkdownPipeline } from "../../lib/markdown";
 import { useBotsStore } from "../../stores/bots";
 import { useMessagesStore } from "../../stores/messages";
 import { useSessionStore } from "../../stores/session";
@@ -224,6 +225,74 @@ describe("a completed A2UI call in the compact transcript", () => {
 			},
 		],
 	};
+	it.each([
+		["literal", "/repo/shots/face.jpg?v=1#crop", "./shots/face.jpg"],
+		["Windows", "C:\\shots\\한 face.jpg", "file://localhost/c:/shots/%ED%95%9C%20face.jpg?v=2#preview"],
+		["drive", "file:///C:/shots/face.jpg", "c:\\shots\\face.jpg"],
+		["bound", { "@path": "/shot/url" }, "file:///repo/shots/%ED%95%9C%20face.jpg"],
+	] as const)("keeps the link but omits the %s image card across rows in just its turn", async (id, url, href) => {
+		const surfaceId = "preview";
+		const name = "momo_a2ui";
+		const messages = [
+			{ version: "1.0", createSurface: { surfaceId } },
+			{
+				version: "1.0",
+				updateComponents: {
+					surfaceId,
+					components: [
+						{ id: "root", component: "Column", children: ["photo"] },
+						{ id: "photo", component: "Image", url, description: "Portrait" },
+						{ id: "unused", component: "Image", url: "else/face.jpg" },
+					],
+				},
+			},
+			{ version: "1.0", updateDataModel: { surfaceId, value: { shot: { url: "shots/한 face.jpg" } } } },
+		];
+		served = [
+			{ role: "user", content: "Show the portrait.", timestamp: 1 },
+			{ role: "assistant", content: [{ type: "toolCall", id, name, arguments: { messages } }], timestamp: 2 },
+			{
+				role: "toolResult",
+				toolCallId: id,
+				toolName: name,
+				details: { shown: [surfaceId] },
+				content: "Shown to the person: preview.",
+				timestamp: 3,
+			},
+			{ role: "assistant", content: [{ type: "text", text: "![Inline](./shots/inline.png)" }], timestamp: 4 },
+			{
+				role: "assistant",
+				content: [
+					{
+						type: "text",
+						text: `[Portrait file](${href}) [Inline file](/repo/shots/inline.png) [Other](else/face.jpg) [Bundle](out.zip)`,
+					},
+				],
+				timestamp: 5,
+			},
+			{ role: "user", content: "Link again.", timestamp: 6 },
+			{ role: "assistant", content: [{ type: "text", text: `[Portrait again](${href})` }], timestamp: 7 },
+		];
+		await Promise.all([import("../tools/renderers/A2uiRenderer"), preloadMarkdownPipeline()]);
+		await open();
+		Object.assign(window.omp, {
+			fs: {
+				stat: async () => ({ ok: true, size: 8, mtimeMs: 1 }),
+				readImage: async () => ({ ok: true, dataUrl: "data:image/jpeg;base64,AAAA", size: 8, mime: "image/jpeg" }),
+			},
+		});
+		await act(async () => hydrateSession());
+		const lists = host.querySelectorAll("[data-reply-files]");
+		expect(lists).toHaveLength(2);
+		const link = [...host.querySelectorAll("a[href]")].find(a => a.textContent === "Portrait file");
+		expect(link?.getAttribute("href")).toBe(id === "drive" ? "file:///c:/shots/face.jpg" : href);
+		expect(host.querySelectorAll("[data-a2ui-surface] img")).toHaveLength(1);
+		expect([...lists[0]!.querySelectorAll(".omp-file-card-name")].map(el => el.textContent)).toEqual([
+			"face.jpg",
+			"out.zip",
+		]);
+		expect(lists[1]?.querySelectorAll("[data-file-card=image]")).toHaveLength(1);
+	});
 	const wrapped = { ServerName: "momo", ToolName: "momo_a2ui", Arguments: payload };
 	it.each([
 		["a2ui", payload],

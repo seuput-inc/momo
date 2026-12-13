@@ -10,6 +10,7 @@
 import { resultDetails, resultText } from "../../../lib/format";
 import { asRecord } from "../../../lib/wire-value";
 import { viewerKind } from "../../panels/viewers/file-kind";
+import { workFilePathKey } from "../edit-args";
 
 export type ChatMediaKind = "video" | "audio";
 /**
@@ -57,6 +58,9 @@ function safeDecode(raw: string): string {
 	}
 }
 
+/** A host drive has one separator after the colon. Markdown may encode either slash. */
+export const WINDOWS_DRIVE_PATH = /^[a-z]:(?:[\\/]|%5c|%2f)(?![\\/]|%5c|%2f)/i;
+
 /** Resolve a markdown destination on the session's machine, independent of the renderer's OS. */
 export function fileUrlPath(url: string): string {
 	if (!/^file:\/\//i.test(url)) return safeDecode(url);
@@ -78,9 +82,8 @@ export function fileUrlPath(url: string): string {
 export function localFilePath(href: string): string | null {
 	if (/^(?:https?:|mailto:|#|\/\/)/i.test(href)) return null;
 	if (/^file:\/\//i.test(href)) return fileUrlPath(href);
-	if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^[a-z]:[\\/]/i.test(href)) return null;
-	const raw = href.replace(/[?#].*$/, "");
-	return raw ? safeDecode(raw) : null;
+	if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !WINDOWS_DRIVE_PATH.test(href)) return null;
+	return safeDecode(href.replace(/[?#].*$/, "")) || null;
 }
 
 /** Paths found under `details.value` (a browser run's return), at most `depth` levels down. */
@@ -136,26 +139,12 @@ function unwrapHref(href: string): string {
 	return href.startsWith("<") && href.endsWith(">") ? href.slice(1, -1) : href;
 }
 
-/**
- * One key per file however the reply spells it: `out/a.mp4` and `./out/a.mp4`,
- * `C:\\a\\b.png` and `file:///C:/a/b.png` (whose decoded path keeps a slash before the drive).
- */
-function referenceKey(path: string): string {
-	return path
-		.replace(/\\/g, "/")
-		.replace(/^\/(?=[a-z]:\/)/i, "")
-		.replace(/^(?:\.\/)+/, "");
+/** Compare decoded paths on the session host, including Windows paths in a Mac or phone view. */
+export function chatFileKey(path: string, cwd = ""): string {
+	return workFilePathKey(path.replace(/\\/g, "/").replace(/^\/(?=[a-z]:\/)/i, ""), cwd);
 }
 
-/**
- * Local media and documents the reply names by link (`[demo](out/demo.mp4)`,
- * a reference definition) or as a quoted path (`` `out/demo.mp4` ``), deduped,
- * in order. Image embeds and raw `<video>`/`<audio>` already render in place
- * (a picture an embed shows draws no card even where a link or quote names it again),
- * fenced code is a command or a listing rather than a mention, and a code span
- * with spaces or shell syntax is a command, not a path.
- */
-export function referencedFiles(markdown: string): ChatFileReference[] {
+function outsideFences(markdown: string): string {
 	const prose: string[] = [];
 	let fence: string | null = null;
 	for (const line of markdown.split("\n")) {
@@ -170,7 +159,36 @@ export function referencedFiles(markdown: string): ChatFileReference[] {
 		}
 		prose.push(line);
 	}
-	const text = prose.join("\n");
+	return prose.join("\n");
+}
+
+function embeddedImages(text: string): string[] {
+	// A picture the reply embeds (`![…](…)`, `<img src>`) already shows in place: a link to the same file
+	// (`[a.png](file:///…/a.png)`) must not draw it a second time as a card under the reply.
+	const embedded: string[] = [];
+	const embed = (href: string) => {
+		const path = localFilePath(unwrapHref(href));
+		if (path && chatReferenceKind(path) === "image") embedded.push(path);
+	};
+	for (const match of text.matchAll(LINK)) if (match[1]) embed(match[2] ?? "");
+	for (const match of text.matchAll(HTML_IMG)) embed(match[1] ?? match[2] ?? match[3] ?? "");
+	return embedded;
+}
+
+export function embeddedImagePaths(markdown: string): string[] {
+	return markdown.includes("![") || /<img\b/i.test(markdown) ? embeddedImages(outsideFences(markdown)) : [];
+}
+
+/**
+ * Local media and documents the reply names by link (`[demo](out/demo.mp4)`,
+ * a reference definition) or as a quoted path (`` `out/demo.mp4` ``), deduped,
+ * in order. Image embeds and raw `<video>`/`<audio>` already render in place
+ * (a picture an embed shows draws no card even where a link or quote names it again),
+ * fenced code is a command or a listing rather than a mention, and a code span
+ * with spaces or shell syntax is a command, not a path.
+ */
+export function referencedFiles(markdown: string): ChatFileReference[] {
+	const text = outsideFences(markdown);
 	const candidates: { index: number; href: string }[] = [];
 	for (const match of text.matchAll(LINK)) {
 		if (!match[1]) candidates.push({ index: match.index, href: match[2] ?? "" });
@@ -180,15 +198,7 @@ export function referencedFiles(markdown: string): ChatFileReference[] {
 		const quoted = (match[1] ?? "").trim();
 		if (quoted && !/[\s*?{}$|<>;&]/.test(quoted)) candidates.push({ index: match.index, href: quoted });
 	}
-	// A picture the reply embeds (`![…](…)`, `<img src>`) already shows in place: a link to the same file
-	// (`[a.png](file:///…/a.png)`) must not draw it a second time as a card under the reply.
-	const embedded = new Set<string>();
-	const embed = (href: string) => {
-		const path = localFilePath(unwrapHref(href));
-		if (path && chatReferenceKind(path) === "image") embedded.add(referenceKey(path));
-	};
-	for (const match of text.matchAll(LINK)) if (match[1]) embed(match[2] ?? "");
-	for (const match of text.matchAll(HTML_IMG)) embed(match[1] ?? match[2] ?? match[3] ?? "");
+	const embedded = new Set(embeddedImages(text).map(path => chatFileKey(path)));
 	const seen = new Set<string>();
 	const references: ChatFileReference[] = [];
 	for (const { href } of candidates.sort((a, b) => a.index - b.index)) {
@@ -196,7 +206,7 @@ export function referencedFiles(markdown: string): ChatFileReference[] {
 		// A network share needs an explicit click before the tab reads it.
 		if (path && /^[\\/]{2}/.test(path)) continue;
 		const kind = path ? chatReferenceKind(path) : null;
-		const key = path ? referenceKey(path) : "";
+		const key = path ? chatFileKey(path) : "";
 		if (!path || !kind || seen.has(key) || (kind === "image" && embedded.has(key))) continue;
 		seen.add(key);
 		references.push({ path, kind });

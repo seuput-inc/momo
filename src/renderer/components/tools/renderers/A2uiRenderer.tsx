@@ -13,7 +13,7 @@
 
 import type { ActionPayload } from "@a2ui/web_core";
 import { AppWindow, Check } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
 	A2UI_ANSWER_FIELD,
 	A2UI_ANSWER_MAX_CHARS,
@@ -28,6 +28,7 @@ import { a2uiActionOf } from "../../../lib/a2ui/session";
 import { useA2uiSession } from "../../../lib/a2ui/use-session";
 import { SurfaceView } from "../../../lib/a2ui/views/SurfaceView";
 import { useT } from "../../../lib/i18n";
+import { classifyImageSrc } from "../../../lib/markdown";
 import { useExtensionUiStore } from "../../../stores/extension-ui";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { toast } from "../../../stores/toast";
@@ -68,6 +69,36 @@ function entryKeyForSurface(entries: Iterable<[string, ToolEntry]>, surfaceId: s
 		}
 	}
 	return matched;
+}
+
+/** Read the same fold as the cards, even when virtualization has unmounted an earlier row.
+ * Only a surface's latest owner draws it. Orphans left behind by an update do not count. */
+export function A2uiImages({
+	calls,
+	children,
+}: {
+	calls: readonly string[];
+	children: (paths: readonly string[]) => ReactNode;
+}) {
+	const session = useA2uiSession();
+	const paths: string[] = [];
+	for (const key of calls) {
+		for (const id of session.call(key)?.surfaces ?? []) {
+			const surface = session.surface(id);
+			if (!surface || session.owner(id) !== key) continue;
+			const model = surface.componentsModel;
+			const reachable = new Set([surface.rootId]);
+			for (const node of reachable) {
+				const component = model.get(node);
+				if (!component) continue;
+				for (const child of model.getChildIds(node)) reachable.add(child);
+				if (component.type !== "Image" || typeof component.properties.url !== "string") continue;
+				const source = classifyImageSrc(component.properties.url);
+				if (source.kind === "local") paths.push(source.path);
+			}
+		}
+	}
+	return children(paths);
 }
 
 export function A2uiCard({ toolCallId, live = false }: { toolCallId: string; live?: boolean }) {
