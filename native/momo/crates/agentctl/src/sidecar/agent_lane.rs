@@ -5040,6 +5040,7 @@ impl AgentBackend {
                     )
                 });
                 self.include_bot_note(&mut input);
+                let registered_backend = self.account_id.as_ref().map(|_| self.backend);
                 let response_command = if wire_command == "steer" {
                     "steer"
                 } else {
@@ -5195,7 +5196,20 @@ impl AgentBackend {
                                     resume_handle: None,
                                 }),
                             });
-                            if submitted {
+                            // A submitted turn already emitted its terminal pair. The pool
+                            // owns quota rotation and the final outcome, including when
+                            // every account fails. Do not also fail the worker dispatch.
+                            if submitted
+                                && registered_backend.is_some_and(|backend| {
+                                    crate::usage::rotation::explicit_reason(
+                                        &code, &message, backend,
+                                    )
+                                })
+                            {
+                                Ok(
+                                    json!({"id":req_id,"type":"response","command":response_command,"success":true}),
+                                )
+                            } else if submitted {
                                 Err(Fault::new(code, message))
                             } else {
                                 Ok(

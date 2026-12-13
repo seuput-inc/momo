@@ -791,6 +791,7 @@ pub struct TurnTarget {
     pub bridge: Option<bridge::Bridge>,
     omp: bool,
     person_prompt: bool,
+    live: Option<tokio::sync::watch::Receiver<()>>,
 }
 
 impl LocalLane {
@@ -807,6 +808,7 @@ impl LocalLane {
             bridge,
             omp,
             person_prompt: false,
+            live: None,
         })
     }
 
@@ -816,6 +818,12 @@ impl LocalLane {
 }
 
 impl TurnTarget {
+    /// Revocable until the lane actually admits this queued submission.
+    pub fn while_live(mut self, live: tokio::sync::watch::Receiver<()>) -> Self {
+        self.live = Some(live);
+        self
+    }
+
     /// Out-of-band evidence from the page ticket, never a command or model-supplied field.
     pub fn with_person_prompt(mut self) -> Self {
         self.person_prompt = true;
@@ -887,6 +895,7 @@ impl TurnTarget {
             .send(Msg::SubmitTurn {
                 generation: self.generation,
                 spawn: self.spawn,
+                live: self.live.clone(),
                 seq: token | lane::PAGE_SEQUENCE,
                 person_prompt: self.person_prompt && kind == "prompt",
                 command: serde_json::value::to_raw_value(&command).map_err(Fault::internal)?,
@@ -1044,6 +1053,12 @@ pub fn register_test_command_lane_with_state(
                     let _ = reply.send(Ok((1, 1, None, omp)));
                 }
                 Msg::LocalCommand { command, reply, .. }
+                    if command.0["type"] == "get_messages"
+                        && state.as_ref().is_some_and(|s| s["messages"].is_array()) =>
+                {
+                    let _ = reply.send(Ok(Some(serde_json::json!({"success":true,"data":state}))));
+                }
+                Msg::LocalCommand { command, reply, .. }
                     if command.0["type"] == "get_state" && state.is_some() =>
                 {
                     let _=reply.send(Ok(Some(serde_json::json!({"type":"response","command":"get_state","success":true,"data":state}))));
@@ -1052,8 +1067,12 @@ pub fn register_test_command_lane_with_state(
                     command,
                     reply,
                     receipt,
+                    live,
                     ..
                 } => {
+                    if live.is_some_and(|guard| guard.has_changed().is_err()) {
+                        continue;
+                    }
                     let value: Value = serde_json::from_str(command.get()).unwrap();
                     let response = serde_json::json!({"success":true,"type":"response","command":value["type"],"id":value["id"]});
                     seen.send(value).unwrap();

@@ -1567,7 +1567,10 @@ impl Ctx {
                     fact.insert("winId".into(), Value::from(entry.win_id));
                     fact.insert("cwd".into(), facts[entry.tab_id.as_str()]["cwd"].clone());
                     fact.insert("kind".into(), Value::from(entry.kind.clone()));
-                    fact.insert("running".into(), Value::from(run.running));
+                    fact.insert(
+                        "running".into(),
+                        Value::from(run.running || entry.quota_retry.is_some()),
+                    );
                     fact.insert("stopped".into(), Value::from(entry.tracking.stopped));
                     fact.insert(
                         "awaitingUi".into(),
@@ -1585,7 +1588,9 @@ impl Ctx {
                     {
                         fact.insert("sessionFile".into(), Value::from(file.clone()));
                     }
-                    if let Some(last) = entry.tracking.numbered_outcome() {
+                    if entry.quota_retry.is_none()
+                        && let Some(last) = entry.tracking.numbered_outcome()
+                    {
                         fact.insert("lastRun".into(), last);
                     }
                     if entry.tracking.retry_blocked {
@@ -2222,8 +2227,12 @@ impl Ctx {
         let found = self.with(|pool| {
             pool.entry_mut(tab).map(|entry| {
                 entry.tracking.stopped = true;
+                entry.stop_quota_retry()
             })
         });
+        if found == Some(true) {
+            return self.quota_idle(tab).await;
+        }
         if found.is_some() {
             self.on_running_change().await?;
         }
@@ -2259,8 +2268,12 @@ impl Ctx {
                 } else {
                     entry.prompted += 1;
                 }
+                entry.supersede_quota()
             })
         });
+        if let Some(Some(queue)) = found {
+            return self.finish_superseded(tab, queue).await;
+        }
         if found.is_some() {
             self.on_running_change().await?;
         }

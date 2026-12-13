@@ -54,11 +54,20 @@ impl Ctx {
             "signInRelay" => self.feed_sign_in_relay(tab, payload),
             "promptNoAgent" => {
                 let request_id = payload["id"].as_str();
-                self.with(|pool| {
-                    if let Some(entry) = pool.entry_mut(tab) {
-                        entry.tracking.run.clear_prompt_no_agent(request_id);
-                    }
+                let idle = self.with(|pool| {
+                    let Some(entry) = pool.entry_mut(tab) else {
+                        return false;
+                    };
+                    entry.tracking.run.clear_prompt_no_agent(request_id)
+                        && entry.quota_retry.as_ref().is_some_and(|retry| {
+                            !entry.tracking.run.pending_starts.contains_key(&retry.token)
+                        })
+                        && entry.cancel_quota_retry()
+                        && !entry.busy()
                 });
+                if idle {
+                    self.quota_idle(tab).await?;
+                }
                 Ok(())
             }
             "settle" => {
@@ -284,6 +293,7 @@ impl Ctx {
                     if status == "restarting" {
                         entry.exits += 1;
                     }
+                    entry.cancel_quota_retry();
                     entry.tracking.run.reset_preserving_preparing();
                     entry.run_across_link = false;
                 }
@@ -749,7 +759,7 @@ impl Ctx {
     /// Agent-end means one run yielded; upstream prompt/session-settled frames keep background async work
     /// represented as running until it is quiet. `events` holds only the events the rules read (`message_update`
     /// and the rest never cross: the page's forwarder has them).
-    async fn feed_events(&self, tab: &str, events: &Value) -> R<()> {
+    pub(super) async fn feed_events(&self, tab: &str, events: &Value) -> R<()> {
         struct Seen {
             was_busy: bool,
             was_settling: bool,
@@ -791,7 +801,21 @@ impl Ctx {
                     Some("agent_start") => {
                         entry.placeholder = false;
                         entry.unstarted = false;
-                        entry.opening = Opening::First;
+                        rejection = None;
+                        // agent_start clears dispatched tokens. If the continuation
+                        // was still preparing, another run got there first.
+                        if std::mem::take(&mut entry.stopped_continuation) {
+                            entry.tracking.stopped = true;
+                        }
+                        if let Some(retry) = entry.quota_retry.take()
+                            && !entry.tracking.run.cancel_pending_start(retry.token)
+                        {
+                            // A continuation belongs to the same delegated request.
+                            entry.opening = Opening::Closed;
+                        } else {
+                            entry.quota_tried.clear();
+                            entry.opening = Opening::First;
+                        }
                     }
                     Some("tool_execution_start" | "tool_execution_end") => stepped = true,
                     Some("auto_retry_start") => retry_changed = true,
@@ -825,19 +849,14 @@ impl Ctx {
         let Some(seen) = seen else {
             return Ok(());
         };
-        // Publish the cooldown before idle can release a queued prompt. A failed
-        // turn is never resubmitted here.
-        if let Some(request) = rejection {
-            let registry = self
-                .with(|pool| pool.accounts_override.clone())
-                .unwrap_or_else(crate::accounts::shared_registry);
-            if let Err(error) = crate::usage::rotation::record_rejection(&registry, &request) {
-                eprintln!("momo-core: account cooldown failed: {}", error.message);
-            }
+        if let Some(request) = rejection
+            && Box::pin(self.retry_quota(tab, request)).await
+        {
+            return Ok(());
         }
-        let (busy, settling, placeholder, since, saga, unsaved, goal) = self.with(|pool| {
-            let entry = pool.entry(tab).expect("the tab is in the pool");
-            (
+        let Some((busy, settling, placeholder, since, saga, unsaved, goal)) = self.with(|pool| {
+            let entry = pool.entry(tab)?;
+            Some((
                 entry.busy(),
                 entry.tracking.run.settling(),
                 entry.placeholder,
@@ -845,8 +864,10 @@ impl Ctx {
                 entry.tracking.run.saga.clone(),
                 entry.unsaved_prompt.clone(),
                 entry.tracking.goal_active,
-            )
-        });
+            ))
+        }) else {
+            return Ok(());
+        };
         let busy_changed = busy != seen.was_busy;
         // The resume rules first: a failure they turn into a connection wait reaches the window already waiting, so
         // it never shows (or notifies) as a failure first. A goal turning active or not changes the tab's marker.

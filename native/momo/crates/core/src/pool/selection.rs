@@ -197,16 +197,21 @@ async fn queue(
     tab: &str,
     token: Option<u64>,
 ) -> R<tokio::sync::OwnedMutexGuard<()>> {
-    let (seq, queue) = ctx.with(|pool| {
+    let (seq, queue, cancelled) = ctx.with(|pool| {
         let entry = pool
-            .entry(tab)
+            .entry_mut(tab)
             .filter(|entry| entry.shown_in(win))
             .ok_or_else(missing)?;
-        if pool.selection_busy_except(entry, token) {
+        let cancelled = token.is_none() && entry.cancel_quota_retry();
+        let entry = pool.entry(tab).ok_or_else(missing)?;
+        if !cancelled && pool.selection_busy_except(entry, token) {
             return Err(busy());
         }
-        Ok((entry.seq, entry.selection_queue.clone()))
+        Ok((entry.seq, entry.selection_queue.clone(), cancelled))
     })?;
+    if cancelled {
+        ctx.quota_idle(tab).await?;
+    }
     // A quota decision for a pending prompt must never wait behind a newer pick.
     let guard = if token.is_some() {
         queue.try_lock_owned().map_err(|_| busy())?
@@ -470,6 +475,15 @@ impl Choice {
     }
 }
 
+fn history_role(row: &Value) -> Option<&'static str> {
+    match row["role"].as_str()?.trim().to_ascii_lowercase().as_str() {
+        "assistant" => Some("assistant"),
+        "user" => Some("user"),
+        "custom" if row["customType"] == MAIL_CUSTOM_TYPE => Some("user"),
+        _ => None,
+    }
+}
+
 /// Same compact transcript as the switch handoff. Tool results, thoughts, images and
 /// unrelated custom notices do not follow a user to another account.
 fn history(messages: &[Value]) -> Vec<HistoryMessage> {
@@ -477,12 +491,7 @@ fn history(messages: &[Value]) -> Vec<HistoryMessage> {
         .iter()
         .rev()
         .filter_map(|row| {
-            let role = row["role"].as_str()?.trim().to_ascii_lowercase();
-            let role = match role.as_str() {
-                "assistant" | "user" => role,
-                "custom" if row["customType"] == MAIL_CUSTOM_TYPE => "user".into(),
-                _ => return None,
-            };
+            let role = history_role(row)?.to_owned();
             let content = match &row["content"] {
                 Value::String(text) => text.trim().to_owned(),
                 Value::Array(parts) => parts
@@ -690,9 +699,29 @@ impl<'a> Change<'a> {
         let messages = data["messages"]
             .as_array()
             .or_else(|| data["entries"].as_array());
-        Ok(Some(history(
-            messages.map(Vec::as_slice).unwrap_or_default(),
-        )))
+        let rows = messages.map(Vec::as_slice).unwrap_or_default();
+        let mut snapshot = history(rows);
+        if self.current(|e| e.quota_retry.is_some())? {
+            // A new login cannot resume the previous account's private thread.
+            // Preserve evidence of completed work without copying tool payloads.
+            let tools = rows
+                .iter()
+                .rev()
+                .take_while(|row| history_role(row) != Some("user"))
+                .filter(|row| row["role"] == "toolResult" && row["isError"] != true)
+                .filter_map(|row| row["toolName"].as_str())
+                .collect::<std::collections::BTreeSet<_>>();
+            if !tools.is_empty() {
+                snapshot.push(HistoryMessage {
+                    role: "assistant".into(),
+                    content: format!(
+                        "Completed tool calls: {}",
+                        tools.into_iter().collect::<Vec<_>>().join(", ")
+                    ),
+                });
+            }
+        }
+        Ok(Some(snapshot))
     }
 
     /// Same-account model picks stay on the live lane, whose set_model waits
@@ -721,6 +750,25 @@ impl<'a> Change<'a> {
             let _ = previous.set_model(lane, binding).await;
         }
         valid
+    }
+
+    // Only interrupt pre-commit waits. Once a candidate is installed, finish
+    // binding its session before a competing command reads the new lane.
+    async fn preparing<T>(&self, work: impl Future<Output = R<T>>) -> R<T> {
+        let Some(mut cancelled) = self.current(|entry| {
+            entry
+                .quota_retry
+                .as_ref()
+                .map(|retry| retry.live.subscribe())
+        })?
+        else {
+            return work.await;
+        };
+        tokio::select! {
+            biased;
+            _ = cancelled.changed() => Err(busy()),
+            result = work => result,
+        }
     }
 
     async fn apply(&self, registry: &AccountRegistry) -> R<()> {
@@ -760,7 +808,7 @@ impl<'a> Change<'a> {
             let history = if preserve {
                 Some(Vec::new())
             } else {
-                self.snapshot().await?
+                self.preparing(self.snapshot()).await?
             };
             let binding = self.target.resolve(registry)?;
             let (win, cwd, lane) =
@@ -770,7 +818,7 @@ impl<'a> Change<'a> {
             }
             if self.desktop {
                 let candidate = self
-                    .open_candidate(win, cwd, preserve, history.unwrap_or_default())
+                    .preparing(self.open_candidate(win, cwd, preserve, history.unwrap_or_default()))
                     .await?;
                 self.target.resolve(registry)?;
                 self.current(|entry| entry.page.lane == self.lane)?
@@ -1610,6 +1658,118 @@ mod tests {
         assert_eq!(kept[38].role, "user");
         assert_eq!(kept[38].content, "question");
         assert_eq!(kept[39].content, "one\ntwo");
+    }
+
+    #[tokio::test]
+    async fn desktop_commands_cancel_quota_before_selecting_the_lane() {
+        let (_profile, ctx) = super::super::desktop_resume::test_desktop();
+        let lane = "quota-session-commands";
+        let mut commands = sidecar::register_test_command_lane_with_state(
+            lane,
+            Some(json!({"backend":{"kind":"directApi"}})),
+        );
+        ctx.name_lane("held", Some(lane.into()));
+        for (i, kind) in ["new_session", "set_model"].iter().enumerate() {
+            let retry = ctx.with(|p| p.entries[0].begin_quota_retry());
+            let result = super::super::desktop_gui::page(
+                &ctx,
+                "held",
+                &json!({"win":6,"command":{"type":kind,"modelId":"other"}}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result["success"], true, "{result}");
+            assert_eq!(commands.try_recv().unwrap()["type"], *kind);
+            ctx.with(|p| {
+                let e = &p.entries[0];
+                assert_eq!(e.touched, i as u64 + 1);
+                assert!(!e.busy() && !e.reject_close_busy());
+                assert!(check(p, 6, "held", Some(retry)).is_err());
+            });
+        }
+        // A manual account picker accepts the same tab but a foreign window
+        // must not be able to cancel its pending continuation.
+        ctx.with(|p| p.entries[0].begin_quota_retry());
+        assert!(queue(&ctx, 7, "held", None).await.is_err());
+        assert!(ctx.with(|p| p.entries[0].busy()));
+        drop(queue(&ctx, 6, "held", None).await.unwrap());
+        assert!(!ctx.with(|p| p.entries[0].reject_close_busy()));
+        sidecar::unregister_test_lane(lane);
+    }
+
+    #[tokio::test]
+    async fn ipc_abort_wakes_quota_candidate_and_revokes_a_queued_prompt() {
+        let (_profile, ctx) = super::super::desktop_resume::test_desktop();
+        let lane = "quota-abort";
+        let mut commands = sidecar::register_test_command_lane_with_state(
+            lane,
+            Some(json!({"backend":{"kind":"directApi"}})),
+        );
+        ctx.name_lane("held", Some(lane.into()));
+        let token = ctx.with(|p| p.entries[0].begin_quota_retry());
+        let change = Change::reserve(
+            &ctx,
+            6,
+            "held",
+            Choice::new(BackendId::Omp, "next".into(), None, None),
+            Some(token),
+        )
+        .unwrap();
+        let stop = || {
+            super::super::ipc_abort_in(
+                &ctx,
+                6,
+                Some("held".into()),
+                json!({}),
+                LocalCommand::page_abort(&json!({"type":"abort"})).unwrap(),
+                sidecar::COMMAND_TIMEOUT,
+            )
+        };
+        let wait = change.preparing(std::future::pending::<R<()>>());
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let (cancelled, answer) = tokio::join!(biased; wait, stop());
+            assert!(cancelled.is_err());
+            assert_eq!(answer.unwrap().unwrap()["success"], true);
+        })
+        .await
+        .unwrap();
+        drop(change);
+        assert_eq!(commands.try_recv().unwrap()["type"], "abort");
+        assert!(ctx.with(|p| !p.entries[0].reject_close_busy() && p.entries[0].tracking.stopped));
+
+        let (token, target, live) = ctx.with(|p| {
+            let e = &mut p.entries[0];
+            e.tracking.stopped = false;
+            let token = e.begin_quota_retry();
+            assert!(
+                e.tracking
+                    .run
+                    .dispatch_pending_start(token, Some("late".into()))
+            );
+            (
+                token,
+                e.local_lane.clone().unwrap(),
+                e.quota_retry.as_ref().unwrap().live.subscribe(),
+            )
+        });
+        let target = target.turn_target().await.unwrap().while_live(live);
+        // Poll submit once to put it in the lane inbox, then Stop on this same
+        // executor tick before the receiver can admit it.
+        let late = target.submit(
+            token,
+            json!({"type":"prompt","id":"late"}),
+            sidecar::COMMAND_TIMEOUT,
+        );
+        let (late, stop) = tokio::join!(biased; late, stop());
+        assert!(late.is_err());
+        assert_eq!(stop.unwrap().unwrap()["success"], true);
+        assert_eq!(commands.try_recv().unwrap()["type"], "abort");
+        assert!(commands.try_recv().is_err());
+        ctx.feed_events("held", &json!([{"type":"agent_start"}]))
+            .await
+            .unwrap();
+        assert!(ctx.with(|p| p.entries[0].tracking.stopped));
+        sidecar::unregister_test_lane(lane);
     }
 
     #[test]

@@ -565,6 +565,7 @@ pub enum Msg {
     },
     TurnTarget(oneshot::Sender<Result<TurnSnapshot, Fault>>),
     SubmitTurn {
+        live: Option<tokio::sync::watch::Receiver<()>>,
         person_prompt: bool,
         generation: u64,
         spawn: u64,
@@ -2433,6 +2434,7 @@ impl Lane {
                 let _ = reply.send(self.turn_target());
             }
             Msg::SubmitTurn {
+                live,
                 person_prompt,
                 generation,
                 spawn,
@@ -2441,7 +2443,7 @@ impl Lane {
                 receipt,
                 reply,
             } => {
-                if !receipt.is_closed() {
+                if !receipt.is_closed() && live.is_none_or(|guard| guard.has_changed().is_ok()) {
                     match self.turn_target() {
                         Ok((current, process, _, _))
                             if generation == current && spawn == process =>

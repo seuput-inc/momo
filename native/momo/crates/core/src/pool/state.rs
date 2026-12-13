@@ -34,6 +34,15 @@ pub(super) enum StartWait {
     Slow(Option<String>),
 }
 
+/// The entry is the only sender. Removing this claim wakes a waiting selection
+/// and invalidates any continuation still queued at the sidecar.
+pub(super) struct QuotaRetry {
+    pub token: u64,
+    prompted: u64,
+    touched: u64,
+    pub live: tokio::sync::watch::Sender<()>,
+}
+
 pub(super) struct Entry {
     /// Identity: the TypeScript compared entry objects, and a tab id can come back after a release.
     pub seq: u64,
@@ -76,6 +85,10 @@ pub(super) struct Entry {
     pub tracking: Tracking,
     /// A provider rejection is actionable only if this run ends in error.
     pub quota_notice: Option<Value>,
+    /// Pending continuation token and the prompt/session counters at rejection.
+    pub quota_retry: Option<QuotaRetry>,
+    pub stopped_continuation: bool,
+    pub quota_tried: Vec<String>,
     /// A confirmed process exit has its own close fence even when it interrupted an unfinished turn.
     pub terminal_close: Option<(u64, Option<super::HostCloseTurn>)>,
     pub run_across_link: bool,
@@ -198,6 +211,9 @@ impl Entry {
             starting: None,
             tracking: Tracking::default(),
             quota_notice: None,
+            quota_retry: None,
+            stopped_continuation: false,
+            quota_tried: Vec::new(),
             terminal_close: None,
             run_across_link: false,
             session_id: None,
@@ -277,8 +293,41 @@ impl Entry {
         !self.preparing && (self.win_id == win_id || self.viewers.contains(&win_id))
     }
 
+    pub(super) fn begin_quota_retry(&mut self) -> u64 {
+        let token = self.tracking.run.begin_pending_start();
+        self.quota_retry = Some(QuotaRetry {
+            token,
+            prompted: self.prompted,
+            touched: self.touched,
+            live: tokio::sync::watch::channel(()).0,
+        });
+        token
+    }
+
+    pub(super) fn cancel_quota_retry(&mut self) -> bool {
+        let Some(retry) = self.quota_retry.take() else {
+            return false;
+        };
+        self.tracking.run.cancel_pending_start(retry.token);
+        self.quota_tried.clear();
+        true
+    }
+
+    pub(super) fn stop_quota_retry(&mut self) -> bool {
+        if let Some(retry) = &self.quota_retry {
+            self.tracking.stopped = true;
+            self.stopped_continuation = self
+                .tracking
+                .run
+                .pending_starts
+                .get(&retry.token)
+                .is_some_and(|start| start.dispatched);
+        }
+        self.cancel_quota_retry()
+    }
+
     pub(super) fn busy(&self) -> bool {
-        self.tracking.run.busy()
+        self.tracking.run.busy() || self.quota_retry.is_some()
     }
 
     fn close_observation(&self) -> Option<(u64, Option<&super::HostCloseTurn>)> {
@@ -630,7 +679,13 @@ impl Pool {
             }
         };
         !entry.hosted_view
-            && (entry.busy()
+            && (entry.tracking.run.busy()
+                || entry.quota_retry.as_ref().is_some_and(|retry| {
+                    token != Some(retry.token)
+                        || entry.tracking.stopped
+                        || retry.prompted != entry.prompted
+                        || retry.touched != entry.touched
+                })
                 || blocked
                 || self
                     .request_owners
@@ -785,7 +840,7 @@ impl Pool {
         );
         // "running" only makes sense on a live connection: a restarting sidecar reports its connection state even
         // with a dead in-flight run.
-        let status = if run.running && entry.status == "ready" {
+        let status = if (run.running || entry.quota_retry.is_some()) && entry.status == "ready" {
             "running".to_string()
         } else {
             entry.status.clone()
@@ -868,7 +923,9 @@ impl Pool {
             }
             payload.insert("closeTurn".into(), fence);
         }
-        if let Some(last) = entry.tracking.numbered_outcome() {
+        if entry.quota_retry.is_none()
+            && let Some(last) = entry.tracking.numbered_outcome()
+        {
             payload.insert("lastRun".into(), last);
         }
         if entry.awaiting_connection {

@@ -1487,53 +1487,70 @@ pub(crate) async fn ipc_command_target(
 pub(crate) async fn ipc_abort(
     win: i64,
     tab: Option<String>,
-    mut stop: Value,
+    stop: Value,
     command: crate::sidecar::LocalCommand,
     timeout: std::time::Duration,
 ) -> R<Option<Value>> {
     on_pool(None, move |ctx| {
         Box::pin(async move {
             let Some(ctx) = ctx else { return Ok(None) };
-            let target = ctx.with(|pool| {
-                let entry = Ctx::entry_for_window(pool, win, tab.as_deref())?;
-                if entry.device.is_some() || entry.hosted_view || entry.status != "ready" {
-                    return None;
-                }
-                Some((
-                    entry.seq,
-                    entry.tab_id.clone(),
-                    entry.page.lane.clone()?,
-                    entry.local_lane.clone()?,
-                ))
-            });
-            let Some((seq, tab, lane_id, lane)) = target else {
-                return Ok(None);
-            };
-            let Some(spawn) = lane.stop_spawn().await else {
-                return Ok(None);
-            };
-            let log = ctx.with(|pool| {
-                let entry = pool
-                    .entry_mut(&tab)
-                    .filter(|e| {
-                        e.seq == seq && e.shown_in(win) && e.page.lane.as_deref() == Some(&lane_id)
-                    })
-                    .ok_or_else(|| Fault::new("tab_closed", "The stopped tab is no longer open"))?;
-                entry.tracking.stopped = true;
-                stop["tab"] = json!(tab);
-                stop["session"] = json!(entry.session_file);
-                Ok::<_, Fault>(pool.stop_log.clone())
-            })?;
-            ctx.ask("onRunningChange", json!({"aborted": tab})).await?;
-            if let Some(log) = log
-                && let Err(error) = log.record(stop)
-            {
-                eprintln!("momo-core: could not record the stop: {}", error.message);
-            }
-            lane.command_for_spawn(command, timeout, Some(spawn)).await
+            ipc_abort_in(&ctx, win, tab, stop, command, timeout).await
         })
     })
     .await?
+}
+
+async fn ipc_abort_in(
+    ctx: &Ctx,
+    win: i64,
+    tab: Option<String>,
+    mut stop: Value,
+    command: crate::sidecar::LocalCommand,
+    timeout: std::time::Duration,
+) -> R<Option<Value>> {
+    let target = ctx.with(|pool| {
+        let entry = Ctx::entry_for_window(pool, win, tab.as_deref())?;
+        if entry.device.is_some() || entry.hosted_view || entry.status != "ready" {
+            return None;
+        }
+        let (seq, tab, lane_id, lane) = (
+            entry.seq,
+            entry.tab_id.clone(),
+            entry.page.lane.clone()?,
+            entry.local_lane.clone()?,
+        );
+        // Revoke queued work before even asking the old lane for its spawn.
+        let cancelled = pool.entry_mut(&tab)?.stop_quota_retry();
+        Some((seq, tab, lane_id, lane, cancelled))
+    });
+    let Some((seq, tab, lane_id, lane, cancelled)) = target else {
+        return Ok(None);
+    };
+    if cancelled {
+        ctx.flush_quota(&tab);
+        ctx.forward_status(&tab).await?;
+        ctx.announce_run(&tab).await?;
+    }
+    let Some(spawn) = lane.stop_spawn().await else {
+        return Ok(None);
+    };
+    let log = ctx.with(|pool| {
+        let entry = pool
+            .entry_mut(&tab)
+            .filter(|e| e.seq == seq && e.shown_in(win) && e.page.lane.as_deref() == Some(&lane_id))
+            .ok_or_else(|| Fault::new("tab_closed", "The stopped tab is no longer open"))?;
+        entry.tracking.stopped = true;
+        stop["tab"] = json!(tab);
+        stop["session"] = json!(entry.session_file);
+        Ok::<_, Fault>(pool.stop_log.clone())
+    })?;
+    ctx.ask("onRunningChange", json!({"aborted": tab})).await?;
+    if let Some(log) = log
+        && let Err(error) = log.record(stop)
+    {
+        eprintln!("momo-core: could not record the stop: {}", error.message);
+    }
+    lane.command_for_spawn(command, timeout, Some(spawn)).await
 }
 
 /// Requests and sticky extension state are scoped to the caller's pool window (including a paired page).
