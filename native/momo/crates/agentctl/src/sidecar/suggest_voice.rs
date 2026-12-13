@@ -204,6 +204,9 @@ fn units(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut run = String::new();
     for c in text.chars().flat_map(char::to_lowercase) {
+        if out.len() >= COPY_MAX_UNITS {
+            break;
+        }
         if c.is_ascii_lowercase() || c.is_ascii_digit() {
             run.push(c);
             continue;
@@ -252,7 +255,7 @@ impl SentMessages {
     /// The text restates the latest sent message, or, from [`COPY_MIN_UNITS`] units on, any sent message.
     pub fn is_copy(&self, text: &str) -> bool {
         let units = units(text);
-        let Some(latest) = self.sent.last() else {
+        let Some((latest, earlier)) = self.sent.split_last() else {
             return false;
         };
         if units.is_empty() {
@@ -263,7 +266,7 @@ impl SentMessages {
                 .iter()
                 .any(|part| self.weights.similarity(&units, part) >= COPY_SIMILARITY)
         };
-        restates(latest) || (units.len() >= COPY_MIN_UNITS && self.sent.iter().any(restates))
+        restates(latest) || (units.len() >= COPY_MIN_UNITS && earlier.iter().any(restates))
     }
 }
 
@@ -302,23 +305,26 @@ impl UnitWeights {
             return 0.0;
         }
         let weight = |unit: &str| self.weight.get(unit).copied().unwrap_or(self.unseen);
-        let mut previous = vec![0.0f64; b.len() + 1];
+        // Reuse a single row. Until overwritten, row[j] is the previous row's value.
+        let mut row = vec![0.0f64; b.len() + 1];
         for unit in a {
-            let mut row = vec![0.0f64; b.len() + 1];
+            let gain = weight(unit);
+            let mut diagonal = 0.0;
             for j in 1..=b.len() {
+                let above = row[j];
                 row[j] = if *unit == b[j - 1] {
-                    previous[j - 1] + weight(unit)
+                    diagonal + gain
                 } else {
-                    previous[j].max(row[j - 1])
+                    above.max(row[j - 1])
                 };
+                diagonal = above;
             }
-            previous = row;
         }
         let total: f64 = a.iter().chain(b).map(|unit| weight(unit)).sum();
         if total == 0.0 {
             0.0
         } else {
-            2.0 * previous[b.len()] / total
+            2.0 * row[b.len()] / total
         }
     }
 }

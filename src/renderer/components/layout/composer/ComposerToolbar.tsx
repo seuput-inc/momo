@@ -29,6 +29,7 @@ import {
 	Plus,
 	Sparkles,
 	Square,
+	WandSparkles,
 	Zap,
 } from "lucide-react";
 import {
@@ -143,6 +144,8 @@ export interface ComposerToolbarProps {
 	onFilesPicked: (event: ChangeEvent<HTMLInputElement>) => void;
 	onOpenHistory: () => void;
 	onOpenSkills: () => void;
+	onRewrite?: () => void;
+	rewriteOpen?: boolean;
 	/** The draft's `!` (bash) / `$` (python) mode, if any. */
 	composerMode: ComposerInputMode | undefined;
 	/** The draft is a `->` / `=>` queue shorthand; `queueSplitCount` > 1 when it splits into that many messages. */
@@ -177,6 +180,8 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	onFilesPicked,
 	onOpenHistory,
 	onOpenSkills,
+	onRewrite,
+	rewriteOpen,
 	composerMode,
 	composerExcluded,
 	queued,
@@ -639,6 +644,18 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 					</Button>
 				</Tooltip>
 				{!settingUp && <ContextUsagePopover variant={phone ? "sheet" : "ring"} />}
+				{onRewrite && !recording && !settingUp && (
+					<IconButton
+						{...hold}
+						icon={<WandSparkles />}
+						size={touchInput ? "lg" : "md"}
+						label={t("input.rewrite.start")}
+						disabled={rewriteOpen}
+						tooltip={!rewriteOpen}
+						data-rewrite-prompt
+						onClick={onRewrite}
+					/>
+				)}
 				{micAtOldSpot && (
 					<IconButton
 						{...hold}

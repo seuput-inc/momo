@@ -56,6 +56,7 @@ export const FEATURES = {
 	replyLanguage: "Reply language",
 	nextPrompt: "Prompt suggestions (next message)",
 	inlineCompletion: "Inline completion while typing in the composer",
+	promptRewrite: "Improve a composer draft",
 	autoTitle: "Automatic session titles (first message, as the work changes, regenerate)",
 	judgeAssist: "Judge-model assists (needs-you notifications, title check, preview check)",
 	memoryRecall: "Memory recall (earlier decisions and conclusions for a typed prompt)",
@@ -547,6 +548,11 @@ const NEXT_PROMPT_REQUEST: FeatureRequirement = {
 		[`${AGENT}/config/model-resolver`]: ["resolveRoleChain()"],
 	},
 };
+
+/** Only draft operations need stock's secret-draft rule. Refuse both if it is absent. */
+const DRAFT_REQUEST = union(NEXT_PROMPT_REQUEST, {
+	modules: { [`${AGENT}/modes/controllers/input-controller`]: ["shouldSkipHistory()"] },
+});
 
 export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 	core: {
@@ -2012,13 +2018,8 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 	 * whose requests the `agent_end`, compaction and session-switch hooks start, and nothing guards a hook.
 	 */
 	nextPrompt: union(NEXT_PROMPT_REQUEST, { session: ["isStreaming", "isCompacting", "queuedMessageCount"] }),
-	/**
-	 * next_prompt_inline: the same cheap request for the draft being typed. It alone reads stock's secret-draft rule
-	 * (`shouldSkipHistory`: such a draft never leaves the machine), so it is refused, never run, without it.
-	 */
-	inlineCompletion: union(NEXT_PROMPT_REQUEST, {
-		modules: { [`${AGENT}/modes/controllers/input-controller`]: ["shouldSkipHistory()"] },
-	}),
+	inlineCompletion: DRAFT_REQUEST,
+	promptRewrite: DRAFT_REQUEST,
 	/**
 	 * modes/auto-title.ts: stock's own title machinery on the live session: `generateTitle` (the title model
 	 * roles, `title-generator.ts`), `renameTitle` (`/rename` without a title: the card per `title.icons`),

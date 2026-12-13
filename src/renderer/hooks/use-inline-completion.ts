@@ -14,6 +14,8 @@ export interface InlineCompletionOptions {
 }
 
 export interface InlineCompletion {
+	/** Shared with explicit draft editing so it cannot take a partial IME syllable. */
+	composing: boolean;
 	/** The muted continuation to render after the draft, only while it is valid for the current draft. */
 	ghost: string | null;
 	/** Requests started so far — the measurable cost (scheduler.started). */
@@ -108,6 +110,7 @@ export function useInlineCompletion(options: InlineCompletionOptions): InlineCom
 	}, [scheduler]);
 
 	return {
+		composing,
 		ghost: visibleGhost,
 		started: () => scheduler.started,
 		accept: () => {

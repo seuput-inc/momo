@@ -8,18 +8,35 @@
 /** The block's opening tag: stock lists the settings it reads (`renderEmbeds` joined them in omp 18.21), so only its first two are matched. */
 const SECTION_OPEN = /\{\{#ifAny renderMermaid renderSvg[^}]*\}\}/;
 const SECTION_CLOSE = "{{/ifAny}}";
+const CONDITIONAL_OPEN = /\{%\s*if\s+renderMermaid\s+or\s+renderSvg\b[^%]*%\}/;
 
-/** Stock's Visuals section (its `{{#ifAny …}}` block) cut out of the system prompt template. */
+/** Stock's Visuals section cut out of the system prompt template. */
 export function visualsTemplate(systemPromptTemplate: string): string {
+	// Newer stock uses the same endif tag for the section and each nested flag.
+	const conditional = systemPromptTemplate.search(CONDITIONAL_OPEN);
+	if (conditional !== -1) {
+		let depth = 0;
+		const tags = /\{%\s*(if|endif)\b[^%]*%\}/g;
+		tags.lastIndex = conditional;
+		for (const tag of systemPromptTemplate.matchAll(tags)) {
+			depth += tag[1] === "if" ? 1 : -1;
+			if (depth === 0) return systemPromptTemplate.slice(conditional, tag.index + tag[0].length);
+		}
+	}
 	const start = systemPromptTemplate.search(SECTION_OPEN);
 	const end = start === -1 ? -1 : systemPromptTemplate.indexOf(SECTION_CLOSE, start);
 	if (end === -1) throw new Error("system/system-prompt.md has no Visuals section");
 	return systemPromptTemplate.slice(start, end + SECTION_CLOSE.length);
 }
 
-/** The words of every `{{…}}` tag in `template` that read a context variable (`{{#if a}}`, `{{#ifAny a b}}`, `{{a}}`). */
+/** The flags in stock's `{{#ifAny a b}}` and `{% if a or b %}` conditionals. */
 export function templateVariables(template: string): string[] {
 	const variables = new Set<string>();
+	for (const [, condition = ""] of template.matchAll(/\{%\s*if\s+([^%]+)%\}/g)) {
+		for (const word of condition.match(/[A-Za-z_]\w*/g) ?? []) {
+			if (!["or", "and", "not"].includes(word)) variables.add(word);
+		}
+	}
 	for (const [, body = ""] of template.matchAll(/\{\{([^{}]*)\}\}/g)) {
 		const words = body.trim().split(/\s+/);
 		if (words[0]?.startsWith("/") || words[0] === "else") continue;

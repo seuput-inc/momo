@@ -653,6 +653,32 @@ pub fn format_history_handoff_prompt(history: &[HistoryMessage], user_prompt: &s
     out
 }
 
+/// Claude and Codex keep the first instructions of a conversation. On resume send
+/// only what changed. A memory-only update needs the entire fenced note (including
+/// its label), but none of the standing rules before it. The lane provides the byte
+/// boundary, so marker-like text inside SOUL.md or MEMORY.md cannot split a section.
+pub(crate) fn resumed_prompt(
+    current: &str,
+    held: Option<&str>,
+    memory_start: Option<usize>,
+    prompt: String,
+) -> String {
+    if held == Some(current) {
+        return prompt;
+    }
+    let update = if let Some((prefix, memory)) =
+        memory_start.and_then(|i| current.split_at_checked(i))
+        && let Some(previous) = held.and_then(|text| text.strip_prefix(prefix))
+        && let Some((label, _)) = memory.split_once('\n')
+        && previous.lines().next() == Some(label)
+    {
+        memory
+    } else {
+        current
+    };
+    format!("{update}\n\n{prompt}")
+}
+
 /// Backend-neutral parameters required to launch or resume an agent session.
 fn default_true() -> bool {
     true
@@ -797,6 +823,10 @@ pub struct TurnInput {
     /// `<momo-bot>` section (`sidecar/bot_rules.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
+    /// Byte offset of the final, independently replaceable MEMORY.md section.
+    /// Only local assembly knows the boundary, never a wire request.
+    #[serde(skip)]
+    pub memory_start: Option<usize>,
     /// This turn's serving speed (`agent::speed`), already clamped to what the model offers; `None` inherits
     /// `SessionSpec.speed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -836,6 +866,7 @@ impl TurnInput {
             sub_provider: None,
             sub_provider_override: None,
             system_prompt: None,
+            memory_start: None,
             speed: None,
             effort: None,
             auto_levels: Vec::new(),
@@ -1618,6 +1649,27 @@ impl From<serde_json::Error> for AgentError {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn resumed_prompt_only_repeats_changed_memory_after_an_identical_prefix() {
+        let prefix = "규칙\n\n[notes]\nexample\n\n<browser>\n\n";
+        let prior = format!("{prefix}[notes]\n<<<\nold\n>>>");
+        let memory = "[notes]\n<<<\nnew\n[notes]\nmore\n>>>";
+        let current = format!("{prefix}{memory}");
+        let message = |held| resumed_prompt(&current, held, Some(prefix.len()), "go".into());
+        assert_eq!(message(Some(&prior)), format!("{memory}\n\ngo"));
+        assert_eq!(message(Some(&current)), "go");
+        for held in [
+            None,
+            Some("other rules\n\n[notes]\nold"),
+            Some(format!("{prefix}<user-profile>\n\n[notes]\nold").as_str()),
+        ] {
+            assert_eq!(message(held), format!("{current}\n\ngo"));
+        }
+        let wire: TurnInput =
+            serde_json::from_value(json!({"prompt":"go", "memoryStart":1})).unwrap();
+        assert_eq!(wire.memory_start, None);
+    }
 
     #[test]
     fn backend_id_round_trips_and_maps_to_expected_family() {

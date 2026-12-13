@@ -14,6 +14,7 @@ import { useT } from "../../../lib/i18n";
 import { useInputHistoryStore } from "../../../stores/input-history";
 import { Kbd } from "../../common";
 import { FIELD_SIZING_SUPPORTED } from "./field-height";
+import { NextPromptSend } from "./NextPromptChips";
 
 /** Past this many characters the field sets its text in the system face (see components.css `data-long`). */
 const LONG_DRAFT_CHARS = 8000;
@@ -33,6 +34,7 @@ export function ComposerField({
 	onPaste,
 	placeholder,
 	suggestionHint,
+	onSendSuggestion,
 	expanded,
 	monospace,
 	enterKeyHint,
@@ -55,6 +57,8 @@ export function ComposerField({
 	placeholder: string;
 	/** The placeholder is a suggestion Tab / → take: their hint shows at the field's end. */
 	suggestionHint: boolean;
+	/** Only an idle composer can send a suggestion directly. */
+	onSendSuggestion?: (text: string) => void;
 	expanded: boolean;
 	/** A `!` / `$` draft: the field types in monospace. */
 	monospace: boolean;
@@ -155,7 +159,7 @@ export function ComposerField({
 					"omp-composer-input w-full resize-none bg-transparent text-sc-lg break-keep text-(--sc-text) outline-none placeholder:text-(--sc-text-subtle) focus-visible:outline-none",
 					expanded ? "min-h-0 flex-1" : sized ? "min-h-6" : "max-h-[40vh] min-h-6",
 					monospace && "font-mono",
-					suggestionHint && "pr-24",
+					suggestionHint && (onSendSuggestion ? "pr-32" : "pr-24"),
 				)}
 			/>
 			{inline.ghost !== null && (
@@ -166,14 +170,14 @@ export function ComposerField({
 				</div>
 			)}
 			{suggestionHint && (
-				<span
-					className="pointer-events-none absolute top-2.5 right-3 flex h-6 items-center gap-1.5 text-sc-xs text-(--sc-text-subtle)"
-					id={suggestionHintId}
-				>
-					<Kbd shortcut="Tab" />
-					<Kbd shortcut="→" />
-					{t("input.suggestion.accept")}
-				</span>
+				<div className="pointer-events-none absolute top-2.5 right-3 flex h-6 items-center gap-1.5">
+					<span className="flex items-center gap-1.5 text-sc-xs text-(--sc-text-subtle)" id={suggestionHintId}>
+						<Kbd shortcut="Tab" />
+						<Kbd shortcut="→" />
+						{t("input.suggestion.accept")}
+					</span>
+					{onSendSuggestion && <NextPromptSend text={placeholder} onSend={onSendSuggestion} />}
+				</div>
 			)}
 		</div>
 	);

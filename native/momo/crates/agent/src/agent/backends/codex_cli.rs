@@ -40,7 +40,7 @@ use crate::agent::parsers::codex_stream::{
 use crate::agent::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalMode, BackendId,
     InstalledBackend, ProviderCliKind, ResumeHandle, SessionLifecycleState, SessionSpec,
-    TurnFinishReason, TurnInput,
+    TurnFinishReason, TurnInput, resumed_prompt,
 };
 
 const EVENT_CHANNEL_CAPACITY: usize = 256;
@@ -2131,8 +2131,7 @@ impl CodexSessionRuntime {
     /// changed `developerInstructions`): they are returned for the turn to carry ahead of its message. Nothing when
     /// the thread already holds these.
     async fn instruct_app_server_thread(&self, text: &str) -> Result<Option<String>, AgentError> {
-        let current = self.thread_instructions.relock().clone();
-        if current.as_deref() == Some(text) {
+        if self.thread_instructions.relock().as_deref() == Some(text) {
             return Ok(None);
         }
         if self.current_resume_handle().is_some() {
@@ -2894,7 +2893,12 @@ impl AgentAdapter for CodexCliAdapter {
                     };
                     let rpc_id = runtime.next_id();
                     let message = match &inline {
-                        Some(text) => format!("{text}\n\n{effective_prompt}"),
+                        Some(text) => resumed_prompt(
+                            text,
+                            runtime.thread_instructions.relock().as_deref(),
+                            input.memory_start,
+                            effective_prompt,
+                        ),
                         None => effective_prompt,
                     };
                     let frame = app_server_turn_start_frame(
@@ -2947,9 +2951,13 @@ impl AgentAdapter for CodexCliAdapter {
                 {
                     Some(text) => {
                         runtime.stage_inline_instructions(Some(text.to_owned()));
-                        let held = runtime.thread_instructions.relock().clone();
-                        if resume_id.is_some() && held.as_deref() != Some(text) {
-                            format!("{text}\n\n{effective_prompt}")
+                        if resume_id.is_some() {
+                            resumed_prompt(
+                                text,
+                                runtime.thread_instructions.relock().as_deref(),
+                                input.memory_start,
+                                effective_prompt,
+                            )
                         } else {
                             effective_prompt
                         }

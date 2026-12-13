@@ -334,9 +334,10 @@ let host: NextPromptHost | undefined;
 let unavailable: { reason: NextPromptUnavailable; detail?: string } | undefined;
 let lastModel: NextPromptModelUsed | undefined;
 let inlineAbort: AbortController | undefined;
+let rewrite: { id: string; controller: AbortController } | undefined;
 const requests = { suggest: 0, inline: 0 };
-/** Last suggestion's state key per session (session file, else id): "did the state move since?". */
-const lastKeys = new Map<string, string>();
+/** One active request per bridge. Duplicate triggers share it until the session or its context changes. */
+let inFlight: { session: string; state: string; signal: AbortSignal } | undefined;
 
 /** A session's last suggestion: candidates empty once a run made it stale (or nothing fitted); `key` its moment. */
 interface Kept {
@@ -382,12 +383,6 @@ function emitFrame(frame: NextPromptUpdate | NextPromptConfigFrame): void {
 
 function identity(session: NextPromptSession): Pick<NextPromptUpdate, "sessionFile" | "sessionId"> {
 	return { ...(session.sessionFile ? { sessionFile: session.sessionFile } : {}), sessionId: session.sessionId };
-}
-
-function remember(key: string, stateKey: string): void {
-	lastKeys.delete(key);
-	lastKeys.set(key, stateKey);
-	for (const stale of [...lastKeys.keys()].slice(0, Math.max(0, lastKeys.size - KEYS_KEPT))) lastKeys.delete(stale);
 }
 
 function keep(key: string, entry: Kept | null): void {
@@ -631,7 +626,7 @@ async function generate(trigger: NextPromptTrigger, signal: AbortSignal): Promis
 		draftEmpty,
 		main: true,
 		hasReply: messages.some(message => message.role === "assistant"),
-		lastKey: lastKeys.get(key) ?? (trigger === "refresh" ? undefined : keptFor(session, key)?.key),
+		lastKey: trigger === "refresh" ? undefined : keptFor(session, key)?.key,
 		key: stateKey,
 		force: trigger === "refresh",
 	});
@@ -640,6 +635,7 @@ async function generate(trigger: NextPromptTrigger, signal: AbortSignal): Promis
 		return;
 	}
 	const started = performance.now();
+	inFlight = { session: key, state: stateKey, signal };
 	try {
 		// An unanswered ask counts even if the text judge would say no.
 		const judging = awaitsDecision(messages, false) ? undefined : replyNeedsUser(session, lastReplyText(messages));
@@ -670,7 +666,6 @@ async function generate(trigger: NextPromptTrigger, signal: AbortSignal): Promis
 			compactedSinceSuggestion = false;
 			keptKey = moment(session).key;
 		}
-		remember(key, keptKey);
 		lastModel = resolved.used;
 		const decisionPending = awaitsDecision(messages, judged);
 		const candidates = cleanCandidates(text, {
@@ -707,6 +702,8 @@ async function generate(trigger: NextPromptTrigger, signal: AbortSignal): Promis
 	} catch (error) {
 		if (signal.aborted) return;
 		fail(session, trigger, error);
+	} finally {
+		if (inFlight?.signal === signal) inFlight = undefined;
 	}
 }
 
@@ -736,7 +733,12 @@ function recordUsage(
 }
 
 function request(trigger: NextPromptTrigger): void {
-	if (settings.suggestions) scheduler.request(trigger);
+	if (!settings.suggestions) return;
+	if (inFlight && !inFlight.signal.aborted) {
+		const session = mainSession();
+		if (session && sessionKey(session) === inFlight.session && moment(session).key === inFlight.state) return;
+	}
+	scheduler.request(trigger);
 }
 
 // ───────────────────────────── hooks ─────────────────────────────
@@ -747,6 +749,8 @@ export function install(pi: NextPromptHost): void {
 	const main = (ctx: HookContext) => ctx.agent.kind === "main";
 	pi.on("agent_start", (_event, ctx) => {
 		if (!main(ctx)) return;
+		inlineAbort?.abort();
+		rewrite?.controller.abort();
 		// A new run makes any pending or running suggestion stale, and the one shown too.
 		scheduler.cancel();
 		const session = mainSession();
@@ -762,12 +766,15 @@ export function install(pi: NextPromptHost): void {
 	});
 	pi.on("session_switch", (_event, ctx) => {
 		if (!main(ctx)) return;
+		inlineAbort?.abort();
+		rewrite?.controller.abort();
 		compactedSinceSuggestion = false;
 		// A session whose suggestion is missing or stale gets a fresh one; the gate drops an unchanged one.
 		request("switch");
 	});
 	pi.on("session_shutdown", (_event, ctx) => {
 		if (!main(ctx)) return;
+		rewrite?.controller.abort();
 		scheduler.cancel();
 		inlineAbort?.abort();
 	});
@@ -787,6 +794,38 @@ function attach(env: EngineEnv): void {
 
 /** The method table before the guard (tests drive it with a fake stock). */
 export const handlers: EngineMethods = {
+	// An explicit request, independent of automatic predictions. Core supplies
+	// the editor instructions and validates the JSON on both backend paths.
+	rewrite_prompt: async (params, env) => {
+		const { draft, requestId, system } = record(params);
+		if (typeof draft !== "string" || typeof system !== "string" || typeof requestId !== "string") return null;
+		rewrite?.controller.abort();
+		const abort = new AbortController();
+		rewrite = { id: requestId, controller: abort };
+		try {
+			const session = env.session() as unknown as NextPromptSession;
+			const stock = await loadStock();
+			if (abort.signal.aborted || stock.shouldSkipHistory(draft)) return null;
+			const result = await completeOnSmol(session, {
+				system,
+				user: JSON.stringify({ draft }),
+				purpose: "prompt-rewrite",
+				temperature: 0,
+				maxTokens: Math.min(4096, draft.length + 512),
+				deadlineMs: 18_000,
+				signal: abort.signal,
+			});
+			return abort.signal.aborted ? null : result.text;
+		} catch {
+			return null;
+		} finally {
+			if (rewrite?.controller === abort) rewrite = undefined;
+		}
+	},
+	cancel_prompt_rewrite: async params => {
+		if (rewrite && record(params).requestId === rewrite.id) rewrite.controller.abort();
+		return null;
+	},
 	/** `{suggestions, inline}`: the Settings values (main pushes them at connect and on every change). */
 	next_prompt_set: async (params, env) => {
 		attach(env);
@@ -943,6 +982,8 @@ export const handlers: EngineMethods = {
 
 /** For tests: forget every module-level state. */
 export function resetNextPromptState(): void {
+	rewrite?.controller.abort();
+	rewrite = undefined;
 	scheduler.cancel();
 	inlineAbort?.abort();
 	inlineAbort = undefined;
@@ -955,7 +996,8 @@ export function resetNextPromptState(): void {
 	lastModel = undefined;
 	requests.suggest = 0;
 	requests.inline = 0;
-	lastKeys.clear();
+	inFlight = undefined;
+	openedChildren = [];
 	kept.clear();
 	compactedSinceSuggestion = false;
 }
@@ -999,6 +1041,7 @@ export async function completeOnSmol(
 ): Promise<SmolCompletion> {
 	const stock = await loadStock();
 	const resolved = await resolveModel(session, stock, request.roles ?? [request.role ?? "smol"], request.prefer);
+	request.signal?.throwIfAborted();
 	const asked = await ask(session, stock, resolved, request.system, request.user, {
 		maxTokens: request.maxTokens,
 		temperature: request.temperature,
