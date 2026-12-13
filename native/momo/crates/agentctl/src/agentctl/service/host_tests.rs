@@ -238,7 +238,7 @@ fn an_outside_caller_stands_in_as_a_ready_idle_tab() {
 fn pool_rows_and_live_observations_match_the_control_tabs_main_used_to_assemble() {
     let asks = json!([{ "id": "card", "request": { "method": "confirm", "title": "Continue?" } }]);
     let local = json!({
-        "tabId": "child", "cwd": "/w", "status": "starting", "title": null, "task": "Fix",
+        "tabId": "child", "agentOpened":true, "cwd": "/w", "status": "starting", "title": null, "task": "Fix",
         "sessionPath": "/s", "openedBySession": "/parent", "formerIds": ["old"],
         "queued": true, "slow": true, "message": "Starting omp", "facts": {"busy": true, "runningSince": 42},
         "hasDraft": true, "sessionMoved": true, "viewerCount": 2, "shared": true
@@ -287,19 +287,22 @@ fn pool_rows_and_live_observations_match_the_control_tabs_main_used_to_assemble(
 fn a_live_child_is_closable_only_when_the_run_isnt_an_autopilot() {
     let observed = state(json!({
         "observed": [
-            {"row": {"tabId":"child", "status":"starting", "slow":true}, "window":"1",
+            {"row": {"tabId":"child", "agentOpened":true, "status":"starting", "slow":true}, "window":"1",
              "opener":"parent", "parentKnown":true},
-            {"row": {"tabId":"run", "status":"exited", "message":"Exit 1"}, "window":"1",
+            {"row": {"tabId":"run", "agentOpened":true, "status":"exited", "message":"Exit 1"}, "window":"1",
              "opener":"parent", "autopilot":true},
-            {"row": {"tabId":"orphan", "status":"ready", "sessionPath": null}, "window":"1"}
+            {"row": {"tabId":"orphan", "status":"ready", "sessionPath": null}, "window":"1"},
+            {"row": {"tabId":"handed", "status":"ready", "sessionPath": "/s/user.jsonl"}, "window":"1",
+             "opener":"parent"}
         ],
     }));
-    let [child, run, orphan] = observed.tabs.as_slice() else {
-        panic!("three tabs")
+    let [child, run, orphan, handed] = observed.tabs.as_slice() else {
+        panic!("four tabs")
     };
     assert!(child.auto_closable && !child.restored);
     assert_eq!(child.start_wait, Some(super::super::types::StartWait::Slow));
     assert!(!run.auto_closable && !run.restored);
     assert_eq!(run.failure.as_deref(), Some("Exit 1"));
     assert!(!orphan.auto_closable && !orphan.hidden);
+    assert!(!handed.auto_closable);
 }

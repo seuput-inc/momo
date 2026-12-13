@@ -22,6 +22,8 @@ struct PoolRow {
     #[serde(default)]
     has_draft: bool,
     #[serde(default)]
+    agent_opened: bool,
+    #[serde(default)]
     active: bool,
     #[serde(default)]
     visible: bool,
@@ -112,7 +114,10 @@ impl Observed {
         tab.looked = row.active || row.visible || row.viewer_count > 0;
         tab.drafting = row.has_draft;
         tab.user_touched = self.prompted || row.has_draft;
-        tab.auto_closable = !self.autopilot && self.opener.is_some() && self.tag.is_none();
+        // A handoff or a reopen can set an opener on a person's own session.
+        // Only the pool's original creation flag survives as proof of a worker.
+        tab.auto_closable =
+            row.agent_opened && !self.autopilot && self.opener.is_some() && self.tag.is_none();
         tab.restored = tab.auto_closable && !self.parent_known;
         Hosted {
             tab,

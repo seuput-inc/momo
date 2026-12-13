@@ -536,6 +536,7 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         let path = request["sessionPath"].as_str();
         let device = request["device"].as_str();
         let mut descriptor = pool::PageTab {
+            agent_opened: opener.is_some() && path.is_none(),
             cwd: folder,
             session_path: path.map(str::to_owned),
             device: device.map(str::to_owned),

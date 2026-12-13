@@ -26,6 +26,7 @@ use super::super::fail::{Fail, R, fail};
 use super::super::host::HostState;
 use super::super::types::{ControlTab, ItemArgs, TabStatus};
 use super::super::util::{Flight, join};
+use super::auto::same_worker_session;
 use super::bots::new_id;
 use super::skills::episode;
 use crate::agentctl::journal::bots::BotRecord;
@@ -273,6 +274,18 @@ pub(super) fn link_tab<'a>(state: &'a HostState, target: &str) -> Option<&'a Con
     state.tabs.iter().find(|tab| matches_link(tab, target))
 }
 
+impl AgentControl {
+    pub(super) fn worker_item_finished(&self, tab: &ControlTab) -> Option<bool> {
+        self.items().worker_item_finished(
+            tab.device.as_deref(),
+            &tab.tab_id,
+            &tab.former_ids,
+            tab.session_path.as_deref(),
+            |saved| same_worker_session(tab, saved),
+        )
+    }
+}
+
 /// The tab matching `work`'s device, `accepted_tab`/`former_ids`, or `work.session`, regardless of `released`.
 fn matches_work(tab: &ControlTab, work: &ItemWork) -> bool {
     tab.device == work.device
@@ -284,7 +297,7 @@ fn matches_work(tab: &ControlTab, work: &ItemWork) -> bool {
             || work
                 .session
                 .as_ref()
-                .is_some_and(|path| tab.session_path.as_ref() == Some(path)))
+                .is_some_and(|path| same_worker_session(tab, path)))
 }
 
 fn worker_tab<'a>(state: &'a HostState, work: &ItemWork) -> Option<&'a ControlTab> {

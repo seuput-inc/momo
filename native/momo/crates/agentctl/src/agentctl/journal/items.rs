@@ -450,23 +450,38 @@ impl Items {
         tab: &str,
         former_ids: &[String],
         session: Option<&str>,
+        same_session: impl Fn(&str) -> bool,
     ) -> Option<bool> {
-        self.items.iter().find_map(|item| {
-            let work = item.work.as_ref()?;
+        let mut finished = None;
+        for item in &self.items {
+            let Some(work) = item.work.as_ref().filter(|w| w.device.as_deref() == device) else {
+                continue;
+            };
             let tab_matches = work.accepted_tab.as_deref().is_some_and(|accepted| {
                 accepted == tab || former_ids.iter().any(|old| old == accepted)
             });
-            let session_matches = work.session.as_deref() == session
-                || (work
-                    .session
-                    .as_deref()
-                    .is_some_and(crate::agent::journal::is_pending_native_id)
-                    && session.is_some_and(|s| {
-                        !s.is_empty() && !crate::agent::journal::is_pending_native_id(s)
-                    }));
-            (work.device.as_deref() == device && tab_matches && session_matches)
-                .then_some(item.status == "done" || (item.status == "canceled" && work.released))
-        })
+            // A saved conversation survives a new tab id. A provisional id alone cannot
+            // identify its successor, so promotion still requires the accepted tab.
+            let saved = work.session.as_deref();
+            let same = saved.is_some_and(&same_session);
+            if !tab_matches && !same {
+                continue;
+            }
+            let provisional = saved.is_none_or(|id| {
+                Some(id) == work.accepted_tab.as_deref()
+                    || (crate::agent::journal::is_pending_native_id(id)
+                        && session.is_some_and(|s| !crate::agent::journal::is_pending_native_id(s)))
+            });
+            // A conflicting durable id, an open binding or a pending cancellation vetoes
+            // disposal, even if an older item for this session was completed.
+            if !(same || provisional)
+                || !(item.status == "done" || (item.status == "canceled" && work.released))
+            {
+                return Some(false);
+            }
+            finished = Some(true);
+        }
+        finished
     }
 
     pub fn revoked_worker(&self, device: Option<&str>, tab: &str, session: Option<&str>) -> bool {
