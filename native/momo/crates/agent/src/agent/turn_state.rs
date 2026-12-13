@@ -106,11 +106,10 @@ impl TurnCapabilities {
                     compaction_observable: false,
                 }
             }
-            // Momo is the client: it never compacts or retries a direct API conversation, so it knows neither runs.
             BackendId::DirectApi(_) => Self {
-                compact: Support::Unsupported,
-                auto_compaction: Support::Unsupported,
-                auto_retry: Support::Unsupported,
+                compact: Support::Supported,
+                auto_compaction: Support::Supported,
+                auto_retry: Support::Supported,
                 message_queue: Support::Unsupported,
                 compaction_observable: true,
             },
@@ -229,6 +228,10 @@ impl TurnObserver {
         was_compacting
     }
 
+    pub fn manual_compaction_completed(&mut self, now_ms: u64) {
+        self.last_compaction_ms = Some(now_ms);
+    }
+
     /// The person stopped the running turn: until its end comes it is cancelling, and the approvals it waited on are
     /// declined (the lane declines them before it interrupts the backend).
     pub fn request_cancel(&mut self) {
@@ -344,6 +347,20 @@ impl TurnObserver {
                 self.settle(TurnPhase::AwaitingApproval);
             }
             AgentEvent::SessionStateChanged { state, detail } => match (state, detail.as_deref()) {
+                (_, Some(detail))
+                    if detail.starts_with("rate_limit_error ")
+                        && matches!(backend, BackendId::DirectApi(_)) =>
+                {
+                    self.rate_limit = Some(RateLimitNote {
+                        code: "api_retry".into(),
+                        message: detail.into(),
+                        retrying: true,
+                        retry_after_ms: tagged_number(detail, "retry-after-ms"),
+                        resets_at_ms: None,
+                        at_ms: now_ms,
+                    });
+                    self.settle(TurnPhase::RateLimited);
+                }
                 (_, Some(DETAIL_COMPACTING)) => {
                     self.compacting = true;
                     self.settle(TurnPhase::Compacting);
@@ -373,10 +390,10 @@ impl TurnObserver {
                     return None;
                 }
                 if is_rate_limit(code, message) {
-                    // Retrying only where the backend retries by itself: Momo never retries a direct API request, so
-                    // a retryable error there is still the end of the request.
-                    let backend_retries =
-                        TurnCapabilities::for_backend(backend).auto_retry != Support::Unsupported;
+                    // Direct API reports its internal waits as state. A provider error is final.
+                    let backend_retries = !matches!(backend, BackendId::DirectApi(_))
+                        && TurnCapabilities::for_backend(backend).auto_retry
+                            != Support::Unsupported;
                     self.rate_limit = Some(RateLimitNote {
                         code: code.clone(),
                         message: message.clone(),
@@ -630,8 +647,30 @@ mod tests {
         assert_eq!(obs.snapshot(agy)["compacting"], Value::Null);
         let direct =
             TurnCapabilities::for_backend(BackendId::DirectApi(DirectApiProvider::Anthropic));
-        assert_eq!(direct.auto_compaction, Support::Unsupported);
+        assert_eq!(direct.compact, Support::Supported);
+        assert_eq!(direct.auto_compaction, Support::Supported);
+        assert_eq!(direct.auto_retry, Support::Supported);
         assert_eq!(obs.snapshot(direct)["compacting"], false);
+    }
+
+    #[test]
+    fn direct_retry_wait_ends_on_progress_or_final_failure() {
+        let backend = BackendId::DirectApi(DirectApiProvider::Anthropic);
+        let mut obs = TurnObserver::default();
+        obs.begin_turn(Some(1), None);
+        let wait = AgentEvent::SessionStateChanged {
+            state: SessionLifecycleState::Running,
+            detail: Some("rate_limit_error retry-after-ms=987".into()),
+        };
+        obs.observe(backend, &wait, 1);
+        assert_eq!(obs.phase(), TurnPhase::RateLimited);
+        let caps = TurnCapabilities::for_backend(backend);
+        assert_eq!(obs.snapshot(caps)["rateLimit"]["retryAfterMs"], 987);
+        obs.observe(backend, &started(), 2);
+        assert_eq!(obs.snapshot(caps)["rateLimit"], Value::Null);
+        obs.observe(backend, &wait, 3);
+        obs.observe(backend, &error("rate_limit_error", "HTTP 429", true), 4);
+        assert_eq!(obs.snapshot(caps)["rateLimit"]["retrying"], false);
     }
 
     #[test]

@@ -1,6 +1,8 @@
-//! Workspace-rooted [`ToolExecutor`] implementing 4 core built-in tools for Direct LLM API turns:
+//! Workspace-rooted [`ToolExecutor`] implementing core built-in tools for Direct LLM API turns:
 //! - `read_file` — bounded line-range and byte-capped file reader
 //! - `write_file` — atomic temp-file-and-persist writer inside the workspace
+//! - edit_file and apply_patch — exact UTF-8 replacements and unified diffs
+//! - grep and glob — bounded workspace search respecting .gitignore
 //! - `list_dir` — deterministic, bounded directory listing
 //! - `run_command` — bounded stdout/stderr shell execution with timeout and `kill_on_drop`
 //!
@@ -9,13 +11,12 @@
 //! [`LocalToolPolicy::allow_outside_workspace`].
 
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write as _};
+use std::io::{BufRead, BufReader, Read as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
@@ -60,10 +61,36 @@ impl Default for LocalToolPolicy {
     }
 }
 
-/// JSON Schema definitions for the 4 built-in Direct API tools (`read_file`, `write_file`,
-/// `list_dir`, `run_command`), ready for Anthropic / OpenAI Responses / OpenRouter payloads.
+/// Stock's Bun editor and search tools require omp. Direct API runs in Rust without it.
+fn schema(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolSchema {
+    ToolSchema {
+        name: name.into(),
+        description: description.into(),
+        input_schema: json!({
+            "type":"object","properties":properties,"required":required,"additionalProperties":false
+        }),
+    }
+}
+
 pub fn builtin_tool_schemas(include_run_command: bool) -> Vec<ToolSchema> {
+    let search = json!({
+        "pattern":{"type":"string","minLength":1},
+        "path":{"type":"string","description":"Directory or file relative to the workspace, default ."},
+        "max_results":{"type":"integer","minimum":1},
+    });
+    let mut grep = search.clone();
+    grep["literal"] = json!({"type":"boolean"});
+    grep["glob"] = json!({"type":"string","description":"Optional file glob, e.g. **/*.rs"});
     let mut schemas = vec![
+        schema("grep","Search UTF-8 lines by Rust regex or literal text, respecting .gitignore. Returns path:line:text.",grep,&["pattern"]),
+        schema("glob","List files matching a glob such as src/**/*.rs, respecting .gitignore.",search,&["pattern"]),
+        schema("edit_file","Replace an exact UTF-8 string in a file. Multiple matches require replace_all.",json!({
+            "path":{"type":"string"},"old_string":{"type":"string","minLength":1},
+            "new_string":{"type":"string"},"replace_all":{"type":"boolean"}
+        }),&["path","old_string","new_string"]),
+        schema("apply_patch","Apply one unified diff to an existing UTF-8 file at path. Include --- and +++ headers and @@ hunks.",json!({
+            "path":{"type":"string"},"patch":{"type":"string"}
+        }),&["path","patch"]),
         ToolSchema {
             name: "read_file".to_owned(),
             description:
@@ -272,9 +299,40 @@ impl ToolExecutor for LocalToolExecutor {
         };
         Box::pin(async move {
             match invocation.name.as_str() {
-                "read_file" => Ok(exec_read_file(&root, &invocation.arguments, &policy)),
+                "read_file" | "list_dir" => {
+                    // Keep blocking line and directory reads off the async worker.
+                    tokio::task::spawn_blocking(move || {
+                        if invocation.name == "read_file" {
+                            exec_read_file(&root, &invocation.arguments, &policy)
+                        } else {
+                            exec_list_dir(&root, &invocation.arguments, &policy)
+                        }
+                    })
+                    .await
+                    .map_err(|e| AgentError::Transport {
+                        message: e.to_string(),
+                    })
+                }
+                "grep" | "glob" => {
+                    let (cancel, rx) = tokio::sync::oneshot::channel::<()>();
+                    let result = tokio::task::spawn_blocking(move || {
+                        exec_search(&root, &invocation.arguments, &policy, &invocation.name, rx)
+                            .unwrap_or_else(tool_err)
+                    })
+                    .await;
+                    drop(cancel);
+                    result.map_err(|e| AgentError::Transport {
+                        message: e.to_string(),
+                    })
+                }
                 "write_file" => Ok(exec_write_file(&root, &invocation.arguments, &policy)),
-                "list_dir" => Ok(exec_list_dir(&root, &invocation.arguments, &policy)),
+                "edit_file" | "apply_patch" => Ok(exec_edit(
+                    &root,
+                    &invocation.arguments,
+                    &policy,
+                    invocation.name == "apply_patch",
+                )
+                .unwrap_or_else(tool_err)),
                 "run_command" => Ok(exec_run_command(
                     &root,
                     &invocation.arguments,
@@ -336,6 +394,9 @@ fn exec_read_file(root: &Path, args: &Value, policy: &LocalToolPolicy) -> ToolEx
             Ok(path) => path,
             Err(error) => return tool_err(error.to_string()),
         };
+    if !resolved.is_file() {
+        return tool_err(format!("Expected a regular file at {req_path}"));
+    }
     let file = match File::open(&resolved) {
         Ok(file) => file,
         Err(error) => return tool_err(format!("failed to open `{req_path}`: {error}")),
@@ -413,6 +474,24 @@ fn exec_write_file(root: &Path, args: &Value, policy: &LocalToolPolicy) -> ToolE
     let Some(content) = arg_str(args, "content") else {
         return tool_err("write_file requires string `content`".to_owned());
     };
+    save_text(
+        root,
+        req_path,
+        content,
+        policy,
+        arg_bool(args, "create_dirs").unwrap_or(true),
+        None,
+    )
+}
+
+fn save_text(
+    root: &Path,
+    req_path: &str,
+    content: &str,
+    policy: &LocalToolPolicy,
+    create_dirs: bool,
+    expected: Option<&str>,
+) -> ToolExecutionResult {
     if content.len() > policy.max_write_bytes {
         return tool_err(format!(
             "content size ({} bytes) exceeds limit ({} bytes)",
@@ -430,7 +509,6 @@ fn exec_write_file(root: &Path, args: &Value, policy: &LocalToolPolicy) -> ToolE
         return tool_err(format!("path `{req_path}` has no parent directory"));
     };
 
-    let create_dirs = arg_bool(args, "create_dirs").unwrap_or(true);
     if !parent.exists() {
         if !create_dirs {
             return tool_err(format!(
@@ -457,21 +535,314 @@ fn exec_write_file(root: &Path, args: &Value, policy: &LocalToolPolicy) -> ToolE
         }
     }
 
-    let mut tmp = match NamedTempFile::new_in(parent) {
-        Ok(tmp) => tmp,
-        Err(error) => return tool_err(format!("failed creating temp file: {error}")),
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(&resolved).map_or(0o600, |m| m.permissions().mode() & 0o777)
     };
-    if let Err(error) = tmp.write_all(content.as_bytes()).and_then(|()| tmp.flush()) {
-        return tool_err(format!("failed writing temp file: {error}"));
+    #[cfg(not(unix))]
+    let mode = 0o600;
+    let unchanged =
+        || expected.is_none_or(|old| fs::read_to_string(&resolved).is_ok_and(|text| text == old));
+    match crate::disk::tree::write_atomic_if(
+        &resolved,
+        content.as_bytes(),
+        Some(mode),
+        0o755,
+        &unchanged,
+    ) {
+        Ok(true) => tool_ok(format!("wrote {} bytes to {req_path}", content.len())),
+        Ok(false) => tool_err("File changed during edit; read it again".into()),
+        Err(error) => tool_err(format!("Failed saving {req_path}: {}", error.message)),
     }
-    if let Err(error) = tmp.persist(&resolved) {
-        return tool_err(format!(
-            "failed persisting `{req_path}` atomically: {}",
-            error.error
-        ));
-    }
+}
 
-    tool_ok(format!("wrote {} bytes to {req_path}", content.len()))
+// Apply only to the explicitly approved path. No fuzzy offsets, file creation,
+// renames or secondary targets. Validate every hunk before staging a write.
+fn apply_diff(original: &str, diff: &str, path: &str) -> Result<String, String> {
+    fn range(value: &str, sign: char) -> Option<(usize, usize)> {
+        let value = value.strip_prefix(sign)?;
+        let (line, count) = value.split_once(',').unwrap_or((value, "1"));
+        let line: usize = line.parse().ok()?;
+        let count = count.parse().ok()?;
+        Some((
+            if count == 0 {
+                line
+            } else {
+                line.checked_sub(1)?
+            },
+            count,
+        ))
+    }
+    let invalid = "Invalid unified diff or mismatched target";
+    let mut lines = diff.lines().peekable();
+    if lines.peek().is_some_and(|l| l.starts_with("diff --git ")) {
+        lines.next();
+        if lines.peek().is_some_and(|l| l.starts_with("index ")) {
+            lines.next();
+        }
+    }
+    for (prefix, side) in [("--- ", "a/"), ("+++ ", "b/")] {
+        let header = lines
+            .next()
+            .and_then(|l| l.strip_prefix(prefix))
+            .ok_or(invalid)?;
+        let target = header.split('\t').next().ok_or(invalid)?;
+        if target != path && target.strip_prefix(side) != Some(path) {
+            return Err(invalid.into());
+        }
+    }
+    let mut source = original.split_inclusive('\n');
+    let newline = if original.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut out = String::new();
+    let (mut src, mut dst) = (0, 0);
+    if lines.peek().is_none() {
+        return Err(invalid.into());
+    }
+    while let Some(header) = lines.next() {
+        let mut fields = header.split_whitespace();
+        if fields.next() != Some("@@") {
+            return Err(invalid.into());
+        }
+        let (start, removed) = fields.next().and_then(|s| range(s, '-')).ok_or(invalid)?;
+        let (target, added) = fields.next().and_then(|s| range(s, '+')).ok_or(invalid)?;
+        if fields.next() != Some("@@") || start < src {
+            return Err(invalid.into());
+        }
+        while src < start {
+            out.push_str(source.next().ok_or(invalid)?);
+            src += 1;
+            dst += 1;
+        }
+        if dst != target {
+            return Err(invalid.into());
+        }
+        while src - start < removed || dst - target < added {
+            let line = lines.next().ok_or(invalid)?;
+            let tag = line.as_bytes().first().ok_or(invalid)?;
+            if !matches!(tag, b' ' | b'-' | b'+') {
+                return Err(invalid.into());
+            }
+            let no_newline = lines.next_if_eq(&r"\ No newline at end of file").is_some();
+            let text = &line[1..];
+            if *tag != b'+' {
+                let old = source.next().ok_or(invalid)?;
+                if old.ends_with('\n') == no_newline || old.trim_end_matches(['\r', '\n']) != text {
+                    return Err(format!("Patch context mismatch at line {}", src + 1));
+                }
+                src += 1;
+                if *tag == b' ' {
+                    out.push_str(old);
+                }
+            } else {
+                out.push_str(text);
+                if !no_newline {
+                    out.push_str(newline);
+                }
+            }
+            if *tag != b'-' {
+                dst += 1;
+            }
+        }
+        if src - start != removed || dst - target != added {
+            return Err(invalid.into());
+        }
+    }
+    out.extend(source);
+    Ok(out)
+}
+
+// Drop of the requesting turn closes the channel, including when a steer
+// interrupts an in-progress directory walk on the blocking pool.
+fn exec_search(
+    root: &Path,
+    args: &Value,
+    policy: &LocalToolPolicy,
+    name: &str,
+    mut cancel: tokio::sync::oneshot::Receiver<()>,
+) -> Result<ToolExecutionResult, String> {
+    let pattern = arg_str(args, "pattern")
+        .filter(|s| !s.is_empty())
+        .ok_or("Missing search pattern")?;
+    let path = arg_str(args, "path").unwrap_or(".");
+    let target = resolve_confined_path(root, Path::new(path), policy.allow_outside_workspace)
+        .map_err(|e| e.to_string())?;
+    if !target.exists() {
+        return Err(format!("No such path: {path}"));
+    }
+    let base = if target.is_file() {
+        target.parent().ok_or("Invalid path")?
+    } else {
+        &target
+    };
+    let glob = name == "glob";
+    let filter = if glob {
+        Some(pattern)
+    } else {
+        arg_str(args, "glob")
+    };
+    let matcher = filter
+        .map(|p| {
+            globset::GlobBuilder::new(p)
+                .literal_separator(true)
+                .build()
+                .map(|g| g.compile_matcher())
+                .map_err(|e| e.to_string())
+        })
+        .transpose()?;
+    let regex = if glob {
+        None
+    } else {
+        let expr = if arg_bool(args, "literal") == Some(true) {
+            regex::escape(pattern)
+        } else {
+            pattern.to_owned()
+        };
+        Some(regex::Regex::new(&expr).map_err(|e| e.to_string())?)
+    };
+    let limit = arg_usize(args, "max_results")
+        .unwrap_or(policy.max_list_entries)
+        .max(1)
+        .min(policy.max_list_entries);
+    let mut out = String::new();
+    let mut count = 0;
+    let mut append = |line: &str| {
+        if count >= limit || out.len() + line.len() + 1 > policy.max_read_bytes {
+            return false;
+        }
+        count += 1;
+        out.push_str(line);
+        out.push('\n');
+        true
+    };
+    let mut truncated = false;
+    let walk = ignore::WalkBuilder::new(&target)
+        .require_git(false)
+        .follow_links(false)
+        .hidden(false)
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .sort_by_file_name(Ord::cmp)
+        .build();
+    'files: for entry in walk {
+        if cancel.try_recv() != Err(tokio::sync::oneshot::error::TryRecvError::Empty) {
+            break;
+        }
+        let entry = entry.map_err(|e| e.to_string())?;
+        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let relative = entry.path().strip_prefix(base).map_err(|e| e.to_string())?;
+        if matcher.as_ref().is_some_and(|m| !m.is_match(relative)) {
+            continue;
+        }
+        let display = relative.to_string_lossy().replace('\\', "/");
+        let Some(regex) = &regex else {
+            if !append(&display) {
+                truncated = true;
+                break;
+            }
+            continue;
+        };
+        let mut file = BufReader::new(File::open(entry.path()).map_err(|e| e.to_string())?);
+        let mut line = Vec::new();
+        for number in 1usize.. {
+            if cancel.try_recv() != Err(tokio::sync::oneshot::error::TryRecvError::Empty) {
+                break 'files;
+            }
+            line.clear();
+            let n = (&mut file)
+                .take(1024 * 1024)
+                .read_until(b'\n', &mut line)
+                .map_err(|e| e.to_string())?;
+            if n == 0 || line.contains(&0) || (n == 1024 * 1024 && !line.ends_with(b"\n")) {
+                break;
+            }
+            let Ok(text) = std::str::from_utf8(&line) else {
+                break;
+            };
+            let text = text.trim_end_matches(['\r', '\n']);
+            if regex.is_match(text) && !append(&format!("{display}:{number}:{text}")) {
+                truncated = true;
+                break 'files;
+            }
+        }
+    }
+    if truncated {
+        out.push_str("[truncated]");
+    }
+    Ok(tool_ok(out))
+}
+
+fn exec_edit(
+    root: &Path,
+    args: &Value,
+    policy: &LocalToolPolicy,
+    patch: bool,
+) -> Result<ToolExecutionResult, String> {
+    let required = |key: &str| arg_str(args, key).ok_or_else(|| format!("Missing string {key}"));
+    let path = required("path")?;
+    let file = resolve_confined_path(root, Path::new(path), policy.allow_outside_workspace)
+        .map_err(|e| e.to_string())?;
+    if !file.is_file() {
+        return Err("Expected an existing file".into());
+    }
+    let mut original = String::new();
+    File::open(&file)
+        .and_then(|f| {
+            f.take(policy.max_write_bytes as u64 + 1)
+                .read_to_string(&mut original)
+        })
+        .map_err(|e| e.to_string())?;
+    if original.len() > policy.max_write_bytes {
+        return Err("File exceeds edit limit".into());
+    }
+    let updated = if patch {
+        let diff = required("patch")?;
+        if diff.len() > policy.max_write_bytes {
+            return Err("Patch exceeds edit limit".into());
+        }
+        apply_diff(&original, diff, path)?
+    } else {
+        let old = required("old_string")?;
+        let new = required("new_string")?;
+        if old.is_empty() {
+            return Err("old_string must not be empty".into());
+        }
+        let count = original.matches(old).count();
+        if count == 0 {
+            return Err("No exact match".into());
+        }
+        // str::matches counts non-overlapping spans. A target like "aba" in
+        // "ababa" is still ambiguous for a single replacement.
+        if !arg_bool(args, "replace_all").unwrap_or(false)
+            && original.find(old) != original.rfind(old)
+        {
+            return Err("Multiple matches. Supply unique context or set replace_all".into());
+        }
+        if original
+            .len()
+            .saturating_add(new.len().saturating_sub(old.len()).saturating_mul(count))
+            > policy.max_write_bytes
+        {
+            return Err("Replacement exceeds edit limit".into());
+        }
+        original.replace(old, new)
+    };
+    if updated == original {
+        return Err("Edit would not change the file".into());
+    }
+    Ok(save_text(
+        root,
+        path,
+        &updated,
+        policy,
+        false,
+        Some(&original),
+    ))
 }
 
 fn exec_list_dir(root: &Path, args: &Value, policy: &LocalToolPolicy) -> ToolExecutionResult {
@@ -713,6 +1084,104 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn exact_edits_and_unified_diffs_validate_before_writing() {
+        let ws = tempfile::tempdir().unwrap();
+        let file = ws.path().join("text");
+        fs::write(&file, "abc\nabc\nx\n").unwrap();
+        let executor = LocalToolExecutor::with_root(ws.path());
+        let edit = |args| executor.execute(invoke(ws.path(), "edit_file", args));
+        for old in ["", "b", "missing"] {
+            assert!(
+                edit(json!({"path":"text","old_string":old,"new_string":"z"}))
+                    .await
+                    .unwrap()
+                    .is_error
+            );
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), "abc\nabc\nx\n");
+        assert!(
+            !edit(json!({"path":"text","old_string":"abc","new_string":"한글","replace_all":true}))
+                .await
+                .unwrap()
+                .is_error
+        );
+        let patch = |diff: &str| {
+            executor.execute(invoke(
+                ws.path(),
+                "apply_patch",
+                json!({"path":"text","patch":diff}),
+            ))
+        };
+        let diff = "--- a/text\n+++ b/text\n@@ -1 +1 @@\n-한글\n+one\n@@ -3 +3,2 @@\n-x\n+y\n+z\n";
+        for bad in [
+            diff.replace("b/text", "b/elsewhere"),
+            diff.replace("-x", "-unknown"),
+            diff.replace("+3,2", "+3,3"),
+        ] {
+            assert!(patch(&bad).await.unwrap().is_error);
+            assert_eq!(fs::read_to_string(&file).unwrap(), "한글\n한글\nx\n");
+        }
+        assert!(!patch(diff).await.unwrap().is_error);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\n한글\ny\nz\n");
+        assert_eq!(
+            apply_diff(
+                "a\r\nb",
+                "--- t\n+++ t\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n",
+                "t"
+            )
+            .unwrap(),
+            "a\r\nc\r\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn searches_respect_ignores_limits_and_confinement() {
+        let ws = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir(ws.path().join("src")).unwrap();
+        for path in ["src/a.rs", "b.rs", "hidden.rs", "src/file.txt"] {
+            fs::write(ws.path().join(path), "needle 12\nneedle 34\n").unwrap();
+        }
+        fs::write(ws.path().join(".gitignore"), "hidden.rs\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), ws.path().join("escape")).unwrap();
+        fs::write(outside.path().join("outside.rs"), "needle 99\n").unwrap();
+        let executor = LocalToolExecutor::with_root(ws.path());
+        let search = |name: &str, args| executor.execute(invoke(ws.path(), name, args));
+        let files = search("glob", json!({"pattern":"**/*.rs"})).await.unwrap();
+        assert_eq!(
+            files.output.lines().collect::<Vec<_>>(),
+            ["b.rs", "src/a.rs"]
+        );
+        let hits = search(
+            "grep",
+            json!({"pattern":r"needle \d+","glob":"**/*.rs","max_results":2}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(hits.output.matches("needle").count(), 2);
+        assert!(hits.output.contains("b.rs:1:"));
+        assert!(!hits.output.contains("outside"));
+        assert!(
+            search("grep", json!({"pattern":"["}))
+                .await
+                .unwrap()
+                .is_error
+        );
+        assert!(
+            !search("grep", json!({"pattern":"[","literal":true}))
+                .await
+                .unwrap()
+                .is_error
+        );
+        assert!(
+            search("glob", json!({"pattern":"*","path":outside.path()}))
+                .await
+                .unwrap()
+                .is_error
+        );
+    }
     #[test]
     fn command_timeouts_use_the_bash_default_and_cap_explicit_requests() {
         let policy = LocalToolPolicy::default();
@@ -795,7 +1264,7 @@ mod tests {
             ..LocalToolPolicy::default()
         });
 
-        assert_eq!(executor.list_tools().len(), 4);
+        assert_eq!(executor.list_tools().len(), 8);
 
         let write_res = executor
             .execute(invoke(
@@ -945,7 +1414,7 @@ mod tests {
             allow_run_command: false,
             ..LocalToolPolicy::default()
         });
-        assert_eq!(disabled.list_tools().len(), 3);
+        assert_eq!(disabled.list_tools().len(), 7);
         let denied = disabled
             .execute(invoke(
                 ws.path(),

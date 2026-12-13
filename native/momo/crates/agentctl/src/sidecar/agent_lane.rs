@@ -4146,9 +4146,7 @@ impl AgentBackend {
             // What omp settles in its own session (queue modes, todos, the agents pause) holds its idle value on
             // another backend. The turn's own state is `turnState` (`agent::turn_state`): observed from the backend's
             // events, unsupported, or unknown (`null`). The legacy booleans stay booleans for the renderer:
-            // `isCompacting` is the observed compaction; `autoCompactionEnabled`/`autoRetryEnabled` stay `false` because
-            // Momo runs neither on this backend, while whether a CLI does on its own is `turnState.capabilities`
-            // (`unknown`).
+            // The legacy switches reflect the automatic behavior Momo runs for Direct API.
             "get_state" => {
                 let closed = self.sync_turn_observer();
                 self.outbox.extend(closed);
@@ -4167,8 +4165,8 @@ impl AgentBackend {
                         "followUpMode": "one-at-a-time",
                         "interruptMode": "immediate",
                         "tokensPerSecond": rate.map(|(value, _)| value),
-                        "autoCompactionEnabled": false,
-                        "autoRetryEnabled": false,
+                        "autoCompactionEnabled": matches!(self.backend,BackendId::DirectApi(_)),
+                        "autoRetryEnabled": matches!(self.backend,BackendId::DirectApi(_)),
                         "messageCount": self.transcript.history.len(),
                         // A busy worker's asides never appear in the person's queue. The
                         // delivery sweep must not treat the gap before admission as a withdrawal.
@@ -5211,8 +5209,35 @@ impl AgentBackend {
                     "success": true,
                 })))
             }
-            // Momo cannot compact a CLI's or a direct API's conversation: refused as unsupported, never answered as done
-            // (a backend that compacts by itself reports it, and `turnState` shows it).
+            "compact" if matches!(self.backend, BackendId::DirectApi(_)) => {
+                let busy = || {
+                    Fault::new(
+                        "session_busy",
+                        "Wait for the running turn to finish before compacting",
+                    )
+                };
+                if !self.may_sleep() {
+                    return Err(busy());
+                }
+                let active = self.active.as_ref().ok_or_else(|| {
+                    Fault::new("sidecar_disconnected", "Agent backend is not started")
+                })?;
+                let session = active.session.try_lock().map_err(|_| busy())?;
+                let changed = active
+                    .adapter
+                    .compact(&session)
+                    .map_err(|err| Fault::new(err.code(), err.to_string()))?;
+                if changed {
+                    self.turn_observer.manual_compaction_completed(now_ms);
+                    self.context_usage.on_compacted(now_ms);
+                    self.outbox
+                        .extend(compaction_frames(Some(CompactionChange::Completed)));
+                }
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id":req_id,"type":"response","command":command,"success":true,
+                    "data":{"compacted":changed,"skipped":!changed,"transcriptRewritten":false}
+                })))
+            }
             "compact" => Err(Fault::new(
                 "unsupported_capability",
                 format!(

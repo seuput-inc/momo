@@ -267,6 +267,14 @@ pub trait AgentAdapter: Send + Sync {
         input: TurnInput,
     ) -> BoxFuture<'a, Result<(), AgentError>>;
 
+    /// Shorten an idle session's provider context. False means no older context was available.
+    fn compact(&self, _session: &AgentSession) -> Result<bool, AgentError> {
+        Err(AgentError::UnsupportedCapability {
+            backend: self.id(),
+            capability: "compact".into(),
+        })
+    }
+
     /// Injects mid-turn steering input while a turn is already running.
     fn steer<'a>(
         &'a self,
