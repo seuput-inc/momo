@@ -181,7 +181,7 @@ async fn cleanup(ctx: &Ctx, session: &str, device: Option<&str>, release: bool) 
             target["sessionPath"] = action["path"].clone();
             target["device"] = json!(device);
             ipc::ipc_sessions_stop(profile.clone(), vec![target.clone()]).await?;
-            ipc::ipc_sessions_delete(profile, vec![target]).await?;
+            ipc::delete_bot_session(profile, target).await?;
             Ok(())
         }
         _ => Err(changed()),

@@ -81,6 +81,82 @@ async fn already_missing_local_session_is_cleaned_up() {
 }
 
 #[tokio::test]
+async fn a_closed_peer_worker_file_failure_does_not_block_bot_deletion() {
+    deletes_with_worker_error(Some("studio"), "[bot_session_file] sharing violation").await;
+}
+
+#[tokio::test]
+async fn bot_deletion_finishes_with_a_missing_account_and_an_undeletable_chat() {
+    let root = Scratch::new();
+    let account = root
+        .0
+        .join("accounts/omp/acc_123/sessions/-.momo-bots-스풋");
+    let missing = root
+        .0
+        .join("accounts/omp/acc_removed/sessions/p/gone.jsonl");
+    let denied = account.join("a.jsonl");
+    let later = account.join("b.jsonl");
+    // A directory cannot be unlinked as a file even by an elevated test runner.
+    std::fs::create_dir_all(&denied).unwrap();
+    std::fs::write(&later, "{}").unwrap();
+    let (control, _) = rig_files(
+        bot_world("/repo"),
+        Caps::default(),
+        &bot_files(&root),
+        |method, args| match method {
+            "stored" => Ok(json!([])),
+            "bots.cleanupSession" => {
+                std::fs::remove_file(args["session"].as_str().unwrap())
+                    .map_err(|error| format!("[bot_session_file] {error}"))?;
+                Ok(Value::Null)
+            }
+            "schedules.command" => Ok(json!({"schedules":[]})),
+            _ => Ok(Value::Null),
+        },
+    );
+    control.bots().add(BotRecord {
+        id: "bot".into(),
+        name: "스풋".into(),
+        folder: "/bots/스풋".into(),
+        sessions: [&missing, &denied, &later]
+            .map(|file| file.display().to_string())
+            .to_vec(),
+        ..Default::default()
+    });
+    let config = root.0.join("bot-config/bot.yml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "name: 스풋").unwrap();
+    control
+        .items()
+        .add(crate::agentctl::journal::items::ItemRecord {
+            id: "task".into(),
+            bot: "bot".into(),
+            session: denied.display().to_string(),
+            title: "Test task".into(),
+            status: "planned".into(),
+            version: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(control.items().committed_get("task").is_some());
+    let expected = control
+        .bots_command(json!({"action":"deletePreview","id":"bot"}))
+        .await
+        .unwrap();
+    assert_eq!(expected["chats"], 2);
+    let result = control
+        .bots_command(json!({"action":"delete","id":"bot","expected":expected}))
+        .await
+        .unwrap();
+    assert_eq!(result["deleted"], json!([{"path":later}]));
+    assert!(denied.is_dir());
+    assert!(!later.exists());
+    assert!(control.bot_named("bot").is_err());
+    assert!(!config.exists());
+    assert!(control.items().committed_get("task").is_none());
+}
+
+#[tokio::test]
 async fn offline_worker_does_not_block_its_owners_deletion() {
     deletes_with_worker_error(Some("studio"), "[remote_offline] Studio went offline").await;
 }

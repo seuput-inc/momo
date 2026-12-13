@@ -10,7 +10,7 @@ pub fn stock_file(path: &str) -> bool {
     local_file(path, !path.starts_with('/') || path.starts_with("//")).is_some()
 }
 
-fn local_file(path: &str, windows: bool) -> Option<String> {
+pub(super) fn local_file(path: &str, windows: bool) -> Option<String> {
     if windows {
         if !path.rsplit_once('.')?.1.eq_ignore_ascii_case("jsonl") {
             return None;
