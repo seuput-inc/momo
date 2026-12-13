@@ -1071,6 +1071,10 @@ impl AgentControl {
                 &caller.title
             };
             let mut worker = json!({ "type": "agent_control_worker", "from": from });
+            // An omitted flag (including legacy opens) never opts out of checkout isolation.
+            if worktree.is_none() && matches!(args.worktree, Some(WorktreeArg::Flag(false))) {
+                worker["worktree"] = false.into();
+            }
             if args.item.is_some() {
                 worker["managed"] = true.into();
                 if tab_id.starts_with("item-") {

@@ -902,6 +902,54 @@ fn command_timeout(args: &Value, policy: &LocalToolPolicy) -> Duration {
         .max(Duration::from_millis(1))
 }
 
+// Catch literal root deletions before launching a shell. Provider-owned shells run outside this executor.
+fn root_delete_refusal(command: &str) -> Option<&'static str> {
+    #[derive(serde::Deserialize)]
+    struct Policy {
+        command: Vec<String>,
+        operand: String,
+        root: Vec<String>,
+        refusal: String,
+    }
+    struct Guard {
+        command: regex::Regex,
+        operand: regex::Regex,
+        root: regex::Regex,
+        refusal: String,
+    }
+    static DELETE: std::sync::OnceLock<Guard> = std::sync::OnceLock::new();
+    let guard = DELETE.get_or_init(|| {
+        let policy: Policy = serde_json::from_str(include_str!(
+            "../../../../../../../resources/gui-bridge/shell-delete-policy.json"
+        ))
+        .expect("shell delete policy");
+        let compile = |re: &str| {
+            regex::RegexBuilder::new(re)
+                .case_insensitive(true)
+                .build()
+                .expect("shell delete pattern")
+        };
+        Guard {
+            command: compile(&policy.command.concat()),
+            operand: compile(&policy.operand),
+            root: compile(&policy.root.concat()),
+            refusal: policy.refusal,
+        }
+    });
+    for command in guard.command.captures_iter(command) {
+        for operand in guard.operand.captures_iter(&command[1]) {
+            let Some(raw) = operand.iter().skip(1).flatten().next() else {
+                continue;
+            };
+            let path = raw.as_str().replace("\\ ", " ").replace('\\', "/");
+            if guard.root.is_match(&crate::fs::path::join(false, &[&path])) {
+                return Some(&guard.refusal);
+            }
+        }
+    }
+    None
+}
+
 async fn exec_run_command(
     root: &Path,
     args: &Value,
@@ -914,6 +962,9 @@ async fn exec_run_command(
     let Some(command) = arg_str(args, "command").filter(|c| !c.trim().is_empty()) else {
         return tool_err("run_command requires non-empty `command`".to_owned());
     };
+    if let Some(reason) = root_delete_refusal(command) {
+        return tool_err(reason.to_owned());
+    }
     let req_cwd = arg_str(args, "cwd")
         .filter(|p| !p.is_empty())
         .unwrap_or(".");
@@ -1195,6 +1246,58 @@ mod tests {
                 command_timeout(&args, &policy),
                 Duration::from_secs(seconds)
             );
+        }
+    }
+
+    #[test]
+    fn shell_deletes_protect_roots_and_allow_specific_uninstalls_and_cleanup() {
+        let cases: Value =
+            serde_json::from_str(include_str!("../shell_delete_cases.json")).unwrap();
+        for (key, blocked) in [("blocked", true), ("allowed", false)] {
+            for command in cases[key].as_array().unwrap() {
+                assert_eq!(
+                    root_delete_refusal(command.as_str().unwrap()).is_some(),
+                    blocked,
+                    "{command}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_full_access_runs_app_cleanup_with_an_external_working_directory() {
+        let ws = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let app = outside.path().join("orca");
+        fs::create_dir(&app).unwrap();
+        fs::write(app.join("cache"), "data").unwrap();
+        fs::write(outside.path().join("other"), "keep").unwrap();
+        let executor = LocalToolExecutor::default();
+        #[cfg(windows)]
+        let command = "powershell.exe -NoProfile -Command \"Remove-Item -LiteralPath 'orca' -Recurse -Force\"";
+        #[cfg(not(windows))]
+        let command = "rm -rf -- 'orca'";
+        for mode in [
+            ApprovalMode::Ask,
+            ApprovalMode::AutoApprove,
+            ApprovalMode::ReadOnly,
+            ApprovalMode::FullAccess,
+        ] {
+            let mut call = invoke(
+                ws.path(),
+                "run_command",
+                json!({"command":command, "cwd":outside.path()}),
+            );
+            call.approval_mode = mode;
+            let result = executor.execute(call).await.unwrap();
+            assert_eq!(
+                result.is_error,
+                mode != ApprovalMode::FullAccess,
+                "{mode:?}: {}",
+                result.output
+            );
+            assert_eq!(app.exists(), mode != ApprovalMode::FullAccess);
+            assert!(outside.path().join("other").is_file());
         }
     }
 

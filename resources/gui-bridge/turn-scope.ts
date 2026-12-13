@@ -15,6 +15,8 @@
  * Dependency-free: loaded before the area modules, its state on `globalThis` (an isolated subagent's module graph
  * is evaluated afresh).
  */
+import { posix } from "node:path";
+import DELETE from "./shell-delete-policy.json" with { type: "json" };
 import POLICY from "./turn-scope-policy.json" with { type: "json" };
 
 export const TURN_SCOPE_START = "turn_scope.start";
@@ -338,6 +340,19 @@ interface ToolCallHost {
 }
 
 const guarded = new WeakSet<object>();
+const deleteCommand = new RegExp(DELETE.command.join(""), "gi");
+const operand = new RegExp(DELETE.operand, "gi");
+const protectedRoot = new RegExp(DELETE.root.join(""), "i");
+
+function deletesRoot(command: string): boolean {
+	for (const [, args] of command.matchAll(deleteCommand)) {
+		for (const [, double, single, bare] of args.matchAll(operand)) {
+			const path = (double ?? single ?? bare).replaceAll("\\ ", " ").replaceAll("\\", "/");
+			if (protectedRoot.test(posix.normalize(path))) return true;
+		}
+	}
+	return false;
+}
 
 /** Whether stock's `agent_end` ends the run: no continuation is scheduled. */
 export function terminalEnd(event: AgentEnd): boolean {
@@ -352,6 +367,10 @@ export function installTurnScopeGuard(pi: ToolCallHost): void {
 	if (guarded.has(pi)) return;
 	guarded.add(pi);
 	pi.on("tool_call", event => {
+		if (POLICY.shellTools.includes(event.toolName)) {
+			const command = (event.input as { command?: unknown } | undefined)?.command;
+			if (typeof command === "string" && deletesRoot(command)) return { block: true, reason: DELETE.refusal };
+		}
 		if (!state.held) return undefined;
 		const reason = toolRefusal(event.toolName, event.input);
 		return reason ? { block: true, reason } : undefined;

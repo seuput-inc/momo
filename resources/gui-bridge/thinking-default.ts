@@ -90,6 +90,20 @@ async function detectNatives(pi: ExtensionAPI): Promise<void> {
 	}
 }
 
+// Only fill an unconfigured stock setting. In particular the bot owner's CLI choice, project
+// policy and explicit stock configuration win. Never grant Full Access from an environment value.
+const approvalDefaults = new WeakSet<object>();
+
+async function applyApprovalDefault(scope: object): Promise<void> {
+	const mode = process.env.MOMO_APPROVAL_MODE;
+	if (mode !== "write" && mode !== "always-ask" && mode !== "always-ask-cached") return;
+	const { lookup } = await import("./omp/pi-coding-agent/config/registry");
+	const setting = asThinkingDefaultSetting(lookup("tools.approvalMode"));
+	if (!setting || setting.isConfigured(scope)) return;
+	setting.override(scope, mode);
+	approvalDefaults.add(scope);
+}
+
 /** Before the first session: hold Momo's defaults on the process Settings unless a layer sets them. */
 export async function applyGuiThinkingDefault(pi: ExtensionAPI): Promise<void> {
 	await detectNatives(pi);
@@ -100,6 +114,7 @@ export async function applyGuiThinkingDefault(pi: ExtensionAPI): Promise<void> {
 		});
 	}
 	const scope = pi.pi.Settings.instance;
+	await applyApprovalDefault(scope);
 	for (const setting of settings) applyThinkingDefault(setting, scope, persistedIn(scope, setting));
 }
 
@@ -111,10 +126,12 @@ export async function syncThinkingDefault(scope: object): Promise<void> {
 
 /** A Settings write of `settingId` is the user's choice: drop the default under it first. */
 export async function releaseThinkingDefaultFor(settingId: string, scope: object): Promise<void> {
-	if (!(settingId in GUI_THINKING_DEFAULTS)) return;
+	const approval = settingId === "tools.approvalMode" && approvalDefaults.delete(scope);
+	if (!approval && !(settingId in GUI_THINKING_DEFAULTS)) return;
 	const { lookup } = await import("./omp/pi-coding-agent/config/registry");
 	const setting = asThinkingDefaultSetting(lookup(settingId));
-	if (setting) releaseThinkingDefault(setting, scope);
+	if (approval) setting?.clearOverride(scope);
+	else if (setting) releaseThinkingDefault(setting, scope);
 }
 
 /**

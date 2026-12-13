@@ -792,6 +792,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/thinking-default.ts",
 			"resources/gui-bridge/thinking-default-core.ts",
 			"resources/gui-bridge/settings-override.ts",
+			"resources/gui-bridge/modes/autopilot.ts",
 			"resources/gui-bridge/capabilities.ts",
 			"resources/gui-bridge/health.ts",
 		],
@@ -803,8 +804,10 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"defaultThinkingLevel",
 			"providers.autoThinkingMaxEffort",
 			"launch.persist",
+			"tools.approvalMode",
+			"Setting.prototype.provenance",
 		],
-		tests: [],
+		tests: ["scripts/tooling/bridge-agent-worker-stock.test.ts", "scripts/tooling/bridge-autopilot-stock.test.ts"],
 		changes: [
 			"725ca8af omp 18.18.9 turns launch.persist on in a non-interactive host, so the service outlived the app; the stock runtime override is now recognised and held off",
 		],
@@ -1918,6 +1921,23 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"agent.streamFn",
 		],
 		tests: ["scripts/tooling/bridge-turn-stages-stock.test.ts", "scripts/tooling/bridge-capabilities.test.ts"],
+	},
+	{
+		id: "B72",
+		area: "bridge",
+		contract: "internal",
+		summary: "Read the current session's tool approval mode before offering owner-requested system maintenance.",
+		files: [
+			"resources/gui-bridge/agent-control-install.ts",
+			"resources/gui-bridge/agent-control.ts",
+			"resources/gui-bridge/capabilities.ts",
+		],
+		stock: ["@oh-my-pi/pi-coding-agent/config/registry", "tools.approvalMode", "AgentSession.settings", "tool_call"],
+		tests: [
+			"scripts/tooling/bridge-agent-worker.test.ts",
+			"scripts/tooling/bridge-agent-worker-stock.test.ts",
+			"scripts/tooling/bridge-capabilities.test.ts",
+		],
 	},
 	{
 		id: "H01",

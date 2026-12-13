@@ -159,8 +159,8 @@ let live: LiveState | undefined;
 let stallTimer: NodeJS.Timeout | undefined;
 let agentStarts = 0;
 let lastTurnErrored = false;
-/** Settings scopes this module put the yolo override on, so disarm clears exactly those. */
-const yoloHeld = new WeakSet<object>();
+/** Restore an existing bot or host override on disarm. Only this run's yolo is temporary. */
+const yoloHeld = new WeakMap<object, unknown>();
 /** After disarm stock may still restore the pre-goal tool set (on `goal drop`): re-apply the restore then. */
 let pendingToolRestore: { excluded: string[]; mounted: string[] } | undefined;
 /** Woken on every tool event of the live cycle (`settledBeside`). */
@@ -330,6 +330,8 @@ function clearStall(): void {
 // ---------------------------------------------------------------------------------------------
 
 interface OverridableSetting {
+	get(scope: object): unknown;
+	provenance(scope: object): string;
 	override(scope: object, value: unknown): void;
 	clearOverride(scope: object): void;
 }
@@ -339,6 +341,8 @@ function approvalSetting(): OverridableSetting {
 	if (
 		typeof setting !== "object" ||
 		setting === null ||
+		typeof (setting as Partial<OverridableSetting>).get !== "function" ||
+		typeof (setting as Partial<OverridableSetting>).provenance !== "function" ||
 		typeof (setting as Partial<OverridableSetting>).override !== "function" ||
 		typeof (setting as Partial<OverridableSetting>).clearOverride !== "function"
 	) {
@@ -1061,8 +1065,11 @@ async function arm(session: Session, params: AutopilotArmParams): Promise<Autopi
 		throw new Error("A goal is already active in this session.");
 	const mountedAtArm = mountedTools(session);
 	const removed = await applyTools(session, params.role);
-	approvalSetting().override(session.settings as unknown as object, "yolo");
-	yoloHeld.add(session.settings as unknown as object);
+	const approval = approvalSetting();
+	const scope = session.settings as unknown as object;
+	if (!yoloHeld.has(scope))
+		yoloHeld.set(scope, approval.provenance(scope) === "runtime" ? approval.get(scope) : undefined);
+	approval.override(scope, "yolo");
 	pendingToolRestore = undefined;
 	const resumed = params.resume && previous ? previous : undefined;
 	// A resumed run's stored settings pass through the merge once more: a key a newer build dropped (an old fan-out cap)
@@ -1120,7 +1127,11 @@ async function disarm(session: Session): Promise<AutopilotStatus> {
 	}
 	guardState = undefined;
 	const scope = session.settings as unknown as object;
-	if (yoloHeld.delete(scope)) approvalSetting().clearOverride(scope);
+	const previous = yoloHeld.get(scope);
+	if (yoloHeld.delete(scope)) {
+		if (previous === undefined) approvalSetting().clearOverride(scope);
+		else approvalSetting().override(scope, previous);
+	}
 	const mounted = state.mountedTools ?? [];
 	await restoreTools(session, state.excludedTools, mounted);
 	pendingToolRestore = { excluded: [...state.excludedTools], mounted: [...mounted] };

@@ -38,7 +38,7 @@ import { type MessagesStore, useMessagesStore } from "../stores/messages";
 import { type ModelStore, useModelStore } from "../stores/model";
 import { type SessionStore, useSessionStore } from "../stores/session";
 import { sessionRuntime, sessionRuntimeStore, setFocusedSessionRuntime } from "../stores/session-runtime-context";
-import { useSettingsStore } from "../stores/settings";
+import { type SettingsStore, useSettingsStore } from "../stores/settings";
 import { type SubagentsStore, useSubagentsStore } from "../stores/subagents";
 import { ensureTabRuntime, replaceTabRuntime } from "../stores/tab-runtime";
 import { useTabsStore } from "../stores/tabs";
@@ -2130,6 +2130,43 @@ describe("useRpcEvents mode-state sync", () => {
 		old.resolve(success({ active: true, state: "running", cycle: 1 }));
 		await act(async () => hydration);
 		expect(useAutopilotStore.getState().status.state).toBe("paused");
+	});
+
+	it("refreshes only the paired host tab on an approval change without writing back", async () => {
+		const { emitConfig, commandForTab } = installTabRoutedMockOmp();
+		seedReadyTab("local");
+		useTabsStore.setState(state => ({
+			tabs: [
+				...state.tabs,
+				{ kind: "agent", id: "paired", device: "host", cwd: "/remote", status: "ready", unreadDone: false },
+			],
+		}));
+		ensureTabRuntime("paired");
+		const paired = sessionRuntimeStore<SettingsStore>("paired", "settings")!;
+		const local = sessionRuntimeStore<SettingsStore>("local", "settings")!;
+		await mount(<RpcEventsProbe />);
+		await flush();
+		expect(local.getState().approvalMode).toBe("yolo");
+		expect(paired.getState().approvalMode).toBe("yolo");
+		const original = commandForTab.getMockImplementation()!;
+		let mode = "write";
+		commandForTab.mockClear().mockImplementation((tabId, command) =>
+			command.type === "get_settings" && tabId === "paired"
+				? Promise.resolve(
+						success({
+							values: { "tools.approvalMode": mode },
+							provenance: { "tools.approvalMode": { layers: [] } },
+						}),
+					)
+				: original(tabId, command),
+		);
+		await act(async () => emitConfig({ type: "config_update" }, "paired"));
+		expect(paired.getState().approvalMode).toBe("write");
+		expect(local.getState().approvalMode).toBe("yolo");
+		mode = "yolo";
+		await act(async () => emitConfig({ type: "config_update" }, "paired"));
+		expect(paired.getState().approvalMode).toBe("yolo");
+		expect(commandForTab.mock.calls.some(([, cmd]) => cmd.type === "set_setting")).toBe(false);
 	});
 
 	it("hydrates project-scoped display settings into the active tab", async () => {

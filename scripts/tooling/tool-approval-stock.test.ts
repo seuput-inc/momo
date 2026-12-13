@@ -36,7 +36,14 @@ export default function (pi) {
     let asked;
     await requestApproval({ select: async (title, choices) => { asked = { title, options: choices }; return undefined; } }, tool, args, options);
     const answers = {};
-    for (const option of asked.options) answers[option] = await requestApproval({ select: async () => option }, tool, args, options);
+    for (const option of asked.options) {
+     const reply = await requestApproval({ select: async () => option }, tool, args, options);
+     // omp 19.5.1 records who answered. The probe's select is local. 19.2 returns the answer itself.
+     if (reply && typeof reply === "object" && "answer" in reply) {
+      if (reply.by !== "local") throw new Error("Unexpected approval source: " + reply.by);
+      answers[option] = reply.answer;
+     } else answers[option] = reply;
+    }
     out.push({ case: tool.name + " " + JSON.stringify(args) + " " + (subject ?? "-") + (grants ? " grants" : ""), subject: subject ?? null, method: "select", ...asked, answers });
    }
    console.error("APPROVAL_PROBE=" + JSON.stringify(out));

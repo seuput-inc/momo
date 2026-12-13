@@ -197,6 +197,29 @@ async fn setup_hook(command: &Value, cwd: &str) -> R<Value> {
     Ok(json!({"path":file}))
 }
 
+/// Mirror only an acknowledged global save. A project, bot or Autopilot override in the
+/// effective value of a snapshot must never become the host's default for future chats.
+fn saved_approval(command: &Value, receipt: &Value) -> R<Option<&'static str>> {
+    if command["type"] != "set_setting" || command["path"] != "tools.approvalMode" {
+        return Ok(None);
+    }
+    let saved = &receipt["provenance"]["globalValue"];
+    if !receipt["provenance"]["layers"].is_array() || *saved != command["value"] {
+        return Err(Fault::new(
+            "save_failed",
+            "OMP did not save the requested approval mode",
+        ));
+    }
+    if saved.is_null() {
+        return Ok(Some("yolo"));
+    }
+    saved
+        .as_str()
+        .and_then(crate::agent::ApprovalMode::normalize_setting_value)
+        .map(Some)
+        .ok_or_else(|| Fault::new("invalid_params", "Invalid approval mode"))
+}
+
 async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
     let command = &item["command"];
     let kind = command["type"].as_str().unwrap_or_default();
@@ -488,6 +511,17 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
         timeout,
     )
     .await?;
+    if let Some(mode) = saved_approval(command, &data)? {
+        let file = ctx
+            .with(|pool| {
+                pool.desktop
+                    .as_ref()
+                    .map(|desktop| desktop.profile.join("prefs.json"))
+            })
+            .ok_or_else(super::no_desktop)?;
+        crate::prefs::powers::write_momo_approval_mode(&file, mode)
+            .map_err(|error| Fault::new("io", error))?;
+    }
     match kind {
         "get_jobs" => Ok(json!({"rows":data})),
         "clear_context" if data.is_null() => Err(Fault::new("busy", "Session is busy")),
@@ -530,6 +564,27 @@ pub(super) fn repository_command(kind: &str) -> bool {
                 | "worktree_setup_save"
                 | "worktree_setup_draft"
         )
+}
+
+#[test]
+fn approval_mirrors_only_confirmed_global_saves_across_backends() {
+    let save = json!({"type":"set_setting", "path":"tools.approvalMode","value":"yolo"});
+    let receipt =
+        json!({"value":"write","provenance":{"globalValue":"yolo","layers":["global","runtime"]}});
+    assert_eq!(saved_approval(&save, &receipt).unwrap(), Some("yolo"));
+    assert!(saved_approval(&save, &json!({"value":"yolo"})).is_err());
+    assert_eq!(
+        saved_approval(&json!({"type":"get_settings"}), &receipt).unwrap(),
+        None
+    );
+    assert_eq!(
+        saved_approval(
+            &json!({"type":"set_setting","path":"speech.enabled","value":true}),
+            &receipt
+        )
+        .unwrap(),
+        None
+    );
 }
 
 #[test]

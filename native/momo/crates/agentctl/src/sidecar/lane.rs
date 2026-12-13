@@ -1309,6 +1309,14 @@ impl Lane {
         }
         let backend = params.backend.unwrap_or(BackendId::Omp);
         let is_omp = backend == BackendId::Omp;
+        let approval = params.approval_mode.or_else(|| {
+            if is_omp {
+                None
+            } else {
+                crate::agentctl::service::bot_chat_approval(&params.cwd)
+            }
+        });
+        let desktop_chat = desktop.is_some();
         let mut lane = Lane {
             desktop,
             after_checkpoint: None,
@@ -1439,28 +1447,10 @@ impl Lane {
                 {
                     agent.approval_prefs = Some(std::path::PathBuf::from(file));
                 }
-                if let Some(raw) = params.approval_mode.as_deref() {
-                    let _ = agent.set_open_approval_mode(raw);
-                } else if !is_omp && (agent.approval_prefs.is_some() || agent.agent_dir.is_some()) {
-                    match crate::prefs::powers::momo_approval_mode(
-                        agent.approval_prefs.as_deref(),
-                        agent.agent_dir.as_deref(),
-                    ) {
-                        crate::prefs::powers::ApprovalModeConfig::Set(val) => {
-                            let _ = agent.set_approval_setting(&val);
-                        }
-                        crate::prefs::powers::ApprovalModeConfig::Unset => {
-                            let _ = agent.set_approval_setting("yolo");
-                        }
-                        // Preserve legacy read-only configs as strict ReadOnly, never Ask (#7).
-                        crate::prefs::powers::ApprovalModeConfig::LegacyReadOnly => {
-                            let _ = agent.set_open_approval_mode("read-only");
-                        }
-                        // Fail closed on unreadable/corrupt/unrecognized config (B5).
-                        crate::prefs::powers::ApprovalModeConfig::Invalid(_) => {
-                            let _ = agent.set_approval_setting("always-ask");
-                        }
-                    }
+                if !is_omp {
+                    // Only use the legacy config for the one-time import. This does not attach MCP servers.
+                    let legacy = desktop_chat.then(crate::fs::path::omp_agent_dir);
+                    agent.configure_open_approval(approval.as_deref(), legacy.as_deref());
                 }
                 if !is_omp && !params.initial_history.is_empty() {
                     agent.handoff_history = params.initial_history.clone();
@@ -3783,8 +3773,8 @@ impl Lane {
         }
         match result {
             Ok(response) => {
-                let withdrawn = self.agent.commit_approval_setting(next_mode, &canonical);
-                self.emit_agent_frames(&withdrawn);
+                let frames = self.agent.commit_approval_setting(next_mode, &canonical);
+                self.emit_agent_frames(&frames);
                 if let Some(reply) = reply {
                     self.answer_event(seq, Some(response.to_string().into_bytes()));
                     let _ = reply.send(Ok(()));

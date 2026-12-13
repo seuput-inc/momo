@@ -744,6 +744,7 @@ async fn worker_setup_returns_the_id_before_the_first_turn_and_preserves_dispatc
     assert_eq!(entries.len(), 2);
     assert!(entries.iter().all(|entry| entry.instance.is_none()));
     assert_eq!(entries[0].before[0]["type"], "agent_control_worker");
+    assert!(entries[0].before[0].get("worktree").is_none());
 
     crate::ports::apply_state(control.host.port(), 1, &state(false).to_string()).unwrap();
     assert!(control.deliver_to(path, None).await);

@@ -132,12 +132,7 @@ function withLatestSnapshot(
 }
 
 /** Apply a get_state snapshot to every state-derived store. */
-export function applySessionState(
-	state: RpcSessionState,
-	fallbackName?: string,
-	turnStartedAt?: number,
-	options?: { readOnly?: boolean },
-): void {
+export function applySessionState(state: RpcSessionState, fallbackName?: string, turnStartedAt?: number): void {
 	const runtime = focusedSessionRuntime();
 	if (runtime) runtime.recovering = false;
 	if (useSessionStore.getState().sessionId !== state.sessionId) useSubagentGraphStore.getState().reset();
@@ -154,7 +149,7 @@ export function applySessionState(
 	if (!state.sessionName && fallbackName) {
 		useSessionStore.setState({ sessionName: fallbackName });
 	}
-	useSettingsStore.getState().setFromState(state, options);
+	useSettingsStore.getState().setFromState(state);
 	// Turn first: a mid-run attach missed agent_start, and setPhases reads it.
 	const todo = useTodoStore.getState();
 	todo.setTurnActive(state.isStreaming, todo.turnSourceKnown ? undefined : turnStartedAt);
@@ -998,7 +993,7 @@ async function loadTabSession(
 		// command channel), so re-read this tab's sidecar on every hydrate; both
 		// methods already reject stale out-of-order replies.
 		settings?.syncDisplaySettings(),
-		settings?.syncApproval({ readOnly }),
+		settings?.syncApproval(),
 	]);
 	const [stateResult, messagesResult] = await coreResult;
 	if (!isCurrent()) return false;
@@ -1028,7 +1023,7 @@ async function loadTabSession(
 		subscribe: !readOnly,
 		applyState: (wire, startedAt) => {
 			withSessionRuntime(tabId, () => {
-				applySessionState(wire, fallbackName, startedAt, { readOnly });
+				applySessionState(wire, fallbackName, startedAt);
 				// A view that joined after the retry saga started heard no auto_retry_start, and its status may have
 				// come before this runtime existed: main's status for the tab has the saga.
 				const saga = useTabsStore.getState().tabs.find(tab => tab.id === tabId)?.retrySaga;

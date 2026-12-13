@@ -8,6 +8,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import CASES from "../../native/momo/crates/agent/src/agent/permission_scope_cases.json" with { type: "json" };
+import DELETES from "../../native/momo/crates/agent/src/agent/shell_delete_cases.json" with { type: "json" };
 import { methods } from "../../resources/gui-bridge/agent-control";
 import {
 	clearScopedTurn,
@@ -44,6 +45,14 @@ function bind() {
 		end: (event: Record<string, unknown> = {}, ctx: unknown = MAIN) => fire("agent_end", event, ctx),
 	};
 }
+
+it("protects shell roots outside Look around and leaves named app and external folder cleanup alone", () => {
+	const { call } = bind();
+	for (const toolName of ["bash", "run_command"]) {
+		for (const command of DELETES.blocked) expect(call({ toolName, input: { command } })?.block, command).toBe(true);
+		for (const command of DELETES.allowed) expect(call({ toolName, input: { command } }), command).toBeUndefined();
+	}
+});
 
 class AgentBusyError extends Error {
 	override name = "AgentBusyError";

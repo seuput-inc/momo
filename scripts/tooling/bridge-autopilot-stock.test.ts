@@ -176,7 +176,7 @@ afterAll(async () => {
 	for (const cleanup of cleanups.reverse()) await cleanup();
 });
 
-async function startOmp(provider: Provider, previous?: Harness): Promise<Harness> {
+async function startOmp(provider: Provider, previous?: Harness, approvalMode?: string): Promise<Harness> {
 	const isolated = previous?.isolated ?? mkdtempSync(join(tmpdir(), "momo-autopilot-"));
 	chmodSync(isolated, 0o700);
 	const agentDir = join(isolated, "agent");
@@ -212,6 +212,7 @@ async function startOmp(provider: Provider, previous?: Harness): Promise<Harness
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
 		MOMO_BRIDGE: address,
+		MOMO_APPROVAL_MODE: approvalMode,
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	for (const key of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"]) Reflect.deleteProperty(env, key);
@@ -379,7 +380,9 @@ describe.skipIf(!existsSync(omp))("autopilot on stock omp", () => {
 	it("arms, guards, finalizes cycles, keeps going through unreported ones and disarms", async () => {
 		const provider = await startProvider(createScript());
 		cleanups.push(() => provider.close());
-		const h = await startOmp(provider);
+		const h = await startOmp(provider, undefined, "write");
+		const approval = () => h.bridge.request("settings_get", { paths: ["tools.approvalMode"] });
+		expect(await approval()).toMatchObject({ values: { "tools.approvalMode": "write" } });
 
 		// A tab that is no run answers inactive and arms nothing.
 		expect(await h.bridge.request<AutopilotStatus>(M.status, {})).toEqual({ active: false });
@@ -410,6 +413,7 @@ describe.skipIf(!existsSync(omp))("autopilot on stock omp", () => {
 		});
 		expect(armed).toMatchObject({ active: true, role: "parent", state: "running", run: "2026-10-17" });
 		expect(armed.settings?.ship.autoPush).toBe(false);
+		expect(await approval()).toMatchObject({ values: { "tools.approvalMode": "yolo" } });
 
 		// Goal create AFTER arm: the first turn starts at once.
 		const created = await h.send({ type: "goal", op: "create", objective: "Autopilot: test objective" });
@@ -483,6 +487,10 @@ describe.skipIf(!existsSync(omp))("autopilot on stock omp", () => {
 		expect(paused).toMatchObject({ state: "paused", reason: "user_pause" });
 		await h.send({ type: "goal", op: "drop" });
 		const ended = await h.bridge.request<AutopilotStatus>(M.disarm, {});
+		expect(await approval()).toMatchObject({ values: { "tools.approvalMode": "write" } });
+		expect(await h.bridge.request("settings_set", { path: "tools.approvalMode", value: "yolo" })).toMatchObject({
+			value: "yolo",
+		});
 		expect(ended.state).toBe("ended");
 
 		// Back to a normal session: no guard, the tool set is restored (no autopilot tool, `ask` is back).
@@ -822,7 +830,7 @@ describe.skipIf(!existsSync(omp))("autopilot on stock omp", () => {
 		const before = await startOmp(provider);
 		await before.send({ type: "prompt", message: "start the job" });
 		await streaming.promise;
-		expect(provider.requests[1]?.toolResults.join("\n")).toMatch(/bg_|job/i);
+		expect(provider.requests[1]?.toolResults.join("\n")).toMatch(/bg_|job|backgrounded as sleep-\d+/i);
 		// A crash or SIGKILL: stock journals no `session_exit` (a closed stdin sometimes does not either).
 		await before.stop(true);
 		const sessions = join(before.isolated, "agent", "sessions");

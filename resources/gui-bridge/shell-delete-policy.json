@@ -1,0 +1,17 @@
+{
+	"_comment": "Accidental literal root deletion guard shared by omp and Direct API. Match delete commands and whole operands before normalizing paths. Dynamic shell programs require independent target verification.",
+	"command": [
+		"(?:^|[;&|({\\n])[ \\t]*",
+		"(?:(?:powershell|pwsh|cmd|(?:/bin/)?(?:ba)?sh)(?:\\.exe)?(?:[ \\t]+[-/][a-z]+)*[ \\t]+[\"']?[ \\t]*)?",
+		"(?:(?:sudo|command|env)[ \\t]+)*(?:/bin/|/usr/bin/)?(?:rm|rmdir|rd|del|erase|ri|remove-item)(?:\\.exe)?[ \\t]+",
+		"((?:[^\"';&|<>\\n]|\"[^\"\\n]*\"|'[^'\\n]*')+)"
+	],
+	"operand": "(?:-(?:literal)?path:)?(?:\"([^\"\\n]*)\"|'([^'\\n]*)'|(/(?:\\\\ |[^\\s,\"'()])+|[^\\s,\"'()]+))",
+	"root": [
+		"^(?:/(?:users|home)(?:/[^/]+)?|/(?:system|windows|usr|etc|bin|sbin|var|applications|library)?",
+		"|(?:/\\?/)?[a-z]:(?:/windows(?:/system32)?|/users(?:/[^/]+)?|/program files(?: \\(x86\\))?)?",
+		"|~|\\$(?:home|\\{home\\}|env:(?:userprofile|windir|systemroot|systemdrive))|%(?:userprofile|windir|systemroot|systemdrive)%",
+		")/?(?:\\*+|\\*\\.\\*)?$"
+	],
+	"refusal": "Refused deletion of a filesystem, home or system root. Target only the specific app or data directory the owner requested."
+}
