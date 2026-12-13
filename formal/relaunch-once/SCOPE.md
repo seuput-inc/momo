@@ -18,12 +18,12 @@ One call, 3 lives with a command that ends within the stop's wait (`MC.cfg`), 4 
 
 ## In the model
 
-quit-journal.ts: the stop's wait for running commands and its abort (`BeginStop`, `StopAbort`, `StopEnd`), the `tool_call` refusal of a replayed command an earlier life journaled (`Replay`). Stock: the reply with the call journaled before the call runs, the replay of a call whose result is an error or missing (`Relaunch`), a kill journaling nothing.
+quit-journal.ts: the stop's wait for running commands and its abort (`BeginStop`, `StopAbort`, `StopEnd`), the `tool_call` refusal of a replayed command an earlier life journaled (`Replay`). Stock: the reply with the call journaled before the call runs, the replay of a call whose result is an error or missing (`Relaunch`), a kill journaling nothing. Stock since omp 19.4.1 replays no batch with a started call; the model keeps the replay, which an older omp makes and the bridge still lets through for a plain bash call that never reached the shell (`quit-journal-core.ts` `replayableBranch`).
 
 ## Not in the model
 
 - The agent's own decision after a refusal: it may run the command again after checking what it did. The promise is that Momo and stock never run it again by themselves.
 - Batches of several calls: stock dispatches every call of a batch (`prepareToolCallDispatch`, every `tool_call` emitted) before any runs, while the journal's leaf is the batch's reply, so each call is judged as the single call here.
-- Background jobs (`async: true`, stock's auto-background after 60 s): a stop cancels them; the relaunch names them to the agent (`restart-core.ts` `interruptedJobs`), never runs them by itself.
+- Background jobs (stock's 60 s foreground window or a steer; bash `async: true` before omp 19.4.10): a stop cancels them; the relaunch names them to the agent (`restart-core.ts` `interruptedJobs`), never runs them by itself.
 - Time: the stop's 20 s and the 30 s quit watchdog appear only as `Short`.
 - Liveness (that the turn goes on after the relaunch): `turn-resume`'s model and `turn-resume.test.ts`.

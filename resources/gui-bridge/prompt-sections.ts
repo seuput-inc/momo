@@ -172,19 +172,25 @@ const RESTORE_WRAPPED = Symbol.for("momo.prompt-sections.restoreInterruptedTurn"
  * (a revived subagent's replay of the hook, `reason: "revive"`, is discarded), so on 27 Oct 2026 every revived
  * subagent's first request lacked them and its prompt prefix changed. The prompt is set on the agent before the
  * continue, from the session's own extension context; a restore that continues nothing keeps the prompt it had.
+ * Stock's arguments pass through as given: omp 19.6's restore takes the subagents that go on as background jobs
+ * (`continuing`, absent from 19.2), and without them it would neither tell the agent so nor hold back their batch's
+ * replay.
  */
 export function keepSectionsOnRestore(proto: object): void {
 	const target = proto as Record<string | symbol, unknown>;
 	const restore = target.restoreInterruptedTurn;
 	if (target[RESTORE_WRAPPED] || typeof restore !== "function") return;
 	target[RESTORE_WRAPPED] = restore;
-	target.restoreInterruptedTurn = async function restoreInterruptedTurn(this: RestoringSession): Promise<boolean> {
+	target.restoreInterruptedTurn = async function restoreInterruptedTurn(
+		this: RestoringSession,
+		...args: unknown[]
+	): Promise<boolean> {
 		const base = this.baseSystemPrompt;
 		const parts = withTurnSections(base, sectionContext(this));
-		if (parts === base) return restore.call(this);
+		if (parts === base) return restore.apply(this, args);
 		const held = this.systemPrompt;
 		this.agent.setSystemPrompt([...parts]);
-		const continued: boolean = await restore.call(this);
+		const continued: boolean = await restore.apply(this, args);
 		if (!continued) this.agent.setSystemPrompt(held);
 		return continued;
 	};

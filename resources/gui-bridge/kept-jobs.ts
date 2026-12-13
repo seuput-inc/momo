@@ -9,6 +9,11 @@
  *
  * Only the main agent's background calls whose command names no session URL path (`keepable`) are kept; subagents'
  * jobs, `pty` and named services stay stock's. Without the CLI (`KEEP_CLI_ENV` unset, tests) everything is stock's.
+ *
+ * Only on an omp before 19.4.10, whose bash takes `async` (it registers `async.enabled`; `bashTakesAsync`). From
+ * 19.4.10 (the tested omp) a command reaches the background only by itself (stock's 60 s window, a message that
+ * arrives while it runs) and nothing is kept: the relaunch names each background job it ended, with its command
+ * (`restart-core.ts` `interruptedJobs`, the `momo-restart-jobs` follow-up; the owner's decision on #603, 14 Dec 2026).
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -16,6 +21,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import type { ShellRunOptions, ShellRunResult } from "@oh-my-pi/pi-natives";
 import { guard } from "./health";
 import { KEEP_CLI_ENV, keepable, keptExit, keptJobDir, keptResult } from "./kept-jobs-core";
+import { lookup } from "./omp/pi-coding-agent/config/registry";
 import { shellProcessCommand } from "./omp/pi-coding-agent/exec/shell-process";
 import { Shell } from "./omp/pi-natives";
 import { type JournalEntry, unsettledJobs } from "./restart-core";
@@ -36,6 +42,14 @@ type Run = (
 
 function cli(): string | undefined {
 	return process.env[KEEP_CLI_ENV] || undefined;
+}
+
+/**
+ * Whether the running omp's bash tool takes `async`: an omp before 19.4.10, which registers `async.enabled` with it.
+ * Without it a call naming `async: true` is not a background call, and nothing is kept.
+ */
+function bashTakesAsync(): boolean {
+	return lookup("async.enabled") !== undefined;
 }
 
 async function readText(file: string): Promise<string | undefined> {
@@ -207,7 +221,7 @@ Shell.prototype.run = function (this: Shell, options, onChunk) {
 export function install(pi: ExtensionAPI): void {
 	const main = pi.pi.MAIN_AGENT_ID;
 	pi.on("tool_call", (event, ctx) => {
-		if (event.toolName !== "bash" || ctx.agent.id !== main || !cli()) return undefined;
+		if (event.toolName !== "bash" || ctx.agent.id !== main || !cli() || !bashTakesAsync()) return undefined;
 		const { command, async, pty, name } = event.input;
 		if (async !== true || pty === true || name !== undefined) return undefined;
 		if (typeof command !== "string" || !keepable(command)) return undefined;

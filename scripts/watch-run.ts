@@ -12,7 +12,8 @@
  * step and the first error lines of its log, then exits 1 while the other jobs still run. A run that
  * ends in success exits 0; one that ends otherwise (cancelled) exits 1.
  *
- * Run it as a background job (bash `async: true`, then `wait`), never as a foreground poll.
+ * Run it as a plain bash command and `wait` (past 60 s omp moves it to the background by itself; bash `async: true`
+ * on an omp before 19.4.10), never as a foreground poll.
  * `--release` alone takes the newest run, which right after a push can still be the previous release's:
  * pass `--sha` (the pushed commit) and it waits for that commit's run to show.
  */

@@ -15,10 +15,13 @@
  * its next model request. Its real result reaches the journal and the relaunch continues the turn from it. A command
  * still running then is aborted as before.
  *
- * Stock's restore then `retry`s a batch whose every result is an error with the same call ids and arguments: a cut
- * command, or one that failed, would run a second time. A `tool_call` of a command whose call an earlier process
- * journaled is refused with what that process recorded (`replayOfEarlierLife`), except a plain `bash` call whose
- * command never reached the shell (`RAN_COMMANDS_FILE`): cut while its approval card waited, it asks again and runs once.
+ * Stock's restore before omp 19.4.1 `retry`s a batch whose every result is an error with the same call ids and
+ * arguments: a cut command, or one that failed, would run a second time. A `tool_call` of a command whose call an
+ * earlier process journaled is refused with what that process recorded (`replayOfEarlierLife`), except a plain `bash`
+ * call whose command never reached the shell (`RAN_COMMANDS_FILE`): cut while its approval card waited, it asks again
+ * and runs once. Since 19.4.1 stock replays no batch with a started call, so the model answers a cut command from its
+ * result itself; a batch whose started calls landed nothing (an `ask`, or such a `bash` call) still runs again
+ * (`replayCutCardsOnRestore`), so the card the quit cut reopens.
  */
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -27,12 +30,14 @@ import { guard } from "./health";
 import * as runner from "./omp/pi-coding-agent/extensibility/extensions/runner";
 import { Shell } from "./omp/pi-natives";
 import {
+	type BatchEntry,
 	commandDrainLine,
 	createPendingToolCalls,
 	isCommandTool,
 	QUIT_COMMAND_DRAIN_MS,
 	RAN_COMMANDS_FILE,
 	ranBefore,
+	replayableBranch,
 	replayOfEarlierLife,
 	replayRefusal,
 	startsInShell,
@@ -96,6 +101,58 @@ Shell.prototype.run = function (this: Shell, options, onChunk) {
 	}
 	return shellRun.call(this, options, onChunk);
 } satisfies typeof shellRun;
+
+/** The slice of a stock `AgentSession` its restore reads the branch through. */
+interface RestoringSession {
+	readonly sessionManager: {
+		getBranch(fromId?: string): BatchEntry[];
+		getArtifactsDir?(): string | null | undefined;
+	};
+}
+
+const REPLAY_WRAPPED = Symbol.for("momo.quit-journal.restoreInterruptedTurn");
+
+/**
+ * Wraps `restoreInterruptedTurn` on stock's `AgentSession` prototype once (the session and every subagent its restore
+ * revives share the class), so a cut batch whose started calls landed nothing runs again and its card reopens
+ * (`replayableBranch`). Stock's restore reads the branch first, synchronously, and keeps that one read: that read alone
+ * gets the branch without those calls' start entries. The journal keeps them, and any later read sees it whole.
+ * Installed before prompt-sections' wrapper (composer.ts), so a section reading the branch never takes that read.
+ */
+export function replayCutCardsOnRestore(proto: object): void {
+	const target = proto as Record<string | symbol, unknown>;
+	const restore = target.restoreInterruptedTurn;
+	if (target[REPLAY_WRAPPED] || typeof restore !== "function") return;
+	target[REPLAY_WRAPPED] = restore;
+	target.restoreInterruptedTurn = function restoreInterruptedTurn(
+		this: RestoringSession,
+		...args: unknown[]
+	): Promise<boolean> {
+		const sessions = this.sessionManager;
+		const artifacts = sessions.getArtifactsDir?.();
+		const ran = (id: string): boolean => artifacts == null || ranBefore(readRan(artifacts), id);
+		const branch = replayableBranch(sessions.getBranch(), ran);
+		if (!branch) return restore.apply(this, args);
+		const own = Object.getOwnPropertyDescriptor(sessions, "getBranch");
+		const read = sessions.getBranch;
+		const putBack = () => {
+			if (sessions.getBranch !== once) return;
+			if (own) Object.defineProperty(sessions, "getBranch", own);
+			else Reflect.deleteProperty(sessions, "getBranch");
+		};
+		const once = (fromId?: string): BatchEntry[] => {
+			if (fromId !== undefined) return read.call(sessions, fromId);
+			putBack();
+			return branch;
+		};
+		sessions.getBranch = once;
+		try {
+			return restore.apply(this, args);
+		} finally {
+			putBack();
+		}
+	};
+}
 
 /** Called once per extension instance (main and every subagent rebinding) by index.ts. */
 export function install(pi: ExtensionAPI): void {

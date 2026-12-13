@@ -6,9 +6,10 @@
  *    one session, `> file 2>&1` with `ready.log` and 600 to 900 s).
  * 2. Polling: a repeated look at a job (sleep then check, the same `gh run` or `pgrep` or `read proc://` again,
  *    `tail -f`) that a backgrounded job or a schedule delivers by itself. The first look at a target is not a poll,
- *    `gh run view --log-failed` is diagnosis, and nothing in an `async: true` bash is a poll (it runs without the model
- *    and its result is delivered once). One non-blocking hint per kind and process. A burst of `gh` commands (async
- *    ones too: they spend the GitHub account's shared quota) is the kind `gh-burst`, with its own hint.
+ *    `gh run view --log-failed` is diagnosis, and nothing in a bash sent to the background is a poll (`async: true` on
+ *    an omp before 19.4.10, or a command that ends with `&`: it runs without the model). One non-blocking hint per
+ *    kind and process. A burst of `gh` commands (background ones too: they spend the GitHub account's shared quota) is
+ *    the kind `gh-burst`, with its own hint.
  * 3. An `edit` the tool refused for anchoring to lines the latest read never showed, or a tag the session never got
  *    (36 errors in 14 days, all agent misuse). One non-blocking hint per process.
  * 4. A `wait` that comes back with nothing: stock's `wait` returns when its window (5 s, 10 s, 30 s, 60 s, 300 s,
@@ -20,13 +21,13 @@
  */
 
 export const READY_LOG_REASON =
-	"Momo: ready.log can never match — the command sends its stdout to a file, so the log line is never seen and the call would wait the whole ready.timeout (measured 55 min lost in one session). Run it with async: true and `wait`, or keep stdout visible (`| tee file`).";
+	"Momo: ready.log can never match — the command sends its stdout to a file, so the log line is never seen and the call would wait the whole ready.timeout (measured 55 min lost in one session). Run it as a plain command without `name` (past 60 s it moves to the background by itself) and `wait`, or keep stdout visible (`| tee file`).";
 
 export const POLL_HINT =
-	"Momo: this polled. A backgrounded job (async: true, or a bash that outlives 60 s) delivers its result by itself; `wait` blocks until then; for a CI run `gh run watch` under async, or momo_schedule {on: github}. Each look costs a model call.";
+	"Momo: this polled. A backgrounded job (a bash still running after 60 s, or `async: true` on an older omp) delivers its result by itself; `wait` blocks until then; for a CI run, momo_schedule {on: github}. Each look costs a model call.";
 
 export const GH_BURST_HINT =
-	"Momo: this session ran many gh commands in a few minutes. Every one spends the GitHub account's hourly quota (5000 requests, shared by every session and project of this account; a run's log costs several). Read what you already fetched (a finished run's log is kept in this session's scratch folder), watch a run with one `gh run watch <run> --interval 60` under async, and ask for one run's failed jobs (`--log-failed`), not every log.";
+	"Momo: this session ran many gh commands in a few minutes. Every one spends the GitHub account's hourly quota (5000 requests, shared by every session and project of this account; a run's log costs several). Read what you already fetched (a finished run's log is kept in this session's scratch folder), watch a run once (momo_schedule {on: github}, or one `gh run watch <run> --interval 60`, which moves to the background after 60 s), and ask for one run's failed jobs (`--log-failed`), not every log.";
 
 export const EDIT_HINT =
 	"Momo: this edit was refused. Edit only lines shown by the latest read of that file; after a grep hit or an elided or declarations-only read, read the exact range first. Copy the `[FILE#TAG]` from that read or the last edit's response, never invent one; after each edit use the tags and line numbers its response returns.";
@@ -292,7 +293,7 @@ const GH_COMMAND =
 	/^(?:api|run|pr|issue|workflow|repo|release|search|cache|gist|label|project|secret|variable|browse|status|codespace|attestation|ruleset)$/;
 
 /**
- * How many `gh` commands a `bash` call runs, `async: true` included (the quota counts requests, not model calls): one per
+ * How many `gh` commands a `bash` call runs, background ones included (the quota counts requests, not model calls): one per
  * segment that starts one. A loop counts as written: how often it runs is not in the command.
  */
 export function ghCommands(toolName: string, input: Record<string, unknown>): number {
@@ -322,6 +323,28 @@ const GH_RUN_LOOK = /^(?:list|view|watch)$/;
 const TAIL_FOLLOW = /\btail\b[^|;&\n]*?\s(?:-[A-Za-z]*[fF][A-Za-z0-9]*|--follow(?:=\w+)?)(?=\s|$)/;
 /** `gh run view` flags that take a value, so the number after one is not the run id. */
 const GH_VIEW_VALUE_FLAG = /^(?:-a|--attempt|-j|--job|--json|-q|--jq|-t|--template|-R|--repo)$/;
+
+/**
+ * True for a command that ends with `&` outside quotes (not `&&`, not a `>&`/`&>` redirection): its last list goes to
+ * the background and the call returns at once, as `async: true` did before omp 19.4.10 took the parameter away. The
+ * usual form is one loop, `while …; do …; sleep 60; done &`; an earlier foreground part is not told apart.
+ */
+export function sentToBackground(command: string): boolean {
+	const plain = withoutHeredocs(command).trimEnd();
+	if (!plain.endsWith("&") || plain.endsWith("&&")) return false;
+	const before = plain.slice(0, -1).trimEnd();
+	if (/[<>]$/.test(before) || /[<>]&$/.test(plain)) return false;
+	let quote = "";
+	for (let i = 0; i < plain.length - 1; i++) {
+		const ch = plain[i];
+		if (quote) {
+			if (ch === "\\" && quote === '"') i++;
+			else if (ch === quote) quote = "";
+		} else if (ch === "\\") i++;
+		else if (ch === '"' || ch === "'") quote = ch;
+	}
+	return quote === "" && plain.at(-2) !== "\\";
+}
 
 /** The command cut at `; & | newline` outside quotes. */
 function segments(command: string): string[] {
@@ -455,8 +478,14 @@ export function pollLooks(toolName: string, input: Record<string, unknown>): Loo
 		const proc = typeof input.path === "string" ? /^proc:\/\/([^/:?#]+)/.exec(input.path)?.[1] : undefined;
 		return proc ? [{ kind: "proc", key: proc }] : [];
 	}
-	// A backgrounded bash runs without the model and delivers its result once, whatever it sleeps or checks inside.
-	if (toolName !== "bash" || typeof input.command !== "string" || input.async === true) return [];
+	// A bash sent to the background runs without the model, whatever it sleeps or checks inside.
+	if (
+		toolName !== "bash" ||
+		typeof input.command !== "string" ||
+		input.async === true ||
+		sentToBackground(input.command)
+	)
+		return [];
 	const command = withoutHeredocs(input.command);
 	const looks: Look[] = [];
 	if (SLEEP_THEN_COMMAND.test(command) || WHILE_SLEEP.test(command)) looks.push({ kind: "sleep" });

@@ -1,7 +1,7 @@
 /**
- * The todo card's phase numerals (TodoRenderer.tsx) against stock
- * `phaseRomanNumeral` (pi-coding-agent/src/tools/details/todo.ts), which the renderer cannot
- * import: both run in Bun over the same indexes.
+ * The todo card's phase numerals (TodoRenderer.tsx) against stock `romanNumeral` (pi-utils/src/format.ts, what
+ * pi-coding-agent's `tools/details/todo` `formatPhaseDisplayName` numbers phases with since omp 19.6; before it,
+ * `phaseRomanNumeral` there), which the renderer cannot import: both run in Bun over the same indexes.
  */
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -22,7 +22,7 @@ describe.skipIf(!fs.existsSync(stockRoot))("todo phase numerals against stock", 
 			fs.symlinkSync(stockModules, path.join(dir, "node_modules"), "junction");
 			const script = `
 import assert from "node:assert/strict";
-import { phaseRomanNumeral as stock } from "@oh-my-pi/pi-coding-agent/tools/details/todo";
+import { romanNumeral as stock } from "@oh-my-pi/pi-utils";
 import { phaseRomanNumeral } from ${JSON.stringify(renderer)};
 for (let index = -2; index <= 4000; index++) assert.equal(phaseRomanNumeral(index), stock(index), String(index));
 console.log("stock todo assertions passed");

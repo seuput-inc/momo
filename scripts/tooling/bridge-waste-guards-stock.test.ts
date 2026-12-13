@@ -46,6 +46,26 @@ function releaseJobs(session: Omp): () => void {
 	return release;
 }
 
+/**
+ * Moves the turn's held `bash` call to the background at once, as a message does (stock's steering signal: the call
+ * ends with `[backgrounded as <id> (incoming message), …]` and the job keeps running). omp 19.4.10 took bash `async`
+ * away, and the 60 s window is the only other way a command reaches the background in an rpc-ui session (a `cmd &`
+ * job there is observe-only).
+ */
+async function backgroundHeldShell(session: Omp, from: number): Promise<void> {
+	await expect
+		.poll(() => session.frames.slice(from).some(f => f.type === "tool_execution_start" && f.toolName === "bash"), {
+			timeout: 60_000,
+		})
+		.toBe(true);
+	await session.send({ type: "steer", message: "Carry on while it runs" });
+	await expect
+		.poll(() => session.frames.slice(from).some(f => f.type === "tool_execution_end" && f.toolName === "bash"), {
+			timeout: 30_000,
+		})
+		.toBe(true);
+}
+
 /** The longest a job has run while the `wait` tool watched it, from the progress the tool streams. */
 function watchedRunningMs(frames: readonly Frame[]): number {
 	let longest = 0;
@@ -109,6 +129,9 @@ describe.skipIf(!existsSync(omp))("waste guards, on stock omp", () => {
 		expect(occurrences(afterSecond, HINT)).toBe(1);
 	}, 180_000);
 
+	// Hashline edits anchor to a read's tags. omp 19.4 made `sloppy` (`@@:open` / `@@:find` / `@@:rep`, text-matched,
+	// no read needed) the default `edit.mode`, so the hashline variant is pinned here as a user's `edit.mode: hashline`
+	// (or a model `edit.modelVariants` maps to it) runs it.
 	it("hints once at an edit anchored to lines the session never read", async () => {
 		const blind = { input: "[notes.txt#0000]\nPUT 2.=2:\n+changed" };
 		const script = [
@@ -123,6 +146,7 @@ describe.skipIf(!existsSync(omp))("waste guards, on stock omp", () => {
 			...fakeAgent(provider.url),
 			model: "fake/m1",
 			bridge: resolve("resources/gui-bridge/index.ts"),
+			env: { PI_EDIT_VARIANT: "hashline" },
 		});
 		const frames = await session.turn("Edit without reading");
 		const results = frames
@@ -134,10 +158,7 @@ describe.skipIf(!existsSync(omp))("waste guards, on stock omp", () => {
 	}, 180_000);
 
 	it("blocks a wait until the job it watches finishes, past stock's first windows", async () => {
-		const script = [
-			toolCall("bash", { command: `${HOLD}; echo JOB_$((40 + 2))`, async: true }),
-			toolCall("wait", {}),
-		];
+		const script = [toolCall("bash", { command: `${HOLD}; echo JOB_$((40 + 2))` }), toolCall("wait", {})];
 		const provider = await startProvider(step =>
 			step <= script.length ? sse(script[step - 1], "tool_calls") : sse([{ content: "DONE" }], "stop"),
 		);
@@ -147,8 +168,10 @@ describe.skipIf(!existsSync(omp))("waste guards, on stock omp", () => {
 			bridge: resolve("resources/gui-bridge/index.ts"),
 		});
 		const release = releaseJobs(session);
+		const from = session.frames.length;
 		const done = session.turn("Start a job and wait for it", 90_000);
 		done.catch(() => undefined);
+		await backgroundHeldShell(session, from);
 		// Stock's wait returns after its first window with the job still running, and the model would be asked again for
 		// nothing: the job is let go only once the wait has watched it run past that window.
 		try {
@@ -172,7 +195,7 @@ describe.skipIf(!existsSync(omp))("waste guards, on stock omp", () => {
 	}, 180_000);
 
 	it("still ends a blocked wait at once when a message comes in", async () => {
-		const script = [toolCall("bash", { command: `${HOLD}; echo LATE`, async: true }), toolCall("wait", {})];
+		const script = [toolCall("bash", { command: `${HOLD}; echo LATE` }), toolCall("wait", {})];
 		const provider = await startProvider(step =>
 			step <= script.length ? sse(script[step - 1], "tool_calls") : sse([{ content: "DONE" }], "stop"),
 		);
@@ -185,6 +208,7 @@ describe.skipIf(!existsSync(omp))("waste guards, on stock omp", () => {
 		const from = session.frames.length;
 		const done = session.turn("Start a long job and wait for it", 90_000);
 		done.catch(() => undefined);
+		await backgroundHeldShell(session, from);
 		await expect
 			.poll(() => session.frames.slice(from).some(f => f.type === "tool_execution_start" && f.toolName === "wait"), {
 				timeout: 60_000,

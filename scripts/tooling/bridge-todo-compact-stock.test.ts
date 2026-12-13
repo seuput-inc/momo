@@ -85,7 +85,11 @@ describe.skipIf(!existsSync(omp))("a todo list grown long by appends, on stock o
 			bridge: resolve("resources/gui-bridge/index.ts"),
 		});
 		const frames = await session.turn("Track the earlier request alongside the new one");
-		const results = frames.filter(frame => frame.type === "tool_execution_end" && frame.toolName === "todo");
+		// In call order: omp 19.6 starts the calls of one response together, and a refused one ends first.
+		const ends = frames.filter(frame => frame.type === "tool_execution_end" && frame.toolName === "todo");
+		const results = frames
+			.filter(frame => frame.type === "tool_execution_start" && frame.toolName === "todo")
+			.map(start => ends.find(end => end.toolCallId === start.toolCallId) ?? start);
 		expect(results.map(frame => !!frame.isError)).toEqual([
 			false,
 			true,

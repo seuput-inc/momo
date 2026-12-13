@@ -4,6 +4,8 @@
  * Wire shapes match `src/shared/rpc-types.ts`.
  */
 
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import type { SSHHost } from "@oh-my-pi/pi-coding-agent/capability/ssh";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import type { SSHHostConfig } from "@oh-my-pi/pi-coding-agent/ssh/config-writer";
@@ -55,9 +57,30 @@ async function validateSshHost(name: string, host: SshHostInput): Promise<void> 
 	}
 }
 
+/**
+ * The facts stock's connection manager cached for host `name` (os, shells), read without connecting. omp 19.6
+ * dropped the probe-free `getHostInfoForHost`; its remaining reader, `ensureHostInfo`, connects to probe. So this
+ * reads the file stock persists each probe to (`persistHostInfo`, already resolved for the host's compat setting)
+ * at stock's own place (`getRemoteHostDir`, `sanitizeHostName`) with stock's own parser (`parseHostInfo`).
+ */
+async function cachedHostInfo(name: string) {
+	const [{ parseHostInfo }, { sanitizeHostName }, { getRemoteHostDir }] = await Promise.all([
+		import("./omp/pi-coding-agent/ssh/connection-manager"),
+		import("./omp/pi-coding-agent/ssh/utils"),
+		import("./omp/pi-utils"),
+	]);
+	const file = path.join(getRemoteHostDir(), `${sanitizeHostName(name)}.json`);
+	const text = await fs.readFile(file, "utf8").catch(() => null);
+	if (text === null) return null;
+	try {
+		return parseHostInfo(JSON.parse(text));
+	} catch {
+		return null;
+	}
+}
+
 async function projectSshHost(host: SSHHost) {
-	const { getHostInfoForHost } = await import("./omp/pi-coding-agent/ssh/connection-manager");
-	const cached = await getHostInfoForHost(connectionTarget(host.name, host));
+	const cached = await cachedHostInfo(host.name);
 	return {
 		name: host.name,
 		host: host.host,
@@ -102,6 +125,17 @@ function sshScope(value: unknown): SshScope | undefined {
 	return value;
 }
 
+/**
+ * Set `name` to `config` in `filePath`, added or replaced. Stock's `addSSHHost` refuses a name already there and omp
+ * 19.6 dropped its `updateSSHHost`, so this is that function's read, merge and write over stock's own file functions
+ * (the caller has validated the name and the address, as `updateSSHHost` did).
+ */
+async function putSshHost(filePath: string, name: string, config: SSHHostConfig) {
+	const { readSSHConfigFile, writeSSHConfigFile } = await import("./omp/pi-coding-agent/ssh/config-writer");
+	const existing = await readSSHConfigFile(filePath);
+	await writeSSHConfigFile(filePath, { ...existing, hosts: { ...existing.hosts, [name]: config } });
+}
+
 /** Write `config` under `name` in `filePath`, then drop the old entry; roll the write back if the removal fails. */
 async function moveSshHost(
 	filePath: string,
@@ -110,8 +144,8 @@ async function moveSshHost(
 	sourcePath: string,
 	sourceName: string,
 ) {
-	const { removeSSHHost, updateSSHHost } = await import("./omp/pi-coding-agent/ssh/config-writer");
-	await updateSSHHost(filePath, name, config);
+	const { removeSSHHost } = await import("./omp/pi-coding-agent/ssh/config-writer");
+	await putSshHost(filePath, name, config);
 	try {
 		await removeSSHHost(sourcePath, sourceName);
 	} catch (error) {
@@ -129,7 +163,7 @@ async function manageSshHost(session: AgentSession, params: unknown) {
 	const previousScope = sshScope(p.previousScope);
 	const cwd = session.sessionManager.getCwd();
 	const [
-		{ readSSHConfigFile, removeSSHHost, updateSSHHost },
+		{ readSSHConfigFile, removeSSHHost },
 		{ invalidateHostMetadata },
 		{ reset: resetCapabilities },
 		{ getSSHConfigPath },
@@ -174,7 +208,7 @@ async function manageSshHost(session: AgentSession, params: unknown) {
 		if (existing.hosts[name]) throw new Error(`Host "${name}" already exists`);
 		await moveSshHost(filePath, name, config, filePath, previousName);
 	} else {
-		await updateSSHHost(filePath, name, config);
+		await putSshHost(filePath, name, config);
 	}
 	await invalidateHostMetadata(new Set([sourceName, name]));
 	resetCapabilities();

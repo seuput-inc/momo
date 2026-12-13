@@ -16,7 +16,9 @@ import { configDirName, OMP_COMMAND, INSTALLED_OMP as omp, stopOmpDaemon } from 
  * OpenAI-compatible provider on loopback (no model spend). The automatic update stops waiting for such a card once
  * nobody has given the computer input for ten minutes (app-auto-update.ts): safe only because the same question
  * reopens. Stock replays the cut-off call itself (the batch is fully failed or left pending), so the model is not
- * asked again.
+ * asked again: since omp 19.4.1 stock replays no batch with a started call, and the bridge hands its restore the
+ * branch without the start of a call that landed nothing (an `ask`, a `bash` call whose command never ran:
+ * quit-journal.ts `replayCutCardsOnRestore`).
  */
 const PROMPT = "CARD-MARK go";
 

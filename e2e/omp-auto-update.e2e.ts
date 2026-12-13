@@ -2,8 +2,9 @@
  * omp updates, end to end, with the fixture omp's `update --check` and a fake installer (`MOMO_TEST_OMP_UPDATES=1`,
  * `MOMO_TEST_INSTALLER`; both are needed for a test launch to check at all). The check runs on the fixture omp with
  * that omp's folder first on PATH and reports a newer release (`MOMO_TEST_LATEST_OMP`) than the fixture (`FLOOR`,
- * also the omp this release was tested with). A pass nobody asked for moves omp only to the exact tested omp
- * (`tools/omp/mod.rs` `pinned_target`, R2-P1-15), so a newer release is held whatever the hidden pref `ompFollowVerified`
+ * the minimum, at or below the omp this release was tested with). A pass nobody asked for moves omp only to the exact
+ * tested omp (`tools/omp/mod.rs` `pinned_target`, R2-P1-15; never past the registry's latest, so `NEWER` below the
+ * tested omp is held too), so a newer release is held whatever the hidden pref `ompFollowVerified`
  * says (`untested` within the tested major, `untested-major` above it): nothing installs on its own, Settings says why,
  * and "Update now" installs it, by name where Bun owns the omp (`bun-global`), through stock's `omp update` where
  * nothing does. Once the installer reports the new
@@ -297,7 +298,9 @@ test("under the hidden pref an untested major still waits: Settings says why, Up
 		const stockAuto = async () =>
 			JSON.parse(await fs.readFile(path.join(launched.root, "stock-config.json"), "utf8"))["update.auto"];
 		await expect.poll(() => sidecarStatus(page), { timeout: 30_000 }).toBe("ready");
-		// The launch check found the untested release and left it alone: no installer ran, the tab keeps its omp.
+		// The launch check found the untested release and left it alone: no installer ran, the tab keeps its omp. Above a
+		// floor below the tested omp the pass would bring it to the tested omp, which an omp no package manager owns
+		// never gets unasked (`skipped`, `no-install`).
 		await expect.poll(state, { timeout: 30_000 }).toMatchObject({
 			phase: "idle",
 			installed: FLOOR,
@@ -334,11 +337,13 @@ test("under the hidden pref an untested major still waits: Settings says why, Up
 		await expect(held).toHaveCount(0);
 		// Who installed what: the launch's check held it, the person's pass installed it (a later repair check may
 		// follow). The stock take-over writes its own lines to the same log, at whatever moment its `omp config` calls
-		// answer.
+		// answer. While the floor is below the tested omp, the launch's pass also named the tested omp and skipped it.
 		const passes = (await updateLog(launched)).filter(line => !line.startsWith("stock-auto"));
-		expect(passes.slice(0, 5)).toEqual([
+		const launchPass = FLOOR === TESTED ? [] : ["started launch", "skipped launch"];
+		expect(passes.slice(0, 5 + launchPass.length)).toEqual([
 			"checked launch",
 			"held launch",
+			...launchPass,
 			"checked manual",
 			"started manual",
 			"finished manual",

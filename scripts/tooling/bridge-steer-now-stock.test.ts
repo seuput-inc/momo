@@ -27,10 +27,11 @@ afterAll(runCleanups, CLEANUP_MS);
  * aside cuts only an interruptible `wait`. A message that arrives during a long reply is read at that reply's end, the
  * first point stock can take it, and the shell call of that reply backgrounds at once instead of holding it.
  *
- * "Backgrounded early to handle an incoming message" is stock's text for a shell that its cooperative steering signal
- * moved to the background; one the 60 s threshold moved says only "Backgrounded as job".
+ * "(incoming message)" in stock's `[backgrounded as <id> (incoming message), …]` notice (`formatBackgroundNotice`,
+ * omp 19.5; "Backgrounded early to handle an incoming message" before) marks a shell its cooperative steering signal
+ * moved to the background; one the 60 s window moved carries no reason.
  */
-const EARLY = "Backgrounded early to handle an incoming message";
+const EARLY = " (incoming message), ";
 
 const ended = (frames: readonly Frame[]) => frames.filter(frame => frame.type === "agent_end").length;
 

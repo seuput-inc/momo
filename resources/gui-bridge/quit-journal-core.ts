@@ -156,3 +156,85 @@ export function replayRefusal(tool: string, earlier: string | undefined): string
 			: `What it returned then:\n${earlier.length > EARLIER_RESULT_CHARS ? `…${earlier.slice(-EARLIER_RESULT_CHARS)}` : earlier}`;
 	return `${head}\n${then}\nCheck what it already changed, then run it again only if the work still needs it.`;
 }
+
+/** The slice of a journal entry the restore's replay reads (stock `SessionEntry`). */
+export interface BatchEntry {
+	type: string;
+	customType?: string;
+	data?: unknown;
+	message?: { role?: string; content?: unknown };
+}
+
+/** Stock's record that a call began running (exit-diagnostics.ts `TOOL_EXECUTION_START_CUSTOM_TYPE`). */
+export const TOOL_EXECUTION_START = "tool_execution_start";
+
+/** The call stock's marker `entry` says began running, if it is one. */
+function startedCall(entry: BatchEntry): string | undefined {
+	if (entry.type !== "custom" || entry.customType !== TOOL_EXECUTION_START) return undefined;
+	const data = entry.data;
+	const id = typeof data === "object" && data !== null ? (data as { toolCallId?: unknown }).toolCallId : undefined;
+	return typeof id === "string" ? id : undefined;
+}
+
+interface BatchCall {
+	id: string;
+	name: string;
+	arguments: Record<string, unknown>;
+}
+
+/** The branch's last tool batch since its last user prompt, as stock's restore finds it (`lastToolBatch`). */
+function lastToolBatch(branch: readonly BatchEntry[]): { index: number; calls: BatchCall[] } | undefined {
+	for (let index = branch.length - 1; index >= 0; index--) {
+		const message = branch[index]?.type === "message" ? branch[index]?.message : undefined;
+		if (message?.role === "user") return undefined;
+		if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
+		const calls: BatchCall[] = [];
+		for (const block of message.content as unknown[]) {
+			if (typeof block !== "object" || block === null) continue;
+			const call = block as { type?: unknown; id?: unknown; name?: unknown; arguments?: unknown };
+			if (call.type !== "toolCall" || typeof call.id !== "string" || typeof call.name !== "string") continue;
+			const args = typeof call.arguments === "object" && call.arguments !== null ? call.arguments : {};
+			calls.push({ id: call.id, name: call.name, arguments: args as Record<string, unknown> });
+		}
+		if (calls.length > 0) return { index, calls };
+	}
+	return undefined;
+}
+
+/**
+ * Whether started call `call` did nothing a second run would repeat: an `ask` (its card waited for an answer, and
+ * running it again asks the same question once more), or a plain `bash` call whose command never reached the shell
+ * (`ran` says whether it did: cut while its approval card waited, it asks again and runs once).
+ */
+function landedNothing(call: BatchCall, ran: (toolCallId: string) => boolean): boolean {
+	if (call.name === "ask") return true;
+	return startsInShell(call.name, call.arguments) && !ran(call.id);
+}
+
+/**
+ * The branch as a relaunch's restore should read it so a card the quit cut comes back. Stock's restore (since omp
+ * 19.4.1, `restoreInterruptedTurn`) runs a cut batch again only when none of its calls started (`lastBatchStarted`: a
+ * `tool_execution_start` entry after the batch names one of its calls), since a started call's effects may have
+ * landed: the model answers from "outcome unknown" instead, and an `ask` or approval card open at the quit never
+ * reopens. When every call of the batch that started landed nothing (`landedNothing`), the branch without their start
+ * entries, which stock reads as a batch that never started and replays (the batch must still be fully failed, stock's
+ * `toolReplayStart`): the same card opens again and the model is not asked. Undefined otherwise, and when no call
+ * started: stock's own judgment stands. `ran` reads the session's `RAN_COMMANDS_FILE`.
+ */
+export function replayableBranch<T extends BatchEntry>(
+	branch: readonly T[],
+	ran: (toolCallId: string) => boolean,
+): T[] | undefined {
+	const batch = lastToolBatch(branch);
+	if (!batch) return undefined;
+	const calls = new Map(batch.calls.map(call => [call.id, call]));
+	const hidden = new Set<T>();
+	for (const entry of branch.slice(batch.index + 1)) {
+		const id = startedCall(entry);
+		const call = id === undefined ? undefined : calls.get(id);
+		if (!call) continue;
+		if (!landedNothing(call, ran)) return undefined;
+		hidden.add(entry);
+	}
+	return hidden.size === 0 ? undefined : branch.filter(entry => !hidden.has(entry));
+}

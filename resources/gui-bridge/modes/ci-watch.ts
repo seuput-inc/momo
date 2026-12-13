@@ -275,7 +275,7 @@ export function install(pi: ExtensionAPI): void {
 		if (event.toolName === "bash" && typeof command === "string" && isPushCommand(command))
 			pushCalls.add(event.toolCallId);
 	});
-	// shortcut: a push sent to the background (`async` bash) ends here before its output exists and is missed; read its job's end if agents push that way.
+	// shortcut: a push sent to the background (a message or the 60 s window, `git push &`, bash `async` before omp 19.4.10) ends here before its output exists and is missed; read its job's end if agents push that way.
 	pi.on("tool_execution_end", event => {
 		if (!pushCalls.delete(event.toolCallId)) return;
 		void detect(outputText(event.result)).catch((error: unknown) =>

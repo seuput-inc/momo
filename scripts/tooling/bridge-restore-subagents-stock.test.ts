@@ -554,7 +554,8 @@ describe.skipIf(!existsSync(omp))("revived subagents on stock omp", () => {
 	// to replay, and each revived subagent ended at once, "failed in 353ms", "Subagent ended without a final message":
 	// the parent redid all their work. Closed the way stock's exit recovery closes it, stock replays the cut call; from
 	// 20 Nov 2026 (the owner's B2: a relaunch never runs a command twice) quit-journal.ts answers that replay with what
-	// the earlier process recorded instead of running it, and the revived subagent's model goes on from there.
+	// the earlier process recorded instead of running it, and the revived subagent's model goes on from there. Since
+	// omp 19.4.1 stock replays no started call: the revived subagent's model goes on from the cut call's result.
 	it("goes on with a subagent a stop cut off in a call, without running the call again, and names it in the parent's note", async () => {
 		const BASH: Step = {
 			tool: "bash",

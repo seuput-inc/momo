@@ -156,20 +156,17 @@ const REVIEW_SECTION_SHAPES: Readonly<Record<string, "array" | "scalar">> = {
  * Stock `assembleYieldResult` (pi-coding-agent/src/task/yield-sections.ts) as
  * stock's task renderer calls it for a review: reviewer section shapes and no
  * last-assistant-turn fallback. The renderer cannot load stock modules, so
- * this copy is pinned to stock by task-review-stock.test.ts. An explicit
- * terminal payload (the last non-incremental yield, when it carries data)
- * wins; otherwise incremental (array-typed) sections merge.
+ * this copy is pinned to stock by task-review-stock.test.ts. The last complete
+ * result (a non-incremental yield carrying data) replaces every yield before it,
+ * and labelled incremental (array-typed) sections sent after it replace it in
+ * turn (omp 19.6); those sections merge.
  */
 export function assembleReviewYield(items: RenderYieldItem[]): unknown {
 	const incremental = (item: RenderYieldItem): boolean => Array.isArray(item.type) && item.type.length > 0;
-	let terminal: RenderYieldItem | undefined;
-	for (let index = items.length - 1; index >= 0 && !terminal; index--) {
-		if (!incremental(items[index])) terminal = items[index];
-	}
-	if (terminal?.data !== undefined) return terminal.data;
+	const complete = items.findLastIndex(item => !incremental(item) && item.data !== undefined);
 	const sections: Record<string, unknown> = {};
 	const counts = new Map<string, number>();
-	for (const item of items) {
+	for (const item of items.slice(complete + 1)) {
 		if (item.status === "aborted" || !incremental(item)) continue;
 		for (const label of yieldLabels(item.type)) {
 			const shape = REVIEW_SECTION_SHAPES[label];
@@ -181,7 +178,8 @@ export function assembleReviewYield(items: RenderYieldItem[]): unknown {
 			counts.set(label, count + 1);
 		}
 	}
-	return counts.size > 0 ? sections : undefined;
+	if (counts.size > 0) return sections;
+	return complete >= 0 ? items[complete]?.data : undefined;
 }
 
 /** The review verdict stock's task renderer shows, or undefined when the yields carry none. */

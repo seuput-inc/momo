@@ -107,8 +107,8 @@ const ROMAN_PAIRS: Array<[number, string]> = [
 	[1, "I"],
 ];
 
-/** One-based ASCII roman numeral for display (I, II, III, IV, …). A copy of
- * stock `phaseRomanNumeral` (pi-coding-agent/src/tools/details/todo.ts), which the renderer
+/** One-based ASCII roman numeral for display (I, II, III, IV, …). A copy of stock `romanNumeral`
+ * (pi-utils/src/format.ts), which pi-coding-agent's `tools/details/todo` numbers phases with and the renderer
  * cannot import; todo-stock.test.ts pins it to stock. */
 export function phaseRomanNumeral(oneBasedIndex: number): string {
 	if (oneBasedIndex <= 0) return "";

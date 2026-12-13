@@ -559,7 +559,19 @@ export const methods: BridgeMethods = {
 			// subagent registry (`get_subagents`, the `subagent_*` frames) listens on `subagentEventBus` only.
 			// The cast: TaskTool keeps its ToolSession in a TypeScript-private `session` field.
 			const taskTool = session.getToolByName("task") as { session?: RestoreOptions } | undefined;
-			keepSectionsOnRestore(Object.getPrototypeOf(session));
+			const proto: object = Object.getPrototypeOf(session);
+			// A card the stop cut comes back: its batch runs again (quit-journal.ts). Wrapped inside the sections' wrapper,
+			// so only stock's restore reads the branch it is handed.
+			await import("./quit-journal")
+				.then(module => module.replayCutCardsOnRestore(proto))
+				.catch((error: unknown) =>
+					env.emit({
+						type: "notice",
+						level: "error",
+						message: `Reopening the card the restart cut failed: ${error instanceof Error ? error.message : String(error)}`,
+					}),
+				);
+			keepSectionsOnRestore(proto);
 			const outcome = await restore.restoreSession(session, {
 				eventBus: taskTool?.session?.eventBus,
 				subagentEventBus: taskTool?.session?.subagentEventBus,

@@ -28,6 +28,22 @@ const SETTING_CONDITIONS: Record<string, { parent: string; visible: (values: Rec
 		parent: "composer.predictions",
 		visible: values => values["composer.predictions"] === true,
 	},
+	usageLinesShown: {
+		parent: "display.usage.enabled",
+		visible: values => values["display.usage.enabled"] === true,
+	},
+	// Stock's `showsUsage(usageItems(s), "request")`: a `request.*` usage item while usage lines are on.
+	requestUsageShown: {
+		parent: "display.usage.items",
+		visible: values => {
+			const items = values["display.usage.items"];
+			return (
+				values["display.usage.enabled"] === true &&
+				Array.isArray(items) &&
+				items.some(item => typeof item === "string" && item.startsWith("request."))
+			);
+		},
+	},
 };
 
 const PROJECT_SOURCE_GATES: Readonly<Record<string, true>> = {
@@ -35,6 +51,9 @@ const PROJECT_SOURCE_GATES: Readonly<Record<string, true>> = {
 	restrictedFoldersNotProject: true,
 	perCallModelAllowNotProject: true,
 	unpausedProvidersNotProject: true,
+	lspProjectConfigNotProject: true,
+	lspLocalBinariesNotProject: true,
+	lspWorkspaceDiagnosticsNotProject: true,
 };
 
 /** Match stock's value and source gates; host-only conditions stay visible. */

@@ -19,7 +19,7 @@ import { RM_TEMP } from "../../e2e/fixture/test-fake-omp";
 import { KEEP_CLI_ENV } from "../../resources/gui-bridge/kept-jobs-core";
 import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "./bridge-client";
 import { nativeBinPath } from "./native-bin";
-import { configDirName, OMP_COMMAND, INSTALLED_OMP as omp, stopOmpDaemon } from "./test-bridge-probe";
+import { configDirName, OMP_COMMAND, INSTALLED_OMP as omp, stockSource, stopOmpDaemon } from "./test-bridge-probe";
 
 /**
  * A relaunch continues a turn that Momo's quit cut while omp was preparing its next model request (bridge
@@ -303,6 +303,7 @@ async function startOmp(
 interface Entry {
 	type?: string;
 	customType?: string;
+	content?: unknown;
 	data?: { kind?: string; pendingToolCalls?: unknown[] };
 	message?: { role?: string; content?: unknown; stopReason?: string };
 }
@@ -463,9 +464,12 @@ describe.skipIf(!existsSync(omp))(
 
 /**
  * A relaunch never cuts a short command nor runs one a second time (quit-journal.ts). Stock aborts a running command
- * when its stdin closes, and its restore then replays a batch whose every result is an error with the same call id and
- * arguments: a cut `git commit` was made twice after an update restart (19 Nov 2026). Each command appends a line to
- * a counter file, so the counter says how often it ran.
+ * when its stdin closes, and its restore before omp 19.4.1 replayed a batch whose every result is an error with the
+ * same call id and arguments: a cut `git commit` was made twice after an update restart (19 Nov 2026), and
+ * quit-journal.ts refuses such a replay ("Not run again"). Since 19.4.1 stock runs no started call again: the model
+ * answers from what the cut command returned, and the bridge lets only a call that landed nothing run again
+ * (`replayableBranch`), which a command that reached the shell never is. Each command appends a line to a counter
+ * file, so the counter says how often it ran.
  */
 describe.skipIf(!existsSync(omp))("a command a stop or a crash cuts, on stock omp", () => {
 	async function cutCommand(script: (counter: string) => string, end: "quit" | "kill") {
@@ -503,52 +507,116 @@ describe.skipIf(!existsSync(omp))("a command a stop or a crash cuts, on stock om
 
 	it("never runs a command again that failed while the stop waited for it", async () => {
 		const { results, runs } = await cutCommand(counter => `echo ran >> "${counter}"; sleep 2; exit 3`, "quit");
-		expect(textOf(results().at(-1)?.message?.content)).toContain("Not run again");
+		expect(results()).toHaveLength(1);
+		expect(textOf(results()[0]?.message?.content)).toContain("[exit code 3]");
 		expect(runs()).toBe(1);
 	}, 240_000);
 
 	it("never runs a command again that a crash cut", async () => {
 		// The killed omp leaves its command running on Windows: a short one, so it lets the test's folders go.
 		const { results, runs } = await cutCommand(counter => `echo ran >> "${counter}"; sleep 8`, "kill");
-		expect(textOf(results().at(-1)?.message?.content)).toContain("Not run again");
+		expect(results()).toHaveLength(1);
+		expect(textOf(results()[0]?.message?.content)).toContain("its outcome is unknown");
 		expect(runs()).toBe(1);
 	}, 240_000);
 });
 
 /**
- * A background job runs on through a relaunch (kept-jobs.ts, `momo keep`): stock ran it in omp's own shell, so the
- * relaunch ended it and the agent was told to start it again. The command logs its start and its end to a counter
- * file; the relaunch comes while it sleeps.
+ * Whether the installed omp's bash tool takes `async`: an omp before 19.4.10. Only there is a background job kept
+ * running through a relaunch (kept-jobs.ts, `momo keep`); from 19.4.10 (the tested omp) the relaunch names each
+ * background job it ended, with its command (the owner's decision on #603, 14 Dec 2026).
+ */
+const bashTakesAsync = (() => {
+	const bash = stockSource("pi-coding-agent", "tools/bash.ts");
+	return bash !== null && /"async\?":\s*"boolean"/.test(readFileSync(bash, "utf8"));
+})();
+
+/**
+ * A background job across a relaunch. The command logs its start and its end to a counter file; the relaunch comes
+ * while it sleeps. One of the two tests is registered, by the installed omp: a skipped stock test fails CI's omp runs
+ * unless it names a reason (`EXPECTED_STOCK_SKIPS`), and each omp has one behavior.
  */
 describe.skipIf(!existsSync(omp) || !existsSync(nativeBinPath("momo")))("a background job on stock omp", () => {
-	it("keeps running through a relaunch, once, and its result reaches the agent after it", async () => {
-		const { isolated, root } = testFolders("kept");
-		const counter = join(root, "counter").replaceAll("\\", "/");
-		// The output is computed, so it reaches a request only from the job's result, never from the call's command.
-		const command = `echo started >> "${counter}"; sleep 8; echo KEPT-$((40 + 2)); echo finished >> "${counter}"`;
-		const provider = await startProvider([{ tool: "bash", args: { command, async: true, i: "kept" } }]);
-		const { hold } = writeHoldExtension(isolated, "user");
-		rmSync(hold);
-		const keep = { [KEEP_CLI_ENV]: nativeBinPath("momo") };
-		const first = await startOmp(provider, isolated, root, false, keep);
-		await first.send({ type: "prompt", message: FIRST });
-		await expect
-			.poll(() => first.frames.filter(frame => frame.type === "agent_end").length, { timeout: 60_000 })
-			.toBe(1);
-		await first.send({ type: "prompt", message: SECOND });
-		await expect.poll(() => existsSync(counter), { timeout: 60_000 }).toBe(true);
-		await expect.poll(() => provider.continued, { timeout: 60_000 }).toBe(1);
-		await first.quit();
-		const lines = () => readFileSync(counter, "utf8").split("\n").filter(Boolean);
-		expect(lines()).toEqual(["started"]);
-		const second = await startOmp(provider, isolated, root, true, keep);
-		const outcome = await second.bridge.request<{ jobs: string[]; followUp: boolean }>(
-			"composer.restore_interrupted",
-			{},
-		);
-		expect(outcome).toMatchObject({ jobs: [], followUp: false });
-		await expect.poll(() => provider.requests.some(body => body.includes("KEPT-42")), { timeout: 60_000 }).toBe(true);
-		expect(lines()).toEqual(["started", "finished"]);
-		expect(journal(isolated).some(entry => entry.customType === "momo-restart-jobs")).toBe(false);
-	}, 240_000);
+	const keep = { [KEEP_CLI_ENV]: nativeBinPath("momo") };
+	const lines = (counter: string) => readFileSync(counter, "utf8").split("\n").filter(Boolean);
+
+	if (bashTakesAsync) {
+		// Stock ran a job (`async: true`) in omp's own shell, so the relaunch ended it and the agent was told to start
+		// it again: kept-jobs.ts runs it under `momo keep` and registers it again after the relaunch.
+		it("keeps running through a relaunch, once, and its result reaches the agent after it", async () => {
+			const { isolated, root } = testFolders("kept");
+			const counter = join(root, "counter").replaceAll("\\", "/");
+			// The output is computed, so it reaches a request only from the job's result, never from the call's command.
+			const command = `echo started >> "${counter}"; sleep 8; echo KEPT-$((40 + 2)); echo finished >> "${counter}"`;
+			const provider = await startProvider([{ tool: "bash", args: { command, async: true, i: "kept" } }]);
+			const { hold } = writeHoldExtension(isolated, "user");
+			rmSync(hold);
+			const first = await startOmp(provider, isolated, root, false, keep);
+			await first.send({ type: "prompt", message: FIRST });
+			await expect
+				.poll(() => first.frames.filter(frame => frame.type === "agent_end").length, { timeout: 60_000 })
+				.toBe(1);
+			await first.send({ type: "prompt", message: SECOND });
+			await expect.poll(() => existsSync(counter), { timeout: 60_000 }).toBe(true);
+			await expect.poll(() => provider.continued, { timeout: 60_000 }).toBe(1);
+			await first.quit();
+			expect(lines(counter)).toEqual(["started"]);
+			const second = await startOmp(provider, isolated, root, true, keep);
+			const outcome = await second.bridge.request<{ jobs: string[]; followUp: boolean }>(
+				"composer.restore_interrupted",
+				{},
+			);
+			expect(outcome).toMatchObject({ jobs: [], followUp: false });
+			await expect
+				.poll(() => provider.requests.some(body => body.includes("KEPT-42")), { timeout: 60_000 })
+				.toBe(true);
+			expect(lines(counter)).toEqual(["started", "finished"]);
+			expect(journal(isolated).some(entry => entry.customType === "momo-restart-jobs")).toBe(false);
+		}, 240_000);
+	} else {
+		// The tested omp's bash has no `async`: a command reaches the background by itself (its 60 s window, or a
+		// message that arrives while it runs) in omp's own shell, the relaunch ends it, and nothing is kept. The
+		// relaunch names it once, by id, intent and command; neither Momo nor stock runs it again.
+		it("is named once, with its command, by the relaunch that ended it, and never runs again", async () => {
+			const { isolated, root } = testFolders("named");
+			const counter = join(root, "counter").replaceAll("\\", "/");
+			const command = `echo started >> "${counter}"; sleep 30; echo finished >> "${counter}"`;
+			const provider = await startProvider([{ tool: "bash", args: { command, i: "slow suite" } }]);
+			const { hold } = writeHoldExtension(isolated, "user");
+			rmSync(hold);
+			const first = await startOmp(provider, isolated, root, false, keep);
+			await first.send({ type: "prompt", message: FIRST });
+			await expect
+				.poll(() => first.frames.filter(frame => frame.type === "agent_end").length, { timeout: 60_000 })
+				.toBe(1);
+			await first.send({ type: "prompt", message: SECOND });
+			await expect.poll(() => existsSync(counter), { timeout: 60_000 }).toBe(true);
+			// A message while the command runs moves it to the background; the turn goes on without its result.
+			await first.send({ type: "steer", message: "carry on while it runs" });
+			await expect.poll(() => provider.continued, { timeout: 60_000 }).toBeGreaterThanOrEqual(1);
+			await first.quit();
+			expect(lines(counter)).toEqual(["started"]);
+			const second = await startOmp(provider, isolated, root, true, keep);
+			const outcome = await second.bridge.request<{ jobs: string[]; followUp: boolean }>(
+				"composer.restore_interrupted",
+				{},
+			);
+			expect(outcome.followUp).toBe(true);
+			expect(outcome.jobs).toHaveLength(1);
+			const [job] = outcome.jobs;
+			const line = `- ${job}: slow suite — \`${command}\``;
+			const notices = () => journal(isolated).filter(entry => entry.customType === "momo-restart-jobs");
+			await expect.poll(() => notices().length, { timeout: 60_000 }).toBe(1);
+			expect(textOf(notices()[0]?.content)).toContain(line);
+			await expect
+				.poll(() => provider.requests.some(body => body.includes(JSON.stringify(line).slice(1, -1))), {
+					timeout: 60_000,
+				})
+				.toBe(true);
+			// The model answered the notice; the command was not started again: the agent decides what still runs.
+			await expect.poll(() => provider.continued, { timeout: 60_000 }).toBeGreaterThanOrEqual(2);
+			expect(notices()).toHaveLength(1);
+			expect(lines(counter)).toEqual(["started"]);
+		}, 240_000);
+	}
 });

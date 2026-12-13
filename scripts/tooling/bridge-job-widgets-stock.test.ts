@@ -17,7 +17,11 @@ import { removeWhenFree } from "./test-folders";
  * it for every job; stock has no job read that does not view. The GUI never draws those widgets, so Momo holds
  * `async.widgets` off (thinking-default-core.ts); a value in config.yml is the user's and wins.
  */
-/** A background job that outlives stock's 15 s `authorAfterMs` and prints one line a second. */
+/**
+ * A job that outlives stock's 15 s `authorAfterMs` and prints one line a second. It starts as a plain command and a
+ * message moves it to the background at once (stock's steering signal): omp 19.4.10 took bash `async` away, and the
+ * 60 s window would outlast the job.
+ */
 const JOB = "for i in $(seq 1 24); do echo line $i; sleep 1; done";
 
 interface Provider {
@@ -107,10 +111,7 @@ async function startProvider(): Promise<Provider> {
 			const main = tools.some(tool => tool.endsWith("bash"));
 			if (main && toolResults > 0) started.resolve();
 			res.end(
-				reply(
-					main && toolResults === 0 ? { tool: "bash", args: { command: JOB, async: true } } : { text: "STARTED" },
-					tools,
-				),
+				reply(main && toolResults === 0 ? { tool: "bash", args: { command: JOB } } : { text: "STARTED" }, tools),
 			);
 		});
 	});
@@ -146,6 +147,8 @@ afterAll(async () => {
 interface Omp {
 	bridge: GuiBridgeClient;
 	send(command: Record<string, unknown>): void;
+	/** Resolves once the agent's `bash` call started. */
+	shellStarted: Promise<void>;
 }
 
 /** One omp over `--mode rpc-ui` with the GUI bridge, the fake model as default and `smol`, `config` appended to config.yml. */
@@ -200,8 +203,10 @@ async function startOmp(provider: Provider, config: string): Promise<Omp> {
 	});
 	const exited = new Promise<void>(done => child.once("exit", () => done()));
 	let ready = false;
+	const shellStarted = Promise.withResolvers<void>();
 	createInterface({ input: child.stdout }).on("line", line => {
 		if (line.includes('"type":"ready"')) ready = true;
+		if (line.includes('"type":"tool_execution_start"') && line.includes('"toolName":"bash"')) shellStarted.resolve();
 	});
 	const bridge = new GuiBridgeClient(address);
 	cleanups.push(async () => {
@@ -223,7 +228,12 @@ async function startOmp(provider: Provider, config: string): Promise<Omp> {
 			{ timeout: 60_000, message: `bridge never came up\n${stderr.slice(-2000)}` },
 		)
 		.toBe(true);
-	return { bridge, send: command => child.stdin.write(`${JSON.stringify({ id: "p1", ...command })}\n`) };
+	let sent = 0;
+	return {
+		bridge,
+		send: command => child.stdin.write(`${JSON.stringify({ id: `p${++sent}`, ...command })}\n`),
+		shellStarted: shellStarted.promise,
+	};
 }
 
 interface Run {
@@ -245,6 +255,8 @@ async function scenario(config: string, poll: boolean): Promise<Run> {
 	cleanups.push(() => provider.close());
 	const session = await startOmp(provider, config);
 	session.send({ type: "prompt", message: "start the background job" });
+	await session.shellStarted;
+	session.send({ type: "steer", message: "carry on while it runs" });
 	await provider.jobStarted;
 	let polls = 0;
 	const end = Date.now() + JOB_LIFE_MS;

@@ -74,7 +74,15 @@ describe.skipIf(!stockRoot)("sessions.owned against stock's ownership lease (ins
 		const sessionsRoot = path.join(dir, "sessions");
 		await fs.mkdir(path.join(sessionsRoot, "-p"), { recursive: true });
 		const sessionPath = path.join(sessionsRoot, "-p", "2026-10-23T00-00-00-000Z_owned-1.jsonl");
-		const env = { OMP_PACKAGE_ROOT: stockRoot ?? "", PI_TEST_SESSION_OWNERS_DIR: path.join(dir, "owners") };
+		// omp 19.6 keeps ownership leases in its daemon (`session/lease-client.ts`): a process with no daemon to reach
+		// holds its lease alone, as a live omp never does. Every process here reaches one isolated daemon, which exits
+		// once nobody is connected.
+		const env = {
+			OMP_PACKAGE_ROOT: stockRoot ?? "",
+			OMP_DAEMON_DIR: path.join(dir, "daemon"),
+			OMP_DAEMON_IDLE_GRACE_MS: "0",
+			OMP_DAEMON_IDLE_EXIT_GRACE_MS: "0",
+		};
 		// A titled journal as stock writes it: its fixed-width title slot first, then the session header.
 		const titleSlot = path.join(stockRoot ?? "", "src", "session", "session-title-slot.ts");
 		const writer = bun(
@@ -149,12 +157,14 @@ describe.skipIf(!stockRoot)("sessions.owned against stock's ownership lease (ins
 		await expect(del(withRegularCompanion)).rejects.toThrow("Invalid session artifact path");
 		expect(await fs.readFile(regularCompanion, "utf8")).toBe("keep-me");
 
-		// Another omp's hold, the way stock takes it when a session is opened (`FileSessionStorage.claimSession`).
+		// Another omp's hold, the way stock takes it when a session is opened (`FileSessionStorage.claimSession`), through
+		// the daemon a live omp starts.
 		const storage = path.join(stockRoot ?? "", "src", "session", "session-storage.ts");
+		const daemon = path.join(stockRoot ?? "", "src", "daemon", "client.ts");
 		const holder = bun(
 			[
 				"-e",
-				`const { tryAcquireSessionLease } = await import(${JSON.stringify(storage)}); const lease = tryAcquireSessionLease("owned-1"); console.log(lease ? "held" : "busy"); await new Promise(() => {});`,
+				`const { daemonClient } = await import(${JSON.stringify(daemon)}); await daemonClient(); const { tryAcquireSessionLease } = await import(${JSON.stringify(storage)}); const lease = tryAcquireSessionLease("owned-1"); console.log(lease ? "held" : "busy"); await new Promise(() => {});`,
 			],
 			env,
 		);

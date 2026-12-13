@@ -5,11 +5,13 @@
  * a session with the memory and REA MCP servers (omp 18.12.6). The hook drops a notice the prompt wholly covers and
  * keeps everything else; its text constants are pinned to stock's template and prompt below.
  */
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { dropCoveredNotices, noticeCoveredByPrompt } from "../../resources/gui-bridge/xdev-notice-core";
+import { bunBin } from "../test-bun";
 
 const CATALOG = [
 	"- xd://gui_visualize — Show the user a page in the Preview panel.",
@@ -129,14 +131,33 @@ describe("xdev mount notice dedupe", () => {
 
 const stockRoot = join(homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-coding-agent");
 
+/** Stock's command notice and catalog for `added`, rendered by stock's own template engine (pi-utils `prompt`). */
+function renderCommandNotice(added: { name: string; summary: string }[], catalog: { name: string; summary: string }[]) {
+	const system = join(stockRoot, "src/prompts/system");
+	const script = `
+		const { prompt } = await import(${JSON.stringify(join(stockRoot, "../pi-utils/src/index.ts"))});
+		const read = name => Bun.file(${JSON.stringify(system)} + "/" + name).text();
+		console.log(JSON.stringify({
+			notice: prompt.render(await read("tool-command-mount-notice.md"), { added: ${JSON.stringify(added)}, removed: [], docs: "" }),
+			catalog: prompt.render(await read("tool-command-catalog.md"), { entries: ${JSON.stringify(catalog)} }),
+		}));
+	`;
+	return JSON.parse(execFileSync(bunBin(), ["--eval", script], { encoding: "utf8", timeout: 30_000 })) as {
+		notice: string;
+		catalog: string;
+	};
+}
+
 describe.skipIf(!existsSync(stockRoot))("against the installed omp", () => {
 	it("its mount notice template renders the lines the dedupe parses", () => {
 		const commandNotice = join(stockRoot, "src/prompts/system/tool-command-mount-notice.md");
 		if (existsSync(commandNotice)) {
-			const template = readFileSync(commandNotice, "utf8");
-			expect(template).toContain("Tool command inventory changed.");
-			expect(template).toContain("- `{{this.name}}` — {{this.summary}}");
-			expect(template).toContain("Run `<tool> --help` before first use.");
+			const lsp = { name: "lsp", summary: "Inspect symbols." };
+			const { notice, catalog } = renderCommandNotice([lsp], [lsp, { name: "gh", summary: "GitHub." }]);
+			expect(notice.split("\n").slice(0, 2)).toEqual(["<system-notice>", "Tool command inventory changed."]);
+			expect(noticeCoveredByPrompt(notice, ["base prompt", catalog])).toBe(true);
+			const newer = renderCommandNotice([{ name: "jq", summary: "Query JSON." }], [lsp]);
+			expect(noticeCoveredByPrompt(newer.notice, ["base prompt", newer.catalog])).toBe(false);
 			return;
 		}
 		const template = readFileSync(join(stockRoot, "src/prompts/system/xdev-mount-notice.md"), "utf8");

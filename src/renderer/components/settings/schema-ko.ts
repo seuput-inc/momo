@@ -2207,4 +2207,264 @@ export const KO_SETTINGS: Record<string, { label: string; description?: string }
 		label: "인스턴스 간 에이전트 메시지",
 		description: "이 폴더의 다른 omp 인스턴스가 에이전트 출력을 읽고, 에이전트를 깨울 수 있는 메시지를 보내게 해요",
 	},
+	// Settings omp 19.6 added (the tested omp from #603).
+	"act.enabled": {
+		label: "Act(판정 모델이 고르는 클릭)",
+		description:
+			"브라우저 도구의 tab.act/tab.expect와 데스크톱 제어의 win.act/win.expect를 켜요. judge 역할의 판정 모델이 의도가 가리키는 요소를 고르거나 화면을 확인해요. 자동은 첫 번째로 사용할 수 있는 판정 모델이 네이티브일 때 켜요.",
+	},
+	"browser.relayBrowser": {
+		label: "브라우저 릴레이 대상 브라우저",
+		description:
+			"`omp browser-relay install`이 확장을 등록하고 `omp browser-relay chill`이 다시 시작하는 브라우저예요. 자동은 Google Chrome이 설치되어 있으면 Google Chrome을, 없으면 처음 찾은 지원 브라우저를 골라요. 지정한 브라우저가 설치되어 있지 않으면 알려 주고, 다른 브라우저로 대신하지 않아요.",
+	},
+	"codexResets.expirySalvage": {
+		label: "Codex 리셋 만료 살리기",
+		description:
+			"소진된 채팅 한도가 없어도 곧 만료될 저장된 Codex 리셋을 써요(전체 리셋을 쓰면 남은 주간 여유분이 사라지고 한도가 처음부터 다시 시작돼요). 끄면 자동 사용은 한도가 소진되어 막힌 계정만 복구하고, 만료되는 크레딧은 만료 5분 전 마지막 기회까지 포함해 그대로 소멸돼요.",
+	},
+	"compaction.handoffTimeoutSeconds": {
+		label: "핸드오프 타임아웃",
+		description:
+			"핸드오프 문서 생성에 허용하는 시간(초)이에요. 넘으면 실패로 처리하고 자동 압축이 다음 방법을 시도해요. 0이면 제한하지 않아요.",
+	},
+	"compaction.idleMethodOrder": {
+		label: "유휴 압축 방법 순서",
+		description:
+			"유휴 압축에서 선호하는 대체 순서예요. 프리픽스 캐시와 무관한 방법(spotlight, shake, smolscan, snapcompact)은 콜드 재개 때로 미루고, 웜 프리픽스를 쓰는 방법(remote, handoff, soft)은 유휴 타이머에 맞춰 실행해요.",
+	},
+	"compaction.spotlightTargetTokens": {
+		label: "Spotlight 목표 토큰 수",
+		description: "Spotlight 문맥 기반 압축과 점진적 다듬기의 목표 토큰 예산이에요.",
+	},
+	"compaction.summaryMaxTokens": { label: "압축 요약 최대 토큰 수" },
+	"composer.predictionTimeoutMs": {
+		label: "예측 타임아웃",
+		description:
+			"예측을 기다리는 시간이에요. 그때까지 도착하지 않은 예측은 더 이상 표시하지 않아요. 예측이 자주 시간 초과되는 느린 프로바이더에서는 늘려 주세요.",
+	},
+	"composer.providerIcon": {
+		label: "프로바이더 아이콘",
+		description:
+			"네이티브 입력창 바에서 모델 이름 앞에 프로바이더 아이콘을 붙여요. /model 허브에서 설정한 아이콘(models.yml의 `providerIcons`)을 쓰고, 없으면 Tern에 있는 해당 프로바이더 로고를 써요.",
+	},
+	"dev.perfSampling": {
+		label: "백그라운드 CPU 샘플링",
+		description:
+			"에이전트 실행 중에 무작위 간격으로 모든 스레드를 5~20초 동안 CPU 프로파일링해요. 데몬이 CPU 핫스폿과 이벤트 루프 멈춤을 에이전트 폴더 아래 perf/perf.db에 모아요.",
+	},
+	"display.stepSummaries": {
+		label: "단계 요약",
+		description:
+			"도구를 호출한 각 단계의 사용량 행 위에 쉬운 영어로 설명을 달아요. 읽기 그룹으로 접힌 읽기 단계는 자기 행이 없어서 설명이 붙지 않아요. 설명마다 tiny 역할의 모델에 작은 요청을 하나 보내며, models.offline이 켜져 있지 않으면 다른 프로바이더일 수 있어요. 요청에는 단계의 텍스트와 도구 호출, 결과가 담기지만 내 요청이나 모델의 사고는 담기지 않아요.",
+	},
+	"display.toolActivity": {
+		label: "도구 활동",
+		description:
+			"모델이 시작한 도구 호출을 트랜스크립트에 표시하는 방식이에요(간결하게 표시하면 호출마다 상태 행 하나를 그리고, 도구 출력 토글로 전체 카드를 열어요).",
+	},
+	"display.usage.enabled": {
+		label: "사용량 줄",
+		description: "어시스턴트 답변 아래에 사용량을 표시해요. 표시할 내용은 '사용량 항목'에서 골라요.",
+	},
+	"display.usage.items": {
+		label: "사용량 항목",
+		description:
+			"턴 항목은 턴을 끝내는 답변 아래에 줄 하나로 그리고, 요청 항목은 요청마다 그 아래에 행 하나로 그려요.",
+	},
+	enabledExtensions: { label: "활성화된 확장" },
+	"eval.envPassthrough.names": { label: "Eval에 전달할 환경 변수 이름" },
+	"eval.envPassthrough.prefixes": { label: "Eval에 전달할 환경 변수 접두사" },
+	"exa.searchMode": { label: "Exa 검색 모드", description: "API 키가 있을 때 Exa가 검색하는 방식이에요." },
+	"find.timeoutMs": {
+		label: "Find 타임아웃",
+		description:
+			"find 도구 호출 한 번에 허용하는 실제 경과 시간(밀리초, 1000~600000)이에요. 판정 모델이 느리거나 순차로 처리하면 늘려 주세요. 시간이 다 되면 find는 그때까지 검증한 결과를 반환해요.",
+	},
+	"git.childRepoDiscovery": {
+		label: "하위 저장소 찾기",
+		description:
+			"저장소 밖에서는 바로 아래 하위 폴더를 살펴보고, 하위 체크아웃이 하나뿐이면 그것을 상태 표시줄, git/PR 조회, 프롬프트 컨텍스트에 써요.",
+	},
+	"gitlab.enabled": {
+		label: "GitLab CLI",
+		description:
+			"gitlab 도구를 활성화해요(op 기반 디스패치로 프로젝트, 파일, issue, merge request, 토론, 검색, checkout, push, CI 파이프라인 워크플로를 다뤄요).",
+	},
+	"images.noAutoResize": {
+		label: "원본 이미지 크기 유지",
+		description:
+			"모델 호환성을 위해 큰 이미지를 최대 1568px로 줄이지 않아요. 첨부한 이미지와 @file 이미지는 원본 크기를 유지하며, 프로바이더가 거부할 수 있어요. 확장의 before_agent_start 페이로드와 사용자 지정 메시지에서 온 이미지는 이 설정과 관계없이 크기 제한이 유지돼요. 확장 컨텍스트 훅이 추가한 이미지는 크기를 바꾸지 않아요. 단, 모델이 디코딩할 수 없는 WebP는 이 설정이 켜져 있으면 원본 크기로 다시 인코딩해요.",
+	},
+	"images.questionRouting": {
+		label: "이미지 질문 라우팅",
+		description:
+			"read의 ?q= 이미지 질문에 답할 모델이에요. 자동은 vision 역할, default 역할, 현재 모델 순으로 시도한 뒤 사용 가능한 비전 모델을 아무거나 쓰며, 다른 프로바이더의 모델일 수 있어요. '현재 모델만'은 현재 모델만 쓰고, 그 모델이 이미지를 읽지 못하면 실패해요.",
+	},
+	"input.confirmClear": {
+		label: "지우기 확인",
+		description:
+			"내용이 있는 프롬프트에서 ⌃C를 눌렀을 때 지우기 전에 할 동작이에요. 아무것도 하지 않고 바로 지우거나, 잠시 안에 한 번 더 눌러야 지우거나, 확인을 물을 수 있어요.",
+	},
+	"input.confirmExit": {
+		label: "종료 확인",
+		description:
+			"빈 에디터에서 ⌃D를 눌렀을 때 종료하기 전에 할 동작이에요. 아무것도 하지 않고 바로 종료하거나, 잠시 안에 한 번 더 눌러야 종료하거나, 확인을 물을 수 있어요.",
+	},
+	"input.confirmInterrupt": {
+		label: "턴 중단 확인",
+		description: "메인 에이전트 턴이 실행 중일 때 ⎋를 누르면 중단하기 전에 물어요. 중단 버튼은 여전히 바로 중단해요.",
+	},
+	"input.continueShortcuts": {
+		label: "계속하기 단축어",
+		description:
+			"이 중 하나만 정확히 입력해 보내면 메시지를 보내지 않고 에이전트를 재개해요. 실행 중인 턴이 있으면 중단해요. 선택하지 않은 항목은 일반 메시지로 보내요.",
+	},
+	"launch.ownerNotifications": { label: "서비스 소유자 알림" },
+	"live.sleepPrevention": {
+		label: "실시간 음성 잠자기 방지",
+		description:
+			"실시간 통화가 연결된 동안 내내 컴퓨터가 잠자기에 들지 않게 해요. 듣는 중이나 턴 사이에도 마찬가지예요. 수동 잠금은 그대로 동작해요.",
+	},
+	"lsp.localBinaries": {
+		label: "프로젝트 로컬 LSP 실행 파일",
+		description:
+			"PATH보다 프로젝트 폴더(node_modules/.bin, .venv/bin, venv/bin, vendor/bundle/bin, bin, …)의 언어 서버 실행 파일을 우선해요. 끄면 PATH에서만 서버를 찾아요. 프로젝트 설정으로는 바꿀 수 없어요.",
+	},
+	"lsp.projectConfig": {
+		label: "프로젝트 LSP 설정",
+		description:
+			"프로젝트에서 언어 서버 정의를 불러와요(작업 폴더의 lsp.json/.lsp.*, .omp/·.claude/ 등 프로젝트 설정 폴더 아래의 lsp.*, 프로젝트 범위 플러그인). 끄면 사용자 수준 설정만 적용돼요. 프로젝트 설정으로는 바꿀 수 없어요.",
+	},
+	"lsp.workspaceDiagnostics": {
+		label: "워크스페이스 진단",
+		description:
+			'file "*"로 요청한 lsp 진단이 프로젝트 검사 도구(cargo check, npx tsc --noEmit, go build, pyright)를 실행하게 해요. 이 도구들은 프로젝트가 제어하는 코드와 설정을 실행해요. 프로젝트 설정으로는 바꿀 수 없어요.',
+	},
+	"mcp.acpServers": { label: "ACP 서버" },
+	"mcp.allowedServers": { label: "허용된 MCP 서버" },
+	"prewalk.escalateTimeoutMs": {
+		label: "Escalate 판정 타임아웃",
+		description:
+			"자동 사전 탐색의 Escalate 모드가 준비 전에 판정 모델을 기다리는 시간(밀리초, 기본 1000)이에요. 이보다 늦게 답하면 작업은 현재 모델에 그대로 남아요. 판정 모델이 보통 1초 넘게 걸려 답하면 늘려 주세요.",
+	},
+	"providers.anthropic.cacheKeepalive": {
+		label: "Anthropic 캐시 유지",
+		description:
+			"내가 활동하는 동안 Claude 구독 세션의 1시간 프롬프트 캐시를 30초마다 갱신해 유지해요(계정에서 제공하면 Anthropic `cache-keepalive-2026-09-03` 베타를 써요). 갱신하는 동안에는 캐시가 마지막 요청 후 1시간이 아니라 마지막 갱신 후 약 5분 뒤에 만료돼요.",
+	},
+	"providers.anthropic.dumpRefusals": {
+		label: "거부된 요청 저장",
+		description:
+			"Claude가 요청을 거부하면 요청과 거부 전까지 스트리밍된 답변을 ~/.omp/logs/http-400-requests/에 저장해요(7일 동안, 전체 64 MB까지 보관). 오류 메시지에 파일 이름이 나와요.",
+	},
+	"providers.openaiExternalWebAccess": {
+		label: "OpenAI 실시간 웹 검색",
+		description:
+			"OpenAI API 웹 검색이 실시간 페이지를 가져올 수 있게 해요. 끄면 OpenAI의 캐시된 인덱스만 검색하고, 헬스케어 모델은 자체 임상 인덱스만 검색해요.",
+	},
+	"providers.webSearchProviderChoice": {
+		label: "모델의 검색 엔진 선택",
+		description:
+			"요청마다 모델이 웹 검색 체인에서 엔진 하나를 고르게 해요. 고른 엔진에서는 체인의 나머지 엔진으로 폴백하지 않아요.",
+	},
+	"speech.cloud": {
+		label: "클라우드 음성 읽기",
+		description:
+			"modelRoles.speech와 그 대체 모델에 설정된 클라우드 음성 모델(openai-speech/xai-tts)로 소리 내어 읽고, 읽는 구간마다 해당 엔드포인트로 보내요. 끄면 로컬 Phonon으로 읽어요.",
+	},
+	"ssh.multiplexing": {
+		label: "SSH 멀티플렉싱",
+		description:
+			"ssh:// 읽기, 쓰기, 상태 확인에 호스트마다 OpenSSH ControlMaster 연결 하나를 공유해요. 끄면 ControlMaster/ControlPath/ControlPersist 옵션을 전달하지 않아 ssh_config(또는 ssh 래퍼)가 그대로 적용되고, 호출마다 따로 연결해요.",
+	},
+	"startup.modelScopeNotice": {
+		label: "모델 범위 안내",
+		description:
+			"--models나 enabledModels로 모델 범위를 정했으면 시작할 때 Ctrl+P로 순환하는 모델을 나열해요. 조용한 시작이 켜져 있으면 여전히 표시하지 않아요.",
+	},
+	"task.agentCacheRetentionOverrides": { label: "에이전트별 캐시 보존 기간 재정의" },
+	"task.agentMcp": { label: "에이전트별 MCP" },
+	"task.maxEffortByModel": { label: "모델별 강도 상한" },
+	"task.maxIdleAgents": {
+		label: "유휴 에이전트 최대 수",
+		description:
+			"끝난 서브에이전트를 메모리에 한 번에 몇 개까지 유지할지 정해요. 이 수를 넘으면 가장 오래 유휴 상태인 것부터 유휴 TTL 전이라도 바로 디스크로 파킹해요. 파킹된 에이전트는 메시지를 받거나 재개되면 자동으로 깨어나요. 0이면 제한하지 않아요.",
+	},
+	"task.peerMessaging": {
+		label: "서브에이전트 메시지",
+		description:
+			"서브에이전트가 다른 서브에이전트와 메인 에이전트에게 메시지를 보낼 수 있게 해요. 끄면 서브에이전트는 동료 목록을 받지 못하고 최종 결과로만 보고할 수 있어요.",
+	},
+	"task.pendingJobs": {
+		label: "서브에이전트의 남은 작업",
+		description: "서브에이전트가 시작한 백그라운드 작업이 아직 실행 중인데 서브에이전트가 끝나면 어떻게 할지 정해요.",
+	},
+	thinkingProgressUpdates: {
+		label: "요약 대신 진행 상황 표시",
+		description:
+			"사고 요약 대신 모델이 도구 호출 사이에 쓰는 짧은 진행 메모를 보여 줘요(Claude Fable 5, Mythos 5.1+, Opus 5.5, Sonnet 5.5).",
+	},
+	"tier.devin": {
+		label: "서비스 티어 — Devin",
+		description:
+			"Devin 요청의 처리 티어예요. `priority`는 모델에 빠른 경로가 있으면 그 경로(`-fast`, `-priority`, `-lightning` 전송 id)로 보내요. Devin 모델에서 `/fast`와 같은 스위치예요.",
+	},
+	"tools.approvalKeys": {
+		label: "승인 키",
+		description:
+			"승인 요청에 응답하는 키예요. '엄격'은 Enter를 무시하고 화살표 키는 에디터에 맡겨서, 습관적으로 누른 Enter로 승인하거나 거부하거나 쓰다 만 초안을 보내지 않아요. 클릭이나 승인 키(Ctrl+Enter)로 승인하고 Esc로 거부해요.",
+	},
+	"tui.codeFrame": {
+		label: "코드 블록 구분선",
+		description:
+			"코드 블록(들여쓴 블록 포함)을 ``` 줄 그대로 그리는 대신, 언어가 표시된 점선 구분선과 빈 구분선 사이에 그려요. 코드 줄을 선택하면 같은 텍스트가 복사되고, 블록 전체를 선택하면 ``` 펜스가 아니라 구분선이 복사돼요. 일반 터미널에서만 적용되고 네이티브 보기에서는 무시해요.",
+	},
+	"tui.copyOnSelect": {
+		label: "전체 화면 선택 시 복사",
+		description: "전체 화면에서 텍스트를 선택하고 버튼을 놓으면 복사해요(기본값 켜짐).",
+	},
+	"tui.exitTranscript": {
+		label: "전체 화면 종료 시 트랜스크립트",
+		description:
+			"종료할 때 트랜스크립트를 일반 화면에 출력해요. 끄면 트랜스크립트를 덧붙이지 않고 원래 화면을 복원해요.",
+	},
+	"tui.fullscreenMouse": {
+		label: "전체 화면 마우스",
+		description:
+			"트랜스크립트 선택, 스크롤바, 휠에 마우스를 써요. 끄면 선택은 터미널에 맡기고, 스크롤은 키보드로 해요.",
+	},
+	"tui.screen": {
+		label: "화면",
+		description:
+			"일반 터미널에서 세션을 그릴 방식이에요(Tern은 자체적으로 그려요). 인라인은 트랜스크립트를 터미널 스크롤백에 남겨요. 전체 화면은 대체 화면을 쓰며 입력창을 맨 아래에 고정하고, 트랜스크립트는 omp 안에서 스크롤해요(PgUp/PgDn, Ctrl+Home/Ctrl+End, 마우스 휠). '전체 화면 종료 시 트랜스크립트'가 꺼져 있지 않으면 종료할 때 트랜스크립트를 터미널에 출력해요. 드래그해서 텍스트를 선택하고, 더블클릭하면 단어를, 트리플클릭하면 줄을 선택해요. ⇧+드래그(iTerm2에서는 Option+드래그)하면 omp 선택을 거치지 않아요.",
+	},
+	"tui.scrollbar": {
+		label: "전체 화면 스크롤바",
+		description: "내용이 화면을 넘치면 전체 화면 스크롤바를 표시해요(기본값 켜짐).",
+	},
+	"tui.showLinkUrl": {
+		label: "링크 URL",
+		description:
+			"이름이 붙은 markdown 링크 뒤에 대상 URL을 괄호로 표시해요. 끄더라도 터미널 하이퍼링크로 링크 이름을 클릭할 수 있는 곳에서만 숨겨요.",
+	},
+	"tui.titlePrefix": {
+		label: "터미널 제목 접두사",
+		description:
+			"omp 터미널 제목 앞에 붙일 텍스트예요(예: 프로필마다 다른 이모지, '🔵 π > project'). 비워 두면 붙이지 않아요. 확장이 정한 제목은 그대로 표시해요.",
+	},
+	"tui.wheelLines": {
+		label: "전체 화면 휠 스크롤 줄 수",
+		description: "전체 화면에서 휠 이벤트 한 번에 스크롤할 줄 수예요. 0이면 제스처 속도를 따라요.",
+	},
+	"usage.refreshInterval": {
+		label: "사용량 새로고침",
+		description:
+			"상태 표시줄 할당량과 계정 순위를 위해 omp가 프로바이더 사용량 엔드포인트를 확인하는 주기예요. 끄면 백그라운드에서 확인하지 않고, 응답 헤더, /usage, 리셋에서 사용량을 얻어요. 인증 브로커는 자체 일정에 따라 확인해요.",
+	},
+	"wait.idleTimeout": {
+		label: "wait 유휴 타임아웃",
+		description:
+			"`wait`가 에이전트 자신의 백그라운드 작업과 서비스를 기다리다가 새 소식이 없을 때, 아직 실행 중인 상태의 스냅숏을 반환하기까지의 시간이에요. 단계식은 처음 5초, 연달아 기다리면 4분이에요. 시간을 지정하면 매번 그 시간만큼 기다려요. 없음은 작업이나 서비스가 끝나거나 메시지, 추가 지시, 중단이 있어야만 끝나요. 답장을 기다리는 wait는 계속 단계식을 써요.",
+	},
 };
