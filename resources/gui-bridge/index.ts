@@ -192,7 +192,7 @@ const AREAS: readonly Area[] = [
 	{ name: "modes/reply-language", features: ["replyLanguage"], load: () => import("./modes/reply-language") },
 	{
 		name: "modes/next-prompt",
-		features: ["nextPrompt", "inlineCompletion"],
+		features: ["nextPrompt", "inlineCompletion", "promptRewrite"],
 		load: () => import("./modes/next-prompt"),
 	},
 	{ name: "modes/memory-recall", features: ["memoryRecall"], load: () => import("./modes/memory-recall") },

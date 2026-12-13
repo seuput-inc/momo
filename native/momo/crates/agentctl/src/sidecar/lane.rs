@@ -1237,6 +1237,7 @@ pub struct Lane {
     agent: AgentBackend,
     /// Prompt suggestions of a tab on another backend (`suggest.rs`; omp's bridge makes an OMP tab's).
     suggest: super::suggest::Suggest,
+    rewrite: Option<(String, watch::Sender<bool>)>,
     /// How long one suggestion request may take ([`super::suggest::TIMEOUT`]; a test shortens it).
     suggest_timeout: Duration,
     /// Where the last suggestion is kept across a relaunch (`suggest_kept.rs`).
@@ -1473,6 +1474,7 @@ impl Lane {
                 }
                 agent
             },
+            rewrite: None,
             suggest: super::suggest::Suggest {
                 enabled: params.suggestions.unwrap_or(true),
                 shown: params.suggest_shown.unwrap_or(true),
@@ -3715,6 +3717,7 @@ impl Lane {
             return;
         }
         // Nothing the old conversation was suggested for stays, in memory or on disk.
+        self.cancel_rewrite();
         self.suggest_start_over(&old_session);
         self.set_tab_session(None, true);
         // The old conversation's handle goes from main and the pool too, before anything starts: a backend whose new
@@ -3781,6 +3784,7 @@ impl Lane {
 
     /// Stops the tab's non-OMP session; the approval cards it still held close.
     fn stop_agent(&mut self) {
+        self.cancel_rewrite();
         let withdrawn = self.agent.stop();
         self.emit_agent_frames(&withdrawn);
     }
@@ -3803,6 +3807,9 @@ impl Lane {
             self.drop_superseded_event(&event);
             return;
         };
+        if matches!(event, AgentEvent::TurnStarted { .. }) {
+            self.cancel_rewrite();
+        }
         self.agent.stall.observe(&event, event_gen, now_ms());
         self.agent.settle_turn(&event);
         if let Some(active) = &self.agent.active {
@@ -5155,6 +5162,69 @@ impl Lane {
         );
     }
 
+    fn cancel_rewrite(&mut self) {
+        if let Some((_, cancel)) = self.rewrite.take() {
+            let _ = cancel.send(true);
+        }
+    }
+
+    // Separate from automatic suggestions. An edit in one viewer must not cancel
+    // a newer request in another. Do not put the draft in the turn or journal.
+    fn rewrite_prompt(&mut self, seq: u64, request: &Value, mut reply: StockReply) {
+        let id = request["requestId"].as_str().unwrap_or_default();
+        let response = json!({"type":"response","command":request["type"],"id":request["id"],"success":true,"data":null});
+        if request["type"] == "cancel_prompt_rewrite" {
+            if self
+                .rewrite
+                .as_ref()
+                .is_some_and(|(active, _)| active == id)
+            {
+                self.cancel_rewrite();
+            }
+            self.on_agent_command_done(self.generation, seq, Some(reply), Ok(response));
+            return;
+        }
+        self.cancel_rewrite();
+        let Ok(helper) = self.prompt_helper() else {
+            self.on_agent_command_done(self.generation, seq, Some(reply), Ok(response));
+            return;
+        };
+        let prompt = format!(
+            "{}\n{}",
+            request["system"].as_str().unwrap_or_default(),
+            json!({"draft":request["draft"]})
+        );
+        let (cancel, cancelled) = watch::channel(false);
+        self.rewrite = Some((id.to_owned(), cancel.clone()));
+        let inbox = self.inbox.clone();
+        let generation = self.generation;
+        tokio::spawn(async move {
+            let generate =
+                super::single_shot::generate(helper, prompt, cancelled, Duration::from_secs(18));
+            tokio::pin!(generate);
+            let answer = tokio::select! {
+                _ = reply.closed() => {
+                    let _ = cancel.send(true);
+                    let _ = generate.await;
+                    return;
+                }
+                answer = &mut generate => answer,
+            };
+            let mut response = response;
+            if !*cancel.borrow()
+                && let Ok(text) = answer
+            {
+                response["data"] = Value::String(text);
+            }
+            let _ = inbox.send(Msg::AgentCommandDone {
+                generation,
+                seq,
+                reply: Some(reply),
+                result: Ok(response),
+            });
+        });
+    }
+
     /// `sidecar.command`: a stock command of main's, answered with omp's correlated response.
     fn stock(
         &mut self,
@@ -5191,6 +5261,13 @@ impl Lane {
                 }
                 if request["type"] == "new_session" {
                     self.agent_new_session(seq, &request, reply);
+                    return;
+                }
+                if matches!(
+                    request["type"].as_str(),
+                    Some("rewrite_prompt" | "cancel_prompt_rewrite")
+                ) {
+                    self.rewrite_prompt(seq, &request, reply);
                     return;
                 }
                 // ✨ on a tab with no bridge: the core names the session itself.
@@ -7027,6 +7104,7 @@ mod codex_r10_lane_tests {
             omp_effort: None,
 
             agent,
+            rewrite: None,
             suggest: super::super::suggest::Suggest::default(),
             suggest_timeout: super::super::suggest::TIMEOUT,
             suggest_file: None,

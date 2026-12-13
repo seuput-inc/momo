@@ -1311,7 +1311,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "bridge",
 		contract: "internal",
 		summary:
-			"Next-prompt suggestions: pi-ai `completeSimple`, the role resolver, the input history filter and live credentials, session and leaf.",
+			"Prompt suggestions and rewrites: pi-ai `completeSimple`, the role resolver, the input history filter and live credentials, session and leaf.",
 		files: [
 			"resources/gui-bridge/modes/next-prompt.ts",
 			"resources/gui-bridge/modes/next-prompt-engine.ts",
@@ -1325,7 +1325,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/modes/controllers/input-controller",
 			"completeSimple",
 		],
-		tests: [],
+		tests: ["scripts/tooling/bridge-next-prompt.test.ts"],
 	},
 	{
 		id: "B42",

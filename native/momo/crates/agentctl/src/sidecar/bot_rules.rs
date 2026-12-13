@@ -471,13 +471,12 @@ pub(super) fn refusal(backend: &str) -> String {
     )
 }
 
-/// The instructions a turn of this chat gets through its backend's instruction channel: the section, what this
-/// backend lacks and the loaded MEMORY.md (Orca's memory index in the bot preamble). Read as they are at each turn, so
-/// a direct API's next request carries a changed MEMORY.md, and Claude Code and Codex CLI the next turn's message.
+/// Standing bot rules and backend guidance. The lane appends the live, quoted
+/// MEMORY.md separately after all instructions.
 pub(super) fn instructions(bot: &BotRules, backend: &str) -> String {
     let words = section_text();
     format!(
-        "{}\n{}\n{A2UI_HINT}\n\n{}",
+        "{}\n{}\n{A2UI_HINT}",
         section(bot, bot.soul().as_deref()),
         fill(
             &words.other_backend,
@@ -485,8 +484,7 @@ pub(super) fn instructions(bot: &BotRules, backend: &str) -> String {
                 ("backend", backend),
                 ("refusal", &crate::agent::bot_guard::policy().refusal)
             ]
-        ),
-        quoted_memory(bot.memory().as_deref())
+        )
     )
 }
 
@@ -732,7 +730,7 @@ mod tests {
             assert_eq!(bot.memory(), None);
             let text = instructions(&bot, "Claude Code");
             assert!(!text.contains("secret plans"), "{text}");
-            assert!(text.ends_with("<<<\n(empty)\n>>>"), "{text}");
+            assert!(quoted_memory(bot.memory().as_deref()).ends_with("<<<\n(empty)\n>>>"));
         }
         for file in ["SOUL.md", "MEMORY.md"] {
             std::fs::remove_file(folder.join(file)).ok();
@@ -740,8 +738,7 @@ mod tests {
         std::fs::write(folder.join("SOUL.md"), "I build.").unwrap();
         std::fs::write(folder.join("MEMORY.md"), "- 2026-11-01 tea at 3\n").unwrap();
         assert_eq!(bot.soul().as_deref(), Some("I build."));
-        // The loaded MEMORY.md rides in the instructions, read as it is at each turn.
-        let text = instructions(&bot, "Claude Code");
+        let text = quoted_memory(bot.memory().as_deref());
         assert!(text.ends_with("<<<\n- 2026-11-01 tea at 3\n>>>"), "{text}");
         let _ = std::fs::remove_dir_all(dir);
     }

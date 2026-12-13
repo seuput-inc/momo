@@ -299,6 +299,7 @@ describe("InputArea legacy next-prompt widget", () => {
 		await setBuiltin(null);
 		await pushWidget("legacy widget");
 		expect(placeholder()).toBe("legacy widget");
+		expect(document.querySelector("[data-next-chip-send]")).toBeNull();
 		await act(async () =>
 			useSessionStore.setState({ nextPrompt: { ...BUILTIN, suggestions: false, inline: false } }),
 		);
@@ -315,9 +316,95 @@ describe("InputArea legacy next-prompt widget", () => {
 		expect((await press({ key: "Tab" })).prevented).toBe(true);
 		expect(useComposerStore.getState().draft).toBe("legacy widget");
 	});
+
+	it("never upgrades a remembered widget to an immediately sendable suggestion", async () => {
+		await mount();
+		await setBuiltin(null);
+		await pushWidget("legacy widget");
+		await setBuiltin();
+		expect(placeholder()).toBe(translate("input.placeholder.idle"));
+		expect(document.querySelector("[data-next-chip-send]")).toBeNull();
+		await setBuiltin(null);
+		expect(placeholder()).toBe("legacy widget");
+	});
 });
 
 describe("InputArea suggestion chips", () => {
+	it.each([
+		["[data-composer-field-row]", "Run the tests"],
+		[".omp-next-chips", "Show the diff"],
+	])("sends the exact suggestion from %s, clears the row and returns focus", async (selector, text) => {
+		await mount();
+		await setBuiltin();
+		await suggest("Run the tests", "Show the diff");
+		expect(document.querySelectorAll("[data-next-chip-send]")).toHaveLength(2);
+		const action = document.querySelector(`${selector} [data-next-chip-send]`);
+		expect(action?.getAttribute("aria-label")).toBe(`${translate("input.chips.sendNow")} · ${text}`);
+		vi.useFakeTimers();
+		await click(action);
+		await advance(0); // useComposerSubmit hands off after the composer clears.
+		expect(window.omp.rpc.prompt).toHaveBeenCalledExactlyOnceWith(text, [], "steer");
+		expect(useComposerStore.getState().draft).toBe("");
+		expect(document.querySelector("[data-next-chip-send]")).toBeNull();
+		expect(focusLog.at(-1)).toBe(findTextarea());
+	});
+
+	it("keeps Send now next to the selected chip in the keyboard order", async () => {
+		await mount();
+		await setBuiltin();
+		await suggest("best one", "second option", "third option");
+		const actions = document.querySelectorAll(".omp-next-chips [data-next-chip-send]");
+		expect(document.querySelectorAll("[data-next-chip-send]")).toHaveLength(3);
+		await press({ key: "ArrowDown" });
+		await press({ key: "ArrowRight" }, chipButtons()[0]);
+		expect(actions[0]?.getAttribute("tabindex")).toBe("-1");
+		expect(actions[1]?.getAttribute("tabindex")).toBe("0");
+		await press({ key: "Escape" }, actions[1]);
+		expect(focusLog.at(-1)).toBe(findTextarea());
+		expect(window.omp.rpc.prompt).not.toHaveBeenCalled();
+	});
+
+	it("ignores stale Send now presses and never takes a new draft or picture along", async () => {
+		await mount();
+		await setBuiltin();
+		await suggest("First option", "Old option");
+		vi.useFakeTimers();
+		const pressSend = () => propsOf(document.querySelector(".omp-next-chips [data-next-chip-send]")).onClick;
+		const old = pressSend();
+		await suggest("First option", "New option");
+		await act(async () => old?.({}));
+		const current = pressSend();
+		await fire("onCompositionStart");
+		await act(async () => current?.({}));
+		expect(document.querySelector("[data-next-chip-send]")).toBeNull();
+		await fire("onCompositionEnd");
+		await typeInto("unfinished draft");
+		await act(async () => current?.({}));
+		expect(useComposerStore.getState().draft).toBe("unfinished draft");
+		await typeInto("");
+		await act(async () =>
+			useComposerStore.getState().setImages([
+				{
+					content: { type: "image", mimeType: "image/png", data: "AQ==" },
+					preview: "data:image/png;base64,AQ==",
+				},
+			]),
+		);
+		await act(async () => current?.({}));
+		expect(document.querySelector("[data-next-chip-send]")).toBeNull();
+		expect(useComposerStore.getState().images).toHaveLength(1);
+		await advance(0);
+		expect(window.omp.rpc.prompt).not.toHaveBeenCalled();
+		await act(async () => useComposerStore.getState().setImages([]));
+		const send = pressSend();
+		await act(async () => {
+			send?.({});
+			send?.({});
+		});
+		await advance(0);
+		expect(window.omp.rpc.prompt).toHaveBeenCalledExactlyOnceWith("New option", [], "steer");
+	});
+
 	it("renders the runner-ups as labelled buttons above the composer box", async () => {
 		await mount();
 		await setBuiltin();
@@ -758,5 +845,96 @@ describe("InputArea suggestions of a tab on another backend", () => {
 		await act(async () => useSessionStore.setState({ isStreaming: true }));
 		await act(async () => useSessionStore.setState({ isStreaming: false }));
 		expect(placeholder()).not.toBe("Run the tests");
+	});
+});
+
+describe("InputArea rewrite preview", () => {
+	const wand = () => document.querySelector("[data-rewrite-prompt]");
+	const preview = () => document.querySelector("[data-rewrite-preview]");
+	const apply = () => document.querySelector("[data-rewrite-apply]");
+	const requests = () => rpcCommand.mock.calls.flatMap(([cmd]) => (cmd.type === "rewrite_prompt" ? [cmd] : []));
+
+	it("offers local cleanup of a repeated request after IME composition without calling a model", async () => {
+		await mount();
+		await setBuiltin();
+		vi.useFakeTimers();
+		const request = "이 문제 해결해 줘";
+		await fire("onCompositionStart");
+		await typeInto(`${request}\n${request}`);
+		await advance(1000);
+		expect(preview()).toBeNull();
+		await fire("onCompositionEnd");
+		await advance(1000);
+		expect(requests()).toHaveLength(0);
+		expect(preview()?.textContent).toContain(request);
+		expect(useComposerStore.getState().draft).toBe(`${request}\n${request}`);
+		await click(apply());
+		expect(useComposerStore.getState().draft).toBe(request);
+		await typeInto("    keep this\n    keep this");
+		await advance(1000);
+		expect(preview()).toBeNull();
+	});
+
+	it("previews only on request, then applies as an editable draft without submitting", async () => {
+		await mount();
+		const draft = "버그 고쳐줘 테스트도";
+		const edited = "버그를 수정하고 테스트를 실행해 줘.";
+		await typeInto(draft);
+		expect(requests()).toHaveLength(0);
+		rpcCommand.mockResolvedValueOnce(ok({ text: edited }));
+		await click(wand());
+		expect(requests()).toMatchObject([{ draft }]);
+		expect(preview()?.textContent).toContain(edited);
+		expect(useComposerStore.getState().draft).toBe(draft);
+		await click(apply());
+		expect(useComposerStore.getState().draft).toBe(edited);
+		expect(preview()).toBeNull();
+		expect(rpcCommand.mock.calls.some(([cmd]) => cmd.type === "prompt")).toBe(false);
+	});
+
+	it.each(["edit", "session", "cancel"])(
+		"cancels on %s and ignores even a late reply to the same draft",
+		async reason => {
+			await mount();
+			const draft = "Review this function";
+			await typeInto(draft);
+			const pending = Promise.withResolvers<RpcResponse>();
+			rpcCommand.mockReturnValueOnce(pending.promise);
+			await click(wand());
+			expect(preview()?.getAttribute("data-rewrite-preview")).toBe("pending");
+			if (reason === "edit") {
+				await typeInto("changed");
+				await typeInto(draft);
+			} else if (reason === "session") {
+				await act(async () => useSessionStore.setState({ sessionId: "another" }));
+			} else await click(document.querySelector("[data-rewrite-dismiss]"));
+			expect(rpcCommand).toHaveBeenCalledWith({ type: "cancel_prompt_rewrite", requestId: requests()[0].requestId });
+			await act(async () => pending.resolve(ok({ text: "Late result" })));
+			expect(preview()).toBeNull();
+			expect(useComposerStore.getState().draft).toBe(draft);
+		},
+	);
+
+	it("keeps commands, folded pastes and unsafe output out of the rewrite path", async () => {
+		await mount();
+		for (const text of [
+			"",
+			" /clear",
+			"!echo 1",
+			"$ print(1)",
+			"-> test",
+			"=> test",
+			"see [Paste #1, 2000 chars]",
+			"a".repeat(4001),
+		]) {
+			await typeInto(text);
+			expect(wand()).toBeNull();
+		}
+		await typeInto("Try this");
+		rpcCommand.mockResolvedValueOnce(ok({ text: "!echo yes" }));
+		await click(wand());
+		expect(apply()).toBeNull();
+		expect(preview()?.getAttribute("data-rewrite-preview")).toBe("unavailable");
+		expect(useComposerStore.getState().draft).toBe("Try this");
 	});
 });

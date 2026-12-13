@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { visualsInstruction, visualsTemplate } from "../../resources/gui-bridge/modes/visuals-core";
+import { templateVariables, visualsInstruction, visualsTemplate } from "../../resources/gui-bridge/modes/visuals-core";
 import { appendIfMissing } from "../../resources/gui-bridge/prompt-sections";
 
 const stockModules = path.join(os.homedir(), ".bun/install/global/node_modules");
@@ -20,6 +20,20 @@ describe("gui-bridge diagram instructions", () => {
 
 	it("refuses a template without stock's Visuals section", () => {
 		expect(() => visualsTemplate("# Engineering\n- nothing here")).toThrow(/no Visuals section/);
+	});
+
+	it("keeps only stock's complete Visuals block, including nested conditionals", () => {
+		for (const block of [
+			"{{#ifAny renderMermaid renderSvg autoGraph}}{{#if renderSvg}}draw{{/if}}{{/ifAny}}",
+			"{% if renderMermaid or renderSvg or autoGraph %}{% if renderSvg %}{% if not autoGraph %}draw{% endif %}{% endif %}{% endif %}",
+		]) {
+			const template = visualsTemplate(`before\n${block}\n{% if other %}outside{% endif %}`);
+			expect(template).toBe(block);
+			expect(templateVariables(template)).toEqual(["renderMermaid", "renderSvg", "autoGraph"]);
+		}
+		expect(() => visualsTemplate("{% if renderMermaid or renderSvg %}{% if x %}{% endif %}")).toThrow(
+			/no Visuals section/,
+		);
 	});
 
 	it("never claims the UI charts tables", () => {
@@ -56,7 +70,9 @@ for (const [name, flags] of Object.entries({
 	none: { renderMermaid: false, renderSvg: false },
 })) {
 	const instruction = visualsInstruction(render, section, flags);
-	out[name] = { instruction: instruction ?? null, inStock: instruction ? render(full, { ...flags, autoGraph: false, renderEmbeds: false }).includes(instruction) : null };
+	// Only the full template lacks the unrelated runtime inputs (tools, URLs, etc.).
+	const rendered = render(full, { ...flags, autoGraph: false, renderEmbeds: false }, { lenient: true });
+	out[name] = { instruction: instruction ?? null, inStock: instruction ? rendered.includes(instruction) : null };
 }
 console.log(JSON.stringify(out));
 `,

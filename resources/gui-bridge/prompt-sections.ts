@@ -55,10 +55,47 @@ const sections = new Map<string, PromptSection>();
 /** The hosts (each session's extension `pi`) the one `before_agent_start` hook is on. */
 const hooked = new WeakSet<PromptSectionHost>();
 
-/** `parts` with `instruction` appended; the same array when there is none or a part already carries it (stock or an omp whose own prompt has it). */
-export function appendIfMissing(parts: readonly string[], instruction: string | undefined): readonly string[] {
-	if (!instruction || parts.some(part => part.includes(instruction))) return parts;
-	return [...parts, instruction];
+/** One assembly per live session. Sections still run each time to pick up
+ * setting, journal and per-request changes before reusing any result. */
+const lastAssembly = new WeakMap<
+	PromptSectionContext["sessionManager"],
+	{ base: readonly string[]; instructions: readonly string[]; result?: readonly string[] }
+>();
+
+function sameParts(a: readonly string[], b: readonly string[]): boolean {
+	return a.length === b.length && a.every((part, i) => part === b[i]);
+}
+
+/** Compare whole lines, including a block embedded in stock's larger prompt. Keep
+ * the original bytes for the provider and for stock's source offsets. */
+function comparisonBlock(text: string): string {
+	const trimmed = text.trim();
+	return trimmed.includes("\r") ? trimmed.replaceAll("\r\n", "\n") : trimmed;
+}
+
+function carriesBlock(part: string, block: string): boolean {
+	if (part.length === block.length) return part === block;
+	for (let at = part.indexOf(block); at !== -1; at = part.indexOf(block, at + 1)) {
+		const end = at + block.length;
+		if ((at === 0 || part[at - 1] === "\n") && (end === part.length || part[end] === "\n")) return true;
+	}
+	return false;
+}
+
+/** One copy on the first addition, none when every section is already present. */
+export function appendIfMissing(parts: readonly string[], ...instructions: (string | undefined)[]): readonly string[] {
+	let blocks: string[] | undefined;
+	let next: string[] | undefined;
+	for (const instruction of instructions) {
+		const block = instruction && comparisonBlock(instruction);
+		if (!instruction || !block) continue;
+		blocks ??= parts.map(comparisonBlock);
+		if (blocks.some(part => carriesBlock(part, block))) continue;
+		blocks.push(block);
+		next ??= [...parts];
+		next.push(instruction);
+	}
+	return next ?? parts;
 }
 
 /** Registers `section` under `id`, and the hook that applies every section to `host`'s prompts. Called by each mode's `install`. */
@@ -87,17 +124,28 @@ export function withTurnSections(
 	ctx: PromptSectionContext,
 	prompt?: string,
 ): readonly string[] {
-	let next = parts;
+	const instructions: string[] = [];
 	for (const section of sections.values()) {
-		let instruction: string | undefined;
 		try {
-			instruction = section(ctx, prompt);
+			const instruction = section(ctx, prompt);
+			if (instruction) instructions.push(instruction);
 		} catch {
-			instruction = undefined;
+			// A failing mode must not hide the others.
 		}
-		next = appendIfMissing(next, instruction);
 	}
-	return next;
+	const cached = lastAssembly.get(ctx.sessionManager);
+	if (cached && sameParts(cached.base, parts) && sameParts(cached.instructions, instructions)) {
+		return cached.result ?? parts;
+	}
+	const result = appendIfMissing(parts, ...instructions);
+	// Stock can reuse a mutable base array. Snapshot its entries and only own
+	// the array we actually created.
+	lastAssembly.set(ctx.sessionManager, {
+		base: [...parts],
+		instructions,
+		result: result === parts ? undefined : Object.freeze(result),
+	});
+	return result;
 }
 
 /** What `session`'s sections read: stock's extension context (its folder, its agent), the one a prompt's hook gets. */

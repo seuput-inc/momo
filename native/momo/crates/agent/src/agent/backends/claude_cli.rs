@@ -30,6 +30,7 @@ use crate::agent::parsers::claude_stream::ClaudeStreamParser;
 use crate::agent::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalMode, BackendId, InstalledBackend,
     ProviderCliKind, ResumeHandle, SessionLifecycleState, SessionSpec, TurnFinishReason, TurnInput,
+    resumed_prompt,
 };
 
 fn claude_user_message(prompt: &str, attachments: &[crate::agent::TurnAttachment]) -> Value {
@@ -607,16 +608,20 @@ struct Instructions {
 }
 
 impl Instructions {
-    /// The message a turn bringing `text` sends: on a resumed conversation that holds others, `text` goes ahead of
-    /// `prompt`. Either way `text` is the conversation's once the turn is delivered.
-    fn message(&self, text: Option<&str>, resumed: bool, prompt: String) -> String {
+    /// Stage the full instructions even if only a changed note rides ahead of the prompt.
+    fn message(
+        &self,
+        text: Option<&str>,
+        resumed: bool,
+        memory_start: Option<usize>,
+        prompt: String,
+    ) -> String {
         let Some(text) = text else {
             return prompt;
         };
         *self.carried.relock() = Some(text.to_owned());
-        let held = self.held.relock().clone();
-        if resumed && held.as_deref() != Some(text) {
-            format!("{text}\n\n{prompt}")
+        if resumed {
+            resumed_prompt(text, self.held.relock().as_deref(), memory_start, prompt)
         } else {
             prompt
         }
@@ -1034,6 +1039,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 let effective_prompt = runtime.instructions.message(
                     claude_instructions(&runtime.spec, Some(&input)),
                     resume_id.is_some(),
+                    input.memory_start,
                     effective_prompt,
                 );
                 let mut stdin = child.stdin.take().ok_or_else(|| AgentError::SpawnFailed {
@@ -1640,31 +1646,51 @@ mod tests {
         let instructions = Instructions::default();
         // A new conversation takes them through `--append-system-prompt-file` alone.
         assert_eq!(
-            instructions.message(Some("rules v1"), false, "hi".into()),
+            instructions.message(Some("rules v1"), false, None, "hi".into()),
             "hi"
         );
         instructions.settle(true);
         assert_eq!(
-            instructions.message(Some("rules v1"), true, "again".into()),
+            instructions.message(Some("rules v1"), true, None, "again".into()),
             "again"
         );
         instructions.settle(true);
         assert_eq!(
-            instructions.message(Some("rules v2"), true, "next".into()),
+            instructions.message(Some("rules v2"), true, None, "next".into()),
             "rules v2\n\nnext"
         );
         // Not delivered: the next turn carries them again.
         instructions.settle(false);
         assert_eq!(
-            instructions.message(Some("rules v2"), true, "retry".into()),
+            instructions.message(Some("rules v2"), true, None, "retry".into()),
             "rules v2\n\nretry"
         );
         instructions.settle(true);
         assert_eq!(
-            instructions.message(Some("rules v2"), true, "later".into()),
+            instructions.message(Some("rules v2"), true, None, "later".into()),
             "later"
         );
-        assert_eq!(instructions.message(None, true, "plain".into()), "plain");
+        assert_eq!(
+            instructions.message(None, true, None, "plain".into()),
+            "plain"
+        );
+    }
+
+    #[test]
+    fn a_changed_memory_note_is_retried_without_repeating_the_bot_rules() {
+        let instructions = Instructions::default();
+        let send = |memory: &str| {
+            let prefix = "bot rules\n\n";
+            let full = format!("{prefix}[notes]\n{memory}");
+            instructions.message(Some(&full), true, Some(prefix.len()), "go".into())
+        };
+        assert_eq!(send("first"), "bot rules\n\n[notes]\nfirst\n\ngo");
+        instructions.settle(true);
+        assert_eq!(send("next"), "[notes]\nnext\n\ngo");
+        instructions.settle(false);
+        assert_eq!(send("next"), "[notes]\nnext\n\ngo");
+        instructions.settle(true);
+        assert_eq!(send("next"), "go");
     }
 
     #[test]

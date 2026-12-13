@@ -121,6 +121,7 @@ fn bridge_method(kind: &str) -> Option<&'static str> {
 }
 mod dictation;
 pub(super) mod repository;
+mod rewrite;
 mod session;
 mod session_extra;
 use repository::method as git_method;
@@ -349,6 +350,15 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
         }
     }
     let timeout = Duration::from_millis(item["timeoutMs"].as_u64().unwrap_or(30000));
+    if matches!(kind, "rewrite_prompt" | "cancel_prompt_rewrite") {
+        return rewrite::run(
+            lane.as_ref().ok_or_else(disconnected)?,
+            omp,
+            command,
+            timeout,
+        )
+        .await;
+    }
     let events = || {
         crate::stock::desktop()
             .map(|(_, events)| events)

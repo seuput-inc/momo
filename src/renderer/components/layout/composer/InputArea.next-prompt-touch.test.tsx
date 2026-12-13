@@ -243,7 +243,9 @@ describe("InputArea prompt suggestions on touch", () => {
 		const sendNow = sendNowButton();
 		expect(sendNow?.textContent).toBe(translate("input.chips.sendNow"));
 		expect(useComposerStore.getState().draft).toBe("");
+		vi.useFakeTimers();
 		await fire("onClick", sendNow);
+		await advance(0);
 		expect(sendNowButton()).toBeNull();
 		const sent = [...prompt.mock.calls, ...rpcCommand.mock.calls.map(([command]) => [command])];
 		expect(JSON.stringify(sent)).toContain("best one");
@@ -256,6 +258,20 @@ describe("InputArea prompt suggestions on touch", () => {
 		expect(chipButtons()).toHaveLength(1);
 		await typeInto("a");
 		expect(chipButtons()).toHaveLength(0);
+	});
+
+	it("disarms Send now when the choice changes or a draft begins", async () => {
+		await mount();
+		await suggest("best one", "second option");
+		await fire("onContextMenu", chipButtons()[0]);
+		expect(sendNowButton()).not.toBeNull();
+		await suggest("different option", "second option");
+		expect(sendNowButton()).toBeNull();
+		await fire("onContextMenu", chipButtons()[0]);
+		await typeInto("new draft");
+		await typeInto("");
+		expect(sendNowButton()).toBeNull();
+		expect(prompt).not.toHaveBeenCalled();
 	});
 
 	it("on a phone the chips are one row of their own above the box (no status row), and typing hides them", async () => {
@@ -295,7 +311,9 @@ describe("InputArea prompt suggestions on touch", () => {
 		expect(chipButtons()[0]?.getAttribute("aria-keyshortcuts")).toBe("Alt+1");
 		expect(document.body.textContent).toContain(translate("input.suggestion.accept"));
 		expect(document.querySelector(".omp-next-chips")?.getAttribute("data-touch")).toBeNull();
+		const directSend = sendNowButton();
+		expect(directSend).not.toBeNull();
 		await fire("onContextMenu", chipButtons()[0]);
-		expect(sendNowButton()).toBeNull();
+		expect(sendNowButton()).toBe(directSend);
 	});
 });

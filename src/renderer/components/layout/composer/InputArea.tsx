@@ -17,7 +17,7 @@ import { useTabRpc } from "../../../lib/tab-rpc";
 import { type ComposerStore, useComposerStore } from "../../../stores/composer";
 import { useFirstRunStore } from "../../../stores/first-run";
 import { useMessagesStore } from "../../../stores/messages";
-import { useNextPromptStore } from "../../../stores/next-prompt";
+import { isSendableSuggestion, useNextPromptStore } from "../../../stores/next-prompt";
 import { useSessionStore } from "../../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useActiveTabKind, useTabsStore } from "../../../stores/tabs";
@@ -52,6 +52,7 @@ import { useComposerMenu } from "./use-composer-menu";
 import { useComposerPaste } from "./use-composer-paste";
 import { useComposerSubmit } from "./use-composer-submit";
 import { useComposerSuggestions } from "./use-composer-suggestions";
+import { usePromptRewrite } from "./use-prompt-rewrite";
 import { useStableCallback } from "./use-stable-callback";
 
 /**
@@ -179,6 +180,7 @@ export function InputArea() {
 		},
 		[placeDraft, nextPromptView, textareaRef],
 	);
+	const blockedBy = useComposerBlockedBy();
 	/** Ghost text after the caret while the user types (slash / `@` menus, IME, `!` `$` `/` drafts: never). */
 	const inline = useInlineCompletion({
 		enabled: nextPromptView.inline && !touchInput && status === "ready" && !isStreaming && routeReady,
@@ -186,6 +188,27 @@ export function InputArea() {
 		menuOpen: menu !== null || pasteMenu !== null,
 		textareaRef,
 		complete: nextPromptView.completeInline,
+	});
+	const canUsePromptActions =
+		routeReady &&
+		!inline.composing &&
+		status === "ready" &&
+		!isStreaming &&
+		!sendsHeld &&
+		!sending &&
+		!submissionUncertain &&
+		!menu &&
+		!pasteMenu &&
+		!editingQueued &&
+		!blockedBy;
+	const rewrite = usePromptRewrite({
+		text,
+		automatic: nextPromptView.builtin && focusedPane,
+		dropInline: inline.drop,
+		owner: `${runtimeTabId}:${sessionId}:${sessionFile}`,
+		enabled: canUsePromptActions,
+		textareaRef,
+		placeDraft,
 	});
 	// New and empty sessions start with the caret in the composer, unless
 	// something else (a dialog, another field) already holds focus. The end of
@@ -234,7 +257,6 @@ export function InputArea() {
 	useComposerEvents({ runtimeTabId, textareaRef, setText, setImages, placeDraft });
 
 	const queueEdit = useComposerQueueEdit();
-	const blockedBy = useComposerBlockedBy();
 	const stopArmed = useComposerStore(state => state.stopArmedAt !== null);
 	/** The suggestion shows as the placeholder only while nothing more urgent owns it. */
 	const shownPrompt = blockedBy === null && queueEdit.editing === null ? placeholderPrompt : undefined;
@@ -279,8 +301,28 @@ export function InputArea() {
 		},
 		[dispatchSend, queueEdit.save, runtimeTabId, images.length, nextPromptKey],
 	);
-	/** Touch long press on a suggestion chip, "send now": the chip's text goes out as it is. */
-	const sendChip = useCallback((chip: string) => void send(chip), [send]);
+	// The separate Send now action never dispatches a command, overwrites a
+	// draft, or picks up pictures attached while the suggestion was visible.
+	const directSend = canUsePromptActions && nextPromptView.builtin && !pictureSlots.length;
+	const sendChip = useStableCallback((chip: string) => {
+		const composer = (sessionRuntimeStore<ComposerStore>(runtimeTabId, "composer") ?? useComposerStore).getState();
+		if (
+			!directSend ||
+			textareaRef.current?.value !== "" ||
+			composer.draft ||
+			composer.pictureSlots.length ||
+			composer.sending ||
+			composer.editingQueued ||
+			composer.submissionUncertain ||
+			!nextPromptKey ||
+			!useNextPromptStore.getState().suggestions[nextPromptKey]?.candidates.includes(chip) ||
+			!(shownPrompt === chip || (chipsShown && chipList.includes(chip))) ||
+			!isSendableSuggestion(chip)
+		)
+			return;
+		send(chip);
+		focusField();
+	});
 	/** The send of the latest render: a take transcribed later sends what the composer holds then (pictures, mode, run). */
 	const sendRef = useRef(send);
 	useEffect(() => {
@@ -439,7 +481,7 @@ export function InputArea() {
 							chips={chipList}
 							handleRef={chipsRef}
 							onPick={pickChip}
-							onSend={touchInput ? sendChip : undefined}
+							onSend={directSend ? sendChip : undefined}
 							touch={touchInput}
 							onReturn={() => textareaRef.current?.focus()}
 						/>
@@ -481,6 +523,7 @@ export function InputArea() {
 								{t("input.deliveryUnknown")}
 							</Banner>
 						)}
+						{rewrite.banner}
 						<ComposerEditBanner onCancel={cancelQueueEdit} />
 						<ComposerRestoredQueue onSettled={focusField} />
 						<ComposerOutbox onSettled={focusField} />
@@ -510,6 +553,7 @@ export function InputArea() {
 							placeholder={placeholder}
 							setText={setText}
 							suggestionHint={showSuggestionHint}
+							onSendSuggestion={directSend ? sendChip : undefined}
 							text={text}
 							textareaRef={textareaRef}
 						/>
@@ -534,6 +578,8 @@ export function InputArea() {
 							onOpenFilePicker={openFilePicker}
 							onOpenHistory={openHistorySearch}
 							onOpenSkills={openSkillPicker}
+							onRewrite={rewrite.start}
+							rewriteOpen={!!rewrite.banner}
 							onSend={sendFromToolbar}
 							onStop={stopFromToolbar}
 							onStopAndSend={dictation.stopAndSend}

@@ -357,11 +357,16 @@ export function cleanCandidateLine(line: string, register?: KoreanRegister, voic
 	return voiced === undefined ? undefined : fitCandidateLength(voiced);
 }
 
-/** Comparison key: case, spacing and trailing punctuation do not make a different candidate. */
+/** A chip can be sent directly. Reject commands, even in an old host's cached results. Ignore spacing
+ * between CJK characters, while preserving word boundaries and punctuation in names like C++ and C#. */
 export function candidateKey(text: string): string {
-	return oneLine(text)
+	const line = oneLine(text)
 		.toLowerCase()
 		.replace(/[\s.!?。！？]+$/u, "");
+	if (line === "none" || commandPrefix(line) || !/[\p{L}\p{N}]/u.test(line)) return "";
+	return line.replace(/ /gu, (space, index: number) =>
+		CJK.test(line[index - 1] ?? "") && CJK.test(line[index + 1] ?? "") ? "" : space,
+	);
 }
 
 // ───────────────────────────── restatements of sent messages ─────────────────────────────
@@ -418,7 +423,7 @@ export class SentMessages {
 		const restates = (message: string[][]) =>
 			message.some(part => this.#weights.similarity(units, part) >= COPY_SIMILARITY);
 		if (restates(latest)) return true;
-		return units.length >= COPY_MIN_UNITS && this.#sent.some(restates);
+		return units.length >= COPY_MIN_UNITS && this.#sent.some(message => message !== latest && restates(message));
 	}
 }
 
@@ -444,16 +449,19 @@ class UnitWeights {
 	similarity(a: readonly string[], b: readonly string[]): number {
 		if (a.length === 0 || b.length === 0) return 0;
 		const weight = (unit: string) => this.#weight.get(unit) ?? this.#unseen;
-		let previous = new Float64Array(b.length + 1);
+		// Reuse one row. Until overwritten, row[j] is the previous row's value.
+		const row = new Float64Array(b.length + 1);
 		for (const unit of a) {
-			const row = new Float64Array(b.length + 1);
-			for (let j = 1; j <= b.length; j++)
-				row[j] =
-					unit === b[j - 1] ? (previous[j - 1] ?? 0) + weight(unit) : Math.max(previous[j] ?? 0, row[j - 1] ?? 0);
-			previous = row;
+			let diagonal = 0;
+			for (let j = 1; j <= b.length; j++) {
+				const above = row[j] ?? 0;
+				row[j] = unit === b[j - 1] ? diagonal + weight(unit) : Math.max(above, row[j - 1] ?? 0);
+				diagonal = above;
+			}
 		}
-		const total = [...a, ...b].reduce((sum, unit) => sum + weight(unit), 0);
-		return total === 0 ? 0 : (2 * (previous[b.length] ?? 0)) / total;
+		const addWeight = (sum: number, unit: string) => sum + weight(unit);
+		const total = b.reduce(addWeight, a.reduce(addWeight, 0));
+		return total === 0 ? 0 : (2 * (row[b.length] ?? 0)) / total;
 	}
 }
 
@@ -1155,6 +1163,14 @@ export interface InlineInput {
 
 export type InlineSkip = "short" | "multiline" | "slash" | "bash" | "python" | "queue" | "caret" | "ime" | "menu";
 
+export function commandPrefix(draft: string): InlineSkip | undefined {
+	if (draft.startsWith("/")) return "slash";
+	if (draft.startsWith("!")) return "bash";
+	if (draft.startsWith("$")) return "python";
+	if (draft.startsWith("->") || draft.startsWith("=>")) return "queue";
+	return undefined;
+}
+
 /**
  * May this draft be completed? Decisions (documented in AGENTS.md): only a single-line draft (a newline
  * anywhere means a pasted or structured message, not a sentence being typed), caret at its end, at least
@@ -1167,10 +1183,8 @@ export function inlineDraftEligibility(input: InlineInput): { ok: true } | { ok:
 	if (input.menuOpen) return { ok: false, reason: "menu" };
 	if (!input.caretAtEnd) return { ok: false, reason: "caret" };
 	if (/[\r\n]/.test(draft)) return { ok: false, reason: "multiline" };
-	if (draft.startsWith("/")) return { ok: false, reason: "slash" };
-	if (draft.startsWith("!")) return { ok: false, reason: "bash" };
-	if (draft.startsWith("$")) return { ok: false, reason: "python" };
-	if (draft.startsWith("->") || draft.startsWith("=>")) return { ok: false, reason: "queue" };
+	const command = commandPrefix(draft);
+	if (command) return { ok: false, reason: command };
 	if (draft.trim().length < INLINE_MIN_DRAFT_CHARS) return { ok: false, reason: "short" };
 	return { ok: true };
 }
@@ -1436,9 +1450,9 @@ export function hashText(text: string): string {
 	return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
-/** Key of the conversation state a suggestion is made for: message count, last timestamp and the app state. */
+/** A restored or synthetic reply may lack a timestamp. Its content still distinguishes equal-length branches. */
 export function suggestionStateKey(messages: readonly unknown[], appState: string): string {
 	const last = messages.at(-1);
-	const stamp = isRec(last) && typeof last.timestamp === "number" ? last.timestamp : 0;
+	const stamp = isRec(last) && typeof last.timestamp === "number" ? last.timestamp : hashText(messageText(last));
 	return `${messages.length}:${stamp}:${hashText(appState)}`;
 }

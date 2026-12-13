@@ -64,6 +64,13 @@ impl Lane {
         suggest_kept::forget(self.suggest_file.as_deref(), &session);
     }
 
+    /// No refresh (including one after a failed or interrupted turn) may reuse the previous turn's reply.
+    fn suggest_before_turn(&mut self) {
+        self.suggest_stale();
+        self.suggest.moment = 0;
+        self.suggest.asked = None;
+    }
+
     /// ⌘N: the old conversation's suggestion state goes (`session` is its identity, taken before the new session
     /// dropped its handle); the children main reports stay, they are the board's.
     pub(super) fn suggest_start_over(&mut self, session: &str) {
@@ -100,7 +107,7 @@ impl Lane {
     pub(super) fn suggest_command(&mut self, request: &Value) -> Option<Result<Value, Fault>> {
         let ty = request.get("type").and_then(Value::as_str)?;
         if TURN_COMMANDS.contains(&ty) {
-            self.suggest_stale();
+            self.suggest_before_turn();
             return None;
         }
         let data = match ty {
@@ -150,7 +157,8 @@ impl Lane {
                     Some("switch") => "switch",
                     _ => "refresh",
                 };
-                self.suggest_ask(reason, true);
+                // Like the bridge, only an explicit refresh bypasses a cached answer.
+                self.suggest_ask(reason, reason == "refresh");
                 json!({})
             }
             "cancel_next_prompt" => {
@@ -160,7 +168,15 @@ impl Lane {
                 json!({})
             }
             "set_next_prompt_children" => {
-                self.suggest.children = suggest::children_of(request);
+                let children = suggest::children_of(request);
+                if children != self.suggest.children {
+                    self.suggest.children = children;
+                    // The request and cleaner both read the children. Coalesce board changes during a request
+                    // into one fresh read on completion. A suggestion already shown stays until the next turn.
+                    if self.suggest.running.is_some() {
+                        self.suggest.moment += 1;
+                    }
+                }
                 json!({})
             }
             // No inline completion on another backend (`inline: false` in the state): nothing fits.
@@ -184,7 +200,7 @@ impl Lane {
     /// under way; a clean finish is a new moment to suggest for.
     pub(super) fn suggest_on_event(&mut self, event: &AgentEvent) {
         match event {
-            AgentEvent::TurnStarted { .. } => self.suggest_stale(),
+            AgentEvent::TurnStarted { .. } => self.suggest_before_turn(),
             // Only a turn that genuinely completed: an `Unknown` end (a backend that could not tell) is no clean end.
             AgentEvent::TurnFinished {
                 reason: TurnFinishReason::Completed,
@@ -195,6 +211,27 @@ impl Lane {
             }
             _ => {}
         }
+    }
+
+    /// Suggestions and explicit rewrites use the same fast helper, with the tab's own fallback only when unconfigured.
+    pub(super) fn prompt_helper(&self) -> Result<single_shot::Helper, Failure> {
+        let agent = &self.agent;
+        // Only the account settings. Building a full session spec can copy the transcript and look up MCP
+        // servers, neither of which the tool-free helper session receives.
+        let own = Own {
+            backend: agent.backend,
+            account_id: agent.account_id.clone(),
+            model: agent.model.clone(),
+            sub_provider: agent.sub_provider.clone(),
+            isolated_env: agent.own_isolated_env(),
+            direct_api: agent.own_api_config(),
+        };
+        single_shot::helper(
+            &agent.effective_registry(),
+            &agent.accounts(),
+            own,
+            std::env::temp_dir(),
+        )
     }
 
     /// Starts a request for the current moment when the gate lets it (`gateSuggestion`).
@@ -208,25 +245,8 @@ impl Lane {
             return;
         };
         let children = self.suggest.children.clone();
-        let agent = &self.agent;
-        // The tab's own account environment and direct API settings, as its own session gets them.
-        let spec = agent.build_spec(&self.tab, &self.cwd);
-        let own = Own {
-            backend: agent.backend,
-            account_id: agent.account_id.clone(),
-            model: agent.model.clone(),
-            sub_provider: agent.sub_provider.clone(),
-            isolated_env: spec.isolated_env,
-            direct_api: spec.api_config,
-        };
         let moment = self.suggest.moment;
-        self.suggest.asked = Some(moment);
-        let helper = match single_shot::helper(
-            &agent.effective_registry(),
-            &agent.accounts(),
-            own,
-            std::env::temp_dir(),
-        ) {
+        let helper = match self.prompt_helper() {
             Ok(helper) => helper,
             Err(failure) => {
                 self.suggest_failed(trigger, failure, 0);
@@ -261,6 +281,7 @@ impl Lane {
     }
 
     fn suggest_failed(&mut self, trigger: &'static str, failure: Failure, ms: u64) {
+        self.suggest.asked = Some(self.suggest.moment);
         self.suggest.unavailable = Some((failure.reason, failure.detail.clone()));
         let mut frame = json!({
             "type": "next_prompt_update",
@@ -290,6 +311,7 @@ impl Lane {
         }
         match done.result {
             Ok(candidates) => {
+                self.suggest.asked = Some(done.moment);
                 self.suggest.unavailable = None;
                 let at = now_ms();
                 let id = self.suggest.next_id(&self.tab, at);
@@ -885,6 +907,117 @@ mod tests {
         // The same moment is never asked twice.
         rig.lane.suggest_ask("draft", false);
         assert!(rig.lane.suggest.running.is_none());
+    }
+
+    #[tokio::test]
+    async fn rewrite_prompt_uses_a_throwaway_helper_and_cancels_by_request_id() {
+        let mut rig = rig(
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            Answer::Never,
+        );
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        rig.lane.rewrite_prompt(11, &json!({"type":"rewrite_prompt","requestId":"current","system":"Edit","draft":"fix this"}),tx);
+        until_sent(&rig.fake).await;
+        {
+            let specs = rig.fake.specs.lock().unwrap();
+            assert!(specs[0].ephemeral && specs[0].disable_tools);
+            assert_eq!(
+                rig.fake.prompts.lock().unwrap()[0],
+                "Edit\n{\"draft\":\"fix this\"}"
+            );
+        }
+        for id in ["old", "current"] {
+            let (tx, cancel) = tokio::sync::oneshot::channel();
+            rig.lane.rewrite_prompt(
+                12,
+                &json!({"type":"cancel_prompt_rewrite","requestId":id}),
+                tx,
+            );
+            cancel.await.unwrap().unwrap();
+            assert_eq!(rig.lane.rewrite.is_some(), id == "old");
+        }
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(5), rig.rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if let Msg::AgentCommandDone {
+                seq: 11,
+                ref result,
+                ..
+            } = msg
+            {
+                assert!(result.as_ref().unwrap()["data"].is_null());
+                rig.lane.handle(msg);
+                break;
+            }
+        }
+        rx.await.unwrap().unwrap();
+        assert_eq!(rig.fake.stops(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_refresh_keeps_the_cached_choice_and_automatic_reads_cost_nothing() {
+        let mut rig = rig(
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            Answer::Lines,
+        );
+        rig.lane.suggest_on_event(&finished());
+        deliver(&mut rig).await;
+        let last = rig.lane.suggest.last.clone().unwrap();
+        let refresh = r#"{"type":"refresh_next_prompt","reason":"refresh"}"#;
+        command(&mut rig.lane, refresh);
+        command(&mut rig.lane, refresh);
+        assert_eq!(rig.lane.suggest.requests, 2, "shared in-flight refresh");
+        command(
+            &mut rig.lane,
+            r#"{"type":"set_next_prompt_draft","empty":false}"#,
+        );
+        deliver(&mut rig).await;
+        command(
+            &mut rig.lane,
+            r#"{"type":"set_next_prompt_draft","empty":true}"#,
+        );
+        command(
+            &mut rig.lane,
+            r#"{"type":"refresh_next_prompt","reason":"switch"}"#,
+        );
+        assert_eq!(rig.lane.suggest.requests, 2);
+        assert_eq!(rig.lane.suggest.last.as_ref(), Some(&last));
+
+        rig.lane.suggest_on_event(&started());
+        rig.lane.suggest_on_event(&AgentEvent::TurnFinished {
+            turn_id: None,
+            reason: TurnFinishReason::Interrupted,
+            resume_handle: None,
+        });
+        command(&mut rig.lane, refresh);
+        assert_eq!(rig.lane.suggest.requests, 2);
+        assert!(rig.lane.suggest.last.is_none());
+    }
+
+    #[tokio::test]
+    async fn work_that_changed_while_asking_replaces_the_stale_request_once() {
+        let mut rig = rig(
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            Answer::Lines,
+        );
+        rig.lane.suggest_on_event(&finished());
+        until_sent(&rig.fake).await;
+        let current = r#"{"type":"set_next_prompt_children","children":[{"title":"Review"}]}"#;
+        command(
+            &mut rig.lane,
+            r#"{"type":"set_next_prompt_children","children":[{"title":"Build"}]}"#,
+        );
+        command(&mut rig.lane, current);
+        deliver(&mut rig).await;
+        assert!(suggest_frames(&mut rig.frames).is_empty());
+        assert!(rig.lane.suggest.last.is_none());
+        command(&mut rig.lane, current);
+        deliver(&mut rig).await;
+        assert_eq!(rig.lane.suggest.requests, 2);
+        assert!(rig.fake.prompts.lock().unwrap()[1].contains("sessions-working-now: Review"));
+        assert_eq!(suggest_frames(&mut rig.frames).len(), 1);
     }
 
     #[tokio::test]

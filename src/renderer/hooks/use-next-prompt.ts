@@ -54,7 +54,8 @@ export function useNextPrompt(): NextPromptView {
 
 	const builtin = config?.suggestions === true;
 	const inline = builtin && config?.inline === true;
-	const candidates = status === "ready" && !isStreaming ? stored?.candidates : undefined;
+	const candidates =
+		status === "ready" && !isStreaming && !(builtin && stored?.widget) ? stored?.candidates : undefined;
 	const best = candidates?.[0];
 	const chips = useMemo(() => (candidates && candidates.length > 1 ? candidates.slice(1) : NO_CHIPS), [candidates]);
 	const unavailable = builtin ? (failure ?? undefined) : undefined;

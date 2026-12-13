@@ -423,6 +423,8 @@ export type RpcCommand =
 	| { id?: string; type: "refresh_next_prompt"; reason: NextPromptRefreshReason }
 	| { id?: string; type: "set_next_prompt_children"; children: NextPromptChild[] }
 	| { id?: string; type: "cancel_next_prompt"; scope: "suggest" | "inline" | "all" }
+	| { id?: string; type: "rewrite_prompt"; draft: string; requestId: string }
+	| { id?: string; type: "cancel_prompt_rewrite"; requestId: string }
 	| { id?: string; type: "complete_inline"; draft: string; requestId: string }
 	// Main only, to a tab on another backend (no bridge; its lane makes the suggestions, core `sidecar/suggest.rs`): the
 	// switches (`next_prompt_set` on the bridge) and whether any window or device shows it (`next_prompt_shown`).

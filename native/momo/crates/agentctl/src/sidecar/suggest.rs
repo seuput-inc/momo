@@ -50,9 +50,9 @@ pub(super) struct Suggest {
     pub shown: bool,
     /// The person has a draft in the composer (`set_next_prompt_draft {empty: false}`).
     pub drafting: bool,
-    /// Turns finished cleanly so far: the moment a suggestion is for.
+    /// The latest clean turn and its context. Zero until a turn finishes cleanly.
     pub moment: u64,
-    /// The moment the last request was made for (answered, failed or under way).
+    /// The moment the last request finished for (answered or failed). A running refresh leaves it intact.
     pub asked: Option<u64>,
     /// Bumped by every cancel: an answer of an older epoch is dropped.
     pub epoch: u64,
@@ -105,8 +105,6 @@ impl Suggest {
         match self.running.take() {
             Some(cancel) => {
                 let _ = cancel.send(true);
-                // The moment it was for was never suggested: an emptied draft or a shown tab asks again.
-                self.asked = None;
                 true
             }
             None => false,
@@ -558,12 +556,26 @@ fn assistant_voice(line: &str) -> bool {
     .any(|lead| lower.starts_with(lead))
 }
 
-/// `text` folded for comparison: letters and digits only, lowercase.
-fn folded(text: &str) -> String {
-    text.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+/// Match the bridge's `candidateKey`. Preserve meaningful punctuation (C++ vs C#) and word boundaries.
+/// A suggestion can be sent directly, so never return a composer command or queue shorthand.
+fn candidate_key(text: &str) -> Option<String> {
+    let text = text.trim_end_matches(['.', '!', '?', '。', '！', '？', ' ']);
+    if text.starts_with(['/', '!', '$'])
+        || text.starts_with("->")
+        || text.starts_with("=>")
+        || !text.chars().any(char::is_alphanumeric)
+        || text.eq_ignore_ascii_case("none")
+    {
+        return None;
+    }
+    let mut key = String::new();
+    for word in text.split_whitespace() {
+        if !(key.is_empty() || key.ends_with(cjk) && word.starts_with(cjk)) {
+            key.push(' ');
+        }
+        key.extend(word.chars().flat_map(char::to_lowercase));
+    }
+    Some(key)
 }
 
 /// Keeps a line within its script's limit: whole, else its first sentence when that fits, else nothing. Never cut at a
@@ -603,6 +615,9 @@ pub(super) fn candidates(
     let mut seen: Vec<String> = Vec::new();
     for raw in reply.lines() {
         let mut line = raw.trim();
+        if line.starts_with("->") || line.starts_with("```") {
+            continue;
+        }
         line = line
             .trim_start_matches(['-', '*', '•', '·', '>'])
             .trim_start();
@@ -630,8 +645,10 @@ pub(super) fn candidates(
         let Some(line) = voice::match_register(line, register).and_then(|line| fit(&line)) else {
             continue;
         };
-        let key = folded(&line);
-        if key.is_empty() || seen.contains(&key) || sent.is_copy(&line) || work.has(&line) {
+        let Some(key) = candidate_key(&line) else {
+            continue;
+        };
+        if seen.contains(&key) || sent.is_copy(&line) || work.has(&line) {
             continue;
         }
         seen.push(key);
@@ -727,6 +744,15 @@ mod tests {
                 "Check the CI logs",
                 "What about the docs?"
             ]
+        );
+    }
+
+    #[test]
+    fn actionable_chips_are_distinct_and_never_composer_commands() {
+        let reply = "1. !test\n- /reset\n$foo\n-> foo\n=> bar\nNONE\n...\n로그 보여줘\n로그보여 줘?\nCheck C++\ncheck   C++!\nCheck C#";
+        assert_eq!(
+            candidates(reply, &[], &[]),
+            vec!["로그 보여줘", "Check C++", "Check C#"]
         );
     }
 

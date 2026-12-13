@@ -43,6 +43,47 @@ describe("next-prompt store", () => {
 		expect(suggestions["/s59.jsonl"]?.candidates).toEqual(["p59"]);
 	});
 
+	it("offers distinct plain messages from both live and restored suggestions", () => {
+		const store = useNextPromptStore.getState();
+		const candidates = [
+			"  Run the tests  ",
+			"run  the tests?",
+			"  !git status",
+			"$ print('ok')",
+			"/clear",
+			"-> wait",
+			"=> wait",
+			"show\nmore",
+			"check [Paste #2, +23 lines]",
+			"Show the diff",
+		];
+		store.recordUpdate("live", update({ candidates }));
+		store.recordLast("restored", { candidates, at: 5 }, Date.now());
+		const expected = ["Run the tests", "Show the diff"];
+		expect(texts()).toEqual({ live: expected, restored: expected });
+		store.clear("live");
+		store.recordLast("live", { candidates, at: 5 }, Date.now() + 1);
+		expect(texts()).toEqual({ restored: expected });
+	});
+
+	it("ignores a reconnect's replay of an already shown or sent suggestion", () => {
+		const store = useNextPromptStore.getState();
+		const frame = { id: "s1-1", candidates: ["Run tests"] };
+		store.recordUpdate("s1", update(frame));
+		const first = useNextPromptStore.getState().suggestions.s1;
+		store.recordLast("s1", { ...frame, at: 1 }, Date.now() + 1);
+		store.recordUpdate("s1", update(frame));
+		expect(useNextPromptStore.getState().suggestions.s1).toBe(first);
+		store.clear("s1");
+		store.recordUpdate("s1", update(frame));
+		expect(texts()).toEqual({});
+		store.recordUpdate("s1", update({ ...frame, id: "s1-2" }));
+		expect(texts()).toEqual({ s1: ["Run tests"] });
+		store.recordUpdate("s1", update({ id: "s1-3", candidates: ["Review the diff"] }));
+		store.recordUpdate("s1", update({ ...frame, id: "s1-2" }));
+		expect(texts()).toEqual({ s1: ["Review the diff"] });
+	});
+
 	it("drops a session's suggestion when its tab starts a run", () => {
 		useTabsStore.setState({
 			tabs: [{ kind: "agent", id: "t0", cwd: "/tmp", status: "ready", unreadDone: false, sessionPath: "/a.jsonl" }],

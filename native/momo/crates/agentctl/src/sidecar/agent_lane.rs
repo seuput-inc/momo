@@ -4794,10 +4794,8 @@ impl AgentBackend {
                 if let Some((_, _, streaming)) = &active_triple {
                     streaming.store(true, Ordering::Relaxed);
                 }
-                let mut input = TurnInput::text(self.prompt_text(text));
-                // A bot's chat: its section goes through the backend's instruction channel every turn, so the owner's
-                // words stay theirs and the provider's stored conversation never holds the rules as a user message.
-                input.system_prompt = self.standing_instructions();
+                let text = self.prompt_text(text);
+                let mut input = self.turn_input(text);
                 input.permission_scope = self.turn_scope.take();
                 input.autopilot_guard = self
                     .autopilot
@@ -5043,8 +5041,7 @@ impl AgentBackend {
                     .as_ref()
                     .map_or(tab, |h| h.native_id.as_str())
                     .to_owned();
-                let mut input = TurnInput::text(text);
-                input.system_prompt = self.standing_instructions();
+                let mut input = self.turn_input(text);
                 input.autopilot_guard = self
                     .autopilot
                     .as_ref()
@@ -6413,26 +6410,38 @@ impl AgentBackend {
     /// Structured list of standing instruction sections sent through the backend's instruction channel.
     fn standing_instruction_sections(&self) -> Vec<context::InstructionSection> {
         let backend = crate::agent::backend_display_name(self.backend);
-        let mut sections = Vec::new();
+        let mut sections: Vec<context::InstructionSection> = Vec::new();
+        // Preserve the first section and its original bytes. Never fold case,
+        // indentation or fragments of other instructions.
+        let mut add = |section: context::InstructionSection| {
+            let text = section.text.trim();
+            if !text.is_empty()
+                && !sections
+                    .iter()
+                    .any(|s| s.text.trim().lines().eq(text.lines()))
+            {
+                sections.push(section);
+            }
+        };
         if self.bot.is_none()
             && self.control_env.contains_key("MOMO_CLI_COMMAND")
             && super::bot_rules::takes_instructions(self.backend)
         {
-            sections.push(context::InstructionSection {
+            add(context::InstructionSection {
                 label: "Momo CLI tools",
                 category: "systemContext",
                 text: super::bot_rules::discovery_tools().to_owned(),
             });
         }
         if let Some(bot) = self.bot.as_ref() {
-            sections.push(context::InstructionSection {
+            add(context::InstructionSection {
                 label: "Bot instructions",
                 category: "systemPrompt",
                 text: super::bot_rules::instructions(bot, backend),
             });
         }
         if self.worker && super::bot_rules::takes_instructions(self.backend) {
-            sections.push(context::InstructionSection {
+            add(context::InstructionSection {
                 label: "Worker contract",
                 category: "systemPrompt",
                 text: super::bot_rules::worker_contract().to_owned(),
@@ -6445,7 +6454,7 @@ impl AgentBackend {
             .as_deref()
             .filter(|_| !self.is_omp() && super::bot_rules::takes_instructions(self.backend))
         {
-            sections.push(context::InstructionSection {
+            add(context::InstructionSection {
                 label: "Default browser",
                 category: "systemContext",
                 text: super::browser_rules::current_section(prefs),
@@ -6454,14 +6463,14 @@ impl AgentBackend {
         // omp's bridge adds these to its own system prompt (`modes/reply-language.ts`, `modes/user-profile.ts`).
         if !self.is_omp() && super::bot_rules::takes_instructions(self.backend) {
             if let Some(lang) = self.person_sections.reply_language.clone() {
-                sections.push(context::InstructionSection {
+                add(context::InstructionSection {
                     label: "Reply language",
                     category: "systemContext",
                     text: lang,
                 });
             }
             if let Some(profile) = self.person_sections.user_profile.clone() {
-                sections.push(context::InstructionSection {
+                add(context::InstructionSection {
                     label: "User profile",
                     category: "systemContext",
                     text: profile,
@@ -6474,31 +6483,50 @@ impl AgentBackend {
                 .as_ref()
                 .and_then(autopilot::NativeAutopilot::standing_instructions)
         {
-            sections.push(context::InstructionSection {
+            add(context::InstructionSection {
                 label: "Autopilot instructions",
                 category: "systemContext",
                 text,
             });
         }
+        // Mutable notes always follow the cacheable instruction prefix. They
+        // are data and never take part in deduplicating instructions.
+        if let Some(bot) = self.bot.as_ref() {
+            sections.push(context::InstructionSection {
+                label: "MEMORY.md",
+                category: "systemContext",
+                text: super::bot_rules::quoted_memory(bot.memory().as_deref()),
+            });
+        }
         sections
     }
 
-    /// What a turn gets through the backend's instruction channel: a bot chat's section, the worker contract of a
-    /// chat another session's agent opened, and Settings' default browser (`browser_rules.rs`). A backend without the channel (generic PTY) gets neither here: a bot chat
-    /// there is refused at `prompt`, and a worker's contract goes ahead of its first prompt (`prompt_text`).
-    fn standing_instructions(&self) -> Option<String> {
+    /// Both prompts and steers use exactly the inspector's sections. A worker on
+    /// a generic PTY gets its contract in `prompt_text` instead.
+    fn turn_input(&self, text: String) -> TurnInput {
+        let mut input = TurnInput::text(text);
         let sections = self.standing_instruction_sections();
-        if sections.is_empty() {
-            None
-        } else {
-            Some(
-                sections
-                    .into_iter()
-                    .map(|section| section.text)
-                    .collect::<Vec<_>>()
-                    .join("\n\n"),
-            )
+        if let Some(last) = sections.last() {
+            let mut system = String::with_capacity(
+                sections.iter().map(|s| s.text.len()).sum::<usize>() + 2 * (sections.len() - 1),
+            );
+            for section in &sections {
+                if !system.is_empty() {
+                    system.push_str("\n\n");
+                }
+                system.push_str(&section.text);
+            }
+            if self.bot.is_some() {
+                input.memory_start = Some(system.len() - last.text.len());
+            }
+            input.system_prompt = Some(system);
         }
+        input
+    }
+
+    #[cfg(test)]
+    fn standing_instructions(&self) -> Option<String> {
+        self.turn_input(String::new()).system_prompt
     }
 
     /// `new_session` (⌘N) on a tab of another backend: the conversation starts over in the same folder, on the same
@@ -7578,6 +7606,63 @@ mod tests {
                     && text.contains("items.sqlite3")
             );
         }
+    }
+
+    #[test]
+    fn standing_instructions_keep_one_copy_for_the_turn_and_context_inspector() {
+        let mut lane = AgentBackend::new(
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            None,
+            None,
+            None,
+        );
+        let original = "one\r\n  two\r\n";
+        lane.person_sections.reply_language = Some(original.into());
+        lane.person_sections.user_profile = Some("one\n  two".into());
+        let input = lane.turn_input("one\n  two".into());
+        assert_eq!(input.system_prompt.as_deref(), Some(original));
+        assert_eq!(input.prompt, "one\n  two");
+        assert_eq!(input.memory_start, None);
+        let sections = lane.standing_instruction_sections();
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].label, "Reply language");
+        lane.person_sections.user_profile = Some("two".into());
+        assert_eq!(
+            lane.standing_instructions().unwrap(),
+            format!("{original}\n\ntwo")
+        );
+    }
+
+    #[test]
+    fn standing_instructions_keep_the_cache_prefix_across_memory_edits() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut lane = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+            None,
+            None,
+            None,
+        );
+        lane.bot = Some(super::super::bot_rules::BotRules {
+            name: "Ada".into(),
+            folder: folder.path().to_string_lossy().into_owned(),
+            first_run: false,
+        });
+        lane.person_sections.reply_language = Some("언어 설정".into());
+        let first = lane.turn_input("hi".into());
+        let prefix = &first.system_prompt.unwrap()[..first.memory_start.unwrap()];
+        assert!(prefix.starts_with("<momo-bot>"));
+        assert!(prefix.ends_with("언어 설정\n\n"));
+        std::fs::write(folder.path().join("MEMORY.md"), "새 내용\n").unwrap();
+        let next = lane.turn_input("hi".into());
+        assert_eq!(first.memory_start, next.memory_start);
+        let system = next.system_prompt.unwrap();
+        assert!(system.starts_with(prefix));
+        let notes = &system[next.memory_start.unwrap()..];
+        assert!(notes.ends_with("<<<\n새 내용\n>>>"));
+        assert_eq!(
+            lane.standing_instruction_sections().last().unwrap().text,
+            notes
+        );
     }
 
     #[tokio::test]

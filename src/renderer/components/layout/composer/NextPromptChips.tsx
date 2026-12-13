@@ -1,16 +1,9 @@
-import {
-	Fragment,
-	type KeyboardEvent,
-	type MouseEvent,
-	type Ref,
-	useEffect,
-	useImperativeHandle,
-	useRef,
-	useState,
-} from "react";
+import { SendHorizontal } from "lucide-react";
+import { type KeyboardEvent, type MouseEvent, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
-import { Kbd } from "../../common";
+import { IconButton, Kbd } from "../../common";
+import { keepFocus } from "./keep-focus";
 
 /** The most chips the composer shows (and the most Alt+N digits it answers). */
 export const MAX_NEXT_PROMPT_CHIPS = 3;
@@ -35,7 +28,7 @@ interface NextPromptChipsProps {
 	handleRef?: Ref<NextPromptChipsHandle>;
 	/** Touch: one sideways-scrolling row with no key hints; a long press on a chip offers "send now". */
 	touch?: boolean;
-	/** Touch "send now" (the chip's text goes out unedited). */
+	/** Send a suggestion directly. Touch exposes this only after a long press. */
 	onSend?(text: string): void;
 	/**
 	 * The draft is not empty (or a menu is open): the row keeps its place but is hidden and inert, so typing the first
@@ -44,9 +37,37 @@ interface NextPromptChipsProps {
 	away?: boolean;
 }
 
+/** Same direct action for the suggested placeholder and each desktop chip. */
+export function NextPromptSend({
+	text,
+	onSend,
+	tabIndex,
+	onKeyDown,
+}: {
+	text: string;
+	onSend(text: string): void;
+	tabIndex?: number;
+	onKeyDown?(event: KeyboardEvent<HTMLButtonElement>): void;
+}) {
+	const t = useT();
+	return (
+		<IconButton
+			className="pointer-events-auto"
+			data-next-chip-send
+			icon={<SendHorizontal />}
+			label={`${t("input.chips.sendNow")} · ${text}`}
+			onClick={() => onSend(text)}
+			onKeyDown={onKeyDown}
+			size="sm"
+			tabIndex={tabIndex}
+			{...keepFocus}
+		/>
+	);
+}
+
 /**
  * The runner-up suggestions as one row of small buttons above the composer box.
- * One tab stop (roving tabindex): ←/→ move between chips, Enter/Space/click fill
+ * One active pair (roving tabindex): ←/→ move between chips, Enter/Space/click fill
  * the composer, Esc/↑ hand focus back. Each chip truncates to a max width; its
  * full text is the title and the accessible name.
  */
@@ -65,15 +86,19 @@ export function NextPromptChips({
 	const visible = chips.slice(0, MAX_NEXT_PROMPT_CHIPS);
 	const current = Math.min(active, Math.max(0, visible.length - 1));
 	/** Touch: the chip a long press armed; its "send now" button sits right after it. */
-	const [armed, setArmed] = useState<number | null>(null);
+	const [armed, setArmed] = useState<string | null>(null);
 	useEffect(() => {
 		if (armed === null) return;
+		if (away || !touch || !onSend || !chips.includes(armed)) {
+			setArmed(null);
+			return;
+		}
 		const dismiss = (event: Event) => {
 			if (!(event.target as Element | null)?.closest?.("[data-next-chip-send]")) setArmed(null);
 		};
 		document.addEventListener("pointerdown", dismiss, true);
 		return () => document.removeEventListener("pointerdown", dismiss, true);
-	}, [armed]);
+	}, [armed, away, chips, onSend, touch]);
 
 	const focusChip = (index: number) => {
 		setActive(index);
@@ -138,7 +163,10 @@ export function NextPromptChips({
 			role="group"
 		>
 			{visible.map((text, index) => (
-				<Fragment key={`${index}:${text}`}>
+				<div
+					className={touch ? "contents" : "inline-flex max-w-full min-w-0 items-center gap-0.5"}
+					key={`${index}:${text}`}
+				>
 					{/* controls-ok: the omp-next-chip class draws the whole control */}
 					<button
 						aria-keyshortcuts={touch ? undefined : `Alt+${index + 1}`}
@@ -153,7 +181,7 @@ export function NextPromptChips({
 							touch && onSend
 								? (event: MouseEvent) => {
 										event.preventDefault();
-										setArmed(index);
+										setArmed(text);
 									}
 								: undefined
 						}
@@ -170,7 +198,15 @@ export function NextPromptChips({
 						<span className="omp-next-chip-text">{text}</span>
 						{!touch && <Kbd shortcut={`⌥${index + 1}`} />}
 					</button>
-					{touch && onSend && armed === index && (
+					{!touch && onSend && (
+						<NextPromptSend
+							text={text}
+							onSend={onSend}
+							onKeyDown={event => onKeyDown(event, index)}
+							tabIndex={index === current ? 0 : -1}
+						/>
+					)}
+					{touch && onSend && armed === text && (
 						// controls-ok: the omp-next-chip class draws the whole control
 						<button
 							className="omp-next-chip omp-next-chip-send"
@@ -184,7 +220,7 @@ export function NextPromptChips({
 							<span className="omp-next-chip-text">{t("input.chips.sendNow")}</span>
 						</button>
 					)}
-				</Fragment>
+				</div>
 			))}
 		</div>
 	);
