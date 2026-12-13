@@ -30,6 +30,17 @@ use crate::agentctl::journal::session_fates::{FateState, FatedSession, SessionFa
 /// Which computer a lookup is about: `None` any, `Some(None)` this one (`null`), `Some(Some(device))` that host.
 pub type DeviceScope = Option<Option<ControlDevice>>;
 
+/// A native agent can name its thread while the host lists only its journal.
+pub(super) fn journal_refs(session: &str) -> Vec<String> {
+    DEFAULT_PREFERENCE_ORDER
+        .iter()
+        .filter_map(|&backend| {
+            AdapterRegistry::journal_id(backend, session)
+                .map(|id| crate::sessions::journal_ref(backend, &id))
+        })
+        .collect()
+}
+
 /// How a text names the computer a paired tab runs on.
 fn label_of_device(tab: &ControlTab) -> String {
     match tab.device_name.as_deref().filter(|name| !name.is_empty()) {
@@ -756,13 +767,7 @@ impl AgentControl {
             // A closed CLI worker is listed by its backend-specific journal ref. Compare
             // candidate refs only against rows in this caller's device-scoped catalog.
             if !session.is_empty() {
-                let journals: Vec<_> = DEFAULT_PREFERENCE_ORDER
-                    .iter()
-                    .filter_map(|&backend| {
-                        AdapterRegistry::journal_id(backend, session)
-                            .map(|id| crate::sessions::journal_ref(backend, &id))
-                    })
-                    .collect();
+                let journals = journal_refs(session);
                 if let Some(row) = several(
                     rows.iter()
                         .filter(|row| {

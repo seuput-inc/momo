@@ -60,6 +60,7 @@ pub(super) struct Acquire {
 #[derive(Default)]
 pub(crate) struct PageTab {
     pub agent_opened: bool,
+    pub worker_route: Option<Value>,
     pub resume_handle: Option<crate::agent::ResumeHandle>,
     pub restore_saved: bool,
     pub chat_home: Option<String>,
@@ -230,6 +231,7 @@ pub(crate) async fn spawn_page_tab(
                     agent_opened: fresh && request.agent_opened,
                     placeholder: fresh && request.placeholder,
                     role: request.role,
+                    worker_route: request.worker_route,
                     backend: request.backend,
                     account_id: request
                         .resume_handle

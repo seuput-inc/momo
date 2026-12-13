@@ -1831,7 +1831,11 @@ impl RemoteTab {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let turn = kind == "steer" || kind == "follow_up" || kind == "prompt";
+        // A lost aside receipt must not trigger a second delivery as a prompt.
+        let turn = matches!(
+            kind.as_str(),
+            "steer" | "follow_up" | "prompt" | "agent_control_aside"
+        );
         let mut submitted = false;
         let result: Result<Value, LinkError> = async {
             self.open().await?;

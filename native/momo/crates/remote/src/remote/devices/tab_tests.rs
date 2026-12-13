@@ -1136,7 +1136,7 @@ async fn preserves_a_host_refusal_and_tells_a_lost_reply_from_an_oversized_submi
     r.tab.start();
     settle().await;
     status(&r.tab, "ready", json!({}));
-    for kind in ["prompt", "steer", "follow_up"] {
+    for kind in ["prompt", "steer", "follow_up", "agent_control_aside"] {
         let refusal = json!({"type": "response", "command": kind, "success": false, "code": "invalid_params", "error": "invalid image"});
         r.link.handle("tab.command", answer(refusal));
         let response = r

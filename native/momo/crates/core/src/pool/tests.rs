@@ -2100,7 +2100,8 @@ async fn only_fresh_paired_workers_carry_agent_creation_into_the_control_snapsho
     ] {
         let request = super::PageTab {
             device: Some("peer".into()),
-            cwd: Some("/host/work".into()),
+            cwd: Some(r"C:\Users\admin\스풋게임즈".into()),
+            worker_route: expected.then(|| json!({"role":"worker","slot":3})),
             agent_opened,
             session_path,
             ..Default::default()
@@ -2111,6 +2112,17 @@ async fn only_fresh_paired_workers_carry_agent_creation_into_the_control_snapsho
             .unwrap();
         let tab = opened["tabId"].as_str().unwrap();
         assert_eq!(main.tab_fact(1, tab, "agentOpened").await == true, expected);
+        let (_, launch) = main
+            .asked
+            .iter()
+            .rev()
+            .find(|(q, item)| q == "spawn" && item["tab"] == tab)
+            .unwrap();
+        assert_eq!(launch["cwd"], r"C:\Users\admin\스풋게임즈");
+        assert_eq!(
+            launch["restoredAccount"]["workerRoute"],
+            json!(expected.then(|| json!({"role":"worker","slot":3})))
+        );
     }
 }
 

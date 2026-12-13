@@ -22,6 +22,8 @@ struct View {
     id: u64,
     link: Option<u64>,
     owner: bool,
+    // Only this peer's newly created session can accept the worker contract.
+    fresh: bool,
     scope: Scope,
     shown: bool,
     observing: bool,
@@ -586,6 +588,7 @@ async fn open(
                     id,
                     link: Some(link),
                     owner,
+                    fresh: owner && path.is_none() && params["fresh"] == true,
                     scope: Scope::detached(),
                     shown: true,
                     observing: false,
@@ -675,6 +678,7 @@ pub(super) fn batch(ctx: &Ctx, tab: &str, mut events: Vec<Value>) -> Vec<Value> 
             driver = Some(peer.clone());
             for (index, event) in events.iter_mut().enumerate() {
                 if event["type"] == "agent_start" {
+                    view.fresh = false;
                     view.finished = false;
                 }
                 if view.run.apply(event, momo_base::clock::now_ms() as i64)
@@ -994,6 +998,52 @@ async fn serve(
             if !cmd["type"].as_str().is_some_and(|s| !s.is_empty()) {
                 return Err(invalid());
             }
+            // Control tools use the authenticated rtab just like a page turn.
+            // Never let the wire select an internal command, managed item or lane.
+            if matches!(
+                cmd["type"].as_str(),
+                Some("agent_control_worker" | "agent_control_aside")
+            ) {
+                let worker = cmd["type"] == "agent_control_worker";
+                if worker && !TABS.with_borrow(|book| book.views.get(&key).is_some_and(|v| v.fresh))
+                {
+                    return Err(blocked());
+                }
+                let allowed = if worker {
+                    ["type", "from", "worktree"]
+                } else {
+                    ["type", "message", "images"]
+                };
+                if cmd
+                    .as_object()
+                    .is_none_or(|fields| fields.keys().any(|k| !allowed.contains(&k.as_str())))
+                {
+                    return Err(blocked());
+                }
+                let text = if worker { "from" } else { "message" };
+                if cmd[text].as_str().is_none_or(|s| s.trim().is_empty())
+                    || cmd.get("worktree").is_some_and(|v| v != false)
+                    || cmd.get("images").is_some_and(|v| !v.is_array())
+                {
+                    return Err(invalid());
+                }
+                if crate::hub::desktop::uses_model(cmd) {
+                    crate::hub::desktop::bots::reserve(
+                        caller.user_data.as_deref().ok_or_else(no_desktop)?,
+                        &key.0,
+                        &format!("tab:{}", wire.key),
+                        false,
+                    )?;
+                }
+                drop(guard);
+                return super::desktop_control::command(
+                    &ctx,
+                    &tab,
+                    cmd.clone(),
+                    crate::sidecar::COMMAND_TIMEOUT,
+                )
+                .await;
+            }
             // The delivery receipt lives in the host's lane, never in the viewer.
             // Accept only the read for the tab resolved on this authenticated link.
             if cmd["type"] == "agent_control_sent" {
@@ -1129,6 +1179,9 @@ async fn serve(
 }
 
 #[cfg(test)]
+pub(crate) use super::desktop_control::test_hosted_caller;
+
+#[cfg(test)]
 pub(crate) async fn test_owner(
     events: Events,
     profile: std::path::PathBuf,
@@ -1189,6 +1242,22 @@ pub(crate) async fn test_owner(
     .await
     .unwrap()
 }
+#[cfg(test)]
+pub(crate) async fn test_worker_bridge(peer: String, rtab: String) {
+    on_pool(Some(DESKTOP), move |ctx| {
+        Box::pin(async move {
+            let tab = TABS.with_borrow(|b| b.views[&(peer, rtab)].tab.clone());
+            ctx.unwrap().with(|p| {
+                let entry = p.entry_mut(&tab).unwrap();
+                entry.backend = Some(crate::agent::BackendId::Omp);
+                entry.local_lane = crate::sidecar::local_lane("paired-worker-bridge");
+            });
+        })
+    })
+    .await
+    .unwrap();
+}
+
 #[cfg(test)]
 pub(crate) async fn test_finish(peer: String, rtab: String) {
     on_pool(Some(DESKTOP), move |ctx| {

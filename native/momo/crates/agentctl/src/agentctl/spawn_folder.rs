@@ -32,6 +32,13 @@ fn absolute_folder(folder: &str, paired: bool) -> Option<String> {
     let bytes = folder.as_bytes();
     if matches!(bytes, [b'/' | b'\\', b'/' | b'\\', ..]) {
         let unc = folder.replace('/', "\\");
+        // Canonical drive paths from Windows carry a verbatim prefix. Validate
+        // the drive spelling before dropping it, keeping other namespaces out.
+        if let Some(drive) = unc.strip_prefix(r"\\?\")
+            && drive_prefix(drive)
+        {
+            return super::service::host::windows_session_path(drive);
+        }
         let mut parts = unc[2..].split('\\');
         let server = parts.next()?;
         let distro = parts.next()?;
@@ -116,7 +123,12 @@ async fn resolve<F: Future<Output = Result<Option<String>, Fault>>>(
                 r#"Not an absolute session folder: "{folder}"."#
             )));
         }
-        return Ok(Some(path::join(false, &[&request.cwd, &folder])));
+        // A POSIX join would treat an entire backslash-separated cwd as one
+        // component and lose even its drive on the first parent traversal.
+        let windows = drive_prefix(&request.cwd)
+            || request.cwd.starts_with(r"\\")
+            || request.cwd.starts_with("//");
+        return Ok(Some(path::join(windows, &[&request.cwd, &folder])));
     }
     // Main knows the cwd for an outside/hosted caller or a tab whose owning window went
     // away. For an attached local tab, read the exact tab in its owner's live core pool.
@@ -186,6 +198,11 @@ mod tests {
         );
         for (given, want) in [
             (r"C:\work", r"C:\work"),
+            (
+                r"\\?\c:\Users/admin\스풋게임즈",
+                r"C:\Users\admin\스풋게임즈",
+            ),
+            ("//?/d:/", r"D:\"),
             ("//WsL$/Distro/path", r"\\WsL$\Distro\path"),
             (r"/\wsl.localhost/Test", r"\\wsl.localhost\Test"),
             ("/work//.", "/work//."),
@@ -206,6 +223,11 @@ mod tests {
             "//wsl$/",
             "//wsl.localhost.other/share",
             "//?/UNC/wsl.localhost/share",
+            r"\\?\C:relative",
+            r"\\?\C:\work\..\other",
+            r"\\?\C:\work:stream",
+            r"\\?\GLOBALROOT\Device",
+            r"\\.\C:\work",
         ] {
             request["folder"] = json!(forbidden);
             assert!(
@@ -249,6 +271,19 @@ mod tests {
             folder(request.clone()).await.unwrap().as_deref(),
             Some("/peer/project/")
         );
+        for (cwd, relative, want) in [
+            (r"C:\Users\admin", "../스풋", r"C:\Users\스풋"),
+            ("c:/Users/admin", r"..\스풋게임즈", r"c:\Users\스풋게임즈"),
+            (r"C:\", "../../project", r"C:\project"),
+            (r"\\wsl$\Distro\home", "../../src", r"\\wsl$\Distro\src"),
+        ] {
+            request["cwd"] = json!(cwd);
+            request["folder"] = json!(relative);
+            assert_eq!(
+                folder(request.clone()).await.unwrap().as_deref(),
+                Some(want)
+            );
+        }
         request["folder"] = json!(r"\bad");
         assert!(
             folder(request.clone())

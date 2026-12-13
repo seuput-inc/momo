@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod callbacks;
 mod stored;
 pub(super) use callbacks::command;
+#[cfg(test)]
+pub(crate) use callbacks::test_hosted_caller;
 
 pub(super) static IPC: std::sync::LazyLock<crate::server::Registry> =
     std::sync::LazyLock::new(|| {
@@ -155,6 +157,14 @@ async fn snapshot(ctx: &Ctx) -> R<Value> {
             }) else {
                 continue;
             };
+            // A remote tab in the host pool has no page to answer a close.
+            // Use core release and check for viewers there.
+            if win == super::peer::HOST && row["device"].is_string() {
+                entry["webEdits"] = json!("unreported");
+            }
+            if row["shared"] == true && row["device"].is_string() {
+                entry["viewing"] = json!(true);
+            }
             let mut row = row.clone();
             if setup_pending {
                 row["setupPending"] = true.into();

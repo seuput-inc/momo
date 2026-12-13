@@ -14,11 +14,10 @@ use serde_json::{Value, json};
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::super::host::{Deadline, Host};
-use super::super::resolve::OpenOptions;
-use super::super::text::saved_id_of_path;
+use super::super::resolve::{OpenOptions, journal_refs};
 use super::super::types::{
     BotArgs, ControlDevice, ControlTab, LOOK_PROMPT_OPENING, ScheduleDraft, ScheduleFrequency,
-    SendArgs, StoredSession, TabStatus,
+    SendArgs, TabStatus,
 };
 use super::bot_files;
 use super::bot_first_run::{ChatFacts, bot_command, first_run_home};
@@ -2140,39 +2139,33 @@ impl AgentControl {
         let path = self.host.bot_home(&device.id, name, from_bot).await?;
         let target = match remote_home_tab(tabs, &device.id, &path) {
             Some(tab) => tab,
-            None => match saved_id_of_path(Some(&path)) {
-                Some(saved) => {
-                    return self
-                        .open(tabs, &saved, caller, "send to", OpenOptions::default())
-                        .await;
+            None => {
+                // A stock id can also exist here or on a third computer. Resolve
+                // the home only against the catalog of the bot that answered.
+                let rows = self
+                    .over_link(Some(&device.id), || {
+                        self.host.stored(Some(&device.id), None)
+                    })
+                    .await?;
+                let journals = journal_refs(&path);
+                let mut homes = rows.into_iter().filter(|row| {
+                    same_home(&row.path, &path)
+                        || journals.contains(&row.path)
+                        || row
+                            .native_handle
+                            .as_ref()
+                            .is_some_and(|h| h.native_id == path)
+                });
+                let Some(row) = homes.next() else {
+                    return fail("The paired computer does not list the bot's home chat.");
+                };
+                if homes.next().is_some() {
+                    return fail(
+                        "More than one session matches this bot's home on the paired computer.",
+                    );
                 }
-                // A home chat that is not a stock file (a native conversation) has no saved id: that computer's
-                // list names it by its conversation, and a tab there that holds it is joined.
-                None => {
-                    let rows = self
-                        .over_link(Some(&device.id), || {
-                            self.host.stored(Some(&device.id), None)
-                        })
-                        .await?;
-                    let row = rows
-                        .into_iter()
-                        .find(|row| {
-                            row.path == path
-                                || row
-                                    .native_handle
-                                    .as_ref()
-                                    .is_some_and(|handle| handle.native_id == path)
-                        })
-                        .unwrap_or_else(|| StoredSession {
-                            id: path.clone(),
-                            path: path.clone(),
-                            device: Some(device.id.clone()),
-                            device_name: Some(device.name.clone()),
-                            ..StoredSession::default()
-                        });
-                    self.join_stored(caller, &row, "send to").await?
-                }
-            },
+                self.join_stored(caller, &row, "send to").await?
+            }
         };
         if target.tab_id == caller.tab_id {
             return fail("You cannot send to your own session with this tool.");
@@ -3170,13 +3163,23 @@ fn schedule_gone(error: &Fail) -> bool {
     error.message().contains("Schedule not found")
 }
 
+fn same_home(path: &str, home: &str) -> bool {
+    use super::super::host::windows_session_path;
+    path == home
+        || windows_session_path(home)
+            .is_some_and(|key| windows_session_path(path).as_ref() == Some(&key))
+}
+
 /// The open tab of paired computer `device` that holds the home chat `home`: a stock file by its path, a native
 /// conversation by its id.
 fn remote_home_tab(tabs: &[ControlTab], device: &str, home: &str) -> Option<ControlTab> {
     tabs.iter()
         .find(|tab| {
             tab.device.as_deref() == Some(device)
-                && (tab.session_path.as_deref() == Some(home)
+                && (tab
+                    .session_path
+                    .as_deref()
+                    .is_some_and(|path| same_home(path, home))
                     || tab
                         .native_handle
                         .as_ref()
