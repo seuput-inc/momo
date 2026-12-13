@@ -1253,6 +1253,9 @@ impl AgentControl {
                 self.mem().collected.insert(tab_id.clone());
                 self.retire_worker(caller, &tab_id).await;
             }
+            // A worker whose tab closed before its item did has only its saved session left (#602).
+            let control = self.clone();
+            tokio::spawn(async move { control.retire_stored_workers().await });
         }
         if !changed.is_open() && is_open(&found.status) {
             journal_line(Path::new(&bot.folder), &closing_line(&changed, &at), &at);

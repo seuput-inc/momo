@@ -267,7 +267,7 @@ fn pool_rows_and_live_observations_match_the_control_tabs_main_used_to_assemble(
             {"tab": {"tabId":"child", "title":"Fix", "task":"Fix", "cwd":"/w", "status":"starting",
                      "startWait":"queued", "sessionPath":"/s", "openedBySession":"/parent", "formerIds":["old"],
                      "busy":true, "busySince":42, "asks":asks, "hidden":true, "autoClosable":true,
-                     "restored":true, "looked":true, "drafting":true, "userTouched":true, "sessionMoved":true,
+                     "agentWorker":true, "restored":true, "looked":true, "drafting":true, "userTouched":true, "sessionMoved":true,
                      "laneTab":"lane", "processTag":"tag", "ompPid":21, "webEdits":"dirty"},
              "window": "2", "opener": "parent", "peers": ["other"], "stopping":true},
             {"tab": {"tabId":"peer", "title":"Far", "device":"d", "deviceName":"Laptop", "status":"error",
@@ -293,16 +293,21 @@ fn a_live_child_is_closable_only_when_the_run_isnt_an_autopilot() {
              "opener":"parent", "autopilot":true},
             {"row": {"tabId":"orphan", "status":"ready", "sessionPath": null}, "window":"1"},
             {"row": {"tabId":"handed", "status":"ready", "sessionPath": "/s/user.jsonl"}, "window":"1",
-             "opener":"parent"}
+             "opener":"parent"},
+            // #602: a relaunch restored the worker, and its bot's chat is not back to be named its opener.
+            {"row": {"tabId":"left", "agentOpened":true, "status":"asleep", "sessionPath": "/s/left.jsonl",
+                     "openedBySession": "/s/bot.jsonl"}, "window":"1"}
         ],
     }));
-    let [child, run, orphan, handed] = observed.tabs.as_slice() else {
-        panic!("four tabs")
+    let [child, run, orphan, handed, left] = observed.tabs.as_slice() else {
+        panic!("five tabs")
     };
-    assert!(child.auto_closable && !child.restored);
+    assert!(child.auto_closable && child.agent_worker && !child.restored);
     assert_eq!(child.start_wait, Some(super::super::types::StartWait::Slow));
-    assert!(!run.auto_closable && !run.restored);
+    assert!(!run.auto_closable && !run.agent_worker && !run.restored);
     assert_eq!(run.failure.as_deref(), Some("Exit 1"));
-    assert!(!orphan.auto_closable && !orphan.hidden);
-    assert!(!handed.auto_closable);
+    assert!(!orphan.auto_closable && !orphan.agent_worker && !orphan.hidden);
+    assert!(!handed.auto_closable && !handed.agent_worker);
+    assert!(left.agent_worker && !left.auto_closable && !left.restored);
+    assert_eq!(observed.parent_of("left"), None);
 }

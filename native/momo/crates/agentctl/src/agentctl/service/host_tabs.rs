@@ -116,8 +116,8 @@ impl Observed {
         tab.user_touched = self.prompted || row.has_draft;
         // A handoff or a reopen can set an opener on a person's own session.
         // Only the pool's original creation flag survives as proof of a worker.
-        tab.auto_closable =
-            row.agent_opened && !self.autopilot && self.opener.is_some() && self.tag.is_none();
+        tab.agent_worker = row.agent_opened && !self.autopilot && self.tag.is_none();
+        tab.auto_closable = tab.agent_worker && self.opener.is_some();
         tab.restored = tab.auto_closable && !self.parent_known;
         Hosted {
             tab,

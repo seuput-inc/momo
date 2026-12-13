@@ -185,8 +185,15 @@ impl AgentControl {
 
     /// Run the usual retirement checks immediately for this worker. A close failure
     /// must never turn a committed merge or item update into a failed operation.
+    /// The session that opened the worker judges it, whichever chat or caller merged it or closed its item; a gone
+    /// opener leaves it to `retire_orphaned` (#602).
     pub(super) async fn retire_worker(&self, caller: &ControlTab, child: &str) {
-        if let Err(error) = self.sweep_children(&caller.tab_id, Some(child)).await {
+        let opener = self
+            .host
+            .state()
+            .parent_of(child)
+            .map_or_else(|| caller.tab_id.clone(), str::to_owned);
+        if let Err(error) = self.sweep_children(&opener, Some(child)).await {
             eprintln!("[auto-close] could not retire {child}: {}", error.message());
         }
     }
@@ -204,6 +211,9 @@ impl AgentControl {
             (tabs, caller)
         };
         let (Some(tabs), Some(caller)) = (tabs, caller) else {
+            // Its opener's tab is gone (closed, or not back since a relaunch): a worker it left whose item is over
+            // has nobody else to retire it (#602).
+            self.retire_orphaned(caller_tab_id, only).await;
             return Ok(());
         };
         if caller.session_path.as_deref().is_none_or(str::is_empty) {
@@ -253,7 +263,7 @@ impl AgentControl {
                 || tab.looked
                 || tab.user_touched
                 || tab.hidden
-                || !tab.auto_closable
+                || !(tab.auto_closable || tab.agent_worker)
                 || !self.mem().closing.insert(child.clone())
             {
                 continue;
@@ -267,8 +277,11 @@ impl AgentControl {
                 self.fates().closed(fated, fate_by::ORPHAN);
                 // Closing the opener bypasses the ordinary retirement pass. Keep
                 // its orphan's saved session, but reclaim a finished checkout.
+                // A worker no opener names (a relaunch's) leaves its folder to the stored pass, which knows
+                // whether Momo made it.
                 let item_open = self.worker_item_finished(&tab) == Some(false);
                 if !item_open
+                    && tab.auto_closable
                     && !tab.restored
                     && !tab.recovering()
                     && tab.cut_off.is_none()
@@ -369,6 +382,11 @@ impl AgentControl {
             let (mut facts, answer, saved_done) = self
                 .auto_close_facts(caller, tab, opener_idle, cleanup.is_some(), down)
                 .await;
+            // Closing the item is the opener's collection. A worker still running at `momo_item done` lost its
+            // `collected` mark on that pass, and its idle edge then waited for a busy bot to rest (#602).
+            if matches!(cleanup, Some(Cleanup::ItemClosed)) {
+                facts.collected = true;
+            }
             if matches!(cleanup, Some(Cleanup::Throwaway))
                 && self
                     .mailbox
@@ -459,6 +477,15 @@ impl AgentControl {
 
     /// Whether `tab`'s run is no longer the one main's state shows now: a turn started or ended, it woke or closed.
     fn moved(&self, tab: &ControlTab) -> bool {
+        self.moved_from(tab, |now| now.auto_closable)
+    }
+
+    /// `moved` for a tab whose standing as a worker `standing` reads (an opener's child, or one no opener names).
+    pub(super) fn moved_from(
+        &self,
+        tab: &ControlTab,
+        standing: impl Fn(&ControlTab) -> bool,
+    ) -> bool {
         let state = self.host.state();
         !state.tabs.iter().any(|now| {
             now.tab_id == tab.tab_id
@@ -468,7 +495,7 @@ impl AgentControl {
                 && now.backend == tab.backend
                 && now.device == tab.device
                 && now.worktree == tab.worktree
-                && now.auto_closable
+                && standing(now)
                 && !now.session_moved
                 && !now.viewing
                 && now.status == tab.status

@@ -34,6 +34,7 @@ pub mod bots_share;
 mod connectors;
 mod items;
 pub mod items_feed;
+mod retire;
 mod review;
 mod rooms;
 mod schedule;

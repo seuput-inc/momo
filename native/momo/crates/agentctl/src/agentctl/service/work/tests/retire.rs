@@ -1,0 +1,877 @@
+//! #602: a finished item's workers retire whole (tab closed, saved session deleted) whatever closed their tab first,
+//! whenever they rest, and after a relaunch; what the person typed into and an unlanded worktree never go.
+
+use super::*;
+use crate::agent::journal::cli_journal_id;
+use crate::agent::{BackendId, ProviderCliKind};
+use crate::agentctl::journal::items::{ItemRecord, ItemWork};
+use crate::agentctl::journal::session_fates::FateState;
+
+type Log = Arc<Mutex<Vec<Value>>>;
+
+/// A worker's saved run: the bot's brief (an agent's message) and its answer.
+fn agent_run(answer: &str) -> Value {
+    json!([
+        { "role": "user", "attribution": "agent",
+          "content": "<momo-agent-message from=\"Ada chat\">\nMake the weapon GLB\n</momo-agent-message>" },
+        { "role": "assistant", "content": answer, "stopReason": "stop" }
+    ])
+}
+
+fn work(session: &str, accepted: &str) -> ItemWork {
+    serde_json::from_value(json!({
+        "generation": 1, "requestedBy": "/s/bot.jsonl", "acceptedTab": accepted,
+        "session": session, "effectKey": format!("effect-{accepted}")
+    }))
+    .unwrap()
+}
+
+/// A finished item of `bot` whose worker was `work`.
+fn finished_item(control: &AgentControl, id: &str, status: &str, work: ItemWork) {
+    control
+        .items()
+        .add(ItemRecord {
+            id: id.into(),
+            bot: "bot-ada".into(),
+            title: id.into(),
+            status: status.into(),
+            work: Some(work),
+            ..ItemRecord::default()
+        })
+        .unwrap();
+}
+
+fn codex_ref(native: &str) -> String {
+    let codex = BackendId::ProviderCli(ProviderCliKind::Codex);
+    crate::sessions::journal_ref(codex, &cli_journal_id(codex, native))
+}
+
+fn row(path: &str, cwd: &Path) -> Value {
+    json!({ "id": path, "path": path, "title": path, "cwd": cwd.to_string_lossy(), "messageCount": 2 })
+}
+
+/// Every session main was asked to delete.
+fn deletes(log: &Log) -> Vec<String> {
+    log.lock()
+        .unwrap()
+        .iter()
+        .map(|args| args["session"]["path"].as_str().unwrap_or("").to_owned())
+        .collect()
+}
+
+/// Shows main the world `world` holds now.
+struct World {
+    control: AgentControl,
+    world: Mutex<Value>,
+    version: AtomicU64,
+}
+
+impl World {
+    fn new(control: &AgentControl, world: Value) -> World {
+        let shown = World {
+            control: control.clone(),
+            world: Mutex::new(world),
+            version: AtomicU64::new(100),
+        };
+        shown.show();
+        shown
+    }
+
+    fn show(&self) {
+        let version = self.version.fetch_add(1, Ordering::SeqCst);
+        let world = self.world.lock().unwrap().to_string();
+        crate::ports::apply_state(self.control.host.port(), version, &world).unwrap();
+    }
+
+    fn change(&self, edit: impl FnOnce(&mut Value)) {
+        edit(&mut self.world.lock().unwrap());
+        self.show();
+    }
+
+    /// Plays the window: the first tab a close names leaves the world, as a window's close does.
+    async fn close_on_view(&self, asked: &Asked) -> Option<String> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            let closing = asked.lock().unwrap().iter().find_map(|(method, args)| {
+                (method == "view" && args["event"]["how"] == "close")
+                    .then(|| args["event"]["tabId"].as_str().map(str::to_owned))
+                    .flatten()
+            });
+            if let Some(id) = closing {
+                self.change(|world| {
+                    world["tabs"]
+                        .as_array_mut()
+                        .unwrap()
+                        .retain(|tab| tab["tabId"] != id.as_str());
+                });
+                return Some(id);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        None
+    }
+}
+
+/// The bots' files with Momo's own home at `<root>/me`: its worktrees go below `me/momo/workspaces`.
+fn retire_files(root: &Scratch) -> Files {
+    Files {
+        momo_home: Some(root.0.join("me")),
+        ..bot_files(root)
+    }
+}
+
+/// A Momo worktree `<root>/me/momo/workspaces/repo/<name>` on its own branch of `repo`.
+fn momo_worktree(root: &Scratch, repo: &Path, name: &str) -> std::path::PathBuf {
+    let checkout = crate::paths::workspaces_root(&root.0.join("me"))
+        .join("repo")
+        .join(name);
+    std::fs::create_dir_all(checkout.parent().unwrap()).unwrap();
+    crate::git::sh(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "-qb",
+            name,
+            checkout.to_str().unwrap(),
+            "main",
+        ],
+    );
+    checkout
+}
+
+/// Every worktree main was asked to remove safely.
+fn removals_of(asked: &Asked) -> Vec<Value> {
+    asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, _)| method == "removeSafeWorktree")
+        .map(|(_, args)| args.clone())
+        .collect()
+}
+
+/// Every tab the window was asked to close.
+fn closes_of(asked: &Asked) -> Vec<String> {
+    asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, args)| method == "view" && args["event"]["how"] == "close")
+        .filter_map(|(_, args)| args["event"]["tabId"].as_str().map(str::to_owned))
+        .collect()
+}
+
+async fn until_deleted(log: &Log, count: usize) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while log.lock().unwrap().len() < count && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
+/// ① The desktop's pile: a bot's worker in the home folder (no git, `worktree: false`) whose tab had closed before
+/// the bot marked its item done kept its saved session for good, because `momo_item done` only looked for a tab.
+#[tokio::test]
+async fn a_non_git_worker_whose_tab_closed_first_is_deleted_when_its_item_is_done() {
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let native = "codex-thread-602";
+    let journal = codex_ref(native);
+    let deleted: Log = Arc::default();
+    let (control, asked, bot) = {
+        let (deleted, journal, home) = (deleted.clone(), journal.clone(), home.clone());
+        ada(&root, Mails::default(), move |method, args| match method {
+            "stored" => Some(json!([row(&journal, &home)])),
+            "storedMessages" => Some(agent_run("Made 11 GLB files.\nResult: ok")),
+            "deleteStored" => {
+                deleted.lock().unwrap().push(args.clone());
+                Some(Value::Null)
+            }
+            _ => None,
+        })
+        .await
+    };
+    // The worker's tab is gone: only the bot's chats are open.
+    let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
+    world["tabs"].as_array_mut().unwrap().truncate(3);
+    let _world = World::new(&control, world);
+    let added = control
+        .run(
+            "bot1",
+            "momo_item",
+            json!({ "action": "add", "title": "Weapon GLB" }),
+            None,
+        )
+        .await;
+    assert!(!added.is_error, "{}", added.text);
+    let item = control
+        .items()
+        .find(&bot, "#1")
+        .unwrap()
+        .unwrap()
+        .id
+        .clone();
+    control
+        .items()
+        .commit_work(&item, work(native, "work-before"))
+        .unwrap();
+
+    let done = control
+        .run(
+            "bot1",
+            "momo_item",
+            json!({ "action": "done", "item": item }),
+            None,
+        )
+        .await;
+    assert!(!done.is_error, "{}", done.text);
+    until_deleted(&deleted, 1).await;
+
+    assert_eq!(deletes(&deleted), vec![journal.clone()]);
+    assert_eq!(deleted.lock().unwrap()[0]["onlyIfClosed"], true);
+    assert_eq!(
+        control.fates().of(&journal, None).map(|fate| fate.state),
+        Some(FateState::Deleted)
+    );
+    // Its tab was gone: nothing was closed for it.
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, args)| method == "view" && args["event"]["how"] == "close")
+    );
+}
+
+/// ② A worker still running when the bot marks its item done is retired at its idle edge, even though the bot's own
+/// turn still runs: the item's close is the bot's collection.
+#[tokio::test]
+async fn a_worker_running_at_item_done_retires_at_its_idle_edge_while_the_bot_works() {
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let deleted: Log = Arc::default();
+    let (control, asked, bot) = {
+        let deleted = deleted.clone();
+        ada(&root, Mails::default(), move |method, args| match method {
+            "deleteStored" => {
+                deleted.lock().unwrap().push(args.clone());
+                Some(Value::Null)
+            }
+            "exited" => Some(Value::Null),
+            _ => None,
+        })
+        .await
+    };
+    let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
+    world["parents"] = json!({ "work1": { "callerTabId": "bot1" } });
+    world["tabs"][1]["busy"] = json!(true);
+    world["tabs"][3] = tab(
+        "work1",
+        json!({ "title": "Weapon GLB", "cwd": home.to_string_lossy(), "sessionPath": "/s/work.jsonl",
+                "autoClosable": true, "busy": true }),
+    );
+    let world = World::new(&control, world);
+    let added = control
+        .run(
+            "bot1",
+            "momo_item",
+            json!({ "action": "add", "title": "Weapon GLB" }),
+            None,
+        )
+        .await;
+    assert!(!added.is_error, "{}", added.text);
+    let item = control
+        .items()
+        .find(&bot, "#1")
+        .unwrap()
+        .unwrap()
+        .id
+        .clone();
+    control
+        .items()
+        .commit_work(&item, work("/s/work.jsonl", "work1"))
+        .unwrap();
+
+    let done = control
+        .run(
+            "bot1",
+            "momo_item",
+            json!({ "action": "done", "item": item }),
+            None,
+        )
+        .await;
+    assert!(!done.is_error, "{}", done.text);
+    // Still running: nothing closes, nothing is deleted.
+    control.retire_stored_workers().await;
+    assert!(deletes(&deleted).is_empty());
+
+    // Its turn ends; the bot still works. The idle edge runs the opener's pass (`sweep_soon(parent)`).
+    world.change(|world| {
+        world["tabs"][3]["busy"] = json!(false);
+        world["tabs"][3]["lastRun"] =
+            json!({ "id": 1, "stopReason": "stop", "reply": "Made it.\nResult: ok" });
+        world["tabs"][3]["closeTurn"] = json!({ "pool": 1, "entry": 2, "turn": 1 });
+    });
+    let (swept, closed) = tokio::join!(control.auto_close("bot1"), world.close_on_view(&asked));
+    swept.unwrap();
+    assert_eq!(closed.as_deref(), Some("work1"));
+    assert_eq!(deletes(&deleted), vec!["/s/work.jsonl".to_owned()]);
+}
+
+/// ③ What earlier launches left: a done item's worker with no tab, and a restored worker whose opener (the bot's
+/// chat) is not back, both retire with the sweep.
+#[tokio::test]
+async fn the_sweep_retires_what_a_relaunch_left_of_finished_items() {
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let saved = codex_ref("codex-left-before");
+    let deleted: Log = Arc::default();
+    let reply = {
+        let (deleted, saved, home) = (deleted.clone(), saved.clone(), home.clone());
+        main_of(move |method, args| match method {
+            "stored" => Some(json!([row(&saved, &home), row("/s/orphan.jsonl", &home)])),
+            "storedMessages" => Some(agent_run("Rigged.\nResult: ok")),
+            "deleteStored" => {
+                deleted.lock().unwrap().push(args.clone());
+                Some(Value::Null)
+            }
+            "exited" => Some(Value::Null),
+            _ => None,
+        })
+    };
+    let world = json!({
+        "enabled": true,
+        "tabs": [tab("orph1", json!({
+            "title": "Facial rig", "cwd": home.to_string_lossy(), "sessionPath": "/s/orphan.jsonl",
+            "status": "asleep", "autoClosable": true, "restored": true,
+            "closeTurn": { "pool": 1, "entry": 2, "turn": 0 }
+        }))],
+        "windowOf": { "orph1": "w" },
+        "parents": { "orph1": { "callerTabId": "bot-gone" } },
+    });
+    let (control, asked) = rig_files(world.clone(), Caps::default(), &bot_files(&root), reply);
+    let world = World::new(&control, world);
+    finished_item(
+        &control,
+        "item-left",
+        "done",
+        work("codex-left-before", "tab-gone"),
+    );
+    finished_item(
+        &control,
+        "item-orphan",
+        "done",
+        work("/s/orphan.jsonl", "orph1"),
+    );
+
+    // The sweep's stored pass: the tab-less one goes; the one a tab holds is the tab path's.
+    control.retire_stored_workers().await;
+    assert_eq!(deletes(&deleted), vec![saved.clone()]);
+
+    // The sweep passes each opener; this one's tab is gone.
+    let (swept, closed) = tokio::join!(control.auto_close("bot-gone"), world.close_on_view(&asked));
+    swept.unwrap();
+    assert_eq!(closed.as_deref(), Some("orph1"));
+    until_deleted(&deleted, 2).await;
+    assert_eq!(deletes(&deleted), vec![saved, "/s/orphan.jsonl".to_owned()]);
+}
+
+/// ④ The person's typing anywhere in a saved worker, an unlanded Momo worktree, a hidden session and a paired host's
+/// session (whose folder cannot be read from here) stay, item done or not.
+#[tokio::test]
+async fn typed_sessions_unlanded_worktrees_and_unreadable_hosts_are_never_retired() {
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let repo = root.0.join("repo");
+    crate::git::repo_at(&repo);
+    let checkout = momo_worktree(&root, &repo, "worker");
+    std::fs::write(checkout.join("README.md"), "unmerged\n").unwrap();
+    crate::git::sh(&checkout, &["commit", "-qam", "unmerged work"]);
+    let deleted: Log = Arc::default();
+    let removals: Log = Arc::default();
+    let stored_on: Log = Arc::default();
+    let reply = {
+        let (deleted, removals, stored_on) = (deleted.clone(), removals.clone(), stored_on.clone());
+        let (home, checkout) = (home.clone(), checkout.clone());
+        main_of(move |method, args| match method {
+            "stored" => {
+                stored_on.lock().unwrap().push(args["device"].clone());
+                let mut hidden = row("/s/hidden.jsonl", &home);
+                hidden["hidden"] = json!(true);
+                Some(json!([
+                    row("/s/typed.jsonl", &home),
+                    row("/s/unmerged.jsonl", &checkout),
+                    hidden
+                ]))
+            }
+            "storedMessages" if args["session"]["path"] == "/s/typed.jsonl" => Some(json!([
+                { "role": "user", "attribution": "agent",
+                  "content": "<momo-agent-message from=\"Ada chat\">\nTidy art_refs\n</momo-agent-message>" },
+                { "role": "assistant", "content": "Tidied.\nResult: ok", "stopReason": "stop" },
+                { "role": "user", "content": "이 폴더는 남겨줘" },
+                { "role": "assistant", "content": "남겨 두었습니다.", "stopReason": "stop" }
+            ])),
+            "storedMessages" => Some(agent_run("Done.\nResult: ok")),
+            // Git keeps a branch whose commits never landed.
+            "removeSafeWorktree" => {
+                removals.lock().unwrap().push(args.clone());
+                Some(Value::Null)
+            }
+            "deleteStored" => {
+                deleted.lock().unwrap().push(args.clone());
+                Some(Value::Null)
+            }
+            _ => None,
+        })
+    };
+    let world = json!({ "enabled": true, "tabs": [tab("main0001", json!({ "sessionPath": "/s/boss.jsonl" }))],
+                        "windowOf": { "main0001": "w" } });
+    let (control, _) = rig_files(
+        world,
+        Caps {
+            services: super::super::super::host::Services::Desktop,
+            ..Caps::default()
+        },
+        &retire_files(&root),
+        reply,
+    );
+    finished_item(&control, "typed", "done", work("/s/typed.jsonl", "t1"));
+    finished_item(
+        &control,
+        "unmerged",
+        "done",
+        work("/s/unmerged.jsonl", "t2"),
+    );
+    finished_item(&control, "hidden", "canceled", {
+        let mut released = work("/s/hidden.jsonl", "t3");
+        released.released = true;
+        released
+    });
+    let mut remote = work("/s/remote.jsonl", "t4");
+    remote.device = Some("studio".into());
+    finished_item(&control, "remote", "done", remote);
+
+    control.retire_stored_workers().await;
+    control.retire_stored_workers().await;
+
+    assert!(deletes(&deleted).is_empty(), "{:?}", deletes(&deleted));
+    // Momo's worktree was offered to git's safe removal once (never forced), and git kept it.
+    let removals = removals.lock().unwrap().clone();
+    assert_eq!(removals.len(), 1, "{removals:?}");
+    assert_eq!(removals[0]["worktree"]["branch"], "worker");
+    // A paired host's list is never read for it.
+    assert!(stored_on.lock().unwrap().iter().all(Value::is_null));
+}
+
+/// Workers bound to an item that is still open, or canceled before its worker was released, are never retired.
+#[tokio::test]
+async fn only_every_binding_finished_frees_a_worker_session() {
+    let root = Scratch::new();
+    let (control, _) = rig_files(json!({}), Caps::default(), &bot_files(&root), |_, _| {
+        Ok(Value::Null)
+    });
+    finished_item(&control, "done", "done", work("/s/shared.jsonl", "a"));
+    finished_item(&control, "open", "working", work("/s/shared.jsonl", "b"));
+    finished_item(
+        &control,
+        "canceled",
+        "canceled",
+        work("/s/canceled.jsonl", "c"),
+    );
+    let mut earlier = work("/s/current.jsonl", "d");
+    earlier.revoked_workers = serde_json::from_value(
+        json!([{ "device": null, "tab": "old", "session": "/s/old.jsonl" }]),
+    )
+    .unwrap();
+    finished_item(&control, "replaced", "done", earlier);
+    let mut finished = control.items().finished_worker_sessions();
+    finished.sort();
+    assert_eq!(
+        finished,
+        vec![
+            (None, "/s/current.jsonl".to_owned()),
+            (None, "/s/old.jsonl".to_owned())
+        ]
+    );
+}
+
+/// A worker's restored tab as a real relaunch shows it before its bot's chat is back: the pool's creation flag kept,
+/// no opener named (`autoClosable` off, no `parents` row), asleep on turn 0.
+fn restored_worker(id: &str, session: &str, cwd: &Path) -> Value {
+    tab(
+        id,
+        json!({ "title": id, "cwd": cwd.to_string_lossy(), "sessionPath": session, "status": "asleep",
+                "agentWorker": true, "openedBySession": "/s/bot.jsonl",
+                "closeTurn": { "pool": 1, "entry": 2, "turn": 0 } }),
+    )
+}
+
+/// The person's own words, after the bot's brief.
+fn typed_run() -> Value {
+    json!([
+        { "role": "user", "attribution": "agent",
+          "content": "<momo-agent-message from=\"Ada chat\">\nTidy art_refs\n</momo-agent-message>" },
+        { "role": "assistant", "content": "Tidied.\nResult: ok", "stopReason": "stop" },
+        { "role": "user", "content": "이 폴더는 남겨줘" },
+        { "role": "assistant", "content": "남겨 두었습니다.", "stopReason": "stop" }
+    ])
+}
+
+/// ⑤ After a real relaunch the pool names a restored worker's opener only once its bot's chat is back. A bot whose chat
+/// stays closed left the worker with no opener's pass to close it: the sweep retires it on its own, by the pool's
+/// creation flag and its saved transcript. The person's reopened session, a typed one and an open item's stay.
+#[tokio::test]
+async fn a_restored_worker_whose_bot_chat_never_came_back_retires_with_the_sweep() {
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let deleted: Log = Arc::default();
+    let reply = {
+        let (deleted, home) = (deleted.clone(), home.clone());
+        main_of(move |method, args| match method {
+            "stored" => Some(json!([
+                row("/s/left.jsonl", &home),
+                row("/s/typed.jsonl", &home),
+                row("/s/mine.jsonl", &home),
+                row("/s/open.jsonl", &home)
+            ])),
+            "storedMessages" if args["session"]["path"] == "/s/typed.jsonl" => Some(typed_run()),
+            "storedMessages" => Some(agent_run("Rigged.\nResult: ok")),
+            "deleteStored" => {
+                deleted.lock().unwrap().push(args.clone());
+                Some(Value::Null)
+            }
+            "exited" => Some(Value::Null),
+            _ => None,
+        })
+    };
+    let mut mine = restored_worker("mine1", "/s/mine.jsonl", &home);
+    // The person reopened a worker's saved session: it names its opener, but no agent's open made the tab.
+    mine["agentWorker"] = json!(false);
+    let world = json!({
+        "enabled": true,
+        "tabs": [
+            restored_worker("left1", "/s/left.jsonl", &home),
+            restored_worker("typed1", "/s/typed.jsonl", &home),
+            mine,
+            restored_worker("open1", "/s/open.jsonl", &home)
+        ],
+        "windowOf": { "left1": "w", "typed1": "w", "mine1": "w", "open1": "w" },
+    });
+    let (control, asked) = rig_files(world.clone(), Caps::default(), &retire_files(&root), reply);
+    let world = World::new(&control, world);
+    finished_item(&control, "left", "done", work("/s/left.jsonl", "left1"));
+    finished_item(&control, "typed", "done", work("/s/typed.jsonl", "typed1"));
+    finished_item(&control, "mine", "done", work("/s/mine.jsonl", "mine1"));
+    finished_item(&control, "open", "working", work("/s/open.jsonl", "open1"));
+    {
+        let state = control.host.state();
+        assert!(state.parents.is_empty());
+        assert!(state.tabs.iter().all(|tab| !tab.auto_closable));
+    }
+
+    let (_, closed) = tokio::join!(control.retire_leftovers(), world.close_on_view(&asked));
+    assert_eq!(closed.as_deref(), Some("left1"));
+    control.retire_leftovers().await;
+    until_deleted(&deleted, 1).await;
+
+    assert_eq!(deletes(&deleted), vec!["/s/left.jsonl".to_owned()]);
+    assert_eq!(closes_of(&asked), vec!["left1".to_owned()]);
+    assert_eq!(
+        control
+            .fates()
+            .of("/s/left.jsonl", None)
+            .map(|fate| fate.state),
+        Some(FateState::Deleted)
+    );
+}
+
+/// ⑥ Only a worktree Momo made goes with a retired session. A worker that worked in the person's own linked worktree
+/// (`worktree: false` in their checkout) loses its saved session alone: the folder, its untracked file and its branch
+/// are never offered to a removal. A subfolder of Momo's worktree that git cannot place now (a rebase stopped midway,
+/// a detached HEAD) keeps its session rather than reading as a plain folder.
+#[tokio::test]
+async fn a_persons_own_worktree_is_never_removed_and_an_unreadable_momo_worktree_waits() {
+    let root = Scratch::new();
+    let repo = root.0.join("repo");
+    crate::git::repo_at(&repo);
+    let mine = root.0.join("mine");
+    crate::git::sh(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-qb",
+            "mine",
+            mine.to_str().unwrap(),
+            "main",
+        ],
+    );
+    std::fs::write(mine.join("README.md"), "the person's own work\n").unwrap();
+    crate::git::sh(&mine, &["commit", "-qam", "mine"]);
+    std::fs::create_dir_all(mine.join("src")).unwrap();
+    std::fs::write(mine.join("notes.txt"), "untracked\n").unwrap();
+    // A rebase stopped on a conflict: HEAD is detached until the person goes on.
+    let rebasing = momo_worktree(&root, &repo, "rebasing");
+    std::fs::write(rebasing.join("README.md"), "worker\n").unwrap();
+    crate::git::sh(&rebasing, &["commit", "-qam", "worker"]);
+    std::fs::write(repo.join("README.md"), "main\n").unwrap();
+    crate::git::sh(&repo, &["commit", "-qam", "main"]);
+    let stopped = std::process::Command::new("git")
+        .args(["rebase", "main"])
+        .current_dir(&rebasing)
+        .env("GIT_EDITOR", "true")
+        .output()
+        .unwrap();
+    assert!(!stopped.status.success());
+    std::fs::create_dir_all(rebasing.join("src")).unwrap();
+    let detached = momo_worktree(&root, &repo, "detached");
+    crate::git::sh(&detached, &["checkout", "-q", "--detach"]);
+    std::fs::create_dir_all(detached.join("src")).unwrap();
+
+    let deleted: Log = Arc::default();
+    let reply = {
+        let deleted = deleted.clone();
+        let (mine, rebasing, detached) = (mine.clone(), rebasing.clone(), detached.clone());
+        main_of(move |method, args| match method {
+            "stored" => Some(json!([
+                row("/s/mine.jsonl", &mine.join("src")),
+                row("/s/rebasing.jsonl", &rebasing.join("src")),
+                row("/s/detached.jsonl", &detached.join("src"))
+            ])),
+            "storedMessages" => Some(agent_run("Done.\nResult: ok")),
+            "removeSafeWorktree" => Some(json!({ "removed": true })),
+            "deleteStored" => {
+                deleted.lock().unwrap().push(args.clone());
+                Some(Value::Null)
+            }
+            _ => None,
+        })
+    };
+    let world = json!({ "enabled": true, "tabs": [tab("main0001", json!({ "sessionPath": "/s/boss.jsonl" }))],
+                        "windowOf": { "main0001": "w" } });
+    let (control, asked) = rig_files(
+        world,
+        Caps {
+            services: super::super::super::host::Services::Desktop,
+            ..Caps::default()
+        },
+        &retire_files(&root),
+        reply,
+    );
+    finished_item(&control, "mine", "done", work("/s/mine.jsonl", "t1"));
+    finished_item(
+        &control,
+        "rebasing",
+        "done",
+        work("/s/rebasing.jsonl", "t2"),
+    );
+    finished_item(
+        &control,
+        "detached",
+        "done",
+        work("/s/detached.jsonl", "t3"),
+    );
+
+    control.retire_stored_workers().await;
+
+    assert_eq!(deletes(&deleted), vec!["/s/mine.jsonl".to_owned()]);
+    assert!(removals_of(&asked).is_empty(), "{:?}", removals_of(&asked));
+    assert!(mine.join("notes.txt").exists());
+    assert!(
+        !crate::git::sh(&repo, &["branch", "--list", "mine"])
+            .trim()
+            .is_empty()
+    );
+    assert!(rebasing.join("src").exists() && detached.join("src").exists());
+}
+
+/// Hardening of the gone opener's pass: what keeps a child on the tab path keeps it here (a view, a cut-off turn, a
+/// recovery, a moved session, its own children), and so does a tab that changed while its transcript was read.
+#[tokio::test]
+async fn a_gone_openers_worker_closes_only_as_the_tab_path_would() {
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let shown: Arc<std::sync::OnceLock<(AgentControl, Value)>> = Arc::default();
+    let reply = {
+        let (home, shown) = (home.clone(), shown.clone());
+        main_of(move |method, args| match method {
+            "stored" => Some(json!([row("/s/seen.jsonl", &home)])),
+            "storedMessages" => {
+                // The person moves the worker's session to another computer while its transcript is read.
+                if args["session"]["path"] == "/s/seen.jsonl"
+                    && let Some((control, world)) = shown.get()
+                {
+                    let mut world = world.clone();
+                    world["tabs"][0]["sessionMoved"] = json!(true);
+                    crate::ports::apply_state(control.host.port(), 900, &world.to_string())
+                        .unwrap();
+                }
+                Some(agent_run("Done.\nResult: ok"))
+            }
+            "deleteStored" | "exited" => Some(Value::Null),
+            _ => None,
+        })
+    };
+    let orphan = |id: &str, extra: Value| {
+        let mut tab = tab(
+            id,
+            json!({ "cwd": home.to_string_lossy(), "sessionPath": format!("/s/{id}.jsonl"), "status": "asleep",
+                    "autoClosable": true, "agentWorker": true, "restored": true,
+                    "closeTurn": { "pool": 1, "entry": 2, "turn": 0 } }),
+        );
+        for (key, value) in extra.as_object().unwrap() {
+            tab[key] = value.clone();
+        }
+        tab
+    };
+    let tabs = vec![
+        orphan("seen", json!({})),
+        orphan("viewing", json!({ "viewing": true })),
+        orphan("cutoff", json!({ "cutOff": "turn-1" })),
+        orphan("settling", json!({ "settling": true })),
+        orphan("moved", json!({ "sessionMoved": true })),
+        orphan("parent", json!({})),
+        orphan("kid", json!({ "status": "ready" })),
+    ];
+    let ids: Vec<String> = tabs
+        .iter()
+        .map(|tab| tab["tabId"].as_str().unwrap().to_owned())
+        .collect();
+    let mut parents = serde_json::Map::new();
+    let mut window_of = serde_json::Map::new();
+    for id in &ids {
+        let opener = if id == "kid" { "parent" } else { "bot-gone" };
+        parents.insert(id.clone(), json!({ "callerTabId": opener }));
+        window_of.insert(id.clone(), json!("w"));
+    }
+    let world = json!({ "enabled": true, "tabs": tabs, "parents": parents, "windowOf": window_of });
+    let (control, asked) = rig_files(world.clone(), Caps::default(), &retire_files(&root), reply);
+    shown.set((control.clone(), world.clone())).ok().unwrap();
+    crate::ports::apply_state(control.host.port(), 100, &world.to_string()).unwrap();
+    for id in &ids {
+        finished_item(&control, id, "done", work(&format!("/s/{id}.jsonl"), id));
+    }
+
+    control.auto_close("bot-gone").await.unwrap();
+
+    assert!(closes_of(&asked).is_empty(), "{:?}", closes_of(&asked));
+}
+
+/// Hardening of the stored pass: an owner who reopens the item while the host is asked keeps the worker's session
+/// and its Momo worktree, whatever was asked before.
+#[tokio::test]
+async fn an_item_reopened_mid_retirement_keeps_its_workers_session_and_worktree() {
+    let root = Scratch::new();
+    let home = root.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let repo = root.0.join("repo");
+    crate::git::repo_at(&repo);
+    let checkout = momo_worktree(&root, &repo, "landed");
+    let deleted: Log = Arc::default();
+    let reopen: Arc<std::sync::OnceLock<AgentControl>> = Arc::default();
+    let reply = {
+        let (deleted, reopen, home, checkout) = (
+            deleted.clone(),
+            reopen.clone(),
+            home.clone(),
+            checkout.clone(),
+        );
+        main_of(move |method, args| {
+            let reopened = |id: &str| {
+                let control = reopen.get().unwrap();
+                control
+                    .items()
+                    .change(id, |item| item.status = "working".into())
+                    .unwrap();
+            };
+            match method {
+                "stored" => Some(json!([
+                    row("/s/plain.jsonl", &home),
+                    row("/s/tree.jsonl", &checkout)
+                ])),
+                "storedMessages" => {
+                    match args["session"]["path"].as_str() {
+                        Some("/s/plain.jsonl") => reopened("plain"),
+                        Some("/s/tree.jsonl") => reopened("tree"),
+                        _ => {}
+                    }
+                    Some(agent_run("Done.\nResult: ok"))
+                }
+                "removeSafeWorktree" => Some(json!({ "removed": true })),
+                "deleteStored" => {
+                    deleted.lock().unwrap().push(args.clone());
+                    Some(Value::Null)
+                }
+                _ => None,
+            }
+        })
+    };
+    let world = json!({ "enabled": true, "tabs": [tab("main0001", json!({ "sessionPath": "/s/boss.jsonl" }))],
+                        "windowOf": { "main0001": "w" } });
+    let (control, asked) = rig_files(
+        world,
+        Caps {
+            services: super::super::super::host::Services::Desktop,
+            ..Caps::default()
+        },
+        &retire_files(&root),
+        reply,
+    );
+    reopen.set(control.clone()).ok().unwrap();
+    finished_item(&control, "plain", "done", work("/s/plain.jsonl", "t1"));
+    finished_item(&control, "tree", "done", work("/s/tree.jsonl", "t2"));
+
+    control.retire_stored_workers().await;
+
+    assert!(deletes(&deleted).is_empty(), "{:?}", deletes(&deleted));
+    assert!(removals_of(&asked).is_empty(), "{:?}", removals_of(&asked));
+    assert!(checkout.exists());
+}
+
+/// The spellings Windows gives one session file (a drive letter's case, `\` or `/`, a `\\?\` prefix) are one worker
+/// session: an open item that names it any way keeps it, and finished ones list it once.
+#[tokio::test]
+async fn one_session_file_spelled_differently_is_one_worker_session() {
+    let root = Scratch::new();
+    let (control, _) = rig_files(json!({}), Caps::default(), &bot_files(&root), |_, _| {
+        Ok(Value::Null)
+    });
+    finished_item(
+        &control,
+        "done",
+        "done",
+        work(r"C:\Users\admin\.codex\kept.jsonl", "a"),
+    );
+    finished_item(
+        &control,
+        "open",
+        "working",
+        work("c:/Users/admin/.codex/kept.jsonl", "b"),
+    );
+    finished_item(
+        &control,
+        "first",
+        "done",
+        work(r"C:\Users\admin\.codex\twice.jsonl", "c"),
+    );
+    finished_item(
+        &control,
+        "again",
+        "done",
+        work(r"\\?\c:\Users\admin\.codex\twice.jsonl", "d"),
+    );
+    let items = control.items();
+    assert_eq!(
+        items.finished_worker_sessions(),
+        vec![(None, r"C:\Users\admin\.codex\twice.jsonl".to_owned())]
+    );
+    assert!(items.worker_session_finished(None, "c:/Users/admin/.codex/twice.jsonl"));
+    assert!(!items.worker_session_finished(None, r"C:\Users\admin\.codex\kept.jsonl"));
+    assert!(!items.worker_session_finished(None, r"C:\Users\admin\.codex\never.jsonl"));
+}

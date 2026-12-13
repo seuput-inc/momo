@@ -143,6 +143,14 @@ pub struct Mem {
     pub collected: HashSet<String>,
     /// Callers whose `autoClose` pass is in flight (`#sweeping`).
     pub sweeping: HashSet<String>,
+    /// A `retire_stored_workers` pass is in flight, and whether another was asked for meanwhile.
+    pub retiring_stored: (bool, bool),
+    /// A sweep's `retire_unparented` pass is in flight: the next sweep's skips it.
+    pub retiring_unparented: bool,
+    /// Finished items' worker sessions (`device`, session) a stored pass or an orphan's retirement judged, and when
+    /// (epoch ms) to judge each again: never for one deleted, hidden or typed into; later for one an unlanded worktree,
+    /// an unread transcript or a list that did not show it kept (`work/retire.rs`).
+    pub stored_judged: HashMap<(Option<String>, String), f64>,
     /// Per child tab, the dispatch and ended turn whose `done` report or fallback wakeup main sent for it
     /// (`#autoDoneFor`): `dN#turn`.
     pub auto_done_for: HashMap<String, String>,
@@ -298,6 +306,9 @@ pub struct Inner {
     /// Where a new bot's folder goes (`~/.momo/bots`, `paths::bots_root`; the legacy `~/.omp/bots` beside it stays
     /// managed); None: a bot needs its folder named.
     pub bots_root: Option<PathBuf>,
+    /// The home folder whose `momo/workspaces` and `.omp/wt` hold the worktrees Momo made (`paths::momo_home`): the
+    /// only ones a retired worker's saved session may take with it (#602).
+    pub momo_home: PathBuf,
     /// Where each bot's launch settings overlay goes (`bot-config/<id>.yml` beside `items.json`); None: none is kept.
     pub bot_config_dir: Option<PathBuf>,
     /// The send outbox, or None where main keeps none (a queued message then lives only in its omp).
@@ -424,6 +435,9 @@ pub struct Files {
     /// Where a new bot's folder goes (`~/.momo/bots`, `paths::bots_root`).
     #[serde(deserialize_with = "optional_path")]
     pub bots_root: Option<PathBuf>,
+    /// The home folder Momo's worktree folders are below; absent: `paths::momo_home()`.
+    #[serde(deserialize_with = "optional_path")]
+    pub momo_home: Option<PathBuf>,
 }
 
 impl AgentControl {
@@ -518,6 +532,10 @@ impl AgentControl {
                 clock.clone(),
             )),
             bots_root: files.bots_root.clone(),
+            momo_home: files
+                .momo_home
+                .clone()
+                .unwrap_or_else(crate::paths::momo_home),
             bot_config_dir: files
                 .items
                 .as_ref()

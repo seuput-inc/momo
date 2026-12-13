@@ -417,6 +417,16 @@ pub struct Items {
     full_reads: std::cell::Cell<usize>,
 }
 
+/// What tells two bindings of one worker session apart: a local session file's key that a Windows spelling does not
+/// change (`canonical_local_path_key`), and any other session (a native id, a paired host's file) as it is.
+fn worker_session_key(device: Option<&str>, session: &str) -> String {
+    if device.is_none() && session.ends_with(".jsonl") {
+        crate::agentctl::service::host::canonical_local_path_key(session)
+    } else {
+        session.to_owned()
+    }
+}
+
 impl Items {
     pub fn stored_at(&self, file: &std::path::Path) -> bool {
         self.file.as_deref() == Some(file)
@@ -482,6 +492,63 @@ impl Items {
             finished = Some(true);
         }
         finished
+    }
+
+    /// Every worker session an item bound (each generation's, revoked or current), with whether that item is over for
+    /// it: done, or canceled once its worker was released.
+    fn worker_bindings(&self) -> impl Iterator<Item = (Option<String>, String, bool)> + '_ {
+        self.items.iter().flat_map(|item| {
+            let work = item.work.as_ref();
+            let finished = work.is_some_and(|work| {
+                item.status == "done" || (item.status == "canceled" && work.released)
+            });
+            let current = work.map(|work| (work.device.clone(), work.session.clone()));
+            let earlier = work
+                .into_iter()
+                .flat_map(|work| &work.revoked_workers)
+                .map(|old| (old.device.clone(), old.session.clone()));
+            current
+                .into_iter()
+                .chain(earlier)
+                .filter_map(move |(device, session)| {
+                    session
+                        .filter(|s| {
+                            !s.is_empty() && !crate::agent::journal::is_pending_native_id(s)
+                        })
+                        .map(|session| (device, session, finished))
+                })
+        })
+    }
+
+    /// The saved sessions of the workers items bound whose every binding is over. One whose tab closed before its item
+    /// did is retired from here (`retire_stored_workers`): the tab path never sees it again. The spellings of one local
+    /// session file (a Windows drive's case, `\` or `/`, a `\\?\` prefix) are one session, named as an item first did.
+    pub fn finished_worker_sessions(&self) -> Vec<(Option<String>, String)> {
+        let mut verdict: HashMap<(Option<String>, String), (String, bool)> = HashMap::new();
+        for (device, session, finished) in self.worker_bindings() {
+            let key = worker_session_key(device.as_deref(), &session);
+            verdict.entry((device, key)).or_insert((session, true)).1 &= finished;
+        }
+        verdict
+            .into_iter()
+            .filter_map(|((device, _), (session, finished))| finished.then_some((device, session)))
+            .collect()
+    }
+
+    /// Whether `session` on `device` is still one `finished_worker_sessions` lists: an owner can reopen its item while
+    /// a retirement awaits the host.
+    pub fn worker_session_finished(&self, device: Option<&str>, session: &str) -> bool {
+        let key = worker_session_key(device, session);
+        let mut bound = false;
+        for (other, saved, finished) in self.worker_bindings() {
+            if other.as_deref() == device && worker_session_key(device, &saved) == key {
+                if !finished {
+                    return false;
+                }
+                bound = true;
+            }
+        }
+        bound
     }
 
     pub fn revoked_worker(&self, device: Option<&str>, tab: &str, session: Option<&str>) -> bool {

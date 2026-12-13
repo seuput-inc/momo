@@ -234,6 +234,11 @@ pub struct ControlTab {
     pub close_turn: Option<crate::close_turn::AutoCloseTurn>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_closable: bool,
+    /// The pool made it for an agent's open (its creation flag; not Autopilot's, not a tagged run's), whether or not
+    /// its opener's tab is here: a relaunch names the opener only once the bot's chat is back (`auto_closable` adds
+    /// that it is), so a worker of a bot whose chat stays closed has this alone (#602).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agent_worker: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub looked: bool,
     #[serde(default, skip_serializing_if = "is_false")]

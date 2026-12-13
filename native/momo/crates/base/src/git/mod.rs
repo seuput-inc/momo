@@ -39,6 +39,7 @@ pub mod triggers;
 mod unlanded;
 pub mod worktree;
 
+pub use orphans::momo_made_below;
 #[cfg(any(test, feature = "test-support"))]
 pub use scm::test_support::{repo_at, sh};
 
