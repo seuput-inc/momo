@@ -68,7 +68,7 @@
 				"native/momo/crates/tauri-shell/src/main.rs:2285-2295",
 				"native/momo/crates/tauri-shell/src/main.rs:2313-2325"
 			],
-			"syncCommit": "a837f8e6736111d26906aea49ac556a243ed4b46"
+			"syncCommit": "9f28ecd98143202faaddce20f47ff123d7813e46"
 		},
 		{
 			"id": "turn-resume",
@@ -258,7 +258,7 @@
 				"src/main/session-processes.ts",
 				"native/momo/crates/agentctl/src/sidecar/lane.rs"
 			],
-			"syncCommit": "f8ca9731ca7408fc6f1b6f8abd06e3c72c1bb543",
+			"syncCommit": "4b7de944124971c7224664393124e2ea5b1772e2",
 			"verifySkill": ".momo/skills/session-processes-verify/SKILL.md"
 		},
 		{
@@ -272,7 +272,7 @@
 			"covers": [
 				"native/momo/crates/services/src/stock/mod.rs"
 			],
-			"syncCommit": "6543b14c1b32e5ba6eb136160faaac0c4ae3e31f",
+			"syncCommit": "61d30c6485f9f5aab25127676775da4bc5cda376",
 			"verifySkill": ".momo/skills/stock-lane-verify/SKILL.md"
 		},
 		{

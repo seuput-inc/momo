@@ -1370,7 +1370,7 @@ describe("the bot Home's items in progress (#79)", () => {
 			itemNumber: linked.number,
 			itemTitle: linked.title,
 			live: {
-				tool: "File ../../../../../../Users/choejinseo/momo/workspaces/momo/agent-7bd3cf64/src/renderer/components/bots/BotInspectorHome.tsx",
+				tool: "File ../../../../../../Users/devuser/momo/workspaces/momo/agent-7bd3cf64/src/renderer/components/bots/BotInspectorHome.tsx",
 				model: "anthropic/claude-opus-5-5",
 				elapsed: 45_000,
 			},
