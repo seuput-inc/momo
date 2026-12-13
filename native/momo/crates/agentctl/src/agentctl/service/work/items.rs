@@ -333,6 +333,36 @@ fn item_link_tab<'a>(
     link_tab(state, target)
 }
 
+fn record_worker_event(
+    item: &mut ItemRecord,
+    link: &str,
+    kind: &str,
+    text: &str,
+    report: &str,
+    now: f64,
+) {
+    let at = iso(now.max(0.0) as u64);
+    let subject = cut(
+        text.lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or(""),
+        240,
+    );
+    let event = item.event(
+        &at,
+        "bot",
+        "worker",
+        Some(subject.as_str()).filter(|subject| !subject.is_empty()),
+    );
+    event.link = Some(link.to_owned());
+    event.state = Some(kind.to_owned());
+    event.report = Some(report.to_owned());
+    item.version += 1;
+    item.updated_at = at;
+    item.touched = now;
+}
+
 fn accepts_report(item: &ItemRecord, caller: &ControlTab) -> bool {
     item.work
         .as_ref()
@@ -1501,6 +1531,70 @@ impl AgentControl {
         ))
     }
 
+    /// A missing checkout can prevent the worker tab from ever existing. Resolve its
+    /// assigning chat from the current durable assignment, never from a marker's opener.
+    /// Save the blocked event and mail together before the marker can be discarded.
+    pub fn worker_resume_failed(
+        &self,
+        session: &str,
+        started_at: f64,
+        reason: &str,
+    ) -> std::io::Result<()> {
+        let now = self.now();
+        let mut store = self.items();
+        // A previous version could have revoked *and* released the generation
+        // during quit. Report that failure only while it is still the item's
+        // latest assignment. A closed item or a successor never gets the alert.
+        let Some((row, work)) = store.all_open().find_map(|row| {
+            let work = row.work.as_ref()?;
+            (work.device.is_none()
+                && work.session.as_deref() == Some(session)
+                && (!work.released || work.revoked))
+                .then_some((row, work))
+        }) else {
+            return Ok(());
+        };
+        let report = format!(
+            "resume-{}-{}-{}",
+            row.id,
+            work.generation,
+            started_at.to_bits()
+        );
+        if row.events.iter().any(|event| {
+            event.report.as_ref() == Some(&report)
+                || (event.kind == "worker"
+                    && event.link.as_deref() == Some(session)
+                    && event.state.as_deref() == Some("done")
+                    && parse_iso(&event.at).is_some_and(|at| at >= started_at))
+        }) {
+            return Ok(());
+        }
+        let mut item = row.clone();
+        let parent = work.requested_by.clone();
+        let text = format!(
+            "Item #{} remains unfinished. Momo could not resume worker {} after restart. {}",
+            item.number,
+            work.accepted_tab.as_deref().unwrap_or(session),
+            super::super::js::one_line(reason, 600)
+        );
+        let mut mail = Mail::new(&report, "momo", "Momo", "", MailKind::Blocked, &text, now);
+        mail.instruction = Some(
+            "Check the worker and its saved work before retrying or reassigning this item.".into(),
+        );
+        record_worker_event(&mut item, session, "blocked", &text, &report, now);
+        store.commit_owner_scoped(vec![item], None, None, &[(parent.clone(), mail)], &[], &[])?;
+        drop(store);
+        self.items_changed(false);
+        let control = self.clone();
+        tokio::spawn(async move {
+            if !control.host.holds(&parent, None) {
+                let _ = control.host.reach(&parent).await;
+            }
+            control.deliver_item_mail(&parent).await;
+        });
+        Ok(())
+    }
+
     /// A session an item links reported to its opener that it is done or blocked: the item's Activity says so.
     pub async fn item_worker_report(
         &self,
@@ -1534,14 +1628,6 @@ impl AgentControl {
         if ids.is_empty() {
             return Ok(());
         }
-        let at = iso(now.max(0.0) as u64);
-        let subject = cut(
-            text.lines()
-                .map(str::trim)
-                .find(|line| !line.is_empty())
-                .unwrap_or(""),
-            240,
-        );
         let link = path.unwrap_or_else(|| caller.tab_id.clone());
         let mut changed = false;
         let result = ids.into_iter().try_for_each(|id| {
@@ -1554,19 +1640,8 @@ impl AgentControl {
                 return Ok(());
             }
             let updated = store.change(&id, |item| {
-                let event = item.event(
-                    &at,
-                    "bot",
-                    "worker",
-                    Some(subject.as_str()).filter(|subject| !subject.is_empty()),
-                );
-                event.link = Some(link.clone());
-                event.state = Some(kind.to_owned());
-                event.report = Some(report.to_owned());
+                record_worker_event(item, &link, kind, text, report, now);
                 keep_tokens(item, caller, tokens);
-                item.version += 1;
-                item.updated_at = at.clone();
-                item.touched = now;
             })?;
             changed |= updated.is_some();
             Ok(())

@@ -226,22 +226,36 @@ fn only_a_live_owned_worktree_with_its_creation_identity_can_be_finalized() {
     assert!(owned_tree(&entry).is_none());
 }
 
+/// Windows installer quits go straight to teardown. Other committed quits can
+/// abort a worktree lane even earlier, during finalization.
+pub(crate) async fn freeze_desktop(events: &crate::server::Events) -> R<()> {
+    let events = events.clone();
+    on_pool(Some(DESKTOP), move |ctx| {
+        Box::pin(async move {
+            if let Some(ctx) = ctx {
+                ctx.begin_quit(&events);
+            }
+        })
+    })
+    .await
+}
+
 /// Ordinary quit, before closing windows. Serializing the plans also keeps two removals
 /// from the same checkout from racing. An update quit never requests this step.
 pub(crate) async fn finalize_worktrees(call: crate::server::Call) -> R<()> {
     on_pool(None, move |ctx| {
         Box::pin(async move {
             let Some(ctx) = ctx else { return };
+            let marked = desktop_resume::marked_tabs();
             let tabs: Vec<_> = ctx.with(|pool| {
                 pool.entries
                     .iter()
                     .filter_map(|entry| {
-                        Some((
-                            entry.tab_id.clone(),
-                            entry.win_id,
-                            entry.seq,
-                            owned_tree(entry)?.clone(),
-                        ))
+                        let tree = owned_tree(entry)?;
+                        if Pool::is_worker(entry) && marked.contains(&entry.tab_id) {
+                            return None;
+                        }
+                        Some((entry.tab_id.clone(), entry.win_id, entry.seq, tree.clone()))
                     })
                     .collect()
             });
@@ -770,6 +784,8 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
             }
             "announce" => {
                 desktop_autopilot::activity(&item["activity"]);
+                let mut item = item;
+                ctx.prepare_control_activity(&mut item["activity"]);
                 desktop_control::push(id,&json!({"k":"announce","activity":item["activity"]}));
                 let activity=&item["activity"];
                 let key=activity["tabId"].as_str().unwrap_or_default();
@@ -934,9 +950,32 @@ impl Ctx {
         )
     }
 
+    fn begin_quit(&self, events: &crate::server::Events) {
+        self.with(|pool| {
+            if pool
+                .desktop
+                .as_ref()
+                .is_some_and(|d| d.events.same_output(events))
+            {
+                pool.quitting = true;
+            }
+        });
+    }
+
+    /// AgentControl interprets a released session as an explicit close. A quit
+    /// releases only the live tab. Its saved session and assignment survive.
+    fn prepare_control_activity(&self, activity: &mut Value) {
+        if activity["type"] == "released" && self.with(|pool| pool.quitting) {
+            activity["session"] = Value::Null;
+        }
+    }
+
     async fn save_desktop(&self) -> R<()> {
         let Some((wins, file, events)) = self.with(|pool| {
-            let owner = pool.desktop.as_ref().filter(|d| d.saving)?;
+            let owner = pool
+                .desktop
+                .as_ref()
+                .filter(|d| d.saving && !pool.quitting)?;
             Some((
                 owner.published.clone(),
                 owner.inputs["prefs"].as_str()?.to_owned(),
@@ -949,7 +988,7 @@ impl Ctx {
         let layouts = self
             .desktop_layouts_to_save(json!({"windows":wins,"quitApproved":false,"stored":stored}))
             .await?;
-        if !layouts.is_null() {
+        if !layouts.is_null() && !self.with(|pool| pool.quitting) {
             crate::prefs::set(&file, "tabLayouts", layouts)?;
             crate::prefs::delete(&file, "tabLayout")?;
         }
@@ -1139,9 +1178,7 @@ pub(crate) async fn desktop_window(action: String, win: i64, quitting: bool) -> 
                     ctx.with(|pool| {
                         if let Some(d) = &mut pool.desktop {
                             d.published.retain(|id| *id != win);
-                            if quitting {
-                                d.saving = false;
-                            }
+                            pool.quitting |= quitting;
                         }
                     });
                     ctx.window_closed(win).await?;
@@ -1159,6 +1196,9 @@ pub(crate) async fn desktop_window(action: String, win: i64, quitting: bool) -> 
                     });
                 }
                 "ready" => {
+                    if ctx.with(|pool| pool.quitting) {
+                        return Ok(Value::Null);
+                    }
                     ctx.with(|pool| {
                         if let Some(d) = &mut pool.desktop {
                             d.saving = true

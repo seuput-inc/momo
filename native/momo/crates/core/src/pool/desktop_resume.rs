@@ -1,7 +1,7 @@
 //! Local owner for the turn-resume and connectivity machines. The pool owns the live
 //! lanes. Only the machine derives markers and decides which interrupted turns continue.
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -78,7 +78,21 @@ fn enabled() -> R<bool> {
 }
 
 fn frozen(ctx: &Ctx) -> bool {
-    ctx.with(|p| p.desktop.as_ref().is_some_and(|d| !d.saving))
+    ctx.with(|p| p.quitting || p.desktop.as_ref().is_some_and(|d| !d.saving))
+}
+
+/// A restart must leave a marked worker's checkout for its continuation.
+pub(super) fn marked_tabs() -> HashSet<String> {
+    OWNER.with_borrow(|o| {
+        o.saved
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(bytes).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| row["peer"].is_null())
+            .filter_map(|row| row["tab"].as_str().map(str::to_owned))
+            .collect()
+    })
 }
 
 async fn env(ctx: &Ctx, tab: &str) -> R<Value> {
@@ -181,6 +195,18 @@ async fn open_tab(ctx: &Ctx, m: &Value) -> R<Value> {
             None,
         ))
     });
+    if let Some(path) = binding
+        .as_ref()
+        .and_then(|b| b["worktree"]["path"].as_str())
+        && !tokio::fs::metadata(path)
+            .await
+            .is_ok_and(|meta| meta.is_dir())
+    {
+        return Err(Fault::new(
+            "missing_worktree",
+            format!("Worker checkout is missing or inaccessible at {path}."),
+        ));
+    }
     let args = Acquire {
         win,
         tab: tab.clone(),
@@ -198,6 +224,48 @@ async fn open_tab(ctx: &Ctx, m: &Value) -> R<Value> {
             .0
             .then_some(tab)
     ))
+}
+
+/// A removed checkout can be replaced by an empty folder or a different
+/// branch. Never replay the interrupted worker into that directory.
+async fn check_worker_checkout(ctx: &Ctx, tab: &str) -> R<()> {
+    use crate::git::{project::default_git_runner, run::Git};
+    let Some((session, tree)) = ctx.with(|pool| {
+        let e = pool
+            .entry(tab)
+            .filter(|e| e.device.is_none() && !e.hosted_view)?;
+        Some((e.session_file.clone()?, e.worktree.clone()?))
+    }) else {
+        return Ok(());
+    };
+    let (Some(path), Some(branch)) = (tree["path"].as_str(), tree["branch"].as_str()) else {
+        return Ok(());
+    };
+    let Ok(control) = crate::agentctl::service::instance(desktop_control::PORT) else {
+        return Ok(());
+    };
+    if control.items().bound_worker(None, Some(&session)).is_none() {
+        return Ok(());
+    }
+    let runner = default_git_runner()
+        .await
+        .ok_or_else(|| Fault::new("git_missing", "Git is unavailable"))?;
+    let git = Git::new(runner, crate::server::Scope::detached());
+    if !tokio::fs::try_exists(std::path::Path::new(path).join(".git"))
+        .await
+        .unwrap_or(false)
+        || git
+            .text(path, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .await?
+            .trim()
+            != branch
+    {
+        return Err(Fault::new(
+            "missing_worktree",
+            format!("Expected worker branch {branch} is unavailable at {path}."),
+        ));
+    }
+    Ok(())
 }
 
 async fn command(ctx: &Ctx, item: &Value) -> R<Value> {
@@ -293,6 +361,9 @@ fn ask(_id: u64, q: &str, item: Value) -> hub::LocalFuture<R<Value>> {
                     .collect(),
             )),
             "startTab" => {
+                if item["relaunch"] == true {
+                    check_worker_checkout(&ctx, tab).await?;
+                }
                 if !ctx.start_tab(tab).await? {
                     return Ok(Value::Null);
                 }
@@ -381,10 +452,40 @@ async fn probe(host: &str) -> R<Value> {
     .await
 }
 
+fn continuation_failed(item: &Value) {
+    let (Some(ctx), Some(session), Some(started_at), Some(reason)) = (
+        ctx_of(DESKTOP),
+        item["session"].as_str(),
+        item["startedAt"].as_f64(),
+        item["error"].as_str(),
+    ) else {
+        return;
+    };
+    if frozen(&ctx) {
+        return;
+    }
+    let failure = ctx.with(|pool| {
+        let entry = pool.entry(item["tab"].as_str()?)?;
+        if entry.session_file.as_deref() != Some(session) {
+            return None;
+        }
+        entry.failure.as_ref()?["message"]
+            .as_str()
+            .map(str::to_owned)
+    });
+    if let Ok(control) = crate::agentctl::service::instance(desktop_control::PORT)
+        && let Err(error) =
+            control.worker_resume_failed(session, started_at, failure.as_deref().unwrap_or(reason))
+    {
+        eprintln!("[resume] could not record worker failure: {error}");
+    }
+}
+
 fn push(id: u64, item: Value) {
     let timer = item["timer"].as_u64().unwrap_or_default();
     let listener = item["listener"].as_u64().unwrap_or_default();
     match item["k"].as_str() {
+        Some("continuationFailed") => continuation_failed(&item),
         Some("log" | "warn") => crate::tools::desktop_log(
             "turn-resume",
             item["message"].as_str().unwrap_or_default(),
@@ -554,6 +655,246 @@ mod tests {
         });
         ctx.on_running_change().await.unwrap();
         assert_eq!(markers(), json!([]));
+    }
+
+    mod managed {
+        use super::*;
+        use crate::agentctl::{
+            journal::{bots::BotRecord, items::ItemRecord, system_clock},
+            service::{self, AgentControl, Files},
+        };
+        use crate::pool::state::Entry;
+        use crate::ports::Port;
+        use crate::server::Events;
+        use desktop_control::PORT;
+
+        struct Registered;
+        impl Drop for Registered {
+            fn drop(&mut self) {
+                if let Ok(c) = service::instance(PORT) {
+                    c.host.port().close();
+                }
+                service::test_unregister(PORT);
+            }
+        }
+
+        fn open_control(events: &Events, files: &Files) -> AgentControl {
+            let state = serde_json::from_value(json!({"enabled":true, "tabs":[{
+                "tabId":"held", "laneTab":"lane-582", "sessionPath":"worker-thread-582",
+                "status":"ready", "title":"worker", "cwd":"/work"
+            }]}))
+            .unwrap();
+            let port = Port::open(events, PORT, state).unwrap();
+            AgentControl::new(
+                port,
+                Default::default(),
+                files,
+                Default::default(),
+                system_clock(),
+            )
+            .unwrap()
+        }
+
+        fn seed(control: &AgentControl) {
+            for (id, session) in [
+                ("active", "worker-thread-582"),
+                ("lost", "missing-thread-582"),
+                ("down", "failed-thread-582"),
+                ("denied", "denied-thread-582"),
+                ("empty", "empty-thread-582"),
+            ] {
+                let tab = if id == "active" { "held" } else { id };
+                let work = serde_json::from_value(json!({
+                    "generation":7, "requestedBy":"home", "acceptedTab":tab, "session":session,
+                    "effectKey":id, "revoked":id=="denied", "released":id=="denied"
+                }))
+                .unwrap();
+                control
+                    .items()
+                    .add(ItemRecord {
+                        id: id.into(),
+                        bot: "bot".into(),
+                        session: "home".into(),
+                        status: "working".into(),
+                        work: Some(work),
+                        version: 1,
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }
+        }
+
+        async fn shutdown(ctx: &Ctx, events: &Events, control: &AgentControl) {
+            launch().await.unwrap();
+            ctx.with(|p| {
+                p.desktop.as_mut().unwrap().events = events.clone();
+                let e = &mut p.entries[0];
+                let native = interrupted_worker();
+                e.backend = Some(serde_json::from_value(native["backend"].clone()).unwrap());
+                let mut handle = native["resumeHandle"].clone();
+                handle["nativeId"] = json!("worker-thread-582");
+                e.resume_handle = Some(serde_json::from_value(handle).unwrap());
+                e.opened_by_session = Some("home".into());
+                e.tracking.run.running = true;
+            });
+            ctx.register_session_file("held", "worker-thread-582")
+                .await
+                .unwrap();
+            let release = || {
+                let mut activity = json!({
+                    "type":"released", "tabId":"held", "session":{"path":"worker-thread-582"}
+                });
+                ctx.prepare_control_activity(&mut activity);
+                activity
+            };
+            assert_eq!(release()["session"]["path"], "worker-thread-582");
+            assert!(crate::pool::app_update_work().0 && enabled().unwrap());
+            ctx.begin_quit(events);
+            ctx.with(|p| p.entries[0].tracking.run.running = false);
+            ctx.on_running_change().await.unwrap();
+            assert!(marked_tabs().contains("held"));
+            let activity: crate::agentctl::runtime::Activity =
+                serde_json::from_value(release()).unwrap();
+            assert!(
+                control
+                    .released("held", activity.session.as_ref())
+                    .is_none()
+            );
+            assert!(control.fates().find("held").is_none());
+        }
+
+        async fn add_failed_workers(ctx: &Ctx, missing_path: PathBuf) {
+            let mut markers =
+                ask(RESUME, "launchRead", json!({})).await.unwrap()["markers"].clone();
+            assert_eq!(markers[0]["reason"], "running");
+            assert_eq!(markers[0]["resumeHandle"]["nativeId"], "worker-thread-582");
+            let worker = |session: &str| {
+                let mut marker = interrupted_worker();
+                marker["sessionPath"] = json!(session);
+                marker["resumeHandle"]["nativeId"] = json!(session);
+                marker
+            };
+            let mut missing = worker("missing-thread-582");
+            missing["workerBinding"] = json!({"worktree":{
+                "path":missing_path, "name":"worker", "branch":"fix", "baseCwd":"/base"
+            }});
+            markers.as_array_mut().unwrap().extend([
+                missing,
+                worker("failed-thread-582"),
+                worker("denied-thread-582"),
+                worker("empty-thread-582"),
+            ]);
+            ctx.with(|p| {
+                let mut failed = Entry::new(2, "down".into(), 6, "agent".into(), "error".into());
+                failed.failure = Some(json!({"message":"backend executable missing"}));
+                failed.cwd = Some("/work".into());
+                p.entries.push(failed);
+                for (seq, tab) in [(3, "denied"), (4, "empty")] {
+                    let mut ready = Entry::new(seq, tab.into(), 6, "agent".into(), "ready".into());
+                    ready.cwd = Some("/work".into());
+                    p.entries.push(ready);
+                }
+            });
+            for tab in ["denied", "empty"] {
+                ctx.register_session_file(tab, &format!("{tab}-thread-582"))
+                    .await
+                    .unwrap();
+            }
+            ctx.register_session_file("down", "failed-thread-582")
+                .await
+                .unwrap();
+            store(&markers).unwrap();
+        }
+
+        // Use the real marker file, item database and native assignment gate.
+        // Only the worker backend RPCs are simulated.
+        fn backend(id: u64, q: &str, item: Value) -> hub::LocalFuture<R<Value>> {
+            if q != "command" {
+                return ask(id, q, item);
+            }
+            Box::pin(async move {
+                if item["sidecar"] == 4 {
+                    return Ok(
+                        json!({"response":{"success":true,"data":{"turn":false,"retried":false}}}),
+                    );
+                }
+                if item["sidecar"] == 3 {
+                    return Ok(
+                        json!({"response":{"success":false, "code":"assignment_revoked",
+                            "error":"This worker assignment has been revoked."}}),
+                    );
+                }
+                assert_eq!(item["sidecar"], 1);
+                assert_eq!(item["command"]["type"], "restore_interrupted");
+                let control = service::instance(PORT).unwrap();
+                assert!(control.native_worker(&control.host.state().tabs[0]));
+                assert!(!service::revoked_native_session(
+                    "lane-582",
+                    Some("worker-thread-582")
+                ));
+                ctx_of(DESKTOP)
+                    .unwrap()
+                    .with(|p| p.entries[0].tracking.run.running = true);
+                Ok(json!({"response":{"success":true,"data":{"turn":true}}}))
+            })
+        }
+
+        #[tokio::test]
+        async fn update_quit_keeps_the_assignment_for_the_relaunch_and_reports_missing_workers() {
+            let _guard = crate::ipc::TEST_LOCK.lock().await;
+            let (profile, ctx) = desktop();
+            let (events, _tx, _rx) = Events::capture();
+            let files = Files {
+                items: Some(profile.path().join("items.json")),
+                ..Default::default()
+            };
+            let control = open_control(&events, &files);
+            seed(&control);
+            shutdown(&ctx, &events, &control).await;
+            control.host.port().close();
+            drop(control);
+
+            let control = open_control(&events, &files);
+            control.bots().add(BotRecord {
+                id: "bot".into(),
+                name: "Bot".into(),
+                home: Some("home".into()),
+                ..Default::default()
+            });
+            service::test_register(PORT, control.clone());
+
+            let _cleanup = Registered;
+            ctx.with(|pool| pool.quitting = false);
+            add_failed_workers(&ctx, profile.path().join("missing")).await;
+
+            let owner = hub::Local { push, ask: backend };
+            hub::open_local(&RESUME_KIND, 61, &json!({}), owner).unwrap();
+            call(61, "launch", json!({})).await.unwrap();
+            assert!(ctx.with(|p| p.entries[0].tracking.run.running));
+            let store = control.items();
+            let work = store.get("active").unwrap().work.as_ref().unwrap();
+            assert!(work.authorized());
+            assert_eq!(work.generation, 7);
+            assert!(store.get("active").unwrap().events.is_empty());
+            assert!(store.get("denied").unwrap().work.as_ref().unwrap().revoked);
+            for (id, reason) in [
+                ("lost", "checkout"),
+                ("down", "backend executable missing"),
+                ("denied", "assignment has been revoked"),
+                ("empty", "no interrupted turn"),
+            ] {
+                let event = store.get(id).unwrap().events.last().unwrap();
+                assert_eq!(event.state.as_deref(), Some("blocked"));
+                assert!(event.text.as_deref().unwrap().contains(reason), "{event:?}");
+            }
+            let pending = store.pending_mail().unwrap();
+            assert_eq!(pending.len(), 4);
+            assert!(
+                pending
+                    .iter()
+                    .all(|(path, mail)| path == "home" && mail.kind.as_str() == "blocked")
+            );
+        }
     }
 
     #[tokio::test]
