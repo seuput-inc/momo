@@ -74,7 +74,7 @@ import {
 	Tooltip,
 } from "../../common";
 import { ProviderMark } from "../../settings/providers/ProviderMark";
-import { chatModelLabel } from "../../settings/providers/provider-marks";
+import { chatModelLabel, stockModelCompany } from "../../settings/providers/provider-marks";
 import { ComposerSend } from "./ComposerLive";
 import { ComposerModeExtras } from "./ComposerModes";
 import { ContextUsagePopover } from "./ContextUsagePopover";
@@ -297,7 +297,9 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		!localAccountsActive &&
 		chipProvider &&
 		modelProviderGroup(chipProvider.id) === "anthropic-api-key";
-	const rawChipLabel = chipProvider ? chatModelLabel(chipProvider.id, modelLabel).name : modelLabel;
+	// Keep the service mark, but match the model family by company as the picker does. Antigravity serves both
+	// Google's Gemini ("4 Neon") and other vendors' models ("Claude Sonnet 5.5").
+	const rawChipLabel = chipProvider ? chatModelLabel(stockModelCompany(chipProvider.id), modelLabel).name : modelLabel;
 	// Accounts of one provider pool and rotate on their own, so the chip names the model and the thinking level only:
 	// no account label or email (#54).
 	const routeLabel = apiKeyRoute ? t("modelPicker.apiModel", { model: modelLabel }) : modelLabel;

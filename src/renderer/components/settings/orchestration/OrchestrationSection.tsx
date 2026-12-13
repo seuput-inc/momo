@@ -24,6 +24,7 @@ import { hasAccountsApi, registerAccountOps } from "../../../stores/accounts";
 import { registerOrchestrationOps } from "../../../stores/orchestration";
 import { toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
+import { pageMayUse } from "../../../web/runtime";
 import { BackendMark } from "../../agent-backends/BackendMark";
 import { Badge, Button, Collapse, DisclosureButton, LinkButton, SkeletonRows, Switch } from "../../common";
 import { AccountModelSelect } from "../accounts/AccountModelSelect";
@@ -363,7 +364,7 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 		</>
 	) : null;
 
-	const disabled = saving || loading || !loaded || !accountsLoaded || Boolean(error);
+	const disabled = saving || loading || !loaded || !accountsLoaded || Boolean(error) || !pageMayUse("settings-write");
 	return (
 		<div
 			className="settings-group-stack flex flex-col gap-6"

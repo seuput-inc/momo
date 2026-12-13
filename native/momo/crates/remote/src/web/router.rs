@@ -491,6 +491,7 @@ struct Channels {
     spawn_tab: String,
     sidebar_command: String,
     section_order: String,
+    remote_accounts: String,
     rpc: Vec<String>,
     disk_full: String,
     /// `FILE_EDIT_REPORT`, which the router answers itself (`file_edits.rs`).
@@ -1820,6 +1821,29 @@ impl Config {
         let channels = &self.channels;
         if ch == channels.section_order && !has("workspace") {
             return Err("Moving device sections requires workspace access".into());
+        }
+        if ch == channels.remote_accounts {
+            // A phone reaches a second computer through the desktop's account relay.
+            // Admit only the picker and role operations, with the same grant as on this computer.
+            let args: Vec<Value> =
+                serde_json::from_str(args.get()).map_err(|_| "Invalid paired account request")?;
+            let inner = crate::remote::devices::host_call::web_account_channel(&args)
+                .ok_or("Invalid paired account operation")?;
+            let policy = self
+                .policy
+                .get(inner)
+                .filter(|policy| policy.mode.as_deref() == Some("pass"))
+                .ok_or("Unavailable paired account operation")?;
+            return authorize(
+                grants,
+                Dir::Invoke,
+                policy.dir,
+                policy
+                    .permission
+                    .as_deref()
+                    .ok_or("Missing account permission")?,
+                inner,
+            );
         }
         let rpc = channels.rpc.iter().any(|channel| channel == ch);
         if !(rpc

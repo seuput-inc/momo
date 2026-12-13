@@ -18,6 +18,7 @@ import { useModelStore } from "../../../stores/model";
 import { useOrchestrationStore } from "../../../stores/orchestration";
 import { useSessionStore } from "../../../stores/session";
 import { useSettingsStore } from "../../../stores/settings";
+import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
 import type { ComposerToolbarProps } from "./ComposerToolbar";
 
@@ -112,6 +113,7 @@ afterEach(async () => {
 	useSessionStore.getState().reset();
 	useModelStore.getState().reset();
 	useSettingsStore.setState({ sttEnabled: false, approvalMode: "yolo" });
+	useTabsStore.getState().reset();
 	useUiStore.setState({ modelPickerOpen: false, modesOpen: false });
 });
 
@@ -278,26 +280,27 @@ describe("phone toolbar", () => {
 		expect(q("[data-model-chip] [data-provider-mark]")).not.toBeNull();
 	});
 
-	// A second Claude API key in OMP is its own numbered provider (`anthropic-api-key-2`): the same mark and the same name.
-	it.each(["anthropic", "anthropic-api-key-2"])(
-		"draws an OMP account's model by its provider's mark and drops the brand word that mark draws (%s)",
-		async route => {
-			const sonnet = {
-				id: "claude-sonnet-5-5",
-				name: "Claude Sonnet 5.5",
-				provider: route,
-				subProvider: route,
-			};
-			const omp = {
-				id: "acct_omp",
-				kind: "omp",
-				backend: { kind: "omp" },
-				label: "OMP",
+	const neon = { id: "gemini-4-neon", name: "Gemini 4 Neon", provider: "google" };
+	const sonnet = { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "anthropic" };
+	it.each([
+		{ model: sonnet, route: "anthropic", label: "Sonnet 5.5", mark: "anthropic" },
+		{ model: sonnet, route: "anthropic-api-key-2", label: "Sonnet 5.5", mark: "anthropic" },
+		{ model: neon, route: "google", label: "4 Neon", mark: "gemini" },
+		{ model: neon, route: null, label: "4 Neon", mark: "antigravity" },
+		{ model: sonnet, route: null, label: sonnet.name, mark: "antigravity" },
+	])(
+		"shortens only the matching family for cached $model.name on $mark ($route)",
+		async ({ model, route, label, mark }) => {
+			const account = {
+				id: "acct",
+				kind: route ? "omp" : "provider_cli",
+				backend: route ? { kind: "omp" } : { kind: "provider_cli", provider: "antigravity" },
+				label: route ? "OMP" : "Antigravity CLI",
 				enabled: true,
 				identity: {},
-				storage: { kind: "omp_profile", isolated: false },
+				storage: route ? { kind: "omp_profile", isolated: false } : { kind: "managed_cli_home", isolated: true },
 				customBaseUrl: null,
-				cachedModels: [sonnet],
+				cachedModels: [route ? { ...model, provider: "omp", subProvider: route } : model],
 				status: { state: "ready" },
 				createdAtMs: 1,
 				updatedAtMs: 1,
@@ -305,21 +308,38 @@ describe("phone toolbar", () => {
 			};
 			Reflect.set(window, "omp", {
 				...baseOmp,
-				accounts: { list: vi.fn(async () => ({ accounts: [omp], revision: 1 })) },
+				accounts: { list: vi.fn(async () => ({ accounts: [account], revision: 1 })) },
 				orchestration: {
 					get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })),
 				},
 			});
 			await render();
 			const chip = q("button[data-model-chip]");
-			// "Claude So…" in the phone's 6 em: the mark says Claude, so the name keeps model and version.
-			expect(chip?.querySelector(".omp-composer-model-label")?.textContent).toBe("Sonnet 5.5");
-			expect(chip?.querySelector("[data-omp-badge]")).not.toBeNull();
-			expect(chip?.querySelector("[data-provider-mark='anthropic']")).not.toBeNull();
-			// The tooltip and the accessible name keep the whole name.
-			expect(chip?.querySelector(".sr-only")?.textContent).toContain("Claude Sonnet 5.5");
+			expect(chip?.querySelector(".omp-composer-model-label")?.textContent).toBe(label);
+			expect(Boolean(chip?.querySelector("[data-omp-badge]"))).toBe(Boolean(route));
+			expect(chip?.querySelector("[data-provider-mark]")?.getAttribute("data-provider-mark")).toBe(mark);
+			expect(chip?.getAttribute("title")).toBe(model.name);
+			expect(chip?.querySelector(".sr-only")?.textContent).toContain(model.name);
 		},
 	);
+
+	it.each([
+		{ provider: "google", mark: "gemini", name: neon.name },
+		{ provider: "google-antigravity", mark: "antigravity", name: neon.name },
+		{ provider: "antigravity", mark: "antigravity", name: undefined },
+	])("shortens a remote $provider model on a phone", async ({ provider, mark, name }) => {
+		Reflect.set(window, "omp", { ...baseOmp, accounts: {} });
+		useTabsStore.setState({
+			activeTabId: "pane",
+			tabs: [{ id: "pane", cwd: "", kind: "chat", status: "ready", unreadDone: false, device: "desktop" }],
+		});
+		useModelStore.setState({ model: { id: neon.id, provider, name } });
+		await render();
+		expect(q("[data-model-chip] [data-provider-mark]")?.getAttribute("data-provider-mark")).toBe(mark);
+		expect(q("[data-model-chip] .omp-composer-model-label")?.textContent).toBe("4 Neon");
+		expect(q("[data-model-chip]")?.getAttribute("title")).toBe(name ?? neon.id);
+		expect(q("[data-model-chip] .sr-only")?.textContent).toContain(name ?? neon.id);
+	});
 
 	it("keeps the + sheet from taking focus (its overlay cancels mousedown too)", async () => {
 		await render();

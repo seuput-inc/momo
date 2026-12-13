@@ -63,6 +63,7 @@
 	},
 	"channels": {
 		"botsCommand": "bots:command",
+		"remoteAccounts": "remote:accounts",
 		"itemsQuery": "bots:itemsV2",
 		"schedulesCommand": "schedules:command",
 		"batch": "rpc:events",
@@ -1731,8 +1732,8 @@
 		},
 		"remote:accounts": {
 			"dir": "invoke",
-			"permission": "accounts-admin",
-			"mode": "boundary"
+			"permission": "workspace",
+			"mode": "pass"
 		},
 		"accounts:list": {
 			"dir": "invoke",

@@ -153,3 +153,83 @@ fn lets_a_burst_through_then_the_sustained_rate() {
     assert_eq!(drain(&mut bucket, 100), 20);
     assert_eq!(drain(&mut bucket, 60_100), 400);
 }
+
+#[test]
+fn paired_phone_can_edit_remote_roles_but_never_administer_remote_accounts() {
+    struct Phone(Mutex<Vec<String>>);
+    impl Grants for Phone {
+        fn grants(&self, device: &str) -> Option<Vec<String>> {
+            (device == "phone").then(|| self.0.relock().clone())
+        }
+    }
+
+    let phone = Arc::new(Phone(Mutex::new(vec!["workspace".into()])));
+    let (events, _keep, mut frames) = Events::capture();
+    let host = Host::new(
+        1,
+        events,
+        serde_json::from_str(include_str!("desktop-policy.json")).unwrap(),
+        phone.clone(),
+        Arc::new(BlobStore::new(String::new(), 1000)),
+        Arc::new(|| 0),
+        true,
+    );
+    let (sender, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+    let conn = host
+        .attach_conn("phone", Outbox::new(sender), None)
+        .unwrap();
+    while frames.try_recv().is_ok() {}
+    let mut invoke = |channel: &str, args: Value, allowed: bool| {
+        let request = json!([{"device":"studio","channel":channel,"args":args}]);
+        host.receive(
+            conn,
+            &json!({"t":"inv","id":7,"ch":"remote:accounts","a":request}).to_string(),
+        );
+        if allowed {
+            let frame = frames.try_recv().expect("forward to core");
+            let (head, body) = frame.parts();
+            let event: Value = serde_json::from_slice(head).unwrap();
+            assert_eq!(event["event"], "web.call");
+            assert_eq!(event["data"]["device"], "phone");
+            assert_eq!(
+                serde_json::from_slice::<Value>(body.unwrap()).unwrap(),
+                request
+            );
+        } else {
+            assert!(frames.try_recv().is_err(), "{channel} reached core");
+            let Outgoing::Text(text) = inbox.try_recv().unwrap() else {
+                panic!("expected refusal")
+            };
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).unwrap()["e"]["code"],
+                "web_forbidden"
+            );
+        }
+    };
+    invoke("accounts:list", json!([true]), true);
+    invoke("orchestration:get", json!([]), true);
+    for read in ["usage:overview", "usage:history", "usage:refresh"] {
+        invoke(read, json!([{}]), true);
+    }
+    let change = json!([{"config":{"worker":{"accountId":"a","modelId":"m","speed":"fast"}},"expectedRevision":2}]);
+    invoke("orchestration:update", change.clone(), false);
+    phone.0.relock().push("settings-write".into());
+    invoke("orchestration:update", change, true);
+    phone.0.relock().push("accounts-admin".into());
+    for channel in crate::remote::devices::host_call::PAIRED_ACCOUNT_CHANNELS {
+        if channel.starts_with("accounts:") && *channel != "accounts:list" {
+            invoke(channel, json!([{}]), false);
+        }
+    }
+    invoke("accounts:list", json!([{"apiKey":"private"}]), false);
+    for channel in [
+        "accounts.resolveSession",
+        "remote:accounts",
+        "tabs:set-selection",
+        "unknown",
+    ] {
+        invoke(channel, json!([]), false);
+    }
+    phone.0.relock().clear();
+    invoke("orchestration:get", json!([]), false);
+}

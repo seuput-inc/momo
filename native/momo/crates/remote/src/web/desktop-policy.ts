@@ -1,6 +1,7 @@
 // Run with Bun after changing the paired page's channel policy. A packaged core
 // has no TypeScript loader. Do not infer permission from the desktop manifest.
 
+import { REMOTE_ACCOUNTS } from "../../../../../../src/shared/account-channels";
 import { BOTS_COMMAND, ITEMS_V2_QUERY } from "../../../../../../src/shared/bots";
 import { IPC_COMMANDS as c, IPC_EVENTS as e } from "../../../../../../src/shared/ipc-types";
 import {
@@ -38,6 +39,7 @@ const config = {
 	},
 	channels: {
 		botsCommand: BOTS_COMMAND,
+		remoteAccounts: REMOTE_ACCOUNTS,
 		itemsQuery: ITEMS_V2_QUERY,
 		schedulesCommand: SCHEDULES_COMMAND,
 		batch: e.EVENTS_BATCH,
