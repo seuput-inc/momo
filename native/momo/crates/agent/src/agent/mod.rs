@@ -18,6 +18,7 @@ pub mod effort;
 pub mod ipc;
 pub mod journal;
 pub mod lease;
+pub mod message_usage;
 pub mod omp_adapter;
 pub mod omp_contract;
 pub mod parsers;

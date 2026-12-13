@@ -716,12 +716,7 @@ impl ClaudeSessionRuntime {
 
     /// Records the turn's input: the message, and the record that the turn began (crash recovery).
     fn record_user(&self, input: &TurnInput) -> Result<(), AgentError> {
-        self.transcript.relock().record_user(
-            &input.prompt,
-            &input.attachments,
-            input.turn_id.as_deref(),
-            input.turn_gen,
-        )
+        self.transcript.relock().record_input(input)
     }
 
     /// Records one event of the turn of generation `turn_gen` (a replaced turn's records nothing).

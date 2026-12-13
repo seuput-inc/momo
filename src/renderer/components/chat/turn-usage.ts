@@ -3,13 +3,12 @@
  * reasoning effort it ran at and the tokens of every request the turn made. A turn is a prompt and everything up to the next one (a steer joins its
  * run); each request's usage rides on its own assistant message, so the turn's figure is their sum, not the last
  * message's alone (a reply after forty tool calls would otherwise show one request of forty-one). A backend that
- * reports no usage on its messages (the lanes other than OMP) still names the effort, so its turns draw the model and
- * the effort alone.
+ * reports no usage can still name the model or reasoning effort.
  */
 import type { AgentMessage } from "../../../shared/rpc-types";
 import type { HistoryRow } from "./chat-stream-utils";
 import { drawsMessageActions } from "./MessageBubble";
-import { readUsage } from "./UsageRow";
+import { readUsage, replyEffort } from "./UsageRow";
 
 export interface TurnUsage {
 	/** The model of the turn's last reply (the one the line sits under); empty when the message names none. */
@@ -48,8 +47,8 @@ const sameTurnUsage = (a: TurnUsage, b: TurnUsage) =>
 /**
  * The usage line of each finished turn, keyed by the row that shows it: the turn's last reply that draws its own
  * action row. `messages` is the transcript as the session holds it (the rows cut, fold and copy messages, but a copy
- * keeps its message's `usage` object, which is how a row is matched to its turn; a message without one is matched by
- * its `entryId`). The turn the session still runs has none. `previous`: the last result, whose objects are kept when unchanged so memoized rows skip them.
+ * keeps its entry id, usage object or original text block). The active turn has none.
+ * Reuse unchanged results so memoized rows skip them.
  */
 export function turnUsageRows(
 	messages: readonly AgentMessage[],
@@ -62,9 +61,13 @@ export function turnUsageRows(
 		row?: HistoryRow;
 		message?: AgentMessage;
 	}
-	// By the message's `usage` object, else its `entryId`.
+	// A live reply can precede both its entry id and usage. Compact rows retain the text block.
 	const turnOfUsage = new Map<unknown, Turn>();
-	const keyOf = (message: AgentMessage): unknown => message.usage ?? message.entryId;
+	const keyOf = (message: AgentMessage): unknown =>
+		message.entryId ??
+		message.usage ??
+		(Array.isArray(message.content) ? message.content.find(block => block.type === "text") : undefined) ??
+		message;
 	let current: Turn | undefined;
 	let last: Turn | undefined;
 	for (const message of messages) {
@@ -75,8 +78,7 @@ export function turnUsageRows(
 		if (message.role !== "assistant") continue;
 		const usage = readUsage(message);
 		const key = keyOf(message);
-		// A reply that records neither figures nor an effort says nothing about its turn.
-		if (!usage && (!text(message.thinkingLevel) || key == null)) continue;
+		if (!usage && !text(message.model) && !replyEffort(message)) continue;
 		if (!current) {
 			current = { usage: { models: [], requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 			last = current;
@@ -99,7 +101,7 @@ export function turnUsageRows(
 	for (const row of rows) {
 		if (row.kind !== "message" || row.message.role !== "assistant" || !drawsMessageActions(row.message)) continue;
 		const key = keyOf(row.message);
-		const turn = key == null ? undefined : turnOfUsage.get(key);
+		const turn = turnOfUsage.get(key);
 		if (!turn || turn === open) continue;
 		turn.row = row;
 		turn.message = row.message;
@@ -112,7 +114,7 @@ export function turnUsageRows(
 			...usage,
 			model: text(message.model),
 			provider: text(message.provider),
-			thinkingLevel: text(message.thinkingLevel),
+			thinkingLevel: replyEffort(message),
 		};
 		const before = previous?.get(row);
 		result.set(row, before && sameTurnUsage(before, built) ? before : built);
