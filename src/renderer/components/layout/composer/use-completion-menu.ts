@@ -42,6 +42,7 @@ const SLASH_TOKEN = new RegExp(`(^|\\s)/([\\w:.-]*)([${HANGUL}]*)$`, "i");
 const SKILL_TOKEN = new RegExp(`(^|\\s)\\$([\\w.~/-]*)([${HANGUL}]*)$`);
 
 export interface CompletionItem {
+	provider?: string;
 	value: string;
 	label: string;
 	description?: string;
@@ -544,6 +545,7 @@ export function useCompletionMenu({
 					rangeStart,
 					items: shown.map(({ model, selector }) => ({
 						value: `^${selector} `,
+						provider: model.provider,
 						label: `^${selector}`,
 						description: compactModelText(labels.get(selector) ?? compactModelLabel(model)),
 					})),

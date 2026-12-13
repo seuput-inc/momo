@@ -21,6 +21,7 @@ import {
 	type TabItem,
 	Tabs,
 } from "../common";
+import { SessionBackendMark } from "./SessionBackendMark";
 import { SessionIdentity, SessionRename, sessionCommands } from "./SessionControls";
 import { StatusIcon, useSessionStatus } from "./SessionStatus";
 import { OPENABLE_VIEWS, openViewBeside, PANE_VIEW_LABEL } from "./split-panes";
@@ -230,7 +231,11 @@ export function DesktopSessionTabs() {
 						disabled: tab.ghost,
 						label: name,
 						labelContent: (
-							<span className="flex min-w-0" data-titlebar-session-name={selected ? "" : undefined}>
+							<span
+								className="flex min-w-0 items-center gap-1"
+								data-titlebar-session-name={selected ? "" : undefined}
+							>
+								<SessionBackendMark tab={tab} />
 								<SessionTitle parts={parts} noTooltip />
 							</span>
 						),

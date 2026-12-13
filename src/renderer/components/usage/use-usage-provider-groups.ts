@@ -4,6 +4,8 @@ import { useTabPollKey } from "../../hooks/use-tab-poll";
 import { useTabsStore } from "../../stores/tabs";
 import { useUsageOverviewStore } from "../../stores/usage-overview";
 
+import { compareUsageProviders } from "./usage-display";
+
 interface ProviderGroup {
 	key: string;
 	entries: UsageEntry[];
@@ -50,6 +52,7 @@ function representative(candidates: UsageEntry[], selected: string | undefined, 
 
 export function useUsageProviderGroups() {
 	const entries = useUsageOverviewStore(s => s.overview?.entries);
+	const sort = useUsageOverviewStore(s => s.sort);
 	const hidden = useUsageOverviewStore(s => s.hidden);
 	const tabId = useTabPollKey();
 	const selected = useTabsStore(s => s.tabs.find(tab => tab.id === tabId)?.accountId);
@@ -71,7 +74,10 @@ export function useUsageProviderGroups() {
 			if (warning) group.warning = warning;
 			byRepresentative.set(group.representative, group);
 		}
-		// The core sorted the entries by the person's choice. Keep that order for the figures shown.
-		return (entries ?? []).flatMap(entry => byRepresentative.get(entry) ?? []);
-	}, [entries, hidden, selected]);
+		// Keep core usage ranking intact. Name order follows the companies shown in Settings.
+		const ordered = (entries ?? []).flatMap(entry => byRepresentative.get(entry) ?? []);
+		if (sort.key !== "name") return ordered;
+		const direction = sort.order === "asc" ? 1 : -1;
+		return ordered.sort((a, b) => direction * compareUsageProviders(a.representative, b.representative));
+	}, [entries, hidden, selected, sort]);
 }

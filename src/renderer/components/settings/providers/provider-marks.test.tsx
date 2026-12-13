@@ -289,3 +289,24 @@ describe("sortProvidersByName", () => {
 		expect(sortProvidersByName(input)).toEqual(sortProvidersByName([...input].reverse()));
 	});
 });
+
+it.each([
+	["claude_code", "anthropic"],
+	["anthropic-api-key-2", "anthropic"],
+	["codex", "openai"],
+	["open_ai", "openai"],
+	["open_router", "openrouter"],
+	["google-ai-ultra", "gemini"],
+	["google-gemini-cli", "gemini"],
+	["antigravity", "antigravity"],
+	["google-antigravity", "antigravity"],
+])("draws the service mark for %s", (id, mark) => {
+	expect(renderToStaticMarkup(<ProviderMark provider={{ id, name: id }} />)).toContain(`data-provider-mark="${mark}"`);
+});
+it("draws the OMP symbol on a profile without a provider, preserving custom endpoints", () => {
+	const provider = { id: "omp", name: "Profile" };
+	expect(renderToStaticMarkup(<ProviderMark provider={provider} />)).toContain("data-omp-mark");
+	expect(renderToStaticMarkup(<ProviderMark neutral provider={provider} />)).toContain(
+		'data-provider-mark="fallback"',
+	);
+});

@@ -231,6 +231,24 @@ describe("the usage popover", () => {
 		});
 	});
 
+	it("orders services by company in name mode and keeps Google quotas separate", async () => {
+		overview = overviewOf([
+			screenshot().entries[1]!,
+			ompEntry("google", "dev@example.com", [usageWindow("7d", 0.5, DAY)]),
+			antigravityEntry(),
+			screenshot().entries[0]!,
+		]);
+		await openPopover();
+		const sort = () => panel()?.querySelector("[data-usage-sort]");
+		await click(sort());
+		await click(sort());
+		expect(rows().map(row => row.querySelector("[data-provider-mark]")?.getAttribute("data-provider-mark"))).toEqual([
+			"anthropic",
+			"antigravity",
+			"gemini",
+			"openai",
+		]);
+	});
 	it("cycles its order (most used, least used, by name), reads the overview in it and remembers it", async () => {
 		overview = screenshot();
 		await openPopover();

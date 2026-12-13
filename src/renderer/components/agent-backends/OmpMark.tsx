@@ -5,7 +5,7 @@
  */
 
 import { cx } from "../../lib/format";
-import { defaultMarkSize } from "../settings/providers/ProviderMark";
+import { defaultMarkSize } from "./mark-size";
 
 /** Upstream's path (45 × 42 in a 64 box), framed square on its own center so it fills the slot as the 24-box marks do. */
 const OMP_VIEW_BOX = "8.5 11 48 48";

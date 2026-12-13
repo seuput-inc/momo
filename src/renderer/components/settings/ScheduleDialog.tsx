@@ -1,5 +1,6 @@
 import { FolderOpen, Plus, X } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
+import { accountProviderKey } from "../../../shared/account-provider";
 import { enabledAccounts } from "../../../shared/accounts";
 import { accountModelRefKey } from "../../../shared/orchestration";
 import {
@@ -413,6 +414,11 @@ export function ScheduleDialog({
 		const rows = pickerRows(active, tabs, "", t);
 		const selector = ({ account, model }: PickerRow["routes"][number]) =>
 			`account:${accountModelRefKey({ accountId: account.id, modelId: model.id, subProvider: model.subProvider })}`;
+		const routeOption = (route: PickerRow["routes"][number]) => ({
+			value: selector(route),
+			provider: accountProviderKey(route.account.backend, route.subProvider),
+			label: route.model.name || route.model.id,
+		});
 		return tabs
 			.map(tab => ({
 				label: tab.label,
@@ -421,9 +427,8 @@ export function ScheduleDialog({
 					.map(row => {
 						const route = autoRoute(row, null, usage, Date.now());
 						return {
-							value: selector(route),
-							alternates: row.routes.filter(candidate => candidate !== route).map(selector),
-							label: route.model.name || route.model.id,
+							...routeOption(route),
+							alternates: row.routes.filter(candidate => candidate !== route).map(routeOption),
 						};
 					}),
 			}))

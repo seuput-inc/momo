@@ -270,12 +270,9 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 				: t("input.chooseModel");
 	// A phone's chip has no room for a brand word: an OMP account's chip there draws the provider its model runs on,
 	// wearing the OMP mark as its picker tab does, so the word that mark draws goes ("Claude Sonnet 5.5" → "Sonnet 5.5",
-	// not "Claude So…" in the 9.25 em the name has). A desktop chip keeps Momo's own mark and the whole name.
+	// not "Claude So…" in the 9.25 em the name has). A desktop chip keeps the OMP mark and the whole name.
 	const ompModel = activeCoordinator?.account.backend.kind === "omp" ? activeCoordinator.model : null;
-	const ompVendorId = phone && !accountsPending ? (ompModel?.subProvider ?? ompModel?.provider) : undefined;
-	// A numbered Claude API key route (`anthropic-api-key-2`) runs Anthropic's models: it draws that mark and name too.
-	const ompVendorKey =
-		ompVendorId && modelProviderGroup(ompVendorId) === "anthropic-api-key" ? "anthropic" : ompVendorId;
+	const ompVendorKey = phone && !accountsPending ? (ompModel?.subProvider ?? ompModel?.provider) : undefined;
 	const ompVendor = ompVendorKey && ompVendorKey !== "omp" ? { id: ompVendorKey, name: ompVendorKey } : null;
 	// The chip beside the provider's mark leaves the brand word out ("Claude Opus 5.5" → "Opus 5.5") and names Auto
 	// alone, not the effort Auto picked; the tooltip, the accessible name and the picker keep both in full.
@@ -296,9 +293,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		!localAccountsActive &&
 		chipProvider &&
 		modelProviderGroup(chipProvider.id) === "anthropic-api-key";
-	const rawChipLabel = chipProvider
-		? chipModelName(apiKeyRoute ? { id: "anthropic", name: "Claude" } : chipProvider, modelLabel)
-		: modelLabel;
+	const rawChipLabel = chipProvider ? chipModelName(chipProvider, modelLabel) : modelLabel;
 	// Accounts of one provider pool and rotate on their own, so the chip names the model and the thinking level only:
 	// no account label or email (#54).
 	const routeLabel = apiKeyRoute ? t("modelPicker.apiModel", { model: modelLabel }) : modelLabel;
@@ -335,11 +330,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		</span>
 	) : chipProvider ? (
 		<span className="omp-model-mark">
-			{apiKeyRoute ? (
-				<KeyRound aria-hidden className="size-(--sc-icon-md)" />
-			) : (
-				<ProviderMark className="size-(--sc-icon-md)" provider={chipProvider} />
-			)}
+			<ProviderMark className="size-(--sc-icon-md)" provider={chipProvider} />
 		</span>
 	) : activeCoordinator?.account.backend.kind === "direct_api" ? (
 		<span className="omp-model-mark">

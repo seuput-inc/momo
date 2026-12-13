@@ -11,6 +11,7 @@ import { useShellInput } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { Kbd, OptionRow, useHeldOverlay } from "../../common";
+import { ProviderMark } from "../../settings/providers/ProviderMark";
 import type { CompletionGroup, CompletionItem, CompletionMenu } from "./use-completion-menu";
 import { useMenuRoom } from "./use-menu-room";
 
@@ -146,13 +147,20 @@ export const CompletionList = memo(function CompletionList({
 								}
 								className="min-h-8 items-start gap-2 px-2 py-1.5"
 							>
-								<RowIcon
-									aria-hidden
-									className={cx(
-										"mt-0.5 size-(--sc-icon-sm) shrink-0",
-										active ? "text-(--sc-text-secondary)" : "text-(--sc-text-subtle)",
-									)}
-								/>
+								{item.provider ? (
+									<ProviderMark
+										className="mt-0.5 size-(--sc-icon-sm)"
+										provider={{ id: item.provider, name: item.provider }}
+									/>
+								) : (
+									<RowIcon
+										aria-hidden
+										className={cx(
+											"mt-0.5 size-(--sc-icon-sm) shrink-0",
+											active ? "text-(--sc-text-secondary)" : "text-(--sc-text-subtle)",
+										)}
+									/>
+								)}
 								{/* Orca's command row: the name in code type, its description on the line under it. */}
 								<span className="min-w-0 flex-1">
 									<span className="block truncate font-mono text-sc-sm font-medium text-(--sc-text)">

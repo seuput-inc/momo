@@ -270,3 +270,13 @@ describe("en counts of one", () => {
 		}
 	});
 });
+
+it("describes feature availability without splitting sessions by runtime", () => {
+	for (const locale of [en, ko]) {
+		for (const [key, value] of Object.entries(locale)) {
+			expect(value, key).not.toMatch(
+				/\bnon[- ]?omp\b|\bomp[- ]only\b|only (?:available )?(?:on|in) (?:the )?omp\b|비[- ]?omp|omp\s*(?:전용|외의?|에서만|가 아니면)|\bomp (?:backend|runtime)\b|omp\s*(?:백엔드|런타임)/i,
+			);
+		}
+	}
+});

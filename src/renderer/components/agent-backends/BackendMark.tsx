@@ -4,30 +4,37 @@
  */
 
 import { Plug, Terminal } from "lucide-react";
-import { type BackendId, backendMeta } from "../../../shared/agent-backends";
+import { ipcBackendDisplayName, ipcBackendProviderMarkId } from "../../../shared/account-channels";
+import type { IpcAgentBackendId } from "../../../shared/ipc-types";
 import { cx } from "../../lib/format";
-import { defaultMarkSize, ProviderMark } from "../settings/providers/ProviderMark";
+import { ProviderMark } from "../settings/providers/ProviderMark";
+import { defaultMarkSize } from "./mark-size";
 import { OmpMark } from "./OmpMark";
 
 export interface BackendMarkProps {
-	backend: BackendId;
+	backend: IpcAgentBackendId;
+	subProvider?: string | null;
 	className?: string;
 }
 
-export function BackendMark({ backend, className }: BackendMarkProps) {
-	const meta = backendMeta(backend);
-	// omp is its own product with its own symbol: never Momo's mark, never a generic chip glyph.
-	if (backend.kind === "omp") return <OmpMark className={className} />;
-	if (meta.providerMarkId) {
-		return <ProviderMark className={className} provider={{ id: meta.providerMarkId, name: meta.displayName }} />;
+export function BackendMark({ backend, subProvider, className }: BackendMarkProps) {
+	const markId = backend.kind === "omp" ? subProvider : ipcBackendProviderMarkId(backend);
+	if (markId) {
+		return (
+			<ProviderMark
+				className={className}
+				provider={{ id: markId, name: subProvider || ipcBackendDisplayName(backend) }}
+			/>
+		);
 	}
+	if (backend.kind === "omp") return <OmpMark className={className} />;
 	const defaultSize = defaultMarkSize(className);
 	const Icon = backend.kind === "provider_cli" ? Terminal : Plug;
 	return (
 		<span
 			aria-hidden
 			className={cx("flex shrink-0 items-center justify-center text-(--sc-text-muted)", defaultSize, className)}
-			data-backend-mark={meta.canonicalName}
+			data-backend-mark={backend.kind === "provider_cli" ? backend.provider : "openai_compatible"}
 		>
 			<Icon className="size-(--sc-icon-sm)" />
 		</span>

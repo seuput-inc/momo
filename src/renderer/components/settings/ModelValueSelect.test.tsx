@@ -40,7 +40,7 @@ it("groups stock model options by company and keeps every selector on a shared m
 	expect(groups[1].options.map(option => [option.value, option.suffix])).toEqual([
 		["google-antigravity/shared", "Antigravity"],
 	]);
-	expect(groups[1].options[0].alternates).toEqual(["google/shared"]);
+	expect(groups[1].options[0].alternates?.map(option => option.value)).toEqual(["google/shared"]);
 });
 
 function provider(id: string, disabled: boolean): ProviderInfo {
@@ -179,6 +179,8 @@ describe("ModelValueSelect", () => {
 		);
 		expect(optionRows()).toHaveLength(1);
 		expect(optionRows()[0].title).toContain("google/gemini-4-neon");
+		expect(optionRows()[0].querySelector('[data-provider-mark="gemini"]')).not.toBeNull();
+		expect(optionRows()[0].textContent).not.toContain("Antigravity");
 		await act(async () => optionRows()[0].click());
 		expect(onCommit).not.toHaveBeenCalled();
 	});

@@ -6,7 +6,6 @@ import { modelEffortOptions } from "../../../lib/thinking-label";
 import { BackendMark } from "../../agent-backends/BackendMark";
 import { Button, IconButton, Modal } from "../../common";
 import { ProviderModelList } from "../../dialogs/ProviderModelList";
-import { ProviderMark } from "../providers/ProviderMark";
 
 export interface AccountModelSelectProps {
 	accounts: readonly RegisteredAccount[];
@@ -57,10 +56,12 @@ export function AccountModelSelect({
 	const label = currentModel?.name || value?.modelId || inheritLabel || placeholder;
 	// The mark the model's row wears in the list this opens (`ProviderModelList`): its route's, else its account's.
 	const account = value ? accounts.find(candidate => candidate.id === value.accountId) : undefined;
-	const mark = value?.subProvider ? (
-		<ProviderMark className="size-4" provider={{ id: value.subProvider, name: value.subProvider }} />
-	) : account ? (
-		<BackendMark backend={account.backend} className="size-4" />
+	const mark = account ? (
+		<BackendMark
+			backend={account.backend}
+			subProvider={value?.subProvider ?? currentModel?.subProvider ?? currentModel?.provider}
+			className="size-4"
+		/>
 	) : null;
 	const openPicker = () => {
 		setOpen(true);

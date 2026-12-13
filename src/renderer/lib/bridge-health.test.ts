@@ -13,7 +13,7 @@ describe("bridgeHealthToast", () => {
 		expect(input.title).toBe(translate("bridgeHealth.unsupportedTitle"));
 		// Unknown ids (a newer bridge than these locales) fall back to the raw id.
 		expect(input.message).toBe(
-			"omp 19.0.0 lacks internals Momo needs for: Continuing interrupted work after a relaunch, MCP servers, futureFeature. Momo looks for a newer omp and repairs the install itself. If this stays, report an issue.",
+			"Unavailable with omp 19.0.0 — Continuing interrupted work after a relaunch, MCP servers, futureFeature. Momo will try to repair the installation. Report the issue if it persists.",
 		);
 	});
 
@@ -23,7 +23,7 @@ describe("bridgeHealthToast", () => {
 			translate,
 		);
 		expect(input.message).toBe(
-			"omp 19.0.0 lacks internals Momo needs for: Cancel compaction. Only these are off; everything else works. Momo keeps omp updated, and a later omp may bring them back. If this stays, report an issue.",
+			"Unavailable with omp 19.0.0 — Cancel compaction. Other features still work. Momo checks for updates automatically.",
 		);
 	});
 
@@ -33,7 +33,7 @@ describe("bridgeHealthToast", () => {
 			translate,
 		);
 		expect(input.title).toBe("Momo features unavailable");
-		expect(input.message).toContain("(omp 19.0.0): GUI bridge did not accept a connection within 3000ms.");
-		expect(input.message).toContain("repairs the install itself");
+		expect(input.message).toContain("omp 19.0.0 (GUI bridge did not accept a connection within 3000ms)");
+		expect(input.message).toContain("repairs the installation");
 	});
 });

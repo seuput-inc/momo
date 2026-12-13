@@ -10,6 +10,7 @@ import { formatTimeAgo } from "../../lib/format";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { compileKeymap, KEYMAP_ACTIONS } from "../../lib/keymap";
 import { closeActiveTab } from "../../lib/tab-close";
+import { useAccountsStore } from "../../stores/accounts";
 import { useBotsStore } from "../../stores/bots";
 import { LOCAL_SUMMARIES, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { useMessagesStore } from "../../stores/messages";
@@ -697,6 +698,58 @@ describe("WebSessionBar", () => {
 		expect(container.textContent).toContain(translate("titlebar.status.ready"));
 		deleteSessionRuntime("t1");
 	});
+});
+
+it.each(["web", "desktop"])("shows each session’s own service in the %s header", async view => {
+	const saved = useAccountsStore.getState();
+	onTestFinished(() => useAccountsStore.setState(saved));
+	useAccountsStore.setState({
+		accounts: [
+			{
+				id: "agy",
+				kind: "provider_cli",
+				backend: { kind: "provider_cli", provider: "antigravity" },
+				label: "Antigravity",
+				enabled: true,
+				storage: { kind: "managed_cli_home", isolated: true },
+				cachedModels: [],
+				status: { state: "ready" },
+				createdAtMs: 1,
+				updatedAtMs: 1,
+			},
+		],
+		selectionByTab: {
+			one: { accountId: "agy", modelId: "gemini-4-neon" },
+			two: { accountId: "agy", modelId: "old" },
+		},
+	});
+	useTabsStore.setState({
+		activeTabId: "one",
+		tabs: [
+			{
+				id: "one",
+				title: "First",
+				cwd: "/w",
+				status: "ready",
+				kind: "agent",
+				unreadDone: false,
+				// The session has reported its selection before the tab list has a backend.
+			},
+			{
+				id: "two",
+				title: "Second",
+				cwd: "/w",
+				status: "ready",
+				kind: "agent",
+				unreadDone: false,
+				backend: { kind: "omp" },
+			},
+		],
+	});
+	useSessionStore.setState({ sessionId: "session-1", sessionName: "First", status: "ready" });
+	await mount(undefined, view === "web" ? <WebSessionBar /> : <DesktopSessionTabs />);
+	expect(document.querySelector('[data-titlebar-session-name] [data-provider-mark="antigravity"]')).not.toBeNull();
+	if (view === "desktop") expect(document.querySelector('[data-session-tab="two"] [data-omp-mark]')).not.toBeNull();
 });
 
 describe("DesktopSessionTabs", () => {
