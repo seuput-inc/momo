@@ -37,6 +37,7 @@ struct State {
     told: Vec<String>,
     scheduled: bool,
     events: Option<Events>,
+    paired: Option<Events>,
 }
 
 impl State {
@@ -52,7 +53,7 @@ impl State {
     }
 
     fn send(&self, files: &[String]) {
-        if let Some(events) = &self.events {
+        for events in self.events.iter().chain(&self.paired) {
             events.send(STATE, &json!({ "files": files }));
         }
     }
@@ -72,6 +73,7 @@ impl Watch {
                 told: Vec::new(),
                 scheduled: false,
                 events: None,
+                paired: None,
             }),
             quiet,
         }
@@ -142,6 +144,16 @@ impl Watch {
         let names = state.names();
         state.send(&names);
         state.told = names;
+    }
+
+    /// The native desktop's event pump has a separate lifetime from the shell.
+    /// Resync only the new listener, without consuming an imminent shell change.
+    pub fn paired(&self, events: Option<Events>) {
+        let mut state = self.lock();
+        if let Some(events) = &events {
+            events.send(STATE, &json!({"files":state.names()}));
+        }
+        state.paired = events;
     }
 
     #[cfg(test)]
@@ -231,6 +243,26 @@ mod tests {
                 vec!["prefs.json".to_owned()],
                 vec![],
             ]
+        );
+    }
+
+    #[test]
+    fn a_paired_listener_attaches_and_leaves_without_displacing_the_shell() {
+        let watch = leak(None);
+        let (events, _shell, mut shell) = Events::capture();
+        watch.attach(events);
+        let held = watch.hold(Path::new("/data/schedules.json"));
+        let (events, _web, mut web) = Events::capture();
+        watch.paired(Some(events));
+        drop(held);
+        watch.paired(None);
+        let _next = watch.hold(Path::new("/data/file"));
+        let empty = Vec::<String>::new();
+        let waiting = vec!["schedules.json".to_owned()];
+        assert_eq!(heard(&mut web), vec![waiting.clone(), empty.clone()]);
+        assert_eq!(
+            heard(&mut shell),
+            vec![empty.clone(), waiting, empty, vec!["file".to_owned()]]
         );
     }
 

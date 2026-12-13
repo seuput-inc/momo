@@ -10,12 +10,18 @@ use tokio::sync::oneshot;
 
 const PRE_READY_LIMIT: usize = 4096;
 const DISK_FULL: &str = "disk-full:state";
-/// The channels the core pushes to every desktop window (`momo_base::ipc::pages`), each once main's `broadcast`:
-/// `vms:changed` (`crates/services/src/vms/ipc.rs`), `ssh-tools:state` and `ssh-tools:prompt`
-/// (`crates/services/src/ssh/mod.rs`), Mobile web state (`crates/base/src/tailscale/service.rs`) and
-/// device and pairing notifications (`crates/remote/src/web/`).
+/// Channels accepted from `momo_base::ipc::pages`. Per-window pushes
+/// arrive via the separate numbered stream in `core_pages`.
 const CORE_BROADCASTS: &[&str] = &[
     "vms:changed",
+    "fs:changed",
+    "profiles:changed",
+    "prefs:changed",
+    "github-auth:state",
+    "orchestration:changed",
+    "host-omp-update:state",
+    "log:line",
+    "bridge-health:changed",
     "ssh-tools:state",
     "ssh-tools:prompt",
     "mobile-web:state",
@@ -258,7 +264,7 @@ pub(super) fn disk_full_state(data: Value) {
         log::log("diskFull.invalid", json!({}));
         return;
     };
-    to_every_document(DISK_FULL, &args);
+    to_every_document(DISK_FULL, &args, None);
 }
 
 /// `channel` and its one argument of the core's `pages.broadcast {channel, data}`, for a channel it may send.
@@ -277,15 +283,16 @@ pub(super) fn core_broadcast(data: &Value) {
         );
         return;
     };
-    to_every_document(channel, &args);
+    to_every_document(channel, &args, data["except"].as_u64());
 }
 
-fn to_every_document(channel: &str, args: &[Value]) {
+fn to_every_document(channel: &str, args: &[Value], except: Option<u64>) {
     let ids: Vec<_> = runtime()
         .registry
         .lock()
         .expect("registry")
         .app_documents()
+        .filter(|id| Some(id.wc) != except)
         .collect();
     for id in ids {
         detached(id, channel, args);
@@ -556,6 +563,14 @@ mod tests {
             "remote:state",
             "remote:tailnet",
             "accounts:changed",
+            "orchestration:changed",
+            "github-auth:state",
+            "profiles:changed",
+            "prefs:changed",
+            "fs:changed",
+            "host-omp-update:state",
+            "log:line",
+            "bridge-health:changed",
             "sessions:summaries-changed",
             "sessions:remote-opened-changed",
             "sessions:held-changed",

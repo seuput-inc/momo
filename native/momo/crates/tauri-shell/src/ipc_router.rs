@@ -3,10 +3,8 @@
 //! `ipc_router.json` names the channels the shell serves itself; `crates/core/src/ipc/channels.json` names the
 //! channels `momo-core` serves over the shell's direct `client: "shell"` connection (`core_ipc.rs`), and their
 //! directions are the policy the shell hands each core in `ipc.start`. A page call has exactly one
-//! owner. Unknown channels and calls in the wrong direction are refused. The outgoing shim still
-//! acknowledges this partition once with an empty `ipc.routes`. Main's own callers of a
-//! shell-routed channel (a paired page's connection, an agent's `momo_app`) reach the same handler through
-//! `ipc.call`, after main's permission checks.
+//! owner. Unknown channels and calls in the wrong direction are refused. The web router checks
+//! the device grants before the core requests a shell handler through `ipc.paired`.
 //!
 //! Moving a channel to the shell: add its handler to `handler`, its name to `ipc_router.json` and delete main's
 //! handler in the same change. Moving a channel to the core: add it to `crates/core/src/ipc/mod.rs` and
@@ -98,7 +96,6 @@ pub(crate) struct Context<'a> {
 /// `c<connId>`), its window (negative for a paired device's), a paired page's connection and its paired device id.
 pub(crate) enum Caller {
     Page(Identity),
-    #[cfg(test)]
     Main {
         key: String,
         window: Option<i64>,
@@ -113,7 +110,6 @@ impl Caller {
     pub(crate) fn page(&self) -> Option<&Identity> {
         match self {
             Self::Page(identity) => Some(identity),
-            #[cfg(test)]
             Self::Main { .. } => None,
         }
     }
@@ -127,7 +123,6 @@ impl Caller {
             }) => {
                 json!({"window":win,"wcId":wc,"generation":generation})
             }
-            #[cfg(test)]
             Self::Main {
                 key,
                 window,
@@ -166,6 +161,60 @@ fn route_in(native: &Channels, core: &Channels, dir: Dir, channel: &str) -> Rout
     Route::Refused(
         json!({"code":"invalid","message":format!("No handler registered for '{channel}' ({})", dir.name())}),
     )
+}
+
+/// A paired browser can reach only this explicit subset of native handlers.
+/// In particular it cannot obtain a desktop identity, dialogs or tray access.
+static PAIRED: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../core/src/ipc/paired-shell.json"))
+        .expect("paired shell channels")
+});
+
+pub(crate) fn paired(_: &str, request: &Value) -> Result<Value, crate::wire::WireError> {
+    paired_in(&crate::ipc_context(), request)
+}
+
+fn paired_in(ctx: &Context, request: &Value) -> Result<Value, crate::wire::WireError> {
+    use crate::wire::WireError;
+    let invalid = || WireError::invalid("Invalid paired shell request");
+    let channel = request["channel"].as_str().ok_or_else(invalid)?;
+    let dir: Dir = serde_json::from_value(request["dir"].clone()).map_err(|_| invalid())?;
+    if PAIRED[channel] != dir.name() {
+        return Err(invalid());
+    }
+    let Route::Native(handler) = route(dir, channel) else {
+        return Err(invalid());
+    };
+    let source = &request["caller"];
+    let window = source["window"]
+        .as_i64()
+        .filter(|id| *id < 0)
+        .ok_or_else(invalid)?;
+    let id = |key: &str| {
+        source[key]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(invalid)
+    };
+    let conn = id("connId")?;
+    let caller = Caller::Main {
+        key: format!("c{conn}"),
+        window: Some(window),
+        conn_id: Some(conn),
+        device_id: Some(id("deviceId")?),
+        schedule_reservation_id: None,
+        native_window: Some(false),
+    };
+    if !request["args"].is_array() {
+        return Err(invalid());
+    }
+    run(handler, ctx, &caller, channel, &request["args"]).map_err(|e| {
+        WireError::new(
+            e["code"].as_str().unwrap_or("failed"),
+            e["message"].as_str().unwrap_or("Shell request failed"),
+        )
+    })
 }
 
 fn handler(channel: &str) -> Option<Handler> {
@@ -492,6 +541,31 @@ mod tests {
                 "{channel} is listed in both ipc_router.json and core/src/ipc/channels.json"
             );
         }
+    }
+
+    #[test]
+    fn paired_shell_accepts_only_native_routes_and_never_a_desktop_window() {
+        let dir = tempdir().unwrap();
+        let package = dir.path().join("package.json");
+        std::fs::write(&package, r#"{"version":"1.2.3"}"#).unwrap();
+        let ctx = Context {
+            feedback_profile: dir.path(),
+            app_package: &package,
+            system_info: &crate::system_info::Fixed::from_facts(&Value::Null),
+        };
+        for (channel, direction) in PAIRED.as_object().unwrap() {
+            let dir: Dir = serde_json::from_value(direction.clone()).unwrap();
+            assert!(matches!(route(dir, channel), Route::Native(_)));
+        }
+        let mut frame = json!({"channel":"system:open-dialog","dir":"invoke","args":[],
+            "caller":{"window":-1,"connId":"conn","deviceId":"phone"}});
+        assert!(paired_in(&ctx, &frame).is_err());
+        frame["channel"] = json!("runtime:error-report");
+        assert!(paired_in(&ctx, &frame).is_err());
+        frame["channel"] = json!("system:info");
+        assert_eq!(paired_in(&ctx, &frame).unwrap()["appVersion"], "1.2.3");
+        frame["caller"]["window"] = json!(1);
+        assert!(paired_in(&ctx, &frame).is_err());
     }
 
     #[test]

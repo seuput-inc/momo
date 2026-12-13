@@ -412,7 +412,6 @@ pub(crate) fn page_error_report(caller: &crate::ipc_router::Caller, report: &Val
     use crate::ipc_router::Caller;
     let window = match caller {
         Caller::Page(identity) => i64::try_from(identity.wc).ok(),
-        #[cfg(test)]
         Caller::Main { window, .. } => *window,
     };
     let mut context = runtime_log_context();

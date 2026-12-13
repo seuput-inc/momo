@@ -1,0 +1,160 @@
+import { globSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { expect, it } from "vitest";
+import { pairedAccountRequest, REMOTE_ACCOUNTS } from "../../src/shared/account-channels";
+import { createOmpApi } from "../../src/shared/omp-api";
+
+const root = fileURLToPath(new URL("../../native/momo/crates/", import.meta.url));
+const devices = "remote/src/remote/devices/";
+const desktop = "core/src/hub/desktop/";
+const workspace = "base/src/fs/workspace.rs";
+const items = "agentctl/src/agentctl/service/work/items_feed.rs";
+
+function source(file: string) {
+	return readFileSync(root + file, "utf8")
+		.split(/#\[cfg\(test\)\]\s*(?:pub\(super\)\s+)?mod tests\s*\{/)[0]
+		.replace(/\/\/.*$/gm, "");
+}
+function captures(text: string, pattern: RegExp) {
+	return Array.from(text.matchAll(pattern), m => m[1]);
+}
+
+// Resolve the wire constants shared by callers and the Rust match arms, so
+// removing either a handler or an allowlist entry is observable independently.
+const constants = new Map(
+	[workspace, items, ...["host_call", "host_view", "notices"].map(f => `${devices}${f}.rs`)].flatMap(file =>
+		Array.from(source(file).matchAll(/const (\w+): &str = "([\w.]+)";/g), m => [m[1], m[2]] as const),
+	),
+);
+function methods(code: string) {
+	const resolved = code.replace(/\b(?:\w+::)+([A-Z_]+)\b/g, (name, key) =>
+		!key.endsWith("_EVENT") && constants.has(key) ? JSON.stringify(constants.get(key)) : name,
+	);
+	return captures(
+		resolved,
+		/"((?:host|workspace|fs|sessions|terminal|tabs?|macPermissions|launchProfile)\.[\w.]*\w)"/g,
+	);
+}
+
+const routes = source(`${devices}routes.rs`);
+const table = routes.split("const DESKTOP_METHODS:")[1].split("];")[0];
+const registered = methods(table);
+const machine = captures(
+	source("core/src/omp/ipc.rs").split("host_machine::install(&[")[1].split("]);")[0],
+	/\(\s*"([\w.]+)",/g,
+);
+
+it("binds the paired computer requests sent by the native clients exactly once", () => {
+	expect(registered.length).toEqual(table.split(",").filter(entry => entry.trim()).length);
+	const sent = new Set<string>();
+	// Include direct callers in newly added files as well as today's modules.
+	for (const file of globSync("*/src/**/*.rs", { cwd: root })) {
+		if (/(?:^|[/\\_])tests?(?:[/\\._]|$)/.test(file)) continue;
+		const code = source(file);
+		if (!file.endsWith("host_call.rs") && !/host_call|\.peer\b|machine::request|\bpeer_or\b/.test(code)) continue;
+		for (const name of captures(
+			code,
+			/\b(?:page_request|page_result|request|peer|peer_or)(?:::<\w+>)?\(\s*[^\n,]+,\s*"([\w.]+)"/g,
+		))
+			sent.add(name);
+		for (const name of captures(code, /\brequest_in\(\s*[^,]+,\s*[^,]+,\s*"([\w.]+)"/g)) sent.add(name);
+	}
+	// Operations selected from an enum, shared constant or dynamically built tab name.
+	const tab = source(`${devices}tab.rs`);
+	for (const name of captures(tab, /\.tab_method\("(\w+)"\)/g)) sent.add(`tab.${name}`);
+	for (const name of methods(tab)) if (name.startsWith("tab.") || name.startsWith("host.signIn.")) sent.add(name);
+	for (const file of [
+		workspace,
+		items,
+		"core/src/stats/paired_runs.rs",
+		"core/src/ipc/fs/peer/download.rs",
+		"core/src/ipc/fs/peer/upload.rs",
+		"remote/src/remotebytes/ports.rs",
+		`${devices}preview.rs`,
+		"services/src/memsync/device.rs",
+		"core/src/ipc/mac_permissions.rs",
+	]) {
+		for (const name of methods(source(file))) if (name !== "fs.uploadPeer") sent.add(name);
+	}
+	for (const name of captures(
+		source("core/src/ipc/fs/mod.rs"),
+		/peer_file_call\(\s*&ctx,\s*&device,\s*&tab_id,\s*"([^"]+)"/g,
+	))
+		sent.add(name);
+	for (const file of ["agent/src/prefs/ipc.rs", "core/src/stats/ipc.rs"]) {
+		for (const name of captures(source(file), /"((?:launchProfile|host\.modelSetup\.pick)\.\w+)"/g)) sent.add(name);
+	}
+	for (const [key, name] of constants) if (key.endsWith("_METHOD")) sent.add(name);
+	// Old peers may accept managed workers. Native hosts explicitly refuse
+	// them before launch. Pace is queried only when its capability is set.
+	expect(source("core/src/pool/desktop_control/callbacks.rs")).toContain('unsupported("a paired managed launch")');
+	expect(source("core/src/pool/peer.rs")).toContain('rtab.starts_with("item-")');
+	sent.delete("host.item.fence");
+	sent.delete("sessions.pace");
+	// Older clients use this distinct method instead of an onlyIfClosed field.
+	sent.add("sessions.deleteIfClosed");
+	expect([...registered, ...machine].sort()).toEqual([...sent].sort());
+});
+
+it("pairs each admitted desktop operation with its native host dispatch", () => {
+	const rootHandler = source(`${desktop}web.rs`).split("fn peer_request(")[1];
+	const prefixes = captures(rootHandler, /name\.starts_with\("([^"]+)"\)/g);
+	const top = new Set(methods(rootHandler));
+	for (const name of registered)
+		expect(top.has(name) || prefixes.some(prefix => name.startsWith(prefix)), name).toBe(true);
+	const handlers = new Set(
+		methods(
+			[
+				rootHandler,
+				source(`${desktop}bots.rs`),
+				source(`${desktop}sessions.rs`).split("fn summary_push")[0],
+				source(`${desktop}peer_services.rs`),
+				source("agentctl/src/sessions/ipc/peer.rs"),
+				source("core/src/pool/peer.rs").split("async fn serve(")[1],
+				source("core/src/pool/peer/preview.rs"),
+				source("core/src/ipc/fs/peer.rs").split("pub(super) struct Peer")[0],
+			].join("\n"),
+		),
+	);
+	handlers.delete("fs.defaultWorkspace"); // Local core method called by workspace.default.
+	const reads = new Map(Array.from(source(workspace).matchAll(/Self::(\w+) => "([\w.]+)"/g), m => [m[1], m[2]]));
+	for (const kind of captures(source("core/src/ipc/fs/peer.rs"), /Read::(\w+)\b/g)) {
+		const name = reads.get(kind);
+		if (name) handlers.add(name);
+	}
+	expect(registered.slice().sort()).toEqual([...handlers].sort());
+});
+
+it("keeps device naming and sidebar exchange on the early link router", () => {
+	const early = captures(routes, /\b([A-Z_]+) => Some\(Self::\w+\)/g);
+	const clients = [source(`${devices}naming.rs`), source(`${devices}section_order.rs`)].join("\n");
+	const names = captures(clients, /\b(?:request\(|request_in\(self,\s*&device,\s*)([A-Z_]+),/g);
+	expect(early.sort()).toEqual(names.sort());
+	expect(early.length).toBeGreaterThan(0);
+});
+
+it("admits precisely the account operations emitted by a remote accountTarget", async () => {
+	const sent: string[] = [];
+	const api = createOmpApi({
+		async invoke<T>(name: string, ...args: unknown[]) {
+			expect(name).toBe(REMOTE_ACCOUNTS);
+			sent.push(pairedAccountRequest(args[0]).channel);
+			return undefined as T;
+		},
+		send: () => {
+			throw new Error("Unexpected account send");
+		},
+		on: () => {
+			throw new Error("Unexpected account subscription");
+		},
+	});
+	async function visit(target: object) {
+		for (const member of Object.values(target) as unknown[]) {
+			if (typeof member === "function") await member();
+			else if (member && typeof member === "object") await visit(member);
+		}
+	}
+	await visit(api.accountTarget?.("peer") ?? {});
+	const list = source(`${devices}host_call.rs`).split("const PAIRED_ACCOUNT_CHANNELS:")[1].split("];")[0];
+	expect(captures(list, /"([\w:-]+)"/g).sort()).toEqual(sent.sort());
+});

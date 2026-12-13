@@ -147,12 +147,12 @@ pub fn read_binary(params: &BinaryParams) -> Result<Reply, Fault> {
 
 #[derive(Deserialize)]
 pub struct RangeParams {
-    path: String,
+    pub(super) path: String,
     /// A safe non-negative integer (main checked it).
-    offset: u64,
-    length: Option<Value>,
+    pub(super) offset: u64,
+    pub(super) length: Option<Value>,
     /// The most one slice carries.
-    cap: f64,
+    pub(super) cap: f64,
 }
 
 #[derive(Serialize)]

@@ -170,11 +170,11 @@ fn staged_path(rel: &str) -> Result<PathBuf, Fault> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Of {
-    user_data: PathBuf,
+pub struct Of {
+    pub user_data: PathBuf,
     /// The sending device, as this computer's link authenticated it.
-    from: String,
-    id: String,
+    pub from: String,
+    pub id: String,
 }
 
 impl Of {
@@ -192,14 +192,14 @@ impl Of {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Put {
+pub struct Put {
     #[serde(flatten)]
-    of: Of,
-    rel: String,
-    offset: u64,
+    pub of: Of,
+    pub rel: String,
+    pub offset: u64,
 }
 
-fn put(put: &Put, bytes: &[u8]) -> Result<Value, Fault> {
+pub fn put(put: &Put, bytes: &[u8]) -> Result<Value, Fault> {
     let Put { of, rel, offset } = put;
     of.check()?;
     let target = staging(&of.user_data, &of.id).join(staged_path(rel)?);
@@ -222,7 +222,7 @@ fn put(put: &Put, bytes: &[u8]) -> Result<Value, Fault> {
             record.save()?;
         }
     }
-    let end = offset + bytes.len() as u64;
+    let end = offset.saturating_add(bytes.len() as u64);
     if end > MAX_FILE_BYTES {
         return Err(Fault::new(
             "file_too_large",
@@ -260,16 +260,16 @@ fn put(put: &Put, bytes: &[u8]) -> Result<Value, Fault> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Commit {
+pub struct Commit {
     #[serde(flatten)]
-    of: Of,
+    pub of: Of,
     /// The journal's name on the sender (`<time>_<session id>.jsonl`), kept here.
-    file_name: String,
+    pub file_name: String,
     /// This computer's folder for the session's project (`remote.handoff.folder`).
-    cwd: String,
+    pub cwd: String,
     /// Stock's session folder for `cwd` (`SessionManager.getDefaultSessionDir`) and its blob store (`getBlobsDir`).
-    session_dir: PathBuf,
-    blobs_dir: PathBuf,
+    pub session_dir: PathBuf,
+    pub blobs_dir: PathBuf,
 }
 
 /// The artifacts folder stock keeps beside a journal: its path without `.jsonl` (`deleteSessionWithArtifacts`).
@@ -400,7 +400,7 @@ fn landed(path: &str) -> Value {
     json!({ "sessionPath": path })
 }
 
-fn commit(commit: &Commit) -> Result<Value, Fault> {
+pub fn commit(commit: &Commit) -> Result<Value, Fault> {
     let Commit {
         of,
         file_name,
@@ -517,7 +517,7 @@ fn commit(commit: &Commit) -> Result<Value, Fault> {
     Ok(landed(&target_text))
 }
 
-fn abort(of: &Of) -> Result<Value, Fault> {
+pub fn abort(of: &Of) -> Result<Value, Fault> {
     of.check()?;
     let _lock = lock();
     let mut record = Record::load(&of.user_data)?;
@@ -574,20 +574,20 @@ struct OriginParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct FolderParams {
-    git: Runner,
+pub struct FolderParams {
+    pub git: Runner,
     /// The folder the session works in on the sender.
-    cwd: String,
+    pub cwd: String,
     /// The sender's `origin` of that folder (`remote.handoff.origin`); null when it has none.
-    origin: Option<String>,
+    pub origin: Option<String>,
     /// This computer's project folders, in the order to try them.
-    candidates: Vec<String>,
+    pub candidates: Vec<String>,
 }
 
 /// This computer's folder for the sender's project: the same path when it is a folder here (of the same repository
 /// when the sender's has an origin), else the first project folder here whose origin is the same. None: the project
 /// is not on this computer, and the hand-over is refused before anything moves.
-async fn folder(params: FolderParams, git: &Git) -> Option<String> {
+pub async fn folder(params: FolderParams, git: &Git) -> Option<String> {
     let FolderParams {
         cwd,
         origin,

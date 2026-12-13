@@ -348,6 +348,7 @@ fn feeds_of(
             let mut add = |event: &'static str, payload: Value| feeds.push((event, payload, false));
             match name.as_str() {
                 "hostRun" => add("hostRun", arg.clone()),
+                "worktreeWait" => add("worktreeWait", arg.clone()),
                 "sessionDeleted" => add("sessionDeleted", arg.clone()),
                 "shownElsewhere" => add("shownElsewhere", arg.clone()),
                 "resumeHandle" => add("resumeHandle", arg.clone()),

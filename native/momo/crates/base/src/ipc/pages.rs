@@ -20,11 +20,18 @@ pub fn attach(events: Events) {
 
 /// `data` as `channel`'s one argument to every desktop window. Sent in the caller's order.
 pub fn broadcast(channel: &str, data: Value) {
+    broadcast_except(channel, data, None);
+}
+
+/// A preference writer has already applied its edit. Skip its webContents id,
+/// never an id supplied in a page's arguments.
+pub fn broadcast_except(channel: &str, data: Value, except: Option<i64>) {
     if let Some(events) = SHELL.relock().as_ref() {
-        events.send(
-            "pages.broadcast",
-            &json!({"channel": channel, "data": data}),
-        );
+        let mut frame = json!({"channel": channel, "data": data});
+        if let Some(wc) = except.filter(|id| *id > 0) {
+            frame["except"] = wc.into();
+        }
+        events.send("pages.broadcast", &frame);
     }
 }
 
@@ -50,6 +57,13 @@ mod tests {
             line,
             json!({"event": "pages.broadcast", "data": {"channel": "vms:changed", "data": {"recipes": []}}})
         );
+        for (writer, except) in [(2, json!(2)), (-4, Value::Null)] {
+            broadcast_except("prefs:changed", json!({"key":"sidebar"}), Some(writer));
+            let frame = second_frames.try_recv().unwrap();
+            let line: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(line["data"]["except"], except);
+            assert_eq!(line["data"]["data"], json!({"key":"sidebar"}));
+        }
 
         drop(keep_second);
         broadcast("vms:changed", json!({}));

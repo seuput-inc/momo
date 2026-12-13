@@ -1,5 +1,6 @@
 //! The core owns the dashboard listener, child and retry budget. The installed stock modules run only in Bun.
 mod benchmark;
+pub(crate) use benchmark::weight as benchmark_weight;
 mod front;
 pub(crate) mod ipc;
 mod machine_state;

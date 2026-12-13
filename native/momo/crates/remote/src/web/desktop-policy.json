@@ -1516,6 +1516,7 @@
 		},
 		"log:line": {
 			"dir": "push",
+			"permission": "workspace",
 			"mode": "pass"
 		},
 		"menu:action": {
@@ -1539,6 +1540,7 @@
 		},
 		"bridge-health:changed": {
 			"dir": "push",
+			"permission": "workspace",
 			"mode": "pass"
 		},
 		"disk-full:state": {
@@ -1556,6 +1558,7 @@
 		},
 		"remote:tailnet": {
 			"dir": "push",
+			"permission": "host-admin",
 			"mode": "pass"
 		},
 		"worktree-lifecycle:prompts": {
@@ -1568,6 +1571,7 @@
 		},
 		"setup:state": {
 			"dir": "push",
+			"permission": "workspace",
 			"mode": "pass"
 		},
 		"model-wait:together": {
@@ -1576,6 +1580,7 @@
 		},
 		"omp-update:state": {
 			"dir": "push",
+			"permission": "workspace",
 			"mode": "pass"
 		},
 		"omp-update:updated": {
@@ -1584,6 +1589,7 @@
 		},
 		"host-omp-update:state": {
 			"dir": "push",
+			"permission": "workspace",
 			"mode": "pass"
 		},
 		"disk-care:state": {
@@ -1592,6 +1598,7 @@
 		},
 		"host-schedules:state": {
 			"dir": "push",
+			"permission": "extensions-admin",
 			"mode": "pass"
 		},
 		"sidebar-projects:state": {
@@ -1608,6 +1615,7 @@
 		},
 		"cli-update:state": {
 			"dir": "push",
+			"permission": "workspace",
 			"mode": "pass"
 		},
 		"cli-tools:state": {
@@ -1617,18 +1625,22 @@
 		},
 		"ai-memory:state": {
 			"dir": "push",
+			"permission": "workspace",
 			"mode": "pass"
 		},
 		"extension-update:state": {
 			"dir": "push",
+			"permission": "workspace",
 			"mode": "pass"
 		},
 		"github-auth:state": {
 			"dir": "push",
+			"permission": "accounts-admin",
 			"mode": "pass"
 		},
 		"prefs:changed": {
 			"dir": "push",
+			"permission": "workspace",
 			"mode": "transform",
 			"web": "The page's shim drops the keys this device keeps for itself (shared/device-prefs.ts)"
 		},
@@ -1658,10 +1670,12 @@
 		},
 		"ssh-tools:state": {
 			"dir": "push",
+			"permission": "extensions-admin",
 			"mode": "pass"
 		},
 		"ssh-tools:prompt": {
 			"dir": "push",
+			"permission": "workspace",
 			"mode": "pass"
 		},
 		"mobile-web:state": {

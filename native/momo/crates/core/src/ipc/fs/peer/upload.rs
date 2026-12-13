@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use tokio::sync::Semaphore;
 
-const FRAME: usize = 10 * 1024 * 1024;
+pub(super) const FRAME: usize = 10 * 1024 * 1024;
 const TIMEOUT: u64 = 120_000;
 static SLOTS: Semaphore = Semaphore::const_new(2);
 static WINDOWS: LazyLock<Mutex<HashMap<i64, Scope>>> = LazyLock::new(Mutex::default);

@@ -68,9 +68,97 @@ impl Devices {
     }
 }
 
+/// Peer RPC names bound only by the authenticated native desktop. No fallback
+/// to a generic IPC handler. Older hosts without this binding still use main.
+pub const DESKTOP_METHODS: &[&str] = &[
+    super::host_view::MOBILE_WEB_LINK_METHOD,
+    "fs.listDirs",
+    momo_base::fs::workspace::READ_IMAGE,
+    "workspace.default",
+    "host.bots.command",
+    "host.bots.home",
+    "host.bots.list",
+    "host.bots.unlist",
+    "host.bots.itemsV2",
+    "host.bots.itemsChange",
+    "sessions.list",
+    "sessions.summaries",
+    "sessions.remoteOpened",
+    "sessions.deleted",
+    "sessions.delete",
+    "sessions.deleteIfClosed",
+    "sessions.messages",
+    "sessions.kindFor",
+    "sessions.folder",
+    "sessions.rename",
+    "sessions.move",
+    "sessions.stop",
+    "sessions.links",
+    "sessions.search",
+    "sessions.targets",
+    "sessions.artwork",
+    "sessions.pullRequest",
+    "host.projects.command",
+    "tab.open",
+    "tab.start",
+    "tab.restart",
+    "tab.command",
+    "tab.shown",
+    "tab.sideChannel",
+    "tab.close",
+    "tab.closeIfIdle",
+    "tab.adoptCwd",
+    "tab.cancelWait",
+    "tab.continueCut",
+    "tab.dismissCut",
+    "tab.syncImageGeneration",
+    "tabs.kept",
+    "host.signIn.callback",
+    "host.accounts",
+    "terminal.shells",
+    "terminal.request",
+    "host.memory.pull",
+    "host.memory.push",
+    "host.memory.conclusions.pull",
+    "host.memory.conclusions.push",
+    "host.schedules.create",
+    "host.schedules.command",
+    "host.schedules.log",
+    "fs.list",
+    "fs.read",
+    "fs.stat",
+    "fs.search",
+    "fs.mutate",
+    "host.fs.readBinary",
+    "host.fs.readRange",
+    "host.files.upload",
+    "host.files.uploadPart",
+    "sessions.handoff.folder",
+    "sessions.handoff.put",
+    "sessions.handoff.commit",
+    "sessions.handoff.abort",
+    "host.git.facts",
+    "host.git.evidence",
+    "host.git.landing",
+    "host.item.artifact",
+    super::host_call::ARTIFACT_READ_METHOD,
+    "host.previewRelay.open",
+    "host.previewRelay.send",
+    "host.previewRelay.close",
+    "host.portTunnel.connect",
+    "host.portTunnel.send",
+    "host.portTunnel.close",
+    "host.bench.run",
+    "host.bench.abort",
+    "host.modelSetup.run",
+    "host.modelSetup.status",
+    "host.modelSetup.abort",
+];
+
 /// A request the core answers on a host link.
 #[derive(Clone, Copy)]
 enum Route {
+    Unsupported,
     Desktop(&'static str),
     Exchange,
     PeerName,
@@ -96,6 +184,12 @@ impl Route {
         key: String,
     ) -> Result<Value, Fault> {
         match self {
+            // With no Node listener an unknown request would otherwise wait
+            // for the client's timeout, disabling mixed-version fallbacks.
+            Self::Unsupported => Err(Fault::new(
+                "unsupported",
+                "This host does not support that request",
+            )),
             Self::Desktop(method) => {
                 let peer = host_machine::authorized_peer(devices, link)?;
                 let handler = devices.desktop.get().ok_or_else(|| self.unavailable())?;
@@ -126,7 +220,11 @@ impl Route {
     fn unavailable(self) -> Fault {
         match self {
             Self::Exchange => super::section_order::refused(),
-            Self::Desktop(_) | Self::PeerName | Self::HostRename | Self::Machine(_) => Fault::new(
+            Self::Unsupported
+            | Self::Desktop(_)
+            | Self::PeerName
+            | Self::HostRename
+            | Self::Machine(_) => Fault::new(
                 "remote_unavailable",
                 "Remote devices service is not connected",
             ),
@@ -205,6 +303,9 @@ fn reply(id: u64, answer: Result<Value, Fault>) -> Vec<u8> {
 /// withdraws the reply but never interrupts a write. Pending IDs belong only to this link.
 pub fn host_router(devices: u64, link: u64) -> Router {
     let pending = Arc::new(Mutex::new(HashMap::new()));
+    // A link sends tunnel chunks in byte order. Tokio tasks can otherwise
+    // run a send before its connect, or swap two adjacent chunks.
+    let tunnel_tail = Mutex::new(None::<tokio::sync::oneshot::Receiver<()>>);
     Arc::new(move |kind, json| {
         if kind == "cancel"
             && let Some(id) = scan::Value::root(json).and_then(request_id)
@@ -216,65 +317,15 @@ pub fn host_router(devices: u64, link: u64) -> Router {
         let Some(method) = method_of(kind, json) else {
             return false;
         };
-        let desktop = [
-            super::host_view::MOBILE_WEB_LINK_METHOD,
-            "fs.listDirs",
-            momo_base::fs::workspace::READ_IMAGE,
-            "workspace.default",
-            "host.bots.command",
-            "host.bots.home",
-            "host.bots.list",
-            "host.bots.unlist",
-            "host.bots.itemsV2",
-            "host.bots.itemsChange",
-            "sessions.list",
-            "sessions.summaries",
-            "sessions.remoteOpened",
-            "sessions.deleted",
-            "sessions.delete",
-            "sessions.deleteIfClosed",
-            "sessions.messages",
-            "sessions.kindFor",
-            "sessions.folder",
-            "sessions.rename",
-            "sessions.move",
-            "sessions.stop",
-            "sessions.links",
-            "sessions.search",
-            "sessions.targets",
-            "sessions.artwork",
-            "sessions.pullRequest",
-            "host.projects.command",
-            "tab.open",
-            "tab.start",
-            "tab.restart",
-            "tab.command",
-            "tab.shown",
-            "tab.sideChannel",
-            "tab.close",
-            "tab.closeIfIdle",
-            "tab.adoptCwd",
-            "tab.cancelWait",
-            "tab.continueCut",
-            "tab.dismissCut",
-            "tab.syncImageGeneration",
-            "tabs.kept",
-            "host.signIn.callback",
-            "host.accounts",
-            "terminal.shells",
-            "terminal.request",
-            "host.memory.pull",
-            "host.memory.push",
-            "host.memory.conclusions.pull",
-            "host.memory.conclusions.push",
-            "host.schedules.create",
-            "host.schedules.command",
-            "host.schedules.log",
-        ]
-        .into_iter()
-        .find(|name| *name == method)
-        .filter(|_| instance(devices).is_some_and(|owner| owner.desktop.get().is_some()));
-        let route = desktop.map(Route::Desktop).or_else(|| Route::of(&method));
+        let bound = instance(devices).is_some_and(|owner| owner.desktop.get().is_some());
+        let route = Route::of(&method).or_else(|| {
+            bound.then(|| {
+                DESKTOP_METHODS
+                    .iter()
+                    .find(|name| **name == method)
+                    .map_or(Route::Unsupported, |name| Route::Desktop(name))
+            })
+        });
         if let Some(schedule) = ScheduleMethod::of(&method) {
             check_schedule(json, schedule);
         }
@@ -297,7 +348,25 @@ pub fn host_router(devices: u64, link: u64) -> Router {
             }
             entries.insert(id, false);
         }
+        let order = match route {
+            Route::Desktop(name)
+                if name.starts_with("host.portTunnel.")
+                    || name.starts_with("host.previewRelay.") =>
+            {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                Some((tunnel_tail.relock().replace(rx), tx))
+            }
+            _ => None,
+        };
         tokio::spawn(async move {
+            let _turn = if let Some((previous, done)) = order {
+                if let Some(previous) = previous {
+                    let _ = previous.await;
+                }
+                Some(done)
+            } else {
+                None
+            };
             let answer = match instance(devices) {
                 Some(devices) => route.serve(&devices, link, &params, key).await,
                 None => Err(route.unavailable()),

@@ -1060,6 +1060,26 @@ describe("tabs store switch", () => {
 		}
 	});
 
+	it("keeps the old route when the destination closes while its transcript is loading", async () => {
+		seedTabs();
+		useTabsStore.getState().applyTabStatus(tabInfo("t1", "/beta", "running"));
+		const started = Promise.withResolvers<void>();
+		const page = Promise.withResolvers<RpcResponse>();
+		omp.rpc.getTranscriptPage.mockImplementationOnce(() => {
+			started.resolve();
+			return page.promise;
+		});
+		const switching = useTabsStore.getState().switchTab("t1");
+		await started.promise;
+		await useTabsStore.getState().closeTab("t1");
+		page.resolve(ok({ messages: [] }));
+		await switching;
+		expect(useTabsStore.getState().activeTabId).toBe("t0");
+		expect(omp.tabs.setActive).toHaveBeenLastCalledWith("t0");
+		expect(acceptsActiveTabEvents()).toBe(true);
+		expect(sessionRuntime("t1")).toBeNull();
+	});
+
 	it("stamps the outgoing tab's chip when it was streaming in the foreground", async () => {
 		seedTabs();
 		useSessionStore.setState({ isStreaming: true });
@@ -1109,6 +1129,10 @@ describe("tabs store switch", () => {
 		await useTabsStore.getState().switchTab("t1");
 
 		expect(omp.rpc.getTranscriptPage).not.toHaveBeenCalled();
+		// A second click on the already painted tab retries a route that never landed.
+		await useTabsStore.getState().switchTab("t1");
+		expect(acceptsActiveTabEvents()).toBe(true);
+		expect(omp.rpc.getTranscriptPage).toHaveBeenCalledOnce();
 	});
 });
 
@@ -1317,6 +1341,29 @@ describe("tabs store close", () => {
 		]);
 	});
 
+	it("remembers and reopens the same session path independently on each computer", async () => {
+		seedTabs();
+		const sessionPath = "/s/same.jsonl";
+		useTabsStore.setState(state => ({
+			tabs: state.tabs.map(tab =>
+				tab.id === "t0"
+					? tab
+					: {
+							...tab,
+							sessionPath,
+							device: tab.id === "t2" ? "host" : undefined,
+						},
+			),
+		}));
+		await useTabsStore.getState().closeTab("t1");
+		await useTabsStore.getState().closeTab("t2");
+		expect(useTabsStore.getState().closedTabs.map(tab => tab.device)).toEqual([undefined, "host"]);
+		omp.tabs.spawn.mockResolvedValueOnce({ tabId: "remote" }).mockResolvedValueOnce({ tabId: "local" });
+		expect(await useTabsStore.getState().reopenClosedTab()).toBe("remote");
+		expect(useTabsStore.getState().closedTabs.map(tab => tab.device)).toEqual([undefined]);
+		expect(await useTabsStore.getState().reopenClosedTab()).toBe("local");
+	});
+
 	it("forgets an unsaved session on close and says so when nothing is left to reopen", async () => {
 		seedTabs("t0");
 		useToastStore.setState({ toasts: [] });
@@ -1523,6 +1570,21 @@ describe("tabs store close", () => {
 		expect(useToastStore.getState().toasts.map(toast => toast.title)).toContain(translate("tabs.newFailed"));
 	});
 
+	it.each([false, true])("completes a guarded delete when the close answer is lost (last tab %s)", async last => {
+		const path = "/beta.jsonl";
+		const others = last ? [] : [tabInfo("t0", "/alpha")];
+		omp.tabs.list.mockResolvedValueOnce([...others, { ...tabInfo("t1", "/beta"), sessionPath: path, active: true }]);
+		await useTabsStore.getState().reconcileTabs();
+		omp.tabs.close.mockRejectedValueOnce(new Error("connection dropped"));
+		omp.tabs.list.mockResolvedValue(others);
+		omp.tabs.spawn.mockResolvedValueOnce({ tabId: "replacement" });
+		expect(await useTabsStore.getState().closeDeletedSession(path, "t1")).toBe(true);
+		expect(useTabsStore.getState().activeTabId).toBe(last ? "replacement" : "t0");
+		expect(useTabsStore.getState().closedTabs).toEqual([]);
+		expect(sessionRuntime("t1")).toBeNull();
+		expect(omp.tabs.spawn).toHaveBeenCalledTimes(last ? 1 : 0);
+	});
+
 	it("keeps a deleted session's tab whose unsaved Files edits ask first, so nothing may be deleted", async () => {
 		seedTabs("t0");
 		useUiStore.setState({ fileEditDirty: true, fileEditTabId: "t1", pendingFileSwitch: null });
@@ -1607,7 +1669,7 @@ describe("tabs store close", () => {
 		await vi.waitFor(() => expect(omp.tabs.setActive).toHaveBeenCalledWith("refused"));
 		// Main closed it first: its route answers false, and the list naming it closed comes after.
 		route.resolve(false);
-		await opening;
+		expect(await opening).toBeNull();
 		await useTabsStore.getState().applyTabList(left, ["refused"], { host: "host-b", holder: "Laptop" });
 
 		expect(useToastStore.getState().toasts.map(toast => toast.message)).toEqual([
@@ -1632,6 +1694,17 @@ describe("tabs store close", () => {
 		useTabsStore.getState().applyTabStatus({ ...failed, title: "Renamed" });
 		expect(banner()?.sidecarDismissed).toBe(true);
 		useTabsStore.getState().applyTabStatus(tabInfo("t1", "/beta", "ready"));
+		expect(banner()?.sidecarError).toBeNull();
+	});
+
+	it.each([true, false])("clears the old failure where only the list carries ready (resync %s)", async resync => {
+		seedTabs();
+		const banner = () => sessionRuntimeStore<SessionStore>("t1", "session")?.getState();
+		useTabsStore.getState().applyTabStatus({ ...tabInfo("t1", "/beta", "error"), message: "dropped" });
+		expect(banner()?.sidecarError).toBe("dropped");
+		omp.tabs.list.mockResolvedValue([tabInfo("t0", "/alpha"), tabInfo("t1", "/beta")]);
+		await useTabsStore.getState().reconcileTabs({ resync });
+		expect(banner()?.status).toBe("ready");
 		expect(banner()?.sidecarError).toBeNull();
 	});
 
@@ -1790,6 +1863,7 @@ describe("tabs store close races and failures", () => {
 		expect(useToastStore.getState().toasts.map(toast => toast.title)).toContain(translate("tabs.closeFailed"));
 		expect(isTabClosed("t1")).toBe(false);
 		expect(sessionRuntime("t1")).not.toBeNull();
+		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0", "t1", "t2"]);
 	});
 
 	it("settles when routing the split without the closing pane fails: no tab is left in no pane", async () => {
@@ -2698,6 +2772,66 @@ describe("useSessionTabs hook", () => {
 		expect(useTabsStore.getState().tabs[0]?.pendingSessionPath).toBeUndefined();
 	});
 
+	it.each(["rejected", "lost"] as const)("never switches blindly after a %s ready check", async failure => {
+		seedTabs("t1");
+		useTabsStore.setState(state => ({
+			tabs: state.tabs.map(tab =>
+				tab.id === "t1" ? { ...tab, status: "starting", pendingSessionPath: "/s.jsonl" } : tab,
+			),
+		}));
+		await mount();
+		if (failure === "rejected")
+			omp.rpc.getState.mockResolvedValueOnce({
+				type: "response",
+				command: "get_state",
+				success: false,
+				error: "retry",
+			});
+		else omp.rpc.getState.mockRejectedValueOnce(new Error("disconnected"));
+		omp.rpc.getState.mockResolvedValue(ok(serverState({ sessionFile: "/s.jsonl" })));
+		await act(async () => emitTabStatus(tabInfo("t1", "/beta")));
+		expect(omp.rpc.switchSession).not.toHaveBeenCalled();
+		expect(omp.rpc.getTranscriptPage).toHaveBeenCalled();
+	});
+
+	it("keeps the requested path after two failed probes and retries only on another pick", async () => {
+		seedTabs("t1");
+		useToastStore.setState({ toasts: [] });
+		useTabsStore.setState(state => ({
+			tabs: state.tabs.map(tab =>
+				tab.id === "t1" ? { ...tab, status: "starting", pendingSessionPath: "/requested.jsonl" } : tab,
+			),
+		}));
+		await mount();
+		omp.rpc.getState.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("still offline"));
+		await act(async () => emitTabStatus(tabInfo("t1", "/beta")));
+		expect(omp.rpc.switchSession).not.toHaveBeenCalled();
+		expect(useToastStore.getState().toasts.at(-1)?.title).toBe(translate("sidebar.openFailed"));
+		expect(useTabsStore.getState().tabs.find(tab => tab.id === "t1")?.pendingSessionPath).toBe("/requested.jsonl");
+		await useTabsStore.getState().switchTab("t1");
+		expect(omp.rpc.switchSession).toHaveBeenCalledWith("/requested.jsonl");
+	});
+
+	it("surfaces a failed session switch and lets a deliberate second pick retry it", async () => {
+		seedTabs("t1");
+		useToastStore.setState({ toasts: [] });
+		useTabsStore.setState(state => ({
+			tabs: state.tabs.map(tab =>
+				tab.id === "t1" ? { ...tab, status: "starting", pendingSessionPath: "/retry.jsonl" } : tab,
+			),
+		}));
+		await mount();
+		omp.rpc.switchSession.mockRejectedValueOnce(new Error("offline"));
+		await act(async () => emitTabStatus(tabInfo("t1", "/beta")));
+		expect(useToastStore.getState().toasts.at(-1)?.title).toBe(translate("sidebar.openFailed"));
+		await act(async () => emitTabStatus(tabInfo("t1", "/beta")));
+		expect(omp.rpc.switchSession).toHaveBeenCalledOnce();
+		await useTabsStore.getState().switchTab("t1");
+		expect(omp.rpc.switchSession).toHaveBeenCalledTimes(2);
+		expect(omp.rpc.switchSession).toHaveBeenLastCalledWith("/retry.jsonl");
+		expect(useTabsStore.getState().tabs.find(tab => tab.id === "t1")?.pendingSessionPath).toBeUndefined();
+	});
+
 	it("never sends switch_session to a Claude Code tab opened on a saved conversation (#196)", async () => {
 		useToastStore.setState({ toasts: [] });
 		useTabsStore.setState({
@@ -2766,6 +2900,9 @@ describe("useSessionTabs hook", () => {
 		expect(omp.rpc.switchSession).not.toHaveBeenCalled();
 		// Pending path survives for when the user actually switches to t1.
 		expect(useTabsStore.getState().tabs.find(tab => tab.id === "t1")?.pendingSessionPath).toBe("/s.json");
+		await useTabsStore.getState().switchTab("t1");
+		expect(omp.rpc.switchSession).toHaveBeenCalledWith("/s.json");
+		expect(useTabsStore.getState().tabs.find(tab => tab.id === "t1")?.pendingSessionPath).toBeUndefined();
 	});
 
 	it("subscribes subagent frames on a tab's ready only while it is active (F-HYDRATE)", async () => {
@@ -3667,6 +3804,32 @@ describe("tabs other windows show too (multi-viewer)", () => {
 		expect(tabOf("t9")).toMatchObject({ shared: true, viewerCount: 1 });
 	});
 
+	it("can reattach after leaving a shared session without switching the owner's session", async () => {
+		const home = tabInfo("t0", "/t0");
+		const shared = { ...viewed("t1", 1, true), sessionPath: "/owner.jsonl" };
+		omp.tabs.list.mockResolvedValue([home, shared]);
+		await useTabsStore.getState().reconcileTabs();
+		await useTabsStore.getState().closeTab("t1");
+		expect(isTabClosed("t1")).toBe(true);
+		useTabsStore.getState().applyTabStatus(shared);
+		expect(tabOf("t1")).toBeUndefined();
+		omp.tabs.spawn.mockResolvedValue({ tabId: "t1", attached: true });
+		expect(await useTabsStore.getState().openTab({ sessionPath: "momo-live:owner" })).toBe("t1");
+		expect(tabOf("t1")).toMatchObject({ shared: true, sessionPath: "/owner.jsonl", status: "ready" });
+		expect(tabOf("t1")?.pendingSessionPath).toBeUndefined();
+		expect(isTabClosed("t1")).toBe(false);
+		expect(useTabsStore.getState().activeTabId).toBe("t1");
+		expect(omp.rpc.switchSession).not.toHaveBeenCalled();
+	});
+
+	it("does not create a starting tab if its owner left before the attachment was listed", async () => {
+		seedTabs();
+		omp.tabs.spawn.mockResolvedValue({ tabId: "gone", attached: true });
+		expect(await useTabsStore.getState().openTab({ sessionPath: "/gone.jsonl" })).toBeNull();
+		expect(tabOf("gone")).toBeUndefined();
+		expect(sessionRuntime("gone")).toBeNull();
+	});
+
 	it("applyTabList lets go of a shared tab its owner closed", async () => {
 		omp.tabs.list.mockResolvedValue([
 			{ ...tabInfo("t0", "/t0"), active: true, visible: true },
@@ -3679,6 +3842,16 @@ describe("tabs other windows show too (multi-viewer)", () => {
 
 		expect(tabOf("t1")).toBeUndefined();
 		expect(tabOf("t0")).toBeDefined();
+	});
+
+	it("replaces the last shared tab when its owner closes it", async () => {
+		omp.tabs.list.mockResolvedValueOnce([viewed("t1", 1, true)]);
+		await useTabsStore.getState().reconcileTabs();
+		omp.tabs.spawn.mockResolvedValueOnce({ tabId: "replacement" });
+		await useTabsStore.getState().applyTabList([], ["t1"]);
+		expect(tabOf("t1")).toBeUndefined();
+		expect(useTabsStore.getState().activeTabId).toBe("replacement");
+		expect(omp.tabs.close).not.toHaveBeenCalled();
 	});
 
 	it("tells the tab's messages store it is shared, and that it no longer is", async () => {

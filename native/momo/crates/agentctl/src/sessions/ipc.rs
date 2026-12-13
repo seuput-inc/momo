@@ -14,6 +14,7 @@ use momo_base::repo_images;
 
 use crate::agentctl::service::js;
 mod lifecycle;
+pub use lifecycle::resume_handoffs;
 mod listing;
 mod opening;
 pub mod peer;

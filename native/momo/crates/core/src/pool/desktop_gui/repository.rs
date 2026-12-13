@@ -271,9 +271,68 @@ pub(super) async fn run(events: &Events, method: &'static str, cwd: &str, cmd: &
     Ok(data)
 }
 
-pub(super) async fn prepare(events: &Events, cwd: &str, cmd: &Value) -> R<Value> {
+/// The admission and checkout share one private connection. A request id
+/// correlates progress within the tab, never selects a window or a peer.
+pub(super) async fn checkout(ctx: &super::Ctx, tab: &str, cwd: &str, cmd: &Value) -> R<Value> {
+    let (frames, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let events = Events::new(&frames);
+    let creating = cmd["type"] == "worktree_create";
+    let step = if creating { "create" } else { "prepare" };
+    let work = async {
+        if creating {
+            create(
+                &events,
+                cwd,
+                cmd,
+                super::super::desktop_autopilot::recorded_folders().await?,
+            )
+            .await
+        } else {
+            prepare(&events, cwd, cmd).await
+        }
+    };
+    tokio::pin!(work);
+    let publish = |wait: Value| {
+        super::super::peer::emit(tab, "worktreeWait", &wait);
+        ctx.worktree_wait(tab, wait);
+    };
+    let mut pending = None;
+    loop {
+        tokio::select! {
+            biased;
+            Some(frame) = rx.recv() => {
+                let Ok(event) = serde_json::from_slice::<Value>(frame.parts().0) else {continue};
+                if let Some(wait) = wait_frame(&event, step) {
+                    pending = (!wait["wait"].is_null()).then(|| wait["requestId"].clone());
+                    publish(wait);
+                }
+            }
+            result = &mut work => {
+                // Admission can fail while waiting, or complete in the same
+                // poll that enqueued the clear. Never leave a visible wait.
+                if let Some(id) = pending {
+                    publish(json!({"requestId":id,"step":step,"wait":null}));
+                }
+                return result;
+            }
+        }
+    }
+}
+
+fn wait_frame(event: &Value, step: &str) -> Option<Value> {
+    let data = &event["data"];
+    let id = data["id"].as_str()?;
+    (event["event"] == "git.worktreeWait" && !id.is_empty() && id.len() <= 100)
+        .then(|| json!({"requestId":id,"step":step,"wait":data["wait"]}))
+}
+
+async fn prepare(events: &Events, cwd: &str, cmd: &Value) -> R<Value> {
     let primary = checkout_primary(cwd, cmd).await?;
-    checkout::prepare(events, &json!({"primary":primary,"tree":cmd["path"]})).await
+    checkout::prepare(
+        events,
+        &json!({"primary":primary,"tree":cmd["path"],"requestId":cmd["requestId"]}),
+    )
+    .await
 }
 
 pub(in crate::pool) async fn checkout_primary(cwd: &str, cmd: &Value) -> R<String> {
@@ -309,12 +368,7 @@ struct Pending {
 }
 type Requests = HashMap<String, Arc<Pending>>;
 
-pub(super) async fn create(
-    events: &Events,
-    cwd: &str,
-    cmd: &Value,
-    taken: Vec<String>,
-) -> R<Value> {
+async fn create(events: &Events, cwd: &str, cmd: &Value, taken: Vec<String>) -> R<Value> {
     static REQUESTS: LazyLock<Mutex<Requests>> = LazyLock::new(Mutex::default);
     let mut args = json!({"baseCwd":cmd["baseCwd"].as_str().unwrap_or(cwd),"name":cmd["name"]});
     for key in ["baseRef", "branchPrefix", "branch", "sparse", "prepare"] {
@@ -328,6 +382,7 @@ pub(super) async fn create(
     else {
         return checkout::create_page(events, &args, taken).await;
     };
+    args["requestId"] = json!(id);
     let request = {
         let mut requests = REQUESTS.lock().await;
         requests.retain(|_, r| {
@@ -797,6 +852,23 @@ mod tests {
         assert!(base.join("native/momo/Cargo.toml").is_file());
         assert!(sh(&base, &["branch", "--list", &tree.branch]).is_empty());
         assert!(!sh(&base, &["worktree", "list", "--porcelain"]).contains(&tree.path));
+    }
+
+    #[test]
+    fn admission_progress_and_clear_stay_with_the_request_and_step() {
+        for step in ["create", "prepare"] {
+            for wait in [json!({"reason":"queue","ahead":2}), Value::Null] {
+                let event = json!({"event":"git.worktreeWait","data":{"id":"one","wait":wait}});
+                assert_eq!(
+                    wait_frame(&event, step),
+                    Some(json!({"requestId":"one","step":step,"wait":wait}))
+                );
+            }
+        }
+        assert_eq!(
+            wait_frame(&json!({"event":"other","data":{"id":"one"}}), "create"),
+            None
+        );
     }
 
     #[tokio::test]

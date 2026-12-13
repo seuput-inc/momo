@@ -67,9 +67,10 @@ import type {
 	SessionKind,
 	TabStatus,
 } from "../../shared/ipc-types";
+import { isNonFileSessionKey } from "../../shared/native-session";
 import { pathBaseName, worktreeKindOf } from "../../shared/project-origin";
 import { BLOCKING_UI_METHODS, type ExtensionUIRequest, type RpcSessionState } from "../../shared/rpc-types";
-import { findSessionTab, normalizeSessionPathKey } from "../../shared/session-path-match";
+import { findSessionTab, normalizeSessionPathKey, sameSessionPath } from "../../shared/session-path-match";
 import { failureOf } from "../../shared/session-summary";
 import {
 	attachTabSession,
@@ -90,7 +91,14 @@ import {
 	type TitleParts,
 } from "../lib/session-title";
 import { useTabHistoryStore } from "../lib/tab-history";
-import { beginTabRoute, openingTab, reconcileTabRoute, resetTabRoute, settleTabRoute } from "../lib/tab-routing";
+import {
+	acceptsActiveTabEvents,
+	beginTabRoute,
+	openingTab,
+	reconcileTabRoute,
+	resetTabRoute,
+	settleTabRoute,
+} from "../lib/tab-routing";
 import { isSessionHeld } from "../lib/tab-signal";
 import { limitTabs, readTabSnapshot, rememberTabs, tabSnapshotEntry } from "../lib/tab-snapshot";
 import { readUnreadMarks, restoredUnread, writeUnreadMarks } from "../lib/unread-marks";
@@ -356,8 +364,8 @@ const RETURN_HYDRATION_WAIT_MS = 100;
  * Tabs the user closed in this window. Late IPC frames for these ids must be
  * dropped outright — withSessionRuntime would otherwise fall back to the
  * FOCUSED runtime and pollute a live session, and ensureTabRuntime would
- * resurrect a ghost runtime with no store cleanup path. Ids are never reused
- * (ULIDs), so tombstones live for the window's lifetime.
+ * resurrect a ghost runtime with no store cleanup path. An explicit reattach
+ * to a shared tab can bring back the owner's id after a fresh list confirms it.
  */
 const closedTabIds = new Set<string>();
 
@@ -425,6 +433,29 @@ export function tabOwnsUnsavedEdits(tabId: string): boolean {
 /** TAB_STATUS pushes applied in this window so far, and the count when each tab's latest one was applied. */
 let statusPushes = 0;
 const lastStatusPush = new Map<string, number>();
+
+/** Keep the instant of the read with its answer. A close or attach checks
+ * membership in this exact list, independently of whether the next route works. */
+interface TabListSnapshot {
+	listed: IpcTabInfo[];
+	pushesBefore: number;
+}
+
+async function readTabList(): Promise<TabListSnapshot | null> {
+	const pushesBefore = statusPushes;
+	const listed = await window.omp.tabs.list().catch(() => null);
+	return listed && { listed, pushesBefore };
+}
+
+/** An ordinary reconciliation retains unlisted tabs in case a spawn raced
+ * the read. A close needs the actual membership from the host instead. */
+async function confirmTabGone(id: string): Promise<boolean> {
+	const snapshot = await readTabList();
+	if (snapshot && !snapshot.listed.some(info => info.tabId === id)) return true;
+	closedTabIds.delete(id);
+	if (snapshot) await useTabsStore.getState().reconcileTabs({ snapshot });
+	return false;
+}
 
 /** Whether main holds remembered splits (it only learns the list through `setView`). */
 let mainRemembersSplits = false;
@@ -620,7 +651,10 @@ function projectSessionTab(
 		sessionPath: info.sessionPath === undefined ? previous?.sessionPath : (info.sessionPath ?? undefined),
 		sessionId: info.sessionId ?? (sessionChanged ? undefined : previous?.sessionId),
 		unreadDone: sessionChanged ? false : completedInBackground || (previous?.unreadDone ?? false),
-		pendingSessionPath: previous?.pendingSessionPath,
+		pendingSessionPath:
+			info.status === "running" || (sessionChanged && previous?.sessionId)
+				? undefined
+				: previous?.pendingSessionPath,
 		awaitingInput: sessionChanged ? undefined : previous?.awaitingInput,
 		...(info.awaitingConnection === true ? { awaitingConnection: true } : {}),
 		...(isSessionHeld(info) ? { sessionHeld: true as const } : {}),
@@ -675,6 +709,61 @@ function applyTabRun(session: StoreApi<SessionStore>, info: IpcTabInfo): void {
 }
 
 /**
+ * A saved tab can become ready before its route, or while another tab is shown.
+ * Consume its pending path once, whichever of focus and ready arrives last.
+ */
+async function attachVisibleTab(tabId: string): Promise<void> {
+	const tab = useTabsStore.getState().tabs.find(entry => entry.id === tabId);
+	const sessionPath = tab?.pendingSessionPath;
+	if (!sessionPath || tab.status !== "ready") return attachTabSession(tabId);
+	useTabsStore.setState(current => ({
+		tabs: current.tabs.map(entry => (entry.id === tabId ? { ...entry, pendingSessionPath: undefined } : entry)),
+	}));
+	// A catalog ref or CLI id is resolved by the host. Never give it to stock switch_session.
+	if (tab.shared || isNonFileSessionKey(sessionPath)) return attachTabSession(tabId);
+	const runtime = ensureTabRuntime(tabId);
+	const read = async () => {
+		const probe = await runtime.command({ type: "get_state", brief: true });
+		if (!probe.success || !probe.data) throw probe;
+		return probe.data as RpcSessionState;
+	};
+	try {
+		// Retry just the read once. A blind switch after a lost response would
+		// abort a session already resumed via --session.
+		const state = await read().catch(error => {
+			if (isTabClosed(tabId) || sessionRuntime(tabId) !== runtime) throw error;
+			return read();
+		});
+		const live = useTabsStore.getState().tabs.find(entry => entry.id === tabId);
+		if (!live || isTabClosed(tabId) || sessionRuntime(tabId) !== runtime) return;
+		const backend = state.backend ?? live.backend;
+		if (
+			(backend && backend.kind !== "omp") ||
+			live.status !== "ready" ||
+			state.isStreaming ||
+			state.isCompacting ||
+			sameSessionPath(state.sessionFile, sessionPath)
+		)
+			return attachTabSession(tabId);
+		const response = await runtime.command({ type: "switch_session", sessionPath });
+		if (!response.success) throw response;
+	} catch (error) {
+		if (isTabClosed(tabId) || sessionRuntime(tabId) !== runtime) return;
+		useTabsStore.setState(current => ({
+			tabs: current.tabs.map(entry =>
+				entry.id === tabId && entry.status === "ready" && !entry.pendingSessionPath
+					? { ...entry, pendingSessionPath: sessionPath }
+					: entry,
+			),
+		}));
+		toastError({ title: translate("sidebar.openFailed"), error });
+		return;
+	}
+	// Never join a transcript read started before the switch.
+	await hydrateTabSession(tabId);
+}
+
+/**
  * Hand window focus to `id` with `view` (`view.split` null = single view,
  * `view.remembered` = the splits kept off screen) and route main's
  * views to match. The previously focused pane leaves the foreground role, so
@@ -713,13 +802,13 @@ async function focusTab(
 		if (version !== switchVersion || isTabClosed(id)) return;
 		// Main closed it before this window heard so: its answer to the route can come before the tab list that says
 		// why (a paired host's refusal, 7 Nov 2026). Gone from main's list, it leaves here too, with no toast.
-		const listed = await window.omp.tabs.list().catch(() => null);
+		const snapshot = await readTabList();
 		if (version !== switchVersion || isTabClosed(id)) return;
-		if (listed && !listed.some(info => info.tabId === id)) {
+		if (snapshot && !snapshot.listed.some(info => info.tabId === id)) {
 			closedTabIds.add(id);
 			useTabsStore.setState(state => ({ tabs: state.tabs.filter(tab => tab.id !== id) }));
 			deleteSessionRuntime(id);
-			await useTabsStore.getState().reconcileTabs();
+			await useTabsStore.getState().reconcileTabs({ snapshot });
 			return;
 		}
 		// Routing never re-pointed: main still forwards the PREVIOUS tab's
@@ -729,9 +818,9 @@ async function focusTab(
 		// renderer's pick, re-pointing routing when the failure was
 		// transient — instead of silently diverging.
 		toastError({ title: translate("tabs.switchFailed"), error });
-		const converged = await useTabsStore.getState().reconcileTabs();
+		const converged = await useTabsStore.getState().reconcileTabs({ snapshot: snapshot ?? undefined });
 		if (version !== switchVersion) return;
-		if (converged && useTabsStore.getState().activeTabId === id) await attachTabSession(id);
+		if (converged && useTabsStore.getState().activeTabId === id) await attachVisibleTab(id);
 		return;
 	}
 	if (version !== switchVersion) return;
@@ -744,7 +833,7 @@ async function focusTab(
 	const routedTab = useTabsStore.getState().tabs.find(tab => tab.id === id);
 	if (routedTab?.status === "ready" || routedTab?.status === "running") {
 		sessionRuntimeStore<SessionStore>(id, "session")?.getState().setStatus("ready", routedTab.cwd);
-		await (fetched ?? attachTabSession(id));
+		await (fetched ?? attachVisibleTab(id));
 	}
 }
 
@@ -915,6 +1004,10 @@ export interface ClosedTab {
 /** Closed tabs remembered for reopening, oldest dropped first. */
 const CLOSED_TAB_LIMIT = 20;
 
+function withoutClosedSession(history: ClosedTab[], tab: Pick<SessionTab, "device" | "sessionPath">) {
+	return history.filter(entry => entry.device !== tab.device || !sameSessionPath(entry.sessionPath, tab.sessionPath));
+}
+
 /** The empty start tab a window's last closed tab gives way to (`openTab` only reads it). */
 export const START_TAB = { work: true, placeholder: true } as const;
 
@@ -949,7 +1042,7 @@ export interface TabsStore {
 	 * host's list as the whole truth, since a restarted host gave its tabs new
 	 * ids, and reads the subagent roster of every hidden tab that runs or still
 	 * counts a live subagent again (its starts and ends went by unheard). */
-	reconcileTabs: (options?: { resync?: boolean }) => Promise<boolean>;
+	reconcileTabs: (options?: { resync?: boolean; snapshot?: TabListSnapshot }) => Promise<boolean>;
 	/** Spawn a new background tab (same cwd unless given) and switch to it.
 	 * Returns the tabId, or null when the tab cannot be opened. `kind` is immutable once
 	 * the tab's sidecar is spawned ("agent" default; "chat" = a conversation
@@ -1120,13 +1213,13 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			: null;
 		// A tab whose status push lands while the list is asked is newer than its listing: main pushes every change of
 		// a tab in order, so the answer, read before that push or after it, is never fresher than the pushes that follow.
-		const pushesBefore = statusPushes;
-		const listed = await window.omp.tabs.list().catch(() => null);
-		if (!listed) {
+		const snapshot = options?.snapshot ?? (await readTabList());
+		if (!snapshot) {
 			// Bridge down — the tab strip simply stays as it is and TAB_STATUS
 			// pushes rebuild it.
 			return false;
 		}
+		const { listed, pushesBefore } = snapshot;
 		const listedById = before ? new Map(listed.map(info => [info.tabId, info])) : null;
 		const cannotReconcile =
 			before &&
@@ -1194,6 +1287,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		const restoredMarks = new Set<string>();
 		const ghosts = get().tabs.filter(tab => tab.ghost);
 		const runReadings: IpcTabInfo[] = [];
+		const priorFailures = new Map<string, TabStatus>();
 		set(state => {
 			const leftovers = new Map(state.tabs.filter(tab => !tab.ghost).map(tab => [tab.id, tab]));
 			const unclaimed = state.tabs.filter(tab => tab.ghost);
@@ -1219,12 +1313,14 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					}
 				}
 				const sessionChanged = tabSessionChanged(existing, info);
+				if (existing && failureOf(existing)) priorFailures.set(info.tabId, existing.status);
 				if (sessionChanged) {
 					replaceTabRuntime(info.tabId);
 				}
 				if (
 					newRuntime ||
 					sessionChanged ||
+					(priorFailures.has(info.tabId) && !failureOf(info)) ||
 					(resync &&
 						before?.get(info.tabId)?.eventVersion ===
 							sessionRuntimeStore<SessionStore>(info.tabId, "session")?.getState().eventVersion)
@@ -1316,7 +1412,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		// missing or too old at launch), or while the tab was not shown.
 		for (const info of list) {
 			const session = sessionRuntimeStore<SessionStore>(info.tabId, "session");
-			if (session && !pushedSince.has(info.tabId)) applyTabFailure(session, info, undefined);
+			if (session && !pushedSince.has(info.tabId)) applyTabFailure(session, info, priorFailures.get(info.tabId));
 		}
 		for (const tab of get().tabs) watchTabAwaitingInput(tab.id);
 		const activeTabId = get().activeTabId;
@@ -1430,6 +1526,23 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					return ownerTabId;
 				}
 				const { tabId } = result;
+				if (result.attached) {
+					// A viewer may have left this owner's tab before. Only a fresh
+					// membership can clear the tombstone. Keep the owner's session
+					// identity, never switch it to the caller's catalog reference.
+					const rejoining = isTabClosed(tabId);
+					const snapshot = await readTabList();
+					const attached = snapshot?.listed.find(info => info.tabId === tabId);
+					if (!snapshot || !attached) {
+						toast({ variant: "error", message: translate("tabs.newFailed") });
+						return null;
+					}
+					if (rejoining && attached.shared) closedTabIds.delete(tabId);
+					await get().reconcileTabs({ snapshot });
+					if (isTabClosed(tabId) || !get().tabs.some(tab => tab.id === tabId && !tab.ghost)) return null;
+					await get().switchTab(tabId);
+					return get().activeTabId === tabId ? tabId : null;
+				}
 				// This window already let the tab go while main answered (the start tab gave way to a real tab the list pushed
 				// ahead of this answer): it is gone, not a tab to re-add and switch to.
 				if (isTabClosed(tabId)) return null;
@@ -1450,18 +1563,14 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					void window.omp.sidebarProjects
 						?.command({ action: "add", path: resolvedCwd }, device)
 						.catch(() => undefined);
-				// Attached as a viewer of a session another window holds: the tab is already running there, so its
-				// status, title and viewers come from the list rather than from a first ready push that never comes.
-				if (result.attached) {
-					await get().reconcileTabs();
-					if (args?.localBot !== undefined && !get().tabs.some(tab => tab.id === tabId && !tab.ghost)) return null;
-				}
 				set(state => {
 					const existing = state.tabs.find(tab => tab.id === tabId);
 					if (existing) {
 						if (
 							args?.localBot !== undefined ||
 							!args?.sessionPath ||
+							existing.status === "running" ||
+							(existing.sessionPath && isNonFileSessionKey(args.sessionPath)) ||
 							existing.pendingSessionPath === args.sessionPath
 						)
 							return state;
@@ -1489,19 +1598,22 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					return { tabs: [...state.tabs, tab] };
 				});
 				await get().switchTab(tabId);
+				if (isTabClosed(tabId)) return null;
 				return args?.localBot === undefined || get().activeTabId === tabId ? tabId : null;
 			})(),
 		),
 
 	switchTab: async id => {
 		const before = get();
-		if (id === before.activeTabId) {
+		if (id === before.activeTabId && (acceptsActiveTabEvents() || pickedTabId === id)) {
 			const current = before.tabs.find(tab => tab.id === id);
 			if (current && (current.stripHidden || (isAgentOpenedTab(current) && !current.stripVisible))) {
 				set(state => ({
 					tabs: state.tabs.map(tab => (tab.id === id ? revealedTab(tab) : tab)),
 				}));
 			}
+			if (current?.pendingSessionPath && current.status === "ready" && !current.ghost && !isTabClosed(id))
+				await attachVisibleTab(id);
 			return;
 		}
 		const target = before.tabs.find(tab => tab.id === id);
@@ -1539,14 +1651,19 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				// A geometry change (a divider drag, a ratio step) rebuilds `split` without changing what it shows:
 				// only a newer pick or a change of the panes on screen supersedes this one.
 				const panes = (state: TabsStore) => (state.split ? splitTabIds(state.split).join("\n") : "");
-				if (request !== switchRequest || now.activeTabId !== before.activeTabId || panes(now) !== panes(before)) {
+				if (
+					request !== switchRequest ||
+					now.activeTabId !== before.activeTabId ||
+					panes(now) !== panes(before) ||
+					isTabClosed(id) ||
+					!now.tabs.some(tab => tab.id === id)
+				) {
 					// A newer pick routes for itself; otherwise main goes back to forwarding what the window shows.
 					if (request === switchRequest && now.activeTabId) {
 						const shown = now.activeTabId;
-						void routeTabView(shown, visibleTabIds(now), now.split).then(
-							() => settleTabRoute(shown),
-							() => settleTabRoute(shown),
-						);
+						const version = switchVersion;
+						const restored = await routeTabView(shown, visibleTabIds(now), now.split).catch(() => false);
+						if (version === switchVersion && request === switchRequest) reconcileTabRoute(shown, restored);
 					}
 					return;
 				}
@@ -1869,7 +1986,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				const target = idx >= 0 ? current.tabs[idx] : closed;
 				const closedTabs = target?.sessionPath
 					? [
-							...current.closedTabs.filter(entry => entry.sessionPath !== target.sessionPath),
+							...withoutClosedSession(current.closedTabs, target),
 							{
 								sessionPath: target.sessionPath,
 								cwd: target.cwd,
@@ -1920,21 +2037,21 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		}
 		if (refused || failure !== null) {
 			if (expectedTurn !== undefined && !rejectIfBusy && failure === null) return;
-			closedTabIds.delete(id);
-			const listed = await get().reconcileTabs();
-			if (listed && !get().tabs.some(tab => tab.id === id)) {
-				closedTabIds.add(id);
-				deleteSessionRuntime(id);
+			if (!(await confirmTabGone(id))) {
+				if (failure !== null) {
+					if (!rejectIfBusy && expectedTurn === undefined && closed && !isTabClosed(id))
+						set(current => {
+							const tabs = [...current.tabs];
+							// If both the close and the list failed, put the tab and
+							// its still-live draft back where they were.
+							if (!tabs.some(tab => tab.id === id)) tabs.splice(state.tabs.indexOf(closed), 0, closed);
+							return { tabs, closedTabs: withoutClosedSession(current.closedTabs, closed) };
+						});
+					toastError({ title: translate("tabs.closeFailed"), error: failure });
+				}
 				return;
 			}
-			if (failure !== null) {
-				if (!rejectIfBusy && closed?.sessionPath)
-					set(current => ({
-						closedTabs: current.closedTabs.filter(entry => entry.sessionPath !== closed.sessionPath),
-					}));
-				toastError({ title: translate("tabs.closeFailed"), error: failure });
-			}
-			return;
+			closedTabIds.add(id);
 		}
 		if (rejectIfBusy) {
 			const leaving = leaveView();
@@ -2012,35 +2129,28 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				} catch (error) {
 					failure = error;
 				}
-				if (!released) {
-					const listed = await get().reconcileTabs();
-					if (listed && !get().tabs.some(entry => entry.id === tab.id)) {
-						closedTabIds.add(tab.id);
-						deleteSessionRuntime(tab.id);
-					} else {
-						if (failure !== null) toastError({ title: translate("tabs.closeFailed"), error: failure });
+				if (!released && !(await confirmTabGone(tab.id))) {
+					if (failure !== null) toastError({ title: translate("tabs.closeFailed"), error: failure });
+					return false;
+				}
+				closedTabIds.add(tab.id);
+				dropTab(tab.id);
+				let spawnError: unknown = null;
+				const openReplacement = () =>
+					get()
+						.openTab(START_TAB)
+						.catch((error: unknown) => {
+							spawnError ??= error;
+							return null;
+						});
+				if ((await openReplacement()) === null) {
+					await get().reconcileTabs();
+					if (get().tabs.length === 0 && (await openReplacement()) === null && get().tabs.length === 0) {
+						toastError({
+							title: translate("tabs.newFailed"),
+							error: spawnError ?? new Error("Failed to open replacement tab"),
+						});
 						return false;
-					}
-				} else {
-					closedTabIds.add(tab.id);
-					dropTab(tab.id);
-					let spawnError: unknown = null;
-					const openReplacement = () =>
-						get()
-							.openTab(START_TAB)
-							.catch((error: unknown) => {
-								spawnError ??= error;
-								return null;
-							});
-					if ((await openReplacement()) === null) {
-						await get().reconcileTabs();
-						if (get().tabs.length === 0 && (await openReplacement()) === null && get().tabs.length === 0) {
-							toastError({
-								title: translate("tabs.newFailed"),
-								error: spawnError ?? new Error("Failed to open replacement tab"),
-							});
-							return false;
-						}
 					}
 				}
 			} else {
@@ -2082,7 +2192,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		// Its session, kind, device, backend and resume handle, as it ran.
 		const tabId = await get().openTab({ ...entry, cwd: entry.cwd || undefined });
 		if (tabId === null) return null;
-		set(current => ({ closedTabs: current.closedTabs.filter(item => item.sessionPath !== entry.sessionPath) }));
+		set(current => ({ closedTabs: withoutClosedSession(current.closedTabs, entry) }));
 		// Back where it stood when it closed (Orca's `insertTabAtRecentlyClosedPosition`,
 		// recently-closed-tab-position.ts:110-122); `moveTab` clamps a place past the strip's end.
 		if (entry.index !== undefined) await get().moveTab(tabId, entry.index);
@@ -2194,7 +2304,13 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		// A tab another window owned and closed is gone for this viewer too.
 		const listed = new Set(list.map(info => info.tabId));
 		for (const tab of get().tabs) {
-			if (tab.shared && !listed.has(tab.id)) await get().closeTab(tab.id);
+			if (!tab.shared || listed.has(tab.id) || !known.has(tab.id)) continue;
+			if (liveTabCount(get().tabs) <= 1)
+				await get().closeDeletedSession(tab.sessionPath ?? "", tab.id, {
+					rejectIfBusy: false,
+					alreadyClosedOnHost: true,
+				});
+			else await get().closeTab(tab.id);
 		}
 		if (!shown) return;
 		if ("tabId" in shown) {
@@ -2583,6 +2699,7 @@ export function useSessionTabs(): void {
 				? window.omp.events.onAgentControlView(event => void useTabsStore.getState().applyAgentView(event))
 				: undefined;
 		const offStatus = subscribe.call(window.omp.events, payload => {
+			if (isTabClosed(payload.tabId)) return;
 			const previousStatus = useTabsStore.getState().tabs.find(entry => entry.id === payload.tabId)?.status;
 			useTabsStore.getState().applyTabStatus(payload);
 			const wasUp = previousStatus === "ready" || previousStatus === "running";
@@ -2606,40 +2723,7 @@ export function useSessionTabs(): void {
 					}, 0);
 				}
 			}
-			if (!tab?.pendingSessionPath || !shown) return;
-			// Clear before the RPC so a duplicate ready push can't re-enter.
-			const sessionPath = tab.pendingSessionPath;
-			useTabsStore.setState(current => ({
-				tabs: current.tabs.map(entry =>
-					entry.id === tab.id ? { ...entry, pendingSessionPath: undefined } : entry,
-				),
-			}));
-			void (async () => {
-				// A sidecar spawned WITH --session is already on the pending
-				// session by the time it reports ready: switching again would
-				// abort the in-flight resume. Gate on get_state and only switch
-				// when the sidecar's sessionFile differs (a failed read keeps
-				// the old behavior — switch unconditionally).
-				const runtime = ensureTabRuntime(tab.id);
-				const currentState = await runtime.command({ type: "get_state", brief: true });
-				const state =
-					currentState.success && currentState.data != null ? (currentState.data as RpcSessionState) : null;
-				const currentFile = state?.sessionFile;
-				// A Provider CLI / Direct API tab was spawned on the picked conversation's resume handle (its `sessionFile`
-				// is the native id, never the `momo-journal:` ref asked for) and has no `switch_session`: the core answers
-				// "only available on the OMP backend". It is already on its session.
-				const backend = state?.backend ?? useTabsStore.getState().tabs.find(entry => entry.id === tab.id)?.backend;
-				const nativeBackend = Boolean(backend && backend.kind !== "omp");
-				if (!nativeBackend && currentFile !== sessionPath) {
-					const response = await runtime.command({ type: "switch_session", sessionPath });
-					if (!response.success) {
-						toastError({ title: translate("sidebar.openFailed"), error: response });
-						return;
-					}
-				}
-				// The sidecar may just have switched sessions: never join a fetch started before it.
-				await hydrateTabSession(tab.id);
-			})();
+			if (tab?.pendingSessionPath && shown && !wasUp) void attachVisibleTab(tab.id);
 		});
 		return () => {
 			offStatus();

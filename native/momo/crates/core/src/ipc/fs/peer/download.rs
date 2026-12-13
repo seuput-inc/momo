@@ -8,7 +8,7 @@ use std::path::Path;
 use tempfile::TempPath;
 use tokio::io::AsyncWriteExt;
 
-const DESKTOP_MAX: u64 = 1024 * 1024 * 1024;
+pub(super) const DESKTOP_MAX: u64 = 1024 * 1024 * 1024;
 const PROBE: usize = 64 * 1024;
 const UPDATE: &str =
     "That computer's Momo is too old to send a file this large. Update Momo on that computer.";

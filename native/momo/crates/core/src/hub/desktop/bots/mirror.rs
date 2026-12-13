@@ -152,10 +152,7 @@ impl Services {
         pending: &mut JoinSet<()>,
         data: &Value,
     ) {
-        if !matches!(
-            data["kind"].as_str(),
-            Some("itemsV2" | "bots" | "botsRoom" | "schedules")
-        ) {
+        if !matches!(data["kind"].as_str(), Some("itemsV2" | "bots" | "botsRoom")) {
             return;
         }
         let Some(client) = data["client"].as_u64().and_then(devices::client_of) else {
@@ -191,10 +188,6 @@ impl Services {
                     let _ = control.bots_room_post(&post).await;
                 });
             }
-            Some("schedules") => broadcast(
-                "host-schedules:state",
-                json!({"device":device,"state":data["data"]}),
-            ),
             _ => {}
         }
     }

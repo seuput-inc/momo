@@ -15,7 +15,7 @@ pub mod crypto;
 pub mod devices;
 mod dial;
 pub mod events;
-mod handoff;
+pub mod handoff;
 pub use handoff::origin_of;
 mod handshake;
 mod host;
@@ -106,6 +106,7 @@ pub fn drop_view(link: u64, tab: u64) {
         handle.command(Command::HostTab(host_tabs::TabCommand::Drop { tab }));
     }
     host_tabs::forget_reads(tab);
+    crate::remotebytes::ports::forget_tab(tab);
 }
 
 pub fn has_link(link: u64) -> bool {

@@ -183,6 +183,7 @@ impl Read {
         root: Option<&str>,
         payload: &Value,
         locale: &str,
+        binary_cap: u64,
     ) -> Result<(Value, Option<Vec<u8>>), Fault> {
         let target = || read_path(root, &payload["path"]);
         let max_bytes = || payload.get("maxBytes").cloned();
@@ -227,7 +228,7 @@ impl Read {
             Self::Binary => read::read_binary(&read::BinaryParams {
                 path: target()?,
                 max_bytes: max_bytes(),
-                cap: BINARY_MAX as f64,
+                cap: binary_cap as f64,
             })?,
             Self::Stat => read::stat(&read::PathParams { path: target()? })?,
         };
@@ -244,7 +245,7 @@ impl Read {
                     result["ok"] = false.into();
                     result["code"] = "file_too_large".into();
                     result["error"] = format!(
-                        "File is {} bytes, over the {BINARY_MAX}-byte cap",
+                        "File is {} bytes, over the {binary_cap}-byte cap",
                         result["size"]
                     )
                     .into();
@@ -258,6 +259,47 @@ impl Read {
         Ok((result, None))
     }
 
+    /// The frame holds base64, so apply the peer cap before opening a whole file.
+    /// A range request never supplies its own read cap or absolute root.
+    pub async fn peer_binary(
+        root: Option<String>,
+        payload: Value,
+        range: Option<(u64, u64)>,
+    ) -> Value {
+        const PEER_MAX: u64 = 11 * 1024 * 1024;
+        crate::server::on_pool(
+            move || {
+                let (mut result, bytes) = if let Some((offset, length)) = range {
+                    let path = read_path(root.as_deref(), &payload["path"])?;
+                    let reply = read::read_range(&read::RangeParams {
+                        path,
+                        offset,
+                        length: Some(length.into()),
+                        cap: length as f64,
+                    })?;
+                    let mut meta: Value =
+                        serde_json::from_str(reply.result.get()).map_err(Fault::internal)?;
+                    meta["ok"] = true.into();
+                    (meta, reply.bin)
+                } else {
+                    Self::Binary.run(root.as_deref(), &payload, "", PEER_MAX)?
+                };
+                result["data"] = base64::engine::general_purpose::STANDARD
+                    .encode(bytes.unwrap_or_default())
+                    .into();
+                Ok(result)
+            },
+            "Reading paired file panicked",
+        )
+        .await
+        .and_then(|r| r)
+        .unwrap_or_else(|fault| {
+            let mut result = Self::Binary.failure(fault);
+            result["data"] = "".into();
+            result
+        })
+    }
+
     pub async fn local(
         self,
         root: Option<String>,
@@ -265,7 +307,7 @@ impl Read {
         locale: String,
     ) -> (Value, Option<Vec<u8>>) {
         match crate::server::on_pool(
-            move || self.run(root.as_deref(), &payload, &locale),
+            move || self.run(root.as_deref(), &payload, &locale, BINARY_MAX),
             "Workspace read panicked",
         )
         .await

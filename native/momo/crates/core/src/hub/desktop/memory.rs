@@ -122,7 +122,7 @@ impl Services {
     }
     pub(super) fn memory_state(self: &Arc<Self>, pending: &mut JoinSet<()>, data: Value) {
         let ready = data["state"]["phase"] == "ready";
-        momo_base::ipc::pages::broadcast("ai-memory:state", data["state"].clone());
+        broadcast("ai-memory:state", data["state"].clone());
         if !self.memory.ready.swap(ready, Ordering::AcqRel) && ready {
             let svc = self.clone();
             pending.spawn(async move {

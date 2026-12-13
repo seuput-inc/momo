@@ -16,6 +16,7 @@ pub(super) fn desktop_options(profile: &std::path::Path) -> Value {
         "accountsDir": profile,
         "channels": {
             "TAB_STATUS": "tab:status",
+            "WORKTREE_WAIT": "worktree:wait",
             "SIDECAR_STATUS": "sidecar:status",
             "TAB_LIST_CHANGED": "tab:list-changed",
             "EVENTS_BATCH": "rpc:events",
@@ -31,7 +32,8 @@ pub(super) fn desktop_options(profile: &std::path::Path) -> Value {
             "EXTENSION_ERROR": "extension:error",
             "LIVE_FRAME": "live:frame",
             "BTW_FRAME": "btw:frame",
-            "MODEL_CATALOG_UPDATE": "model-catalog:update"
+            "MODEL_CATALOG_UPDATE": "model-catalog:update",
+            "MODEL_WAIT_TOGETHER": "model-wait:together"
         },
         "frames": {
             "subagent": ["subagent_lifecycle", "subagent_progress", "subagent_event"],
@@ -70,6 +72,7 @@ fn desktop_routes_agent_batches_and_stock_results_to_the_page_channels() {
     assert_eq!(channels["EVENTS_BATCH"], "rpc:events");
     assert_eq!(channels["EXTENSION_UI"], "extension-ui:request");
     assert_eq!(channels["SUBAGENT_FRAMES"], "subagent:frames");
+    assert_eq!(channels["MODEL_WAIT_TOGETHER"], "model-wait:together");
     assert!(frames.subagent.contains("subagent_event"));
     assert_eq!(frames.forward["prompt_result"], "PROMPT_RESULT");
     assert_eq!(frames.forward["command_output"], "COMMAND_OUTPUT");

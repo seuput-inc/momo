@@ -1,5 +1,5 @@
-//! The gui-bridge compatibility check's state for one app launch. Main supplies live probe replies and process
-//! liveness. It keeps the last acknowledged checkpoint so a core restart cannot repeat a repair, log or toast.
+//! The gui-bridge compatibility check. The native desktop probes each local
+//! version on the hub and shares the pending warnings with every window.
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
@@ -179,6 +179,74 @@ pub(crate) enum DesktopStep {
     Supports(String, &'static str),
 }
 
+/// Claim before yielding so a burst of restored tabs probes a version once.
+/// A failed RPC releases the claim and never recommends a repair.
+pub(crate) fn probe(lane: &str, pid: u32, version: &str, data: &Value) {
+    let Some(out) = DESKTOP.get() else { return };
+    let Some(handle) = crate::sidecar::local_lane(lane) else {
+        return;
+    };
+    let connected = data["connected"] == true;
+    let claim = STATES.with_borrow_mut(|states| {
+        let state = states.get_mut(&out.id())?;
+        state
+            .lanes
+            .insert(lane.to_owned(), (pid, version.to_owned()));
+        state.claim(version.to_owned(), connected, true)
+    });
+    let Some(claim) = claim else { return };
+    let error = data["error"].as_str().unwrap_or_default().to_owned();
+    super::spawn(async move {
+        let result = if !connected {
+            ProbeResult::Unreachable { reason: error }
+        } else {
+            match handle
+                .bridge(
+                    "capabilities",
+                    &json!({}),
+                    std::time::Duration::from_secs(30),
+                )
+                .await
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str(raw.get()).ok())
+            {
+                Some(value) => ProbeResult::Capabilities { value },
+                None => ProbeResult::Failed,
+            }
+        };
+        let Some(reply) = STATES.with_borrow_mut(|states| {
+            Some(
+                states
+                    .get_mut(&out.id())?
+                    .finish(claim, crate::clock::now_ms() as i64, result),
+            )
+        }) else {
+            return;
+        };
+        if let Some(log) = reply["log"].as_object() {
+            crate::tools::desktop_log(
+                "bridge-health",
+                log["message"].as_str().unwrap_or_default(),
+                &log["details"],
+            );
+        }
+        if reply["notify"] == true {
+            crate::pages::broadcast("bridge-health:changed", Value::Null);
+        }
+        if reply["repair"].is_string()
+            && let Some(tools) = crate::tools::active_instance()
+            && let super::Outcome::Later(work) = crate::tools::call_tools(
+                &tools,
+                "omp.repair",
+                serde_json::from_str("{}").expect("empty object"),
+            )
+        {
+            let _ = work.await;
+        }
+    });
+}
+
 // A failed bridge can leave the process alive even when its lane is not ready.
 #[cfg(unix)]
 fn running(pid: u32) -> bool {
@@ -205,6 +273,19 @@ fn call(id: u64, method: &str, args: &RawValue) -> Outcome {
 }
 
 impl State {
+    fn claim(&mut self, omp_version: String, connected: bool, local: bool) -> Option<Claim> {
+        let key = (connected, omp_version.clone());
+        let warn = self.seen.insert(key.clone());
+        let record = local && self.recorded.insert(key);
+        (warn || record).then_some(Claim {
+            omp_version,
+            connected,
+            local,
+            warn,
+            record,
+        })
+    }
+
     fn step(&mut self, step: Step) -> Value {
         match step {
             Step::Begin {
@@ -217,18 +298,8 @@ impl State {
                 if local && let (Some(lane), Some(pid)) = (lane, pid) {
                     self.lanes.insert(lane, (pid, omp_version.clone()));
                 }
-                let key = (connected, omp_version.clone());
-                let warn = self.seen.insert(key.clone());
-                let record = local && self.recorded.insert(key);
-                if !warn && !record {
+                let Some(claim) = self.claim(omp_version, connected, local) else {
                     return Value::Null;
-                }
-                let claim = Claim {
-                    omp_version,
-                    connected,
-                    local,
-                    warn,
-                    record,
                 };
                 self.changed(json!({ "claim": claim }))
             }
