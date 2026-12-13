@@ -36,6 +36,20 @@ describe("stepIntent", () => {
 });
 
 describe("groupSteps", () => {
+	it("keeps skill reads and memory calls visible beside grouped files and repeated intents", () => {
+		const path = ".momo/skills/audit/SKILL.md";
+		const rows = groupSteps([
+			assistant([
+				call("a", "read", readTarget("a.ts")),
+				call("b", "read", readTarget("b.ts")),
+				call("c", "read", { path, ...readTarget(path) }, "Checking"),
+				call("d", "momo_memory", { action: "read" }, "Checking"),
+				call("e", "momo_recall", { query: "CI" }, "Checking"),
+			]),
+		]);
+		expect(rows.map(shape)).toEqual(["reads:a+b", "call:c", "call:d", "call:e"]);
+	});
+
 	it("lines consecutive calls of one intent up under one row, across messages and their results", () => {
 		const rows = groupSteps([
 			assistant([call("a", "bash", {}, "Checking the types")]),

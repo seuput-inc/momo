@@ -1,4 +1,4 @@
-import { ChevronRight } from "lucide-react";
+import { BookOpen, Brain, ChevronRight, type LucideIcon } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { checkKind, commandProgram } from "../../../../resources/gui-bridge/command-verdict-core";
 import { formatChatDuration } from "../../../shared/chat/duration";
@@ -9,6 +9,7 @@ import { useFrameSelector } from "../../hooks/use-frame-selector";
 import { agentDesktopCall } from "../../lib/agent-desktop-name";
 import { cx, resultText } from "../../lib/format";
 import { useT } from "../../lib/i18n";
+import { learningActivity } from "../../lib/learning-activity";
 import { openExternal } from "../../lib/open-external";
 import { asRecord } from "../../lib/wire-value";
 import { xdevWriteTarget } from "../../lib/xdev";
@@ -56,6 +57,7 @@ interface ExecutionGroupProps {
 	notes?: readonly AgentMessage[];
 	/** Skills the prompts that began this run named (`/skill:<name>`): used skills like the ones it read. */
 	leadingSkills?: readonly string[];
+	routedSkills?: readonly string[];
 	/** A later work card exists in this session; this one never shows a running head. */
 	superseded?: boolean;
 	/** A step asked for from outside the transcript (the work board): shown like a finding's, once opened. */
@@ -121,6 +123,7 @@ export function ExecutionGroup({
 	todoSnapshots,
 	notes,
 	leadingSkills,
+	routedSkills,
 	superseded = false,
 	revealRequest = null,
 	turn,
@@ -311,6 +314,47 @@ export function ExecutionGroup({
 	if (agents.length) say(t("chat.work.agentsDone", { count: agents.length }));
 	// agent-desktop's calls, looks and actions alike, are counted as desktop steps: Orca's sentence has no word for them.
 	const desktopFact = desktopSteps ? t("chat.work.desktopSteps", { count: desktopSteps }) : undefined;
+	// Skills in the order the run met them: the prompt that began it, skills injected into it, then the ones it read.
+	const skills = mergeSkills(
+		(leadingSkills ?? []).map(name => ({ name })),
+		(notes ?? []).flatMap(note => {
+			const name = skillPromptName(note);
+			return name ? [{ name }] : [];
+		}),
+		outcome.skills,
+	);
+	// A route and a later read or patch of the same skill name count once.
+	// Keep management calls out of the "Skills used" finding.
+	const skillNames = new Set([...(routedSkills ?? []), ...skills.map(skill => skill.name)]);
+	let unnamedSkills = 0;
+	let memoryCalls = 0;
+	let toolCount = 0;
+	for (const [, entry] of groupEntries) {
+		if (isSkippedWork(entry)) continue;
+		toolCount++;
+		const activity = learningActivity(entry.toolName, entry.args);
+		if (activity?.kind === "memory") memoryCalls++;
+		else if (activity?.kind === "skill") {
+			if (activity.target) skillNames.add(activity.target);
+			else unnamedSkills++;
+		}
+	}
+	const skillCount = skillNames.size + unnamedSkills;
+	const shownParts: { label: string; icon?: LucideIcon; count?: number }[] = [];
+	const hasLearning = skillCount > 0 || memoryCalls > 0;
+	if (hasLearning && toolCount) {
+		shownParts.push({ label: t("chat.work.toolsOnly", { tools: toolCount, plural: toolCount === 1 ? "" : "s" }) });
+	}
+	if (skillCount) {
+		const label = t("chat.work.skillCount", { count: skillCount, plural: skillCount === 1 ? "" : "s" });
+		shownParts.push({ label, icon: BookOpen, count: skillCount });
+		say(label);
+	}
+	if (memoryCalls) {
+		const label = t("chat.work.memoryCount", { count: memoryCalls, plural: memoryCalls === 1 ? "" : "s" });
+		shownParts.push({ label, icon: Brain, count: memoryCalls });
+		say(label);
+	}
 	// A card that produced nothing names what it read and searched among its facts (the button's name, Copy summary);
 	// its head says the same in Orca's sentence.
 	if (facts.length === produced) {
@@ -344,24 +388,25 @@ export function ExecutionGroup({
 	// Orca's run header (`NativeChatToolRun`): what the calls did, in first-use order, instead of a step count. A device
 	// call is named by its device (`write xd://lsp` is a lookup, not an edit); agent-desktop's calls are the desktop
 	// steps before it, and a read of `xd://<tool>` docs is no file read.
-	const runSentence = toolRunSentence(
-		groupEntries.flatMap(([, entry]) =>
-			isSkippedWork(entry) || agentDesktopCall(entry.toolName, entry.args) || isToolDocsRead(entry)
-				? []
-				: [
-						{
-							name: (entry.toolName === "write" && xdevWriteTarget(entry.args)) || entry.toolName,
-							command: entry.args.command ?? entry.args.cmd,
-						},
-					],
-		),
-		{ live: state === "running" },
-		runSentenceWords(t),
-	);
-	const shownParts =
-		state !== "running" && desktopFact
-			? [desktopFact, ...(runSentence ? [runSentence] : [])]
-			: [runSentence ?? t("chat.work.stepCount", { total: totalSteps, plural })];
+	if (!hasLearning) {
+		const runSentence = toolRunSentence(
+			groupEntries.flatMap(([, entry]) =>
+				isSkippedWork(entry) || agentDesktopCall(entry.toolName, entry.args) || isToolDocsRead(entry)
+					? []
+					: [
+							{
+								name: (entry.toolName === "write" && xdevWriteTarget(entry.args)) || entry.toolName,
+								command: entry.args.command ?? entry.args.cmd,
+							},
+						],
+			),
+			{ live: state === "running" },
+			runSentenceWords(t),
+		);
+		if (state !== "running" && desktopFact) shownParts.push({ label: desktopFact });
+		if (runSentence) shownParts.push({ label: runSentence });
+		if (!shownParts.length) shownParts.push({ label: t("chat.work.stepCount", { total: totalSteps, plural }) });
+	}
 	const commandFailures = verdict.failedCommands.filter(command => !checkKind(command.command));
 	// A failure whose call said nothing is named by that call, so the chip never reads a bare "Error".
 	const failedCall = verdict.error?.cause
@@ -403,21 +448,13 @@ export function ExecutionGroup({
 	const toggleDuration = headline === turnStatus ? null : duration;
 	const lanes = new Set(agents.map(agent => agent.id));
 	const shownNotes = notes?.filter(note => !settlesLanesOnly(note, lanes));
-	// Skills in the order the run met them: the prompt that began it, skills injected into it, then the ones it read.
-	const skills = mergeSkills(
-		(leadingSkills ?? []).map(name => ({ name })),
-		(notes ?? []).flatMap(note => {
-			const name = skillPromptName(note);
-			return name ? [{ name }] : [];
-		}),
-		outcome.skills,
-	);
 	const header = (
 		// controls-ok: the omp-execution-group-header class draws the whole control
 		<button
 			aria-expanded={expanded}
 			className={cx(
 				"omp-execution-group-header omp-execution-group-header--embedded flex min-h-7 w-fit max-w-full min-w-0 items-center gap-1.5 rounded-(--sc-radius-sm) px-1.5 text-left text-sc-sm transition-colors duration-(--sc-duration-instant) hover:bg-(--sc-hover)",
+				state !== "running" && hasLearning && "@container/activity",
 				state === "failed"
 					? "text-(--sc-danger)"
 					: "text-(--sc-text-muted) hover:text-(--sc-text) aria-expanded:text-(--sc-text-secondary)",
@@ -425,7 +462,7 @@ export function ExecutionGroup({
 			onClick={() => onExpandedChange(!expanded)}
 			type="button"
 			// The words the toggle shows come first, so a voice command can name it by them; every fact follows.
-			aria-label={`${[toggleDuration, shownParts.join(" · ")].filter(Boolean).join(" · ")}. ${t("chat.process.title")}: ${summary}${duration && !toggleDuration ? ` · ${duration}` : ""}`}
+			aria-label={`${[toggleDuration, shownParts.map(part => part.label).join(" · ")].filter(Boolean).join(" · ")}. ${t("chat.process.title")}: ${summary}${duration && !toggleDuration ? ` · ${duration}` : ""}`}
 		>
 			{/* One line of whole parts — the run's time first, where the live clock stood, then the
 			    facts, then the meter. A card too narrow for them all drops whole parts from the end
@@ -439,9 +476,20 @@ export function ExecutionGroup({
 					) : null}
 					{shownParts.length ? (
 						<span aria-atomic="true" aria-live="polite" className="omp-execution-group-summary" role="status">
-							{shownParts.map((part, index) => (
-								<span className="omp-summary-part" key={part}>
-									{index ? ` · ${part}` : part}
+							{shownParts.map(({ label, icon: Icon, count }, index) => (
+								<span className="omp-summary-part" key={label}>
+									{index ? " · " : null}
+									{Icon ? (
+										<span
+											className="@max-[16rem]/activity:after:content-[attr(data-count)]"
+											data-count={count}
+										>
+											<Icon aria-hidden className="inline size-(--sc-icon-sm) align-text-bottom me-1" />
+											<span className="@max-[16rem]/activity:sr-only">{label}</span>
+										</span>
+									) : (
+										label
+									)}
 								</span>
 							))}
 						</span>
@@ -788,7 +836,19 @@ export function ExecutionGroup({
 			/>
 			<Collapse open={expanded}>
 				<StepRevealContext.Provider value={reveal}>
-					<div className="omp-execution-group-body">{children}</div>
+					<div className="omp-execution-group-body">
+						{routedSkills?.map(name => (
+							<div
+								key={name}
+								className="flex min-w-0 items-center gap-2 py-1 text-sc-sm text-(--sc-text-secondary)"
+							>
+								<BookOpen aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
+								<span className="shrink-0">{t("chat.work.routedSkill")}</span>
+								<span className="min-w-0 wrap-anywhere text-(--sc-text-muted)">· {name}</span>
+							</div>
+						))}
+						{children}
+					</div>
 				</StepRevealContext.Provider>
 			</Collapse>
 		</section>

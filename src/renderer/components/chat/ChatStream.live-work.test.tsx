@@ -276,8 +276,8 @@ describe("a completed A2UI call in the compact transcript", () => {
 	});
 });
 
-describe("an Antigravity bot's status board", () => {
-	it.each([undefined, "paired-host"])("shows one card live and on reload (device %s)", async device => {
+describe("a bot chat on this computer or a paired host", () => {
+	function botTab(device?: string) {
 		const tabId = device ? "view-tab" : "host-tab";
 		const home = "momo-journal:ag-1";
 		const bot = {
@@ -313,6 +313,83 @@ describe("an Antigravity bot's status board", () => {
 				},
 			],
 		});
+		return tabId;
+	}
+
+	it.each([undefined, "paired-host"])(
+		"keeps the route and skill call together live and on reload (device %s)",
+		async device => {
+			await open(botTab(device));
+			const name = "MCP Tool momo_skill";
+			const args = { action: "patch", name: "release-check" };
+			const user: AgentMessage = { role: "user", content: "Check release", timestamp: 1, entryId: "u" };
+			const route: AgentMessage = {
+				role: "custom",
+				customType: "momo-routed-skills",
+				display: false,
+				content: "",
+				details: { names: ["release-check"] },
+				timestamp: 1,
+				entryId: "r",
+			};
+			const call: AgentMessage = {
+				role: "assistant",
+				content: [{ type: "toolCall", id: "patch", name, arguments: args }],
+				stopReason: "toolUse",
+				timestamp: 2,
+				entryId: "c",
+			};
+			const result: AgentMessage = {
+				role: "toolResult",
+				toolName: name,
+				toolCallId: "patch",
+				content: "ok",
+				timestamp: 3,
+				isError: false,
+				entryId: "t",
+			};
+			await play([
+				{ type: "agent_start" },
+				{ type: "turn_start" },
+				{ type: "message_end", message: user },
+				{ type: "message_end", message: route },
+				{ type: "message_end", message: call },
+				{ type: "tool_execution_start", toolCallId: "patch", toolName: name, args },
+			]);
+			const check = async () => {
+				const header = host.querySelector<HTMLButtonElement>(".omp-execution-group-header");
+				expect(header?.textContent).toContain("1 tool · 1 skill");
+				if (header?.getAttribute("aria-expanded") === "false") await act(async () => header.click());
+				expect(transcript().cards).toBe(1);
+				expect(transcript().cardText).toContain("Skill applied automatically· release-check");
+				expect(transcript().cardText).toContain("Patch skill");
+				expect(transcript().cardText).not.toContain("MCP Tool");
+			};
+			await check();
+			served = [
+				user,
+				route,
+				call,
+				result,
+				{ role: "assistant", content: "Done", stopReason: "stop", timestamp: 4, entryId: "a" },
+			];
+			await play([
+				{ type: "tool_execution_end", toolCallId: "patch", toolName: name, result, isError: false },
+				{ type: "message_end", message: result },
+				{ type: "agent_end", messages: served },
+			]);
+			await check();
+			await act(async () => {
+				useMessagesStore.getState().reset();
+				useToolsStore.getState().reset();
+			});
+			await act(async () => hydrateSession());
+			await check();
+		},
+	);
+
+	it.each([undefined, "paired-host"])("shows one status board live and on reload (device %s)", async device => {
+		const tabId = botTab(device);
 		const name = "MCP Tool momo_a2ui";
 		const id = "acp-1";
 		const args = {

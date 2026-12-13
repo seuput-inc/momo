@@ -206,6 +206,29 @@ describe("a prompt and its reply", () => {
 		expect(store.getState().liveMessages[0]?.optimisticDelivered).toBeUndefined();
 	});
 
+	it("matches a shared tab's echo before the stock router added its note", () => {
+		store.getState().setSharedTab(true);
+		echo(PROMPT);
+		const enriched = user(
+			`${PROMPT}\n\n<momo-bot-note>\n<momo-routed-skills>["qa"]</momo-routed-skills>\nProcedure\n</momo-bot-note>`,
+			1,
+			"entry",
+		);
+		apply({ type: "message_end", message: enriched });
+		expect(store.getState().liveMessages).toMatchObject([{ optimisticDelivered: true, content: enriched.content }]);
+		apply({ type: "agent_end", isTerminal: true, messages: [enriched] });
+		expect(store.getState().liveMessages).toEqual([]);
+		expect(store.getState().messages).toEqual([enriched]);
+
+		// A paired tab reconnecting can see the persisted prompt before message_end.
+		store.getState().reset();
+		store.getState().setSharedTab(true);
+		echo(PROMPT);
+		store.getState().reconcileFetched([enriched]);
+		expect(store.getState().liveMessages).toEqual([]);
+		expect(store.getState().messages).toEqual([enriched]);
+	});
+
 	it("never put another viewer's run under this window's prompt on a shared tab whose host never delivers prompts", () => {
 		store.getState().setSharedTab(true);
 		const hostNow = Date.now() - SKEW_MS;

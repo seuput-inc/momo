@@ -343,19 +343,19 @@ export function ToolCard({
 	const isAborted = status === "aborted";
 	const now = useNowTick(isPartial);
 	const duration = entry ? durationBetween(entry.startTime, isPartial ? now : entry.endTime) : null;
+	const Renderer = getToolRenderer(toolName, args);
+	const cwd = useSessionStore(s => s.cwd);
+	const header = getToolHeader(toolName, args, cwd);
 	// While args stream in, `args` is still {} — surface the raw partial JSON
 	// (truncated) so a long bash/edit call doesn't sit as an empty row until
 	// message_end.
 	const streamingSummary =
-		entry?.status === "pending" && typeof entry.streamingArgs === "string"
+		!header.learning && entry?.status === "pending" && typeof entry.streamingArgs === "string"
 			? entry.streamingArgs.slice(0, 160)
 			: undefined;
-	const Renderer = getToolRenderer(toolName, args);
-	const cwd = useSessionStore(s => s.cwd);
-	const header = getToolHeader(toolName, args, cwd);
 	const KindIcon = header.icon;
 	const result = entry?.result;
-	const intent = showIntent ? stepIntent({ intent: entry?.intent, arguments: args }) : undefined;
+	const intent = showIntent && !header.learning ? stepIntent({ intent: entry?.intent, arguments: args }) : undefined;
 	// A target that only restates the intent (a wait's `i`, cut to its first line or 160 characters) is said once.
 	const targetCore = header.target.replace(/…$/, "").toLocaleLowerCase();
 	const restates =
@@ -483,7 +483,7 @@ export function ToolCard({
 						)}
 						title={target}
 					>
-						{target}
+						{header.learning ? `· ${target}` : target}
 					</span>
 				) : streamingSummary ? (
 					<span className="omp-tool-summary min-w-0 truncate font-mono text-(--sc-text-subtle)">
@@ -539,7 +539,7 @@ export function ToolCard({
 								isPartial={isPartial}
 								partialResult={partialResult}
 								interrupted={isAborted}
-								rowShowsTarget={targetShown}
+								rowShowsTarget={targetShown && !header.learning}
 							/>
 							{!isError && !isPartial && entry?.result != null ? (
 								<ToolResultMedia args={args} result={entry.result} toolName={toolName} />

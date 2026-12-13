@@ -435,6 +435,12 @@ pub enum Msg {
         turn_gen: Option<u64>,
         event: Box<AgentEvent>,
     },
+    AgentRoutedSkills {
+        generation: u64,
+        turn_gen: u64,
+        now_ms: u64,
+        names: Vec<String>,
+    },
     /// The stall watchdog's tick (`agent_lane/stall.rs`).
     AgentStallCheck,
     /// A `steer`'s recorded prompt learned its turn generation: the running turn took it, or the
@@ -2143,6 +2149,27 @@ impl Lane {
                 turn_gen,
                 event,
             } => self.on_agent_event(generation, turn_gen, *event),
+            Msg::AgentRoutedSkills {
+                generation,
+                turn_gen,
+                now_ms,
+                names,
+            } => {
+                if self.is_live(generation)
+                    && matches!(self.agent.turn_flight(), (current, true, _) if current == turn_gen)
+                {
+                    let scope = self
+                        .agent
+                        .resume_handle
+                        .as_ref()
+                        .map_or(self.tab.as_str(), |h| h.native_id.as_str());
+                    let frames = self
+                        .agent
+                        .transcript
+                        .record_routed_skills(scope, turn_gen, now_ms, names);
+                    self.emit_agent_frames(&frames);
+                }
+            }
             Msg::AgentStallCheck => self.on_agent_stall_check(),
             Msg::AgentPromptTurn {
                 generation,

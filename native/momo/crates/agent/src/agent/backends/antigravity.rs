@@ -1138,6 +1138,37 @@ pub fn antigravity_stdin_turn(
     Ok(line)
 }
 
+/// ACP can announce a read or MCP call with its title alone, then supply
+/// rawInput on a subsequent update. Keep the announcement open so the live
+/// step and its journal both receive the target before the result.
+pub fn awaiting_activity_input(title: &str, input: Option<&Value>) -> bool {
+    let bare = title.strip_prefix("MCP Tool ").unwrap_or(title);
+    let name = bare.strip_prefix("mcp__momo__").unwrap_or(bare);
+    let dispatcher = matches!(
+        title,
+        "MCP Tool" | "call_mcp_tool" | "default_api:call_mcp_tool"
+    );
+    if !dispatcher
+        && !matches!(
+            name,
+            "momo_skill"
+                | "momo_memory"
+                | "momo_recall"
+                | "view_file"
+                | "read"
+                | "read_file"
+                | "Read"
+        )
+    {
+        return false;
+    }
+    let Some(args) = input.and_then(Value::as_object) else {
+        return true;
+    };
+    args.is_empty()
+        || (args.contains_key("ToolName") && args.get("Arguments").is_none_or(Value::is_null))
+}
+
 /// Stateful line-by-line parser normalizing Antigravity CLI (`agy`) stream-json and ACP JSON-RPC
 /// notifications into [`AgentEvent`].
 #[derive(Debug, Default)]
@@ -1147,6 +1178,7 @@ pub struct AntigravityStreamParser {
     turn_open: bool,
     tool_names: HashMap<String, String>,
     started_tools: HashSet<String>,
+    awaiting_input: HashSet<String>,
     finished_tools: HashSet<String>,
     /// `init.permission_mode` of the current run; `Some("")` when its `init` named none.
     permission_mode: Option<String>,
@@ -1181,6 +1213,7 @@ impl AntigravityStreamParser {
         self.current_turn_id = None;
         self.turn_open = false;
         self.started_tools.clear();
+        self.awaiting_input.clear();
         self.finished_tools.clear();
         self.usage_steps.clear();
         self.saw_text = false;
@@ -1663,14 +1696,28 @@ impl AntigravityStreamParser {
             self.ensure_turn_open(None, None, events);
             self.tool_names.insert(call_id.to_owned(), name.clone());
             self.started_tools.insert(call_id.to_owned());
+            if awaiting_activity_input(&name, update.get("rawInput")) {
+                self.awaiting_input.insert(call_id.to_owned());
+            }
             events.push(AgentEvent::ToolCallStarted {
                 call_id: call_id.to_owned(),
                 name,
                 arguments: update.get("rawInput").cloned().map(Box::new),
             });
+        } else if self.awaiting_input.contains(call_id)
+            && let Some(name) = self.tool_names.get(call_id)
+            && !awaiting_activity_input(name, update.get("rawInput"))
+        {
+            self.awaiting_input.remove(call_id);
+            events.push(AgentEvent::ToolCallStarted {
+                call_id: call_id.to_owned(),
+                name: name.clone(),
+                arguments: update.get("rawInput").cloned().map(Box::new),
+            });
         }
         match status {
             Some("completed" | "failed" | "cancelled" | "canceled") => {
+                self.awaiting_input.remove(call_id);
                 if self.finished_tools.insert(call_id.to_owned()) {
                     events.push(AgentEvent::ToolCallFinished {
                         call_id: call_id.to_owned(),
@@ -1736,23 +1783,8 @@ impl AntigravityStreamParser {
                         }
                     }
                     Some("tool_call") => {
-                        let call_id = non_empty_str(update, "toolCallId")
-                            .unwrap_or("acp-tool")
-                            .to_owned();
-                        let name = non_empty_str(update, "title")
-                            .or_else(|| non_empty_str(update, "kind"))
-                            .unwrap_or("tool")
-                            .to_owned();
-                        let arguments = update.get("rawInput").cloned().map(Box::new);
-                        if self.started_tools.insert(call_id.clone()) {
-                            self.ensure_turn_open(None, None, events);
-                            self.tool_names.insert(call_id.clone(), name.clone());
-                            events.push(AgentEvent::ToolCallStarted {
-                                call_id,
-                                name,
-                                arguments,
-                            });
-                        }
+                        let call_id = non_empty_str(update, "toolCallId").unwrap_or("acp-tool");
+                        self.acp_tool_update(call_id, update, None, None, events);
                     }
                     Some("tool_call_update") => {
                         if let Some(id) = non_empty_str(update, "toolCallId") {

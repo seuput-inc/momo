@@ -10,7 +10,9 @@ import { asyncResultJobs } from "../../../shared/async-results";
 import type { AgentMessage, MessageContent } from "../../../shared/rpc-types";
 import { messageIdentity } from "../../lib/message-identity";
 import { isRenderableMessageText, messageText, splitReaction } from "../../lib/messages";
+import { promptSkills, skillNames } from "../../lib/prompt-text";
 import type { ReadGroupEntry, ReadGroupUsage } from "../../lib/read-group";
+import { asRecord } from "../../lib/wire-value";
 import type { TodoSnapshot } from "../../stores/todo";
 import { type ToolEntry, toolEntryKey } from "../../stores/tools";
 import type { TranscriptDetail } from "../../stores/ui";
@@ -34,6 +36,7 @@ interface ProcessMeta {
 	notes?: readonly AgentMessage[];
 	/** Skills the `/skill:` prompts (or injected skill prompts) that began this run named; the card lists them as used. */
 	skills?: readonly string[];
+	routedSkills?: readonly string[];
 	/** User turn boundary, including user messages hidden from the rendered transcript. */
 	turnStartedAt?: number;
 }
@@ -397,7 +400,17 @@ export function buildHistoryRows(
 	detail: TranscriptDetail,
 	preservedProcessStarts?: ReadonlySet<string>,
 ): HistoryRow[] {
+	return buildTranscriptHistory(messages, detail, preservedProcessStarts).rows;
+}
+
+/** A route belongs to the first work block after delivery, including its in-flight first step. */
+export function buildTranscriptHistory(
+	messages: AgentMessage[],
+	detail: TranscriptDetail,
+	preservedProcessStarts?: ReadonlySet<string>,
+) {
 	const rows: HistoryRow[] = [];
+	let routedSkills: string[] = [];
 	// Agent notices delivered during a run and the run time each one is owned at (the shared run interval decides).
 	const duringRunNotes = new Map<AgentMessage, number>();
 	// Stock's persisted todo reminders, folded into the run they continued once rows exist.
@@ -418,8 +431,10 @@ export function buildHistoryRows(
 			...summarizeProcess(processMessages),
 			turnStartedAt,
 			...(leadingSkills.length ? { skills: leadingSkills } : {}),
+			...(routedSkills.length ? { routedSkills } : {}),
 		});
 		processMessages = [];
+		routedSkills = [];
 		leadingSkills = [];
 	};
 
@@ -437,6 +452,15 @@ export function buildHistoryRows(
 			flushProcess();
 			turnStartedAt = messageTimestampMs(incoming);
 			leadingSkills = [];
+		}
+		if (detail === "compact") {
+			if (incoming.role === "user") {
+				if (steersRun) flushProcess();
+				routedSkills = promptSkills(messageText(incoming));
+			} else if (incoming.role === "custom" && incoming.customType === "momo-routed-skills") {
+				routedSkills = skillNames(asRecord(incoming.details)?.names);
+				continue;
+			}
 		}
 		// Keep an explicitly opened live phase in place when it finalizes.
 		if (preservedProcessStarts?.has(`message-${messageKey(incoming)}`)) flushProcess();
@@ -460,7 +484,6 @@ export function buildHistoryRows(
 		// A steer is the person's message in the chat, where the model received it: the card above ends there and the
 		// run's next calls start a card under it. The turn goes on (no new `turnStartedAt`).
 		if (steersRun) {
-			flushProcess();
 			rows.push({ kind: "message", message, inRun: true });
 			inRun = true;
 			continue;
@@ -479,6 +502,25 @@ export function buildHistoryRows(
 			rows.push({ kind: "message", message });
 			duringRunNotes.set(message, messageTimestampMs(message));
 			continue;
+		}
+		// A plain reply can use routed guidance without calling a tool or thinking aloud.
+		// Keep the answer in chat and use its identity for the activity-only disclosure.
+		if (
+			routedSkills.length &&
+			message.role === "assistant" &&
+			!processMessages.length &&
+			!messageContent(message).some(
+				block =>
+					block.type === "toolCall" || (block.type === "thinking" && isRenderableMessageText(block.thinking)),
+			)
+		) {
+			processMessages.push({
+				role: "assistant",
+				timestamp: message.timestamp,
+				id: message.id,
+				entryId: message.entryId,
+				content: [],
+			});
 		}
 		if (
 			detail !== "compact" ||
@@ -513,7 +555,7 @@ export function buildHistoryRows(
 			);
 			if (views.length > 0) {
 				const work = message.content.filter(block => block.type !== "text" && !views.includes(block));
-				if (work.length > 0) processMessages.push({ ...message, content: work });
+				if (work.length > 0 || routedSkills.length) processMessages.push({ ...message, content: work });
 				flushProcess();
 				if (text.some(block => isRenderableMessageText(block.text))) {
 					rows.push({ kind: "message", message: { ...message, content: text }, inRun: true });
@@ -581,7 +623,7 @@ export function buildHistoryRows(
 			stops.add(index + 1);
 		}
 	}
-	return chargeJobFailures(
+	const history = chargeJobFailures(
 		foldJobDeliveries(
 			foldTodoReminders(
 				foldRepeatedAnswers(
@@ -594,6 +636,7 @@ export function buildHistoryRows(
 		),
 		messages,
 	);
+	return { rows: history, routedSkills };
 }
 
 /**

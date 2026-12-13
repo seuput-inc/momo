@@ -8,6 +8,8 @@
  * not know the marker shows it as an ordinary one-field ask; its free text comes back as `{text}`.
  */
 
+import { momoToolCall } from "./momo-tool-call";
+
 /** On since the renderer draws its surfaces (A2uiRenderer); false takes the tool away, `MOMO_TEST_A2UI=1` keeps it for tests. */
 export const A2UI_ENABLED = true;
 
@@ -40,25 +42,7 @@ export function isA2uiToolName(name: string): boolean {
  * An empty object keeps a recognized call in its chat row while its arguments are still arriving.
  */
 export function a2uiToolArgs(name: string, args: Record<string, unknown> = {}): Record<string, unknown> | undefined {
-	// ACP uses the display title as the call name. Even a named title may carry a dispatcher envelope.
-	const named = isA2uiToolName(name);
-	if (!named && name !== "MCP Tool" && name !== "call_mcp_tool" && name !== "default_api:call_mcp_tool")
-		return undefined;
-	if (!isRecord(args)) return named ? {} : undefined;
-	if (args.ServerName !== undefined && args.ServerName !== "momo") return undefined;
-	if (!named || args.ToolName !== undefined) {
-		if (typeof args.ToolName !== "string" || !isA2uiToolName(args.ToolName)) return undefined;
-	}
-	if (args.Arguments === undefined) return args;
-	let payload = args.Arguments;
-	if (typeof payload === "string") {
-		try {
-			payload = JSON.parse(payload);
-		} catch {
-			return {};
-		}
-	}
-	return isRecord(payload) ? payload : {};
+	return momoToolCall(name, args, tool => (isA2uiToolName(tool) ? A2UI_TOOL : undefined))?.args;
 }
 
 /** The spec's error object (A2UI v1.0 "Standard validation error format", plus the integrity codes). */

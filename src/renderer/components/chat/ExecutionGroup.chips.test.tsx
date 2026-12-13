@@ -65,7 +65,7 @@ const edit: ToolEntry = {
 };
 
 /** What a transcript row hands the card besides its calls. */
-type CardExtra = Pick<ComponentProps<typeof ExecutionGroup>, "notes" | "leadingSkills">;
+type CardExtra = Pick<ComponentProps<typeof ExecutionGroup>, "notes" | "leadingSkills" | "routedSkills">;
 
 /** The card with its own open state, and a body holding one tool card per call id. */
 function Card({ ids, live = false, extra }: { ids: string[]; live?: boolean; extra?: CardExtra }) {
@@ -340,6 +340,24 @@ describe("what the run leaned on", () => {
 			},
 		);
 		expect(chip("skills")?.getAttribute("aria-label")).toBe("Skills used: review, how");
+	});
+
+	it.each([true, false])("counts distinct skill names and memory calls in the disclosure (live=%s)", async live => {
+		await mount(
+			[
+				["skill-1", read("skill://release-check", 0)],
+				["patch", { ...edit, toolName: "mcp__momo__momo_skill", args: { action: "patch", name: "release-check" } }],
+				["recall", { ...edit, toolName: "momo_recall", args: { query: "past reviews" } }],
+				["remember", { ...edit, toolName: "momo_memory", args: { action: "add", text: "saved note" } }],
+			],
+			live,
+			{ routedSkills: ["release-check", "qa"] },
+		);
+		const header = container.querySelector(".omp-execution-group-header") as HTMLElement;
+		expect(header.textContent).toContain("4 tools · 2 skills · 2 memory actions");
+		await click(header);
+		expect(body()?.textContent).toContain("Skill applied automatically· release-check");
+		expect(body()?.textContent).toContain("Skill applied automatically· qa");
 	});
 
 	it("shows the skill a /skill: prompt started the run with, though the run read none", async () => {

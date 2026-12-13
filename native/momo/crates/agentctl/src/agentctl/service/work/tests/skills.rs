@@ -286,6 +286,7 @@ async fn routing_keeps_the_index_small_and_uses_only_current_outcomes() {
     }
     let idle = control.bot_skill_context(owner, "hello", None).await;
     assert!(idle.contains("alpha — Audit invoice totals") && idle.contains("momo-mobile-emulator"));
+    assert!(AgentControl::routed_skill_names(&idle).is_none());
     assert!(!idle.contains("Procedure") && idle.len() < 1000, "{idle}");
     let task = "Audit invoice totals";
     let stock =
@@ -294,6 +295,8 @@ async fn routing_keeps_the_index_small_and_uses_only_current_outcomes() {
     let note = stock(task).await.unwrap();
     assert!(
         note.starts_with("Audit invoice totals\n\n<momo-bot-note>")
+            && note
+                .contains(r#"<momo-routed-skills>["alpha","beta","delta"]</momo-routed-skills>"#)
             && note.contains("Procedure")
             && !note.contains("Skill index")
     );
@@ -301,6 +304,10 @@ async fn routing_keeps_the_index_small_and_uses_only_current_outcomes() {
         call(&control, json!({"action":"record_outcome","name":name,"success":success,"reason":"private feedback"})).await;
     }
     let routed = control.bot_skill_context(owner, task, None).await;
+    assert_eq!(
+        AgentControl::routed_skill_names(&routed).unwrap(),
+        ["gamma", "beta", "delta"]
+    );
     assert_eq!(routed.matches("Procedure").count(), 3);
     assert!(!routed.contains("Procedure alpha") && !routed.contains("private feedback"));
     assert!(routed.find("Procedure gamma").unwrap() < routed.find("Procedure beta").unwrap());
@@ -410,6 +417,7 @@ async fn worker_open_delivers_only_matches_inside_the_original_dispatch() {
         .unwrap();
     assert!(
         message.contains("Run release-check now.")
+            && message.contains(r#"<momo-routed-skills>["release-check"]</momo-routed-skills>"#)
             && message.contains("1. Check logs.")
             && message.contains("momo dispatch d1"),
         "{message}"

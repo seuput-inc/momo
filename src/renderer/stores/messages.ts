@@ -1,6 +1,7 @@
 import { createStore } from "zustand/vanilla";
 import type { AgentMessage, AgentSessionEvent, MessagesPage, ReadGroupTarget } from "../../shared/rpc-types";
 import { messageIdentity, sameDelivery, sameMessageContent } from "../lib/message-identity";
+import { withoutRoutedNote } from "../lib/prompt-text";
 import { applyTurnMeterEvent, EMPTY_TURN_METER, type TurnMeter } from "../lib/turn-meter";
 import { createScopedStoreHook } from "./session-runtime-context";
 import { appendToGroup } from "./store-collections";
@@ -179,7 +180,8 @@ function recordDelivery(
 		messages.push(message);
 		return message;
 	}
-	const text = userText(message);
+	// The stock router appends a private bot note after the shared viewer sent its echo.
+	const text = withoutRoutedNote(userText(message));
 	let index = messages.findIndex(entry => isWaitingEcho(entry) && userText(entry) === text);
 	if (index < 0 && !shared && !message.steering)
 		index = messages.findIndex(entry => isWaitingEcho(entry) && !entry.steering);
@@ -210,7 +212,18 @@ function optimisticUserWasCommitted(message: AgentMessage, fetched: AgentMessage
 	if (message.optimisticAfterEntryId !== null && anchorIndex < 0) return false;
 	for (let i = anchorIndex + 1; i < fetched.length; i++) {
 		const entry = fetched[i];
-		if (entry.entryId !== undefined && sameMessageContent(message, entry)) return true;
+		if (entry.entryId === undefined || entry.role !== "user") continue;
+		if (sameMessageContent(message, entry)) return true;
+		// A snapshot can overtake message_end. Compare the original blocks, including attachments.
+		if (isWaitingEcho(message) && userText(entry).includes("<momo-routed-skills>")) {
+			const content =
+				typeof entry.content === "string"
+					? withoutRoutedNote(entry.content)
+					: entry.content?.map(block =>
+							block.type === "text" ? { ...block, text: withoutRoutedNote(block.text) } : block,
+						);
+			if (sameMessageContent(message, { ...entry, content })) return true;
+		}
 	}
 	return false;
 }

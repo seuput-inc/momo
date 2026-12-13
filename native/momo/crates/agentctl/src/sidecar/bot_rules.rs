@@ -420,11 +420,17 @@ pub(super) fn note(digest: &str) -> String {
 }
 
 /// A message with the bot note this lane appended to it taken off (the owner's words as they typed them).
-fn without_note(text: &str) -> &str {
-    match text.rfind("\n\n<momo-bot-note>\n") {
-        Some(at) if text.trim_end().ends_with("</momo-bot-note>") => &text[..at],
-        _ => text,
+pub(super) fn split_note(text: &str) -> (&str, Option<&str>) {
+    if let Some((body, note)) = text.rsplit_once("\n\n<momo-bot-note>\n")
+        && let Some(note) = note.trim_end().strip_suffix("</momo-bot-note>")
+    {
+        return (body, Some(note));
     }
+    (text, None)
+}
+
+fn without_note(text: &str) -> &str {
+    split_note(text).0
 }
 
 /// A prompt as the person (or the agent that opened the session) gave it: the pending worker contract this lane put

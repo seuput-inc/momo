@@ -119,6 +119,34 @@ afterEach(async () => {
 	vi.useRealTimers();
 });
 describe("live work", () => {
+	it.each([
+		["momo_skill", { action: "list" }, "List skills"],
+		["mcp_momo_momo_skill", { action: "view", name: "qa" }, "View skill · qa"],
+		["momo/momo_skill", { action: "record_outcome", name: "qa", success: false }, "Record skill outcome · qa"],
+		["momo_memory", { action: "curate" }, "Organize memory"],
+		[
+			"MCP Tool momo_recall",
+			{ ServerName: "momo", ToolName: "momo_recall", Arguments: { query: "PR" } },
+			"Recall memory · PR",
+		],
+		["write", { path: "xd://momo_skill", content: '{"action":' }, "Skill"],
+		["read", { path: "SKILL.md" }, "Use skill"],
+		["Read", { file_path: "guides/qa/SKILL.md" }, "Use skill · qa"],
+		["read_file", { Path: "skill://qa" }, "Use skill · qa"],
+	])("uses the recorded skill or memory action in %s while the call runs", (tool, args, label) => {
+		expect(workNarrative(tool, args, translate, progress, "Checking")).toBe(label);
+	});
+
+	it.each([
+		["MCP Tool", { ServerName: "other", ToolName: "momo_skill" }],
+		["mcp__other__momo_memory", { action: "add" }],
+		["MCP Tool momo_recall", { ToolName: "momo_skill" }],
+		["write", { path: "skills/qa/SKILL.md" }],
+		["read", { path: "https://example.com/docs/SKILL.md" }],
+	])("preserves the caller's intent on unrelated %s calls", (tool, args) => {
+		expect(workNarrative(tool, args, translate, progress, "Checking")).toBe("Checking");
+	});
+
 	it("uses stock intent precedence and localized tool target fallback", () => {
 		const t = translate;
 		expect(workNarrative("read", { intent: "Arg intent" }, t, progress, "Wire intent")).toBe("Wire intent");

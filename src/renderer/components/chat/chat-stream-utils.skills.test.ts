@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentMessage } from "../../../shared/rpc-types";
-import { buildHistoryRows, type HistoryRow } from "./chat-stream-utils";
+import { buildHistoryRows, buildTranscriptHistory, type HistoryRow } from "./chat-stream-utils";
 
 const skillPrompt = (name: string, timestamp: number, attribution: "user" | "agent" = "user"): AgentMessage => ({
 	role: "custom",
@@ -27,6 +27,41 @@ const answer = (timestamp: number): AgentMessage => ({
 const runs = (rows: HistoryRow[]) => rows.filter(row => row.kind === "process");
 
 describe("the skills a work row's prompt named", () => {
+	it("gives the first streaming step and restored card the same route, even for an answer without tool calls", () => {
+		const prompt: AgentMessage = { role: "user", content: "Review this", timestamp: 1 };
+		const route: AgentMessage = {
+			role: "custom",
+			customType: "momo-routed-skills",
+			display: false,
+			details: { names: ["qa", "qa", "release-check"] },
+			timestamp: 2,
+		};
+		const answer: AgentMessage = { role: "assistant", content: "Reviewed", timestamp: 3 };
+		const live = buildTranscriptHistory([prompt, route], "compact");
+		expect(live.rows).toHaveLength(1);
+		expect(live.routedSkills).toEqual(["qa", "release-check"]);
+		const restored = buildTranscriptHistory([prompt, route, answer, prompt, answer], "compact");
+		expect(restored.rows.filter(row => row.kind === "process")).toMatchObject([
+			{ routedSkills: live.routedSkills, toolCallIds: [] },
+		]);
+		expect(restored.routedSkills).toEqual([]);
+	});
+
+	it("keeps a routed stock skill on the first card across narration and steers", () => {
+		const prompt = {
+			...user(1),
+			content:
+				'Check\n\n<momo-bot-note>\n<momo-routed-skills>["qa"]</momo-routed-skills>\nGuidance\n</momo-bot-note>',
+		};
+		const rows = runs(
+			buildHistoryRows(
+				[prompt, call("a", 2), answer(3), call("b", 4), { ...user(5), steering: true }, call("c", 6)],
+				"compact",
+			),
+		);
+		expect(rows.map(row => row.routedSkills)).toEqual([["qa"], undefined, undefined]);
+	});
+
 	it("gives the run a /skill: prompt started the skill, and no later run of another turn", () => {
 		const rows = runs(
 			buildHistoryRows(

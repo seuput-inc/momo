@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use super::auto_title::{SessionTitle, TitleCancel, TitleJob, TitleSource, TitleTarget, TitleTask};
+use crate::agent::backends::antigravity::awaiting_activity_input;
 use crate::agent::speed::{self, SpeedMode, SpeedSupport};
 use crate::agent::turn_state::{
     CompactionChange, DETAIL_COMPACTED, DETAIL_COMPACTING, TurnCapabilities, TurnObserver,
@@ -35,7 +36,7 @@ use crate::agent::{
     AgentSession, ApprovalDecision, ApprovalMode, BackendId, DirectApiConfig, ResumeHandle,
     SessionSpec, TurnAttachment, TurnFinishReason, TurnInput,
 };
-use crate::agentctl::service::a2ui;
+use crate::agentctl::service::{AgentControl, a2ui};
 use crate::server::Fault;
 
 /// Live non-OMP session running inside a tab lane.
@@ -155,29 +156,59 @@ use crate::agent::journal::{
     usable_session_title,
 };
 
+/// Provider journals keep the user input, not its system instructions. Carry
+/// just the route marker in the existing hidden bot note so every adapter can
+/// replay the same activity without copying procedures to the user message.
+fn include_skill_context(input: &mut TurnInput, context: &str) -> Option<Vec<String>> {
+    let names = AgentControl::routed_skill_names(context);
+    let mut procedures = context;
+    if names.is_some()
+        && let Some((marker, rest)) = context.split_once('\n')
+    {
+        let (body, digest) = super::bot_rules::split_note(&input.prompt);
+        let note = match digest {
+            Some(text) => format!("{marker}\n{}", text.trim_end_matches('\n')),
+            None => marker.to_owned(),
+        };
+        input.prompt = format!("{body}\n\n{}", super::bot_rules::note(&note));
+        procedures = rest;
+    }
+    if !procedures.is_empty() {
+        let system = input.system_prompt.get_or_insert_default();
+        system.push_str("\n\n");
+        system.push_str(procedures);
+    }
+    names
+}
+
+fn routed_skills_message(entry_id: String, timestamp: u64, names: Vec<String>) -> Value {
+    json!({
+        "role": "custom", "customType": "momo-routed-skills", "display": false,
+        "content": "", "details": { "names": names }, "entryId": entry_id, "timestamp": timestamp,
+    })
+}
+
+fn user_text_mut(msg: &mut Value) -> Option<&mut Value> {
+    match msg.get_mut("content")? {
+        Value::Array(blocks) => blocks
+            .iter_mut()
+            .find(|block| block["type"] == "text")?
+            .get_mut("text"),
+        text @ Value::String(_) => Some(text),
+        _ => None,
+    }
+}
+
 /// A user row's text without what this lane wrapped around it on its way to the backend (the worker contract ahead
 /// of it, the bot note after it): the rows a resume or a journal reads back hold the message as it was sent.
 fn without_lane_wrappers(mut msg: Value) -> Value {
-    fn clean(text: &mut Value) {
-        if let Some(raw) = text.as_str() {
-            let kept = super::bot_rules::owner_words(raw);
-            if kept.len() != raw.len() {
-                *text = Value::String(kept.to_owned());
-            }
+    if let Some(text) = user_text_mut(&mut msg)
+        && let Some(raw) = text.as_str()
+    {
+        let kept = super::bot_rules::owner_words(raw);
+        if kept.len() != raw.len() {
+            *text = Value::String(kept.to_owned());
         }
-    }
-    match msg.get_mut("content") {
-        Some(Value::Array(blocks)) => {
-            if let Some(text) = blocks
-                .iter_mut()
-                .find(|block| block["type"] == "text")
-                .and_then(|block| block.get_mut("text"))
-            {
-                clean(text);
-            }
-        }
-        Some(text @ Value::String(_)) => clean(text),
-        _ => {}
     }
     msg
 }
@@ -528,7 +559,20 @@ impl AgentTranscriptBridge {
                     obj.insert("entryId".to_owned(), Value::String(entry_id));
                 }
             }
+            let names = if msg["role"] == "user" {
+                user_text_mut(&mut msg)
+                    .and_then(|text| super::bot_rules::split_note(text.as_str()?).1)
+                    .and_then(AgentControl::routed_skill_names)
+            } else {
+                None
+            };
+            let timestamp = msg["timestamp"].as_u64().unwrap_or_default();
             self.history.push(normalize_continuation_entry(msg));
+            if let Some(names) = names {
+                let id = self.alloc_entry_id(session_scope);
+                self.history
+                    .push(routed_skills_message(id, timestamp, names));
+            }
         }
         self.version += 1;
     }
@@ -587,15 +631,41 @@ impl AgentTranscriptBridge {
             "content": content,
             "timestamp": now_ms,
         });
+        self.stage_prompt(entry, turn_gen, aside_key);
+        entry_id
+    }
+
+    fn stage_prompt(&mut self, message: Value, turn_gen: Option<u64>, aside_key: Option<String>) {
         if aside_key.is_none() {
-            self.commit_entry(entry.clone());
+            self.commit_entry(message.clone());
         }
         self.pending_users.push(PendingPrompt {
             turn_gen,
-            message: entry,
+            message,
             aside_key,
         });
-        entry_id
+    }
+
+    /// The judge can already have delivered this turn's prompt. Otherwise
+    /// deliver the note with it when the adapter emits its first event.
+    pub(super) fn record_routed_skills(
+        &mut self,
+        scope: &str,
+        turn_gen: u64,
+        now_ms: u64,
+        names: Vec<String>,
+    ) -> Vec<Value> {
+        let id = self.alloc_entry_id(scope);
+        self.stage_prompt(
+            routed_skills_message(id, now_ms, names),
+            Some(turn_gen),
+            None,
+        );
+        let mut frames = Vec::new();
+        if self.turn_active && self.turn_gen == turn_gen {
+            self.flush_users(turn_gen, &mut frames);
+        }
+        frames
     }
 
     pub(super) fn confirm_aside(&mut self, entry_id: &str) -> Option<String> {
@@ -1356,12 +1426,13 @@ impl AgentTranscriptBridge {
                 // A backend that announces a call before its arguments stream (Claude's `tool_use` block, a direct
                 // API's) runs it once it reports the call again whole; the others report a call as it runs.
                 let announced = self.tool_calls.iter().any(|call| call.call_id == *call_id);
-                // ACP sometimes sends only "MCP Tool momo_a2ui". Keep that announcement
-                // open until the validated MCP input arrives, just like streamed arguments.
+                // ACP may send only the title until the input arrives on a later update
+                // or through the validated A2UI call.
                 let awaiting_input = backend
                     == BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity)
-                    && a2ui::a2ui_tool_args(name, args.as_ref())
-                        .is_some_and(|input| !input["messages"].is_array());
+                    && (awaiting_activity_input(name, args.as_ref())
+                        || a2ui::a2ui_tool_args(name, args.as_ref())
+                            .is_some_and(|input| !input["messages"].is_array()));
                 let runs = !awaiting_input
                     && (announced || args.is_some() || !streams_tool_arguments(backend));
                 if let Some(existing) = self.tool_calls.iter_mut().find(|c| c.call_id == *call_id) {
@@ -4849,10 +4920,13 @@ impl AgentBackend {
                                 None,
                             )
                             .await;
-                        if !context.is_empty() {
-                            let system = input.system_prompt.get_or_insert_default();
-                            system.push_str("\n\n");
-                            system.push_str(&context);
+                        if let Some(names) = include_skill_context(&mut input, &context) {
+                            let _ = inbox.send(super::lane::Msg::AgentRoutedSkills {
+                                generation,
+                                turn_gen,
+                                now_ms,
+                                names,
+                            });
                         }
                     }
                     let mut submitted = false;
@@ -7909,6 +7983,166 @@ mod tests {
             rules.contains("green and fast") && rules.contains("This chat runs on Antigravity CLI")
         );
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn acp_skills_and_memory_keep_late_input_in_one_live_and_saved_call() {
+        use crate::agent::backends::AntigravityStreamParser;
+        use crate::agent::journal::CliTranscriptJournal;
+
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        for (title, args) in [
+            (
+                "MCP Tool momo_skill",
+                json!({"action":"patch","name":"release-check"}),
+            ),
+            (
+                "MCP Tool mcp__momo__momo_memory",
+                json!({"action":"add","text":"Release process"}),
+            ),
+            ("MCP Tool momo_recall", json!({"query":"release"})),
+            (
+                "view_file",
+                json!({"AbsolutePath":"skills/release-check/SKILL.md"}),
+            ),
+            (
+                "call_mcp_tool",
+                json!({"ToolName":"momo_skill", "ServerName":"momo","Arguments":{"action":"view","name":"release-check"}}),
+            ),
+        ] {
+            let mut journal = CliTranscriptJournal::new(backend, "/repo".into(), None, None, None);
+            journal.record_user("Release", &[], None, Some(1)).unwrap();
+            let mut bridge = AgentTranscriptBridge::default();
+            let mut parser = AntigravityStreamParser::new();
+            let mut frames = Vec::new();
+            for update in [
+                json!({"sessionUpdate":"tool_call","toolCallId":"a","title":title}),
+                json!({"sessionUpdate":"tool_call_update","toolCallId":"a","rawInput":args}),
+                json!({"sessionUpdate":"tool_call_update","toolCallId":"a","rawInput":args,"status":"completed","rawOutput":"ok"}),
+            ] {
+                let line = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":update}});
+                for event in parser.parse_line(&line.to_string()).unwrap() {
+                    journal.observe_event(&event, Some(1)).unwrap();
+                    frames.extend(bridge.translate(backend, &event, 1, "s", 100));
+                }
+            }
+            journal
+                .observe_event(
+                    &AgentEvent::TurnFinished {
+                        turn_id: None,
+                        resume_handle: None,
+                        reason: TurnFinishReason::Completed,
+                    },
+                    Some(1),
+                )
+                .unwrap();
+            let starts: Vec<_> = frames
+                .iter()
+                .filter(|f| f["type"] == "tool_execution_start")
+                .collect();
+            assert_eq!(starts.len(), 1, "{title}");
+            assert_eq!(starts[0]["args"], args);
+            assert_eq!(bridge.all_messages()[0]["content"][0]["arguments"], args);
+            assert_eq!(journal.omp_messages()[1]["content"][0]["arguments"], args);
+        }
+    }
+
+    #[test]
+    fn routed_skills_follow_the_prompt_live_and_on_journal_replay() {
+        use crate::agent::ProviderCliKind;
+        use crate::agent::backends::direct_api::ConversationMessage;
+        use crate::agent::journal::{
+            CliTranscriptJournal, JournalStore,
+            conversation_messages_to_omp_transcript_with_timestamps,
+        };
+
+        let context =
+            "<momo-routed-skills>[\"release-check\"]</momo-routed-skills>\nPrivate procedure";
+        for admitted in [false, true] {
+            let mut input = TurnInput::text("Check release");
+            if admitted {
+                input
+                    .prompt
+                    .push_str("\n\n<momo-bot-note>\nDigest\n</momo-bot-note>");
+            }
+            let names = include_skill_context(&mut input, context).unwrap();
+            assert_eq!(names, ["release-check"]);
+            assert!(!input.prompt.contains("Private procedure"));
+            assert_eq!(input.prompt.contains("Digest"), admitted);
+            assert_eq!(
+                input.system_prompt.as_deref(),
+                Some("\n\nPrivate procedure")
+            );
+
+            let mut bridge = AgentTranscriptBridge::default();
+            bridge.record_user_message("bot", "Check release", &[], Some(1), 100);
+            let mut frames = Vec::new();
+            if admitted {
+                bridge.start_turn("bot", 1, &mut frames);
+            }
+            frames.extend(bridge.record_routed_skills("bot", 1, 100, names));
+            if !admitted {
+                bridge.start_turn("bot", 1, &mut frames);
+            }
+            bridge.finish_turn("stop", &mut frames);
+            let rows: Vec<_> = frames
+                .iter()
+                .filter(|f| f["type"] == "message_end")
+                .map(|f| f["message"].clone())
+                .collect();
+            assert_eq!(rows.len(), 2);
+            assert_ne!(rows[0]["entryId"], rows[1]["entryId"]);
+            assert_eq!(rows[1]["customType"], "momo-routed-skills");
+            assert_eq!(rows[1]["details"]["names"], json!(["release-check"]));
+            assert_eq!(frames.last().unwrap()["messages"], json!(rows));
+            assert_eq!(bridge.all_messages(), rows);
+
+            let check = |messages| {
+                let mut restored = AgentTranscriptBridge::default();
+                restored.hydrate_history("bot", messages);
+                let replay = restored.all_messages();
+                assert_eq!(replay.len(), 2);
+                assert_ne!(replay[0]["entryId"], replay[1]["entryId"]);
+                assert_eq!(replay[0]["content"], rows[0]["content"]);
+                assert_eq!(replay[1]["details"], rows[1]["details"]);
+                assert_eq!(replay[1]["customType"], rows[1]["customType"]);
+            };
+            check(conversation_messages_to_omp_transcript_with_timestamps(
+                vec![ConversationMessage::user(&input.prompt)],
+                &[100],
+            ));
+            for cli in [
+                ProviderCliKind::Codex,
+                ProviderCliKind::ClaudeCode,
+                ProviderCliKind::Antigravity,
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let open = || {
+                    CliTranscriptJournal::new(
+                        BackendId::ProviderCli(cli),
+                        dir.path().into(),
+                        None,
+                        Some(Arc::new(JournalStore::new(dir.path()))),
+                        Some("bot"),
+                    )
+                };
+                let mut journal = open();
+                journal
+                    .record_user(&input.prompt, &[], None, Some(1))
+                    .unwrap();
+                journal
+                    .observe_event(
+                        &AgentEvent::TurnFinished {
+                            turn_id: None,
+                            resume_handle: None,
+                            reason: TurnFinishReason::Completed,
+                        },
+                        Some(1),
+                    )
+                    .unwrap();
+                check(open().omp_messages());
+            }
+        }
     }
 
     /// #252: a resume reads the provider's stored conversation, which holds the message as the lane sent it. The
