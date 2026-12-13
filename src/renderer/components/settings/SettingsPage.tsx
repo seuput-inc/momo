@@ -333,12 +333,8 @@ export function SettingsPage() {
 
 	const open = detailOpen && results === null;
 	const { showList, showDetail } = useMasterDetail(open, () => setDetailOpen(false));
-	// Both sections use remote:accounts, which a paired web page cannot invoke, even for reads.
-	const localAccountsOnly =
-		showDetail &&
-		results === null &&
-		viewerPlatform === "web" &&
-		(section === "accounts" || section === "orchestration");
+	// A paired page can edit another computer's roles, but account administration stays local.
+	const localAccountsOnly = showDetail && results === null && viewerPlatform === "web" && section === "accounts";
 	const host = localAccountsOnly ? undefined : focusedHost;
 	const renderSection = () => {
 		if (localAccountsOnly && focusedHost)
@@ -357,7 +353,8 @@ export function SettingsPage() {
 					}
 				/>
 			);
-		const hostProps = { key: host?.deviceId ?? "local", device: host?.deviceId, deviceName: host?.name, sub };
+		const hostKey = host?.deviceId ?? "local";
+		const hostProps = { device: host?.deviceId, deviceName: host?.name, sub };
 		switch (section) {
 			case "general":
 				return <GeneralSection />;
@@ -366,11 +363,11 @@ export function SettingsPage() {
 			case "keyboard":
 				return <KeyboardSection query={query} />;
 			case "accounts":
-				return <AccountsSection {...hostProps} />;
+				return <AccountsSection key={hostKey} {...hostProps} />;
 			case "orchestration":
-				return <OrchestrationSection {...hostProps} />;
+				return <OrchestrationSection key={hostKey} {...hostProps} />;
 			case "devicePermissions":
-				return <MacPermissionRows key={host?.deviceId ?? "local"} device={host?.deviceId} />;
+				return <MacPermissionRows key={hostKey} device={host?.deviceId} />;
 			case "permissions":
 				return (
 					<>

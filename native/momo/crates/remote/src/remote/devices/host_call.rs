@@ -459,6 +459,28 @@ pub const PAIRED_ACCOUNT_CHANNELS: &[&str] = &[
     "orchestration:update",
 ];
 
+/// The subset used by a paired page's model picker (including usage for automatic
+/// routing) and orchestration editor. Even an accounts-admin page cannot manage
+/// a second computer's logins through the desktop relay.
+pub fn web_account_channel(args: &[Value]) -> Option<&str> {
+    let [request] = args else { return None };
+    let device = request.get("device")?.as_str()?;
+    if device.trim().is_empty() {
+        return None;
+    }
+    let channel = request.get("channel")?.as_str()?;
+    let args = request.get("args")?.as_array()?.as_slice();
+    match (channel, args) {
+        ("accounts:list", [] | [Value::Bool(_)])
+        | ("orchestration:get", [])
+        | ("orchestration:update", [Value::Object(_)])
+        | ("usage:overview" | "usage:refresh" | "usage:history", [] | [Value::Object(_)]) => {
+            Some(channel)
+        }
+        _ => None,
+    }
+}
+
 /// `pairedAccountRequest`: a peer cannot invoke tab operations, resolve secrets, or redirect an existing key to a
 /// new endpoint.
 pub fn account_request(raw: &Map<String, Value>) -> Option<Value> {

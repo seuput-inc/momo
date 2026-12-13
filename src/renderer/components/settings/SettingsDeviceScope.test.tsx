@@ -9,7 +9,11 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { pairedAccountRequest, REMOTE_ACCOUNTS } from "../../../shared/account-channels";
 import type { HostView, RemoteLinkState, RemoteState } from "../../../shared/ipc-types";
+import { createOmpApi } from "../../../shared/omp-api";
+import { emptyOrchestrationConfig } from "../../../shared/orchestration";
+import { resetShellModeForTests } from "../../hooks/use-shell-mode";
 import { I18nProvider } from "../../lib/i18n";
 import { useRemoteStore } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
@@ -17,6 +21,8 @@ import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { fakeMobileWeb, readyMobileWebState } from "../../test-support/mobile-web";
+import { setWebRuntime, type WebRuntime } from "../../web/runtime";
+import ComposerOrchestrationSection from "../layout/composer/ComposerOrchestrationSection";
 import { SettingsPage } from "./SettingsPage";
 
 const { document, window, Event, CustomEvent, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -36,6 +42,7 @@ Object.assign(globalThis, {
 let localPlatform = "darwin";
 const notConnected = { type: "response", command: "test", success: false, error: "not connected" };
 Object.assign(window as unknown as Record<string, unknown>, {
+	history: { pushState: vi.fn(), back: () => window.dispatchEvent(new Event("popstate")) },
 	omp: {
 		controlSocket: { failure: async () => null },
 		mobileWeb: fakeMobileWeb().api,
@@ -213,35 +220,108 @@ describe("Settings for a tab on a paired host", () => {
 		expect(Boolean(query("#setting-gui-macPermission-screen"))).toBe(platform === "darwin");
 	});
 
-	it.each(["accounts:add", "orchestration"])(
-		"offers only this device for %s from a paired web page",
-		async section => {
+	it.each(["accounts", "accounts:add"])("offers only this device for %s from a paired web page", async section => {
+		document.documentElement.dataset.platform = "web";
+		focusTab(HOST_ID);
+		const accountTarget = vi.fn();
+		const switchTab = vi.fn(async () => {});
+		const original = useTabsStore.getState().switchTab;
+		const { tabs } = useTabsStore.getState();
+		useTabsStore.setState({ tabs: [...tabs, { ...tabs[0], id: "local-tab", device: undefined }], switchTab });
+		Object.assign(window.omp, { accountTarget });
+		try {
+			await openSettings(section);
+			expect(accountTarget).not.toHaveBeenCalled();
+			expect(
+				query("[data-settings-device-switch], [data-settings-device-banner], [data-settings-section-scope]"),
+			).toBeNull();
+			expect(query("[data-accounts-section], [data-orchestration-section], [data-add-account-button]")).toBeNull();
+			const local = query('[data-settings-device="local"]');
+			expect(local?.textContent).toContain("This device");
+			await act(async () => {
+				(local as unknown as HTMLElement).click();
+			});
+			expect(switchTab).toHaveBeenCalledExactlyOnceWith("local-tab");
+		} finally {
+			useTabsStore.setState({ switchTab: original });
+			Reflect.deleteProperty(window.omp, "accountTarget");
+		}
+	});
+
+	it.each(["Run", "Settings"].flatMap(screen => [true, false].map(write => ({ screen, write }))))(
+		"shows a paired computer's fast role on the phone's $screen screen (settings-write: $write)",
+		async ({ screen, write }) => {
 			document.documentElement.dataset.platform = "web";
+			setWebRuntime({
+				grants: () => (write ? ["workspace", "settings-write"] : ["workspace"]),
+			} as unknown as WebRuntime);
+			Reflect.set(window, "location", { search: "?shell=phone&input=touch" });
+			resetShellModeForTests();
 			focusTab(HOST_ID);
-			const accountTarget = vi.fn();
-			const switchTab = vi.fn(async () => {});
-			const original = useTabsStore.getState().switchTab;
-			const { tabs } = useTabsStore.getState();
-			useTabsStore.setState({ tabs: [...tabs, { ...tabs[0], id: "local-tab", device: undefined }], switchTab });
-			Object.assign(window.omp, { accountTarget });
+			const worker = { accountId: "a", modelId: "gpt-5.4" };
+			const config = { ...emptyOrchestrationConfig(), worker };
+			const account = {
+				id: worker.accountId,
+				label: "Team",
+				kind: "provider_cli",
+				backend: { kind: "provider_cli", provider: "codex" },
+				enabled: true,
+				status: { state: "ready" },
+				cachedModels: [{ id: worker.modelId, name: "GPT-5.4", provider: "openai", speedModes: ["fast"] }],
+			};
+			const calls: unknown[] = [];
+			const api = createOmpApi({
+				async invoke<T>(name: string, request: unknown) {
+					calls.push([name, request]);
+					const { channel, args } = pairedAccountRequest(request);
+					if (channel === "accounts:list") return { accounts: [account], revision: 1 } as T;
+					if (channel === "orchestration:get") return { config, revision: 7 } as T;
+					return { ...(args[0] as object), ok: true, revision: 8 } as T;
+				},
+				on: () => () => {},
+				send: () => {},
+			});
+			Object.assign(window.omp, { accounts: api.accounts, accountTarget: api.accountTarget });
 			try {
-				await openSettings(section);
-				expect(accountTarget).not.toHaveBeenCalled();
-				expect(
-					query("[data-settings-device-switch], [data-settings-device-banner], [data-settings-section-scope]"),
-				).toBeNull();
-				expect(
-					query("[data-accounts-section], [data-orchestration-section], [data-add-account-button]"),
-				).toBeNull();
-				const local = query('[data-settings-device="local"]');
-				expect(local?.textContent).toContain("This device");
-				await act(async () => {
-					(local as unknown as HTMLElement).click();
-				});
-				expect(switchTab).toHaveBeenCalledExactlyOnceWith("local-tab");
+				await import("./orchestration/OrchestrationSection");
+				if (screen === "Settings") {
+					await openSettings("orchestration");
+					expect(query(`[data-settings-device="${HOST_ID}"]`)?.getAttribute("aria-selected")).toBe("true");
+					expect(query("[data-settings-section-scope=host]")?.textContent).toContain("Studio");
+				} else {
+					root = createRoot(document.body as unknown as globalThis.Element);
+					await act(async () =>
+						root?.render(
+							<I18nProvider>
+								<ComposerOrchestrationSection onClose={() => {}} />
+							</I18nProvider>,
+						),
+					);
+				}
+				const fast = query('[data-orchestration-role="worker"] [data-role-speed-option="fast"]');
+				expect(fast?.hasAttribute("disabled")).toBe(!write);
+				if (write) await act(async () => (fast as unknown as HTMLElement).click());
+				const device = HOST_ID;
+				const expected = [
+					[REMOTE_ACCOUNTS, { device, channel: "accounts:list", args: [true] }],
+					[REMOTE_ACCOUNTS, { device, channel: "orchestration:get", args: [] }],
+					[
+						REMOTE_ACCOUNTS,
+						{
+							device,
+							channel: "orchestration:update",
+							args: [{ config: { ...config, worker: { ...worker, speed: "fast" } }, expectedRevision: 7 }],
+						},
+					],
+				];
+				expect(calls).toEqual(write ? expected : expected.slice(0, 2));
+				expect(fast?.getAttribute("aria-pressed")).toBe(String(write));
 			} finally {
-				useTabsStore.setState({ switchTab: original });
+				setWebRuntime(null as unknown as WebRuntime);
+				Reflect.deleteProperty(window.omp, "accounts");
 				Reflect.deleteProperty(window.omp, "accountTarget");
+				Reflect.deleteProperty(window, "location");
+				resetShellModeForTests();
 			}
 		},
 	);

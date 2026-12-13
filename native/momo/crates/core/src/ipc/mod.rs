@@ -11,6 +11,7 @@ pub(crate) mod mac_permissions;
 mod preview;
 mod procs;
 mod profiles;
+mod remote_accounts;
 pub(crate) mod resources;
 pub(crate) mod rpc;
 mod runtime;
@@ -688,7 +689,7 @@ const OWNED: &[Owned] = &[
     },
     Owned {
         channel: "remote:accounts",
-        handler: crate::remote::ipc_accounts,
+        handler: remote_accounts::invoke,
     },
     Owned {
         channel: "remote:block-peer",

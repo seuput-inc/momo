@@ -13,6 +13,7 @@ import { useT } from "../../../lib/i18n";
 import { showSettingsOf } from "../../../lib/settings-device";
 import { useFocusedHost } from "../../../stores/remote";
 import { useUiStore } from "../../../stores/ui";
+import { pageMayUse } from "../../../web/runtime";
 import { Banner, Button, IconButton, SkeletonRows } from "../../common";
 import { HostOfflineNotice } from "../../remote/HostScope";
 
@@ -127,7 +128,7 @@ export default function ComposerOrchestrationSection({ onClose }: { onClose(): v
 									config={roles.config}
 									role={role}
 									device={device}
-									disabled={roles.saving}
+									disabled={roles.saving || !pageMayUse("settings-write")}
 									stacked={stacked}
 									onChange={models => void roles.setRole(role, models)}
 								/>

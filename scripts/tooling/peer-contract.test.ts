@@ -91,8 +91,9 @@ it("binds the paired computer requests sent by the native clients exactly once",
 	expect(source("core/src/pool/peer.rs")).toContain('rtab.starts_with("item-")');
 	sent.delete("host.item.fence");
 	sent.delete("sessions.pace");
-	// Older clients use this distinct method instead of an onlyIfClosed field.
-	sent.add("sessions.deleteIfClosed");
+	// peer_delete selects the wire method before calling request(host, method, ...).
+	const deletion = source("agentctl/src/sessions/ipc/lifecycle.rs").split("fn peer_delete(")[1].split("\n}")[0];
+	for (const name of methods(deletion)) sent.add(name);
 	expect([...registered, ...machine].sort()).toEqual([...sent].sort());
 });
 
