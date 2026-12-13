@@ -6,6 +6,7 @@
 //! thread-local. The toast's events arrive on other threads and only carry the id, so they go straight to `emit`.
 
 use super::wide;
+use crate::aumid;
 use crate::relock::Relock;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -102,9 +103,9 @@ fn context(what: &'static str) -> impl Fn(windows::core::Error) -> String {
 
 /// The notifier for this process's AppUserModelID.
 fn notifier() -> Result<ToastNotifier, String> {
-    let aumid = app_user_model_id()
-        .ok_or("the process has no AppUserModelID, so Windows cannot attribute a toast to it")?;
-    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(aumid))
+    let current = app_user_model_id();
+    let id = aumid::notification_id(current.as_deref(), aumid::set);
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(id))
         .map_err(context("creating the toast notifier"))
 }
 

@@ -946,18 +946,14 @@ pub fn resolve_effective_cli_env_with_policy(
                     });
                 }
             }
-            BackendId::ProviderCli(ProviderCliKind::Antigravity) => {
-                let has_iso = authoritative_isolated.contains_key("ANTIGRAVITY_GEMINI_DIR")
-                    && authoritative_isolated
-                        .get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
-                        .is_some_and(|v| v == "true");
-                if !has_iso {
-                    return Err(AgentError::InvalidSpec {
-                        message: format!(
-                            "account `{account_id}` requires a valid isolated ANTIGRAVITY_GEMINI_DIR"
-                        ),
-                    });
-                }
+            BackendId::ProviderCli(ProviderCliKind::Antigravity)
+                if super::antigravity::managed_root(&authoritative_isolated).is_none() =>
+            {
+                return Err(AgentError::InvalidSpec {
+                    message: format!(
+                        "account `{account_id}` requires a valid isolated ANTIGRAVITY_GEMINI_DIR"
+                    ),
+                });
             }
             _ => {}
         }
@@ -1000,6 +996,40 @@ pub fn clear_control_locators(cmd: &mut Command) {
         "MOMO_CLI_COMMAND",
     ] {
         cmd.env_remove(key);
+    }
+}
+
+/// A Windows desktop can have only USERPROFILE. Supply both home lookups even
+/// for probes without --gemini-dir. Preserve valid developer homes and the
+/// private pair supplied by the fixed quota command.
+#[cfg(any(windows, test))]
+fn agy_homes(home: Option<&str>, profile: Option<&str>) -> Option<(String, String)> {
+    use crate::accounts::store::windows_agy_path;
+    let home = home.and_then(windows_agy_path);
+    let profile = profile.and_then(windows_agy_path);
+    let profile = profile.or_else(|| home.clone())?;
+    Some((home.unwrap_or_else(|| profile.clone()), profile))
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn apply_agy_homes(cmd: &mut Command, program: &Path, env: &BTreeMap<String, String>) {
+    if !env.contains_key("ANTIGRAVITY_GEMINI_DIR")
+        && !program
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("agy"))
+    {
+        return;
+    }
+    let value = |name| {
+        crate::run::env_any_case(env, name)
+            .map(str::to_owned)
+            .or_else(|| std::env::var(name).ok())
+    };
+    let homes = agy_homes(value("HOME").as_deref(), value("USERPROFILE").as_deref())
+        .or_else(|| agy_homes(None, std::env::home_dir()?.to_str()));
+    if let Some((home, profile)) = homes {
+        cmd.env("HOME", home).env("USERPROFILE", profile);
     }
 }
 
@@ -1065,6 +1095,8 @@ pub fn build_tokio_command(
     if !env.is_empty() {
         cmd.envs(env);
     }
+    #[cfg(windows)]
+    apply_agy_homes(&mut cmd, &spec.program, env);
     let base_path = env
         .iter()
         .find(|(key, _)| is_path_key(key))
@@ -2170,6 +2202,40 @@ mod tests {
                 spec.program
             );
             assert!(String::from_utf8_lossy(&output.stderr).contains("probe-stderr"));
+        }
+    }
+
+    #[test]
+    fn windows_agy_fills_a_missing_home_and_keeps_the_quota_pair() {
+        let profile = r"C:\Users\한 글";
+        for invalid in [None, Some(""), Some(r"\Users\other"), Some("Z:relative")] {
+            assert_eq!(
+                agy_homes(invalid, Some("C:/Users/한 글")),
+                Some((profile.into(), profile.into()))
+            );
+        }
+        assert_eq!(
+            agy_homes(Some("D:/dev"), Some(profile)),
+            Some((r"D:\dev".into(), profile.into()))
+        );
+        let account = r"E:\App Data\momo\accounts\agy";
+        assert_eq!(
+            agy_homes(Some(account), Some(account)),
+            Some((account.into(), account.into()))
+        );
+        assert_eq!(agy_homes(Some(".gemini"), Some("")), None);
+        let mut cmd = Command::new("agy.exe");
+        let env = BTreeMap::from([
+            ("Home".into(), ".gemini".into()),
+            ("UserProfile".into(), "C:/Users/한 글".into()),
+        ]);
+        apply_agy_homes(&mut cmd, Path::new("agy.exe"), &env);
+        for key in ["HOME", "USERPROFILE"] {
+            assert!(
+                cmd.as_std()
+                    .get_envs()
+                    .any(|(k, v)| k == key && v == Some(profile.as_ref()))
+            );
         }
     }
 

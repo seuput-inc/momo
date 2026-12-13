@@ -573,6 +573,49 @@ async fn codex_fresh_login_cancel_cleans_up_reauth_staging_without_corrupting_st
 }
 
 #[test]
+fn windows_antigravity_profiles_use_absolute_paths_without_mixed_separators() {
+    use super::store::{agy_env, windows_agy_path};
+    for path in [
+        "",
+        ".gemini",
+        "x:relative",
+        "/.gemini",
+        r"\root",
+        r"1:\bad",
+        r"D:\C:\bad",
+        r"C:\a\..\b",
+        r"\\server",
+    ] {
+        assert!(windows_agy_path(path).is_none(), "{path}");
+    }
+    for (input, expected) in [
+        (
+            r"D:/Users/한 글\accounts//agy\.gemini",
+            r"D:\Users\한 글\accounts\agy\.gemini",
+        ),
+        (r"\\server/share\a/.gemini", r"\\server\share\a\.gemini"),
+        (r"\\?\C:\momo\agy\.gemini", r"\\?\C:\momo\agy\.gemini"),
+    ] {
+        assert_eq!(windows_agy_path(input).as_deref(), Some(expected));
+    }
+    for dir in ["", "relative", ".."] {
+        assert!(agy_env(Path::new(dir)).is_err());
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("한 글");
+    let env = agy_env(&root).unwrap();
+    assert_eq!(env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"], "true");
+    let mut spec = crate::agent::backends::detect::CliCommandSpec::new(
+        "agy".into(),
+        vec!["acp".into()],
+        cfg!(windows),
+    );
+    crate::agent::backends::antigravity::pin_acp_profile(&mut spec, &env);
+    assert_eq!(spec.args[2], env["ANTIGRAVITY_GEMINI_DIR"]);
+    assert_eq!(Path::new(&spec.args[2]), root.join(".gemini"));
+}
+
+#[test]
 fn path_traversal_and_isolated_env_validation_fail_closed() {
     let profile = tempfile::tempdir().unwrap();
 
@@ -4706,6 +4749,7 @@ async fn isolated_cli_catalogs_replace_seed_keep_tiers_and_survive_failure() {
             "antigravity",
             "ANTIGRAVITY_GEMINI_DIR",
             r#"test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = true && test "$ANTIGRAVITY_GEMINI_DIR" != "$HOME/.gemini" && test "$2" = --gemini-dir && test "$3" = "$ANTIGRAVITY_GEMINI_DIR" && test -s "$ANTIGRAVITY_GEMINI_DIR/antigravity-cli/antigravity-oauth-token" && test "$1" = acp || exit 2
+test -d "$ANTIGRAVITY_GEMINI_DIR/antigravity-cli/conversations" || exit 2
 read -r req && echo '{"id":1,"result":{"protocolVersion":1}}'
 read -r req && echo '{"id":2,"result":{"models":{"availableModels":[{"modelId":"gemini-4-neon","name":"Gemini 4 Neon"}]}}}'"#,
             "gemini-4-neon",
@@ -5561,8 +5605,16 @@ async fn every_cli_sign_in_suppresses_this_computers_browser_only_for_a_remote_i
                 parent("SSH_CONNECTION")
             };
             assert_eq!(seen["SSH_CONNECTION"], ssh, "{case}");
-            assert_eq!(seen["HOME"], parent("HOME"), "{case}");
-            assert_eq!(seen["USERPROFILE"], parent("USERPROFILE"), "{case}");
+            if cfg!(windows) && kind == ProviderCliKind::Antigravity {
+                let host = super::store::windows_agy_path(&parent("USERPROFILE")).unwrap();
+                let home =
+                    super::store::windows_agy_path(&parent("HOME")).unwrap_or_else(|| host.clone());
+                assert_eq!(seen["HOME"], home, "{case}");
+                assert_eq!(seen["USERPROFILE"], host, "{case}");
+            } else {
+                assert_eq!(seen["HOME"], parent("HOME"), "{case}");
+                assert_eq!(seen["USERPROFILE"], parent("USERPROFILE"), "{case}");
+            }
         }
     }
 }

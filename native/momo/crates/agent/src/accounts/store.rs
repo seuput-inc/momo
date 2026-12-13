@@ -1223,7 +1223,7 @@ impl AccountRegistry {
                     scratch = tempfile::tempdir_in(cwd)
                         .map_err(|_| "Could not prepare the account catalog directory.")?;
                     cwd = scratch.path();
-                    env.extend(agy_env(cwd));
+                    env.extend(agy_env(cwd)?);
                     env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into());
                     Some(
                         materialize_antigravity_auth(self.clone(), id, &env)
@@ -1979,7 +1979,7 @@ impl AccountRegistry {
                     let dir = resolve_isolated_dir_verified(&self.user_data, rel)?;
                     let dir_str = dir.to_string_lossy().into_owned();
                     if stored.backend == BackendId::ProviderCli(ProviderCliKind::Antigravity) {
-                        isolated_env.extend(agy_env(&dir));
+                        isolated_env.extend(agy_env(&dir)?);
                     } else {
                         validate_isolated_env_entry(env_var, &dir_str)?;
                         isolated_env.insert(env_var.clone(), dir_str);
@@ -2231,9 +2231,12 @@ impl AccountRegistry {
         let cli_info = detect_cli_in(req.backend, &env);
         if cli_kind == ProviderCliKind::Antigravity
             && let Some(bin) = cli_info.binary_path.as_deref()
-            && let Err(error) = require_file_storage(
-                probe_agy_version(bin, env.is_windows, &agy_env(&isolated_dir)).await,
-            )
+            && let Err(error) = async {
+                let profile = agy_env(&isolated_dir)?;
+                require_file_storage(probe_agy_version(bin, env.is_windows, &profile).await)
+                    .map_err(|error| error.to_string())
+            }
+            .await
         {
             if fresh {
                 let _ = fs::remove_dir(&isolated_dir);
@@ -2433,17 +2436,24 @@ impl AccountRegistry {
                 // Build isolated login command and spawn managed child process (scrubbing host auth env).
                 let login_home = staging_dir.as_deref().unwrap_or(&isolated_dir);
                 let login_home_str = login_home.to_string_lossy().into_owned();
-                if let Err(err) = validate_isolated_env_entry(env_var, &login_home_str) {
-                    if fresh {
-                        let _ = self.remove(&account_id);
+                let profile = if cli_kind == ProviderCliKind::Antigravity {
+                    agy_env(login_home).and_then(|profile| {
+                        prepare_agy_conversations(&self.user_data, &login_home.join(".gemini"))?;
+                        Ok(profile)
+                    })
+                } else {
+                    validate_isolated_env_entry(env_var, &login_home_str)
+                        .map(|()| BTreeMap::from([(env_var.to_owned(), login_home_str)]))
+                };
+                let mut child_env = match profile {
+                    Ok(env) => env,
+                    Err(err) => {
+                        if fresh {
+                            let _ = self.remove(&account_id);
+                        }
+                        return AddCliStartResponse::failed(Some(login_id), err);
                     }
-                    return AddCliStartResponse::failed(Some(login_id), err);
-                }
-                let mut child_env = BTreeMap::new();
-                child_env.insert(env_var.to_owned(), login_home_str);
-                if cli_kind == ProviderCliKind::Antigravity {
-                    child_env.extend(agy_env(login_home));
-                }
+                };
                 crate::agent::backends::detect::with_host_tool_env(&mut child_env).await;
 
                 // Only a sign-in started at this computer's own windows may open a browser here.
@@ -3286,7 +3296,9 @@ impl AccountRegistry {
         let key = secret?;
         let text = self.vault.load(key).ok()??;
         let temp = tempfile::tempdir_in(dir).ok()?;
-        let file = temp.path().join(".gemini").join(AGY_TOKEN);
+        let root = temp.path().join(".gemini");
+        prepare_agy_conversations(&self.user_data, &root).ok()?;
+        let file = root.join(AGY_TOKEN);
         if write_atomic_if(&file, text.as_bytes(), Some(0o600), 0o700, &|| true).is_err() {
             return None;
         }
@@ -3352,7 +3364,10 @@ impl AccountRegistry {
                     info.binary_path.as_deref(),
                 ) {
                     let probe = if cli_kind == ProviderCliKind::Antigravity {
-                        let isolated = agy_env(&dir);
+                        let isolated = match agy_env(&dir) {
+                            Ok(env) => env,
+                            Err(error) => return AccountMutationResponse::refused(error),
+                        };
                         let version = probe_agy_version(bin, env.is_windows, &isolated).await;
                         if version.is_none() {
                             CliIdentityProbe::Transient(
@@ -4091,14 +4106,53 @@ fn claude_file_current(path: &Path) -> bool {
 
 pub const AGY_TOKEN: &str = "antigravity-cli/antigravity-oauth-token";
 
-pub fn agy_env(dir: &Path) -> BTreeMap<String, String> {
-    BTreeMap::from([
-        (
-            "ANTIGRAVITY_GEMINI_DIR".into(),
-            dir.join(".gemini").to_string_lossy().into_owned(),
-        ),
+/// ACP lists conversations even for a new sign-in or a disposable catalog probe.
+/// A token alone leaves this sibling directory missing on the first read.
+pub(crate) fn prepare_agy_conversations(user_data: &Path, root: &Path) -> Result<(), String> {
+    let dir = root.join("antigravity-cli").join("conversations");
+    verify_no_symlink_escape(user_data, &dir)?;
+    create_owner_dir(&dir)
+}
+
+/// Keep the same path in the token lease, the ACP flag and the quota subprocess.
+/// Do not resolve a relative account directory against the core's working directory.
+pub fn agy_env(dir: &Path) -> Result<BTreeMap<String, String>, String> {
+    let path = dir.join(".gemini");
+    let value = path.to_str().ok_or("Invalid Antigravity account path.")?;
+    validate_isolated_env_entry("ANTIGRAVITY_GEMINI_DIR", value)?;
+    let value = if cfg!(windows) {
+        windows_agy_path(value).ok_or("Invalid Windows Antigravity account path.")?
+    } else {
+        value.to_owned()
+    };
+    Ok(BTreeMap::from([
+        ("ANTIGRAVITY_GEMINI_DIR".into(), value),
         ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "true".into()),
-    ])
+    ]))
+}
+
+/// Unlike Win32's isAbsolute, an agy profile cannot be rooted on an implicit drive.
+/// Keep UNC and extended-length prefixes so the registry's containment check sees the same root.
+pub(crate) fn windows_agy_path(raw: &str) -> Option<String> {
+    if raw.contains(['\0', '\r', '\n']) || raw.split(['/', '\\']).any(|part| part == "..") {
+        return None;
+    }
+    let path = crate::fs::path::normalize_win32(raw);
+    let plain = crate::fs::disk::spelled(Path::new(&path));
+    if let Some(share) = plain.strip_prefix(r"\\") {
+        let mut parts = share.split('\\');
+        if matches!(parts.next(), None | Some("" | "." | "?"))
+            || matches!(parts.next(), None | Some("" | "."))
+            || share.contains(':')
+        {
+            return None;
+        }
+    } else if !matches!(plain.as_bytes(), [drive, b':', b'\\', tail @ ..]
+        if drive.is_ascii_alphabetic() && !tail.contains(&b':'))
+    {
+        return None;
+    }
+    Some(path)
 }
 
 /// The arguments and extra environment of a CLI sign-in's child.
@@ -4262,7 +4316,10 @@ async fn cli_profile_identity_probe(
                 dir.to_string_lossy().into_owned(),
             )]),
         ),
-        ProviderCliKind::Antigravity => (vec!["acp"], agy_env(dir)),
+        ProviderCliKind::Antigravity => match agy_env(dir) {
+            Ok(env) => (vec!["acp"], env),
+            Err(error) => return CliIdentityProbe::Transient(error),
+        },
         _ => return CliIdentityProbe::SignedOut,
     };
     crate::agent::backends::detect::with_host_tool_env(&mut env).await;

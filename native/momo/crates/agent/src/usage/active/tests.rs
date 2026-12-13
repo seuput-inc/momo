@@ -83,6 +83,12 @@ fn antigravity_pool_names_shorten_like_orca() {
 
 #[test]
 fn antigravity_failures_name_their_cause() {
+    for reason in [".gemini must be an absolute path", "failed to get cs path"] {
+        assert_eq!(
+            antigravity::classify_failure("You are not logged into Antigravity", reason),
+            Outcome::failed("credential"),
+        );
+    }
     assert_eq!(antigravity::parse_stdout("no json here"), None);
     let error = r#"{"status":"ERROR","error":"boom"}"#;
     assert_eq!(antigravity::parse_stdout(error), None);
@@ -686,9 +692,9 @@ async fn usage_reads_take_the_proxy_momo_is_set_to() {
 
 /// An isolated Antigravity account imported from this computer: its sign-in is in Momo's vault and no session is open,
 /// so no token file exists until the read leases it; after the read all four pools are in and the file is gone again.
-#[cfg(unix)]
 #[tokio::test]
 async fn isolated_antigravity_with_no_open_session_reads_all_four_pools_and_leaves_no_token_file() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Arc;
 
@@ -708,8 +714,12 @@ async fn isolated_antigravity_with_no_open_session_reads_all_four_pools_and_leav
     let envelope = bin.path().join("usage.json");
     std::fs::write(&envelope, agy_stdout()).unwrap();
     // agy answers `/usage` only with the account's token file in place, as the real one does.
+    #[cfg(unix)]
     let script = format!(
         r#"#!/bin/sh
+if [ "$*" != "--version" ]; then
+    test -d "$ANTIGRAVITY_GEMINI_DIR/antigravity-cli/conversations" || exit 1
+fi
 if [ "$*" = "usage --json" ]; then
     test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = true && test "$USERPROFILE" = "$HOME" || exit 1
     test "$HOME/.gemini" = "$ANTIGRAVITY_GEMINI_DIR" && test -s "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" || exit 1
@@ -723,16 +733,45 @@ read -r line && echo '{{"id":2,"result":{{"sessions":[]}}}}'
 "#,
         envelope.display()
     );
-    let agy = bin.path().join("agy");
+    #[cfg(windows)]
+    let script = r#"@echo off
+if "%HOME%"=="" exit /b 1
+if "%USERPROFILE%"=="" exit /b 1
+if "%~1"=="--version" (echo 1.5.23& exit /b 0)
+if not "%AGY_CLI_FORCE_FILE_TOKEN_STORAGE%"=="true" exit /b 1
+if not exist "%ANTIGRAVITY_GEMINI_DIR%\antigravity-cli\antigravity-oauth-token" exit /b 1
+if not exist "%ANTIGRAVITY_GEMINI_DIR%\antigravity-cli\conversations\." exit /b 1
+if "%~1"=="usage" goto quota
+if not "%~1"=="acp" exit /b 1
+if not "%~2"=="--gemini-dir" exit /b 1
+if not "%~3"=="%ANTIGRAVITY_GEMINI_DIR%" exit /b 1
+if "%HOME%\.gemini"=="%~3" exit /b 1
+set /p line=
+echo {"id":1,"result":{"protocolVersion":1}}
+set /p line=
+echo {"id":2,"result":{"sessions":[]}}
+exit /b 0
+:quota
+if not "%~2"=="--json" exit /b 1
+if not "%HOME%"=="%USERPROFILE%" exit /b 1
+if not "%HOMEDRIVE%%HOMEPATH%"=="%HOME%" exit /b 1
+if not "%HOME%\.gemini"=="%ANTIGRAVITY_GEMINI_DIR%" exit /b 1
+type "%~dp0usage.json"
+"#
+    .replace('\n', "\r\n");
+    let agy = bin
+        .path()
+        .join(if cfg!(windows) { "agy.cmd" } else { "agy" });
     std::fs::write(&agy, script).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
     let discovery = crate::agent::backends::detect::DiscoveryEnv {
         path_dirs: vec![bin.path().to_path_buf()],
         extra_dirs: Vec::new(),
         managed_dirs: Vec::new(),
         managed_first: Vec::new(),
-        pathext: Vec::new(),
-        is_windows: false,
+        pathext: vec![".cmd".into()],
+        is_windows: cfg!(windows),
     };
     let registry = Arc::new(
         AccountRegistry::new(profile_dir.path())
@@ -748,7 +787,7 @@ read -r line && echo '{{"id":2,"result":{{"sessions":[]}}}}'
         .await
         .account
         .expect("imported");
-    let target = targets(&registry, &[], false)
+    let mut target = targets(&registry, &[], false)
         .into_iter()
         .find(|t| t.account_id == account.id)
         .expect("an Antigravity target");
@@ -756,6 +795,8 @@ read -r line && echo '{{"id":2,"result":{{"sessions":[]}}}}'
         .join("antigravity-cli/antigravity-oauth-token");
     assert!(!leased.exists(), "no session holds the token file");
 
+    // The queued snapshot lost its account selectors. Only the registry can authorize the read.
+    target.env.clear();
     let outcome = antigravity::read_with(Arc::clone(&registry), &target, &agy).await;
     let Outcome::Reading(reading) = outcome else {
         panic!("{outcome:?}");
