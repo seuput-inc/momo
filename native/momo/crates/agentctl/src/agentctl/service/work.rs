@@ -23,6 +23,7 @@ mod bot_delete;
 mod bot_files;
 mod bot_first_run;
 mod bot_home;
+pub(crate) use bot_home::home_chat_title;
 mod bot_memory;
 mod bot_move;
 mod bot_package;

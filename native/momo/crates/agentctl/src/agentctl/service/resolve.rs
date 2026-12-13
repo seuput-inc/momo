@@ -951,11 +951,7 @@ impl AgentControl {
                 // A view made only to reach the session for this call closes when the call ends (`let_go_joined`);
                 // one made to show it stays, as does one a caller outside Momo waits on.
                 if matches!(verb, "send to" | "answer" | "report to" | "merge") {
-                    self.mem()
-                        .joined
-                        .entry(caller.tab_id.clone())
-                        .or_default()
-                        .push(joined.tab_id.clone());
+                    self.remember_joined(caller, &joined);
                 }
                 return Ok(joined);
             }
@@ -973,6 +969,14 @@ impl AgentControl {
             self.where_of(row),
             now.id
         ))
+    }
+
+    pub(super) fn remember_joined(&self, caller: &ControlTab, joined: &ControlTab) {
+        self.mem()
+            .joined
+            .entry(caller.tab_id.clone())
+            .or_default()
+            .push(joined.tab_id.clone());
     }
 
     /// The computer a saved row is on, as the lines name it.
@@ -1040,6 +1044,15 @@ impl AgentControl {
     /// (the host's `tab.open`, or this computer's view of a tab it runs for a paired device), never a second omp on
     /// its file. It nests under nobody and is not "opened by you".
     pub async fn join(&self, caller: &ControlTab, row: &StoredSession) -> R<ControlTab> {
+        self.join_resolved(caller, row, None).await
+    }
+
+    pub(super) async fn join_resolved(
+        &self,
+        caller: &ControlTab,
+        row: &StoredSession,
+        resume_handle: Option<crate::agent::ResumeHandle>,
+    ) -> R<ControlTab> {
         let home = row
             .device
             .as_deref()
@@ -1055,6 +1068,7 @@ impl AgentControl {
                     session_path: Some(row.path.clone()),
                     device: Some(row.device.clone()),
                     join: true,
+                    resume_handle,
                     ..SpawnRequest::default()
                 },
             )

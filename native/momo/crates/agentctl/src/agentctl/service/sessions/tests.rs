@@ -214,6 +214,59 @@ async fn a_list_names_each_session_of_the_window_and_the_stored_ones_are_a_scope
 }
 
 #[tokio::test]
+async fn stored_on_windows_matches_antigravity_home_and_regular_journals_across_path_spellings() {
+    let (control, _) = rig(
+        7584,
+        vec![tab("a", "/s/x_1.jsonl")],
+        json!({"devices":[{"id":"d1","name":"Desk","state":"online"}]}),
+        |method, args| {
+            if method != "stored" {
+                return main_of(method, args);
+            }
+            assert_eq!(args["forAgents"], true);
+            assert_eq!(args["device"], "d1");
+            Ok(json!([
+                {"id":"momo-journal:antigravity:games","path":"momo-journal:antigravity:games",
+                 "title":"게임즈 home chat","cwd":r"\\?\C:\Users\test\bots\게임즈","botChatId":"games"},
+                {"id":"momo-journal:antigravity:regular","path":"momo-journal:antigravity:regular",
+                 "title":"Regular","cwd":r"c:\users\test\projects"}
+            ]))
+        },
+    );
+    for (folder, names) in [
+        ("C:/Users/test/", vec!["games", "regular"]),
+        (r"c:\Users\TEST\bots", vec!["games"]),
+        ("projects", vec!["regular"]),
+    ] {
+        let outcome = control
+            .run(
+                "a",
+                "momo_sessions",
+                json!({"device":"Desk","scope":"stored","folder":folder}),
+                None,
+            )
+            .await;
+        assert!(!outcome.is_error, "{}", outcome.text);
+        for name in ["games", "regular"] {
+            assert_eq!(
+                outcome
+                    .text
+                    .contains(&format!("momo-journal:antigravity:{name}")),
+                names.contains(&name),
+                "{}",
+                outcome.text
+            );
+        }
+    }
+    {
+        let stored = &control.mem().stored;
+        assert!(stored.get("momo-journal:antigravity:games").is_none());
+        assert!(stored.get("momo-journal:antigravity:regular").is_some());
+    }
+    control.host.port().close();
+}
+
+#[tokio::test]
 async fn a_stored_list_refuses_a_status_filter() {
     let (control, _) = rig(7_302, vec![tab("a", "/s/x_1.jsonl")], json!({}), main_of);
     let outcome = control

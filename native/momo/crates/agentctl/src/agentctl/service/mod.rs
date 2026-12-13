@@ -1491,7 +1491,25 @@ impl AgentControl {
                     .await
             }
             Tool::Report => {
-                let reported = self.report(&caller, tabs, typed(parsed, tool)?).await;
+                // MCP and CLI both enter here on the computer running the worker.
+                // Its opener's computer owns the dispatch cursor and mailbox.
+                let remote: Option<ToolOutcome> = if self.host.caps().services
+                    == host::Services::Desktop
+                    && caller.device.is_none()
+                    && state.parent_of(caller_tab_id).is_none()
+                    && parsed["to"].is_null()
+                {
+                    self.host
+                        .ask("workerReport", json!({"tabId":caller_tab_id,"args":parsed}))
+                        .await?
+                } else {
+                    None
+                };
+                let reported = match remote {
+                    Some(reply) if reply.is_error => fail(reply.text),
+                    Some(reply) => Ok(reply.text),
+                    None => self.report(&caller, tabs, typed(parsed, tool)?).await,
+                };
                 // A worker that reported may have freed a host worker slot.
                 sessions::queue::kick();
                 reported

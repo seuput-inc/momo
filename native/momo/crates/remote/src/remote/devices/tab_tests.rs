@@ -1944,3 +1944,29 @@ async fn sends_each_deferred_close_once_the_link_is_back_and_keeps_one_the_link_
     settle().await;
     assert_eq!(*sent.lock().unwrap(), ["b"]);
 }
+
+#[tokio::test]
+async fn pairs_a_worker_with_its_opener_without_changing_the_bridge_command() {
+    let r = rig();
+    r.tab.start();
+    settle().await;
+    status(&r.tab, "ready", json!({}));
+    r.tab
+        .command(
+            json!({"type":"agent_control_worker","from":"home","reportOpener":"parent"}),
+            None,
+        )
+        .await
+        .unwrap();
+    let sent = r
+        .link
+        .sent()
+        .into_iter()
+        .find(|s| s.method == "tab.command")
+        .unwrap();
+    assert_eq!(sent.params["reportOpener"], "parent");
+    assert_eq!(
+        sent.params["command"],
+        json!({"type":"agent_control_worker","from":"home"})
+    );
+}

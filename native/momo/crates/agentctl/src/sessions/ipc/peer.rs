@@ -26,7 +26,11 @@ fn hidden(ctx: &IpcContext) -> Result<Vec<String>, Fault> {
         .as_ref()
         .ok_or_else(invalid)?
         .join("prefs.json");
-    let hidden = crate::prefs::get(&prefs.to_string_lossy(), "sidebar.agentHidden")?;
+    hidden_paths(&prefs.to_string_lossy())
+}
+
+pub fn hidden_paths(file: &str) -> Result<Vec<String>, Fault> {
+    let hidden = crate::prefs::get(file, "sidebar.agentHidden")?;
     Ok(hidden
         .as_ref()
         .and_then(Value::as_array)
@@ -107,13 +111,13 @@ async fn list(ctx: IpcContext, params: &Value) -> Result<Value, Fault> {
         // No live-only aliases or hidden journal contents in a listing for
         // agents. The stock index and the local journal reader own this data.
         let hidden = hidden(&ctx)?;
-        let Ok(mut stock) = listing::stock_rows(&ctx, &index).await else {
-            return Ok(json!({"forAgents":true,"ready":false,"sessions":[]}));
-        };
+        let stock = listing::stock_rows(&ctx, &index).await;
+        let ready = stock.is_ok();
+        // Stock may be offline while a CLI is writing native journals.
+        let mut stock = stock.unwrap_or_else(|_| json!({"sessions":[]}));
         let rows = stock["sessions"].as_array_mut().ok_or_else(invalid)?;
         let facts = listing::pool_facts(ctx.clone()).await?;
         listing::families(index.control_port, rows);
-        listing::decorate(rows, &facts);
         for row in &mut *rows {
             if hidden.iter().any(|path| row["path"] == *path) {
                 row["agentHidden"] = json!(true);
@@ -125,8 +129,9 @@ async fn list(ctx: IpcContext, params: &Value) -> Result<Value, Fault> {
             }
         }
         if index.bots.is_some() {
+            let held = listing::agent_held_paths(&facts);
             let query = serde_json::from_value(
-                json!({"profile":ctx.user_data,"bots":index.bots,"hidden":hidden}),
+                json!({"profile":ctx.user_data,"bots":index.bots,"hidden":hidden,"held":held}),
             )
             .map_err(Fault::internal)?;
             let native =
@@ -135,7 +140,8 @@ async fn list(ctx: IpcContext, params: &Value) -> Result<Value, Fault> {
             rows.extend(native);
             listing::sort(rows);
         }
-        json!({"forAgents":true,"ready":true,"sessions":rows})
+        listing::decorate(rows, &facts);
+        json!({"forAgents":true,"ready":ready,"sessions":rows})
     } else {
         listing::list(ctx, None).await?
     };
@@ -158,6 +164,40 @@ async fn list(ctx: IpcContext, params: &Value) -> Result<Value, Fault> {
         Some(request) => page(list, request),
         None => Ok(list),
     }
+}
+
+/// A control-tool request must run on the owner with that profile's hidden
+/// ids, even when the desktop already has a sidebar copy of the host's rows.
+pub async fn agent_sessions(
+    ctx: IpcContext,
+    device: Option<&str>,
+    query: Option<&str>,
+) -> Result<Value, Fault> {
+    let mut params = json!({"scope":"global","forAgents":true});
+    let method = if let Some(query) = query {
+        params["query"] = json!(query);
+        "sessions.search"
+    } else {
+        "sessions.list"
+    };
+    let mut answer = match device {
+        Some(device) => {
+            crate::remote::devices::host_call::request(device, method, params, None).await?
+        }
+        None => request(ctx, method, params).await?,
+    };
+    if query.is_some() {
+        return Ok(answer);
+    }
+    if answer["forAgents"] != true
+        || (answer["ready"] != true && answer["sessions"].as_array().is_none_or(Vec::is_empty))
+    {
+        return Err(Fault::new(
+            "sessions_unavailable",
+            "Saved sessions are unavailable",
+        ));
+    }
+    Ok(answer["sessions"].take())
 }
 
 pub async fn request(ctx: IpcContext, method: &str, mut params: Value) -> Result<Value, Fault> {

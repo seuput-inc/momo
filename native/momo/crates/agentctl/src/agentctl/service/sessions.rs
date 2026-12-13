@@ -142,7 +142,7 @@ impl AgentControl {
                         Some(None) => tab.device.as_deref().is_none_or(str::is_empty),
                         Some(Some(device)) => tab.device.as_deref() == Some(device.id.as_str()),
                     }
-                    && folder.is_none_or(|folder| tab.cwd.contains(folder))
+                    && folder.is_none_or(|folder| worktrees::folder_matches(&tab.cwd, folder))
                     && (!mine || opened.contains(&tab.tab_id))
                     && query.as_ref().is_none_or(|query| {
                         !tab.hidden && tab.title.to_lowercase().contains(query.as_str())
@@ -181,7 +181,7 @@ impl AgentControl {
         if app && !mine {
             let state = self.host.state();
             for (summary, computer) in self.open_elsewhere(&state, &tabs, device.as_ref()) {
-                if folder.is_some_and(|folder| !summary.cwd.contains(folder)) {
+                if folder.is_some_and(|folder| !worktrees::folder_matches(&summary.cwd, folder)) {
                     continue;
                 }
                 let title = summary
@@ -442,11 +442,11 @@ impl AgentControl {
         let query = args.query.as_deref();
         let folder = args.folder.as_deref().filter(|folder| !folder.is_empty());
         let mut rows: Vec<StoredSession> = self
-            .over_link(device_id, || self.host.stored(device_id, query))
+            .over_link(device_id, || self.host.stored_rows(device_id, query, true))
             .await?
             .into_iter()
             .filter(|row| {
-                folder.is_none_or(|folder| row.cwd.contains(folder))
+                folder.is_none_or(|folder| worktrees::folder_matches(&row.cwd, folder))
                     // Mine: open in a tab the caller opened, or a child of its whose tab closed (the same rule as a
                     // delete of its own needing no card).
                     && (args.mine != Some(true)
@@ -459,6 +459,18 @@ impl AgentControl {
         {
             let mut mem = self.mem();
             for row in &rows {
+                // A native Home is addressable through bot:<name> only. Do not
+                // let its listing become an alternate send/reopen/delete path.
+                if row.bot_chat_id.is_some() && row.path.starts_with("momo-journal:") {
+                    if mem
+                        .stored
+                        .get(&row.id)
+                        .is_some_and(|old| old.device == row.device)
+                    {
+                        mem.stored.delete(&row.id);
+                    }
+                    continue;
+                }
                 mem.stored.set(&row.id, row.clone());
             }
         }

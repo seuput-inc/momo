@@ -84,6 +84,19 @@ pub fn path_key(path: &str) -> String {
     }
 }
 
+/// Folder filters are substrings, and the agent asking can be on another OS.
+pub(super) fn folder_matches(cwd: &str, folder: &str) -> bool {
+    if cwd.contains(folder) {
+        return true;
+    }
+    let Some(cwd) = super::super::host::windows_session_path(cwd) else {
+        return false;
+    };
+    let needle = super::super::host::windows_session_path(folder)
+        .unwrap_or_else(|| folder.replace('/', "\\"));
+    path_key(&cwd).contains(&path_key(&needle).to_lowercase())
+}
+
 fn base_name(path: &str) -> &str {
     path.trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])

@@ -22,7 +22,7 @@ fn bot_folder(path: Option<&Path>, bot: &BotRecord) -> bool {
         .is_some_and(|cwd| same_bot_cwd(cwd, &bot.folder))
 }
 
-fn stored_native(profile: &Path, bot: &BotRecord, path: &str) -> Option<ResumeHandle> {
+pub(super) fn stored_native(profile: &Path, bot: &BotRecord, path: &str) -> Option<ResumeHandle> {
     if path.starts_with("momo-journal:") {
         let mut handle = crate::sessions::bot_journal_resume(profile, path)?;
         if !bot_folder(handle.cwd.as_deref(), bot) || !native_session_id(&handle.native_id) {

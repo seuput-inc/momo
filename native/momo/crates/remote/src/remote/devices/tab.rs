@@ -1831,6 +1831,12 @@ impl RemoteTab {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
+        // Routing belongs to the paired view. An older host can still take the
+        // original worker command, and the bridge never sees a remote tab id.
+        let mut command = command;
+        let opener = (kind == "agent_control_worker")
+            .then(|| command.as_object_mut()?.remove("reportOpener"))
+            .flatten();
         // A lost aside receipt must not trigger a second delivery as a prompt.
         let turn = matches!(
             kind.as_str(),
@@ -1850,6 +1856,9 @@ impl RemoteTab {
             let ask = |sent: &Value, fresh: bool| {
                 let mut params = one("rtab", Value::String(self.rtab.clone()));
                 params.insert("command".into(), sent.clone());
+                if let Some(id) = &opener {
+                    params.insert("reportOpener".into(), id.clone());
+                }
                 if let Some(t) = timeout_ms {
                     params.insert("timeoutMs".into(), json!(t));
                 }

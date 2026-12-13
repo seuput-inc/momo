@@ -546,6 +546,10 @@ pub(crate) async fn feed_remote(
     let Some(ctx) = ctx_of(pool) else {
         return;
     };
+    if pool == DESKTOP && event == "workerReport" {
+        peer::receive_report(&ctx, tab, payload);
+        return;
+    }
     if let Err(fault) = ctx.feed(tab, event, payload, from_link).await {
         eprintln!(
             "momo-core: pool {pool} did not take {event} of remote tab {tab}: {} {}",

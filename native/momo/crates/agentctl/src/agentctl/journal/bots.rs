@@ -276,6 +276,14 @@ pub struct BotFolders {
     roots: Vec<String>,
     folders: std::collections::HashMap<String, String>,
     chats: std::collections::HashMap<String, String>,
+    homes: std::collections::HashMap<String, NativeHome>,
+}
+
+struct NativeHome {
+    name: String,
+    folder: String,
+    path: String,
+    backend: Option<crate::agent::BackendId>,
 }
 
 impl BotStorage {
@@ -291,6 +299,7 @@ impl BotStorage {
             roots: managed_bot_root_keys(&self.root),
             folders: Default::default(),
             chats: Default::default(),
+            homes: Default::default(),
         };
         // A bot folder in a managed bots folder reached through a link (`paths::bot_folder_through_link`) owns no row
         // by its folder: its key is wherever the link leads.
@@ -315,6 +324,17 @@ impl BotStorage {
                 .chain(bot.chat_pins.iter().map(|pin| &pin.path))
             {
                 known.chats.insert(path.clone(), bot.id.clone());
+            }
+            if let Some(path) = bot.home {
+                known.homes.insert(
+                    bot.id,
+                    NativeHome {
+                        name: bot.name,
+                        folder: bot.folder,
+                        path,
+                        backend: bot.home_handle.map(|h| h.backend),
+                    },
+                );
             }
         }
         Some(known)
@@ -341,6 +361,27 @@ pub fn below_bots_root(key: &str, root: &str) -> bool {
 }
 
 impl BotFolders {
+    /// Membership of a bot folder alone never identifies its Home. The registry
+    /// can name the journal itself, or the provider id that derives that journal.
+    pub(crate) fn native_home(
+        &self,
+        id: &str,
+        cwd: &str,
+        header: &crate::agent::journal::JournalHeader,
+        reference: &str,
+    ) -> Option<(&str, &str)> {
+        let (id, home) = self.homes.get_key_value(id)?;
+        if home.backend.is_some_and(|b| b != header.backend)
+            || !crate::agentctl::runtime::same_bot_cwd(cwd, &home.folder)
+            || (home.path != reference
+                && crate::agent::AdapterRegistry::journal_id(header.backend, &home.path).as_deref()
+                    != Some(&header.journal_id))
+        {
+            return None;
+        }
+        Some((id, &home.name))
+    }
+
     /// Some(Some(id)) is a registered chat, Some(None) a confirmed orphan, None an ordinary row.
     pub fn owner(
         &self,

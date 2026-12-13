@@ -668,7 +668,10 @@ mod peer_tests {
             .await;
         assert_eq!(denied["error"]["code"], "remote_blocked");
         let worker = wire
-            .request("tab.command", json!({"rtab":"r2","command":mark}))
+            .request(
+                "tab.command",
+                json!({"rtab":"r2","command":mark,"reportOpener":"paired-holder"}),
+            )
             .await;
         assert_eq!(worker["result"]["success"], true, "{worker}");
         assert_eq!(
@@ -678,6 +681,7 @@ mod peer_tests {
                 json!({"from":"모모","worktree":false})
             )
         );
+        peer::test_worker_reports(&mut wire).await;
         peer::test_finish(wire.peer.clone(), "r2".into()).await;
         let late = wire
             .request("tab.command", json!({"rtab":"r2","command":mark}))
