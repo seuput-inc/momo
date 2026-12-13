@@ -60,7 +60,7 @@ export function BotHomeBanner({
 				titled ? "min-w-0 shrink font-semibold text-(--sc-text)" : "ml-2 hidden shrink-0 min-[720px]:inline-flex",
 			)}
 			data-bot-banner={home ? "home" : "chat"}
-			onClick={() => openBotPage(bot.id, "activity", bot.device)}
+			onClick={() => openBotPage(bot.id, "items", bot.device)}
 			size="sm"
 			variant="ghost"
 		>

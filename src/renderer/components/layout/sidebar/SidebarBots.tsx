@@ -180,7 +180,7 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 				id: "page",
 				label: t("bots.menu.page"),
 				icon: PanelRight,
-				onSelect: () => openBotPage(bot.id, "activity", bot.device),
+				onSelect: () => openBotPage(bot.id, "items", bot.device),
 			},
 			{
 				id: "new",

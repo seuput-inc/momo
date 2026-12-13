@@ -19,7 +19,7 @@ import { PanelToggle } from "../layout/PanelToggle";
 import { compactModelLabel, compactModelText } from "../settings/providers/provider-marks";
 import { BotInspectorHome } from "./BotInspectorHome";
 import { BotsPage } from "./BotsPage";
-import { useBotPage } from "./bot-page";
+import { botPageTab, openBotPage, useBotPage } from "./bot-page";
 import { itemParticleField } from "./item-particles";
 import { itemPlace, panelItemsOwner, showBotItemInPanel } from "./items/item-place";
 import { useItemsUi } from "./items/item-store";
@@ -143,6 +143,7 @@ beforeEach(() => {
 
 afterEach(async () => {
 	await act(async () => root.unmount());
+	useBotPage.setState(useBotPage.getInitialState());
 	useItemsUi.setState({ open: {}, pending: {} });
 	useUiStore.setState(initialUi);
 	resetBotsForTest();
@@ -1661,6 +1662,29 @@ describe("the bot chat's item chip", () => {
 			vi.useRealTimers();
 		},
 	);
+});
+
+it("opens a bot on Items with only Items, Chats and Settings, including legacy Activity state", async () => {
+	expect(useBotPage.getState().tab).toBe("items");
+	expect(botPageTab("activity")).toBe("items");
+	openBotPage(bot.id, "settings");
+	openBotPage(bot.id);
+	expect(useBotPage.getState().tab).toBe("items");
+	await act(async () =>
+		root.render(
+			<I18nProvider>
+				<BotsPage />
+			</I18nProvider>,
+		),
+	);
+	const tabs = [...document.querySelectorAll("[data-bot-pane-tabs] [data-tab-id]")];
+	expect(tabs.map(tab => tab.getAttribute("data-tab-id"))).toEqual(["items", "chats", "settings"]);
+	expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+	expect(document.querySelector("[data-bot-items]")).not.toBeNull();
+	await click('[data-bot-pane-tabs] [data-tab-id="settings"]');
+	expect(document.querySelector("[data-bot-settings] [data-bot-automations]")).not.toBeNull();
+	await click("[data-bots-page-detail]");
+	expect(useBotPage.getState().tab).toBe("items");
 });
 
 function HomeTitle() {

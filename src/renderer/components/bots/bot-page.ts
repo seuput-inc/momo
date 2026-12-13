@@ -5,7 +5,7 @@
 import { create } from "zustand";
 import { useUiStore } from "../../stores/ui";
 
-export const BOT_PAGE_TABS = ["activity", "items", "chats", "settings"] as const;
+export const BOT_PAGE_TABS = ["items", "chats", "settings"] as const;
 export type BotPageTab = (typeof BOT_PAGE_TABS)[number];
 
 /** One of a bot's own files its Settings opens on (the side panel's Identity rows); taken once by `BotSettings`. */
@@ -19,18 +19,23 @@ export const useBotPage = create<{
 	filePage: BotFilePage | null;
 }>()(() => ({
 	botId: null,
-	tab: "activity",
+	tab: "items",
 	roomId: null,
 	filePage: null,
 }));
+
+/** Older page state can still name the removed Activity tab. */
+export function botPageTab(tab: string): BotPageTab {
+	return BOT_PAGE_TABS.find(id => id === tab) ?? "items";
+}
 
 export function botPageKey(id: string, device?: string): string {
 	return device ? `${device}\0${id}` : id;
 }
 
-/** Shows the bot on the Bots page (its Activity, or `tab`). */
-export function openBotPage(botId: string, tab: BotPageTab = "activity", device?: string): void {
-	useBotPage.setState({ botId: botPageKey(botId, device), tab, roomId: null });
+/** Shows the bot on the Bots page (its Items, or `tab`). */
+export function openBotPage(botId: string, tab: BotPageTab = "items", device?: string): void {
+	useBotPage.setState({ botId: botPageKey(botId, device), tab: botPageTab(tab), roomId: null });
 	useUiStore.getState().openBots();
 }
 

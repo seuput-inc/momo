@@ -619,13 +619,6 @@ async function closeParityItem(page: Page): Promise<void> {
 	if ((await back.count()) > 0) await back.click();
 }
 
-/** What bot-items and bot-item opened, closed: the item page back to the list, the bot page back on Activity. */
-async function closeParityItems(page: Page): Promise<void> {
-	await closeParityItem(page);
-	const activity = page.locator('[data-bot-pane-tabs] [data-tab-id="activity"]:visible').first();
-	if ((await activity.count()) > 0) await activity.click();
-}
-
 /**
  * The usage block: a desktop window's opens over its status bar from the usage summary (the owner's decision, 25 Nov
  * 2026); a phone or tablet page keeps it in the sidebar footer.
@@ -2746,7 +2739,7 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "bot-pane",
 		area: "B",
-		title: "The Bots page: the bots' list and a bot's page (header, Activity, Chats, Settings tabs)",
+		title: "The Bots page: the bots' list and a bot's page (header, Items, Chats, Settings tabs)",
 		open: async (page, look) => {
 			await ensureParityBot(page);
 			await openDrawer(page, look);
@@ -2754,10 +2747,10 @@ export const SURFACES: readonly Surface[] = [
 			// A phone shows the list first: the bot's row opens its page.
 			const row = page.locator("[data-bots-page-detail]:visible").first();
 			if ((await page.locator("[data-bot-pane]:visible").count()) === 0) await row.click();
-			// The page keeps the tab it was last on (bot-items leaves it on Items).
-			await page.locator('[data-bot-pane-tabs] [data-tab-id="activity"]:visible').first().click();
+			// The page keeps the tab it was last on.
+			await page.locator('[data-bot-pane-tabs] [data-tab-id="items"]:visible').first().click();
 		},
-		ready: "[data-bot-pane] [data-bot-activity]",
+		ready: "[data-bot-pane] [data-bot-items]",
 		settle: 600,
 		when: () => false,
 		parity: { session: "work" },
@@ -2866,7 +2859,7 @@ export const SURFACES: readonly Surface[] = [
 		ready: `[data-bot-pane="${AWAY_HOST_BOT}"] [data-bot-offline-banner]`,
 		settle: 600,
 		when: () => false,
-		parity: { session: "work", after: closeParityItems },
+		parity: { session: "work", after: closeParityItem },
 	},
 	{
 		id: "bot-first-run-chat",
@@ -2881,14 +2874,14 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "bot-suggestions",
 		area: "B",
-		title: "A bot's Suggestions on its Activity: its looks' next steps with Start, Dismiss and Look now, apart from its items",
+		title: "A bot's Suggestions on its Items tab: its looks' next steps with Start, Dismiss and Look now, apart from its items",
 		open: async (page, look) => {
 			await ensureParitySuggestions(page);
 			await openDrawer(page, look);
 			await page.locator("[data-sidebar-bots-open]:visible").first().click();
 			if ((await page.locator("[data-bot-pane]:visible").count()) === 0)
 				await page.locator("[data-bots-page-detail]:visible").first().click();
-			await page.locator('[data-bot-pane-tabs] [data-tab-id="activity"]:visible').first().click();
+			await page.locator('[data-bot-pane-tabs] [data-tab-id="items"]:visible').first().click();
 		},
 		ready: "[data-bot-pane] [data-bot-suggestions] [data-bot-suggestion]",
 		settle: 600,
@@ -2903,7 +2896,7 @@ export const SURFACES: readonly Surface[] = [
 		ready: "[data-bot-pane] [data-bot-items] [data-bot-item]",
 		settle: 600,
 		when: () => false,
-		parity: { session: "work", after: closeParityItems },
+		parity: { session: "work", after: closeParityItem },
 	},
 	{
 		id: "bot-item",
@@ -2916,7 +2909,7 @@ export const SURFACES: readonly Surface[] = [
 		ready: "[data-bot-item-page] [data-bot-item-activity]",
 		settle: 600,
 		when: () => false,
-		parity: { session: "work", after: closeParityItems },
+		parity: { session: "work", after: closeParityItem },
 	},
 	{
 		id: "bot-room",

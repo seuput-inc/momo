@@ -1,7 +1,7 @@
 /**
  * One bot's page (Orca's bot panel, `BotActivityPanel.tsx:52-100`, `BotPanelHeader.tsx:143-276`, `BotPausedBanner`):
  * its header (face with its exception mark, name renamed in place, its now line, Open home chat, the gear for its
- * settings and More: pause or resume, copy its folder) and four tabs: Activity, Items (its count of what needs the
+ * settings and More: pause or resume, copy its folder) and three tabs: Items (its count of what needs the
  * person; FK-B35), Chats and Settings (FK-B12, B08).
  * A paused bot says so across the top with Resume (FK-B25).
  */
@@ -14,19 +14,19 @@ import { listedBotItems, refreshBots, useBotsStore } from "../../stores/bots";
 import { toastError } from "../../stores/toast";
 import { Banner, Button, IconButton, Input, LinkButton, Tabs } from "../common";
 import { BotActionsMenu, setBotPaused } from "./BotActionsMenu";
-import { BotActivity } from "./BotActivity";
 import { BotAvatar } from "./BotAvatar";
 import { BotChats } from "./BotChats";
 import { BotOwner, useBotHostName, useOfflineBotHosts } from "./BotOwner";
+import { BotFirstScreen, NeedsYou, Suggestions, Workers } from "./BotSections";
 import { BotSettings } from "./BotSettings";
 import { openBotHome } from "./bot-launch";
-import { type BotPageTab, botPageKey, useBotPage } from "./bot-page";
+import { botPageKey, botPageTab, useBotPage } from "./bot-page";
 import type { BotFacts } from "./bot-view";
 import { ItemsPane } from "./items/ItemsPane";
 
 export function BotPane({ bot, facts, onDeleted }: { bot: Bot; facts: BotFacts; onDeleted: () => void }) {
 	const t = useT();
-	const tab = useBotPage(s => s.tab);
+	const tab = useBotPage(s => botPageTab(s.tab));
 	const command = useBotsStore(s => s.command);
 	const [renaming, setRenaming] = useState(false);
 	const [draft, setDraft] = useState(bot.name);
@@ -58,12 +58,6 @@ export function BotPane({ bot, facts, onDeleted }: { bot: Bot; facts: BotFacts; 
 	// A paired host's bot lives there: while the host's link stays lost its page shows the last copy and says so.
 	const hostName = useBotHostName(bot.device);
 	const offline = useOfflineBotHosts().has(bot.device ?? "");
-	// Suggestions its looks made since the owner last saw the list (Orca's `bot-look-around-seen.ts`).
-	const newSuggestions = useBotsStore(s => {
-		if (bot.device) return 0;
-		const looks = s.state.looks?.find(look => look.bot === bot.id);
-		return looks ? looks.items.filter(item => item.createdAt > looks.seenAt).length : 0;
-	});
 	return (
 		<div className="flex min-h-0 min-w-0 flex-col" data-bot-pane={bot.id}>
 			{bot.paused && (
@@ -138,13 +132,8 @@ export function BotPane({ bot, facts, onDeleted }: { bot: Bot; facts: BotFacts; 
 				ariaLabel={bot.name}
 				className="border-b border-(--sc-line) px-4 pt-1"
 				data-bot-pane-tabs
-				onChange={id => useBotPage.setState({ tab: id as BotPageTab })}
+				onChange={id => useBotPage.setState({ tab: botPageTab(id) })}
 				tabs={[
-					{
-						id: "activity",
-						label: t("bots.pane.activity"),
-						badge: facts.needsYou + newSuggestions > 0 ? facts.needsYou + newSuggestions : undefined,
-					},
 					{ id: "items", label: t("bots.pane.items"), badge: openItems > 0 ? openItems : undefined },
 					{ id: "chats", label: t("bots.pane.chats") },
 					{ id: "settings", label: t("bots.pane.settings") },
@@ -152,8 +141,27 @@ export function BotPane({ bot, facts, onDeleted }: { bot: Bot; facts: BotFacts; 
 				variant="underline"
 			/>
 			<div className="flex min-h-0 flex-1 flex-col" role="tabpanel">
-				{tab === "activity" && <BotActivity bot={bot} />}
-				{tab === "items" && <ItemsPane bots={[bot]} group={false} owner={botPageKey(bot.id, bot.device)} />}
+				{tab === "items" && (
+					<ItemsPane
+						bots={[bot]}
+						group={false}
+						owner={botPageKey(bot.id, bot.device)}
+						beforeList={
+							<div className="flex flex-col gap-4 px-4 pt-4 empty:hidden">
+								<BotFirstScreen bot={bot} />
+								<NeedsYou bot={bot} />
+							</div>
+						}
+						afterList={
+							!bot.device && (
+								<div className="flex flex-col gap-4 p-4">
+									<Suggestions bot={bot} />
+									<Workers bot={bot} />
+								</div>
+							)
+						}
+					/>
+				)}
 				{tab === "chats" && <BotChats bot={bot} />}
 				{tab === "settings" && <BotSettings bot={bot} onDeleted={onDeleted} />}
 			</div>

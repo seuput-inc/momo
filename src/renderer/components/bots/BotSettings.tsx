@@ -63,6 +63,7 @@ import {
 import { copyBotPath, exportBot } from "./BotActionsMenu";
 import { BotAvatar } from "./BotAvatar";
 import { BotConnectorsSection } from "./BotConnectors";
+import { Automations, TidyUp } from "./BotSections";
 import { RowIcon, toastFailure } from "./bot-kit";
 import { openBotDialog, openBotHome } from "./bot-launch";
 import { useBotPage } from "./bot-page";
@@ -280,6 +281,7 @@ function BotSettingsRoot({
 				</div>
 			</Group>
 
+			<Automations bot={bot} />
 			<Group data-bot-look-around gap="gap-2" label={t("bots.settings.schedule")}>
 				<SwitchField
 					checked={lookOn}
@@ -360,6 +362,7 @@ function BotSettingsRoot({
 			<Group label={t("bots.settings.soulMemory")}>
 				<SettingsRow icon={Smile} onClick={() => onPage("soul")} page title={t("bots.settings.soul")} />
 				<SettingsRow icon={Brain} onClick={() => onPage("memory")} page title={t("bots.settings.memory")} />
+				{!bot.device && <TidyUp bot={bot} />}
 			</Group>
 
 			<Group label={t("bots.settings.access")}>

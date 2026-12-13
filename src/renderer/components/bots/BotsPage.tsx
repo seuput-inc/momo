@@ -149,7 +149,11 @@ export function BotsPage() {
 												icon={<ChevronRight />}
 												size="sm"
 												onClick={() =>
-													useBotPage.setState({ botId: botPageKey(item.id, item.device), roomId: null })
+													useBotPage.setState({
+														botId: botPageKey(item.id, item.device),
+														tab: "items",
+														roomId: null,
+													})
 												}
 											/>
 										}

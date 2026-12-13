@@ -7208,7 +7208,7 @@ commit be8d95e38d48cff76cbb238c7e93a97205e57c36), Copyright (c) 2026 Lovecast In
 (Momo's components, item store and core items command, English and Korean strings; the layout and
 behavior re-implemented, no code copied; license text: LICENSES/MIT-orca.txt):
 
-- BotInspectorHome in src/renderer/components/bots/BotActivity.tsx and
+- src/renderer/components/bots/BotInspectorHome.tsx and
   src/renderer/components/bots/items/ItemInspector.tsx, from
   src/renderer/src/components/bots/BotActivityPanel.tsx, bots/items/BotItemsSection.tsx and
   bots/items/BotItemPane.tsx (Needs you above the items, an item opened in place in the side panel)

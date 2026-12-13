@@ -2,7 +2,7 @@
  * Items in their pane: the list, or one item in the list's place with Back to it (Orca's `BotItemPane.tsx`). The open
  * item and the list's order are kept per bot or group. An archive row remains addressable without being in the feed.
  */
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import type { Bot } from "../../../../shared/bots";
 import type { ListedItem } from "../../../../shared/items-v2";
 import { itemEpoch, useBotsStore } from "../../../stores/bots";
@@ -12,7 +12,19 @@ import { ItemInspector } from "./ItemInspector";
 import { itemPlace, parseItemPlace } from "./item-place";
 import { openItem, setOrder, useItemsUi } from "./item-store";
 
-export function ItemsPane({ owner, bots, group }: { owner: string; bots: readonly Bot[]; group: boolean }) {
+export function ItemsPane({
+	owner,
+	bots,
+	group,
+	beforeList,
+	afterList,
+}: {
+	beforeList?: ReactNode;
+	afterList?: ReactNode;
+	owner: string;
+	bots: readonly Bot[];
+	group: boolean;
+}) {
 	const open = useItemsUi(s => s.open[owner] ?? null);
 	const order = useItemsUi(s => s.order[owner]);
 	const walked = useRef<readonly ListedItem[]>([]);
@@ -26,6 +38,7 @@ export function ItemsPane({ owner, bots, group }: { owner: string; bots: readonl
 		<>
 			{(visitedList || !inspecting) && (
 				<div hidden={inspecting} className="min-h-0 overflow-y-auto">
+					{beforeList}
 					<BotItems
 						bots={bots}
 						group={group}
@@ -40,6 +53,7 @@ export function ItemsPane({ owner, bots, group }: { owner: string; bots: readonl
 									}
 						}
 					/>
+					{afterList}
 				</div>
 			)}
 			{inspecting && (
