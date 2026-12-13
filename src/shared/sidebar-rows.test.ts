@@ -15,6 +15,7 @@ import {
 	familyRows,
 	findSessionTab,
 	holdRows,
+	indexRowTabs,
 	openerOfSessions,
 	type RowActivity,
 	type RowOrder,
@@ -54,6 +55,27 @@ interface Cell {
 	origin: Origin;
 	path: string;
 }
+
+it("resolves a shared folder once per listing and sees changes on the next listing", () => {
+	const facts = world([
+		{ folder: "app", holder: "none", origin: "person", path: "/s/one" },
+		{ folder: "app", holder: "none", origin: "person", path: "/s/two" },
+	]);
+	let reads = 0;
+	let gone = false;
+	const folder = (cwd: string) => {
+		if (cwd === APP) {
+			reads++;
+			return { gone };
+		}
+		return facts.folder(cwd);
+	};
+	expect(sidebarRows({ ...facts, folder }).folderMissing.has("/s/two")).toBe(false);
+	expect(reads).toBe(1);
+	gone = true;
+	expect(sidebarRows({ ...facts, folder }).folderMissing.has("/s/two")).toBe(true);
+	expect(reads).toBe(2);
+});
 
 it("takes owner catalog rows from the host and uses viewer tabs only to focus an existing view", () => {
 	const path = "/s/started";
@@ -876,6 +898,33 @@ describe("a parent the person gave", () => {
 });
 
 describe("sameSessionPath, findSessionTab and tabOfRow path aliases", () => {
+	it("keeps the first non-ghost tab at each priority and uses the paired host's spelling", () => {
+		const byRow = indexRowTabs(
+			[
+				{ id: "ghost", ghost: true, sessionPath: "ref" },
+				{ id: "id", sessionId: "s" },
+				{ id: "file", sessionPath: "\\\\host\\share\\one" },
+				{ id: "alias", sessionPath: "//host/share/one" },
+				{ id: "live" },
+				{ id: "ref", sessionPath: "ref" },
+				{ id: "other", sessionPath: "view", backend: { kind: "cli", provider: "other" } },
+				{ id: "view", sessionPath: "view", backend: { kind: "cli", provider: "provider" } },
+				{ id: "owner" },
+			],
+			{ windows: true },
+		);
+		const row = { id: "s", path: "//HOST/share/one" };
+		expect(byRow({ ...row, path: "other" })?.id).toBe("id");
+		expect(byRow(row)?.id).toBe("file");
+		const live = { ...row, liveTabId: "live" };
+		expect(byRow(live)?.id).toBe("live");
+		const ref = { ...live, sessionRef: "ref" };
+		expect(byRow(ref)?.id).toBe("ref");
+		const owner = { ...ref, viewPath: "view", backendKind: "provider", ownerTabId: "owner" };
+		expect(byRow({ ...owner, device: "remote" })?.id).toBe("view");
+		expect(byRow(owner)?.id).toBe("owner");
+	});
+
 	it("matches macOS /private aliases and single-dot segments while keeping POSIX case-sensitive", () => {
 		expect(sameSessionPath("/var/folders/a/s.jsonl", "/private/var/folders/a/s.jsonl")).toBe(true);
 		expect(sameSessionPath("/tmp/./y/s.jsonl", "/private/tmp/y/s.jsonl")).toBe(true);

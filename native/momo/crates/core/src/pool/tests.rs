@@ -2429,6 +2429,89 @@ async fn a_remote_session_report_moves_only_that_devices_ownership() {
 }
 
 #[tokio::test]
+async fn tab_and_summary_reads_keep_source_order_and_request_only_external_facts() {
+    let mut main = Main::start(opts()).await;
+    main.call(
+        "seed",
+        json!({"tabs":[
+            {"win":1,"tab":"a","cwd":"/local"},
+            {"win":2,"tab":"outside","device":"peer"},
+            {"win":1,"tab":"b","device":"peer"}
+        ]}),
+    )
+    .await;
+    main.answer = Box::new(|q, item| match q {
+        "facts" => {
+            assert_eq!(item["tabs"], json!(["b"]));
+            json!({"b":{"cwd":"/remote","shared":true}})
+        }
+        _ => default_answer(q, item),
+    });
+    let rows = main.call("tabsForWindow", json!({"win":1})).await;
+    assert_eq!(rows[0]["cwd"], "/local");
+    assert!(rows[0].get("shared").is_none());
+    assert_eq!(rows[1]["cwd"], "/remote");
+    assert_eq!(rows[1]["shared"], true);
+    let summaries = main
+        .call(
+            "summaryFactsAll",
+            json!({"sources":[
+                {"tab":"b","ask":"input"},{"tab":"missing"},{"tab":"a","ask":"approval"},{"tab":"a"}
+            ]}),
+        )
+        .await;
+    assert_eq!(summaries[0]["cwd"], "/remote");
+    assert_eq!(summaries[0]["ask"], "input");
+    assert!(summaries[1].is_null());
+    assert_eq!(summaries[2]["cwd"], "/local");
+    assert_eq!(summaries[2]["ask"], "approval");
+    assert_eq!(summaries[3]["cwd"], "/local");
+    assert!(summaries[3].get("ask").is_none());
+}
+
+/// Run with `cargo test -p momo-core --lib ipc_latency -- --ignored --nocapture`.
+/// Measures the hub round trip and JSON encoding, excluding renderer and network time.
+#[tokio::test]
+#[ignore = "opt-in latency measurement"]
+async fn ipc_latency_tabs_and_sidebar() {
+    use std::time::Instant;
+    let mut main = Main::start(opts()).await;
+    let tabs: Vec<_> = (0..1000)
+        .map(|id| json!({"tab":format!("tab-{id}"),"win":1,"status":"asleep","cwd":"/work"}))
+        .collect();
+    main.call("seed", json!({"tabs":tabs})).await;
+    let sources: Vec<_> = (0..1000).map(|id| (format!("tab-{id}"), None)).collect();
+    let before = main.asks("facts");
+    for method in ["tab:get-all", "summaryFactsAll"] {
+        let mut samples = Vec::new();
+        for _ in 0..100 {
+            let sources = sources.clone();
+            let start = Instant::now();
+            let rows = if method == "tab:get-all" {
+                super::ipc_tabs_for_window(Some(main.instance), 1)
+                    .await
+                    .unwrap()
+            } else {
+                super::on_pool(Some(main.instance), move |ctx| {
+                    Box::pin(async move { ctx.unwrap().summary_facts_all(&sources).await.unwrap() })
+                })
+                .await
+                .unwrap()
+            };
+            std::hint::black_box(serde_json::to_vec(&rows).unwrap());
+            samples.push(start.elapsed());
+            assert_eq!(rows.as_array().unwrap().len(), 1000);
+            assert_eq!(rows[999]["tabId"], "tab-999");
+        }
+        samples.sort_unstable();
+        eprintln!("{method} p95={:?} p99={:?}", samples[94], samples[98]);
+        assert!(samples[94] <= std::time::Duration::from_millis(50));
+        assert!(samples[98] <= std::time::Duration::from_millis(100));
+    }
+    assert_eq!(main.asks("facts"), before);
+}
+
+#[tokio::test]
 async fn tab_get_all_reads_the_window_tabs_with_their_bot_chat_from_the_core() {
     let mut main = Main::start(opts()).await;
     main.answer = Box::new(|q, item| match q {

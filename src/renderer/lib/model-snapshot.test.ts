@@ -2,7 +2,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { CODEX_PROBE_TIMEOUT, codexPickerSequence, hasCodexProbe } from "../../../scripts/tooling/test-codex-picker";
 import type { ModelInfo } from "../../shared/rpc-types";
 import { createModelStore } from "../stores/model";
-import { seedModelStore, writeModelSnapshot } from "./model-snapshot";
+import { reportLatency } from "../test-support/interaction-latency";
+import { type ModelSeedBatch, seedModelStore, writeModelSnapshot } from "./model-snapshot";
 import { resetSnapshotsForTest, snapshots } from "./snapshot-cache";
 
 class Memory {
@@ -154,4 +155,49 @@ describe("model snapshot", () => {
 		expect(next.getState().model?.id).toBe("a");
 		expect(next.getState().chosenModel).toBeNull();
 	});
+});
+
+it.runIf(process.env.MOMO_INTERACTION_PERF === "1")(
+	"times catalog seeding for 100 tabs on one host",
+	() => {
+		const live = createModelStore();
+		live.setState({ availableModels: Array.from({ length: 1000 }, (_, i) => model(String(i))) });
+		writeModelSnapshot(undefined, null, live.getState());
+		const samples: number[] = [];
+		for (let i = 0; i < 100; i++) {
+			const tabs = Array.from({ length: 100 }, () => createModelStore());
+			const start = performance.now();
+			const batch: ModelSeedBatch = new Map();
+			for (const [j, tab] of tabs.entries()) seedModelStore(tab, undefined, `id:${j}`, batch);
+			samples.push(performance.now() - start);
+			expect(tabs[99]?.getState().availableModels).toHaveLength(1000);
+		}
+		reportLatency("Seed one model catalog into 100 tabs", samples);
+	},
+	30_000,
+);
+
+it("shares a catalog only within one machine and listing, keeping selections per tab", () => {
+	const store = createModelStore();
+	const write = (id: string, device?: string) => {
+		store.setState({ availableModels: [model(device ?? "local")], model: model(id) });
+		writeModelSnapshot(device, device ? null : id, store.getState());
+	};
+	write("a");
+	write("b");
+	write("c", "paired");
+	const batch: ModelSeedBatch = new Map();
+	const seed = (id: string, device?: string, catalogs = batch) => {
+		const next = createModelStore();
+		seedModelStore(next, device, id, catalogs);
+		return next.getState();
+	};
+	const a = seed("a");
+	const b = seed("b");
+	expect(a.availableModels).toBe(b.availableModels);
+	expect(a.model?.id).toBe("a");
+	expect(b.model?.id).toBe("b");
+	expect(seed("c", "paired").availableModels).toEqual([model("paired")]);
+	snapshots().clearAll();
+	expect(seed("a", undefined, new Map()).availableModels).toEqual([]);
 });

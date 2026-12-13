@@ -1,5 +1,5 @@
 import { parseHTML } from "linkedom";
-import { act } from "react";
+import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RegisteredAccount } from "../../../../shared/accounts";
@@ -13,6 +13,8 @@ import { I18nProvider } from "../../../lib/i18n";
 import { useAccountsStore } from "../../../stores/accounts";
 import { useOrchestrationStore } from "../../../stores/orchestration";
 import { useToastStore } from "../../../stores/toast";
+import { measureFirstCommit } from "../../../test-support/interaction-latency";
+import ComposerOrchestrationSection from "../../layout/composer/ComposerOrchestrationSection";
 import { SettingsNavigationProvider } from "../settings-navigation";
 import { OrchestrationSection } from "./OrchestrationSection";
 
@@ -94,6 +96,58 @@ const SAMPLE_ACCOUNTS: RegisteredAccount[] = [
 ];
 
 describe("OrchestrationSection", () => {
+	it.runIf(process.env.MOMO_INTERACTION_PERF === "1").each(["Run", "Settings"])(
+		"measures cached %s orchestration mount",
+		async view => {
+			const account = {
+				...SAMPLE_ACCOUNTS[1],
+				cachedModels: Array.from({ length: 1000 }, (_, i) => ({
+					id: `gpt-${i}`,
+					name: `GPT ${i}`,
+					provider: "openai",
+				})),
+			};
+			const config = emptyOrchestrationConfig();
+			const models = account.cachedModels.slice(0, 3).map(model => ({ accountId: account.id, modelId: model.id }));
+			config.roleAlternates = {};
+			for (const role of ["worker", "review", "design", "fastHelper"] as const) {
+				config[role] = models[0];
+				config.roleAlternates[role] = models.slice(1);
+			}
+			const snapshot = { accounts: [account], revision: 1 };
+			const roles = { config, revision: 1 };
+			let refresh: PromiseWithResolvers<void>;
+			Reflect.set(window, "omp", {
+				accounts: { list: () => refresh.promise.then(() => snapshot) },
+				orchestration: { get: () => refresh.promise.then(() => roles) },
+			});
+			useAccountsStore.getState().applySnapshot(snapshot);
+			useOrchestrationStore.getState().applySnapshot(roles);
+			const section =
+				view === "Settings" ? <OrchestrationSection /> : <ComposerOrchestrationSection onClose={() => {}} />;
+			const timings = measureFirstCommit();
+			for (let i = -5; i < 100; i++) {
+				refresh = Promise.withResolvers();
+				if (i >= 0) timings.start();
+				await mount(
+					<Profiler id={view} onRender={timings.onRender}>
+						{section}
+					</Profiler>,
+				);
+				if (i >= 0) timings.stop();
+				expect(container?.querySelectorAll("[data-role-model-row]")).toHaveLength(12);
+				await act(async () => {
+					root?.unmount();
+					refresh.resolve();
+				});
+				root = null;
+				container?.remove();
+			}
+			timings.report(`${view} orchestration, 12 role rows, 1000 models`);
+		},
+		60_000,
+	);
+
 	it.each(["local", "paired", "phone"])("shows saved roles before a live catalog refresh on %s", async view => {
 		const device = view === "paired" ? "windows" : undefined;
 		if (view === "phone") {

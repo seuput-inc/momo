@@ -111,9 +111,9 @@ pub fn notify_usage_changed_for_file(book_file: &Path) {
 
 use super::store::AccountRegistry;
 use super::types::{
-    AccountIdRequest, AccountModelDescriptor, AddApiRequest, AddCliCancelRequest,
-    AddCliStartRequest, AddOmpRequest, CliLoginStatusRequest, OrchestrationConfig,
-    SetTabSelectionRequest, SetTabSelectionResponse, UpdateAccountRequest,
+    AccountIdRequest, AccountModelDescriptor, AccountsListResponse, AddApiRequest,
+    AddCliCancelRequest, AddCliStartRequest, AddOmpRequest, CliLoginStatusRequest,
+    OrchestrationConfig, SetTabSelectionRequest, SetTabSelectionResponse, UpdateAccountRequest,
 };
 
 #[derive(Deserialize, Default)]
@@ -214,6 +214,32 @@ fn to_ipc_value<T: serde::Serialize>(value: &T) -> Result<Option<Value>, Fault> 
         .map_err(|err| Fault::new("internal", err.to_string()))
 }
 
+fn account_snapshot(reg: &Arc<AccountRegistry>) -> Result<AccountsListResponse, Fault> {
+    let list = reg
+        .list()
+        .map_err(|err| Fault::new("corrupt_accounts_store", err))?;
+    reg.backfill_claude(&list);
+    Ok(list)
+}
+
+/// The first load reads the profile. Later reads can still check managed CLI catalogs.
+/// Keep both the filesystem work and response encoding off the async request workers.
+async fn list_accounts<T: Send + 'static>(
+    reg: Arc<AccountRegistry>,
+    revalidate: bool,
+    encode: fn(&AccountsListResponse) -> Result<T, Fault>,
+) -> Result<T, Fault> {
+    tokio::task::spawn_blocking(move || {
+        let list = account_snapshot(&reg)?;
+        if revalidate {
+            reg.revalidate_catalogs(&list.accounts);
+        }
+        encode(&list)
+    })
+    .await
+    .map_err(|err| Fault::new("internal", err.to_string()))?
+}
+
 /// Queue the same per-account forced probes as Settings' model refresh. Discovery owns the jobs and
 /// publishes successful catalogs even when the requesting agent disconnects.
 fn force_catalogs(reg: &Arc<AccountRegistry>) -> Result<Value, Fault> {
@@ -233,13 +259,7 @@ pub fn agent_call(channel: &str, args: &[Value]) -> Result<Value, Fault> {
     let reg = super::shared_registry();
     let answer = match channel {
         "accounts:verify" if requests_catalog_refresh(args) => return force_catalogs(&reg),
-        "accounts:list" => {
-            let list = reg
-                .list()
-                .map_err(|err| Fault::new("corrupt_accounts_store", err))?;
-            reg.backfill_claude(&list);
-            to_ipc_value(&list)?
-        }
+        "accounts:list" => to_ipc_value(&account_snapshot(&reg)?)?,
         "orchestration:get" => to_ipc_value(
             &reg.orchestration_get()
                 .map_err(|err| Fault::new("corrupt_orchestration_store", err))?,
@@ -296,14 +316,9 @@ pub fn register(registry: &mut Registry) {
 pub fn ipc_accounts_list(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let reg = registry_for(ctx.user_data.as_deref());
-        let list = reg
-            .list()
-            .map_err(|err| Fault::new("corrupt_accounts_store", err))?;
-        reg.backfill_claude(&list);
-        if args.first().and_then(Value::as_bool) == Some(true) && ctx.caller.conn_id.is_none() {
-            reg.revalidate_catalogs(&list.accounts);
-        }
-        to_ipc_value(&list)
+        let revalidate =
+            args.first().and_then(Value::as_bool) == Some(true) && ctx.caller.conn_id.is_none();
+        list_accounts(reg, revalidate, to_ipc_value).await
     })
 }
 
@@ -675,14 +690,7 @@ pub async fn apply_tab_selection(
 // ---- core JSON-RPC methods ----
 
 fn rpc_accounts_list(_call: Call) -> Answer {
-    Box::pin(async move {
-        let reg = super::shared_registry();
-        let list = reg
-            .list()
-            .map_err(|err| Fault::new("corrupt_accounts_store", err))?;
-        reg.backfill_claude(&list);
-        Reply::json(&list)
-    })
+    Box::pin(async move { list_accounts(super::shared_registry(), false, Reply::json).await })
 }
 
 fn rpc_accounts_probe_host(call: Call) -> Answer {

@@ -46,6 +46,163 @@ fn peer_feed(host: &AgentControl, since: Option<&Value>) -> Value {
 }
 
 #[tokio::test]
+async fn seeds_prune_local_chat_aliases_and_keep_the_complete_worker_history_private() {
+    use crate::agentctl::journal::bots::{BotWorker, ChatPin, WORKERS_KEPT};
+    let root = Scratch::new();
+    let path = |name: &str| root.0.join(name).to_string_lossy().into_owned();
+    let state = json!({"deleted":{
+        "byPath":[
+            {"path":path("chat_removed.jsonl"),"at":2.0},
+            {"path":path("chat_live.jsonl"),"at":3.0,"device":"peer"}
+        ],
+        "byId":{"other":1.0,"live":3.0}
+    }});
+    let (host, _) = rig(state, Caps::default(), main_of(|_, _| None));
+    let home = path("chat_removed.jsonl");
+    let live = path("chat_live.jsonl");
+    let pins = [
+        ("removed", home.clone()),
+        ("other", path("chat_other.jsonl")),
+        ("live", live.clone()),
+    ];
+    host.bots().add(BotRecord {
+        id: "b".into(),
+        folder: path(""),
+        home: Some(home.clone()),
+        sessions: vec![home.clone(), path("sub/../chat_other.jsonl"), live.clone()],
+        chat_pins: pins
+            .into_iter()
+            .map(|(id, path)| ChatPin {
+                id: id.into(),
+                path,
+            })
+            .collect(),
+        workers: (0..WORKERS_KEPT + 2)
+            .map(|i| BotWorker {
+                session: format!("w-{i}"),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    });
+    let seed = host
+        .items_query(json!({"protocol":2,"device":null,"action":"itemsFeed"}))
+        .await
+        .unwrap();
+    for snapshot in [seed, peer_feed(&host, None), host.bots_state()] {
+        let bot = &snapshot["bots"][0];
+        assert_eq!(bot["home"], live);
+        assert_eq!(bot["sessions"], json!([live]));
+        assert!(bot.get("chatPins").is_none());
+        assert_eq!(bot["workers"].as_array().unwrap().len(), WORKERS_KEPT);
+        assert_eq!(bot["workers"][0]["session"], "w-2");
+    }
+    let bots = host.bots();
+    let stored = bots.find("b").unwrap();
+    assert_eq!(stored.workers.len(), WORKERS_KEPT + 2);
+    assert_eq!(stored.chat_pins.len(), 3);
+    assert_eq!(stored.home.as_ref(), Some(&home));
+}
+
+/// Run with `cargo test -p momo-agentctl ipc_latency -- --ignored --nocapture` on an idle host.
+/// Includes encoding the protocol 2 reply, excludes the network and the renderer.
+#[tokio::test]
+#[ignore = "opt-in latency measurement"]
+async fn ipc_latency_items_feed() {
+    use crate::agentctl::journal::bots::{BotWorker, ChatPin};
+    use std::time::Instant;
+
+    let root = Scratch::new();
+    let (host, _) = rig(json!({"deleted":{}}), Caps::default(), main_of(|_, _| None));
+    for b in 0..16 {
+        let id = format!("bot-{b}");
+        let dir = root.0.join(&id);
+        std::fs::create_dir(&dir).unwrap();
+        let sessions: Vec<_> = (0..64)
+            .map(|s| {
+                dir.join(format!("chat_{s}.jsonl"))
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        let chat_pins = sessions
+            .iter()
+            .enumerate()
+            .map(|(s, path)| ChatPin {
+                path: path.clone(),
+                id: s.to_string(),
+            })
+            .collect();
+        let workers = (0..256)
+            .map(|w| BotWorker {
+                session: format!("worker-{b}-{w}"),
+                ..Default::default()
+            })
+            .collect();
+        host.bots().add(BotRecord {
+            id: id.clone(),
+            name: id.clone(),
+            folder: dir.to_string_lossy().into_owned(),
+            home: Some(sessions[0].clone()),
+            chat_pins,
+            sessions,
+            workers,
+            ..Default::default()
+        });
+        host.items().new_board(&id);
+        for i in 0..16 {
+            host.items()
+                .add(ItemRecord {
+                    id: format!("item-{b}-{i}"),
+                    bot: id.clone(),
+                    status: "working".into(),
+                    links: vec![ItemLink {
+                        kind: "session".into(),
+                        target: format!("worker-{b}-{}", 255 - i),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+    }
+    let seed = json!({"protocol":2,"device":null,"action":"itemsFeed"});
+    let first = host.items_query(seed.clone()).await.unwrap();
+    assert_eq!(first["open"].as_array().unwrap().len(), 256);
+    let mut delta = seed.clone();
+    delta["since"] = first["version"].clone();
+    // Keep the same base across samples to time an actual item update every time.
+    host.items()
+        .change("item-0-0", |item| {
+            item.version += 1;
+            item.title = "Updated".into();
+        })
+        .unwrap()
+        .unwrap();
+    for (kind, query) in [("seed", seed), ("delta", delta)] {
+        let mut samples = Vec::new();
+        for _ in 0..100 {
+            let start = Instant::now();
+            let reply = host.items_query(query.clone()).await.unwrap();
+            std::hint::black_box(serde_json::to_vec(&reply).unwrap());
+            samples.push(start.elapsed());
+            assert_eq!(reply["kind"], kind);
+            if kind == "delta" {
+                assert_eq!(reply["set"].as_array().unwrap().len(), 1);
+                assert_eq!(reply["set"][0]["title"], "Updated");
+            }
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "bots:itemsV2 {kind} p95={:?} p99={:?}",
+            samples[94], samples[98]
+        );
+        assert!(samples[94] <= std::time::Duration::from_millis(50));
+        assert!(samples[98] <= std::time::Duration::from_millis(100));
+    }
+}
+
+#[tokio::test]
 async fn a_model_handoff_and_relaunch_keep_the_bot_worker_item_and_queued_dispatch() {
     use crate::agent::{BackendId, ProviderCliKind, ResumeHandle};
     use crate::agentctl::journal::bots::BotWorker;

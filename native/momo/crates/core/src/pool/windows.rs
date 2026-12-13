@@ -6,7 +6,6 @@ use serde_json::{Map, Value, json};
 use super::AutoCloseTurn;
 use super::split::{
     SplitNode, as_split_layout, forget_split_tab, map_split_leaves, remembered_split_of,
-    split_tab_ids,
 };
 use super::state::{Closer, Ctx, Entry, P, Pool, R, Window};
 use crate::server::Fault;
@@ -1562,49 +1561,42 @@ impl Ctx {
 
     /// `tabsForWindow`: the window's tabs in acquisition order (GET_TABS boot reconciliation).
     pub(super) async fn tabs_for_window(&self, win: i64) -> R<Vec<Value>> {
-        let ids = self.with(|pool| {
-            pool.shown_in(win)
-                .iter()
-                .map(|entry| entry.tab_id.clone())
-                .collect::<Vec<_>>()
-        });
-        let facts = self.location_facts(&ids).await?;
+        let facts = self.external_locations(|entry| entry.shown_in(win)).await?;
         Ok(self.with(|pool| {
-            let active = pool.active_by_window.get(&win).cloned();
-            let visible = pool.visible_by_window.get(&win).cloned();
-            let split = pool.split_by_window.get(&win).cloned();
+            let active = pool.active_by_window.get(&win);
+            let visible = pool.visible_by_window.get(&win);
+            let split = pool.split_by_window.get(&win);
             let remembered = pool
                 .remembered_by_window
                 .get(&win)
-                .cloned()
+                .map(Vec::as_slice)
                 .unwrap_or_default();
             pool.shown_in(win)
                 .into_iter()
                 .map(|entry| {
-                    let cwd = facts[entry.tab_id.as_str()]["cwd"].as_str().unwrap_or("");
+                    let fact = &facts[entry.tab_id.as_str()];
+                    let cwd = entry
+                        .cwd
+                        .as_deref()
+                        .or_else(|| fact["cwd"].as_str())
+                        .unwrap_or("");
                     let mut tab = pool.tab_status(entry, cwd);
-                    if active.as_deref() == Some(entry.tab_id.as_str()) {
+                    if active == Some(&entry.tab_id) {
                         tab.insert("active".into(), Value::from(true));
                     }
-                    let is_visible = visible
-                        .as_ref()
-                        .is_some_and(|visible| visible.contains(&entry.tab_id));
+                    let is_visible = visible.is_some_and(|visible| visible.contains(&entry.tab_id));
                     if is_visible {
                         tab.insert("visible".into(), Value::from(true));
                     }
-                    if let Some(split) = split.as_ref().filter(|_| is_visible) {
+                    if let Some(split) = split.filter(|_| is_visible) {
                         tab.insert("split".into(), split.to_value());
                     }
-                    if let Some(home) = remembered_split_of(&remembered, &entry.tab_id)
-                        && split_tab_ids(&SplitNode::Split(Box::new(home.clone())))
-                            .first()
-                            .map(String::as_str)
-                            == Some(entry.tab_id.as_str())
+                    if let Some(home) = remembered_split_of(remembered, &entry.tab_id)
+                        && home.tab_ids().first() == Some(&entry.tab_id)
                     {
                         tab.insert("rememberedSplit".into(), home.to_value());
                     }
-                    let shared_sidecar =
-                        facts[entry.tab_id.as_str()]["shared"].as_bool() == Some(true);
+                    let shared_sidecar = fact["shared"].as_bool() == Some(true);
                     if entry.win_id != win || entry.hosted_view || shared_sidecar {
                         tab.insert("shared".into(), Value::from(true));
                     }

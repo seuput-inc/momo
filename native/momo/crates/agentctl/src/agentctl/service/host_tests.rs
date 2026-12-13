@@ -46,6 +46,30 @@ fn a_snapshot_that_names_its_tombstones_keeps_them() {
 }
 
 #[test]
+fn a_local_chat_pin_uses_the_first_local_deletion_with_legacy_or_partial_id_indexes() {
+    let mut snapshot = json!({"deleted":{
+        "byPath":[
+            {"path":"chat_peer.jsonl","device":"d","at":1.0},
+            {"path":"old_both.jsonl","device":"d","at":1.0},
+            {"path":"a_both.jsonl","at":2.0},
+            {"path":"b_both.jsonl","at":3.0}
+        ],
+        "byId":{"peer":1.0,"both":1.0,"unknown":4.0}
+    }});
+    let old = state(snapshot.clone());
+    assert_eq!(old.deleted_local_id("both"), Some(2.0));
+    assert_eq!(old.deleted_local_id("peer"), None);
+    assert_eq!(old.deleted_local_id("unknown"), Some(4.0));
+    snapshot["deleted"]["localById"] = json!({});
+    let partial = state(snapshot.clone());
+    assert_eq!(partial.deleted_local_id("both"), Some(2.0));
+    assert_eq!(partial.deleted_local_id("peer"), None);
+    assert_eq!(partial.deleted_local_id("unknown"), None);
+    snapshot["deleted"]["localById"] = json!({"both":0.5});
+    assert_eq!(state(snapshot).deleted_local_id("both"), Some(0.5));
+}
+
+#[test]
 fn an_asleep_tab_on_a_paired_hosts_session_reads_what_that_hosts_tab_does() {
     let tab = |id: &str, status: &str, device: Value| {
         json!({ "tabId": id, "title": id, "cwd": "/w", "status": status, "busy": false, "asks": [], "hidden": false,

@@ -4,7 +4,6 @@ import { messageIdentity, sameDelivery, sameMessageContent } from "../lib/messag
 import { withoutRoutedNote } from "../lib/prompt-text";
 import { applyTurnMeterEvent, EMPTY_TURN_METER, type TurnMeter } from "../lib/turn-meter";
 import { createScopedStoreHook } from "./session-runtime-context";
-import { appendToGroup } from "./store-collections";
 
 export interface MessagesStore {
 	messages: AgentMessage[];
@@ -305,15 +304,15 @@ export function mergeFetchedTranscript(
 	before: AgentMessage[],
 	current: AgentMessage[],
 ): AgentMessage[] {
-	const prefixIntact =
-		current.length >= before.length &&
-		before.every((message, index) => {
-			const currentMessage = current[index];
-			if (!currentMessage) return false;
-			return message.entryId || currentMessage.entryId
-				? message.entryId !== undefined && message.entryId === currentMessage.entryId
-				: message === currentMessage;
-		});
+	// Only rows appended while the request was in flight can survive outside the returned page.
+	if (current.length <= before.length) return fetched;
+	const prefixIntact = before.every((message, index) => {
+		const currentMessage = current[index];
+		if (!currentMessage) return false;
+		return message.entryId || currentMessage.entryId
+			? message.entryId !== undefined && message.entryId === currentMessage.entryId
+			: message === currentMessage;
+	});
 	if (!prefixIntact) return fetched;
 	const fetchedIds = new Set(fetched.flatMap(message => (message.entryId ? [message.entryId] : [])));
 	const tail = current
@@ -613,16 +612,25 @@ export const createMessagesStore = () =>
 		removeLiveMessage: message => set(s => ({ liveMessages: s.liveMessages.filter(entry => entry !== message) })),
 		clearStreaming: () => set(EMPTY_MESSAGE_STREAM),
 		clearDeliveredLiveMessages: () =>
-			set(s => ({
-				liveMessages: s.liveMessages.filter(message => isOptimisticUser(message) && !message.optimisticDelivered),
-			})),
+			set(state =>
+				state.liveMessages.every(isWaitingEcho)
+					? state
+					: { liveMessages: state.liveMessages.filter(isWaitingEcho) },
+			),
 		reconcileFetched: fetched => {
 			const state = get();
+			// A hydrated tail can retain thousands of older rows. Only live deliveries need a match.
 			const committedByIdentity = new Map<string, AgentMessage[]>();
-			for (const message of fetched) {
-				const identity = messageIdentity(message);
-				if (!message.entryId || !identity) continue;
-				appendToGroup(committedByIdentity, identity, message);
+			for (const live of state.liveMessages) {
+				const identity = messageIdentity(live);
+				if (identity !== undefined) committedByIdentity.set(identity, []);
+			}
+			if (committedByIdentity.size) {
+				for (const message of fetched) {
+					if (!message.entryId) continue;
+					const identity = messageIdentity(message);
+					if (identity) committedByIdentity.get(identity)?.push(message);
+				}
 			}
 			const liveMessages = state.liveMessages.filter(message => {
 				const identity = messageIdentity(message);

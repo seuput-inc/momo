@@ -7,7 +7,8 @@ import { ArrowDownAZ, Check, Clock, Folder, FolderTree, Globe, History, MessageC
 import { useEffect, useMemo, useRef, useState } from "react";
 import { botRowOwners, orphanBotRow } from "../../../shared/bot-row-owners";
 import type { SessionInfo } from "../../../shared/ipc-types";
-import { findSessionTab } from "../../../shared/session-path-match";
+import { indexSessionTabs } from "../../../shared/session-path-match";
+import { useOverlayPresence } from "../../hooks/use-overlay-presence";
 import { opensInOwnTab, requestSessionSwitch, switchSessionNow } from "../../hooks/use-session-switch";
 import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
 import { formatTimeAgo, shortenPath } from "../../lib/format";
@@ -18,6 +19,7 @@ import { sessionRun } from "../../lib/session-run";
 import {
 	matchesSessionOperators,
 	mergeContentMatches,
+	partitionSessions,
 	rankSessions,
 	type SessionSortMode,
 	splitSessionQuery,
@@ -45,6 +47,7 @@ import {
 } from "../common";
 import { SessionStatusLane } from "../layout/sidebar/SessionStatusLane";
 import { PickerBodyState, PickerModal, usePickerNav } from "./picker-shell";
+import { VirtualPickerRows } from "./VirtualPickerRows";
 
 type SessionScope = "local" | "global";
 type StateChip = "needs" | "working" | "open";
@@ -52,12 +55,19 @@ type StateChip = "needs" | "working" | "open";
 const CONTENT_SEARCH_DEBOUNCE_MS = 200;
 const CONTENT_SEARCH_MIN_QUERY = 2;
 const PROJECT_CHIPS = 6;
+const sessionPath = (session: SessionInfo) => session.path;
 const toggleValue = <T extends string>(values: readonly T[], value: T): T[] =>
 	values.includes(value) ? values.filter(c => c !== value) : [...values, value];
 
 export function SessionPickerDialog() {
-	const t = useT();
 	const open = useUiStore(s => s.sessionPickerOpen);
+	// Keep the modal through the phone sheet's exit, then release the result list and its store subscriptions.
+	const { mounted } = useOverlayPresence(open, "med");
+	return mounted ? <SessionPicker open={open} /> : null;
+}
+
+function SessionPicker({ open }: { open: boolean }) {
+	const t = useT();
 	const close = useUiStore(s => s.closeSessionPicker);
 	const sessionId = useSessionStore(s => s.sessionId);
 
@@ -151,14 +161,16 @@ export function SessionPickerDialog() {
 		}
 	};
 
-	const contentQuery = splitSessionQuery(query).text.trim();
+	const split = useMemo(() => splitSessionQuery(query), [query]);
+	const contentQuery = split.text.trim();
 	useEffect(() => {
+		const generation = ++searchGenerationRef.current;
+		if (!open) return;
 		if (contentQuery.length < CONTENT_SEARCH_MIN_QUERY) {
 			setContentHits(new Map());
 			setContentPending(false);
 			return;
 		}
-		const generation = ++searchGenerationRef.current;
 		const timer = setTimeout(() => {
 			setContentPending(true);
 			window.omp.sessions
@@ -172,10 +184,11 @@ export function SessionPickerDialog() {
 				.finally(() => searchGenerationRef.current === generation && setContentPending(false));
 		}, CONTENT_SEARCH_DEBOUNCE_MS);
 		return () => clearTimeout(timer);
-	}, [contentQuery, scope]);
+	}, [contentQuery, scope, open]);
 
 	const projectNameOf = useProjectNames(useMemo(() => (open ? sessions.map(s => s.cwd) : []), [open, sessions]));
 	const tabs = useTabsStore(s => s.tabs);
+	const tabFor = useMemo(() => indexSessionTabs(tabs), [tabs]);
 	const summaries = useSummaryMap(undefined);
 	const projects = useMemo(() => {
 		const counts = new Map<string, number>();
@@ -189,41 +202,42 @@ export function SessionPickerDialog() {
 			.map(([name]) => name);
 	}, [sessions, projectNameOf]);
 
-	const { held, rest, contentOnly } = useMemo(() => {
+	const { merged, contentOnly } = useMemo(() => {
 		const repoOf = ({ cwd }: Pick<SessionInfo, "cwd">) => {
 			const p = projectNameOf(cwd);
 			return `${p.name} ${p.root}`;
 		};
-		const split = splitSessionQuery(query);
 		const ranked = rankSessions(sessions, query, sortMode, repoOf);
-		const merged = mergeContentMatches(
-			ranked,
-			sessions.filter(s => matchesSessionOperators(s, split, repoOf)),
-			contentHits,
-		);
-		const metaPaths = new Set(ranked.map(s => s.path));
-		const tabOf = (s: SessionInfo) => findSessionTab(tabs, s.path);
-		const passes = merged.filter(s => {
-			if (projectChips.length > 0 && !projectChips.includes(projectNameOf(s.cwd).name)) return false;
-			if (stateChips.length === 0) return true;
-			const tab = tabOf(s);
-			const run = sessionRun(summaries.get(s.path), tab?.unreadDone === true);
-			return stateChips.some(chip => (chip === "needs" ? run.waiting : chip === "working" ? run.running : !!tab));
-		});
-		return {
-			held: passes.filter(tabOf),
-			rest: passes.filter(s => !tabOf(s)),
-			contentOnly: new Set(merged.filter(s => !metaPaths.has(s.path)).map(s => s.path)),
-		};
-	}, [sessions, query, sortMode, contentHits, projectNameOf, tabs, summaries, stateChips, projectChips]);
+		const merged = contentHits.size
+			? mergeContentMatches(
+					ranked,
+					split.repo.length || split.path.length
+						? sessions.filter(s => matchesSessionOperators(s, split, repoOf))
+						: sessions,
+					contentHits,
+				)
+			: ranked;
+		return { merged, contentOnly: new Set(merged.slice(ranked.length).map(s => s.path)) };
+	}, [sessions, query, split, sortMode, contentHits, projectNameOf]);
+
+	const { held, rest } = useMemo(
+		() =>
+			partitionSessions(merged, tabFor, (s, tab) => {
+				if (projectChips.length > 0 && !projectChips.includes(projectNameOf(s.cwd).name)) return false;
+				if (stateChips.length === 0) return true;
+				const run = sessionRun(summaries.get(s.path), tab?.unreadDone === true);
+				return stateChips.some(chip => (chip === "needs" ? run.waiting : chip === "working" ? run.running : !!tab));
+			}),
+		[merged, projectNameOf, tabFor, summaries, stateChips, projectChips],
+	);
 
 	const listed = useMemo(() => [...held, ...rest], [held, rest]);
-	const createName = query.trim() ? splitSessionQuery(query).text.trim() : "";
+	const createName = contentQuery;
 	const optionCount = listed.length + (createName ? 1 : 0);
 
 	const select = async (session: SessionInfo) => {
 		if (switching !== null) return;
-		const existing = findSessionTab(tabs, session.path);
+		const existing = tabFor(session.path);
 		if (existing) {
 			close();
 			await focusSessionTab(existing.id);
@@ -260,12 +274,14 @@ export function SessionPickerDialog() {
 	const renderRow = (session: SessionInfo, index: number) => {
 		const snippet = contentOnly.has(session.path) ? contentHits.get(session.path) : undefined;
 		const isCurrent = session.id === sessionId;
-		const tab = findSessionTab(tabs, session.path);
+		const tab = tabFor(session.path);
 		const run = sessionRun(summaries.get(session.path), tab?.unreadDone === true);
 		const projectInfo = projectNameOf(session.cwd, session.title);
 		return (
 			<OptionRow
 				{...nav.rowProps(index)}
+				aria-posinset={index + 1}
+				aria-setsize={optionCount}
 				disabled={switching !== null}
 				key={session.path}
 				onClick={() => void select(session)}
@@ -326,9 +342,20 @@ export function SessionPickerDialog() {
 		);
 	};
 
+	const renderGroup = (rows: SessionInfo[], offset: number) => (
+		<VirtualPickerRows
+			active={nav.activeIndex - offset}
+			estimate={48}
+			itemKey={sessionPath}
+			render={(session, index) => renderRow(session, index + offset)}
+			rows={rows}
+		/>
+	);
+
 	return (
 		<PickerModal
 			ariaLabel={t("sessionPicker.searchLabel")}
+			listClassName="relative min-h-0 flex-1 overflow-y-auto p-1.5"
 			header={
 				<SearchField
 					{...nav.searchProps(query, setQuery, {
@@ -411,19 +438,25 @@ export function SessionPickerDialog() {
 				{held.length > 0 ? (
 					<>
 						<OptionGroup count={held.length} data-session-picker-open label={t("sessionPicker.group.open")}>
-							{held.map((s, i) => renderRow(s, i))}
+							{renderGroup(held, 0)}
 						</OptionGroup>
 						{rest.length > 0 && (
 							<OptionGroup count={rest.length} label={t("sessionPicker.group.other")}>
-								{rest.map((s, i) => renderRow(s, held.length + i))}
+								{renderGroup(rest, held.length)}
 							</OptionGroup>
 						)}
 					</>
 				) : (
-					rest.map((s, i) => renderRow(s, i))
+					renderGroup(rest, 0)
 				)}
 				{createName && (
-					<OptionRow {...nav.rowProps(listed.length)} data-session-picker-create onClick={createWorktree}>
+					<OptionRow
+						{...nav.rowProps(listed.length)}
+						aria-posinset={optionCount}
+						aria-setsize={optionCount}
+						data-session-picker-create
+						onClick={createWorktree}
+					>
 						<Plus aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 						<span className="min-w-0 flex-1 truncate text-sc-md">
 							{t("sessionPicker.createWorktree", { name: createName })}

@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { AgentMessage } from "../../../shared/rpc-types";
-import { buildHistoryRowKeys, buildHistoryRows, type HistoryRow, reuseTranscriptRows } from "./chat-stream-utils";
+import { reportLatency } from "../../test-support/interaction-latency";
+import {
+	buildHistoryRowKeys,
+	buildHistoryRows,
+	buildTranscriptRowKeys,
+	type HistoryRow,
+	indexTranscriptRowKeys,
+	projectTranscriptRows,
+	reuseTranscriptRows,
+} from "./chat-stream-utils";
 
 // Scroll performance guard: the transcript's row components are memoized on row
 // identity, so a history page prepend (which rebuilds every row) must hand the
@@ -70,3 +79,39 @@ describe("transcript row reuse", () => {
 		expect(rebuilt[1]?.kind).toBe("process");
 	});
 });
+
+it("keeps a duplicate live identity stable when status and compaction rows come and go", () => {
+	const message: AgentMessage = { role: "assistant", content: "text", timestamp: 123 };
+	const history = buildHistoryRows([message, message], "full");
+	const index = indexTranscriptRowKeys(history);
+	for (const hidden of [3, 0, 2]) {
+		for (const pending of [true, false]) {
+			const { rows, rowKeys } = projectTranscriptRows(history, index, hidden, message, pending);
+			expect(rowKeys).toEqual(buildTranscriptRowKeys(rows));
+			expect(rowKeys.at(pending ? -2 : -1)).toBe("message-assistant-123-2");
+		}
+	}
+	expect(index.keys).toEqual(buildHistoryRowKeys(history));
+});
+
+it.runIf(process.env.MOMO_INTERACTION_PERF === "1")(
+	"times adding a live row to 20000 history keys",
+	() => {
+		const rows = buildHistoryRows(
+			Array.from({ length: 20_000 }, (_, i) => user("retained", i)),
+			"full",
+		);
+		const index = indexTranscriptRowKeys(rows);
+		const samples: number[] = [];
+		for (let i = 0; i < 105; i++) {
+			const message: AgentMessage = { role: "assistant", content: "stream", timestamp: 20_000 + i };
+			const start = performance.now();
+			const { rowKeys: keys } = projectTranscriptRows(rows, index, 0, message, false);
+			if (i >= 5) samples.push(performance.now() - start);
+			expect(keys.length).toBe(20_001);
+			expect(keys.at(-1)).toContain(String(message.timestamp));
+		}
+		reportLatency("Live row after 20k history keys", samples);
+	},
+	30_000,
+);

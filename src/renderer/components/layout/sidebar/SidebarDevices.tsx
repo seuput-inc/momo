@@ -42,10 +42,11 @@ import {
 import {
 	CHATS_ORDER_KEY,
 	familyRows,
+	filterSidebarRows,
 	holdRows,
+	indexRowTabs,
 	type RowGroup,
 	type RowSession,
-	tabOfRow,
 } from "../../../../shared/sidebar-rows";
 import { splitTabIds } from "../../../../shared/split-layout";
 import { useSessionList } from "../../../hooks/use-session-list";
@@ -513,6 +514,11 @@ export function SidebarDeviceSection({
 	);
 }
 
+const deviceRowLabels = {
+	titleOf: (session: RowSession) => sessionDisplayTitle(session, ""),
+	nameOf: (cwd: string) => basename(cwd) || cwd,
+};
+
 /** The host's list. Read only while the link is up (`read`), so an unlinked host is never asked: before that its last
  * known rows show. */
 function DeviceSessions({
@@ -639,6 +645,11 @@ function DeviceSessions({
 		() => sidebarListedBots(hostBots, { shown: botsShown, hidePaused: hidePausedBots, query }),
 		[botsShown, hostBots, hidePausedBots, query],
 	);
+	const tabFor = useMemo(
+		() => indexRowTabs(deviceTabs, sessionPathOptionsForPlatform(host.platform)),
+		[deviceTabs, host.platform],
+	);
+	const awakeTabId = hideSleeping ? activeTabId : null;
 	const tree = useMemo(() => {
 		const gone = new Set(projectList.gone ?? []);
 		const since = liveSince.current;
@@ -684,7 +695,7 @@ function DeviceSessions({
 					};
 				},
 				workspace: hostWorkspace,
-				titleOf: session => sessionDisplayTitle(session, ""),
+				...deviceRowLabels,
 				hasContent: sessionHasContent,
 				// The host's own reading of each worktree's branch: a run's children follow the run's row, keyed by the
 				// main checkout and the run's name as on the host.
@@ -705,8 +716,7 @@ function DeviceSessions({
 					sort: sessionSort,
 					hideSleeping,
 				},
-				query,
-				nameOf: cwd => basename(cwd) || cwd,
+				query: "",
 				// The host's summary of each row, as the row reads it.
 				activity: session =>
 					rowActivity(
@@ -716,8 +726,7 @@ function DeviceSessions({
 								: hostSummaries.get(unsavedSessionKey(session.liveTabId))),
 						session,
 					),
-				current: session =>
-					tabOfRow(deviceTabs, session, sessionPathOptionsForPlatform(host.platform))?.id === activeTabId,
+				current: session => tabFor(session)?.id === awakeTabId,
 				now: minute,
 				pathOptions: sessionPathOptionsForPlatform(host.platform),
 			},
@@ -736,10 +745,10 @@ function DeviceSessions({
 		layout,
 		hostPins,
 		hostArchived,
-		query,
+		tabFor,
 		sessionSort,
 		hideSleeping,
-		activeTabId,
+		awakeTabId,
 		minute,
 		host.platform,
 	]);
@@ -760,7 +769,8 @@ function DeviceSessions({
 		() => JSON.stringify([layout, query, sessionSort, hideSleeping]),
 		[layout, query, sessionSort, hideSleeping],
 	);
-	const rows = useHeld(tree.rows, holdRows, ownOrder);
+	const filtered = useMemo(() => filterSidebarRows(tree.rows, query, deviceRowLabels), [tree, query]);
+	const rows = useHeld(filtered, holdRows, ownOrder);
 	const {
 		chats,
 		groups: folderGroups,
@@ -859,9 +869,6 @@ function DeviceSessions({
 			),
 		[reviewByTab],
 	);
-
-	const tabFor = (session: DeviceSession): SessionTab | undefined =>
-		tabOfRow(deviceTabs, session, sessionPathOptionsForPlatform(host.platform));
 
 	const openSession = (session: DeviceSession) => {
 		if (!read) return;

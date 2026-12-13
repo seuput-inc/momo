@@ -2,7 +2,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RegisteredAccount } from "../../../../shared/accounts";
+import type { AccountsListResponse, RegisteredAccount } from "../../../../shared/accounts";
 import type { OrchestrationConfig } from "../../../../shared/orchestration";
 import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../../lib/i18n";
 import { useAccountsStore } from "../../../stores/accounts";
@@ -81,6 +81,25 @@ function mount(node: React.ReactNode) {
 }
 
 describe("AccountsSection", () => {
+	it("shares a pending model revalidation between surfaces but reads afresh after a mutation", async () => {
+		const slow = Promise.withResolvers<AccountsListResponse>();
+		const list = vi.fn(async (): Promise<AccountsListResponse> => ({ accounts: [], revision: 2 }));
+		list.mockReturnValueOnce(slow.promise);
+		Reflect.set(window, "omp", { accounts: { list } });
+		const { load } = useAccountsStore.getState();
+		const picker = load(true, true);
+		const settings = load(true, true);
+		expect(list).toHaveBeenCalledTimes(1);
+		expect(list).toHaveBeenCalledWith(true);
+		await load(true);
+		expect(list).toHaveBeenCalledTimes(2);
+		slow.resolve({ accounts: [], revision: 1 });
+		await Promise.all([picker, settings]);
+		expect(useAccountsStore.getState().revision).toBe(2);
+		await load(true, true);
+		expect(list).toHaveBeenCalledTimes(3);
+	});
+
 	it.each(["accounts", "orchestration"])(
 		"locks rotation on a failed %s read and retries the failed source",
 		async source => {

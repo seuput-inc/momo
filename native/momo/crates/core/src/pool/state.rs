@@ -1042,11 +1042,17 @@ impl Ctx {
 
     /// Fill a facts response with the local folders the pool owns. A mixed query can wait for
     /// remote views; take local values after that wait.
-    fn with_local_cwds(&self, tabs: &[String], mut facts: Value) -> Value {
+    fn with_local_cwds(&self, mut pending: HashSet<&String>, mut facts: Value) -> Value {
         self.with(|pool| {
-            for tab in tabs {
-                if let Some(cwd) = pool.entry_any(tab).and_then(|entry| entry.cwd.as_deref()) {
-                    facts[tab]["cwd"] = Value::from(cwd);
+            // Like entry_any, a live replacement wins over the detached tab with its old id.
+            for entry in pool.entries.iter().chain(&pool.detached) {
+                if pending.is_empty() {
+                    break;
+                }
+                if pending.remove(&entry.tab_id)
+                    && let Some(cwd) = &entry.cwd
+                {
+                    facts[&entry.tab_id]["cwd"] = Value::from(cwd.as_str());
                 }
             }
         });
@@ -1056,23 +1062,34 @@ impl Ctx {
     /// The remaining live-handle facts (pid, bridge, remote cwd, …).
     pub(super) async fn facts(&self, tabs: &[String]) -> R<Value> {
         let facts = self.ask("facts", json!({"tabs": tabs})).await?;
-        Ok(self.with_local_cwds(tabs, facts))
+        Ok(self.with_local_cwds(tabs.iter().collect(), facts))
     }
 
-    /// Folders and the shared-sidecar bit need a handle read only for external views
-    /// (or a tab seeded by a client that supplied no local folder).
-    pub(super) async fn location_facts(&self, tabs: &[String]) -> R<Value> {
+    /// Look up only the handles whose folders aren't in the pool. A window listing can
+    /// project local folders directly from each entry, without a second JSON map.
+    pub(super) async fn external_locations(&self, include: impl Fn(&Entry) -> bool) -> R<Value> {
         let unknown = self.with(|pool| {
-            tabs.iter()
-                .filter(|tab| pool.entry(tab).is_some_and(|entry| entry.cwd.is_none()))
+            pool.entries
+                .iter()
+                .filter(|entry| entry.cwd.is_none() && include(entry))
+                .map(|entry| Value::String(entry.tab_id.clone()))
                 .collect::<Vec<_>>()
         });
-        let facts = if unknown.is_empty() {
-            json!({})
+        if unknown.is_empty() {
+            Ok(json!({}))
         } else {
-            self.ask("facts", json!({"tabs": unknown})).await?
-        };
-        Ok(self.with_local_cwds(tabs, facts))
+            let mut request = json!({});
+            request["tabs"] = Value::Array(unknown);
+            self.ask("facts", request).await
+        }
+    }
+
+    pub(super) async fn location_facts(&self, tabs: &[String]) -> R<Value> {
+        let selected: HashSet<_> = tabs.iter().collect();
+        let facts = self
+            .external_locations(|entry| selected.contains(&entry.tab_id))
+            .await?;
+        Ok(self.with_local_cwds(selected, facts))
     }
 
     pub(super) async fn cwd_of(&self, tab_id: &str) -> R<String> {

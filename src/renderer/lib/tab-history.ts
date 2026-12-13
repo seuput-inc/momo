@@ -56,18 +56,27 @@ export function installTabHistory(): () => void {
 		const open = new Set(tabs.map(tab => tab.id));
 		useTabHistoryStore.setState(state => {
 			// MRU: the focused tab first, closed tabs out, new tabs at the end.
-			const mru = [
-				...(next.tabId && open.has(next.tabId) ? [next.tabId] : []),
-				...state.mru.filter(id => id !== next.tabId && open.has(id)),
-			];
-			for (const tab of tabs) if (!mru.includes(tab.id)) mru.push(tab.id);
-			if (navigating || sameEntry(next, last)) return { mru };
+			// Consume each id once. The Set keeps any new tabs in strip order.
+			const mru: string[] = [];
+			if (next.tabId && open.delete(next.tabId)) mru.push(next.tabId);
+			for (const id of state.mru) if (open.delete(id)) mru.push(id);
+			for (const id of open) mru.push(id);
+			if (navigating || sameEntry(next, last)) {
+				return mru.length === state.mru.length && mru.every((id, i) => id === state.mru[i]) ? state : { mru };
+			}
 			return { mru, back: [...state.back, last].slice(-HISTORY_LIMIT), forward: [] };
 		});
 		last = next;
 	};
 	const unsubscribeTabs = useTabsStore.subscribe((next, previous) => {
-		if (next.activeTabId !== previous.activeTabId || next.tabs !== previous.tabs) record();
+		if (
+			next.activeTabId === previous.activeTabId &&
+			(next.tabs === previous.tabs ||
+				(next.tabs.length === previous.tabs.length &&
+					next.tabs.every((tab, index) => tab.id === previous.tabs[index]?.id)))
+		)
+			return;
+		record();
 	});
 	const unsubscribeUi = useUiStore.subscribe((next, previous) => {
 		if (next.destination !== previous.destination) record();

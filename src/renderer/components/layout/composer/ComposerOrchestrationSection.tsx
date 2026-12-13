@@ -6,6 +6,7 @@
  */
 import { ArrowUpRight, Workflow } from "lucide-react";
 import { Fragment, useEffect } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useShellInput } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -28,8 +29,21 @@ export default function ComposerOrchestrationSection({ onClose }: { onClose(): v
 	const online = host?.online ?? true;
 	const name = host?.name ?? t("remote.tab.unknownDevice");
 	const { accountsStore, orchestrationStore } = useAccountTarget(device);
-	const accounts = accountsStore();
-	const roles = orchestrationStore();
+	// A background revalidation or another tab's selection does not change the displayed role pools.
+	const accounts = accountsStore(
+		useShallow(({ accounts, loaded, error, load }) => ({ accounts, loaded, error, load })),
+	);
+	const roles = orchestrationStore(
+		useShallow(({ config, loaded, error, saving, saveError, setRole, load }) => ({
+			config,
+			loaded,
+			error,
+			saving,
+			saveError,
+			setRole,
+			load,
+		})),
+	);
 	const { load: loadAccounts } = accounts;
 	const { load: loadRoles } = roles;
 	useEffect(() => {

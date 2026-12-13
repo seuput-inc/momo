@@ -74,10 +74,10 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 	const openAccounts = useUiStore(s => s.openAccounts);
 	const accounts = accountsStore(s => s.accounts);
 	const loaded = accountsStore(s => s.loaded);
-	const loading = accountsStore(s => s.loading);
+	const waitingForAccounts = accountsStore(s => s.loading && !s.loaded);
 	const error = accountsStore(s => s.error);
 	const loadAccounts = accountsStore(s => s.load);
-	const selectionByTab = useAccountsStore(s => s.selectionByTab);
+	const tabRef = useAccountsStore(s => s.selectionByTab[effectiveTabId]);
 	const recordTabSelection = useAccountsStore(s => s.recordTabSelection);
 	const defaultCoordinator = orchestrationStore(s => s.config.defaultCoordinator);
 	const loadOrchestration = orchestrationStore(s => s.load);
@@ -108,7 +108,6 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 
 	const activeAccounts = useMemo(() => enabledAccounts(accounts), [accounts]);
 	const currentSelection = useMemo(() => {
-		const tabRef = selectionByTab[effectiveTabId];
 		const accountId = liveAccount ?? tabAccount;
 		const account = activeAccounts.find(a => a.id === accountId);
 		// Bot panes can hydrate their runtime without a focused-tab selection event.
@@ -129,7 +128,7 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 		return activeAccounts.some(a => a.id === saved.accountId && a.kind === "provider_cli")
 			? { ...saved, subProvider: null }
 			: saved;
-	}, [selectionByTab, effectiveTabId, activeAccounts, defaultCoordinator, device, liveAccount, liveModel, tabAccount]);
+	}, [tabRef, activeAccounts, defaultCoordinator, device, liveAccount, liveModel, tabAccount]);
 	const selected = pending ?? currentSelection;
 	const descriptor = selected && roleModelEffort(activeAccounts, selected).model;
 	const fallbackLevels =
@@ -230,7 +229,7 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 		}
 	};
 
-	const waiting = loading && !loaded && activeAccounts.length === 0;
+	const waiting = waitingForAccounts && activeAccounts.length === 0;
 	const headerTitle = t("modelPicker.coordinatorTitle");
 
 	return (

@@ -36,21 +36,38 @@ const SELECTION_FIELDS = [
 
 const selectionKey = (sessionKey: string) => `sel:${sessionKey}`;
 
+/** One synchronous tab listing shares immutable catalog rows per machine. Never retain this across listings. */
+export type ModelSeedBatch = Map<string, CatalogSnapshot | null>;
+
+function readCatalog(ns: string): CatalogSnapshot | null {
+	const catalog = snapshots().read<CatalogSnapshot>("models", ns, "catalog")?.value;
+	if (!catalog || !Array.isArray(catalog.availableModels)) return null;
+	return {
+		availableModels: catalog.availableModels.map(row =>
+			row.pickerAvailability || codexAccountAccess(row) || isClaudeKeyProvider(row.provider)
+				? { ...row, pickerAvailability: "account-unverified" }
+				: row,
+		),
+		providers: Array.isArray(catalog.providers) ? catalog.providers : [],
+	};
+}
+
 /** Paint the last catalog and (when the session is known) its last selection into a store nothing has filled. */
-export function seedModelStore(store: SeedTarget, device: string | undefined, sessionKey: string | null): void {
+export function seedModelStore(
+	store: SeedTarget,
+	device: string | undefined,
+	sessionKey: string | null,
+	batch?: ModelSeedBatch,
+): void {
 	const state = store.getState();
 	const ns = snapshotNs(device);
 	if (state.availableModels.length === 0 && state.providers.length === 0) {
-		const catalog = snapshots().read<CatalogSnapshot>("models", ns, "catalog")?.value;
-		if (catalog && Array.isArray(catalog.availableModels))
-			store.setState({
-				availableModels: catalog.availableModels.map(row =>
-					row.pickerAvailability || codexAccountAccess(row) || isClaudeKeyProvider(row.provider)
-						? { ...row, pickerAvailability: "account-unverified" }
-						: row,
-				),
-				providers: Array.isArray(catalog.providers) ? catalog.providers : [],
-			});
+		let catalog = batch?.get(ns);
+		if (catalog === undefined) {
+			catalog = readCatalog(ns);
+			batch?.set(ns, catalog);
+		}
+		if (catalog) store.setState(catalog);
 	}
 	if (state.model === null && sessionKey) {
 		const selection = snapshots().read<Partial<ModelSelection>>("models", ns, selectionKey(sessionKey))?.value;

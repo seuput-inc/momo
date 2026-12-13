@@ -66,10 +66,7 @@ pub(super) fn peer_bot(mut row: Value) -> Value {
         // Keep the host-authoritative `workers` list so paired peers receive the exact same
         // BotWorker schema as local views (#140). Also keep `workerLinks` derived from it so
         // older paired peers still reading `workerLinks` remain wire-compatible.
-        let links_source = fields
-            .get("workers")
-            .or_else(|| fields.get("workerLinks"))
-            .cloned();
+        let links_source = fields.get("workers").or_else(|| fields.get("workerLinks"));
         if let Some(Value::Array(workers)) = links_source {
             let links: Vec<Value> = workers
                 .iter()

@@ -340,26 +340,12 @@ function carryGhostComposer(ghostId: string, tabId: string): void {
 // Focus routing is window-global. Serialize changes so rapid tab clicks cannot
 // resolve out of order and leave main targeting the wrong sidecar.
 let switchVersion = 0;
+/** Coalesce another pick of the same tab while its route is in flight. A failed route remains retryable. */
+let pendingPick: { id: string } | null = null;
 /** A web window's empty start tab is being opened (see `reconcileTabs`). */
 let openingStartTab = false;
 let routingChain: Promise<void> = Promise.resolve();
 let ratioFlushTimer: ReturnType<typeof setTimeout> | null = null;
-/** Bumped by every `switchTab`: a switch still waiting on its tab's session yields to a newer one. */
-let switchRequest = 0;
-/** The tab the latest `switchTab` is on its way to, until it lands or gives way. */
-let pickedTabId: string | null = null;
-
-/**
- * The tab a step (⇧⌘], ⇧⌘[) starts from: the one the latest switch is on its way to, else the active one. Switching to
- * a tab that ran out of view first waits for its present (`RETURN_HYDRATION_WAIT_MS`), so a second step pressed in
- * that wait started from the tab both saw and landed where the first one did (runtime.e2e under load).
- */
-export function steppingFromTabId(state: Pick<TabsStore, "activeTabId">): string | null {
-	return pickedTabId ?? state.activeTabId;
-}
-/** How long a switch to a tab that ran out of view waits for its present before painting anyway. */
-const RETURN_HYDRATION_WAIT_MS = 100;
-
 /**
  * Tabs the user closed in this window. Late IPC frames for these ids must be
  * dropped outright — withSessionRuntime would otherwise fall back to the
@@ -712,10 +698,10 @@ function applyTabRun(session: StoreApi<SessionStore>, info: IpcTabInfo): void {
  * A saved tab can become ready before its route, or while another tab is shown.
  * Consume its pending path once, whichever of focus and ready arrives last.
  */
-async function attachVisibleTab(tabId: string): Promise<void> {
+async function attachVisibleTab(tabId: string, fresh = false): Promise<void> {
 	const tab = useTabsStore.getState().tabs.find(entry => entry.id === tabId);
 	const sessionPath = tab?.pendingSessionPath;
-	if (!sessionPath || tab.status !== "ready") return attachTabSession(tabId);
+	if (!sessionPath || tab.status !== "ready") return fresh ? hydrateTabSession(tabId) : attachTabSession(tabId);
 	useTabsStore.setState(current => ({
 		tabs: current.tabs.map(entry => (entry.id === tabId ? { ...entry, pendingSessionPath: undefined } : entry)),
 	}));
@@ -768,15 +754,14 @@ async function attachVisibleTab(tabId: string): Promise<void> {
  * `view.remembered` = the splits kept off screen) and route main's
  * views to match. The previously focused pane leaves the foreground role, so
  * its overlays and live voice must not linger (voice control RPCs route to the
- * newly focused pane's sidecar). `fetched` is a hydration the caller began after
- * routing this tab already: the routed tab waits on it instead of reading again.
+ * newly focused pane's sidecar).
  */
 async function focusTab(
 	previousTabId: string | null,
 	id: string,
 	view: SplitView,
 	tabs: SessionTab[],
-	fetched?: Promise<void>,
+	refresh = false,
 ): Promise<void> {
 	const { split } = view;
 	const version = ++switchVersion;
@@ -790,6 +775,7 @@ async function focusTab(
 	try {
 		if (stopLive) {
 			const stopped = await stopLive;
+			if (version !== switchVersion) return;
 			if (!stopped.success) {
 				toastError({ title: translate("tabs.switchFailed"), error: stopped });
 			}
@@ -825,6 +811,8 @@ async function focusTab(
 	}
 	if (version !== switchVersion) return;
 	settleTabRoute(id);
+	// A queued shortcut can switch again synchronously when this route settles.
+	if (version !== switchVersion) return;
 	// A freshly spawned sidecar can become ready on the light TAB_STATUS
 	// channel before SET_ACTIVE_TAB wires its full status channel. In that
 	// case no ready event will replay after routing, so hydrate from the
@@ -833,7 +821,7 @@ async function focusTab(
 	const routedTab = useTabsStore.getState().tabs.find(tab => tab.id === id);
 	if (routedTab?.status === "ready" || routedTab?.status === "running") {
 		sessionRuntimeStore<SessionStore>(id, "session")?.getState().setStatus("ready", routedTab.cwd);
-		await (fetched ?? attachVisibleTab(id));
+		await attachVisibleTab(id, refresh);
 	}
 }
 
@@ -1605,7 +1593,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 
 	switchTab: async id => {
 		const before = get();
-		if (id === before.activeTabId && (acceptsActiveTabEvents() || pickedTabId === id)) {
+		if (id === before.activeTabId && (acceptsActiveTabEvents() || pendingPick?.id === id)) {
 			const current = before.tabs.find(tab => tab.id === id);
 			if (current && (current.stripHidden || (isAgentOpenedTab(current) && !current.stripVisible))) {
 				set(state => ({
@@ -1620,65 +1608,25 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		// A ghost is only a picture of last time's tab: main does not know it yet.
 		if (!target || target.ghost) return;
 		ensureTabRuntime(id);
-		const request = ++switchRequest;
-		pickedTabId = id;
+		// Show the tab's retained runtime immediately. A run outside the visible panes may have
+		// advanced without events, so start its fresh read only after this one route attaches.
+		const refresh =
+			!visibleTabIds(before).includes(id) &&
+			(target.status === "running" ||
+				sessionRuntimeStore<SessionStore>(id, "session")?.getState().isStreaming === true);
+		const outgoingStreaming = useSessionStore.getState().isStreaming;
+		const pick = { id };
+		pendingPick = pick;
 		try {
-			// Main forwards session events only for visible tabs, so a tab that ran out of view
-			// still holds the moment it was left. Fetch its present before it paints (one short
-			// wait at most): the run shows where it is, not its old step and then a jump. The route
-			// goes first: main forwards the tab's events from there, so the one fetch begun after it
-			// misses none (a fetch begun before it needed a second one after it, and under load every
-			// read of both went to a busy omp: e2e/load-performance.e2e.ts, 30 Oct 2026).
-			let fetched: Promise<void> | undefined;
-			if (
-				!visibleTabIds(before).includes(id) &&
-				(target.status === "running" || sessionRuntimeStore<SessionStore>(id, "session")?.getState().isStreaming)
-			) {
-				const view = viewAfterPick({ split: before.split, remembered: before.rememberedSplits }, id);
-				beginTabRoute(before.activeTabId, id);
-				const routed = await routeTabView(id, view.split ? splitTabIds(view.split) : [id], view.split).catch(
-					() => false,
-				);
-				if (routed && request === switchRequest) {
-					fetched = hydrateTabSession(id);
-					const { promise: waited, resolve: stopWaiting } = Promise.withResolvers<void>();
-					const cap = setTimeout(stopWaiting, RETURN_HYDRATION_WAIT_MS);
-					void fetched.then(stopWaiting, stopWaiting);
-					await waited;
-					clearTimeout(cap);
-				}
-				const now = get();
-				// A geometry change (a divider drag, a ratio step) rebuilds `split` without changing what it shows:
-				// only a newer pick or a change of the panes on screen supersedes this one.
-				const panes = (state: TabsStore) => (state.split ? splitTabIds(state.split).join("\n") : "");
-				if (
-					request !== switchRequest ||
-					now.activeTabId !== before.activeTabId ||
-					panes(now) !== panes(before) ||
-					isTabClosed(id) ||
-					!now.tabs.some(tab => tab.id === id)
-				) {
-					// A newer pick routes for itself; otherwise main goes back to forwarding what the window shows.
-					if (request === switchRequest && now.activeTabId) {
-						const shown = now.activeTabId;
-						const version = switchVersion;
-						const restored = await routeTabView(shown, visibleTabIds(now), now.split).catch(() => false);
-						if (version === switchVersion && request === switchRequest) reconcileTabRoute(shown, restored);
-					}
-					return;
-				}
-			}
-			const state = get();
-			const outgoingStreaming = useSessionStore.getState().isStreaming;
 			await focusTab(
-				state.activeTabId,
+				before.activeTabId,
 				id,
-				viewAfterPick({ split: state.split, remembered: state.rememberedSplits }, id),
-				tabsAfterFocus(state.tabs, id, outgoingStreaming ? state.activeTabId : null),
-				fetched,
+				viewAfterPick({ split: before.split, remembered: before.rememberedSplits }, id),
+				tabsAfterFocus(before.tabs, id, outgoingStreaming ? before.activeTabId : null),
+				refresh,
 			);
 		} finally {
-			if (request === switchRequest) pickedTabId = null;
+			if (pendingPick === pick) pendingPick = null;
 		}
 	},
 
@@ -2365,6 +2313,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 
 	reset: () => {
 		switchVersion += 1;
+		pendingPick = null;
 		if (ratioFlushTimer) {
 			clearTimeout(ratioFlushTimer);
 			ratioFlushTimer = null;

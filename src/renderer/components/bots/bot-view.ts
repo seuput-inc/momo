@@ -421,23 +421,41 @@ export function botTree<T extends SessionInfo & { liveTabId?: string }>(
 	options?: SessionPathMatchOptions,
 	query = "",
 ): BotTree<T> {
+	const available = availableBotRows(rows, bot.device, facts);
+	return buildBotTree(bot, available, [...available.values()], facts, options, query);
+}
+
+/** The worker lookup includes project rows even when no chat in the project belongs to a bot. */
+function availableBotRows<T extends SessionInfo & { liveTabId?: string }>(
+	rows: readonly T[],
+	device: string | undefined,
+	facts: BotTreeFacts,
+): Map<string, T> {
 	const archived = new Set(facts.archived);
 	const gone = new Set(facts.gone);
-	const live = (row: T) => row.liveTabId !== undefined;
-	const available = new Map(
-		rows
-			.filter(
-				row =>
-					(!row.device || row.device === bot.device) &&
-					!archived.has(row.id) &&
-					(live(row) || row.catalogHistory || row.ownerStatus || sessionHasContent(row)) &&
-					(live(row) || row.heldOnHost || !gone.has(row.cwd) || !isMomoWorktreeFolder(row.cwd)),
-			)
-			.map(row => [row.path, row]),
-	);
+	const available = new Map<string, T>();
+	for (const row of rows) {
+		if ((row.device && row.device !== device) || archived.has(row.id)) continue;
+		if (row.liveTabId === undefined) {
+			if (!row.catalogHistory && !row.ownerStatus && !sessionHasContent(row)) continue;
+			if (!row.heldOnHost && gone.has(row.cwd) && isMomoWorktreeFolder(row.cwd)) continue;
+		}
+		available.set(row.path, row);
+	}
+	return available;
+}
+
+function buildBotTree<T extends SessionInfo>(
+	bot: Bot,
+	available: ReadonlyMap<string, T>,
+	candidates: readonly T[],
+	facts: BotTreeFacts,
+	options: SessionPathMatchOptions | undefined,
+	query: string,
+): BotTree<T> {
 	const owners = botRowOwners([bot], options);
 	const home = (row: T) => sameSessionPath(row.path, bot.home, options);
-	const all = [...available.values()]
+	const all = candidates
 		.filter(row => botFolderOf(owners, row, facts.botsRoot) !== undefined)
 		.toSorted((a, b) => Number(home(b)) - Number(home(a)) || byCreated(a, b));
 	const chats = botMatches(bot, query) ? all : all.filter(row => rowMatches(row, query));
@@ -497,8 +515,22 @@ export function sidebarBotProjection<G extends RowGroup, T extends SessionInfo &
 }): SidebarBotProjection<G, T> {
 	const trees = new Map<string, BotTree<T>>();
 	const nested = new Set<string>();
+	// Check ordinary project rows once per host, retaining each bot's own membership check for
+	// aliases and for registered chats whose working folder changed.
+	const listings = new Map<string | undefined, { available: Map<string, T>; chats: T[] }>();
 	for (const bot of input.bots) {
-		const tree = botTree(bot, input.rows, input.facts, input.options, input.query);
+		let listing = listings.get(bot.device);
+		if (!listing) {
+			const available = availableBotRows(input.rows, bot.device, input.facts);
+			const candidates = [...available.values()];
+			const chats =
+				input.bots.length > 1
+					? candidates.filter(row => botFolderOf(input.owners, row, input.facts.botsRoot) !== undefined)
+					: candidates;
+			listing = { available, chats };
+			listings.set(bot.device, listing);
+		}
+		const tree = buildBotTree(bot, listing.available, listing.chats, input.facts, input.options, input.query);
 		if (!botChatsDrawn(bot, input.view, input.query)) tree.children = new Map();
 		for (const workers of tree.children.values()) for (const worker of workers) nested.add(worker.path);
 		trees.set(bot.id, tree);

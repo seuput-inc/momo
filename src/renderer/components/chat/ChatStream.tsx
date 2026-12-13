@@ -61,18 +61,18 @@ import { ToolCard } from "../tools/ToolCard";
 import { BotCardsInRun, RunBotCards, useBotChat } from "./bots/bot-card-kind";
 import { compactBotHistory, hasStreamingReply, quietMarker, withoutBareNoReply } from "./bots/quiet-turns";
 import {
-	buildHistoryRowKeys,
 	buildTranscriptHistory,
-	buildTranscriptRowKeys,
 	claimRowEntrances,
 	createRowEntranceState,
 	endsOnSteer,
 	type HistoryRow,
+	indexTranscriptRowKeys,
 	isVisibleLiveMessage,
 	liveWorkTail,
 	type MountedTranscriptRow,
 	mergeTodoSnapshots,
 	nextTranscriptIdentity,
+	projectTranscriptRows,
 	type Row,
 	replyMarkdownTail,
 	reuseTranscriptRows,
@@ -261,14 +261,17 @@ function SessionTranscript() {
 	// following, so a stray tail-follow write cannot masquerade as reader intent.
 	const gestureTowardTailRef = useRef<GestureTowardTail>(null);
 
-	const lastCompactionIndex = displayMessages.findLastIndex(message => message.role === "compactionSummary");
+	const lastCompactionIndex = useMemo(
+		() => displayMessages.findLastIndex(message => message.role === "compactionSummary"),
+		[displayMessages],
+	);
 	const hiddenCount = collapseCompacted && !preCompactionOpen && lastCompactionIndex > 0 ? lastCompactionIndex : 0;
 	const todoHistory = useTodoStore(s => s.history);
 	const readTargets = useMessagesStore(s => s.readTargets);
 	// The previous build's rows by key: rebuilt rows that did not change keep their
 	// object so the memoized row components skip them (see reuseTranscriptRows).
 	const builtRowsRef = useRef<ReadonlyMap<string, HistoryRow>>(new Map());
-	const { historyRows, streamingWork } = useMemo(() => {
+	const { historyRows, historyKeys, streamingWork } = useMemo(() => {
 		const visible = hiddenCount > 0 ? displayMessages.slice(hiddenCount) : displayMessages;
 		const { rows: built, routedSkills } = buildTranscriptHistory(
 			// A bot chat folds routine quiet turns first; any remaining bare NO_REPLY answer draws nothing anywhere.
@@ -282,11 +285,13 @@ function SessionTranscript() {
 		const grouped = transcriptDetail === "compact" ? built : (groupReadRows(built, readTargets) as HistoryRow[]);
 		// Archived todo changes interleave by timestamp (transcript archive rows).
 		const merged = mergeTodoSnapshots(grouped, todoHistory);
-		const keys = buildHistoryRowKeys(merged);
+		const historyKeys = indexTranscriptRowKeys(merged);
+		const { keys } = historyKeys;
 		const reused = reuseTranscriptRows(builtRowsRef.current, merged, keys);
 		builtRowsRef.current = new Map(reused.map((row, index) => [keys[index] ?? "", row]));
 		return {
 			historyRows: reused,
+			historyKeys,
 			streamingWork: routedSkills.length ? { ...STREAMING_WORK_ROW, routedSkills } : STREAMING_WORK_ROW,
 		};
 	}, [botChat, displayMessages, hiddenCount, transcriptDetail, todoHistory, expandedProcessKeys, readTargets]);
@@ -344,23 +349,17 @@ function SessionTranscript() {
 	// Streaming deltas rerender this component for the live row, but they do not
 	// change finalized history. Keep the O(history) row/key projection stable so
 	// a long transcript does not get rebuilt for every token.
-	const { rows, rowKeys } = useMemo(() => {
-		const nextRows: Row[] = [];
-		if (hiddenCount > 0) {
-			nextRows.push({ kind: "expander", count: hiddenCount });
-		}
-		nextRows.push(...historyRows);
-		if (showStreamingRow && streamingMessage) {
-			nextRows.push({ kind: "streaming", message: streamingMessage });
-		}
-		if (showStatusRow) {
-			nextRows.push({ kind: "pending" });
-		}
-		return {
-			rows: nextRows,
-			rowKeys: buildTranscriptRowKeys(nextRows),
-		};
-	}, [hiddenCount, historyRows, showStreamingRow, showStatusRow, streamingMessage]);
+	const { rows, rowKeys } = useMemo(
+		() =>
+			projectTranscriptRows(
+				historyRows,
+				historyKeys,
+				hiddenCount,
+				showStreamingRow ? streamingMessage : null,
+				showStatusRow,
+			),
+		[historyRows, historyKeys, hiddenCount, showStreamingRow, streamingMessage, showStatusRow],
+	);
 	// One live card per session: only the newest work row (the live tail, else the
 	// last process/streaming row) may still run; every earlier card is resolved.
 	const currentWorkRow = liveTail
@@ -866,7 +865,7 @@ function SessionTranscript() {
 	// back into the viewport, and never resets a fade that is still running.
 	const lastAppended = useMessagesStore(s => s.lastAppended);
 	const liveAppendRef = useRef(lastAppended);
-	const entranceRef = useRef(createRowEntranceState(sessionId, rowKeys));
+	const [entrance] = useState(() => createRowEntranceState(sessionId, rowKeys));
 	useLayoutEffect(() => {
 		const canvas = canvasRef.current;
 		if (!canvas) return;
@@ -879,7 +878,7 @@ function SessionTranscript() {
 			slots.set(key, slot);
 			mounted.push({ index, key });
 		}
-		const claims = claimRowEntrances(entranceRef.current, {
+		const claims = claimRowEntrances(entrance, {
 			sessionId,
 			// `lastAppended` is untouched by hydration and pagination, so a change
 			// here is a message this window has not shown before.

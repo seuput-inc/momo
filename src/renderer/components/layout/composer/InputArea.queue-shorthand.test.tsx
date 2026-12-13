@@ -3,6 +3,7 @@
  * the in-place expanded composer (⌃G), and the toolbar's Run settings / mode
  * popovers dispatching their choices.
  */
+
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -15,6 +16,7 @@ import { clearHistoryImages, rememberHistoryImages } from "../../../lib/history-
 import { I18nProvider, translate } from "../../../lib/i18n";
 import { expandPasteMarkers, pasteMarkerText, storePaste } from "../../../lib/paste-blobs";
 import { METER_BARS, recordAndTranscribe, STOP_TAIL_MS, stopVoiceRecording } from "../../../lib/voice";
+import { reportLatency } from "../../../test-support/interaction-latency";
 // A take's prepare loop, capture and tidy pass load on use (`import("./stt-prepare")`, `import("./dictation-live")`,
 // `import("./dictation-text")`). Loaded with this file, so a take waits on the bridge's answer alone, never on the
 // module loader: a cold load outlasted the dictation tests' waits when this file was the first to run on a busy runner
@@ -3026,3 +3028,32 @@ describe("InputArea attachments (DI-9, DI-14, DI-15, DI-18)", () => {
 		);
 	});
 });
+
+it.runIf(process.env.MOMO_INTERACTION_PERF === "1")(
+	"times Enter through optimistic publication before RPC",
+	async () => {
+		await mount();
+		await act(async () => {
+			useSessionStore.setState({ isStreaming: false });
+			useMessagesStore.setState({
+				messages: Array.from({ length: 2000 }, (_, timestamp) => ({ role: "user", content: "earlier", timestamp })),
+			});
+		});
+		const samples: number[] = [];
+		for (let i = 0; i < 100; i++) {
+			const field = findTextarea();
+			await typeInto(field, `next prompt ${i}`);
+			const unsubscribe = useMessagesStore.subscribe(state => {
+				if (state.liveMessages.at(-1)?.optimistic) samples.push(performance.now() - start);
+			});
+			const start = performance.now();
+			await pressEnter(field);
+			unsubscribe();
+			await flush();
+			await act(async () => useMessagesStore.setState({ liveMessages: [] }));
+		}
+		expect(prompt).toHaveBeenCalledTimes(100);
+		reportLatency("Enter to optimistic message store", samples);
+	},
+	30_000,
+);

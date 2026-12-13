@@ -13,6 +13,7 @@ import { I18nProvider } from "../../lib/i18n";
 import { useFirstRunStore } from "../../stores/first-run";
 import { useMessagesStore } from "../../stores/messages";
 import { useSessionStore } from "../../stores/session";
+import { reportLatency } from "../../test-support/interaction-latency";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 const browser = {
@@ -120,3 +121,27 @@ it("keeps the bot Home visible when the window has an open account setup step", 
 	expect(document.querySelector(".omp-empty-head")?.textContent).toBe("Maple Home chat");
 	expect(document.querySelector(".omp-starter-card")).toBeNull();
 });
+
+it.runIf(process.env.MOMO_INTERACTION_PERF === "1")(
+	"times rendering a pending local echo in the transcript",
+	async () => {
+		useMessagesStore.setState({
+			messages: [
+				{ role: "user", content: PROMPT, timestamp: 1 },
+				{ role: "assistant", content: REPLY, timestamp: 2 },
+			],
+		});
+		await drawnTexts();
+		const samples: number[] = [];
+		for (let i = 0; i < 105; i++) {
+			const echo: AgentMessage = { role: "user", content: `pending ${i}`, timestamp: 3 + i, optimistic: true };
+			const start = performance.now();
+			await act(async () => useMessagesStore.getState().appendLiveMessage(echo));
+			if (i >= 5) samples.push(performance.now() - start);
+			expect(document.body.textContent).toContain(echo.content);
+			await act(async () => useMessagesStore.getState().removeLiveMessage(echo));
+		}
+		reportLatency("Optimistic message to transcript DOM", samples);
+	},
+	30_000,
+);

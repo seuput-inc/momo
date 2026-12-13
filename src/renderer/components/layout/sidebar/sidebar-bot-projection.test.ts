@@ -12,6 +12,7 @@ import type { SessionInfo } from "../../../../shared/ipc-types";
 import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
 import { type RowGroup, type RowTab, type SidebarFacts, sidebarRows } from "../../../../shared/sidebar-rows";
 import { sessionDisplayTitle, sessionHasContent } from "../../../lib/session-title";
+import { reportLatency } from "../../../test-support/interaction-latency";
 import { type BotChatsView, type BotTreeFacts, botChatsDrawn, sidebarBotProjection } from "../../bots/bot-view";
 
 const HOST = "macbook";
@@ -371,3 +372,57 @@ describe("a removed project's running bot workers on every viewer (#179)", () =>
 					}
 	});
 });
+
+it("shares one host listing while preserving each bot's folder chats, registered refs and workers", () => {
+	const other = { ...yuyu(), id: "other", folder: `${BOTS_ROOT}/other`, home: human.path, workers: [], sessions: [] };
+	const bots = [yuyu(), other];
+	const extra = info("/s/new", other.folder);
+	const away = info("/s/away", other.folder, { device: "remote" });
+	const projection = sidebarBotProjection({
+		groups: [],
+		owners: botRowOwners(bots),
+		bots,
+		rows: [home, opener, worker, human, extra, away],
+		facts: projectFacts,
+		query: "",
+		view: { folded: false, open: ["yuyu", "other"] },
+	});
+	expect(projection.trees.get("yuyu")?.all).toEqual([home, opener]);
+	expect(projection.trees.get("other")?.all).toEqual([human, extra]);
+	expect(projection.trees.get("yuyu")?.children.get(opener.path)).toEqual([worker]);
+});
+
+it.runIf(process.env.MOMO_INTERACTION_PERF === "1")(
+	"times changes to the expanded bot among 20 bots and 2,500 sessions",
+	() => {
+		const bots = Array.from({ length: 20 }, (_, i) => ({
+			...yuyu(),
+			id: String(i),
+			home: `/s/${i}`,
+			folder: `${BOTS_ROOT}/bot-${i}`,
+			sessions: [],
+			workers: [],
+		}));
+		const rows = Array.from({ length: 2500 }, (_, i) =>
+			info(`/s/${i}`, i < 200 ? bots[i % bots.length]!.folder : PROJECT),
+		);
+		const owners = botRowOwners(bots);
+		const durations: number[] = [];
+		for (let i = -5; i < 100; i++) {
+			const start = performance.now();
+			const projection = sidebarBotProjection({
+				groups: [],
+				owners,
+				bots,
+				rows,
+				facts: projectFacts,
+				query: "",
+				view: { folded: false, open: [String((i + 5) % bots.length)] },
+			});
+			const elapsed = performance.now() - start;
+			expect(projection.trees.get("0")?.chats).toHaveLength(10);
+			if (i >= 0) durations.push(elapsed);
+		}
+		reportLatency("sidebar bot trees", durations);
+	},
+);

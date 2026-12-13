@@ -198,14 +198,50 @@ function transcriptRowBaseKey(row: Row): string {
 	}
 }
 
-export function buildTranscriptRowKeys(rows: readonly Row[]): string[] {
+/** Keep duplicate counts with the finalized keys. A streaming message can share its identity
+ * with an earlier row, and successive renders of that message must keep the same suffix. */
+export function indexTranscriptRowKeys(rows: readonly Row[]) {
 	const occurrences = new Map<string, number>();
-	return rows.map(row => {
+	const key = (row: Row, record: boolean) => {
 		const base = transcriptRowBaseKey(row);
 		const occurrence = occurrences.get(base) ?? 0;
-		occurrences.set(base, occurrence + 1);
+		if (record) occurrences.set(base, occurrence + 1);
 		return occurrence === 0 ? base : `${base}-${occurrence}`;
-	});
+	};
+	const keys = rows.map(row => key(row, true));
+	return { keys, nextKey: (row: Row) => key(row, false) };
+}
+
+export function buildTranscriptRowKeys(rows: readonly Row[]): string[] {
+	return indexTranscriptRowKeys(rows).keys;
+}
+
+/** Only the streaming row can have a key in common with history. The expander and pending
+ * rows are singletons with their own prefixes. None of these change the next frame's counts. */
+export function projectTranscriptRows(
+	history: readonly HistoryRow[],
+	index: ReturnType<typeof indexTranscriptRowKeys>,
+	hidden: number,
+	streaming: AgentMessage | null,
+	pending: boolean,
+) {
+	const rows: Row[] = history.slice();
+	const rowKeys = index.keys.slice();
+	if (hidden > 0) {
+		const expander: Row = { kind: "expander", count: hidden };
+		rows.unshift(expander);
+		rowKeys.unshift(index.nextKey(expander));
+	}
+	if (streaming) {
+		const live: Row = { kind: "streaming", message: streaming };
+		rows.push(live);
+		rowKeys.push(index.nextKey(live));
+	}
+	if (pending) {
+		rows.push({ kind: "pending" });
+		rowKeys.push(index.nextKey({ kind: "pending" }));
+	}
+	return { rows, rowKeys };
 }
 
 function sameRowField(a: unknown, b: unknown): boolean {

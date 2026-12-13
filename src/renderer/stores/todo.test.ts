@@ -1,13 +1,15 @@
 /**
  * Todo store snapshot archive: the first setPhases after a reset is session
  * hydration (never a change), later identical re-applies (every agent_end
- * re-pulls state) dedupe by semantic fingerprint, and only real edits append
+ * re-pulls state) dedupe by name, content and status, and only real edits append
  * transcript snapshots — capped so the archive keeps the newest entries.
  * Dock card visibility: open work shows; a finished list lingers only until
  * the turn that finished it ends.
  */
+
 import { afterEach, describe, expect, it } from "vitest";
 import type { TodoPhase } from "../../shared/rpc-types";
+import { reportLatency } from "../test-support/interaction-latency";
 import { selectTodoCardVisible, useTodoStore } from "./todo";
 
 function phase(name: string, ...tasks: Array<[string, string]>): TodoPhase {
@@ -22,6 +24,31 @@ afterEach(() => {
 });
 
 describe("todo snapshot archive", () => {
+	it("keeps untouched rows stable without publishing identical reads, while honoring new editor ids", () => {
+		const { setPhases } = useTodoStore.getState();
+		const first = phase("Build", ["scaffold", "pending"]);
+		const second = phase("Run", ["test", "pending"], ["publish", "blocked"]);
+		setPhases([first, second]);
+		const previous = useTodoStore.getState();
+		setPhases(structuredClone([first, second]));
+		expect(useTodoStore.getState()).toBe(previous);
+		const renamed = { ...first, id: "stable", tasks: [{ ...first.tasks[0]!, id: "task-a" }] };
+		setPhases([renamed, second]);
+		expect(useTodoStore.getState().phases[0]).toEqual(renamed);
+		expect(useTodoStore.getState().history).toEqual([]);
+		setPhases([renamed, phase("Run", ["test", "completed"], ["publish", "blocked"])]);
+		expect(useTodoStore.getState().phases[1]?.tasks[1]).toBe(previous.phases[1]?.tasks[1]);
+		expect(useTodoStore.getState().history).toHaveLength(1);
+	});
+
+	it("clears a late reminder even when the list is already empty", () => {
+		const { setPhases, showReminder } = useTodoStore.getState();
+		setPhases([]);
+		showReminder(phase("Run", ["test", "pending"]).tasks);
+		setPhases([]);
+		expect(useTodoStore.getState()).toMatchObject({ reminderVisible: false, reminderTodos: [] });
+	});
+
 	it("treats the first setPhases as hydration and records no snapshot", () => {
 		useTodoStore.getState().setPhases([phase("Build", ["scaffold", "pending"])]);
 		expect(useTodoStore.getState().history).toEqual([]);
@@ -243,3 +270,34 @@ describe("todo list freshness", () => {
 		expect(useTodoStore.getState().drift).toBeNull();
 	});
 });
+
+it.runIf(process.env.MOMO_INTERACTION_PERF === "1")(
+	"times a 5000 task refresh and progress edit",
+	() => {
+		const list = Array.from({ length: 50 }, (_, i) =>
+			phase(
+				String(i),
+				...Array.from({ length: 100 }, (_, j): [string, string] => [
+					`Task ${i}/${j} ${"x".repeat(100)}`,
+					"pending",
+				]),
+			),
+		);
+		const { setPhases } = useTodoStore.getState();
+		setPhases(list);
+		const refresh: number[] = [];
+		const progress: number[] = [];
+		for (let i = 0; i < 200; i++) {
+			const before = performance.now();
+			setPhases(list);
+			refresh.push(performance.now() - before);
+			list[49]!.tasks[99]!.status = i % 2 ? "pending" : "completed";
+			const start = performance.now();
+			setPhases(list);
+			progress.push(performance.now() - start);
+		}
+		reportLatency("Unchanged todo list", refresh);
+		reportLatency("One task changed", progress);
+	},
+	30_000,
+);
