@@ -62,8 +62,8 @@ import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { Button, EmptyState, IconButton, LinkButton, ListRow, PanelSection, StatusDot, WorkingArc } from "../common";
 import { oneLine } from "../layout/work-board/opened-children";
-import { useModelLabel } from "../settings/ModelLabel";
-import { compactModelText, modelRefOf } from "../settings/providers/provider-marks";
+import { ChatModelLabel } from "../settings/ModelLabel";
+import { modelRefOf } from "../settings/providers/provider-marks";
 import { automationName, botAutomations, useSchedulesOf } from "./bot-automations";
 import { type HomeWork, homeItemOrder } from "./bot-home-order";
 import { useBusy } from "./bot-kit";
@@ -370,8 +370,7 @@ function WorkerRow({
 	const liveStep = working ? (callLine(worker.live) ?? phaseLabel(worker.live?.phase, t)) : null;
 	const stateWord = liveStep ?? (WORKER_STATE_WORDS[worker.state] ? t(`bots.workers.state.${worker.state}`) : null);
 	const model = modelRefOf(working ? (worker.live?.model ?? "") : "");
-	const label = useModelLabel(model.provider, model.id);
-	const compactModel = model.id ? compactModelText(label) : null;
+	const compactModel = model.id ? <ChatModelLabel {...model} /> : null;
 	return (
 		<li
 			className="flex min-h-11 min-w-0 items-center gap-1 rounded-(--sc-radius-sm) px-2 py-1 hover:bg-(--sc-hover)"
@@ -391,7 +390,9 @@ function WorkerRow({
 				<span className="mt-px block truncate text-sc-xs text-(--sc-text-muted)" data-bot-worker-sub>
 					{stateWord}
 					{stateWord && compactModel ? " · " : null}
-					{compactModel ? <span className="text-(--sc-text-subtle)">{compactModel}</span> : null}
+					{compactModel ? (
+						<span className="inline-flex max-w-full align-middle text-(--sc-text-subtle)">{compactModel}</span>
+					) : null}
 					{(stateWord || compactModel) && worker.branch ? " · " : null}
 					{worker.branch ? (
 						<span className="font-mono text-sc-2xs" title={worker.branch}>
@@ -613,8 +614,7 @@ function WorkingItemRow({
 		progress: line?.progress ?? workerLive?.progress,
 	};
 	const model = modelRefOf(mergedLive.model ?? "");
-	const label = useModelLabel(model.provider, model.id);
-	const compactModel = model.id ? compactModelText(label) : null;
+	const compactModel = model.id ? <ChatModelLabel {...model} /> : null;
 	const name = `#${item.number} ${item.title}`;
 	const atWork = worker?.state === "working";
 	// A promoted or additional session can still be producing output while

@@ -6,32 +6,32 @@
 import { cx } from "../../lib/format";
 import { useModelStore } from "../../stores/model";
 import { ProviderMark } from "./providers/ProviderMark";
-import { type CompactModelLabel, compactModelLabel } from "./providers/provider-marks";
+import { type CompactModelLabel, chatModelLabel } from "./providers/provider-marks";
 
-/**
- * The label of a model a transcript message names by id (`provider` may be empty there): the catalog's name for it
- * ("Claude Opus 5.5" reads "Opus 5.5" beside its mark), else the id as recorded, for a model no longer offered.
- */
-export function useModelLabel(provider: string, id: string): CompactModelLabel {
+/** Live work and replies share a catalog lookup, falling back to the recorded id. */
+export function ChatModelLabel({ provider, id }: { provider: string; id: string }) {
 	const name = useModelStore(
 		state =>
 			state.availableModels.find(model => model.id === id && (provider === "" || model.provider === provider))?.name,
 	);
-	return compactModelLabel({ provider, id, ...(name ? { name } : {}) });
+	const label = chatModelLabel(provider, name?.trim() || id);
+	return <ModelLabel provider={label.provider} label={label} title={label.title} />;
 }
 
 export function ModelLabel({
 	provider,
 	label,
+	title,
 	className,
 }: {
 	/** The provider id; empty draws no mark. */
 	provider: string;
 	label: CompactModelLabel;
+	title?: string;
 	className?: string;
 }) {
 	return (
-		<span className={cx("flex min-w-0 items-center gap-1.5", className)}>
+		<span className={cx("flex min-w-0 items-center gap-1.5", className)} title={title}>
 			{provider !== "" && <ProviderMark className="size-4" provider={{ id: provider, name: provider }} />}
 			<span className="flex min-w-0 items-baseline gap-1.5">
 				<span className="min-w-0 truncate" data-model-name>

@@ -1,7 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { chipModelName, compactModelLabels, type ModelRef } from "./provider-marks";
+import { chatModelLabel, chipModelName, compactModelLabels, type ModelRef } from "./provider-marks";
 
 const of = (provider: string, name: string) => chipModelName({ id: provider, name: provider }, name);
+
+describe("chatModelLabel", () => {
+	it.each([
+		["openai", "gpt-6.3-astra", "6.3 Astra"],
+		["openai-codex", "GPT-6.1 SOL", "6.1 SOL"],
+		["openai", "GPT 4o", "4o"],
+		["anthropic", "claude-fable-5-2", "Fable 5.2"],
+		["anthropic", "Claude Fable 5.2", "Fable 5.2"],
+		["google", "gemini-4-neon", "4 Neon"],
+		["google-gemini-cli", "Gemini 3 Pro", "3 Pro"],
+		["openrouter", "GPT-6.3 Astra", "GPT-6.3 Astra"],
+		["anthropic", "Claude", "Claude"],
+		["acme", "gemini-4-neon", "gemini-4-neon"],
+	])("%s shows %s as %s and keeps the full title", (provider, title, name) => {
+		expect(chatModelLabel(provider, title)).toEqual({ provider, name, title });
+	});
+});
 
 describe("chipModelName", () => {
 	it.each([
