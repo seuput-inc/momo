@@ -326,14 +326,31 @@ describe("ComposerParticles", () => {
 		expect(sendWrap()?.hasAttribute("data-composer-live")).toBe(false);
 	});
 
-	it("rests while the window is hidden", async () => {
+	it("pauses the particles overnight and resumes easing one step at a time", async () => {
+		vi.useFakeTimers();
 		await mount();
-		await act(async () => useSessionStore.setState({ isStreaming: true }));
+		await act(async () => {
+			useSessionStore.setState({ isStreaming: true });
+			useMessagesStore.setState({ turnMeter: { ...EMPTY_TURN_METER, startedAt: 1, rate: 80 } });
+		});
+		const before = field();
 		expect(edge()?.hasAttribute("data-paused")).toBe(false);
 		Reflect.set(document, "visibilityState", "hidden");
 		await act(async () => document.dispatchEvent(new Event("visibilitychange")));
 		expect(edge()?.hasAttribute("data-paused")).toBe(true);
 		expect(field()?.hasAttribute("data-paused")).toBe(true);
+		vi.setSystemTime(Date.now() + 8 * 60 * 60 * 1000);
+		await act(async () => void (await vi.advanceTimersByTimeAsync(WORKLOAD_STEP_MS)));
+		expect(intensity()).toBe(0);
+
+		Reflect.set(document, "visibilityState", "visible");
+		await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+		expect(field()).toBe(before);
+		expect(edge()?.hasAttribute("data-paused")).toBe(false);
+		expect(field()?.hasAttribute("data-paused")).toBe(false);
+		await act(async () => void (await vi.advanceTimersByTimeAsync(WORKLOAD_STEP_MS)));
+		const target = workloadIntensity({ tokensPerSecond: 80, activity: 0, tokens: 0 });
+		expect(intensity()).toBe(easeIntensity(0, target, WORKLOAD_STEP_MS));
 	});
 });
 

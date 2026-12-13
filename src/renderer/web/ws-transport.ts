@@ -7,7 +7,7 @@
  *   the page reload (a stale cached bundle); a 4401 close or a refused ticket means the device is unpaired.
  * - Reconnect: a dropped socket retries at once, then after 0.25, 0.5 and 1 s, then every second while the page is
  *   seen (doubling to 8 s while hidden), with a little jitter; a page coming back from sleep (`wake()`: visible,
- *   online, pageshow) retries at once, and abandons an attempt still waiting after a second: a request sent on a route
+ *   online, pageshow, resume, focus) retries at once, abandoning a stale or interrupted attempt: a request on a route
  *   that no longer exists (the phone changed networks) is never answered. An attempt gives up on its ticket after 4 s
  *   and on the host's `hello` after 5 s. The host keeps a disconnected device's window parked.
  *   A reconnect offers the last connection's id (`resume.<connId>`); the host's `hello` says `resumed` when that
@@ -15,7 +15,7 @@
  *   Otherwise events were missed (or a call the drop failed is unanswered) and the page catches up in place
  *   (`onResync`, with the cause). A host that dropped stream pushes while the page was hidden sends `hello` again on its return.
  * - Liveness: while the page is seen, 5 s without a frame from the host makes it ask (`ping`); a question left
- *   unanswered 2.5 s means the link is dead, and the page drops it and reconnects. A socket that went silent (a
+ *   without a pong for 2.5 s means the link is dead, and the page drops it and reconnects. A socket that went silent (a
  *   network change, a route that died) used to hold the page stale for up to a minute. A late tick (the phone
  *   slept) gives the host one fresh chance to answer, not another on every tick. The host pings every 20 s.
  * - Acks: the last event `seq` applied goes back, coalesced; the host resumes only a connection fully acknowledged.
@@ -41,7 +41,7 @@ export type WsConnectionState =
 	| "closed";
 
 /** Why a reconnect needs the page to load its state again (`onResync`). */
-export type ResyncCause = "missed-events" | "lost-calls";
+export type ResyncCause = "missed-events" | "lost-calls" | "stale-link";
 
 /** The part of the browser `WebSocket` the transport uses. */
 export interface WsLike {
@@ -72,7 +72,7 @@ export interface WsTransportOptions {
 	/**
 	 * The link came back after a drop and the page must load its state again: `missed-events` when the host could not
 	 * resume the last connection (events were dropped, or it restarted), `lost-calls` when it did but a call the drop
-	 * failed is unanswered.
+	 * failed is unanswered, or `stale-link` after waking a disconnected page or replacing a dead socket.
 	 */
 	onResync?: (cause: ResyncCause) => void;
 	/** No pairing for this browser. */
@@ -96,7 +96,7 @@ const CLOSE_REVOKED = 4401;
 const RETRY_MS = [0, 250, 500, 1000] as const;
 /** A hidden page has nobody waiting: its waits keep doubling up to this. */
 const HIDDEN_RETRY_MAX_MS = 8000;
-/** How often the link's liveness is looked at; a tick three times this late means the page was asleep. */
+/** Check idle time every second. A timer over two ticks late can mean the phone slept. */
 const LIVENESS_TICK_MS = 1000;
 /** A wake abandons an attempt older than this for a fresh one. */
 const STALE_ATTEMPT_MS = 1000;
@@ -119,6 +119,7 @@ interface Waiting {
 interface Attempt {
 	readonly abort: AbortController;
 	readonly startedAt: number;
+	interrupted: boolean;
 }
 
 /** `promise`, or a rejection as soon as `signal` aborts (a fake or a browser that ignores the signal still lets go). */
@@ -177,17 +178,16 @@ export class WsTransport implements OmpTransport {
 	#lastSeq = 0;
 	#ackedSeq = 0;
 	#lastInbound = 0;
-	#lastTick = 0;
 	#presenceVisible = true;
-	/** An unanswered ping. A ping sent after sleep gets no further extension without a host frame. */
-	#probe: { sentAt: number; afterSleep: boolean } | null = null;
+	/** An unanswered ping. A ping sent after sleep gets no further extension without a pong. */
+	#probe: { due: number; afterSleep: boolean } | null = null;
 	#features: WebFeatures | null = null;
 	#grants: readonly WebPermission[] | null = null;
 	#hostBuild: string | null = null;
 	/** The last connection's id: a reconnect offers it (`resume.<connId>`) so the host can continue it. */
 	#connId: string | null = null;
-	/** A call failed when the last link dropped: the page loads its state again even if the host resumes. */
-	#lostCalls = false;
+	/** A clean resume alone cannot repair an interrupted call or confirm a stale page's local state. */
+	#catchUp: ResyncCause | null = null;
 	/** Callers of `answered()` waiting for the host's next frame. */
 	readonly #heard = new Set<() => void>();
 
@@ -233,30 +233,39 @@ export class WsTransport implements OmpTransport {
 		void this.#connect();
 	}
 
-	/** The page came back (visible, online, pageshow): retry now, or ask whether a link that looks open still is. */
+	/** A browser can leave a dead socket marked OPEN or delay its close event until well after a return. */
 	wake(): void {
-		if (!this.#started || this.#state === "unpaired" || this.#state === "outdated" || this.#state === "closed")
+		if (!this.#started) return;
+		this.#clearTimer(this.#retryTimer);
+		this.#retryTimer = null;
+		this.#failures = 0;
+		const socket = this.#socket;
+		if (this.#ready && socket?.readyState === OPEN) {
+			if (!(this.#options.isVisible?.() ?? true)) return;
+			if (!this.#presenceVisible) this.setPresence(true);
+			// A focus-only return can precede the first thawed timer, with no intervening visibility event.
+			if (this.#probe && this.#now() >= this.#probe.due) this.#probeExpired();
+			else this.#ask();
 			return;
+		}
+		if (this.#everConnected) this.#catchUp ??= "stale-link";
 		if (this.#ready) {
-			// Any frame answers; none within `answerMs` and the liveness tick drops the link.
-			this.#ask();
+			this.#drop(4000, "closed on wake");
 			return;
 		}
 		const attempt = this.#attempt;
 		if (attempt) {
-			if (this.#now() - attempt.startedAt < STALE_ATTEMPT_MS) return;
+			const closing = socket && socket.readyState > OPEN;
+			if (!closing && !attempt.interrupted && this.#now() - attempt.startedAt < STALE_ATTEMPT_MS) return;
 			this.#abandonAttempt();
 		}
-		this.#clearTimer(this.#retryTimer);
-		this.#retryTimer = null;
-		this.#failures = 0;
 		void this.#connect();
 	}
 
 	/** Tell the host whether the page is visible (it stops full streams for a hidden one). */
 	setPresence(visible: boolean): void {
-		// A probe sent before or during the hidden interval has not had a foreground window to be answered.
-		if (visible && !this.#presenceVisible) this.#probe = null;
+		if (!visible && this.#attempt) this.#attempt.interrupted = true;
+		if (visible !== this.#presenceVisible) this.#probe = null;
 		this.#presenceVisible = visible;
 		this.#send({ t: "presence", visible });
 	}
@@ -301,18 +310,11 @@ export class WsTransport implements OmpTransport {
 					reject(codedError("invalid_content", translate("web.call.tooLarge")));
 					return;
 				}
-				const socket = this.#socket;
-				if (socket?.readyState !== 1) {
+				if (!this.#write(text)) {
 					reject(codedError("remote_offline", translate("web.call.closed")));
 					return;
 				}
 				this.#pending.set(id, { resolve: value => resolve(value as T), reject });
-				try {
-					socket.send(text);
-				} catch (error) {
-					this.#pending.delete(id);
-					reject(codedError("remote_offline", String(error)));
-				}
 			};
 			if (this.#ready) run();
 			else this.#wait(run, error => reject(codedError("remote_offline", error.message)));
@@ -353,12 +355,24 @@ export class WsTransport implements OmpTransport {
 	#setState(state: WsConnectionState): void {
 		if (this.#state === state) return;
 		this.#state = state;
-		for (const listener of this.#stateListeners) listener(state);
+		// A failing subscriber must not strand the badge, prevent a retry or leave held calls waiting.
+		for (const listener of this.#stateListeners) {
+			if (this.#state !== state) break;
+			try {
+				listener(state);
+			} catch (error) {
+				console.error("Web connection listener failed", error);
+			}
+		}
 	}
 
 	async #connect(): Promise<void> {
 		if (this.#attempt || this.#ready || !this.#started) return;
-		const attempt: Attempt = { abort: new AbortController(), startedAt: this.#now() };
+		const attempt: Attempt = {
+			abort: new AbortController(),
+			startedAt: this.#now(),
+			interrupted: !(this.#options.isVisible?.() ?? true),
+		};
 		this.#attempt = attempt;
 		const giveUp = this.#after(this.#ticketMs, () => attempt.abort.abort());
 		let socket: WsLike;
@@ -388,9 +402,6 @@ export class WsTransport implements OmpTransport {
 		socket.onclose = event => {
 			if (this.#socket === socket) this.#closed(event.code);
 		};
-		socket.onerror = () => {
-			// `close` follows with the code.
-		};
 		this.#helloTimer = this.#after(this.#helloMs, () => {
 			if (this.#socket === socket && !this.#ready) this.#drop(4001, "no hello");
 		});
@@ -404,14 +415,7 @@ export class WsTransport implements OmpTransport {
 		attempt.abort.abort();
 		this.#clearTimer(this.#helloTimer);
 		this.#helloTimer = null;
-		const socket = this.#socket;
-		if (!socket || this.#ready) return;
-		this.#socket = null;
-		try {
-			socket.close(4000, "abandoned");
-		} catch {
-			// Already closed.
-		}
+		this.#closeSocket(4000, "abandoned");
 	}
 
 	#receive(data: unknown): void {
@@ -424,7 +428,12 @@ export class WsTransport implements OmpTransport {
 		}
 		if (!isServerFrame(frame)) return;
 		this.#lastInbound = this.#now();
-		this.#probe = null;
+		// Events and even the host's own pings can have been buffered before suspension. Only its reply
+		// to our ping proves that the route still works in both directions.
+		if (frame.t === "pong" && this.#probe) {
+			this.#probe = null;
+			this.#startLiveness();
+		}
 		for (const resolve of this.#heard) resolve();
 		this.#heard.clear();
 		switch (frame.t) {
@@ -464,9 +473,8 @@ export class WsTransport implements OmpTransport {
 		const reconnected = this.#everConnected;
 		// The host resumes a connection only when this page had every event; a call the drop failed still
 		// left something unanswered, so the page loads its state again then.
-		const resync: ResyncCause | null =
-			reconnected && !frame.resumed ? "missed-events" : this.#lostCalls ? "lost-calls" : null;
-		this.#lostCalls = false;
+		const resync = reconnected && !frame.resumed ? "missed-events" : this.#catchUp;
+		this.#catchUp = null;
 		this.#everConnected = true;
 		this.#connId = frame.connId;
 		this.#ready = true;
@@ -477,11 +485,12 @@ export class WsTransport implements OmpTransport {
 		this.#lastSeq = 0;
 		this.#ackedSeq = 0;
 		this.#lastInbound = this.#now();
-		this.#lastTick = this.#lastInbound;
-		this.#probe = null;
-		this.#setState("open");
-		this.#startLiveness();
 		this.setPresence(this.#options.isVisible?.() ?? true);
+		if (!this.#ready) return;
+		// A second hello after hidden streams were dropped must not extend the wake ping's deadline.
+		if (!this.#probe) this.#startLiveness();
+		this.#setState("open");
+		if (!this.#ready) return;
 		const waiting = [...this.#waiting];
 		this.#waiting.clear();
 		for (const entry of waiting) {
@@ -507,53 +516,75 @@ export class WsTransport implements OmpTransport {
 	}
 
 	#send(frame: WebClientFrame): void {
-		if (!this.#ready || this.#socket?.readyState !== OPEN) return;
-		this.#socket.send(JSON.stringify(frame));
+		if (this.#ready) this.#write(JSON.stringify(frame));
+	}
+
+	/** All writes, including presence on return, must retire a broken link even if close never fires. */
+	#write(text: string): boolean {
+		if (!this.#ready) return false;
+		if (this.#socket?.readyState === OPEN) {
+			try {
+				this.#socket.send(text);
+				return true;
+			} catch {
+				// A send can fail before the browser changes readyState.
+			}
+		}
+		this.#drop(4000, "send failed");
+		return false;
 	}
 
 	#ask(afterSleep = false): void {
-		if (this.#probe && !afterSleep) return;
-		this.#probe = { sentAt: this.#now(), afterSleep };
+		if (!this.#ready || this.#probe) return;
+		this.#probe = { due: this.#now() + this.#answerMs, afterSleep };
+		this.#startLiveness();
 		this.#send({ t: "ping" });
 	}
 
-	#startLiveness(): void {
-		this.#clearTimer(this.#livenessTimer);
-		const tick = () => {
-			if (!this.#ready) return;
-			const now = this.#now();
-			const late = now - this.#lastTick > LIVENESS_TICK_MS * 3;
-			this.#lastTick = now;
-			// A hidden page judges nothing (the host sends it little, and its timers are throttled); `wake()` asks on its return.
-			if (this.#options.isVisible?.() ?? true) {
-				const probe = this.#probe;
-				if (probe) {
-					if (now - probe.sentAt >= this.#answerMs) {
-						if (!late || probe.afterSleep) {
-							this.#drop(4000, "no answer");
-							return;
-						}
-						this.#ask(true);
-					}
-				} else if (late || now - this.#lastInbound >= this.#quietMs) {
-					this.#ask(late);
-				}
-			}
-			this.#livenessTimer = this.#after(LIVENESS_TICK_MS, tick);
-		};
-		this.#livenessTimer = this.#after(LIVENESS_TICK_MS, tick);
+	#probeExpired(): void {
+		const probe = this.#probe;
+		if (!probe) return;
+		if (!probe.afterSleep && this.#now() - probe.due > LIVENESS_TICK_MS * 2) {
+			this.#probe = null;
+			this.#ask(true);
+		} else {
+			this.#drop(4000, "no pong");
+		}
 	}
 
-	/** Close the current socket from this side and treat it as dropped. */
-	#drop(code: number, reason: string): void {
+	/** One timer per socket. While probing it is the answer deadline, independent of any throttled idle tick. */
+	#startLiveness(): void {
+		this.#clearTimer(this.#livenessTimer);
+		const due = this.#now() + LIVENESS_TICK_MS;
+		this.#livenessTimer = this.#after(this.#probe ? this.#answerMs : LIVENESS_TICK_MS, () => {
+			if (!this.#ready) return;
+			if (this.#options.isVisible?.() ?? true) {
+				if (this.#probe) return this.#probeExpired();
+				const now = this.#now();
+				const late = now - due > LIVENESS_TICK_MS * 2;
+				if (late || now - this.#lastInbound >= this.#quietMs) return this.#ask(late);
+			}
+			this.#startLiveness();
+		});
+	}
+
+	#closeSocket(code: number, reason: string): void {
 		const socket = this.#socket;
 		if (!socket) return;
 		this.#socket = null;
+		socket.onmessage = socket.onclose = null;
 		try {
 			socket.close(code, reason);
 		} catch {
 			// Already closed.
 		}
+	}
+
+	/** Close the current socket from this side and treat it as dropped. */
+	#drop(code: number, reason: string): void {
+		if (!this.#socket) return;
+		if (this.#ready) this.#catchUp ??= "stale-link";
+		this.#closeSocket(code, reason);
 		this.#ended(code);
 	}
 
@@ -563,6 +594,7 @@ export class WsTransport implements OmpTransport {
 	}
 
 	#ended(code: number): void {
+		if (this.#ready && (!this.#presenceVisible || this.#probe)) this.#catchUp ??= "stale-link";
 		this.#ready = false;
 		this.#attempt = null;
 		this.#probe = null;
@@ -570,7 +602,7 @@ export class WsTransport implements OmpTransport {
 		this.#clearTimer(this.#livenessTimer);
 		this.#clearTimer(this.#ackTimer);
 		this.#helloTimer = this.#livenessTimer = this.#ackTimer = null;
-		if (this.#pending.size > 0) this.#lostCalls = true;
+		if (this.#pending.size > 0) this.#catchUp = "lost-calls";
 		for (const pending of this.#pending.values()) pending.reject(new Error(translate("web.call.dropped")));
 		this.#pending.clear();
 		if (code === CLOSE_REVOKED) {
@@ -605,6 +637,10 @@ export class WsTransport implements OmpTransport {
 					: Math.min(HIDDEN_RETRY_MAX_MS, last * 2 ** (failures - RETRY_MS.length + 1));
 		// Never longer than the base: a few devices, no herd to spread; the jitter only keeps them from lockstep.
 		const jitter = 0.8 + (this.#options.random ?? Math.random)() * 0.2;
+		if (base === 0 && this.#everConnected) {
+			void this.#connect();
+			return;
+		}
 		this.#retryTimer = this.#after(Math.round(base * jitter), () => {
 			this.#retryTimer = null;
 			void this.#connect();
@@ -623,7 +659,7 @@ export class WsTransport implements OmpTransport {
 				this.#waiting.delete(entry);
 				// What it asked for was never read: the page reads its state again once the link is up, even on its first
 				// connection (a page loaded during an outage failed its boot reads this way).
-				this.#lostCalls = true;
+				this.#catchUp = "lost-calls";
 				fail(new Error(translate("web.call.unreachable")));
 			}),
 		};

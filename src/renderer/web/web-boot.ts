@@ -18,6 +18,7 @@ import { LocalChannels, parseOpenHash } from "./deep-link";
 import { saveBlob } from "./download";
 import { recordVisit, showInstallHintIfDue } from "./install-hint";
 import { startInstall } from "./install-ui";
+import { watchPageLink } from "./link-lifecycle";
 import { linkLog } from "./link-log";
 import { mountNotificationSweep } from "./notification-sweep";
 import { listenNotificationClicks, notifyPage, registerServiceWorker, requestNotificationPermission } from "./notify";
@@ -290,17 +291,15 @@ async function bootApp(): Promise<void> {
 		applyUpdate();
 	});
 
+	watchPageLink(transport);
 	document.addEventListener("visibilitychange", () => {
-		const visible = document.visibilityState === "visible";
-		transport.setPresence(visible);
-		if (!visible) {
+		if (document.visibilityState !== "visible") {
 			gate.hidden(Date.now());
 			chunkReload?.recheck();
 			resync?.recheckReload();
 			return;
 		}
 		gate.shown(Date.now());
-		transport.wake();
 		applyUpdate();
 		chunkReload?.recheck();
 		resync?.recheckReload();
@@ -311,8 +310,6 @@ async function bootApp(): Promise<void> {
 	for (const type of ["pointerdown", "keydown", "wheel", "touchstart"] as const) {
 		window.addEventListener(type, () => gate.used(), { capture: true, passive: true });
 	}
-	window.addEventListener("online", () => transport.wake());
-	window.addEventListener("pageshow", () => transport.wake());
 
 	// A link or notification click the page was opened at (queued until the app listens), and later ones. Each is
 	// routed once: the hash goes, so a later reload (an update, the last resort of a resync) or a relaunch of the

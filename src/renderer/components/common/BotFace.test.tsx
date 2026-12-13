@@ -213,7 +213,7 @@ describe("a bot's face", () => {
 		motion.dispose();
 	});
 
-	it("keeps no timer and no frame while its window is hidden, and lives again when it shows", async () => {
+	it("keeps no timer or frame overnight and resumes with a single frame loop", async () => {
 		vi.useFakeTimers();
 		reducedMotion(false);
 		const page = await mount(<BotFace seed="bot-1" />);
@@ -234,17 +234,40 @@ describe("a bot's face", () => {
 		expect(part(node, "left")?.getAttribute("d")).toBe(
 			faceDrawing(faceTraits("bot-1"), presencePose("thinking", { x: 0, y: 0 })).left.path,
 		);
-		vi.advanceTimersByTime(5000);
+		vi.advanceTimersByTime(8 * 60 * 60 * 1000);
 		expect(node.innerHTML).toBe(hidden);
 		expect(vi.getTimerCount()).toBe(0);
 		Object.defineProperty(document, "hidden", { configurable: true, value: false });
 		document.dispatchEvent(new Event("visibilitychange"));
 		expect(node.dataset.faceLive).toBe("thinking");
 		expect(activeFaceCount()).toBe(1);
-		vi.advanceTimersByTime(2000);
+		vi.advanceTimersByTime(16);
+		expect(vi.getTimerCount()).toBe(1);
 		expect(node.innerHTML).not.toBe(hidden);
 		motion.dispose();
 		expect(faceLoopRunning()).toBe(false);
+	});
+
+	it("bounds a long frame gap even when the OS suspended painting without hiding the page", () => {
+		const overnight = 8 * 60 * 60;
+		const step = (seconds: number) => {
+			const life = live("bot-1");
+			const dynamics = new AvatarDynamics(faceCharacter("bot-1"));
+			dynamics.retarget(presencePose("thinking", { x: 0.9, y: 0.2 }));
+			life.step(seconds);
+			dynamics.step(seconds);
+			return { frame: life.frame, pose: dynamics.pose, velocity: dynamics.velocity };
+		};
+		expect(step(overnight)).toEqual(step(0.1));
+
+		// A transient reaction from before the gap ends without replaying the missed frames.
+		const dynamics = new AvatarDynamics(faceCharacter("bot-1"));
+		const director = new AvatarPerformance(dynamics, 1, 0, 1);
+		director.update("thinking", true);
+		const spring = vi.spyOn(dynamics, "step");
+		expect(director.step(overnight)).toBe(false);
+		expect(spring).not.toHaveBeenCalled();
+		expect(dynamics.pose).toEqual(presencePose("thinking", { x: 0, y: 0 }));
 	});
 
 	it("pauses off screen and resumes in view, through one shared observer", async () => {
