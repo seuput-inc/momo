@@ -26,7 +26,7 @@ pub(super) fn known_openai_model(id: &str) -> Option<AccountModelDescriptor> {
         .map(openai_model)
 }
 
-/// A single usable row while the provider is unreachable on first registration.
+/// A usable seed while the provider is unreachable, if its model ids are known.
 pub fn curated_models_for(backend: BackendId) -> Vec<AccountModelDescriptor> {
     let seed = match backend {
         BackendId::ProviderCli(ProviderCliKind::ClaudeCode)
@@ -67,14 +67,8 @@ pub fn curated_models_for(backend: BackendId) -> Vec<AccountModelDescriptor> {
             true,
             None,
         ),
-        BackendId::DirectApi(DirectApiProvider::OpenAiCompatible) => model(
-            "default",
-            "Default Model",
-            "openai_compatible",
-            None,
-            false,
-            None,
-        ),
+        // Only the configured endpoint knows which models it serves.
+        BackendId::DirectApi(DirectApiProvider::OpenAiCompatible) => return Vec::new(),
         BackendId::Omp => model(
             "claude-sonnet-4-6",
             "Claude Sonnet 4.6",
@@ -252,13 +246,54 @@ pub(super) fn effort_variant_on<'a>(
     })
 }
 
+pub(super) fn placeholder(value: &str) -> bool {
+    crate::agent::concrete_model(value).is_none()
+}
+
+pub fn is_default_alias(id: &str) -> bool {
+    crate::fs::order::js_trim(id).eq_ignore_ascii_case(CLAUDE_DEFAULT_ALIAS)
+}
+
+/// Only Claude Code's bare alias can name a specific catalog row.
+pub fn claude_default(
+    backend: BackendId,
+    rows: &[AccountModelDescriptor],
+) -> Option<&AccountModelDescriptor> {
+    if backend != BackendId::ProviderCli(ProviderCliKind::ClaudeCode) {
+        return None;
+    }
+    rows.iter()
+        .find(|row| !placeholder(&row.id) && row.aliases.iter().any(|a| is_default_alias(a)))
+}
+
+/// Run after settling provider aliases so a real model keeps its capabilities and lookup aliases.
+pub(super) fn clean_catalog(backend: BackendId, rows: &mut Vec<AccountModelDescriptor>) -> bool {
+    let claude = backend == BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+    let before = rows.len();
+    let mut changed = false;
+    rows.retain_mut(|row| {
+        if placeholder(&row.id) {
+            return false;
+        }
+        if placeholder(&row.name) {
+            row.name.clone_from(&row.id);
+            changed = true;
+        }
+        let count = row.aliases.len();
+        row.aliases
+            .retain(|id| !placeholder(id) || (claude && is_default_alias(id)));
+        changed |= count != row.aliases.len();
+        true
+    });
+    changed || rows.len() != before
+}
+
 /// The model id Claude Code's recommended alias row takes (`claude --model default`).
 const CLAUDE_DEFAULT_ALIAS: &str = "default";
 
 /// The label Claude Code gives its `default` alias ("Default (recommended)"): no model's name.
 pub(super) fn is_alias_label(name: &str) -> bool {
-    let name = name.trim().to_ascii_lowercase();
-    name == "default" || name.starts_with("default (")
+    placeholder(name) && name.trim().to_ascii_lowercase().starts_with("default")
 }
 
 /// A Claude model's name from its id, as Claude Code spells it: `claude-opus-5-5` → "Opus 5.5",

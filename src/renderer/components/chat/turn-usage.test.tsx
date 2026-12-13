@@ -88,6 +88,17 @@ describe("turnUsageRows", () => {
 		expect(turns[1]?.[1]).toMatchObject({ requests: 1, input: 1, output: 2 });
 	});
 
+	it("omits a legacy role selector from the model label and the turn's list of models", () => {
+		expect(shown([user("go"), reply("Done.", { model: "@default" })])).toEqual([]);
+		const turns = shown([
+			user("go"),
+			work("a", { model: "@default", usage: usage(2, 1) }),
+			result("a"),
+			reply("Done.", { model: "google/@default", usage: usage(3, 2) }),
+		]);
+		expect(turns[0]?.[1]).toMatchObject({ model: "", models: [], requests: 2, input: 5, output: 3 });
+	});
+
 	it("counts a reply's text and the calls beside it once (the rows split one message in two)", () => {
 		const both = reply("", {
 			content: [

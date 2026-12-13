@@ -147,6 +147,19 @@ afterEach(async () => {
 	useUiStore.setState({ modelPickerOpen: false });
 });
 
+it("offers real stock models even when a legacy catalog contains default placeholders", async () => {
+	recent = { selectors: ["openai/@default", "openai/default"] };
+	await mount([
+		{ provider: "openai", id: "@default", name: "기본값" },
+		{ provider: "openai", id: "default", name: "Default Model" },
+		{ provider: "openai", id: "gpt-5", name: "Default (recommended)" },
+	]);
+	const rows = [...document.querySelectorAll('[role="option"]')];
+	expect(rows).toHaveLength(1);
+	expect(rows[0]?.textContent).toContain("gpt-5");
+	expect(rows[0]?.textContent).not.toMatch(/default|기본값/i);
+});
+
 it("orders stock tabs by the displayed provider name regardless of catalog order", async () => {
 	useModelStore.setState({
 		providers: connectedRows([

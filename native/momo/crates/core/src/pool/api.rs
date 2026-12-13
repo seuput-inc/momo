@@ -340,7 +340,10 @@ impl Ctx {
         let resolved = reg
             .resolve_session(&chosen.id)
             .map_err(|msg| super::state::fault("invalid_account", msg))?;
-        let default_model = chosen.cached_models.first();
+        let default_model = chosen
+            .cached_models
+            .iter()
+            .find(|row| crate::agent::concrete_model(&row.id).is_some());
         Ok(BackendPlan::Switch {
             accounts_override,
             target: Some(TargetAccount {
@@ -621,6 +624,19 @@ impl Ctx {
         }
         .map_err(|msg| super::state::fault("invalid_account", msg))?;
         let target_backend = resolved.backend;
+        let fallback;
+        let (model_id, sub_provider) = if let Some(model) = crate::agent::concrete_model(model_id) {
+            (model, sub_provider)
+        } else {
+            let registry = accounts_override
+                .clone()
+                .unwrap_or_else(crate::accounts::shared_registry);
+            fallback = self.selection_fallback(tab, &resolved, &registry, model_id);
+            let Some((model, provider)) = &fallback else {
+                return Ok(false);
+            };
+            (model.as_str(), provider.as_deref())
+        };
 
         enum Plan {
             Noop,
@@ -1046,10 +1062,11 @@ impl Ctx {
         failover: bool,
         preserve_resume_handle: bool,
     ) -> Result<bool, crate::server::Fault> {
+        let model_id = model_id.and_then(crate::agent::concrete_model);
         // R8 P1-11: Re-validate that `account_id` is STILL registered and enabled before recording
         // it on the pool entry (e.g. if account B was disabled while a remote switch was in flight).
         if !rollback {
-            let (Some(acct_id), Some(bk), Some(_mdl)) = (account_id, backend, model_id) else {
+            let (Some(acct_id), Some(bk)) = (account_id, backend) else {
                 return Ok(false);
             };
             let accounts_override = self.with(|pool| pool.accounts_override.clone());
@@ -1116,15 +1133,17 @@ impl Ctx {
             let (Some(acct_id), Some(bk)) = (account_id, backend) else {
                 return None;
             };
-            if model_id.is_none() && !rollback {
+            if model_id.is_none() && !rollback && !failover {
                 return None;
             }
             let same_backend = entry.backend == Some(bk);
             let account_changed = entry.account_id.as_deref() != Some(acct_id) || !same_backend;
             entry.account_id = Some(acct_id.to_owned());
             entry.backend = Some(bk);
-            entry.model_id = model_id.map(str::to_owned);
-            entry.sub_provider = sub_provider.map(str::to_owned);
+            if rollback || model_id.is_some() || !same_backend {
+                entry.model_id = model_id.map(str::to_owned);
+                entry.sub_provider = sub_provider.map(str::to_owned);
+            }
             // R7 P1-5: Provider CLI & isolated OMP resume handles are profile-local (e.g. Codex
             // `threadId` inside `CODEX_HOME`). Never carry them across different accounts! The account a handle records
             // as its owner is not another one: a held tab bound to it keeps its own thread.
@@ -3045,12 +3064,7 @@ impl Ctx {
                                 .and_then(Value::as_str)
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_string),
-                            model_id: tab
-                                .get("modelId")
-                                .or_else(|| tab.get("model"))
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_string),
+                            model_id: super::selection::saved_model(tab),
                             sub_provider: tab
                                 .get("subProvider")
                                 .and_then(Value::as_str)
@@ -3169,6 +3183,7 @@ impl Ctx {
             let (Some(id), Some(win)) = (tab["tab"].as_str(), tab["win"].as_i64()) else {
                 continue;
             };
+            let model_id = super::selection::saved_model(tab);
             let seq = self.with(|pool| {
                 let seq = pool.next_seq();
                 let mut entry = Entry::new(
@@ -3192,12 +3207,7 @@ impl Ctx {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                entry.model_id = tab
-                    .get("modelId")
-                    .or_else(|| tab.get("model"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
+                entry.model_id = model_id;
                 entry.sub_provider = tab
                     .get("subProvider")
                     .and_then(Value::as_str)

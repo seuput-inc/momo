@@ -1,4 +1,5 @@
 import { ArrowDown, ArrowUp, Clock, DollarSign, Zap } from "lucide-react";
+import { concreteModelId } from "../../../shared/model-restore";
 import { useDisplayPreference } from "../../lib/display-preferences";
 import { cx, formatDuration, formatTokens, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -112,7 +113,7 @@ export function UsageRow({ message }: { message: UsageSource }) {
 	const usage = readUsage(message);
 	if (!usage) return null;
 
-	const model = typeof message.model === "string" ? message.model : "";
+	const model = concreteModelId(message.model);
 	const provider = typeof message.provider === "string" ? message.provider : "";
 	const level = replyEffort(message);
 	const effort = level ? effortLabel(t, level) : "";

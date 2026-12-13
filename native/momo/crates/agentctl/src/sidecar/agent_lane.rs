@@ -14,6 +14,7 @@ pub(super) mod stall;
 mod turn_scope;
 pub(super) use queue::QueuedPrompt;
 
+use crate::agent::concrete_model;
 use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -1361,8 +1362,8 @@ impl AgentTranscriptBridge {
         }
         match event {
             AgentEvent::TurnStarted { model, .. } => {
-                if let Some(m) = model {
-                    self.model = Some(m.clone());
+                if let Some(m) = model.as_deref().and_then(concrete_model) {
+                    self.model = Some(m.to_owned());
                 }
                 if self.turn_active {
                     // An earlier event of this turn opened it (an error, an approval, a reply before its start): the
@@ -2038,6 +2039,8 @@ pub(super) struct AgentBackend {
     pub backend: BackendId,
     pub account_id: Option<String>,
     pub model: Option<String>,
+    // The account (and its alias table) arrives after construction. Never use this hint as a model.
+    pending_claude_default: bool,
     pub sub_provider: Option<String>,
     pub control_env: BTreeMap<String, String>,
     pub isolated_env: BTreeMap<String, String>,
@@ -2186,7 +2189,12 @@ impl AgentBackend {
             accounts_override: None,
             backend,
             account_id: None,
-            model,
+            pending_claude_default: backend
+                == BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode)
+                && model
+                    .as_deref()
+                    .is_some_and(crate::accounts::models::is_default_alias),
+            model: model.as_deref().and_then(concrete_model).map(str::to_owned),
             sub_provider: None,
             control_env: BTreeMap::new(),
             isolated_env: BTreeMap::new(),
@@ -2299,6 +2307,34 @@ impl AgentBackend {
         )
     }
 
+    /// Home opens by owned handle alone. Resolve on wake, before quota routing or building
+    /// the session spec, so dormant tabs never have to replay their journals at startup.
+    pub(super) fn restore_model(&mut self, cwd: &str) {
+        if self.model.is_some() || self.is_omp() {
+            return;
+        }
+        let account = self.account_id.as_deref();
+        if let Some(handle) = &self.resume_handle
+            && handle.backend == self.backend
+            && let Some(store) = self.effective_registry().journal_store()
+            && let Some(model) = store.resume_model(handle, account)
+        {
+            self.model = Some(model);
+        } else if !self.worker
+            && let Some(model) = crate::agentctl::service::bot_chat_model(cwd, self.backend)
+        {
+            self.model = Some(model);
+        } else if let Some((model, provider)) =
+            account.and_then(|id| self.accounts().default_model_for(id))
+        {
+            self.model = Some(model);
+            self.sub_provider = provider;
+        }
+        if self.model.is_some() {
+            self.clamp_model_options();
+        }
+    }
+
     pub(super) fn with_account(
         mut self,
         account_id: Option<String>,
@@ -2380,15 +2416,51 @@ impl AgentBackend {
         speed::speed_support(self.backend, &model_id, sub_provider, tiers.as_deref())
     }
 
+    /// A placeholder never supplies a route. Reuse the current pair only for the same
+    /// binding. Switching accounts must resolve both fields on the destination.
+    pub(super) fn requested_selection(
+        &self,
+        account_id: Option<&str>,
+        backend: BackendId,
+        model: &str,
+        sub_provider: Option<String>,
+    ) -> Result<(String, Option<String>), Fault> {
+        if let Some(id) = concrete_model(model) {
+            return Ok((id.to_owned(), sub_provider));
+        }
+        if backend == self.backend
+            && account_id == self.account_id.as_deref()
+            && let Some(id) = self.model.as_deref().and_then(concrete_model)
+        {
+            return Ok((id.to_owned(), self.sub_provider.clone()));
+        }
+        if let Some(account_id) = account_id {
+            let accounts = self.accounts();
+            if let Some(id) = accounts.claude_alias_model(account_id, model) {
+                return Ok((id, None));
+            }
+            if let Some(selection) = accounts.default_model_for(account_id) {
+                return Ok(selection);
+            }
+        }
+        Err(Fault::new("invalid_params", "Choose a concrete model"))
+    }
+
+    fn turn_selection<'a>(&'a self, request: &'a Value) -> (Option<&'a str>, Option<&'a str>) {
+        let current = (self.model.as_deref(), self.sub_provider.as_deref());
+        let model = match request["model"].as_str() {
+            Some(id) => match concrete_model(id) {
+                Some(id) => Some(id),
+                None => return current,
+            },
+            None => current.0,
+        };
+        let sub = request.get("subProvider").map_or(current.1, Value::as_str);
+        (model, sub.map(str::trim).filter(|s| !s.is_empty()))
+    }
+
     pub(super) fn turn_levels(&self, request: &Value) -> Vec<String> {
-        let model = request["model"]
-            .as_str()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .or(self.model.as_deref());
-        let sub = request
-            .get("subProvider")
-            .map_or(self.sub_provider.as_deref(), Value::as_str);
+        let (model, sub) = self.turn_selection(request);
         let mut levels = self
             .descriptor(self.account_id.as_deref(), model.unwrap_or_default(), sub)
             .map(|m| m.reasoning_efforts)
@@ -2423,23 +2495,10 @@ impl AgentBackend {
     /// The model, provider, speed and effort `request` asks of its turn, over the tab's own; the transcript notes
     /// the effort.
     fn choose_turn_options(&mut self, request: &Value, input: &mut TurnInput) {
-        input.model_override = request
-            .get("model")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(str::to_owned)
-            .or_else(|| self.model.clone());
-        let effective_sub_provider = if let Some(val) = request.get("subProvider") {
-            val.as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        } else {
-            self.sub_provider.clone()
-        };
-        input.sub_provider = effective_sub_provider.clone();
-        input.sub_provider_override = Some(effective_sub_provider);
+        let (model, provider) = self.turn_selection(request);
+        input.model_override = model.map(str::to_owned);
+        input.sub_provider = provider.map(str::to_owned);
+        input.sub_provider_override = Some(input.sub_provider.clone());
         input.speed = self.turn_speed();
         let role = self.judge.role.as_deref();
         input.tool_role = crate::agent::effort::Role::for_session(
@@ -2525,6 +2584,14 @@ impl AgentBackend {
 
     /// Back to Standard when the model (or account) no longer offers the chosen tier.
     pub(super) fn clamp_model_options(&mut self) {
+        if self.pending_claude_default
+            && let Some(account) = self.account_id.as_deref()
+        {
+            self.pending_claude_default = false;
+            if self.model.is_none() {
+                self.model = self.accounts().claude_alias_model(account, "default");
+            }
+        }
         self.adopt_effort_variant();
         self.judge.cancel();
         let levels = self.effort_levels();
@@ -2982,6 +3049,10 @@ impl AgentBackend {
         sub_provider: Option<&str>,
     ) -> Value {
         let descriptor = self.descriptor(account_id, model_id, sub_provider);
+        let model_id = descriptor.as_ref().map_or(model_id, |d| d.id.as_str());
+        if concrete_model(model_id).is_none() {
+            return Value::Null;
+        }
         let provider = sub_provider
             .or_else(|| descriptor.as_ref().map(|d| d.provider.as_str()))
             .unwrap_or_else(|| backend.canonical_name());
@@ -4456,21 +4527,26 @@ impl AgentBackend {
                         "Cannot change model while a turn is actively running.",
                     ));
                 }
-                let model_id = parsed
+                let requested = parsed
                     .get("modelId")
                     .or_else(|| parsed.get("model"))
                     .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|m| !m.is_empty())
+                    .filter(|id| !id.trim().is_empty())
                     .ok_or_else(|| {
                         Fault::new(
                             "invalid_params",
-                            "`set_model` requires a non-empty `modelId`",
+                            "`set_model` requires a concrete `modelId`",
                         )
-                    })?
-                    .to_owned();
-                let next_sub_provider = if let Some(sub_val) = parsed.get("subProvider") {
-                    sub_val
+                    })?;
+                let new_account = parsed["accountId"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty() && self.account_id.as_deref() != Some(*id));
+                if new_account.is_none() && concrete_model(requested).is_none() {
+                    self.restore_model(cwd);
+                }
+                let sub_provider = match parsed.get("subProvider") {
+                    Some(value) => value
                         .as_str()
                         .map(str::trim)
                         .filter(|s| {
@@ -4478,21 +4554,21 @@ impl AgentBackend {
                                 && !s.eq_ignore_ascii_case("open_router")
                                 && !s.eq_ignore_ascii_case("openrouter")
                         })
-                        .map(str::to_owned)
-                } else {
-                    self.sub_provider.clone()
+                        .map(str::to_owned),
+                    None if new_account.is_none() => self.sub_provider.clone(),
+                    None => None,
                 };
+                let (model_id, next_sub_provider) = self.requested_selection(
+                    new_account.or(self.account_id.as_deref()),
+                    self.backend,
+                    requested,
+                    sub_provider,
+                )?;
                 // R5/R6/R8 P1-8 & P1-11: Honor optional `accountId` on remote `set_model` WITHOUT
                 // mutating `self.account_id` / stopping the existing session until the replacement
                 // adapter actually starts cleanly and is re-verified enabled! On failure, ALWAYS
                 // clear `start_in_flight` via `Msg::AgentStarted(Err)` and leave Account A intact!
-                if let Some(req_acct) = parsed
-                    .get("accountId")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    && self.account_id.as_deref() != Some(req_acct)
-                {
+                if let Some(req_acct) = new_account {
                     let accounts = self.accounts();
                     let check_account = self.accounts_override.is_some()
                         || crate::accounts::is_profile_configured();
@@ -4688,9 +4764,7 @@ impl AgentBackend {
                     self.model = Some(model_id);
                     // Item 7: Read `subProvider` explicitly (never falling back to `provider` such as
                     // `"open_router"`!) and allow `subProvider: null` / `""` to CLEAR `self.sub_provider`.
-                    if parsed.get("subProvider").is_some() {
-                        self.sub_provider = next_sub_provider;
-                    }
+                    self.sub_provider = next_sub_provider;
                     self.clamp_model_options();
                 }
                 Ok(DispatchOutcome::Immediate(json!({
@@ -4759,6 +4833,10 @@ impl AgentBackend {
                         "invalid_params",
                         "A prompt needs text or an attachment.",
                     ));
+                }
+                // A queued prompt can boot the adapter without going through Lane::start.
+                if self.active.is_none() && !self.start_in_flight {
+                    self.restore_model(cwd);
                 }
                 let accepted = || {
                     DispatchOutcome::Immediate(
@@ -6856,6 +6934,69 @@ mod tests {
         }
     }
 
+    #[test]
+    fn antigravity_home_wakes_on_its_last_model_without_a_catalog() {
+        use crate::agent::backends::direct_api::{ConversationMessage, ReplyMeta};
+        use crate::agent::journal::JournalSnapshot;
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(AdapterRegistry::with_local_tools_in(
+            dir.path().join("agent-journals"),
+        ));
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let mut handle = ResumeHandle::new(backend, "home");
+        handle.set_account_id("agy");
+        let mut snapshot = JournalSnapshot::empty(handle.journal_id().unwrap());
+        snapshot.backend = Some(backend);
+        snapshot.model = Some("original".into());
+        snapshot.metadata.insert("accountId".into(), "agy".into());
+        let mut answer = ConversationMessage::assistant("hi");
+        answer.reply = Some(Box::new(ReplyMeta {
+            model: Some("gemini-4-neon".into()),
+            ..Default::default()
+        }));
+        snapshot.messages.push(answer);
+        registry
+            .journal_store()
+            .unwrap()
+            .save_snapshot_atomic(&snapshot)
+            .unwrap();
+        for saved in [
+            None,
+            Some("@default"),
+            Some("@DEFAULT"),
+            Some("default"),
+            Some("기본값"),
+            Some("Default Model"),
+            Some("my-new-pick"),
+        ] {
+            let mut lane = AgentBackend::new(
+                backend,
+                saved.map(str::to_owned),
+                None,
+                Some(handle.clone()),
+            );
+            lane.registry = Some(registry.clone());
+            lane.accounts_override = Some(crate::accounts::registry_for_dir(dir.path()));
+            let mut lane = lane.with_account(Some("agy".into()), None, BTreeMap::new());
+            let expected = saved
+                .filter(|s| *s == "my-new-pick")
+                .unwrap_or("gemini-4-neon");
+            for _ in 0..2 {
+                lane.restore_model("/bot");
+                let mut input = TurnInput::text("hello");
+                input.turn_id = Some("turn".into());
+                lane.choose_turn_options(&json!({"model":"@default"}), &mut input);
+                assert_eq!(input.model_override.as_deref(), Some(expected));
+                assert_eq!(
+                    lane.build_spec("tab", "/bot").model.as_deref(),
+                    Some(expected)
+                );
+                assert_eq!(lane.structured_model_info().unwrap()["id"], expected);
+                assert_eq!(lane.transcript.model.as_deref(), Some(expected));
+            }
+        }
+    }
+
     /// A chat, role or tab selection saved on an Antigravity effort row (`gemini-4-neon-high`) from a catalog stored
     /// before the collapse opens on the family with that effort, and the family's whole ladder is offered.
     #[test]
@@ -6930,7 +7071,12 @@ mod tests {
             .with_account(Some("claude".to_owned()), None, BTreeMap::new())
             .with_effort("max".to_owned())
             .with_speed(SpeedMode::Fast);
-        assert_eq!(agent.model.as_deref(), Some("default"));
+        assert_eq!(agent.model.as_deref(), Some("opus"));
+        assert_eq!(agent.structured_model_info().unwrap()["id"], "opus");
+        assert_eq!(
+            agent.structured_model_info_for(Some("claude"), agent.backend, "default", None)["id"],
+            "opus"
+        );
         assert_eq!(agent.effort_levels(), ["low", "high", "max"]);
         assert_eq!(agent.thinking_configured.as_deref(), Some("max"));
         assert_eq!(agent.speed, SpeedMode::Fast);
@@ -12139,6 +12285,15 @@ the task"
 
     #[tokio::test]
     async fn codex_r6_remote_set_model_account_switch_survives_next_prompt() {
+        remote_model_switch(false).await;
+    }
+
+    #[tokio::test]
+    async fn legacy_set_model_uses_the_destination_account_and_ignores_the_requested_provider() {
+        remote_model_switch(true).await;
+    }
+
+    async fn remote_model_switch(legacy: bool) {
         use crate::accounts::{AccountRegistry, AddApiRequest};
 
         struct ResetRegistry;
@@ -12258,7 +12413,7 @@ the task"
 
         let mut backend = AgentBackend::new(
             BackendId::DirectApi(DirectApiProvider::Anthropic),
-            Some("claude-opus-5-5".into()),
+            Some("claude-opus-4-6".into()),
             None,
             None,
         )
@@ -12285,13 +12440,38 @@ the task"
             streaming: Arc::new(AtomicBool::new(false)),
         });
 
+        if legacy {
+            backend.sub_provider = Some("original".into());
+            let same = json!({"type":"set_model","modelId":"@default","subProvider":"wrong","accountId":acct_a.id});
+            backend
+                .dispatch_command(
+                    &same.to_string(),
+                    "tab-r6",
+                    "/repo",
+                    9,
+                    1,
+                    1999,
+                    inbox.clone(),
+                    &mut None,
+                )
+                .unwrap();
+            assert_eq!(backend.model.as_deref(), Some("claude-opus-4-6"));
+            assert_eq!(backend.sub_provider.as_deref(), Some("original"));
+            let mut turn = TurnInput::text("hello");
+            backend
+                .choose_turn_options(&json!({"model":"기본값","subProvider":"wrong"}), &mut turn);
+            assert_eq!(turn.model_override.as_deref(), Some("claude-opus-4-6"));
+            assert_eq!(turn.sub_provider.as_deref(), Some("original"));
+        }
+
         // P1-8: Remote native `set_model` with different `accountId` restarts adapter for Account B
         // and sends `Msg::AgentStarted` BEFORE `Msg::AgentCommandDone` so the next prompt works!
         let cmd_json = serde_json::json!({
             "type": "set_model",
             "id": "m-switch",
             "provider": "anthropic",
-            "modelId": "claude-opus-5-5",
+            "modelId": if legacy { "@default" } else { "claude-opus-5-5" },
+            "subProvider": legacy.then_some("wrong"),
             "accountId": acct_b.id,
         })
         .to_string();
@@ -12363,6 +12543,8 @@ the task"
         assert_eq!(done_val["success"], true);
         assert_eq!(done_val["data"]["accountId"], acct_b.id);
         assert_eq!(done_val["data"]["model"]["id"], "claude-opus-5-5");
+        assert!(done_val["data"]["model"]["subProvider"].is_null());
+        assert_eq!(backend.sub_provider, None);
         // No premature separate `Msg::AgentCommandDone` should have been queued!
         assert!(
             rx.try_recv().is_err(),

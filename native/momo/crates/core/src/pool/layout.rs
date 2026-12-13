@@ -369,8 +369,8 @@ async fn sanitize(
     let mut retained: Vec<(Map<String, Value>, usize)> = Vec::new();
     let mut session_keys: HashSet<String> = HashSet::new();
 
-    for (source_index, candidate) in tabs.iter().enumerate() {
-        let Some(candidate) = candidate.as_object() else {
+    for (source_index, tab) in tabs.iter().enumerate() {
+        let Some(candidate) = tab.as_object() else {
             continue;
         };
         let cwd = non_empty_string(candidate.get("cwd"));
@@ -480,12 +480,12 @@ async fn sanitize(
         {
             descriptor.insert("accountId".into(), Value::from(account_id));
         }
-        if let Some(model_id) = non_empty_string(candidate.get("modelId"))
-            .or_else(|| non_empty_string(candidate.get("model")))
-        {
+        if let Some(model_id) = super::selection::saved_model(tab) {
             descriptor.insert("modelId".into(), Value::from(model_id));
         }
-        if let Some(sub_provider) = non_empty_string(candidate.get("subProvider")) {
+        if descriptor.contains_key("modelId")
+            && let Some(sub_provider) = non_empty_string(candidate.get("subProvider"))
+        {
             descriptor.insert("subProvider".into(), Value::from(sub_provider));
         }
         if let Some(handle) = resume_handle
@@ -770,6 +770,41 @@ mod tests {
         assert_eq!(js_number(" 2 "), 2.0);
         assert_eq!(js_number(""), 0.0);
         assert!(js_number("x").is_nan());
+    }
+
+    #[tokio::test]
+    async fn legacy_compatible_tab_drops_only_placeholder_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let checks = Checks {
+            sends: None,
+            out: None,
+            asked: false,
+            bots: None,
+        };
+        for model in [
+            "default",
+            "Default Model",
+            "@DEFAULT",
+            "기본값",
+            "google/@DEFAULT",
+            "Default (v2) Pro",
+        ] {
+            let layout = json!({"version":1,"tabs":[{"cwd":dir.path(),"kind":"agent",
+                "backend":{"kind":"direct_api","provider":"open_ai_compatible"},
+                "accountId":"api","modelId":model,"subProvider":"provider"}]});
+            let restored = sanitize(&layout, &checks, &mut Vec::new())
+                .await
+                .unwrap()
+                .unwrap();
+            let tab = &restored["tabs"][0];
+            assert_eq!(tab["accountId"], "api");
+            if model == "Default (v2) Pro" {
+                assert_eq!(tab["modelId"], model);
+                assert_eq!(tab["subProvider"], "provider");
+            } else {
+                assert!(tab.get("modelId").is_none() && tab.get("subProvider").is_none());
+            }
+        }
     }
 
     #[tokio::test]

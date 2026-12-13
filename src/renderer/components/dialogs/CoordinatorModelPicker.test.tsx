@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccountModelDescriptor, RegisteredAccount } from "../../../shared/accounts";
 import { emptyOrchestrationConfig } from "../../../shared/orchestration";
+import { hydrateTabSession } from "../../hooks/session-hydration";
 import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../lib/i18n";
 import { FocusedRuntimeProvider } from "../../lib/tab-runtime-provider";
 import { accountsOrchestrationEn, accountsOrchestrationKo } from "../../locales/accounts-orchestration";
@@ -25,6 +26,7 @@ import { useUiStore } from "../../stores/ui";
 import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { measureFirstCommit } from "../../test-support/interaction-latency";
 import { installPickerViewport } from "../../test-support/picker-viewport";
+import { ComposerToolbar } from "../layout/composer/ComposerToolbar";
 import { CoordinatorModelPicker } from "./CoordinatorModelPicker";
 import { ModelPicker } from "./ModelPicker";
 
@@ -131,6 +133,151 @@ const ACCOUNTS: RegisteredAccount[] = [
 ];
 
 describe("CoordinatorModelPicker", () => {
+	it.each(["catalog ready", "catalog late", "concrete tab", "live alias only", "tab alias only", "resolved host"])(
+		"restores a legacy Claude chat through tab status and hydration in the chip and picker (%s)",
+		async scenario => {
+			const tabId = "restored-claude";
+			const sonnet = { id: "claude-sonnet-5-5", name: "Sonnet 5.5", provider: "anthropic" };
+			const opus = { id: "claude-opus-5-5", name: "Opus 5.5", provider: "anthropic", aliases: ["default"] };
+			const account = { ...ACCOUNTS[0], cachedModels: [sonnet, opus] };
+			const catalog = { accounts: [account], revision: 1 };
+			const expected = scenario === "concrete tab" ? sonnet : opus;
+			const live =
+				scenario === "resolved host"
+					? opus
+					: scenario === "tab alias only"
+						? undefined
+						: { id: "default", provider: "anthropic", name: "Default (recommended)" };
+			const status = {
+				tabId,
+				cwd: "/bot",
+				kind: "chat" as const,
+				status: "ready" as const,
+				sessionId: "home",
+				sessionPath: "momo-journal:claude_code:home",
+				accountId: account.id,
+				backend: account.backend,
+			};
+			const commandForTab = vi.fn(async (_tab: string, command: { type: string }) => ({
+				type: "response",
+				command: command.type,
+				success: true,
+				data:
+					command.type === "get_state"
+						? {
+								...status,
+								sessionFile: status.sessionPath,
+								isStreaming: false,
+								todoPhases: [],
+								model: live,
+							}
+						: { messages: [], rows: [] },
+			}));
+			Reflect.set(window, "omp", {
+				accounts: { list: async () => catalog },
+				orchestration: { get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }) },
+				rpc: { commandForTab },
+				prefs: { get: async () => undefined },
+				events: new Proxy({}, { get: () => vi.fn(() => () => {}) }),
+			});
+			const tabs = useTabsStore.getState();
+			if (scenario === "concrete tab") tabs.applyTabStatus({ ...status, modelId: sonnet.id });
+			tabs.applyTabStatus({ ...status, modelId: scenario === "live alias only" ? undefined : "default" });
+			useTabsStore.setState({ activeTabId: tabId });
+			ensureTabRuntime(tabId);
+			setFocusedSessionRuntime(tabId);
+			try {
+				const ready = scenario === "catalog ready" || scenario === "concrete tab";
+				if (ready) useAccountsStore.getState().applySnapshot(catalog);
+				await hydrateTabSession(tabId);
+				if (ready || scenario === "resolved host") {
+					expect(useModelStore.getState().model?.id).toBe(expected.id);
+					expect(useAccountsStore.getState().selectionByTab[tabId]?.modelId).toBe(expected.id);
+				}
+				useUiStore.setState({ modelPickerOpen: true });
+				const noop = () => {};
+				await mount(tabId, () => (
+					<>
+						<ComposerToolbar
+							routeReady
+							touchInput={false}
+							fileInputRef={{ current: null }}
+							composerMode={undefined}
+							queued={false}
+							queueSplitCount={0}
+							dictationPhase="idle"
+							stoppable={false}
+							hasDraft={false}
+							sendDisabled
+							onOpenFilePicker={noop}
+							onFilesPicked={noop}
+							onOpenHistory={noop}
+							onOpenSkills={noop}
+							onMic={noop}
+							onMicDown={noop}
+							onMicUp={noop}
+							onStopAndSend={noop}
+							onStop={noop}
+							onSend={noop}
+						/>
+						<CoordinatorModelPicker />
+					</>
+				));
+				expect(document.querySelector(".omp-composer-model-label")?.textContent).toBe(expected.name);
+				const selected = document.querySelector('[data-model-option][aria-selected="true"]');
+				expect(selected?.getAttribute("data-model-id")).toBe(expected.id);
+				expect(commandForTab.mock.calls.some(([, cmd]) => cmd.type === "set_model")).toBe(false);
+			} finally {
+				await unmountPicker();
+				setFocusedSessionRuntime(null);
+				deleteSessionRuntime(tabId);
+				useTabsStore.getState().reset();
+			}
+		},
+	);
+
+	it("drops placeholder rows, keeps real ids with placeholder labels and resolves the saved default alias", async () => {
+		const row = (id: string, name: string) => ({ id, name, provider: "anthropic" });
+		const account = {
+			...ACCOUNTS[0],
+			cachedModels: [
+				row("@default", "Default (recommended)"),
+				row("default", "Default"),
+				row("기본값", "기본값"),
+				row("claude-sonnet-5-5", "기본값"),
+				{ ...row("claude-opus-5-5", "Default Model"), aliases: ["default"] },
+			],
+		};
+		const setSelection = vi.fn(async () => ({ ok: true }));
+		Reflect.set(window, "omp", {
+			accounts: { list: async () => ({ accounts: [account], revision: 1 }) },
+			orchestration: {
+				get: async () => ({
+					config: {
+						...emptyOrchestrationConfig(),
+						defaultCoordinator: { accountId: account.id, modelId: "default" },
+					},
+					revision: 1,
+				}),
+				update: async () => ({ ok: true }),
+			},
+			tabs: { setSelection },
+		});
+		useTabsStore.setState({ activeTabId: "legacy" });
+		useUiStore.setState({ modelPickerOpen: true });
+		await mount();
+		const rows = [...document.querySelectorAll<HTMLElement>("[data-model-option]")];
+		expect(rows.map(row => row.getAttribute("data-model-id"))).toEqual(["claude-sonnet-5-5", "claude-opus-5-5"]);
+		expect(rows.map(row => row.getAttribute("aria-selected"))).toEqual(["false", "true"]);
+		expect(document.body.textContent).not.toMatch(/default|기본값/i);
+		expect(useAccountsStore.getState().accounts[0].cachedModels.map(m => m.name)).toEqual([
+			"claude-sonnet-5-5",
+			"claude-opus-5-5",
+		]);
+		await act(async () => rows[1].click());
+		expect(setSelection).toHaveBeenCalledWith(expect.objectContaining({ modelId: "claude-opus-5-5" }));
+	});
+
 	it.each([false, true])("focuses search only with a fine pointer (coarse=%s)", async coarse => {
 		Reflect.set(window, "omp", { accounts: { list: async () => ({ accounts: ACCOUNTS, revision: 1 }) } });
 		const focus = vi.spyOn(HTMLElement.prototype, "focus");
@@ -1813,6 +1960,18 @@ describe("CoordinatorModelPicker", () => {
 				expect(document.body.querySelector("[data-model-picker-account]")).toBeNull();
 				expect(document.body.querySelector("[data-model-account-select]")).toBeNull();
 				expect(document.body.querySelector("[data-model-account-choice]")).toBeNull();
+			});
+
+			it("keeps the concrete bound model when a legacy host reports a live default selector", async () => {
+				useModelStore.setState({ accountId: personal.id, model: { provider: "anthropic", id: "@default" } });
+				try {
+					await openWith([personal], { accountId: personal.id, modelId: SONNET.id });
+					const selected = document.querySelector('[data-model-option][aria-selected="true"]');
+					expect(selected?.getAttribute("data-model-id")).toBe(SONNET.id);
+					expect(document.body.textContent).not.toContain("@default");
+				} finally {
+					await act(async () => useModelStore.getState().reset());
+				}
 			});
 
 			it("a chat saved on Claude Code's `default` finds the model it was folded into, not listed first", async () => {

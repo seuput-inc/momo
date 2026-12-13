@@ -76,14 +76,11 @@ const OWNED_TEXT: &str = "This session is still open in another omp process.";
 
 /// The `--model` stock omp gets for a model and the sub-provider it is picked under: `<subProvider>/<model>`, or the
 /// model as given when it already starts with `<subProvider>/` (case-insensitive, as `accounts-bridge.ts`
-/// `modelSpec`), is the default selector, or has no sub-provider. A model id that holds a `/` of its own
+/// `modelSpec`), or has no sub-provider. A model id that holds a `/` of its own
 /// (`anthropic/claude-sonnet-4-6` under `openrouter`) still gets the prefix, or omp would resolve its first segment
 /// as the provider. None for no model.
 pub fn omp_model_selector(model: Option<&str>, sub_provider: Option<&str>) -> Option<String> {
-    let raw = model.map(str::trim).filter(|s| !s.is_empty())?;
-    if raw == DEFAULT_MODEL_SELECTOR {
-        return Some(raw.to_owned());
-    }
+    let raw = model.and_then(crate::agent::concrete_model)?;
     match sub_provider
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "omp")
@@ -97,6 +94,49 @@ pub fn omp_model_selector(model: Option<&str>, sub_provider: Option<&str>) -> Op
         }
         _ => Some(raw.to_owned()),
     }
+}
+
+/// Stock resolves roles only in CLI selectors. A model override in a stock RPC
+/// is a concrete id. Leave the current model alone when an old client sends a role.
+fn clean_omp_model(command: &mut Value) -> bool {
+    if !matches!(
+        command["type"].as_str(),
+        Some("set_model" | "switch_session" | "open_session" | "prompt" | "abort_and_prompt")
+    ) {
+        return false;
+    }
+    let Some(map) = command.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    for key in ["modelId", "model"] {
+        if let Some(id) = map.get(key).and_then(Value::as_str)
+            && !id.trim().is_empty()
+            && crate::agent::concrete_model(id).is_none()
+        {
+            map.remove(key);
+            changed = true;
+        }
+    }
+    if changed {
+        map.remove("provider");
+        map.remove("subProvider");
+        if map.get("type").and_then(Value::as_str) == Some("set_model") {
+            map.insert("type".into(), json!("get_state"));
+        }
+    }
+    changed
+}
+
+fn cleaned_omp_frame(frame: &RawValue) -> Option<Box<RawValue>> {
+    if !frame.get().contains("\"model") && !frame.get().contains("\\u") {
+        return None;
+    }
+    let mut command: Value = serde_json::from_str(frame.get()).ok()?;
+    if !clean_omp_model(&mut command) {
+        return None;
+    }
+    serde_json::value::to_raw_value(&command).ok()
 }
 
 /// Stock commands after which the sidecar's session identity is unknown until the next `get_state`.
@@ -578,7 +618,7 @@ impl OmpLiveState {
         let Some(id) = message
             .get("model")
             .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
+            .and_then(crate::agent::concrete_model)
         else {
             return;
         };
@@ -2612,6 +2652,18 @@ impl Lane {
             )));
             return;
         }
+        let (model_id, sub_provider) = match self.agent.requested_selection(
+            Some(&account_id),
+            backend,
+            &model_id,
+            sub_provider,
+        ) {
+            Ok(selection) => selection,
+            Err(fault) => {
+                let _ = reply.send(Err(fault));
+                return;
+            }
+        };
         let was_omp = self.agent.is_omp();
         let prev_model = self.agent.model.clone();
         let prev_sub_provider = self.agent.sub_provider.clone();
@@ -2650,6 +2702,7 @@ impl Lane {
                         && !prov.is_empty()
                         && !id.is_empty()
                     {
+                        let id = crate::agent::concrete_model(id).unwrap_or(&target_model);
                         (prov.to_owned(), id.to_owned())
                     } else {
                         let fallback_prov = self
@@ -2873,6 +2926,7 @@ impl Lane {
                     }
                     return;
                 }
+                let frame = cleaned_omp_frame(&frame).unwrap_or(frame);
                 let ty = head_of(frame.get()).and_then(|(ty, _)| ty);
                 let changes_session = ty
                     .as_deref()
@@ -3133,6 +3187,7 @@ impl Lane {
                 return;
             }
         }
+        self.agent.restore_model(&self.cwd);
         // Only a fresh lane can move without a history snapshot. Restores use the #58 switch at prompt submission.
         if self.start_seq == 0
             && self.spawn_rotation != SpawnRotation::AlreadySelected
@@ -3163,15 +3218,11 @@ impl Lane {
                             return;
                         }
                     };
-                    let model = d["modelId"]
-                        .as_str()
-                        .map(String::from)
-                        .or_else(|| self.agent.model.clone());
-                    let provider = if d.get("modelId").is_some() {
-                        d["subProvider"].as_str().map(String::from)
-                    } else {
-                        self.agent.sub_provider.clone()
-                    };
+                    let (model, provider) = req
+                        .selected_model(&d)
+                        .map(|(id, sub)| (id.to_owned(), sub.map(str::to_owned)))
+                        .unzip();
+                    let provider = provider.flatten();
                     if self.spawn_rotation == SpawnRotation::ReopenOnBackendChange
                         && self.agent.backend != binding.backend
                     {
@@ -5047,10 +5098,11 @@ impl Lane {
     /// A command of the lane's own.
     fn internal(
         &mut self,
-        command: Value,
+        mut command: Value,
         waiter: Waiter,
         timeout: Option<Duration>,
     ) -> Option<String> {
+        clean_omp_model(&mut command);
         let Value::Object(map) = command else {
             return None;
         };
@@ -5352,6 +5404,8 @@ impl Lane {
             }
             return;
         }
+        let cleaned = cleaned_omp_frame(command);
+        let command = cleaned.as_deref().unwrap_or(command);
         // R11 P1-2: Before its first prompt an OMP lane's own transcript is empty: a snapshot for a re-switch reads the
         // handoff it has not delivered yet, so `A -> OMP -> C` keeps A's context. R15-4: also while the first input that
         // carries it is in flight (sent, not yet admitted), when another switch can still be made. R16 B7: a running
@@ -6986,6 +7040,61 @@ mod omp_model_selector_tests {
     use super::omp_model_selector;
 
     #[test]
+    fn default_role_is_not_forwarded_as_a_stock_rpc_model() {
+        use serde_json::{Value, json};
+        for (command, expected) in [
+            (
+                json!({"id":1,"type":"set_model","provider":"google","modelId":"@default"}),
+                json!({"id":1,"type":"get_state"}),
+            ),
+            (
+                json!({"type":"switch_session","modelId":"google/@default","sessionPath":"home"}),
+                json!({"type":"switch_session","sessionPath":"home"}),
+            ),
+            (
+                json!({"type":"set_model","modelId":"DEFAULT","subProvider":"wrong"}),
+                json!({"type":"get_state"}),
+            ),
+            (
+                json!({"type":"prompt","model":"기본 모델","message":"Default"}),
+                json!({"type":"prompt","message":"Default"}),
+            ),
+            (
+                json!({"type":"prompt","model":"@default","message":"@default"}),
+                json!({"type":"prompt","message":"@default"}),
+            ),
+        ] {
+            let raw = serde_json::value::to_raw_value(&command).unwrap();
+            let clean = super::cleaned_omp_frame(&raw).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(clean.get()).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn spawn_rotation_keeps_model_and_provider_together() {
+        let request = crate::usage::rotation::Request {
+            model: Some("gemini-4-neon".into()),
+            provider: Some("google".into()),
+            ..Default::default()
+        };
+        for selector in ["default", "Default Model", "google/@DEFAULT", "기본값"] {
+            let decision = serde_json::json!({"modelId":selector,"subProvider":"wrong"});
+            assert_eq!(
+                request.selected_model(&decision),
+                Some(("gemini-4-neon", Some("google")))
+            );
+        }
+        let decision = serde_json::json!({"modelId":"new","subProvider":"other"});
+        assert_eq!(
+            request.selected_model(&decision),
+            Some(("new", Some("other")))
+        );
+    }
+
+    #[test]
     fn a_slashed_model_keeps_its_sub_provider() {
         assert_eq!(
             omp_model_selector(Some("anthropic/claude-sonnet-4-6"), Some("openrouter")).as_deref(),
@@ -7017,7 +7126,7 @@ mod omp_model_selector_tests {
         );
         assert_eq!(
             omp_model_selector(Some("@default"), Some("openrouter")).as_deref(),
-            Some("@default")
+            None
         );
         assert_eq!(
             omp_model_selector(Some("x"), Some("omp")).as_deref(),

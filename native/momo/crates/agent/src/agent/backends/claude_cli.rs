@@ -311,10 +311,8 @@ pub fn build_claude_command(
     if let Some(level) = turn.and_then(|input| input.effort.as_ref()) {
         args.extend(["--effort".to_owned(), level.clone()]);
     }
-    let effective_model = turn
-        .and_then(|input| input.model_override.as_deref())
-        .filter(|model| !model.is_empty())
-        .or_else(|| spec.model.as_deref().filter(|model| !model.is_empty()));
+    let effective_model =
+        spec.effective_model(turn.and_then(|input| input.model_override.as_deref()));
     if let Some(model) = effective_model {
         args.push("--model".to_owned());
         args.push(model.to_owned());
@@ -888,14 +886,12 @@ impl AgentAdapter for ClaudeCliAdapter {
                 initial_resume = Some(pending);
             }
             let session_id = spec.session_id.clone();
-            let transcript = CliTranscriptJournal::new(
+            let transcript = super::open_cli_transcript(
                 backend,
-                spec.cwd.clone(),
-                spec.model.clone(),
+                &mut spec,
                 journal_store,
-                initial_resume.as_ref().map(|h| h.native_id.as_str()),
-            )
-            .with_account(spec.account_id.clone());
+                initial_resume.as_ref(),
+            );
 
             let initial_mode = spec.approval_mode;
             let runtime = Arc::new(ClaudeSessionRuntime {

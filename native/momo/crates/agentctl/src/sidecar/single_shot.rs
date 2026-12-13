@@ -221,12 +221,13 @@ pub(super) fn helper(
     }
     // Stock omp names a model `<provider>/<id>` (the picker keeps the provider apart as `subProvider`), as main's
     // `resolveAccountSelection` spells it for an OMP tab.
+    let model = chosen.model.as_deref();
     let model = if chosen.backend == BackendId::Omp {
-        chosen
-            .model
-            .map(|model| omp_model_spec(chosen.sub_provider.as_deref(), model))
+        super::omp_model_selector(model, chosen.sub_provider.as_deref())
     } else {
-        chosen.model
+        model
+            .and_then(crate::agent::concrete_model)
+            .map(str::to_owned)
     };
     let mut spec = SessionSpec::new(session_id(), cwd);
     spec.backend = Some(chosen.backend);
@@ -241,31 +242,13 @@ pub(super) fn helper(
     spec.allow_session_grants = false;
     spec.ephemeral = true;
     spec.disable_tools = true;
-    let model = model
-        .filter(|model| !model.is_empty())
-        .unwrap_or_else(|| crate::agent::backend_display_name(chosen.backend).to_owned());
+    let model =
+        model.unwrap_or_else(|| crate::agent::backend_display_name(chosen.backend).to_owned());
     Ok(Helper {
         adapter,
         spec,
         used: json!({ "model": model, "role": role }),
     })
-}
-
-/// The `--model` stock omp takes for a picker's `(subProvider, modelId)`: `<subProvider>/<modelId>` (`openrouter` with
-/// `anthropic/claude-sonnet-4-6` is `openrouter/anthropic/claude-sonnet-4-6`), the id alone when it already starts with
-/// that provider (any case), has none or is stock's `@default`.
-fn omp_model_spec(sub_provider: Option<&str>, model: String) -> String {
-    let Some(sub) = sub_provider.map(str::trim).filter(|sub| !sub.is_empty()) else {
-        return model;
-    };
-    let prefixed = model
-        .get(..sub.len() + 1)
-        .is_some_and(|head| head.eq_ignore_ascii_case(&format!("{sub}/")));
-    if model.is_empty() || model == "@default" || prefixed {
-        model
-    } else {
-        format!("{sub}/{model}")
-    }
 }
 
 /// A one-off session's id, unique in this process: an adapter files a session's stdin and stop handle under it, so two
@@ -449,31 +432,51 @@ mod tests {
     }
 
     #[test]
-    fn an_omp_model_names_its_provider_once() {
-        // The picker's shape: `subProvider` apart from an id that has a `/` of its own.
-        assert_eq!(
-            omp_model_spec(Some("openrouter"), "anthropic/claude-sonnet-4-6".to_owned()),
-            "openrouter/anthropic/claude-sonnet-4-6"
-        );
-        assert_eq!(
-            omp_model_spec(
-                Some("OpenRouter"),
-                "openrouter/anthropic/claude-sonnet-4-6".to_owned()
-            ),
-            "openrouter/anthropic/claude-sonnet-4-6"
-        );
-        assert_eq!(
-            omp_model_spec(None, "anthropic/claude-haiku-4-5".to_owned()),
-            "anthropic/claude-haiku-4-5"
-        );
-        assert_eq!(
-            omp_model_spec(Some(" "), "claude-haiku-4-5".to_owned()),
-            "claude-haiku-4-5"
-        );
-        assert_eq!(
-            omp_model_spec(Some("anthropic"), "@default".to_owned()),
-            "@default"
-        );
+    fn a_helper_never_requests_or_reports_a_default_role_as_a_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = AccountRegistry::new(dir.path());
+        let registry = AdapterRegistry::with_default_backends();
+        let ask = |model: &str| {
+            helper(
+                &registry,
+                &accounts,
+                Own {
+                    backend: BackendId::Omp,
+                    account_id: None,
+                    model: Some(model.into()),
+                    sub_provider: Some("openrouter".into()),
+                    isolated_env: Default::default(),
+                    direct_api: None,
+                },
+                dir.path().into(),
+            )
+            .unwrap()
+        };
+        for alias in [
+            "@default",
+            "openrouter/@default",
+            "default",
+            "Default Model",
+            "기본값",
+            "@DEFAULT",
+            "google/@DEFAULT",
+        ] {
+            let fallback = ask(alias);
+            assert_eq!(fallback.spec.model, None);
+            assert_eq!(
+                fallback.used["model"],
+                crate::agent::backend_display_name(BackendId::Omp)
+            );
+        }
+        for id in [
+            "anthropic/claude-haiku-4-5",
+            "openrouter/anthropic/claude-haiku-4-5",
+        ] {
+            assert_eq!(
+                ask(id).spec.model.as_deref(),
+                Some("openrouter/anthropic/claude-haiku-4-5")
+            );
+        }
     }
 
     #[test]

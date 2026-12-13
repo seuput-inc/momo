@@ -5,6 +5,7 @@
 
 import { KeyRound, Settings2, TriangleAlert } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { concreteModels } from "../../../shared/model-restore";
 import type { ModelInfo, ModelReleaseDatesResult } from "../../../shared/rpc-types";
 import { hydrateTabSession, refreshModelState } from "../../hooks/session-hydration";
 import { applyModelInfo, hydrateSession } from "../../hooks/use-rpc-events";
@@ -119,7 +120,7 @@ function LegacyOmpModelPicker() {
 	);
 	const availableModels = useMemo(
 		() =>
-			catalog.filter(
+			concreteModels(catalog).filter(
 				r =>
 					!failedKeys.has(r.provider) &&
 					(!r.pickerAvailability || (accountRead && r.pickerAvailability !== "account-unverified")),

@@ -26,7 +26,7 @@ use crate::agent::types::{BackendId, DirectApiProvider, ProviderCliKind};
 use crate::disk::tree::{quarantine, read_backup, read_optional, write_atomic_if, write_json};
 
 use super::cleanup::{self, ProfileUsers};
-use super::models::curated_models_for;
+use super::models::{clean_catalog, curated_models_for, placeholder};
 use super::secrets::SecretVault;
 use super::types::{
     AccountIdentity, AccountModelDescriptor, AccountModelRef, AccountMutationResponse,
@@ -398,6 +398,35 @@ struct RegistryState {
 }
 
 impl AccountRegistry {
+    /// A legacy Claude selection names the row the CLI advertised as its default, which need
+    /// not be first. Other providers and the stock @default selector have no such binding.
+    pub fn claude_alias_model(&self, account_id: &str, id: &str) -> Option<String> {
+        if !super::models::is_default_alias(id) {
+            return None;
+        }
+        let account = self.get_account(account_id)?;
+        super::models::claude_default(account.backend, &account.cached_models)
+            .map(|row| row.id.clone())
+    }
+
+    /// A fallback never crosses account boundaries, or needs a provider refresh.
+    pub fn default_model_for(&self, account_id: &str) -> Option<(String, Option<String>)> {
+        use crate::agent::concrete_model;
+        if let Some(role) = self
+            .orchestration_get()
+            .ok()
+            .and_then(|o| o.config.default_coordinator)
+            && role.account_id == account_id
+            && let Some(id) = concrete_model(&role.model_id)
+        {
+            return Some((id.to_owned(), role.sub_provider));
+        }
+        self.get_account(account_id)?
+            .cached_models
+            .into_iter()
+            .find_map(|row| Some((concrete_model(&row.id)?.to_owned(), row.sub_provider)))
+    }
+
     pub fn new(user_data: impl Into<PathBuf>) -> Self {
         let user_data = user_data.into();
         let vault = SecretVault::in_user_data(&user_data);
@@ -478,6 +507,7 @@ impl AccountRegistry {
                 .map(|loaded| loaded.doc.accounts)
                 .unwrap_or_default();
             prune_missing_accounts(&mut doc.config, &accounts);
+            resolve_legacy_models(&mut doc.config, &accounts);
             doc.config
         })
         .unwrap_or_default()
@@ -520,13 +550,10 @@ impl AccountRegistry {
         account_id: Option<&str>,
         models: Vec<AccountModelDescriptor>,
     ) -> Result<(bool, bool), String> {
-        let normalized: Vec<AccountModelDescriptor> = models
+        let mut normalized: Vec<AccountModelDescriptor> = models
             .into_iter()
             .filter_map(|mut m| {
-                let raw_id = m.id.trim();
-                if raw_id.is_empty() || raw_id == "@default" {
-                    return None;
-                }
+                let raw_id = crate::agent::concrete_model(&m.id)?;
                 let mut sub = m
                     .sub_provider
                     .as_deref()
@@ -549,7 +576,10 @@ impl AccountRegistry {
                             .as_deref()
                             .is_some_and(|s| s.eq_ignore_ascii_case(prefix)))
                 {
-                    clean_id = rest.to_owned();
+                    // A provider-qualified id such as vendor/default cannot stand alone.
+                    if !placeholder(rest) {
+                        clean_id = rest.to_owned();
+                    }
                     if sub.is_none() {
                         sub = Some(prefix.to_owned());
                     }
@@ -576,6 +606,7 @@ impl AccountRegistry {
                 Some(m)
             })
             .collect();
+        clean_catalog(BackendId::Omp, &mut normalized);
         if normalized.is_empty() {
             return Ok((false, false));
         }
@@ -1240,9 +1271,6 @@ impl AccountRegistry {
         };
         let mut seen = std::collections::HashSet::new();
         models.retain(|m| seen.insert((m.sub_provider.clone(), m.id.clone())));
-        if models.is_empty() {
-            return Err("Provider returned no models.".into());
-        }
         let mut guard = self.state.relock();
         let mut doc = guard.accounts_doc.clone();
         let acct = doc
@@ -1285,6 +1313,10 @@ impl AccountRegistry {
                     }
                 }
             }
+        }
+        clean_catalog(acct.backend, &mut models);
+        if models.is_empty() {
+            return Err("Provider returned no models.".into());
         }
         acct.cached_models = models;
         acct.catalog = CatalogStamp {
@@ -1376,7 +1408,9 @@ impl AccountRegistry {
 
     fn codex_models_in(&self, relative_dir: &str) -> Option<Vec<AccountModelDescriptor>> {
         let dir = resolve_isolated_dir_verified(&self.user_data, relative_dir).ok()?;
-        super::models::codex_cache_models(&self.user_data, &dir)
+        let mut models = super::models::codex_cache_models(&self.user_data, &dir)?;
+        clean_catalog(BackendId::ProviderCli(ProviderCliKind::Codex), &mut models);
+        (!models.is_empty()).then_some(models)
     }
 
     fn ensure_accounts_loaded(&self, guard: &mut RegistryState) -> Result<(), String> {
@@ -1456,6 +1490,7 @@ impl AccountRegistry {
                     backfilled = true;
                 }
             }
+            backfilled |= clean_catalog(acct.backend, &mut acct.cached_models);
             if acct.catalog.models_source == super::types::ModelsSource::Live {
                 continue;
             }
@@ -1526,9 +1561,7 @@ impl AccountRegistry {
             return;
         }
         let mut next = guard.orchestration_doc.clone();
-        if clear_dangling_account_refs(&mut next.config, |id| dropped.iter().any(|d| d == id))
-            .is_empty()
-        {
+        if clear_model_refs(&mut next.config, |r| dropped.contains(&r.account_id)).is_empty() {
             return;
         }
         next.revision = next.revision.saturating_add(1);
@@ -3716,7 +3749,7 @@ impl AccountRegistry {
             .filter(|id| !accounts.iter().any(|a| a.id == *id))
             .collect();
         if !stale.is_empty() {
-            clear_dangling_account_refs(&mut config, |id| stale.contains(id));
+            clear_model_refs(&mut config, |r| stale.contains(r.account_id.as_str()));
         }
         if let Err(err) = validate_orchestration_refs(&config, &guard.accounts_doc.accounts) {
             return OrchestrationUpdateResponse {
@@ -3727,6 +3760,7 @@ impl AccountRegistry {
                 error: Some(err),
             };
         }
+        resolve_legacy_models(&mut config, &guard.accounts_doc.accounts);
         clamp_orchestration_options(&mut config, &guard.accounts_doc.accounts);
         // Automatic account rotation is always ON and cannot be disabled.
         config.rotate_on_usage_limit = true;
@@ -3901,6 +3935,15 @@ fn read_accounts_doc(path: &Path, mode: Load) -> Result<LoadedAccounts, String> 
     let (mut doc, reset) = read_document::<AccountsDocument>(path, mode)?;
     let mut sanitized = false;
     for acct in &mut doc.accounts {
+        // A read-only caller does not run ensure_accounts_loaded's catalog migrations.
+        if matches!(mode, Load::ReadOnly) {
+            if acct.backend == BackendId::ProviderCli(ProviderCliKind::ClaudeCode) {
+                acct.cached_models = super::models::settle_stored_claude_aliases(std::mem::take(
+                    &mut acct.cached_models,
+                ));
+            }
+            clean_catalog(acct.backend, &mut acct.cached_models);
+        }
         let cleaned = acct
             .custom_base_url
             .as_deref()
@@ -4830,6 +4873,7 @@ fn clamp_model_ref_effort(model_ref: &mut AccountModelRef, accounts: &[StoredAcc
 fn orchestration_snapshot(state: &RegistryState) -> OrchestrationConfig {
     let mut config = state.orchestration_doc.config.clone();
     prune_missing_accounts(&mut config, &state.accounts_doc.accounts);
+    resolve_legacy_models(&mut config, &state.accounts_doc.accounts);
     for model_ref in orchestration_refs_mut(&mut config) {
         clamp_model_ref_effort(model_ref, &state.accounts_doc.accounts);
     }
@@ -4860,16 +4904,41 @@ fn orchestration_refs_mut(
     .chain(config.fallback.role_chains.values_mut().flatten())
 }
 
+/// Resolve old selectors on the same account. A read while the catalog is empty must not
+/// overwrite the saved reference: the next snapshot can resolve it after discovery.
+fn resolve_legacy_models(config: &mut OrchestrationConfig, accounts: &[StoredAccount]) {
+    for r in orchestration_refs_mut(config).filter(|r| placeholder(&r.model_id)) {
+        let Some(account) = accounts.iter().find(|a| a.id == r.account_id) else {
+            continue;
+        };
+        let rows = &account.cached_models;
+        let alias = super::models::is_default_alias(&r.model_id)
+            .then(|| super::models::claude_default(account.backend, rows))
+            .flatten();
+        if let Some(row) = alias
+            .or_else(|| {
+                rows.iter()
+                    .find(|m| r.sub_provider.is_some() && m.sub_provider == r.sub_provider)
+            })
+            .or_else(|| rows.first())
+        {
+            r.model_id.clone_from(&row.id);
+            r.sub_provider.clone_from(&row.sub_provider);
+        }
+    }
+    clear_model_refs(config, |r| placeholder(&r.model_id));
+}
+
 fn prune_missing_accounts(
     config: &mut OrchestrationConfig,
     accounts: &[StoredAccount],
 ) -> Vec<String> {
-    clear_dangling_account_refs(config, |id| !accounts.iter().any(|a| a.id == id))
+    clear_model_refs(config, |r| !accounts.iter().any(|a| a.id == r.account_id))
 }
 
-fn clear_dangling_account_refs(
+fn clear_model_refs(
     config: &mut OrchestrationConfig,
-    remove: impl Fn(&str) -> bool,
+    remove: impl Fn(&AccountModelRef) -> bool,
 ) -> Vec<String> {
     let mut cleared = Vec::new();
     for (role, primary) in [
@@ -4880,14 +4949,14 @@ fn clear_dangling_account_refs(
         ("design", &mut config.design),
     ] {
         let alternates = config.role_alternates.get_mut(role);
-        let primary_removed = primary.as_ref().is_some_and(|r| remove(&r.account_id));
+        let primary_removed = primary.as_ref().is_some_and(&remove);
         if primary_removed {
             *primary = None;
         }
         let mut changed = primary_removed;
         if let Some(pool) = alternates {
             let previous = pool.len();
-            pool.retain(|r| !remove(&r.account_id));
+            pool.retain(|r| !remove(r));
             changed |= previous != pool.len();
             if changed && primary.is_none() && !pool.is_empty() {
                 *primary = Some(pool.remove(0));
@@ -4901,16 +4970,13 @@ fn clear_dangling_account_refs(
         }
     }
     let before_default = config.fallback.default_chain.len();
-    config
-        .fallback
-        .default_chain
-        .retain(|r| !remove(&r.account_id));
+    config.fallback.default_chain.retain(|r| !remove(r));
     if config.fallback.default_chain.len() != before_default {
         cleared.push("fallback.defaultChain".to_owned());
     }
     for (role, chain) in &mut config.fallback.role_chains {
         let before = chain.len();
-        chain.retain(|r| !remove(&r.account_id));
+        chain.retain(|r| !remove(r));
         if chain.len() != before {
             cleared.push(format!("fallback.roleChains.{role}"));
         }

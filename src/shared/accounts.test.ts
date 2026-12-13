@@ -45,6 +45,7 @@ describe("findAccountModel", () => {
 			},
 		];
 		expect(findAccountModel(claude, "default")).toBe(claude[1]);
+		expect(findAccountModel(claude, "@default")).toBe(claude[0]);
 		const account = { id: "acct", cachedModels: claude } as never;
 		// The alias is the model itself, not an effort row: the saved effort stays the ref's own.
 		expect(roleModelEffort([account], { accountId: "acct", modelId: "default", effort: "max" })).toEqual({

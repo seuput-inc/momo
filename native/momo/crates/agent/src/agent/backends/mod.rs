@@ -76,3 +76,121 @@ async fn pump_cli_lines(
         }
     }
 }
+
+/// The CLI must launch with the model its journal restored, including after the
+/// provider assigned a new ID to a pending conversation.
+fn open_cli_transcript(
+    backend: super::BackendId,
+    spec: &mut super::SessionSpec,
+    store: Option<std::sync::Arc<super::JournalStore>>,
+    handle: Option<&super::ResumeHandle>,
+) -> super::journal::CliTranscriptJournal {
+    let transcript = super::journal::CliTranscriptJournal::new(
+        backend,
+        spec.cwd.clone(),
+        spec.model.take(),
+        store,
+        handle
+            .or(spec.resume.as_ref())
+            .map(|h| h.native_id.as_str()),
+    )
+    .with_account(spec.account_id.clone());
+    spec.model = transcript.model().map(str::to_owned);
+    transcript
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{
+        ApprovalMode, DirectApiProvider, SessionSpec, TurnInput, build_omp_command,
+    };
+
+    fn assert_no_cli_model(alias: &str) {
+        let mut spec = SessionSpec::new("old-tab", "/repo");
+        spec.approval_mode = ApprovalMode::FullAccess;
+        spec.model = Some(alias.into());
+        let mut turn = TurnInput::text("hi");
+        turn.model_override = Some(alias.into());
+        for cmd in [
+            build_omp_command("omp".into(), &spec, None, None, false),
+            build_antigravity_command("agy".into(), &spec, Some(&turn), None, false),
+            build_claude_command("claude".into(), &spec, Some(&turn), None, false, None, None),
+            build_codex_exec_command("codex".into(), &spec, &turn, None, false, None).unwrap(),
+        ] {
+            assert!(
+                !cmd.args
+                    .iter()
+                    .any(|arg| arg == "--model" || arg.contains("@default"))
+            );
+        }
+        let thread = AppServerThread {
+            cwd: &spec.cwd,
+            model: spec.model.as_deref(),
+            policy: codex_thread_policy(ApprovalMode::Ask),
+            developer_instructions: None,
+            ephemeral: false,
+            service_tier: None,
+        };
+        for frame in [
+            app_server_thread_start_frame(1, &thread),
+            app_server_thread_resume_frame(2, "thread", &thread),
+            app_server_turn_start_frame(
+                3,
+                "thread",
+                "hi",
+                &[],
+                turn.model_override.as_deref(),
+                None,
+                None,
+            ),
+        ] {
+            assert!(frame["params"].get("model").is_none(), "{frame}");
+        }
+    }
+
+    #[test]
+    fn default_role_is_never_a_cli_argument_or_an_api_model() {
+        for alias in [
+            " @default ",
+            "default",
+            "Default Model",
+            "기본값",
+            "@DEFAULT",
+            "google/@DEFAULT",
+        ] {
+            assert_no_cli_model(alias);
+            for provider in [
+                DirectApiProvider::Anthropic,
+                DirectApiProvider::OpenAi,
+                DirectApiProvider::Google,
+                DirectApiProvider::OpenRouter,
+                DirectApiProvider::OpenAiCompatible,
+            ] {
+                let request = |id: &str| {
+                    let mut spec = SessionSpec::new("old-tab", "/repo");
+                    spec.model = Some(id.into());
+                    build_http_request(
+                        provider,
+                        &spec,
+                        &[ConversationMessage::user("hi")],
+                        &[],
+                        Some("key"),
+                        Some(alias),
+                    )
+                    .unwrap()
+                    .body
+                };
+                let fallback = request(alias);
+                if provider == DirectApiProvider::OpenAiCompatible {
+                    assert!(fallback.get("model").is_none(), "{fallback}");
+                } else {
+                    assert_eq!(fallback["model"], default_model(provider).unwrap());
+                }
+                for id in ["Default (v2) Pro", "router/default"] {
+                    assert_eq!(request(id)["model"], id);
+                }
+            }
+        }
+    }
+}

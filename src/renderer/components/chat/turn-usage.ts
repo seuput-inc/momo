@@ -5,6 +5,7 @@
  * message's alone (a reply after forty tool calls would otherwise show one request of forty-one). A backend that
  * reports no usage can still name the model or reasoning effort.
  */
+import { concreteModelId } from "../../../shared/model-restore";
 import type { AgentMessage } from "../../../shared/rpc-types";
 import type { HistoryRow } from "./chat-stream-utils";
 import { drawsMessageActions } from "./MessageBubble";
@@ -78,7 +79,8 @@ export function turnUsageRows(
 		if (message.role !== "assistant") continue;
 		const usage = readUsage(message);
 		const key = keyOf(message);
-		if (!usage && !text(message.model) && !replyEffort(message)) continue;
+		const model = concreteModelId(message.model);
+		if (!usage && !model && !replyEffort(message)) continue;
 		if (!current) {
 			current = { usage: { models: [], requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 			last = current;
@@ -90,7 +92,6 @@ export function turnUsageRows(
 			current.usage.cacheRead += usage.cacheRead;
 			current.usage.cacheWrite += usage.cacheWrite;
 		}
-		const model = text(message.model);
 		const selector = model && text(message.provider) ? `${text(message.provider)}/${model}` : model;
 		if (selector && !current.usage.models.includes(selector)) current.usage.models.push(selector);
 		turnOfUsage.set(key, current);
@@ -112,7 +113,7 @@ export function turnUsageRows(
 		if (!row || !message) continue;
 		const built: TurnUsage = {
 			...usage,
-			model: text(message.model),
+			model: concreteModelId(message.model) ?? "",
 			provider: text(message.provider),
 			thinkingLevel: replyEffort(message),
 		};

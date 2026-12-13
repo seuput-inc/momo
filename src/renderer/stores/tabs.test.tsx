@@ -290,6 +290,27 @@ afterEach(() => {
 ({ omp, emitTabStatus } = installMockOmp());
 
 describe("tabs store boot reconciliation", () => {
+	it("keeps a model across a restart of the same chat without borrowing it for another account or chat", () => {
+		const { applyTabStatus } = useTabsStore.getState();
+		const tab = {
+			kind: "agent",
+			tabId: "home",
+			cwd: "/alpha",
+			status: "ready",
+			sessionId: "one",
+			accountId: "owner",
+		} as const;
+		const modelId = "gemini-4-neon";
+		applyTabStatus({ ...tab, modelId });
+		applyTabStatus({ ...tab, status: "restarting", modelId: "@default" });
+		expect(useTabsStore.getState().tabs[0].modelId).toBe(modelId);
+		applyTabStatus({ ...tab, accountId: "other", modelId: "@default" });
+		expect(useTabsStore.getState().tabs[0].modelId).toBeUndefined();
+		applyTabStatus({ ...tab, modelId });
+		applyTabStatus({ ...tab, sessionId: "two", modelId: "@default" });
+		expect(useTabsStore.getState().tabs[0].modelId).toBeUndefined();
+	});
+
 	it("adopts the window's initial sidecar as tab 0 and never duplicates it", async () => {
 		omp.tabs.list.mockResolvedValue([tabInfo("t0", "/alpha")]);
 

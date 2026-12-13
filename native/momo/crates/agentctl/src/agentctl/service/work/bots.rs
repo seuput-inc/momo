@@ -638,8 +638,7 @@ impl AgentControl {
             .for_create(bots.all(), true)
             .apply(&mut bot);
         bot.model = model
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
+            .and_then(crate::agent::concrete_model)
             .map(str::to_owned);
         bots.add(bot.clone());
         drop(bots);
@@ -2596,7 +2595,7 @@ impl AgentControl {
                 let model = match request.get("model") {
                     None | Some(Value::Null) => None,
                     Some(Value::String(model)) if !model.trim().is_empty() => {
-                        Some(model.trim().to_owned())
+                        crate::agent::concrete_model(model).map(str::to_owned)
                     }
                     _ => return fail("Select a model or use the host's default."),
                 };

@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { parseModelRestoreFailure } from "./model-restore";
+import { concreteModelId, concreteModels, parseModelRestoreFailure } from "./model-restore";
+import cases from "./model-restore.cases.json";
+
+it("recognizes old default placeholders without removing real provider models", () => {
+	for (const id of cases.placeholders) expect(concreteModelId(id)).toBeUndefined();
+	for (const id of cases.concrete) expect(concreteModelId(id)).toBe(id);
+	const real = { id: "vendor/default", name: "My Default Model" };
+	const models = [real, { id: "other", name: "Default (recommended)" }];
+	expect(concreteModels(models)).toEqual([real, { id: "other", name: "other" }]);
+	expect(models[1].name).toBe("Default (recommended)");
+});
 
 describe("parseModelRestoreFailure", () => {
 	it("reads the model from the RPC switch/open error", () => {

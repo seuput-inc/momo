@@ -20,6 +20,7 @@ use sha2::{Digest as _, Sha256};
 use super::backends::direct_api::{
     ConversationMessage, ConversationRole, RecordedToolCall, ReplyMeta,
 };
+use super::concrete_model;
 use super::types::{
     AgentError, AgentEvent, BackendId, ResumeHandle, TokenUsage, TurnAttachment, TurnFinishReason,
     TurnInput,
@@ -88,6 +89,21 @@ pub fn validate_journal_id(journal_id: &str) -> Result<&str, AgentError> {
     Ok(id)
 }
 
+// Both the header and per-reply metadata can carry a role selector from an old build.
+// Treat it as missing on replay and omit it on every write, including snapshot rewrites.
+pub(super) fn missing_model(model: &Option<String>) -> bool {
+    model.as_deref().and_then(concrete_model).is_none()
+}
+
+pub fn read_model<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?
+        .as_deref()
+        .and_then(concrete_model)
+        .map(str::to_owned))
+}
+
 /// Header metadata written at the start of a session journal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,7 +113,11 @@ pub struct JournalHeader {
     pub backend: BackendId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "missing_model",
+        deserialize_with = "read_model"
+    )]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
@@ -415,6 +435,16 @@ pub struct JournalSnapshot {
 }
 
 impl JournalSnapshot {
+    /// The header names the model at creation. A later reply records a change made in the same chat.
+    pub fn last_model(&self) -> Option<&str> {
+        self.messages
+            .iter()
+            .rev()
+            .filter(|msg| msg.role == ConversationRole::Assistant)
+            .find_map(|msg| concrete_model(msg.reply.as_ref()?.model.as_deref()?))
+            .or_else(|| self.model.as_deref().and_then(concrete_model))
+    }
+
     pub fn context_reading(&self) -> Option<ContextReading> {
         serde_json::from_str(self.metadata.get(ContextReading::JOURNAL_KEY)?).ok()
     }
@@ -1208,6 +1238,24 @@ impl JournalStore {
         Ok(Some((header, modified)))
     }
 
+    /// A header records the original model. Resume reads the last concrete answer
+    /// from the same owned conversation, even when the catalog is unavailable.
+    pub fn resume_model(&self, handle: &ResumeHandle, account: Option<&str>) -> Option<String> {
+        if !handle.compatible_with_account(account) {
+            return None;
+        }
+        let snapshot = self.catalog_history(&handle.journal_id()?).ok()?;
+        if snapshot.backend != Some(handle.backend)
+            || snapshot
+                .metadata
+                .get("accountId")
+                .is_some_and(|id| Some(id.as_str()) != account)
+        {
+            return None;
+        }
+        snapshot.last_model().map(str::to_owned)
+    }
+
     /// Use the same verified handle for header and transcript. A rename during the read
     /// cannot substitute another journal between identity verification and replay.
     pub fn catalog_history(&self, id: &str) -> Result<JournalSnapshot, AgentError> {
@@ -1834,8 +1882,8 @@ pub fn conversation_messages_to_omp_transcript_with_timestamps(
             if msg.role == ConversationRole::Assistant
                 && let Some(reply) = msg.reply
             {
-                if let Some(model) = reply.model {
-                    val["model"] = Value::String(model);
+                if let Some(model) = reply.model.as_deref().and_then(concrete_model) {
+                    val["model"] = Value::String(model.to_owned());
                 }
                 if let Some(level) = reply.thinking_level {
                     val["thinkingLevel"] = Value::String(level);
@@ -1985,7 +2033,7 @@ impl CliTranscriptJournal {
             account_id: None,
             backend,
             cwd,
-            model,
+            model: model.as_deref().and_then(concrete_model).map(str::to_owned),
             store,
             journal_id: None,
             native_id: None,
@@ -2014,6 +2062,9 @@ impl CliTranscriptJournal {
                 // A turn a crash left open is closed here, once: its started calls show as interrupted, never run
                 // again. A failed write leaves the rest to the next open (`close_interrupted_turn` is idempotent).
                 let _ = store.close_interrupted_turn(&mut snapshot);
+                if journal.model.is_none() {
+                    journal.model = snapshot.last_model().map(str::to_owned);
+                }
                 journal.context_reading = snapshot.context_reading().unwrap_or_default();
                 journal.history = snapshot.messages;
                 journal.message_timestamps = snapshot.message_timestamps;
@@ -2024,6 +2075,11 @@ impl CliTranscriptJournal {
             journal.native_id = Some(native_id.to_owned());
         }
         journal
+    }
+
+    /// The explicit selection or, on resume without one, the last model in this conversation.
+    pub(super) fn model(&self) -> Option<&str> {
+        self.model.as_deref()
     }
 
     pub fn bind_native_id(&mut self, native_id: &str) -> Result<(), AgentError> {
@@ -2069,7 +2125,12 @@ impl CliTranscriptJournal {
             input.turn_id.as_deref(),
             input.turn_gen,
         )?;
-        self.next_reply.model = input.model_override.clone().or_else(|| self.model.clone());
+        self.next_reply.model = input
+            .model_override
+            .as_deref()
+            .and_then(concrete_model)
+            .or(self.model.as_deref())
+            .map(str::to_owned);
         self.next_reply.thinking_level.clone_from(&input.effort);
         Ok(())
     }
@@ -2201,8 +2262,8 @@ impl CliTranscriptJournal {
                 resume_handle,
                 ..
             } => {
-                if model.is_some() {
-                    self.next_reply.model.clone_from(model);
+                if let Some(model) = model.as_deref().and_then(concrete_model) {
+                    self.next_reply.model = Some(model.to_owned());
                 }
                 if let Some(handle) = resume_handle {
                     self.bind_native_id(&handle.native_id)?;
@@ -3216,6 +3277,124 @@ mod tests {
         assert_eq!(msgs[2]["role"], "toolResult");
         assert_eq!(msgs[2]["toolCallId"], "call-1");
         assert_eq!(msgs[2]["content"][0]["text"], "[package]\nname = \"demo\"");
+    }
+
+    #[test]
+    fn journal_replays_legacy_default_selectors_as_missing_and_omits_them_on_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(dir.path());
+        let id = "legacy";
+        let mut header = serde_json::to_value(JournalEntry::Header(JournalHeader::new(
+            id,
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+        )))
+        .unwrap();
+        let message = |seq: usize, model: &str| {
+            json!({
+                "type": "message", "seq": seq, "timestamp_ms": 10,
+                "message": {"role":"assistant", "content":"hello", "reply":{"model":model}}
+            })
+        };
+        let path = store.path_for(id).unwrap();
+        let chosen = "vendor/default";
+        for alias in [
+            "@default",
+            "default",
+            "Default Model",
+            "기본값",
+            "@DEFAULT",
+            "google/@DEFAULT",
+        ] {
+            header["model"] = json!(alias);
+            fs::write(
+                &path,
+                format!("{header}\n{}\n{}\n", message(1, chosen), message(2, alias)),
+            )
+            .unwrap();
+            let mut snapshot = store.load(id).unwrap();
+            assert!(snapshot.model.is_none(), "{alias}");
+            let reply = snapshot.messages[1].reply.as_mut().unwrap();
+            assert!(reply.model.is_none(), "{alias}");
+
+            reply.model = Some(alias.into());
+            snapshot.model = Some(alias.into());
+            assert_eq!(snapshot.last_model(), Some(chosen), "{alias}");
+            store.save_snapshot_atomic(&snapshot).unwrap();
+            let saved: Vec<Value> = fs::read_to_string(&path)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert!(saved[0].get("model").is_none(), "{alias}");
+            assert!(
+                saved[2]["message"]["reply"].get("model").is_none(),
+                "{alias}"
+            );
+            let transcript = conversation_messages_to_omp_transcript_with_timestamps(
+                snapshot.messages,
+                &snapshot.message_timestamps,
+            );
+            assert_eq!(transcript[0]["model"], chosen);
+            assert!(transcript[1].get("model").is_none(), "{alias}");
+        }
+    }
+
+    #[test]
+    fn antigravity_reopen_keeps_the_latest_reply_model_through_default_overrides() {
+        use crate::agent::types::ProviderCliKind;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        let native_id = "bot-home";
+        let id = cli_journal_id(backend, native_id);
+        let mut snapshot = JournalSnapshot::empty(&id);
+        snapshot.backend = Some(backend);
+        snapshot.model = Some("original".into());
+        assert_eq!(snapshot.last_model(), Some("original"));
+        let chosen = "google/gemini-4-neon";
+        let mut answer = ConversationMessage::assistant("hello");
+        answer.reply = Some(Box::new(ReplyMeta {
+            model: Some(chosen.into()),
+            ..Default::default()
+        }));
+        snapshot.messages.push(answer);
+        snapshot
+            .messages
+            .push(ConversationMessage::assistant("unreported"));
+        let path = store.save_snapshot_atomic(&snapshot).unwrap();
+
+        let mut journal = CliTranscriptJournal::new(
+            backend,
+            dir.path().into(),
+            Some("@default".into()),
+            Some(store.clone()),
+            Some(native_id),
+        );
+        let mut input = TurnInput::text("continue");
+        input.model_override = Some("@default".into());
+        journal.record_input(&input).unwrap();
+        for event in [
+            AgentEvent::TurnStarted {
+                turn_id: None,
+                model: Some("@default".into()),
+                resume_handle: None,
+            },
+            AgentEvent::TextDelta {
+                text: "resumed".into(),
+                block_index: None,
+            },
+            AgentEvent::TurnFinished {
+                turn_id: None,
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            },
+        ] {
+            journal.observe_event(&event, None).unwrap();
+        }
+        assert_eq!(journal.omp_messages().last().unwrap()["model"], chosen);
+        assert_eq!(store.load(&id).unwrap().last_model(), Some(chosen));
+        assert!(!fs::read_to_string(path).unwrap().contains("@default"));
     }
 
     /// Every provider CLI's stored conversation reads back prompt, reply, prompt, reply: a reopened tab shows each

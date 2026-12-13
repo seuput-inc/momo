@@ -706,13 +706,24 @@ impl Ctx {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
         });
-        let effective_model_id = args.model_id.clone().or_else(|| {
-            restored
-                .and_then(|r| r.get("modelId").or_else(|| r.get("model")))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        });
+        let effective_model_id = args
+            .model_id
+            .as_deref()
+            .and_then(crate::agent::concrete_model)
+            .map(str::to_owned)
+            .or_else(|| restored.and_then(super::selection::saved_model))
+            .or_else(|| {
+                let alias = args
+                    .model_id
+                    .as_deref()
+                    .filter(|id| crate::accounts::models::is_default_alias(id))?;
+                let account = effective_account_id
+                    .as_deref()
+                    .filter(|_| args.device.is_none())?;
+                self.with(|pool| pool.accounts_override.clone())
+                    .unwrap_or_else(crate::accounts::shared_registry)
+                    .claude_alias_model(account, alias)
+            });
         let effective_sub_provider = args.sub_provider.clone().or_else(|| {
             restored
                 .and_then(|r| r.get("subProvider"))
@@ -897,7 +908,7 @@ impl Ctx {
                             .ok()
                             .or(effective_backend);
                         entry.account_id = spawned["accountId"].as_str().map(str::to_owned);
-                        entry.model_id = spawned["modelId"].as_str().map(str::to_owned);
+                        entry.model_id = super::selection::saved_model(&spawned);
                         entry.sub_provider = spawned["subProvider"].as_str().map(str::to_owned);
                     } else {
                         entry.backend = effective_backend

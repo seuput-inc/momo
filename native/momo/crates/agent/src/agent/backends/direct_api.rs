@@ -168,7 +168,11 @@ pub struct ConversationMessage {
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplyMeta {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::agent::journal::missing_model",
+        deserialize_with = "crate::agent::journal::read_model"
+    )]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
@@ -405,14 +409,14 @@ pub const fn default_api_key_env(provider: DirectApiProvider) -> &'static str {
     }
 }
 
-/// Default model name used when a [`SessionSpec`] does not specify one.
-pub const fn default_model(provider: DirectApiProvider) -> &'static str {
+/// Only the configured OpenAI-compatible endpoint knows its own model IDs.
+pub const fn default_model(provider: DirectApiProvider) -> Option<&'static str> {
     match provider {
-        DirectApiProvider::Anthropic => "claude-sonnet-4-6",
-        DirectApiProvider::OpenAi => "gpt-5.4",
-        DirectApiProvider::Google => "gemini-2.5-pro",
-        DirectApiProvider::OpenRouter => "anthropic/claude-sonnet-4.6",
-        DirectApiProvider::OpenAiCompatible => "default",
+        DirectApiProvider::Anthropic => Some("claude-sonnet-4-6"),
+        DirectApiProvider::OpenAi => Some("gpt-5.4"),
+        DirectApiProvider::Google => Some("gemini-2.5-pro"),
+        DirectApiProvider::OpenRouter => Some("anthropic/claude-sonnet-4.6"),
+        DirectApiProvider::OpenAiCompatible => None,
     }
 }
 
@@ -542,10 +546,14 @@ pub fn build_http_request_with_sub_provider(
         spec_base_url.or(env_base_url)
     };
     let url = resolve_endpoint_url(provider, base_url.as_deref());
-    let model = model_override
-        .filter(|m| !m.is_empty())
-        .or_else(|| spec.model.as_deref().filter(|m| !m.is_empty()))
-        .unwrap_or_else(|| default_model(provider));
+    let model = spec
+        .effective_model(model_override)
+        .or_else(|| default_model(provider));
+    let required_model = || {
+        model.ok_or_else(|| AgentError::InvalidSpec {
+            message: format!("Choose a model for {backend}"),
+        })
+    };
     let effective_sub_provider = sub_provider.map(str::trim).filter(|s| !s.is_empty());
     let max_tokens = spec
         .api_config
@@ -560,6 +568,7 @@ pub fn build_http_request_with_sub_provider(
 
     let mut body = match provider {
         DirectApiProvider::Anthropic => {
+            let model = required_model()?;
             headers.push((
                 "anthropic-version".to_owned(),
                 ANTHROPIC_API_VERSION.to_owned(),
@@ -596,7 +605,7 @@ pub fn build_http_request_with_sub_provider(
                 auth_headers.push(SecretHeader::new("authorization", format!("Bearer {key}")));
             }
             let mut body = build_openai_responses_body(
-                model,
+                required_model()?,
                 spec.system_prompt.as_deref(),
                 messages,
                 tools,
@@ -639,7 +648,7 @@ pub fn build_http_request_with_sub_provider(
                 DirectApiProvider::OpenRouter => (spec.speed == SpeedMode::Fast
                     && crate::agent::speed::speed_support(
                         backend,
-                        model,
+                        required_model()?,
                         effective_sub_provider,
                         None,
                     )
@@ -953,14 +962,16 @@ fn build_openai_responses_body(
 }
 
 fn build_chat_completions_body(
-    model: &str,
+    model: Option<&str>,
     system_prompt: Option<&str>,
     messages: &[ConversationMessage],
     tools: &[ToolSchema],
     max_tokens: Option<u32>,
 ) -> Value {
     let mut obj = Map::new();
-    obj.insert("model".to_owned(), Value::String(model.to_owned()));
+    if let Some(model) = model {
+        obj.insert("model".to_owned(), Value::String(model.to_owned()));
+    }
     obj.insert("stream".to_owned(), Value::Bool(true));
     obj.insert(
         "stream_options".to_owned(),
@@ -1769,7 +1780,7 @@ fn context_bytes(message: &ConversationMessage) -> usize {
 }
 
 fn context_budget(spec: &SessionSpec, model: Option<&str>, tools: &[ToolSchema]) -> usize {
-    let model = model.or(spec.model.as_deref()).unwrap_or_default();
+    let model = spec.effective_model(model).unwrap_or_default();
     let window = spec
         .account_id
         .as_deref()
@@ -2449,7 +2460,7 @@ impl AgentAdapter for DirectApiAdapter {
         Box::pin(async move { report })
     }
 
-    fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+    fn start(&self, mut spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
         let backend = self.id();
         let caps = self.capabilities();
         let sessions = Arc::clone(&self.sessions);
@@ -2499,6 +2510,9 @@ impl AgentAdapter for DirectApiAdapter {
                     // A turn a crash left open closes as interrupted: an executed call's confirmed result stays, a
                     // started one without a result is marked unconfirmed, and nothing runs or is sent again.
                     store.close_interrupted_turn(&mut snapshot)?;
+                    if spec.effective_model(None).is_none() {
+                        spec.model = snapshot.last_model().map(str::to_owned);
+                    }
                     initial_history = snapshot.messages;
                     // Only persist positions in the private journal, never the summary
                     // or file excerpts in a resume handle.
@@ -2526,7 +2540,7 @@ impl AgentAdapter for DirectApiAdapter {
                 } else {
                     let mut header = JournalHeader::new(&journal_id, backend);
                     header.cwd = Some(spec.cwd.clone());
-                    header.model = spec.model.clone();
+                    header.model = spec.effective_model(None).map(str::to_owned);
                     header.system_prompt = spec.system_prompt.clone();
                     header.metadata = handle.metadata.clone();
                     if let Some(account) = &spec.account_id {
@@ -2857,7 +2871,11 @@ impl AgentAdapter for DirectApiAdapter {
                                     resume_handle,
                                     model,
                                 } => {
-                                    if model.is_none() {
+                                    if model
+                                        .as_deref()
+                                        .and_then(crate::agent::concrete_model)
+                                        .is_none()
+                                    {
                                         model.clone_from(&requested_model);
                                     }
                                     reported_model.clone_from(model);

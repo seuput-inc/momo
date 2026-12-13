@@ -18,6 +18,7 @@ import type {
 	AccountsUpdateRequest,
 	RegisteredAccount,
 } from "../../shared/accounts";
+import { withConcreteModels } from "../../shared/accounts";
 import type { AccountModelRef } from "../../shared/orchestration";
 import { accountOpsLoader, createRegistrySync, initialRegistry, type RegistryState } from "./account-sync";
 import { useTabsStore } from "./tabs";
@@ -109,9 +110,11 @@ export function createAccountsStore(getApi = accountsApi) {
 				set(state => {
 					const meta = sync.accept(state, snapshot);
 					if (!meta) return state.loading ? { loading: false } : state;
+					// The picker indexes immutable snapshots by identity across opens.
+					const accounts = snapshot.accounts.map(withConcreteModels);
 					return {
 						...meta,
-						accounts: snapshot.accounts,
+						accounts: accounts.every((a, i) => a === snapshot.accounts[i]) ? snapshot.accounts : accounts,
 						selectionByTab: pruneSelectionByTab(state.selectionByTab, snapshot.accounts),
 					};
 				}),
