@@ -282,7 +282,87 @@ async fn remove_stock(index: &Binding, path: &str) -> Result<(), Fault> {
     Ok(())
 }
 
-async fn remove(ctx: IpcContext, path: &str, payload: &Value) -> Result<(), Fault> {
+// Isolated omp launches override PI_CODING_AGENT_DIR. Resolve only the
+// fixed account layout under this host's profile, including residual files
+// after account removal. Stock still checks the file and all companions.
+fn bot_stock_index(
+    mut index: Binding,
+    profile: Option<&Path>,
+    path: &str,
+) -> Result<Option<Binding>, Fault> {
+    let Some(profile) = profile else {
+        return Ok(Some(index));
+    };
+    #[cfg(windows)]
+    let profile = PathBuf::from(
+        crate::agentctl::service::host::windows_session_path(profile.to_str().ok_or_else(invalid)?)
+            .ok_or_else(invalid)?,
+    );
+    #[cfg(windows)]
+    let profile = profile.as_path();
+    let accounts = profile.join("accounts").join("omp");
+    let file = Path::new(path);
+    if let Ok(relative) = file.strip_prefix(&accounts) {
+        let id = relative
+            .iter()
+            .next()
+            .and_then(|id| id.to_str())
+            .filter(|id| {
+                id.starts_with("acc_") && crate::accounts::validate_safe_segment(id).is_ok()
+            })
+            .ok_or_else(invalid)?;
+        let root = accounts.join(id).join("sessions");
+        if !file.starts_with(&root) {
+            return Err(invalid());
+        }
+        // A removed profile has no journal or companions left. Never follow
+        // a replacement folder (including Windows junctions) into another account.
+        let mut folder = profile.to_owned();
+        for part in root.strip_prefix(profile).map_err(|_| invalid())? {
+            folder.push(part);
+            let Some(meta) = metadata(&folder)? else {
+                return Ok(None);
+            };
+            if !meta.is_dir() || momo_base::fs::disk::linked(&meta) {
+                return Err(invalid());
+            }
+        }
+        index.sessions_root = Some(root);
+    }
+    Ok(Some(index))
+}
+
+async fn cleanup_stock_file<F: Future<Output = Result<(), Fault>>>(
+    mut remove: impl FnMut() -> F,
+) -> Result<(), Fault> {
+    // Stock already treats ENOENT as success. A scanner or a just-exited
+    // process may briefly deny deletion even after every owner has closed.
+    let started = tokio::time::Instant::now();
+    let mut delays = [25, 75, 150].into_iter();
+    while let Err(error) = remove().await {
+        if let Some(ms) = delays.next()
+            && started.elapsed() < Duration::from_secs(1)
+            && matches!(
+                error.code.as_ref(),
+                "port_error" | "io" | "invalid_session_path"
+            )
+        {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            continue;
+        }
+        return Err(Fault::new(
+            "bot_session_file",
+            format!(
+                "Could not remove the closed session file: {}",
+                error.message
+            ),
+        )
+        .marked());
+    }
+    Ok(())
+}
+
+async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Result<(), Fault> {
     require_file(path)?;
     let device = device(payload);
     let _lock = Mutation::begin(path, device)?;
@@ -316,6 +396,9 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value) -> Result<(), Faul
     let (target, mut closed) = close(ctx.clone(), path, device, payload).await?;
     let backend = if let Some(host) = device {
         let mut params = json!({"sessionPath":path});
+        if bot && path.ends_with(".jsonl") {
+            params["botCleanup"] = json!(true);
+        }
         for key in ["backend", "resumeHandle"] {
             if let Some(value) = payload.get(key) {
                 params[key] = value.clone();
@@ -362,7 +445,21 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value) -> Result<(), Faul
         owner_changed();
         Some(backend)
     } else {
-        remove_stock(&binding(), path).await?;
+        let index = binding();
+        if bot {
+            let file = opening::local_file(path, cfg!(windows)).ok_or_else(invalid)?;
+            cleanup_stock_file(|| async {
+                let Some(index) = bot_stock_index(index.clone(), ctx.user_data.as_deref(), &file)?
+                else {
+                    changed(vec![file.clone()]);
+                    return Ok(());
+                };
+                remove_stock(&index, &file).await
+            })
+            .await?;
+        } else {
+            remove_stock(&index, path).await?;
+        }
         None
     };
     deleted::add_of(path, device, backend);
@@ -371,8 +468,13 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value) -> Result<(), Faul
     Ok(())
 }
 
-pub(super) async fn delete(ctx: IpcContext, path: &str, payload: &Value) -> Result<(), Fault> {
-    let result = remove(ctx, path, payload).await;
+pub(super) async fn delete(
+    ctx: IpcContext,
+    path: &str,
+    payload: &Value,
+    bot: bool,
+) -> Result<(), Fault> {
+    let result = remove(ctx, path, payload, bot).await;
     let (outcome, reason) = match &result {
         Ok(()) => ("deleted", None),
         Err(f) if matches!(f.code.as_ref(), "io" | "port_error" | "internal") => {
@@ -848,6 +950,77 @@ pub(super) async fn hand_off(ctx: IpcContext, path: &str, host: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bot_delete_uses_the_owning_profiles_sessions_root_even_after_account_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let root = profile.join("accounts/omp/acc_123/sessions");
+        let file = root.join("-.momo-bots-스풋").join("2026-12-13.jsonl");
+        let index = || Binding {
+            sessions_root: Some(profile.join("default/sessions")),
+            ..Default::default()
+        };
+        let resolve = |file: &Path| {
+            bot_stock_index(index(), Some(profile), file.to_str().unwrap())
+                .map(|binding| binding.and_then(|index| index.sessions_root))
+        };
+        assert_eq!(resolve(&file).unwrap(), None);
+        assert!(!root.exists());
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "{}").unwrap();
+        assert_eq!(resolve(&file).unwrap().as_ref(), Some(&root));
+        assert_eq!(
+            resolve(&profile.join("elsewhere.jsonl")).unwrap(),
+            index().sessions_root
+        );
+        assert!(resolve(&profile.join("accounts/omp/acc_123/sessions-evil/p/chat.jsonl")).is_err());
+        #[cfg(unix)]
+        {
+            let other = profile.join("accounts/omp/acc_other");
+            fs::create_dir(&other).unwrap();
+            std::os::unix::fs::symlink(&root, other.join("sessions")).unwrap();
+            assert!(resolve(&other.join("sessions/p/chat.jsonl")).is_err());
+        }
+    }
+
+    #[test]
+    fn bot_delete_accepts_long_windows_account_paths_without_losing_korean_names() {
+        let path = format!(
+            r"C:\Users\{}\AppData\Roaming\momo\accounts\omp\acc_123\sessions\-.momo-bots-스풋\2026-12-13.jsonl",
+            "a".repeat(190)
+        );
+        assert!(path.encode_utf16().count() > 260);
+        for input in [format!(r"\\?\{path}"), path.replace('\\', "/")] {
+            assert_eq!(opening::local_file(&input, true).unwrap(), path);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bot_delete_retries_a_sharing_violation_then_marks_only_exhausted_file_cleanup() {
+        let mut calls = 0;
+        cleanup_stock_file(|| {
+            calls += 1;
+            std::future::ready(if calls == 1 {
+                Err(Fault::new("port_error", "sharing violation (os error 32)"))
+            } else {
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(calls, 2);
+        let mut denied = 0;
+        let error = cleanup_stock_file(|| {
+            denied += 1;
+            std::future::ready(Err(Fault::new("io", "PermissionDenied")))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(denied, 4);
+        assert_eq!(error.code, "bot_session_file");
+        assert!(error.message.contains("PermissionDenied"));
+    }
 
     #[test]
     fn repeated_reconnects_do_not_multiply_handoff_retries() {

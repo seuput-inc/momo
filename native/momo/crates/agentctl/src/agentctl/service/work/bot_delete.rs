@@ -29,13 +29,20 @@ fn skip_cleanup(error: &Fail, session: &str, remote: bool) -> bool {
         return false;
     };
     // A paired host may preserve its IPC code only as the leading [code] marker.
-    let code = code.as_deref().or_else(|| {
-        message
-            .strip_prefix('[')?
-            .split_once("] ")
-            .map(|(code, _)| code)
-    });
+    let code = code
+        .as_deref()
+        .filter(|code| *code != "port_error")
+        .or_else(|| {
+            message
+                .strip_prefix('[')?
+                .split_once("] ")
+                .map(|(code, _)| code)
+        });
     if let Some(code) = code {
+        if code == "bot_session_file" {
+            eprintln!("[bots] leaving orphaned session {session}: {message}");
+            return true;
+        }
         return matches!(
             code,
             "no_such_session" | "session_not_found" | "session_deleted"
@@ -58,10 +65,13 @@ fn skip_cleanup(error: &Fail, session: &str, remote: bool) -> bool {
             })
 }
 
-fn saved_file_exists(path: &str) -> R<bool> {
-    Path::new(path)
-        .try_exists()
-        .map_err(|error| Fail::Tool(format!("{path}: {error}")))
+fn saved_file_exists(path: &str) -> bool {
+    // Only a stored reference, with no live holder or index row. Never infer
+    // permission to delete a file whose presence could not be established.
+    Path::new(path).try_exists().unwrap_or_else(|error| {
+        eprintln!("[bots] could not inspect saved session, leaving it in place: {error} ({path})");
+        false
+    })
 }
 
 #[derive(Default)]
@@ -166,7 +176,7 @@ impl DeletePlan {
                     format!(" Not processed: {}.", left.join(", "))
                 };
                 return fail(format!(
-                    "{session} on {}: {}.{unattempted} The bot was kept. Retry its deletion to finish.",
+                    "Could not clean up a bot session on {}: {} ({session}). The bot was kept. Retry its deletion to finish.{unattempted}",
                     device.as_deref().unwrap_or("this computer"),
                     error.message()
                 ));
@@ -304,7 +314,7 @@ impl AgentControl {
         {
             // A header-only chat need not have a picker row or an open tab.
             if !protected.contains(path.as_str())
-                && (local.contains_key(path.as_str()) || saved_file_exists(path)?)
+                && (local.contains_key(path.as_str()) || saved_file_exists(path))
                 && !self.bots().all().iter().any(|other| {
                     other.id != bot.id
                         && (other.has_session(path)
@@ -387,7 +397,7 @@ impl AgentControl {
                                 worker.session
                             ));
                         }
-                        None if saved_file_exists(&worker.session)? => &worker.cwd,
+                        None if saved_file_exists(&worker.session) => &worker.cwd,
                         None => continue,
                     };
                     self.bots().all().iter().any(|other| {

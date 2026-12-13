@@ -236,6 +236,10 @@ pub async fn request(ctx: IpcContext, method: &str, mut params: Value) -> Result
             });
         }
         "sessions.messages" => return messages(ctx.clone(), path, hidden(&ctx)?).await,
+        "sessions.delete" if params["botCleanup"] == true => {
+            delete_bot_session(ctx, params).await?;
+            return Ok(Value::Null);
+        }
         "sessions.delete" | "sessions.deleteIfClosed" => {
             params["onlyIfClosed"] = json!(method == "sessions.deleteIfClosed");
             ipc_sessions_delete(ctx, vec![params])
