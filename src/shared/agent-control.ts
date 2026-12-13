@@ -97,6 +97,7 @@ export const AGENT_CONTROL_TOOLS = {
 	bot: "momo_bot",
 	item: "momo_item",
 	room: "momo_room",
+	skill: "momo_skill",
 } as const;
 
 /** main → window (`AGENT_CONTROL_APP`): what `momo_app` changed, for the window to show or apply. */

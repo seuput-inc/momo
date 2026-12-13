@@ -36,6 +36,7 @@ pub mod items_feed;
 mod review;
 mod rooms;
 mod schedule;
+pub(super) mod skills;
 #[cfg(test)]
 mod tests;
 mod watch;

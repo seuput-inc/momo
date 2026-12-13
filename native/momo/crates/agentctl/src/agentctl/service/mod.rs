@@ -275,6 +275,7 @@ pub struct Inner {
     /// One change of a bot's memory files at a time (Orca's per-bot queue): a tidy-up, a turn end's guard and the
     /// owner's write never interleave. Taken before `items`; never held across an await.
     pub memory_queue: Mutex<()>,
+    skills: Mutex<work::skills::Store>,
     items: Mutex<Items>,
     peer_receipts: Mutex<paired_item::Receipts>,
     /// Result artifacts recalled from paired execution hosts (`paired-artifacts.json` beside `items.json`); taken
@@ -483,6 +484,7 @@ impl AgentControl {
             bots: Mutex::new(Bots::new(files.bots.clone())),
             bot_moves: Default::default(),
             memory_queue: Mutex::new(()),
+            skills: Mutex::new(work::skills::Store::new(files.items.as_deref())),
             items: Mutex::new(items),
             peer_receipts: Mutex::new(paired_item::Receipts::new(files.items.as_deref())),
             artifacts: Mutex::new(paired_artifacts::Ledger::new(files.items.as_deref())),
@@ -1513,6 +1515,7 @@ impl AgentControl {
             Tool::Item => self.item_tool(&caller, typed(parsed, tool)?).await,
             Tool::Memory => self.memory_tool(&caller, typed(parsed, tool)?),
             Tool::Recall => self.recall_tool(&caller, typed(parsed, tool)?).await,
+            Tool::Skill => self.skill_tool(&caller, typed(parsed, tool)?).await,
             Tool::Room => self.room_tool(&caller, typed(parsed, tool)?).await,
             Tool::A2ui => fail("momo_a2ui is handled directly by run_a2ui"),
         }

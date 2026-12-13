@@ -27,6 +27,7 @@ use super::super::host::HostState;
 use super::super::types::{ControlTab, ItemArgs, TabStatus};
 use super::super::util::{Flight, join};
 use super::bots::new_id;
+use super::skills::episode;
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::items::{
     DECISIONS_MAX, ItemDecision, ItemLink, ItemQuestion, ItemRecord, ItemWait, ItemWork, STATUSES,
@@ -871,6 +872,9 @@ impl AgentControl {
                         .map_or_else(String::new, |note| format!(" ({note})"))
                 ));
             }
+            if let Some(hint) = episode::proposal(&found, &self.items(), now, false) {
+                lines.push(hint);
+            }
             return Ok(lines.join("\n"));
         }
         // What every action but add, list and show asks of its arguments, before anything changes.
@@ -1200,10 +1204,15 @@ impl AgentControl {
                 .await;
         }
         self.items_changed(context_changed(&found, &changed, now));
-        Ok(format!(
-            "Item {}",
-            item_line(&changed).trim_start_matches("- ")
-        ))
+        let mut result = format!("Item {}", item_line(&changed).trim_start_matches("- "));
+        if changed.status == "done"
+            && found.status != "done"
+            && let Some(hint) = episode::proposal(&changed, &self.items(), now, false)
+        {
+            result.push('\n');
+            result.push_str(&hint);
+        }
+        Ok(result)
     }
 
     pub(in crate::agentctl::service) fn release_revoked_worker(&self, id: &str, generation: u64) {
@@ -1687,6 +1696,7 @@ impl AgentControl {
         }
         let mut mails: Vec<(String, Mail)> = Vec::new();
         let mut groups: HashMap<&str, (usize, usize)> = HashMap::new();
+        let mut skill_hints = HashMap::new();
         let mut seen = HashSet::new();
         let mut changed = Vec::new();
         let mut context = false;
@@ -1887,6 +1897,11 @@ impl AgentControl {
                 mails.push((item.session.clone(), mail));
                 (index, 0)
             });
+            if let std::collections::hash_map::Entry::Vacant(slot) = skill_hints.entry(*index)
+                && let Some(hint) = episode::proposal(&item, &store, now, true)
+            {
+                slot.insert(hint);
+            }
             let mail = &mut mails[*index].1;
             if *count == 0 {
                 mail.text = line;
@@ -1909,6 +1924,19 @@ impl AgentControl {
         }
         for (index, count) in groups.into_values().filter(|(_, count)| *count > 1) {
             mails[index].1.id.push_str(&format!("+{count}"));
+        }
+        // At most one suggestion per chat. An optional hint cannot make a valid owner edit fail.
+        for (index, hint) in skill_hints {
+            let mail = &mut mails[index].1;
+            // Keep engine advice outside the owner's words in the mail envelope.
+            let original = mail.instruction.take();
+            mail.instruction = Some(match &original {
+                Some(instruction) => format!("{instruction}\n{hint}"),
+                None => hint,
+            });
+            if mail_text(mail).encode_utf16().nth(MAIL_UNITS_MAX).is_some() {
+                mail.instruction = original;
+            }
         }
         if mails
             .iter()

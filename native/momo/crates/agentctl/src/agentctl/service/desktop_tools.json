@@ -1463,6 +1463,85 @@
         ],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "momo_skill",
+      "label": "Manage skills",
+      "description": "Manage reusable local SKILL.md workflows. List skills and success rates, view a skill and its history, or create one from a verified episode. After using a skill, record_outcome once. Repeated failures suggest a patch or pruning. Verify a workaround before patching. Delete only an explicitly unwanted skill.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "view",
+              "create",
+              "patch",
+              "record_outcome",
+              "delete"
+            ]
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "bot",
+              "project"
+            ],
+            "description": "In the local chat folder: bot uses skills/ (bot chats only), project uses .momo/skills/. Default: both for list, otherwise bot in a bot chat or project elsewhere."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Required except for list. Lowercase letters, digits and hyphens."
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "create: when to use this skill, on one line."
+          },
+          "body": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16000,
+            "description": "create: reusable Markdown steps and checks. Exclude secrets and session-specific data."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "Failure cause for patch or a failed record_outcome. Omit private information."
+          },
+          "workaround": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 3000,
+            "description": "patch: verified steps that solve the failure. Appended to SKILL.md."
+          },
+          "success": {
+            "type": "boolean",
+            "description": "record_outcome: whether this use succeeded."
+          },
+          "tokens_saved": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000000,
+            "description": "record_outcome: estimated tokens saved by this use."
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295,
+            "description": "Use the version returned by view to reject a stale patch, outcome or delete."
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
     }
   ],
   "guiTools": [
@@ -3341,6 +3420,80 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 200
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "momo_skill": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "view",
+            "create",
+            "patch",
+            "record_outcome",
+            "delete"
+          ]
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "bot",
+            "project"
+          ],
+          "description": "In the local chat folder: bot uses skills/ (bot chats only), project uses .momo/skills/. Default: both for list, otherwise bot in a bot chat or project elsewhere."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Required except for list. Lowercase letters, digits and hyphens."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "create: when to use this skill, on one line."
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16000,
+          "description": "create: reusable Markdown steps and checks. Exclude secrets and session-specific data."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Failure cause for patch or a failed record_outcome. Omit private information."
+        },
+        "workaround": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3000,
+          "description": "patch: verified steps that solve the failure. Appended to SKILL.md."
+        },
+        "success": {
+          "type": "boolean",
+          "description": "record_outcome: whether this use succeeded."
+        },
+        "tokens_saved": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000,
+          "description": "record_outcome: estimated tokens saved by this use."
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295,
+          "description": "Use the version returned by view to reject a stale patch, outcome or delete."
         }
       },
       "required": [

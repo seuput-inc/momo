@@ -185,7 +185,7 @@ impl HostPort {
 }
 
 #[tokio::test]
-async fn direct_api_host_exposes_and_executes_the_same_memory_tools_as_omp_and_cli() {
+async fn direct_api_host_exposes_and_executes_the_same_memory_and_skill_tools_as_omp_and_cli() {
     use crate::agent::types::{BackendId, DirectApiProvider};
     let dir = tempfile::tempdir().unwrap();
     let backend = BackendId::DirectApi(DirectApiProvider::OpenAi);
@@ -213,6 +213,7 @@ async fn direct_api_host_exposes_and_executes_the_same_memory_tools_as_omp_and_c
     for (name, args) in [
         ("momo_memory", json!({"action":"add","text":"Cache fixed"})),
         ("momo_recall", json!({"query":"cache"})),
+        ("momo_skill", json!({"action":"list"})),
     ] {
         assert!(
             host_tools(true)

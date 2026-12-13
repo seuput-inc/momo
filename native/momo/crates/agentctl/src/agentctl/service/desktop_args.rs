@@ -213,6 +213,16 @@ fn refined(tool: &str, v: &Value) -> bool {
                 == 1
                 && (!has("item") || (has("request_id") && !has("attachments")))
         }
+        "momo_skill" => match v["action"].as_str() {
+            Some("list") => true,
+            Some("view" | "delete") => has("name"),
+            Some("create") => has("name") && has("description") && has("body"),
+            Some("patch") => has("name") && has("reason") && has("workaround"),
+            Some("record_outcome") => {
+                has("name") && (v["success"] == true || (v["success"] == false && has("reason")))
+            }
+            _ => false,
+        },
         "momo_session_result" => has("session") != has("sessions"),
         "momo_session_read" => !has("before") || !has("after"),
         "momo_schedule" => ["at", "by"].iter().all(|&k| v[k].as_str().is_none_or(iso)),
@@ -330,5 +340,44 @@ fn desktop_checks_strict_arguments_after_coercing_json_fields() {
         ),
     ] {
         assert_eq!(run(tool, args)["ok"], false, "{tool}");
+    }
+}
+
+#[test]
+fn skill_schema_reaches_host_tools_and_rejects_arbitrary_paths() {
+    use crate::agentctl::service::types::Tool;
+    let has_skill = |enabled| {
+        super::host_tools(enabled)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "momo_skill")
+    };
+    assert!(has_skill(true) && !has_skill(false));
+    assert_eq!(Tool::from_name("momo_skill"), Some(Tool::Skill));
+    let (host, _) = super::super::split_host_tools(
+        serde_json::from_value(TOOLS["hostTools"].clone()).unwrap(),
+        Vec::new(),
+    );
+    let mcp = json!(host.iter().find(|tool| tool.name == "momo_skill").unwrap());
+    assert_eq!(
+        mcp["inputSchema"]["properties"]["action"],
+        TOOLS["arguments"]["momo_skill"]["properties"]["action"]
+    );
+    assert_eq!(mcp["inputSchema"]["additionalProperties"], false);
+    let run = |args: Value| parse(&json!({"tool":"momo_skill","args":args,"loose":true}));
+    let reply =
+        run(json!({"action":"record_outcome","name":"check","success":"true","tokens_saved":"42"}));
+    assert_eq!(reply["args"]["tokens_saved"], 42);
+    for args in [
+        json!({"action":"install"}),
+        json!({"action":"create","name":"check"}),
+        json!({"action":"patch","name":"check","reason":"error"}),
+        json!({"action":"record_outcome","name":"check","success":false}),
+        json!({"action":"list","path":"/"}),
+        json!({"action":"view","scope":"user"}),
+        json!({"action":"record_outcome","tokens_saved":-1}),
+    ] {
+        assert_eq!(run(args)["ok"], false);
     }
 }
