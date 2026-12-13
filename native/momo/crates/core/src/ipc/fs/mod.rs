@@ -218,6 +218,11 @@ async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::B
             }
             return peer::read(&ctx, &device, &tab_id, op, request, failure).await;
         }
+        // A restored phone page can still name a detached peer tab. An absolute
+        // image path would otherwise resolve on this computer without a workspace.
+        Workspace::Local(None) if matches!(op, Read::Image) && p["tabId"].is_string() => {
+            (op.failure(Fault::new("unknown_tab", "Tab not found")), None)
+        }
         Workspace::Local(root) => {
             let locale = if matches!(op, Read::List) {
                 CONFIG.relock().list_locale.clone()

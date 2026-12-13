@@ -17,6 +17,29 @@ fn ctx(profile: &std::path::Path) -> IpcContext {
 }
 
 #[tokio::test]
+async fn a_missing_image_tab_never_reads_a_matching_path_on_the_relay() {
+    let profile = tempdir().unwrap();
+    let file = profile.path().join("shot.png");
+    std::fs::write(&file, b"\x89PNG\r\n\x1a\n").unwrap();
+    let mut page = ctx(profile.path());
+    page.caller.window = Some(-406);
+    page.caller.conn_id = Some("phone".into());
+    page.caller.device_id = Some("paired".into());
+    page.caller.native_window = Some(false);
+    let result = read_image(page.clone(), vec![json!({"tabId":"detached","path":file})])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result["code"], "unknown_tab", "{result}");
+    assert!(result["dataUrl"].is_null());
+    let direct = read_image(page, vec![json!({"tabId":"~scratch","path":file})])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(direct["dataUrl"], "data:image/png;base64,iVBORw0KGgo=");
+}
+
+#[tokio::test]
 async fn image_conversion_rejects_an_incomplete_attachment_before_starting_a_worker() {
     let profile = tempdir().unwrap();
     for image in [
