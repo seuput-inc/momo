@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { A2UI_CATALOG_ID } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import type { AgentMessage, AgentSessionEvent, RpcCommand, RpcResponse } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
@@ -24,6 +24,7 @@ import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
 import { useTodoStore } from "../../stores/todo";
 import { selectToolEntry, useToolsStore } from "../../stores/tools";
+import { advance, useTimeoutClock } from "../../test-support/clock";
 import { selectLiveStep } from "./work/live-step";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -979,17 +980,16 @@ describe("the running card's list of calls running at once", () => {
 	const frames = fixture("agent-live-work-two-calls.json");
 	const first = upTo(frames, isType("tool_execution_start"));
 
-	/** The list shows once calls have overlapped for a moment (`PICKS_APPEAR_MS`): wait past it. */
-	async function settle(): Promise<void> {
-		await act(async () => {
-			await new Promise(resolve => setTimeout(resolve, 300));
-		});
-	}
+	// Advance past PICKS_APPEAR_MS with both the overlapping and sequential fixtures.
+	beforeEach(useTimeoutClock);
+	afterEach(() => {
+		vi.useRealTimers();
+	});
 
 	it("lists no parallel calls while one runs and the next waits", async () => {
 		await open();
 		await play(frames.slice(0, first));
-		await settle();
+		await advance(300);
 		expect(host.querySelector(".omp-work-parallel")).toBeNull();
 	});
 
@@ -1004,7 +1004,7 @@ describe("the running card's list of calls running at once", () => {
 				args: { path: "README.md" },
 			},
 		] as AgentSessionEvent[]);
-		await settle();
+		await advance(300);
 		expect([...toolEntries().values()].map(entry => entry.status)).toEqual(["running", "running"]);
 		expect(host.querySelector(".omp-work-parallel")?.querySelectorAll("li")).toHaveLength(2);
 	});

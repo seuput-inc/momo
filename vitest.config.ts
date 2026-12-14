@@ -47,12 +47,25 @@ export default defineConfig({
 						// of small files (lucide-react's per-icon modules, linkedom's ESM
 						// tree); pre-bundled once per run they load as a few files. `react`
 						// itself stays external, so the bundles and the tests share one
-						// React. Pre-bundling the markdown, zustand and chart packages too
-						// measured no faster.
+						// React. Markdown and Zod also reach hundreds of isolated workers
+						// through shared components and the account schemas.
 						optimizer: {
 							ssr: {
 								enabled: true,
-								include: ["lucide-react", "linkedom", "react-dom", "react-dom/client", "react-dom/server"],
+								include: [
+									"lucide-react",
+									"linkedom",
+									"react-dom",
+									"react-dom/client",
+									"react-dom/server",
+									"react-markdown",
+									"remark-gfm",
+									"remark-math",
+									"rehype-sanitize",
+									"zod/mini",
+									"zod",
+									"zod/v4/locales/en.js",
+								],
 							},
 						},
 					},

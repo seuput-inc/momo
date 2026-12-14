@@ -1,3 +1,6 @@
+// The transport doubles resolve in microtasks. One turn (settleFeed) drains the local read, peer reads
+// and any recovery seed before checking the published state.
+import { setImmediate as settleFeed } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bot, ItemsV2Change } from "../../shared/bots";
 import type { ItemSummary, ItemsV2Reply, ItemsV2Request } from "../../shared/items-v2";
@@ -97,7 +100,8 @@ it("changes one scoped summary, without reading history, copying the list, or wr
 	f.itemsV2.mockResolvedValueOnce(seed(all));
 	const { ensureBots, useBotsStore, listedItem, listedItemByNumber } = await import("./bots");
 	ensureBots();
-	await vi.waitFor(() => expect(useBotsStore.getState().live).toBe(true));
+	await settleFeed();
+	expect(useBotsStore.getState().live).toBe(true);
 	const before = useBotsStore.getState().state;
 	const other = listedItem(before, undefined, "row-70");
 	f.storage.getItem.mockClear();
@@ -112,9 +116,8 @@ it("changes one scoped summary, without reading history, copying the list, or wr
 		counts: {},
 	});
 	f.change(null);
-	await vi.waitFor(() =>
-		expect(listedItemByNumber(useBotsStore.getState().state, undefined, "b", 1)?.version).toBe(2),
-	);
+	await settleFeed();
+	expect(listedItemByNumber(useBotsStore.getState().state, undefined, "b", 1)?.version).toBe(2);
 	const after = useBotsStore.getState().state;
 	expect(after.items).toBe(before.items);
 	expect(listedItem(after, undefined, "row-70")).toBe(other);
@@ -146,7 +149,8 @@ it("does not install a seed invalidated while in flight, or extend a mismatched 
 	ensureBots();
 	f.change(null, true);
 	pending.resolve(seed([row(1)], "old.9"));
-	await vi.waitFor(() => expect(useBotsStore.getState().live).toBe(true));
+	await settleFeed();
+	expect(useBotsStore.getState().live).toBe(true);
 	expect(published).not.toContain("row-1");
 	f.itemsV2
 		.mockResolvedValueOnce({
@@ -160,7 +164,8 @@ it("does not install a seed invalidated while in flight, or extend a mismatched 
 		})
 		.mockResolvedValueOnce(seed([row(4)], "new.3"));
 	f.change(null);
-	await vi.waitFor(() => expect(useBotsStore.getState().state.items[0].id).toBe("row-4"));
+	await settleFeed();
+	expect(useBotsStore.getState().state.items[0].id).toBe("row-4");
 	expect(published).not.toContain("row-3");
 	expect(f.itemsV2.mock.lastCall).toEqual([null, { protocol: 2, action: "itemsFeed" }]);
 	f.itemsV2.mockResolvedValueOnce(seed([row(5)], "new.1"));
@@ -178,7 +183,8 @@ it("negotiates each device, keeps its rows offline and never routes a colliding 
 	);
 	const { ensureBots, useBotsStore, listedItem } = await import("./bots");
 	ensureBots();
-	await vi.waitFor(() => expect(useBotsStore.getState().state.items).toHaveLength(2));
+	await settleFeed();
+	expect(useBotsStore.getState().state.items).toHaveLength(2);
 	const s = useBotsStore.getState();
 	expect(listedItem(s.state, "peer", "row-1")?.title).toBe("On peer");
 	expect(listedItem(s.state, undefined, "row-1")?.title).toBe("Summary 1");
@@ -186,7 +192,8 @@ it("negotiates each device, keeps its rows offline and never routes a colliding 
 	expect(f.itemChange).toHaveBeenCalledWith("peer", { action: "item", id: "row-1", comment: "on peer" });
 	online = false;
 	f.change(null, true);
-	await vi.waitFor(() => expect(useBotsStore.getState().state.remote?.[0].online).toBe(false));
+	await settleFeed();
+	expect(useBotsStore.getState().state.remote?.[0].online).toBe(false);
 	expect(listedItem(useBotsStore.getState().state, "peer", "row-1")?.title).toBe("On peer");
 	await expect(s.command({ action: "item", id: "row-1", device: "peer", comment: "not here" })).rejects.toThrow();
 	expect(f.itemChange).toHaveBeenCalledTimes(1);
@@ -207,7 +214,8 @@ it("pages a previous host, keeps the known page offline, and drops an in-flight 
 	const { ensureBots, useBotsStore, itemCounts } = await import("./bots");
 	const { queryItems, cachedItemQuery } = await import("./item-query");
 	ensureBots();
-	await vi.waitFor(() => expect(useBotsStore.getState().live).toBe(true));
+	await settleFeed();
+	expect(useBotsStore.getState().live).toBe(true);
 	f.itemsV2.mockResolvedValueOnce(page);
 	await expect(queryItems(null, request)).resolves.toEqual(page);
 	f.itemsV2.mockRejectedValueOnce(new Error("Disconnected"));
@@ -223,7 +231,8 @@ it("pages a previous host, keeps the known page offline, and drops an in-flight 
 		counts: { b: { openCount: 1, closedTotal: 0, archiveRevision: 3 } },
 	});
 	f.change(null, true);
-	await vi.waitFor(() => expect(itemCounts(undefined, "b")?.closedTotal).toBe(0));
+	await settleFeed();
+	expect(itemCounts(undefined, "b")?.closedTotal).toBe(0);
 	delayed.resolve(page);
 	await expect(old).rejects.toThrow("changed during read");
 	expect(cachedItemQuery(null, request)).toBeUndefined();
@@ -265,14 +274,17 @@ it("publishes a new state reference when an item's live flag flips in a delta (#
 		});
 	const { ensureBots, useBotsStore } = await import("./bots");
 	ensureBots();
-	await vi.waitFor(() => expect(useBotsStore.getState().live).toBe(true));
+	await settleFeed();
+	expect(useBotsStore.getState().live).toBe(true);
 	const initial = useBotsStore.getState().state;
 	f.change(null);
-	await vi.waitFor(() => expect(useBotsStore.getState().state).not.toBe(initial));
+	await settleFeed();
+	expect(useBotsStore.getState().state).not.toBe(initial);
 	const liveState = useBotsStore.getState().state;
 	expect(liveState.items[0]).toMatchObject({ id: "row-1", live: true });
 	f.change(null);
-	await vi.waitFor(() => expect(useBotsStore.getState().state).not.toBe(liveState));
+	await settleFeed();
+	expect(useBotsStore.getState().state).not.toBe(liveState);
 	expect(useBotsStore.getState().state.items[0]).not.toHaveProperty("live");
 });
 
@@ -373,7 +385,8 @@ it("keeps this computer's bots in the launch cache through many row updates (#13
 	f.itemsV2.mockResolvedValueOnce(seed(Array.from({ length: rows }, (_, i) => row(i + 1))));
 	const { ensureBots, useBotsStore } = await import("./bots");
 	ensureBots();
-	await vi.waitFor(() => expect(useBotsStore.getState().live).toBe(true));
+	await settleFeed();
+	expect(useBotsStore.getState().live).toBe(true);
 	// More row patches than the panel cache keeps (one per changed row): without care the head goes first.
 	for (let version = 2; version <= rows + 1; version++) {
 		f.itemsV2.mockResolvedValueOnce({
@@ -418,12 +431,12 @@ describe("a bot made on this computer by a paired device or the CLI (#183)", () 
 		f.itemsV2.mockResolvedValueOnce(seed([])).mockResolvedValueOnce(withMade("local.3"));
 		const { ensureBots, useBotsStore } = await import("./bots");
 		ensureBots();
-		await vi.waitFor(() => expect(useBotsStore.getState().live).toBe(true));
+		await settleFeed();
+		expect(useBotsStore.getState().live).toBe(true);
 		expect(useBotsStore.getState().state.bots.map(b => b.name)).toEqual(["Courier"]);
 		f.change(null);
-		await vi.waitFor(() =>
-			expect(useBotsStore.getState().state.bots.map(b => b.name)).toEqual(["Courier", "화물인"]),
-		);
+		await settleFeed();
+		expect(useBotsStore.getState().state.bots.map(b => b.name)).toEqual(["Courier", "화물인"]);
 		// A feed read from the version the window holds; no legacy read or command.
 		expect(f.itemsV2.mock.calls[1]).toEqual([null, { protocol: 2, action: "itemsFeed", since: "local.1" }]);
 		expect(f.legacy).not.toHaveBeenCalled();
@@ -438,12 +451,12 @@ describe("a bot made on this computer by a paired device or the CLI (#183)", () 
 		f.itemsV2.mockResolvedValueOnce(seed([])).mockResolvedValueOnce(withMade("local.3"));
 		const { ensureBots, useBotsStore } = await import("./bots");
 		ensureBots();
-		await vi.waitFor(() => expect(useBotsStore.getState().live).toBe(true));
+		await settleFeed();
+		expect(useBotsStore.getState().live).toBe(true);
 		// The push never arrived; the feed is ready, so before #183 coming back read nothing.
 		target.dispatchEvent(new Event("focus"));
-		await vi.waitFor(() =>
-			expect(useBotsStore.getState().state.bots.map(b => b.name)).toEqual(["Courier", "화물인"]),
-		);
+		await settleFeed();
+		expect(useBotsStore.getState().state.bots.map(b => b.name)).toEqual(["Courier", "화물인"]);
 	});
 
 	it("reads every feed again after the shell's push stream reset (resync)", async () => {
@@ -457,16 +470,16 @@ describe("a bot made on this computer by a paired device or the CLI (#183)", () 
 		} as never);
 		const { ensureBots, reloadBotFeeds, useBotsStore } = await import("./bots");
 		ensureBots();
-		await vi.waitFor(() => expect(useBotsStore.getState().live).toBe(true));
-		await vi.waitFor(() => expect(f.itemsV2.mock.calls.some(([device]) => device === "peer")).toBe(true));
+		await settleFeed();
+		expect(useBotsStore.getState().live).toBe(true);
+		expect(f.itemsV2.mock.calls.some(([device]) => device === "peer")).toBe(true);
 		f.itemsV2.mockImplementation(async device =>
 			device ? { ...seed([], "peer.1"), bots: [], counts: {} } : withMade("local.3"),
 		);
 		const before = f.itemsV2.mock.calls.length;
 		reloadBotFeeds();
-		await vi.waitFor(() =>
-			expect(useBotsStore.getState().state.bots.map(b => b.name)).toEqual(["Courier", "화물인"]),
-		);
+		await settleFeed();
+		expect(useBotsStore.getState().state.bots.map(b => b.name)).toEqual(["Courier", "화물인"]);
 		expect(new Set(f.itemsV2.mock.calls.slice(before).map(([device]) => device))).toEqual(new Set([null, "peer"]));
 	});
 
@@ -513,17 +526,15 @@ describe("stale completed items never stick open across reconnects, missed pushe
 		} as never);
 		const { ensureBots, listedBotItems, useBotsStore } = await import("./bots");
 		ensureBots();
-		await vi.waitFor(() =>
-			expect(listedBotItems(useBotsStore.getState().state, "macmini", "b").map(r => r.number)).toEqual([198, 203]),
-		);
+		await settleFeed();
+		expect(listedBotItems(useBotsStore.getState().state, "macmini", "b").map(r => r.number)).toEqual([198, 203]);
 		expect(useBotsStore.getState().hostLive("macmini")).toBe(true);
 
 		// Items 198 & 203 complete on Mac mini while pushes are dropped; returning to the window catches up.
 		hostClosedStale = true;
 		target.dispatchEvent(new Event("focus"));
-		await vi.waitFor(() =>
-			expect(listedBotItems(useBotsStore.getState().state, "macmini", "b").map(r => r.number)).toEqual([232]),
-		);
+		await settleFeed();
+		expect(listedBotItems(useBotsStore.getState().state, "macmini", "b").map(r => r.number)).toEqual([232]);
 	});
 
 	it("forces a full seed on mobile web reconnect and resync, clearing pre-restart working/planned rows", async () => {
@@ -549,20 +560,19 @@ describe("stale completed items never stick open across reconnects, missed pushe
 				.mockResolvedValueOnce(seed([], "run-new.2"));
 			const { ensureBots, listedBotItems, reloadBotFeeds, useBotsStore } = await import("./bots");
 			ensureBots();
-			await vi.waitFor(() =>
-				expect(listedBotItems(useBotsStore.getState().state, undefined, "b").map(r => r.number)).toEqual([
-					198, 199, 203,
-				]),
-			);
+			await settleFeed();
+			expect(listedBotItems(useBotsStore.getState().state, undefined, "b").map(r => r.number)).toEqual([
+				198, 199, 203,
+			]);
 
 			onConn?.("open");
-			await vi.waitFor(() =>
-				expect(listedBotItems(useBotsStore.getState().state, undefined, "b").map(r => r.number)).toEqual([232]),
-			);
+			await settleFeed();
+			expect(listedBotItems(useBotsStore.getState().state, undefined, "b").map(r => r.number)).toEqual([232]);
 			expect(f.itemsV2.mock.calls[1]).toEqual([null, { protocol: 2, action: "itemsFeed" }]);
 
 			reloadBotFeeds();
-			await vi.waitFor(() => expect(listedBotItems(useBotsStore.getState().state, undefined, "b")).toHaveLength(0));
+			await settleFeed();
+			expect(listedBotItems(useBotsStore.getState().state, undefined, "b")).toHaveLength(0);
 			expect(f.itemsV2.mock.calls[2]).toEqual([null, { protocol: 2, action: "itemsFeed" }]);
 		} finally {
 			setWebRuntime(null as never);
@@ -597,14 +607,12 @@ describe("stale completed items never stick open across reconnects, missed pushe
 			published.push(listedBotItems(s.state, undefined, "b").map(r => r.number));
 		});
 		ensureBots();
-		await vi.waitFor(() =>
-			expect(listedBotItems(useBotsStore.getState().state, undefined, "b").map(r => r.number)).toEqual([198, 203]),
-		);
+		await settleFeed();
+		expect(listedBotItems(useBotsStore.getState().state, undefined, "b").map(r => r.number)).toEqual([198, 203]);
 
 		f.change(null);
-		await vi.waitFor(() =>
-			expect(listedBotItems(useBotsStore.getState().state, undefined, "b").map(r => r.number)).toEqual([232]),
-		);
+		await settleFeed();
+		expect(listedBotItems(useBotsStore.getState().state, undefined, "b").map(r => r.number)).toEqual([232]);
 		expect(f.itemsV2.mock.lastCall).toEqual([null, { protocol: 2, action: "itemsFeed" }]);
 		// Never published the drifted intermediate combination [198, 203, 232].
 		expect(published).not.toContainEqual([198, 203, 232]);
@@ -654,18 +662,16 @@ describe("stale completed items never stick open across reconnects, missed pushe
 		} as never);
 		const { ensureBots, listedBotItems, useBotsStore } = await import("./bots");
 		ensureBots();
-		await vi.waitFor(() =>
-			expect(listedBotItems(useBotsStore.getState().state, "macmini", "b").map(r => r.number)).toEqual([198]),
-		);
+		await settleFeed();
+		expect(listedBotItems(useBotsStore.getState().state, "macmini", "b").map(r => r.number)).toEqual([198]);
 		expect(useBotsStore.getState().hostLive("macmini")).toBe(false);
 
 		online = true;
 		useRemoteStore.setState({
 			state: { hosts: [{ deviceId: "macmini", name: "Mac mini", state: "online" }] },
 		} as never);
-		await vi.waitFor(() =>
-			expect(listedBotItems(useBotsStore.getState().state, "macmini", "b").map(r => r.number)).toEqual([232]),
-		);
+		await settleFeed();
+		expect(listedBotItems(useBotsStore.getState().state, "macmini", "b").map(r => r.number)).toEqual([232]);
 		expect(useBotsStore.getState().hostLive("macmini")).toBe(true);
 		const peerCalls = f.itemsV2.mock.calls.filter(([device]) => device === "macmini");
 		expect(peerCalls.at(-1)).toEqual(["macmini", { protocol: 2, action: "itemsFeed" }]);

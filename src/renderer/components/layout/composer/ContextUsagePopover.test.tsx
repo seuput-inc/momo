@@ -10,6 +10,7 @@ import { useMessagesStore } from "../../../stores/messages";
 import { useModelStore } from "../../../stores/model";
 import { useSessionStore } from "../../../stores/session";
 import { useUiStore } from "../../../stores/ui";
+import { advance, useTimeoutClock } from "../../../test-support/clock";
 
 const reportWithoutWindow: RpcContextReportResult = {
 	contextWindow: 0,
@@ -127,9 +128,7 @@ async function mount(): Promise<void> {
 
 /** Past the exit-animation hold, when a closed overlay is finally unmounted. */
 async function settleExit(): Promise<void> {
-	await act(async () => {
-		await new Promise(resolve => setTimeout(resolve, motionMs("med") + 20));
-	});
+	await advance(motionMs("med") + 20);
 }
 
 afterEach(async () => {
@@ -379,6 +378,7 @@ describe("ContextUsagePopover", () => {
 	});
 
 	it("opens with Enter or Space into the breakdown, Tab past its last control closes it, Escape returns to the ring", async () => {
+		useTimeoutClock();
 		useSessionStore.setState({
 			contextUsage: { contextWindow: 100_000, percent: 10, tokens: 10_000 },
 			sessionId: "session-keyboard",
@@ -531,6 +531,7 @@ describe("ContextUsagePopover", () => {
 	});
 
 	it("closes a pinned popover from its trigger, Escape, and an outside pointer", async () => {
+		useTimeoutClock();
 		useSessionStore.setState({
 			contextUsage: { contextWindow: 1_000_000, percent: 16.19, tokens: 161_900 },
 			sessionId: "session-close",

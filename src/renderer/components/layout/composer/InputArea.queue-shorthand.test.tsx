@@ -16,6 +16,7 @@ import { clearHistoryImages, rememberHistoryImages } from "../../../lib/history-
 import { I18nProvider, translate } from "../../../lib/i18n";
 import { expandPasteMarkers, pasteMarkerText, storePaste } from "../../../lib/paste-blobs";
 import { METER_BARS, recordAndTranscribe, STOP_TAIL_MS, stopVoiceRecording } from "../../../lib/voice";
+import { advance, requestFrame, useTimeoutClock } from "../../../test-support/clock";
 import { reportLatency } from "../../../test-support/interaction-latency";
 // A take's prepare loop, capture and tidy pass load on use (`import("./stt-prepare")`, `import("./dictation-live")`,
 // `import("./dictation-text")`). Loaded with this file, so a take waits on the bridge's answer alone, never on the
@@ -59,7 +60,7 @@ globals.CustomEvent = CustomEvent;
 globals.HTMLElement = HTMLElement;
 globals.Node = Node;
 globals.IS_REACT_ACT_ENVIRONMENT = true;
-globals.requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
+globals.requestAnimationFrame = requestFrame;
 
 const elementPrototype = HTMLElement.prototype as unknown as Record<string, unknown>;
 if (typeof elementPrototype.focus !== "function") elementPrototype.focus = () => {};
@@ -105,12 +106,10 @@ let prompt: Mock;
 let setThinkingLevel: Mock;
 let setSetting: Mock;
 
+// The composer defers a send with setTimeout(0) so the cleared draft paints before the RPC.
 async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
+	if (vi.isFakeTimers()) return advance(0);
+	await act(async () => new Promise<void>(resolve => setTimeout(resolve, 0)));
 }
 
 /** Set a controlled input's value and drive its React onChange contract. */
@@ -278,6 +277,7 @@ async function mount(withRuntime = false): Promise<void> {
 }
 
 afterEach(async () => {
+	vi.useRealTimers();
 	await act(async () => root.unmount());
 	container.remove();
 	useSessionStore.getState().reset();
@@ -1993,7 +1993,7 @@ describe("InputArea dictation", () => {
 	// each test (instant once cached) so a take draws them in the same render, as it does in the app.
 	beforeEach(async () => {
 		await preloadDictationViews();
-		vi.useFakeTimers({ shouldAdvanceTime: true });
+		useTimeoutClock();
 	});
 
 	async function mountWithMic(): Promise<void> {
@@ -2047,13 +2047,12 @@ describe("InputArea dictation", () => {
 	/** Enter ends the take; capture goes on for the stop tail, then the take is transcribed. */
 	async function endTake(): Promise<void> {
 		await windowKey("Enter");
-		await vi.advanceTimersByTimeAsync(STOP_TAIL_MS);
-		await vi.waitFor(() => expect(phase()).not.toBe("recording"));
+		await advance(STOP_TAIL_MS);
+		expect(phase()).not.toBe("recording");
 		await flush();
 	}
 
 	afterEach(() => {
-		vi.useRealTimers();
 		uninstallFakeMic();
 	});
 
@@ -2070,8 +2069,8 @@ describe("InputArea dictation", () => {
 
 		await endTake();
 		expect(transcribeAudio).toHaveBeenCalledTimes(1);
-		await vi.waitFor(() => expect(phase()).toBeNull());
-		await vi.waitFor(() => expect(useComposerStore.getState().draft).toBe("note: hello there "));
+		expect(phase()).toBeNull();
+		expect(useComposerStore.getState().draft).toBe("note: hello there ");
 		expect(prompt).not.toHaveBeenCalled();
 	});
 
@@ -2092,8 +2091,8 @@ describe("InputArea dictation", () => {
 
 		await act(async () => transcribed.resolve(ok({ text: "안녕하세요" })));
 		await flush();
-		await vi.waitFor(() => expect(phase()).toBeNull());
-		await vi.waitFor(() => expect(useComposerStore.getState().draft).toBe("안녕하세요 "));
+		expect(phase()).toBeNull();
+		expect(useComposerStore.getState().draft).toBe("안녕하세요 ");
 	});
 
 	it("cancels a take on Esc while it is transcribed: the request ends and the late words never land", async () => {
@@ -2162,7 +2161,8 @@ describe("InputArea dictation", () => {
 		if (!stopAndSend) throw new Error("Stop and send missing");
 		expect(stopAndSend.getAttribute("aria-label")).toBe(translate("voice.dictation.stopAndSend"));
 		await click(stopAndSend);
-		await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+		await advance(STOP_TAIL_MS + 1); // The nested setTimeout(0) dispatches on the next tick.
+		expect(prompt).toHaveBeenCalledTimes(1);
 		expect(prompt.mock.calls[0]?.[0]).toBe("hello there");
 	});
 
@@ -2242,7 +2242,7 @@ describe("InputArea dictation", () => {
 		transcribeAudio.mockImplementation(async () => ({ success: false, error: "No dictation model configured" }));
 		await startTake();
 		await endTake();
-		await vi.waitFor(() => expect(failure()?.getAttribute("data-dictation-failure")).toBe("no-model"));
+		expect(failure()?.getAttribute("data-dictation-failure")).toBe("no-model");
 		expect(failure()?.textContent).toContain(translate("voice.fail.noModel"));
 		expect(failure()?.textContent).not.toContain("No dictation model configured");
 		const open = [...document.querySelectorAll("[data-dictation-failure] button")].find(
@@ -2259,7 +2259,7 @@ describe("InputArea dictation", () => {
 		transcribeAudio.mockImplementationOnce(async () => ({ success: false, error: "stt unavailable" }));
 		await startTake();
 		await endTake();
-		await vi.waitFor(() => expect(failure()?.textContent).toContain(translate("voice.fail.failed")));
+		expect(failure()?.textContent).toContain(translate("voice.fail.failed"));
 		// The take was kept: Retry transcribes it again.
 		expect(document.querySelector("[data-dictation-retry]")).not.toBeNull();
 		expect(failure()?.textContent).not.toContain("stt unavailable");
@@ -2607,13 +2607,10 @@ describe("InputArea composer audit", () => {
 			entries: ["문서.md", "My Report.md", "src/a.ts"].map(path => ({ kind: "file", path, name: path })),
 		}));
 		Reflect.set(window.omp.fs, "list", list);
+		useTimeoutClock();
 		await typeDraft("see @문");
 		// The listing waits out the mention debounce.
-		await act(async () => {
-			const { promise, resolve } = Promise.withResolvers<void>();
-			setTimeout(resolve, 200);
-			await promise;
-		});
+		await advance(200);
 		await flush();
 		expect(options()[0]).toBe("문서.md");
 		await typeDraft('see @"My Re');
@@ -2756,6 +2753,7 @@ describe("InputArea composer audit", () => {
 
 	it("L4: Stop and send sends a picture added while recording", async () => {
 		const fakeMic = installFakeMic();
+		useTimeoutClock();
 		try {
 			await mount();
 			const transcribeAudio = vi.fn(async () => ok({ text: "hello there" }));
@@ -2771,13 +2769,14 @@ describe("InputArea composer audit", () => {
 			if (!mic) throw new Error("mic button missing");
 			await click(mic);
 			await flush();
-			await vi.waitFor(() => expect(fakeMic.context().processor).not.toBeNull());
+			expect(fakeMic.context().processor).not.toBeNull();
 			fakeMic.context().feed(new Float32Array(1600).fill(0.1));
 			await act(async () => useComposerStore.getState().setImages([image("AQ==")]));
 			const stopAndSend = document.querySelector("button[data-dictation-send]") as unknown as TestElement | null;
 			if (!stopAndSend) throw new Error("Stop and send missing");
 			await click(stopAndSend);
-			await vi.waitFor(() => expect(steer).toHaveBeenCalledWith("hello there", [image("AQ==").content]));
+			await advance(STOP_TAIL_MS + 1); // The nested setTimeout(0) dispatches on the next tick.
+			expect(steer).toHaveBeenCalledWith("hello there", [image("AQ==").content]);
 		} finally {
 			uninstallFakeMic();
 		}
@@ -2785,16 +2784,18 @@ describe("InputArea composer audit", () => {
 
 	it("L8: closing a composer leaves another pane's dictation running", async () => {
 		const fakeMic = installFakeMic();
+		useTimeoutClock();
 		try {
 			await mount();
 			const transcribeAudio = vi.fn(async () => ok({ text: "other pane" }));
 			Object.assign(window.omp.rpc, { transcribeAudio });
 			const take = recordAndTranscribe();
 			await flush();
-			await vi.waitFor(() => expect(fakeMic.context().processor).not.toBeNull());
+			expect(fakeMic.context().processor).not.toBeNull();
 			fakeMic.context().feed(new Float32Array(1600).fill(0.1));
 			await act(async () => root.render(<div />));
 			stopVoiceRecording();
+			await advance(STOP_TAIL_MS);
 			await expect(take).resolves.toEqual({ text: "other pane" });
 		} finally {
 			uninstallFakeMic();
