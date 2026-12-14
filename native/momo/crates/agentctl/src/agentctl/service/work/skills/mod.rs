@@ -3,8 +3,11 @@
 //! also serve sessions with no omp process.
 pub(super) mod episode;
 mod history;
+mod hub;
 mod learning;
 mod routing;
+mod scan;
+mod source;
 use history::History;
 pub(crate) use history::Store;
 
@@ -22,6 +25,7 @@ use crate::relock::Relock;
 enum Scope {
     Bot,
     Project,
+    Global,
 }
 
 impl Scope {
@@ -29,11 +33,13 @@ impl Scope {
         match self {
             Self::Bot => "bot",
             Self::Project => "project",
+            Self::Global => "global",
         }
     }
     fn key(self, bot: Option<&str>, root: &Path, name: &str) -> String {
         match self {
             Self::Bot => format!("bot:{}:{name}", bot.expect("bot chat")),
+            Self::Global => format!("global:{}:{name}", root.display()),
             Self::Project => format!("project:{}:{name}", root.display()),
         }
     }
@@ -42,7 +48,11 @@ impl Scope {
         match self {
             Self::Bot => crate::paths::BOT_SKILLS,
             Self::Project => ".momo/skills",
+            Self::Global => ".agents/skills",
         }
+    }
+    fn disabled(self, name: &str) -> String {
+        format!("{}.disabled", self.file(name))
     }
     fn file(self, name: &str) -> String {
         format!("{}/{name}/SKILL.md", self.dir())
@@ -62,6 +72,10 @@ pub(crate) struct Args {
     reason: Option<String>,
     workaround: Option<String>,
     version: Option<u32>,
+    source: Option<String>,
+    query: Option<String>,
+    digest: Option<String>,
+    accept_warning: Option<bool>,
 }
 
 fn valid_name(name: &str) -> bool {
@@ -96,6 +110,12 @@ impl AgentControl {
         {
             return fail("momo_skill needs a local chat with a working folder.");
         }
+        if args.scope == Some(Scope::Global) {
+            return fail("Global changes require Settings.");
+        }
+        if args.action == "catalog" {
+            return Ok(source::catalog(args.query.as_deref().unwrap_or("")).to_string());
+        }
         let bot = self.skill_bot(caller);
         if args.scope == Some(Scope::Bot) && bot.is_none() {
             return fail("Bot scope requires a bot chat.");
@@ -105,12 +125,35 @@ impl AgentControl {
         } else {
             Scope::Project
         });
+        let mut args = args;
+        let candidate = if matches!(args.action.as_str(), "scan" | "install") {
+            let source = required("source", &args.source)?;
+            let candidate = source::fetch(source, Some(caller.cwd.clone().into())).await?;
+            if args.action == "scan" {
+                return Ok(candidate.preview().to_string());
+            }
+            candidate.verify(
+                required("digest", &args.digest)?,
+                args.accept_warning.unwrap_or(false),
+            )?;
+            if args.name.as_ref().is_some_and(|n| n != &candidate.name) {
+                return fail("Skill name mismatch.");
+            }
+            args.name = Some(candidate.name.clone());
+            Some(candidate)
+        } else {
+            None
+        };
         if args.action != "list" {
             let name = required("name", &args.name)?;
             if !valid_name(name) || args.name.as_deref() != Some(name) {
                 return fail("Invalid skill name.");
             }
-            if !state.full_enabled && matches!(args.action.as_str(), "create" | "patch" | "delete")
+            if !state.full_enabled
+                && matches!(
+                    args.action.as_str(),
+                    "create" | "patch" | "delete" | "install"
+                )
             {
                 let file = Path::new(&caller.cwd).join(scope.file(name));
                 let (title, message) = if state.app.korean {
@@ -133,7 +176,7 @@ impl AgentControl {
         let caller = caller.clone();
         // Keep disk reads and the atomic writer's Windows retry off the runtime.
         tokio::task::spawn_blocking(move || {
-            control.run_skill(&caller, bot.as_deref(), scope, &args)
+            control.run_skill(&caller, bot.as_deref(), scope, &args, candidate)
         })
         .await
         .map_err(|e| Fail::other(e.to_string()))?
@@ -152,6 +195,7 @@ impl AgentControl {
         bot: Option<&str>,
         scope: Scope,
         args: &Args,
+        candidate: Option<source::Candidate>,
     ) -> R<String> {
         let _lifecycle = self.bot_moves.blocking_read();
         let mut store = self.skills.relock();
@@ -177,6 +221,20 @@ impl AgentControl {
         let key = |scope: Scope, name: &str| scope.key(bot, &root, name);
         if args.action != "list" {
             let name = required("name", &args.name)?;
+            if let Some(candidate) = candidate {
+                let target = hub::Target::new(folder, scope, bot)?;
+                let existing = store.owner_skill(&target, name)?;
+                if existing.as_ref().map(|s| s.history.version()) != args.version
+                    || existing.as_ref().is_some_and(|s| !s.enabled)
+                {
+                    return fail("View the current version before updating an enabled skill.");
+                }
+                store.install(&target, &candidate, existing, self.now() as u64)?;
+                return Ok(
+                    json!({"installed":name,"scope":scope.label(),"review":candidate.review})
+                        .to_string(),
+                );
+            }
             let result = store.apply(folder, scope, &key(scope, name), args, self.now() as u64)?;
             return Ok(result.to_string());
         }
@@ -253,12 +311,8 @@ impl Store {
         let next = match args.action.as_str() {
             "view" => return Ok(history.describe(name, scope.label(), Some(content))),
             "create" => {
-                if scope == Scope::Bot
-                    && bot_files::read_text(folder, &learning::disabled(name))?.is_some()
-                {
-                    return fail(
-                        "This bot skill is disabled. The owner can enable it in Settings.",
-                    );
+                if bot_files::read_text(folder, &scope.disabled(name))?.is_some() {
+                    return fail("This skill is disabled. The owner can enable it in Settings.");
                 }
                 let description = required("description", &args.description)?;
                 if description.chars().any(char::is_control)
@@ -295,29 +349,72 @@ impl Store {
                 return Ok(history.describe(name, scope.label(), None));
             }
             "delete" => {
-                self.delete_skill(folder, &rel, key, content)?;
+                self.delete_skill(folder, &rel, key, content, &history)?;
                 return Ok(json!({"deleted":name,"scope":scope.label()}));
             }
             _ => return fail("Unknown skill action."),
         };
+        let change = Change {
+            key,
+            folder,
+            rel: &rel,
+            old: old.as_deref(),
+            action: &args.action,
+            now,
+            reason: args.reason.clone(),
+        };
+        self.replace(&change, &mut history, &next)?;
+        Ok(history.describe(name, scope.label(), None))
+    }
+
+    fn replace(&mut self, change: &Change<'_>, history: &mut History, next: &str) -> R<()> {
+        let Change {
+            folder,
+            key,
+            rel,
+            old,
+            action,
+            now,
+            ref reason,
+        } = *change;
+        if next.trim().is_empty() || next.contains('\0') {
+            return fail("Empty or invalid skill.");
+        }
         if next.len() > bot_files::FILE_MAX {
             return fail("The resulting SKILL.md is too large.");
         }
-        let revision = history.revision(&next, &args.action, Some(now), args.reason.clone())?;
+        if let Some(content) = old {
+            if content == next {
+                return Ok(());
+            }
+            self.archive(key, history, content)?;
+        }
+        let revision = history.revision(next, action, Some(now), reason.clone())?;
         history.stage(revision);
-        self.save(key, &history)?;
-        if !bot_files::replace_text(folder, &rel, old.as_deref(), &next)? {
+        self.save(key, history)?;
+        if !bot_files::replace_text(folder, rel, old, next)? {
             return fail("Skill changed while editing. View it again.");
         }
+        self.prune_snapshot(key, history);
         history.commit_staged();
         // The digest-bound pending revision already covers a failed final
         // save. Finalize it now so even an immediate manual edit keeps it.
-        if let Err(error) = self.save(key, &history) {
+        if let Err(error) = self.save(key, history) {
             eprintln!(
                 "[skills] revision awaiting reconciliation: {}",
                 error.message()
             );
         }
-        Ok(history.describe(name, scope.label(), None))
+        Ok(())
     }
+}
+
+struct Change<'a> {
+    folder: &'a Path,
+    key: &'a str,
+    rel: &'a str,
+    old: Option<&'a str>,
+    action: &'a str,
+    now: u64,
+    reason: Option<String>,
 }

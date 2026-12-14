@@ -1,0 +1,79 @@
+export type SkillScope = "bot" | "project" | "global";
+export type SkillSource = { scope: SkillScope; bot?: string | null };
+export type HubSkill = SkillSource & {
+	name: string;
+	location: string;
+	enabled: boolean;
+	description: string | null;
+	digest: string;
+	tags: string;
+	version: number;
+	learned: boolean;
+	generated: boolean;
+	uses: number;
+	successRate: number | null;
+	successes: number;
+	failures: number;
+};
+export type CatalogEntry = {
+	name: string;
+	source: string;
+	group: "recommended" | "official" | "community";
+	category: "quality" | "design" | "tools";
+};
+export type SkillInventory = {
+	skills: HubSkill[];
+	catalog: CatalogEntry[];
+	bots: { id: string; name: string }[];
+	unavailable: string[];
+};
+export type SkillReview = {
+	name: string;
+	digest: string;
+	content: string;
+	review: {
+		risk: "pass" | "warning" | "danger";
+		findings: {
+			line: number;
+			text: string;
+			risk: "warning" | "danger";
+			rule:
+				| "injection"
+				| "control"
+				| "unicode"
+				| "hidden"
+				| "erase"
+				| "decode"
+				| "execute"
+				| "upload"
+				| "network"
+				| "credential";
+		}[];
+	};
+};
+export type SkillPreview = {
+	content: string;
+	markdown?: string;
+	versions: { version: number; at: number | null; available: boolean; successes: number; failures: number }[];
+	patches: { version: number; reason: string | null; at: number | null }[];
+};
+export type SkillHubParams = { cwd?: string } & (
+	| { action: "list" }
+	| { action: "scan"; source: string }
+	| (SkillSource & { action: "install"; source: string; digest: string; acceptWarning: boolean; expected?: string })
+	| (SkillSource & { name: string; digest: string } & (
+				| { action: "delete" | "promote" | "preview" }
+				| { action: "toggle"; enabled: boolean }
+				| { action: "rollback"; version: number }
+				| { action: "save"; content: string }
+			))
+);
+
+export type SkillHubAnswer<P extends SkillHubParams> = P extends { action: "list" }
+	? SkillInventory
+	: P extends { action: "scan" }
+		? SkillReview
+		: P extends { action: "preview" }
+			? SkillPreview
+			: unknown;
+export type SkillHubCall = <P extends SkillHubParams>(params: P) => Promise<SkillHubAnswer<P>>;

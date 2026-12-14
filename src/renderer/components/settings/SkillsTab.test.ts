@@ -2,12 +2,17 @@ import { parseHTML } from "linkedom";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { BotLearningRequest } from "../../../shared/bots";
+import type { IpcAgentBackendId } from "../../../shared/ipc-types";
 import type { RpcSkillDetail, RpcSkillInfo } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
+import { learningActivity } from "../../lib/learning-activity";
 import { resetTabRoute } from "../../lib/tab-routing";
+import { useModelStore } from "../../stores/model";
 import { useSessionStore } from "../../stores/session";
 import { useTabsStore } from "../../stores/tabs";
-import { filterSkills, SkillsTab } from "./SkillsTab";
+import { BotLearning } from "../bots/BotLearning";
+import { combineSkills, filterSkills, SkillsTab } from "./SkillsTab";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;
@@ -40,6 +45,7 @@ afterEach(async () => {
 	root = null;
 	container = null;
 	useSessionStore.getState().reset();
+	useModelStore.getState().reset();
 	useTabsStore.getState().reset();
 	resetTabRoute();
 	vi.restoreAllMocks();
@@ -61,33 +67,140 @@ function skill(partial: Partial<RpcSkillInfo> & { name: string }): RpcSkillInfo 
 }
 
 describe("Skills settings filtering", () => {
-	const skills = [
-		skill({ name: "release-review", description: "Review releases", level: "project" }),
-		skill({
-			name: "managed-notes",
-			description: "Capture notes",
-			provider: "omp-managed",
-			providerName: "Managed Skills",
-			managed: true,
-		}),
-		skill({ name: "disabled-research", description: "Search the web", enabled: false, provider: "codex" }),
-	];
+	const skills = combineSkills(
+		[],
+		[
+			skill({ name: "release-review", description: "Review releases", level: "project" }),
+			skill({
+				name: "managed-notes",
+				description: "Capture notes",
+				provider: "omp-managed",
+				providerName: "Managed Skills",
+				managed: true,
+			}),
+			skill({ name: "disabled-research", description: "Search the web", enabled: false, provider: "codex" }),
+		],
+	);
 
 	it("combines global search with the selected status/source filter", () => {
 		expect(filterSkills(skills, "review", "project").map(item => item.name)).toEqual(["release-review"]);
-		expect(filterSkills(skills, "notes", "managed").map(item => item.name)).toEqual(["managed-notes"]);
+		expect(filterSkills(skills, "notes", "all", "managed").map(item => item.name)).toEqual(["managed-notes"]);
 		expect(filterSkills(skills, "web", "enabled")).toEqual([]);
 	});
 
 	it("distinguishes disabled, managed, project, and user views", () => {
-		expect(filterSkills(skills, "", "disabled").map(item => item.name)).toEqual(["disabled-research"]);
-		expect(filterSkills(skills, "", "managed").map(item => item.name)).toEqual(["managed-notes"]);
+		expect(filterSkills(skills, "", "all", "disabled").map(item => item.name)).toEqual(["disabled-research"]);
+		expect(filterSkills(skills, "", "all", "managed").map(item => item.name)).toEqual(["managed-notes"]);
 		expect(filterSkills(skills, "", "project").map(item => item.name)).toEqual(["release-review"]);
-		expect(filterSkills(skills, "", "user").map(item => item.name)).toEqual(["managed-notes", "disabled-research"]);
+		expect(filterSkills(skills, "", "global").map(item => item.name)).toEqual(["disabled-research", "managed-notes"]);
 	});
 });
 
+const item = {
+	name: "review",
+	scope: "bot" as const,
+	bot: "ada",
+	location: "/ada/skills/review/SKILL.md",
+	enabled: true,
+	learned: true,
+	generated: true,
+	tags: "[quality, ui]",
+	description: null,
+	uses: 12,
+	successes: 11,
+	failures: 1,
+	successRate: 11 / 12,
+	version: 3,
+	digest: "digest",
+};
+
+it("merges equivalent locations without hiding same-named bot and project skills", () => {
+	const project = {
+		...item,
+		scope: "project" as const,
+		bot: null,
+		location: "/repo/.momo/skills/review/SKILL.md",
+		learned: false,
+	};
+	const rows = combineSkills(
+		[item, project],
+		[skill({ name: item.name, location: item.location }), skill({ name: "builtin", level: "native" })],
+	);
+	expect(rows).toHaveLength(3);
+	expect(
+		filterSkills(rows, "Review", "learned", "tag:quality", "Ara", [{ id: "ada", name: "Ara" }]).map(r => r.native),
+	).toEqual([item]);
+	expect(filterSkills(rows, "", "project", "tag:ui").map(r => r.native)).toEqual([project]);
+	expect(filterSkills(rows, "", "bot", "tag:docs")).toEqual([]);
+	expect(filterSkills(rows, "", "builtin").map(r => r.name)).toEqual(["builtin"]);
+});
+
+async function mountHub(backend?: IpcAgentBackendId) {
+	useSessionStore.setState({ status: "ready", cwd: "/repo" });
+	useTabsStore.setState({
+		activeTabId: "tab-1",
+		tabs: [{ id: "tab-1", cwd: "/repo", status: "ready", kind: "agent", backend, unreadDone: false }],
+		bundles: new Map(),
+	});
+	resetTabRoute();
+	container = document.createElement("div") as unknown as TestElement;
+	document.body.appendChild(container as never);
+	root = createRoot(container as unknown as Element);
+	await act(async () => root?.render(createElement(I18nProvider, null, createElement(SkillsTab, { query: "" }))));
+
+	await flush();
+}
+
 describe("Skills settings management", () => {
+	const learning = async () => ({ skills: [item], bots: [], catalog: [], unavailable: [] });
+	const disconnected = { success: false, code: "bridge_disconnected", error: "gui-bridge not connected" };
+	const backends: (IpcAgentBackendId | undefined)[] = [
+		{ kind: "provider_cli", provider: "claude_code" },
+		{ kind: "provider_cli", provider: "codex" },
+		{ kind: "provider_cli", provider: "antigravity" },
+		{ kind: "provider_cli", provider: "generic_pty" },
+		{ kind: "direct_api", provider: "open_ai" },
+		undefined,
+	];
+	it.each(backends)("shows the native hub without bridge calls for %j", async backend => {
+		const getSkills = vi.fn(async () => disconnected);
+		Reflect.set(window, "omp", { rpc: { getSkills }, bots: { learning } });
+		// Known backend wins even before the model store hydrates.
+		useModelStore.setState({ nativeBackend: !backend });
+		await mountHub(backend);
+		expect(getSkills).not.toHaveBeenCalled();
+		expect(document.querySelector("[data-skill=review]")).not.toBeNull();
+		expect(document.body.textContent).not.toContain("New managed skill");
+		expect(document.body.textContent).not.toContain(disconnected.error);
+		await click("Catalog");
+	});
+
+	it.each([
+		async () => ({ ...disconnected, error: "Disconnected by code" }),
+		async () => {
+			throw new Error(disconnected.error);
+		},
+	])("keeps the native inventory on a disconnected bridge", async read => {
+		const getSkills = vi.fn(read);
+		Reflect.set(window, "omp", { rpc: { getSkills }, bots: { learning } });
+		useModelStore.setState({ nativeBackend: true });
+		await mountHub({ kind: "omp" });
+		expect(getSkills).toHaveBeenCalledTimes(1);
+		expect(document.querySelector("[data-skill=review]")).not.toBeNull();
+		expect(document.body.textContent).not.toContain("New managed skill");
+		expect(document.body.textContent).not.toContain(disconnected.error);
+		expect(document.body.textContent).not.toContain("Disconnected by code");
+	});
+
+	it("keeps unrelated bridge errors visible", async () => {
+		Reflect.set(window, "omp", {
+			rpc: { getSkills: async () => ({ success: false, error: "Provider read failed" }) },
+			bots: { learning },
+		});
+		await mountHub({ kind: "omp" });
+		expect(document.body.textContent).toContain("Provider read failed");
+	});
+
 	it("keeps the managed-skill editor open when the New action clears the current selection", async () => {
 		const listed = skill({ name: "existing-skill", description: "Existing skill" });
 		const detail: RpcSkillDetail = { ...listed, body: "# Existing" };
@@ -97,22 +210,7 @@ describe("Skills settings management", () => {
 			omp: { rpc: { getSkills: typeof getSkills; getSkillDetail: typeof getSkillDetail } };
 		};
 		ompWindow.omp = { rpc: { getSkills, getSkillDetail } };
-		useSessionStore.setState({ status: "ready", cwd: "/repo" });
-		useTabsStore.setState({
-			activeTabId: "tab-1",
-			tabs: [{ id: "tab-1", cwd: "/repo", status: "ready", kind: "agent", unreadDone: false }],
-			bundles: new Map(),
-		});
-		resetTabRoute();
-
-		container = document.createElement("div") as unknown as TestElement;
-		document.body.appendChild(container as never);
-		root = createRoot(container as unknown as Element);
-		await act(async () => {
-			root?.render(createElement(I18nProvider, null, createElement(SkillsTab, { query: "" })));
-		});
-		await flush();
-
+		await mountHub();
 		const buttons = Array.from(document.querySelectorAll("button")) as unknown as TestElement[];
 		const createButton = buttons.find(button => button.textContent?.includes("New managed skill"));
 		if (!createButton) throw new Error("missing New managed skill button");
@@ -123,5 +221,119 @@ describe("Skills settings management", () => {
 
 		expect(document.body.textContent).toContain("Create managed skill");
 		expect(document.querySelector("textarea")).not.toBeNull();
+	});
+});
+
+const click = async (label: string) => {
+	const button = Array.from(document.querySelectorAll("button")).find(b => b.textContent === label);
+	if (!button) throw new Error(`Missing ${label}`);
+	await act(async () => button.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })));
+	await flush();
+};
+it("routes the version viewer, promotion and rollback to the selected bot host", async () => {
+	const learning = vi.fn(async (_id: string, _device: string | null, request: BotLearningRequest) => {
+		if (request.op === "skills") return { skills: [item] };
+		if (request.op === "memory")
+			return { count: 0, lines: 0, lineBudget: 8, recent: [], archived: null, recall: null };
+		if (request.op === "skillHub" && request.params.action === "preview")
+			return {
+				markdown: "Review changes",
+				content: "Review changes",
+				patches: [],
+				versions: [{ version: 2, available: true, at: null, successes: 3, failures: 1 }],
+			};
+		return null;
+	});
+	Reflect.set(window, "omp", { bots: { learning } });
+	container = document.createElement("div") as unknown as TestElement;
+	document.body.appendChild(container as never);
+	root = createRoot(container as unknown as Element);
+	await act(async () =>
+		root?.render(
+			createElement(I18nProvider, null, createElement(BotLearning, { bot: { id: "ada", device: "peer" } })),
+		),
+	);
+	expect(document.body.textContent).toContain("v3");
+	expect(learning).toHaveBeenCalledTimes(2);
+	const open = document.querySelector("[data-learning-skill=review] [aria-expanded]");
+	await act(async () => open?.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })));
+	const ref = { scope: "bot", bot: "ada", name: "review", digest: "digest" };
+	expect(learning).toHaveBeenCalledWith("", "peer", { op: "skillHub", params: { ...ref, action: "preview" } });
+	await click("Edit");
+	expect(document.querySelector("textarea")?.defaultValue).toBe("Review changes");
+	await click("Cancel");
+	await click("Promote to global");
+	expect(learning).toHaveBeenCalledWith("", "peer", { op: "skillHub", params: { ...ref, action: "promote" } });
+	await click("Restore");
+	expect(learning).toHaveBeenCalledWith("", "peer", {
+		op: "skillHub",
+		params: { ...ref, action: "rollback", version: 2 },
+	});
+});
+
+it.each([
+	["catalog", "input.skills.searchLabel"],
+	["scan", "tools.label.security_scan"],
+	["install", "marketplace.install"],
+])("labels %s activity without exposing the source path", (action, labelKey) => {
+	expect(learningActivity("momo_skill", { action, source: "/private/SKILL.md" })).toEqual({ kind: "skill", labelKey });
+});
+
+describe("Skill catalog review", () => {
+	it.each(["pass", "warning", "danger"])("enforces %s before sending install", async risk => {
+		const calls: string[] = [];
+		const source = "https://github.com/example/skills/tree/main/check";
+		const candidate = {
+			name: "check",
+			digest: "verified",
+			content: "# Instructions",
+			review: {
+				risk,
+				findings:
+					risk === "pass"
+						? []
+						: [{ risk, line: 4, rule: risk === "danger" ? "injection" : "network", text: "review this line" }],
+			},
+		};
+		const learning = vi.fn(
+			async (_id: string, _device: string | null, { params }: { params: { action: string } }) => {
+				calls.push(params.action);
+				if (params.action === "list")
+					return {
+						skills: [],
+						bots: [],
+						unavailable: [],
+						catalog: [{ name: "check", source, category: "quality", group: "community" }],
+					};
+				if (params.action === "scan") return candidate;
+				return { installed: "check" };
+			},
+		);
+		Reflect.set(window, "omp", {
+			rpc: { getSkills: async () => ({ success: true, data: { skills: [] } }) },
+			bots: { learning },
+		});
+		await mountHub();
+		expect(learning.mock.calls[0][0]).toBe("");
+		await click("Catalog");
+		await click("Install");
+		if (risk !== "pass") {
+			expect(calls).toEqual(["list", "scan"]);
+			expect(document.querySelector("[data-skill-review]")?.textContent).toContain("review this line");
+			if (risk === "danger") {
+				expect(document.querySelector("[data-skill-review]")?.textContent).toContain("Blocked");
+				expect(document.querySelector("[data-skill-review]")?.textContent).toContain("Prompt injection");
+				return;
+			}
+			await click("Install with warnings");
+		}
+		expect(calls).toEqual(["list", "scan", "install", "list"]);
+		expect(learning.mock.calls[2][2].params).toMatchObject({
+			action: "install",
+			source,
+			scope: "global",
+			digest: "verified",
+			acceptWarning: risk === "warning",
+		});
 	});
 });

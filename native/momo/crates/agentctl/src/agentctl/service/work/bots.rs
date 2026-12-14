@@ -2675,6 +2675,9 @@ impl AgentControl {
                 return self.memory_owner_file(&bot, &request);
             }
             "learning" => {
+                if request["request"]["op"] == "skillHub" {
+                    return self.skill_hub(request["request"]["params"].clone()).await;
+                }
                 let control = self.clone();
                 return tokio::task::spawn_blocking(move || {
                     let _lifecycle = control.bot_moves.blocking_read();

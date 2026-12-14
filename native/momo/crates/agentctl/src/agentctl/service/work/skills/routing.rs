@@ -17,8 +17,9 @@ const SUMMARY: usize = 96;
 const PROCEDURE: usize = 1200;
 
 pub(super) struct Document<'a> {
+    pub(super) name: Option<String>,
     pub(super) description: Option<String>,
-    tags: String,
+    pub(super) tags: String,
     paths: String,
     pub(super) body: &'a str,
     manual: bool,
@@ -27,6 +28,7 @@ pub(super) struct Document<'a> {
 impl<'a> Document<'a> {
     pub(super) fn parse(text: &'a str) -> Self {
         let mut doc = Self {
+            name: None,
             description: None,
             tags: String::new(),
             paths: String::new(),
@@ -54,14 +56,15 @@ impl<'a> Document<'a> {
                 if let Some((field, value)) = line.split_once(':') {
                     let value = value.trim();
                     match field.trim() {
+                        "name" => doc.name = Some(value.trim_matches(['\'', '"']).to_owned()),
                         "description" => {
                             doc.description = Some(
                                 serde_json::from_str::<String>(value)
                                     .unwrap_or_else(|_| value.trim_matches('\'').to_owned()),
                             )
                         }
-                        field @ ("tags" | "paths" | "globs" | "keywords") => {
-                            let values = if matches!(field, "tags" | "keywords") {
+                        field @ ("tags" | "category" | "paths" | "globs" | "keywords") => {
+                            let values = if matches!(field, "tags" | "category" | "keywords") {
                                 &mut doc.tags
                             } else {
                                 &mut doc.paths

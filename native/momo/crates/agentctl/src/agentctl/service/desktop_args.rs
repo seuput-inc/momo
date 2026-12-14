@@ -214,7 +214,9 @@ fn refined(tool: &str, v: &Value) -> bool {
                 && (!has("item") || (has("request_id") && !has("attachments")))
         }
         "momo_skill" => match v["action"].as_str() {
-            Some("list") => true,
+            Some("list" | "catalog") => true,
+            Some("scan") => has("source"),
+            Some("install") => has("source") && has("digest"),
             Some("view" | "delete") => has("name"),
             Some("create") => has("name") && has("description") && has("body"),
             Some("patch") => has("name") && has("reason") && has("workaround"),
@@ -366,6 +368,17 @@ fn skill_schema_reaches_host_tools_and_rejects_arbitrary_paths() {
     );
     assert_eq!(mcp["inputSchema"]["additionalProperties"], false);
     let run = |args: Value| parse(&json!({"tool":"momo_skill","args":args,"loose":true}));
+    for args in [
+        json!({"action":"catalog","query":"design"}),
+        json!({"action":"scan","source":"frontend-design"}),
+        json!({"action":"install","source":"frontend-design","digest":"a".repeat(64),"accept_warning":true}),
+    ] {
+        assert_eq!(run(args.clone())["ok"], true);
+        assert_eq!(
+            super::super::text::mutates(Tool::Skill, &args),
+            args["action"] == "install"
+        );
+    }
     let reply =
         run(json!({"action":"record_outcome","name":"check","success":"true","tokens_saved":"42"}));
     assert_eq!(reply["args"]["tokens_saved"], 42);

@@ -16,6 +16,7 @@ use crate::disk::saves::{remove_kept, waiting_content};
 pub(crate) struct Store {
     dir: Option<PathBuf>,
     volatile: HashMap<String, History>,
+    snapshots: HashMap<String, String>,
     pub(super) index: super::routing::Index,
 }
 
@@ -24,6 +25,7 @@ impl Store {
         Self {
             dir: items.map(|p| p.with_file_name("skill-history")),
             volatile: HashMap::new(),
+            snapshots: HashMap::new(),
             index: Default::default(),
         }
     }
@@ -81,6 +83,92 @@ impl Store {
             self.volatile.insert(key.to_owned(), history.clone());
         }
         Ok(())
+    }
+
+    // Snapshots are private, bounded by the same 31 revisions as the journal.
+    // Keep them out of history JSON (a single Markdown file may fill FILE_MAX).
+    fn snapshot(key: &str, digest: &str) -> String {
+        format!("{}.md", sha256_hex(format!("{key}:{digest}").as_bytes()))
+    }
+
+    pub(super) fn archive(&mut self, key: &str, history: &History, content: &str) -> R<()> {
+        let file = Self::snapshot(key, history.digest());
+        if let Some(dir) = &self.dir {
+            write_text(&bot_files::inside(dir, &file)?, content, Some(0o600))
+                .map_err(Fail::other)?;
+        } else {
+            self.snapshots.insert(file, content.to_owned());
+        }
+        Ok(())
+    }
+
+    fn forget_snapshot(&mut self, key: &str, digest: &str) -> R<()> {
+        let file = Self::snapshot(key, digest);
+        if let Some(dir) = &self.dir {
+            remove_kept(&bot_files::inside(dir, &file)?).map_err(|e| Fail::other(e.to_string()))?;
+        } else {
+            self.snapshots.remove(&file);
+        }
+        Ok(())
+    }
+
+    pub(super) fn restore(&self, key: &str, history: &History, version: u32) -> R<String> {
+        let rev = history
+            .previous
+            .iter()
+            .find(|r| r.version == version)
+            .ok_or_else(|| Fail::Tool("Unknown version.".into()))?;
+        self.read_snapshot(key, rev)
+    }
+
+    fn read_snapshot(&self, key: &str, rev: &Revision) -> R<String> {
+        let file = Self::snapshot(key, &rev.digest);
+        let body = if let Some(dir) = &self.dir {
+            match waiting_content(&dir.join(&file)) {
+                Some(data) => String::from_utf8(data).ok(),
+                None => bot_files::read_text(dir, &file)?,
+            }
+        } else {
+            self.snapshots.get(&file).cloned()
+        };
+        body.filter(|text| sha256_hex(text.as_bytes()) == rev.digest)
+            .ok_or_else(|| Fail::Tool("Snapshot unavailable.".into()))
+    }
+
+    pub(super) fn versions(&self, key: &str, history: &History) -> Vec<Value> {
+        history
+            .previous
+            .iter()
+            .rev()
+            .map(|rev| {
+                let available = self.read_snapshot(key, rev).is_ok();
+                json!({
+                    "version": rev.version, "available": available, "at": rev.at_ms,
+                    "successes": rev.counts.successes, "failures": rev.counts.failures
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn remove_snapshots(&mut self, key: &str, history: &History) -> R<()> {
+        for r in history.previous.iter().chain([&history.current]) {
+            self.forget_snapshot(key, &r.digest)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn prune_snapshot(&mut self, key: &str, history: &History) {
+        if let Some(old) = history
+            .previous
+            .first()
+            .filter(|_| history.previous.len() == 31)
+            && !history.previous[1..]
+                .iter()
+                .chain([&history.current])
+                .any(|r| r.digest == old.digest)
+        {
+            let _ = self.forget_snapshot(key, &old.digest);
+        }
     }
 
     pub(super) fn remove(&mut self, key: &str) -> R<()> {
@@ -161,6 +249,8 @@ impl History {
     pub(super) fn owner_summary(&self, name: &str, enabled: bool) -> Value {
         json!({
             "name": name, "digest": self.digest(), "generated": self.generated(),
+            "version": self.version(), "successes":self.total.successes,"failures":self.total.failures,
+            "learned":self.generated() || self.previous.iter().chain([&self.current]).any(|r|r.action=="patch"),
             "enabled": enabled, "uses": self.total.uses(), "successRate": self.total.rate()
         })
     }
@@ -324,5 +414,24 @@ mod tests {
         assert_eq!(next.describe("check", "bot", None)["trigger"], "prune");
         assert_eq!(next.total.uses(), 20);
         assert_eq!(next.total.tokens_saved, 20);
+    }
+
+    #[test]
+    fn version_availability_checks_the_same_content_as_restore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = Store::new(Some(&tmp.path().join("items")));
+        let first = store.load("key", "before", true).unwrap();
+        store.archive("key", &first, "before").unwrap();
+        let history = store.load("key", "after", true).unwrap();
+        let snapshot = store
+            .dir
+            .as_ref()
+            .unwrap()
+            .join(Store::snapshot("key", first.digest()));
+        assert_eq!(store.versions("key", &history)[0]["available"], true);
+        assert_eq!(store.restore("key", &history, 1).unwrap(), "before");
+        std::fs::write(snapshot, "corrupt").unwrap();
+        assert_eq!(store.versions("key", &history)[0]["available"], false);
+        assert!(store.restore("key", &history, 1).is_err());
     }
 }

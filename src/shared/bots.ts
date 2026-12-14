@@ -15,6 +15,7 @@ import type { IpcAgentBackendId } from "./ipc-types";
 import type { ItemsV2Reply, ItemsV2Request } from "./items-v2";
 import type { ModelRolesResult } from "./rpc-types";
 import type { ScheduleEvent, ScheduleFrequency } from "./schedules";
+import type { HubSkill, SkillHubAnswer, SkillHubParams } from "./skills-hub";
 import type { ApprovalMode } from "./tool-approval";
 
 /**
@@ -609,17 +610,22 @@ export interface BotMemoryRow {
 	undoable?: false;
 }
 
-export type BotSkill = {
-	name: string;
-	digest: string;
-	generated: boolean;
-	enabled: boolean;
-	uses: number;
-	successRate: number | null;
-	unavailable?: false;
-};
+// Older paired hosts return the summary without editable version metadata.
+export type BotSkill = (
+	| HubSkill
+	| {
+			version?: never;
+			name: string;
+			digest: string;
+			generated: boolean;
+			enabled: boolean;
+			uses: number;
+			successRate: number | null;
+	  }
+) & { unavailable?: false };
 
 export type BotLearningRequest =
+	| { op: "skillHub"; params: SkillHubParams }
 	| { op: "skills" }
 	| { op: "memory" | "curate" }
 	| { op: "preview"; name: string; digest: string }
@@ -640,13 +646,15 @@ export type BotLearningMemory = {
 	recall: string | null;
 };
 
-type LearningAnswer<R extends BotLearningRequest> = R extends { op: "skills" }
-	? { skills: (BotSkill | { name: string; unavailable: true })[] }
-	: R extends { op: "memory" | "curate" }
-		? BotLearningMemory
-		: R extends { op: "preview" }
-			? BotSkillPreview
-			: null;
+type LearningAnswer<R extends BotLearningRequest> = R extends { op: "skillHub"; params: infer P extends SkillHubParams }
+	? SkillHubAnswer<P>
+	: R extends { op: "skills" }
+		? { skills: (BotSkill | { name: string; unavailable: true })[] }
+		: R extends { op: "memory" | "curate" }
+			? BotLearningMemory
+			: R extends { op: "preview" }
+				? BotSkillPreview
+				: null;
 
 export type BotMemoryHistoryRequest = { action: "memoryHistory"; id: string };
 

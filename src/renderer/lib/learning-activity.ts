@@ -50,7 +50,17 @@ function learningTool(name: string): string | undefined {
 	return /^(?:MCP Tool )?(?:(?:default_api:)?mcp__?momo__?|momo[/:])?(momo_(?:skill|memory|recall))$/.exec(name)?.[1];
 }
 
-const SKILL_ACTIONS = new Set(["list", "view", "create", "patch", "record_outcome", "delete"]);
+const SKILL_ACTIONS = new Map([
+	["list", "tools.learning.skill.list"],
+	["view", "tools.learning.skill.view"],
+	["create", "tools.learning.skill.create"],
+	["patch", "tools.learning.skill.patch"],
+	["record_outcome", "tools.learning.skill.record_outcome"],
+	["delete", "tools.learning.skill.delete"],
+	["catalog", "input.skills.searchLabel"],
+	["scan", "tools.label.security_scan"],
+	["install", "marketplace.install"],
+]);
 const MEMORY_ACTIONS = new Set(["read", "add", "update", "delete", "curate"]);
 
 /** Activity is derived from the recorded call, never from its result or a model's description.
@@ -65,12 +75,14 @@ export function learningActivity(name: string, args: Args): LearningActivity | u
 	const { tool, args: input } = call;
 	const action = asString(input.action) ?? "";
 	const kind = tool === "momo_skill" ? "skill" : "memory";
-	const actions = kind === "skill" ? SKILL_ACTIONS : MEMORY_ACTIONS;
-	const verb = tool === "momo_recall" ? "recall" : actions.has(action) ? action : undefined;
+	const verb = tool === "momo_recall" ? "recall" : MEMORY_ACTIONS.has(action) ? action : undefined;
 	const target = kind === "skill" ? input.name : tool === "momo_recall" ? input.query : (input.text ?? input.line);
 	return {
 		kind,
-		labelKey: `tools.learning.${kind}${verb ? `.${verb}` : ""}`,
+		labelKey:
+			kind === "skill"
+				? (SKILL_ACTIONS.get(action) ?? "tools.learning.skill")
+				: `tools.learning.memory${verb ? `.${verb}` : ""}`,
 		target: typeof target === "string" ? sanitizeToolText(target.trim().split(/\r?\n/, 1)[0] ?? "") : undefined,
 	};
 }
