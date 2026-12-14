@@ -2184,12 +2184,17 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "internal",
 		summary:
 			"Independent Bun processes that load stock modules: the stats server (`@oh-my-pi/omp-stats` and its db, aggregator and live modules), the judge for stats and pi-catalog's provider-models for the boot catalog.",
-		files: ["resources/gui-bridge/stats-host.ts", "resources/gui-bridge/boot-model.ts"],
+		files: [
+			"resources/gui-bridge/stats-host.ts",
+			"resources/gui-bridge/boot-model.ts",
+			"native/momo/crates/core/src/stats/bot.rs",
+		],
 		stock: [
 			"@oh-my-pi/omp-stats",
 			"@oh-my-pi/omp-stats/db",
 			"@oh-my-pi/omp-stats/aggregator",
 			"@oh-my-pi/omp-stats/live",
+			"messages.session_file, timestamp, duration, total_tokens, input_tokens, cache_read_tokens, cache_write_tokens, cost_total",
 			"@oh-my-pi/pi-coding-agent/judgment/standalone",
 			"@oh-my-pi/pi-catalog/provider-models",
 			"openStandaloneJudge",

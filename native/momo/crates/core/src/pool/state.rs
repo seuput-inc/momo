@@ -501,6 +501,7 @@ pub(super) struct StopWait {
 pub(super) struct Pool {
     /// Only the pool opened by the shell has an in-process desktop owner.
     pub desktop: Option<super::Desktop>,
+    pub bot_usage: Option<crate::stats::bot::Ledger>,
     /// Set on committed quit, before the shell stops lanes and releases windows.
     pub quitting: bool,
     pub stop_log: Option<crate::logs::StopLog>,

@@ -222,6 +222,17 @@ pub(crate) fn lane_event(
     if let Some((ctx, tab)) = desktop {
         ctx.with(|pool| pool.now = momo_base::clock::now_ms() as i64);
         match name {
+            "sidecar.agentEvent" if data["event"]["type"] == "turn_started" => {
+                super::bot_usage::record(ctx, tab, crate::stats::bot::Event::Start);
+            }
+            "sidecar.agentEvent" if data["event"]["type"] == "turn_finished" => {
+                super::bot_usage::record(ctx, tab, crate::stats::bot::Event::End);
+            }
+            "sidecar.agentEvent" if data["event"]["type"] == "usage" => {
+                if let Some(event) = crate::stats::bot::Event::usage(&data) {
+                    super::bot_usage::record(ctx, tab, event);
+                }
+            }
             "sidecar.session" => super::peer::emit(tab, "session", &data["identity"]),
             "sidecar.resumeHandle" => super::peer::emit(tab, "resumeHandle", &data["resumeHandle"]),
             "sidecar.bridgeState" => {
@@ -293,7 +304,8 @@ pub(crate) fn lane_event(
                 .filter(Value::is_object);
             if let Some(frame) = frame {
                 if agent {
-                    if let Some((_, tab)) = desktop {
+                    if let Some((ctx, tab)) = desktop {
+                        super::bot_usage::frame(ctx, tab, &frame);
                         super::desktop_autopilot::frame(tab, &frame);
                     }
                     let cmd = data.get("cmd").cloned().unwrap_or(Value::Null);
@@ -342,6 +354,7 @@ pub(crate) fn lane_event(
             if name == "sidecar.exited"
                 && let Some((ctx, tab)) = &owner
             {
+                super::bot_usage::record(ctx, tab, crate::stats::bot::Event::End);
                 ctx.flush_lane_error(tab, lane);
             }
             if name == "sidecar.spawned"
@@ -705,6 +718,17 @@ impl Ctx {
         events: Vec<Value>,
         host: Option<Vec<Value>>,
     ) -> Vec<Value> {
+        // A worker running on a paired host has no local billing lane.
+        if self.out.id() == super::DESKTOP
+            && self.with(|pool| {
+                pool.entry(tab)
+                    .is_some_and(|e| e.device.is_some() && super::state::Pool::is_worker(e))
+            })
+        {
+            for event in &events {
+                super::bot_usage::frame(self, tab, event);
+            }
+        }
         // Fence old asynchronous releases before viewers can see a new start,
         // even if the new turn is on exactly the same lane.
         if events.iter().any(|e| e["type"] == "agent_start") {

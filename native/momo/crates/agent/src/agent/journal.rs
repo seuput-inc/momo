@@ -1272,15 +1272,20 @@ impl JournalStore {
         snapshot.last_model().map(str::to_owned)
     }
 
-    /// Use the same verified handle for header and transcript. A rename during the read
-    /// cannot substitute another journal between identity verification and replay.
-    pub fn catalog_history(&self, id: &str) -> Result<JournalSnapshot, AgentError> {
+    /// A verified header with the same handle rewound for replay or a streaming statistics read.
+    /// A rename during the read cannot substitute another journal after identity verification.
+    pub fn catalog_file(&self, id: &str) -> Result<(JournalHeader, fs::File), AgentError> {
         let missing = || AgentError::InvalidSpec {
             message: "Session journal unavailable".into(),
         };
         let mut file = self.open_catalog_file(id)?.ok_or_else(missing)?;
-        read_journal_header(&mut file, id)?.ok_or_else(missing)?;
+        let header = read_journal_header(&mut file, id)?.ok_or_else(missing)?;
         file.rewind()?;
+        Ok((header, file))
+    }
+
+    pub fn catalog_history(&self, id: &str) -> Result<JournalSnapshot, AgentError> {
+        let (_, file) = self.catalog_file(id)?;
         Ok(replay_journal(id, file)?.0)
     }
 

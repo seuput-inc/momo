@@ -496,28 +496,40 @@ impl Items {
 
     /// Every worker session an item bound (each generation's, revoked or current), with whether that item is over for
     /// it: done, or canceled once its worker was released.
-    fn worker_bindings(&self) -> impl Iterator<Item = (Option<String>, String, bool)> + '_ {
-        self.items.iter().flat_map(|item| {
-            let work = item.work.as_ref();
-            let finished = work.is_some_and(|work| {
-                item.status == "done" || (item.status == "canceled" && work.released)
-            });
-            let current = work.map(|work| (work.device.clone(), work.session.clone()));
-            let earlier = work
-                .into_iter()
-                .flat_map(|work| &work.revoked_workers)
-                .map(|old| (old.device.clone(), old.session.clone()));
-            current
-                .into_iter()
-                .chain(earlier)
-                .filter_map(move |(device, session)| {
-                    session
-                        .filter(|s| {
-                            !s.is_empty() && !crate::agent::journal::is_pending_native_id(s)
-                        })
-                        .map(|session| (device, session, finished))
-                })
-        })
+    fn worker_bindings(
+        &self,
+        bot: Option<&str>,
+    ) -> impl Iterator<Item = (Option<String>, String, bool, &ItemRecord)> {
+        self.items
+            .iter()
+            .filter(move |item| bot.is_none_or(|id| id == item.bot))
+            .flat_map(|item| {
+                let work = item.work.as_ref();
+                let finished = work.is_some_and(|work| {
+                    item.status == "done" || (item.status == "canceled" && work.released)
+                });
+                let current = work.map(|work| (work.device.clone(), work.session.clone()));
+                let earlier = work
+                    .into_iter()
+                    .flat_map(|work| &work.revoked_workers)
+                    .map(|old| (old.device.clone(), old.session.clone()));
+                current
+                    .into_iter()
+                    .chain(earlier)
+                    .filter_map(move |(device, session)| {
+                        session
+                            .filter(|s| {
+                                !s.is_empty() && !crate::agent::journal::is_pending_native_id(s)
+                            })
+                            .map(|session| (device, session, finished, item))
+                    })
+            })
+    }
+
+    /// Keep earlier generations attributable after retirement removes the bot's live worker link.
+    pub fn local_worker_sessions(&self, bot: &str) -> impl Iterator<Item = (String, &ItemRecord)> {
+        self.worker_bindings(Some(bot))
+            .filter_map(|(device, session, _, item)| device.is_none().then_some((session, item)))
     }
 
     /// The saved sessions of the workers items bound whose every binding is over. One whose tab closed before its item
@@ -525,7 +537,7 @@ impl Items {
     /// session file (a Windows drive's case, `\` or `/`, a `\\?\` prefix) are one session, named as an item first did.
     pub fn finished_worker_sessions(&self) -> Vec<(Option<String>, String)> {
         let mut verdict: HashMap<(Option<String>, String), (String, bool)> = HashMap::new();
-        for (device, session, finished) in self.worker_bindings() {
+        for (device, session, finished, _) in self.worker_bindings(None) {
             let key = worker_session_key(device.as_deref(), &session);
             verdict.entry((device, key)).or_insert((session, true)).1 &= finished;
         }
@@ -540,7 +552,7 @@ impl Items {
     pub fn worker_session_finished(&self, device: Option<&str>, session: &str) -> bool {
         let key = worker_session_key(device, session);
         let mut bound = false;
-        for (other, saved, finished) in self.worker_bindings() {
+        for (other, saved, finished, _) in self.worker_bindings(None) {
             if other.as_deref() == device && worker_session_key(device, &saved) == key {
                 if !finished {
                     return false;

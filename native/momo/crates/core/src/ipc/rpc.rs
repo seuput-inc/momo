@@ -327,7 +327,7 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) 
                 Ok(None)
             }
         };
-        match result {
+        let mut response = match result {
             Ok(Some(mut response)) => {
                 if kind == "get_transcript_page" && response["success"] == true {
                     let own = ctx.caller.device_id.unwrap_or_else(|| {
@@ -342,12 +342,26 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) 
                 Ok(Some(response))
             }
             Err(fault) => Ok(Some(delivery_failure(requested, fault))),
-            Ok(None) => {
-                crate::pool::page_service(win, Some(tab), requested.clone(), timeout, for_tab)
-                    .await
-                    .map(Some)
-            }
+            Ok(None) => crate::pool::page_service(
+                win,
+                Some(tab.clone()),
+                requested.clone(),
+                timeout,
+                for_tab,
+            )
+            .await
+            .map(Some),
+        }?;
+        if kind == "get_session_stats"
+            && !hosted
+            && let Some(reply) = response
+                .as_mut()
+                .filter(|r| r["success"] == true && r["data"].is_object())
+            && let Some(days) = crate::pool::bot_usage(win, tab).await
+        {
+            reply["data"]["botUsage"] = days;
         }
+        Ok(response)
     };
     if turn {
         // A closed WebView cannot strand a preparing ticket or interrupt

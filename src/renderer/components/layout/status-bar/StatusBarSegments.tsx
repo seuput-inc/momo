@@ -18,7 +18,7 @@ import { useUiStore } from "../../../stores/ui";
 import { useUpdaterStore } from "../../../stores/updater";
 import { Button, ContextMenu, Popover, StatusDot } from "../../common";
 import { UsageStrip } from "../../usage/UsageStrip";
-import { SessionUsage } from "../SessionUsage";
+import { SessionUsage, useBotUsageChat } from "../SessionUsage";
 import type { SegmentProps } from "./StatusBar";
 
 const STATUS_ITEMS = ["usage", "resources", "link", "update", "session"] as const;
@@ -137,10 +137,13 @@ function UpdateItem() {
 export function StatusBarSegments({ sessionStats, menu, closeMenu }: SegmentProps) {
 	const t = useT();
 	const hidden = useSidebarFolds(s => s.statusHidden);
+	const usageChat = useBotUsageChat();
 	return (
 		<div className="flex min-w-0 flex-1 items-center gap-3">
 			{hidden.usage !== true && <UsageStrip />}
-			{sessionStats && hidden.session !== true && <SessionUsage inFooter />}
+			{sessionStats && usageChat && hidden.session !== true && (
+				<SessionUsage key={usageChat.tabId} chat={usageChat} inFooter />
+			)}
 			<span className="flex-1" />
 			{hidden.resources !== true && <ResourcesItem />}
 			{hidden.link !== true && <LinkItem />}
@@ -148,7 +151,7 @@ export function StatusBarSegments({ sessionStats, menu, closeMenu }: SegmentProp
 			{menu && (
 				<ContextMenu
 					ariaLabel={t("statusBar.menu")}
-					items={STATUS_ITEMS.filter(item => sessionStats || item !== "session").map(item => ({
+					items={STATUS_ITEMS.filter(item => (sessionStats && usageChat) || item !== "session").map(item => ({
 						id: `status-${item}`,
 						label: t(ITEM_LABEL_KEY[item]),
 						checked: hidden[item] !== true,

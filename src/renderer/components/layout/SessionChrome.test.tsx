@@ -3,11 +3,11 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { RemoteState } from "../../../shared/ipc-types";
-import type { RpcResponse } from "../../../shared/rpc-types";
+import type { BotUsageDay, RpcResponse } from "../../../shared/rpc-types";
 import { type SessionSummary, unsavedSessionKey } from "../../../shared/session-summary";
 import { quietBots } from "../../dev-harness/fixture-quiet-bot";
 import { formatTimeAgo } from "../../lib/format";
-import { I18nProvider, translate } from "../../lib/i18n";
+import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../lib/i18n";
 import { compileKeymap, KEYMAP_ACTIONS } from "../../lib/keymap";
 import { closeActiveTab } from "../../lib/tab-close";
 import { useAccountsStore } from "../../stores/accounts";
@@ -66,7 +66,26 @@ const sessions = {
 const events = {
 	onSessionsChanged: vi.fn(() => () => {}),
 };
-const getSessionStats = vi.fn(async () => ({
+const today: BotUsageDay = {
+	cost: 2.82,
+	tokens: 2_200_000,
+	cacheHitPercent: 65.7,
+	durationMs: 3_720_000,
+	workers: 14,
+	workerCost: 2.4,
+	workerTokens: 1_600_000,
+};
+const yesterday: BotUsageDay = {
+	cost: 1.4,
+	tokens: 1_500_000,
+	cacheHitPercent: null,
+	durationMs: 520_000,
+	workers: 5,
+	workerCost: 1,
+	workerTokens: 1_100_000,
+};
+
+const statsResponse = (day = today) => ({
 	type: "response" as const,
 	command: "get_session_stats",
 	success: true as const,
@@ -80,8 +99,20 @@ const getSessionStats = vi.fn(async () => ({
 		tokens: { input: 100, output: 1_100, reasoning: 0, cacheRead: 200, cacheWrite: 100, total: 1_500 },
 		premiumRequests: 0,
 		cost: 0.1234,
+		botUsage: { today: day, yesterday },
 	},
-}));
+});
+const getSessionStats = vi.fn(async () => statsResponse());
+
+function selectBotChat() {
+	useTabsStore.setState({
+		tabs: [
+			{ id: "tab-1", botChatId: "bot-1", cwd: "/tmp/project", status: "ready", kind: "chat", unreadDone: false },
+		],
+		activeTabId: "tab-1",
+	});
+	useSessionStore.setState({ status: "ready", sessionId: "session-1", cwd: "/tmp/project" });
+}
 const setSessionName = vi.fn(async (_name: string) => ({
 	type: "response" as const,
 	command: "set_session_name",
@@ -138,6 +169,7 @@ afterEach(async () => {
 		});
 	}
 	container?.remove();
+	setLanguageOverride(null);
 	useSessionStore.getState().reset();
 	useMessagesStore.getState().reset();
 	useToolsStore.getState().reset();
@@ -180,6 +212,7 @@ it.each(["web", "desktop"])("keeps a registered Home title and removes rename fr
 		// "Home chat" title beside a "Name · Home" pill. The heading keeps the words for a screen reader.
 		const pill = document.querySelector('[data-bot-banner="home"]');
 		expect(pill?.textContent).toBe(bots[0]!.name);
+		expect(document.querySelector(".omp-session-status-trigger")).not.toBeNull();
 		expect(pill?.className).not.toMatch(/\bhidden\b/);
 		expect(document.querySelector("[data-titlebar-session-name]")).toBeNull();
 		expect(document.querySelector("[data-titlebar-heading]")?.textContent).toBe(homeOf);
@@ -195,126 +228,137 @@ it.each(["web", "desktop"])("keeps a registered Home title and removes rename fr
 });
 
 describe("WebSessionBar", () => {
-	it("shows authoritative session usage and merged execution wall time", async () => {
-		useSessionStore.setState({ status: "ready", sessionId: "session-1", cwd: "/tmp/project" });
-		useMessagesStore.setState({
-			messages: [{ role: "assistant", timestamp: 1_000, duration: 2_000 }],
+	it("reads only the registered chat on its host, never ordinary tabs or a worker in the same folder", async () => {
+		const state = useBotsStore.getState().state;
+		onTestFinished(() => useBotsStore.setState({ state }));
+		const side = "/sessions/side.jsonl";
+		const bot = { ...quietBots("/sessions/home.jsonl", true)[0]!, device: "host", sessions: [side] };
+		useBotsStore.setState({ state: { ...state, bots: [bot] } });
+		const base = { cwd: bot.folder, kind: "chat" as const, status: "ready" as const, unreadDone: false };
+		useTabsStore.setState({
+			tabs: [
+				{ ...base, id: "ordinary", sessionPath: side },
+				{ ...base, id: "worker", device: "host", openedBy: "side" },
+				{ ...base, id: "side", device: "host", sessionPath: side },
+			],
+			activeTabId: "ordinary",
 		});
-		useToolsStore.setState({
-			finishedTools: new Map([
-				[
-					"tool-1",
-					{
-						toolName: "read",
-						args: {},
-						status: "done",
-						streamingArgs: "",
-						result: null,
-						isError: false,
-						startTime: 3_000,
-						endTime: 6_000,
-					},
-				],
-			]),
-		});
+		useSessionStore.setState({ status: "ready", sessionId: "session-1", cwd: bot.folder });
 		await mount();
-		await act(async () => Promise.resolve());
-
-		// The bar shows a status in words and one compact cost figure; the rest
-		// lives in the Session status popover.
-		expect(container.textContent).toContain("Ready");
-		expect(container.textContent).toContain("$0.12");
-		expect(container.textContent).not.toContain("1.5k");
-		const trigger = (container.querySelectorAll("button") as unknown as TestButton[]).find(button =>
-			(button as unknown as Element).getAttribute("aria-label")?.startsWith("Session status"),
-		);
-		expect(trigger).toBeDefined();
-		await act(async () => trigger?.click());
-		await act(async () => vi.dynamicImportSettled());
-		const popover = document.querySelector('[role="dialog"][aria-label="Session status"]');
-		expect(popover?.textContent).toContain("1.5k");
-		expect(popover?.textContent).toContain("$0.1234");
-		expect(popover?.textContent).toContain("50%");
-		expect(popover?.textContent).toContain("5.0s");
-		const insights = Array.from(popover?.querySelectorAll("button") ?? []).find(button =>
-			button.textContent?.includes("Open in Stats"),
-		) as unknown as TestButton | undefined;
-		await act(async () => insights?.click());
-		expect(useUiStore.getState()).toMatchObject({
-			destination: "insights",
-			insightsTab: "stats",
-			insightsStatsScope: "session",
-		});
-		expect(getSessionStats).toHaveBeenCalledTimes(1);
-		useUiStore.getState().closeDestination();
+		const trigger = () => document.querySelector(".omp-session-status-trigger");
+		expect(trigger()).toBeNull();
+		await act(async () => useTabsStore.setState({ activeTabId: "worker" }));
+		expect(trigger()).toBeNull();
+		expect(getSessionStats).not.toHaveBeenCalled();
+		await act(async () => useTabsStore.setState({ activeTabId: "side" }));
+		expect(trigger()?.textContent).toBe("$2.82 ($1.40)");
+		await act(async () => useBotsStore.setState({ state: { ...state, bots: [{ ...bot, workers: [] }] } }));
+		expect(getSessionStats).toHaveBeenCalledTimes(2);
+		await act(async () => useTabsStore.setState({ activeTabId: "ordinary" }));
+		expect(trigger()).toBeNull();
 	});
 
-	it("picks up spend that landed without a transcript entry", async () => {
-		let reads = 0;
-		getSessionStats.mockImplementation(async () => ({
-			type: "response" as const,
-			command: "get_session_stats" as const,
-			success: true as const,
-			data: {
-				sessionId: "session-1",
-				userMessages: 1,
-				assistantMessages: 1,
-				toolCalls: 1,
-				toolResults: 1,
-				totalMessages: 3,
-				tokens: { input: 100, output: 1_100, reasoning: 0, cacheRead: 200, cacheWrite: 100, total: 1_500 },
-				premiumRequests: 0,
-				cost: reads++ === 0 ? 0.1 : 0.25,
-			},
-		}));
-		// Mid-run: the transcript stops growing while subagents keep billing, so
-		// only the snapshot pulse can move the figure.
-		useSessionStore.setState({
-			status: "ready",
-			sessionId: "session-1",
-			cwd: "/tmp/project",
-			isStreaming: true,
-		});
-		await mount();
-		await act(async () => Promise.resolve());
-		expect(container.textContent).toContain("$0.1");
+	it.each(["en", "ko"] as const)(
+		"compares both days and today's bot and worker shares, then opens Stats (%s)",
+		async lang => {
+			await loadLocale(lang);
+			setLanguageOverride(lang);
+			selectBotChat();
+			await mount();
+			const ko = lang === "ko";
+			const trigger = document.querySelector<HTMLButtonElement>(".omp-session-status-trigger");
+			expect(trigger?.getAttribute("aria-label")).toBe(
+				ko ? "봇 상태, 오늘 $2.82, 전날 $1.40" : "Bot status, today $2.82, yesterday $1.40",
+			);
+			expect(trigger?.textContent).toBe("$2.82 ($1.40)");
+			await act(async () => trigger?.click());
+			await act(async () => vi.dynamicImportSettled());
+			const popover = document.querySelector(`[role="dialog"][aria-label="${ko ? "봇 상태" : "Bot status"}"]`);
+			expect(popover?.querySelector('[data-status-dot="success"]')?.textContent).toBe(ko ? "준비됨" : "Ready");
+			await act(async () => summarize("tab-1", { status: "running" }));
+			expect(popover?.querySelector('[data-status-dot="working"]')?.textContent).toBe(ko ? "작업 중" : "Working");
+			expect(Array.from(popover?.querySelectorAll("thead th") ?? [], cell => cell.textContent)).toEqual(
+				ko ? ["오늘", "전날"] : ["Today", "Yesterday"],
+			);
+			expect(
+				Array.from(popover?.querySelectorAll("tbody tr") ?? [], row =>
+					Array.from(row.querySelectorAll("td"), cell => cell.textContent),
+				),
+			).toEqual([
+				["$2.82", "$1.40"],
+				["2.2M", "1.5M"],
+				["66%", "—"],
+				ko ? ["1시간 2분", "8분 40초"] : ["1h 2m", "8m 40s"],
+				["14", "5"],
+			]);
+			expect(popover?.textContent).toContain(ko ? "압축된 기록 포함" : "Includes compacted history");
+			expect(popover?.textContent).toContain(
+				ko ? "본 세션 $0.42 · 하위 14개 $2.40" : "Main $0.42 · Workers (14) $2.40",
+			);
+			const insights = Array.from(popover?.querySelectorAll("button") ?? []).find(button =>
+				button.textContent?.includes(ko ? "통계에서 보기" : "Open in Stats"),
+			) as unknown as TestButton | undefined;
+			await act(async () => insights?.click());
+			expect(useUiStore.getState()).toMatchObject({
+				destination: "insights",
+				insightsTab: "stats",
+				insightsStatsScope: "session",
+			});
+			expect(getSessionStats).toHaveBeenCalledTimes(2);
+			useUiStore.getState().closeDestination();
+		},
+	);
 
+	it("picks up spend that landed without a transcript entry", async () => {
+		getSessionStats.mockResolvedValueOnce(statsResponse({ ...today, cost: 0, workerCost: 0 }));
+		selectBotChat();
+		useSessionStore.setState({ isStreaming: true });
+		await mount();
+		const trigger = document.querySelector(".omp-session-status-trigger");
+		expect(trigger?.textContent).toBe("2.2M (1.5M)");
+		expect(trigger?.getAttribute("aria-label")).toBe("Bot status, today 2.2M tokens, yesterday 1.5M tokens");
 		await act(async () => {
 			useSessionStore.setState(state => ({ statsPulse: state.statsPulse + 1 }));
 		});
-		await act(async () => Promise.resolve());
-		expect(container.textContent).toContain("$0.25");
+		expect(trigger?.textContent).toBe("$2.82 ($1.40)");
 		expect(getSessionStats).toHaveBeenCalledTimes(2);
 	});
 
-	it("keeps a zero spend out of the bar but in the trigger's name", async () => {
-		getSessionStats.mockImplementation(async () => ({
-			type: "response" as const,
-			command: "get_session_stats" as const,
-			success: true as const,
-			data: {
-				sessionId: "session-1",
-				userMessages: 0,
-				assistantMessages: 0,
-				toolCalls: 0,
-				toolResults: 0,
-				totalMessages: 0,
-				tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-				premiumRequests: 0,
-				cost: 0,
-			},
-		}));
-		useSessionStore.setState({ status: "ready", sessionId: "session-1", cwd: "/tmp/project" });
+	it("ignores a late usage reply after switching bot tabs with the same session ID", async () => {
+		const late = Promise.withResolvers<ReturnType<typeof statsResponse>>();
+		getSessionStats.mockReturnValueOnce(late.promise);
+		selectBotChat();
 		await mount();
-		await act(async () => Promise.resolve());
+		await act(async () => {
+			useTabsStore.setState({
+				tabs: [
+					{ id: "tab-2", botChatId: "bot-2", cwd: "/tmp/other", status: "ready", kind: "chat", unreadDone: false },
+				],
+				activeTabId: "tab-2",
+			});
+		});
+		expect(getSessionStats).toHaveBeenCalledTimes(2);
+		await act(async () => late.resolve(statsResponse({ ...today, cost: 42 })));
+		expect(document.querySelector(".omp-session-status-trigger")?.textContent).toBe("$2.82 ($1.40)");
+	});
 
-		expect(container.textContent).not.toContain("$0.00");
-		const trigger = (container.querySelectorAll("button") as unknown as TestButton[]).find(button =>
-			(button as unknown as Element).getAttribute("aria-label")?.startsWith("Session status"),
+	it("refreshes a quiet chat across midnight without waiting for a new message", async () => {
+		vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
+		vi.setSystemTime(new Date(2026, 11, 14, 23, 59, 59));
+		selectBotChat();
+		await mount();
+		expect(getSessionStats).toHaveBeenCalledTimes(1);
+		getSessionStats.mockResolvedValueOnce(
+			statsResponse({ ...today, cost: 0, tokens: 0, workerCost: 0, workerTokens: 0, workers: 0 }),
 		);
-		expect((trigger as unknown as Element | undefined)?.getAttribute("aria-label")).toBe(
-			"Session status, cost $0.00",
-		);
+		await act(async () => {
+			vi.advanceTimersByTime(1_000);
+		});
+		expect(document.querySelector(".omp-session-status-trigger")?.textContent).toBe("0 (1.5M)");
+		expect(getSessionStats).toHaveBeenCalledTimes(2);
 	});
 
 	it("names an untitled session by its first prompt, as the sidebar row does", async () => {

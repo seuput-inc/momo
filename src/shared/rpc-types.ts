@@ -3177,7 +3177,19 @@ export interface SessionPortProcess {
 // Session Stats
 // ============================================================================
 
+export interface BotUsageDay {
+	cost: number;
+	tokens: number;
+	cacheHitPercent: number | null;
+	durationMs: number;
+	workers: number;
+	workerCost: number;
+	workerTokens: number;
+}
+
 export interface SessionStats {
+	/** Calendar days on the bot's host, including its workers. */
+	botUsage?: { today: BotUsageDay; yesterday: BotUsageDay };
 	/** Entire journal, including pre-compaction history and sibling branches. */
 	history?: {
 		input: number;
