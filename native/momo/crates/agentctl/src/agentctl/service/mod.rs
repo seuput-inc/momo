@@ -2574,18 +2574,24 @@ pub fn host_worker_load() -> usize {
     let controls: Vec<_> = INSTANCES.relock().values().cloned().collect();
     let mut workers = HashSet::new();
     for ctl in &controls {
-        let state = ctl.host.state();
-        for tab in &state.tabs {
-            if tab.viewing || tab.device.is_some() || tab.opened_by_session.is_none() {
-                continue;
-            }
-            let up = tab.status.is_up() || tab.status == types::TabStatus::Starting;
-            if up && (tab.busy || !ctl.dispatches_settled(&tab.tab_id, true)) {
-                workers.insert(tab.tab_id.clone());
-            }
-        }
+        workers.extend(ctl.busy_workers());
     }
     workers.len() + sessions::queue::inflight()
+}
+
+impl AgentControl {
+    /// This service's share of `host_worker_load`: the tabs it counts as workers holding a slot.
+    pub(crate) fn busy_workers(&self) -> Vec<String> {
+        let state = self.host.state();
+        state
+            .tabs
+            .iter()
+            .filter(|tab| !tab.viewing && tab.device.is_none() && tab.opened_by_session.is_some())
+            .filter(|tab| tab.status.is_up() || tab.status == types::TabStatus::Starting)
+            .filter(|tab| tab.busy || !self.dispatches_settled(&tab.tab_id, true))
+            .map(|tab| tab.tab_id.clone())
+            .collect()
+    }
 }
 
 /// The host MCP scope of the bot whose folder `cwd` is (`BotRecord::host_mcp`: `None` = every server), or `None` outside
