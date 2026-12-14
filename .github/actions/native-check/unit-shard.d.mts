@@ -17,6 +17,10 @@ export declare function invocationBatches(names: string[], total: number, maxCha
 export declare function orderPlans<T extends { target: Pick<TestBinary, "name" | "manifestPath">; tests: string[] }>(
 	plans: T[],
 ): T[];
+export declare function schedulePlans<T extends { target: Pick<TestBinary, "name" | "manifestPath">; tests: string[] }>(
+	plans: AsyncIterable<T>,
+	platform: NodeJS.Platform,
+): AsyncGenerator<T>;
 export declare function runPool<T>(
 	tasks: (() => Promise<T>)[] | AsyncIterable<() => Promise<T>>,
 	limit: number,

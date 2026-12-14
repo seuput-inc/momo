@@ -138,6 +138,9 @@ jobs:
       - run: bun run check:types
       - run: bunx biome check --max-diagnostics=none src e2e resources scripts
       - run: bun scripts/lint-surfaces.mjs
+      # These tooling tests are outside the renderer shards.
+      - name: Check CI scheduling and native shard coverage
+        run: bunx vitest run scripts/ci-workflow.test.ts scripts/release-macos-critical-path.test.ts
       - name: All host and preload paths have a Rust migration disposition
         run: bun scripts/rust-runtime-scope.ts --check-inventory
       # The committed notices against node_modules and every Cargo.lock, never regenerated first: a lock changed without
@@ -195,13 +198,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # The production build (also what the macOS job launches): release.yml's
-  # `build` job.
+  # The production build also supplies the manual Windows Playwright suite.
   build:
+    outputs:
+      e2e-ready: ${{ steps.e2e-out.outcome }}
     needs: gate
     if: "!cancelled() && (github.event_name != 'push' || (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v')))"
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: ${{ inputs.e2e && 15 || 10 }}
     permissions:
       contents: read
       actions: read # the failure report reads this run's jobs
@@ -211,10 +215,21 @@ jobs:
         with:
           bun-version: 1.4.4
       - uses: ./.github/actions/install
-      - run: bun run build
+      - id: bundle
+        run: bun run build
       # CI normally skips the immutable snapshot that local builds publish.
       - run: bun scripts/out-snapshot.ts publish
       - run: bun scripts/check-build-paths.ts
+      # An unrelated snapshot/path failure must not suppress the E2E results.
+      - id: e2e-out
+        if: ${{ !cancelled() && inputs.e2e && needs.gate.result == 'success' && steps.bundle.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: out
+          path: out/
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
       - if: failure()
         run: bash scripts/ci-failure.sh
         env:
@@ -259,32 +274,15 @@ jobs:
       actions: read # the failure reports read this run's jobs
     uses: ./.github/workflows/mac-checks.yml
 
-  # The manual full suite: the same sharded layout as release.yml's gate
-  # (e2e-shards.yml). The shards need the app bundle, so it is built and
-  # uploaded first, on Linux (the bundle is byte-identical on every OS).
-  build-out:
+  # A full dispatch warms the Windows caches while build produces the single bundle.
+  windows-host:
     needs: gate
     if: "!cancelled() && inputs.e2e && needs.gate.result == 'success'"
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.4
-      - uses: ./.github/actions/install
-      - run: bun run build
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: out
-          path: out/
-          if-no-files-found: error
-          retention-days: 1
+    uses: ./.github/workflows/e2e-windows-host.yml
 
-  # Launches the built app on Windows (the Tauri host, WebView2): the full suite, against the latest published omp
-  # (no provider credentials, each suite uses an isolated agent dir).
   e2e:
-    needs: build-out
+    needs: [build, windows-host]
+    if: ${{ !cancelled() && inputs.e2e && needs.build.outputs.e2e-ready == 'success' && needs.windows-host.result == 'success' }}
     permissions:
       contents: read
     uses: ./.github/workflows/e2e-shards.yml

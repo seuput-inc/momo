@@ -98,8 +98,7 @@ runs:
       working-directory: native/momo
       env:
         UNIT_SHARD_SCRIPT: ${{ github.action_path }}/unit-shard.mjs
-      # Build all --lib tests once. Run binaries as Cargo finishes linking them on macOS
-      # and heaviest first on Linux, with the same two-binary concurrency limit.
+      # Start tests as Cargo finishes linking (all on macOS, heavy crates first on Linux).
       run: node "$UNIT_SHARD_SCRIPT" "1/1"
 
     - name: cargo test (unit shard ${{ inputs.shard }})
