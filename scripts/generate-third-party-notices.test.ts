@@ -1,0 +1,109 @@
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+	committedCrateList,
+	formatCrateList,
+	parseCrateList,
+	WORKSPACES,
+	type WorkspaceName,
+} from "./gen-crate-notices";
+import { CRATE_TEXTS_HEADING } from "./generate-third-party-notices";
+
+// THIRD_PARTY_NOTICES.txt holds the five Rust crate lists the app no longer carries beside it: every crate in its own
+// binary's section, each license text once in section 8.
+const root = path.join(import.meta.dirname, "..");
+const RULE = "=".repeat(78);
+const THIN = "-".repeat(78);
+const names = Object.keys(WORKSPACES) as WorkspaceName[];
+const committed = (name: WorkspaceName) => readFileSync(path.join(root, WORKSPACES[name].output), "utf8");
+
+/**
+ * The entries of section 8 that are `text`: its `[n]` line, a blank line, the text, a blank line, the rule. Not the same
+ * words inside a longer text (an MIT license whose copyright line ends in "]", then the bare terms another crate ships).
+ */
+function entries(section: string, text: string): number {
+	const body = `\n\n${text}\n\n${THIN}\n`;
+	let found = 0;
+	for (let at = section.indexOf(body); at >= 0; at = section.indexOf(body, at + 1)) {
+		if (/\n\[\d+\]$/.test(section.slice(Math.max(0, at - 12), at))) found++;
+	}
+	return found;
+}
+
+describe("the committed crate lists", () => {
+	it("read back to the very files", () => {
+		for (const name of names) expect(formatCrateList(committedCrateList(name)), name).toBe(committed(name));
+	});
+
+	it("refuse a list that does not read back to the file", () => {
+		const file = committed("preview");
+		const last = file.lastIndexOf("\n[27]\n");
+		expect(last).toBeGreaterThan(0);
+		// The last text gone: a crate still names it.
+		expect(() => parseCrateList(`${file.slice(0, last)}\n`)).toThrow(/crate list/);
+		// A crate naming a text the list lacks.
+		expect(file).toMatch(/ \[1,2\]\n/);
+		expect(() => parseCrateList(file.replace(/ \[1,2\]\n/, " [1,28]\n"))).toThrow(/crate list/);
+	});
+
+	it("refuse a text number that is not one of the list's texts", () => {
+		// Numbers start at 1: a [0] would name no text at all.
+		expect(() => parseCrateList(committed("preview").replace(/ \[1,2\]\n/, " [0,1,2]\n"))).toThrow(/crate line/);
+	});
+
+	it("refuse a text no crate ships, in the middle or at the end", () => {
+		const file = committed("preview");
+		// base64 alone ships [2]; windows-link and windows-sys alone ship [27], the last.
+		expect(file.match(/ \[(\d+,)*2(,\d+)*\]\n/g)).toEqual([" [1,2]\n"]);
+		expect(file.match(/ \[(\d+,)*27(,\d+)*\]\n/g)).toEqual([" [26,27]\n", " [26,27]\n"]);
+		expect(() => parseCrateList(file.replace(/ \[1,2\]\n/, " [1]\n"))).toThrow(/no crate ships text \[2\]/);
+		// Without a crate naming it, the last text would otherwise be read as the end of [26].
+		expect(() => parseCrateList(file.replaceAll(" [26,27]\n", " [26]\n"))).toThrow(/\[26\]/);
+		// The same for a numbered text after the last one.
+		expect(() => parseCrateList(`${file}\n[28]\n\nUnshipped text\n\n${THIN}\n`)).toThrow(/\[27\]/);
+	});
+
+	it("refuse an unlicensed list that differs from the crates that ship no text", () => {
+		const file = committed("shell");
+		const first = /\n- .+\n/.exec(file)?.[0] ?? "";
+		expect(first).not.toBe("");
+		expect(() => parseCrateList(file.replace(first, "\n"))).toThrow(/ship no text/);
+	});
+});
+
+describe("THIRD_PARTY_NOTICES.txt", () => {
+	const notices = readFileSync(path.join(root, "THIRD_PARTY_NOTICES.txt"), "utf8");
+	const lists = names.map(name => committedCrateList(name));
+	const textsAt = notices.indexOf(`${RULE}\n${CRATE_TEXTS_HEADING}\n${RULE}\n`);
+	const texts = notices.slice(textsAt);
+
+	it("holds each license text of the Rust crates once", () => {
+		expect(textsAt).toBeGreaterThan(0);
+		const distinct = new Set(lists.flatMap(list => list.texts));
+		expect(texts).toContain(`\n${distinct.size} distinct texts.\n`);
+		for (const text of distinct) expect(entries(texts, text)).toBe(1);
+	});
+
+	it("lists every crate of every binary in its own section with the texts it ships", () => {
+		const starts = [3, 4, 5, 6, 7].map(section => notices.indexOf(`${RULE}\n${section}. Rust crates linked into `));
+		for (const [index, list] of lists.entries()) {
+			expect(starts[index], names[index]).toBeGreaterThan(0);
+			const section = notices.slice(starts[index], starts[index + 1] ?? textsAt);
+			expect(section).toContain(`\n${list.preamble.join("\n")}\n`);
+			for (const crate of list.crates) {
+				const line = section.split("\n").filter(row => row.startsWith(`${crate.entry} [`));
+				expect(line, crate.entry).toHaveLength(1);
+				const numbers = /\[([\d,]*|none shipped)\]$/.exec(line[0])?.[1] ?? "";
+				const global = numbers === "none shipped" ? [] : numbers.split(",").map(Number);
+				expect(global, crate.entry).toHaveLength(crate.texts.length);
+				global.forEach((number, at) => {
+					expect(texts, `${crate.entry} [${number}]`).toContain(
+						`\n[${number}]\n\n${list.texts[crate.texts[at] - 1]}\n\n${THIN}\n`,
+					);
+				});
+			}
+			for (const entry of list.unlicensed) expect(section).toContain(`\n- ${entry}\n`);
+		}
+	});
+});

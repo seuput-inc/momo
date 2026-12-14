@@ -6,8 +6,9 @@
  * What ships: electron-builder packs `out/**` and no node_modules, so a package is in
  * the app when main, preload or the renderer bundle it. The shipped set is taken as the
  * production closure of package.json `dependencies` (plus `optionalDependencies` that
- * are installed), read from node_modules. Node is in section 2 and the shell's crates in sections 5 and 6; the
- * system WebView is the OS's, and no Electron or CEF ships. This is a superset of
+ * are installed), read from node_modules. The Rust crates of the binaries Momo builds are in sections 3 to 7, each
+ * of their license texts once in section 8 (`crateSections`); the system WebView is the OS's, and no Electron or CEF
+ * ships. This is a superset of
  * what Rollup tree-shook into `out/`, never a subset. The few devDependencies the
  * bundles import are type-only (unified, remark-parse, micromark-*), so none are added.
  * A package built for some platforms only (its package.json names `os` or `cpu`: a
@@ -25,7 +26,7 @@ import interfacesPin from "../resources/momo-builtin/interfaces/interfaces-confi
 import mattPin from "../resources/momo-builtin/matt/matt-config.json" with { type: "json" };
 import ponytailPin from "../resources/momo-builtin/ponytail/ponytail-config.json" with { type: "json" };
 import agentDesktopPin from "./agent-desktop-pin.json" with { type: "json" };
-import { committedCrateList } from "./gen-crate-notices";
+import { committedCrateList, unlicensedNote, type WorkspaceName } from "./gen-crate-notices";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OUTPUT = join(ROOT, "THIRD_PARTY_NOTICES.txt");
@@ -430,7 +431,7 @@ function vendoredSections(): string {
 			"A2UI (https://github.com/a2ui-project/a2ui)",
 			"Copyright 2025 Google LLC. Licensed under the Apache License, Version 2.0 (full text:",
 			"LICENSES/Apache-2.0.txt, shipped beside this file). The npm package @a2ui/web_core is listed in",
-			"section 3; the files below are derived from the A2UI specification and are modified by SeuPut.",
+			"section 1; the files below are derived from the A2UI specification and are modified by SeuPut.",
 			"",
 			"- resources/gui-bridge/modes/a2ui-catalog.json",
 			"  <- catalogs/basic/v1/catalog.json (no Video or AudioPlayer, Image.url a literal string,",
@@ -1018,6 +1019,61 @@ function vendoredSections(): string {
 	].join(`\n\n${THIN}\n\n`);
 }
 
+/** Sections 3 to 7: the crates each binary links (scripts/gen-crate-notices.ts), as their committed lists name them. */
+const CRATE_SECTIONS: [WorkspaceName, string][] = [
+	["ai-memory", `3. Rust crates linked into the bundled ai-memory ${aiMemorySource.version} binary`],
+	["momo", "4. Rust crates linked into Momo's own native binaries (native/momo)"],
+	["shell", "5. Rust crates linked into Momo's shell library and launcher (native/momo/crates/shell)"],
+	["tauri", "6. Rust crates linked into Momo's Tauri shell (native/momo/crates/tauri-shell)"],
+	["preview", "7. Rust crates linked into Momo's Preview driver (native/momo/crates/shell-preview)"],
+];
+export const CRATE_TEXTS_HEADING = "8. License and notice texts of the Rust crates in sections 3 to 7";
+
+/**
+ * Sections 3 to 8: each binary's section lists its crates with numbers into section 8, which holds every distinct text
+ * of the five lists once (a crate's Apache-2.0 or MIT license that the crates of several binaries ship appears once).
+ * The lists themselves stay out of the package.
+ */
+function crateSections(): string[] {
+	const numbers = new Map<string, number>();
+	const out: string[] = [];
+	for (const [name, heading] of CRATE_SECTIONS) {
+		const list = committedCrateList(name);
+		const number = (local: number): number => {
+			const text = list.texts[local - 1];
+			if (text === undefined) throw new Error(`${name}: a crate names text [${local}], which the list lacks`);
+			if (!numbers.has(text)) numbers.set(text, numbers.size + 1);
+			return numbers.get(text) as number;
+		};
+		out.push(
+			RULE,
+			heading,
+			RULE,
+			"",
+			...list.preamble,
+			"",
+			"Crates: name version (SPDX license expression) repository [license text numbers in section 8]",
+			"",
+			...list.crates.map(crate => `${crate.entry} [${crate.texts.map(number).join(",") || "none shipped"}]`),
+			"",
+		);
+		if (list.unlicensed.length) out.push(...unlicensedNote(list.unlicensed));
+	}
+	out.push(
+		RULE,
+		CRATE_TEXTS_HEADING,
+		RULE,
+		"",
+		"Every distinct license and notice text the crates in sections 3 to 7 ship, reproduced once each: the",
+		"numbers after a crate in those sections are the numbers below.",
+		"",
+		`${numbers.size} distinct texts.`,
+		"",
+	);
+	for (const [text, id] of numbers) out.push(`[${id}]`, "", text, "", THIN, "");
+	return out;
+}
+
 function generate(): { text: string; flagged: string[] } {
 	const { components, missing } = collect();
 	if (missing.length) throw new Error(`dependencies not installed (run bun install): ${missing.join(", ")}`);
@@ -1054,7 +1110,8 @@ function generate(): { text: string; flagged: string[] } {
 		"scripts/generate-third-party-notices.ts from node_modules (bun run gen:licenses); do not",
 		"edit it by hand.",
 		"",
-		"The desktop shell uses Tauri 2 and the operating system's WebView.",
+		"The desktop shell uses Tauri 2 and the operating system's WebView. Sections 3 to 7 list the",
+		"Rust crates linked into the binaries Momo builds; section 8 holds each of their license texts once.",
 		"",
 		`${all.length} npm components, in ${groups.size + unlicensed.length} license texts.`,
 		"",
@@ -1085,52 +1142,23 @@ function generate(): { text: string; flagged: string[] } {
 		);
 	}
 	out.push(RULE, "2. Vendored and bundled non-npm components", RULE, "", vendoredSections(), "");
-	out.push(
-		RULE,
-		`3. Rust crates linked into the bundled ai-memory ${aiMemorySource.version} binary`,
-		RULE,
-		"",
-		committedCrateList("ai-memory"),
-		"",
-		RULE,
-		"4. Rust crates linked into Momo's own native binaries (native/momo)",
-		RULE,
-		"",
-		committedCrateList("momo"),
-		"",
-		RULE,
-		"5. Rust crates linked into Momo's shell library and launcher (native/momo/crates/shell)",
-		RULE,
-		"",
-		committedCrateList("shell"),
-		"",
-		RULE,
-		"6. Rust crates linked into Momo's Tauri shell (native/momo/crates/tauri-shell)",
-		RULE,
-		"",
-		committedCrateList("tauri"),
-		"",
-		RULE,
-		"7. Rust crates linked into Momo's Preview driver (native/momo/crates/shell-preview)",
-		RULE,
-		"",
-		committedCrateList("preview"),
-		"",
-	);
+	out.push(...crateSections());
 	return { text: `${out.join("\n").replace(/\n{4,}/g, "\n\n\n")}`, flagged };
 }
 
-const { text, flagged } = generate();
-for (const entry of flagged) console.warn(`license needs review: ${entry}`);
+if (import.meta.main) {
+	const { text, flagged } = generate();
+	for (const entry of flagged) console.warn(`license needs review: ${entry}`);
 
-if (process.argv.includes("--check")) {
-	const current = existsSync(OUTPUT) ? readFileSync(OUTPUT, "utf8") : "";
-	if (current !== text) {
-		console.error("THIRD_PARTY_NOTICES.txt is stale: run `bun run gen:licenses` and commit it.");
-		process.exit(1);
+	if (process.argv.includes("--check")) {
+		const current = existsSync(OUTPUT) ? readFileSync(OUTPUT, "utf8") : "";
+		if (current !== text) {
+			console.error("THIRD_PARTY_NOTICES.txt is stale: run `bun run gen:licenses` and commit it.");
+			process.exit(1);
+		}
+		console.log("THIRD_PARTY_NOTICES.txt is up to date.");
+	} else {
+		writeFileSync(OUTPUT, text);
+		console.log(`Wrote THIRD_PARTY_NOTICES.txt (${text.length} bytes).`);
 	}
-	console.log("THIRD_PARTY_NOTICES.txt is up to date.");
-} else {
-	writeFileSync(OUTPUT, text);
-	console.log(`Wrote THIRD_PARTY_NOTICES.txt (${text.length} bytes).`);
 }

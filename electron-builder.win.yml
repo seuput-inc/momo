@@ -55,8 +55,12 @@ extraResources:
     to: NOTICE
   - from: THIRD_PARTY_NOTICES.txt
     to: THIRD_PARTY_NOTICES.txt
+  # Not the Rust crate lists scripts/gen-crate-notices.ts commits there: THIRD_PARTY_NOTICES.txt carries every crate and
+  # each license text once (sections 3 to 8). scripts/package-mac.ts (NOT_SHIPPED) leaves out the same files.
   - from: LICENSES
     to: LICENSES
+    filter:
+      - "!*-dependencies.txt"
 protocols:
   - name: momo
     schemes:
