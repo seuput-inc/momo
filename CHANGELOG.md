@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.18.0] - 2026-12-14
+
+이제 Momo에서 MCP 서버를 연결하고 스킬을 검토해 설치할 수 있으며, 대화가 긴 봇도 더 빨리 열립니다.
+
+- **MCP 허브** — 14개 프리셋에서 서버를 고르거나 stdio, HTTP, SSE 서버를 직접 추가하고 편집할 수 있습니다. 서버를 펼쳐 도구를 확인하고, OAuth나 토큰으로 인증한 뒤 연결을 테스트하세요. 서버 설정은 모든 에이전트 백엔드와 동기화되고 각 봇의 허용 목록도 반영됩니다. (#616)
+- **스킬 허브** — 스킬을 한곳에서 검색하고 필터로 좁혀 사용 횟수와 성공률을 확인하거나 바로 편집하세요. 카탈로그에서 한 번의 클릭으로 설치하고, 봇이 스스로 익힌 스킬을 이전 버전으로 되돌리거나 전역 스킬로 승격할 수 있습니다. GitHub나 로컬 폴더에서 설치할 때는 Rust 검사기가 프롬프트 인젝션, 숨은 유니코드 제어 문자, 원격 코드 실행, 자격 증명 접근 등 위험한 패턴을 차단하고 설치 직전에 내용이 바뀌지 않았는지 다시 확인합니다. (#617)
+- **대용량 봇 열기** — 대화 기록을 순차적으로 읽어 초기 전송량을 최대 60분의 1로 줄이고 긴 줄 검사를 127배 빠르게 했습니다. 이미지와 3D 모델은 화면에 들어올 때 불러오고, 쓰지 않는 WebGL 자원은 해제합니다. 완료 목록을 접어 두면 서버 요청도 줄어듭니다. (#625)
+- **봇 설정** — ‘둘러보기’와 메모리 정리 스위치를 없앴습니다. 홈 대화가 있는 봇은 매일 현지 시각 오전 3시에 자동으로 메모리를 정리하도록 예약됩니다. (#621)
+- **계정 목록** — 사용량과 설정에서 계정을 표시 이름 기준으로 A부터 Z까지 같은 순서로 보여 줍니다. (#614)
+- **답변 속 파일** — 파일 링크와 경로는 답변 본문에 그대로 두고 하단에 파일 카드를 자동으로 덧붙이지 않습니다. (#611)
+- **일회성 알람** — 에이전트가 만든 일회성 알람은 실행이 끝나는 즉시 정리합니다. 예약된 알람과 반복 일정은 유지합니다. (#620)
+- **업데이트 후 작업 재개** — 재시작 후에도 백그라운드 워커가 원래 사용하던 계정으로 작업을 이어 갑니다. 재시도 상태에 계속 멈추거나 재시도가 남았는데도 실패를 보고하던 문제를 고쳤습니다. (#609, #612)
+- **한도에 따른 계정 전환** — 구독 한도와 월간 한도 메시지도 인식해 다른 계정이나 백엔드에서 같은 모델로 작업을 이어 갑니다. (#610)
+- **Apple Foundation Models** — 격리된 계정에 연결하지 않은 모델인 `Apple AFM 3 Core Advanced`가 자동으로 활성화되거나 모델 목록에 나타나던 문제를 고쳤습니다. (#613)
+- **MCP 연결** — 데스크톱 세션에서 서버 목록 조회, 서버 추가, 로그인, 연결 테스트가 다시 작동합니다. (#615)
+- **세션 정리** — 격리된 계정의 세션을 삭제할 때 발생하던 오류와 작업을 마친 워커가 ‘✓ 대기’ 상태로 쌓이던 문제를 고쳤습니다. (#624)
+- **워커 완료 알림** — 워커가 질문하거나 작업이 막혔다고 보고한 뒤 대기 중인 후속 작업을 마치면 완료 메시지를 한 번 보내고 다른 워커가 실행될 자리를 비웁니다. (#626)
+- **테스트 안정화** — 격리 실행에 이전 세션의 승인 모드가 섞이지 않게 하고, 페어링한 기기의 두 가지 모델 요청 형식을 모두 검사합니다. (#623)
+
+<!-- en -->
+
+You can now connect MCP servers and review and install skills in Momo, and bots with long chat histories open faster.
+
+- **MCP hub** — Choose from 14 presets or add and edit custom stdio, HTTP and SSE servers. Expand a server to see its tools, sign in with OAuth or a token and test the connection. Server settings sync across all agent backends and respect each bot’s allowlist. (#616)
+- **Skills hub** — Search and filter skills in one place, check usage counts and success rates, and edit skills inline. Install from the catalog in one click, restore an earlier version of a skill your bot learned or make it available globally. For GitHub and local installs, a Rust scanner blocks risky patterns such as prompt injection, hidden Unicode controls, remote code execution and credential access. Momo checks again just before installation to make sure the reviewed content hasn’t changed. (#617)
+- **Opening large bots** — Momo streams chat history, cutting the initial transfer to as little as 1/60 of its previous size and checking long lines 127 times faster. Images and 3D models load as they come into view, and Momo releases unused WebGL resources. Keeping the completed list collapsed also saves server requests. (#625)
+- **Bot settings** — Removed Look around and the memory cleanup switch. Momo now schedules memory cleanup for each bot with a home chat every day at 3 a.m. local time. (#621)
+- **Account lists** — Usage and Settings now show accounts in the same A–Z order by display name. (#614)
+- **Files in replies** — File links and paths stay inline. Momo no longer adds file cards at the bottom of each reply. (#611)
+- **One-time alarms** — Momo removes one-time alarms created by agents as soon as they finish. Upcoming alarms and recurring schedules stay in place. (#620)
+- **Resuming work after updates** — Background workers now resume on their original account after a restart, even when it isn’t the default. Fixed retries getting stuck and failures being reported while retries were still available. (#609, #612)
+- **Account switching** — Momo now recognizes subscription and monthly limit messages and continues with the same model on another account or backend. (#610)
+- **Apple Foundation Models** — Fixed `Apple AFM 3 Core Advanced` being enabled or listed automatically for isolated accounts that hadn’t connected it. (#613)
+- **MCP connections** — Restored server listings, server setup, sign-in and connection tests in desktop sessions. (#615)
+- **Session cleanup** — Fixed errors when deleting sessions from isolated accounts and finished workers piling up as waiting. (#624)
+- **Worker notifications** — When a worker asks a question or reports a blocker and then finishes a queued follow-up, Momo delivers one completion message and frees the worker slot. (#626)
+- **Test reliability** — Isolated runs no longer inherit a session’s approval mode, and tests now cover both model request formats used by paired devices. (#623)
+
 ## [0.17.0] - 2026-12-14
 
 이제 오케스트레이션의 `이미지 생성` 역할로 구독 계정에서 이미지를 만들 수 있고, 계정의 크레딧이나 한도가 소진되어도 다른 계정으로 바꿔 작업을 이어 갑니다.
