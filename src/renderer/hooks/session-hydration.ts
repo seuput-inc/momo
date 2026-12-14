@@ -731,7 +731,7 @@ function commitHydration({
 	if (!unchanged) {
 		const fetched = page?.messages ?? [];
 		const current = messages?.getState().messages ?? [];
-		const merged = mergeFetchedTranscript(fetched, before.messages, current);
+		const merged = mergeFetchedTranscript(fetched, before.messages, current, messages?.getState().liveMessages);
 		const retained = restored ? reuseSeededRows(merged, before.messages) : retainLoadedHistory(merged, current);
 		const prevCursor =
 			!restored && retained.length > merged.length ? messages?.getState().prevCursor : page?.prevCursor;

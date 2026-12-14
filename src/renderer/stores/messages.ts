@@ -298,11 +298,19 @@ function shownBetweenRuns(
 	};
 }
 
-/** Preserve only committed rows appended after a transcript request began. */
+/**
+ * Preserve only committed rows appended after a transcript request began, where the host has them. A row the page
+ * lacks goes right under the row before it that the page holds. With no such row, it goes above the first page row the
+ * host wrote after it (a later commit's row, or one delivered live since: `live`), because the page began below it: a
+ * tail page that a large prompt cut short at the prompt that replaced a turn whose end landed during the read (the
+ * owner's Antigravity bot chat, 15 Dec 2026: the stopped turn showed under the next prompt and its answer). Otherwise
+ * the page was read before the row was written, and it goes under the page.
+ */
 export function mergeFetchedTranscript(
 	fetched: AgentMessage[],
 	before: AgentMessage[],
 	current: AgentMessage[],
+	live: readonly AgentMessage[] = [],
 ): AgentMessage[] {
 	// Only rows appended while the request was in flight can survive outside the returned page.
 	if (current.length <= before.length) return fetched;
@@ -315,14 +323,27 @@ export function mergeFetchedTranscript(
 	});
 	if (!prefixIntact) return fetched;
 	const fetchedIds = new Set(fetched.flatMap(message => (message.entryId ? [message.entryId] : [])));
-	const tail = current
-		.slice(before.length)
-		.filter(message =>
-			message.entryId
-				? !fetchedIds.has(message.entryId)
-				: isOptimisticUser(message) && !optimisticUserWasCommitted(message, fetched),
-		);
-	return tail.length === 0 ? fetched : [...fetched, ...tail];
+	const added = current.slice(before.length);
+	const kept = (message: AgentMessage) =>
+		message.entryId
+			? !fetchedIds.has(message.entryId)
+			: isOptimisticUser(message) && !optimisticUserWasCommitted(message, fetched);
+	if (!added.some(kept)) return fetched;
+	const merged = [...fetched];
+	const leading: AgentMessage[] = [];
+	const newer = new Set(live.flatMap(message => (message.entryId ? [message.entryId] : [])));
+	let at = -1;
+	for (const message of added) {
+		if (message.entryId && fetchedIds.has(message.entryId)) {
+			newer.add(message.entryId);
+			at = merged.findIndex(entry => entry.entryId === message.entryId);
+		} else if (!kept(message)) continue;
+		else if (at >= 0) merged.splice(++at, 0, message);
+		else leading.push(message);
+	}
+	if (leading.length === 0) return merged;
+	const above = merged.findIndex(entry => entry.entryId !== undefined && newer.has(entry.entryId));
+	return above < 0 ? [...merged, ...leading] : [...merged.slice(0, above), ...leading, ...merged.slice(above)];
 }
 
 export const createMessagesStore = () =>

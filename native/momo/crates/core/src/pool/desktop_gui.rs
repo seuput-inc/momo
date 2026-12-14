@@ -514,15 +514,22 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
             Fault::new("unsupported", format!("Unsupported desktop command {kind}"))
         })?,
     };
+    // A non-OMP lane has no bridge: it answers these itself. `read_image_blob` reads a picture its transcript page
+    // handed a paired device by reference (`imageRefs`, agent_lane/image_refs.rs).
     if !omp
         && matches!(
             kind,
-            "get_settings" | "set_setting" | "get_available_models" | "get_providers"
+            "get_settings"
+                | "set_setting"
+                | "get_available_models"
+                | "get_providers"
+                | "read_image_blob"
         )
     {
         let message = match kind {
             "get_settings" => json!({"type":kind,"paths":params["paths"]}),
             "set_setting" => json!({"type":kind,"path":params["path"],"value":params["value"]}),
+            "read_image_blob" => json!({"type":kind,"ref":params["ref"]}),
             _ => json!({"type":kind}),
         };
         let response = lane
