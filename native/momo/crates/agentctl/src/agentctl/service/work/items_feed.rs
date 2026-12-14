@@ -14,9 +14,11 @@ use super::super::host::HostState;
 use super::super::js::{one_line, trim};
 use super::super::state::{BackgroundTaskInfo, LiveWorkerInfo};
 use super::super::types::{
-    ControlTab, DeviceState, Schedule, ScheduleEvent, ScheduleFrequency, SchedulesState,
+    ControlTab, DeviceState, Schedule, ScheduleEvent, ScheduleFrequency, ScheduleRun,
+    SchedulesState,
 };
 use super::super::util::join;
+use super::super::wrap::AGENT_SCHEDULE_PREFIX;
 use super::bots::{
     BotView, collect_worker_items, new_id, validate_item_batch, worker_json, worker_tab,
 };
@@ -561,17 +563,41 @@ fn bot_home_background_schedules(
     out
 }
 
+/// An agent's one-time schedule or wait (`[agent] …`: `at`, `in_minutes`, a wait with a deadline or a GitHub run wait)
+/// that spent its start and whose newest run ended, however it ended: never started again, and the engine deletes it
+/// as that run ends (`drop_ended_agent_once`), so a bot's routines never list one (a journal from before #620 or an
+/// older host included). The owner's own and an agent's repeating routines stay with their failures. Mirrors
+/// `spentAgentOnce` in `bot-automations.ts`.
+fn spent_agent_once(schedule: &Schedule, last: Option<&ScheduleRun>) -> bool {
+    let one_time = match &schedule.draft.frequency {
+        ScheduleFrequency::Once { .. } => true,
+        ScheduleFrequency::Event { event, by } => {
+            by.is_some()
+                || matches!(event.as_ref(), ScheduleEvent::Github { run: Some(run), .. } if run.is_object())
+        }
+        _ => false,
+    };
+    one_time
+        && !schedule.draft.enabled
+        && schedule.draft.name.starts_with(AGENT_SCHEDULE_PREFIX)
+        && last.is_some_and(|run| run.status != "running")
+}
+
 fn bot_home_routines(bot: &BotRecord, schedules: &SchedulesState) -> Vec<Value> {
+    let last_of = |schedule: &Schedule| {
+        schedules
+            .runs
+            .iter()
+            .find(|run| run.schedule_id == schedule.id)
+    };
     let mut rows: Vec<(usize, u8, Option<f64>, Value)> = schedules
         .schedules
         .iter()
         .filter(|schedule| is_bot_schedule(bot, schedule))
+        .filter(|schedule| !spent_agent_once(schedule, last_of(schedule)))
         .enumerate()
         .map(|(index, schedule)| {
-            let last = schedules
-                .runs
-                .iter()
-                .find(|run| run.schedule_id == schedule.id);
+            let last = last_of(schedule);
             let next = schedules.next_runs.get(&schedule.id).cloned().flatten();
             let state = if last.is_some_and(|run| run.status == "running") {
                 "running"
@@ -1155,5 +1181,68 @@ impl AgentControl {
                 .port()
                 .tell("itemsV2Changed", &json!({"botHomes":true}));
         }
+    }
+}
+
+#[cfg(test)]
+mod routine_tests {
+    use super::*;
+
+    #[test]
+    fn a_bots_routines_leave_out_an_agents_spent_one_time_start_and_keep_the_rest() {
+        let bot = BotRecord {
+            id: "b".into(),
+            folder: "/bot".into(),
+            ..Default::default()
+        };
+        let once = json!({"kind": "once", "at": "2026-12-14T05:00:00Z"});
+        let wait = json!({"kind": "event", "event": {"source": "files", "path": "/bot"}, "by": "2026-12-14T05:00:00Z"});
+        let every = json!({"kind": "interval", "minutes": 60});
+        let schedule = |id: &str, name: &str, frequency: &Value, enabled: bool| {
+            json!({"id": id, "name": name, "prompt": "p", "cwd": "/bot", "frequency": frequency,
+                "model": null, "autoApprove": false, "enabled": enabled, "createdAt": "2026-12-14T00:00:00Z"})
+        };
+        let run = |id: &str, status: &str| {
+            json!({"id": format!("r-{id}"), "scheduleId": id, "trigger": "schedule",
+                "startedAt": "2026-12-14T05:00:00Z", "endedAt": "2026-12-14T05:01:00Z", "status": status})
+        };
+        let state: SchedulesState = serde_json::from_value(json!({
+            "paused": false,
+            "schedules": [
+                schedule("failed", "[agent] failed", &once, false),
+                schedule("stopped", "[agent] stopped", &once, false),
+                schedule("missed", "[agent] missed", &wait, false),
+                schedule("running", "[agent] running", &once, false),
+                schedule("paused", "[agent] paused", &once, false),
+                schedule("later", "[agent] later", &once, true),
+                schedule("every", "[agent] every", &every, true),
+                schedule("mine", "Mine", &once, false),
+            ],
+            "runs": [
+                run("failed", "failed"),
+                run("stopped", "stopped"),
+                run("missed", "skipped"),
+                run("running", "running"),
+                run("every", "failed"),
+                run("mine", "failed"),
+            ],
+            "nextRuns": {"later": "2026-12-14T09:00:00Z", "every": "2026-12-14T06:00:00Z"},
+        }))
+        .unwrap();
+        let rows = bot_home_routines(&bot, &state);
+        let listed: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|row| (row["id"].as_str().unwrap(), row["state"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("every", "failed"),
+                ("mine", "failed"),
+                ("running", "running"),
+                ("later", "scheduled"),
+                ("paused", "paused"),
+            ]
+        );
     }
 }

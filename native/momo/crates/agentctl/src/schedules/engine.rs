@@ -922,10 +922,13 @@ impl Engine {
         serde_json::to_string_pretty(&stored).unwrap_or_default()
     }
 
+    /// Every state and journal leave the engine here, so an agent's spent one-time start whose run ended is gone
+    /// from all of them first (`drop_ended_agent_once`).
     fn changed(&mut self) {
         if self.closed {
             return;
         }
+        self.drop_ended_agent_once();
         let durable = std::mem::take(&mut self.durable);
         self.outs.push(Out::Changed {
             state: self.state(),
@@ -3027,27 +3030,14 @@ impl Engine {
 
     fn finish(&mut self, run: &str, status: &str, code: Option<i64>, error: Option<String>) {
         let ended = rules::iso(self.now);
-        let mut spent = None;
         if let Some(record) = self.runs.iter_mut().find(|record| id_of(record) == run) {
             record.insert("status".into(), status.into());
             record.insert("exitCode".into(), code.into());
             record.insert("error".into(), error.into());
             record.insert("endedAt".into(), ended.into());
-            if matches!(text(record, "trigger"), Some("schedule" | "event"))
-                && status == "succeeded"
-            {
-                spent = text(record, "scheduleId").map(str::to_owned);
-            }
         }
+        // An agent's spent one-time start goes with this change, however its run ended (`drop_ended_agent_once`).
         self.changed();
-        // An agent's one-time wake that did its work is spent and gone: nothing is left to read but a success.
-        let spent = spent
-            .and_then(|id| self.find(&id))
-            .filter(|at| self.spent_agent_once(*at));
-        if let Some(at) = spent {
-            self.delete(at);
-            self.changed();
-        }
     }
 
     /// A session's own wake-up whose last `WAKE_FAILURES_OFF` runs all failed (skipped and stopped ones aside) turns
@@ -3151,9 +3141,35 @@ impl Engine {
         }
     }
 
-    /// Ages out what agents left (launch and hourly): an agent schedule's finished runs past seven days, and a spent
-    /// one-time agent schedule, at once when its run did not fail (or it never ran), or a day after a failed run
-    /// ended. The owner's own schedules keep their history.
+    /// An agent's spent one-time schedule or wait (`spent_agent_once`, no run going) whose newest run ended, however
+    /// it ended (succeeded, failed, stopped by a quit or a person, skipped as missed or by its precheck): deleted with
+    /// its runs, since it never starts again and only cluttered the bot's routines and Settings › Schedules (the
+    /// owner's call, #620); a wait whose deadline passed while closed still tells its session by a note first. One
+    /// that never ran (a person turned it off before its moment) is `prune`'s. Never the owner's own schedules or an
+    /// agent's repeating routine: their failures stay to be read.
+    fn drop_ended_agent_once(&mut self) {
+        let ended: Vec<String> = (0..self.schedules.len())
+            .filter(|at| self.spent_agent_once(*at))
+            .map(|at| id_of(&self.schedules[at]).to_owned())
+            .filter(|id| {
+                !self.active.contains_key(id)
+                    && self
+                        .runs
+                        .iter()
+                        .find(|run| text(run, "scheduleId") == Some(id))
+                        .is_some_and(|last| text(last, "status") != Some("running"))
+            })
+            .collect();
+        for id in ended {
+            if let Some(at) = self.find(&id) {
+                self.delete(at);
+            }
+        }
+    }
+
+    /// Ages out what agents left (the service runs it at launch and hourly): an agent schedule's finished runs past
+    /// seven days, and every spent one-time agent schedule with no run going, at once whether its run failed, was
+    /// stopped or never came. The owner's own schedules keep their history.
     pub fn prune(&mut self, at: i64, now: i64) {
         self.now = now;
         let mut changed = false;
@@ -3163,16 +3179,6 @@ impl Engine {
                 continue;
             };
             if !self.spent_agent_once(index) || self.active.contains_key(&id) {
-                continue;
-            }
-            let last = self
-                .runs
-                .iter()
-                .find(|run| text(run, "scheduleId") == Some(&id));
-            let failed = last.filter(|last| text(last, "status") != Some("succeeded"));
-            if failed
-                .is_some_and(|last| self.ended_at(last).is_none_or(|ended| ended >= at - DAY_MS))
-            {
                 continue;
             }
             self.delete(index);

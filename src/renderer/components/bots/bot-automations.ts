@@ -24,8 +24,9 @@ export interface BotAutomation {
 export function botAutomations(bot: Bot, state: SchedulesState): BotAutomation[] {
 	const rows = state.schedules
 		.filter(schedule => isBotSchedule(bot, schedule))
-		.map((schedule): BotAutomation => {
-			const last = state.runs.find(run => run.scheduleId === schedule.id);
+		.map(schedule => ({ schedule, last: state.runs.find(run => run.scheduleId === schedule.id) }))
+		.filter(({ schedule, last }) => !spentAgentOnce(schedule, last))
+		.map(({ schedule, last }): BotAutomation => {
 			const next = state.nextRuns[schedule.id] ?? null;
 			return {
 				schedule,
@@ -52,6 +53,29 @@ export function botAutomations(bot: Bot, state: SchedulesState): BotAutomation[]
 				a.index - b.index,
 		)
 		.map(({ row }) => row);
+}
+
+/**
+ * An agent's one-time schedule or wait (`[agent] …`: `at`, `in_minutes`, a wait with a deadline or a GitHub run wait)
+ * that spent its start and whose newest run ended, however it ended (succeeded, failed, stopped, skipped as missed):
+ * it never starts again and the core deletes it as that run ends (`drop_ended_agent_once`), so a bot's routines never
+ * list one (a journal from before #620 or an older host included). The owner's own and an agent's repeating routines
+ * stay with their failures; an agent's alarm still to come, or one a person paused before it ran, stays too. Mirrors
+ * `spent_agent_once` in the core's `items_feed.rs`.
+ */
+export function spentAgentOnce(schedule: Schedule, last: ScheduleRun | undefined): boolean {
+	const frequency = schedule.frequency;
+	const oneTime =
+		frequency.kind === "once" ||
+		(frequency.kind === "event" &&
+			(frequency.by !== undefined || (frequency.event.source === "github" && frequency.event.run !== undefined)));
+	return (
+		oneTime &&
+		!schedule.enabled &&
+		schedule.name.startsWith(AGENT_SCHEDULE_PREFIX) &&
+		last !== undefined &&
+		last.status !== "running"
+	);
 }
 
 /**

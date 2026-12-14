@@ -29,8 +29,9 @@
 //! stopped in the journal, as a quit recorded them. `schedules.closed` is the request main keeps open on a service;
 //! its failure is how main learns the core died.
 //!
-//! The clock is the system's, read at every check. A test's service is opened `manual`: then the core keeps no timer,
-//! every request says what time it is and `schedules.tick` is the check.
+//! The clock is the system's, read at every check; it also ages out what agents left (`Engine::prune`) as the journal
+//! opens and hourly (`schedules.prune` asks for it at a given moment). A test's service is opened `manual`: then the
+//! core keeps no timer, every request says what time it is and `schedules.tick` is the check.
 
 mod agent_run;
 mod cron;
@@ -74,6 +75,10 @@ const PRECHECK_OUTPUT_BYTES: usize = 16 * 1024;
 
 /// A run's log is read back at most this much from its end.
 const LOG_TAIL_BYTES: u64 = 256 * 1024;
+
+/// How often the clock ages out what agents left (`Engine::prune`), as main's hourly `pruneSchedules` did before the
+/// native cutover dropped it; it also runs once as the journal opens.
+const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// `pmset -g systemstate` lists the system's capabilities; a dark wake lacks `Graphics` (XNU drops
 /// kIOPMSystemCapabilityGraphics for it, display sleep alone keeps it). Approach after Orca (MIT, stablyai/orca
@@ -821,6 +826,7 @@ fn open(call: &Call) -> Result<Reply, Fault> {
     };
     engine.load(stored.as_deref(), now);
     engine.catch_up(now);
+    engine.prune(now, now);
     let state = engine.state();
     service.settle(&mut engine);
     drop(engine);
@@ -832,11 +838,17 @@ fn open(call: &Call) -> Result<Reply, Fault> {
             let mut ticks = tokio::time::interval_at(Instant::now() + period, period);
             // A wall-clock check at each tick: a computer that slept starts what came due once, not once per tick missed.
             ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            let mut pruned = Instant::now();
             loop {
                 ticks.tick().await;
                 let Some(service) = ticking.upgrade() else {
                     break;
                 };
+                if pruned.elapsed() >= PRUNE_EVERY {
+                    pruned = Instant::now();
+                    let now = system_now();
+                    service.with(|engine| engine.prune(now, now));
+                }
                 let now = system_now();
                 // A Mac in a dark wake (Power Nap) runs the CPU with no display: a start then would run while the
                 // person cannot see it and the lid may close again any second, so what is due waits for the full wake.

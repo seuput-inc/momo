@@ -1299,6 +1299,178 @@ fn a_wait_whose_deadline_passed_while_closed_is_spent_unrun_and_its_session_told
     assert!(play.launches.is_empty());
 }
 
+/// A draft named `name` with `prompt`, so a test tells its launches apart.
+fn named(name: &str, prompt: &str, frequency: Value) -> Value {
+    let mut named = draft(frequency);
+    named["name"] = name.into();
+    named["prompt"] = prompt.into();
+    named
+}
+
+impl Play {
+    fn names(&self) -> Vec<String> {
+        let state = self.engine.state();
+        let schedules = state["schedules"].as_array().unwrap();
+        schedules
+            .iter()
+            .map(|schedule| schedule["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// The statuses of the runs of the schedule called `name`, newest first.
+    fn statuses_of(&self, name: &str) -> Vec<String> {
+        let state = self.engine.state();
+        let schedules = state["schedules"].as_array().unwrap();
+        let id = schedules
+            .iter()
+            .find(|schedule| schedule["name"] == name)
+            .map(|schedule| schedule["id"].clone())
+            .unwrap();
+        self.runs()
+            .iter()
+            .filter(|run| run["scheduleId"] == id)
+            .map(|run| run["status"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn end_prompt(&mut self, prompt: &str, code: Option<i64>, error: Option<&str>) {
+        let run = self
+            .launches
+            .iter()
+            .find(|(_, told, _)| told.lines().next() == Some(prompt))
+            .map(|(run, ..)| run.clone())
+            .unwrap();
+        self.engine
+            .ended(&run, code, error.map(str::to_owned), self.now);
+        self.settle();
+    }
+}
+
+#[test]
+fn an_agents_spent_one_time_start_goes_as_its_run_ends_however_it_ended() {
+    let mut play = Play::new(0);
+    let once = |at: i64| serde_json::json!({"kind": "once", "at": rules_iso(at)});
+    for draft in [
+        named("[agent] ok", "ok", once(HOUR)),
+        named("[agent] failed", "failed", once(HOUR)),
+        named("[agent] stopped", "stopped", once(HOUR)),
+        named("[agent] wait", "wait", wait(HOUR)["frequency"].clone()),
+        named("Mine", "mine", once(HOUR)),
+        named(
+            "[agent] every",
+            "every",
+            serde_json::json!({"kind": "interval", "minutes": 60}),
+        ),
+        named("[agent] later", "later", once(5 * HOUR)),
+    ] {
+        play.engine.create(&draft, None, 0).unwrap();
+    }
+    play.settle();
+    play.step(
+        &serde_json::json!({"op": "advance", "ms": HOUR + TICK_MS}),
+        &[],
+    );
+    let mut started: Vec<&str> = play
+        .launches
+        .iter()
+        .map(|(_, p, _)| p.lines().next().unwrap())
+        .collect();
+    started.sort_unstable();
+    assert_eq!(
+        started,
+        ["every", "failed", "mine", "ok", "stopped", "wait"]
+    );
+    play.end_prompt("ok", Some(0), None);
+    play.end_prompt("failed", None, Some("model unreachable"));
+    play.end_prompt("stopped", Some(130), None);
+    play.end_prompt("wait", None, Some("model unreachable"));
+    play.end_prompt("mine", None, Some("model unreachable"));
+    play.end_prompt("every", None, Some("model unreachable"));
+    // Every agent one-time start is gone at once with its runs, without waiting a day or a prune; the owner's own
+    // failed once, the agent's repeating routine and the agent's alarm still to come stay.
+    assert_eq!(play.names(), ["Mine", "[agent] every", "[agent] later"]);
+    assert_eq!(play.statuses_of("Mine"), ["failed"]);
+    assert_eq!(play.runs()[0]["error"], "model unreachable");
+    assert_eq!(play.statuses_of("[agent] every"), ["failed"]);
+    assert!(play.statuses_of("[agent] later").is_empty());
+    let state = play.engine.state();
+    let later = &state["schedules"][2];
+    assert_eq!(later["enabled"], true);
+    assert_eq!(
+        state["nextRuns"][later["id"].as_str().unwrap()],
+        rules_iso(5 * HOUR)
+    );
+    // The journal holds the same.
+    let journal: Value = serde_json::from_str(&play.engine.journal()).unwrap();
+    assert_eq!(journal["schedules"].as_array().unwrap().len(), 3);
+    assert_eq!(journal["runs"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn an_agents_one_time_start_missed_or_cut_by_a_quit_goes_at_launch() {
+    // Missed while closed: the agent's once and wait go as the journal loads (the wait's session is told first),
+    // the owner's own missed once stays with its skipped run.
+    let mut play = Play::new(0);
+    let once = serde_json::json!({"kind": "once", "at": rules_iso(HOUR)});
+    play.engine
+        .create(&named("[agent] missed", "missed", once.clone()), None, 0)
+        .unwrap();
+    let mut agent_wait = wait(HOUR);
+    agent_wait["name"] = "[agent] wait".into();
+    play.engine.create(&agent_wait, None, 0).unwrap();
+    play.engine
+        .create(&named("Mine", "mine", once.clone()), None, 0)
+        .unwrap();
+    play.settle();
+    play.relaunch(3 * HOUR);
+    assert_eq!(play.names(), ["Mine"]);
+    assert_eq!(play.statuses_of("Mine"), ["skipped"]);
+    assert_eq!(play.notes.len(), 1);
+    assert_eq!(play.notes[0].0, "/sessions/a.jsonl");
+
+    // Cut by a quit while it ran: its run reads stopped, and the next launch drops it.
+    let mut play = Play::new(0);
+    play.engine
+        .create(&named("[agent] cut", "cut", once.clone()), None, 0)
+        .unwrap();
+    play.engine
+        .create(&named("Mine", "mine", once), None, 0)
+        .unwrap();
+    play.settle();
+    play.step(
+        &serde_json::json!({"op": "advance", "ms": HOUR + TICK_MS}),
+        &[],
+    );
+    assert_eq!(play.launches.len(), 2);
+    play.relaunch(60_000);
+    assert_eq!(play.names(), ["Mine"]);
+    assert_eq!(play.statuses_of("Mine"), ["stopped"]);
+}
+
+#[test]
+fn a_person_paused_agent_alarm_stays_until_the_prune_and_the_owners_paused_one_stays() {
+    let mut play = Play::new(0);
+    let once = serde_json::json!({"kind": "once", "at": rules_iso(5 * HOUR)});
+    let agents = play
+        .engine
+        .create(&named("[agent] later", "later", once.clone()), None, 0)
+        .unwrap();
+    let mine = play
+        .engine
+        .create(&named("Mine", "mine", once), None, 0)
+        .unwrap();
+    play.settle();
+    for id in [&agents, &mine] {
+        let request = serde_json::json!({"action": "setEnabled", "id": id, "enabled": false});
+        assert!(play.run(request).is_ok());
+    }
+    // Never ran: no change drops it, so a person who paused it sees it paused.
+    assert_eq!(play.names(), ["[agent] later", "Mine"]);
+    play.engine.prune(play.now, play.now);
+    play.settle();
+    assert_eq!(play.names(), ["Mine"]);
+}
+
 #[test]
 fn a_fresh_runs_result_goes_where_its_schedule_says_unless_it_is_quiet() {
     let mut play = Play::new(0);
