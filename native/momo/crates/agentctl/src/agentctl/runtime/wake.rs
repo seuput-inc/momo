@@ -5,7 +5,7 @@
 //! follows the turn it started (or the one it joined): the run ends when that turn ends, with the turn's error if it
 //! failed; a tab closed meanwhile, or no turn within `wake_turn_start_ms`, fails it. Main is told with `wakeDone`.
 //!
-//! A bot's Look around (the wake of its `look_around` schedule into its home chat) runs read-only
+//! A bot's memory upkeep (the wake of its `memory_tidy` schedule into its home chat) runs read-only
 //! (`service/turn_scope.rs`): its backend must be one Momo can hold to that scope, checked before anything is reached
 //! or sent; its home chat must be between turns. The core holds the chat first, under a token of its own, then the
 //! tab's boundary takes the scope and starts the wake-up's own turn in one step that refuses a chat in a turn or
@@ -16,7 +16,7 @@
 //! started, stopped), and a held or lost answer is asked again after a growing pause, so stock's idle that comes before
 //! the boundary's own `agent_end` never strands it. A stop aborts that token's turn alone. When the run ends, however
 //! it ends (done, failed, stopped, timed out, the port gone), the core keeps its hold until the tab's boundary released
-//! the scope for that token, which it does only at that turn's terminal end. A schedule marked as a Look around that is
+//! the scope for that token, which it does only at that turn's terminal end. A schedule marked as a memory upkeep run that is
 //! no longer the bot's current one wakes nothing.
 
 use std::sync::Arc;
@@ -34,7 +34,7 @@ use crate::agentctl::rules::mail::{Mail, MailDelivery, MailKind, mail_details, m
 use crate::agentctl::service::fail::{Fail, R};
 use crate::agentctl::service::host::{Deadline, HostState};
 use crate::agentctl::service::turn_scope::{ScopeAsk, ScopeRelease, ScopedTurn, TurnEnd};
-use crate::agentctl::service::types::{LOOK_AROUND_ROUTINE, LOOK_PROMPT_OPENING};
+use crate::agentctl::service::types::MEMORY_ROUTINE;
 use crate::server::{Call, Fault, Registry, Reply, at_once};
 
 /// A run waiting for the turn its wake-up mail starts.
@@ -48,12 +48,12 @@ pub struct Wake {
     /// The exit code a stopped run reports (`SUPERVISOR_STOPPED_CODE`).
     stopped_code: i64,
     timer: Option<JoinHandle<()>>,
-    /// The run holds its session to a turn scope (a Look around): the token its release carries. Set before the tab
+    /// The run holds its session to a turn scope (memory upkeep): the token its release carries. Set before the tab
     /// is asked, so whatever happens next ends in a release.
     scope: Option<String>,
-    /// A Look around: it ends only when the tab says the turn of its token ended (`follow_scope`), never on an idle.
+    /// A scoped run: it ends only when the tab says the turn of its token ended (`follow_scope`), never on an idle.
     scoped: bool,
-    /// A Look around's wait for its turn is over (`wake_turn_start_ms`): a tab that does not answer fails it.
+    /// A scoped run's wait for its turn is over (`wake_turn_start_ms`): a tab that does not answer fails it.
     deadline: bool,
 }
 
@@ -87,7 +87,7 @@ struct WakeParams {
     /// The schedule's prompt.
     text: String,
     stopped_code: i64,
-    /// The schedule that woke the session: a bot's Look around one runs read-only.
+    /// The schedule that woke the session: a bot's memory upkeep one runs read-only.
     #[serde(default)]
     schedule_id: Option<String>,
     /// What the schedule itself says it is (`ScheduleDraft.routine`, written by the core when it made it).
@@ -108,14 +108,14 @@ fn scope_token(random: impl FnOnce(&mut [u8]) -> std::io::Result<()>) -> R<Strin
     let mut bytes = [0u8; 16];
     random(&mut bytes).map_err(|error| {
         Fail::other(format!(
-            "The Look around did not start: no token could be made for its scope ({error})."
+            "Memory upkeep did not start: no token could be made for its scope ({error})."
         ))
     })?;
     Ok(crate::hex(&bytes))
 }
 
-/// How long a Look around waits for its home chat's tab and for the tab to take its scope.
-const LOOK_SCOPE_MS: u64 = 30_000;
+/// How long a memory upkeep run waits for its home chat's tab and for the tab to take its scope.
+const UPKEEP_SCOPE_MS: u64 = 30_000;
 
 fn refused(message: String, code: &str) -> Fail {
     Fail::Other {
@@ -149,63 +149,79 @@ impl Runtime {
         if let Some(name) = self.control.paused_bot_of(session_path) {
             return Err(Fail::Tool(format!("The bot {name} is paused")));
         }
-        let look = self.control.look_around_of(schedule_id, session_path);
-        // A schedule made as a Look around stays one: when it is not the bot's current Look around (its record moved
-        // on, the bot or its home chat changed, the old schedule outlived its removal) it wakes nothing, never a turn
-        // with the chat's own permissions. One not stamped as one is still known by the Look around's own prompt.
-        let stamped = routine.filter(|routine| routine.kind == LOOK_AROUND_ROUTINE);
-        let stale = match stamped {
-            Some(routine) => look
-                .as_ref()
-                .is_none_or(|bot| routine.bot.as_deref() != Some(bot.id.as_str())),
-            None => look.is_none() && text.trim_start().starts_with(LOOK_PROMPT_OPENING),
-        };
-        if stale {
-            return Err(refused(
-                "This Look around is no longer its bot's: nothing was sent. Turn the bot's Look around on again to \
-                 schedule it anew."
-                    .to_owned(),
-                "stale_look_around",
-            ));
-        }
-        // Saved before schedules were marked (every save marks an ordinary one, `NORMAL_ROUTINE`) and into a bot's home
-        // chat: it may be an old Look around, so it never runs there with the chat's own permissions. The bot's memory
-        // upkeep and connectors are marked ordinary by the launch's stamp; until it ran, one that starts on an event
-        // (a connector's ask, never a Look around's clock) is known as ordinary by the schedule as stored. Any other
-        // is saved again to run.
-        let unmarked = schedule_id.filter(|id| {
-            !id.is_empty()
-                && routine.is_none()
-                && look.is_none()
-                && !self
+        // Only host-stamped, current system wakes may run upkeep. Reject a stale home or a retired
+        // routine even if a launch was already queued before the schedule journal was migrated.
+        let upkeep = match routine {
+            Some(mark) if mark.kind == MEMORY_ROUTINE => {
+                let bot = self
                     .control
                     .bots()
+                    .all()
+                    .iter()
+                    .find(|bot| {
+                        Some(bot.id.as_str()) == mark.bot.as_deref()
+                            && bot.home.as_deref() == Some(session_path)
+                            && schedule_id == Some(crate::schedules::upkeep_id(&bot.id).as_str())
+                            && !bot.paused
+                            && bot.moving.is_none()
+                    })
+                    .cloned()
+                    .ok_or_else(|| {
+                        refused(
+                            "This memory upkeep run is no longer current.".into(),
+                            "stale_upkeep",
+                        )
+                    })?;
+                Some(bot)
+            }
+            Some(mark) if mark.kind != crate::agentctl::service::types::NORMAL_ROUTINE => {
+                return Err(refused(
+                    "This routine is no longer available.".into(),
+                    "retired_routine",
+                ));
+            }
+            _ => None,
+        };
+        // Keep the legacy safety boundary. An old unmarked timer could have been edited after
+        // creation. It cannot acquire ordinary chat permissions merely by upgrading the app.
+        if routine.is_none()
+            && let Some(id) = schedule_id.filter(|id| !id.is_empty())
+        {
+            let bots = self.control.bots();
+            if bots
+                .all()
+                .iter()
+                .any(|bot| bot.home.as_deref() == Some(session_path))
+                && !bots
                     .schedules_file()
                     .ok()
                     .and_then(|file| crate::schedules::starts_on_event(&file, id))
                     .unwrap_or(false)
-        });
-        if let Some(id) = unmarked
-            && let Some(bot) = self.control.bots().all().iter().find(|bot| {
-                bot.home.as_deref() == Some(session_path) && bot.tidy.as_deref() != Some(id)
-            })
-        {
-            return Err(refused(
-                format!(
-                    "This schedule wakes the home chat of the bot {} and was saved before Momo marked what a schedule \
-                     is for, so it may be an old Look around: nothing was sent. Save it again to run it as an \
-                     ordinary schedule.",
-                    bot.name
-                ),
-                "unmarked_bot_wake",
-            ));
+            {
+                return Err(refused(
+                    "Save this older schedule again to let it wake a bot's home chat.".into(),
+                    "unmarked_bot_wake",
+                ));
+            }
         }
-        // A Look around runs only where Momo can hold it to reading: refused before anything is reached or sent.
-        if let Some(bot) = &look {
-            self.control.look_backend(bot, Some(session_path))?.ok_or_else(|| refused(
-                format!("The Look around of the bot {} needs an enabled backend for read_only_look_around.", bot.name),
-                crate::agent::CapabilityGap::CODE,
-            ))?;
+        let text = if upkeep.is_some() {
+            crate::agentctl::service::work::TIDY_PROMPT
+        } else {
+            text
+        };
+        // Check the backend before reaching a tab. Only the core may write changes.
+        if let Some(bot) = &upkeep {
+            self.control
+                .upkeep_backend(bot, Some(session_path))?
+                .ok_or_else(|| {
+                    refused(
+                        format!(
+                            "Memory upkeep for {} needs an enabled backend for memory_upkeep.",
+                            bot.name
+                        ),
+                        crate::agent::CapabilityGap::CODE,
+                    )
+                })?;
         }
         // Watched from before the delivery, so a turn that starts and ends at once is never missed.
         {
@@ -221,7 +237,7 @@ impl Runtime {
                     stopped_code,
                     timer: None,
                     scope: None,
-                    scoped: look.is_some(),
+                    scoped: upkeep.is_some(),
                     deadline: false,
                 },
             );
@@ -256,11 +272,11 @@ impl Runtime {
         mail.instruction =
             Some("One of your routines started this turn: act on it now.".to_owned());
         let (content, mut details) = (mail_text(&mail), mail_details(&mail));
-        if let Some(bot) = &look {
+        if let Some(bot) = &upkeep {
             // The scope and the wake-up reach the tab together, or neither does.
-            details["turnScope"] = json!(TurnPermissionScope::ReadOnlyLookAround.name());
+            details["turnScope"] = json!(TurnPermissionScope::MemoryUpkeep.name());
             if let Err(error) = self
-                .scope_look(run_id, session_path, bot, &content, &details)
+                .scope_upkeep(run_id, session_path, bot, &content, &details)
                 .await
             {
                 // Whatever the tab took is released by its token, and the core's hold goes only after that.
@@ -272,7 +288,7 @@ impl Runtime {
                 return Err(error);
             }
         } else {
-            // Said in so many words, so the outbox sends it again (an older build's unmarked one may be a Look around).
+            // Said in so many words, so the outbox sends it again (older unmarked wakes may be unsafe to replay).
             details[WAKE_SCOPE_FIELD] = json!(WAKE_UNSCOPED);
             let delivery = MailDelivery {
                 trigger_turn: true,
@@ -319,7 +335,7 @@ impl Runtime {
             let wait = Duration::from_millis(self.config.wake_turn_start_ms);
             tokio::spawn(async move {
                 tokio::time::sleep(wait).await;
-                // A Look around asks its tab how its own turn stands; unanswered from now on, it fails.
+                // A memory upkeep run asks its tab how its own turn stands; unanswered from now on, it fails.
                 let scoped = match me.rt().wakes.get_mut(&run) {
                     Some(wake) if wake.scoped => {
                         wake.deadline = true;
@@ -359,11 +375,11 @@ impl Runtime {
         Ok(())
     }
 
-    /// Holds the home chat `session_path` of `bot` to its Look around's scope for run `run_id` and starts the turn:
+    /// Holds the home chat `session_path` of `bot` to its memory upkeep's scope for run `run_id` and starts the turn:
     /// the core's control-tool boundary first, under a fresh token, then the tab's boundary with the wake-up in one
     /// step (`agent_turn_scope` `start`), which refuses a chat in a turn. Fails when the chat runs a turn now, its tab
     /// does not come up, its backend cannot take the scope or the tab refused; the caller then releases the token.
-    async fn scope_look(
+    async fn scope_upkeep(
         &self,
         run_id: &str,
         session_path: &str,
@@ -373,7 +389,7 @@ impl Runtime {
     ) -> R<String> {
         let tab = self
             .host()
-            .wait_for(Some(LOOK_SCOPE_MS), |state| {
+            .wait_for(Some(UPKEEP_SCOPE_MS), |state| {
                 owner_of(state, session_path)
                     .filter(|tab| tab.status.is_up())
                     .cloned()
@@ -381,39 +397,37 @@ impl Runtime {
             .await
             .ok_or_else(|| {
                 Fail::Tool(format!(
-                    "The Look around of the bot {} did not start: its home chat did not open.",
+                    "Memory upkeep for {} did not start: its home chat did not open.",
                     bot.name
                 ))
             })?;
         if tab.busy {
             return Err(refused(
                 format!(
-                    "The Look around of the bot {} did not start: its home chat is in a turn, which a read-only look never joins.",
+                    "Memory upkeep for {} did not start: its home chat is in a turn, which memory upkeep never joins.",
                     bot.name
                 ),
                 "busy",
             ));
         }
         let backend = tab.backend.unwrap_or(crate::agent::BackendId::Omp);
-        if !backend.supports(HarnessCapability::ReadOnlyLookAround) {
+        if !backend.supports(HarnessCapability::MemoryUpkeep) {
             return Err(refused(
                 format!(
-                    "The Look around of the bot {} did not start: {} cannot hold a turn to read_only_look_around.",
+                    "Memory upkeep for {} did not start: {} cannot hold a turn to memory_upkeep.",
                     bot.name,
                     crate::agent::backend_display_name(backend)
                 ),
                 crate::agent::CapabilityGap::CODE,
             ));
         }
-        let scope = TurnPermissionScope::ReadOnlyLookAround;
+        let scope = TurnPermissionScope::MemoryUpkeep;
         let token = scope_token(crate::sys::random)?;
         {
             // Marked before the tab is asked: an answer lost or late still ends in a release of this token.
             let mut rt = self.rt();
             let Some(wake) = rt.wakes.get_mut(run_id) else {
-                return Err(Fail::other(
-                    "The Look around was stopped before it started.",
-                ));
+                return Err(Fail::other("Memory upkeep was stopped before it started."));
             };
             wake.scope = Some(token.clone());
             wake.tab_id = Some(tab.tab_id.clone());
@@ -440,13 +454,13 @@ impl Runtime {
                     "content": content,
                     "details": details,
                 }),
-                Deadline::Ms(LOOK_SCOPE_MS),
+                Deadline::Ms(UPKEEP_SCOPE_MS),
             )
             .await?;
         if !answer.success {
             return Err(refused(
                 format!(
-                    "The Look around of the bot {} did not start: its chat could not be held to reading ({}).",
+                    "Memory upkeep for {} did not start: its chat could not be held to reading ({}).",
                     bot.name,
                     answer.error.unwrap_or_default()
                 ),
@@ -460,9 +474,9 @@ impl Runtime {
     }
 
     /// Stops the run: the exit code a stopped run reports goes to main, and with it who held the session, whether its
-    /// turn had started and a Look around's token, so main can abort that turn: a Look around's by its token alone
+    /// turn had started and a scoped run's token, so main can abort that turn: a scoped run's by its token alone
     /// (`agent_turn_scope` `stop`), which the tab aborts only while that token's turn is admitted or runs, never a turn
-    /// that came after it. A Look around's scope stays held until that turn ended.
+    /// that came after it. A scoped run's scope stays held until that turn ended.
     pub fn wake_stop(&self, run_id: &str) -> (Option<String>, bool, Option<String>) {
         let state = self.host().state();
         let (path, started, token) = {
@@ -487,7 +501,7 @@ impl Runtime {
         (holder, started, token)
     }
 
-    /// Ends run `run_id`: main is told how. A Look around's scope is released by its token, not dropped here.
+    /// Ends run `run_id`: main is told how. A scoped run's scope is released by its token, not dropped here.
     fn finish_wake(&self, run_id: &str, code: Option<i64>, error: Option<String>) {
         self.finish_wake_with(run_id, code, error, false);
     }
@@ -547,7 +561,7 @@ impl Runtime {
         self.control.drop_scope_releases();
     }
 
-    /// Asks the tab of the Look around `run` how the turn of its token stands, and ends the run only on that answer,
+    /// Asks the tab of the memory upkeep `run` how the turn of its token stands, and ends the run only on that answer,
     /// with how the tab says that turn ended (`scoped_end`), never an idle's outcome. An idle of another turn, or a
     /// turn that goes on, ends nothing; held or unanswered, it is asked again (`reconcile_scope`) until it ended, and
     /// past its wait for a turn (`Wake::deadline`) an unanswered one fails.
@@ -581,7 +595,7 @@ impl Runtime {
                     ScopeAsk::Unanswered if deadline => me.finish_wake(
                         run,
                         None,
-                        Some("The Look around's chat did not say how its turn went".into()),
+                        Some("The upkeep run's chat did not say how its turn went".into()),
                     ),
                     ScopeAsk::Held | ScopeAsk::Unanswered => return false,
                 }
@@ -590,13 +604,13 @@ impl Runtime {
         );
     }
 
-    /// The exit code and error the Look around `run` gets from how its tab says its turn ended: none kept (it never
+    /// The exit code and error the memory upkeep `run` gets from how its tab says its turn ended: none kept (it never
     /// ran there) fails it, a stop is a stop, a turn that failed before it started fails it.
     fn scoped_end(&self, run: &str, end: Option<TurnEnd>) -> (Option<i64>, Option<String>) {
         match end {
             None => (
                 None,
-                Some("The Look around's turn did not run in its chat".into()),
+                Some("The upkeep run's turn did not run in its chat".into()),
             ),
             Some(TurnEnd::Stopped) => {
                 (self.rt().wakes.get(run).map(|wake| wake.stopped_code), None)
@@ -605,9 +619,9 @@ impl Runtime {
                 None,
                 Some(match error {
                     Some(error) => {
-                        format!("The Look around's turn failed before it started: {error}")
+                        format!("The upkeep run's turn failed before it started: {error}")
                     }
-                    None => "The Look around's turn failed before it started".into(),
+                    None => "The upkeep run's turn failed before it started".into(),
                 }),
             ),
             Some(TurnEnd::Ended { stop_reason, error }) => self.ended_by(
@@ -666,7 +680,7 @@ impl Runtime {
                 }
                 match activity.kind {
                     ActivityKind::Released => runs.push(run.clone()),
-                    // A Look around follows its own turn by its token: any idle of its tab is a question, not an end.
+                    // A memory upkeep run follows its own turn by its token: any idle of its tab is a question, not an end.
                     ActivityKind::Idle if wake.scoped => scoped.push(run.clone()),
                     ActivityKind::Idle if wake.started || wake.delivered => runs.push(run.clone()),
                     _ => {}
@@ -731,7 +745,7 @@ pub fn register(registry: &mut Registry) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_look_around_gets_no_token_when_the_system_random_source_fails() {
+    fn memory_upkeep_gets_no_token_when_the_system_random_source_fails() {
         let failed = super::scope_token(|_| Err(std::io::Error::other("no entropy"))).unwrap_err();
         assert!(
             failed.message().contains("no token"),

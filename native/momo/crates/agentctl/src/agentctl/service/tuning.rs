@@ -63,9 +63,9 @@ pub struct Tuning {
     pub background_note_ms: u64,
     /// A child whose running turn shows no step this long is named to its opener, which checks it (`Tell::Stalled`).
     pub stall_note_ms: u64,
-    /// A Look around's scope asked about once more after its answer was lost waits this long, doubling each time.
+    /// A scoped run's scope asked about once more after its answer was lost waits this long, doubling each time.
     pub scope_ask_retry_ms: u64,
-    /// A Look around's scope still held, or unanswered, after an ask is asked again after this long, doubling each
+    /// A scoped run's scope still held, or unanswered, after an ask is asked again after this long, doubling each
     /// time up to `scope_reconcile_max_ms` (`turn_scope.rs` `reconcile_scope`).
     pub scope_reconcile_ms: u64,
     pub scope_reconcile_max_ms: u64,

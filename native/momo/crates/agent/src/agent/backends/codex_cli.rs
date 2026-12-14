@@ -249,7 +249,7 @@ pub fn build_codex_exec_command(
     is_windows: bool,
     instructions: Option<&InstructionsProfile>,
 ) -> Result<CliCommandSpec, AgentError> {
-    // A turn the host held to reading (a bot's Look around, `agent/permission_scope.rs`) runs in the read-only sandbox,
+    // A turn the host held to reading (a bot's memory upkeep, `agent/permission_scope.rs`) runs in the read-only sandbox,
     // never asking, with none of the account's own MCP servers: only Momo's, whose calls the core holds to the scope.
     let scoped = turn.permission_scope.is_some();
     let mode = if scoped {
@@ -2806,7 +2806,7 @@ impl AgentAdapter for CodexCliAdapter {
         Box::pin(async move {
             crate::agent::attachments::validate(backend, &input.attachments)?;
             let runtime = runtime?;
-            // Look around has a narrower policy and no user MCP servers. Detach the
+            // Memory upkeep has a narrower policy and no user MCP servers. Detach the
             // writable thread before exec resumes its rollout. The next ordinary turn
             // reopens it through the same checked lease path as crash recovery.
             let transport_mode = if input.permission_scope.is_some()
@@ -2865,7 +2865,7 @@ impl AgentAdapter for CodexCliAdapter {
                         runtime.restore_handoff(handoff);
                         return Err(AgentError::UnsupportedCapability {
                             backend,
-                            capability: "read_only_look_around".to_owned(),
+                            capability: "memory_upkeep".to_owned(),
                         });
                     }
                     let Some(thread_id) = runtime.thread_id() else {
@@ -3663,7 +3663,7 @@ mod tests {
         .map(|built| built.args)
     }
 
-    /// A turn held to reading (a bot's Look around) runs `codex exec` in the read-only sandbox with every MCP server the
+    /// A turn held to reading (a bot's memory upkeep) runs `codex exec` in the read-only sandbox with every MCP server the
     /// account's config.toml declares off, whatever the session's mode; the next turn runs in the session's own mode.
     /// #180: the person's omp servers reach Codex beside Momo's own: per thread over the app-server's stdin with their
     /// values (a signed-in Mobbin's `Authorization` header), and per `codex exec` turn as `-c` settings that name
@@ -3733,7 +3733,7 @@ mod tests {
         assert!(!args.iter().any(|a| a.starts_with("mcp_servers.files=")));
 
         let mut scoped = turn.clone();
-        scoped.permission_scope = Some(crate::agent::TurnPermissionScope::ReadOnlyLookAround);
+        scoped.permission_scope = Some(crate::agent::TurnPermissionScope::MemoryUpkeep);
         assert_eq!(
             codex_exec_user_mcp(&spec, &scoped, &BTreeMap::new()),
             (Vec::new(), BTreeMap::new())
@@ -3784,7 +3784,7 @@ mod tests {
             home.path().to_string_lossy().into_owned(),
         );
         let mut turn = TurnInput::text("look");
-        turn.permission_scope = Some(crate::agent::TurnPermissionScope::ReadOnlyLookAround);
+        turn.permission_scope = Some(crate::agent::TurnPermissionScope::MemoryUpkeep);
         let args =
             build_codex_exec_command(PathBuf::from("codex"), &spec, &turn, None, false, None)
                 .unwrap()
@@ -4955,9 +4955,9 @@ echo '{"type":"turn.completed"}'
         spec.approval_mode = ApprovalMode::FullAccess;
         let mut session = adapter.start(spec).await.unwrap();
         let mut events = session.take_events().unwrap();
-        let mut scoped = TurnInput::text("look around");
+        let mut scoped = TurnInput::text("memory upkeep");
         scoped.turn_gen = Some(1);
-        scoped.permission_scope = Some(crate::agent::TurnPermissionScope::ReadOnlyLookAround);
+        scoped.permission_scope = Some(crate::agent::TurnPermissionScope::MemoryUpkeep);
         adapter.send_turn(&session, scoped).await.unwrap();
         let end = next_event(&mut events, |e| {
             matches!(e, AgentEvent::TurnFinished { .. })
@@ -5950,7 +5950,7 @@ after restart"
                 );
                 assert!(!args.iter().any(|a| a.starts_with("windows.sandbox=")));
             };
-            input.permission_scope = Some(crate::agent::TurnPermissionScope::ReadOnlyLookAround);
+            input.permission_scope = Some(crate::agent::TurnPermissionScope::MemoryUpkeep);
             assert_read_only(&input);
             adapter
                 .set_approval_mode(&session, ApprovalMode::ReadOnly)

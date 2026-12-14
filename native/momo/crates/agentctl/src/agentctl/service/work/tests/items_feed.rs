@@ -566,10 +566,9 @@ async fn seed_delta_replay_archive_and_metadata_have_separate_payloads() {
         local["bots"][0]["launch"],
         json!(["--approval-mode", "write"])
     );
-    for k in ["rooms", "looks"] {
-        assert!(local[k].is_array());
-        assert!(seed.get(k).is_none());
-    }
+    assert!(local["rooms"].is_array());
+    assert!(seed.get("rooms").is_none());
+    assert!(local.get("looks").is_none());
     for k in ["launch", "picture", "skillProjects", "hostMcp"] {
         assert!(seed["bots"][0].get(k).is_none());
     }
@@ -1167,7 +1166,7 @@ async fn bot_home_returns_identical_host_authoritative_snapshot_for_local_and_pe
                 return Some(json!({
                     "paused": false,
                     "schedules": [{
-                        "id": "sched-look",
+                        "id": "sched-report",
                         "name": "[agent] Shared name: Morning sweep",
                         "prompt": "Look",
                         "cwd": root_dir,
@@ -1178,7 +1177,7 @@ async fn bot_home_returns_identical_host_authoritative_snapshot_for_local_and_pe
                         "model": null
                     }],
                     "runs": [],
-                    "nextRuns": {"sched-look": "2026-12-08T09:00:00Z"}
+                    "nextRuns": {"sched-report": "2026-12-08T09:00:00Z"}
                 }));
             }
             if method != "command" {
@@ -1209,7 +1208,6 @@ async fn bot_home_returns_identical_host_authoritative_snapshot_for_local_and_pe
     );
     own_rows(&host, &root, "Centralize bot home");
     host.bots().change("b", |bot| {
-        bot.look_around = Some("sched-look".into());
         bot.workers.push(crate::agentctl::journal::bots::BotWorker {
             session: "/s/work.jsonl".into(),
             device: None,
@@ -1262,8 +1260,7 @@ async fn bot_home_returns_identical_host_authoritative_snapshot_for_local_and_pe
     assert_eq!(local["live"][0]["model"], "anthropic/claude-opus-5-5");
 
     assert_eq!(local["routines"].as_array().unwrap().len(), 1);
-    assert_eq!(local["routines"][0]["id"], "sched-look");
-    assert_eq!(local["routines"][0]["own"], "lookAround");
+    assert_eq!(local["routines"][0]["id"], "sched-report");
     assert_eq!(local["routines"][0]["state"], "scheduled");
 
     assert_eq!(
@@ -1849,7 +1846,7 @@ async fn bot_home_surfaces_live_background_jobs_and_watch_schedules_identically_
                     {
                         "id": "sched-idle-interval",
                         "createdAt": "2026-12-01T00:00:00Z",
-                        "name": "Look around",
+                        "name": "Weekly report",
                         "prompt": "Look",
                         "cwd": bot_folder,
                         "frequency": { "kind": "interval", "minutes": 240 },

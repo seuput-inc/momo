@@ -1704,7 +1704,6 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 					bots: source.bots,
 					...(device === null && {
 						rooms: state.rooms,
-						looks: state.looks,
 						remote: state.remote?.map(({ device, name, online }) => ({ device, name, online })),
 					}),
 				};

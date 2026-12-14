@@ -70,7 +70,7 @@ const SECTION_ALIASES: Record<SettingsSectionId, string[]> = {
 		"기록 검색",
 	],
 	schedules: ["schedules scheduled runs timer cron daily interval omp -p print 예약 실행", "일정"],
-	bots: ["bots bot soul memory look around tidy who can ask templates 봇 소울 기억", "자동화"],
+	bots: ["bots bot soul memory who can ask templates 봇 소울 기억", "자동화"],
 	connections: [
 		"ssh remote devices tailscale tailnet host connect other computer 원격 기기 연결 테일스케일",
 		"장치 원격",

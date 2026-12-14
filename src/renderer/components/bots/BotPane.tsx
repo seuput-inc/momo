@@ -17,7 +17,7 @@ import { BotActionsMenu, setBotPaused } from "./BotActionsMenu";
 import { BotAvatar } from "./BotAvatar";
 import { BotChats } from "./BotChats";
 import { BotOwner, useBotHostName, useOfflineBotHosts } from "./BotOwner";
-import { BotFirstScreen, NeedsYou, Suggestions, Workers } from "./BotSections";
+import { BotFirstScreen, NeedsYou, Workers } from "./BotSections";
 import { BotSettings } from "./BotSettings";
 import { BotTabs } from "./BotTabs";
 import { openBotHome } from "./bot-launch";
@@ -144,7 +144,6 @@ export function BotPane({ bot, facts, onDeleted }: { bot: Bot; facts: BotFacts; 
 						afterList={
 							!bot.device && (
 								<div className="flex flex-col gap-4 p-4">
-									<Suggestions bot={bot} />
 									<Workers bot={bot} />
 								</div>
 							)

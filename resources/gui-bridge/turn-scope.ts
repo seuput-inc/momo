@@ -1,5 +1,5 @@
 /**
- * A turn the core held to a host-issued permission scope (a bot's background Look around): this omp's tool boundary.
+ * A turn the core held to a host-issued permission scope (a bot's background memory upkeep): this omp's tool boundary.
  * The core starts it through main (`agent_turn_scope`, src/main/local/agent-control.ts; never a window's, a page's or
  * a paired device's command): `turn_scope.start` takes the scope and starts the wake-up's own turn in one step
  * (`agent-control.ts`, stock `promptCustomMessage` with no streaming behavior: a chat whose main agent works, or whose
@@ -22,12 +22,12 @@ import POLICY from "./turn-scope-policy.json" with { type: "json" };
 export const TURN_SCOPE_START = "turn_scope.start";
 export const TURN_SCOPE_CLEAR = "turn_scope.clear";
 export const TURN_SCOPE_STOP = "turn_scope.stop";
-export const READ_ONLY_LOOK_AROUND = "read_only_look_around";
+export const MEMORY_UPKEEP = "memory_upkeep";
 /** How many ended scopes' outcomes are kept for the core's late question. */
 export const ENDED_KEPT = 16;
 
 interface HeldScope {
-	scope: typeof READ_ONLY_LOOK_AROUND;
+	scope: typeof MEMORY_UPKEEP;
 	bot: string;
 	token: string;
 	/** `starting`: its wake-up is being handed to stock; `running`: stock admitted the turn that wake-up starts. */
@@ -88,7 +88,7 @@ function tokenOf(value: unknown): string {
 
 function busyOf(error: unknown): unknown {
 	return error instanceof Error && error.name === "AgentBusyError"
-		? new TurnScopeBusy("This chat started a turn first, which a read-only look never joins.")
+		? new TurnScopeBusy("This chat started a turn first, which memory upkeep never joins.")
 		: error;
 }
 
@@ -104,12 +104,12 @@ export function startScopedTurn(
 	deliver: (admitted: () => void) => Promise<unknown>,
 ): Promise<{ scope: string }> {
 	const { scope, bot, token } = (params ?? {}) as { scope?: unknown; bot?: unknown; token?: unknown };
-	if (scope !== READ_ONLY_LOOK_AROUND || POLICY.scope !== READ_ONLY_LOOK_AROUND)
+	if (scope !== MEMORY_UPKEEP || POLICY.scope !== MEMORY_UPKEEP)
 		throw new Error(`unknown turn scope: ${String(scope)}`);
 	if (typeof bot !== "string" || !bot) throw new Error("turn scope needs its bot");
 	const checked = tokenOf(token);
-	if (state.held) throw new TurnScopeBusy("Another Look around holds this chat.");
-	if (busy) throw new TurnScopeBusy("This chat is in a turn, which a read-only look never joins.");
+	if (state.held) throw new TurnScopeBusy("Another upkeep run holds this chat.");
+	if (busy) throw new TurnScopeBusy("This chat is in a turn, which memory upkeep never joins.");
 	const held: HeldScope = { scope, bot, token: checked, phase: "starting", started: false };
 	state.held = held;
 	return new Promise((resolve, reject) => {
@@ -128,7 +128,7 @@ export function startScopedTurn(
 				if (!held.started)
 					end(held, {
 						status: "failed",
-						error: error === undefined ? "The Look around's turn ended before it started." : messageOf(error),
+						error: error === undefined ? "The upkeep turn ended before it started." : messageOf(error),
 					});
 				return;
 			}
@@ -166,7 +166,7 @@ export function clearScopedTurn(params: unknown): { released: boolean; end?: Tur
 /**
  * The core's stop for the run its `token` names: aborts that run's turn alone (`abort`, stock's), and only while this
  * omp holds that token's scope; admitted but not started yet, the turn is aborted as it is admitted or starts. Any other
- * turn (a person's, after the Look around ended) is never touched: `{stopped: false}`.
+ * turn (a person's, after the memory upkeep ended) is never touched: `{stopped: false}`.
  */
 export function stopScopedTurn(params: unknown, abort: () => void): { stopped: boolean } {
 	const token = tokenOf((params as { token?: unknown } | undefined)?.token);
@@ -297,7 +297,7 @@ export function matchesShellCommand(words: string[] | undefined, commands: reado
 const CONTROL_TOOLS = POLICY.controlTools as Record<string, string[] | null>;
 const ACTION_TOOLS = POLICY.actionTools as Record<string, { actions: string[]; refusedArgs: string[] }>;
 
-/** Why the read-only Look around scope refuses the tool call `tool` with `input`; undefined when it may run. */
+/** Why the read-only memory upkeep scope refuses the tool call `tool` with `input`; undefined when it may run. */
 export function toolRefusal(tool: string, input: unknown): string | undefined {
 	if (POLICY.readTools.includes(tool)) return undefined;
 	const fields = (input ?? {}) as Record<string, unknown>;

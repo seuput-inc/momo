@@ -6,17 +6,12 @@
  * - Needs you (`BotNeedsYouSection.tsx:38-422`, FK-B16): its chats' own prompts (approvals first, then questions,
  *   five rows, then Show more). A chat's row opens the chat. Above them, people asking through a connector without being on
  *   its list (Orca's Request access, `bot-access-request.ts:95-107`), each with Allow (they join the list) and Decline.
- * - Suggestions (`BotUpNextSection.tsx:263-340`, Orca's `shared/bots/bot-look-around.ts:142-176`): what its looks
- *   suggested, apart from its items, with a New mark on what came since the owner last saw the list; Start puts its
- *   ask in the home chat's message box, Dismiss keeps it out for 30 days; Look now runs its Look around (or turns it
- *   on).
  * - Workers (`bot-work-store.ts`): the sessions its chats opened or were handed, what each does and its branch.
  * - Automations (`BotUpcomingSection.tsx`, FK-B19): its schedules ranked failed, running, soonest (`botAutomations`);
- *   pause or resume, Run now, open in Settings › Schedules, Delete (asks first); five rows plus its own routines;
+ *   pause or resume, Run now, open in Settings › Schedules, Delete (asks first); five rows;
  *   "+" opens its home chat with "Set up an automation that " to finish.
  * - Memory (`BotTidyUpReview.tsx:20-160`, FK-B20, FK-B22): the last memory upkeep's changes, one Undo that puts
- *   MEMORY.md back as it was before it, and an Undo per line it took out or put in (Orca's memory History rows); a
- *   notice with Turn on when the upkeep turned itself off after 3 failed runs. Its memory files open from Settings.
+ *   MEMORY.md back as it was before it, and an Undo per line it took out or put in (Orca's memory History rows). Its memory files open from Settings.
  */
 import {
 	Check,
@@ -29,10 +24,9 @@ import {
 	Plus,
 	RotateCcw,
 	Trash2,
-	X,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import type { Bot, BotFile, BotMemoryRow, BotSuggestion } from "../../../shared/bots";
+import type { Bot, BotFile, BotMemoryRow } from "../../../shared/bots";
 import { useWorkerItemTitles } from "../../hooks/use-item-links";
 import { useQuestionInbox } from "../../hooks/use-question-inbox";
 import { formatClock } from "../../lib/format";
@@ -40,7 +34,6 @@ import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import type { QuestionRow } from "../../lib/question-inbox";
 import { openInboxRow } from "../../lib/question-inbox-view";
-import { useBotsStore } from "../../stores/bots";
 import { useRemoteStore } from "../../stores/remote";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
@@ -58,13 +51,7 @@ import {
 	StatusDot,
 } from "../common";
 import { useBotHostName } from "./BotOwner";
-import {
-	automationName,
-	type BotAutomation,
-	botAutomations,
-	turnedOffAfterFailures,
-	useSchedulesOf,
-} from "./bot-automations";
+import { automationName, type BotAutomation, botAutomations, useSchedulesOf } from "./bot-automations";
 import { toastFailure, useBusy, useShowMore } from "./bot-kit";
 import { type LaunchStep, openBotHome, retryKickoff, useBotLaunch } from "./bot-launch";
 import { canOpenWorker, openBotWorker, workerDisplayTitle } from "./bot-workers";
@@ -211,9 +198,6 @@ export function NeedsYou({ bot }: { bot: Bot }) {
 	);
 }
 
-/** Suggestions shown before "Show N more" (Orca's `SUGGESTION_LIMITS.shown`). */
-const SUGGESTIONS_SHOWN = 3;
-
 /** Someone who asked the bot through a connector without being on its list: Allow adds them, Decline stops asking. */
 function AccessAsk({ row }: { row: Extract<QuestionRow, { source: "access" }> }) {
 	const t = useT();
@@ -251,97 +235,6 @@ function AccessAsk({ row }: { row: Extract<QuestionRow, { source: "access" }> })
 			size="sm"
 			title={row.title}
 		/>
-	);
-}
-
-export function Suggestions({ bot }: { bot: Bot }) {
-	const t = useT();
-	const looks = useBotsStore(s => s.state.looks?.find(look => look.bot === bot.id));
-	const command = useBotsStore(s => s.command);
-	const items = looks?.items ?? [];
-	const seenAt = looks?.seenAt ?? 0;
-	// What was new when the list came into view keeps its mark while it stays in view.
-	const [newSince] = useState(seenAt);
-	const unseen = items.filter(item => item.createdAt > seenAt).length;
-	useEffect(() => {
-		if (unseen > 0) void command({ action: "looksSeen", id: bot.id }).catch(() => {});
-	}, [bot.id, command, unseen]);
-	const on = bot.lookSetting?.on ?? bot.lookAround !== null;
-	const act = (item: BotSuggestion, how: "start" | "dismiss") =>
-		void command({ action: "suggestion", id: bot.id, suggestion: item.id, act: how })
-			.then(() => (how === "start" ? openBotHome(bot, item.ask) : undefined))
-			.catch(toastFailure(t("bots.suggestions.failed")));
-	const lookNow = () =>
-		void (
-			bot.lookAround
-				? window.omp.schedules
-						.command({ action: "runNow", id: bot.lookAround }, bot.device)
-						.then(() => toast({ variant: "success", message: t("bots.suggestions.looking") }))
-				: command({ action: "update", id: bot.id, lookAround: { on: true } })
-		).catch(toastFailure(t("bots.suggestions.lookFailed")));
-	const { shown, more } = useShowMore(items, SUGGESTIONS_SHOWN);
-	return (
-		<Section
-			action={
-				<Button disabled={!bot.home || bot.paused} onClick={lookNow} size="sm" variant="ghost">
-					{on ? t("bots.suggestions.lookNow") : t("bots.suggestions.turnOn")}
-				</Button>
-			}
-			count={items.length}
-			hook="bot-suggestions"
-			label={t("bots.suggestions.title")}
-		>
-			{looks?.lastLookedAt ? (
-				<p className="text-sc-md text-(--sc-text-muted)" data-bot-looked>
-					{t("bots.suggestions.looked", { when: formatClock(looks.lastLookedAt) })}
-				</p>
-			) : null}
-			{shown.map(item => (
-				<ListRow
-					actions={
-						<>
-							{item.link && (
-								<IconButton
-									icon={<ExternalLink />}
-									label={t("bots.suggestions.openLink")}
-									onClick={() => openExternal(item.link ?? "")}
-									size="sm"
-								/>
-							)}
-							<IconButton
-								icon={<Play />}
-								label={t("bots.suggestions.start")}
-								onClick={() => act(item, "start")}
-								size="sm"
-							/>
-							<IconButton
-								icon={<X />}
-								label={t("bots.suggestions.dismiss")}
-								onClick={() => act(item, "dismiss")}
-								size="sm"
-							/>
-						</>
-					}
-					actionCount={item.link ? 3 : 2}
-					actionsOnHover
-					rowProps={{ "data-bot-suggestion": item.id }}
-					description={item.why}
-					key={item.id}
-					meta={
-						item.createdAt > newSince ? (
-							<Badge data-bot-suggestion-new size="xs" variant="info">
-								{t("bots.suggestions.new")}
-							</Badge>
-						) : undefined
-					}
-					onClick={() => act(item, "start")}
-					size="sm"
-					title={item.title}
-					tooltip={t("bots.suggestions.startHint")}
-				/>
-			))}
-			{more}
-		</Section>
 	);
 }
 
@@ -397,20 +290,13 @@ export function Automations({ bot }: { bot: Bot }) {
 	const [all, setAll] = useState(false);
 	const [deleting, setDeleting] = useState<BotAutomation | null>(null);
 	const rows = botAutomations(bot, schedules);
-	const own = rows.filter(row => row.own);
-	const others = rows.filter(row => !row.own);
-	const shown = [...own, ...(all ? others : others.slice(0, ROWS))];
+	const shown = all ? rows : rows.slice(0, ROWS);
 	const run = (request: Parameters<typeof window.omp.schedules.command>[0], done?: string) =>
 		void window.omp.schedules
 			.command(request, bot.device)
 			.then(() => (done ? toast({ variant: "success", message: done }) : undefined))
 			.catch(toastFailure(t("bots.automations.failed")));
-	const label = (row: BotAutomation) =>
-		row.own === "lookAround"
-			? t("bots.automations.lookAround")
-			: row.own === "tidy"
-				? t("bots.automations.tidy")
-				: automationName(row.schedule.name, bot.name);
+	const label = (row: BotAutomation) => automationName(row.schedule.name, bot.name);
 	const startDraft = () =>
 		void openBotHome(bot, t("bots.automations.draft")).catch(toastFailure(t("bots.automations.failed")));
 	const add = <IconButton icon={<Plus />} label={t("bots.automations.new")} onClick={startDraft} size="sm" />;
@@ -499,7 +385,7 @@ export function Automations({ bot }: { bot: Bot }) {
 					/>
 				);
 			})}
-			{!all && others.length > ROWS && (
+			{!all && rows.length > ROWS && (
 				<Button className="self-start" onClick={() => setAll(true)} size="sm" variant="ghost">
 					{t("bots.automations.all", { count: rows.length })}
 				</Button>
@@ -532,12 +418,10 @@ interface TidyRun {
 
 export function TidyUp({ bot }: { bot: Bot }) {
 	const t = useT();
-	const schedules = useSchedulesOf(bot.device);
 	const [memory, setMemory] = useState<BotFile | null>(null);
 	const [run, setRun] = useState<TidyRun | null>(null);
 	const [reviewing, setReviewing] = useState(false);
 	const [undone, setUndone] = useState(false);
-	const turnedOff = bot.tidy ? turnedOffAfterFailures(schedules, bot.tidy) : null;
 	useEffect(() => {
 		let live = true;
 		const load = async () => {
@@ -617,27 +501,6 @@ export function TidyUp({ bot }: { bot: Bot }) {
 	const groups = ["Learned", "Merged", "Replaced", "Filed", "Archived"] as const;
 	return (
 		<>
-			{turnedOff !== null && (
-				<Banner
-					actions={
-						<Button
-							onClick={() =>
-								void window.omp.schedules
-									.command({ action: "setEnabled", id: bot.tidy ?? "", enabled: true })
-									.catch(toastFailure(t("bots.automations.failed")))
-							}
-							size="sm"
-							variant="secondary"
-						>
-							{t("bots.tidy.turnOn")}
-						</Button>
-					}
-					data-bot-tidy-off
-					variant="warning"
-				>
-					{t("bots.tidy.turnedOff", { error: turnedOff || t("bots.tidy.noReason") })}
-				</Banner>
-			)}
 			{run && lines ? (
 				<ListRow
 					description={t("bots.tidy.changes", { count: lines.length })}

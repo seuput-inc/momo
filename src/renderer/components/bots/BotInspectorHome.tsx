@@ -31,7 +31,6 @@ import {
 	ChevronDown,
 	ChevronRight,
 	CircleAlert,
-	Clock,
 	FileText,
 	ListChecks,
 	ListTodo,
@@ -762,15 +761,9 @@ function Routines({ bot, routines, sheet }: { bot: Bot; routines: readonly BotHo
 			name: row.schedule.name,
 			state: row.state,
 			next: row.next,
-			own: row.own,
 		}));
 	}, [bot, routines, schedules]);
-	const label = (row: BotHomeRoutine) =>
-		row.own === "lookAround"
-			? t("bots.automations.lookAround")
-			: row.own === "tidy"
-				? t("bots.automations.tidy")
-				: automationName(row.name, bot.name);
+	const label = (row: BotHomeRoutine) => automationName(row.name, bot.name);
 	// Settings › Schedules is this computer's: a paired host's bot's routines are listed here only.
 	const openSchedules = bot.device ? undefined : () => useUiStore.getState().openSettings("schedules");
 	const list = rows.length > 0 && (
@@ -783,8 +776,6 @@ function Routines({ bot, routines, sheet }: { bot: Bot; routines: readonly BotHo
 								<CircleAlert aria-hidden className="text-(--sc-danger)" />
 							) : row.state === "running" ? (
 								<WorkingArc state="background" />
-							) : row.own ? (
-								<Clock aria-hidden />
 							) : (
 								<Repeat aria-hidden />
 							)

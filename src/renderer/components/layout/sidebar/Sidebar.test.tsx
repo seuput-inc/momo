@@ -4407,8 +4407,6 @@ describe("Sidebar device sections", () => {
 				autoApprove: false,
 				reach: [],
 				staleDays: 7,
-				lookAround: null,
-				tidy: null,
 				quiet: [],
 				createdAt: worker.created,
 			};
@@ -4581,8 +4579,6 @@ describe("Sidebar device sections", () => {
 			autoApprove: false,
 			reach: [],
 			staleDays: 7,
-			lookAround: null,
-			tidy: null,
 			quiet: [],
 			createdAt: home.created,
 		};
@@ -4617,8 +4613,6 @@ describe("Sidebar device sections", () => {
 			autoApprove: false,
 			reach: [],
 			staleDays: 7,
-			lookAround: null,
-			tidy: null,
 			quiet: [],
 			createdAt: "2026-01-01T00:00:00Z",
 			...over,
@@ -5009,8 +5003,6 @@ describe("Sidebar device sections", () => {
 			autoApprove: false,
 			reach: [],
 			staleDays: 7,
-			lookAround: null,
-			tidy: null,
 			quiet: [],
 			createdAt: home.created,
 		};
@@ -5135,8 +5127,6 @@ describe("Sidebar device sections", () => {
 			autoApprove: false,
 			reach: [],
 			staleDays: 7,
-			lookAround: null,
-			tidy: null,
 			quiet: [],
 			createdAt: home.created,
 		};

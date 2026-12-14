@@ -1905,7 +1905,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "bridge",
 		contract: "internal",
 		summary:
-			"Starts one read-only Look around turn after checking for an admitted submission and tracks its terminal agent_end.",
+			"Starts one read-only memory upkeep turn after checking for an admitted submission and tracks its terminal agent_end.",
 		files: [
 			"resources/gui-bridge/agent-control.ts",
 			"resources/gui-bridge/index.ts",

@@ -424,3 +424,27 @@ fn image_tool_uses_the_control_catalog_and_validates_before_generation() {
         assert_eq!(run(input)["ok"], false);
     }
 }
+
+#[test]
+fn bot_schema_only_offers_checked_memory_changes_for_maintenance() {
+    let published = TOOLS["hostTools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "momo_bot")
+        .unwrap();
+    let parameters = &published["parameters"]["properties"];
+    let strict = &TOOLS["arguments"]["momo_bot"]["properties"];
+    assert_eq!(parameters["action"]["enum"], strict["action"]["enum"]);
+    let bot = |args: Value| parse(&json!({"tool":"momo_bot","args":args}));
+    assert_eq!(
+        bot(json!({"action":"memory_tidy","changes":[]}))["ok"],
+        true
+    );
+    for action in ["look_around", "suggest", "suggestions"] {
+        assert_eq!(bot(json!({"action":action}))["ok"], false);
+    }
+    for field in ["on", "every", "weekdays_only", "focus", "suggestions"] {
+        assert!(parameters.get(field).is_none() && strict.get(field).is_none());
+    }
+}

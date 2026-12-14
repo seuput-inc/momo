@@ -1,6 +1,6 @@
 {
-	"scope": "read_only_look_around",
-	"refusal": "This Look around only reads: {what} is refused for this turn (read_only_look_around). Read, then record what you found with momo_bot {\"action\":\"suggest\"}.",
+	"scope": "memory_upkeep",
+	"refusal": "Memory upkeep refuses {what} (memory_upkeep). Submit changes with momo_bot memory_tidy.",
 	"shellHint": "Read-only git runs as `git --no-optional-locks -c core.fsmonitor=false -c diff.external= <subcommand> …`, its safe options before the subcommand: `log|show --no-ext-diff --no-textconv --no-show-signature …`, `diff --no-ext-diff --no-textconv …` or `status …`, each with only its listed options (whole names, a value after `=`, before any `--`); gh runs as `gh pr view|list|checks|diff …` or `gh issue view|list …`, each with only its listed options (whole names; a value after `=` or as the next word, never `--web` or `--watch`); no shell operators.",
 	"readTools": ["read", "grep", "glob", "find", "ast_grep", "web_search", "read_file", "list_dir"],
 	"actionTools": {
@@ -43,6 +43,6 @@
 		"momo_session_result": null,
 		"momo_app_list": null,
 		"momo_item": ["list", "show"],
-		"momo_bot": ["list", "suggestions", "suggest"]
+		"momo_bot": ["list", "memory_tidy"]
 	}
 }

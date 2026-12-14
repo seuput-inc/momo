@@ -10,7 +10,6 @@
  * Dependency-free (types aside).
  */
 import type { BotAppearance } from "./bot-avatar";
-import type { LOOK_EVERY } from "./bot-limits";
 import type { IpcAgentBackendId } from "./ipc-types";
 import type { ItemsV2Reply, ItemsV2Request } from "./items-v2";
 import type { ModelRolesResult } from "./rpc-types";
@@ -69,10 +68,6 @@ export interface Bot extends Partial<BotAppearance> {
 	legacyPeerRequest?: string;
 	/** Days an open item goes untouched before it reads as stale; null = never. */
 	staleDays: number | null;
-	/** Its Look around routine (a schedule id in Settings › Schedules); null while none is saved. */
-	lookAround: string | null;
-	/** Its Look around setting (absent in a state from before it). */
-	lookSetting?: BotLookSetting;
 	/** Sessions its chats opened or were handed, oldest first (absent in a state from before them). */
 	workers?: BotWorker[];
 	/** Saved and live worker links on a paired host; worker activity and launch details stay there. */
@@ -86,8 +81,6 @@ export interface Bot extends Partial<BotAppearance> {
 	hostMcp?: string[] | null;
 	/** The flags its chats start with (`--approval-mode`, a `--config` overlay); main adds them to every spawn. */
 	launch?: string[];
-	/** Its memory upkeep routine (a schedule id); null when off. */
-	tidy: string | null;
 	/** Notification kinds turned off for its chats (`BOT_QUIET_KINDS`); empty = all on. */
 	quiet: BotQuietKind[];
 	/** The first paragraph of its SOUL.md that is not a heading, about 120 characters: what it is for. */
@@ -109,39 +102,6 @@ export interface Bot extends Partial<BotAppearance> {
 
 export function canChooseLegacyPeers(bot: Bot): boolean {
 	return !bot.device && !bot.paused && bot.allPaired === undefined && bot.reach.length === 0;
-}
-
-/** Look around's presets (`LOOK_EVERY` of `bot-limits.ts`). */
-export type LookEvery = (typeof LOOK_EVERY)[number];
-
-/** When a bot looks around and for what (Orca's `BotLookAround`); a new bot's is on, every 4 hours, weekdays. */
-export interface BotLookSetting {
-	on: boolean;
-	every: LookEvery;
-	weekdaysOnly: boolean;
-	/** What to look for, in the owner's words; empty is anything waiting on them. */
-	focus: string;
-}
-
-/** One next step a look suggested: Start puts `ask` in the bot's message box. */
-export interface BotSuggestion {
-	id: string;
-	title: string;
-	why: string;
-	ask: string;
-	link?: string;
-	/** Epoch ms it was first suggested. */
-	createdAt: number;
-}
-
-/** A bot's Suggestions list, apart from its items (Up next). */
-export interface BotLooks {
-	bot: string;
-	/** Open suggestions, oldest first. */
-	items: BotSuggestion[];
-	/** When the owner last saw the list (epoch ms, 0 never): a suggestion made after it is new. */
-	seenAt: number;
-	lastLookedAt: number | null;
 }
 
 /** Live activity of a running worker, read once on its host (`botHome`, #140). */
@@ -327,8 +287,6 @@ export interface BotsState {
 	items: Item[];
 	/** The bot groups and their rooms (absent in a state read before groups). */
 	rooms?: Room[];
-	/** Each bot's Suggestions list, for bots whose Look around is on (absent in a state read before it). */
-	looks?: BotLooks[];
 	/** The owner's answer named a question the bot has since replaced: nothing was written. */
 	refused?: "question_changed";
 	/** Command reply only: the stored outcome, not the items' current versions in this snapshot. */
@@ -479,16 +437,12 @@ export type BotsRequest =
 			autoApprove?: boolean;
 			reach?: string[];
 			staleDays?: number | null;
-			/** A change to its Look around: only the fields named change; on with no home chat yet waits for one. */
-			lookAround?: Partial<BotLookSetting>;
 			/** The approval mode its chats start in; null starts them as any chat. */
 			chatApproval?: ApprovalMode | null;
 			/** Project folders whose skills its chats load (absolute, `BOT_SKILL_PROJECTS_MAX` at most). */
 			skillProjects?: string[];
 			/** The host MCP servers its chats may use (`BOT_HOST_MCP_MAX` at most); null = every one. */
 			hostMcp?: string[] | null;
-			/** Turn its memory upkeep routine on (daily at `time`, default 03:00) or off. */
-			tidy?: { on: boolean; time?: string };
 			quiet?: BotQuietKind[];
 			/** Set as home chat: one of the chats the bot lists (`sessions`) becomes its Home. */
 			home?: string;
@@ -519,10 +473,6 @@ export type BotsRequest =
 	 *  when its turn ended without a word and the owner wrote nothing there. */
 	| { action: "kickoff"; id: string; asked?: boolean }
 	| { action: "roomCreate"; name: string; bots: string[] }
-	/** The owner's Start or Dismiss of one of the bot's suggestions. */
-	| { action: "suggestion"; id: string; suggestion: string; act: "start" | "dismiss" }
-	/** The owner saw the bot's Suggestions: what is listed now is no longer new. */
-	| { action: "looksSeen"; id: string }
 	/** A new bot from a package file (`BOT_PACKAGE_SUFFIX`); its name is made unique. */
 	| { action: "importPackage"; selectionId: string }
 	| { action: "roomUpdate"; id: string; name?: string; bots?: string[]; replyMode?: RoomReplyMode }

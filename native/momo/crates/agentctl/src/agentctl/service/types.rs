@@ -1123,30 +1123,19 @@ pub struct ScheduleDraft {
     /// A fresh run starts in a new worktree of `cwd` each time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<bool>,
-    /// The bot routine the core made this schedule for (`{kind: "look_around", bot}`), as the schedules hold it: only
-    /// the host stamps it (`crate::schedules::stamp_look_arounds`), never a save or create, whose drafts lose it; every
-    /// later save keeps it, so a Look around stays one however its bot's record changes (`runtime/wake.rs`).
+    /// The host stamps system routines. A draft cannot set this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine: Option<ScheduleRoutine>,
 }
 
-/// `ScheduleRoutine.kind` of a bot's Look around.
-pub const LOOK_AROUND_ROUTINE: &str = "look_around";
-
-/// `ScheduleRoutine.kind` of an ordinary schedule, stamped by every save (`schedules/engine.rs` `save`) and by the
-/// launch's stamp of a bot's own memory upkeep and connectors: its wake runs with the chat's own permissions. One saved
-/// before the mark that wakes a bot's home chat is refused instead (`runtime/wake.rs`), never run unscoped.
+pub const MEMORY_ROUTINE: &str = "memory_tidy";
 pub const NORMAL_ROUTINE: &str = "normal";
-
-/// How every Look around's prompt has begun (`work/bots.rs` `look_prompt`): what tells one saved before the core stamped
-/// its routine.
-pub const LOOK_PROMPT_OPENING: &str = "Look around: find what is waiting on your owner";
 
 /// `ScheduleDraft.routine`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScheduleRoutine {
     pub kind: String,
-    /// The bot of a Look around; none for an ordinary schedule ([`NORMAL_ROUTINE`]).
+    /// The bot whose memory is being tidied; none for an ordinary schedule ([`NORMAL_ROUTINE`]).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub bot: String,
 }
@@ -1830,7 +1819,7 @@ pub struct AppArgs {
 /// `momo_bot`'s arguments (`BotArgs` of `tools.ts`).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct BotArgs {
-    /// `create`, `offer`, `list`, `pause`, `resume`, `set`, `rename`, `look_around`, `suggest`, `suggestions`,
+    /// `create`, `offer`, `list`, `pause`, `resume`, `set`, `rename`,
     /// `hand`, `connectors`, `reply`, `offer_connector` or `memory_tidy`. `offer` takes `name` and the purpose in `text`.
     /// `offer_connector` takes `service`.
     pub action: String,
@@ -1851,18 +1840,6 @@ pub struct BotArgs {
     pub stale_days: Option<f64>,
     #[serde(default)]
     pub reach: Option<Vec<String>>,
-    #[serde(default)]
-    pub on: Option<bool>,
-    /// `look_around`: `every-4h`, `every-2h`, `twice-daily` or `mornings`.
-    #[serde(default)]
-    pub every: Option<String>,
-    #[serde(default)]
-    pub weekdays_only: Option<bool>,
-    #[serde(default)]
-    pub focus: Option<String>,
-    /// `suggest`: this look's whole list.
-    #[serde(default)]
-    pub suggestions: Option<Vec<crate::agentctl::journal::looks::SuggestInput>>,
     #[serde(default)]
     pub session: Option<String>,
     #[serde(default)]

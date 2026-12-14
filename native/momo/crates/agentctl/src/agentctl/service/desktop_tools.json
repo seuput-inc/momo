@@ -1041,7 +1041,7 @@
     {
       "name": "momo_bot",
       "label": "Momo bot",
-      "description": "Make, list, pause or set up a bot: a folder whose sessions are its chats.\noffer {name, text} proposes a bot instead of making it: the owner sees a card in this chat with its name, what it would do (text) and Create bot, and nothing is made until they press it. rename {bot, name} renames it and tells its home chat to update its own files. A folder in ~/.momo/bots (or an older bot's ~/.omp/bots) follows the new name's slug, with its chats and routines (once the chats there end their turns); a folder outside it never moves, nor one whose new name's folder is taken. A bot is a folder on this computer (default ~/.momo/bots/<name>, its skills in skills/<name>/SKILL.md there); every session in that folder is one of its chats, the first its home chat. create {name, folder?} makes the folder and sends nothing: the owner writes first (asks the user first only if they turned off \"Let agents manage other sessions\"). list shows each bot with its folder, home chat, pause, specialty (from its SOUL.md) and open and owner-waiting items. pause {bot} holds every message to it until resume {bot}, which hands each held one over once; a send to a paused bot is refused. set {bot, model?, auto_approve?, stale_days?, reach?} sets the model its new chats and routines use (\"\" for omp's default), whether its routines run without asking, after how many untouched days an open item reads stale (0 never), and the paired devices whose agents may message it. look_around {bot?, on?, every?, weekdays_only?, focus?} changes only what it names of its Look around: a read-only look in its home chat at the preset's hours (every-4h, the default, every-2h, twice-daily or mornings), weekdays unless weekdays_only is false, looking for focus (the owner's words); change it only when the owner asks. From a bot's chat, bot defaults to that bot. suggestions {bot?} lists what its Suggestions list holds, what the owner started lately and what they dismissed; suggest {suggestions: [{title, why, ask, link?}]} (a bot's chat only, at most 5) replaces that list with this look's next steps, an empty list clearing it. hand {bot?, session, text} hands a session to the bot: the bot's home chat becomes its opener and the text reaches it from the bot; from a bot's chat it takes the session over for that bot. From a bot's own chat: connectors lists where people can ask it (Slack, GitHub, Linear, Google) and who may; reply {to, text} answers someone who asked it there (to is the handle its run was told); offer_connector {service} shows the owner a Connect card for a service it lacks; memory_tidy {changes: [{op: merge, lines, keep} | {op: file, line, topic} | {op: archive, line}]} tidies its MEMORY.md, Momo writing every file (the owner's rules and undated lines stay; no change writes new words). Only the owner deletes a bot or picks how its chats are approved. See skill://momo/references/bots.md.",
+      "description": "Make, list, pause or set up a bot: a folder whose sessions are its chats.\noffer {name, text} proposes a bot instead of making it: the owner sees a card in this chat with its name, what it would do (text) and Create bot, and nothing is made until they press it. rename {bot, name} renames it and tells its home chat to update its own files. A folder in ~/.momo/bots (or an older bot's ~/.omp/bots) follows the new name's slug, with its chats and routines (once the chats there end their turns); a folder outside it never moves, nor one whose new name's folder is taken. A bot is a folder on this computer (default ~/.momo/bots/<name>, its skills in skills/<name>/SKILL.md there); every session in that folder is one of its chats, the first its home chat. create {name, folder?} makes the folder and sends nothing: the owner writes first (asks the user first only if they turned off \"Let agents manage other sessions\"). list shows each bot with its folder, home chat, pause, specialty (from its SOUL.md) and open and owner-waiting items. pause {bot} holds every message to it until resume {bot}, which hands each held one over once; a send to a paused bot is refused. set {bot, model?, auto_approve?, stale_days?, reach?} sets the model its new chats and routines use (\"\" for omp's default), whether its routines run without asking, after how many untouched days an open item reads stale (0 never), and the paired devices whose agents may message it. hand {bot?, session, text} hands a session to the bot: the bot's home chat becomes its opener and the text reaches it from the bot; from a bot's chat it takes the session over for that bot. From a bot's own chat: connectors lists where people can ask it (Slack, GitHub, Linear, Google) and who may; reply {to, text} answers someone who asked it there (to is the handle its run was told); offer_connector {service} shows the owner a Connect card for a service it lacks; memory_tidy {changes: [{op: merge, lines, keep} | {op: file, line, topic} | {op: archive, line}]} tidies its MEMORY.md, Momo writing every file (the owner's rules and undated lines stay; no change writes new words). Only the owner deletes a bot or picks how its chats are approved. See skill://momo/references/bots.md.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1058,9 +1058,6 @@
               "home_chat",
               "new_chat",
               "workers",
-              "look_around",
-              "suggestions",
-              "suggest",
               "hand",
               "connectors",
               "reply",
@@ -1101,64 +1098,6 @@
               "type": "string"
             },
             "description": "set: paired devices (name or id) whose agents may message it; [] this computer only."
-          },
-          "on": {
-            "type": "boolean",
-            "description": "look_around: true turns it on, false off."
-          },
-          "every": {
-            "type": "string",
-            "enum": [
-              "every-4h",
-              "every-2h",
-              "twice-daily",
-              "mornings"
-            ],
-            "description": "look_around: every-4h (8:00 to 20:00), every-2h, twice-daily (8:00, 13:00) or mornings (8:00)."
-          },
-          "weekdays_only": {
-            "type": "boolean",
-            "description": "look_around: false looks every day."
-          },
-          "focus": {
-            "type": "string",
-            "maxLength": 500,
-            "description": "look_around: what to look for, in the owner's words; \"\" is anything waiting on them."
-          },
-          "suggestions": {
-            "type": "array",
-            "maxItems": 5,
-            "description": "suggest: this look's whole list of next steps.",
-            "items": {
-              "type": "object",
-              "properties": {
-                "title": {
-                  "type": "string",
-                  "maxLength": 80,
-                  "description": "What to do."
-                },
-                "why": {
-                  "type": "string",
-                  "maxLength": 400,
-                  "description": "One sentence on why now."
-                },
-                "ask": {
-                  "type": "string",
-                  "maxLength": 2000,
-                  "description": "The message the owner would send the bot to do it, written as them."
-                },
-                "link": {
-                  "type": "string",
-                  "description": "The thread, issue or pull request it is about."
-                }
-              },
-              "required": [
-                "title",
-                "why",
-                "ask"
-              ],
-              "additionalProperties": false
-            }
           },
           "session": {
             "type": "string",
@@ -3032,9 +2971,6 @@
             "home_chat",
             "new_chat",
             "workers",
-            "look_around",
-            "suggestions",
-            "suggest",
             "hand",
             "connectors",
             "reply",
@@ -3081,63 +3017,6 @@
             "minLength": 1,
             "maxLength": 200,
             "x-trim": true
-          }
-        },
-        "on": {
-          "type": "boolean"
-        },
-        "every": {
-          "type": "string",
-          "enum": [
-            "every-4h",
-            "every-2h",
-            "twice-daily",
-            "mornings"
-          ]
-        },
-        "weekdays_only": {
-          "type": "boolean"
-        },
-        "focus": {
-          "type": "string",
-          "maxLength": 500,
-          "x-trim": true
-        },
-        "suggestions": {
-          "maxItems": 5,
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "title": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 80,
-                "x-trim": true
-              },
-              "why": {
-                "type": "string",
-                "maxLength": 400,
-                "x-trim": true
-              },
-              "ask": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 2000,
-                "x-trim": true
-              },
-              "link": {
-                "type": "string",
-                "maxLength": 2000,
-                "x-trim": true
-              }
-            },
-            "required": [
-              "title",
-              "why",
-              "ask"
-            ],
-            "additionalProperties": false
           }
         },
         "session": {

@@ -28,8 +28,6 @@ const bot: Bot = {
 	autoApprove: false,
 	reach: [],
 	staleDays: null,
-	lookAround: null,
-	tidy: null,
 	quiet: [],
 	createdAt: "2026-11-01T00:00:00Z",
 };

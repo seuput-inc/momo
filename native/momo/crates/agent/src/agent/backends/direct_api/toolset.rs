@@ -261,7 +261,7 @@ mod tests {
         assert!(tools.schemas.iter().all(|t| is_read_only_tool(&t.name)));
         assert!(tools.load(&json!({"names":["run_command"]})).is_error);
 
-        turn.permission_scope = Some(TurnPermissionScope::ReadOnlyLookAround);
+        turn.permission_scope = Some(TurnPermissionScope::MemoryUpkeep);
         spec.approval_mode = ApprovalMode::FullAccess;
         let mut scoped = Toolset::default();
         scoped.refresh(&catalog, &spec, &turn, Stage::Start);

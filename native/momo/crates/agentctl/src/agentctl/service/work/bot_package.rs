@@ -3,7 +3,7 @@
 //! the owner exports a bot to a file and imports one, here or on another computer. The package is one JSON document:
 //! its name, `SOUL.md`, its own skills (`skills/<name>/SKILL.md`, an older bot's `.omp/skills` too), its memory topic
 //! files (`memory/<topic>.md`),
-//! and its Look around, notification and item settings. `MEMORY.md` (what it keeps about its owner), its
+//! and its notification and item settings. `MEMORY.md` (what it keeps about its owner), its
 //! chats, items and history stay home, as in Orca's package; one whose text holds a credential is refused.
 
 use std::io::Read;
@@ -15,7 +15,6 @@ use serde_json::{Value, json};
 use super::super::fail::{R, fail};
 use super::bot_files;
 use crate::agentctl::journal::bots::BotRecord;
-use crate::agentctl::journal::looks::{LookSetting, secret_like};
 
 /// What a package file says it is.
 pub const FORMAT: &str = "momo-bot";
@@ -53,7 +52,6 @@ pub struct Package {
     pub soul: Option<String>,
     pub skills: Vec<PackageSkill>,
     pub memory: Vec<PackageTopic>,
-    pub look_around: Option<LookSetting>,
     pub quiet: Vec<String>,
     pub stale_days: Option<f64>,
 }
@@ -155,7 +153,6 @@ pub fn export(bot: &BotRecord) -> R<Package> {
         soul: read_text(folder, &folder.join("SOUL.md")),
         skills,
         memory,
-        look_around: Some(bot.look()),
         quiet: bot.quiet.clone(),
         stale_days: bot.stale_days,
     };
@@ -270,9 +267,82 @@ pub fn seed(folder: &Path, name: &str, package: &Package) -> R<()> {
     Ok(())
 }
 
+/// A token's prefixes, its shortest run after them, which bytes the run takes, and whether the prefix is any case.
+type Shape<'a> = (&'a [&'a str], usize, &'a dyn Fn(u8) -> bool, bool);
+
+/// Whether `text` holds a token or key in a shape Orca's `containsSecretLike` redacts: GitHub, GitLab, OpenAI-style,
+/// Slack and AWS keys, a bearer token, a private key block, or a URL with a user and password.
+fn secret_like(text: &str) -> bool {
+    let token = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let dashed = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-';
+    let slack = |c: u8| c.is_ascii_alphanumeric() || c == b'-';
+    let aws = |c: u8| c.is_ascii_digit() || c.is_ascii_uppercase();
+    let bearer = |c: u8| c.is_ascii_alphanumeric() || b"._~+/-".contains(&c);
+    let shapes: [Shape<'_>; 7] = [
+        (&["ghp_", "gho_", "ghu_", "ghs_", "ghr_"], 20, &token, false),
+        (&["github_pat_"], 20, &token, false),
+        (&["glpat-"], 20, &dashed, false),
+        (&["sk-"], 20, &dashed, false),
+        (
+            &["xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-"],
+            10,
+            &slack,
+            false,
+        ),
+        (&["AKIA"], 16, &aws, false),
+        (&["bearer "], 20, &bearer, true),
+    ];
+    let lower = text.to_ascii_lowercase();
+    let bytes = text.as_bytes();
+    for (prefixes, min, allowed, any_case) in shapes {
+        let haystack = if any_case { lower.as_str() } else { text };
+        for prefix in prefixes {
+            for (at, _) in haystack.match_indices(prefix) {
+                if at > 0 && token(bytes[at - 1]) {
+                    continue;
+                }
+                let run = bytes[at + prefix.len()..]
+                    .iter()
+                    .take_while(|c| allowed(**c))
+                    .count();
+                if run >= min {
+                    return true;
+                }
+            }
+        }
+    }
+    if text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----") {
+        return true;
+    }
+    // `user:password@host`.
+    text.split_whitespace().any(|word| {
+        let after = word.split_once("://").map_or(word, |(_, rest)| rest);
+        let authority = after.split('/').next().unwrap_or("");
+        authority
+            .rsplit_once('@')
+            .is_some_and(|(user, host)| user.contains(':') && !host.is_empty())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_legacy_bot_package_ignores_retired_settings() {
+        let old = json!({"format":FORMAT,"version":VERSION,"name":"Ada","lookAround":{"on":true,"every":"old"},"look_around":false,"tidy":false,"quiet":["done"]});
+        let mut file = tempfile::tempfile().unwrap();
+        use std::io::{Seek, Write};
+        file.write_all(old.to_string().as_bytes()).unwrap();
+        file.rewind().unwrap();
+        let loaded = read(file).unwrap();
+        assert_eq!(loaded.name, "Ada");
+        assert_eq!(loaded.quiet, ["done"]);
+        let exported = serde_json::to_value(loaded).unwrap();
+        for key in ["lookAround", "look_around", "tidy"] {
+            assert!(exported.get(key).is_none());
+        }
+    }
 
     #[test]
     fn an_export_leaves_out_linked_skills_folders_and_files() {

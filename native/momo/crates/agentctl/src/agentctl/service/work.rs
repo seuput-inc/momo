@@ -30,6 +30,7 @@ mod bot_package;
 mod bot_peer;
 mod bot_provenance;
 mod bots;
+pub(crate) use bots::TIDY_PROMPT;
 pub mod bots_share;
 mod connectors;
 mod items;

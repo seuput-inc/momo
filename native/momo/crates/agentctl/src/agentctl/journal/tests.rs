@@ -1344,24 +1344,24 @@ fn a_redelivery_pass_skips_a_held_receiver() {
 }
 
 #[test]
-fn a_look_around_wake_up_is_never_kept_to_be_sent_again_nor_one_an_older_build_kept() {
+fn scoped_wakes_and_legacy_unmarked_wakes_are_never_replayed() {
     let dir = Dir::new();
     let file = dir.file("mail-outbox.json");
     let now = crate::clock::now_ms();
-    // A routine's wake-up as `bc62ca08` kept it (`runtime/wake.rs` then): a bot's Look around went through the outbox
+    // A routine's wake-up as `bc62ca08` kept it (`runtime/wake.rs` then): a bot's memory upkeep went through the outbox
     // like any routine's, with no `details.turnScope` and nothing else that tells it from another one.
     let legacy = |id: &str, title: &str| {
         json!({
             "id": id,
             "sessionPath": "/s/boss.jsonl",
-            "content": "<momo-mail from=\"momo\">Look around for what needs you.</momo-mail>",
+            "content": "<momo-mail from=\"momo\">Review MEMORY.md.</momo-mail>",
             "details": {
                 "id": id,
                 "from": "momo",
                 "fromTitle": title,
                 "kind": "note",
                 "label": "Note",
-                "text": "Look around for what needs you.",
+                "text": "Review MEMORY.md.",
             },
             "delivery": { "triggerTurn": true, "aside": true },
             "at": now,
@@ -1376,14 +1376,14 @@ fn a_look_around_wake_up_is_never_kept_to_be_sent_again_nor_one_an_older_build_k
         "delivery": { "triggerTurn": true, "aside": false },
         "at": now,
     });
-    let mut marked = legacy("wake-run-2", "Memory upkeep");
+    let mut marked = legacy("wake-run-2", "Weekly report");
     marked["details"]["wakeScope"] = json!("none");
-    let mut scoped = legacy("wake-run-3", "Ada: Look around");
-    scoped["details"]["turnScope"] = json!("read_only_look_around");
+    let mut scoped = legacy("wake-run-3", "Ada: memory upkeep");
+    scoped["details"]["turnScope"] = json!("memory_upkeep");
     std::fs::write(
         &file,
         Value::Array(vec![
-            legacy("wake-run-1", "Ada: Look around"),
+            legacy("wake-run-1", "Ada: memory upkeep"),
             legacy("wake-run-0", "Memory upkeep"),
             report.clone(),
             marked.clone(),
@@ -1403,7 +1403,7 @@ fn a_look_around_wake_up_is_never_kept_to_be_sent_again_nor_one_an_older_build_k
     };
     assert_eq!(ids(&saved), vec!["r1", "wake-run-2"]);
     outbox.keep(mail_entry(&scoped));
-    outbox.keep(mail_entry(&legacy("wake-run-4", "Ada: Look around")));
+    outbox.keep(mail_entry(&legacy("wake-run-4", "Ada: memory upkeep")));
     let pending: Vec<String> = outbox.pending().into_iter().map(|entry| entry.id).collect();
     assert_eq!(pending, vec!["r1", "wake-run-2"]);
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();

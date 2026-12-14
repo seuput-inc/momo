@@ -712,8 +712,8 @@ mod tests {
     #[test]
     fn a_routine_title_follows_only_its_bots_own_name() {
         assert_eq!(
-            renamed_title("Ada: Look around", "Ada", "Bea").as_deref(),
-            Some("Bea: Look around")
+            renamed_title("Ada: Weekly report", "Ada", "Bea").as_deref(),
+            Some("Bea: Weekly report")
         );
         assert_eq!(
             renamed_title("[agent] Ada: digest", "Ada", "Bea").as_deref(),

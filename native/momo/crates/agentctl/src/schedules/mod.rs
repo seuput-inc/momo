@@ -66,6 +66,7 @@ use crate::disk::tree::fault as node_fault;
 use crate::run::Runner;
 use crate::server::{Call, Events, Fault, Registry, Reply};
 pub use engine::quiet_result;
+pub(crate) use engine::upkeep_id;
 use engine::{Commanded, Engine, HookCall, Hooked, Limits, Out};
 
 /// How long a schedule's precheck may run before it counts as a no.
@@ -559,10 +560,7 @@ fn bot_schedule_service(file: &Path) -> Result<Arc<Service>, String> {
     service_for_file(file).ok_or_else(|| "The bot's schedules are not open yet.".into())
 }
 
-/// Whether the bot schedules in `file` hold schedule `id` as one that starts on an event (`Engine::starts_on_event`):
-/// a connector's or another trigger's wake, never a Look around's, even before the launch's stamp marked it ordinary.
-/// None while those schedules are not open, or hold no such schedule.
-pub fn starts_on_event(file: &Path, id: &str) -> Option<bool> {
+pub(crate) fn starts_on_event(file: &Path, id: &str) -> Option<bool> {
     let service = bot_schedule_service(file).ok()?;
     let engine = service.engine.relock();
     engine.starts_on_event(id)
@@ -571,6 +569,11 @@ pub fn starts_on_event(file: &Path, id: &str) -> Option<bool> {
 /// Opens the bot schedules in `file` holding `stored` as a launch would (`schedules.open`); its service's name.
 #[cfg(any(test, feature = "test-support"))]
 pub fn open_for_test(file: &Path, stored: &Value) -> String {
+    open_with_legacy_for_test(file, stored, &[])
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn open_with_legacy_for_test(file: &Path, stored: &Value, legacy_ids: &[String]) -> String {
     use crate::server::{Call, Scope};
     std::fs::write(file, stored.to_string()).unwrap();
     let name = uuid();
@@ -579,6 +582,7 @@ pub fn open_for_test(file: &Path, stored: &Value) -> String {
     open(&Call {
         params: serde_json::value::to_raw_value(&serde_json::json!({
             "service": name, "file": file, "logDir": dir, "tickMs": 30000, "minuteMs": 60000,
+            "legacyBotScheduleIds":legacy_ids,
             "manual": true, "charges": true, "wakes": true, "now": 0,
             "limits": {"runsKept": 200, "runsPerSchedule": 20, "onceDoneKept": 20, "chainLimit": 10, "agentPrefix": "[agent] "}
         }))
@@ -611,20 +615,12 @@ pub fn install_bot_routines(
     service.checkpoint(&mut engine)
 }
 
-/// The host's own stamp of each bot's Look around schedule (`Engine::stamp_look_arounds`), the only way a schedule
-/// becomes one: a save or create through `schedules.command`, a paired device or an agent never carries a routine.
-/// The ids it stamped; the journal is written and the new state published only when there were any.
-pub fn stamp_look_arounds(
-    file: &Path,
-    bots: &[crate::agentctl::journal::bots::BotRecord],
-) -> Result<Vec<String>, String> {
-    let service = bot_schedule_service(file)?;
-    let mut engine = service.engine.relock();
-    let stamped = engine.stamp_look_arounds(bots);
-    if !stamped.is_empty() {
-        service.checkpoint(&mut engine)?;
+/// Bot passes and schedule startup can race. If the service is still opening the next pass retries.
+pub(crate) fn sync_memory_upkeep(file: &Path, bots: &[crate::agentctl::journal::bots::BotRecord]) {
+    if let Ok(service) = bot_schedule_service(file) {
+        let now = service.at(None);
+        service.with(|engine| engine.sync_memory_upkeep(bots, now));
     }
-    Ok(stamped)
 }
 
 /// A host-performed bot rename can move a dormant routine with its bot, without granting schedule edit authority.
@@ -674,6 +670,9 @@ struct OpenParams {
     service: String,
     /// `schedules.json`.
     file: String,
+    /// Captured by the agent controller before boot can rewrite the registry.
+    #[serde(default)]
+    legacy_bot_schedule_ids: Vec<String>,
     /// The folder of the run logs (and each running prompt).
     log_dir: String,
     /// How often due schedules are checked.
@@ -824,7 +823,15 @@ fn open(call: &Call) -> Result<Reply, Fault> {
         Some(now) if params.manual => now as i64,
         _ => system_now(),
     };
-    engine.load(stored.as_deref(), now);
+    // Old bot journals named their private schedules by id. Only read those strings for migration:
+    // some versions wrote booleans or objects in the same fields.
+    let registry = crate::agentctl::journal::read_array(&file.with_file_name("bots.json"));
+    engine.load_with_registry(
+        stored.as_deref(),
+        now,
+        &registry,
+        &params.legacy_bot_schedule_ids,
+    );
     engine.catch_up(now);
     engine.prune(now, now);
     let state = engine.state();

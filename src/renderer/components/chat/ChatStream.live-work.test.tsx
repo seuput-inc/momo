@@ -397,8 +397,6 @@ describe("a bot chat on this computer or a paired host", () => {
 			autoApprove: false,
 			reach: [],
 			staleDays: null,
-			lookAround: null,
-			tidy: null,
 			quiet: [],
 			createdAt: "2026-12-01T00:00:00Z",
 		};

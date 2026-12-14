@@ -1486,7 +1486,7 @@ mod tests {
         #[cfg(not(windows))]
         let command = "echo [$GIT_OPTIONAL_LOCKS][$GIT_CONFIG_KEY_1]";
         let input = json!({ "command": command });
-        let scope = Some(crate::agent::types::TurnPermissionScope::ReadOnlyLookAround);
+        let scope = Some(crate::agent::types::TurnPermissionScope::MemoryUpkeep);
         // What a direct API's held turn executes, whatever the model sent.
         let held = crate::agent::permission_scope::scoped_arguments(scope, "run_command", &input);
         let res = executor

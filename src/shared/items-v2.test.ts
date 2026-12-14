@@ -13,8 +13,6 @@ const bot = {
 	autoApprove: false,
 	reach: [],
 	staleDays: 7,
-	lookAround: null,
-	tidy: null,
 	quiet: [],
 	createdAt: at,
 };
@@ -150,6 +148,25 @@ describe("previous host item projection", () => {
 		).toThrow();
 		const reply = projectLegacyItemsV2(detail, old([item(1)]));
 		expect(() => parseItemsV2Reply({ ...detail, id: 2 }, reply)).toThrow();
+	});
+	it("accepts paired hosts that still send routine ownership and discards the retired field", () => {
+		const request = { protocol: 2, action: "botHome", bot: bot.id } as const;
+		const routines = [null, "lookAround", "tidy"].map((own, index) => ({
+			id: String(index),
+			name: "Daily",
+			state: "scheduled",
+			next: null,
+			own,
+		}));
+		const reply = parseItemsV2Reply(request, {
+			protocol: 2,
+			bot: bot.id,
+			workers: [],
+			live: [],
+			routines,
+			identity: { soulExists: true, memoryExists: false },
+		});
+		expect(reply.routines).toEqual(routines.map(({ own: _own, ...row }) => row));
 	});
 	it("parses botHome backgroundTasks and defaults legacy projections to an empty array", () => {
 		const request = { protocol: 2, action: "botHome", bot: bot.id } as const;

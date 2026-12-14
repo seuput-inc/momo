@@ -27,7 +27,7 @@ for (const device of [null, ...hosts.keys()]) source(device).restore(++revision)
 
 function listedSources(): ListedBotsState {
 	const local = source(null);
-	const state: ListedBotsState = { items: [], bots: [], rooms: local.rooms, looks: local.looks };
+	const state: ListedBotsState = { items: [], bots: [], rooms: local.rooms };
 	for (const device of [null, ...hosts.keys()]) {
 		const feed = source(device);
 		feed.globalSlots.clear();

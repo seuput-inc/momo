@@ -255,7 +255,7 @@ impl Runtime {
             timer.abort();
         }
         drop(rt);
-        // The holds of Look arounds go with the port (`wake.rs` `drop_scopes`), before the runs are forgotten.
+        // The port releases its scoped turns (`wake.rs` `drop_scopes`), before the runs are forgotten.
         self.drop_scopes();
         for (_, wake) in self.rt().wakes.drain() {
             wake.cancel();

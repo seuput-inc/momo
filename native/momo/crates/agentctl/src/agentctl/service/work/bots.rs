@@ -1,5 +1,5 @@
 //! Bots (`momo_bot`, the owner's `BotsRequest`; the owner's decision of 25 Nov 2026, Orca's local-first bot model,
-//! control-tools.md › Bots, items and rooms): the registry, pause and resume, delete, a bot's Look around routine,
+//! control-tools.md › Bots, items and rooms): the registry, pause and resume, delete, automatic memory upkeep,
 //! handing a session to a bot, a bot by name (`bot:<name>`) and the context each bot chat's omp is handed.
 //!
 //! V1 subscribers get `botsChanged {state}` or `botsShared {change}`. A paused bot's chats are in `Host::held`:
@@ -15,10 +15,7 @@ use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::super::host::{Deadline, Host};
 use super::super::resolve::{OpenOptions, journal_refs};
-use super::super::types::{
-    BotArgs, ControlDevice, ControlTab, LOOK_PROMPT_OPENING, ScheduleDraft, ScheduleFrequency,
-    SendArgs, StoredSession, TabStatus,
-};
+use super::super::types::{BotArgs, ControlDevice, ControlTab, SendArgs, StoredSession, TabStatus};
 use super::bot_files;
 use super::bot_first_run::{ChatFacts, bot_command, first_run_home};
 use super::bot_package;
@@ -33,7 +30,6 @@ use crate::agentctl::journal::bots::{
     specialty,
 };
 use crate::agentctl::journal::items::{ItemRecord, Items, STATUSES, parse_iso};
-use crate::agentctl::journal::looks::{EVERY_CHOICES, FOCUS_MAX, LookSetting, PER_LOOK, TITLE_MAX};
 use crate::agentctl::journal::mail_outbox::{
     MailAnswer, OutboxMail, RedeliverDeps, redeliver_mail,
 };
@@ -53,8 +49,6 @@ pub(super) enum BotView {
 const NAME_MAX: usize = 80;
 /// What a bot chat's omp is given to take its context.
 const CONTEXT_MS: u64 = 10_000;
-/// What a look is told to look for when its owner named nothing (Orca's `bot-look-around-prompt.ts` `DEFAULT_FOCUS`).
-const LOOK_DEFAULT_FOCUS: &str = "Anything waiting on your owner: reviews asked of them, failing checks on their work, questions put to them, follow-ups they promised.";
 /// The approval modes a bot's chats may start in (`APPROVAL_MODES` of `src/shared/tool-approval.ts`).
 const APPROVAL_MODES: [&str; 4] = ["yolo", "write", "always-ask-cached", "always-ask"];
 /// Projects whose skills a bot's chats load, at most.
@@ -65,7 +59,7 @@ pub const BOT_HOST_MCP_ENV: &str = "MOMO_BOT_HOST_MCP";
 /// What the memory upkeep routine asks of the bot (Orca's bot tidy-up, `BotTidyUpSection.tsx`): its changes, which the
 /// core checks and writes (`bot_memory.rs`: the topic files and the archive first, then MEMORY.md; the history row the
 /// bot page reviews and undoes), never the files edited by the model. It asks for no copy of anything.
-pub(super) const TIDY_PROMPT: &str = "Tidy your memory: read MEMORY.md in your folder (and memory/archive.md or a topic file memory/<topic>.md when a line needs it). Then call momo_bot once with action memory_tidy and every change in changes: merge lines that say the same thing and keep one of them word for word ({\"op\":\"merge\",\"lines\":[...],\"keep\":\"...\"}), file a detail into a topic ({\"op\":\"file\",\"line\":\"...\",\"topic\":\"...\"}) and move a line that no longer matters to the archive ({\"op\":\"archive\",\"line\":\"...\"}), naming each line as MEMORY.md writes it. Your owner's rules and undated lines stay as they are, and no change writes new words. Momo writes every file and lists the changes for your owner. Do not edit memory files yourself; no posts, no edits to projects, no sessions opened. Call it with no changes when nothing needs tidying. End with NO_REPLY.";
+pub(crate) const TIDY_PROMPT: &str = "Tidy your memory: read MEMORY.md in your folder (and memory/archive.md or a topic file memory/<topic>.md when a line needs it). Then call momo_bot once with action memory_tidy and every change in changes: merge lines that say the same thing and keep one of them word for word ({\"op\":\"merge\",\"lines\":[...],\"keep\":\"...\"}), file a detail into a topic ({\"op\":\"file\",\"line\":\"...\",\"topic\":\"...\"}) and move a line that no longer matters to the archive ({\"op\":\"archive\",\"line\":\"...\"}), naming each line as MEMORY.md writes it. Your owner's rules and undated lines stay as they are, and no change writes new words. Momo writes every file and lists the changes for your owner. Do not edit memory files yourself; no posts, no edits to projects, no sessions opened. Call it with no changes when nothing needs tidying. End with NO_REPLY.";
 /// Notification kinds a bot's chats can be quiet about (`Bot.quiet`).
 const QUIET_KINDS: [&str; 3] = ["permission", "done", "failed"];
 /// What a paired device may ask of this computer's bots (`bots_from`).
@@ -119,32 +113,6 @@ fn allowed_create_fields(request: &Value, action: &str) -> bool {
     })
 }
 
-/// A bot's own routine (`bot_routine`).
-#[derive(Clone, Copy)]
-enum Routine {
-    LookAround,
-    Tidy,
-}
-
-/// What a look asks of the bot (Orca's `bot-look-around-prompt.ts` `lookAroundPrompt`): it reads, and ends in one
-/// `momo_bot suggest` that replaces the Suggestions list.
-fn look_prompt(focus: &str) -> String {
-    let focus = if focus.trim().is_empty() {
-        LOOK_DEFAULT_FOCUS
-    } else {
-        focus.trim()
-    };
-    format!(
-        "{LOOK_PROMPT_OPENING} and suggest up to {PER_LOOK} next steps for their Suggestions list.\n\n\
-This look only reads: read files, run read-only commands (gh pr view|list|checks|diff, gh issue view|list, git log|show|diff|status), momo_sessions, momo_item list. Change nothing: no edits, no commits, no sessions opened, no item or MEMORY.md changes.\n\n\
-Look for: {focus}\n\n\
-Also look at open sessions (momo_sessions) whose work fits your purpose and the focus above and that no bot has taken over. Suggest taking one over only when you can name a concrete next step and what your owner could stop keeping track of; its ask names the session to hand you.\n\n\
-First run momo_bot {{\"action\":\"suggestions\"}}: it lists what is still suggested, what your owner started lately (they act on that kind) and what they dismissed (never suggest those again, in any wording).\n\n\
-Then call momo_bot {{\"action\":\"suggest\",\"suggestions\":[{{\"title\":\"…\",\"why\":\"…\",\"ask\":\"…\",\"link\":\"…\"}}]}} once with every next step worth it: title says what to do, under {TITLE_MAX} characters; why is one sentence on why now; ask is the message your owner would send you to do it, written as them; link is the thread, issue or pull request it is about, if any. It replaces the list: name a still-true one again with the same title, and pass an empty list when nothing is worth it. Suggest only things with a concrete next step.\n\n\
-End with NO_REPLY; one short line for your owner may come before it."
-    )
-}
-
 /// A changed bot context reached the chat's next turn (`agent_control_bot`'s `instructions`).
 pub const APPLIED_LIVE: &str = "applied_live";
 /// The chat's conversation keeps the rules it started with until the chat's next conversation (a lane that cannot hand
@@ -177,17 +145,6 @@ pub fn new_id(prefix: &str) -> String {
     let _ = crate::sys::random(&mut bytes);
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     format!("{prefix}-{hex}")
-}
-
-/// `HH:MM`, 00:00 to 23:59.
-fn is_time(text: &str) -> bool {
-    let Some((hours, minutes)) = text.split_once(':') else {
-        return false;
-    };
-    hours.len() == 2
-        && minutes.len() == 2
-        && hours.parse::<u8>().is_ok_and(|h| h < 24)
-        && minutes.parse::<u8>().is_ok_and(|m| m < 60)
 }
 
 /// The outbox pass over the receivers' live tabs on this computer and its paired devices; a paused bot's chat is held.
@@ -351,7 +308,7 @@ impl AgentControl {
                 })
                 .collect(),
         );
-        let mut snapshot = self.bot_metadata(bots, &state, now, BotView::Legacy, &worker_items);
+        let mut snapshot = self.bot_metadata(bots, &state, BotView::Legacy, &worker_items);
         snapshot["items"] = rows;
         snapshot
     }
@@ -360,27 +317,9 @@ impl AgentControl {
         &self,
         bots: Vec<BotRecord>,
         state: &super::super::host::HostState,
-        now: f64,
         view: BotView,
         worker_items: &HashMap<String, HashMap<String, (String, u32, String)>>,
     ) -> Value {
-        let looks: Vec<Value> = if view == BotView::Peer {
-            Vec::new()
-        } else {
-            let looks = self.looks();
-            bots.iter()
-                .filter(|bot| bot.look().on)
-                .filter_map(|bot| looks.get(&bot.id).map(|look| (bot, look)))
-                .map(|(bot, look)| {
-                    json!({
-                        "bot": bot.id,
-                        "items": look.open(now),
-                        "seenAt": look.seen_at,
-                        "lastLookedAt": look.last_looked_at,
-                    })
-                })
-                .collect()
-        };
         let bots_json: Vec<Value> = bots
             .into_iter()
             .map(|mut bot| {
@@ -444,7 +383,6 @@ impl AgentControl {
                         }
                     }
                 }
-                value["lookSetting"] = serde_json::to_value(bot.look()).unwrap_or(Value::Null);
                 if let Some(said) = specialty(Path::new(&bot.folder)) {
                     value["specialty"] = json!(said);
                 }
@@ -469,7 +407,6 @@ impl AgentControl {
         if view != BotView::Peer {
             metadata["rooms"] =
                 serde_json::to_value(self.rooms().all()).unwrap_or_else(|_| json!([]));
-            metadata["looks"] = Value::Array(looks);
         }
         metadata
     }
@@ -691,8 +628,6 @@ impl AgentControl {
             folder: folder_text,
             all_paired: Some(true),
             stale_days: Some(STALE_DAYS),
-            // A new bot looks around (Orca's `LOOK_AROUND_DEFAULTS`); its schedule is saved once it has a home chat.
-            look_setting: Some(LookSetting::default()),
             created_at: crate::aimemory::value::iso(self.now().max(0.0) as u64),
             first_run: true,
             ..BotRecord::default()
@@ -784,9 +719,7 @@ impl AgentControl {
                     .wake_session
                     .as_ref()
                     .is_some_and(|session| chats.contains(session));
-                let own = [bot.look_around.as_deref(), bot.tidy.as_deref()]
-                    .contains(&Some(schedule.id.as_str()));
-                if wakes_it || own {
+                if wakes_it {
                     source.remove(&schedule.id).await?;
                 }
             }
@@ -825,7 +758,6 @@ impl AgentControl {
         }
         self.items().remove_bot(id).map_err(item_store_error)?;
         self.rooms().remove_bot(id);
-        self.looks().remove_bot(id);
         if let Some(dir) = &self.bot_config_dir
             && let Err(error) = std::fs::remove_file(dir.join(format!("{id}.yml")))
             && error.kind() != std::io::ErrorKind::NotFound
@@ -1009,8 +941,12 @@ impl AgentControl {
             self.finish_moves().await;
             self.memory_pass().await;
             self.drain_item_mail().await;
-            self.arm_looks().await;
-            self.arm_tidies().await;
+            {
+                let bots = self.bots();
+                if let Ok(file) = bots.schedules_file() {
+                    crate::schedules::sync_memory_upkeep(&file, bots.all());
+                }
+            }
             self.feed_bots().await;
             let mut mem = self.mem();
             if !mem.bot_tick_again {
@@ -1344,24 +1280,6 @@ impl AgentControl {
                     bot.name, renamed.name
                 ))
             }
-            "look_around" => {
-                let bot = wanted()?;
-                let patch = LookPatch {
-                    on: args.on,
-                    every: args.every.clone(),
-                    weekdays_only: args.weekdays_only,
-                    focus: args.focus.clone(),
-                };
-                if patch.on.is_none()
-                    && patch.every.is_none()
-                    && patch.weekdays_only.is_none()
-                    && patch.focus.is_none()
-                {
-                    return fail("look_around needs on, every, weekdays_only or focus.");
-                }
-                self.look_around(&bot.id, &patch).await
-            }
-            // The memory upkeep's changes, applied by the core (`bot_memory.rs`), only from the bot's own chat.
             "memory_tidy" => {
                 let Some(bot) = own() else {
                     return fail("Only a bot's own chat can tidy its memory.");
@@ -1379,83 +1297,6 @@ impl AgentControl {
                         ))
                     })?;
                 self.memory_tidy(&bot, changes)
-            }
-            "suggest" => {
-                let Some(bot) = own() else {
-                    return fail("Only a bot's own chat can suggest next steps.");
-                };
-                let Some(suggestions) = &args.suggestions else {
-                    return fail(
-                        "suggest needs suggestions: a list, empty when nothing is worth it.",
-                    );
-                };
-                let now = self.now();
-                let listed = self.looks().change(&bot.id, |look| {
-                    look.look(suggestions, now, || new_id("sug"))
-                });
-                let listed = match listed {
-                    Ok(listed) => listed,
-                    Err(why) => return fail(why),
-                };
-                self.bots_changed();
-                Ok(if listed == 0 {
-                    "Nothing listed: your owner's Suggestions list is empty now.".to_owned()
-                } else {
-                    format!("Listed {listed} suggestion(s) for your owner. End with NO_REPLY.")
-                })
-            }
-            "suggestions" => {
-                let bot = wanted()?;
-                let now = self.now();
-                let history = self
-                    .looks()
-                    .get(&bot.id)
-                    .map(|look| look.history(now))
-                    .unwrap_or_default();
-                let block = |heading: &str, titles: &[String]| {
-                    if titles.is_empty() {
-                        format!("{heading} none")
-                    } else {
-                        format!(
-                            "{heading}\n{}",
-                            titles
-                                .iter()
-                                .map(|title| format!("- {title}"))
-                                .collect::<Vec<String>>()
-                                .join("\n")
-                        )
-                    }
-                };
-                let look = bot.look();
-                Ok([
-                    format!(
-                        "Look around of the bot {}: {}{}.",
-                        bot.name,
-                        if look.on {
-                            look_when(&look)
-                        } else {
-                            "off".to_owned()
-                        },
-                        if look.focus.is_empty() {
-                            String::new()
-                        } else {
-                            format!("; looks for: {}", look.focus)
-                        }
-                    ),
-                    block(
-                        "Still listed (suggest again with the same title only if still true):",
-                        &history.open,
-                    ),
-                    block(
-                        "Your owner started these lately, so they act on this kind:",
-                        &history.started,
-                    ),
-                    block(
-                        "They dismissed these: never suggest them again, in any wording:",
-                        &history.dismissed,
-                    ),
-                ]
-                .join("\n\n"))
             }
             "hand" => {
                 if self.host.state().parent_of(&caller.tab_id).is_some() {
@@ -1563,75 +1404,9 @@ impl AgentControl {
         lines.join("\n")
     }
 
-    /// A change to a bot's Look around (Orca's `patchLookAround`: only the fields named change), saved on the record,
-    /// then its schedule (the `every` preset's hours, weekdays or every day, into its home chat) saved again, or
-    /// removed when off. While the bot has no home chat the setting waits and `arm_looks` saves the schedule once it has.
-    pub async fn look_around(&self, id: &str, patch: &LookPatch) -> R<String> {
-        let Some(bot) = self.bots().find(id).cloned() else {
-            return fail("That bot is gone.");
-        };
-        let mut look = bot.look();
-        if let Some(on) = patch.on {
-            look.on = on;
-        }
-        if let Some(every) = &patch.every {
-            if !EVERY_CHOICES.contains(&every.as_str()) {
-                return fail(format!("every is one of {}.", EVERY_CHOICES.join(", ")));
-            }
-            look.every = every.clone();
-        }
-        if let Some(weekdays_only) = patch.weekdays_only {
-            look.weekdays_only = weekdays_only;
-        }
-        if let Some(focus) = &patch.focus {
-            if focus.trim().chars().count() > FOCUS_MAX {
-                return fail(format!("focus is {FOCUS_MAX} characters at most."));
-            }
-            look.focus = focus.trim().to_owned();
-        }
-        let look = look.normalized();
-        if !look.on {
-            // Its schedule goes first; the setting says off only once it went, so a schedule that could not be removed
-            // never stays behind a bot that says its Look around is off. No pass arms it meanwhile.
-            self.mem().look_unarmed.insert(bot.id.clone());
-            let removed = match bot.look_around {
-                Some(_) => self
-                    .bot_routine(&bot, Routine::LookAround, None)
-                    .await
-                    .map(drop),
-                None => Ok(()),
-            }
-            .and_then(|()| {
-                self.change_bot(&bot.id, |record| record.look_setting = Some(look.clone()))
-            });
-            self.mem().look_unarmed.remove(&bot.id);
-            removed?;
-            return Ok(format!(
-                "Turned off the Look around of the bot {}.",
-                bot.name
-            ));
-        }
-        let mut bot = bot;
-        bot.look_setting = Some(look.clone());
-        self.mem().look_unarmed.remove(&bot.id);
-        let when = look_when(&look);
-        if bot.home.is_none() {
-            self.change_bot(&bot.id, |record| record.look_setting = Some(look))?;
-            return Ok(format!(
-                "The bot {} will look around {when} once it has a home chat; what it finds goes to its Suggestions list.",
-                bot.name
-            ));
-        }
-        let schedule = self.save_look(&bot).await?;
-        Ok(format!(
-            "The bot {} looks around {when} (schedule {schedule}); what it finds goes to its Suggestions list.",
-            bot.name
-        ))
-    }
-
     /// The pinned backend, the home tab's backend, then the account pool. A known backend must support this
-    /// read-only routine both when saving it and when waking the session.
-    pub fn look_backend(
+    /// restricted turn before waking the session.
+    pub fn upkeep_backend(
         &self,
         bot: &BotRecord,
         session: Option<&str>,
@@ -1661,14 +1436,14 @@ impl AgentControl {
             crate::agent::registry::preflight(
                 backend,
                 &crate::agent::RequiredCapabilities::none()
-                    .with(crate::agent::HarnessCapability::ReadOnlyLookAround),
+                    .with(crate::agent::HarnessCapability::MemoryUpkeep),
                 crate::agent::registry::DEFAULT_PREFERENCE_ORDER
                     .iter()
                     .copied(),
             )
             .map_err(|gap| Fail::Other {
                 message: format!(
-                    "The Look around of the bot {} did not start: {}",
+                    "Memory upkeep for {} did not start: {}",
                     bot.name,
                     gap.message()
                 ),
@@ -1676,237 +1451,6 @@ impl AgentControl {
             })?;
         }
         Ok(backend)
-    }
-
-    /// Saves the bot's Look around schedule as its setting says; the schedule's id.
-    async fn save_look(&self, bot: &BotRecord) -> R<String> {
-        let look = bot.look();
-        let frequency = ScheduleFrequency::Cron { expr: look.cron() };
-        let saved = match self.look_backend(bot, bot.home.as_deref()) {
-            Ok(_) => {
-                self.bot_routine(
-                    bot,
-                    Routine::LookAround,
-                    Some((frequency, look_prompt(&look.focus))),
-                )
-                .await
-            }
-            Err(error) => Err(error),
-        };
-        match saved {
-            Ok(schedule) => {
-                self.change_bot(&bot.id, |record| record.look_setting = Some(look))?;
-                Ok(schedule.unwrap_or_default())
-            }
-            Err(error) => {
-                self.change_bot(&bot.id, |record| {
-                    if record.look_around.is_none() {
-                        record.look_setting = Some(LookSetting {
-                            on: false,
-                            ..record.look()
-                        });
-                    }
-                })?;
-                Err(error)
-            }
-        }
-    }
-
-    /// A bot whose Look around is on and that has a home chat but no schedule yet (a new bot's first chat) gets it;
-    /// one that could not be saved is not tried again this launch until its setting changes.
-    pub async fn arm_looks(&self) {
-        // Once a launch: the Look around schedules saved before the core stamped them are stamped now.
-        if !self.mem().looks_stamped {
-            let bots = self.bots().all().to_vec();
-            let stamped = self
-                .bots()
-                .schedules_file()
-                .and_then(|file| crate::schedules::stamp_look_arounds(&file, &bots));
-            match stamped {
-                Ok(_) => self.mem().looks_stamped = true,
-                Err(error) => eprintln!("[bots] Look around schedules not stamped yet: {error}"),
-            }
-        }
-        let waiting: Vec<BotRecord> = self
-            .bots()
-            .all()
-            .iter()
-            .filter(|bot| bot.look().on && bot.look_around.is_none() && bot.home.is_some())
-            .cloned()
-            .collect();
-        for bot in waiting {
-            if self.mem().look_unarmed.contains(&bot.id) {
-                continue;
-            }
-            if let Err(error) = self.save_look(&bot).await {
-                eprintln!("[bots] {}: Look around not saved: {error:?}", bot.name);
-                self.mem().look_unarmed.insert(bot.id.clone());
-            }
-        }
-    }
-
-    /// Once a launch, each bot's saved memory upkeep routine asks what this version asks (`TIDY_PROMPT`): one saved by
-    /// an older version had the model edit the files itself.
-    pub async fn arm_tidies(&self) {
-        let waiting: Vec<(String, String)> = {
-            let mem = self.mem();
-            self.bots()
-                .all()
-                .iter()
-                .filter(|bot| !mem.tidy_synced.contains(&bot.id))
-                .filter_map(|bot| Some((bot.id.clone(), bot.tidy.clone()?)))
-                .collect()
-        };
-        if waiting.is_empty() {
-            return;
-        }
-        let Some(source) = self.schedule_source(None) else {
-            return;
-        };
-        let Ok(saved) = source.schedules().await else {
-            return;
-        };
-        for (bot, schedule) in waiting {
-            let stale = saved
-                .iter()
-                .any(|row| row.id == schedule && row.draft.prompt != TIDY_PROMPT);
-            let updated = if stale {
-                source
-                    .update(&schedule, |mut draft| {
-                        draft.prompt = TIDY_PROMPT.to_owned();
-                        draft
-                    })
-                    .await
-                    .map(|_| ())
-            } else {
-                Ok(())
-            };
-            // Only a routine that asks this version's words counts as brought over: a failed update is tried again.
-            match updated {
-                Ok(()) => {
-                    self.mem().tidy_synced.insert(bot);
-                }
-                Err(error) => eprintln!("[bots] {bot}: memory upkeep not updated: {error:?}"),
-            }
-        }
-    }
-
-    /// Turns a bot's memory upkeep routine on (daily at `time`, default 03:00, into its home chat) or off.
-    pub async fn tidy_memory(&self, id: &str, on: bool, time: Option<&str>) -> R<String> {
-        let Some(bot) = self.bots().find(id).cloned() else {
-            return fail("That bot is gone.");
-        };
-        if !on {
-            self.bot_routine(&bot, Routine::Tidy, None).await?;
-            return Ok(format!(
-                "Turned off the Memory upkeep of the bot {}.",
-                bot.name
-            ));
-        }
-        let time = time.unwrap_or("03:00");
-        if !is_time(time) {
-            return fail("time is HH:MM, 00:00 to 23:59.");
-        }
-        let frequency = ScheduleFrequency::Daily {
-            time: time.to_owned(),
-            days: Vec::new(),
-        };
-        let schedule = self
-            .bot_routine(
-                &bot,
-                Routine::Tidy,
-                Some((frequency, TIDY_PROMPT.to_owned())),
-            )
-            .await?
-            .unwrap_or_default();
-        Ok(format!(
-            "The bot {} tidies its memory daily at {time} (schedule {schedule}).",
-            bot.name
-        ))
-    }
-
-    /// One of a bot's own routines on (`draft`: when and what to ask) or off (None): one schedule that wakes its home
-    /// chat, its id on the record; the one it had goes first. The new schedule's id.
-    async fn bot_routine(
-        &self,
-        bot: &BotRecord,
-        routine: Routine,
-        draft: Option<(ScheduleFrequency, String)>,
-    ) -> R<Option<String>> {
-        let Some(source) = self.schedule_source(None) else {
-            return fail("Scheduled runs are not available on this computer.");
-        };
-        let (label, held) = match routine {
-            Routine::LookAround => ("Look around", bot.look_around.clone()),
-            Routine::Tidy => ("Memory upkeep", bot.tidy.clone()),
-        };
-        let keep = |record: &mut BotRecord, schedule: Option<String>| match routine {
-            Routine::LookAround => record.look_around = schedule,
-            Routine::Tidy => record.tidy = schedule,
-        };
-        // One the owner already deleted in Settings is gone anyway; one that could not be deleted keeps its place on
-        // the record, so it stays what it is (a Look around stays read-only) and no second one is made beside it.
-        if let Some(old) = held.as_deref()
-            && let Err(error) = source.remove(old).await
-            && !schedule_gone(&error)
-        {
-            return fail(format!(
-                "The {label} of the bot {} was not changed: its schedule could not be removed ({}).",
-                bot.name,
-                error.message()
-            ));
-        }
-        let Some((frequency, prompt)) = draft else {
-            self.change_bot(&bot.id, |record| keep(record, None))?;
-            return Ok(None);
-        };
-        let Some(home) = bot.home.clone() else {
-            self.change_bot(&bot.id, |record| keep(record, None))?;
-            return fail(format!(
-                "The bot {} has no home chat yet, so nothing can wake it: open a session in {} first.",
-                bot.name, bot.folder
-            ));
-        };
-        let row = source
-            .save(&ScheduleDraft {
-                name: format!("{}: {label}", bot.name),
-                prompt,
-                cwd: bot.folder.clone(),
-                frequency,
-                model: bot.model.clone(),
-                // A Look around only reads (`service/turn_scope.rs`): it never carries the bot's write approval.
-                auto_approve: bot.auto_approve && !matches!(routine, Routine::LookAround),
-                enabled: true,
-                wake_session: Some(home),
-                precheck: None,
-                results_to: None,
-                thinking: None,
-                worktree: None,
-                // Never a save's: the host stamps it below.
-                routine: None,
-            })
-            .await;
-        let row = match row {
-            Ok(row) => row,
-            Err(error) => {
-                if held.is_some() {
-                    self.change_bot(&bot.id, |record| keep(record, None))?;
-                }
-                return Err(error);
-            }
-        };
-        let bot = self.change_bot(&bot.id, |record| keep(record, Some(row.id.clone())))?;
-        // A Look around is stamped as one by the host itself (`crate::schedules::stamp_look_arounds`). Until a stamp
-        // lands (one that failed is tried again at the next launch's `arm_looks`), the bot's record names it, and a
-        // wake of it runs read-only all the same (`runtime/wake.rs`).
-        if matches!(routine, Routine::LookAround)
-            && let Err(error) = self.bots().schedules_file().and_then(|file| {
-                crate::schedules::stamp_look_arounds(&file, std::slice::from_ref(&bot))
-            })
-        {
-            eprintln!("[bots] {}: Look around not stamped yet: {error}", bot.name);
-        }
-        Ok(Some(row.id))
     }
 
     /// Hands `target` to `bot`: the bot's home chat becomes its opener, and `text` goes to it as a message from the bot.
@@ -2635,11 +2179,8 @@ impl AgentControl {
                         }),
                         routines,
                     });
-                    // A peer's kickoff is not a host-authorized turn or a standing Look around job.
+                    // A peer's kickoff is not a host-authorized turn.
                     bot.first_run = false;
-                    if let Some(look) = &mut bot.look_setting {
-                        look.on = false;
-                    }
                 }
                 bot.creation_receipt = receipt;
                 bot.model = model;
@@ -2737,9 +2278,6 @@ impl AgentControl {
                     return Err(error);
                 }
                 self.change_bot(&bot.id, |record| {
-                    if let Some(look) = package.look_around.clone() {
-                        record.look_setting = Some(look.normalized());
-                    }
                     record.quiet = QUIET_KINDS
                         .iter()
                         .filter(|kind| package.quiet.iter().any(|given| given.as_str() == **kind))
@@ -2871,14 +2409,6 @@ impl AgentControl {
                 if scope_changed {
                     self.feed_bots().await;
                 }
-                if let Some(look) = request.get("lookAround").filter(|look| look.is_object()) {
-                    self.look_around(&bot.id, &LookPatch::of(look)).await?;
-                }
-                if let Some(tidy) = request.get("tidy").filter(|tidy| tidy.is_object()) {
-                    let on = tidy.get("on").and_then(Value::as_bool).unwrap_or(false);
-                    self.tidy_memory(&bot.id, on, tidy.get("time").and_then(Value::as_str))
-                        .await?;
-                }
             }
             "deletePreview" => {
                 let bot = self.bot_named(&id)?;
@@ -2907,39 +2437,6 @@ impl AgentControl {
                             eprintln!("[bots] first-run kickoff retry failed: {}", error.message());
                         }
                     });
-                }
-            }
-            // The owner's Start or Dismiss of a suggestion (Start then puts its ask in the bot's message box).
-            "suggestion" => {
-                let bot = self.bot_named(&id)?;
-                let act = match text("act").as_deref() {
-                    Some("start") => "started",
-                    Some("dismiss") => "dismissed",
-                    _ => return fail("suggestion: act is start or dismiss."),
-                };
-                let suggestion = text("suggestion").unwrap_or_default();
-                let now = self.now();
-                let resolved = self
-                    .looks()
-                    .change(&bot.id, |look| look.resolve(&suggestion, act, now));
-                if let Err(why) = resolved {
-                    return fail(why);
-                }
-                self.bots_changed();
-            }
-            // The owner saw the bot's Suggestions: what is listed now is no longer new.
-            "looksSeen" => {
-                let bot = self.bot_named(&id)?;
-                let now = self.now();
-                let changed = self.looks().change(&bot.id, |look| {
-                    let unseen = look.unseen(now) > 0;
-                    if unseen {
-                        look.seen_at = now;
-                    }
-                    unseen
-                });
-                if changed {
-                    self.bots_changed();
                 }
             }
             "roomCreate" | "roomUpdate" | "roomDelete" | "roomPost" | "roomStop" => {
@@ -3036,52 +2533,6 @@ pub(super) fn bot_context(
         // Null = every host MCP server; a list = only those (`modes/bots.ts` drops and refuses the rest).
         "hostMcp": bot.host_mcp,
     })
-}
-
-/// A change to a bot's Look around: only the fields named change (`BotsRequest` `update.lookAround`, `momo_bot
-/// look_around`).
-#[derive(Clone, Debug, Default)]
-pub struct LookPatch {
-    pub on: Option<bool>,
-    pub every: Option<String>,
-    pub weekdays_only: Option<bool>,
-    pub focus: Option<String>,
-}
-
-impl LookPatch {
-    /// The owner's `lookAround` object.
-    fn of(value: &Value) -> LookPatch {
-        LookPatch {
-            on: value.get("on").and_then(Value::as_bool),
-            every: value
-                .get("every")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            weekdays_only: value.get("weekdaysOnly").and_then(Value::as_bool),
-            focus: value
-                .get("focus")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        }
-    }
-}
-
-/// When a Look around runs, as its answers say it (Orca's `LOOK_AROUND_EVERY_LABELS`).
-fn look_when(look: &LookSetting) -> String {
-    let hours = match look.every.as_str() {
-        "every-2h" => "every 2 hours from 8:00 to 20:00",
-        "twice-daily" => "twice a day, at 8:00 and 13:00",
-        "mornings" => "each morning at 8:00",
-        _ => "every 4 hours from 8:00 to 20:00",
-    };
-    format!(
-        "{hours}, {}",
-        if look.weekdays_only {
-            "on weekdays"
-        } else {
-            "every day"
-        }
-    )
 }
 
 pub(in crate::agentctl::service) fn worker_seen(
@@ -3206,11 +2657,6 @@ pub(super) fn worker_json(
         }
     }
     value
-}
-
-/// A schedule removal that failed only because the schedule is gone already (its owner deleted it in Settings).
-fn schedule_gone(error: &Fail) -> bool {
-    error.message().contains("Schedule not found")
 }
 
 fn same_home(path: &str, home: &str) -> bool {

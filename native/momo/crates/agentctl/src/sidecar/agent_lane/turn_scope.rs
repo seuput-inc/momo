@@ -1,8 +1,8 @@
-//! A bot's Look around on a non-OMP tab: this lane's half of the core's turn scope (`agentctl/runtime/wake.rs`,
+//! A bot's memory upkeep on a non-OMP tab: this lane's half of the core's turn scope (`agentctl/runtime/wake.rs`,
 //! `service/turn_scope.rs`), the protocol omp's bridge serves in `resources/gui-bridge/turn-scope.ts`.
 //!
 //! `agent_turn_scope` `start {scope, bot, token, content, details}` takes the scope and starts the wake-up's own turn in
-//! one step: refused (`busy`) while a turn runs, is being set up or waits in the queue, or while another Look around
+//! one step: refused (`busy`) while a turn runs, is being set up or waits in the queue, or while another memory upkeep
 //! holds the chat; refused (`unsupported_capability`) where this backend's tools cannot be held to it. The wake-up is
 //! journaled like any mail that starts a turn, but never through the outbox, so it is never replayed unscoped. The
 //! turn it starts carries the scope (`TurnInput.permission_scope`), which each backend holds at its own tool boundary:
@@ -24,7 +24,7 @@ use crate::server::Fault;
 /// How many ended scopes' outcomes are kept for the core's late question (the bridge's `ENDED_KEPT`).
 pub(super) const ENDS_KEPT: usize = 16;
 
-/// The Look around holding this chat now.
+/// The memory upkeep holding this chat now.
 #[derive(Debug, Clone)]
 pub(super) struct HeldScope {
     token: String,
@@ -194,7 +194,7 @@ impl AgentBackend {
             ));
         }
         if self.scopes.held.is_some() {
-            return Err(Fault::new("busy", "Another Look around holds this chat."));
+            return Err(Fault::new("busy", "Another memory upkeep holds this chat."));
         }
         if self.active_turn_in_flight()
             || self.is_streaming()
@@ -204,7 +204,7 @@ impl AgentBackend {
         {
             return Err(Fault::new(
                 "busy",
-                "This chat is in a turn, which a read-only look never joins.",
+                "This chat is in a turn, which memory upkeep never joins.",
             ));
         }
         // The scope rides the wake-up's own turn: taken by the prompt it dispatches now, never a later one.
@@ -245,7 +245,7 @@ impl AgentBackend {
         }
     }
 
-    /// A turn began (`begin_turn`): one that replaces the Look around's own turn (a steer run as a new turn) ends it.
+    /// A turn began (`begin_turn`): one that replaces the memory upkeep's own turn (a steer run as a new turn) ends it.
     pub(super) fn note_scope_turn_begun(&mut self, turn_gen: u64) {
         if self
             .scopes
@@ -258,7 +258,7 @@ impl AgentBackend {
         }
     }
 
-    /// The current turn ended (an accepted `TurnFinished`): the Look around whose turn it was lets go of the chat.
+    /// The current turn ended (an accepted `TurnFinished`): the memory upkeep whose turn it was lets go of the chat.
     pub(super) fn note_scope_turn_finished(&mut self, event: &AgentEvent) {
         let AgentEvent::TurnFinished { reason, .. } = event else {
             return;
@@ -282,7 +282,7 @@ impl AgentBackend {
             TurnFinishReason::Error | TurnFinishReason::Unknown => json!({
                 "status": "ended",
                 "stopReason": "error",
-                "error": "The Look around's turn failed.",
+                "error": "The memory upkeep's turn failed.",
             }),
         };
         self.end_scope(end);

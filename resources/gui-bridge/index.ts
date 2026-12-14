@@ -360,7 +360,7 @@ export default async function guiBridge(pi: ExtensionAPI): Promise<void> {
 	if (descriptor !== undefined) processBind.fence ??= new ItemToolFence(descriptor);
 	const fence = processBind.fence;
 	installItemToolFence(pi, fence);
-	// A host-issued turn scope (a bot's Look around, turn-scope.ts) holds every bind's tool calls the same way.
+	// A host-issued turn scope (a bot's memory upkeep, turn-scope.ts) holds every bind's tool calls the same way.
 	installTurnScopeGuard(pi);
 	guardBotWrites(pi);
 	// A bot chat's host MCP scope from its spawn on (extensions/mcp-bot-scope.ts): a fresh chat has no journal and its

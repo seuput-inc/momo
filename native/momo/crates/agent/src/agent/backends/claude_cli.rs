@@ -329,7 +329,7 @@ pub fn build_claude_command(
         }
     }
 
-    // A turn the host held to reading (a bot's Look around, `agent/permission_scope.rs`): Claude Code's own tools that
+    // A turn the host held to reading (a bot's memory upkeep, `agent/permission_scope.rs`): Claude Code's own tools that
     // write, run or start an agent are refused, no MCP server loads but Momo's (whose calls the core's control boundary
     // holds to the scope), and nothing else is run without a prompt that `-p` never shows.
     let scoped = turn.is_some_and(|turn| turn.permission_scope.is_some());
@@ -1501,7 +1501,7 @@ mod tests {
             }
         }
     }
-    /// A turn held to reading (a bot's Look around) refuses every writing or running tool, loads no MCP server but
+    /// A turn held to reading (a bot's memory upkeep) refuses every writing or running tool, loads no MCP server but
     /// Momo's and prompts for nothing, whatever the session's own mode; the next turn is the session's again.
     /// #180: the person's omp servers (a stdio one, a signed-in Mobbin) reach Claude Code through an owner-only file
     /// beside Momo's own inline `momo`, never the command line; a `momo` of the person's never replaces Momo's, and one
@@ -1558,7 +1558,7 @@ mod tests {
 
         // A turn held to reading gets Momo's server only, and the strict config keeps the account's own out.
         let mut scoped = turn.clone();
-        scoped.permission_scope = Some(crate::agent::TurnPermissionScope::ReadOnlyLookAround);
+        scoped.permission_scope = Some(crate::agent::TurnPermissionScope::MemoryUpkeep);
         assert!(McpConfigFile::for_turn(&spec, &scoped).unwrap().is_none());
         let args = build_claude_command(
             "claude".into(),
@@ -1586,7 +1586,7 @@ mod tests {
         let mut spec = SessionSpec::new("s", "/repo");
         spec.approval_mode = ApprovalMode::FullAccess;
         let mut turn = TurnInput::text("look");
-        turn.permission_scope = Some(crate::agent::TurnPermissionScope::ReadOnlyLookAround);
+        turn.permission_scope = Some(crate::agent::TurnPermissionScope::MemoryUpkeep);
         let args =
             build_claude_command("claude".into(), &spec, Some(&turn), None, false, None, None).args;
         let refused = args

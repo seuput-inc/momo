@@ -159,7 +159,8 @@ test("project and bot conversations keep their own inspector on reopen and on re
 		await botTabs.getByRole("tab", { name: "Settings", exact: true }).click();
 		await selectedTab("Settings");
 		const settings = panel.locator('[data-bot-settings="bot-courier"]');
-		await expect(settings.getByRole("switch", { name: "Look around", exact: true })).toBeVisible();
+		await expect(settings.getByRole("switch", { name: /Look around|Memory upkeep/ })).toHaveCount(0);
+		await expect(settings.locator('input[type="time"]')).toHaveCount(0);
 		await expect(settings.getByRole("button", { name: "Copy path", exact: true })).toBeVisible();
 		const botSession = (await active())?.sessionPath;
 		expect(botSession).toBeTruthy();

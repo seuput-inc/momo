@@ -1,5 +1,4 @@
 import { z } from "zod/mini";
-import { LOOK_EVERY } from "./bot-limits";
 import { BOT_QUIET_KINDS, type BotsState, ITEM_STATUSES, type Item, type RemoteBots } from "./bots";
 import { activityAt, othersLast } from "./item-activity";
 import { APPROVAL_MODES } from "./tool-approval";
@@ -236,16 +235,11 @@ const bot = z.object({
 	autoApprove: z.boolean(),
 	reach: texts,
 	staleDays: z.nullable(z.number()),
-	lookAround: z.nullable(text),
-	tidy: z.nullable(text),
 	quiet: z.array(z.enum(BOT_QUIET_KINDS)),
 	createdAt: text,
 	itemReceipts: z.optional(z.literal(true)),
 	chatApproval: z.optional(z.nullable(z.enum(APPROVAL_MODES))),
 	allPaired: z.optional(z.boolean()),
-	lookSetting: z.optional(
-		z.object({ on: z.boolean(), every: z.enum(LOOK_EVERY), weekdaysOnly: z.boolean(), focus: text }),
-	),
 	workers: z.optional(z.array(worker)),
 	workerLinks: z.optional(z.array(z.object({ session: text, openedBySession: text, tabId: optionalText }))),
 	skillProjects: z.optional(texts),
@@ -287,12 +281,6 @@ const room = z.object({
 		}),
 	),
 });
-const looks = z.object({
-	bot: key,
-	seenAt: z.number(),
-	lastLookedAt: z.nullable(z.number()),
-	items: z.array(z.object({ id: text, title: text, why: text, ask: text, link: optionalText, createdAt: z.number() })),
-});
 const seed = z.strictObject({
 	...meta,
 	kind: z.literal("seed"),
@@ -302,7 +290,6 @@ const seed = z.strictObject({
 	bots: z.array(bot),
 	remote: z.optional(z.array(z.object({ device: key, name: text, online: z.boolean() }))),
 	rooms: z.optional(z.array(room)),
-	looks: z.optional(z.array(looks)),
 });
 const delta = z.strictObject({
 	...meta,
@@ -355,12 +342,12 @@ const reply = {
 			}),
 		),
 		routines: z.array(
-			z.strictObject({
+			// Older paired hosts send an extra ownership field on every routine.
+			z.object({
 				id: key,
 				name: text,
 				state: z.enum(["failed", "running", "paused", "scheduled"]),
 				next: z.nullable(text),
-				own: z.nullable(z.enum(["lookAround", "tidy"])),
 			}),
 		),
 		backgroundTasks: z.optional(
