@@ -16,7 +16,8 @@ mod command;
 pub(crate) mod transcript;
 pub use catalog::journal_ref;
 pub(crate) use catalog::{
-    agent_journal_hidden, bot_journal_resume, delete_journal_id_with_aliases, enabled_accounts,
+    agent_journal_hidden, bot_chat_journals, bot_journal_resume, delete_journal_id_with_aliases,
+    enabled_accounts,
 };
 pub mod deleted;
 mod enrich;

@@ -284,13 +284,19 @@ struct NativeHome {
 }
 
 impl BotStorage {
+    /// The registry's records as its file holds them; None when it cannot be read, so an
+    /// unreadable registry never confirms that a chat is a bot's.
+    pub fn records(&self) -> Option<Vec<BotRecord>> {
+        match std::fs::read(&self.file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+            Err(_) => None,
+        }
+    }
+
     pub fn load(self) -> Option<BotFolders> {
         use crate::agentctl::service::host::canonical_local_path_key as key;
-        let bots: Vec<BotRecord> = match std::fs::read(self.file) {
-            Ok(bytes) => serde_json::from_slice(&bytes).ok()?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(_) => return None,
-        };
+        let bots = self.records()?;
         let mut known = BotFolders {
             keys: Default::default(),
             roots: managed_bot_root_keys(&self.root),

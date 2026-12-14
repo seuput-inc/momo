@@ -9031,6 +9031,7 @@ export const ko: Record<string, string> = {
 	"bots.chats.untitled": "새 채팅",
 	"bots.chats.noMatch": "맞는 채팅이 없어요.",
 	"bots.chats.menu": "채팅 작업",
+	"bots.chats.openChat": "열기",
 	"bots.chats.rename": "이름 바꾸기",
 	"bots.chats.delete": "채팅 삭제",
 	"bots.chats.fixedTitle": "홈 채팅의 제목은 고정되어 있어요.",

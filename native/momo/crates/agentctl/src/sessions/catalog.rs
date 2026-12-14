@@ -694,6 +694,119 @@ pub(crate) fn bot_journal_resume(profile: &Path, reference: &str) -> Option<Resu
     resume(&header, &enabled_accounts(profile))
 }
 
+/// The journals named by a bot chat's native conversation id `id`: a handle for each backend whose journal is
+/// verifiably the chat's (this format, this id, the bot's `folder`), and whether any other journal carries that name
+/// (unreadable, another folder, another id). Every backend's naming is tried: the registry records no backend for a
+/// chat beside the Home.
+pub(crate) struct BotChatJournals {
+    pub(crate) owned: Vec<ResumeHandle>,
+    pub(crate) foreign: bool,
+}
+
+pub(crate) fn bot_chat_journals(profile: &Path, folder: &str, id: &str) -> BotChatJournals {
+    let store = JournalStore::new(profile.join("agent-journals"));
+    let mut owned = Vec::new();
+    // Each journal file the id names, and whether a backend verified it as the chat's. The Direct API
+    // providers share one file name, so only the provider its header names verifies it.
+    let mut named: HashMap<String, bool> = HashMap::new();
+    for &backend in crate::agent::registry::DEFAULT_PREFERENCE_ORDER {
+        if matches!(backend, BackendId::DirectApi(_)) != id.starts_with("direct:") {
+            continue;
+        }
+        let Some(journal) = AdapterRegistry::journal_id(backend, id) else {
+            continue;
+        };
+        let header = match store.header(&journal) {
+            Ok(None) => continue,
+            Ok(Some(header)) => Some(header),
+            Err(_) => None,
+        };
+        let verified = named.entry(journal).or_insert(false);
+        let Some(header) = header.filter(|header| {
+            header.backend == backend
+                && header.version == JOURNAL_FORMAT_VERSION
+                && header
+                    .metadata
+                    .get("catalogNativeId")
+                    .is_none_or(|native| native == id)
+                && header
+                    .cwd
+                    .as_deref()
+                    .and_then(Path::to_str)
+                    .is_some_and(|cwd| crate::agentctl::runtime::same_bot_cwd(cwd, folder))
+        }) else {
+            continue;
+        };
+        *verified = true;
+        let mut handle = ResumeHandle::new(backend, id);
+        handle.cwd = Some(folder.into());
+        if let Some(account) = header.metadata.get("accountId") {
+            handle.set_account_id(account);
+        }
+        owned.push(handle);
+    }
+    BotChatJournals {
+        foreign: named.values().any(|verified| !verified),
+        owned,
+    }
+}
+
+/// The owner of a bot's chat that no tab holds, for its deletion, from this host's own records. The person's row
+/// comes from the registry (`Bot.sessions`), which records only the conversation id of a chat beside the Home, and an
+/// empty New chat has written no journal yet, so the request names no backend. The id must be a chat of exactly one
+/// bot, and every journal of that name that bot's in one backend, or the journal its provisional id was promoted to.
+/// Ok(None): no journal exists, so the deletion removes nothing on disk. Anything else stays refused.
+pub(super) fn bot_chat_owner(
+    profile: &Path,
+    bots: Value,
+    id: &str,
+) -> Result<Option<DeleteOwner>, Fault> {
+    let refused = || invalid_delete("Invalid session path");
+    if !crate::schedules::rules::native_session_id(id) || id.starts_with(JOURNAL) {
+        return Err(refused());
+    }
+    let records = serde_json::from_value::<BotStorage>(bots)
+        .ok()
+        .and_then(|storage| storage.records())
+        .ok_or_else(refused)?;
+    let mut owners = records.iter().filter(|bot| bot.has_session(id));
+    let (Some(bot), None) = (owners.next(), owners.next()) else {
+        return Err(refused());
+    };
+    let journals = bot_chat_journals(profile, &bot.folder, id);
+    if journals.foreign || journals.owned.len() > 1 {
+        return Err(refused());
+    }
+    let backend = match journals.owned.first() {
+        Some(handle) => Some(handle.backend),
+        None if crate::agent::journal::is_pending_native_id(id) => {
+            match promotion(profile, None, id)? {
+                Some(promoted)
+                    if promoted
+                        .cwd
+                        .as_deref()
+                        .and_then(Path::to_str)
+                        .is_some_and(|cwd| {
+                            crate::agentctl::runtime::same_bot_cwd(cwd, &bot.folder)
+                        }) =>
+                {
+                    Some(promoted.backend)
+                }
+                Some(_) => return Err(refused()),
+                None => None,
+            }
+        }
+        None => None,
+    };
+    Ok(backend.map(|backend| DeleteOwner {
+        backend,
+        resume_handle: DeleteHandle {
+            backend,
+            native_id: id.to_owned(),
+        },
+    }))
+}
+
 fn verified(input: Lookup) -> Result<(Audience, JournalStore, JournalHeader), Fault> {
     let missing = || unavailable("Saved conversation unavailable");
     let (audience, store) = Audience::load(input.scope)?;

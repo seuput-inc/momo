@@ -34,35 +34,11 @@ pub(super) fn stored_native(profile: &Path, bot: &BotRecord, path: &str) -> Opti
     if !native_session_id(path) {
         return None;
     }
-    let store = crate::agent::journal::JournalStore::new(profile.join("agent-journals"));
-    let mut found = None;
-    for &backend in crate::agent::registry::DEFAULT_PREFERENCE_ORDER {
-        if matches!(backend, BackendId::DirectApi(_)) != path.starts_with("direct:") {
-            continue;
-        }
-        let Some(id) = AdapterRegistry::journal_id(backend, path) else {
-            continue;
-        };
-        if let Ok(Some(header)) = store.header(&id)
-            && header.backend == backend
-            && header.version == crate::agent::journal::JOURNAL_FORMAT_VERSION
-            && header
-                .metadata
-                .get("catalogNativeId")
-                .is_none_or(|native| native == path)
-            && bot_folder(header.cwd.as_deref(), bot)
-        {
-            let mut handle = ResumeHandle::new(backend, path);
-            handle.cwd = Some(bot.folder.clone().into());
-            if let Some(account) = header.metadata.get("accountId") {
-                handle.set_account_id(account);
-            }
-            if found.replace(handle).is_some() {
-                return None;
-            }
-        }
-    }
-    found
+    let mut owned = crate::sessions::bot_chat_journals(profile, &bot.folder, path)
+        .owned
+        .into_iter();
+    let found = owned.next()?;
+    owned.next().is_none().then_some(found)
 }
 
 /// A pre-registry CLI journal is named by a hash. Its original provider id and account can

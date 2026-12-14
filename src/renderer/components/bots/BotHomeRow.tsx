@@ -2,7 +2,7 @@ import { House } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Bot } from "../../../shared/bots";
 import { useT } from "../../lib/i18n";
-import { ListRow, TimeAgo } from "../common";
+import { anchorFromEvent, anchorFromMenuKey, type ContextMenuAnchor, ListRow, TimeAgo } from "../common";
 import { openBotHome } from "./bot-launch";
 
 export function BotHomeIcon() {
@@ -16,23 +16,38 @@ export function BotHomeRow({
 	modified,
 	selected,
 	secondary,
+	onMenu,
 }: {
 	bot: Bot;
 	sidebar?: boolean;
 	modified?: string;
 	selected?: boolean;
 	secondary?: ReactNode;
+	/** Opens the row's menu at a right click, or under the row at the context-menu key or Shift+F10. */
+	onMenu?: (anchor: ContextMenuAnchor) => void;
 }) {
 	const t = useT();
 	return (
 		<ListRow
-			buttonProps={
-				sidebar ? { "data-roving-item": `bot-home:${bot.device ?? ""}:${bot.id}`, tabIndex: -1 } : undefined
-			}
+			buttonProps={{
+				...(sidebar ? { "data-roving-item": `bot-home:${bot.device ?? ""}:${bot.id}`, tabIndex: -1 } : {}),
+				...(onMenu
+					? {
+							onKeyDown: event => {
+								const anchor = anchorFromMenuKey(event);
+								if (anchor) onMenu(anchor);
+							},
+						}
+					: {}),
+			}}
 			className={sidebar ? "omp-sidebar-session-row" : undefined}
 			leading={<BotHomeIcon />}
 			meta={modified && <TimeAgo className="text-(--sc-text-subtle)" iso={modified} />}
-			rowProps={{ "data-bot-chat": "home", "data-active": selected }}
+			rowProps={{
+				"data-bot-chat": "home",
+				"data-active": selected,
+				...(onMenu ? { onContextMenu: event => onMenu(anchorFromEvent(event)) } : {}),
+			}}
 			secondary={secondary}
 			selected={selected}
 			size="sm"
