@@ -1247,7 +1247,7 @@ describe("ProviderAccounts", () => {
 			Array.from(group?.querySelectorAll("[data-provider-account]") ?? [], item =>
 				item.getAttribute("data-provider-account"),
 			),
-		).toEqual(["7", "9", "anthropic-api-key"]);
+		).toEqual(["anthropic-api-key", "9", "7"]);
 		expect(group?.querySelector("[data-account-count]")?.textContent).toContain(
 			translate("providers.accounts.count", { count: 3 }),
 		);
@@ -1335,10 +1335,10 @@ describe("ProviderAccounts", () => {
 			await mount(<AccountsSection device={device} />);
 			const company = document.querySelector('[data-settings-group="anthropic"]')!;
 			expect([...company.querySelectorAll("[data-account-connection]")].map(el => el.textContent)).toEqual([
+				"OMP",
 				"CLI",
-				"OMP",
-				"OMP",
 				"API",
+				"OMP",
 			]);
 			expect(company.querySelector('[data-provider-account="7"]')?.textContent).toContain(accounts[0].label);
 			expect(company.querySelector('[data-provider-account="7"] [data-account-route]')?.textContent).toBe("Claude");
@@ -1374,7 +1374,7 @@ describe("ProviderAccounts", () => {
 			[...document.querySelectorAll("[data-provider-account] [data-account-connection]")].map(
 				row => row.textContent,
 			),
-		).toEqual(["OMP", "OMP", "API"]);
+		).toEqual(["API", "OMP", "OMP"]);
 		await chooseAction("Anthropic home@example.com", translate("accounts.action.useInSession"));
 		expect(command).toHaveBeenCalledWith({ type: "pin_provider_account", providerId: "anthropic", credentialId: 9 });
 		const key = document.querySelector('[data-custom-provider="anthropic-api-key"] [data-account-label]')!
@@ -1393,7 +1393,7 @@ describe("ProviderAccounts", () => {
 		const groups = Array.from(document.querySelectorAll("[data-provider-list] > li"));
 		expect(groups.map(item => item.getAttribute("data-provider-row"))).toEqual(["anthropic"]);
 		const items = Array.from(groups[0].querySelectorAll("[data-provider-accounts] > li"));
-		expect(items.map(item => item.getAttribute("data-provider-account"))).toEqual(["7", "9"]);
+		expect(items.map(item => item.getAttribute("data-provider-account"))).toEqual(["9", "7"]);
 		// The brand and the mark sit once, on the header; the account rows repeat neither.
 		expect(groups[0].querySelectorAll("[data-provider-mark]").length).toBe(1);
 		expect(groups[0].querySelectorAll("[data-provider-name]").length).toBe(1);

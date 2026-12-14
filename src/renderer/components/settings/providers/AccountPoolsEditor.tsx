@@ -6,6 +6,7 @@ import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
 import { Badge, Button, Checkbox, InlineNotice, ListRow } from "../../common";
+import { compareAccounts } from "../accounts/account-order";
 import { SettingsSection } from "../SettingsLayout";
 import { RetryNotice, runTabRpc, useAsyncAction } from "../shared";
 import {
@@ -38,7 +39,7 @@ type Loaded = { pools: AgentAccountPools | null; overridden: boolean; agents: st
 type ProviderBlock = {
 	id: string;
 	name: string;
-	accounts: { key: string | null; label: string; credentialId: number }[];
+	accounts: { key: string | null; name: string; id: string }[];
 	orphanKeys: string[];
 	unreadKeys: string[];
 };
@@ -54,9 +55,10 @@ function providerBlocks(providers: readonly PoolProvider[], pools: AgentAccountP
 			.filter(account => account.identityKey !== undefined)
 			.map(account => ({
 				key: account.identityKey ?? null,
-				label: account.label,
-				credentialId: account.credentialId,
-			}));
+				name: account.label,
+				id: String(account.credentialId),
+			}))
+			.sort(compareAccounts);
 		const known = new Set(accounts.map(account => account.key));
 		const orphanKeys = (poolFor(pools, agent, id) ?? []).filter(key => !known.has(key));
 		blocks.push({ id, name: provider.name, accounts, orphanKeys, unreadKeys: [] });
@@ -138,15 +140,15 @@ function AgentPool(p: {
 									<label
 										className="flex min-h-7 min-w-0 items-center gap-2 text-sc-sm text-(--sc-text-muted)"
 										data-check-label
-										key={`none-${account.credentialId}`}
+										key={`none-${account.id}`}
 									>
 										<Checkbox checked={false} disabled readOnly />
 										<span className="min-w-0 truncate">
-											{t("accountPools.noIdentity", { account: account.label })}
+											{t("accountPools.noIdentity", { account: account.name })}
 										</span>
 									</label>
 								) : (
-									checkbox(block.id, account.key, account.label, account.key)
+									checkbox(block.id, account.key, account.name, account.key)
 								),
 							)}
 							{block.orphanKeys.map(key => checkbox(block.id, key, t("accountPools.signedOut", { key }), key))}

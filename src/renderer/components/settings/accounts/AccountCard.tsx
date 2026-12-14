@@ -16,6 +16,7 @@ import { AccountUsageNotes, type AccountUsageScope, AccountUsageWindows } from "
 
 export interface AccountCardProps {
 	account: RegisteredAccount;
+	display: ReturnType<typeof accountCardIdentity>;
 	busy?: boolean;
 	provider: string;
 	routes: ReadonlySet<string>;
@@ -52,8 +53,32 @@ export function statusBadgeMeta(
 
 const CONNECTION_BADGES = { provider_cli: "CLI", omp: "OMP", direct_api: "API" } as const;
 
+export function accountCardIdentity(
+	account: RegisteredAccount,
+	routes: ReadonlySet<string>,
+	provider: string,
+	accounts: readonly RegisteredAccount[],
+	t: ReturnType<typeof useT>,
+) {
+	const noOmpIdentity =
+		account.kind === "omp" && !account.identity?.email && !account.identity?.orgName && routes.size > 0;
+
+	// Who it is and what it serves; how the sign-in is stored is Momo's own business and is not said here.
+	const labels = new Set(Array.from(routes, route => accountRouteLabel(account.backend, route)));
+	const service = Array.from(labels).join(" · ");
+	// Distinct services already tell two addressless OMP accounts apart.
+	const peers = accounts.filter(
+		other => !noOmpIdentity || !other.ompProviders || other.ompProviders.some(id => routes.has(id)),
+	);
+	const identity = accountDisplayIdentity(account, peers, t, noOmpIdentity ? service : undefined);
+	if (noOmpIdentity) labels.clear();
+	labels.delete(accountProviderName(provider));
+	return { name: identity, labels, noOmpIdentity };
+}
+
 export function AccountCard({
 	account,
+	display: { name: identity, labels, noOmpIdentity },
 	busy = false,
 	provider,
 	routes,
@@ -69,19 +94,6 @@ export function AccountCard({
 
 	const plan = account.identity?.planTier?.trim();
 	const status = statusBadgeMeta(account, t, usage?.entries);
-	const noOmpIdentity =
-		account.kind === "omp" && !account.identity?.email && !account.identity?.orgName && routes.size > 0;
-
-	// Who it is and what it serves; how the sign-in is stored is Momo's own business and is not said here.
-	const labels = new Set(Array.from(routes, route => accountRouteLabel(account.backend, route)));
-	const service = Array.from(labels).join(" · ");
-	// Distinct services already tell two addressless OMP accounts apart.
-	const peers = (usage?.accounts ?? []).filter(
-		other => !noOmpIdentity || !other.ompProviders || other.ompProviders.some(id => routes.has(id)),
-	);
-	const identity = accountDisplayIdentity(account, peers, t, noOmpIdentity ? service : undefined);
-	if (noOmpIdentity) labels.clear();
-	labels.delete(accountProviderName(provider));
 	const modelCount =
 		account.backend.kind === "omp"
 			? account.cachedModels.filter(model =>

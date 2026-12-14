@@ -1,5 +1,6 @@
 /** Every account of the selected provider, beside the summary or in its place on narrow screens. */
 import { ChevronLeft, Power, PowerOff } from "lucide-react";
+import { useMemo } from "react";
 import { isSuppressedTransientFailure, type UsageEntry } from "../../../shared/usage-overview";
 import { cx, formatSpan } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -11,7 +12,7 @@ import { CreditsFigure } from "../settings/providers/AccountQuota";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import { CompactWindow, entryStateText, OmpUsageBadge } from "./UsagePanel";
 import { UsageRefresh } from "./UsageRefresh";
-import { type EntryIdentity, failureText, usageAccount, windowPools } from "./usage-display";
+import { compareUsageAccounts, type EntryIdentity, failureText, usageAccount, windowPools } from "./usage-display";
 
 export default function UsageProviderDetail({
 	entries,
@@ -26,6 +27,7 @@ export default function UsageProviderDetail({
 }) {
 	const t = useT();
 	const now = useNowTick(true);
+	const accounts = useMemo(() => [...entries].sort(compareUsageAccounts), [entries]);
 	const hidden = useUsageOverviewStore(s => s.hidden);
 	const ui = useUiStore.getState;
 	const go = (open: () => void) => {
@@ -59,7 +61,7 @@ export default function UsageProviderDetail({
 				</div>
 				<UsageRefresh />
 			</div>
-			{entries.map(entry => (
+			{accounts.map(entry => (
 				<AccountDetail
 					key={entry.key}
 					entry={entry}

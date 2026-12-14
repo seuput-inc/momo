@@ -13,6 +13,7 @@ import { useSessionStore } from "../../../stores/session";
 import { toast } from "../../../stores/toast";
 import { Badge, Button, ConfirmDialog, type ContextMenuItem, InlineNotice, MAX_USAGE_COLUMNS } from "../../common";
 import { KeyQueryFailure } from "../../common/KeyQueryFailure";
+import { compareAccounts } from "../accounts/account-order";
 import { useSettingsNavigate } from "../settings-navigation";
 import { copyWithToast, RetryNotice, runTabRpc, useBusyAction, useConfirm } from "../shared";
 import { AccountBadges, accountNames, CreditsFigure, QuotaCell, quotaLimits } from "./AccountQuota";
@@ -136,6 +137,19 @@ export function ProviderAccountRows(p: {
 	const { busy: busyAccount, run: runAccount } = useBusyAction<number | string>();
 	const accounts = provider.authenticated ? (result?.accounts ?? []) : [];
 	const names = accountNames(accounts.map(account => account.label));
+	const rows = [
+		...accounts.map((account, index) => {
+			const { address, suffix } = names[index] ?? { address: account.label };
+			return {
+				id: String(account.credentialId),
+				name: suffix ? `${address} ${suffix}` : address,
+				account,
+				address,
+				suffix,
+			};
+		}),
+		...apiKeys.map(config => ({ id: config.id, name: p.keyName(config.id), config })),
+	].sort(compareAccounts);
 	const now = useNowTick(accounts.length > 0);
 	const columns = gaugeColumns(accounts.map(quotaLimits));
 
@@ -214,99 +228,109 @@ export function ProviderAccountRows(p: {
 				/>
 			}
 		>
-			{accounts.map((account, index) => (
-				<ConnectedRow
-					account={names[index]?.address ?? account.label}
-					accountSuffix={names[index]?.suffix}
-					accountTitle={account.label}
-					actionName={`${fullName} ${[names[index]?.address, names[index]?.suffix].filter(Boolean).join(" ")}`}
-					badges={
-						<>
-							{p.route && <Badge data-account-route>{p.route}</Badge>}
-							<Badge data-account-connection>{account.type === "api_key" ? "API" : "OMP"}</Badge>
-							<AccountBadges account={account} />
-						</>
-					}
-					busy={busyAccount === account.credentialId}
-					credits={
-						!p.layout.credits ? undefined : account.credits ? <CreditsFigure credits={account.credits} /> : null
-					}
-					key={account.credentialId}
-					menu={[
-						...(account.type === "oauth"
-							? [
-									{
-										id: "pin",
-										label: t("accounts.action.useInSession"),
-										icon: Check,
-										disabled: account.inUse || sessionBusy || !p.sidecarReady || busyAccount !== null,
-										onSelect: () =>
-											void runAccount(account.credentialId, async () => {
-												const res = await runTabRpc(
-													() =>
-														tabRpc.command({
-															type: "pin_provider_account",
-															providerId: provider.id,
-															credentialId: account.credentialId,
-														}),
-													t("accounts.error.updateFailed"),
-												);
-												if (res.ok) await load();
-											}),
-									},
-								]
-							: []),
-						...(typeof account.identityKey === "string"
-							? [
-									{
-										id: "copy-key",
-										label: t("providers.accounts.copyKey", { account: account.label }),
-										icon: Copy,
-										onSelect: () =>
-											copyWithToast(account.identityKey ?? "", t("common.copied"), t("common.copyFailed")),
-									},
-									{
-										id: "account-pools",
-										label: t("providers.accounts.pools"),
-										icon: Users,
-										onSelect: () => navigate("accounts:account-pools", "settings-models-account-pools"),
-									},
-								]
-							: []),
-						{
-							id: "remove",
-							label: t("providers.accounts.remove", { account: account.label }),
-							icon: Trash2,
-							danger: true,
-							separatorBefore: typeof account.identityKey === "string",
-							disabled: !p.sidecarReady || busyAccount !== null,
-							onSelect: () => removeConfirm.ask(account),
-						},
-					]}
-					pass={
-						!p.layout.pass ? undefined : account.resetPasses ? (
-							<ResetPassControl
-								account={account.label}
-								credentialId={account.credentialId}
-								disabled={!p.sidecarReady}
-								expiry
-								limits={account.limits}
-								onRedeemed={async (): Promise<readonly UsageLimit[] | undefined> =>
-									(await load())?.accounts.find(entry => entry.credentialId === account.credentialId)?.limits
-								}
-								passes={account.resetPasses}
-								providerId={provider.id}
-								providerName={shortName}
-							/>
-						) : null
-					}
-					quota={<QuotaCell account={account} columns={columns} now={now} tracks={p.layout.quotaColumns} />}
-					quotaColumns={p.layout.quotaColumns}
-					rowProps={{ "data-provider-account": account.credentialId }}
-				/>
-			))}
-			{apiKeys.map(config => {
-				const name = p.keyName(config.id);
+			{rows.map(row => {
+				if ("account" in row) {
+					const { account, address, suffix } = row;
+					return (
+						<ConnectedRow
+							account={address}
+							accountSuffix={suffix}
+							accountTitle={account.label}
+							actionName={`${fullName} ${row.name}`}
+							badges={
+								<>
+									{p.route && <Badge data-account-route>{p.route}</Badge>}
+									<Badge data-account-connection>{account.type === "api_key" ? "API" : "OMP"}</Badge>
+									<AccountBadges account={account} />
+								</>
+							}
+							busy={busyAccount === account.credentialId}
+							credits={
+								!p.layout.credits ? undefined : account.credits ? (
+									<CreditsFigure credits={account.credits} />
+								) : null
+							}
+							key={account.credentialId}
+							menu={[
+								...(account.type === "oauth"
+									? [
+											{
+												id: "pin",
+												label: t("accounts.action.useInSession"),
+												icon: Check,
+												disabled: account.inUse || sessionBusy || !p.sidecarReady || busyAccount !== null,
+												onSelect: () =>
+													void runAccount(account.credentialId, async () => {
+														const res = await runTabRpc(
+															() =>
+																tabRpc.command({
+																	type: "pin_provider_account",
+																	providerId: provider.id,
+																	credentialId: account.credentialId,
+																}),
+															t("accounts.error.updateFailed"),
+														);
+														if (res.ok) await load();
+													}),
+											},
+										]
+									: []),
+								...(typeof account.identityKey === "string"
+									? [
+											{
+												id: "copy-key",
+												label: t("providers.accounts.copyKey", { account: account.label }),
+												icon: Copy,
+												onSelect: () =>
+													copyWithToast(
+														account.identityKey ?? "",
+														t("common.copied"),
+														t("common.copyFailed"),
+													),
+											},
+											{
+												id: "account-pools",
+												label: t("providers.accounts.pools"),
+												icon: Users,
+												onSelect: () => navigate("accounts:account-pools", "settings-models-account-pools"),
+											},
+										]
+									: []),
+								{
+									id: "remove",
+									label: t("providers.accounts.remove", { account: account.label }),
+									icon: Trash2,
+									danger: true,
+									separatorBefore: typeof account.identityKey === "string",
+									disabled: !p.sidecarReady || busyAccount !== null,
+									onSelect: () => removeConfirm.ask(account),
+								},
+							]}
+							pass={
+								!p.layout.pass ? undefined : account.resetPasses ? (
+									<ResetPassControl
+										account={account.label}
+										credentialId={account.credentialId}
+										disabled={!p.sidecarReady}
+										expiry
+										limits={account.limits}
+										onRedeemed={async (): Promise<readonly UsageLimit[] | undefined> =>
+											(await load())?.accounts.find(entry => entry.credentialId === account.credentialId)
+												?.limits
+										}
+										passes={account.resetPasses}
+										providerId={provider.id}
+										providerName={shortName}
+									/>
+								) : null
+							}
+							quota={<QuotaCell account={account} columns={columns} now={now} tracks={p.layout.quotaColumns} />}
+							quotaColumns={p.layout.quotaColumns}
+							rowProps={{ "data-provider-account": account.credentialId }}
+						/>
+					);
+				}
+				const { config, name } = row;
 				const disabled = providers.some(provider => provider.id === config.id && provider.disabled);
 				const failure = discovery.find(s => s.provider === config.id && s.status === "unavailable");
 				return (

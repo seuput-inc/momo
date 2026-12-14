@@ -251,6 +251,8 @@ describe("AccountPoolsEditor", () => {
 		);
 
 		await act(async () => agentRow("task")?.click());
+		const list = document.getElementById(agentRow("task")!.getAttribute("aria-controls")!);
+		expect(list?.textContent).toMatch(/home@example\.com.*nokey@example\.com.*work@example\.com/);
 		expect(checkbox("task", "work@example.com")?.checked).toBe(true);
 		expect(checkbox("task", "home@example.com")?.checked).toBe(false);
 		// A key no signed-in account has stays listed and checked until unchecked.
