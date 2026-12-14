@@ -17,6 +17,7 @@
  */
 import { posix } from "node:path";
 import DELETE from "./shell-delete-policy.json" with { type: "json" };
+import { momoControlTool, type ToolCommandSession, toolCommandLine } from "./tool-command-line";
 import POLICY from "./turn-scope-policy.json" with { type: "json" };
 
 export const TURN_SCOPE_START = "turn_scope.start";
@@ -330,13 +331,21 @@ type AgentContext = { agent?: { kind?: string }; abort?(): void } | undefined;
  * `messages` the turn's, its last assistant message with the turn's stop reason and error.
  */
 type AgentEnd = { willContinue?: boolean; isTerminal?: boolean; messages?: readonly unknown[] } | undefined;
+type Refusal = { block: true; reason: string } | undefined;
 interface ToolCallHost {
-	on(
-		event: "tool_call",
-		handler: (event: { toolName: string; input?: unknown }) => { block: true; reason: string } | undefined,
-	): void;
+	on(event: "tool_call", handler: (event: { toolName: string; input?: unknown }) => Refusal | Promise<Refusal>): void;
 	on(event: "agent_start", handler: (event: unknown, ctx: AgentContext) => undefined): void;
 	on(event: "agent_end", handler: (event: AgentEnd, ctx: AgentContext) => void): void;
+	/** omp's package index, which reaches the main agent's session. */
+	pi?: { MAIN_AGENT_ID: string; AgentRegistry: { global(): { get(id: string): { session: unknown } | undefined } } };
+}
+
+function mainSession(pi: ToolCallHost): ToolCommandSession | undefined {
+	try {
+		return pi.pi?.AgentRegistry.global().get(pi.pi.MAIN_AGENT_ID)?.session as ToolCommandSession | undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 const guarded = new WeakSet<object>();
@@ -361,7 +370,8 @@ export function terminalEnd(event: AgentEnd): boolean {
 
 /**
  * Adds the guard once per extension instance (index.ts, on every bind) with the main agent's turn hooks that end the
- * scope. Synchronous: nothing runs before it refuses.
+ * scope. Synchronous, but for a `bash` line of stock tool commands, which waits for stock's tokenizer: the call waits
+ * for the answer either way.
  */
 export function installTurnScopeGuard(pi: ToolCallHost): void {
 	if (guarded.has(pi)) return;
@@ -373,7 +383,17 @@ export function installTurnScopeGuard(pi: ToolCallHost): void {
 		}
 		if (!state.held) return undefined;
 		const reason = toolRefusal(event.toolName, event.input);
-		return reason ? { block: true, reason } : undefined;
+		if (!reason) return undefined;
+		const refusal = { block: true as const, reason };
+		const session = event.toolName === "bash" ? mainSession(pi) : undefined;
+		if (!session) return refusal;
+		// The scope's Momo tools as stock mounts them (tool-command-line.ts): each command comes back here as its own
+		// call, whose action `toolRefusal` checks.
+		return toolCommandLine(event.input, session).then(names =>
+			names?.every(name => Object.hasOwn(CONTROL_TOOLS, name) && momoControlTool(name, session))
+				? undefined
+				: refusal,
+		);
 	});
 	const main = (ctx: AgentContext) => ctx?.agent?.kind === "main";
 	pi.on("agent_start", (_event, ctx) => {

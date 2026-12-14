@@ -170,8 +170,15 @@ export async function startOmp(options: {
 	isolated: string;
 	model: string;
 	bridge: string;
-	/** Host tools to register once ready (`set_host_tools`), each answered with its text as it is called. */
-	hostTools?: Record<string, { description: string; parameters: Record<string, unknown>; answer: string }>;
+	/**
+	 * Host tools to register once ready (`set_host_tools`), each answered with its text as it is called. Top-level
+	 * (`loadMode: "essential"`) unless `mounted`: then with no `loadMode`, as the core registers Momo's tools, so stock's
+	 * `tools.commands` mounts it as a `bash` command.
+	 */
+	hostTools?: Record<
+		string,
+		{ description: string; parameters: Record<string, unknown>; answer: string; mounted?: true }
+	>;
 	/** An earlier run's folder, to continue its newest session there (`--continue`), as a relaunch does. */
 	resume?: string;
 	/** Variables set over the test's environment for this omp (after the Momo ones are removed). */
@@ -280,7 +287,7 @@ export async function startOmp(options: {
 		name,
 		description: tool.description,
 		parameters: tool.parameters,
-		loadMode: "essential",
+		...(tool.mounted ? {} : { loadMode: "essential" }),
 	}));
 	const send = (command: Record<string, unknown>) => {
 		const answered = Promise.withResolvers<Frame>();

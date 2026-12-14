@@ -5025,15 +5025,12 @@ mod tests {
             ApprovalMode::FullAccess,
             ApprovalMode::ReadOnly,
         ] {
-            for tool in [
-                "momo_item",
-                "momo_session_open",
-                "momo_session_send",
-                "momo_merge",
-                "momo_schedule",
-                "momo_a2ui",
-                "momo_write_file",
-            ] {
+            // Every control tool the core serves, and a Momo tool whose name ends like a file writer.
+            for tool in crate::agent::bot_guard::control_tools()
+                .iter()
+                .map(String::as_str)
+                .chain(["momo_write_file"])
+            {
                 for title in [
                     tool.to_owned(),
                     format!("mcp__momo__{tool}"),

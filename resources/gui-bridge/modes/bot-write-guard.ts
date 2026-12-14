@@ -1,21 +1,29 @@
 import { realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { BOT_HOST_MCP_ENV } from "../extensions/mcp-bot-scope";
+import { momoControlTool, type ToolCommandSession, toolCommandLine } from "../tool-command-line";
 import { plainWords, toolRefusal } from "../turn-scope";
 import { coordinatorQueries, coordinatorWords } from "./bot-write-commands";
 import POLICY from "./bot-write-policy.json" with { type: "json" };
+
+/** How a bot chat runs Momo's control tools on omp, added where a refused call looks like an attempt at one. */
+const TOOL_COMMAND_HINT =
+	"Momo 도구(momo_item, momo_session_open 등)는 bash에서 다른 명령·리다이렉션(<, >)·$·백틱·주석 없이 Momo 도구 명령만으로 된 줄로 실행하세요(사용법: momo_item --help). eval 안에서는 실행되지 않습니다. $나 >가 든 긴 본문은 봇 폴더에 JSON 파일로 쓴 뒤 --json @파일.json으로 넘기세요.";
 
 let folder = process.env[BOT_HOST_MCP_ENV] === undefined ? undefined : process.cwd();
 export function holdBotFolder(root: string): void {
 	folder ??= root;
 }
 
-interface Session {
+interface Session extends ToolCommandSession {
 	sessionManager?: { getCwd?(): string; getArtifactsDir?(): string | null };
-	getToolByName?(
-		name: string,
-	):
-		| { mode?: string; mcpServerName?: string; matcherPaths?(args: unknown): readonly string[] | undefined }
+	getToolByName?(name: string):
+		| {
+				mode?: string;
+				mcpServerName?: string;
+				matcherPaths?(args: unknown): readonly string[] | undefined;
+				servesToolCommandLine?(command: string): boolean;
+		  }
 		| undefined;
 }
 
@@ -51,8 +59,16 @@ export async function botWriteRefusal(
 		}
 	} else if (tool === "bash" || tool === "run_command") {
 		const command = (input as { command?: unknown } | undefined)?.command;
+		// Momo's control tools as stock mounts them: a line that runs no program and only them. Each command reaches this
+		// guard again as its own call. Stock's embedded shell dispatches it on every platform, never cmd.exe.
+		if (tool === "bash" && (await toolCommandLine(input, session))?.every(name => momoControlTool(name, session)))
+			return undefined;
+		const refusal =
+			typeof command === "string" && command.includes("momo_")
+				? `${POLICY.refusal} ${TOOL_COMMAND_HINT}`
+				: POLICY.refusal;
 		// cmd.exe does not group single-quoted arguments. Require cross-shell quoting on Windows.
-		if (typeof command !== "string" || (process.platform === "win32" && command.includes("'"))) return POLICY.refusal;
+		if (typeof command !== "string" || (process.platform === "win32" && command.includes("'"))) return refusal;
 		if (coordinatorQueries(command) || (await artifactCopy(command, session))) return undefined;
 		// The CLI checks the target worktree's Git state in the actual working directory.
 		// Only potential cleanup calls pay for that check. It checks the entire chain.
@@ -64,11 +80,13 @@ export async function botWriteRefusal(
 			!cleanup ||
 			!(await nativeCleanup(root, session?.sessionManager?.getCwd?.() ?? process.cwd(), command, input))
 		)
-			return POLICY.refusal;
+			return refusal;
+	} else if (tool === "eval") {
+		// Stock's eval cells reach every session tool through its tool bridge, alongside arbitrary code.
+		return `${POLICY.refusal} ${TOOL_COMMAND_HINT}`;
 	} else if (
 		[
 			"ast_edit",
-			"eval",
 			"python",
 			"node_repl",
 			"task",

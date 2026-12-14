@@ -826,14 +826,21 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 	checkoutPeers: {
 		session: ["sessionManager.getBranch()"],
 	},
-	/** modes/bots.ts: the public `before_agent_start` hook (a `message` result) and the journal for the bot's payload. */
+	/**
+	 * modes/bots.ts: the public `before_agent_start` hook (a `message` result) and the journal for the bot's payload.
+	 * The write guard and the memory upkeep scope (tool-command-line.ts) let through a `bash` line of the core's own
+	 * `momo_*` host tools only: the session's `bash` vouches it runs no program (`servesToolCommandLine`, read off the
+	 * tool at run time), stock's tokenizer names each command, and `hasRpcHostTool` says the core registered it.
+	 */
 	bots: {
 		modules: {
 			[`${AGENT}/tools/path-utils`]: ["resolveToCwd()", "resolveSyscallTarget()"],
+			[`${AGENT}/tools/shell-tokenize`]: ["tokenizeShellSegments()"],
 			"@oh-my-pi/pi-natives": ["editInspect()"],
 		},
 		session: [
 			"getToolByName()",
+			"hasRpcHostTool()",
 			"sessionManager.getBranch()",
 			"sessionManager.appendCustomEntry()",
 			"sessionManager.getCwd()",
