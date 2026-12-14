@@ -34,8 +34,8 @@ use crate::agent::types::streams_tool_arguments;
 use crate::agent::user_mcp::UserMcpSource;
 use crate::agent::{
     AdapterRegistry, AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentEventStream,
-    AgentSession, ApprovalDecision, ApprovalMode, BackendId, DirectApiConfig, ResumeHandle,
-    SessionSpec, TurnAttachment, TurnFinishReason, TurnInput,
+    AgentSession, ApprovalDecision, ApprovalMode, BackendId, BackendKind, DirectApiConfig,
+    ResumeHandle, SessionSpec, TurnAttachment, TurnFinishReason, TurnInput,
 };
 use crate::agentctl::service::{AgentControl, a2ui};
 use crate::server::Fault;
@@ -2634,8 +2634,20 @@ impl AgentBackend {
         }
     }
 
-    /// Takes a new resume handle from the backend, carrying the chat's speed, effort and worker mark on it.
+    /// Takes a new resume handle from the backend, carrying the chat's speed, effort and worker mark on it, and the
+    /// account it runs under: a turn's handle comes from the backend's stream, which names none, and a relaunch reopens
+    /// a worker from its marker by that handle alone (#609: on another account's home the thread is not found).
     pub(super) fn adopt_handle(&mut self, mut handle: ResumeHandle) -> ResumeHandle {
+        if handle.account_id().is_none()
+            && handle.backend == self.backend
+            && matches!(
+                handle.backend.kind(),
+                BackendKind::ProviderCli | BackendKind::DirectApi
+            )
+            && let Some(account) = &self.account_id
+        {
+            handle.set_account_id(account.clone());
+        }
         speed::stamp_handle(&mut handle, self.speed);
         stamp_effort(
             &mut handle,
@@ -9165,6 +9177,38 @@ the task"
         assert_eq!(said, "and then", "the contract goes once");
         turn_finished(&mut backend, TurnFinishReason::Completed);
         assert!(backend.take_changed_handle().is_none());
+    }
+
+    /// #609: a turn's handle comes from the backend's stream without its account, and the pool (its layout row, the
+    /// relaunch marker) saved it that way: a worker reopened from its marker started on another account's home.
+    #[test]
+    fn a_turns_handle_keeps_the_account_the_lane_runs_under() {
+        let codex = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        let mut backend = AgentBackend::new(codex, None, None, None).with_account(
+            Some("acc-b".into()),
+            None,
+            BTreeMap::new(),
+        );
+        let adopted = backend.adopt_handle(ResumeHandle::new(codex, "thread-1"));
+        assert_eq!(adopted.account_id(), Some("acc-b"));
+        assert_eq!(
+            backend
+                .resume_handle
+                .as_ref()
+                .and_then(ResumeHandle::account_id),
+            Some("acc-b")
+        );
+        // A handle that names its owner keeps it, and one of another backend is not this lane's to stamp.
+        let mut owned = ResumeHandle::new(codex, "thread-2");
+        owned.set_account_id("acc-a");
+        assert_eq!(backend.adopt_handle(owned).account_id(), Some("acc-a"));
+        let claude = BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode);
+        assert_eq!(
+            backend
+                .adopt_handle(ResumeHandle::new(claude, "claude-1"))
+                .account_id(),
+            None
+        );
     }
 
     #[test]

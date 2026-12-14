@@ -1102,12 +1102,38 @@ pub(super) fn launch_account(item: &Value) -> R<Value> {
     select_launch(&crate::accounts::shared_registry(), item)
 }
 
+/// The account a Provider CLI or Direct API handle's own journal names, while that account is still registered for the
+/// handle's backend.
+fn journal_owner(registry: &AccountRegistry, handle: &ResumeHandle) -> Option<String> {
+    if !matches!(
+        handle.backend.kind(),
+        crate::agent::BackendKind::ProviderCli | crate::agent::BackendKind::DirectApi
+    ) {
+        return None;
+    }
+    let id = crate::agent::JournalStore::new(registry.user_data().join("agent-journals"))
+        .owner_account(handle)?;
+    registry
+        .get_account(&id)
+        .is_some_and(|account| account.backend == handle.backend)
+        .then_some(id)
+}
+
 fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
     use crate::accounts::{AccountModelRef, AccountStatus};
     let saved = &item["restoredAccount"];
     let handle = serde_json::from_value::<ResumeHandle>(item["resumeHandle"].clone()).ok();
-    let owner = handle.as_ref().and_then(ResumeHandle::account_id);
     let recorded = saved["accountId"].as_str();
+    // A handle saved before turns carried their owner (a relaunch marker reopening a worker no layout row names):
+    // its thread lives in the home of the account its journal names, never another one of the same backend.
+    let owner = handle.as_ref().and_then(|handle| {
+        handle.account_id().map(str::to_owned).or_else(|| {
+            recorded
+                .is_none()
+                .then(|| journal_owner(registry, handle))?
+        })
+    });
+    let owner = owner.as_deref();
     if owner.zip(recorded).is_some_and(|(id, saved)| id != saved) {
         return Err(failed("Resume handle belongs to another account"));
     }
@@ -1301,6 +1327,61 @@ mod tests {
         assert_eq!(select_launch(&registry, &item).unwrap()["model"], "opus");
         item["restoredAccount"]["model"] = json!("sonnet");
         assert_eq!(select_launch(&registry, &item).unwrap()["model"], "sonnet");
+    }
+
+    /// #609: a worker reopened from its relaunch marker (no layout row names its account) with a handle saved before
+    /// turns carried their owner started on the first Codex account, whose home has no such thread ("no rollout found
+    /// for thread id"), and the cut-off turn never went on.
+    #[test]
+    fn an_ownerless_handle_reopens_on_the_account_its_journal_names() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        let account = |id: &str| {
+            json!({"id":id,"kind":"provider_cli","backend":backend,"label":"Codex CLI","enabled":true,
+                "storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":format!("codex/{id}"),"env_var":"CODEX_HOME"},
+                "status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1})
+        };
+        std::fs::write(
+            registry.accounts_file(),
+            json!({"version":2,"revision":0,"accounts":[account("codex_a"), account("codex_b")]})
+                .to_string(),
+        )
+        .unwrap();
+        let handle = ResumeHandle::new(backend, "thread-b");
+        let journal = handle.journal_id().unwrap();
+        let journals = profile.path().join("agent-journals");
+        std::fs::create_dir_all(&journals).unwrap();
+        let header = |owner: &str, native: &str| {
+            json!({"type":"header","version":crate::agent::journal::JOURNAL_FORMAT_VERSION,
+                "journalId":journal,"backend":backend,"cwd":"/w",
+                "metadata":{"accountId":owner,"catalogNativeId":native},"createdAtMs":1})
+            .to_string()
+                + "\n"
+        };
+        let path = journals.join(format!("{journal}.jsonl"));
+        std::fs::write(&path, header("codex_b", "thread-b")).unwrap();
+        let item = json!({"backend":backend,"resumeHandle":handle,"cwd":"/w"});
+        assert_eq!(
+            select_launch(&registry, &item).unwrap()["accountId"],
+            "codex_b"
+        );
+        // A layout's recorded owner still decides, and a journal of another thread or a removed account proves nothing.
+        let saved = json!({"backend":backend,"resumeHandle":handle,"restoredAccount":{"accountId":"codex_a"}});
+        assert_eq!(
+            select_launch(&registry, &saved).unwrap()["accountId"],
+            "codex_a"
+        );
+        std::fs::write(&path, header("codex_b", "thread-other")).unwrap();
+        assert_eq!(
+            select_launch(&registry, &item).unwrap()["accountId"],
+            "codex_a"
+        );
+        std::fs::write(&path, header("codex_gone", "thread-b")).unwrap();
+        assert_eq!(
+            select_launch(&registry, &item).unwrap()["accountId"],
+            "codex_a"
+        );
     }
 
     #[tokio::test]

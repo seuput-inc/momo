@@ -1238,6 +1238,26 @@ impl JournalStore {
         Ok(Some((header, modified)))
     }
 
+    /// The account a Provider CLI or Direct API conversation lives under, from its own journal's header: a handle saved
+    /// without its owner (`ResumeHandle::account_id`) is still opened in that account's home, where its thread is. None
+    /// when the journal is not this handle's conversation or names no account.
+    pub fn owner_account(&self, handle: &ResumeHandle) -> Option<String> {
+        let header = self.header(&handle.journal_id()?).ok()??;
+        if header.backend != handle.backend
+            || header
+                .metadata
+                .get("catalogNativeId")
+                .is_some_and(|native| *native != handle.native_id)
+        {
+            return None;
+        }
+        header
+            .metadata
+            .get("accountId")
+            .filter(|id| !id.is_empty())
+            .cloned()
+    }
+
     /// A header records the original model. Resume reads the last concrete answer
     /// from the same owned conversation, even when the catalog is unavailable.
     pub fn resume_model(&self, handle: &ResumeHandle, account: Option<&str>) -> Option<String> {
