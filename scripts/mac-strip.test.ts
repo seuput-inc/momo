@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { releaseStripEnv, stripMachO } from "./mac-strip";
+import { releaseLinkEnv, releaseStripEnv, stripMachO } from "./mac-strip";
 
 const folders: string[] = [];
 function folder(): string {
@@ -21,6 +21,55 @@ describe("releaseStripEnv", () => {
 		expect(releaseStripEnv("win32")).toEqual({});
 		expect(releaseStripEnv("linux")).toEqual({});
 	});
+});
+
+/** Bytes of a Mach-O file's export trie, whichever load command holds it. */
+function exportTrieBytes(file: string): number {
+	const commands = execFileSync("/usr/bin/otool", ["-l", file], { encoding: "utf8" });
+	const size =
+		/^\s*export_size (\d+)$/m.exec(commands) ??
+		/cmd LC_DYLD_EXPORTS_TRIE\n(?:.*\n){0,2}?\s*datasize (\d+)/.exec(commands);
+	if (!size) throw new Error(`no export trie in ${file}`);
+	return Number(size[1]);
+}
+
+describe("releaseLinkEnv", () => {
+	it("exports only `_main` from the release executables on macOS, and hands no option to another linker", () => {
+		expect(releaseLinkEnv("darwin")).toEqual({ MOMO_BIN_LINK_ARGS: "-Wl,-exported_symbol,_main" });
+		// MSVC's link.exe only warns on a `-Wl,` option it does not know, so a leak would build silently.
+		expect(releaseLinkEnv("win32")).toEqual({});
+		expect(releaseLinkEnv("linux")).toEqual({});
+	});
+
+	it.runIf(process.platform === "darwin")(
+		"leaves a stripped executable no dead export trie, and it still verifies and runs",
+		() => {
+			const dir = folder();
+			const source = path.join(dir, "many.c");
+			const globals = Array.from({ length: 2000 }, (_, i) => `int exported_${i}(int x) { return x + ${i}; }`);
+			fs.writeFileSync(
+				source,
+				`#include <stdio.h>\n${globals.join("\n")}\nint main(void) { printf("%d\\n", exported_7(1)); return 0; }\n`,
+			);
+			const plain = path.join(dir, "plain");
+			const linked = path.join(dir, "linked");
+			execFileSync("/usr/bin/cc", ["-O0", "-o", plain, source]);
+			execFileSync("/usr/bin/cc", [
+				"-O0",
+				...releaseLinkEnv("darwin").MOMO_BIN_LINK_ARGS.split(" "),
+				"-o",
+				linked,
+				source,
+			]);
+			for (const file of [plain, linked]) expect(stripMachO(file, { log: () => {} }).stripped).toBe(true);
+			// Apple's strip unlinks the trie's root and keeps its bytes: what v0.18.1's momo-core carried 40.4 MiB of.
+			expect(exportTrieBytes(plain)).toBeGreaterThan(10_000);
+			expect(exportTrieBytes(linked)).toBeLessThan(64);
+			execFileSync("/usr/bin/codesign", ["--verify", linked]);
+			expect(execFileSync(linked, { encoding: "utf8" })).toBe("8\n");
+		},
+		60_000,
+	);
 });
 
 describe("stripMachO", () => {
