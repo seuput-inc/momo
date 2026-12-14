@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Bot, BotLearningRequest, BotSkill } from "../../../shared/bots";
 import { useT } from "../../lib/i18n";
 import { MarkdownRenderer } from "../../lib/markdown";
+import { useSkillHub } from "../../lib/skills-hub";
 import { toast } from "../../stores/toast";
 import {
 	AsyncSection,
@@ -20,6 +21,7 @@ import {
 	Switch,
 	TimeAgo,
 } from "../common";
+import { SkillVersions } from "../settings/SkillVersions";
 import { failureText, useBusy, useShowMore } from "./bot-kit";
 
 type Ask = <R extends BotLearningRequest>(request: R) => ReturnType<typeof window.omp.bots.learning<R>>;
@@ -80,7 +82,8 @@ function Preview({ ask, skill: { name, digest } }: { ask: Ask; skill: BotSkill }
 	);
 }
 
-function Skills({ ask }: { ask: Ask }) {
+function Skills({ ask, device }: { ask: Ask; device: string | null }) {
+	const hub = useSkillHub(device);
 	const t = useT();
 	const { data, state, refresh } = useRead(useCallback(() => ask({ op: "skills" }), [ask]));
 	const [open, setOpen] = useState<string | null>(null);
@@ -97,7 +100,7 @@ function Skills({ ask }: { ask: Ask }) {
 		}, t("bots.settings.saveFailed"));
 	}
 	return (
-		<section className="min-w-0" data-learning-skills="">
+		<section className="min-w-0 [&_button]:min-h-9 [&_button]:min-w-9" data-learning-skills="">
 			<SectionLabel
 				action={
 					<IconButton
@@ -141,6 +144,11 @@ function Skills({ ask }: { ask: Ask }) {
 												<span className="truncate text-sc-sm font-medium text-(--sc-text)" title={name}>
 													{name}
 												</span>
+												{skill.version !== undefined && (
+													<Badge size="xs" variant="muted">
+														v{skill.version}
+													</Badge>
+												)}
 												<Badge size="xs" variant={skill.generated ? "accent" : "default"}>
 													{t(skill.generated ? "bots.learning.auto" : "bots.learning.manual")}
 												</Badge>
@@ -162,7 +170,11 @@ function Skills({ ask }: { ask: Ask }) {
 									/>
 								</div>
 								<Collapse open={expanded}>
-									<Preview ask={ask} key={skill.digest} skill={skill} />
+									{skill.version !== undefined ? (
+										<SkillVersions key={skill.digest} skill={skill} ask={hub} refresh={refresh} />
+									) : (
+										<Preview ask={ask} key={skill.digest} skill={skill} />
+									)}
 								</Collapse>
 							</li>
 						);
@@ -272,7 +284,7 @@ export function BotLearning({ bot: { id, device } }: { bot: Pick<Bot, "id" | "de
 	);
 	return (
 		<>
-			<Skills ask={ask} />
+			<Skills ask={ask} device={device ?? null} />
 			<Memory ask={ask} />
 		</>
 	);

@@ -288,7 +288,7 @@ pub fn mutates(tool: Tool, args: &Value) -> bool {
         ),
         Tool::Item => !matches!(action, Some("list" | "show" | "claim")),
         Tool::Memory => action != Some("read"),
-        Tool::Skill => !matches!(action, Some("list" | "view")),
+        Tool::Skill => !matches!(action, Some("list" | "view" | "catalog" | "scan")),
         Tool::Room => action == Some("post"),
         _ => false,
     }

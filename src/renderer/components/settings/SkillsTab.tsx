@@ -1,514 +1,536 @@
-import { BookOpen, FileText, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RpcResponse, RpcSkillDetail, RpcSkillInfo, RpcSkillsResult } from "../../../shared/rpc-types";
+import type { HubSkill, SkillInventory, SkillScope } from "../../../shared/skills-hub";
+import { useTabPollKey } from "../../hooks/use-tab-poll";
 import { shortenPath } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { MarkdownRenderer } from "../../lib/markdown";
-import { useTabRpc } from "../../lib/tab-rpc";
+import { useSkillHub } from "../../lib/skills-hub";
+import { type TabRpc, useTabRpc } from "../../lib/tab-rpc";
+import { useSkillLabels } from "../../locales/skills-hub";
+import { useModelStore } from "../../stores/model";
+import { useFocusedTabDevice } from "../../stores/remote";
+import { useSessionStore } from "../../stores/session";
+import { useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import {
+	AsyncSection,
 	Badge,
 	Button,
-	Card,
+	Collapse,
 	ConfirmDialog,
+	DisclosureButton,
 	EmptyState,
 	IconButton,
 	Input,
-	ListRow,
+	SearchField,
 	Select,
 	Switch,
+	Tabs,
 	TextArea,
 } from "../common";
-import { RpcSkeleton, SettingsErrorBanner, useTabRoute } from "./shared";
+import { SkillCatalog } from "./SkillCatalog";
+import { SkillVersions, skillRef } from "./SkillVersions";
+import { useTabRoute } from "./shared";
 
-type SkillFilter = "all" | "enabled" | "disabled" | "managed" | "project" | "user";
 type EditorState = { mode: "create" | "update"; name: string; description: string; body: string };
 
-const FILTER_OPTIONS: SkillFilter[] = ["all", "enabled", "disabled", "managed", "project", "user"];
+async function rpcData<T>(call: Promise<RpcResponse>): Promise<T> {
+	const response = await call;
+	if (!response.success) throw Object.assign(new Error(response.error), { code: response.code });
+	return response.data as T;
+}
 
-export function filterSkills(skills: RpcSkillInfo[], query: string, filter: SkillFilter): RpcSkillInfo[] {
-	const needle = query.trim().toLocaleLowerCase();
-	return skills.filter(skill => {
-		if (
-			(filter === "enabled" && !skill.enabled) ||
-			(filter === "disabled" && skill.enabled) ||
-			(filter === "managed" && !skill.managed) ||
-			((filter === "project" || filter === "user") && skill.level !== filter)
-		) {
-			return false;
-		}
-		if (!needle) return true;
-		return [skill.name, skill.description, skill.provider, skill.providerName, skill.source]
+function bridgeDisconnected(reason: unknown) {
+	if (typeof reason === "object" && reason && "code" in reason && reason.code === "bridge_disconnected") return true;
+	return /bridge_disconnected|gui-bridge not connected/i.test(String(reason));
+}
+
+function ManagedEditor({
+	initial,
+	close,
+	save,
+	busy,
+}: {
+	initial: EditorState;
+	close: () => void;
+	save: (editor: EditorState) => Promise<void>;
+	busy: boolean;
+}) {
+	const t = useT();
+	const [editor, setEditor] = useState(initial);
+	const patchEditor = (patch: Partial<EditorState>) => setEditor(current => ({ ...current, ...patch }));
+
+	return (
+		<div className="flex flex-col gap-4">
+			<div className="flex items-start justify-between gap-3">
+				<div>
+					<h3 className="text-sc-lg font-semibold text-(--sc-text)">
+						{t(`settings.skills.editor.${editor.mode}`)}
+					</h3>
+				</div>
+				<IconButton icon={<X />} label={t("common.cancel")} onClick={() => close()} size="sm" />
+			</div>
+			<Input
+				disabled={editor.mode === "update"}
+				label={t("settings.skills.field.name")}
+				mono
+				onChange={e => patchEditor({ name: e.target.value })}
+				placeholder="my-skill"
+				spellCheck={false}
+				value={editor.name}
+			/>
+			<Input
+				label={t("settings.skills.field.description")}
+				onChange={e => patchEditor({ description: e.target.value })}
+				placeholder={t("settings.skills.field.descriptionPlaceholder")}
+				value={editor.description}
+			/>
+			<TextArea
+				className="min-h-64"
+				label={t("settings.skills.field.body")}
+				mono
+				onChange={e => patchEditor({ body: e.target.value })}
+				rows={14}
+				spellCheck={false}
+				value={editor.body}
+			/>
+			<div className="flex justify-end gap-2">
+				<Button onClick={() => close()} size="sm" variant="ghost">
+					{t("common.cancel")}
+				</Button>
+				<Button
+					disabled={!editor.name.trim() || !editor.description.trim() || !editor.body.trim()}
+					loading={busy}
+					onClick={() => void save(editor)}
+					size="sm"
+					variant="primary"
+				>
+					{t("common.save")}
+				</Button>
+			</div>
+		</div>
+	);
+}
+
+function ProviderDetail({ skill, rpc, edit }: { skill: RpcSkillInfo; rpc: TabRpc; edit: (e: EditorState) => void }) {
+	const t = useT();
+	const [detail, setDetail] = useState<RpcSkillDetail>();
+	const [error, setError] = useState<string | null>(null);
+	const [attempt, retry] = useState(0);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: retry explicitly repeats this read
+	useEffect(() => {
+		let alive = true;
+		setError(null);
+		void rpcData<RpcSkillDetail>(rpc.getSkillDetail(skill.name))
+			.then(result => {
+				if (alive) setDetail(result);
+			})
+			.catch(cause => {
+				if (alive) setError(String(cause));
+			});
+		return () => {
+			alive = false;
+		};
+	}, [rpc, skill.name, attempt]);
+	return (
+		<AsyncSection loading={!detail && !error} hasData={!!detail} error={error} onRetry={() => retry(n => n + 1)}>
+			<div className="flex flex-wrap items-center gap-2 pb-2 text-sc-xs text-(--sc-text-muted)">
+				<span className="min-w-0 flex-1 wrap-anywhere">{shortenPath(skill.location)}</span>
+				{skill.hidden && <Badge>{t("settings.skills.manualOnly")}</Badge>}
+				{skill.managed && detail && (
+					<Button
+						size="sm"
+						icon={<Pencil />}
+						onClick={() =>
+							edit({ mode: "update", name: skill.name, description: skill.description, body: detail.body })
+						}
+					>
+						{t("common.edit")}
+					</Button>
+				)}
+			</div>
+			{detail && (
+				<div className="max-h-72 overflow-y-auto wrap-anywhere text-sc-sm">
+					<MarkdownRenderer content={detail.body} />
+				</div>
+			)}
+		</AsyncSection>
+	);
+}
+type Row = {
+	key: string;
+	name: string;
+	scope: SkillScope | "builtin";
+	enabled: boolean;
+	tags: string[];
+	native?: HubSkill;
+	provider?: RpcSkillInfo;
+	description: string;
+};
+
+export function combineSkills(native: HubSkill[], providers: RpcSkillInfo[]): Row[] {
+	const path = (s: string) =>
+		s
+			.replaceAll("\\", "/")
+			.replace(/^\/\/\?\//, "")
+			.toLowerCase();
+	const owned = new Set(native.map(s => path(s.location)));
+	const rows: Row[] = native.map(skill => ({
+		key: skill.location,
+		name: skill.name,
+		scope: skill.scope,
+		enabled: skill.enabled,
+		native: skill,
+		tags: skill.tags.split(/[\s,[\]"']+/).filter(Boolean),
+		description: skill.description ?? "",
+	}));
+	for (const skill of providers) {
+		if (owned.has(path(skill.location))) continue;
+		const builtin = skill.level === "native" || path(skill.location).includes("/momo-builtin/");
+		rows.push({
+			key: `${skill.location}:${skill.name}`,
+			scope: builtin ? "builtin" : skill.level === "project" ? "project" : "global",
+			name: skill.name,
+			enabled: skill.enabled,
+			provider: skill,
+			description: skill.description,
+			tags: [],
+		});
+	}
+	return rows.sort(
+		(a, b) => Number(!!b.native?.learned) - Number(!!a.native?.learned) || a.name.localeCompare(b.name),
+	);
+}
+
+export function filterSkills(
+	rows: Row[],
+	query: string,
+	scope: string,
+	category = "all",
+	search = "",
+	bots: SkillInventory["bots"] = [],
+) {
+	return rows.filter(row => {
+		const matched = scope === "all" || row.scope === scope || (scope === "learned" && row.native?.learned);
+		if (!matched) return false;
+		if (category.startsWith("tag:") && !row.tags.includes(category.slice(4))) return false;
+		if (category === "managed" && !row.provider?.managed) return false;
+		if ((category === "enabled" && !row.enabled) || (category === "disabled" && row.enabled)) return false;
+		const text = [
+			row.name,
+			row.description,
+			...row.tags,
+			row.provider?.providerName,
+			row.provider?.source,
+			row.provider?.provider,
+			bots.find(b => b.id === row.native?.bot)?.name,
+		]
 			.join(" ")
-			.toLocaleLowerCase()
-			.includes(needle);
+			.toLocaleLowerCase();
+		return [query, search].every(q => text.includes(q.trim().toLocaleLowerCase()));
 	});
 }
 
 export function SkillsTab({ query }: { query: string }) {
-	const tabRpc = useTabRpc();
+	const { routeKey } = useTabRoute();
+	const device = useFocusedTabDevice() ?? null;
+	return <SkillHub key={JSON.stringify([routeKey, device])} device={device} query={query} />;
+}
+
+function SkillHub({ query, device }: { query: string; device: string | null }) {
 	const t = useT();
-	const { sidecarReady, routeReady, routeKey } = useTabRoute();
-	const routeRef = useRef(routeKey);
-	const [skills, setSkills] = useState<RpcSkillInfo[]>([]);
-	const [selectedName, setSelectedName] = useState<string | null>(null);
-	const [detail, setDetail] = useState<RpcSkillDetail | null>(null);
-	const [filter, setFilter] = useState<SkillFilter>("all");
-	const [loading, setLoading] = useState(true);
-	const [detailLoading, setDetailLoading] = useState(false);
+	const l = useSkillLabels();
+	const rpc = useTabRpc();
+	const { ready } = useTabRoute();
+	const tabKey = useTabPollKey();
+	const backend = useTabsStore(state => state.tabs.find(tab => tab.id === tabKey)?.backend?.kind);
+	const nativeBackend = useModelStore(state => state.nativeBackend);
+	const bridgeReady = ready && (backend ? backend === "omp" : !nativeBackend);
+	const cwd = useSessionStore(s => s.cwd) ?? undefined;
+	const ask = useSkillHub(device, cwd);
+	const [inventory, setInventory] = useState<SkillInventory>();
+	const [providers, setProviders] = useState<RpcSkillInfo[]>();
+	const canManage = bridgeReady && providers !== undefined;
 	const [error, setError] = useState<string | null>(null);
-	const [detailError, setDetailError] = useState<string | null>(null);
-	const [detailAttempt, setDetailAttempt] = useState(0);
-	const [busyName, setBusyName] = useState<string | null>(null);
+	const [busy, setBusy] = useState(false);
+	const [loading, setLoading] = useState(true);
+	const [page, setPage] = useState("installed");
+	const [search, setSearch] = useState("");
+	const [scope, setScope] = useState("all");
+	const [category, setCategory] = useState("all");
+	const [open, setOpen] = useState<string | null>(null);
 	const [editor, setEditor] = useState<EditorState | null>(null);
-	const [deleteArmed, setDeleteArmed] = useState(false);
-	const listRequest = useRef(0);
-	const detailRequest = useRef(0);
-	const notConnected = !sidecarReady ? t("common.notConnected") : undefined;
-
-	const loadSkills = useCallback(
-		async (preferredName?: string | null) => {
-			if (!sidecarReady) {
-				setError(t("common.notConnected"));
-				setLoading(false);
-				return;
-			}
-			if (!routeReady) return;
-			const request = ++listRequest.current;
-			setLoading(true);
-			setError(null);
-			try {
-				const response = await tabRpc.getSkills();
-				if (request !== listRequest.current) return;
-				if (!response.success) throw new Error(response.error);
-				const next = ((response.data as RpcSkillsResult | undefined)?.skills ?? []).sort((a, b) =>
-					a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
-				);
-				setSkills(next);
-				setSelectedName(current => {
-					const wanted = preferredName ?? current;
-					return wanted && next.some(skill => skill.name === wanted) ? wanted : (next[0]?.name ?? null);
-				});
-			} catch (cause) {
-				if (request === listRequest.current) setError(cause instanceof Error ? cause.message : String(cause));
-			} finally {
-				if (request === listRequest.current) setLoading(false);
-			}
-		},
-		[routeReady, sidecarReady, t, tabRpc.getSkills],
+	const [pendingDelete, setDeleting] = useState<Row | null>(null);
+	const deleting = canManage || pendingDelete?.native ? pendingDelete : null;
+	const generation = useRef(0);
+	const refresh = useCallback(async () => {
+		const read = ++generation.current;
+		setLoading(true);
+		setError(null);
+		const loadHub = async () => {
+			if (!window.omp.bots) return;
+			const hub = await ask({ action: "list" });
+			if (Array.isArray(hub?.catalog)) return hub;
+		};
+		const [hub, stock] = await Promise.allSettled([
+			loadHub(),
+			bridgeReady ? rpcData<RpcSkillsResult>(rpc.getSkills()) : undefined,
+		]);
+		if (read !== generation.current) return;
+		if (hub.status === "fulfilled") setInventory(hub.value);
+		setProviders(stock.status === "fulfilled" ? stock.value?.skills : undefined);
+		if (hub.status === "rejected") setError(String(hub.reason));
+		else if (stock.status === "rejected" && (!hub.value || !bridgeDisconnected(stock.reason))) {
+			setError(String(stock.reason));
+		} else if (hub.value?.unavailable?.length) setError(l.partial);
+		setLoading(false);
+	}, [ask, bridgeReady, rpc.getSkills, l.partial]);
+	useEffect(() => {
+		void refresh();
+		return () => {
+			generation.current++;
+		};
+	}, [refresh]);
+	const rows = useMemo(
+		() => combineSkills(inventory?.skills ?? [], canManage ? providers : []),
+		[inventory, providers, canManage],
 	);
-
-	useEffect(() => {
-		routeRef.current = routeKey;
-		listRequest.current += 1;
-		detailRequest.current += 1;
-		setSkills([]);
-		setSelectedName(null);
-		setDetail(null);
-		setEditor(null);
-		setDeleteArmed(false);
-		setBusyName(null);
-		if (sidecarReady && routeReady) void loadSkills();
-	}, [loadSkills, routeKey, routeReady, sidecarReady]);
-
-	/* `detailAttempt` is never read inside: it is the retry button's bump that re-runs
-	   this same detail read, which has no loader of its own to call. */
-	// biome-ignore lint/correctness/useExhaustiveDependencies: retry is a dependency by bump
-	useEffect(() => {
-		setDeleteArmed(false);
-		setDetail(null);
-		setDetailError(null);
-		if (!selectedName || !routeReady) return;
-		if (!sidecarReady) {
-			setDetailError(t("common.notConnected"));
-			return;
-		}
-		// `startCreate` clears the selection before opening the editor. Clearing
-		// the editor before this guard immediately erased that freshly opened
-		// form, making the New skill action appear inert.
-		setEditor(null);
-		const request = ++detailRequest.current;
-		const requestRoute = routeKey;
-		setDetailLoading(true);
-		void tabRpc
-			.getSkillDetail(selectedName)
-			.then(response => {
-				if (request !== detailRequest.current || requestRoute !== routeRef.current) return;
-				if (!response.success) throw new Error(response.error);
-				setDetail(response.data as RpcSkillDetail);
-			})
-			.catch(cause => {
-				if (request === detailRequest.current && requestRoute === routeRef.current) {
-					setDetailError(cause instanceof Error ? cause.message : String(cause));
-				}
-			})
-			.finally(() => {
-				if (request === detailRequest.current && requestRoute === routeRef.current) setDetailLoading(false);
-			});
-	}, [detailAttempt, routeKey, routeReady, selectedName, sidecarReady, t, tabRpc.getSkillDetail]);
-
-	const visible = useMemo(() => filterSkills(skills, query, filter), [filter, query, skills]);
-	const selected = skills.find(skill => skill.name === selectedName) ?? null;
-
-	const runSkillMutation = async (
-		key: string,
-		call: () => Promise<RpcResponse>,
-		errorTitle: string,
-		onSuccess: () => Promise<void>,
-		onError?: () => void,
-	) => {
-		const mutationRoute = routeKey;
-		setBusyName(key);
+	const tags = Array.from(new Set(rows.flatMap(row => row.tags))).sort();
+	const visible = filterSkills(rows, query, scope, category, search, inventory?.bots);
+	async function mutate(call: () => Promise<unknown>, title: string, message?: string) {
+		if (busy) return;
+		setBusy(true);
 		try {
-			const response = await call();
-			if (!response.success) throw new Error(response.error);
-			if (mutationRoute !== routeRef.current) return;
-			await onSuccess();
-		} catch (cause) {
-			if (mutationRoute !== routeRef.current) return;
-			onError?.();
-			toastError({ title: errorTitle, error: cause });
+			await call();
+			setDeleting(null);
+			setEditor(null);
+			await refresh();
+			if (message) toast({ variant: "success", message });
+		} catch (error) {
+			toastError({ title, error });
 		} finally {
-			setBusyName(null);
+			setBusy(false);
 		}
-	};
-
-	const toggle = async (skill: RpcSkillInfo) => {
-		if (!sidecarReady || busyName) return;
-		const enabled = !skill.enabled;
-		setSkills(current => current.map(item => (item.name === skill.name ? { ...item, enabled } : item)));
-		await runSkillMutation(
-			skill.name,
-			() => tabRpc.setSkillEnabled(skill.name, enabled),
-			t("settings.skills.toggleFailed"),
-			() => loadSkills(skill.name),
+	}
+	const save = (editor: EditorState) =>
+		mutate(
 			() =>
-				setSkills(current =>
-					current.map(item => (item.name === skill.name ? { ...item, enabled: skill.enabled } : item)),
+				rpcData(
+					rpc.manageSkill({
+						action: editor.mode,
+						name: editor.name,
+						description: editor.description,
+						body: editor.body,
+					}),
 				),
-		);
-	};
-
-	const save = async () => {
-		if (!sidecarReady || !editor || busyName) return;
-		await runSkillMutation(
-			editor.name || "new",
-			() =>
-				tabRpc.manageSkill({
-					action: editor.mode,
-					name: editor.name,
-					description: editor.description,
-					body: editor.body,
-				}),
 			t("settings.skills.saveFailed"),
-			async () => {
-				setEditor(null);
-				await loadSkills(editor.name.trim().toLocaleLowerCase());
-				toast({ variant: "success", message: t(`settings.skills.${editor.mode}Success`) });
-			},
+			t(`settings.skills.${editor.mode}Success`),
 		);
-	};
-
-	const remove = async () => {
-		if (!sidecarReady || !selected?.managed || busyName) return;
-		await runSkillMutation(
-			selected.name,
-			() => tabRpc.manageSkill({ action: "delete", name: selected.name }),
+	const remove = (row: Row) =>
+		mutate(
+			() =>
+				row.native
+					? ask({ ...skillRef(row.native), action: "delete" })
+					: rpcData(rpc.manageSkill({ action: "delete", name: row.name })),
 			t("settings.skills.deleteFailed"),
-			async () => {
-				setDeleteArmed(false);
-				setDetail(null);
-				await loadSkills(null);
-				toast({ variant: "success", message: t("settings.skills.deleteSuccess") });
-			},
+			t("settings.skills.deleteSuccess"),
 		);
-	};
-
-	const startCreate = () => {
-		setSelectedName(null);
-		setDeleteArmed(false);
-		setEditor({ mode: "create", name: "", description: "", body: "# Instructions\n\n" });
-	};
-
-	const startEdit = () => {
-		if (!detail?.managed) return;
-		setDeleteArmed(false);
-		setEditor({ mode: "update", name: detail.name, description: detail.description, body: detail.body });
-	};
-
-	let listBody: ReactNode;
-	if (error) {
-		// A failed read outranks the empty list: an outage must not read as "no skills installed".
-		listBody = (
-			<div className="p-3">
-				<SettingsErrorBanner
-					error={error}
-					onRetry={() => void loadSkills()}
-					retryDisabled={!sidecarReady}
-					retryDisabledReason={notConnected}
-					title={t("settings.skills.loadFailed")}
-				/>
-			</div>
-		);
-	} else if (loading && skills.length === 0) {
-		listBody = <RpcSkeleton />;
-	} else if (visible.length === 0) {
-		listBody = (
-			<EmptyState
-				actions={
-					filter !== "all" ? (
-						<Button onClick={() => setFilter("all")} size="sm" variant="ghost">
-							{t("settings.skills.showAll")}
-						</Button>
-					) : skills.length === 0 ? (
-						<Button disabled={!sidecarReady || !routeReady} onClick={startCreate} size="sm">
-							{t("settings.skills.new")}
-						</Button>
-					) : undefined
-				}
-				icon={<BookOpen />}
-				size="sm"
-				title={t("settings.skills.empty")}
-			/>
-		);
-	} else {
-		listBody = (
-			<div className="flex h-full flex-col gap-px overflow-y-auto p-1.5">
-				{visible.map(skill => {
-					const active = skill.name === selectedName && editor?.mode !== "create";
-					return (
-						<ListRow
-							secondary={`${skill.providerName} · ${t(`settings.skills.scope.${skill.level}`)}`}
-							key={`${skill.provider}:${skill.name}`}
-							leading={<FileText />}
-							meta={
-								<span className="relative z-(--sc-z-raised) flex items-center">
-									<Switch
-										checked={skill.enabled}
-										disabled={!sidecarReady || busyName !== null}
-										label={`${skill.name}: ${skill.enabled ? t("settings.skills.enabled") : t("settings.skills.disabled")}`}
-										onCheckedChange={() => void toggle(skill)}
-										size="sm"
-									/>
-								</span>
-							}
-							onClick={() => setSelectedName(skill.name)}
-							selected={active}
-							title={<span className="font-mono">{skill.name}</span>}
-							titleText={skill.name}
-						/>
-					);
-				})}
-			</div>
-		);
-	}
-
-	const patchEditor = (patch: Partial<EditorState>) =>
-		setEditor(current => (current ? { ...current, ...patch } : null));
-
-	let detailBody: ReactNode;
-	if (editor) {
-		detailBody = (
-			<div className="flex flex-col gap-4">
-				<div className="flex items-start justify-between gap-3">
-					<div>
-						<h3 className="text-sc-lg font-semibold text-(--sc-text)">
-							{t(`settings.skills.editor.${editor.mode}`)}
-						</h3>
-						<p className="mt-0.5 text-sc-sm text-(--sc-text-muted)">{t("settings.skills.editor.hint")}</p>
-					</div>
-					<IconButton icon={<X />} label={t("common.cancel")} onClick={() => setEditor(null)} size="sm" />
-				</div>
-				<Input
-					disabled={editor.mode === "update"}
-					label={t("settings.skills.field.name")}
-					mono
-					onChange={e => patchEditor({ name: e.target.value })}
-					placeholder="my-skill"
-					spellCheck={false}
-					value={editor.name}
-				/>
-				<Input
-					label={t("settings.skills.field.description")}
-					onChange={e => patchEditor({ description: e.target.value })}
-					placeholder={t("settings.skills.field.descriptionPlaceholder")}
-					value={editor.description}
-				/>
-				<TextArea
-					className="min-h-64"
-					label={t("settings.skills.field.body")}
-					mono
-					onChange={e => patchEditor({ body: e.target.value })}
-					rows={14}
-					spellCheck={false}
-					value={editor.body}
-				/>
-				<div className="flex justify-end gap-2">
-					<Button onClick={() => setEditor(null)} size="sm" variant="ghost">
-						{t("common.cancel")}
-					</Button>
-					<Button
-						disabled={!sidecarReady || !editor.name.trim() || !editor.description.trim() || !editor.body.trim()}
-						disabledReason={notConnected}
-						loading={busyName !== null}
-						onClick={() => void save()}
-						size="sm"
-						variant="primary"
-					>
-						{t("common.save")}
-					</Button>
-				</div>
-			</div>
-		);
-	} else if (selected) {
-		detailBody = (
-			<div className="flex min-h-full flex-col gap-5">
-				<header className="flex items-start gap-3 border-b border-(--sc-line) pb-4">
-					<div className="min-w-0 flex-1">
-						<div className="flex flex-wrap items-center gap-1.5">
-							<h3 className="font-mono text-sc-lg font-semibold text-(--sc-text)">{selected.name}</h3>
-							{selected.managed && <Badge variant="accent">{t("settings.skills.managed")}</Badge>}
-							<Badge variant="default">{t(`settings.skills.scope.${selected.level}`)}</Badge>
-							{selected.hidden && <Badge variant="muted">{t("settings.skills.manualOnly")}</Badge>}
-						</div>
-						<p className="mt-1 max-w-5xl text-sc-sm text-(--sc-text-muted)">
-							{selected.description || t("settings.skills.noDescription")}
-						</p>
-					</div>
-					{selected.managed && (
-						<div className="flex gap-0.5">
-							<IconButton
-								disabled={!sidecarReady || !detail}
-								icon={<Pencil />}
-								label={t("common.edit")}
-								onClick={startEdit}
-								size="sm"
-							/>
-							<IconButton
-								disabled={!sidecarReady}
-								icon={<Trash2 />}
-								label={t("common.delete")}
-								onClick={() => setDeleteArmed(true)}
-								size="sm"
-							/>
-						</div>
-					)}
-				</header>
-
-				<dl className="grid grid-cols-[90px_minmax(0,1fr)] items-center gap-x-3 gap-y-2 text-sc-sm">
-					<dt className="text-(--sc-text-muted)">{t("settings.skills.provider")}</dt>
-					<dd className="text-(--sc-text-secondary)">{selected.providerName}</dd>
-					<dt className="text-(--sc-text-muted)">{t("settings.skills.location")}</dt>
-					<dd className="truncate font-mono text-(--sc-text-secondary)" title={selected.location}>
-						{shortenPath(selected.location)}
-					</dd>
-					<dt className="text-(--sc-text-muted)">{t("settings.skills.status")}</dt>
-					<dd>
-						<Badge dot variant={selected.enabled ? "success" : "muted"}>
-							{selected.enabled ? t("settings.skills.enabled") : t("settings.skills.disabled")}
-						</Badge>
-					</dd>
-				</dl>
-
-				<div className="flex min-h-48 flex-1 flex-col">
-					<h4 className="mb-2 text-sc-sm font-semibold tracking-wide text-(--sc-text-muted) uppercase">
-						{t("settings.skills.preview")}
-					</h4>
-					{detailLoading ? (
-						<RpcSkeleton />
-					) : detailError ? (
-						<SettingsErrorBanner
-							error={detailError}
-							onRetry={() => setDetailAttempt(attempt => attempt + 1)}
-							retryDisabled={!sidecarReady}
-							retryDisabledReason={notConnected}
-							retryIcon={<RefreshCw />}
-							title={t("settings.skills.detailFailed")}
-						/>
-					) : detail ? (
-						<div className="skills-preview-pane min-h-0 flex-1 overflow-y-auto border-t border-(--sc-line) pt-3 text-sc-md">
-							<MarkdownRenderer content={detail.body} />
-						</div>
-					) : null}
-				</div>
-			</div>
-		);
-	} else {
-		detailBody = (
-			<EmptyState className="h-full" icon={<BookOpen />} size="sm" title={t("settings.skills.selectHint")} />
-		);
-	}
-
-	const nothingInstalled = !error && !loading && skills.length === 0 && !editor;
-	const refreshButton = (
-		<IconButton
-			disabled={!sidecarReady || !routeReady}
-			icon={<RefreshCw />}
-			label={notConnected ?? t("settings.skills.refresh")}
-			loading={loading}
-			onClick={() => void loadSkills()}
-			size="sm"
-		/>
-	);
-	const newButton = (
-		<Button disabled={!sidecarReady || !routeReady} icon={<Plus />} onClick={startCreate} size="sm">
-			{t("settings.skills.new")}
-		</Button>
-	);
-	// Nothing installed: one row carries the only "New" action (opening the tab reads the list again), not a toolbar
-	// holding only Refresh over an empty card.
-	if (nothingInstalled)
-		return (
-			<EmptyState
-				actions={newButton}
-				icon={<BookOpen />}
-				id="settings-skills-empty"
-				size="row"
-				title={t("settings.skills.none")}
-			/>
+	const toggle = (row: Row, enabled: boolean) =>
+		mutate(
+			() =>
+				row.native
+					? ask({ ...skillRef(row.native), action: "toggle", enabled })
+					: rpcData(rpc.setSkillEnabled(row.name, enabled)),
+			t("settings.skills.toggleFailed"),
 		);
 	return (
-		<div className="flex flex-col gap-4">
-			<div className="flex flex-wrap items-center gap-2">
-				<div className="w-44">
-					<Select
-						aria-label={t("settings.skills.filter.label")}
-						controlSize="sm"
-						onChange={event => setFilter(event.target.value as SkillFilter)}
-						options={FILTER_OPTIONS.map(option => ({
-							value: option,
-							label: t(`settings.skills.filter.${option}`),
-						}))}
-						value={filter}
-					/>
-				</div>
-				<span className="text-sc-xs tabular-nums text-(--sc-text-muted)">
-					{t("settings.skills.count", { shown: visible.length, total: skills.length })}
-				</span>
-				<span className="flex-1" />
-				{refreshButton}
-				{newButton}
+		<div
+			data-skills-hub=""
+			className="flex min-w-0 flex-col gap-3 text-(--sc-text) [&_button]:min-h-9 [&_button]:min-w-9 [&_input]:min-h-9 [&_select]:min-h-9"
+		>
+			<div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+				<Tabs
+					activeId={page}
+					onChange={setPage}
+					variant="segmented"
+					ariaLabel={t("settings.skills.title")}
+					tabs={(["installed", "catalog", "external"] as const).map(id => ({
+						id,
+						label: l[id],
+						disabled: id !== "installed" && !inventory,
+					}))}
+				/>
+				{page === "installed" && (
+					<div className="flex items-center gap-1">
+						<IconButton
+							icon={<RefreshCw />}
+							label={t("settings.skills.refresh")}
+							disabled={loading || busy}
+							onClick={() => void refresh()}
+						/>
+						{canManage && (
+							<Button
+								size="sm"
+								disabled={busy}
+								icon={<Plus />}
+								onClick={() => {
+									setOpen(null);
+									setEditor({ mode: "create", name: "", description: "", body: "# Instructions\n\n" });
+								}}
+							>
+								{t("settings.skills.new")}
+							</Button>
+						)}
+					</div>
+				)}
 			</div>
-
-			<Card className="skills-master-detail overflow-hidden" padding="none">
-				<aside className="skills-list-pane min-h-0">{listBody}</aside>
-				<section
-					aria-label={selected?.name ?? t("settings.skills.title")}
-					className="skills-detail-pane min-w-0 overflow-y-auto p-5"
-				>
-					{detailBody}
-				</section>
-			</Card>
-
-			<ConfirmDialog
-				busy={busyName !== null}
-				confirmLabel={t("common.delete")}
-				consequence={t("settings.skills.deleteConfirm")}
-				onCancel={() => setDeleteArmed(false)}
-				onConfirm={() => void remove()}
-				open={deleteArmed && selected?.managed === true}
-				title={t("settings.skills.deleteTitle")}
-			/>
+			{page !== "installed" && inventory ? (
+				<SkillCatalog
+					key={page}
+					external={page === "external"}
+					ask={ask}
+					inventory={inventory}
+					query={query}
+					refresh={refresh}
+					hasProject={!!cwd}
+				/>
+			) : (
+				<>
+					<div className="flex min-w-0 flex-wrap items-center gap-2">
+						<div className="min-w-0 grow basis-40">
+							<SearchField label={l.search} placeholder={l.search} value={search} onValueChange={setSearch} />
+						</div>
+						<Select
+							aria-label={l.scope}
+							value={scope}
+							onChange={e => setScope(e.target.value)}
+							options={(["all", "global", "project", "bot", "builtin", "learned"] as const).map(value => ({
+								value,
+								label: l[value],
+							}))}
+						/>
+						<div className="min-w-0 max-w-full">
+							<Select
+								aria-label={l.category}
+								value={category}
+								onChange={e => setCategory(e.target.value)}
+								options={[
+									{ value: "all", label: l.category },
+									...["enabled", "disabled", "managed"].map(value => ({
+										value,
+										label: t(`settings.skills.filter.${value}`),
+									})),
+									...tags.map(tag => ({ value: `tag:${tag}`, label: tag })),
+								]}
+							/>
+						</div>
+						<span className="text-sc-xs tabular-nums text-(--sc-text-muted)">
+							{visible.length} / {rows.length}
+						</span>
+					</div>
+					{editor && canManage && (
+						<ManagedEditor
+							key={editor.mode + editor.name}
+							initial={editor}
+							close={() => setEditor(null)}
+							save={save}
+							busy={busy}
+						/>
+					)}
+					<AsyncSection loading={loading} hasData={rows.length > 0} error={error} onRetry={refresh}>
+						{!visible.length && !(editor && canManage) ? (
+							<EmptyState
+								id="settings-skills-empty"
+								title={t(rows.length ? "settings.skills.empty" : "settings.skills.none")}
+								size="row"
+							/>
+						) : (
+							<ul className="min-w-0 divide-y divide-(--sc-line)">
+								{visible.map(row => {
+									const skill = row.native;
+									const expanded = open === row.key;
+									const bot = inventory?.bots.find(b => b.id === skill?.bot);
+									return (
+										<li key={row.key} className="min-w-0" data-skill={row.name}>
+											<div className="flex min-w-0 items-center gap-1 py-1">
+												<DisclosureButton
+													className="min-w-0 flex-1 py-1"
+													open={expanded}
+													onToggle={() => setOpen(expanded ? null : row.key)}
+												>
+													<span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+														<span className="min-w-0 wrap-anywhere text-sc-sm font-semibold">
+															{row.name}
+														</span>
+														<Badge truncate>{bot ? `${l.bot} · ${bot.name}` : l[row.scope]}</Badge>
+														{row.provider?.managed && (
+															<Badge variant="accent">{t("settings.skills.managed")}</Badge>
+														)}
+														{skill && (
+															<>
+																{skill.learned && <Badge variant="accent">{l.learned}</Badge>}
+																<Badge variant="muted">v{skill.version}</Badge>
+																<Badge variant={skill.uses ? "success" : "muted"}>
+																	{skill.uses}
+																	{l.uses} ·{" "}
+																	{skill.successRate === null
+																		? "—"
+																		: `${Math.round(skill.successRate * 100)}%`}
+																</Badge>
+															</>
+														)}
+													</span>
+												</DisclosureButton>
+												<Switch
+													checked={row.enabled}
+													disabled={busy || loading}
+													label={row.name}
+													onCheckedChange={enabled => void toggle(row, enabled)}
+												/>
+												{(skill || row.provider?.managed) && (
+													<IconButton
+														icon={<Trash2 />}
+														label={t("bots.learning.delete", { name: row.name })}
+														disabled={busy || loading}
+														onClick={() => setDeleting(row)}
+													/>
+												)}
+											</div>
+											<Collapse open={expanded}>
+												<div className="min-w-0 pb-3 pl-2">
+													<p className="wrap-anywhere text-sc-sm text-(--sc-text-secondary)">
+														{row.description}
+													</p>
+													{skill ? (
+														<SkillVersions key={skill.digest} skill={skill} ask={ask} refresh={refresh} />
+													) : (
+														row.provider && (
+															<ProviderDetail skill={row.provider} rpc={rpc} edit={setEditor} />
+														)
+													)}
+												</div>
+											</Collapse>
+										</li>
+									);
+								})}
+							</ul>
+						)}
+					</AsyncSection>
+					<ConfirmDialog
+						busy={busy}
+						confirmLabel={t("common.delete")}
+						consequence={t("settings.skills.deleteConfirm")}
+						title={t("bots.learning.delete", { name: deleting?.name ?? "" })}
+						open={!!deleting}
+						onCancel={() => setDeleting(null)}
+						onConfirm={() => {
+							if (deleting) void remove(deleting);
+						}}
+					/>
+				</>
+			)}
 		</div>
 	);
 }

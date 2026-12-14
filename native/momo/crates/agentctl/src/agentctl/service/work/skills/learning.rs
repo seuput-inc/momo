@@ -1,5 +1,6 @@
 //! Owner-only operations on a bot's own skills. Renaming the entry point keeps disabled
 //! workflows out of both stock discovery and momo_skill, without rewriting instructions.
+use super::hub::Target;
 use super::*;
 use crate::agentctl::journal::bots::BotRecord;
 
@@ -24,34 +25,30 @@ enum Request {
     },
 }
 
-pub(super) fn disabled(name: &str) -> String {
-    format!("{}.disabled", Scope::Bot.file(name))
-}
-
-struct Skill {
-    rel: String,
-    enabled: bool,
-    content: String,
-    history: History,
+pub(super) struct Skill {
+    pub rel: String,
+    pub enabled: bool,
+    pub content: String,
+    pub history: History,
 }
 
 impl Store {
-    fn owner_skill(&mut self, folder: &Path, id: &str, name: &str) -> R<Option<Skill>> {
+    pub(super) fn owner_skill(&mut self, target: &Target, name: &str) -> R<Option<Skill>> {
         if !valid_name(name) {
             return fail("Invalid skill name.");
         }
-        let active = Scope::Bot.file(name);
-        let inactive = disabled(name);
+        let active = target.scope.file(name);
+        let inactive = target.scope.disabled(name);
         let (rel, enabled, content) = match (
-            bot_files::read_text(folder, &active)?,
-            bot_files::read_text(folder, &inactive)?,
+            bot_files::read_text(&target.folder, &active)?,
+            bot_files::read_text(&target.folder, &inactive)?,
         ) {
             (None, None) => return Ok(None),
             (Some(body), None) => (active, true, body),
             (None, Some(body)) => (inactive, false, body),
             (Some(_), Some(_)) => return fail("Both enabled and disabled versions exist."),
         };
-        let history = self.load(&Scope::Bot.key(Some(id), folder, name), &content, false)?;
+        let history = self.load(&target.key(name), &content, false)?;
         Ok(Some(Skill {
             rel,
             enabled,
@@ -66,6 +63,7 @@ impl Store {
         rel: &str,
         key: &str,
         content: &str,
+        history: &History,
     ) -> R<()> {
         let path = bot_files::inside(folder, rel)?;
         if bot_files::read_text(folder, rel)?.as_deref() != Some(content) {
@@ -74,7 +72,59 @@ impl Store {
         fs::remove_file(&path).map_err(|e| Fail::other(e.to_string()))?;
         // Never recursively remove the user's scripts or references.
         let _ = fs::remove_dir(path.parent().expect("skill folder"));
+        self.remove_snapshots(key, history)?;
         self.remove(key)
+    }
+
+    pub(super) fn checked_skill(&mut self, target: &Target, name: &str, digest: &str) -> R<Skill> {
+        let Some(skill) = self.owner_skill(target, name)? else {
+            return fail("Skill not found.");
+        };
+        if digest != skill.history.digest() {
+            return fail("Skill changed. Refresh before continuing.");
+        }
+        Ok(skill)
+    }
+
+    pub(super) fn set_enabled(
+        &mut self,
+        target: &Target,
+        name: &str,
+        skill: &Skill,
+        enabled: bool,
+    ) -> R<()> {
+        if enabled != skill.enabled {
+            let rel = if enabled {
+                target.scope.file(name)
+            } else {
+                target.scope.disabled(name)
+            };
+            let from = bot_files::inside(&target.folder, &skill.rel)?;
+            let to = bot_files::inside(&target.folder, &rel)?;
+            move_entry(&from, &to).map_err(|e| Fail::other(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn rows(&mut self, target: &Target) -> R<Vec<Value>> {
+        let mut rows = vec![];
+        for name in names(&target.folder, target.scope)? {
+            match self.owner_skill(target, &name) {
+                Ok(Some(skill)) => {
+                    let mut row = skill.history.owner_summary(&name, skill.enabled);
+                    let doc = routing::Document::parse(&skill.content);
+                    row["description"] = json!(doc.description);
+                    row["tags"] = json!(doc.tags);
+                    row["scope"] = json!(target.scope.label());
+                    row["bot"] = json!(target.bot);
+                    row["location"] = json!(target.folder.join(skill.rel));
+                    rows.push(row)
+                }
+                Ok(None) => (),
+                Err(_) => rows.push(json!({"name":name,"unavailable":true})),
+            }
+        }
+        Ok(rows)
     }
 }
 
@@ -86,65 +136,33 @@ impl AgentControl {
     ) -> R<Value> {
         let request: Request = serde_json::from_value(request)
             .map_err(|_| Fail::Tool("Invalid learning request.".into()))?;
-        let folder = Path::new(&bot.folder);
-        if !bot_files::real_bot_folder(folder) {
-            return fail("Select a local bot folder.");
-        }
+        let target = Target::new(Path::new(&bot.folder), Scope::Bot, Some(&bot.id))?;
         let (name, digest) = match &request {
             Request::Memory | Request::Curate => {
                 return self.learning_memory(bot, matches!(request, Request::Curate));
             }
-            Request::Skills => {
-                let mut store = self.skills.relock();
-                let mut rows = Vec::new();
-                for name in names(folder, Scope::Bot)? {
-                    match store.owner_skill(folder, &bot.id, &name) {
-                        Ok(Some(skill)) => {
-                            rows.push(skill.history.owner_summary(&name, skill.enabled))
-                        }
-                        Ok(None) => (),
-                        Err(_) => rows.push(json!({"name":name,"unavailable":true})),
-                    }
-                }
-                return Ok(json!({"skills":rows}));
-            }
+            Request::Skills => return Ok(json!({"skills":self.skills.relock().rows(&target)?})),
             Request::Toggle { name, digest, .. }
             | Request::Preview { name, digest }
             | Request::Delete { name, digest } => (name, digest),
         };
         let mut store = self.skills.relock();
-        let Some(skill) = store.owner_skill(folder, &bot.id, name)? else {
-            return fail("Skill not found.");
-        };
-        if *digest != skill.history.digest() {
-            return fail("Skill changed. Refresh before continuing.");
-        }
+        let skill = store.checked_skill(&target, name, digest)?;
         match request {
-            Request::Preview { .. } => {
-                return Ok(skill.history.preview(&skill.content));
-            }
-            Request::Toggle { enabled, .. } if enabled != skill.enabled => {
-                let target = if enabled {
-                    Scope::Bot.file(name)
-                } else {
-                    disabled(name)
-                };
-                let from = bot_files::inside(folder, &skill.rel)?;
-                let to = bot_files::inside(folder, &target)?;
-                move_entry(&from, &to).map_err(|e| Fail::other(e.to_string()))?;
-            }
+            Request::Preview { .. } => return Ok(skill.history.preview(&skill.content)),
+            Request::Toggle { enabled, .. } => store.set_enabled(&target, name, &skill, enabled)?,
             Request::Delete { .. } => store.delete_skill(
-                folder,
+                &target.folder,
                 &skill.rel,
-                &Scope::Bot.key(Some(&bot.id), folder, name),
+                &target.key(name),
                 &skill.content,
+                &skill.history,
             )?,
             _ => (),
         }
         Ok(Value::Null)
     }
 }
-
 // Never replace an entry created by another writer after the checks above.
 fn move_entry(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
