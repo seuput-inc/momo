@@ -924,6 +924,11 @@ impl Ctx {
             params["isolatedEnv"] = json!(binding.isolated_env);
             params["backend"] = json!(binding.backend);
         }
+        // Adapters read the host's configured servers and the bot owner's scope
+        // on each turn. Never accept a config directory from a page.
+        if params["backend"].is_object() && params["backend"]["kind"] != "omp" {
+            params["agentDir"] = json!(crate::fs::path::omp_agent_dir());
+        }
         let call = crate::server::Call {
             params: serde_json::value::to_raw_value(&params).map_err(Fault::internal)?,
             bin: None,

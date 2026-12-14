@@ -3,8 +3,8 @@
  * Code, Codex CLI, Antigravity, a direct API) when no omp tab of this computer runs in that tab's folder
  * (`src/main/local/agent-host.ts`). Each read is scoped to the asking tab's own folder (`cwd`): its settings with that
  * folder's project layer (`Settings.loadReadOnly`), the skills, hooks, instruction files and MCP servers stock would
- * discover there, and the security scans stored for its repository (`SecurityStore.openForCwd`). Read-only: a change
- * still needs an omp session in that folder. Rows are built as the live bridge builds them (`settings-core.ts`,
+ * discover there, and the security scans stored for its repository (`SecurityStore.openForCwd`). MCP changes go
+ * through the adjacent mcp.ts. Rows are built as the live bridge builds them (`settings-core.ts`,
  * `extensions/discovery-core.ts`, `security-core.ts`).
  */
 import { existsSync } from "node:fs";
@@ -17,6 +17,7 @@ import {
 	type SkillInfo,
 	skillRow,
 } from "../extensions/discovery-core";
+import { foreignUserChecks, offReasonOf } from "../extensions/mcp-core";
 import { loadOmpModule } from "../omp-package";
 import { projectFinding, projectScan } from "../security-core";
 import {
@@ -33,7 +34,7 @@ import {
 	GUI_THINKING_DEFAULTS,
 } from "../thinking-default-core";
 import type { HelperMethods } from "./dispatch";
-import { liveStates, mcpAuthStates } from "./mcp";
+import { liveStates, mcpAllowed, mcpAuthStates, mcpFiles, projectMcpEnabled } from "./mcp";
 
 const MAX_SKILL_DETAIL_BYTES = 256_000;
 
@@ -82,6 +83,7 @@ interface LoadOptions<T> {
 	filter?: (item: T & { _source: SourceMeta }) => boolean;
 }
 export interface DiscoveryModule {
+	isProviderEnabled(provider: string): boolean;
 	initializeWithSettings(settings: StockSettings): () => void;
 	loadCapability<T>(id: string, options: LoadOptions<T>): Promise<CapabilityResult<T>>;
 	reset(): void;
@@ -95,6 +97,7 @@ interface RegistryModule {
 }
 interface McpServerItem {
 	name: string;
+	enabled?: boolean;
 	command?: string;
 	url?: string;
 	transport?: string;
@@ -102,7 +105,7 @@ interface McpServerItem {
 interface McpConfigModule {
 	loadAllMCPConfigs(
 		cwd: string,
-		options: { enableProjectConfig: boolean; filterExa: boolean },
+		options: { enableProjectConfig: boolean; filterExa: boolean; extensionRoots: unknown },
 	): Promise<{ configs: Record<string, Record<string, unknown> & { type?: string }> }>;
 }
 interface SecurityStore {
@@ -386,21 +389,50 @@ async function contextFiles(params: unknown) {
  */
 async function mcpServers(params: unknown) {
 	const cwd = cwdOf(params);
-	const [discovery, mcpConfig] = await Promise.all([
-		loadOmpModule<DiscoveryModule>("pi-coding-agent/discovery", "loadCapability"),
+	const [discovery, mcpConfig, handles] = await Promise.all([
+		loadOmpModule<DiscoveryModule>("pi-coding-agent/discovery", "loadCapability", "isProviderEnabled"),
 		loadOmpModule<McpConfigModule>("pi-coding-agent/mcp/config", "loadAllMCPConfigs"),
+		extensionHandles(),
 	]);
-	const { servers, configs } = await withSettings(cwd, async () => {
-		const [all, active] = await Promise.all([
-			discovery.loadCapability<McpServerItem>("mcps", { cwd, includeDisabled: true }),
-			mcpConfig.loadAllMCPConfigs(cwd, { enableProjectConfig: true, filterExa: false }),
+	const { isUserSourceEnabled } = foreignUserChecks(discovery);
+	const { servers, configs } = await withSettings(cwd, async settings => {
+		const enableProjectConfig = await projectMcpEnabled(settings);
+		const roots = extensionRoots(settings, handles);
+		const [inventory, active, { user, project }] = await Promise.all([
+			discovery.loadCapability<McpServerItem>("mcps", {
+				cwd,
+				agentDir: settings.getAgentDir(),
+				includeDisabled: true,
+				extensionRoots: roots,
+			}),
+			mcpConfig.loadAllMCPConfigs(cwd, { enableProjectConfig, filterExa: false, extensionRoots: roots }),
+			mcpFiles(cwd),
 		]);
 		const seen = new Set<string>();
 		const servers = [];
-		for (const item of all.items) {
+		for (const item of inventory.all) {
 			if (seen.has(item.name)) continue;
 			seen.add(item.name);
 			const live = Object.hasOwn(active.configs, item.name) ? active.configs[item.name] : undefined;
+			const blocked = live !== undefined && !mcpAllowed(params, item.name);
+			const scope = Object.hasOwn(project.mcpServers ?? {}, item.name)
+				? "project"
+				: Object.hasOwn(user.mcpServers ?? {}, item.name)
+					? "user"
+					: undefined;
+			const offReason = blocked
+				? { kind: "botScope" }
+				: offReasonOf({
+						active: live !== undefined,
+						denied: user.disabledServers?.includes(item.name) ?? false,
+						sourceDisabled: item.enabled === false,
+						forced: user.enabledServers?.includes(item.name) ?? false,
+						ownConfig: scope !== undefined,
+						source: item._source,
+						providerEnabled: discovery.isProviderEnabled(item._source.provider),
+						userSourceEnabled: isUserSourceEnabled(item._source.provider),
+						projectConfigEnabled: enableProjectConfig,
+					});
 			const kind = live?.type ?? item.transport ?? (item.url ? "http" : "stdio");
 			const transport = kind === "stdio" || kind === "http" || kind === "sse" ? kind : "unknown";
 			servers.push({
@@ -408,9 +440,10 @@ async function mcpServers(params: unknown) {
 				transport,
 				status: "disconnected" as const,
 				toolCount: 0,
-				enabled: live !== undefined,
+				enabled: live !== undefined && !blocked,
+				...(offReason ? { offReason } : {}),
 				authed: false,
-				scope: item._source.level === "project" ? ("project" as const) : ("user" as const),
+				...(scope ? { scope } : {}),
 				...(item.command ? { command: item.command } : {}),
 				...(item.url ? { url: withoutCredentials(item.url) } : {}),
 			});
@@ -418,7 +451,7 @@ async function mcpServers(params: unknown) {
 		return { servers, configs: active.configs };
 	});
 	// Outside the settings binding: an anonymous request may take a moment and binds nothing.
-	const enabled = new Map(Object.entries(configs));
+	const enabled = new Map(Object.entries(configs).filter(([name]) => mcpAllowed(params, name)));
 	const auth = await mcpAuthStates(enabled).catch(() => undefined);
 	const connections = await liveStates(cwd, enabled, auth).catch(() => undefined);
 	return {

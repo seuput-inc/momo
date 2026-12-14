@@ -1,6 +1,6 @@
 /**
  * MCP changes without a session, for a tab on another backend (Claude Code, Codex CLI, Antigravity, a direct API)
- * when no omp tab of this computer runs in its folder (`src/main/local/agent-host.ts`). Its lane runs no omp and no
+ * through the core's `pool/desktop_gui/mcp.rs`. Its lane runs no omp and no
  * bridge, so `mcp_add`, `mcp_reauth` and `mcp_test` used to be refused there as omp-only, and an agent in such a chat
  * could neither install a remote server nor sign in to it (Mobbin, 9 Dec 2026).
  *
@@ -20,11 +20,12 @@
  * - `mcp.refresh`: stock's refresh of every stored MCP sign-in that runs out soon. Nothing but an omp session refreshed
  *   them, so with only Claude Code, Codex or Antigravity tabs open the token ran out within the hour and the server
  *   fell out of their launches (`agent::user_mcp` reads the store, never refreshes it); main runs it for those tabs.
- * Every omp session of this computer reads the same mcp.json and credential store; main tells the live ones
- * (`noteMcpChange`). These methods run beside the stock worker's serial queue (a sign-in waits on the person for
+ * Every omp session of this computer reads the same mcp.json and credential store; the desktop tells the live ones
+ * (`mcp_changed`). These methods run beside the stock worker's serial queue (a sign-in waits on the person for
  * minutes), and none of them touches the discovery cache the queued reads bind.
  */
 
+import { botScopeRefusal, parseHostMcp, scopeAllows } from "../extensions/mcp-bot-scope";
 import { installMcpConfigRenameRetry } from "../extensions/mcp-config-rename";
 import { authStateOf, inputToServerConfig, type McpAuthState } from "../extensions/mcp-core";
 import { loadOmpModule } from "../omp-package";
@@ -43,6 +44,8 @@ type ServerConfig = Record<string, unknown> & {
 };
 interface McpConfigFile {
 	mcpServers?: Record<string, ServerConfig>;
+	disabledServers?: string[];
+	enabledServers?: string[];
 }
 interface AuthStorage {
 	credentials: { reload(): Promise<void> };
@@ -59,6 +62,13 @@ interface UtilsModule {
 	getMCPConfigPath(scope: "user" | "project", cwd: string): string;
 }
 interface ConfigWriterModule {
+	setMcpServerEnabled(options: {
+		userPath: string;
+		projectPath: string;
+		name: string;
+		enabled: boolean;
+	}): Promise<void>;
+	removeMCPServer(filePath: string, name: string): Promise<void>;
 	addMCPServer(filePath: string, name: string, config: ServerConfig): Promise<void>;
 	readMCPConfigFile(filePath: string): Promise<McpConfigFile>;
 }
@@ -148,6 +158,11 @@ function nameOf(params: unknown): string {
 	const name = record(params).name;
 	if (typeof name !== "string" || !name.trim()) throw new Error("Server name cannot be empty");
 	return name;
+}
+
+/** The core supplies the bot owner's allowlist from the tab's folder, never from the page. */
+export function mcpAllowed(params: unknown, name: string): boolean {
+	return scopeAllows(parseHostMcp(record(params).hostMcp), name);
 }
 
 function errorText(error: unknown): string {
@@ -324,36 +339,52 @@ async function configuredServer(cwd: string, name: string): Promise<ServerConfig
 }
 
 /** A row like `get_mcp_servers`' for one server just written, with whether it needs a sign-in. */
-async function serverRow(name: string, config: ServerConfig, scope: "user" | "project") {
-	const auth = (await mcpAuthStates(new Map([[name, config]]))).get(name);
+async function serverRow(params: unknown, name: string, config: ServerConfig, scope: "user" | "project") {
+	const allowed = mcpAllowed(params, name);
+	const auth = allowed ? (await mcpAuthStates(new Map([[name, config]]))).get(name) : undefined;
 	return {
 		name,
 		transport: config.type ?? "stdio",
 		status: "disconnected" as const,
 		toolCount: 0,
-		enabled: config.enabled !== false,
+		enabled: allowed && config.enabled !== false,
 		authed: auth?.authed ?? false,
 		scope,
 		...(typeof config.url === "string" ? { url: config.url } : {}),
 		authState: auth?.authState ?? "none",
+		...(!allowed ? { offReason: { kind: "botScope" } } : {}),
 	};
 }
 
-/** Every server configured for `cwd` in omp's user and project mcp.json, enabled ones only: project shadows user. */
-async function configuredServers(cwd: string): Promise<Map<string, ServerConfig>> {
+/** Read both scopes even if a project is disabled so its rows can still explain why. */
+export async function mcpFiles(cwd: string) {
 	const [writer, utils] = await Promise.all([
 		loadOmpModule<ConfigWriterModule>("pi-coding-agent/mcp/config-writer", "readMCPConfigFile"),
 		loadOmpModule<UtilsModule>("pi-utils", "getMCPConfigPath"),
 	]);
+	const userPath = utils.getMCPConfigPath("user", cwd);
+	const projectPath = utils.getMCPConfigPath("project", cwd);
 	const [user, project] = await Promise.all([
-		writer.readMCPConfigFile(utils.getMCPConfigPath("user", cwd)),
-		writer.readMCPConfigFile(utils.getMCPConfigPath("project", cwd)),
+		writer.readMCPConfigFile(userPath),
+		writer.readMCPConfigFile(projectPath),
 	]);
+	return { userPath, projectPath, user, project };
+}
+
+/** A test or refresh can run beside another folder's discovery, so it cannot rebind stock's global discovery cache. */
+async function configuredServers(cwd: string): Promise<Map<string, ServerConfig>> {
+	const [{ user, project }, settings] = await Promise.all([
+		mcpFiles(cwd),
+		loadOmpModule<SettingsModule>("pi-coding-agent/config/settings", "Settings"),
+	]);
+	const useProject = await projectMcpEnabled(await settings.Settings.loadReadOnly({ cwd }));
 	const servers = new Map<string, ServerConfig>();
-	for (const file of [project, user])
+	for (const file of useProject ? [project, user] : [user])
 		for (const [name, config] of Object.entries(file.mcpServers ?? {}))
 			if (!servers.has(name)) servers.set(name, config);
-	for (const [name, config] of servers) if (config.enabled === false) servers.delete(name);
+	for (const [name, config] of servers)
+		if (user.disabledServers?.includes(name) || (config.enabled === false && !user.enabledServers?.includes(name)))
+			servers.delete(name);
 	return servers;
 }
 
@@ -399,7 +430,41 @@ async function add(params: unknown) {
 	await writer.addMCPServer(utils.getMCPConfigPath(scope, cwd), name, config);
 	if (typeof config.url === "string") challenges.delete(config.url);
 	live.delete(name);
-	return { added: true, server: await serverRow(name, config, scope) };
+	return { added: true, server: await serverRow(params, name, config, scope) };
+}
+
+/** A folder without a live manager uses stock's config writer. Reconnect replaces its last live result. */
+async function action(params: unknown) {
+	const cwd = cwdOf(params);
+	const name = nameOf(params);
+	const { action, scope } = record(params);
+	if (action === "reconnect") {
+		const result = await test(params);
+		if (!result.ok) throw new Error(result.error);
+		return { name, action, status: "connected" };
+	}
+	if (action !== "enable" && action !== "disable" && action !== "remove")
+		throw new Error("This server cannot be imported here. Add the server directly in Settings.");
+	const [writer, { userPath, projectPath, user, project }] = await Promise.all([
+		loadOmpModule<ConfigWriterModule>(
+			"pi-coding-agent/mcp/config-writer",
+			action === "remove" ? "removeMCPServer" : "setMcpServerEnabled",
+		),
+		mcpFiles(cwd),
+	]);
+	if (action === "remove") {
+		await writer.removeMCPServer(scope === "user" ? userPath : projectPath, name);
+	} else {
+		if (
+			!Object.hasOwn(user.mcpServers ?? {}, name) &&
+			!Object.hasOwn(project.mcpServers ?? {}, name) &&
+			!user.disabledServers?.includes(name)
+		)
+			throw new Error(`Server "${name}" not found.`);
+		await writer.setMcpServerEnabled({ userPath, projectPath, name, enabled: action === "enable" });
+	}
+	live.delete(name);
+	return { name, action };
 }
 
 /** The one sign-in this worker runs. */
@@ -412,33 +477,39 @@ let active: { name: string; abort: AbortController } | undefined;
 async function signIn(params: unknown) {
 	const result = await signInOnce(params);
 	if (result.ok !== true) return result;
-	const tested = await test({ cwd: cwdOf(params), name: nameOf(params) });
+	const tested = await test(params);
 	return tested.ok
 		? { ok: true, connected: true, toolCount: tested.toolCount }
 		: { ok: true, connected: false, connectError: tested.error };
 }
 
+export async function projectMcpEnabled(settings: unknown): Promise<boolean> {
+	const mcpSettings = await loadOmpModule<McpSettingsModule>(
+		"pi-coding-agent/mcp/settings",
+		"cfgMcpEnableProjectConfig",
+	);
+	return mcpSettings.cfgMcpEnableProjectConfig.get(settings);
+}
+
 async function signInOnce(params: unknown): Promise<{ ok?: boolean; error?: string; busy?: string }> {
 	const cwd = cwdOf(params);
 	const name = nameOf(params);
+	if (!mcpAllowed(params, name)) return { ok: false, error: botScopeRefusal(name) };
 	if (active) return { busy: active.name };
 	const abort = new AbortController();
 	active = { name, abort };
 	try {
-		const [reauth, mcpSettings, settings, open] = await Promise.all([
+		const [reauth, settings, open] = await Promise.all([
 			loadOmpModule<ReauthModule>(
 				"pi-coding-agent/mcp/oauth-reauth",
 				"findMcpServerForAuth",
 				"reauthorizeMcpServer",
 				"MCPOAuthCancelledError",
 			),
-			loadOmpModule<McpSettingsModule>("pi-coding-agent/mcp/settings", "cfgMcpEnableProjectConfig"),
 			loadOmpModule<SettingsModule>("pi-coding-agent/config/settings", "Settings"),
 			loadOmpModule<OpenModule>("pi-coding-agent/utils/open", "openPath"),
 		]);
-		const enableProjectConfig = mcpSettings.cfgMcpEnableProjectConfig.get(
-			await settings.Settings.loadReadOnly({ cwd }),
-		);
+		const enableProjectConfig = await projectMcpEnabled(await settings.Settings.loadReadOnly({ cwd }));
 		const found = await reauth.findMcpServerForAuth(name, cwd, undefined, { enableProjectConfig });
 		if (!found) return { ok: false, error: `Server "${name}" not found.` };
 		try {
@@ -517,6 +588,8 @@ async function test(params: unknown): Promise<TestResult> {
 				ok: false,
 				error: "Provide exactly one of `name` (configured server) or `config` (inline definition).",
 			};
+		if (typeof p.name === "string" && !mcpAllowed(params, p.name))
+			return { ok: false, error: botScopeRefusal(p.name) };
 		const config = named
 			? await configuredServer(cwd, p.name as string)
 			: (inputToServerConfig(p.config) as ServerConfig);
@@ -536,6 +609,7 @@ async function test(params: unknown): Promise<TestResult> {
 
 export const methods: HelperMethods = {
 	"mcp.add": add,
+	"mcp.action": action,
 	"mcp.signIn": signIn,
 	"mcp.signInCancel": signInCancel,
 	"mcp.test": test,
