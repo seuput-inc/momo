@@ -538,7 +538,13 @@ async fn bridge_connection(stream: BoxedIo) {
                 .collect();
             json!({ "messages": messages })
         } else if transcript {
-            json!({"leafId":"leaf","total":1,"messages":[{"role":"assistant","content":"hello"}]})
+            let all = [
+                json!({"role":"user","content":"hi"}),
+                json!({"role":"assistant","content":"hello"}),
+            ];
+            let offset = request["params"]["offset"].as_u64().unwrap() as usize;
+            let limit = request["params"]["limit"].as_u64().unwrap() as usize;
+            json!({"leafId":"leaf","total":all.len(),"messages":&all[offset..(offset+limit).min(all.len())]})
         } else if method == "sessions.transcript" {
             json!({"leafId":"leaf","total":300,"turnStart":0,"version":"fixture-300","messages":[]})
         } else if method == "composer.dequeue" {
@@ -1655,8 +1661,33 @@ async fn page_gui_commands_use_the_current_bridge_and_the_mirrors_queue() {
         .unwrap();
     assert_eq!(
         transcript["data"],
-        json!({"messages":[{"role":"assistant","content":"hello"}]})
+        json!({"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"}]})
     );
+    let last = send(json!({"type":"get_transcript_page","fromEnd":true,"limit":1}))
+        .await
+        .unwrap()
+        .unwrap();
+    let cursor = last["data"]["prevCursor"].as_str().unwrap();
+    assert_eq!(
+        last,
+        json!({"type":"response","command":"get_transcript_page","success":true,
+            "data":{"messages":[{"role":"assistant","content":"hello"}],
+                "startIndex":1,"totalMessages":2,"prevCursor":cursor}})
+    );
+    let older = send(json!({"type":"get_transcript_page","cursor":cursor,"limit":1}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        older["data"],
+        json!({"messages":[{"role":"user","content":"hi"}],"startIndex":0,"totalMessages":2})
+    );
+    let invalid = send(json!({"type":"get_transcript_page","cursor":"!"}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(invalid["success"], false);
+    assert_eq!(invalid["error"], "Invalid transcript cursor");
     let popped = send(json!({"type":"dequeue"})).await.unwrap().unwrap();
     assert_eq!(popped["data"]["messages"][0]["images"][0]["data"], "YWJj");
     let log = log(&rig);
