@@ -330,6 +330,18 @@ impl Entry {
         self.tracking.run.busy() || self.quota_retry.is_some()
     }
 
+    /// The tab has no account to run on (none was bound, or the one it ran on was removed or turned off): its omp
+    /// stays down until the person gives it one, so no start or restart brings it up.
+    pub(super) fn needs_account(&self) -> bool {
+        self.failure
+            .as_ref()
+            .is_some_and(|failure| failure["code"] == "needs_account")
+            || self
+                .local_status
+                .as_ref()
+                .is_some_and(|status| status["needsAccount"] == true)
+    }
+
     fn close_observation(&self) -> Option<(u64, Option<&super::HostCloseTurn>)> {
         if matches!(self.status.as_str(), "error" | "exited") {
             let (turn, host) = self.terminal_close.as_ref()?;

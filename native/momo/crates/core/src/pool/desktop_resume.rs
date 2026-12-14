@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use super::state::{Ctx, Pool, R};
+use super::state::{Ctx, Entry, Pool, R};
 use super::{DESKTOP, ctx_of, desktop_control, desktop_gui, no_desktop, windows::Acquire};
 use crate::hub::{self, Outcome};
 use crate::resume::{CONNECTIVITY_KIND, RESUME_KIND};
@@ -133,9 +133,9 @@ pub(super) async fn sync(ctx: &Ctx) -> R<()> {
 }
 
 pub(super) async fn status(ctx: &Ctx, tab: &str) -> R<()> {
-    let Some((seq, status, held)) = ctx.with(|p| {
+    let Some((seq, status, held, needs_account)) = ctx.with(|p| {
         p.entry(tab)
-            .map(|e| (e.seq, e.status.clone(), e.session_held))
+            .map(|e| (e.seq, e.status.clone(), e.session_held, e.needs_account()))
     }) else {
         return Ok(());
     };
@@ -149,11 +149,22 @@ pub(super) async fn status(ctx: &Ctx, tab: &str) -> R<()> {
         call(
             RESUME,
             "status",
-            json!({"listener":listener,"status":status,"sessionHeld":held}),
+            json!({"listener":listener,"status":status,"sessionHeld":held,"needsAccount":needs_account}),
         )
         .await?;
     }
     Ok(())
+}
+
+/// The tab's omp failed (unless another omp still holds its session: the tab opens it by itself once that one lets go)
+/// or exited: no status comes from it by itself any more.
+fn ended(e: &Entry) -> bool {
+    let payload = e
+        .local_status
+        .as_ref()
+        .and_then(|s| s["status"].as_str())
+        .unwrap_or(&e.status);
+    payload == "exited" || (payload == "error" && !e.session_held)
 }
 
 fn marker_file() -> PathBuf {
@@ -364,20 +375,36 @@ fn ask(_id: u64, q: &str, item: Value) -> hub::LocalFuture<R<Value>> {
                 if item["relaunch"] == true {
                     check_worker_checkout(&ctx, tab).await?;
                 }
-                if !ctx.start_tab(tab).await? {
-                    return Ok(Value::Null);
+                // A try after a failed one: an omp that failed or exited stays down by itself, so it starts again as
+                // the person's Restart starts it. A tab with no account to run on would only fail again.
+                let revive = (item["revive"] == true)
+                    .then(|| {
+                        ctx.with(|p| {
+                            let e = p.entry(tab).filter(|e| ended(e) && !e.needs_account())?;
+                            Some(e.session_file.clone())
+                        })
+                    })
+                    .flatten();
+                if let Some(file) = revive {
+                    ctx.start_or_restart(tab, "restart", file).await?;
                 }
+                // A tab `start_tab` refuses for want of an account is answered as such: its continuation gives up
+                // at once instead of waiting for an omp that cannot come up.
+                let started = ctx.start_tab(tab).await?;
                 Ok(ctx.with(|p| {
-                    let Some(e) = p.entry(tab) else { return Value::Null };
+                    let Some(e) = p.entry(tab).filter(|e| started || e.needs_account()) else {
+                        return Value::Null;
+                    };
                     let payload = e.local_status.as_ref()
                         .and_then(|s|s["status"].as_str()).unwrap_or(&e.status);
-                    let ended = payload == "exited" || (payload == "error" && !e.session_held);
-                    let listener = item["listener"].as_u64().filter(|_| e.status!="ready" && !ended);
+                    let needs_account = e.needs_account();
+                    let listener = item["listener"].as_u64()
+                        .filter(|_| e.status!="ready" && !ended(e) && !needs_account);
                     if let Some(key) = listener {
                         OWNER.with_borrow_mut(|o|o.listeners.insert(key,e.seq));
                     }
                     json!({"sidecar":e.seq,"status":e.status,"payloadStatus":payload,"sessionHeld":e.session_held,
-                        "rpc":e.local_lane.is_some(),"listening":listener.is_some()})
+                        "needsAccount":needs_account,"rpc":e.local_lane.is_some(),"listening":listener.is_some()})
                 }))
             }
             "command" => command(&ctx, &item).await,
@@ -806,6 +833,19 @@ mod tests {
             store(&markers).unwrap();
         }
 
+        thread_local! {
+            /// The pauses instance 61 set before a failed worker's next try, fired by the test.
+            static PAUSES: RefCell<Vec<u64>> = RefCell::default();
+        }
+
+        fn paused(id: u64, item: Value) {
+            if item["k"] == "schedule" {
+                PAUSES.with_borrow_mut(|pauses| pauses.extend(item["timer"].as_u64()));
+                return;
+            }
+            push(id, item);
+        }
+
         // Use the real marker file, item database and native assignment gate.
         // Only the worker backend RPCs are simulated.
         fn backend(id: u64, q: &str, item: Value) -> hub::LocalFuture<R<Value>> {
@@ -867,10 +907,24 @@ mod tests {
             ctx.with(|pool| pool.quitting = false);
             add_failed_workers(&ctx, profile.path().join("missing")).await;
 
-            let owner = hub::Local { push, ask: backend };
+            let owner = hub::Local {
+                push: paused,
+                ask: backend,
+            };
             hub::open_local(&RESUME_KIND, 61, &json!({}), owner).unwrap();
             call(61, "launch", json!({})).await.unwrap();
             assert!(ctx.with(|p| p.entries[0].tracking.run.running));
+            // The worker whose omp failed is tried again after a pause, its omp started again first: its opener hears
+            // nothing before that try, here the last (the tab has no lane to start), failed too. The item store's
+            // guard is held only between the tries: the last one writes to it.
+            assert!(control.items().get("down").unwrap().events.is_empty());
+            let pauses = PAUSES.take();
+            assert_eq!(pauses.len(), 1);
+            for timer in pauses {
+                call(61, "timer", json!({"timer": timer})).await.unwrap();
+                crate::hub::run_here();
+            }
+            assert!(PAUSES.take().is_empty());
             let store = control.items();
             let work = store.get("active").unwrap().work.as_ref().unwrap();
             assert!(work.authorized());
@@ -995,6 +1049,33 @@ mod tests {
         let read = ask(RESUME, "launchRead", json!({})).await.unwrap();
         assert_eq!(read["markers"].as_array().unwrap().len(), 1);
         assert_eq!(read["markers"][0]["tab"], "blank-2");
+    }
+
+    #[tokio::test]
+    async fn a_worker_without_an_account_is_offered_at_once_and_kept_for_the_next_launch() {
+        let (_profile, ctx) = desktop();
+        store(&json!([interrupted_worker()])).unwrap();
+        ctx.with(|p| {
+            let entry = &mut p.entries[0];
+            entry.status = "error".into();
+            entry.failure = Some(json!({"code": "needs_account"}));
+        });
+        ctx.register_session_file("held", "worker-thread")
+            .await
+            .unwrap();
+        launch().await.unwrap();
+        crate::hub::run_here();
+        // No try can start it: nothing waits for a `ready` or a pause, the turn is offered and its marker kept.
+        assert!(OWNER.with_borrow(|o| {
+            o.listeners.is_empty() && o.timers.keys().all(|(id, _)| *id != RESUME)
+        }));
+        assert_eq!(
+            ctx.with(|p| p.entries[0].cut_off.clone()).as_deref(),
+            Some("failed")
+        );
+        let read = ask(RESUME, "launchRead", json!({})).await.unwrap();
+        assert_eq!(read["markers"].as_array().unwrap().len(), 1);
+        assert_eq!(read["markers"][0]["tab"], "held");
     }
 
     #[tokio::test]

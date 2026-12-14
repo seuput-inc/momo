@@ -83,6 +83,9 @@ struct StatusParams {
     status: String,
     #[serde(default)]
     session_held: bool,
+    /// The tab has no account to run on (`needs_account`).
+    #[serde(default)]
+    needs_account: bool,
 }
 
 #[derive(Deserialize)]
@@ -166,7 +169,7 @@ fn call_resume(id: u64, method: &str, params: &RawValue) -> Outcome {
         "status" => {
             let p = parsed!(StatusParams);
             later(inst, move |inst| async move {
-                inst.on_status(p.listener, &p.status, p.session_held)
+                inst.on_status(p.listener, &p.status, p.session_held, p.needs_account)
                     .await?;
                 Ok(Value::Null)
             })
