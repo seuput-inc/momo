@@ -8,6 +8,7 @@
 
 pub(super) mod autopilot;
 mod context;
+mod image_refs;
 mod mail;
 mod queue;
 pub(super) mod stall;
@@ -182,6 +183,9 @@ fn include_skill_context(input: &mut TurnInput, context: &str) -> Option<Vec<Str
     names
 }
 
+/// The prefix of a backward transcript cursor that names the row its page began with (`transcript_page`).
+const OLDER_THAN: &str = "agent-before:";
+
 fn routed_skills_message(entry_id: String, timestamp: u64, names: Vec<String>) -> Value {
     json!({
         "role": "custom", "customType": "momo-routed-skills", "display": false,
@@ -333,6 +337,9 @@ struct PendingPrompt {
 /// while maintaining stable per-entry `entryId`s and paginated transcript history for hydration.
 #[derive(Default)]
 pub(super) struct AgentTranscriptBridge {
+    /// The row each picture reference a page handed a paired device was minted from (`image_refs`), so its
+    /// `read_image_blob` finds the bytes without hashing every picture of the history.
+    image_refs: StdMutex<HashMap<String, String>>,
     turn_seq: u64,
     turn_active: bool,
     /// The turn generation (`TurnGenState`) of the running turn: an event of a newer one means the person replaced
@@ -821,19 +828,34 @@ impl AgentTranscriptBridge {
     }
 
     /// Serves stock-compatible `get_transcript_page` pagination over the committed transcript.
+    ///
+    /// A backward cursor names the row its page began with ([`OLDER_THAN`]): the rows above that row stay as they are
+    /// while the running turn writes its steps, their usage and mail rows under it, so an older read never goes stale
+    /// on them. Bound to the version, it went stale on each of those, and in a busy bot chat the renderer's re-read lost
+    /// that race again ("Couldn't load earlier messages", the owner's Antigravity bot chat, 15 Dec 2026). It is stale
+    /// only when that row is gone (a cleared conversation, a steer the backend never took). A page that begins at a row
+    /// without an id, and a forward cursor, still hold the version and the offset.
     pub(super) fn transcript_page(&self, request: &Value) -> Result<Value, Fault> {
         let version = format!("agent-v{}", self.version);
         let total = self.history.len();
         let cursor = request.get("cursor").and_then(Value::as_str);
-        let (back, offset) = match cursor {
-            None => (request.get("fromEnd") == Some(&Value::Bool(true)), None),
-            Some(raw) => {
-                let stale = || {
-                    Fault::new(
-                        "stale_cursor",
-                        "The transcript has changed since this cursor was issued.",
-                    )
-                };
+        let stale = || {
+            Fault::new(
+                "stale_cursor",
+                "The transcript has changed since this cursor was issued.",
+            )
+        };
+        let (back, offset) = match (cursor, cursor.and_then(|raw| raw.strip_prefix(OLDER_THAN))) {
+            (None, _) => (request.get("fromEnd") == Some(&Value::Bool(true)), None),
+            (Some(_), Some(anchor)) => {
+                let at = self
+                    .history
+                    .iter()
+                    .position(|entry| entry["entryId"].as_str() == Some(anchor))
+                    .ok_or_else(stale)?;
+                (true, Some(at))
+            }
+            (Some(raw), None) => {
                 let mut parts = raw.split(':');
                 if parts.next() != Some(version.as_str()) {
                     return Err(stale());
@@ -886,14 +908,47 @@ impl AgentTranscriptBridge {
             "totalMessages": total,
             "startIndex": start,
         });
-        page["messages"] = Value::Array(self.history[start..end].to_vec());
+        page["messages"] = if request.get("imageRefs") == Some(&Value::Bool(true)) {
+            let mut minted = self.image_refs.relock();
+            let rows = self.history[start..end].iter().map(|row| {
+                let entry = row["entryId"].as_str().unwrap_or_default();
+                image_refs::with_refs(row, None, &mut |reference| {
+                    minted.insert(reference.to_owned(), entry.to_owned());
+                })
+            });
+            Value::Array(rows.collect())
+        } else {
+            Value::Array(self.history[start..end].to_vec())
+        };
         if back && start > 0 {
-            page["prevCursor"] = json!(format!("{version}:b:{start}"));
+            page["prevCursor"] = match self.history[start]["entryId"].as_str() {
+                Some(anchor) => json!(format!("{OLDER_THAN}{anchor}")),
+                None => json!(format!("{version}:b:{start}")),
+            };
         }
         if !back && end < total {
             page["nextCursor"] = json!(format!("{version}:f:{end}"));
         }
         Ok(page)
+    }
+
+    /// The base64 of a picture a page handed out by reference (`imageRefs`): from the row it was minted from, else from
+    /// any row that still holds it (the newest first). None when no row does (a cleared conversation).
+    pub(super) fn image_blob(&self, reference: &str) -> Option<String> {
+        let minted = self.image_refs.relock().get(reference).cloned();
+        let row = minted.and_then(|entry| {
+            self.history
+                .iter()
+                .rev()
+                .find(|row| !entry.is_empty() && row["entryId"].as_str() == Some(entry.as_str()))
+        });
+        row.and_then(|row| image_refs::picture(row, None, reference))
+            .or_else(|| {
+                self.history
+                    .iter()
+                    .rev()
+                    .find_map(|row| image_refs::picture(row, None, reference))
+            })
     }
 
     /// The effort the prompt being sent carries, for the replies that answer it.
@@ -4832,6 +4887,22 @@ impl AgentBackend {
                 });
                 response["data"] = page;
                 Ok(DispatchOutcome::Immediate(response))
+            }
+            "read_image_blob" => {
+                let reference = parsed
+                    .get("ref")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if !image_refs::is_blob_ref(reference) {
+                    return Err(Fault::new("invalid_params", "Invalid image blob reference"));
+                }
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": "read_image_blob",
+                    "success": true,
+                    "data": { "data": self.transcript.image_blob(reference) },
+                })))
             }
             "get_transcript" | "get_messages" => Ok(DispatchOutcome::Immediate(json!({
                 "id": req_id,
@@ -10280,6 +10351,188 @@ the task"
         assert_eq!(prev["startIndex"], 0);
         assert_eq!(prev["messages"].as_array().unwrap().len(), 1);
         assert_eq!(prev["messages"][0]["entryId"], "direct:p1:e-1");
+    }
+
+    /// An older read goes on while the running turn writes under the page it began from: the turn's steps, a mail row
+    /// and the end of the turn the next prompt replaced (the owner's Antigravity bot chat, 15 Dec 2026: the cursor held
+    /// the version, each of those made it stale, and the older page failed). A cursor whose row is gone is stale.
+    #[test]
+    fn an_older_page_read_survives_what_the_running_turn_writes_under_it() {
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let mut bridge = AgentTranscriptBridge::default();
+        let turn = |bridge: &mut AgentTranscriptBridge, turn_gen: u64, events: Vec<AgentEvent>| {
+            for event in events {
+                bridge.translate(backend, &event, turn_gen, "agy", 1_000 + turn_gen);
+            }
+        };
+        let started = || AgentEvent::TurnStarted {
+            turn_id: None,
+            model: None,
+            resume_handle: None,
+        };
+        let text = |text: &str| AgentEvent::TextDelta {
+            text: text.into(),
+            block_index: Some(0),
+        };
+        bridge.record_user_message("agy", "earlier", &[], Some(1), 1);
+        turn(
+            &mut bridge,
+            1,
+            vec![
+                started(),
+                text("done"),
+                AgentEvent::TurnFinished {
+                    turn_id: None,
+                    reason: TurnFinishReason::Completed,
+                    resume_handle: None,
+                },
+            ],
+        );
+        bridge.record_user_message("agy", "screenshot", &[], Some(2), 2);
+        turn(
+            &mut bridge,
+            2,
+            vec![
+                started(),
+                AgentEvent::ToolCallStarted {
+                    call_id: "call-1".into(),
+                    name: "momo_item".into(),
+                    arguments: None,
+                },
+            ],
+        );
+        let tail = bridge
+            .transcript_page(&json!({"fromEnd": true, "limit": 2}))
+            .unwrap();
+        assert_eq!(tail["messages"][0]["content"][0]["text"], "screenshot");
+
+        turn(
+            &mut bridge,
+            2,
+            vec![AgentEvent::ToolCallFinished {
+                call_id: "call-1".into(),
+                name: Some("momo_item".into()),
+                output: Some("Added item".into()),
+                is_error: false,
+            }],
+        );
+        bridge.show_between_turns(json!({
+            "role": "custom", "customType": "momo.mail", "content": "mail", "entryId": "mail-1", "timestamp": 3,
+        }));
+        bridge.record_user_message("agy", "next screenshot", &[], Some(3), 4);
+        let mut frames = Vec::new();
+        bridge.deliver_prompts("agy", 3, &mut frames);
+        let now = bridge.transcript_page(&json!({"fromEnd": true})).unwrap();
+        assert_ne!(now["version"], tail["version"]);
+
+        let older = bridge
+            .transcript_page(&json!({"cursor": tail["prevCursor"], "limit": 10}))
+            .unwrap();
+        let texts: Vec<_> = older["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["content"][0]["text"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(texts, ["earlier", "done"]);
+        assert!(older.get("prevCursor").is_none());
+
+        bridge.clear_conversation();
+        let gone = bridge
+            .transcript_page(&json!({"cursor": tail["prevCursor"]}))
+            .unwrap_err();
+        assert_eq!(gone.code, "stale_cursor");
+    }
+
+    /// A paired device reads a bot chat whose newest turn holds screenshots past what one link frame carries (16 MiB,
+    /// `remote/codec.rs` `MAX_FRAME_BYTES`): the host refused the tail page whole and the chat showed nothing but
+    /// "Couldn't load earlier messages" (the owner's Antigravity bot chat on a paired computer, 15 Dec 2026). With
+    /// `imageRefs` the page carries each picture's reference and fits; `read_image_blob` gives the bytes back under the
+    /// address the device checks them against.
+    #[test]
+    fn a_paired_device_reads_a_screenshot_turn_by_reference() {
+        use base64::Engine;
+        use sha2::{Digest, Sha256};
+        const LINK_FRAME_CAP: usize = 16 * 1024 * 1024;
+        let picture = |fill: u8| vec![fill; 7 * 1024 * 1024];
+        let shot = |fill: u8| base64::engine::general_purpose::STANDARD.encode(picture(fill));
+        let mut agent = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
+            None,
+            None,
+            None,
+        );
+        let attachments: Vec<_> = [1u8, 2]
+            .into_iter()
+            .map(|fill| TurnAttachment {
+                name: format!("shot-{fill}.png"),
+                mime_type: "image/png".into(),
+                path: None,
+                data_base64: Some(shot(fill)),
+            })
+            .collect();
+        agent
+            .transcript
+            .record_user_message("agy", "screenshots", &attachments, Some(1), 1);
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let mut ask = |seq: u64, command: Value| {
+            let mut no_reply = None;
+            match agent.dispatch_command(
+                &command.to_string(),
+                "tab-agy",
+                "/repo",
+                seq,
+                1,
+                1000,
+                inbox.clone(),
+                &mut no_reply,
+            ) {
+                Ok(DispatchOutcome::Immediate(answer)) => Ok(answer),
+                Ok(_) => panic!("{command} was not answered at once"),
+                Err(fault) => Err(fault),
+            }
+        };
+        let tail = json!({"type": "get_transcript_page", "id": "t", "fromEnd": true, "limit": 200});
+        let whole = ask(1, tail.clone()).unwrap();
+        assert!(serde_json::to_vec(&whole).unwrap().len() > LINK_FRAME_CAP);
+
+        let mut paired = tail;
+        paired["imageRefs"] = json!(true);
+        let page = ask(2, paired).unwrap();
+        assert!(serde_json::to_vec(&page).unwrap().len() < 64 * 1024);
+        let content = &page["data"]["messages"][0]["content"];
+        assert_eq!(content[0]["text"], "screenshots");
+        for (seq, (index, fill)) in (3..).zip([(1, 1u8), (2, 2)]) {
+            assert_eq!(content[index]["mimeType"], "image/png");
+            let reference = content[index]["data"].as_str().unwrap();
+            assert_eq!(
+                reference,
+                format!("blob:sha256:{}", crate::hex(&Sha256::digest(picture(fill))))
+            );
+            let blob = ask(
+                seq,
+                json!({"type": "read_image_blob", "id": "b", "ref": reference}),
+            )
+            .unwrap();
+            assert_eq!(blob["data"]["data"], shot(fill));
+        }
+        assert_eq!(
+            whole["data"]["messages"][0]["content"][1]["data"],
+            shot(1),
+            "the host's own window still reads the bytes"
+        );
+        let missing = format!("blob:sha256:{}", "0".repeat(64));
+        let none = ask(
+            5,
+            json!({"type": "read_image_blob", "id": "m", "ref": missing}),
+        )
+        .unwrap();
+        assert!(none["data"]["data"].is_null());
+        let refused = ask(
+            6,
+            json!({"type": "read_image_blob", "id": "x", "ref": "../secret"}),
+        );
+        assert_eq!(refused.unwrap_err().code, "invalid_params");
     }
 
     /// `type`, `role` and first text of each frame (`agent_end`: of each committed message).

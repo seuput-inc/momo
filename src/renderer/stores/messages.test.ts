@@ -511,6 +511,32 @@ describe("transcript hydration", () => {
 		expect(mergeFetchedTranscript([fetchedA], [a], [refreshedA, b])).toEqual([fetchedA, b]);
 	});
 
+	it("puts a committed row the page lacks where the host wrote it, not under the page", () => {
+		const [earlier, prompt, call, stopped, next, answer] = ["e1", "e2", "e3", "e5", "e4", "e6"].map(userMessage);
+		// The page holds the stopped turn's rows and the prompt that replaced it, but was read before the turn's end was
+		// written above that prompt: the end goes under the row before it.
+		expect(
+			mergeFetchedTranscript([earlier, prompt, call, next], [earlier], [earlier, prompt, call, stopped]),
+		).toEqual([earlier, prompt, call, stopped, next]);
+		// The page began at the replacing prompt: the stopped turn goes above it, and above a later commit's rows too.
+		expect(mergeFetchedTranscript([next, answer], [earlier], [earlier, prompt, call, stopped, next, answer])).toEqual(
+			[prompt, call, stopped, next, answer],
+		);
+		expect(mergeFetchedTranscript([next], [earlier], [earlier, prompt, call, stopped], [next])).toEqual([
+			prompt,
+			call,
+			stopped,
+			next,
+		]);
+		// Read before the turn ended, the page holds none of what came after: its rows go under it.
+		expect(mergeFetchedTranscript([earlier], [earlier], [earlier, prompt, call, stopped])).toEqual([
+			earlier,
+			prompt,
+			call,
+			stopped,
+		]);
+	});
+
 	it("clears delivered live rows after idle hydration but preserves local echo", () => {
 		const optimistic: AgentMessage = { role: "user", content: "pending", timestamp: 1, optimistic: true };
 		const delivered: AgentMessage = { role: "assistant", content: "stale", timestamp: 2 };

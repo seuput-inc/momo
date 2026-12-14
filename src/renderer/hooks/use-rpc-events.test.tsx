@@ -35,7 +35,7 @@ import { I18nProvider, translate } from "../lib/i18n";
 import { useAccountsStore } from "../stores/accounts";
 import { useAutopilotStore } from "../stores/autopilot";
 import type { ExtensionUiStore } from "../stores/extension-ui";
-import { type MessagesStore, useMessagesStore } from "../stores/messages";
+import { type MessagesStore, transcriptRows, useMessagesStore } from "../stores/messages";
 import { type ModelStore, useModelStore } from "../stores/model";
 import { type SessionStore, useSessionStore } from "../stores/session";
 import { sessionRuntime, sessionRuntimeStore, setFocusedSessionRuntime } from "../stores/session-runtime-context";
@@ -2580,6 +2580,97 @@ describe("hydrateSession streaming reconcile (F-HYDRATE)", () => {
 		expect(messages.getState().prevCursor).toBe("p0");
 		expect(await loadOlderTranscript("t-shift")).toBe(true);
 		expect(messages.getState().messages.map(message => message.entryId)).toEqual(["a", "b", "c", "d", "e"]);
+	});
+
+	it("keeps a replaced turn above the prompt that replaced it when its commit lands while a tail read waits", async () => {
+		// The owner's Antigravity bot chat (15 Dec 2026): a screenshot sent while the bot ran a tool replaced that turn,
+		// and the stopped turn showed under the new prompt and its answer. The tail read that was in flight answered after
+		// the stopped turn's commit, and the new prompt's picture filled the page budget, so the page began at it.
+		const { commandForTab } = installTabRoutedMockOmp();
+		const session = seedReadyTab("t-replaced");
+		const image = (data: string) => [{ type: "image" as const, data, mimeType: "image/png" }];
+		const earlier: AgentMessage = {
+			role: "assistant",
+			content: [{ type: "text", text: "earlier" }],
+			stopReason: "stop",
+			timestamp: 1_000,
+			entryId: "agy:e-1",
+		};
+		const first: AgentMessage = { role: "user", content: image("Zmlyc3Q="), timestamp: 11_000, entryId: "agy:e-2" };
+		const call: AgentMessage = {
+			role: "assistant",
+			content: [{ type: "toolCall", id: "call-1", name: "momo_item", arguments: {} }],
+			stopReason: "toolUse",
+			timestamp: 12_000,
+			entryId: "agy:e-3",
+		};
+		const result: AgentMessage = {
+			role: "toolResult",
+			toolCallId: "call-1",
+			toolName: "momo_item",
+			content: [{ type: "text", text: "Added item" }],
+			timestamp: 13_000,
+			entryId: "agy:e-4",
+		};
+		const next: AgentMessage = { role: "user", content: image("bmV4dA=="), timestamp: 43_000, entryId: "agy:e-5" };
+		const stopped: AgentMessage = {
+			role: "assistant",
+			content: [],
+			stopReason: "aborted",
+			errorMessage: "Request was aborted",
+			timestamp: 13_001,
+			entryId: "agy:e-6",
+		};
+		const answer: AgentMessage = {
+			role: "assistant",
+			content: [{ type: "text", text: "answer" }],
+			stopReason: "stop",
+			timestamp: 44_000,
+			entryId: "agy:e-7",
+		};
+		const messages = sessionRuntimeStore<MessagesStore>("t-replaced", "messages")!;
+		messages.setState({ messages: [earlier], prevCursor: "before-earlier" });
+		const apply = (...events: AgentSessionEvent[]) => {
+			messages.getState().applyEvents(events);
+			session.setState(state => ({ eventVersion: state.eventVersion + 1 }));
+		};
+		apply(
+			{ type: "agent_start" },
+			{ type: "message_end", message: first },
+			{ type: "message_end", message: call },
+			{ type: "message_end", message: result },
+		);
+		const tail = Promise.withResolvers<RpcResponse>();
+		const original = commandForTab.getMockImplementation()!;
+		commandForTab.mockImplementation(async (tabId, command) =>
+			command.type === "get_transcript_page" ? tail.promise : original(tabId, command),
+		);
+		const hydration = hydrateTabSession("t-replaced");
+		// The new prompt replaces the running turn: the host ends that turn, then starts the next with the prompt.
+		apply(
+			{ type: "message_start", message: stopped },
+			{ type: "message_end", message: stopped },
+			{ type: "turn_end" },
+			{ type: "agent_end", messages: [first, call, result, stopped] },
+			{ type: "agent_start" },
+			{ type: "message_start", message: next },
+			{ type: "message_end", message: next },
+		);
+		tail.resolve(success({ messages: [next], totalMessages: 6, startIndex: 5, prevCursor: "before-next" }));
+		await hydration;
+		apply({ type: "message_end", message: answer }, { type: "agent_end", messages: [next, answer] });
+		const { messages: committed, liveMessages } = messages.getState();
+		expect(transcriptRows(committed, liveMessages).map(message => message.entryId)).toEqual([
+			"agy:e-1",
+			"agy:e-2",
+			"agy:e-3",
+			"agy:e-4",
+			"agy:e-6",
+			"agy:e-5",
+			"agy:e-7",
+		]);
+		// The rows above the page stay loaded, so the older read goes on from the first of them.
+		expect(messages.getState().prevCursor).toBe("before-earlier");
 	});
 
 	it("a failed older page says so and keeps its cursor, so Retry loads it", async () => {
