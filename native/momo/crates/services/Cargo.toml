@@ -29,6 +29,8 @@ workspace = true
 # scanner the scrollback reads with (`momo-remote`).
 momo-base = { path = "../base" }
 momo-remote = { path = "../remote" }
+# Where the Chromium browsers are installed (`browsers`), the one table the shell's Preview reads too.
+momo-shellenv = { path = "../shellenv" }
 tokio = { version = "1", features = ["rt-multi-thread", "io-std", "io-util", "sync", "process", "time", "macros", "net", "fs", "signal"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "float_roundtrip", "preserve_order"] }

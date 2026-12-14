@@ -63,6 +63,9 @@ pub(super) trait Driver: Send + Sync {
     fn current(&self, app: &App) -> bool;
     /// Device pixels per DIP of the primary screen (offscreen pages paint at it).
     fn host_scale(&self) -> Reply;
+    /// Whether this computer has a browser Preview can run (`runtime_inputs::preview_binary`); a Preview is made only
+    /// when it has, so the owner hears why instead of a blank page.
+    fn browser(&self) -> Result<(), WireError>;
 }
 
 /// The shell itself.
@@ -166,6 +169,12 @@ impl Driver for Shell {
                 .await
                 .map(|scale| json!(scale))
         })
+    }
+
+    fn browser(&self) -> Result<(), WireError> {
+        crate::runtime_inputs::preview_binary()
+            .map(drop)
+            .map_err(|message| WireError::new("browser-missing", message))
     }
 }
 

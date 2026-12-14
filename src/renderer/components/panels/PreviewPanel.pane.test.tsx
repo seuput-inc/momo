@@ -7,7 +7,12 @@ import { parseHTML } from "linkedom";
 import { act, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PreviewRequest, PreviewState } from "../../../shared/preview";
+import {
+	PREVIEW_BROWSER_DOWNLOAD,
+	PREVIEW_BROWSER_MISSING,
+	type PreviewRequest,
+	type PreviewState,
+} from "../../../shared/preview";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 class FakeObserver {
@@ -64,12 +69,18 @@ function quietApi(given: Record<string, unknown>): unknown {
 let root: Root | null = null;
 let sent: PreviewRequest[] = [];
 let pushState: ((state: Partial<PreviewState>) => void) | null = null;
+/** What the shell answers every command with while set (this computer has no browser Preview can run). */
+let refusal: string | null = null;
+let opened: string[] = [];
 
 beforeEach(() => {
 	sent = [];
+	refusal = null;
+	opened = [];
 	const preview = {
 		command: vi.fn(async (request: PreviewRequest) => {
 			sent.push(request);
+			if (refusal) throw new Error(refusal);
 		}),
 		onState: vi.fn((callback: (state: Partial<PreviewState>) => void) => {
 			pushState = callback;
@@ -78,7 +89,12 @@ beforeEach(() => {
 			};
 		}),
 	};
-	(window as unknown as { omp: unknown }).omp = quietApi({ preview });
+	const system = {
+		openExternal: vi.fn(async (url: string) => {
+			opened.push(url);
+		}),
+	};
+	(window as unknown as { omp: unknown }).omp = quietApi({ preview, system });
 	useUiStore.setState({ panelVisible: false, panelTab: "diff", destination: "session", previewUrl: null });
 	const container = document.createElement("div");
 	document.body.appendChild(container);
@@ -128,5 +144,34 @@ describe("the Preview as a split pane", () => {
 		expect(lastLayout()).toMatchObject({ action: "layout", visible: false });
 		await act(async () => useUiStore.setState({ panelVisible: true, panelTab: "preview" }));
 		expect(lastLayout()).toMatchObject({ action: "layout", visible: true });
+	});
+});
+
+describe("the Preview without a browser to run", () => {
+	const button = (label: string) =>
+		[...document.querySelectorAll("button")].find(item => item.textContent === label) as unknown as
+			| { click(): void }
+			| undefined;
+
+	it("says what to install, opens Chrome's download and gives way once a browser runs", async () => {
+		refusal = PREVIEW_BROWSER_MISSING;
+		useUiStore.setState({ panelVisible: true, panelTab: "preview" });
+		await render(<PreviewPanel />);
+		const notice = () => document.querySelector("[data-preview-browser-missing]")?.textContent ?? "";
+		expect(notice()).toContain("Preview needs Chrome");
+		expect(notice()).toContain("Microsoft Edge or Chromium");
+		expect(notice()).not.toContain("Brave");
+		await act(async () => button("Get Chrome")?.click());
+		expect(opened).toEqual([PREVIEW_BROWSER_DOWNLOAD]);
+		// Still none: the notice stays.
+		await act(async () => button("Retry")?.click());
+		expect(sent.at(-1)).toEqual({ action: "reload" });
+		expect(notice()).toContain("Preview needs Chrome");
+		// Installed: the Preview the shell now makes replaces the notice with its start page.
+		refusal = null;
+		await act(async () => button("Retry")?.click());
+		await act(async () => pushState?.({ url: "", error: null, loading: false }));
+		expect(document.querySelector("[data-preview-browser-missing]")).toBeNull();
+		expect(document.body.textContent).toContain("Enter URL");
 	});
 });

@@ -1,130 +1,51 @@
-use std::fs::File;
-use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+//! The browser Preview runs. Momo ships none of its own (the owner's decision, 14 Dec 2026: the bundled Brave was
+//! 71 % of the app): `MOMO_PREVIEW_BROWSER` when it names an executable file (a development build, CI or a custom
+//! place), else the first Chromium browser installed in its standard place, in `momo_shellenv::browsers::PREVIEW`'s
+//! order (Chrome, Edge, Chromium; Windows always has Edge). A Brave the person installed is never picked by itself
+//! (the owner's decision, 14 Dec 2026): only `MOMO_PREVIEW_BROWSER` runs it. `shell_preview` launches the browser
+//! with a profile of Momo's own, never the person's.
 
-use serde::Deserialize;
-use sha2::{Digest, Sha256};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BrowserRecord {
-    version: String,
-    platform: String,
-    arch: String,
-    binary: PathBuf,
-    sha256: String,
-}
+use momo_shellenv::browsers::{self, Platform};
 
-pub fn preview_binary(resources: &Path, packaged: bool) -> Result<PathBuf, String> {
+/// The answer when this computer has none of them. The renderer knows the notice by this text
+/// (`PREVIEW_BROWSER_MISSING`, `src/shared/preview.ts`).
+pub const BROWSER_MISSING: &str =
+    "Preview needs Google Chrome, Microsoft Edge or Chromium installed on this computer";
+
+pub fn preview_binary() -> Result<PathBuf, String> {
     resolve(
-        resources,
-        packaged,
         std::env::var_os("MOMO_PREVIEW_BROWSER").as_deref(),
+        Platform::current(),
+        &browsers::install_roots(),
     )
-}
-
-fn platform() -> &'static str {
-    if cfg!(windows) { "win32" } else { "darwin" }
-}
-
-fn arch() -> &'static str {
-    if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x64"
-    }
 }
 
 fn resolve(
-    resources: &Path,
-    packaged: bool,
-    development: Option<&std::ffi::OsStr>,
+    chosen: Option<&OsStr>,
+    platform: Option<Platform>,
+    roots: &[PathBuf],
 ) -> Result<PathBuf, String> {
-    if let Some(development) = development {
-        if packaged {
-            return Err("A packaged Preview cannot use a development browser override".into());
-        }
-        let path = Path::new(development);
-        if !path.is_absolute() {
-            return Err("The development Preview browser must be an absolute path".into());
-        }
-        let path = path.canonicalize().map_err(|error| error.to_string())?;
-        if !path.is_file() {
-            return Err("The development Preview browser is not a regular file".into());
-        }
-        return Ok(path);
+    if let Some(chosen) = chosen.and_then(|chosen| executable_file(Path::new(chosen))) {
+        return Ok(chosen);
     }
-    let resources = resources
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    let root = resources.join("preview-browser");
-    let root = if packaged {
-        root
-    } else {
-        root.join(format!("{}-{}", platform(), arch()))
-    };
-    let root = root
-        .canonicalize()
-        .map_err(|error| format!("Preview runtime is unavailable: {error}"))?;
-    if !root.starts_with(&resources) {
-        return Err("Preview runtime leaves the application's resources".into());
+    let platform = platform.ok_or(BROWSER_MISSING)?;
+    browsers::PREVIEW
+        .iter()
+        .filter_map(|install| install.executable(platform))
+        .find_map(|relative| browsers::first_file(roots, &relative))
+        .and_then(|found| executable_file(&found))
+        .ok_or_else(|| BROWSER_MISSING.to_owned())
+}
+
+/// `path` as the regular file it resolves to, when it is absolute (a relative one would depend on the shell's folder).
+fn executable_file(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
     }
-    let record: BrowserRecord = serde_json::from_reader(
-        File::open(root.join("runtime.json"))
-            .map_err(|error| format!("Preview runtime record is unavailable: {error}"))?,
-    )
-    .map_err(|error| format!("Invalid Preview runtime record: {error}"))?;
-    let mut version = record.version.split('.');
-    let valid_version = (0..4).all(|_| {
-        version
-            .next()
-            .is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-    }) && version.next().is_none();
-    if record.platform != platform()
-        || record.arch != arch()
-        || !valid_version
-        || record.sha256.len() != 64
-        || !record
-            .sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        || record.binary.as_os_str().is_empty()
-        || !record
-            .binary
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-    {
-        return Err(
-            "Preview runtime record does not match this platform or a relative executable".into(),
-        );
-    }
-    let binary = root
-        .join(record.binary)
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    if !binary.starts_with(&root) || !binary.is_file() {
-        return Err("Preview executable leaves the recorded runtime".into());
-    }
-    let mut file = File::open(&binary).map_err(|error| error.to_string())?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0_u8; 8192];
-    loop {
-        let count = file.read(&mut buffer).map_err(|error| error.to_string())?;
-        if count == 0 {
-            break;
-        }
-        hash.update(&buffer[..count]);
-    }
-    let digest = hash.finalize();
-    let expected = record.sha256.as_bytes();
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    if !digest.iter().enumerate().all(|(index, byte)| {
-        expected[index * 2] == HEX[usize::from(byte >> 4)]
-            && expected[index * 2 + 1] == HEX[usize::from(byte & 0x0f)]
-    }) {
-        return Err("Preview executable differs from its recorded bytes".into());
-    }
-    Ok(binary)
+    path.canonicalize().ok().filter(|path| path.is_file())
 }
 
 #[cfg(test)]
@@ -137,21 +58,22 @@ mod tests {
             let mut nonce = [0_u8; 16];
             getrandom::fill(&mut nonce).unwrap();
             let root = std::env::temp_dir()
-                .join(format!("preview-runtime-{:x}", u128::from_le_bytes(nonce)));
+                .join(format!("preview-browser-{:x}", u128::from_le_bytes(nonce)));
             std::fs::create_dir(&root).unwrap();
-            std::fs::create_dir(root.join("preview-browser")).unwrap();
-            std::fs::write(
-                root.join("preview-browser/browser"),
-                b"runtime fixture bytes",
-            )
-            .unwrap();
-            Self(root)
+            Self(root.canonicalize().unwrap())
         }
-        fn record(&self, binary: &str) {
-            std::fs::write(self.0.join("preview-browser/runtime.json"), serde_json::to_vec(&serde_json::json!({
-                "version": "157.0.8103.78", "platform": platform(), "arch": arch(), "binary": binary,
-                "sha256": "3eb313bc1853a76f0a13a5cbe07717b9e603f59228fd4e79bf2ca62ee8b0792d"
-            })).unwrap()).unwrap();
+        /// An install root holding `install`'s executable for `platform`.
+        fn install(&self, root: &str, install: browsers::Install, platform: Platform) -> PathBuf {
+            let file = self
+                .0
+                .join(root)
+                .join(install.executable(platform).unwrap());
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"browser").unwrap();
+            file
+        }
+        fn root(&self, name: &str) -> PathBuf {
+            self.0.join(name)
         }
     }
     impl Drop for Fixture {
@@ -161,52 +83,86 @@ mod tests {
     }
 
     #[test]
-    fn packaged_selection_refuses_stale_bytes_and_escape() {
-        let fixture = Fixture::new();
-        fixture.record("browser");
-        assert_eq!(
-            resolve(&fixture.0, true, None).unwrap(),
-            fixture
-                .0
-                .join("preview-browser/browser")
-                .canonicalize()
-                .unwrap()
-        );
-        std::fs::write(
-            fixture.0.join("preview-browser/browser"),
-            b"changed runtime",
-        )
-        .unwrap();
-        assert!(
-            resolve(&fixture.0, true, None)
-                .unwrap_err()
-                .contains("recorded bytes")
-        );
-        fixture.record("../outside");
-        assert!(
-            resolve(&fixture.0, true, None)
-                .unwrap_err()
-                .contains("relative executable")
-        );
+    fn chrome_comes_before_edge_and_chromium() {
+        for platform in [Platform::Mac, Platform::Windows] {
+            let fixture = Fixture::new();
+            let roots = [fixture.root("system"), fixture.root("user")];
+            let chromium = fixture.install("user", browsers::CHROMIUM, platform);
+            assert_eq!(resolve(None, Some(platform), &roots).unwrap(), chromium);
+            let edge = fixture.install("user", browsers::EDGE, platform);
+            assert_eq!(resolve(None, Some(platform), &roots).unwrap(), edge);
+            let chrome = fixture.install("user", browsers::CHROME, platform);
+            assert_eq!(resolve(None, Some(platform), &roots).unwrap(), chrome);
+        }
     }
 
     #[test]
-    fn development_override_never_replaces_packaged_browser() {
+    fn an_installed_brave_runs_only_when_the_variable_names_it() {
+        for platform in [Platform::Mac, Platform::Windows] {
+            let fixture = Fixture::new();
+            let roots = [fixture.root("system")];
+            let brave = fixture.install("system", browsers::BRAVE, platform);
+            assert_eq!(
+                resolve(None, Some(platform), &roots).unwrap_err(),
+                BROWSER_MISSING
+            );
+            assert_eq!(
+                resolve(Some(brave.as_os_str()), Some(platform), &roots).unwrap(),
+                brave
+            );
+            let edge = fixture.install("system", browsers::EDGE, platform);
+            assert_eq!(resolve(None, Some(platform), &roots).unwrap(), edge);
+        }
+    }
+
+    #[test]
+    fn the_variable_wins_when_it_names_an_executable_file() {
         let fixture = Fixture::new();
-        let binary = fixture.0.join("preview-browser/browser");
-        assert!(
-            resolve(&fixture.0, true, Some(binary.as_os_str()))
-                .unwrap_err()
-                .contains("development browser override")
-        );
+        let roots = [fixture.root("system")];
+        let chrome = fixture.install("system", browsers::CHROME, Platform::Mac);
+        let custom = fixture.install("custom", browsers::CHROMIUM, Platform::Mac);
         assert_eq!(
-            resolve(&fixture.0, false, Some(binary.as_os_str())).unwrap(),
-            binary.canonicalize().unwrap()
+            resolve(Some(custom.as_os_str()), Some(Platform::Mac), &roots).unwrap(),
+            custom
         );
-        assert!(
-            resolve(&fixture.0, false, Some(std::ffi::OsStr::new("browser")))
-                .unwrap_err()
-                .contains("absolute path")
+        // A relative path, a folder or a missing file names no browser: the installed one runs.
+        for chosen in [
+            OsStr::new("Chromium"),
+            fixture.root("custom").as_os_str(),
+            fixture.root("missing").as_os_str(),
+        ] {
+            assert_eq!(
+                resolve(Some(chosen), Some(Platform::Mac), &roots).unwrap(),
+                chrome
+            );
+        }
+    }
+
+    #[test]
+    fn no_installed_browser_answers_the_notice_the_renderer_knows() {
+        let fixture = Fixture::new();
+        let roots = [fixture.root("system")];
+        // A folder where the executable belongs is no browser.
+        std::fs::create_dir_all(
+            fixture
+                .root("system")
+                .join(browsers::CHROME.executable(Platform::Windows).unwrap()),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve(None, Some(Platform::Windows), &roots).unwrap_err(),
+            BROWSER_MISSING
+        );
+        assert_eq!(resolve(None, None, &roots).unwrap_err(), BROWSER_MISSING);
+        let shared = include_str!("../../../../../src/shared/preview.ts");
+        let spelled = shared
+            .split("export const PREVIEW_BROWSER_MISSING =")
+            .nth(1)
+            .and_then(|rest| rest.split('"').nth(1));
+        assert_eq!(
+            spelled,
+            Some(BROWSER_MISSING),
+            "src/shared/preview.ts spells the notice as this shell does"
         );
     }
 }

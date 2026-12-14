@@ -127,8 +127,6 @@ verify_mac() {
   grep -c -E 'tauri-plugin-wdio-webdriver|tauri_plugin_wdio_webdriver|wdio-webdriver|wdio_webdriver' "$host" | grep -qx 0; check $? "the host binary holds no WebDriver plugin string"
   [ ! -e "$app/Contents/Frameworks/Chromium Embedded Framework.framework" ] && ! compgen -G "$app/Contents/Frameworks/Momo Helper*.app" >/dev/null; check $? "no CEF framework and no CEF helper app in the package"
   [ -f "$app/Contents/Resources/gui-bridge/index.ts" ] && [ -f "$app/Contents/Resources/app/out/renderer/index.html" ] && [ -f "$app/Contents/Resources/app/out/preload/tauri.js" ]; check $? "gui-bridge, the renderer and the Tauri preload are in the package"
-  local pbbin; pbbin=$app/Contents/Resources/preview-browser/$(jq -er .binary "$app/Contents/Resources/preview-browser/runtime.json")
-  codesign --verify --strict --verbose=2 "$pbbin"; check $? "Preview's browser runtime keeps its vendor signature ($(basename "$pbbin"))"
 }
 
 if [ "$PLATFORM" = mac ]; then verify_mac; else verify_win; fi

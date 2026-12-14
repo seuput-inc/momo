@@ -100,10 +100,6 @@ jobs:
         uses: ./.github/actions/tauri-shell
         with:
           test-automation: "true"
-      # The unpackaged host finds Preview's browser under resources/preview-browser/<platform>-<arch>.
-      - if: endsWith(inputs.spec, '.e2e.ts')
-        name: Stage the Preview browser
-        run: bun scripts/stage-preview-browser.ts
       # As ci.yml's check: the stock suites skip without omp, real-core launches it.
       - uses: ./.github/actions/install-omp
       - name: Repeat the spec

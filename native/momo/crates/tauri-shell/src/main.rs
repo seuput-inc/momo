@@ -2131,7 +2131,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                     main_thread: std::thread::current().id(),
                     gateway,
                     content_policy,
-                    preview: preview::Service::new(resources.clone(),packaged,user_data.join("preview-browser")),
+                    preview: preview::Service::new(user_data.join("preview-browser")),
                     registry: Mutex::new(Registry::default()),
                     migration: Mutex::new(Migration {
                         profile,

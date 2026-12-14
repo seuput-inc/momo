@@ -7,6 +7,10 @@
 //! (no shell, a non-zero exit, 4 s without an answer, no markers) reads as an empty probe: resolution never blocks a
 //! spawn. [`reset_login_shell_env`] drops the kept answer (an installer just changed the rc files). Windows has no
 //! probe: the inherited environment is complete there.
+//!
+//! [`browsers`] is where the Chromium browsers Momo starts or names are installed.
+
+pub mod browsers;
 
 use std::collections::BTreeMap;
 use std::io::Read;

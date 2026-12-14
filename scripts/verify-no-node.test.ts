@@ -242,6 +242,25 @@ describe("artifactProblems", () => {
 		);
 	});
 
+	it("refuses a bundled browser in either package (Preview runs the installed Chrome, Edge or Chromium)", () => {
+		const win = folder();
+		file(path.join(win, "Momo.exe"));
+		file(path.join(win, "resources", "Preview-Browser", "win32-x64", "brave.exe"));
+		expect(artifactProblems(win).sort()).toEqual(
+			[
+				`a browser is packed: ${path.join(win, "resources", "Preview-Browser")}`,
+				`a browser is packed: ${path.join(win, "resources", "Preview-Browser", "win32-x64", "brave.exe")}`,
+			].sort(),
+		);
+		const app = path.join(folder(), "Momo.app");
+		file(executableOf(app));
+		file(path.join(app, "Contents", "MacOS", "Momo"));
+		file(path.join(app, "Contents", "Resources", "vendor", "Brave Browser.app", "Contents", "Info.plist"));
+		expect(artifactProblems(app)).toEqual([
+			`a browser is packed: ${path.join(app, "Contents", "Resources", "vendor", "Brave Browser.app")}`,
+		]);
+	});
+
 	it("names a missing package or resources folder", () => {
 		const root = folder();
 		expect(artifactProblems(path.join(root, "nope"))).toEqual([`${path.join(root, "nope")} does not exist`]);

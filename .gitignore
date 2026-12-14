@@ -36,5 +36,5 @@ resources/shell-licenses/
 resources/momo-tauri/
 # Generated capability schemas: tauri-build uses tauri-utils' fixed CAPABILITIES_SCHEMA_FOLDER_PATH (gen/schemas).
 native/momo/crates/tauri-shell/gen/
-# The pinned signed Preview browser (resources/preview-browser.json): scripts/stage-preview-browser.ts stages it here (never committed)
+# Where older checkouts staged the bundled Preview browser (removed: Preview runs the installed Chrome); never committed
 resources/preview-browser/

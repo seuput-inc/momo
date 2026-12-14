@@ -4,7 +4,7 @@
  *
  *   bun scripts/verify-no-node.ts artifact <Momo.app | win-unpacked or installed folder>
  *     The package holds no Node executable (`node`, `node.exe`, `libnode`), no `node/` runtime folder in its
- *     resources, and no main bundle (`out/main`).
+ *     resources, no main bundle (`out/main`) and no bundled browser (`preview-browser/`, Brave).
  *
  *   bun scripts/verify-no-node.ts launch <app executable> [--run-ms 20000] [--settle-ms 5000] [--sample-ms 50]
  *     Starts the app under a new, isolated profile (`--user-data-dir`) with every folder that holds a Node removed
@@ -192,6 +192,14 @@ export function isNodeFile(name: string): boolean {
  * Everything in the package that is Node or main: Node executables anywhere (stock code's `node_modules` folders
  * included), the `node/` runtime folder in the resources, and any `out/main` folder.
  */
+/** Names of a bundled browser, lower case: the old `preview-browser` folder and Brave's app, framework and exe. */
+const BUNDLED_BROWSER = new Set([
+	"preview-browser",
+	"brave browser.app",
+	"brave browser framework.framework",
+	"brave.exe",
+]);
+
 export function artifactProblems(app: string): string[] {
 	if (!fs.existsSync(app)) return [`${app} does not exist`];
 	const resources = resourcesOf(app);
@@ -214,6 +222,8 @@ export function artifactProblems(app: string): string[] {
 				problems.push(`the main bundle is packed: ${full}`);
 			if (classify(name) === "electron" || name === "electron framework.framework")
 				problems.push(`Electron is packed: ${full}`);
+			// Preview runs the browser installed on the computer; the package carries none (scripts/after-pack.cjs too).
+			if (BUNDLED_BROWSER.has(name)) problems.push(`a browser is packed: ${full}`);
 			if (entry.isDirectory()) {
 				walk(full);
 			} else if (isNodeFile(entry.name)) {
@@ -366,7 +376,7 @@ async function main(args: string[]): Promise<number> {
 	if ((command === "artifact" || command === "package") && target) {
 		const problems = artifactProblems(target);
 		for (const problem of problems) console.error(`✗ ${problem}`);
-		if (problems.length === 0) console.log(`✓ ${target} packs no Node executable and no main bundle`);
+		if (problems.length === 0) console.log(`✓ ${target} packs no Node executable, no main bundle and no browser`);
 		if (problems.length) return 1;
 		if (command === "artifact") return 0;
 	}

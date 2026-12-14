@@ -78,7 +78,6 @@ jobs:
           bun scripts/build-native.ts --check
           bun run build:tauri -- --check --test-automation
           bun run build:memory -- --check
-      - uses: ./.github/actions/stage-preview-browser
       - name: Stage Chromium and agent-desktop while selecting the release tests
         shell: bash
         env:

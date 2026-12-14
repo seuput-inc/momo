@@ -1566,6 +1566,8 @@ impl Tabs {
         } else {
             return Err(invalid("Invalid preview owner"));
         };
+        // No browser to run: nothing is made, and the owner shows how to get one.
+        self.driver.browser()?;
         let label = app.map_or_else(
             || format!("web-{}", owner.unsigned_abs()),
             |app| app.win.to_string(),
@@ -1600,6 +1602,8 @@ impl Tabs {
         if app.is_none() {
             super::fetch_host_scale(self);
         }
+        // The owner hears its new Preview at once: the missing-browser notice it may show gives way to it.
+        self.send(owner);
         Ok(())
     }
 

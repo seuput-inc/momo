@@ -169,9 +169,6 @@ jobs:
       - uses: ./.github/actions/tauri-shell
         with:
           test-automation: "true"
-      # The unpackaged host finds Preview's browser under resources/preview-browser/<platform>-<arch>.
-      - name: Stage the Preview browser
-        run: bun scripts/stage-preview-browser.ts
       # The fake omp's terminals and search run stock's natives from the installed omp (e2e/remote-harness.ts).
       - uses: ./.github/actions/install-omp
       # The phone's page runs in Playwright's own Chromium, which a fresh runner lacks.

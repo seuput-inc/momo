@@ -35,6 +35,8 @@ import { lazy, type ReactNode, Suspense, useCallback, useEffect, useReducer, use
 import {
 	clampPreviewZoom,
 	EMPTY_PREVIEW,
+	PREVIEW_BROWSER_DOWNLOAD,
+	PREVIEW_BROWSER_MISSING,
 	PREVIEW_PROBLEM_LIMIT,
 	PREVIEW_TAB_LIMIT,
 	PREVIEW_VIEWPORTS,
@@ -248,13 +250,39 @@ function PreviewSurfaceMessage({
 	remoteBlocked,
 	state,
 	onReload,
+	canInstall,
 }: {
 	remoteBlocked: boolean;
 	state: PreviewState;
 	onReload: () => void;
+	/** The Preview is this computer's own, so a browser installed here is the one it runs. */
+	canInstall: boolean;
 }) {
 	const t = useT();
 	if (remoteBlocked) return <EmptyState icon={<Globe />} size="sm" title={t("panel.preview.remote")} />;
+	if (state.error?.includes(PREVIEW_BROWSER_MISSING))
+		return (
+			<div className="p-4" data-preview-browser-missing role="alert">
+				<EmptyState
+					actions={
+						<>
+							{canInstall && (
+								<Button onClick={() => openExternal(PREVIEW_BROWSER_DOWNLOAD)} size="sm" variant="primary">
+									{t("panel.preview.browserMissing.get")}
+								</Button>
+							)}
+							<Button onClick={onReload} size="sm" variant="secondary">
+								{t("common.retry")}
+							</Button>
+						</>
+					}
+					description={t("panel.preview.browserMissing.body")}
+					icon={<Globe />}
+					size="sm"
+					title={t("panel.preview.browserMissing.title")}
+				/>
+			</div>
+		);
 	const refused = Boolean(state.error && /CONNECTION_REFUSED/.test(state.error));
 	const host = state.error ? addressHost(state.url) : "";
 	const title = state.crashed
@@ -809,6 +837,7 @@ export function PreviewPanel() {
 					<PreviewDeviceScreen active={visible} device={device} onClose={() => setDevice(null)} />
 				) : remoteBlocked || state.crashed || state.error ? (
 					<PreviewSurfaceMessage
+						canInstall={!web && !remote}
 						onReload={() => command({ action: "reload" })}
 						remoteBlocked={remoteBlocked}
 						state={state}

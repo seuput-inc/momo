@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { parse } from "yaml";
@@ -127,3 +127,30 @@ it.each(["win32", "linux"] as const)(
 		expect(actual.sort()).toEqual(linked.flatMap(item => item.tests).sort());
 	},
 );
+
+it("never stages, caches or packs a bundled browser again (Preview runs the installed Chrome, Edge or Chromium)", () => {
+	const root = join(import.meta.dirname, "..");
+	const files = [
+		...readdirSync(join(root, ".github/workflows")).map(name => `.github/workflows/${name}`),
+		...readdirSync(join(root, ".github/actions")).map(name => `.github/actions/${name}/action.yml`),
+	];
+	const offending: string[] = [];
+	for (const file of files) {
+		readFileSync(join(root, file), "utf8")
+			.split("\n")
+			.forEach((line, index) => {
+				const named = /preview-browser/i.test(line);
+				// Allowed: the package checks that prove there is none, and the CDP driver's test scratch folder.
+				const allowed = /test ! -e .*preview-browser"?\s*$/.test(line) || /preview-browser-fixture/.test(line);
+				if (/brave/i.test(line) || (named && !allowed)) offending.push(`${file}:${index + 1}: ${line.trim()}`);
+			});
+	}
+	expect(offending).toEqual([]);
+	expect(existsSync(join(root, ".github/actions/stage-preview-browser"))).toBe(false);
+	expect(existsSync(join(root, "scripts/stage-preview-browser.ts"))).toBe(false);
+	expect(existsSync(join(root, "resources/preview-browser.json"))).toBe(false);
+	// Each package still proves it carries none.
+	const release = readFileSync(join(root, ".github/workflows/release.yml"), "utf8");
+	expect(release).toContain('test ! -e "$APP/Contents/Resources/preview-browser"');
+	expect(release).toContain("test ! -e dist/win-unpacked/resources/preview-browser");
+});
