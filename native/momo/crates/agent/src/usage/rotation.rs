@@ -515,16 +515,35 @@ fn legacy_claude_reset(message: &str) -> Option<u64> {
         .and_then(|s| s.checked_mul(1000))
 }
 
+/// Stock omp's words for a spent account cap (`pi-ai` `error/rate-limit.ts`), which it ends a
+/// turn with and gives no code for: a daily or monthly allowance (Google AI Ultra's "reached your
+/// monthly … allowance", "tokens per month"), a quota that names its reset, usage the plan does
+/// not include. A per-second or per-minute throttle says none of them.
+static STOCK_ACCOUNT_CAP: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(concat!(
+        r"\b(?:tokens|requests|usage|allowance) per (?:day|month)\b",
+        r"|\breached (?:today's|your monthly)\b[^\n]{0,80}\b(?:limit|allowance)\b",
+        r"|\bquota will reset\b",
+        r"|\busage not included\b",
+        r"|\bout of (?:extra )?usage\b",
+        r"|\b(?:insufficient balance|balance exhausted|quota insufficient)\b",
+    ))
+    .expect("account cap pattern")
+});
+
 /// An explicit account rejection that another sign-in can resolve. The scheduled retry's
 /// `resume::is_billing_cap` also excludes unrelated billing and permission errors from timed
 /// retries, so it is too broad for rotating a working account.
 pub fn account_exhausted(code: &str, message: &str) -> bool {
-    let message = message.to_ascii_lowercase();
+    let message = message.to_ascii_lowercase().replace('\u{2019}', "'");
     if message.contains("all available accounts have exhausted") {
         return false;
     }
     let exhausted = |text: &str| {
         let text = text.replace(['_', '-'], " ");
+        if STOCK_ACCOUNT_CAP.is_match(&text) {
+            return true;
+        }
         if text
             .rsplit(':')
             .next()

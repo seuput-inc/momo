@@ -1468,6 +1468,248 @@ fn one_omp_profile_can_rotate_between_providers_of_the_same_model() {
     assert_eq!(reject("google-ai-ultra")["action"], "stop");
 }
 
+/// Stock omp's own words for a spent account cap (#610): a daily or monthly allowance, a quota that names its reset,
+/// usage a plan does not include. Another sign-in serves through each, whatever runtime it is on.
+const STOCK_ACCOUNT_CAPS: [&str; 8] = [
+    "You've reached your monthly Google AI Ultra allowance in third-party apps; it resets in 3d 4h. Every Gemini model on the plan shares it: use a Gemini API key (GEMINI_API_KEY), or keep working in Antigravity (https://antigravity.google/) on your weekly Google AI Ultra limits. retry-after-ms=273600000",
+    "You\u{2019}ve reached your monthly Google AI Ultra allowance in third-party apps.",
+    "You've reached today's Gemini usage limit.",
+    "Rate limit exceeded for model gemini-4-neon (limit: 1000 requests per day)",
+    "Rate limit exceeded for model gemini-4-neon (allowance per month)",
+    "You have exhausted your capacity on this model. Your quota will reset after 2h.",
+    "usage_not_included",
+    "You're out of extra usage. Add more at claude.ai/settings/usage",
+];
+
+/// Throttles and refusals no other sign-in resolves stay where they are.
+const NOT_ACCOUNT_CAPS: [&str; 6] = [
+    "Rate limit exceeded: 60 requests per minute",
+    "Rate limit will reset in 30 seconds",
+    "Model gemini-4-carbon is not supported for per-user quota requests: your Google AI Ultra plan does not cover this model or a feature the request uses. Switch to another Gemini model or use a Gemini API key (GEMINI_API_KEY).",
+    "Google has turned off Gemini access for omp's sign-in right now; signing in again will not help.",
+    "All available accounts have exhausted their quota (tokens per day)",
+    "The plan page could not be loaded",
+];
+
+#[test]
+fn stock_account_caps_are_rejections_on_every_runtime() {
+    use super::rotation::{account_exhausted, explicit};
+    for backend in [
+        BackendId::Omp,
+        CLAUDE,
+        CODEX,
+        BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        BackendId::DirectApi(DirectApiProvider::Google),
+    ] {
+        for text in STOCK_ACCOUNT_CAPS {
+            assert!(account_exhausted("", text), "{text}");
+            assert!(
+                explicit(&json!({"message":text}), backend),
+                "{backend:?}: {text}"
+            );
+        }
+        for text in NOT_ACCOUNT_CAPS {
+            assert!(!account_exhausted("", text), "{text}");
+            if backend != BackendId::DirectApi(DirectApiProvider::Google) {
+                assert!(
+                    !explicit(&json!({"message":text}), backend),
+                    "{backend:?}: {text}"
+                );
+            }
+        }
+    }
+}
+
+/// The owner's layout (#610): an omp profile signed in only to Google AI Ultra, the Antigravity CLI serving the same
+/// Gemini and Claude models, and Claude Code.
+fn omp_and_cli_accounts() -> [RegisteredAccount; 3] {
+    use crate::accounts::{curated_models_for, types::ModelsSource};
+    let agy_backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+    let row = |id: &str, sub_provider: Option<&str>| {
+        let mut row = curated_models_for(agy_backend).remove(0);
+        row.id = id.into();
+        row.sub_provider = sub_provider.map(Into::into);
+        row
+    };
+    let mut agy = account("agy", agy_backend, "Antigravity");
+    agy.cached_models = vec![row("gemini-4-neon", None), row("claude-opus-5-5", None)];
+    let mut cc = account("cc", CLAUDE, "Claude Code");
+    cc.cached_models = vec![row("claude-opus-5-5", None)];
+    let mut omp = account("omp", BackendId::Omp, "Profile");
+    omp.storage = AccountStorageSummary::OmpProfile { isolated: true };
+    omp.catalog.omp_providers = Some(["google-ai-ultra".into()].into());
+    omp.cached_models = vec![row("gemini-4-neon", Some("google-ai-ultra"))];
+    let mut accounts = [agy, cc, omp];
+    for account in &mut accounts {
+        account.catalog.models_source = ModelsSource::Live;
+    }
+    accounts
+}
+
+fn ultra_report(used: f64) -> Value {
+    json!({"provider":"google-ai-ultra","fetchedAt":NOW,"limits":[{
+        "id":"monthly","label":"Monthly allowance",
+        "scope":{"provider":"google-ai-ultra","accountId":"fixture","windowId":"monthly"},
+        "window":{"id":"monthly","label":"Monthly","resetsAt":NOW + 18 * DAY},
+        "amount":{"usedFraction":used,"unit":"percent"},
+        "status":if used >= 1.0 { "exhausted" } else { "ok" }
+    }],"metadata":{"accountId":"fixture","credentialId":1}})
+}
+
+fn antigravity_reading(gemini_five_hour: f64, claude_five_hour: f64) -> Reading {
+    let window = |id: &str, kind, used: f64, group: &str| UsageWindow {
+        id: id.into(),
+        kind,
+        label: String::new(),
+        used: Some(used),
+        resets_at_ms: Some(NOW + 4 * HOUR),
+        duration_ms: None,
+        status: if used >= 1.0 {
+            WindowStatus::Exhausted
+        } else {
+            WindowStatus::Ok
+        },
+        group: Some(group.into()),
+    };
+    Reading {
+        provider: "antigravity".into(),
+        credential: None,
+        plan: None,
+        windows: vec![
+            window("7d:gemini", WindowKind::Weekly, 0.17, "Gemini"),
+            window(
+                "5h:gemini",
+                WindowKind::FiveHour,
+                gemini_five_hour,
+                "Gemini",
+            ),
+            window("7d:3p", WindowKind::Weekly, 0.0, "Claude/GPT"),
+            window(
+                "5h:3p",
+                WindowKind::FiveHour,
+                claude_five_hour,
+                "Claude/GPT",
+            ),
+        ],
+        fetched_at_ms: NOW,
+        source: UsageSource::AntigravityCli,
+        credits: None,
+        active: false,
+    }
+}
+
+#[test]
+fn limit_rotation_crosses_between_omp_and_provider_clis_both_ways() {
+    use super::rotation::{Request, RotationPhase, decide};
+    use crate::accounts::RotationStrategy;
+    let accounts = omp_and_cli_accounts();
+    let book_with = |ultra: f64, gemini: f64, claude: f64| {
+        let (dir, book) = fresh_book();
+        assert!(book.ingest_profile(&accounts[2], stock_readings(&[ultra_report(ultra)]), NOW));
+        book.record_reading("agy", antigravity_reading(gemini, claude), NOW);
+        (dir, book)
+    };
+    let pick = |book: &UsageBook, id: &str, model: &str, error: Option<Value>| {
+        let omp = id == "omp";
+        decide(
+            book,
+            &accounts,
+            &Request {
+                account_id: id.into(),
+                provider: omp.then(|| "google-ai-ultra".into()),
+                model: Some(if omp {
+                    format!("google-ai-ultra/{model}")
+                } else {
+                    model.into()
+                }),
+                phase: Some(if error.is_some() {
+                    RotationPhase::Error
+                } else {
+                    RotationPhase::TurnStart
+                }),
+                error,
+                ..Default::default()
+            },
+            RotationStrategy::Quota,
+            NOW,
+        )
+    };
+    let gemini = "gemini-4-neon";
+
+    // omp -> CLI: stock ends the turn on its own wording, never a code.
+    for text in STOCK_ACCOUNT_CAPS {
+        let (_dir, book) = book_with(0.001, 0.03, 0.0);
+        let next = pick(&book, "omp", gemini, Some(json!({"message":text})));
+        assert_eq!(next["action"], "switch", "{text}: {next}");
+        assert_eq!(next["accountId"], "agy", "{text}");
+        assert_eq!(next["modelId"], gemini, "{text}");
+        assert!(next["subProvider"].is_null(), "{text}");
+        // The spent route stays cooled: its next prompt starts on the CLI too.
+        assert_eq!(
+            pick(&book, "omp", gemini, None)["accountId"],
+            "agy",
+            "{text}"
+        );
+    }
+
+    // CLI -> omp, on the CLI's code and on the same wording.
+    for error in [
+        json!({"code":"account_quota_exhausted"}),
+        json!({"message":STOCK_ACCOUNT_CAPS[5]}),
+    ] {
+        let (_dir, book) = book_with(0.001, 0.03, 0.0);
+        let next = pick(&book, "agy", gemini, Some(error.clone()));
+        assert_eq!(next["accountId"], "omp", "{error}: {next}");
+        assert_eq!(next["subProvider"], "google-ai-ultra", "{error}");
+        assert_eq!(next["modelId"], gemini, "{error}");
+    }
+
+    // Before a prompt, a spent window moves the turn across runtimes either way.
+    let (_dir, book) = book_with(1.0, 0.03, 0.0);
+    let next = pick(&book, "omp", gemini, None);
+    assert_eq!(
+        (next["accountId"].as_str(), next["modelId"].as_str()),
+        (Some("agy"), Some(gemini)),
+        "{next}"
+    );
+    let (_dir, book) = book_with(0.001, 1.0, 0.0);
+    let next = pick(&book, "agy", gemini, None);
+    assert_eq!(
+        (next["accountId"].as_str(), next["subProvider"].as_str()),
+        (Some("omp"), Some("google-ai-ultra")),
+        "{next}"
+    );
+
+    // The same holds between two CLIs serving one Claude model; omp serves no Claude model here.
+    let (_dir, book) = book_with(0.001, 0.03, 1.0);
+    assert_eq!(
+        pick(&book, "agy", "claude-opus-5-5", None)["accountId"],
+        "cc"
+    );
+    let (_dir, book) = book_with(0.001, 0.03, 0.0);
+    let next = pick(
+        &book,
+        "cc",
+        "claude-opus-5-5",
+        Some(json!({"message":"You've hit your limit · resets 3pm"})),
+    );
+    assert_eq!(
+        (next["accountId"].as_str(), next["modelId"].as_str()),
+        (Some("agy"), Some("claude-opus-5-5")),
+        "{next}"
+    );
+
+    // A throttle or a model the plan lacks keeps the turn where it is.
+    for text in NOT_ACCOUNT_CAPS {
+        let (_dir, book) = book_with(0.001, 0.03, 0.0);
+        assert_eq!(
+            pick(&book, "omp", gemini, Some(json!({"message":text})))["action"],
+            "stay",
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn quota_rotation_ranks_by_headroom_imminent_reset_drain_and_hot_demotion() {
     use super::rotation::{Request, RotationPhase, decide};

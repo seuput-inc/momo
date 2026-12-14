@@ -858,6 +858,123 @@ async fn quota_worker_continues_until_success_or_all_accounts_reject() {
     }
 }
 
+/// Stock omp ends a turn on a spent Google AI Ultra allowance with its own wording and no code
+/// (#610). The turn still moves to a CLI account serving the same model, and a CLI's limit moves
+/// it to the omp profile: the continuation reaches the new runtime with the conversation.
+#[tokio::test]
+async fn a_spent_limit_hands_the_turn_between_omp_and_a_cli_both_ways() {
+    use crate::agent::{BackendId, ProviderCliKind};
+    use crate::sidecar;
+    const ULTRA: &str = "You've reached your monthly Google AI Ultra allowance in third-party apps; it resets in 3d 4h. Every Gemini model on the plan shares it: use a Gemini API key (GEMINI_API_KEY), or keep working in Antigravity (https://antigravity.google/) on your weekly Google AI Ultra limits. retry-after-ms=273600000";
+    const CAPACITY: &str =
+        "You have exhausted your capacity on this model. Your quota will reset after 2h.";
+    let agy = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+    for (id, from, to, error) in [
+        (7610_u64, BackendId::Omp, agy, ULTRA),
+        (7611, agy, BackendId::Omp, CAPACITY),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = crate::accounts::registry_for_dir(dir.path());
+        let (cli_id, omp_id) = (format!("acc_agy_{id}"), format!("acc_omp_{id}"));
+        std::fs::create_dir_all(dir.path().join("accounts/antigravity/fixture")).unwrap();
+        std::fs::create_dir_all(dir.path().join(format!("accounts/omp/{omp_id}"))).unwrap();
+        let row = |sub_provider: Option<&str>| json!([{"id":"gemini-4-neon","name":"Gemini 4 Neon","provider":"google","subProvider":sub_provider}]);
+        std::fs::write(
+            reg.accounts_file(),
+            json!({"version": 2, "revision": 0, "accounts": [{
+                "id": cli_id, "kind": "provider_cli", "backend": agy,
+                "label": "Antigravity", "enabled": true,
+                "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "antigravity/fixture",
+                    "env_var": "ANTIGRAVITY_GEMINI_DIR", "secret_ref": "antigravity"},
+                "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1,
+                "cachedModels": row(None), "modelsSource": "live",
+            }, {
+                "id": omp_id, "kind": "omp", "backend": BackendId::Omp,
+                "label": "Profile", "enabled": true,
+                "storageSpec": {"kind": "omp_profile", "isolated": true, "relative_dir": format!("omp/{omp_id}")},
+                "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1,
+                "cachedModels": row(Some("google-ai-ultra")), "modelsSource": "live",
+                "ompProviders": ["google-ai-ultra"],
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        let account_of = |backend| {
+            if backend == agy {
+                cli_id.clone()
+            } else {
+                omp_id.clone()
+            }
+        };
+        let (first, second) = (account_of(from), account_of(to));
+        let local = crate::hub::Local {
+            ask: |id, q, item| {
+                if q == "switchBackend" {
+                    let ctx = super::ctx_of(id).unwrap();
+                    assert_eq!(item["initialHistory"][0]["content"], "summarize the repo");
+                    let omp = item["backend"] == json!(BackendId::Omp);
+                    assert_eq!(omp, id == 7611, "{item}");
+                    assert_eq!(item["subProvider"], json!(omp.then_some("google-ai-ultra")));
+                    assert_eq!(
+                        item["modelId"],
+                        if omp {
+                            "google-ai-ultra/gemini-4-neon"
+                        } else {
+                            "gemini-4-neon"
+                        }
+                    );
+                    let lane = item["accountId"].as_str().unwrap();
+                    ctx.name_lane("child", Some(lane.into()));
+                    let answer = json!({"switched":true,"lane":lane});
+                    return Box::pin(async move { Ok(answer) });
+                }
+                Box::pin(async { Ok(Value::Null) })
+            },
+            push: |_, _| {},
+        };
+        crate::hub::open_local(&super::KIND, id, &json!({}), local).unwrap();
+        let ctx = super::ctx_of(id).unwrap();
+        let state = Some(json!({"messages":[{"role":"user","content":"summarize the repo"}]}));
+        let mut old = sidecar::register_test_command_lane_with_state(&first, state.clone());
+        let mut next = sidecar::register_test_command_lane_with_state(&second, state);
+        let mut entry = Entry::new(1, "child".into(), 6, "agent".into(), "ready".into());
+        entry.backend = Some(from);
+        entry.account_id = Some(first.clone());
+        entry.model_id = Some("gemini-4-neon".into());
+        entry.sub_provider = (from == BackendId::Omp).then(|| "google-ai-ultra".into());
+        entry.agent_opened = true;
+        ctx.with(|p| {
+            p.accounts_override = Some(reg);
+            p.entries.push(entry)
+        });
+        ctx.name_lane("child", Some(first.clone()));
+        ctx.feed(
+            "child",
+            "events",
+            &json!([
+                {"type":"agent_start"},
+                {"type":"agent_end","messages":[{"role":"assistant","stopReason":"error","errorMessage":error}]}
+            ]),
+            false,
+        )
+        .await
+        .unwrap();
+        let retry = next
+            .try_recv()
+            .expect("the other runtime receives the continuation");
+        assert_eq!(retry["type"], "prompt");
+        assert_eq!(retry["origin"]["surface"], "continuation");
+        assert!(old.try_recv().is_err());
+        ctx.with(|p| {
+            let e = &p.entries[0];
+            assert_eq!(e.account_id.as_ref(), Some(&second));
+            assert_eq!(e.backend, Some(to));
+        });
+        sidecar::unregister_test_lane(&first);
+        sidecar::unregister_test_lane(&second);
+    }
+}
+
 /// An account switch is part of the failed turn. Keep its pending start until
 /// the replacement acknowledges the turn, including across multiple rejections.
 impl Ctx {
