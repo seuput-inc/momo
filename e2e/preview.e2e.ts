@@ -75,6 +75,11 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 		await expect(aside.locator("form").getByRole("button", { name: "Open in browser", exact: true })).toBeVisible();
 		await page.getByRole("combobox", { name: "Preview URL" }).fill(url);
 		await page.getByRole("combobox", { name: "Preview URL" }).press("Enter");
+		// The first navigation queues behind browser launch and page creation (13.7 s on Windows in run
+		// 49394112227). Allow startup its own budget, then require the title within the usual page deadline.
+		await expect
+			.poll(() => acceptLanguage.length, { message: "Preview requested the local fixture", timeout: 60_000 })
+			.toBeGreaterThan(0);
 		await expect(page.locator("[data-preview-status]")).toHaveText("Local preview fixture");
 		const preferred = await native.ask<string[]>(app, "languages");
 		expect(preferred.length).toBeGreaterThan(0);

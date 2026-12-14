@@ -254,14 +254,15 @@ pub(crate) fn arguments(profile: &Path, storage: Storage) -> Vec<std::ffi::OsStr
         // The ephemeral Preview never runs an extension.
         Storage::Disposable => arguments.push("--disable-extensions".into()),
         // Only the pipe's owner may load or remove an unpacked extension (`Extensions.loadUnpacked`); nothing is
-        // installed from a store or a command line, and a persistent profile never asks the macOS keychain (its
-        // directory is Momo's own, 0700).
+        // installed from a store or a command line.
         Storage::Persistent => {
             arguments.push("--enable-unsafe-extension-debugging".into());
-            #[cfg(target_os = "macos")]
-            arguments.push("--use-mock-keychain".into());
         }
     }
+    // Even with only off-the-record pages, Chrome opens its default profile. A Keychain
+    // lookup there can block shutdown after Browser.close has already been acknowledged.
+    #[cfg(target_os = "macos")]
+    arguments.push("--use-mock-keychain".into());
     #[cfg(feature = "test-automation")]
     arguments.extend(net_log_argument(std::env::var_os(NET_LOG_ENV)));
     // The Windows launcher inserts its pipe arguments before the last one.
@@ -516,6 +517,7 @@ async fn supervise(
             match tokio::time::timeout(CLOSE_TIMEOUT, child.wait()).await {
                 Ok(result) => result,
                 Err(_) => {
+                    eprintln!("Preview: forcing Chromium to exit after the Browser.close deadline");
                     let _ = child.start_kill();
                     child.wait().await
                 }
@@ -1552,6 +1554,18 @@ mod argument_tests {
     use std::path::Path;
 
     use super::{Storage, arguments};
+
+    #[test]
+    fn neither_preview_profile_uses_the_macos_keychain() {
+        for storage in [Storage::Disposable, Storage::Persistent] {
+            let args = arguments(Path::new("profile"), storage);
+            assert_eq!(
+                args.iter().any(|arg| arg == "--use-mock-keychain"),
+                cfg!(target_os = "macos"),
+                "{storage:?}"
+            );
+        }
+    }
 
     #[test]
     fn only_a_persistent_profile_may_run_extensions() {
