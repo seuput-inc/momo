@@ -1743,7 +1743,7 @@ async fn agent_control_turn_proof_is_required_to_close_and_delete_a_user_touched
 
 #[tokio::test]
 async fn a_delete_of_an_own_idle_child_removes_it_journals_it_and_remembers_the_fate() {
-    let mut child = tab("c1", "/s/c_cccc3333.jsonl");
+    let mut child = tab("c1", "/s/c_01a27200-0000-7000-8000-000000000001.jsonl");
     child["title"] = json!("Child");
     let (control, asked) = rig(
         7_310,
@@ -1754,11 +1754,12 @@ async fn a_delete_of_an_own_idle_child_removes_it_journals_it_and_remembers_the_
             other => main_of(other, args),
         },
     );
+    control.mem().throwaway.insert("c1".into());
     let outcome = control
         .run(
             "a",
             "momo_session_stop",
-            json!({ "session": "c1", "delete": true }),
+            json!({ "session": "01a27200-0000-7000-8000-000000000001", "close": true, "delete": true }),
             None,
         )
         .await;

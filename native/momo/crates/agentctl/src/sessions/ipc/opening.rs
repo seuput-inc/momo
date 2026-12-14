@@ -48,6 +48,20 @@ pub async fn native_resume(
         })
 }
 
+pub(super) async fn stock_row(index: &Binding, path: &str) -> Result<Option<Value>, Fault> {
+    let directory = stock(index, "sessions.list_directory", path, None).await?;
+    Ok(directory
+        .as_array()
+        .ok_or_else(|| Fault::new("sessions_unavailable", "Invalid session directory"))?
+        .iter()
+        .find(|row| {
+            row["path"]
+                .as_str()
+                .is_some_and(|file| local_file(file, cfg!(windows)).as_deref() == Some(path))
+        })
+        .cloned())
+}
+
 /// Match the requested file only. A failed read is not an invitation to open in the caller's folder.
 pub async fn stored_folder(ctx: &IpcContext, path: &str) -> Result<Value, Fault> {
     if crate::wsl_copy::reference::parse_ref(path).is_some() {
@@ -68,16 +82,7 @@ pub async fn stored_folder(ctx: &IpcContext, path: &str) -> Result<Value, Fault>
     let index = binding();
     let path = local_file(path, cfg!(windows))
         .ok_or_else(|| Fault::new("invalid_session_path", "Invalid session path"))?;
-    let directory = stock(&index, "sessions.list_directory", &path, None).await?;
-    let row = directory
-        .as_array()
-        .ok_or_else(|| Fault::new("sessions_unavailable", "Invalid session directory"))?
-        .iter()
-        .find(|row| {
-            row["path"]
-                .as_str()
-                .is_some_and(|file| local_file(file, cfg!(windows)).as_ref() == Some(&path))
-        });
+    let row = stock_row(&index, &path).await?;
     let Some(row) = row else {
         return Ok(json!({"kind":"agent","folder":null,"missing":false}));
     };

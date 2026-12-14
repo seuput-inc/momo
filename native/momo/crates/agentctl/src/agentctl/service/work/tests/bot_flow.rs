@@ -1264,6 +1264,12 @@ async fn delivered_one_off_work_disappears_from_storage_only_after_a_safe_close(
     let native = "reopened-worker";
     for (case, delete) in [
         ("done", true),
+        ("image", true),
+        ("throwaway", true),
+        ("throwaway-failed", true),
+        ("throwaway-dirty", false),
+        ("throwaway-unmerged", false),
+        ("throwaway-user", false),
         ("automatic", true),
         ("peer", true),
         ("untouched-branch", true),
@@ -1278,10 +1284,21 @@ async fn delivered_one_off_work_disappears_from_storage_only_after_a_safe_close(
         ("busy", false),
     ] {
         let mut world = silent_family(json!({
-            "webEdits":"clean", "userTouched":case=="user", "autoClosable":case!="ordinary",
+            "webEdits":"clean", "userTouched":matches!(case, "user" | "throwaway-user"), "autoClosable":case!="ordinary",
             "restored":case=="restored-user", "busy":case=="busy"
         }));
-        let tree = matches!(case, "untouched-branch" | "dirty" | "unmerged");
+        if case == "image" || case.starts_with("throwaway") {
+            world["tabs"][0]["busy"] = json!(true);
+            world["tabs"][1]["sessionPath"] = json!(
+                "/accounts/omp/acc_123/sessions/project/time_01a27200-0000-7000-8000-000000000001.jsonl"
+            );
+            world["tabs"][1]["backend"] = json!({"kind":"omp"});
+            if case == "throwaway-failed" {
+                world["tabs"][1]["lastRun"]["stopReason"] = json!("aborted");
+            }
+        }
+        let tree =
+            case == "untouched-branch" || case.ends_with("dirty") || case.ends_with("unmerged");
         if !tree {
             world["tabs"][1]["worktree"] = Value::Null;
         }
@@ -1313,6 +1330,9 @@ async fn delivered_one_off_work_disappears_from_storage_only_after_a_safe_close(
                     crate::ports::apply_state(&main, 10, &next.to_string()).unwrap();
                     Some(json!(true))
                 }
+                "command" if case == "image" && args["command"]["type"] == "get_state" => Some(
+                    json!({"success":true,"data":{"isStreaming":false,"isSettled":true,"model":{"id":"image","provider":"test"}}}),
+                ),
                 "command" if args["command"]["type"] == "get_last_assistant_text" => {
                     let text = match case {
                         "automatic" => "Finished.\nResult: ok",
@@ -1323,7 +1343,7 @@ async fn delivered_one_off_work_disappears_from_storage_only_after_a_safe_close(
                 }
                 "storedMessages" => Some(json!([{"role":"user","content":"My own request"}])),
                 "landing" => Some(
-                    json!({"hasWork":case!="untouched-branch","landed":case!="unmerged","clean":case!="dirty"}),
+                    json!({"hasWork":case!="untouched-branch","landed":!case.ends_with("unmerged"),"clean":!case.ends_with("dirty")}),
                 ),
                 "removeSafeWorktree" => Some(json!({"removal":"removed"})),
                 "mail" => Some(json!(true)),
@@ -1338,7 +1358,12 @@ async fn delivered_one_off_work_disappears_from_storage_only_after_a_safe_close(
             system_clock(),
         )
         .unwrap();
-        if case != "automatic" {
+        let worker = super::super::bots::worker_seen(&control.host.state().tabs[1], None, "", None);
+        if case.starts_with("throwaway") {
+            control.mem().throwaway.insert("kid00001".into());
+        }
+        let automatic = case == "automatic" || case.starts_with("throwaway");
+        if !automatic {
             let kind = if case == "review" { "review" } else { "done" };
             let report = control
                 .run(
@@ -1351,7 +1376,7 @@ async fn delivered_one_off_work_disappears_from_storage_only_after_a_safe_close(
             assert!(!report.is_error, "{case}: {}", report.text);
         }
         control.auto_close("main0001").await.unwrap();
-        if case == "automatic" {
+        if automatic {
             assert!(
                 !asked
                     .lock()
@@ -1371,6 +1396,13 @@ async fn delivered_one_off_work_disappears_from_storage_only_after_a_safe_close(
             assert!(log.iter().any(|(method, _)| method == "release"));
         }
         if delete {
+            let state = control.host.state();
+            assert_eq!(
+                super::super::bots::worker_json(&worker, &state.tabs, None)["state"],
+                "closed",
+                "{case}"
+            );
+            assert_eq!(deleted[0].1["session"]["path"], worker.session);
             assert_eq!(deleted[0].1["onlyIfClosed"], true);
             assert!(!log.iter().any(|(method, _)| method == "recordClosed"));
             if case == "peer" {
@@ -1384,4 +1416,47 @@ async fn delivered_one_off_work_disappears_from_storage_only_after_a_safe_close(
             "{case}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_throwaway_waits_for_successful_delivery_after_a_mail_failure() {
+    let (port, lines) = port_for(silent_family(json!({
+        "webEdits":"clean", "worktree":null,
+        "lastRun":{"id":1,"stopReason":"stop","reply":"Finished.\nResult: ok"}
+    })));
+    let attempted = std::sync::atomic::AtomicBool::new(false);
+    let reply = main_of(|_, _| None);
+    let asked = play_main(port.clone(), lines, move |method, args| {
+        if method == "mail"
+            && args["details"]["kind"] == "done"
+            && !attempted.swap(true, Ordering::SeqCst)
+        {
+            return Err("delivery unavailable".to_owned());
+        }
+        reply(method, args)
+    });
+    let control = AgentControl::new(
+        port,
+        Caps::default(),
+        &Files::default(),
+        Tuning::default(),
+        system_clock(),
+    )
+    .unwrap();
+    control.mem().throwaway.insert("kid00001".into());
+    control.mailbox.seed("kid00001", 1);
+    assert!(control.auto_close("main0001").await.is_err());
+    control.auto_close("main0001").await.unwrap();
+    let sent = mails_to(&asked, "main0001");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1]);
+    assert!(control.mailbox.dispatch_finished("kid00001", "main0001"));
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, _)| method == "release")
+    );
+    control.host.port().close();
 }

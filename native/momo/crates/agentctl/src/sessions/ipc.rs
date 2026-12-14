@@ -28,11 +28,19 @@ pub use opening::{
     bot_launch, native_resume, restore_folder, stock_file, stock_occupied, stored_folder,
 };
 
+#[cfg(test)]
+type StockRequest = fn(&str, &Value) -> Result<Value, Fault>;
+
 /// Inputs supplied by the desktop index, never by a page.
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Binding {
+    #[serde(skip)]
+    profile: Option<PathBuf>,
     sessions_root: Option<PathBuf>,
+    #[cfg(test)]
+    #[serde(skip)]
+    stock_request: Option<StockRequest>,
     scratch_root: Option<PathBuf>,
     device: Option<String>,
     index: Option<String>,
@@ -63,8 +71,11 @@ async fn pool_action(ctx: IpcContext, action: Value) -> Result<Value, Fault> {
 pub fn start_desktop(events: Events, profile: &std::path::Path, cwd: &str, bots: Value) {
     // Bot homes and the session picker use the same service that owns the desktop's journals.
     *INDEX.relock() = Some(Binding {
+        profile: Some(profile.to_owned()),
         control_port: Some(crate::agentctl::service::desktop::PORT),
         scratch_root: Some(profile.join("scratch")),
+        #[cfg(test)]
+        stock_request: None,
         sessions_root: Some(momo_base::fs::path::omp_agent_dir().join("sessions")),
         index: Some("desktop".into()),
         default_cwd: Some(cwd.into()),
@@ -485,7 +496,9 @@ async fn messages(ctx: IpcContext, path: &str, hidden: Vec<String>) -> Result<Va
     } else {
         path
     };
-    if hidden.iter().any(|hidden| hidden == path) {
+    if hidden.iter().any(|hidden| hidden == path)
+        || (!hidden.is_empty() && opening::stock_file(path) && hidden_stock(&hidden, path))
+    {
         return Err(Fault::new(
             "session_hidden",
             "The user hid that session from agents.",
@@ -507,13 +520,77 @@ async fn messages(ctx: IpcContext, path: &str, hidden: Vec<String>) -> Result<Va
         let messages = super::blocking(move || super::catalog::history(input)).await?;
         return Ok(Value::Array(messages));
     }
-    let path = index.stock_path(path)?;
+    // A restored worker must prove from the same journal that nobody
+    // took it over before retirement can delete it.
+    let path = opening::local_file(path, cfg!(windows))
+        .ok_or_else(|| Fault::new("invalid_session_path", "Invalid session path"))?;
+    let Some(index) = lifecycle::stock_index(index, ctx.user_data.as_deref(), &path)? else {
+        return Ok(json!([]));
+    };
     let messages = stock(&index, "sessions.messages", &path, None).await?;
     Ok(if messages.is_array() {
         messages
     } else {
         json!([])
     })
+}
+
+fn hidden_stock(hidden: &[String], file: &str) -> bool {
+    use crate::agentctl::service::host::canonical_local_path_key;
+    let key = canonical_local_path_key(file);
+    hidden.iter().any(|p| canonical_local_path_key(p) == key)
+}
+
+/// The default stock index does not scan isolated accounts. For retirement
+/// only, recover one known local worker by its exact file, never by guessing
+/// a directory from a UUID. An unreadable or hidden session stays put.
+pub(crate) async fn isolated_worker(
+    path: &str,
+) -> Option<(
+    crate::agentctl::service::types::StoredSession,
+    Vec<crate::agentctl::service::types::AgentMessage>,
+)> {
+    let path = opening::local_file(path, cfg!(windows))?;
+    let index = binding();
+    let profile = index.profile.clone()?;
+    let root = index.sessions_root.clone();
+    let index = lifecycle::stock_index(index, Some(&profile), &path).ok()??;
+    if index.sessions_root == root || super::deleted::has(&path, None) {
+        return None;
+    }
+    let row = opening::stock_row(&index, &path).await.ok()??;
+    let cwd = row["cwd"].as_str().filter(|cwd| absolute(cwd))?.to_owned();
+    let id = row["id"].as_str()?;
+    if crate::agentctl::service::text::saved_id_of_path(Some(&path)).as_deref() != Some(id) {
+        return None;
+    }
+    let bots = index.bots.clone()?;
+    let file = path.clone();
+    let folder = cwd.clone();
+    let visible = super::blocking(move || {
+        let hidden = peer::hidden_paths(&profile.join("prefs.json").to_string_lossy())?;
+        if hidden_stock(&hidden, &file) {
+            return Ok(false);
+        }
+        super::catalog::worker_visible(profile, bots, &file, &folder)
+    })
+    .await
+    .ok()?;
+    if !visible || listing::hosted_opening(&path) || !lifecycle::hosted(&path).is_empty() {
+        return None;
+    }
+    let index = lifecycle::stock_index(index.clone(), index.profile.as_deref(), &path).ok()??;
+    let messages = stock(&index, "sessions.messages", &path, None).await.ok()?;
+    Some((
+        crate::agentctl::service::types::StoredSession {
+            id: id.into(),
+            path,
+            cwd,
+            title: row["title"].as_str().unwrap_or_default().into(),
+            ..Default::default()
+        },
+        serde_json::from_value(messages).ok()?,
+    ))
 }
 
 /// Both stock operations run paths() in stock-helper/sessions.ts. It checks
@@ -524,16 +601,22 @@ async fn stock(
     path: &str,
     cwd: Option<&str>,
 ) -> Result<Value, Fault> {
-    let (Some(root), Some((host, events))) = (&index.sessions_root, crate::stock::desktop()) else {
-        return Err(Fault::new(
+    let unavailable = || {
+        Fault::new(
             "sessions_unavailable",
             "Stock session storage is not connected",
-        ));
+        )
     };
+    let root = index.sessions_root.as_ref().ok_or_else(unavailable)?;
     let mut params = json!({"sessionsRoot":root,"sessionPath":path});
     if let Some(cwd) = cwd {
         params["cwd"] = json!(cwd);
     }
+    #[cfg(test)]
+    if let Some(request) = index.stock_request {
+        return request(method, &params);
+    }
+    let (host, events) = crate::stock::desktop().ok_or_else(unavailable)?;
     crate::stock::request_in_process(&events, host, method, &params, Duration::from_secs(30))
         .await
         .map_err(|fault| {

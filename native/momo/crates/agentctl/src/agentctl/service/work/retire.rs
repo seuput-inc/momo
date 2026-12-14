@@ -343,12 +343,20 @@ impl AgentControl {
     /// One finished worker's saved session on this computer.
     async fn retire_stored(&self, rows: &[StoredSession], session: &str) -> Judged {
         let session_file = file_key(session);
-        let Some(row) = rows
+        let isolated;
+        let (row, history) = match rows
             .iter()
             .find(|row| lists(&row.path, session, session_file.as_deref()))
-        else {
-            // Already gone, or the list has not read it yet.
-            return Judged::Later;
+        {
+            Some(row) => (row, None),
+            None => {
+                let Some((row, messages)) = crate::sessions::ipc::isolated_worker(session).await
+                else {
+                    return Judged::Later;
+                };
+                isolated = row;
+                (&isolated, Some(messages))
+            }
         };
         if self.host.state().deleted_at_path(&row.path, None).is_some()
             || self
@@ -366,10 +374,13 @@ impl AgentControl {
         }
         // The person's own prompt anywhere in it keeps it, as it keeps a tab (`noteUserPrompt`). A transcript that
         // cannot be read proves nothing.
-        let messages = match self.host.stored_messages(row).await {
-            Ok(messages) if !messages.is_empty() => messages,
-            _ => return Judged::Later,
+        let messages = match history {
+            Some(messages) => messages,
+            None => self.host.stored_messages(row).await.unwrap_or_default(),
         };
+        if messages.is_empty() {
+            return Judged::Later;
+        }
         if transcript_ending(&messages).person_prompted {
             return Judged::Settled;
         }
