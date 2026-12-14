@@ -303,6 +303,48 @@ function credentialRows(home: string) {
 describe.skipIf(!existsSync(path.join(realRoot, "package.json")) || process.platform === "win32")(
 	"MCP without a session on the installed omp",
 	() => {
+		it("lists newly added servers, respects bot access, and can turn one back on without a live bridge", async () => {
+			const { ask, project: cwd } = await startWorker();
+			const list = async (hostMcp?: string[]) =>
+				(await ask<{ servers: Row[] }>("folder.mcpServers", { cwd, hostMcp })).servers.find(
+					row => row.name === "docs",
+				);
+			expect(await list()).toBeUndefined();
+			const server = { cwd, name: "docs", scope: "user" };
+			await ask("mcp.add", { ...server, config: { transport: "stdio", command: "example-docs" } });
+			expect(await list(["docs"])).toMatchObject({ enabled: true, scope: "user" });
+			expect(await list([])).toMatchObject({ enabled: false, offReason: { kind: "botScope" } });
+			for (const method of ["mcp.test", "mcp.signIn"]) {
+				expect(await ask(method, { ...server, hostMcp: [] })).toMatchObject({
+					ok: false,
+					error: expect.stringContaining("Blocked"),
+				});
+			}
+			await expect(ask("mcp.action", { ...server, action: "reconnect", hostMcp: [] })).rejects.toThrow("Blocked");
+			await ask("mcp.action", { ...server, action: "disable" });
+			expect(await list()).toMatchObject({ enabled: false, offReason: { kind: "disabled" } });
+			await ask("mcp.action", { ...server, action: "enable" });
+			expect(await list()).toMatchObject({ enabled: true });
+			await ask("mcp.action", { ...server, action: "remove" });
+			expect(await list()).toBeUndefined();
+		});
+
+		it("keeps project servers visible without probing them when project config is off", async () => {
+			const { ask, home, project: cwd } = await startWorker();
+			await fs.writeFile(path.join(home, "agent", "config.yml"), "mcp:\n  enableProjectConfig: false\n");
+			const server = { cwd, name: "project-docs", scope: "project" };
+			await ask("mcp.add", { ...server, config: { transport: "stdio", command: "example-docs" } });
+			const list = await ask<{ servers: Row[] }>("folder.mcpServers", { cwd });
+			expect(list.servers.find(row => row.name === server.name)).toMatchObject({
+				enabled: false,
+				offReason: { kind: "projectConfigOff" },
+			});
+			expect(await ask("mcp.test", server)).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("not found"),
+			});
+		});
+
 		it("adds a Mobbin-shaped server, signs in through DCR and PKCE, lists its tools and refreshes the token", async () => {
 			const mobbin = await fakeMobbin();
 			const { ask, home, project, opened } = await startWorker();

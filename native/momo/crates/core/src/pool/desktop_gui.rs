@@ -55,10 +55,6 @@ fn bridge_method(kind: &str) -> Option<&'static str> {
         "stt_warm" => "stt_warm",
         "stt_stream_start" => "stt_stream_start",
         "marketplace_action" => "marketplace_action",
-        "mcp_reauth" => "mcp_reauth",
-        "mcp_action" => "mcp_action",
-        "mcp_reload" => "mcp_reload",
-        "mcp_add" => "mcp_add",
         "get_subagent_transcript" => "get_subagent_transcript",
         "get_settings" => "settings_get",
         "set_setting" => "settings_set",
@@ -80,7 +76,6 @@ fn bridge_method(kind: &str) -> Option<&'static str> {
         "get_gui_themes" => "get_gui_themes",
         "get_hooks" => "get_hooks",
         "get_marketplaces" => "get_marketplaces",
-        "get_mcp_servers" => "get_mcp_servers",
         "get_plugin_detail" => "get_plugin_detail",
         "get_plugins" => "get_plugins",
         "get_prompt_templates" => "get_prompt_templates",
@@ -92,8 +87,6 @@ fn bridge_method(kind: &str) -> Option<&'static str> {
         "get_theme_colors" => "get_theme_colors",
         "guided_goal" => "modes.guided_goal",
         "manage_skill" => "manage_skill",
-        "mcp_reauth_cancel" => "mcp_reauth_cancel",
-        "mcp_test" => "mcp_test",
         "omfg" => "modes.omfg",
         "project_ask_form" => "project_ask_form",
         "read_image_blob" => "read_image_blob",
@@ -120,6 +113,7 @@ fn bridge_method(kind: &str) -> Option<&'static str> {
     })
 }
 mod dictation;
+mod mcp;
 pub(super) mod repository;
 mod rewrite;
 mod session;
@@ -417,6 +411,18 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
         fields.remove("id");
         fields.remove("type");
     }
+    if let Some(helper) = mcp::helper(kind) {
+        return mcp::run(
+            ctx,
+            lane.as_ref().ok_or_else(disconnected)?,
+            cwd.as_deref(),
+            (kind, helper),
+            params,
+            timeout,
+            omp,
+        )
+        .await;
+    }
     if !omp && let Some(request) = session::adapter_request(kind, command) {
         let response = lane
             .as_ref()
@@ -709,4 +715,40 @@ fn repository_page_commands_have_native_handlers() {
         }
     }
     assert!(checked >= 50);
+}
+
+#[tokio::test]
+async fn agent_and_settings_list_mcp_on_the_same_bridge() {
+    let (_profile, ctx) = super::desktop_resume::test_desktop();
+    let name = "mcp-app-list";
+    let (task, mut calls) = crate::sidecar::register_test_bridge_lane(name);
+    ctx.name_lane("held", Some(name.into()));
+    crate::sidecar::unregister_test_lane(name);
+    let list = json!({"type":"get_mcp_servers"});
+    let settings = page(&ctx, "held", &json!({"command":list})).await.unwrap();
+    assert_eq!(settings["success"], true, "{settings}");
+    let app = super::desktop_control::command(&ctx, "held", list, Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert_eq!(app, settings);
+    for _ in 0..2 {
+        assert_eq!(
+            calls.try_recv().unwrap(),
+            ("get_mcp_servers".into(), json!({}))
+        );
+    }
+    let added = super::desktop_control::command(&ctx,"held",
+        json!({"type":"mcp_add","name":"docs","scope":"user","config":{"transport":"stdio","command":"test-docs"}}),
+        Duration::from_secs(1)).await.unwrap();
+    assert_eq!(added["success"], true, "{added}");
+    assert_eq!(calls.try_recv().unwrap().0, "mcp_add");
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), calls.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        ("mcp_sync".into(), json!({"names":["docs"]}))
+    );
+    ctx.name_lane("held", None);
+    task.await.unwrap();
 }

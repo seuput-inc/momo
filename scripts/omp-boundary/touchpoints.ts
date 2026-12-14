@@ -2247,7 +2247,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "helper",
 		contract: "internal",
 		summary:
-			"MCP changes without a session, for a tab on another backend: stock's `addMCPServer`, the sign-in (`findMcpServerForAuth` + `reauthorizeMcpServer`, the browser through `openPath`), the auth state a row shows (`lookupMcpOAuthCredential`, `hasMcpAuthorizationHeader`) and a live test with `MCPManager.prepareConfig` (refreshes an expired token) and the MCP client.",
+			"MCP changes without a session, for a tab on another backend: stock's `addMCPServer`, `setMcpServerEnabled`, `removeMCPServer`, the sign-in (`findMcpServerForAuth` + `reauthorizeMcpServer`, the browser through `openPath`), the auth state a row shows (`lookupMcpOAuthCredential`, `hasMcpAuthorizationHeader`) and a live test with `MCPManager.prepareConfig` (refreshes an expired token) and the MCP client.",
 		files: ["resources/gui-bridge/stock-helper/mcp.ts"],
 		stock: [
 			"@oh-my-pi/pi-utils",

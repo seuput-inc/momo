@@ -977,7 +977,7 @@ impl Ctx {
         Ok(())
     }
 
-    pub(super) async fn apply_extension_plan(&self, tab: &str, _seq: u64, plan: &Value) -> R<()> {
+    pub(super) async fn apply_extension_plan(&self, tab: &str, seq: u64, plan: &Value) -> R<()> {
         if plan["restart"].as_bool() == Some(true) {
             let file = self.with(|pool| {
                 pool.entry_mut(tab).and_then(|entry| {
@@ -987,6 +987,33 @@ impl Ctx {
             });
             self.start_or_restart(tab, "restart", file).await?;
         } else {
+            // The native desktop has no main process consuming reloadExtensions.
+            // Use the captured lane, after the pool's existing busy-turn fence.
+            if plan["mcp"].is_object()
+                && let Some(lane) = self.with(|pool| {
+                    pool.desktop.as_ref()?;
+                    let entry = pool.entry(tab)?;
+                    (entry.seq == seq
+                        && entry.backend.unwrap_or(crate::agent::BackendId::Omp)
+                            == crate::agent::BackendId::Omp)
+                        .then(|| entry.local_lane.clone())
+                        .flatten()
+                })
+            {
+                let params = if plan["mcp"]["all"] == true {
+                    json!({})
+                } else {
+                    json!({"names":plan["mcp"]["names"]})
+                };
+                tokio::spawn(async move {
+                    if let Err(error) = lane
+                        .bridge("mcp_sync", &params, std::time::Duration::from_secs(120))
+                        .await
+                    {
+                        eprintln!("momo-core: MCP sync failed: {}", error.code);
+                    }
+                });
+            }
             self.push(&json!({"k": "reloadExtensions", "tab": tab, "plan": plan}));
         }
         Ok(())

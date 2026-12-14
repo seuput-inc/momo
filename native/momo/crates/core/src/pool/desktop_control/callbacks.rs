@@ -798,7 +798,17 @@ pub(in crate::pool) async fn command(
         ticket.finish(refused).await?;
         return result;
     }
-    if pool::desktop_gui::repository_command(&kind) {
+    // These are desktop operations even for a tab with a live stock process.
+    // Keep the app action allowlist as narrow as agentctl/app/guard.rs.
+    if pool::desktop_gui::repository_command(&kind)
+        || matches!(kind.as_str(), "get_mcp_servers" | "mcp_add" | "mcp_reauth")
+        || (kind == "mcp_action" && request["action"] == "adopt")
+    {
+        let timeout = match kind.as_str() {
+            "mcp_reauth" => Duration::from_secs(360),
+            "mcp_add" | "mcp_action" => Duration::from_secs(60),
+            _ => timeout,
+        };
         return pool::desktop_gui::page(
             ctx,
             tab,
