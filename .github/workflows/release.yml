@@ -16,7 +16,8 @@
 # `bun run gate` runs locally), all of it starting right after `prepare`:
 # `build` builds the app bundle (`out/`) once and uploads it; `static` runs
 # types, Biome and the surface policy. Two renderer shards run alongside
-# Momo's own Rust (fmt, clippy, `cargo test`, with Windows unit sharded 1/2 & 2/2)
+# Momo's own Rust (fmt, clippy, `cargo test`, with Windows unit sharded 1/2 & 2/2
+# and macOS momo-core's unit tests on its integration leg)
 # on Linux, Windows and macOS arm64; single-producer `bins-linux`, `bins-mac` and
 # `bins-win` warm `momo-bin` once per OS (zero cache contention) and `bins-win` /
 # Wave-2 `bins-mac-test` warm the Tauri hosts while keeping the Wave-1 macOS burst
@@ -155,8 +156,9 @@ jobs:
             exit 1
           fi
           MIN_OMP=$(jq -er 'select(type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' src/shared/omp-minimum.json)
+          # One compatibility line, every backend alike; What's New drops it by its `Requires omp **` start (release-summary.ts).
           # shellcheck disable=SC2016 # literal backticks are Markdown
-          printf '\n---\n\nMomo works out of the box with Provider CLIs and Direct LLM APIs. When using the optional OMP adapter, omp **%s** or newer is required (`omp update`).\n' "$MIN_OMP" >> notes/notes.md
+          printf '\n---\n\nRequires omp **%s** or newer for OMP accounts (`omp update`).\n' "$MIN_OMP" >> notes/notes.md
 
           CI_VERIFIED_FILE=$(mktemp)
           CI_VIA_FILE=$(mktemp)
@@ -934,6 +936,10 @@ jobs:
   # (Linux), clippy with warnings denied and `cargo test`, as ci.yml's `native`
   # (.github/actions/native-check). Much of the core is platform code that only
   # its own OS compiles and runs.
+  # macOS arm64 runs momo-core's unit tests on the integration leg and every other lib crate's on the unit leg
+  # (`unit-crates`, each the other's complement, one workspace build each): on one 3-vCPU, 7 GB runner the unit leg's
+  # 19 units (all ten crates' tests beside nine libs) starved the lib chain they wait on, 192-811 s of build against
+  # 85-208 s for the same chain on the integration leg of the same runs (v0.18.1 run 49294402528: 718 s vs 153 s).
   native:
     name: native (${{ matrix.name }})
     needs: prepare
@@ -980,15 +986,18 @@ jobs:
           - os: macos-latest
             name: macos arm64 unit
             checks: unit
+            unit-crates: "!momo_core"
           - os: macos-latest
             name: macos arm64 integration
             checks: integration
+            unit-crates: momo_core
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/native-check
         with:
           checks: ${{ matrix.checks }}
           shard: ${{ matrix.shard }}
+          unit-crates: ${{ matrix.unit-crates }}
       - if: failure()
         shell: bash
         run: bash scripts/ci-failure.sh

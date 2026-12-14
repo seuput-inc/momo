@@ -12,9 +12,21 @@
 // binary, and every listed test is dealt to exactly one shard (sorted round-robin per binary), so a new crate or test
 // can never be skipped silently.
 //
+// Crate split (NATIVE_UNIT_CRATES, native-check's `unit-crates`): a leg may run only some lib crates' unit tests, the
+// other leg of the same OS running the rest ("momo_core" here, "!momo_core" there). It still builds with the one
+// `cargo test --workspace` command, so every unit it compiles has the workspace's features; rustc-stub.sh compiles an
+// empty stand-in for the lib-test units it leaves out, and in a `--lib` build for the libs only those units link. On
+// macOS arm64 one leg compiling all ten crates' tests beside their libs took 192-811 s (median ~590 s) while the
+// integration leg built the same lib chain in 85-208 s (release runs 49245146629, 49294402528 and 24 more): momo-core's
+// tests and the momo-agentctl lib only they link move to the integration leg, which builds every lib anyway.
+// NATIVE_UNIT_WITH_INTEGRATION=1 builds `--lib --bins --test '*'` in that one graph, so the integration step after it
+// finds its bins and integration tests built.
+//
 // Usage (in native/momo): node unit-shard.mjs <index>/<total>
 
 import { spawn, spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -57,6 +69,7 @@ export function discoverTestBinaries(cargoJsonStdout, seen = new Set()) {
 				name: String(msg.target?.name ?? msg.manifest_path),
 				manifestPath: msg.manifest_path,
 				executable: msg.executable,
+				kinds: Array.isArray(msg.target?.kind) ? msg.target.kind.map(String) : [],
 			});
 		}
 	}
@@ -64,19 +77,142 @@ export function discoverTestBinaries(cargoJsonStdout, seen = new Set()) {
 	return targets;
 }
 
-/** Manifest paths of workspace members whose lib target has unit tests, from `cargo metadata --no-deps` JSON. */
-export function workspaceLibManifests(metadataJson) {
+/** A lib target kind (`lib`, `rlib`, `cdylib`, ...), as opposed to a bin's or an integration test's. */
+export function isLibKind(kind) {
+	return kind === "lib" || kind.endsWith("lib");
+}
+
+/** Workspace members' testable lib targets from `cargo metadata` JSON (`--no-deps` or full), sorted by manifest. */
+export function workspaceLibTargets(metadataJson) {
 	const metadata = JSON.parse(metadataJson);
 	const members = new Set(metadata.workspace_members ?? []);
-	return metadata.packages
-		.filter(pkg => members.has(pkg.id))
-		.filter(pkg =>
-			pkg.targets.some(
-				target => target.kind.some(kind => kind === "lib" || kind.endsWith("lib")) && target.test !== false,
-			),
-		)
-		.map(pkg => pkg.manifest_path)
+	const libs = [];
+	for (const pkg of metadata.packages) {
+		if (!members.has(pkg.id)) continue;
+		const target = pkg.targets.find(item => item.kind.some(isLibKind) && item.test !== false);
+		if (target)
+			libs.push({ id: pkg.id, name: target.name, manifestPath: pkg.manifest_path, srcPath: target.src_path });
+	}
+	return libs.sort((a, b) => a.manifestPath.localeCompare(b.manifestPath));
+}
+
+/** Manifest paths of workspace members whose lib target has unit tests, from `cargo metadata --no-deps` JSON. */
+export function workspaceLibManifests(metadataJson) {
+	return workspaceLibTargets(metadataJson)
+		.map(lib => lib.manifestPath)
 		.sort();
+}
+
+/** The one test of the stand-in rustc-stub.sh compiles in place of a unit another leg runs. */
+export const STAND_IN_TEST = "native_check_stand_in";
+
+export const STAND_IN_SOURCE = `// A workspace unit another native-check leg runs (.github/actions/native-check/rustc-stub.sh).
+#[test]
+fn ${STAND_IN_TEST}() {}
+`;
+
+/** `unit-crates`: "" runs every lib crate's unit tests (null), "a,b" only those, "!a,b" every other. Lib target names. */
+export function parseCrateFilter(spec) {
+	const text = (spec ?? "").trim();
+	if (text === "") return null;
+	const exclude = text.startsWith("!");
+	const names = text
+		.slice(exclude ? 1 : 0)
+		.split(",")
+		.map(name => name.trim());
+	if (names.some(name => !/^[A-Za-z0-9_]+$/.test(name)))
+		throw new Error(`Invalid native-check unit-crates: ${JSON.stringify(spec)}`);
+	return { exclude, names: [...new Set(names)].sort() };
+}
+
+/** Whether a leg with `filter` (from parseCrateFilter) runs lib crate `name`'s unit tests. */
+export function includesCrate(filter, name) {
+	return filter === null || filter.names.includes(name) !== filter.exclude;
+}
+
+/** The legs of one OS (their filters) that would not run every lib crate's unit tests exactly once: each crate the
+ * filters name, and "(any other crate)", with how many legs run it. Empty when the legs partition the crates. */
+export function crateFilterCoverage(filters) {
+	const other = "(any other crate)";
+	const names = [...new Set(filters.flatMap(filter => filter?.names ?? []))].sort();
+	return [...names, other]
+		.map(name => ({ name, legs: filters.filter(filter => includesCrate(filter, name === other ? "" : name)).length }))
+		.filter(({ legs }) => legs !== 1);
+}
+
+/**
+ * The unit-test runs of one OS's native-check legs (their `checks`, `shard` and `unit-crates` inputs), as filters for
+ * crateFilterCoverage: null for a leg running every lib crate's, a shard set 1/n..n/n of one `unit-crates` counted once.
+ * Throws on an incomplete or repeated shard set.
+ */
+export function unitTestLegs(legs) {
+	const filters = [];
+	const shardSets = new Map();
+	for (const leg of legs) {
+		const crates = leg.unitCrates ?? "";
+		if (leg.checks === "all") filters.push(null);
+		else if (leg.checks === "integration" && crates !== "") filters.push(parseCrateFilter(crates));
+		else if (leg.checks === "unit" && !leg.shard) filters.push(parseCrateFilter(crates));
+		else if (leg.checks === "unit") {
+			const { shard, total } = parseShardSpec(leg.shard);
+			const key = `${crates}\n${total}`;
+			if (!shardSets.has(key)) shardSets.set(key, { crates, total, shards: [] });
+			shardSets.get(key).shards.push(shard);
+		}
+	}
+	for (const { crates, total, shards } of shardSets.values()) {
+		const sorted = [...shards].sort((a, b) => a - b);
+		if (sorted.length !== total || sorted.some((shard, index) => shard !== index + 1))
+			throw new Error(`native-check unit shards of ${JSON.stringify(crates)} are ${sorted.join(", ")} of ${total}`);
+		filters.push(parseCrateFilter(crates));
+	}
+	return filters;
+}
+
+/**
+ * The workspace units a leg running `filter`'s crates compiles as stand-ins (rustc-stub.sh): the lib-test units of the
+ * other lib crates and, when `libs` (a `--lib` build, where only lib tests link libs), the libs the build compiles that
+ * none of the remaining lib tests links. A build with bins and integration tests keeps every lib. `metadataJson` is a
+ * full `cargo metadata` (its `resolve` graph). Throws when the filter names no workspace lib crate or leaves none.
+ */
+export function standInPlan(metadataJson, filter, { libs }) {
+	const targets = workspaceLibTargets(metadataJson);
+	const unknown = filter.names.filter(name => !targets.some(lib => lib.name === name));
+	if (unknown.length > 0)
+		throw new Error(`native-check unit-crates names no workspace lib crate: ${unknown.join(", ")}`);
+	const run = targets.filter(lib => includesCrate(filter, lib.name));
+	if (run.length === 0) throw new Error("native-check unit-crates leaves no lib crate to test");
+	const stubTests = targets.filter(lib => !includesCrate(filter, lib.name));
+	if (!libs) return { run, stubTests, stubLibs: [] };
+
+	const nodes = new Map(JSON.parse(metadataJson).resolve.nodes.map(node => [node.id, node]));
+	const members = new Set(targets.map(lib => lib.id));
+	// A lib test links its package's normal, dev and build dependencies; a lib, its normal and build ones.
+	const linked = tests => {
+		const seen = new Set();
+		const stack = tests.flatMap(lib => depsOf(nodes, lib.id, ["normal", "dev", "build"]));
+		while (stack.length > 0) {
+			const id = stack.pop();
+			if (!members.has(id) || seen.has(id)) continue;
+			seen.add(id);
+			stack.push(...depsOf(nodes, id, ["normal", "build"]));
+		}
+		return seen;
+	};
+	const built = linked(targets);
+	const needed = linked(run);
+	return { run, stubTests, stubLibs: targets.filter(lib => built.has(lib.id) && !needed.has(lib.id)) };
+}
+
+function depsOf(nodes, id, kinds) {
+	return (nodes.get(id)?.deps ?? [])
+		.filter(dep => dep.dep_kinds.some(kind => kinds.includes(kind.kind ?? "normal")))
+		.map(dep => dep.pkg);
+}
+
+/** rustc-stub.sh's list form of `libs`' sources: each path between colons, "" for none. */
+export function standInList(libs) {
+	return libs.length === 0 ? "" : `:${libs.map(lib => lib.srcPath).join(":")}:`;
 }
 
 /** Workspace lib manifests that produced no test binary (must be empty). */
@@ -192,9 +328,9 @@ function cargo(args) {
 
 // Cargo emits compiler-artifact only once a test executable is ready. Keep the full
 // workspace feature graph and one compile, without making earlier crates wait for momo-core.
-async function* buildBinaries() {
-	const args = ["test", "--locked", "--workspace", "--lib", "--no-run", "--message-format=json-render-diagnostics"];
-	const child = spawn("cargo", args, { stdio: ["ignore", "pipe", "inherit"] });
+async function* buildBinaries(selection, env) {
+	const args = ["test", "--locked", "--workspace", ...selection, "--no-run", "--message-format=json-render-diagnostics"];
+	const child = spawn("cargo", args, { env, stdio: ["ignore", "pipe", "inherit"] });
 	const finished = new Promise(resolve => {
 		child.on("error", resolve);
 		child.on("close", resolve);
@@ -240,18 +376,69 @@ async function execute(plan, tag) {
 	return failed;
 }
 
+/** The runner's swap use at the end, so a slow build shows whether it paged (7 GB on the macOS arm64 runner). */
+function swapUsage() {
+	try {
+		if (process.platform === "darwin")
+			return spawnSync("sysctl", ["-n", "vm.swapusage"], { encoding: "utf8" }).stdout?.trim() ?? "";
+		if (process.platform === "linux") {
+			const info = fs.readFileSync("/proc/meminfo", "utf8");
+			const mib = key => Math.round(Number(new RegExp(`^${key}:\\s+(\\d+)`, "m").exec(info)?.[1] ?? 0) / 1024);
+			return `used = ${mib("SwapTotal") - mib("SwapFree")}M of ${mib("SwapTotal")}M`;
+		}
+	} catch {
+		return "";
+	}
+	return "";
+}
+
+/** The stand-ins and rustc-stub.sh environment of a crate-split leg (see the header), or the plain environment. */
+function splitEnvironment(filter, withIntegration, metadataJson, tag) {
+	if (filter === null) {
+		if (withIntegration) throw new Error(`${tag}: NATIVE_UNIT_WITH_INTEGRATION needs NATIVE_UNIT_CRATES`);
+		return { env: process.env, dir: null };
+	}
+	if (process.platform === "win32") throw new Error(`${tag}: NATIVE_UNIT_CRATES needs rustc-stub.sh (bash), not Windows`);
+	if (process.env.RUSTC_WRAPPER)
+		throw new Error(`${tag}: NATIVE_UNIT_CRATES sets RUSTC_WRAPPER, already ${JSON.stringify(process.env.RUSTC_WRAPPER)}`);
+	const plan = standInPlan(metadataJson, filter, { libs: !withIntegration });
+	const real = libs => libs.map(lib => ({ ...lib, srcPath: fs.realpathSync(lib.srcPath) }));
+	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "native-check-stand-in-")));
+	const source = path.join(dir, "stand_in.rs");
+	fs.writeFileSync(source, STAND_IN_SOURCE);
+	const names = libs => libs.map(lib => lib.name).join(", ") || "none";
+	console.log(
+		`${tag}: unit tests of ${names(plan.run)}; stand-ins for the unit tests of ${names(plan.stubTests)} (another leg runs them) and for the libs ${names(plan.stubLibs)}`,
+	);
+	const env = {
+		...process.env,
+		RUSTC_WRAPPER: path.join(path.dirname(fileURLToPath(import.meta.url)), "rustc-stub.sh"),
+		NATIVE_UNIT_STUB_TESTS: standInList(real(plan.stubTests)),
+		NATIVE_UNIT_STUB_LIBS: standInList(real(plan.stubLibs)),
+		NATIVE_UNIT_STUB_SOURCE: source,
+	};
+	return { env, dir };
+}
+
 async function main() {
 	const { shard, total } = parseShardSpec(process.argv[2] ?? process.env.SHARD_SPEC);
 	const parallel = Number(process.env.NATIVE_UNIT_PARALLEL_BINARIES) || DEFAULT_PARALLEL_BINARIES;
 	const tag = `[native-check] shard ${shard}/${total}`;
+	const filter = parseCrateFilter(process.env.NATIVE_UNIT_CRATES);
+	const withIntegration = process.env.NATIVE_UNIT_WITH_INTEGRATION === "1";
 
 	const started = Date.now();
-	const libManifests = workspaceLibManifests(cargo(["metadata", "--locked", "--format-version", "1", "--no-deps"]));
+	const metadataJson = cargo(["metadata", "--locked", "--format-version", "1", ...(filter ? [] : ["--no-deps"])]);
+	const libManifests = workspaceLibManifests(metadataJson);
+	const { env, dir } = splitEnvironment(filter, withIntegration, metadataJson, tag);
+	const selection = withIntegration ? ["--lib", "--bins", "--test", "*"] : ["--lib"];
 	const targets = [];
 	let discoveredTotal = 0;
 	let shardTotal = 0;
 	async function* plans() {
-		for await (const target of buildBinaries()) {
+		for await (const target of buildBinaries(selection, env)) {
+			// The bins' and integration tests' harnesses of a NATIVE_UNIT_WITH_INTEGRATION build: the next step runs them.
+			if (withIntegration && !target.kinds.some(isLibKind)) continue;
 			targets.push(target);
 			const listed = spawnSync(target.executable, ["--list", "--format", "terse"], {
 				cwd: path.dirname(target.manifestPath),
@@ -264,6 +451,13 @@ async function main() {
 				throw new Error(`Listing ${target.name} failed: ${listed.status}`);
 			}
 			const tests = parseTestList(listed.stdout);
+			const standIn = tests.includes(STAND_IN_TEST);
+			if (!includesCrate(filter, target.name)) {
+				if (!standIn) console.log(`${tag}: ${target.name} was compiled for real; another leg runs its unit tests`);
+				continue;
+			}
+			// A stand-in stays fresh for cargo while its source exists, so a target dir reused across legs could hand one over.
+			if (standIn) throw new Error(`${tag}: ${target.name}'s unit-test binary is a rustc-stub.sh stand-in`);
 			const mine = selectShard(tests, shard, total);
 			discoveredTotal += tests.length;
 			shardTotal += mine.length;
@@ -285,11 +479,19 @@ async function main() {
 			yield () => execute(plan, tag);
 		}
 	}
-	const results = await runPool(tasks(), parallel);
+	let results;
+	try {
+		results = await runPool(tasks(), parallel);
+	} finally {
+		// Gone, the stand-in source makes cargo rebuild every stand-in from the crate's own source on its next build.
+		if (dir) fs.rmSync(dir, { recursive: true, force: true });
+	}
 
 	console.log(
 		`${tag}: completed ${shardTotal}/${discoveredTotal} workspace unit tests in ${Math.round((Date.now() - started) / 1000)}s`,
 	);
+	const swap = swapUsage();
+	if (swap) console.log(`${tag}: swap at the end: ${swap}`);
 	if (results.some(Boolean)) process.exit(1);
 }
 
