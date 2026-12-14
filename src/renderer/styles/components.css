@@ -2568,19 +2568,6 @@ html[data-input="touch"]
 	white-space: nowrap;
 }
 
-/* Files a reply names: under the reply, separated cleanly from prose. */
-.omp-chat-media-list {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: start;
-	gap: var(--sc-space-2);
-	margin-top: var(--sc-space-3);
-}
-
-.omp-chat-media-list > .omp-chat-media {
-	margin: 0;
-}
-
 .omp-tool-media {
 	display: flex;
 	flex-wrap: wrap;
@@ -2879,17 +2866,13 @@ html[data-input="touch"]
 	margin-top: var(--sc-space-2);
 }
 
-/* Pictures, players and named files under a message in the subagent transcript sheet. */
+/* Pictures and players under a message in the subagent transcript sheet. */
 .omp-subagent-media {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: start;
 	gap: var(--sc-space-2);
 	margin-top: var(--sc-space-1-5);
-}
-
-.omp-subagent-media > .omp-chat-media-list {
-	margin-top: 0;
 }
 
 .omp-work-images-more {

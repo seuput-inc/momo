@@ -389,7 +389,6 @@ export function WritePlaceholder(props: ToolRendererProps) {
 // for both places it draws, since what this file adds runs on the phone's first screen.
 const a2uiChunk = () => import("./renderers/A2uiRenderer");
 const LazyA2uiCard = lazyChunk(() => a2uiChunk().then(module => ({ default: module.A2uiCard })));
-export const LazyA2uiImages = lazyChunk(() => a2uiChunk().then(module => ({ default: module.A2uiImages })));
 const LazyA2uiWaiting = lazyChunk(() => a2uiChunk().then(module => ({ default: module.A2uiWaiting })));
 
 /**

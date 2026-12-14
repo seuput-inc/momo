@@ -3,8 +3,8 @@
  * - file cards (A26/A111, cc765fa): the composer chips each `@path` the draft
  *   names with its name, its type and size in the tooltip and no preview (the
  *   compact chips of 15a52353; a word that names no file gets none) and × takes
- *   the mention out; a reply's Excel, CSV and PowerPoint files get cards under
- *   it, a removed one draws nothing (a reply's PDF page: chat-media.e2e.ts);
+ *   the mention out; explicit Excel, CSV and PowerPoint embeds get cards,
+ *   while links and quoted paths stay inline;
  * - the side panel's Subagent view (A81): a sidebar subagent row dragged onto
  *   the session opens its transcript in the side panel, and the row menu's
  *   "Open in side panel" does the same for another agent;
@@ -30,7 +30,6 @@ type Theme = "light" | "dark";
 const TEXT = {
 	en: {
 		cards: "Attached files",
-		replyFiles: "Files in this reply",
 		remove: "Remove notes.txt",
 		openInPanel: "Open in side panel",
 		subagentTitle: "Subagent",
@@ -45,7 +44,6 @@ const TEXT = {
 	},
 	ko: {
 		cards: "첨부한 파일",
-		replyFiles: "이 답변의 파일",
 		remove: "notes.txt 빼기",
 		openInPanel: "사이드 패널에서 열기",
 		subagentTitle: "서브에이전트",
@@ -156,10 +154,9 @@ for (const language of variants(["en", "ko"] as const))
 				await input.fill("");
 				await expect(draftCards).toHaveCount(0);
 
-				// ── File cards under a reply ────────────────────────────────────
+				// Explicit document embeds draw in place. The link adds no cards below the reply.
 				await send(page, "fixture documents");
-				const replyCards = page.getByRole("group", { name: text.replyFiles }).last();
-				// The fixture's fourth file is gone: a reply draws nothing for it, never a "Deleted" card (32a4f3dab).
+				const replyCards = page.locator('.markdown-body:has(a[href="docs/deck.pptx"])');
 				await expect(replyCards.locator("[data-file-card]")).toHaveCount(3, { timeout: 30_000 });
 				await expect(replyCards.locator('[data-file-card="spreadsheet"][data-state="ready"]')).toContainText(
 					"Excel · ",
@@ -169,6 +166,7 @@ for (const language of variants(["en", "ko"] as const))
 					"Roadmap 2025",
 				);
 				await expect(replyCards.locator('[data-file-card][data-state="missing"]')).toHaveCount(0);
+				await expect(page.locator("[data-reply-files]")).toHaveCount(0);
 				await replyCards.scrollIntoViewIfNeeded();
 				await capture(page, `${language}-${theme}-reply-cards`);
 

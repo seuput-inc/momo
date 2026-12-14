@@ -1,16 +1,11 @@
 /**
- * Which local files the chat shows as media, and where it finds them. Stock
- * tool results carry only text and image blocks: a video, a sound or a
- * document reaches the transcript as a path — a read's `details.mediaPath`,
- * a write's `resolvedPath`, tts's "Saved … to <path>", a browser recording's
- * returned `{ path }` — or as a path the reply links or quotes. Players and
- * chips read those files through the Files viewer's `fs.readBinary`, never
- * through a `file:` URL.
+ * Classify explicit Markdown embeds and resolve inline file links. Stock tools
+ * return audio and video by path (read, write, tts and browser recordings).
+ * Players use the Files viewer's media source.
  */
 import { resultDetails, resultText } from "../../../lib/format";
 import { asRecord } from "../../../lib/wire-value";
 import { viewerKind } from "../../panels/viewers/file-kind";
-import { workFilePathKey } from "../edit-args";
 
 export type ChatMediaKind = "video" | "audio";
 /**
@@ -21,11 +16,6 @@ export type ChatMediaKind = "video" | "audio";
  */
 export type ChatFileKind = "image" | "pdf" | "html" | "document" | "file";
 export type ChatReferenceKind = ChatMediaKind | ChatFileKind;
-
-export interface ChatFileReference {
-	path: string;
-	kind: ChatReferenceKind;
-}
 
 /** `video`/`audio` by the Files viewer's own extension table, else null. */
 export function chatMediaKind(path: string): ChatMediaKind | null {
@@ -127,89 +117,4 @@ export function toolResultMedia(
 		const kind = path ? chatMediaKind(path) : null;
 		return kind ? [{ path, kind }] : [];
 	});
-}
-
-const LINK = /(!?)\[(?:[^\]\\\n]|\\.)*\]\(\s*(<[^>\n]*>|[^\s)]+)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g;
-const DEFINITION = /^ {0,3}\[[^\]\n]+\]:\s*(<[^>\n]*>|\S+)/gm;
-const CODE_SPAN = /`([^`\n]+)`/g;
-const HTML_IMG = /<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
-
-function unwrapHref(href: string): string {
-	return href.startsWith("<") && href.endsWith(">") ? href.slice(1, -1) : href;
-}
-
-/** Compare decoded paths on the session host, including Windows paths in a Mac or phone view. */
-export function chatFileKey(path: string, cwd = ""): string {
-	return workFilePathKey(path.replace(/\\/g, "/").replace(/^\/(?=[a-z]:\/)/i, ""), cwd);
-}
-
-function outsideFences(markdown: string): string {
-	const prose: string[] = [];
-	let fence: string | null = null;
-	for (const line of markdown.split("\n")) {
-		const marker = FENCE.exec(line)?.[1];
-		if (fence) {
-			if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = null;
-			continue;
-		}
-		if (marker) {
-			fence = marker;
-			continue;
-		}
-		prose.push(line);
-	}
-	return prose.join("\n");
-}
-
-function embeddedImages(text: string): string[] {
-	// A picture the reply embeds (`![…](…)`, `<img src>`) already shows in place: a link to the same file
-	// (`[a.png](file:///…/a.png)`) must not draw it a second time as a card under the reply.
-	const embedded: string[] = [];
-	const embed = (href: string) => {
-		const path = localFilePath(unwrapHref(href));
-		if (path && chatReferenceKind(path) === "image") embedded.push(path);
-	};
-	for (const match of text.matchAll(LINK)) if (match[1]) embed(match[2] ?? "");
-	for (const match of text.matchAll(HTML_IMG)) embed(match[1] ?? match[2] ?? match[3] ?? "");
-	return embedded;
-}
-
-export function embeddedImagePaths(markdown: string): string[] {
-	return markdown.includes("![") || /<img\b/i.test(markdown) ? embeddedImages(outsideFences(markdown)) : [];
-}
-
-/**
- * Local media and documents the reply names by link (`[demo](out/demo.mp4)`,
- * a reference definition) or as a quoted path (`` `out/demo.mp4` ``), deduped,
- * in order. Image embeds and raw `<video>`/`<audio>` already render in place
- * (a picture an embed shows draws no card even where a link or quote names it again),
- * fenced code is a command or a listing rather than a mention, and a code span
- * with spaces or shell syntax is a command, not a path.
- */
-export function referencedFiles(markdown: string): ChatFileReference[] {
-	const text = outsideFences(markdown);
-	const candidates: { index: number; href: string }[] = [];
-	for (const match of text.matchAll(LINK)) {
-		if (!match[1]) candidates.push({ index: match.index, href: match[2] ?? "" });
-	}
-	for (const match of text.matchAll(DEFINITION)) candidates.push({ index: match.index, href: match[1] ?? "" });
-	for (const match of text.matchAll(CODE_SPAN)) {
-		const quoted = (match[1] ?? "").trim();
-		if (quoted && !/[\s*?{}$|<>;&]/.test(quoted)) candidates.push({ index: match.index, href: quoted });
-	}
-	const embedded = new Set(embeddedImages(text).map(path => chatFileKey(path)));
-	const seen = new Set<string>();
-	const references: ChatFileReference[] = [];
-	for (const { href } of candidates.sort((a, b) => a.index - b.index)) {
-		const path = localFilePath(unwrapHref(href));
-		// A network share needs an explicit click before the tab reads it.
-		if (path && /^[\\/]{2}/.test(path)) continue;
-		const kind = path ? chatReferenceKind(path) : null;
-		const key = path ? chatFileKey(path) : "";
-		if (!path || !kind || seen.has(key) || (kind === "image" && embedded.has(key))) continue;
-		seen.add(key);
-		references.push({ path, kind });
-	}
-	return references;
 }

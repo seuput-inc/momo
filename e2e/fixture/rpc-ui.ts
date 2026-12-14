@@ -3098,10 +3098,11 @@ TPS_{\\text{decode}}
 \\[
 T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\text{输入预处理}} + T_{\\text{输入分词}} + T_{\\text{首令牌等待}} + \\frac{N_{\\text{输出令牌总数}}-1}{TPS_{\\text{decode}}} + T_{\\text{结果后处理}} + T_{\\text{客户端渲染}}
 \\]`;
-	// File cards (MixA A26/A111): the Office and CSV files a reply names get a card
-	// under it; the e2e writes them into the project, and `docs/gone.docx` is missing.
-	const DOCUMENTS_REPLY =
-		"Wrote the numbers to `docs/q3.xlsx` and `docs/table.csv`, the slides to [the deck](docs/deck.pptx); `docs/gone.docx` was removed.";
+	// Only the three explicit embeds draw cards. The deck link and quoted path stay inline.
+	const DOCUMENTS_REPLY = [
+		"See [the deck](docs/deck.pptx). `docs/gone.docx` was removed.",
+		"![](docs/q3.xlsx) ![](docs/table.csv) ![](docs/deck.pptx)",
+	].join("\n\n");
 	// Bare path mentions (MixA A116/A117): a file with a line, a folder in inline
 	// code, a Korean line reference, and a path that does not exist.
 	const PATHS_REPLY = [
@@ -4622,9 +4623,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 		} else if (message === "fixture media") {
 			// The agent renders a clip with ffmpeg, reads it back and speaks a narration with
 			// stock tts. Stock results name those files only by path (read's mediaPath, tts's
-			// "Saved … to"); the reply links one, quotes others (a long recording past any IPC
-			// cap, a picture, a frame the read already showed, a PDF, a page) and names a file
-			// that is gone. A finished subagent made media of its own.
+			// "Saved … to"). The reply embeds media and documents alongside ordinary links.
 			const out = nodePath.join(process.cwd(), "out");
 			fs.mkdirSync(out, { recursive: true });
 			for (const name of ["clip.webm", "tone.mp3"])
@@ -4678,7 +4677,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 					content: [
 						{
 							type: "text",
-							text: "Checked the clip; the narration is `out/tone.mp3`, the chart `out/chart.svg`.",
+							text: "Checked the clip. See [chart.svg](out/chart.svg).\n\n![](out/tone.mp3)",
 						},
 					],
 				},
@@ -4780,7 +4779,11 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 				content: [
 					{
 						type: "text",
-						text: "Rendered [the clip](out/clip.webm) with a narration in `out/tone.mp3`; the full take is `out/long.mp4`. Frame `out/frame.png`, chart `out/chart.svg`, report `out/report.pdf` and page `out/page.html`, all of it packed in `out/bundle.zip`. The first draft `out/draft.mp4` is gone.",
+						text: [
+							"Rendered [the clip](out/clip.webm). Frame `out/frame.png`. See [the chart](out/chart.svg).",
+							"![](out/clip.webm) ![](out/tone.mp3) ![](out/long.mp4) ![](out/draft.mp4)",
+							"![chart.svg](out/chart.svg) ![](out/report.pdf) ![](out/page.html) ![](out/bundle.zip)",
+						].join("\n\n"),
 					},
 				],
 				timestamp: Date.now(),

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 // 1. The Hangul reading rules are `:root:lang(ko)` selectors; the HTML entries ship `<html lang="en">`, so they only
 //    match once the UI sets the page's language (i18n.tsx, pinned by lib/i18n-document-lang.test.tsx). A link's peek
 //    card opens outside the transcript and takes the wrapping rule itself ("텍스트에 / 서" split mid-word).
-// 2. On a 390 px phone a chat file card (prompt attachments, files a reply names) stayed 240 px wide although the cards
+// 2. On a 390 px phone a prompt attachment card stayed 240 px wide although the cards
 //    stack one per line: a long name kept 148 px beside the two touch buttons, with a blank strip beside the card.
 const components = readFileSync(new URL("./components.css", import.meta.url), "utf8");
 const mobile = readFileSync(new URL("./mobile.css", import.meta.url), "utf8");
@@ -34,8 +34,7 @@ describe("Korean reading rules", () => {
 });
 
 describe("chat file cards on a phone and compact file chips", () => {
-	const previewCards =
-		'html[data-shell="phone"] :is(.omp-chat-media-list, .omp-prompt-files) > .omp-file-card[data-shape="card"]';
+	const previewCards = 'html[data-shell="phone"] .omp-prompt-files > .omp-file-card[data-shape="card"]';
 
 	it("scope full-width 5/2 framing to preview cards only, leaving non-preview files as auto-width inline chips", () => {
 		expect(block(mobile, previewCards)).toMatch(/width:\s*100%;/);

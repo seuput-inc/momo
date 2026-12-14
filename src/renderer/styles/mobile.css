@@ -379,7 +379,7 @@ html[data-input="touch"] .omp-file-card[data-shape="row"] .omp-file-card-actions
 	--hit-gap-y: 6px;
 }
 
-html[data-input="touch"] :is(.omp-chat-media-list, .omp-prompt-files) {
+html[data-input="touch"] .omp-prompt-files {
 	gap: var(--sc-space-2);
 }
 
@@ -438,11 +438,11 @@ html[data-shell="phone"] .omp-file-card-view {
 
 /* On a phone, preview cards fill the column with a lower 5/2 frame; files without a preview stay compact
    inline chips (`data-shape="row"`) that flow naturally across rows. */
-html[data-shell="phone"] :is(.omp-chat-media-list, .omp-prompt-files) > .omp-file-card[data-shape="card"] {
+html[data-shell="phone"] .omp-prompt-files > .omp-file-card[data-shape="card"] {
 	width: 100%;
 }
 
-html[data-shell="phone"] :is(.omp-chat-media-list, .omp-prompt-files) > .omp-file-card[data-shape="card"] .omp-file-card-view {
+html[data-shell="phone"] .omp-prompt-files > .omp-file-card[data-shape="card"] .omp-file-card-view {
 	aspect-ratio: 5 / 2;
 }
 

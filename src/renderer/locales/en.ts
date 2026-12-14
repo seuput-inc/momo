@@ -3730,7 +3730,6 @@ export const en: Record<string, string> = {
 	"chat.media.unavailable": "File unavailable",
 	"chat.media.unplayable": "Can't play this file here",
 	"chat.media.tooLarge": "Too large to play here ({size})",
-	"chat.media.referenced": "Files in this reply",
 	"chat.promptFiles": "Files attached to this message",
 	"chat.media.htmlFrame": "Preview of {name}",
 	"chat.copyMessage": "Copy message text",

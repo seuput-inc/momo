@@ -1,6 +1,5 @@
 /**
- * A file the conversation names, drawn so a person can see what it is and reach it: under a reply
- * (ReplyFiles, a markdown embed) and under a prompt that attached it (MessageBubble), read the way
+ * A file embedded in Markdown or attached to a prompt (PromptFiles), read the way
  * the Files viewer does for the tab it belongs to (a paired host's tab reads on that host), and
  * only once it nears the screen.
  *

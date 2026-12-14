@@ -199,7 +199,7 @@ for (const language of variants(["en", "ko"] as const))
 					const input = a.locator("textarea").first();
 					await input.fill("fixture media");
 					await input.press("Enter");
-					const reply = a.locator(".omp-chat-media-list").last();
+					const reply = a.locator('.markdown-body:has(a[href="out/clip.webm"])');
 					await expect(reply).toBeVisible({ timeout: 30_000 });
 					const player = (name: string) => reply.locator(".omp-chat-media").filter({ hasText: name });
 					// A remote tab's file comes over the link whole (a blob), so it plays…
@@ -239,9 +239,7 @@ for (const language of variants(["en", "ko"] as const))
 					]);
 					await input.fill("fixture documents");
 					await input.press("Enter");
-					const cards = a.getByRole("group", { name: t("chat.media.referenced") }).last();
-					// The reply's fourth file (docs/gone.docx) is gone on the host: it draws nothing, as on this computer
-					// (32a4f3dab, ReplyFiles `hideMissing`), never a "Deleted" card.
+					const cards = a.locator('.markdown-body:has(a[href="docs/deck.pptx"])');
 					await expect(cards.locator("[data-file-card]")).toHaveCount(3, { timeout: 30_000 });
 					await expect(cards.locator('[data-file-card="spreadsheet"][data-state="ready"]')).toContainText(
 						"Excel · ",
@@ -251,6 +249,7 @@ for (const language of variants(["en", "ko"] as const))
 						"Roadmap 2025",
 					);
 					await expect(cards.locator('[data-file-card][data-state="missing"]')).toHaveCount(0);
+					await expect(a.locator("[data-reply-files]")).toHaveCount(0);
 					await cards.scrollIntoViewIfNeeded();
 					await capture(a, `${language}-${theme}-file-cards`);
 				});

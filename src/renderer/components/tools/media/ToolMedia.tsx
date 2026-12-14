@@ -1,6 +1,6 @@
 /**
- * Audio and video in the transcript (every other file a reply or prompt names is
- * a FileCard). A player reads its file the way the Files viewer does, for the
+ * Audio and video embedded in Markdown or returned by tools.
+ * A player reads its file the way the Files viewer does, for the
  * tab it belongs to (a paired host's tab reads on that host), and only once it
  * nears the viewport, through the shared media source.
  */
