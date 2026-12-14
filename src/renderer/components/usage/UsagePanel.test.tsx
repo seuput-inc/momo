@@ -459,6 +459,36 @@ describe("the usage popover", () => {
 		expect(openAccounts).toHaveBeenCalledTimes(1);
 	});
 
+	it("keeps Codex accounts A–Z in both modes through every provider sort", async () => {
+		const labels = [
+			"rlawlauddl@example.com",
+			"seuput@example.com · #2fa2ad",
+			"aisa15229524@example.com",
+			"seuput@example.com · #a05040",
+		];
+		overview = overviewOf(
+			labels.map((label, i) =>
+				cliEntry(`codex-${i}`, label, [usageWindow("5h", 0.8 - i * 0.1)], {
+					backend: { kind: "provider_cli", provider: "codex" },
+					provider: "codex",
+				}),
+			),
+		);
+		await openPopover();
+		await openDetail(rows()[0]);
+		for (const mode of ["detailed", "compact"]) {
+			await click(panel()?.querySelector(`[data-usage-mode-option="${mode}"]`));
+			for (const sort of ["usage:desc", "usage:asc", "name:asc"]) {
+				const toggle = panel()?.querySelector("[data-usage-sort]");
+				expect(toggle?.getAttribute("data-usage-sort")).toBe(sort);
+				expect(
+					Array.from(detailPanel()!.querySelectorAll("[data-usage-account] h4"), el => el.textContent),
+				).toEqual([labels[2], labels[0], labels[1], labels[3]]);
+				await click(toggle);
+			}
+		}
+	});
+
 	it("keeps both compact countdowns and a separate usage toggle on each of four Codex accounts", async () => {
 		overview = overviewOf(
 			[0, 0.25, 0.78, 1].map((used, i) =>
@@ -512,9 +542,9 @@ describe("the usage popover", () => {
 		const detail = await openDetail(rows()[0]);
 		const accounts = [...(detail?.querySelectorAll("[data-usage-account]") ?? [])];
 		expect(accounts).toHaveLength(3);
-		expect(accounts[0]?.textContent).toMatch(/회사.*Refresh failed.*503/);
-		expect(accounts[1]?.textContent).toContain("Sign-in expired");
-		expect(accounts[2]?.textContent).toMatch(/개인.*40%/);
+		expect(accounts[0]?.textContent).toMatch(/개인.*40%/);
+		expect(accounts[1]?.textContent).toMatch(/회사.*Refresh failed.*503/);
+		expect(accounts[2]?.textContent).toContain("Sign-in expired");
 		await click(detail?.querySelector("[data-usage-detail-back]"));
 		expect(detailPanel()).toBeNull();
 	});
@@ -717,6 +747,25 @@ describe("Insights › Usage", () => {
 		expect(cards[2]?.querySelector("[data-usage-omp]")?.textContent).toBe("OMP");
 		expect(cards[2]?.textContent).toContain("62%");
 		expect(container.innerHTML).not.toContain("Isolated OMP profile");
+	});
+
+	it("orders Insights chips and cards by sign-in name, then ID, independent of usage", async () => {
+		overview = overviewOf([
+			ompEntry("anthropic", "Account10", [], { key: "ten" }),
+			ompEntry("anthropic", "account2", [], { key: "two-b", accountId: "b" }),
+			ompEntry("anthropic", "Account2", [], { key: "two-a", accountId: "a" }),
+			ompEntry("anthropic", "Account2", [], { key: "two-A", accountId: "a" }),
+		]);
+		await mount(<UsageDetails />);
+		expect(
+			Array.from(container.querySelectorAll("[data-usage-card]"), el => el.getAttribute("data-usage-card")),
+		).toEqual(["two-A", "two-a", "two-b", "ten"]);
+		expect(Array.from(container.querySelectorAll('[role="tab"]'), el => el.textContent).slice(1)).toEqual([
+			expect.stringContaining("Account2"),
+			expect.stringContaining("Account2"),
+			expect.stringContaining("account2"),
+			expect.stringContaining("Account10"),
+		]);
 	});
 
 	it("shows every account's card, the resets ahead and the history; a chip focuses one account", async () => {

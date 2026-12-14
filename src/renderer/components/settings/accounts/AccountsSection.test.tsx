@@ -538,6 +538,65 @@ describe("AccountsSection", () => {
 		},
 	);
 
+	it("sorts Codex identities including duplicate suffixes and profile sign-ins by their displayed names", async () => {
+		const profile: RegisteredAccount = {
+			id: "profile",
+			kind: "omp",
+			backend: { kind: "omp" },
+			ompProviders: ["openai-codex"],
+			label: "OMP",
+			enabled: true,
+			storage: { kind: "omp_profile", isolated: true },
+			cachedModels: [],
+			status: { state: "ready" },
+			createdAtMs: 1,
+			updatedAtMs: 1,
+		};
+		const codex = (id: string, name: string): RegisteredAccount => ({
+			...profile,
+			kind: "provider_cli",
+			backend: { kind: "provider_cli", provider: "codex" },
+			ompProviders: undefined,
+			storage: { kind: "managed_cli_home", isolated: true },
+			id,
+			identity: { email: `${name}@example.com` },
+		});
+		const accounts = [
+			codex("r", "rlawlauddl"),
+			codex("z_2fa2ad", "seuput"),
+			codex("a", "aisa15229524"),
+			codex("b_a05040", "seuput"),
+			profile,
+		];
+		const entries = ["zoe", "Ada"].map(name =>
+			ompEntry("openai-codex", name, [usageWindow("5h", 0.4)], {
+				accountId: profile.id,
+				key: name,
+			}),
+		);
+		Reflect.set(window, "omp", {
+			accounts: { list: async () => ({ accounts, revision: 1 }) },
+			usage: { overview: async () => overviewOf(entries) },
+			orchestration: { get: async () => ({ config: useOrchestrationStore.getState().config, revision: 1 }) },
+		});
+		await mount(<AccountsSection />);
+		const group = container!.querySelector('[data-settings-group="openai"]')!;
+		expect(
+			Array.from(group.querySelectorAll("[data-account-identity] > span.truncate"), el => el.textContent),
+		).toEqual([
+			"aisa15229524@example.com",
+			"Codex",
+			"rlawlauddl@example.com",
+			"seuput@example.com · #2fa2ad",
+			"seuput@example.com · #a05040",
+		]);
+		expect(
+			Array.from(group.querySelectorAll("[data-account-usage-entry]"), el =>
+				el.getAttribute("data-account-usage-entry"),
+			),
+		).toEqual(["Ada", "zoe"]);
+	});
+
 	it.each(["en", "ko"] as const)("shows connected account identities in %s", async lang => {
 		await loadLocale(lang);
 		setLanguageOverride(lang);

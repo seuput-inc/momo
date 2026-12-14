@@ -41,6 +41,7 @@ import { ProviderMark } from "../settings/providers/ProviderMark";
 import { UsageRefresh } from "./UsageRefresh";
 import {
 	compactWindows,
+	compareUsageAccounts,
 	compareUsageProviders,
 	entryDistinction,
 	entryIdentity,
@@ -291,7 +292,7 @@ export function useEntryIdentities(entries: readonly UsageEntry[], providers: re
 				const identity = identities[index] as ReturnType<typeof entryIdentity>;
 				return { entry, identity, distinction: entryDistinction(entry, identity.name, counts) };
 			})
-			.sort((a, b) => compareUsageProviders(a.entry, b.entry));
+			.sort((a, b) => compareUsageProviders(a.entry, b.entry) || compareUsageAccounts(a.entry, b.entry));
 	}, [entries, providers]);
 }
 

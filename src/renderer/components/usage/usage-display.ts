@@ -13,6 +13,7 @@ import {
 	type UsageWindowInfo,
 } from "../../../shared/usage-overview";
 import { formatSpan, formatSpanCompact } from "../../lib/format";
+import { compareAccountIds, compareAccounts } from "../settings/accounts/account-order";
 import { shortProviderName } from "../settings/providers/provider-groups";
 import {
 	accountProviderName,
@@ -65,6 +66,14 @@ export function compareUsageProviders(a: UsageEntry, b: UsageEntry) {
 	return (
 		compareProviderNames(usageCompany(a), usageCompany(b)) ||
 		compareProviderNames(accountRouteLabel(a.backend, a.provider), accountRouteLabel(b.backend, b.provider))
+	);
+}
+
+/** Individual sign-ins of one profile can share an account ID. */
+export function compareUsageAccounts(a: UsageEntry, b: UsageEntry) {
+	return (
+		compareAccounts({ name: usageAccount(a), id: a.accountId }, { name: usageAccount(b), id: b.accountId }) ||
+		compareAccountIds(a.key, b.key)
 	);
 }
 

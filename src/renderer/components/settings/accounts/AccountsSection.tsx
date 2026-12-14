@@ -35,14 +35,16 @@ import { useTabsStore } from "../../../stores/tabs";
 import { toast, toastError } from "../../../stores/toast";
 import { useUsageOverviewStore } from "../../../stores/usage-overview";
 import { Button, EmptyState, IconButton, SegmentedChoice, SkeletonRows } from "../../common";
+import { compareUsageAccounts } from "../../usage/usage-display";
 import { AccountTargetNotice, type AccountTargetProps, useAccountTarget } from "../accounts/account-target";
 import { OwnedSchemaSettings } from "../OwnedSchemaSettings";
 import { ProviderMark } from "../providers/ProviderMark";
 import { type CredentialRow, ProvidersSection } from "../providers/ProvidersSection";
 import { accountProviderName, compareProviderNames } from "../providers/provider-marks";
 import { SettingsRow, SettingsSection } from "../SettingsLayout";
-import { AccountCard } from "./AccountCard";
+import { AccountCard, accountCardIdentity } from "./AccountCard";
 import { AddAccountModal } from "./AddAccountModal";
+import { compareAccounts } from "./account-order";
 
 registerAccountOps(accountOps);
 registerOrchestrationOps(accountOps);
@@ -334,9 +336,13 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 									id: key,
 									name: heading(key),
 								};
-								const scopedEntries = entries?.filter(
-									entry => accountListProvider(entry.backend, entry.provider) === key,
-								);
+								const scopedEntries = entries
+									?.filter(entry => accountListProvider(entry.backend, entry.provider) === key)
+									.sort(compareUsageAccounts);
+								const cards = Array.from(members, ([account, routes]) => {
+									const display = accountCardIdentity(account, routes, key, accounts, t);
+									return { account, routes, display, name: display.name, id: account.id };
+								}).sort(compareAccounts);
 								return (
 									<SettingsSection
 										list
@@ -350,36 +356,29 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 										key={key}
 									>
 										<div className="divide-y divide-(--sc-line)">
-											{[...members]
-												.sort(
-													([a], [b]) =>
-														compareProviderNames(
-															accountDisplayIdentity(a, accounts, t),
-															accountDisplayIdentity(b, accounts, t),
-														) || compareProviderNames(a.id, b.id),
-												)
-												.map(([account, routes]) => (
-													<AccountCard
-														account={account}
-														provider={key}
-														routes={routes}
-														usage={{
-															entries: scopedEntries,
-															accounts,
-															device,
-															rotate: true,
-														}}
-														busy={busyId === account.id}
-														key={account.id}
-														onRemove={handleRemove}
-														onToggleEnabled={handleToggleEnabled}
-														onReauthenticate={account => {
-															setRenew(account);
-															setWizardOpen(true);
-														}}
-														onVerify={handleVerify}
-													/>
-												))}
+											{cards.map(({ account, routes, display }) => (
+												<AccountCard
+													display={display}
+													account={account}
+													provider={key}
+													routes={routes}
+													usage={{
+														entries: scopedEntries,
+														accounts,
+														device,
+														rotate: true,
+													}}
+													busy={busyId === account.id}
+													key={account.id}
+													onRemove={handleRemove}
+													onToggleEnabled={handleToggleEnabled}
+													onReauthenticate={account => {
+														setRenew(account);
+														setWizardOpen(true);
+													}}
+													onVerify={handleVerify}
+												/>
+											))}
 											{rows.has(key) && (
 												<ul
 													aria-label={provider.name}

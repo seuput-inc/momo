@@ -81,7 +81,7 @@ export function useUsageProviderGroups() {
 			byRepresentative.set(group.representative, group);
 		}
 		// Companies always follow Settings A–Z. Within each, the person's chosen
-		// order ranks services and their sign-ins without blending separate quotas.
+		// order ranks services. The detail panel orders their accounts separately.
 		const ordered = (entries ?? []).flatMap(entry => byRepresentative.get(entry) ?? []);
 		if (sort.key === "name") ordered.sort((a, b) => compareUsageProviders(a.representative, b.representative));
 		return [...Map.groupBy(ordered, group => usageCompany(group.representative))]
