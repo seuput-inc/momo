@@ -1,10 +1,12 @@
 //! The renderer's built files a browser may be handed (`server.ts` `#static`, `#resolveFile`, `#brotliOf`): the
 //! allowlist, the MIME table, a file resolved inside its root (a symlink pointing out is refused), and the brotli copy:
-//! the build's own `.br` beside the file (quality 11, `scripts/precompress-plugin.ts`) when it is not older than the
-//! file, else compressed here once at quality 9 (11 is too slow for a request) and kept in memory.
+//! a `.br` beside the file when it is not older than the file (builds before 15 Dec 2026 wrote them at quality 11, and
+//! the previous builds' archive keeps theirs), else compressed here once at quality 9 (11 is too slow for a request)
+//! and kept in memory.
 
 use momo_base::relock::Relock;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -159,7 +161,7 @@ pub struct CompressedCache {
 }
 
 impl CompressedCache {
-    /// The file brotli-compressed: its build's `.br` beside it, else made here at quality 9.
+    /// The file brotli-compressed: a `.br` beside it, else made here at quality 9.
     pub fn brotli_of(&self, file: &File, base: &Path, relative: &str) -> std::io::Result<Bytes> {
         let since_epoch = file
             .modified
@@ -187,12 +189,21 @@ impl CompressedCache {
             }
         };
         let packed = Bytes::from(packed);
-        let mut state = self.state.relock();
-        if state.1 + packed.len() <= COMPRESSED_CACHE_MAX_BYTES {
-            state.1 += packed.len();
-            state.0.insert(key, packed.clone());
-        }
+        self.keep(key, &packed);
         Ok(packed)
+    }
+
+    /// Keeps `packed` under `key` while the cache stays within its bytes. Two first requests of one file both miss and
+    /// both compress it: the second finds the first's copy kept and counts nothing.
+    fn keep(&self, key: String, packed: &Bytes) {
+        let mut state = self.state.relock();
+        let (copies, bytes) = &mut *state;
+        if *bytes + packed.len() <= COMPRESSED_CACHE_MAX_BYTES
+            && let Entry::Vacant(slot) = copies.entry(key)
+        {
+            *bytes += packed.len();
+            slot.insert(packed.clone());
+        }
     }
 }
 
@@ -301,5 +312,169 @@ mod tests {
         );
         assert!(resolve_file(&dir, "assets/missing.js").is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A renderer folder of one test's own, removed when the test ends.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("web-assets-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("assets")).unwrap();
+            Self(dir)
+        }
+
+        /// Writes `relative` and sets its modification time to `at`.
+        fn put(&self, relative: &str, bytes: &[u8], at: SystemTime) {
+            let path = self.0.join(relative);
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        }
+
+        fn file(&self, relative: &str) -> File {
+            resolve_file(&self.0, relative).unwrap()
+        }
+
+        fn brotli(&self, cache: &CompressedCache, relative: &str) -> Bytes {
+            cache
+                .brotli_of(&self.file(relative), &self.0, relative)
+                .unwrap()
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// `n` days after a fixed day of 2027.
+    fn day(n: u32) -> SystemTime {
+        SystemTime::UNIX_EPOCH
+            + std::time::Duration::from_secs(1_800_000_000)
+            + std::time::Duration::from_secs(24 * 60 * 60) * n
+    }
+
+    /// Script text brotli shrinks, different for each `seed`.
+    fn script(seed: u32) -> Vec<u8> {
+        (0..400)
+            .map(|line| format!("export const value{line} = {};\n", line * seed))
+            .collect::<String>()
+            .into_bytes()
+    }
+
+    fn quality_9(input: &[u8]) -> Vec<u8> {
+        let params = brotli::enc::BrotliEncoderParams {
+            quality: 9,
+            lgwin: 22,
+            size_hint: input.len(),
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        brotli::BrotliCompress(&mut &input[..], &mut out, &params).unwrap();
+        out
+    }
+
+    fn unbrotli(packed: &[u8]) -> Vec<u8> {
+        use std::io::Read;
+        let mut out = Vec::new();
+        brotli::Decompressor::new(packed, 4096)
+            .read_to_end(&mut out)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn brotli_of_compresses_at_quality_9_once_per_file_size_and_time() {
+        let scratch = Scratch::new("quality-9");
+        let source = script(1);
+        scratch.put("assets/a.js", &source, day(10));
+        let cache = CompressedCache::default();
+        let file = scratch.file("assets/a.js");
+        let packed = cache.brotli_of(&file, &scratch.0, "assets/a.js").unwrap();
+        assert_eq!(packed.as_ref(), quality_9(&source).as_slice());
+        assert_eq!(unbrotli(&packed), source);
+        assert!(packed.len() < source.len());
+        assert_eq!(cache.state.relock().1, packed.len());
+
+        // Kept in memory: the file is not read again.
+        std::fs::remove_file(&file.path).unwrap();
+        let again = cache.brotli_of(&file, &scratch.0, "assets/a.js").unwrap();
+        assert_eq!(again.as_ptr(), packed.as_ptr(), "the kept copy");
+
+        // Another size or another modification time is another copy.
+        let changed = script(3);
+        scratch.put("assets/a.js", &changed, day(11));
+        let resized = scratch.brotli(&cache, "assets/a.js");
+        assert_eq!(unbrotli(&resized), changed);
+        scratch.put("assets/a.js", &changed, day(12));
+        let touched = scratch.brotli(&cache, "assets/a.js");
+        assert_ne!(touched.as_ptr(), resized.as_ptr(), "made again");
+        assert_eq!(unbrotli(&touched), changed);
+        let state = cache.state.relock();
+        assert_eq!(state.0.len(), 3);
+        assert_eq!(state.1, packed.len() + resized.len() + touched.len());
+    }
+
+    #[test]
+    fn brotli_of_sends_the_br_beside_a_file_only_when_it_is_not_older() {
+        let scratch = Scratch::new("built-br");
+        let source = script(2);
+        let built = b"the build's copy".to_vec();
+        for (name, built_at) in [("same", day(10)), ("newer", day(11)), ("older", day(9))] {
+            scratch.put(&format!("assets/{name}.js"), &source, day(10));
+            scratch.put(&format!("assets/{name}.js.br"), &built, built_at);
+        }
+        let cache = CompressedCache::default();
+        assert_eq!(
+            scratch.brotli(&cache, "assets/same.js").as_ref(),
+            built.as_slice()
+        );
+        assert_eq!(
+            scratch.brotli(&cache, "assets/newer.js").as_ref(),
+            built.as_slice()
+        );
+        let older = scratch.brotli(&cache, "assets/older.js");
+        assert_eq!(older.as_ref(), quality_9(&source).as_slice(), "made here");
+        assert_eq!(unbrotli(&older), source);
+    }
+
+    #[test]
+    fn brotli_of_keeps_no_copy_past_its_cap() {
+        let scratch = Scratch::new("cap");
+        let source = script(4);
+        let size = quality_9(&source).len();
+        scratch.put("assets/a.js", &source, day(10));
+        scratch.put("assets/b.js", &source, day(10));
+        let cache = CompressedCache::default();
+        cache.state.relock().1 = COMPRESSED_CACHE_MAX_BYTES - size + 1;
+        let over = scratch.brotli(&cache, "assets/a.js");
+        assert_eq!(unbrotli(&over), source, "still answered");
+        {
+            let state = cache.state.relock();
+            assert!(state.0.is_empty());
+            assert_eq!(state.1, COMPRESSED_CACHE_MAX_BYTES - size + 1);
+        }
+        cache.state.relock().1 = COMPRESSED_CACHE_MAX_BYTES - size;
+        scratch.brotli(&cache, "assets/b.js");
+        let state = cache.state.relock();
+        assert_eq!((state.0.len(), state.1), (1, COMPRESSED_CACHE_MAX_BYTES));
+    }
+
+    #[test]
+    fn a_copy_two_first_requests_made_is_counted_once() {
+        let cache = CompressedCache::default();
+        let packed = Bytes::from_static(b"packed");
+        cache.keep("file".to_owned(), &packed);
+        cache.keep("file".to_owned(), &Bytes::from_static(b"packed"));
+        let state = cache.state.relock();
+        assert_eq!((state.0.len(), state.1), (1, packed.len()));
     }
 }

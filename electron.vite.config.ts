@@ -2,7 +2,6 @@ import { dirname, resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "electron-vite";
 import { normalizePath, type Plugin, type Rollup } from "vite";
-import { precompressPlugin } from "./scripts/precompress-plugin";
 import { pwaPlugin } from "./scripts/pwa-plugin";
 
 /** The classic-script wrapper every preload gets: an IIFE, so its top-level names never join the page's scope. */
@@ -44,11 +43,11 @@ const VENDOR_CHUNK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
 		/[\\/]node_modules[\\/](react-markdown|lowlight|remark-|rehype-|mdast-|hast-|hastscript|unist-|unified|micromark|vfile|devlop|trough|bail|extend|zwitch|ccount|comma-separated-tokens|space-separated-tokens|decode-named-character-reference|character-entities|property-information|html-url-attributes|trim-lines|markdown-table|longest-streak|is-plain-obj|estree-util-|estree-walker|stringify-entities|web-namespaces)/,
 		"markdown",
 	],
-	// Mermaid + its rendering stack (lazy-imported by chat/MermaidBlock).
-	[
-		/[\\/]node_modules[\\/](mermaid|@mermaid-js|d3[^\\/]*|dagre[^\\/]*|@dagrejs|elkjs|dompurify|khroma|cytoscape|stylis|ts-dedent|marked|lodash-es|dayjs|uuid|robust-predicates|topojson-client)[\\/]/,
-		"mermaid",
-	],
+	// No rule for mermaid (lazy-imported by chat/MermaidBlock): its own lazy boundaries, one per diagram type and one
+	// per layout engine, stay chunks of their own, so a diagram loads its own code alone. Named as one chunk, every
+	// first diagram loaded all 5.5 MB; split, a sequence diagram loads 0.8 MB and a flowchart 2.5 MB, with elkjs
+	// (mermaid 12's default layout). elkjs and cytoscape (mindmap, architecture) stay in the build: leaving either out
+	// would redraw or break diagrams (15 Dec 2026).
 	// chart.js + react-chartjs-2.
 	[/[\\/]node_modules[\\/](chart\.js|react-chartjs-2|@kurkle)[\\/]/, "charts"],
 	// xterm's WebGL renderer, imported lazily by lib/terminal-gpu.ts only where a terminal draws with a hardware GPU:
@@ -66,12 +65,13 @@ const VENDOR_CHUNK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
 
 /**
  * Rollup helpers every chunk may need (Vite's dynamic-import preload helper,
- * the CommonJS interop helpers). Left unassigned, Rollup co-locates them with
- * an arbitrary vendor chunk — once that was mermaid, so the entry statically
- * imported (and modulepreloaded) all 6 MB of it just to get `__vitePreload`.
- * Pinned to the always-eager react chunk instead.
+ * the CommonJS interop helpers and `commonjsRequire`). Left unassigned, Rollup
+ * co-locates them with an arbitrary vendor chunk — once that was mermaid, so the
+ * entry statically imported (and modulepreloaded) all 6 MB of it just to get
+ * `__vitePreload`, and JSZip (every Office preview) imported it for
+ * `commonjsRequire`. Pinned to the always-eager react chunk instead.
  */
-const RUNTIME_HELPER = /^\0(vite\/preload-helper|commonjsHelpers)/;
+const RUNTIME_HELPER = /^\0(vite\/preload-helper|commonjsHelpers|commonjs-dynamic-modules)/;
 
 /** The session list's module (components/layout/sidebar-chunk.ts loads it as a chunk of its own). */
 const SESSION_LIST_MODULE = resolve(__dirname, "src/renderer/components/layout/sidebar/Sidebar.tsx");
@@ -287,7 +287,9 @@ export default defineConfig({
 		// Builds `sw.js`, the web page's service worker, with the shell precache list (scripts/pwa-plugin.ts), and names
 		// the session list's chunk in web.html for a docked list's first frame (src/renderer/web/session-list-preload.ts).
 		// woff2OnlyFonts after tailwindcss: both are `pre`, and it must see global.css with its imports inlined.
-		// precompressPlugin writes the brotli the web server sends a phone (scripts/precompress-plugin.ts).
+		// No `.br` copies: the web edge compresses a file at quality 9 on its first request and keeps it in memory
+		// (native/momo/crates/remote/src/web/assets.rs). The build's quality-11 copies were 262 files, 4.35 MiB that the
+		// DMG's LZFSE could not shrink, for 8% fewer bytes on a phone's first visit (15 Dec 2026).
 		plugins: [
 			tailwindcss(),
 			woff2OnlyFonts(),
@@ -296,7 +298,6 @@ export default defineConfig({
 				sessionList: SESSION_LIST_MODULE,
 				dialogs: resolve(__dirname, "src/renderer/components/dialogs/OnDemandDialogs.tsx"),
 			}),
-			precompressPlugin(),
 		],
 		resolve: {
 			alias: {

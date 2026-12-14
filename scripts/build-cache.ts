@@ -29,7 +29,6 @@ const BUILD_SCRIPTS = [
 	// Also bundled by the hosted test-launcher exit guard.
 	"scripts/process-alive.ts",
 	"scripts/pwa-plugin.ts",
-	"scripts/precompress-plugin.ts",
 	// The pinned certificate the shipped ai-memory's requirement names (src/main/ai-memory/service.ts).
 	"scripts/mac-signing.json",
 ];
