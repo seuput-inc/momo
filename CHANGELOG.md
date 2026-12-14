@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.3] - 2026-12-15
+
+macOS에서 미리보기를 닫을 때 브라우저가 멈추던 문제와 디스크 공간 부족 알림 상태가 어긋나던 문제를 고쳤고, Windows 릴리즈 빌드 시간을 줄였습니다.
+
+- **미리보기** — macOS에서 임시 프로필로 연 미리보기도 키체인을 조회하지 않습니다. 종료할 때 키체인 응답을 기다리다 Chromium이 강제 종료되던 문제를 고쳤습니다. Windows에서 첫 페이지를 여는 동작도 안정화했습니다. (#655)
+- **디스크 공간 부족** — 공간이 확보된 뒤 다시 저장에 성공하면 공간 부족 대기 상태를 저장 잠금 안에서 바로 해제합니다. 저장이 끝났는데도 알림 상태가 잠시 공간 부족으로 남던 문제를 고쳤습니다. (#655)
+- **릴리즈** — Windows 단위 테스트를 크레이트별 세 그룹으로 나누고 `momo_core`를 통합 테스트와 같은 작업에서 빌드합니다. 중복 빌드가 없어져 릴리즈 시간이 줄었습니다. (#656)
+
+<!-- en -->
+
+Fixed Preview hanging on close on macOS and a low disk space warning state that could fall out of step, and shortened Windows release builds.
+
+- **Preview** — On macOS, Preview with a temporary profile no longer queries the Keychain, so Chromium is no longer force-quit while waiting for a Keychain response on close. The first page load on Windows is also more reliable. (#655)
+- **Low disk space** — When a retried save succeeds after space frees up, Momo clears the low disk space hold under the save lock right away, so the warning state no longer briefly outlasts the finished save. (#655)
+- **Releases** — Windows unit tests now run in three crate groups, and `momo_core` builds in the same job as the integration tests. Removing duplicate builds shortens releases. (#656)
+
 ## [0.18.2] - 2026-12-15
 
 Momo 설치 파일이 크게 작아졌고, 봇 채팅에서 오늘과 전날의 사용량과 비용을 한눈에 비교할 수 있습니다.
