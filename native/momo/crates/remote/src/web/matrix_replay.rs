@@ -552,7 +552,6 @@ async fn run_row(row: &Row, fixtures: &Fixtures, root: &Path) -> (Vec<AnswerRow>
         blobs: fakes.clone(),
         hooks: Some(fakes.clone()),
         assets: fakes.clone(),
-        push_public_key: Arc::new(|| format!("B{}", "p".repeat(86))),
         clock: Arc::new(move || now),
     });
     let running = edge.start(0).await.unwrap();

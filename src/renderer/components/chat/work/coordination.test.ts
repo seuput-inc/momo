@@ -99,7 +99,7 @@ describe("coordination words", () => {
 		expect(coordinationWords(undefined, t)).toBe("");
 		expect(isCoordination(result({}))).toBe(true);
 		expect(isCoordination(call("bash", { command: "ls" }))).toBe(false);
-		for (const tool of ["app", "notify", "schedule", "autopilot", "report", "compare", "merge", "appList"] as const) {
+		for (const tool of ["app", "schedule", "autopilot", "report", "compare", "merge", "appList"] as const) {
 			const name = AGENT_CONTROL_TOOLS[tool];
 			expect(isCoordination(call(name, {})), name).toBe(false);
 			expect(isCoordination(device(name, {})), `xd://${name}`).toBe(false);

@@ -345,8 +345,8 @@ for (const { engine, device } of variants(
 				}
 			});
 
-		test("settings rows: label above a full-width control, switches and info glyphs a finger wide, push opt-in on one line", async () => {
-			const page = await openHarness(browser, device, LIGHT_EN, "&pwa=push");
+		test("settings rows: label above a full-width control, switches and info glyphs a finger wide", async () => {
+			const page = await openHarness(browser, device, LIGHT_EN, "&pwa=installed");
 			await openDestination(page, "settings");
 			await page.locator('[data-settings-section="agent"]').click();
 			await expect(page.locator("#settings-section-title")).toHaveText("Agent behavior");
@@ -411,23 +411,6 @@ for (const { engine, device } of variants(
 					expect(item.width).toBeGreaterThan(item.row - 2);
 				}
 			}
-
-			// The device's push opt-in keeps its Turn on button at the right of its row, sized to its text.
-			if (device.phone) await page.locator("[data-master-detail-back]").click();
-			await page.locator('[data-settings-section="connections"]').click();
-			const row = page.locator("#settings-web-push");
-			const button = row.locator("[data-web-push-enable]");
-			await button.scrollIntoViewIfNeeded();
-			await expect(button).toBeVisible();
-			const label = await settled(row.getByText("Notifications", { exact: true }));
-			const box = await button.boundingBox();
-			const rowBox = await row.boundingBox();
-			expect((box?.y ?? 0) + (box?.height ?? 0)).toBeGreaterThan(label?.y ?? 0);
-			expect(box?.y ?? 0).toBeLessThan((label?.y ?? 0) + (label?.height ?? 0));
-			expect(box?.x ?? 0).toBeGreaterThan((label?.x ?? 0) + (label?.width ?? 0));
-			expect((box?.x ?? 0) + (box?.width ?? 0)).toBeGreaterThan((rowBox?.x ?? 0) + (rowBox?.width ?? 0) - 1);
-			expect(box?.width ?? 0).toBeLessThan((rowBox?.width ?? 0) / 3);
-			expect(await smallTargets(page, "#settings-web-push")).toEqual([]);
 			await page.context().close();
 		});
 
@@ -615,8 +598,8 @@ for (const { engine, device } of variants(
 					await agents.getByRole("tab").nth(2).click();
 					await capture(agents, "pr-center", tag);
 					await agents.context().close();
-					// The device's own push opt-in and the iOS home-screen guide (Settings › Mobile web).
-					for (const mode of ["push", "ios"] as const) {
+					// The device's connection status and the iOS home-screen guide (Settings › Mobile web).
+					for (const mode of ["installed", "ios"] as const) {
 						const web = await fresh(`&pwa=${mode}`);
 						await openDestination(web, "settings");
 						await web.locator('[data-settings-section="connections"]').click();

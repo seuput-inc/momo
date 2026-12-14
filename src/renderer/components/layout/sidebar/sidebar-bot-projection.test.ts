@@ -74,7 +74,6 @@ const yuyu = (device?: string): Bot => ({
 	autoApprove: false,
 	reach: [],
 	staleDays: 7,
-	quiet: [],
 	createdAt: "2026-12-01T00:00:00.000Z",
 });
 

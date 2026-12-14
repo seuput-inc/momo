@@ -659,9 +659,6 @@ export async function launchShell(options: ShellLaunchOptions = {}): Promise<She
 	// The test host records every URL the app hands the system's handler instead of opening it (tauri-shell
 	// `automation.rs`): no test opens a browser, and a spec reads them through `watchExternalOpens` (harness.ts).
 	env.MOMO_TEST_OPEN_EXTERNAL = path.join(userData, "opened-external.jsonl");
-	// The person is at the computer (shell-calls.ts `desktopAway`) unless a spec says otherwise: a runner has no input
-	// and reads away, which would show the banners a focused window keeps quiet.
-	env.MOMO_TEST_DESKTOP_AWAY ??= "0";
 	const debugPort = await freePort();
 	// The host opens WebView2's DevTools port for its app webviews from this variable, in this child's environment only.
 	// WebView2's own loader variables are not used: a host's explicit data directory and arguments override them.

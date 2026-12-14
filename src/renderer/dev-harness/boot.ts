@@ -9,7 +9,6 @@ import { migrateThemeName, schemeOfTheme } from "../../shared/theme-names";
 import { DEFAULT_WEB_GRANTS } from "../../shared/web-protocol";
 import type { HostActions } from "../web/host-hooks";
 import { InstallPrompt } from "../web/install";
-import { PushClient } from "../web/push-client";
 import { setWebPwa } from "../web/pwa";
 import { setWebRuntime } from "../web/runtime";
 import { BOARD_BUSY, boardBusyStores, CHILDREN_WAIT, CHILDREN_WAIT_CALL } from "./fixture-board";
@@ -43,28 +42,11 @@ const api = createOmpApi(transport);
 window.omp = { ...api, fs: { ...api.fs, pathForFile: () => "" } };
 window.__harness = harness;
 
-// `?pwa=ios` (an iPhone tab: push needs the home-screen install) or `?pwa=push` (installed, permission not asked
-// yet) gives Settings › Mobile web the device's own notification and install controls, as the web page has them.
+// Emulate Safari in a tab or an installed app in Settings › Mobile web.
 const pwaMode = query.get("pwa");
-if (pwaMode === "ios" || pwaMode === "push") {
+if (pwaMode === "ios" || pwaMode === "installed") {
 	const ios = pwaMode === "ios";
-	const host = {
-		publicKey: "AAAA",
-		subscribed: false,
-		hideContent: false,
-		categories: ["completion", "error", "ask"],
-	};
 	setWebPwa({
-		push: new PushClient({
-			fetch: async () => Response.json(host),
-			isSecureContext: true,
-			needsInstall: ios,
-			supported: !ios,
-			hostPush: () => true,
-			permission: () => "default",
-			requestPermission: async () => "default",
-			pushManager: async () => null,
-		}),
 		install: new InstallPrompt({ addEventListener: () => {} }),
 		environment: () => ({
 			userAgent: ios ? "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Safari" : navigator.userAgent,
@@ -117,12 +99,11 @@ if (query.get("host") === "1") {
 		connectionState: () => "open",
 		onConnectionState: () => () => {},
 		linkAnswered: async () => {},
-		features: () => ({ push: true, preview: true, upload: true, passkey: false }),
+		features: () => ({ preview: true, upload: true, passkey: false }),
 		grants: () => DEFAULT_WEB_GRANTS,
 		emitMenuAction: () => {},
 		onResynced: () => () => {},
 		reload: () => location.reload(),
-		requestNotifications: async () => "default",
 	});
 	window.__hostActions = host;
 }

@@ -3,7 +3,7 @@
 //! the owner exports a bot to a file and imports one, here or on another computer. The package is one JSON document:
 //! its name, `SOUL.md`, its own skills (`skills/<name>/SKILL.md`, an older bot's `.omp/skills` too), its memory topic
 //! files (`memory/<topic>.md`),
-//! and its notification and item settings. `MEMORY.md` (what it keeps about its owner), its
+//! and its item settings. `MEMORY.md` (what it keeps about its owner), its
 //! chats, items and history stay home, as in Orca's package; one whose text holds a credential is refused.
 
 use std::io::Read;
@@ -52,7 +52,6 @@ pub struct Package {
     pub soul: Option<String>,
     pub skills: Vec<PackageSkill>,
     pub memory: Vec<PackageTopic>,
-    pub quiet: Vec<String>,
     pub stale_days: Option<f64>,
 }
 
@@ -153,7 +152,6 @@ pub fn export(bot: &BotRecord) -> R<Package> {
         soul: read_text(folder, &folder.join("SOUL.md")),
         skills,
         memory,
-        quiet: bot.quiet.clone(),
         stale_days: bot.stale_days,
     };
     let texts = package
@@ -337,9 +335,8 @@ mod tests {
         file.rewind().unwrap();
         let loaded = read(file).unwrap();
         assert_eq!(loaded.name, "Ada");
-        assert_eq!(loaded.quiet, ["done"]);
         let exported = serde_json::to_value(loaded).unwrap();
-        for key in ["lookAround", "look_around", "tidy"] {
+        for key in ["lookAround", "look_around", "tidy", "quiet"] {
             assert!(exported.get(key).is_none());
         }
     }

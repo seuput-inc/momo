@@ -199,11 +199,6 @@ export const PWA_ICON_SVGS = {
 	any: tileSvg(BRAND_MARK.full, "Momo web app icon (any purpose)."),
 	opaque: squareTile(tile.glyphScale, "Momo web app icon, opaque square (apple-touch-icon)."),
 	maskable: squareTile(0.66, "Momo web app icon, maskable (Peach Orb inside the 80% safe zone)."),
-	badge: monoMark(
-		BRAND_MARK.small,
-		"#FFFFFF",
-		"Momo notification badge: small-grid Peach Orb silhouette in one colour (Android keeps only its alpha).",
-	),
 } as const;
 
 /** The rasterized files (relative to src/renderer/public/): the manifest, web.html and their test read this list. */
@@ -212,7 +207,6 @@ export const PWA_ICON_FILES = [
 	{ file: "icons/icon-512.png", source: "any", size: 512 },
 	{ file: "icons/icon-maskable-512.png", source: "maskable", size: 512 },
 	{ file: "apple-touch-icon.png", source: "opaque", size: 180 },
-	{ file: "icons/badge-96.png", source: "badge", size: 96 },
 ] as const;
 
 /**

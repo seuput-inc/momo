@@ -104,7 +104,7 @@ function translateForLang(lang: Lang, key: string, params?: Record<string, strin
 }
 
 /**
- * Non-React translation for services/watchers (voice, notifications) that
+ * Non-React translation for services/watchers (such as voice) that
  * cannot call the `useT` hook. Re-reads the persisted lang on every call so
  * runtime language switches apply without a subscription.
  */

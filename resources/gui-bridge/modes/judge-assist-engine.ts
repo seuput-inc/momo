@@ -214,8 +214,8 @@ export async function judgeAvailable(session: JudgeSession, forImages = false): 
 }
 
 /**
- * The judgment in flight for one reply: the notification and the suggestion engine ask about the same reply at the
- * same moment. Only while it is in flight: once settled it is forgotten, so a later ask passes the live gate again
+ * Share one in-flight judgment across concurrent suggestion requests for the same reply.
+ * Once settled it is forgotten, so a later ask passes the live gate again
  * (the switch turned off, a key removed or restored), and stock's answer cache serves a repeat at no cost.
  */
 let pendingReply: { session: JudgeSession; reply: string; answer: Promise<boolean | undefined> } | undefined;
@@ -234,18 +234,6 @@ export function replyNeedsUser(session: JudgeSession, reply: string): Promise<bo
 		if (pendingReply === entry) pendingReply = undefined;
 	});
 	return entry.answer;
-}
-
-/**
- * `judge_assist.needs_user` for the live session: does its last reply wait for the person? `null`: the judge did not
- * decide. A queued follow-up or a goal continuation that already started puts its own user message last, so
- * `lastReplyText` reads "" and nothing is asked. `isStreaming` is not the signal: stock keeps it true past `agent_end`
- * while its post-turn work (auto-compaction) runs, which would turn every such notification into a plain one.
- */
-export async function sessionNeedsUser(
-	session: JudgeSession & { readonly messages: readonly unknown[] },
-): Promise<boolean | null> {
-	return (await replyNeedsUser(session, lastReplyText(session.messages))) ?? null;
 }
 
 /**

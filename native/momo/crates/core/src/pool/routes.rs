@@ -241,7 +241,7 @@ impl Ctx {
     }
 
     /// The pool owns both the view and the seen-since-run clock. Read only foreground
-    /// facts from the live handle, then dismiss notifications for still-visible panes.
+    /// facts from the live handle.
     pub(super) async fn observe_view(&self, win: i64, shown: &[String]) -> R<()> {
         let window = self
             .ask("window", json!({"win": win, "view": true}))

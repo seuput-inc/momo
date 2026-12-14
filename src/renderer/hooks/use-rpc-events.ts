@@ -23,7 +23,6 @@ export * from "./session-hydration";
 import { useEffect } from "react";
 import type { IpcSidecarStatusPayload } from "../../shared/ipc-types";
 import { isNativeSessionId } from "../../shared/native-session";
-import { notificationSummary } from "../../shared/notification-summary";
 import {
 	type AgentSessionEvent,
 	type CommandOutputFrame,
@@ -42,20 +41,14 @@ import { compactionActionKey, withCompactionRun } from "../lib/compaction-action
 import { errorDetail } from "../lib/error-detail";
 import { formatClock } from "../lib/format";
 import { translate } from "../lib/i18n";
-import { describeTurnError, messageText, turnErrorToast } from "../lib/messages";
+import { describeTurnError, turnErrorToast } from "../lib/messages";
 import { noticeToast } from "../lib/notice-toast";
-import { playNotificationSound } from "../lib/notification-sound";
 import { handleAutoOpenEvents, installPanelAutoOpen } from "../lib/panel-auto-open";
 import { backgroundThrottle } from "../lib/tab-dehydration-state";
 import { useUsageSignal } from "../lib/usage-reports";
 import { useAutopilotStore } from "../stores/autopilot";
 import { useDesktopSlotStore } from "../stores/desktop-slot";
-import {
-	claimsLoginRequest,
-	type ExtensionUiStore,
-	isUserBlockingRequest,
-	useExtensionUiStore,
-} from "../stores/extension-ui";
+import { useExtensionUiStore } from "../stores/extension-ui";
 import { type MessagesStore, useMessagesStore } from "../stores/messages";
 import { useModelStore } from "../stores/model";
 import { useNextPromptStore } from "../stores/next-prompt";
@@ -76,7 +69,6 @@ import { isTabClosed, useTabsStore, visibleTabIds } from "../stores/tabs";
 import { toastError, useToastStore } from "../stores/toast";
 import { useTodoStore } from "../stores/todo";
 import { useToolsStore } from "../stores/tools";
-import { useUiStore } from "../stores/ui";
 import { webRuntime } from "../web/runtime";
 
 /**
@@ -103,12 +95,6 @@ const SNAPSHOT_NEUTRAL_EVENTS: Partial<Record<AgentSessionEvent["type"], true>> 
 	// The checkout's peers are the bridge's own feed (get_checkout_peers), not something a get_state snapshot reports.
 	checkout_peers: true,
 };
-
-/** Schema defaults for the agent's notify settings (settings-schema.ts). */
-const NOTIFY_DEFAULTS = { completion: "on", error: "off", ask: "on" } as const;
-
-/** A tab with no runtime has no sign-in in flight. */
-const NO_SIGN_IN = { loginRequestIds: {}, inlineLogins: 0 } as const;
 
 function isTodoStatus(value: unknown): value is TodoPhase["tasks"][number]["status"] {
 	return (
@@ -150,7 +136,6 @@ function todoPhasesFromToolResult(result: unknown): TodoPhase[] | undefined {
 	if (typeof details !== "object" || details === null || !("phases" in details)) return undefined;
 	return Array.isArray(details.phases) && details.phases.every(isTodoPhase) ? details.phases : undefined;
 }
-type NotifyKind = keyof typeof NOTIFY_DEFAULTS;
 
 /**
  * Late frames for a tab the user already closed must be dropped: its runtime
@@ -175,101 +160,6 @@ function openTabFrame(tabId: string): boolean {
 	return true;
 }
 
-/** Why a finished turn's banner did not show: one info line in the runtime log (source `notify`). */
-export type NotifySkip =
-	| "focus"
-	| "app-off"
-	| "setting-off"
-	| "aborted"
-	| "retrying"
-	| "awaiting-connection"
-	| "gone"
-	| "opened-by-agent"
-	| "muted"
-	| "dropped"
-	/** Shown, but the OS's Focus holds banners back: the app played no sound. */
-	| "quiet";
-
-function logNotifySkip(tabId: string, kind: NotifyKind, reason: NotifySkip): void {
-	try {
-		window.omp?.runtime?.report({
-			source: "notify",
-			message: "skipped",
-			details: { level: "info", tabId, kind, reason },
-		});
-	} catch {
-		// Diagnostics only.
-	}
-}
-
-/** The system refused banners once this launch: the window said so then, and stays quiet after. */
-let blockedToastShown = false;
-
-/**
- * Whether the person is watching this window: it has focus and they used the computer within the last 3 minutes
- * (main's presence read). A focused window nobody touched for that long is a desk left alone; unknown counts as
- * watching, as before.
- */
-export async function watchingWindow(): Promise<boolean> {
-	if (!document.hasFocus()) return false;
-	try {
-		return (await window.omp.system.desktopAway?.()) !== true;
-	} catch {
-		return true;
-	}
-}
-
-/**
- * Desktop-notification gate, mirroring the TUI's notify policy: the GUI master
- * pref (Settings → GUI, default on), then the agent's `<kind>.notify` setting
- * (read live via get_settings so edits from either the TUI or the GUI's
- * Interaction tab apply immediately), and finally whether the person watches
- * the window — never notify while they do.
- */
-async function maybeNotify(
-	kind: NotifyKind,
-	tabId: string,
-	title: string,
-	body: string,
-	command: TabCommand = (rpcCommand, timeoutMs) => window.omp.rpc.command(rpcCommand, timeoutMs),
-): Promise<void> {
-	try {
-		if (await watchingWindow()) return logNotifySkip(tabId, kind, "focus");
-		if (!useUiStore.getState().notifications) return logNotifySkip(tabId, kind, "app-off");
-		const key = `${kind}.notify`;
-		const res = await command({ type: "get_settings", paths: [key] });
-		const values = res.success ? (res.data as { values?: Record<string, unknown> } | undefined)?.values : undefined;
-		const setting = values?.[key];
-		const effective = typeof setting === "string" ? setting : NOTIFY_DEFAULTS[kind];
-		if (effective === "off") return logNotifySkip(tabId, kind, "setting-off");
-		// The tab rides along so a click on the banner brings that tab forward.
-		const result = await window.omp.system.notify(title, body, tabId, kind);
-		if (result === "muted" || result === "dropped") return logNotifySkip(tabId, kind, result);
-		// The OS's Focus holds banners back: the banner went to it, the app adds no sound (A01).
-		if (result === "quiet") return logNotifySkip(tabId, kind, "quiet");
-		void playNotificationSound();
-		if (result === "blocked" && !blockedToastShown) {
-			blockedToastShown = true;
-			useToastStore.getState().push({
-				variant: "warning",
-				title: translate("events.notificationsBlocked.title"),
-				message: translate("events.notificationsBlocked.body"),
-			});
-		}
-	} catch {
-		// Best-effort: a failed notification must never break event dispatch.
-	}
-}
-
-/** Notification title for one tab: its own title (never the focused tab's), then the app name. */
-function notificationTitle(tabId: string): string {
-	return (
-		useTabsStore.getState().tabs.find(tab => tab.id === tabId)?.title ||
-		sessionRuntimeStore<SessionStore>(tabId, "session")?.getState().sessionName ||
-		"Momo"
-	);
-}
-
 /**
  * Main holds the tab's failed turn until the connection is back (turn-resume.ts): not a
  * failure, so nothing announces it as one. Main sets it before the run's end reaches here.
@@ -279,64 +169,10 @@ function awaitingConnection(tabId: string): boolean {
 }
 
 /**
- * Notify a finished run: completion or error, mutually exclusive for one
- * settled run. Aborted runs are user-initiated and stay quiet, as do the
- * intermediate settles of a live auto-retry saga and a turn waiting for the connection.
- * A finished turn of a session an agent opened is the opener's news (its done report): the person hears of it only
- * when it failed or asks them something.
- */
-export function notifyRunEnd(
-	tabId: string,
-	outcome: { stopReason?: string; errorMessage?: unknown; reply?: string },
-): void {
-	const kind: NotifyKind = outcome.stopReason === "error" ? "error" : "completion";
-	if (retryPendingTabs.has(tabId)) return logNotifySkip(tabId, kind, "retrying");
-	if (awaitingConnection(tabId)) return logNotifySkip(tabId, kind, "awaiting-connection");
-	if (outcome.stopReason === "aborted") return logNotifySkip(tabId, kind, "aborted");
-	// A settle arriving after the tab closed has no runtime to query settings
-	// with — skip rather than resurrect a ghost runtime and notify a dead tab.
-	const runtime = sessionRuntime(tabId);
-	if (!runtime) return logNotifySkip(tabId, kind, "gone");
-	const openedByAgent = useTabsStore.getState().tabs.some(tab => tab.id === tabId && tab.openedBy !== undefined);
-	if (kind === "completion" && openedByAgent) return logNotifySkip(tabId, kind, "opened-by-agent");
-	const title = notificationTitle(tabId);
-	if (outcome.stopReason === "error") {
-		const message =
-			typeof outcome.errorMessage === "string" && outcome.errorMessage
-				? translate("events.notificationErrorDetail", {
-						error: outcome.errorMessage.replace(/\s+/g, " ").slice(0, 120),
-					})
-				: translate("events.notificationError");
-		void maybeNotify("error", tabId, title, message, runtime.command);
-		return;
-	}
-	// The banner reads the reply's opening prose; a reply with none says "Complete".
-	const summary = outcome.reply ? notificationSummary(outcome.reply) : "";
-	void maybeNotify("completion", tabId, title, summary || translate("events.notificationComplete"), runtime.command);
-}
-
-/**
- * Notify on a settled turn, reading the outcome from the event's own messages
- * (the mutable stores can already have raced ahead — the TUI reads
- * `agent_end.messages` for the same reason).
- */
-function notifyOnAgentEnd(tabId: string, event: Extract<AgentSessionEvent, { type: "agent_end" }>): void {
-	// `isTerminal === false` marks a deferred mid-run settle, not the final one.
-	if (event.isTerminal === false) return;
-	const last = event.messages?.findLast(message => message.role === "assistant");
-	notifyRunEnd(tabId, {
-		stopReason: last?.stopReason,
-		errorMessage: last?.errorMessage,
-		reply: last ? messageText(last) : undefined,
-	});
-}
-
-/**
- * Toast a failed turn in-app regardless of the desktop-notification policy
- * (error notifications default off). The chat bubble carries the message, but
+ * Toast a failed turn in-app. The chat bubble carries the message, but
  * a failure with no visible output — e.g. the provider rejects the first
  * request right after a model switch — otherwise looks like a silent no-op.
- * Same guards as notifyOnAgentEnd: deferred mid-run settles and live
+ * Deferred mid-run settles and live
  * auto-retries stay quiet (the retry row and its final-failure toast cover
  * those), and aborted turns are user-initiated. The copy is the humanized
  * title + guidance shared with the transcript error card, never raw
@@ -560,7 +396,6 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 							useTodoStore.getState().setTurnActive(false);
 							// Its responses' rate-limit headers just moved the account's quota.
 							useUsageSignal.getState().turnEnded();
-							notifyOnAgentEnd(tabId, event);
 							toastOnAgentError(tabId, event);
 							// Re-fetch state so agent-side todo updates mid-turn reach the panel.
 							void refreshSessionState(tabId);
@@ -1195,30 +1030,6 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 		};
 		const unsubExtensionError = window.omp.events.onTabExtensionError(handleExtensionError);
 
-		// Ask/extension-UI requests that block for input (ask tool, approvals,
-		// confirms, …) from any tab, background ones included — notify when the
-		// window is unfocused. One a paired host's re-attach sends again was
-		// notified when it first arrived (`resent`), so a link blip stays quiet.
-		const unsubExtensionUi = window.omp.events.onExtensionUi((request, sourceTabId, markedSignIn, resent) => {
-			const tabId = sourceTabId ?? focusedTabId();
-			// A provider sign-in's own requests belong to its login panel: main marks them, and
-			// this listener runs before the store records them, so claim by kind too.
-			if (markedSignIn || resent) return;
-			const signIn = sessionRuntimeStore<ExtensionUiStore>(tabId, "extensionUi")?.getState() ?? NO_SIGN_IN;
-			if (claimsLoginRequest(signIn, request) || !isUserBlockingRequest(signIn, request)) return;
-			const body =
-				"title" in request && typeof request.title === "string" && request.title
-					? request.title
-					: translate("events.notificationAsk");
-			void maybeNotify(
-				"ask",
-				tabId,
-				notificationTitle(tabId),
-				body,
-				sessionRuntime(tabId)?.command ?? activeTabCommand,
-			);
-		});
-
 		return () => {
 			disposed = true;
 			stopHeartbeat();
@@ -1228,7 +1039,6 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 			unsubModelCatalog();
 			unsubConfig();
 			unsubPromptResult();
-			unsubExtensionUi();
 			unsubCommandOutput();
 			unsubSessionInfo();
 			unsubExtensionError();

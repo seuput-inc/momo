@@ -5,18 +5,12 @@
  */
 import { guard } from "../health";
 import type { BridgeMethods } from "../types";
-import {
-	JUDGE_ASSIST_AVAILABLE,
-	JUDGE_ASSIST_NEEDS_USER,
-	JUDGE_ASSIST_PREVIEW_CHECK,
-	JUDGE_ASSIST_SET,
-} from "./judge-assist-contracts";
+import { JUDGE_ASSIST_AVAILABLE, JUDGE_ASSIST_PREVIEW_CHECK, JUDGE_ASSIST_SET } from "./judge-assist-contracts";
 import {
 	applyJudgeAssistSet,
 	judgeAvailable,
 	previewImageParam,
 	previewProblem,
-	sessionNeedsUser,
 	setJudgeAssistStockLoader,
 } from "./judge-assist-engine";
 import { attach } from "./shared";
@@ -40,8 +34,6 @@ export const methods: BridgeMethods = guard("judgeAssist", {
 	[JUDGE_ASSIST_SET]: async params => applyJudgeAssistSet(params),
 	/** Would a native judge that takes images answer? No model request; only the Preview check asks it. */
 	[JUDGE_ASSIST_AVAILABLE]: async (_params, env) => ({ available: await judgeAvailable(attach(env), true) }),
-	/** Does the session's last reply wait for the person? `null`: the judge did not decide (notify as before). */
-	[JUDGE_ASSIST_NEEDS_USER]: async (_params, env) => ({ needsUser: await sessionNeedsUser(attach(env)) }),
 	/** A capture of a page the agent opened in the Preview: an error or a blank page? */
 	[JUDGE_ASSIST_PREVIEW_CHECK]: async (params, env) => previewProblem(attach(env), previewImageParam(params)),
 });

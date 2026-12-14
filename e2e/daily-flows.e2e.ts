@@ -6,7 +6,7 @@
  * (a) a quit mid-turn with subagents and a background job, then a relaunch that resumes it as one session;
  * (b) two worktree children opened by the main agent, one merged and one deleted, nothing left behind;
  * (c) a paired host's question across a cut link, answered on the device, then the device deletes the session;
- * (d) the phone page: a notification click, a steer during a turn, a reload that keeps the draft;
+ * (d) the phone page: a tab switch, a steer during a turn, a reload that keeps the draft;
  * (e) a 3-pane split losing sessions to deletes, across relaunches;
  * (f) theme, language and model switches, the diagnostics bundle, Autopilot on and off.
  */
@@ -654,11 +654,10 @@ test("daily flow c: a host's question survives a cut link, is answered on the de
 
 // ── Flow (d) ────────────────────────────────────────────────────────────────────────────────────────────────────
 /**
- * Daily flow (d): the phone's page across a notification, a steer and a reload, on the built app behind the fake
+ * Daily flow (d): the phone's page across a tab switch, a steer and a reload, on the built app behind the fake
  * `tailscale serve` (e2e/fixture/phone-serve.ts), in Chromium (Pixel 7).
  *
- * Two tabs → a turn finishes in the tab the phone is not showing → the service worker's click message
- * (`notification-click`, src/renderer/web/notify.ts) brings that tab forward → a turn runs there and a steer sent
+ * Two tabs → a turn finishes in the tab the phone is not showing → the person brings that tab forward → a turn runs there and a steer sent
  * from the phone composer reaches the fake omp once and shows once → an unsent draft → a reload keeps the draft,
  * the tab and the transcript, without loading the page again on its own.
  */
@@ -680,21 +679,13 @@ const dSent = (f: { type: string; message?: unknown }) =>
 const dActiveTab = (phone: Page) =>
 	phone.evaluate(async () => (await window.omp.tabs.list()).find(tab => tab.active)?.tabId ?? null);
 
-/** What the service worker does on a notification click: post `notification-click` to the page it focused. */
-const dClick = (phone: Page, tabId: string) =>
-	phone.evaluate(id => {
-		navigator.serviceWorker.dispatchEvent(
-			new MessageEvent("message", { data: { type: "notification-click", payload: { tabId: id } } }),
-		);
-	}, tabId);
-
 const dBash = (phone: Page, tabId: string, command: string) =>
 	phone.evaluate(([id, line]) => window.omp.rpc.commandForTab(id, { type: "bash", command: line }), [
 		tabId,
 		command,
 	] as const);
 
-test("daily flow d: a notification click opens its tab on the phone, a steer arrives once, and a reload keeps the draft", async () => {
+test("daily flow d: a tab switch opens its tab on the phone, a steer arrives once, and a reload keeps the draft", async () => {
 	test.setTimeout(240_000);
 	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-daily-d-")));
 	const project = path.join(root, "project");
@@ -806,8 +797,8 @@ test("daily flow d: a notification click opens its tab on the phone, a steer arr
 			await expect(phone.getByText("Background run finished")).toHaveCount(0);
 		});
 
-		await test.step("the service worker's notification click shows that tab with its reply", async () => {
-			await dClick(phone, tabA);
+		await test.step("the phone shows that tab with its reply", async () => {
+			await phone.evaluate(id => window.omp.tabs.setActive(id), tabA);
 			await expect.poll(() => dActiveTab(phone), { timeout: 30_000 }).toBe(tabA);
 			await expect(phone.getByText("Background run finished")).toHaveCount(1, { timeout: 30_000 });
 			await expect(phone.locator("[data-drawer]")).toHaveCount(0);

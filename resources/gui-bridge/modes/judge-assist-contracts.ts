@@ -6,8 +6,7 @@
  * gets better with it. Dependency-free: main and the renderer import it.
  *
  * Kept after measurement on real data (numbers in AGENTS.md, "Judge-model assists"):
- * - Notification triage: a finished turn whose last reply waits for the person notifies as `ask` ("needs you").
- * - Decision signal for prompt suggestions: the same question feeds `awaitsDecision` (next-prompt-core.ts).
+ * - Decision signal for prompt suggestions: the judgment feeds `awaitsDecision` (next-prompt-core.ts).
  * - Title check: an evolving title is applied only when the judge says it fits the recent work clearly better.
  * - Preview check: a visual the agent opened that renders an error or a blank page gets a notice and a tool hint.
  */
@@ -30,7 +29,7 @@ export function parseJudgeAssistEnv(raw: string | undefined): boolean {
 export const JUDGE_ASSIST_TIMEOUT_MS = 2000;
 
 /**
- * Probability of "the reply waits for the person" from which a finished turn is a needs-you notification and the
+ * Probability of "the reply waits for the person" from which the
  * suggestion engine treats a decision as pending. Measured on 60 real final replies (17 waiting): 0.7 caught 17/17
  * with 3 false alarms (95 %); 0.5 had 6 false alarms.
  */
@@ -44,13 +43,7 @@ export type PreviewProblem = "error" | "blank";
 
 /** Bridge method names (modes/judge-assist.ts). */
 export const JUDGE_ASSIST_SET = "judge_assist_set";
-export const JUDGE_ASSIST_NEEDS_USER = "judge_assist.needs_user";
 export const JUDGE_ASSIST_PREVIEW_CHECK = "judge_assist.preview_check";
-
-/** `judge_assist.needs_user`: `null` when the judge did not decide (feature off, no native judge, error, timeout). */
-export interface NeedsUserResult {
-	needsUser: boolean | null;
-}
 
 /** `judge_assist.preview_check {image: {data, mimeType}}`: `judged` false when the judge did not decide. */
 export interface PreviewCheckResult {

@@ -1137,7 +1137,6 @@ function DeviceSessions({
 				canCloseTab: allTabs.filter(entry => !entry.ghost).length > 1,
 				chat: session.kind === "chat",
 				pinned: hostPins.includes(session.path),
-				muted: false,
 				archived: hostArchived.has(session.id),
 				agentHidden: false,
 				canMoveUp: canMoveWithin(list, session.path, -1),
@@ -1683,7 +1682,6 @@ function DeviceSessions({
 								canMoveUp: canMoveWithin(projectListOrder, group.cwd, -1),
 								canMoveDown: canMoveWithin(projectListOrder, group.cwd, 1),
 								archivable: archivable.length,
-								muted: false,
 							},
 							actions: {
 								// The row's + in the menu too: a session in a folder that is there, on a host that answers.

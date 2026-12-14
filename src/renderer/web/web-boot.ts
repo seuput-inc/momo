@@ -20,8 +20,6 @@ import { recordVisit, showInstallHintIfDue } from "./install-hint";
 import { startInstall } from "./install-ui";
 import { watchPageLink } from "./link-lifecycle";
 import { linkLog } from "./link-log";
-import { mountNotificationSweep } from "./notification-sweep";
-import { listenNotificationClicks, notifyPage, registerServiceWorker, requestNotificationPermission } from "./notify";
 import { createBrowserPwa, setWebPwa } from "./pwa";
 import { flushReloadReasons, noteReload, type ReloadReason } from "./reload-reason";
 import { onHostOnline, PageResync } from "./resync";
@@ -29,6 +27,7 @@ import { setWebRuntime } from "./runtime";
 import { fetchTicket } from "./session";
 import { preloadSessionList } from "./session-list-preload";
 import { createWebOmp } from "./shim";
+import { registerServiceWorker } from "./sw-register";
 import {
 	appGoneMoment,
 	CHUNK_RELOAD_KEY,
@@ -159,30 +158,6 @@ async function bootApp(): Promise<void> {
 			pendingSessionPath = null;
 			return taken;
 		},
-		notify: (title, body, tabId, kind) => {
-			void notifyPage(
-				{
-					isVisible: () => document.visibilityState === "visible",
-					permission: () => (typeof Notification === "undefined" ? "unsupported" : Notification.permission),
-					registration: () => registration,
-					toast: (toastTitle, toastBody, onOpen) => {
-						void import("../stores/toast").then(({ useToastStore }) =>
-							useToastStore.getState().push({
-								variant: "info",
-								title: toastBody ? toastTitle : undefined,
-								message: toastBody ?? toastTitle,
-								action: onOpen ? { label: translate("web.notify.open"), run: onOpen } : undefined,
-							}),
-						);
-					},
-					openTab: tabId => channels.emit(IPC_EVENTS.NOTIFICATION_CLICK, { tabId }),
-				},
-				title,
-				body,
-				tabId,
-				kind,
-			);
-		},
 		save: saveBlob,
 		pickFiles: accept => pickFiles(accept),
 		toastError: message => {
@@ -233,13 +208,9 @@ async function bootApp(): Promise<void> {
 			if (update?.available) update.apply();
 			else reloadNow(reason);
 		},
-		requestNotifications: requestNotificationPermission,
 	});
 
-	listenNotificationClicks(payload => channels.emit(IPC_EVENTS.NOTIFICATION_CLICK, payload));
-
-	// Push, install guidance and the update watcher, for the notification controls in Settings.
-	const pwa = createBrowserPwa({ registration, features: () => transport.features, update: null });
+	const pwa = createBrowserPwa();
 	setWebPwa(pwa);
 
 	// Updates apply by themselves (sw-update.ts), only while the page is not in use: at launch, or when it comes back
@@ -311,14 +282,11 @@ async function bootApp(): Promise<void> {
 		window.addEventListener(type, () => gate.used(), { capture: true, passive: true });
 	}
 
-	// A link or notification click the page was opened at (queued until the app listens), and later ones. Each is
-	// routed once: the hash goes, so a later reload (an update, the last resort of a resync) or a relaunch of the
-	// installed app from its task switcher opens where the person was, not the notified tab again.
+	// Route the initial link and later ones once. Remove the hash so a reload keeps the current session.
 	const route = (hash: string) => {
 		const target = parseOpenHash(hash);
 		if (!target) return;
 		if (target.kind === "deep-link") channels.emit(IPC_EVENTS.DEEP_LINK, target.link);
-		else if (target.kind === "notification-click") channels.emit(IPC_EVENTS.NOTIFICATION_CLICK, target.payload);
 		history.replaceState(history.state, "", `${location.pathname}${location.search}`);
 	};
 	route(location.hash);
@@ -378,18 +346,6 @@ async function bootApp(): Promise<void> {
 	});
 	onHostOnline(() => resync?.linkAvailable());
 	if (resyncCause) resync.request();
-	// The host never pushes to a visible device, so banners left from when the page was hidden are closed here.
-	const { useTabsStore } = await import("../stores/tabs");
-	mountNotificationSweep({
-		registration,
-		isVisible: () => document.visibilityState === "visible",
-		onVisibilityChange: listener => document.addEventListener("visibilitychange", listener),
-		onActiveTab: listener =>
-			useTabsStore.subscribe((next, previous) => {
-				if (next.activeTabId && next.activeTabId !== previous.activeTabId) listener(next.activeTabId);
-			}),
-	});
-
 	// One quiet "install the app" hint from the second visit on, once the browser had time to offer its prompt.
 	recordVisit(localStorage, sessionStorage);
 	window.setTimeout(() => {

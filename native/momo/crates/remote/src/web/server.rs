@@ -1,5 +1,5 @@
 //! The edge's HTTP/1.1 server on `127.0.0.1` (`web/server.ts`): every request is walled by `auth::check_request`, then
-//! routed: `/healthz`, `/api/pair`, `/api/session`, `/api/push`, `/upload`, `/blob/`, `/hooks/<id>` and the built
+//! routed: `/healthz`, `/api/pair`, `/api/session`, `/upload`, `/blob/`, `/hooks/<id>` and the built
 //! renderer's static files; `/ws` upgrades to the page's WebSocket. Answers carry the same status, headers (in the
 //! same order) and body as the TypeScript's (`matrix.json` pins them).
 
@@ -28,10 +28,7 @@ use super::deps::{
     Blobs, Clock, Connection, Desktop, HookOutcome, HookRequest, Hooks, Outbox, Outgoing,
     PairingDetails, PairingOutcome, Peer, Router, Uploads, Whois,
 };
-use super::devices::{
-    AuthResult, Blocks, DEFAULT_GRANTS, Device, Devices, NewDevice, PUSH_CATEGORIES, PushSettings,
-    PushSubscription, Verdict,
-};
+use super::devices::{AuthResult, Blocks, DEFAULT_GRANTS, Device, Devices, NewDevice, Verdict};
 use super::limits::{Pairing, PairingGuard, SlidingWindow, UnpairedThrottle};
 use super::refusal::{Refusal, RefusalKind, refusal_page};
 use super::ws;
@@ -40,7 +37,6 @@ use crate::utf16_len;
 pub const SERVER_HOST: &str = "127.0.0.1";
 const JSON_BODY_MAX_BYTES: usize = 32 * 1024;
 const SESSION_REQUESTS_PER_MINUTE: usize = 20;
-const PUSH_REQUESTS_PER_MINUTE: usize = 20;
 /// New devices made in an hour, over all of them: a loop of cleared cookies cannot fill the list.
 const NEW_DEVICES_PER_HOUR: usize = 20;
 /// How long a whois answer is reused for one tailnet address.
@@ -78,8 +74,6 @@ pub struct Deps {
     pub blobs: Arc<dyn Blobs>,
     pub hooks: Option<Arc<dyn Hooks>>,
     pub assets: Arc<dyn Assets>,
-    /// The VAPID public key a page subscribes against.
-    pub push_public_key: Arc<dyn Fn() -> String + Send + Sync>,
     pub clock: Clock,
 }
 
@@ -100,7 +94,6 @@ struct Inner {
     tickets: OneTimeTokens<(String, String)>,
     nonces: OneTimeTokens<String>,
     session_limiter: SlidingWindow,
-    push_limiter: SlidingWindow,
     enroll_limiter: SlidingWindow,
     pair_guard: PairingGuard,
     unpaired: UnpairedThrottle,
@@ -370,7 +363,6 @@ impl Edge {
                 tickets: OneTimeTokens::new(auth::TICKET_TTL_MS),
                 nonces: OneTimeTokens::new(auth::TICKET_TTL_MS),
                 session_limiter: SlidingWindow::new(SESSION_REQUESTS_PER_MINUTE, 60_000),
-                push_limiter: SlidingWindow::new(PUSH_REQUESTS_PER_MINUTE, 60_000),
                 enroll_limiter: SlidingWindow::new(NEW_DEVICES_PER_HOUR, 60 * 60_000),
                 pair_guard: PairingGuard::default(),
                 unpaired: UnpairedThrottle::default(),
@@ -617,7 +609,7 @@ impl Edge {
         let is_hook = pathname.starts_with(HOOK_PREFIX);
         let is_api = matches!(
             pathname.as_str(),
-            "/api/pair" | "/api/session" | "/api/push" | "/upload" | "/healthz"
+            "/api/pair" | "/api/session" | "/upload" | "/healthz"
         ) || pathname.starts_with(BLOB_URL_PREFIX);
         let kind = if is_hook {
             Kind::Hook
@@ -675,7 +667,6 @@ impl Edge {
         match pathname.as_str() {
             "/api/pair" => self.pair(&call, request, &login, &policy).await,
             "/api/session" => self.session(&call, request, &policy).await,
-            "/api/push" => self.push(&call, request, &policy).await,
             "/upload" => self.upload(&call, request, &policy).await,
             p if p.starts_with(BLOB_URL_PREFIX) => {
                 self.blob(&call, request, &target, &policy).await
@@ -1036,72 +1027,6 @@ impl Edge {
         Ok(send_json(
             200,
             &serde_json::json!({ "ticket": ticket, "expiresAt": expires }),
-            &[],
-        ))
-    }
-
-    /// `GET|POST /api/push`: this device's push state; a POST changes its subscription and what it wants pushed.
-    async fn push(
-        &self,
-        call: &Call,
-        request: &mut Option<Request<Incoming>>,
-        policy: &Policy,
-    ) -> Answer {
-        if call.method != Method::GET && call.method != Method::POST {
-            return Err(fail_with(
-                405,
-                "method not allowed",
-                vec![("allow", "GET, POST".to_owned())],
-            ));
-        }
-        let device = self.device(call, policy)?;
-        if !device.grants.iter().any(|g| g == "device-self") {
-            return Err(fail(403, "forbidden"));
-        }
-        if !self.inner.push_limiter.hit(&device.device_id, self.now()) {
-            return Err(fail_with(
-                429,
-                "rate_limited",
-                vec![("retry-after", "60".to_owned())],
-            ));
-        }
-        let mut settings = device.push.clone().unwrap_or_default();
-        if call.method == Method::POST {
-            let body = read_json_body(&call.headers, take(request).into_body()).await?;
-            let update = parse_push_body(&body).ok_or_else(|| fail(400, "invalid_request"))?;
-            if let Some(Some(subscription)) = &update.subscription
-                && !is_push_endpoint(&subscription.endpoint)
-            {
-                return Err(fail(400, "invalid_endpoint"));
-            }
-            settings = PushSettings {
-                subscription: match update.subscription {
-                    None => settings.subscription,
-                    Some(subscription) => subscription,
-                },
-                hide_content: update.hide_content.unwrap_or(settings.hide_content),
-                categories: match update.categories {
-                    Some(wanted) => PUSH_CATEGORIES
-                        .iter()
-                        .filter(|c| wanted.iter().any(|w| w == *c))
-                        .map(|c| (*c).to_owned())
-                        .collect(),
-                    None => settings.categories,
-                },
-            };
-            self.inner
-                .deps
-                .devices
-                .set_push(&device.device_id, settings.clone());
-        }
-        Ok(send_json(
-            200,
-            &serde_json::json!({
-                "publicKey": (self.inner.deps.push_public_key)(),
-                "subscribed": settings.subscription.is_some(),
-                "hideContent": settings.hide_content,
-                "categories": settings.categories,
-            }),
             &[],
         ))
     }
@@ -1562,104 +1487,6 @@ fn parse_bearer(value: &str) -> Option<String> {
     (!token.chars().any(auth::js_space)).then(|| token.to_owned())
 }
 
-struct PushUpdate {
-    /// `None` absent, `Some(None)` null.
-    subscription: Option<Option<PushSubscription>>,
-    hide_content: Option<bool>,
-    categories: Option<Vec<String>>,
-}
-
-fn base64url_len(text: &str, len: usize) -> bool {
-    text.len() == len
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-/// `PushBody`: a `PushSubscription.toJSON()`, `hideContent`, `categories`.
-fn parse_push_body(value: &serde_json::Value) -> Option<PushUpdate> {
-    let object = value.as_object()?;
-    let subscription = match object.get("subscription") {
-        None => None,
-        Some(serde_json::Value::Null) => Some(None),
-        Some(raw) => {
-            let raw = raw.as_object()?;
-            let endpoint = raw
-                .get("endpoint")?
-                .as_str()
-                .filter(|e| utf16_len(e) <= 2048)?;
-            let keys = raw.get("keys")?.as_object()?;
-            let p256dh = keys
-                .get("p256dh")?
-                .as_str()
-                .filter(|k| base64url_len(k, 87))?;
-            let auth = keys
-                .get("auth")?
-                .as_str()
-                .filter(|k| base64url_len(k, 22))?;
-            Some(Some(PushSubscription {
-                endpoint: endpoint.to_owned(),
-                p256dh: p256dh.to_owned(),
-                auth: auth.to_owned(),
-            }))
-        }
-    };
-    let hide_content = match object.get("hideContent") {
-        None => None,
-        Some(serde_json::Value::Bool(flag)) => Some(*flag),
-        Some(_) => return None,
-    };
-    let categories = match object.get("categories") {
-        None => None,
-        Some(serde_json::Value::Array(items)) if items.len() <= PUSH_CATEGORIES.len() => {
-            let mut out = Vec::new();
-            for item in items {
-                let name = item.as_str().filter(|n| PUSH_CATEGORIES.contains(n))?;
-                out.push(name.to_owned());
-            }
-            Some(out)
-        }
-        Some(_) => return None,
-    };
-    Some(PushUpdate {
-        subscription,
-        hide_content,
-        categories,
-    })
-}
-
-/// Whether a page may hand the host this URL to POST to: a push service's `https` address (a DNS name on the default
-/// port, no credentials). The host sends the request, so a paired page must not aim it at a loopback, LAN or tailnet
-/// address, or at an IP literal.
-pub fn is_push_endpoint(raw: &str) -> bool {
-    if utf16_len(raw) > 2048 {
-        return false;
-    }
-    let Ok(url) = url::Url::parse(raw) else {
-        return false;
-    };
-    if url.scheme() != "https"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port().is_some()
-    {
-        return false;
-    }
-    let Some(host) = url.host_str().map(str::to_lowercase) else {
-        return false;
-    };
-    if !host.contains('.')
-        || host.starts_with('[')
-        || host.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-    {
-        return false;
-    }
-    let host = host.trim_end_matches('.');
-    !["local", "localhost", "internal", "lan", "home", "ts.net"]
-        .iter()
-        .any(|suffix| host.ends_with(&format!(".{suffix}")))
-}
-
 /// A running edge; `stop` ends the accept loop, closes the sockets and waits for them.
 pub struct Running {
     pub port: u16,
@@ -1679,39 +1506,5 @@ impl Running {
             let _ = task.await;
         }
         self.edge.inner.port.store(0, Ordering::Relaxed);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_push_endpoint;
-
-    /// `push.test.ts`'s table, from when the TypeScript server checked a page's endpoint.
-    #[test]
-    fn a_push_endpoint_is_a_push_services_https_name() {
-        for endpoint in [
-            "https://fcm.googleapis.com/fcm/send/abc",
-            "https://updates.push.services.mozilla.com/wpush/v2/abc",
-            "https://web.push.apple.com/QAbc",
-            "https://wns2-par02p.notify.windows.com/w/?token=abc",
-        ] {
-            assert!(is_push_endpoint(endpoint), "{endpoint}");
-        }
-        for endpoint in [
-            "http://fcm.googleapis.com/fcm/send/abc",
-            "https://127.0.0.1/x",
-            "https://192.168.1.1/x",
-            "https://100.64.0.1/x",
-            "https://[fd7a:115c:a1e0::1]/x",
-            "https://localhost/x",
-            "https://nas.local/x",
-            "https://box.lan/x",
-            "https://mac.tail-scale.ts.net/x",
-            "https://fcm.googleapis.com:4443/x",
-            "https://a:b@fcm.googleapis.com/x",
-            "",
-        ] {
-            assert!(!is_push_endpoint(endpoint), "{endpoint}");
-        }
     }
 }

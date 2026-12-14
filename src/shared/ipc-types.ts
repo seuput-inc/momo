@@ -215,8 +215,6 @@ export const IPC_EVENTS = {
 	MENU_ACTION: "menu:action",
 	/** momo:// deep link (new session / switch session) */
 	DEEP_LINK: "deep-link",
-	/** A click on a desktop notification that named its tab: bring that tab forward */
-	NOTIFICATION_CLICK: "notification:click",
 	/** Renderer → main fire-and-forget tray-state snapshot */
 	TRAY_STATE_PUSH: "tray:state-push",
 	/** Renderer → main fire-and-forget run-progress state (dock badge + progress bar) */
@@ -367,16 +365,6 @@ export const IPC_COMMANDS = {
 	SYSTEM_SAVE_IMAGE: "system:save-image",
 	/** Show open dialog */
 	SYSTEM_OPEN_DIALOG: "system:open-dialog",
-	/** Show notification */
-	SYSTEM_NOTIFY: "system:notify",
-	/** Whether the person is away from this computer (the shell's power.rs: locked, or no input for 3 min); null when unknown */
-	SYSTEM_DESKTOP_AWAY: "system:desktop-away",
-	/** Settings › General's test banner: what the system did with it (`IpcNotifyTestResult`). */
-	SYSTEM_NOTIFY_TEST: "system:notify-test",
-	/** Open the system's notification settings (System Settings › Notifications, Windows Settings › Notifications). */
-	SYSTEM_NOTIFY_SETTINGS: "system:notify-settings",
-	/** A paired page's "Send a test": one push to the calling device's own subscription (`web/settings.rs`). */
-	WEB_PUSH_TEST: "web-push:test",
 	/** Get GUI preferences */
 	PREFS_GET: "prefs:get",
 	/** Set GUI preferences */
@@ -695,7 +683,7 @@ export type RuntimeErrorSource =
 	| "tab-layout"
 	/**
 	 * An Autopilot run's summary when it ends or pauses (src/main/autopilot.ts `runLog`): `message` is ended or paused,
-	 * `details.summary` the line its notification shows (cycles, commits, landed or pushed, why it stopped).
+	 * `details.summary` the summary of the run (cycles, commits, landed or pushed, why it stopped).
 	 */
 	| "autopilot"
 	/**
@@ -873,12 +861,6 @@ export type RuntimeErrorSource =
 	 * `details` the list (local or device), focus/reroot/open, whether it was archived and whether a tab held it.
 	 */
 	| "sidebar"
-	/**
-	 * A finished turn's desktop notification that was not shown (`hooks/use-rpc-events.ts` `notifyRunEnd`; info):
-	 * `message` skipped, `details.reason` why (focus, app-off, setting-off, aborted, retrying, awaiting-connection,
-	 * gone, opened-by-agent, muted), `details.kind` completion or error.
-	 */
-	| "notify"
 	/**
 	 * A known session's pane shown with no rows, info level (src/renderer/hooks/session-hydration.ts
 	 * `reportEmptyTranscript`): `key` the transcript snapshot key looked up and whether the cache has it (`found`,
@@ -1256,7 +1238,7 @@ export interface IpcExtensionUiPayload {
 	tabId: string;
 	request: ExtensionUIRequest;
 	signIn?: IpcSignIn;
-	/** A paired host's re-attach sent again an ask this window already showed (its OS notification went out then). */
+	/** A paired host's re-attach sent again an ask this window already showed. */
 	resent?: true;
 	/** A synthetic `cancel`: another window that shows the tab answered the request first. */
 	answeredElsewhere?: true;
@@ -1554,19 +1536,6 @@ export interface IpcStatsFetchPayload {
 	device?: string;
 }
 
-/** Why a tab notifies: a finished turn, a failed one, or a question waiting for the user. */
-export type IpcNotifyKind = "completion" | "error" | "ask";
-
-/**
- * What became of a desktop notification: shown, left out for a muted project, dropped (a bot's quiet turn, a repeat
- * another window already reported), the system refuses banners, or `quiet`: handed to the OS while its Focus or Do
- * Not Disturb (Windows: Focus assist) holds notifications back, so the app plays no sound of its own (A01).
- */
-export type IpcNotifyResult = "shown" | "muted" | "dropped" | "blocked" | "quiet";
-
-/** The test banner: shown (or no word from the system, as on macOS), refused (Windows' `failed`), or none can show. */
-export type IpcNotifyTestResult = "shown" | "failed" | "unsupported";
-
 /**
  * What "Remove Momo from this computer" did: the launcher files it removed, memory's terminal wiring (`none`: was
  * not on), and how the app itself leaves (`finder`: shown in Finder to move to the Bin; `uninstaller`: Windows'
@@ -1576,22 +1545,6 @@ export interface IpcRemoveFromComputerResult {
 	removed: string[];
 	terminal: "removed" | "failed" | "none";
 	app: "finder" | "uninstaller" | "none";
-}
-
-/** The test push: sent, the subscription expired (and is forgotten), the push service failed, or no subscription. */
-export type IpcPushTestResult = "sent" | "gone" | "failed" | "none";
-
-export interface IpcNotifyPayload {
-	title: string;
-	body?: string;
-	/** The tab the notification is about; a click on it switches to that tab. */
-	tabId?: string;
-	/** What happened; lets main fold a burst into one notification. Without it nothing is batched. */
-	kind?: IpcNotifyKind;
-}
-
-export interface NotificationClickPayload {
-	tabId: string;
 }
 
 export interface IpcPrefsSetPayload {
@@ -3276,7 +3229,6 @@ export interface OmpApi {
 		onLogBatch(callback: (batch: LogBatch) => void): () => void;
 		onMenuAction(callback: (action: MenuAction) => void): () => void;
 		onDeepLink(callback: (link: DeepLinkPayload) => void): () => void;
-		onNotificationClick(callback: (payload: NotificationClickPayload) => void): () => void;
 		onUpdaterStatus(callback: (status: UpdateStatus) => void): () => void;
 		/** Fires when gui-bridge compatibility warnings are pending; take them with `bridgeHealth.take()`. */
 		onBridgeHealth(callback: () => void): () => void;
@@ -3649,16 +3601,6 @@ export interface OmpApi {
 			filters?: { name: string; extensions: string[] }[],
 			options?: { directory?: boolean; title?: string; buttonLabel?: string },
 		): Promise<string[] | null>;
-		/** What became of it; undefined from a page (which shows its own) or an older main. */
-		notify(title: string, body?: string, tabId?: string, kind?: IpcNotifyKind): Promise<IpcNotifyResult | undefined>;
-		/** Whether the person is away from this computer (locked, or no input for 3 min); null when it cannot be told. */
-		desktopAway(): Promise<boolean | null>;
-		/** One test banner (Settings › General); a page answers `unsupported` (its test is `testPush`). */
-		notifyTest(): Promise<IpcNotifyTestResult>;
-		/** Open the system's notification settings; nothing on a page. */
-		openNotificationSettings(): Promise<void>;
-		/** One test push to this paired device; `none` from a desktop window. */
-		testPush(): Promise<IpcPushTestResult>;
 	};
 	prefs: {
 		get(key?: string): Promise<unknown>;

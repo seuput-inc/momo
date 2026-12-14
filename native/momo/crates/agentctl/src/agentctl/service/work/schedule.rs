@@ -45,7 +45,7 @@ fn precheck_of(args: &ScheduleArgs, device: Option<&ControlDevice>) -> R<Option<
     Ok(Some(Some(command.to_owned())))
 }
 
-/// `results_to`: where a fresh run's answer goes (this session as a note, or a notification).
+/// `results_to`: where a fresh run's answer goes (this session as a note).
 fn results_to_of(
     caller: &ControlTab,
     args: &ScheduleArgs,
@@ -60,7 +60,6 @@ fn results_to_of(
         );
     }
     match to {
-        "notify" => Ok(Some(ScheduleResultsTo::Notify)),
         "self" => {
             // A session file is a path on this computer only.
             if device.is_some() || caller.device.is_some() {
@@ -81,9 +80,7 @@ fn results_to_of(
                 ),
             }
         }
-        other => fail(format!(
-            "results_to is \"self\" or \"notify\", not \"{other}\"."
-        )),
+        other => fail(format!("results_to is \"self\", not \"{other}\".")),
     }
 }
 

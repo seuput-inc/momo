@@ -468,7 +468,7 @@ pub fn register_protocol(protocol: &str, exe: &str) -> bool {
         )
 }
 
-/// Windows' AppUserModelID of this process: the taskbar grouping and the toast notifications' identity.
+/// Windows' AppUserModelID of this process: the taskbar grouping.
 pub fn set_app_user_model_id(id: &str) {
     use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
     let id = wide(id);

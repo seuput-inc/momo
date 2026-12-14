@@ -15053,7 +15053,7 @@ the task"
                 .translate(backend, &started("ag_a2ui", "momo_a2ui"), 1, "s-ag", 1_000);
         let _ = lane.transcript.translate(
             backend,
-            &started("ag_notify", "momo_notify"),
+            &started("ag_sessions", "momo_sessions"),
             1,
             "s-ag",
             1_001,

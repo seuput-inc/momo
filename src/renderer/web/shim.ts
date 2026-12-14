@@ -3,9 +3,9 @@
  * policy table (main/web/ipc-policy.ts, `mode: "web"`) says a phone answers differently put in front of it.
  *
  * What is overridden here is only what the page itself can do: the system calls that mean "the computer's
- * desktop" (open a link or a file, a save or open dialog, notify, the $EDITOR round trip, quit), the window
+ * desktop" (open a link or a file, a save or open dialog, the $EDITOR round trip, quit), the window
  * chrome pushes (badge, progress, theme color), the session handoff, and the channels a page makes itself
- * (`MENU_ACTION`, `DEEP_LINK`, `NOTIFICATION_CLICK`). Each override first asks the UI's registered hook
+ * (`MENU_ACTION`, `DEEP_LINK`). Each override first asks the UI's registered hook
  * (host-hooks.ts: the sheets and the host folder browser) and otherwise does the plain browser thing. Every
  * other call goes to the host unchanged. A call never falls back to "local to the phone": a `device` argument
  * absent always means the host, as on the desktop (design §1.5).
@@ -79,13 +79,6 @@ export interface ShimEnv {
 	openTab(payload: { cwd?: string; sessionPath?: string; device?: string }): Promise<string | null>;
 	/** The session path `#/open?sessionPath=` named, once. */
 	takePendingSessionPath(): string | null;
-	/** The page's notification (toast or system notification). */
-	notify(
-		title: string,
-		body: string | undefined,
-		tabId: string | undefined,
-		kind: "completion" | "error" | "ask" | undefined,
-	): void;
 	/** A toast for a problem the shim itself found (an upload refused). */
 	toastError(message: string): void;
 	/** Hand `blob` to the phone: the share sheet or a download (download.ts `saveBlob`). */
@@ -391,21 +384,8 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 			}
 			return pickPhoneFiles(list);
 		},
-		[C.SYSTEM_DESKTOP_AWAY]: async () => null,
-		[C.SYSTEM_NOTIFY_TEST]: async () => "unsupported",
 		[C.APP_REMOVE]: async () => {
 			throw new Error("Remove Momo from this computer runs on that computer's own window");
-		},
-		[C.SYSTEM_NOTIFY_SETTINGS]: async () => undefined,
-		[C.SYSTEM_NOTIFY]: async (payload: unknown) => {
-			const { title, body, tabId, kind } = payload as {
-				title: string;
-				body?: string;
-				tabId?: string;
-				kind?: "completion" | "error" | "ask";
-			};
-			if (hooks().notify?.(title, body, tabId, kind)) return;
-			env.notify(title, body, tabId, kind);
 		},
 		[C.EDITOR_OPEN_EXTERNAL]: (payload: unknown) => {
 			const content = (payload as { content?: string } | undefined)?.content ?? "";
@@ -468,7 +448,7 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 		},
 	};
 
-	const pageChannels: readonly string[] = [E.MENU_ACTION, E.DEEP_LINK, E.NOTIFICATION_CLICK];
+	const pageChannels: readonly string[] = [E.MENU_ACTION, E.DEEP_LINK];
 
 	const shimTransport: OmpTransport = {
 		invoke: <T>(channel: string, ...args: unknown[]) => {

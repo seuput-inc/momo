@@ -9,7 +9,7 @@
 //! an event, all in that one step, so the file, the events and the answers keep the order of the changes.
 //!
 //! Main keeps a copy it reads synchronously (`web-stores-client.ts`) and changes with ordered pushes
-//! (`web.devices.revoke`, `rename`, `setGrants`, `setUiPrefs`, `setPush`, `forgetPush`,
+//! (`web.devices.revoke`, `rename`, `setGrants`, `setUiPrefs`,
 //! `web.blocks.add`, `remove`). Each carries `seq`, main's number for it; every push is answered by an event with
 //! `ack`, the highest `seq` applied, so main ignores a snapshot that does not hold its own latest change yet.
 //! The events, all with `userData`:
@@ -40,7 +40,7 @@ use tokio::sync::watch;
 use super::auth::base64url;
 use super::devices::{
     AuthResult, BlockBook, BlockScope, Blocks, Book, Device, Devices, Effect, NewDevice, Patch,
-    PushSettings, Verdict,
+    Verdict,
 };
 use crate::disk::saves::write_kept;
 use crate::disk::tree::write_atomic_if;
@@ -341,33 +341,6 @@ impl FileDevices {
         self.writer.flush(upto).await
     }
 
-    pub(super) fn drop_push_subscriptions(&self) {
-        self.apply(None, Book::drop_all_push);
-    }
-
-    /// Snapshot the subscription together with the disclosure settings used to build its payload.
-    pub(super) fn push_devices(
-        &self,
-        visible: &std::collections::HashSet<String>,
-    ) -> Vec<super::batch::Device> {
-        self.state
-            .relock()
-            .book
-            .devices()
-            .iter()
-            .filter_map(|device| {
-                let push = device.push.as_ref()?;
-                Some(super::batch::Device {
-                    subscription: Some(push.subscription.clone()?),
-                    device_id: device.device_id.clone(),
-                    categories: push.categories.clone(),
-                    hide_content: push.hide_content,
-                    visible: visible.contains(&device.device_id),
-                })
-            })
-            .collect()
-    }
-
     pub(super) fn devices(&self) -> Vec<Device> {
         self.state.relock().book.devices().to_vec()
     }
@@ -450,10 +423,6 @@ impl Devices for FileDevices {
 
     fn create(&self, device: NewDevice, now: i64) -> (Device, String) {
         self.apply(None, |book| book.create(device, now))
-    }
-
-    fn set_push(&self, device_id: &str, push: PushSettings) -> bool {
-        self.apply(None, |book| book.set_push(device_id, push))
     }
 }
 
@@ -673,20 +642,6 @@ struct UiPrefs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SetPush {
-    device_id: String,
-    push: Value,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ForgetPush {
-    device_id: String,
-    endpoint: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct Block {
     scope: String,
     key: String,
@@ -869,31 +824,6 @@ pub fn register(registry: &mut Registry) {
                 book.set_ui_prefs(&set.device_id, set.ui_prefs)
             });
         });
-    });
-    registry.add_push("web.devices.setPush", |call| {
-        pushed(&call, "web.devices.setPush", |s, seq, set: SetPush| {
-            s.devices
-                .apply(Some(seq), |book| match PushSettings::from_json(&set.push) {
-                    Some(push) => book.set_push(&set.device_id, push),
-                    None => {
-                        eprintln!(
-                            "momo-core: skipped web.devices.setPush: push settings do not read"
-                        );
-                        (false, Effect::default())
-                    }
-                });
-        });
-    });
-    registry.add_push("web.devices.forgetPush", |call| {
-        pushed(
-            &call,
-            "web.devices.forgetPush",
-            |s, seq, forget: ForgetPush| {
-                s.devices.apply(Some(seq), |book| {
-                    book.forget_push(&forget.device_id, &forget.endpoint)
-                });
-            },
-        );
     });
     registry.add_push("web.blocks.add", |call| {
         pushed(&call, "web.blocks.add", |s, seq, block: Block| {

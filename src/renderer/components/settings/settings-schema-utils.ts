@@ -71,6 +71,11 @@ export function conditionParent(condition: string | undefined): string | undefin
 /** Terminal display settings and equivalents owned by GUI preferences. */
 const TERMINAL_DISPLAY_SETTINGS = new Set([
 	...GUI_DISPLAY_LEGACY_PATHS,
+	// Stock may still advertise its terminal alerts in get_settings_schema.
+	"ask.notify",
+	"completion.notify",
+	"error.notify",
+	"pty.notify",
 	"tui.resizeScrollback",
 	"statusLine.preset",
 	"display.showTurnTime",

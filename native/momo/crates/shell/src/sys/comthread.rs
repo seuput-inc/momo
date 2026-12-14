@@ -1,5 +1,5 @@
 //! COM on the calling thread. The UI thread usually has it already (apartment-threaded); the shell dialogs, the
-//! shell's file operations and WinRT toasts need it either way.
+//! shell's file operations need it either way.
 
 use std::cell::Cell;
 

@@ -1,14 +1,10 @@
 /**
- * The page-made push channels (ipc-policy `mode: "client"`): a web page has no OS to hand it an `momo://` link
- * or a notification click, so it reads them from its own URL. `#/open?tab=<id>` is where a notification click
- * lands (the service worker opens the page there), `#/open?session=<id>` and `#/open?new=1` are links, and an
- * `momo://` URL inside content routes the same way.
+ * Read session links from the page URL and route embedded `momo://` URLs.
  */
-import type { DeepLinkPayload, NotificationClickPayload } from "../../shared/ipc-types";
+import type { DeepLinkPayload } from "../../shared/ipc-types";
 
 export type OpenTarget =
 	| { kind: "deep-link"; link: DeepLinkPayload }
-	| { kind: "notification-click"; payload: NotificationClickPayload }
 	/** A session file to switch to before the first hydration (the "open in new window" handoff). */
 	| { kind: "session-path"; sessionPath: string };
 
@@ -17,8 +13,6 @@ export function parseOpenHash(hash: string): OpenTarget | null {
 	const match = /^#\/open\?(.*)$/.exec(hash);
 	if (!match) return null;
 	const params = new URLSearchParams(match[1]);
-	const tab = params.get("tab");
-	if (tab) return { kind: "notification-click", payload: { tabId: tab } };
 	const session = params.get("session");
 	if (session) return { kind: "deep-link", link: { action: "switch-session", sessionId: session } };
 	const sessionPath = params.get("sessionPath");

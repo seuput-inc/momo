@@ -4,14 +4,13 @@
  * link cut through a relay (`linkProxy`). B's window views A's session; a prompt from B's view makes the omp call a
  * host tool, which B hands to A's link just as A goes to sleep (the relay holds it, then the link drops), so A may have
  * it and B never runs it (formal/away-calls). Past the grace (`MOMO_TEST_HOST_WAIT_MS`) B's title bar reads
- * "Waiting for PC-A" and B posts one OS notification; once A is back B hands it the call again, A runs it once, and
+ * "Waiting for PC-A"; once A is back B hands it the call again, A runs it once, and
  * the bar clears. The rules are unit-tested in src/main/remote/host-services.test.ts.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
-import * as native from "./fixture/native-driver";
 import { capture, cssString, exitApp, readRecords } from "./harness";
 import {
 	connectHost,
@@ -48,10 +47,6 @@ test("a host's window says when a paired device's session waits on that device w
 		const a = client.page;
 		await a.evaluate(() => window.omp.remote.setDeviceName("PC-A"));
 		const deviceId = await connectHost(b, a, "PC-B");
-		// Observe show() before the headless shell adapter suppresses OS delivery.
-		await native.ask(host.app, "reset");
-		const notifications = () => host && native.notices(host.app);
-
 		await openHostFolder(a, deviceId, hostProfile.project);
 		const input = a.locator("textarea").first();
 		await input.fill("Start here");
@@ -112,9 +107,6 @@ test("a host's window says when a paired device's session waits on that device w
 						)?.waitsForDevice,
 				)
 				.toBe("PC-A");
-			await expect
-				.poll(notifications)
-				.toEqual([{ title: "Waiting for PC-A", body: expect.stringContaining("PC-A") }]);
 			await capture(b, "host-waits-for-device");
 		});
 
@@ -136,7 +128,6 @@ test("a host's window says when a paired device's session waits on that device w
 					row => row.sessionPath === sessionPath,
 				)?.waitsForDevice,
 			).toBeUndefined();
-			expect(await notifications()).toHaveLength(1);
 		});
 		for (const instance of [client, host]) expect(instance.errors).toEqual([]);
 	} finally {

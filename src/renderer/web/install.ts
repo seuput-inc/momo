@@ -1,6 +1,5 @@
 /**
- * Installing the page as an app. iOS allows Web Push only for a page added to the Home Screen, and a browser tab
- * there has no `PushManager` at all, so the page tells iOS users to use Share › Add to Home Screen; Chromium
+ * Installing the page as an app. The page tells iOS users to use Share › Add to Home Screen; Chromium
  * (Chrome, Edge, Samsung Internet) fires `beforeinstallprompt`, which the page keeps to show its own "Install app"
  * button; a browser that installs only from its menu (Samsung Internet before the event, Firefox on Android) gets
  * those menu steps. Everything here is a pure decision over the browser's own words, unit-tested without a browser.

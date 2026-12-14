@@ -68,7 +68,6 @@ function rig(
 		browser: { open: () => undefined, confirm: () => true, prompt: () => null },
 		openTab: async () => null,
 		takePendingSessionPath: () => null,
-		notify: () => undefined,
 		toastError: () => undefined,
 		save: async () => "downloaded",
 		pickFiles: async () => [],

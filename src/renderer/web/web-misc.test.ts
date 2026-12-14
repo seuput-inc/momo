@@ -3,9 +3,9 @@ import { IPC_EVENTS } from "../../shared/ipc-types";
 import { LocalChannels, parseOmpUrl, parseOpenHash } from "./deep-link";
 import { signNonce } from "./device-key";
 import { base64ToBytes, safeFileName, saveBlob } from "./download";
-import { isNotificationClickMessage, notifyPage, registerServiceWorker } from "./notify";
 import { defaultDeviceName, pairFailureOf } from "./pairing";
 import { fetchTicket, UnpairedError } from "./session";
+import { registerServiceWorker } from "./sw-register";
 import { acceptFromFilters } from "./upload";
 
 const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -69,8 +69,7 @@ describe("fetchTicket", () => {
 });
 
 describe("page-made links", () => {
-	it("reads #/open for notification clicks, links and a session handoff", () => {
-		expect(parseOpenHash("#/open?tab=t7")).toEqual({ kind: "notification-click", payload: { tabId: "t7" } });
+	it("reads #/open for links and a session handoff", () => {
 		expect(parseOpenHash("#/open?session=abc")).toEqual({
 			kind: "deep-link",
 			link: { action: "switch-session", sessionId: "abc" },
@@ -193,88 +192,23 @@ describe("downloads", () => {
 	});
 });
 
-describe("notifications", () => {
-	const base = () => {
-		const log: string[] = [];
-		return {
-			log,
-			deps: {
-				isVisible: () => true,
-				permission: () => "granted" as const,
-				registration: async () =>
-					({
-						showNotification: async (title: string, options: { tag?: string; data?: unknown }) => {
-							log.push(`system:${title}:${options.tag}:${JSON.stringify(options.data)}`);
-						},
-					}) as unknown as ServiceWorkerRegistration,
-				toast: (title: string, _body: string | undefined, onOpen: (() => void) | undefined) =>
-					void log.push(`toast:${title}:${onOpen ? "open" : "-"}`),
-				openTab: (tabId: string) => void log.push(`tab:${tabId}`),
+it("registers /sw.js only on a secure page that has service workers, and never throws", async () => {
+	const registered: unknown[] = [];
+	const nav = {
+		serviceWorker: {
+			register: async (url: string, options?: { scope?: string }) => {
+				registered.push([url, options]);
+				return {} as ServiceWorkerRegistration;
 			},
-		};
+			addEventListener: () => undefined,
+		},
 	};
-
-	it("toasts on a visible page, with an action that opens the tab", async () => {
-		const { deps, log } = base();
-		expect(await notifyPage(deps, "Done", "ok", "t1", "completion")).toBe("toast");
-		expect(log).toEqual(["toast:Done:open"]);
-		expect(await notifyPage(deps, "Done", undefined, undefined, undefined)).toBe("toast");
-		expect(log.at(-1)).toBe("toast:Done:-");
-	});
-
-	it("shows a system notification through the service worker when hidden and allowed", async () => {
-		const { deps, log } = base();
-		expect(await notifyPage({ ...deps, isVisible: () => false }, "Needs you", "q", "t2", "ask")).toBe("system");
-		expect(log).toEqual(['system:Needs you:t2:ask:{"tabId":"t2"}']);
-	});
-
-	it("drops it when hidden without permission or without a worker", async () => {
-		const { deps } = base();
-		expect(
-			await notifyPage(
-				{ ...deps, isVisible: () => false, permission: () => "denied" },
-				"x",
-				undefined,
-				undefined,
-				undefined,
-			),
-		).toBe("dropped");
-		expect(
-			await notifyPage(
-				{ ...deps, isVisible: () => false, registration: async () => null },
-				"x",
-				undefined,
-				undefined,
-				undefined,
-			),
-		).toBe("dropped");
-	});
-
-	it("registers /sw.js only on a secure page that has service workers, and never throws", async () => {
-		const registered: unknown[] = [];
-		const nav = {
-			serviceWorker: {
-				register: async (url: string, options?: { scope?: string }) => {
-					registered.push([url, options]);
-					return {} as ServiceWorkerRegistration;
-				},
-				addEventListener: () => undefined,
-			},
-		};
-		expect(await registerServiceWorker(nav, false)).toBeNull();
-		expect(await registerServiceWorker({}, true)).toBeNull();
-		expect(await registerServiceWorker(nav, true)).not.toBeNull();
-		expect(registered).toEqual([["/sw.js", { scope: "/" }]]);
-		const failing = {
-			serviceWorker: { register: async () => Promise.reject(new Error("404")), addEventListener: () => undefined },
-		};
-		expect(await registerServiceWorker(failing, true)).toBeNull();
-	});
-
-	it("recognizes the worker's click message", () => {
-		expect(isNotificationClickMessage({ type: "notification-click", payload: { tabId: "t" } })).toBe(true);
-		expect(isNotificationClickMessage({ type: "notification-click", payload: {} })).toBe(false);
-		expect(isNotificationClickMessage({ type: "other" })).toBe(false);
-		expect(isNotificationClickMessage(null)).toBe(false);
-	});
+	expect(await registerServiceWorker(nav, false)).toBeNull();
+	expect(await registerServiceWorker({}, true)).toBeNull();
+	expect(await registerServiceWorker(nav, true)).not.toBeNull();
+	expect(registered).toEqual([["/sw.js", { scope: "/" }]]);
+	const failing = {
+		serviceWorker: { register: async () => Promise.reject(new Error("404")), addEventListener: () => undefined },
+	};
+	expect(await registerServiceWorker(failing, true)).toBeNull();
 });

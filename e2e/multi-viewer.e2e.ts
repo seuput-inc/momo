@@ -3,13 +3,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
-import * as native from "./fixture/native-driver";
 import { captureTo, cssString, exitApp, launchApp, recordsOfType } from "./harness";
 
 // Two windows view one tab (the multi-viewer model the paired web devices use, here on two Electron windows through
 // the test hook MOMO_TEST_VIEWER_WINDOWS=1): the first answer to a card wins and the other window's card closes
 // with a notice, a prompt sent from the other window is delivered once and is never taken for this window's own echo,
-// each window keeps its own draft, and a finished run raises one desktop notification, not one per window.
+// each window keeps its own draft.
 // MOMO_MOBILE_CAPTURES=<dir> also writes the captures.
 
 const captures = process.env.MOMO_MOBILE_CAPTURES;
@@ -21,11 +20,6 @@ let a: Page;
 let b: Page;
 const errors: string[] = [];
 
-interface Shown {
-	title: string;
-	body?: string;
-}
-
 const composer = (page: Page): Locator => page.locator(".omp-composer-input").first();
 const userBubbles = (page: Page): Locator => page.locator(".omp-user-bubble");
 
@@ -36,10 +30,6 @@ async function send(page: Page, text: string): Promise<void> {
 
 async function idle(page: Page): Promise<void> {
 	await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0, { timeout: 30_000 });
-}
-
-function shown(): Promise<Shown[]> {
-	return native.notices(app);
 }
 
 test.beforeAll(async () => {
@@ -71,9 +61,6 @@ test.beforeAll(async () => {
 	await a.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await a.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
 	await a.setViewportSize({ width: 1100, height: 760 });
-	// Count the desktop notifications main would show instead of showing them: everything above the dedupe in the
-	// SYSTEM_NOTIFY handler stays real.
-	await native.ask(app, "reset");
 });
 
 test.afterAll(async () => {
@@ -82,7 +69,7 @@ test.afterAll(async () => {
 	if (profile) await fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
-test("two windows view one tab: echo, first answer wins, drafts, one notification", async () => {
+test("two windows view one tab: echo, first answer wins, drafts", async () => {
 	test.setTimeout(180_000);
 
 	// Window A owns the session; one finished turn gives it a file the second window can open.
@@ -221,14 +208,6 @@ test("two windows view one tab: echo, first answer wins, drafts, one notificatio
 	await expect(composer(b)).toHaveValue("draft in B");
 	await captureTo(captures, a, "viewers-a-drafts");
 	await captureTo(captures, b, "viewers-b-drafts");
-
-	// One notification for a run that finished while neither window had the focus.
-	for (const page of [a, b]) await page.evaluate(() => (document.hasFocus = () => false));
-	await native.ask(app, "reset");
-	await b.evaluate(() => window.omp.rpc.prompt("notify once"));
-	await expect.poll(async () => (await shown()).length, { timeout: 15_000 }).toBe(1);
-	await a.waitForTimeout(2500);
-	expect(await shown()).toHaveLength(1);
 
 	expect(errors).toEqual([]);
 });

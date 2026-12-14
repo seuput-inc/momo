@@ -161,7 +161,7 @@ pub enum Tell {
     Background { minutes: u64 },
     /// Its running turn showed no step for this long: the opener checks it now (a mail that wakes it).
     Stalled { minutes: u64 },
-    /// Its opener ended its turn without answering it: the child is told (a quiet note) and the person notified.
+    /// Its opener ended its turn without answering it: the child that reported it gets a quiet note.
     Unanswered,
 }
 

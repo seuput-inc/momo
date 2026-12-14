@@ -76,7 +76,6 @@ fn page_build(html: &[u8], meta: &str) -> Option<String> {
 
 async fn start(call: Call) -> Result<Reply, Fault> {
     let mut params: StartParams = call.params()?;
-    super::push::initialize(params.user_data.clone()).await?;
     if let Some(running) = running().get(&params.host) {
         return Reply::json(&json!({ "port": running.port }));
     }
@@ -125,10 +124,6 @@ async fn start(call: Call) -> Result<Reply, Fault> {
         blobs,
         hooks: Some(relay),
         assets: assets.clone(),
-        push_public_key: Arc::new(move || {
-            super::push::loaded(&user_data)
-                .map_or_else(String::new, |vapid| vapid.public_key().to_owned())
-        }),
         clock: Arc::new(now_ms),
     });
     let started = edge.start(params.port).await.map_err(|error| {

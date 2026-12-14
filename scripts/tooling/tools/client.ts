@@ -96,8 +96,6 @@ interface ToolsAsks {
 	resume(updated: boolean): Promise<void>;
 	/** An extension pass's plan for main's own and its hosted tabs. */
 	applyExtensionUpdate(plan: ExtensionApplyPlan): void | Promise<void>;
-	/** An OS notification; its text from main's table. */
-	notify(kind: string, params: Record<string, unknown>): void | Promise<void>;
 	/** A stock worker request. */
 	stock(method: string, params: unknown, timeoutMs: number): Promise<unknown>;
 	/** The working folders of this computer's open local and hosted tabs (project-scoped plugins and skills). */
@@ -127,8 +125,6 @@ function answer(asks: ToolsAsks, q: string, item: HubItem): unknown {
 			return asks.resume(item.updated === true);
 		case "applyExtensionUpdate":
 			return asks.applyExtensionUpdate(item.plan as ExtensionApplyPlan);
-		case "notify":
-			return asks.notify(String(item.kind), (item.params ?? {}) as Record<string, unknown>);
 		case "stock":
 			return asks.stock(String(item.method), item.params, Number(item.timeoutMs));
 		case "workspaceDirs":

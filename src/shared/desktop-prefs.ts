@@ -12,9 +12,6 @@
  */
 export const CLOSE_TO_TRAY_PREF = "closeToTray";
 
-/** Set once the "keeps running in the tray" notice has been shown. */
-export const CLOSE_TO_TRAY_NOTICE_PREF = "closeToTrayNoticeShown";
-
 /**
  * Hold off system sleep while any tab on this computer runs a turn or another device is connected or runs a session
  * here (remote/devices.ts), and on a charging laptop keep the work running through a lid close

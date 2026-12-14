@@ -52,7 +52,6 @@ import {
 	type IpcFsSaveCopyPayload,
 	type IpcHostSchedules,
 	type IpcInstallBrowserRelayPayload,
-	type IpcNotifyPayload,
 	type IpcSessionLinksChanged,
 	type IpcSessionsChanged,
 	type IpcWorktreePromptAnswer,
@@ -439,7 +438,6 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			onMenuAction: callback =>
 				subscribe<{ action: MenuAction }>(IPC_EVENTS.MENU_ACTION, data => callback(data.action)),
 			onDeepLink: on(IPC_EVENTS.DEEP_LINK),
-			onNotificationClick: on(IPC_EVENTS.NOTIFICATION_CLICK),
 			onUpdaterStatus: on(IPC_EVENTS.UPDATER_STATUS),
 			onBridgeHealth: onVoid(IPC_EVENTS.BRIDGE_HEALTH),
 			onDiskFull: on(IPC_EVENTS.DISK_FULL),
@@ -713,14 +711,6 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			showSaveDialog: call(IPC_COMMANDS.SYSTEM_SAVE_DIALOG),
 			saveImage: call(IPC_COMMANDS.SYSTEM_SAVE_IMAGE),
 			showOpenDialog: call(IPC_COMMANDS.SYSTEM_OPEN_DIALOG),
-			/** Resolves what became of it: undefined from a page (which shows its own) or an older main. */
-			notify: (title, body, tabId, kind) =>
-				transport.invoke(IPC_COMMANDS.SYSTEM_NOTIFY, { title, body, tabId, kind } satisfies IpcNotifyPayload),
-			/** Whether the person is away from this computer; null when it cannot be told (a page, an error). */
-			desktopAway: call(IPC_COMMANDS.SYSTEM_DESKTOP_AWAY),
-			notifyTest: call(IPC_COMMANDS.SYSTEM_NOTIFY_TEST),
-			openNotificationSettings: call(IPC_COMMANDS.SYSTEM_NOTIFY_SETTINGS),
-			testPush: call(IPC_COMMANDS.WEB_PUSH_TEST),
 		},
 
 		prefs: {

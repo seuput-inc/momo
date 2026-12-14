@@ -29,22 +29,8 @@ mod app_icon;
 
 impl Launch {
     fn app_icon(&self) -> Value {
-        let headless = std::env::var_os("MOMO_HEADLESS").is_some_and(|value| value == "1");
-        app_icon::fact(
-            &self.resources,
-            &self.renderer_root,
-            self.packaged,
-            cfg!(windows),
-            headless && !test_notification_popup(),
-        )
+        app_icon::fact(&self.resources, &self.renderer_root, self.packaged)
     }
-}
-
-/// A test run that watches Momo's own notification popup (`MOMO_HEADLESS=1` and
-/// `MOMO_TEST_NOTIFICATION_POPUP=1`): Node sends its notifications, and the popup takes them without ever showing.
-pub fn test_notification_popup() -> bool {
-    let on = |name: &str| std::env::var_os(name).is_some_and(|value| value == "1");
-    on("MOMO_HEADLESS") && on("MOMO_TEST_NOTIFICATION_POPUP")
 }
 
 /// The locale Chromium reports as `app.getLocale()` for an OS locale tag (`ko-KR` → `ko`, `en-AU` → `en-GB`).
@@ -161,7 +147,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn icon_of_the_running_bundle_and_windows_toast_default() {
+    fn icon_of_the_running_bundle() {
         let mut launch = Launch {
             user_data: PathBuf::new(),
             exe: PathBuf::new(),
@@ -181,21 +167,6 @@ mod tests {
             Path::new(launch.app_icon()["path"].as_str().unwrap()),
             Path::new("installation/resources/app-icon.png")
         );
-        for (windows, quiet, expected) in [
-            (true, false, "appIcon"),
-            (false, false, "systemIcon"),
-            (true, true, "off"),
-            (false, true, "off"),
-        ] {
-            let fact = app_icon::fact(
-                &launch.resources,
-                &launch.renderer_root,
-                launch.packaged,
-                windows,
-                quiet,
-            );
-            assert_eq!(fact["notifications"], expected);
-        }
     }
 
     #[test]

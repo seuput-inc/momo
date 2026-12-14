@@ -165,7 +165,7 @@ describe("the service worker bundle", () => {
 		expect(code).not.toContain("/assets/mermaid-fff.js");
 		expect(code).not.toMatch(/\b__SW_(BUILD|PRECACHE)__\b/);
 		expect(code).not.toMatch(/^\s*(import|export)\s/m);
-		expect(code).toContain("notificationclick");
+		expect(code).not.toMatch(/notificationclick|showNotification|pushManager/);
 	});
 });
 

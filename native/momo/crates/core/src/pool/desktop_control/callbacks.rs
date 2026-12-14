@@ -5,7 +5,7 @@ use super::{
     service, stored,
 };
 use crate::pool::{self, PageTarget, desktop_autopilot, windows::Acquire};
-use crate::server::{Call, Fault, PushCall, Scope};
+use crate::server::{Call, Fault, Scope};
 use crate::sidecar::LocalCommand;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -77,9 +77,6 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
         "state" => {}
         "wakeDone" => crate::hub::desktop::wake_done(args),
         "reach" => return reach(ctx, args["sessionPath"].as_str().ok_or_else(gone)?).await,
-        // The bot registry owns quiet folders in this process. Only subscribed
-        // windows or paired computers hear the corresponding feed.
-        "botQuietFolders" => {}
         "bots.hostedTabs"
         | "bots.closeHosted"
         | "bots.closeNative"
@@ -157,19 +154,6 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
                 )
                 .await?
             ));
-        }
-        "notify" => {
-            let win = window(ctx, caller)?;
-            let events = ctx
-                .with(|p| p.desktop.as_ref().map(|d| d.events.clone()))
-                .ok_or_else(no_desktop)?;
-            let notice =
-                json!({"tabId":caller,"windowId":win,"title":args["title"],"body":args["body"]});
-            IPC.push("procs.tabNotice").expect("desktop notices")(PushCall {
-                events,
-                params: serde_json::value::to_raw_value(&notice).map_err(Fault::internal)?,
-                bin: None,
-            });
         }
         "escalateAsk" => {
             let chat = args["chatTabId"].as_str().map(str::to_owned);

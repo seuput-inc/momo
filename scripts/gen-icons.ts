@@ -10,7 +10,7 @@
  * - brand/mark-tile.svg / mark-tile-small.svg (same size split) → icon.ico
  *   (full-bleed tile, Windows); mark-tile-small.svg → brand/tray.png + tray@2x.png
  *   (Windows tray); mark-tile.svg → brand/app-icon.png (256px: the window,
- *   About panel and Windows notification icon).
+ *   About panel icon).
  * - brand/mark-mono.svg → brand/trayTemplate.png + trayTemplate@2x.png
  *   (macOS menu-bar template: monochrome, alpha only; the system tints it).
  * - brand/social-preview.svg → brand/social-preview.png (GitHub's 1280×640
@@ -18,7 +18,7 @@
  * - brand/dmg-background.svg → dmg-background.tiff (1x + 2x, macOS only: the
  *   DMG window, electron-builder.yml `dmg.background`).
  * - PWA_ICON_SVGS → src/renderer/public/icons/*.png and apple-touch-icon.png (the installed web app's
- *   icons and notification badge, scripts/pwa-icons.ts).
+ *   icons, scripts/pwa-icons.ts).
  * Run: `bun run gen:icons`.
  */
 
@@ -40,7 +40,7 @@ const RENDERER_PAGES = [
 ] as const;
 const brand = path.join(resources, "brand");
 const iconset = path.join(resources, "icon.iconset");
-/** The 256 px window / About / notification icon. */
+/** The 256 px window / About icon. */
 const APP_ICON_PX = 256;
 /**
  * tauri.conf.json's PNG: `generate_context!` embeds it decoded to raw RGBA as the host's default window icon on macOS,
@@ -159,7 +159,7 @@ async function main(): Promise<void> {
 	await Bun.write(path.join(brand, "trayTemplate@2x.png"), await render(mono, TRAY_POINTS * 2));
 	await Bun.write(path.join(brand, "tray.png"), await render(tileSmall, WIN_TRAY_PX));
 	await Bun.write(path.join(brand, "tray@2x.png"), await render(tileSmall, WIN_TRAY_PX * 2));
-	// The window, About panel and Windows notification icon (a file: packaged apps ship it in resources/).
+	// The window, About panel icon (a file: packaged apps ship it in resources/).
 	await Bun.write(path.join(brand, "app-icon.png"), await render(tile, APP_ICON_PX));
 	await Bun.write(
 		path.join(brand, "social-preview.png"),

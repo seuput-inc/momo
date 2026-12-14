@@ -167,7 +167,6 @@ fn ask(_: u64, question: &str, payload: Value) -> LocalFuture<Result<Value, Faul
                 Ok(Value::Null)
             }
             "workspaceDirs" | "applyExtensionUpdate" => run_pool(&question, payload).await,
-            "notify" => crate::ipc::shell_request("update.ompHold", &payload["params"]).await,
             _ => Err(Fault::new(
                 "unsupported",
                 format!("Unknown setup question {question}"),

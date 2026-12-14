@@ -983,13 +983,6 @@ fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
                 "minimized":window.is_minimized().unwrap_or(true),"now":crate::wall_clock_ms()}),
             )
         }),
-        "desktop.admitNotification" => (AskThread::Ui, |_, params| {
-            crate::notification_popup::window::admit_notification(params)
-        }),
-        "desktop.banner" => (AskThread::Ui, |_, params| {
-            crate::notification_popup::window::desktop_banner(params);
-            Ok(Value::Null)
-        }),
         "desktop.confirmRemoval" => (AskThread::Blocking, |_, _| {
             crate::quit_chain::confirm_removal()
         }),
@@ -1072,9 +1065,8 @@ impl CoreIpc {
                 }
             }
             Some("diskFull.state") => {
-                crate::ipc_router::set_disk_full(data);
-                if crate::RUNTIME.get().is_some() {
-                    crate::page_push::disk_full_state(data.clone());
+                if crate::ipc_router::set_disk_full(data) && crate::RUNTIME.get().is_some() {
+                    crate::page_push::disk_full_state(data);
                 }
             }
             Some("prefs.changed") => crate::last_close::prefs_changed(data),

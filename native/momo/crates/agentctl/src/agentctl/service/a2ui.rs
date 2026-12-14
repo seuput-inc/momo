@@ -2124,7 +2124,7 @@ mod tests {
                 json!({ "ServerName": "other", "ToolName": "momo_a2ui", "Arguments": payload });
             assert_eq!(a2ui_tool_args(name, Some(&other_server)), None);
             let other_tool =
-                json!({ "ServerName": "momo", "ToolName": "momo_notify", "Arguments": {} });
+                json!({ "ServerName": "momo", "ToolName": "momo_sessions", "Arguments": {} });
             assert_eq!(a2ui_tool_args(name, Some(&other_tool)), None);
         }
         assert_eq!(
@@ -2202,7 +2202,7 @@ mod tests {
         for other in [
             "read",
             "write",
-            "momo_notify",
+            "momo_sessions",
             "custom_a2ui",
             "mcp__other__a2ui",
         ] {

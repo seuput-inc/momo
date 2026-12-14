@@ -17,7 +17,6 @@ const bot: Bot = {
 	autoApprove: false,
 	reach: [],
 	staleDays: null,
-	quiet: [],
 	createdAt: date,
 };
 const items: Item[] = Array.from({ length: 101 }, (_, i) => ({

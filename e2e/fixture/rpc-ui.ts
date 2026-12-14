@@ -1204,14 +1204,14 @@ export function runRpcUi(): void {
 	};
 	/**
 	 * Judge-model assists (gui-bridge modes/judge-assist.ts). `MOMO_TEST_JUDGE_ASSIST` is JSON that makes the fake
-	 * judge decide: `{"needsUser": true|false}` answers `judge_assist.needs_user`, `{"preview": "error"|"blank"}`
+	 * judge decide: `{"preview": "error"|"blank"}`
 	 * answers `judge_assist.preview_check` with that problem (`judged: true`). `{"available": true}`, or any `preview`
 	 * value, makes `judge_assist.available` answer true (a native judge that takes images); otherwise it is false, as
 	 * with no native judge, and the callers skip their extra work. Unset: nothing is decided. The switch
 	 * (`MOMO_JUDGE_ASSIST`, `judge_assist_set`) turns the fake judge off like the real one, and
 	 * `judge_assist_set` refuses a non-boolean `enabled` like the real bridge.
 	 */
-	const judgeAssistScript: { needsUser?: boolean; preview?: "error" | "blank"; available?: boolean } = (() => {
+	const judgeAssistScript: { preview?: "error" | "blank"; available?: boolean } = (() => {
 		try {
 			return fixtureEnv.MOMO_TEST_JUDGE_ASSIST ? JSON.parse(fixtureEnv.MOMO_TEST_JUDGE_ASSIST) : {};
 		} catch {
@@ -2810,7 +2810,7 @@ export function runRpcUi(): void {
 			return { ...autoTitleSettings, requests: { ...autoTitleRequests } };
 		},
 		// gui-bridge modes/judge-assist.ts (contracts in resources/gui-bridge/modes/judge-assist-contracts.ts).
-		// Without `MOMO_TEST_JUDGE_ASSIST` the judge never decides (`needsUser: null`, `judged: false`,
+		// Without `MOMO_TEST_JUDGE_ASSIST` the judge never decides (`judged: false`,
 		// `available: false`), as with no native judge model.
 		judge_assist_set: params => {
 			if (typeof params.enabled !== "boolean") throw new Error("judge_assist_set needs a boolean `enabled`");
@@ -2820,10 +2820,6 @@ export function runRpcUi(): void {
 		"judge_assist.available": () => ({
 			available:
 				judgeAssistEnabled && (judgeAssistScript.available === true || judgeAssistScript.preview !== undefined),
-		}),
-		"judge_assist.needs_user": () => ({
-			needsUser:
-				judgeAssistEnabled && typeof judgeAssistScript.needsUser === "boolean" ? judgeAssistScript.needsUser : null,
 		}),
 		"judge_assist.preview_check": () => {
 			const problem = judgeAssistEnabled ? (judgeAssistScript.preview ?? null) : null;
@@ -6878,7 +6874,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 					break;
 				}
 				// Session title (stock's session_info_update): main carries it to the
-				// tab's sidebar row and its notifications, background tabs included.
+				// tab's sidebar row, background tabs included.
 				if (line.startsWith("fixture:title:")) {
 					sessionTitle = line.slice("fixture:title:".length);
 					persistSession();
@@ -6976,7 +6972,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 					ok();
 					break;
 				}
-				// The running turn finishes normally (completion notification); `:markdown`
+				// The running turn finishes normally; `:markdown`
 				// ends it on MARKDOWN_REPLY, whose banner reads the opening prose (627bf30).
 				if (line === "fixture:finish" || line === "fixture:finish:markdown") {
 					const answer: AgentMessage = {

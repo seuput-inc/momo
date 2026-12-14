@@ -101,6 +101,13 @@ fn retired_preferences_do_not_interfere_with_loading_current_settings() {
     let dir = temp();
     let file = dir.path().join("prefs.json");
     let saved = json!({
+        "notifications": {"done": false},
+        "notificationSound": "chime",
+        "notificationTone": "file",
+        "notificationVolume": 50,
+        "notificationSoundFile": "custom.wav",
+        "webPush": true,
+        "notifyOnCompletion": "old",
         "localEngineDetect": false,
         "localEngines": {"registered": ["old"], "removed": []},
         "accountRotation": "drain",
@@ -110,6 +117,12 @@ fn retired_preferences_do_not_interfere_with_loading_current_settings() {
         get(file.to_str().unwrap(), "accountRotation").unwrap(),
         Some(json!("drain"))
     );
+    let current = store(file.to_str().unwrap()).unwrap();
+    for key in saved.as_object().unwrap().keys() {
+        if key.starts_with("notif") || key == "webPush" {
+            assert!(!current.contains_key(key), "{key}");
+        }
+    }
 }
 
 #[test]
@@ -325,28 +338,21 @@ fn the_shells_update_stores_a_new_value_and_leaves_a_held_one_alone() {
     let dir = temp();
     let file = dir.path().join("prefs.json");
     let name = file.to_str().unwrap();
-    // `app.closeToTrayNoticeShown` (tauri-shell native_sink.rs): unset, then stored `true` as main's `prefs.set` did.
     assert_eq!(
-        set_if_changed(name, "closeToTrayNoticeShown", json!(true)).unwrap(),
+        set_if_changed(name, "closeToTray", json!(true)).unwrap(),
         Some(json!(true))
     );
-    assert_eq!(
-        get(name, "closeToTrayNoticeShown").unwrap(),
-        Some(json!(true))
-    );
+    assert_eq!(get(name, "closeToTray").unwrap(), Some(json!(true)));
     flush(Duration::from_secs(10));
     let written = std::fs::read_to_string(&file).unwrap();
-    assert!(
-        written.contains("\"closeToTrayNoticeShown\": true"),
-        "{written}"
-    );
+    assert!(written.contains("\"closeToTray\": true"), "{written}");
     // Already held: answered, not changed.
     assert_eq!(
-        set_if_changed(name, "closeToTrayNoticeShown", json!(true)).unwrap(),
+        set_if_changed(name, "closeToTray", json!(true)).unwrap(),
         Some(json!(true))
     );
     assert_eq!(
-        set_if_changed(name, "closeToTrayNoticeShown", json!(false)).unwrap(),
+        set_if_changed(name, "closeToTray", json!(false)).unwrap(),
         Some(json!(false))
     );
 }

@@ -1,8 +1,6 @@
 /**
- * A notification tapped while the phone's app is not open: the service worker opens `/#/open?tab=<id>`
- * (sw-core.ts `notificationOpenUrl`), and that page starts from the last run's ghost strip before the host lists
- * its tabs. The notified tab must come forward anyway (lib/notification-click.ts waits for the list), and the hash
- * goes once routed, so a reload later opens where the person is, not the notified tab again (web-boot.ts).
+ * A tab link must wait for the live tab list even with a cached strip, and the hash
+ * goes once routed, so a reload later opens where the person is, not the linked tab again (web-boot.ts).
  * The built app's real web server behind the fake `tailscale serve`, WebKit as an iPhone 15.
  */
 import * as fs from "node:fs/promises";
@@ -20,7 +18,7 @@ async function activeTab(page: Page): Promise<string | undefined> {
 
 /**
  * Pick a tab the way a person does on a phone: its row in the drawer. Not `tabs.setActive` behind the page's back:
- * the page owns what its window shows, and its own pending switch (the notification's) could put the other tab back.
+ * the page owns what its window shows, and its own pending switch could put the other tab back.
  */
 async function pickTab(page: Page, tabId: string): Promise<void> {
 	const sessionPath = (await page.evaluate(() => window.omp.tabs.list())).find(
@@ -64,7 +62,7 @@ async function stripWritten(page: Page, tabs: string[], active: string): Promise
 		.toContainEqual({ active, ids: expect.arrayContaining(tabs) });
 }
 
-test("a tapped notification opens its tab on a cold start, and the link is spent once routed", async () => {
+test("a link opens its tab on a cold start, and the link is spent once routed", async () => {
 	test.setTimeout(180_000);
 	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-notify-open-")));
 	const project = path.join(root, "project");
@@ -143,7 +141,7 @@ test("a tapped notification opens its tab on a cold start, and the link is spent
 		await stripWritten(phone, [first, notified], first);
 		await phone.close();
 
-		// The worker's openWindow: a new page at the notification's link, the strip still last run's.
+		// Open the tab link on a new page, the strip still last run's.
 		const opened = await context.newPage();
 		await opened.goto(`${proxy.url}/#/open?tab=${notified}`);
 		await expect(opened.locator("[data-composer-input]").first()).toBeEditable({ timeout: 60_000 });

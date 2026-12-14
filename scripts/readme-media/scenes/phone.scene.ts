@@ -1,6 +1,6 @@
 /**
  * Phone (390 px): a running session on the mobile web layout, a steering message sent to it, and Settings › Mobile
- * web with the device's own notification opt-in. No paired host exists in a script (the real page needs Tailscale),
+ * web with the list of devices. No paired host exists in a script (the real page needs Tailscale),
  * so this is the web client's renderer on the dev harness (`src/renderer/dev-harness`, a fixture transport) in
  * Chromium at 390 x 844, 2x. `window.__harness.emit` plays the running turn.
  */
@@ -42,7 +42,7 @@ test("phone steer and push opt-in", async () => {
 	const page = await context.newPage();
 	const recorder = new Recorder("phone", { width: WIDTH, height: HEIGHT, maxHold: 1_400, endHold: 2_500 });
 	try {
-		await page.goto(`${origin}/harness.html?theme=light&lang=en&pwa=push`);
+		await page.goto(`${origin}/harness.html?theme=light&lang=en&pwa=installed`);
 		await expect(page.locator("[data-titlebar-session-name]")).toBeVisible({ timeout: 60_000 });
 		await recorder.reset();
 		await recorder.attach(page);
@@ -85,7 +85,7 @@ test("phone steer and push opt-in", async () => {
 		);
 		await page.waitForTimeout(2_000);
 
-		// Settings › Devices & connections › Mobile web: this device's notification opt-in.
+		// Settings › Devices & connections › Mobile web: the list of devices.
 		await page.locator("header button:has(svg.lucide-menu)").tap();
 		await page.waitForTimeout(700);
 		await page
@@ -95,9 +95,9 @@ test("phone steer and push opt-in", async () => {
 		await page.waitForTimeout(900);
 		await page.getByText("Devices & connections").first().tap();
 		await page.waitForTimeout(900);
-		const notifications = page.locator("[data-web-device-section]");
-		await expect(notifications).toBeVisible({ timeout: 15_000 });
-		await notifications.evaluate(element => element.scrollIntoView({ block: "start", behavior: "smooth" }));
+		const devicesSection = page.locator("[data-web-device-section]");
+		await expect(devicesSection).toBeVisible({ timeout: 15_000 });
+		await devicesSection.evaluate(element => element.scrollIntoView({ block: "start", behavior: "smooth" }));
 		await page.waitForTimeout(1_200);
 		await page.waitForTimeout(2_800);
 		await recorder.finish({ width: WIDTH * 2 });

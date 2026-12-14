@@ -30,8 +30,6 @@ export interface WebRuntime {
 	 * over first, so the reload lands on the new build.
 	 */
 	reload(reason: ReloadReason): void;
-	/** Show or request notification permission, for the Settings page of a device. */
-	requestNotifications(): Promise<NotificationPermission | "unsupported">;
 }
 
 let runtime: WebRuntime | null = null;

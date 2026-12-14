@@ -198,7 +198,6 @@ async fn harness() -> Harness {
         blobs: idle.clone(),
         hooks: Some(idle.clone()),
         assets: idle,
-        push_public_key: Arc::new(String::new),
         clock: Arc::new(|| 1_000),
     });
     let running = edge.start(0).await.unwrap();

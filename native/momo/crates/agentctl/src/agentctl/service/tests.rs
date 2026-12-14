@@ -755,37 +755,16 @@ async fn a_call_is_refused_while_the_tools_are_off_or_the_tab_is_gone() {
 #[tokio::test]
 async fn an_invalid_call_is_answered_with_main_s_validation_and_a_valid_one_runs_its_family_body() {
     let state = state_with(vec![session_tab("a", "/s/x_1.jsonl")], &[("a", "w")]);
-    let (control, asked) = rig(state, Files::default(), |method, args| match method {
-        "args.parse"
-            if args["tool"] == "momo_notify"
-                && args["args"].as_object().is_some_and(Map::is_empty) =>
-        {
-            Ok(json!({ "ok": false, "error": "title: Required" }))
+    let (control, _) = rig(state, Files::default(), |method, args| match method {
+        "args.parse" if args["tool"] == "momo_session_stop" => {
+            Ok(json!({ "ok": false, "error": "session: Required" }))
         }
         other => plain_main(other, args),
     });
-    let bad = control.run("a", "momo_notify", json!({}), None).await;
+    let bad = control.run("a", "momo_session_stop", json!({}), None).await;
     assert_eq!(
         bad.text,
-        "Invalid arguments for momo_notify: title: Required"
-    );
-    let good = control
-        .run("a", "momo_notify", json!({ "title": "hi" }), None)
-        .await;
-    assert_eq!(
-        good,
-        ToolOutcome {
-            text: "Notification shown.".into(),
-            is_error: false
-        }
-    );
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    assert!(
-        asked
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(method, args)| method == "notify" && args["title"] == "hi")
+        "Invalid arguments for momo_session_stop: session: Required"
     );
     let listing = control.run("a", "momo_sessions", json!({}), None).await;
     assert!(

@@ -36,7 +36,7 @@ export interface ItemsV2Change {
 export const ITEM_STALE_DAYS = 7;
 /** Days a closed item stays in the state after it closed. */
 export const ITEM_CLOSED_KEPT_DAYS = 7;
-/** A bot answer ending in this line (any Markdown around it) is a quiet result: nothing is posted or notified. */
+/** A bot answer ending in this line (any Markdown around it) is a quiet result: nothing is posted. */
 export const NO_REPLY = "NO_REPLY";
 
 export interface Bot extends Partial<BotAppearance> {
@@ -81,8 +81,6 @@ export interface Bot extends Partial<BotAppearance> {
 	hostMcp?: string[] | null;
 	/** The flags its chats start with (`--approval-mode`, a `--config` overlay); main adds them to every spawn. */
 	launch?: string[];
-	/** Notification kinds turned off for its chats (`BOT_QUIET_KINDS`); empty = all on. */
-	quiet: BotQuietKind[];
 	/** The first paragraph of its SOUL.md that is not a heading, about 120 characters: what it is for. */
 	specialty?: string;
 	createdAt: string;
@@ -151,9 +149,6 @@ export interface BotWorker {
 	live?: BotWorkerLive;
 }
 
-/** What a bot's chats can notify (Orca's per-bot notification toggles): an approval or question, a finished turn, a failure. */
-export const BOT_QUIET_KINDS = ["permission", "done", "failed"] as const;
-export type BotQuietKind = (typeof BOT_QUIET_KINDS)[number];
 /** The longest purpose a new bot is given (Orca's `BOT_PURPOSE_MAX_LENGTH`; the core refuses a longer one). */
 export const BOT_PURPOSE_MAX = 200;
 /** Prefix for a host refusal after its durable lookup confirmed there is no bot for this create. */
@@ -443,7 +438,6 @@ export type BotsRequest =
 			skillProjects?: string[];
 			/** The host MCP servers its chats may use (`BOT_HOST_MCP_MAX` at most); null = every one. */
 			hostMcp?: string[] | null;
-			quiet?: BotQuietKind[];
 			/** Set as home chat: one of the chats the bot lists (`sessions`) becomes its Home. */
 			home?: string;
 	  } & Partial<BotAppearance>)

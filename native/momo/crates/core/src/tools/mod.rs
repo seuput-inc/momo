@@ -6,7 +6,7 @@
 //! instance tells it and answers its questions (`src/main/tools/client.ts`).
 //!
 //! Each part is a file of its own, the unit that ports it: `setup.rs` (T2.2, `src/main/setup/service.ts`), `omp.rs`
-//! (T2.3, `omp-updater.ts` with the takeover, the compat source and the hold notice), `cli.rs` (T2.4,
+//! (T2.3, `omp-updater.ts` with the takeover, the compat source), `cli.rs` (T2.4,
 //! `cli-tools/`), `ext.rs` (T2.5, `ext-update/`). This file holds the state and queue they share.
 //!
 //! **Open** `opts` ([`Opts`]): `platform` (`SetupPlatform`), `arch`, `toolsDir`, `userData`, `appVersion`, `testedOmp`,
@@ -52,15 +52,15 @@
 //! usable: main restarts the tabs that failed for lack of it, the stats server); `firstTab` (answers once the first
 //! tab is ready or 30 s passed; setup's optional installs wait for it); `releaseHelpers` (main stops the stats server
 //! and the stock helper before omp is replaced); `resume {updated}` (and starts them again; the tabs restart on a new
-//! omp); `applyExtensionUpdate {plan}` (main applies it to its own and its hosted tabs); `notify {kind, params}` (an
-//! OS notification, text from main's table); `stock {method, params, timeoutMs}` (a stock worker request:
+//! omp); `applyExtensionUpdate {plan}` (main applies it to its own and its hosted tabs)
+//! and `stock {method, params, timeoutMs}` (a stock worker request:
 //! `stock::request_in_process` needs main's stdio `Events` to start a worker, which a hub instance does not hold).
 //! Main restarts the local tabs waiting for omp itself, on the `state {part: "setup"}` that says omp is usable.
 //! The extension updater asks `workspaceDirs` (the working folders of main's open local and hosted tabs: where
 //! project-scoped plugins and skills live).
 //!
 //! **Preferences** are read in process from `<userData>/prefs.json` ([`Tools::pref`]): `toolsAutoUpdate`,
-//! `ompFollowVerified`, `ompHeldSeen`, `ompHoldTold`, `proxyUrl`.
+//! `ompFollowVerified`, `ompHeldSeen`, `proxyUrl`.
 //!
 //! **Timing.** One step at a time in the order asked, each bound by 30 min ([`queue::STEP_MAX_MS`]); a CLI pass and
 //! an extension pass no longer overlap, and an omp pass is bound like the others (the named timing difference of the
@@ -72,8 +72,7 @@
 //! **The omp part** (T2.3, `omp/`) adds: opt `testOmpCompat` (the file `MOMO_TEST_OMP_COMPAT` names, an unpacked
 //! app only); calls `omp.repair` (BridgeHealth: setup's retry of omp while setup holds omp missing or broken, else the
 //! repair pass) and `omp.prefChanged` (`toolsAutoUpdate` or `ompFollowVerified` changed); item `ompUpdated {version}`
-//! (main's one "omp updated" toast); it writes the prefs `ompHeldSeen` and `ompHoldTold` and asks `notify {kind:
-//! "ompHold", params}`.
+//! (main's one "omp updated" toast).
 
 mod cli;
 mod clock;

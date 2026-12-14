@@ -206,8 +206,6 @@ describe("ko stop wording", () => {
 			"sidebar.subagents.stop",
 			"btw.cancel",
 			"btw.cancelled",
-			"events.notificationError",
-			"events.notificationErrorDetail",
 			"tools.hub.state.stopping",
 			"schedules.stop",
 			"schedules.status.stopped",

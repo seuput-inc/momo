@@ -131,7 +131,6 @@ async function check(root: string): Promise<void> {
 			releaseHelpers: async () => {},
 			resume: async () => {},
 			applyExtensionUpdate: () => {},
-			notify: () => {},
 			stock: async () => null,
 			workspaceDirs: () => [],
 		},

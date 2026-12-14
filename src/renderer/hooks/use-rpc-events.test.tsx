@@ -12,14 +12,13 @@ import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
-import type { IpcSidecarStatusPayload, IpcSignIn } from "../../shared/ipc-types";
+import type { IpcSidecarStatusPayload } from "../../shared/ipc-types";
 import type {
 	AgentMessage,
 	AgentSessionEvent,
 	CommandOutputFrame,
 	ConfigUpdateFrame,
 	ExtensionErrorFrame,
-	ExtensionUIRequest,
 	ModelCatalogUpdateFrame,
 	PromptResultFrame,
 	RpcCommand,
@@ -34,7 +33,6 @@ import { formatClock } from "../lib/format";
 import { I18nProvider, translate } from "../lib/i18n";
 import { useAccountsStore } from "../stores/accounts";
 import { useAutopilotStore } from "../stores/autopilot";
-import type { ExtensionUiStore } from "../stores/extension-ui";
 import { type MessagesStore, transcriptRows, useMessagesStore } from "../stores/messages";
 import { type ModelStore, useModelStore } from "../stores/model";
 import { type SessionStore, useSessionStore } from "../stores/session";
@@ -46,7 +44,6 @@ import { useTabsStore } from "../stores/tabs";
 import { useToastStore } from "../stores/toast";
 import { selectTodoCardVisible, type TodoStore, useTodoStore } from "../stores/todo";
 import { type ToolsStore, useToolsStore } from "../stores/tools";
-import { useUiStore } from "../stores/ui";
 import { applyModelInfo, loadOlderTranscript, recoverTabSession } from "./session-hydration";
 import { attachTabSession, hydrateSession, hydrateTabSession, useRpcEvents } from "./use-rpc-events";
 
@@ -111,7 +108,6 @@ interface MockOmp {
 	};
 	sidecar: { getStatus: Mock<() => Promise<unknown>> };
 	sessions: { consumePendingOpen: Mock<() => Promise<unknown>> };
-	system: { notify: Mock<(title: string, body: string) => void> };
 	prefs: {
 		get: Mock<(key: string) => Promise<unknown>>;
 		set: Mock<(key: string, value: unknown) => Promise<void>>;
@@ -221,7 +217,6 @@ function installMockOmp(): {
 		// Boot pulls the pending "open in new window" session before hydrating;
 		// null = none pending (the plain-attach path this suite drives).
 		sessions: { consumePendingOpen: vi.fn(async () => null) },
-		system: { notify: vi.fn() },
 		prefs: {
 			get: vi.fn(async () => null),
 			set: vi.fn(async () => {}),
@@ -259,7 +254,6 @@ function installTabRoutedMockOmp(): {
 	emitConfig: (frame: ConfigUpdateFrame, tabId: string) => void;
 	emitTabStatus: TabSidecarStatusHandler;
 	emitSessionInfo: (frame: SessionInfoUpdateFrame, tabId: string) => void;
-	notify: Mock<(title: string, body: string) => void>;
 	commandForTab: Mock<(tabId: string, command: RpcCommand) => Promise<RpcResponse>>;
 } {
 	let configHandler: (frame: ConfigUpdateFrame, tabId: string) => void = () => {};
@@ -296,7 +290,6 @@ function installTabRoutedMockOmp(): {
 		}
 	});
 	const noopSub = vi.fn(() => () => {});
-	const notify = vi.fn();
 	const omp = {
 		tabs: {
 			list: vi.fn(async () => []),
@@ -336,7 +329,6 @@ function installTabRoutedMockOmp(): {
 		},
 		sidecar: { getStatus: vi.fn(async () => ({ status: "ready", cwd: "/tmp" })) },
 		sessions: { consumePendingOpen: vi.fn(async () => null) },
-		system: { notify },
 		prefs: { get: vi.fn(async () => null), set: vi.fn(async () => {}) },
 	};
 	(window as unknown as { omp: typeof omp }).omp = omp;
@@ -345,7 +337,6 @@ function installTabRoutedMockOmp(): {
 		emitTabBatch: (events, tabId) => tabBatchHandler(events, tabId),
 		emitTabStatus: (payload, tabId) => tabStatusHandler(payload, tabId),
 		emitSessionInfo: (frame, tabId) => sessionInfoHandler(frame, tabId),
-		notify,
 		commandForTab,
 	};
 }
@@ -1476,7 +1467,7 @@ describe("useRpcEvents awaiting-model marker", () => {
 	});
 
 	it("announces no failure for a turn main holds until the connection is back", async () => {
-		const { emitBatch, omp } = installMockOmp();
+		const { emitBatch } = installMockOmp();
 		useTabsStore.setState({
 			tabs: [{ id: "t1", kind: "agent", cwd: "/w", status: "running", unreadDone: false, awaitingConnection: true }],
 			activeTabId: "t1",
@@ -1499,7 +1490,6 @@ describe("useRpcEvents awaiting-model marker", () => {
 			]);
 		});
 		expect(useToastStore.getState().toasts).toEqual([]);
-		expect(omp.system.notify).not.toHaveBeenCalled();
 	});
 
 	it("keeps a long quota wait visible after its notification expires", async () => {
@@ -2976,7 +2966,7 @@ describe("useRpcEvents tab-scoped routing guards", () => {
 	});
 
 	it("drops in-flight event batches for a closed tab instead of polluting the focused pane", async () => {
-		const { emitTabBatch, notify } = installTabRoutedMockOmp();
+		const { emitTabBatch } = installTabRoutedMockOmp();
 		seedTwoTabs();
 		await mount(<RpcEventsProbe />);
 		await act(async () => {
@@ -2995,8 +2985,6 @@ describe("useRpcEvents tab-scoped routing guards", () => {
 
 		// No ghost runtime resurrection for the closed tab…
 		expect(sessionRuntime("t-dead")).toBeNull();
-		// …no completion notification for a tab the user closed…
-		expect(notify).not.toHaveBeenCalled();
 		// …and the live pane's stores are untouched by the dead tab's frames.
 		expect(sessionRuntimeStore<MessagesStore>("t-live", "messages")?.getState().messages).toHaveLength(0);
 		expect(sessionRuntimeStore<SessionStore>("t-live", "session")?.getState().isStreaming).toBe(false);
@@ -3198,238 +3186,6 @@ describe("useRpcEvents background tabs", () => {
 		setFocusedSessionRuntime("t-front");
 		sessionRuntimeStore<SessionStore>("t-front", "session")?.setState({ sessionName: "Front task" });
 	}
-
-	/** Desktop notifications only fire while the window is unfocused. */
-	function blurWindow(): () => void {
-		const doc = document as unknown as { hasFocus?: () => boolean };
-		const previous = doc.hasFocus;
-		doc.hasFocus = () => false;
-		return () => {
-			doc.hasFocus = previous;
-		};
-	}
-
-	it("titles a run-end notification after the tab that finished, not the focused one", async () => {
-		const { emitTabBatch, notify } = installTabRoutedMockOmp();
-		seedTabs();
-		const restoreFocus = blurWindow();
-		try {
-			await mount(<RpcEventsProbe />);
-			const finish = () =>
-				act(async () => {
-					emitTabBatch(
-						[
-							{
-								type: "agent_end",
-								isTerminal: true,
-								messages: [{ role: "assistant", content: [], stopReason: "stop" }],
-							},
-						],
-						"t-back",
-					);
-				});
-			await finish();
-			await flush();
-			expect(notify).toHaveBeenCalledWith(
-				"Back task",
-				translate("events.notificationComplete"),
-				"t-back",
-				"completion",
-			);
-
-			// No title of its own: the app name, never the focused tab's session.
-			notify.mockClear();
-			useTabsStore.setState(state => ({
-				tabs: state.tabs.map(tab => (tab.id === "t-back" ? { ...tab, title: undefined } : tab)),
-			}));
-			await finish();
-			await flush();
-			expect(notify).toHaveBeenCalledWith("Momo", translate("events.notificationComplete"), "t-back", "completion");
-
-			// A reply with prose: the banner reads its opening, Markdown removed.
-			notify.mockClear();
-			await act(async () => {
-				emitTabBatch(
-					[
-						{
-							type: "agent_end",
-							isTerminal: true,
-							messages: [
-								{
-									role: "assistant",
-									content: [{ type: "text", text: "## Done\n\n**Fixed** the `parser`." }],
-									stopReason: "stop",
-								},
-							],
-						},
-					],
-					"t-back",
-				);
-			});
-			await flush();
-			expect(notify).toHaveBeenCalledWith("Momo", "Done. Fixed the parser.", "t-back", "completion");
-		} finally {
-			restoreFocus();
-		}
-	});
-
-	it("names the tab and localizes the body of an ask notification", async () => {
-		installTabRoutedMockOmp();
-		let onExtensionUi: (request: ExtensionUIRequest, tabId: string) => void = () => {};
-		(window.omp.events as unknown as Record<string, unknown>).onExtensionUi = vi.fn(
-			(callback: typeof onExtensionUi) => {
-				onExtensionUi = callback;
-				return () => {};
-			},
-		);
-		const { notify } = window.omp.system as unknown as { notify: Mock<(title: string, body: string) => void> };
-		seedTabs();
-		const restoreFocus = blurWindow();
-		try {
-			await mount(<RpcEventsProbe />);
-			await act(async () => {
-				onExtensionUi({ type: "extension_ui_request", id: "ask-1", method: "ask", questions: [] }, "t-back");
-			});
-			await flush();
-			expect(notify).toHaveBeenCalledWith("Back task", translate("events.notificationAsk"), "t-back", "ask");
-		} finally {
-			restoreFocus();
-		}
-	});
-
-	it("plays no app sound for a banner the OS's Focus holds back, and the sound for one it shows (A01)", async () => {
-		installTabRoutedMockOmp();
-		let onExtensionUi: (request: ExtensionUIRequest, tabId: string) => void = () => {};
-		(window.omp.events as unknown as Record<string, unknown>).onExtensionUi = vi.fn(
-			(callback: typeof onExtensionUi) => {
-				onExtensionUi = callback;
-				return () => {};
-			},
-		);
-		const { notify } = window.omp.system as unknown as { notify: Mock<() => Promise<string>> };
-		notify.mockResolvedValueOnce("quiet").mockResolvedValueOnce("shown");
-		let notes = 0;
-		vi.stubGlobal(
-			"AudioContext",
-			class {
-				currentTime = 0;
-				destination = {};
-				resume = async () => undefined;
-				createGain = () => ({
-					gain: { setValueAtTime: () => undefined, exponentialRampToValueAtTime: () => undefined },
-					connect: (next: unknown) => next,
-				});
-				createOscillator = () => ({
-					frequency: {},
-					connect: (next: unknown) => next,
-					start: () => {
-						notes++;
-					},
-					stop: () => undefined,
-				});
-			},
-		);
-		useUiStore.setState({ notificationSound: true, notificationTone: "pop", notificationVolume: 50 });
-		seedTabs();
-		const restoreFocus = blurWindow();
-		try {
-			await mount(<RpcEventsProbe />);
-			await act(async () => {
-				onExtensionUi({ type: "extension_ui_request", id: "ask-q", method: "ask", questions: [] }, "t-back");
-			});
-			await flush();
-			expect(notify).toHaveBeenCalledTimes(1);
-			expect(notes).toBe(0);
-			await act(async () => {
-				onExtensionUi({ type: "extension_ui_request", id: "ask-s", method: "ask", questions: [] }, "t-back");
-			});
-			await flush();
-			expect(notify).toHaveBeenCalledTimes(2);
-			expect(notes).toBe(1);
-		} finally {
-			restoreFocus();
-			vi.unstubAllGlobals();
-			useUiStore.setState({ notificationSound: false });
-		}
-	});
-
-	it("does not notify again for an ask a paired host's re-attach sends again, but does for one raised while away", async () => {
-		installTabRoutedMockOmp();
-		let onExtensionUi: (request: ExtensionUIRequest, tabId: string, signIn?: IpcSignIn, resent?: boolean) => void =
-			() => {};
-		(window.omp.events as unknown as Record<string, unknown>).onExtensionUi = vi.fn(
-			(callback: typeof onExtensionUi) => {
-				onExtensionUi = callback;
-				return () => {};
-			},
-		);
-		const { notify } = window.omp.system as unknown as { notify: Mock<(title: string, body: string) => void> };
-		seedTabs();
-		const restoreFocus = blurWindow();
-		try {
-			await mount(<RpcEventsProbe />);
-			await act(async () => {
-				onExtensionUi(
-					{ type: "extension_ui_request", id: "ask-1", method: "ask", questions: [] },
-					"t-back",
-					undefined,
-					true,
-				);
-			});
-			await flush();
-			expect(notify).not.toHaveBeenCalled();
-
-			await act(async () => {
-				onExtensionUi({ type: "extension_ui_request", id: "ask-2", method: "ask", questions: [] }, "t-back");
-			});
-			await flush();
-			expect(notify).toHaveBeenCalledWith("Back task", translate("events.notificationAsk"), "t-back", "ask");
-		} finally {
-			restoreFocus();
-		}
-	});
-
-	it("does not notify for a provider sign-in's own requests, but still for a question", async () => {
-		installTabRoutedMockOmp();
-		let onExtensionUi: (request: ExtensionUIRequest, tabId: string) => void = () => {};
-		(window.omp.events as unknown as Record<string, unknown>).onExtensionUi = vi.fn(
-			(callback: typeof onExtensionUi) => {
-				onExtensionUi = callback;
-				return () => {};
-			},
-		);
-		const { notify } = window.omp.system as unknown as { notify: Mock<(title: string, body: string) => void> };
-		seedTabs();
-		ensureTabRuntime("t-back");
-		const extensionUi = sessionRuntimeStore<ExtensionUiStore>("t-back", "extensionUi")!;
-		const restoreFocus = blurWindow();
-		try {
-			await mount(<RpcEventsProbe />);
-			extensionUi.getState().beginInlineLogin();
-			await act(async () => {
-				// This listener runs before the store has recorded the request.
-				onExtensionUi(
-					{ type: "extension_ui_request", id: "url", method: "open_url", url: "https://claude.ai/login" },
-					"t-back",
-				);
-				onExtensionUi(
-					{ type: "extension_ui_request", id: "paste", method: "input", title: "Paste the code" },
-					"t-back",
-				);
-			});
-			await flush();
-			expect(notify).not.toHaveBeenCalled();
-
-			await act(async () => {
-				onExtensionUi({ type: "extension_ui_request", id: "q", method: "ask", questions: [] }, "t-back");
-			});
-			await flush();
-			expect(notify).toHaveBeenCalledWith("Back task", translate("events.notificationAsk"), "t-back", "ask");
-		} finally {
-			extensionUi.setState({ inlineLogins: 0, loginRequestIds: {} });
-			restoreFocus();
-		}
-	});
 
 	it("settles tool cards whose end events were missed even while live events flow during the fetch", async () => {
 		const { emitTabBatch, commandForTab } = installTabRoutedMockOmp();

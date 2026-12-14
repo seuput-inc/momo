@@ -13,10 +13,7 @@ import { describe, expect, it } from "vitest";
 import { dropCoveredNotices, noticeCoveredByPrompt } from "../../resources/gui-bridge/xdev-notice-core";
 import { bunBin } from "../test-bun";
 
-const CATALOG = [
-	"- xd://gui_visualize — Show the user a page in the Preview panel.",
-	"- xd://momo_notify — Show a notification.",
-];
+const CATALOG = ["- xd://gui_visualize — Show the user a page in the Preview panel."];
 const ROUTES = [
 	"## MCP Tool Routes",
 	"",

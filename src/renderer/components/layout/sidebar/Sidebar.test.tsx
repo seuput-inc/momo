@@ -1572,7 +1572,6 @@ describe("Sidebar menus and pinned ordering", () => {
 		expect(labels.some(label => label.includes("Move down"))).toBe(true);
 		expect(labels.some(label => label.includes("Pin to top"))).toBe(true);
 		expect(labels.some(label => label.includes("Archive all"))).toBe(true);
-		expect(labels.some(label => label.includes("Mute notifications"))).toBe(true);
 		expect(labels.some(label => label.includes("Remove from sidebar"))).toBe(false);
 		expect(labels.filter(label => label.includes("Delete"))).toEqual(["Delete"]);
 		expect(labels.at(-1)).toBe("Delete");
@@ -1580,7 +1579,7 @@ describe("Sidebar menus and pinned ordering", () => {
 		expect(labels.some(label => label.includes("Move to group…"))).toBe(true);
 		// Orca's worktree menu: the folder opens in the file manager and its path copies, right after the new-session items.
 		expect(labels.slice(2, 4)).toEqual(["Open in Finder", "Copy path"]);
-		expect(labels).toHaveLength(13);
+		expect(labels).toHaveLength(12);
 	});
 
 	it.each([
@@ -1920,7 +1919,6 @@ describe("Sidebar menus and pinned ordering", () => {
 			"Rename session",
 			"Link a PR or issue…",
 			"Pin to top",
-			"Mute notifications",
 			"Move up",
 			"Move down",
 			"Move to project…",
@@ -2332,7 +2330,6 @@ describe("Sidebar menus and pinned ordering", () => {
 			"Rename session",
 			"Link a PR or issue…",
 			"Pin to top",
-			"Mute notifications",
 			"Move up",
 			"Move down",
 			"Move to project…",
@@ -4419,7 +4416,6 @@ describe("Sidebar device sections", () => {
 				autoApprove: false,
 				reach: [],
 				staleDays: 7,
-				quiet: [],
 				createdAt: worker.created,
 			};
 			const omp = installMockOmp([]);
@@ -4591,7 +4587,6 @@ describe("Sidebar device sections", () => {
 			autoApprove: false,
 			reach: [],
 			staleDays: 7,
-			quiet: [],
 			createdAt: home.created,
 		};
 		const omp = installMockOmp([home, stray]);
@@ -4625,7 +4620,6 @@ describe("Sidebar device sections", () => {
 			autoApprove: false,
 			reach: [],
 			staleDays: 7,
-			quiet: [],
 			createdAt: "2026-01-01T00:00:00Z",
 			...over,
 		});
@@ -5015,7 +5009,6 @@ describe("Sidebar device sections", () => {
 			autoApprove: false,
 			reach: [],
 			staleDays: 7,
-			quiet: [],
 			createdAt: home.created,
 		};
 		const omp = installMockOmp([home, other]);
@@ -5139,7 +5132,6 @@ describe("Sidebar device sections", () => {
 			autoApprove: false,
 			reach: [],
 			staleDays: 7,
-			quiet: [],
 			createdAt: home.created,
 		};
 		const omp = installMockOmp([home, second]);
@@ -8974,7 +8966,6 @@ describe("Sidebar on a touch screen", () => {
 			"Rename session",
 			"Link a PR or issue…",
 			"Pin to top",
-			"Mute notifications",
 			"Move up",
 			"Move down",
 			"Move to project…",

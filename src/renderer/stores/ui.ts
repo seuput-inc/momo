@@ -2,7 +2,6 @@ import { create } from "zustand";
 import type { CustomProviderView, IpcSavedFolder, SessionInfo } from "../../shared/ipc-types";
 import type { SshTarget } from "../../shared/ssh-tools";
 import { KEYMAP_ACTIONS, type KeymapOverrides, sanitizeOverrides } from "../lib/keymap";
-import type { NotificationChoice, SoundFileProblem } from "../lib/notification-sound";
 import { PREFS_BOOT_RETRY_MS, readPref } from "../lib/prefs-read";
 import { readSidebarVisible, writeSidebarVisible } from "../lib/sidebar-memory";
 import { readPrepaintThemeMode, type ThemeMode } from "../lib/theme";
@@ -320,18 +319,6 @@ interface UiStore {
 	compactDensity: boolean;
 	colorBlindMode: boolean;
 	followAgentTheme: boolean;
-	/** Master switch for desktop notifications (Settings → GUI, default on). */
-	notifications: boolean;
-	/** Chime with each desktop notification (Settings › General, default off). */
-	notificationSound: boolean;
-	/** Chime volume, 0–100. */
-	notificationVolume: number;
-	/** Which built-in sound plays (Settings › General, default the chime). */
-	notificationTone: NotificationChoice;
-	/** The person's own sound file (tone "file"), a path on this computer; null when none was chosen. */
-	notificationSoundFile: string | null;
-	/** Why the sound file last failed to play (the chime played instead); null once it played. Not persisted. */
-	notificationSoundFileProblem: SoundFileProblem | null;
 	/** Settings › Appearance › Reduce visual effects: no blur and no see-through surfaces (I03; this device's). */
 	reduceVisualEffects: boolean;
 	/** Left-clicked web links in replies open in the Preview panel instead of the browser. */
@@ -491,7 +478,6 @@ interface UiStore {
 	closeSessionOverlays: () => void;
 	setTheme: (theme: ThemeMode) => void;
 	setFontSize: (size: number | undefined) => void;
-	setNotifications: (enabled: boolean) => void;
 	setThinkingExpanded: (enabled: boolean) => void;
 	setTranscriptDetail: (detail: TranscriptDetail) => void;
 	/**
@@ -618,12 +604,6 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	compactDensity: false,
 	colorBlindMode: false,
 	followAgentTheme: false,
-	notifications: true,
-	notificationSound: false,
-	notificationVolume: 60,
-	notificationTone: "chime",
-	notificationSoundFile: null,
-	notificationSoundFileProblem: null,
 	reduceVisualEffects: false,
 	linkPreview: false,
 	panelSide: "right",
@@ -889,7 +869,6 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 		}),
 	setTheme: theme => set({ theme }),
 	setFontSize: size => set({ fontSize: size }),
-	setNotifications: enabled => set({ notifications: enabled }),
 	setThinkingExpanded: enabled =>
 		set(state =>
 			state.thinkingExpanded === enabled

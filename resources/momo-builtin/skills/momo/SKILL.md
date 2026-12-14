@@ -16,7 +16,7 @@ Use `momo_session_open` and `momo_session_send` so the host records your session
 - `momo_session_result` — `session` or `sessions`, `wait`, `until` (`all`, `any`), `timeout_seconds`.
 - `momo_session_read` — `session` (open or saved), `limit`, `before`: transcript pages, newest first.
 - `momo_session_answer` — `session`, `request`, `choice` / `approve` / `text` / `answers`, `attachments` (reach it first as a note, then the answer).
-- `momo_tab_focus` — `session`, `how`. `momo_notify` — `title`, `body`. `momo_report` (as a child, or to a session working in the same checkout) — `kind` (`progress`, `done`, `blocked`, `question`, `review`, `note`), `text`, `files`, `checks`, `to`, `dispatch`, `id`, `attachments`.
+- `momo_tab_focus` — `session`, `how`. `momo_report` (as a child, or to a session working in the same checkout) — `kind` (`progress`, `done`, `blocked`, `question`, `review`, `note`), `text`, `files`, `checks`, `to`, `dispatch`, `id`, `attachments`.
 - `momo_session_stop` — `session`, `close`, `delete`, `device` (where a saved id is). `momo_compare` — `sessions`, `criteria`: evidence and a ranked verdict; `momo_merge`: skill://momo/references/worktrees-review.md
 - `momo_bot`, `momo_item`, `momo_room` — bots (a folder whose sessions are its chats; "bot:<name>" names one in a send), the items a bot keeps for its owner and the rooms of its groups: skill://momo/references/bots.md
 - `momo_schedule` — `action`, `device`, `target`, `on`: runs on a timer, once or on an event (GitHub, webhook, files, git, sessions) on this computer or a paired one, or your own routines and follow-ups (target "self", or a bot's: "bot:<name>"): skill://momo/references/schedules.md.

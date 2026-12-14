@@ -17,7 +17,6 @@ const bot: Bot = {
 	autoApprove: false,
 	reach: [],
 	staleDays: null,
-	quiet: [],
 	createdAt: at,
 };
 const row = (number: number): ItemSummary => ({

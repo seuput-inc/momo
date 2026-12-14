@@ -15,7 +15,6 @@ pub(crate) fn request(_: IpcContext, args: Vec<Value>) -> Handled {
         Some(
             "accessibility"
                 | "screen"
-                | "notifications"
                 | "microphone"
                 | "automation"
                 | "files_and_folders"

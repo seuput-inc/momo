@@ -667,18 +667,6 @@ pub(super) fn host_of(host: u64) -> Option<Arc<Host>> {
     hosts().get(&host).cloned()
 }
 
-pub(super) fn visible_devices(host: u64) -> std::collections::HashSet<String> {
-    host_of(host).map_or_else(Default::default, |router| {
-        router
-            .state()
-            .conns
-            .values()
-            .filter(|conn| conn.is_visible())
-            .map(|conn| conn.device.clone())
-            .collect()
-    })
-}
-
 /// What `device`'s live connections on router `host` report of `tab`; `unreported` while that router is not open.
 pub fn file_edits(host: u64, device: &str, tab: &str) -> FileEdits {
     host_of(host).map_or(FileEdits::Unreported, |host| {

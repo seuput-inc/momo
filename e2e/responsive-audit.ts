@@ -163,7 +163,7 @@ export function safeInsets(look: Look): { t: number; r: number; b: number; l: nu
 }
 
 export interface OpenOptions {
-	/** Extra query string (`&stress=1&pwa=push`). */
+	/** Extra query string (`&stress=1&pwa=installed`). */
 	query?: string;
 	/** The origin serving harness.html. */
 	origin: string;

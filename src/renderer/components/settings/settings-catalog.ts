@@ -245,7 +245,7 @@ const GUI_SEARCH_ROWS: readonly GuiSearchTuple[] = [
 		"judgeAssist",
 		"agent",
 		"settings.gui.judgeAssist",
-		"judge model jev decision small question notification needs you title fits preview error blank smart automation 판정 모델 판단 모델 작은 판단 질문 알림 제목 미리보기 오류 빈 페이지 스마트 자동화",
+		"judge model jev decision small question title fits preview error blank smart automation 판정 모델 판단 모델 작은 판단 질문 제목 미리보기 오류 빈 페이지 스마트 자동화",
 	],
 	[
 		"dictationMicrophone",
@@ -325,14 +325,7 @@ const GUI_SEARCH_ROWS: readonly GuiSearchTuple[] = [
 		"settings.gui.profileExperience",
 		"profile experience level beginner expert vibe coder junior 프로필 경험 입문자 전문가",
 	],
-	["notifications", "general", "settings.gui.notifications", "notifications 알림"],
 	["panelDefault", "general", "settings.gui.panelDefault", "panelTab side panel 사이드 패널"],
-	[
-		"notificationSound",
-		"general",
-		"settings.gui.notificationSound",
-		"notification sound chime tone bell volume test 알림 소리 알림음 종류 볼륨",
-	],
 	["linkPreview", "general", "settings.gui.linkPreview", "link preview browser open links 링크 미리보기 브라우저"],
 	[
 		"previewHomePage",
@@ -551,7 +544,7 @@ const GUI_SEARCH_ROWS: readonly GuiSearchTuple[] = [
 		"agentControl",
 		"tools",
 		"settings.gui.agentControl",
-		"momo control tools agent sessions open message result notify tabs orchestrate 조작 도구 세션 에이전트 알림 탭",
+		"momo control tools agent sessions open message result tabs orchestrate 조작 도구 세션 에이전트 탭",
 		"mcp",
 	],
 	[

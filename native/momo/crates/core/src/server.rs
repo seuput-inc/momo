@@ -117,9 +117,6 @@ pub fn registry() -> Registry {
     crate::browsers::register(&mut registry);
     crate::clock::register(&mut registry);
     crate::disk::register(&mut registry);
-    registry.add("disk.lowSpace", |call| {
-        Box::pin(crate::low_space::handle(call))
-    });
     crate::draft_pictures::register(&mut registry);
     crate::ext::register(&mut registry);
     crate::fs::register(&mut registry);
@@ -141,7 +138,6 @@ pub fn registry() -> Registry {
     crate::glab::register(&mut registry);
     crate::keepawake::register(&mut registry);
     crate::notebook::register(&mut registry);
-    crate::notify_focus::register(&mut registry);
     crate::logs::register(&mut registry);
     crate::mcp_hub::register(&mut registry);
     crate::memory::register(&mut registry);
@@ -186,7 +182,6 @@ pub fn registry() -> Registry {
     crate::web::bytes::register(&mut registry);
     crate::web::host::register(&mut registry);
     crate::web::ipc::register(&mut registry);
-    crate::web::push::register(&mut registry);
     crate::web::router::register(&mut registry);
     crate::web::store::register(&mut registry);
     crate::agentctl::register(&mut registry);

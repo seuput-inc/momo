@@ -5,7 +5,6 @@ export const MAC_PERMISSIONS = [
 	"full_disk_access",
 	"files_and_folders",
 	"automation",
-	"notifications",
 	"microphone",
 ] as const;
 export type MacPermission = (typeof MAC_PERMISSIONS)[number];
@@ -17,10 +16,5 @@ export function isMacPermission(value: unknown): value is MacPermission {
 }
 
 export function canRequestMacPermission(permission: MacPermission): boolean {
-	return (
-		permission === "accessibility" ||
-		permission === "screen" ||
-		permission === "notifications" ||
-		permission === "microphone"
-	);
+	return permission === "accessibility" || permission === "screen" || permission === "microphone";
 }

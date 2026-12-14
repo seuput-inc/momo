@@ -13,8 +13,6 @@ mod launch_protection;
 mod log_tail;
 #[path = "../../src/watchdog/marker.rs"]
 mod marker;
-#[path = "../../src/notify_triage.rs"]
-mod notify_triage;
 #[path = "../../src/profile_file.rs"]
 mod profile_file;
 #[allow(dead_code)]
@@ -43,13 +41,11 @@ fn main() -> io::Result<()> {
     let mut captured = None;
     let mut launch = None;
     let mut clipboard = clipboard::Clipboard::default();
-    let mut notify = notify_triage::NotifyTriage::default();
     for line in io::stdin().lock().lines() {
         let call: Value = serde_json::from_str(&line?)?;
         let params = &call["params"];
         let answer = match call["method"].as_str().unwrap() {
             method if method.starts_with("clipboard.") => clipboard.call(method, params),
-            "app.admitNotification" => notify.admit(params, false).unwrap(),
             method @ ("app.updateDestination" | "app.sweepUpdateFiles") => {
                 let mut args = params.clone();
                 let directory = args.as_object_mut().unwrap().remove("directory").unwrap();
@@ -132,8 +128,6 @@ fn main() -> io::Result<()> {
                 Path::new(params["resources"].as_str().unwrap()),
                 Path::new(params["rendererRoot"].as_str().unwrap()),
                 params["packaged"].as_bool().unwrap(),
-                params["windows"].as_bool().unwrap(),
-                params["headless"].as_str() == Some("1"),
             ),
             "hang.consume" => marker::consume_reports(Path::new(params["path"].as_str().unwrap())),
             "app.diagnosticBundleFileName" => {

@@ -11,11 +11,7 @@ pub mod childproc;
 pub mod clipboard;
 #[path = "sys_mac/menu.rs"]
 pub mod menu;
-#[path = "sys_mac/popup_panel.rs"]
-pub mod popup_panel;
 #[path = "sys_mac/shellops.rs"]
 pub mod shellops;
-#[path = "sys_mac/toast.rs"]
-pub mod toast;
 #[path = "sys_mac/window.rs"]
 pub mod window;

@@ -4,7 +4,7 @@
  * (e2e/fixture/phone-serve.ts) and the fake omp; a phone page in WebKit (iPhone 15), Chromium (Pixel 8) and an iPad
  * (portrait and landscape) runs one person's day through the page, tapping as a person does:
  *
- * start the installed app (standalone, warm from the service worker), a notification click opening its tab, a long
+ * start the installed app (standalone, warm from the service worker), opening a tab link, a long
  * transcript read upward then "Jump to latest", an ask answered, a tool approved, a steer sent while a turn runs,
  * the Autopilot start sheet, Changes / Files / Terminal, a session renamed and deleted from the drawer, the page
  * sent to the background mid-reply and back, a dropped socket, a rotation, and the soft keyboard with a Korean IME
@@ -469,17 +469,13 @@ async function runDay(browser: Browser, rig: Rig, device: DeviceSpec): Promise<S
 	});
 	const p = standalone;
 
-	// 2. A notification click for the short tab (the worker posts it to the open page).
-	await live.step("push-click", async notes => {
+	// 2. Switch to the short tab, then open it by link on a cold page.
+	await live.step("open-tab", async notes => {
 		const before = Date.now();
-		await p.evaluate(tabId => {
-			navigator.serviceWorker.dispatchEvent(
-				new MessageEvent("message", { data: { type: "notification-click", payload: { tabId } } }),
-			);
-		}, shortTab);
+		await p.evaluate(id => window.omp.tabs.setActive(id), shortTab);
 		await expect.poll(() => activeTab(p), { timeout: 10_000 }).toBe(shortTab);
 		notes.switchMs = Date.now() - before;
-		// And the cold one: the worker opens `/#/open?tab=<id>` when no page is open.
+		// Open the same tab on a new page.
 		await p.evaluate(id => window.omp.tabs.setActive(id), longTab);
 		await p.goto("about:blank");
 		const cold = Date.now();

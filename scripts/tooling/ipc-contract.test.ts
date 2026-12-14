@@ -64,9 +64,6 @@ it("every window.omp call and subscription agrees with native ownership and pair
 it("keeps the browser's local overrides out of the paired shell relay", () => {
 	const local = new Set<string>([
 		IPC_COMMANDS.SESSION_CONSUME_PENDING,
-		IPC_COMMANDS.SYSTEM_DESKTOP_AWAY,
-		IPC_COMMANDS.SYSTEM_NOTIFY_SETTINGS,
-		IPC_COMMANDS.SYSTEM_NOTIFY_TEST,
 		IPC_COMMANDS.SYSTEM_OPEN_DIALOG,
 		IPC_COMMANDS.SYSTEM_SAVE_DIALOG,
 		IPC_COMMANDS.SYSTEM_SAVE_IMAGE,

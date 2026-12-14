@@ -68,7 +68,7 @@ export const retryPendingTabs = new Set<string>();
 /**
  * Clear the auto-retry gate. Gates are per-tab: with no explicit target, clear
  * the FOCUSED tab's gate (the tab abortActiveTurn just acted on) — never every
- * tab's, or an Escape in one pane would re-enable error toasts/notifications
+ * tab's, or an Escape in one pane would re-enable error toasts
  * for a retry saga still running in the other pane.
  */
 export function resetRetryPending(tabId?: string): void {

@@ -73,11 +73,6 @@ fn reason_key(reason: &str) -> Option<&'static str> {
     })
 }
 
-/// Pauses that are the user's own doing, or a state the screen already shows: no notification.
-const SILENT_REASONS: [&str; 4] = ["user_pause", "user_abort", "app_closed", "tab_closed"];
-/// Pauses that are an outcome the user asked for (a ceiling they set) rather than a failure.
-const COMPLETION_REASONS: [&str; 6] = ["budget", "time", "cycles", "cost", "agent_done", "user"];
-
 /// What git says of a run's worktree: `present`, `gone` (the folder is missing, or git answers it is no repository) or
 /// `unknown` (git did not answer: a timeout, a lock, a spawn failure, any other error).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -566,7 +561,7 @@ impl Coordinator {
     }
 
     /// What a land did, told where it matters: a default branch that moved (or a merge that would conflict) is a note to the
-    /// next cycle, never a stop; the first fallback to a pull request is said once (status line, notification, note).
+    /// next cycle, never a stop; the first fallback to a pull request is said once (status line and note).
     async fn landed(self: &Arc<Self>, run: &Arc<Run>, result: &ShipResult) {
         let (remote, dest, branch) = {
             let state = run.lock();
@@ -659,11 +654,6 @@ impl Coordinator {
                     "{}: {remote}/{dest} refused the land ({reason}); lands go to {shown}",
                     run.tab
                 ));
-                let title = self.text("autopilot.land.prTitle", json!({})).await;
-                let body = self
-                    .text("autopilot.land.prBody", json!({"branch": dest, "url": url.clone().unwrap_or_else(|| branch.clone())}))
-                    .await;
-                self.notify(run, "error", title, body);
                 self.tell_agent(
                     run,
                     format!("{remote}/{dest} refused a direct push ({reason}). Green cycles now update {branch} and its pull request {} instead; keep working as before.", url.clone().unwrap_or_default()),
@@ -1412,7 +1402,7 @@ impl Coordinator {
             self.report_stop(run, reason, None).await;
             return Ok(());
         }
-        let (line, details) = self.summary(run, reason, None).await;
+        let details = self.summary(run, reason, None).await;
         self.set_state(run, json!({"state": "ended", "reason": reason}))
             .await?;
         let _ = self
@@ -1426,8 +1416,6 @@ impl Coordinator {
         }
         self.port
             .tell("runLog", &json!({"message": "ended", "details": details}));
-        let title = self.text("autopilot.ended.title", json!({})).await;
-        self.notify(run, "completion", title, line);
         let root = run.lock().root.clone();
         locked(&self.runs).remove(&run.tab);
         self.port.tell("runEnded", &json!({"root": root}));
@@ -1720,18 +1708,6 @@ impl Coordinator {
                 None,
             )
             .await;
-        let title = self.text("autopilot.release.title", json!({})).await;
-        let body = self
-            .text(
-                if ok {
-                    "autopilot.release.ok"
-                } else {
-                    "autopilot.release.failed"
-                },
-                json!({"version": version}),
-            )
-            .await;
-        self.notify(run, if ok { "completion" } else { "error" }, title, body);
         // "Ship, then stop" ends the run on a release that succeeded; a failed one is owed, and the next cycle repairs it.
         let waiting = run.lock().end_after_ship.is_some();
         if waiting {
@@ -1753,7 +1729,7 @@ impl Coordinator {
                 self.begin_stop(run, "user").await;
             }
         }
-        // A failed release run is reported (notice above, the run's status) and handed to the next cycle: never a pause.
+        // A failed release run is reported (the run's status) and handed to the next cycle: never a pause.
         if !ok {
             let said = conclusion.unwrap_or_else(|| "failed".to_owned());
             self.tell_agent(
@@ -1765,33 +1741,10 @@ impl Coordinator {
         Ok(())
     }
 
-    // ---- notifications ----------------------------------------------------------------------------------------
-
-    /// Stops, ends and release outcomes: what a person away from the screen must know. Where it goes (this computer's banner
-    /// under its own notifications switch, the paired device that started or shows the run, phones) is main's.
-    pub fn notify(&self, run: &Run, kind: &str, title: String, body: String) {
-        self.port.tell(
-            "notify",
-            &json!({"tab": run.tab, "notice": {"kind": kind, "title": title, "body": body}}),
-        );
-    }
-
-    /// A run paused: the summary line goes to the runtime log always and to a notification unless the pause is the user's own
-    /// doing or a state the screen already shows.
     async fn report_stop(self: &Arc<Self>, run: &Arc<Run>, reason: &str, detail: Option<&str>) {
-        let (line, details) = self.summary(run, reason, detail).await;
+        let details = self.summary(run, reason, detail).await;
         self.port
             .tell("runLog", &json!({"message": "paused", "details": details}));
-        if SILENT_REASONS.contains(&reason) {
-            return;
-        }
-        let kind = if COMPLETION_REASONS.contains(&reason) {
-            "completion"
-        } else {
-            "error"
-        };
-        let title = self.text("autopilot.paused.title", json!({})).await;
-        self.notify(run, kind, title, line);
     }
 
     /// One line that says what the run did and why it stopped: cycles (green), commits, whether they reached the default
@@ -1802,7 +1755,7 @@ impl Coordinator {
         run: &Arc<Run>,
         reason: &str,
         detail: Option<&str>,
-    ) -> (String, serde_json::Map<String, Value>) {
+    ) -> serde_json::Map<String, Value> {
         let status = match self.fetch_status(run).await {
             Ok(status) => Some(status),
             Err(_) => run.lock().status.clone(),
@@ -1920,7 +1873,7 @@ impl Coordinator {
         all.insert("green".into(), json!(green));
         all.insert("commits".into(), json!(commits.len()));
         all.extend(details);
-        (line, all)
+        all
     }
 }
 

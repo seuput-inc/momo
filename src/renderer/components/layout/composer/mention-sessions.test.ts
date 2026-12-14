@@ -43,7 +43,6 @@ describe("bots in the @ menu", () => {
 		autoApprove: false,
 		reach: [],
 		staleDays: 7,
-		quiet: [],
 		createdAt: "2026-11-01T00:00:00.000Z",
 		...over,
 	});

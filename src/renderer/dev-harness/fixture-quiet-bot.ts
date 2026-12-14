@@ -27,7 +27,6 @@ export function quietBots(home: string, dockWorkers = false): Bot[] {
 					reach: [],
 					...(quietScenario === "peer-request" && { legacyPeerRequest: "PC-A" }),
 					staleDays: null,
-					quiet: [],
 					specialty: "Ships Momo updates and checks builds.",
 					createdAt: "2026-10-01T00:00:00Z",
 					// `?quiet=bot-items` / `?quiet=bot-items-remote`: #42 and #46 each name a worker at work, #44 one that finished on a branch (#79, #140).

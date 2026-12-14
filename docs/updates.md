@@ -33,7 +33,7 @@ omp updates itself. While Momo is open it asks `omp update --check` at launch an
 - **omp's own auto-update is left as you set it** in the default mode; the stricter mode turns it off while it keeps omp current and back on when it stops, unless you changed it yourself in between.
 - **If you run an omp Momo has not checked** (one you updated yourself), Momo keeps it and does not move it back. The same row says that it has not passed Momo's checks and that some features may not work.
 - **Your work is not interrupted.** A running omp keeps the code it already loaded. Idle tabs restart on the new omp right away; busy tabs restart after their task finishes. Session history and drafts stay.
-- **A quiet notice.** One "omp updated" notification when it finishes. If the new omp lacks a feature Momo uses, a warning names the feature.
+- **Compatibility.** If the new omp lacks a feature Momo uses, a warning names the feature.
 - **On failure** the reason is kept in **Settings › Updates & about › This computer** and the next check tries again, backing off if the network keeps failing. On Windows, a locked omp file can make the install fail; the next check retries.
 - **To turn it off or run it by hand,** use the **Keep tools up to date** switch (on by default; it covers omp, the tool CLIs and extensions) and the **Update now** button in the same place, or run `omp update` in a terminal. With the switch off, Momo installs no omp update at all until you press **Update now**.
 - **What was installed, and when,** is in the `omp-update` lines of the [log](troubleshooting.md#logs): each check with the installed, newest and tested versions, a version held back, and each install's start and end with what started it (launch, scheduled, repair, manual or setup).

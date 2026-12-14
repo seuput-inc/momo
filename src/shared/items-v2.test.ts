@@ -13,7 +13,6 @@ const bot = {
 	autoApprove: false,
 	reach: [],
 	staleDays: 7,
-	quiet: [],
 	createdAt: at,
 };
 const old = (items: unknown[]) => ({ version: "old.8", state: { bots: [bot], items } });
@@ -36,6 +35,23 @@ const detail = { protocol: 2, action: "itemDetail", id: "i1", bot: bot.id } as c
 const receipt = { protocol: 2, action: "itemReceipt", id: "i1", bot: bot.id, requestId: "retry" } as const;
 
 describe("previous host item projection", () => {
+	it("drops notification fields in both older host formats without losing pending questions", () => {
+		const previousBot = {
+			...bot,
+			quiet: ["permission", "failed"],
+			notifications: true,
+			notificationSound: null,
+			webPush: {},
+			notifyOnError: true,
+		};
+		const pending = { ...item(1), status: "needs_you" };
+		const raw = old([pending]);
+		const expected = projectLegacyItemsV2(feed, raw);
+		expect(projectLegacyItemsV2(feed, { ...raw, state: { ...raw.state, bots: [previousBot] } })).toEqual(expected);
+		expect(parseItemsV2Reply(feed, { ...expected, bots: [previousBot] })).toEqual(expected);
+		expect(expected).toMatchObject({ kind: "seed", bots: [bot], open: [{ status: "needs_you" }] });
+	});
+
 	it("keeps unseen and ask times from the returned tail but not its bodies in a seed", () => {
 		const ask = { id: 77, kind: "asked", actor: "bot", text: "Should I proceed?", at };
 		const raw = old([

@@ -101,8 +101,6 @@ export type AwaitedInput = "approval" | "input";
 /**
  * Whether `pushRequest` records a request as a provider sign-in's own: it
  * arrives while a sign-in is in flight and has the kind stock's `login` sends.
- * The window's notification listener runs before the store records it, so it
- * asks here too.
  */
 export function claimsLoginRequest(
 	state: Pick<ExtensionUiStore, "inlineLogins">,
@@ -115,7 +113,7 @@ export function claimsLoginRequest(
  * Whether a request is the session waiting on the user: a response-bearing
  * method that is not a provider sign-in's own traffic (`loginRequestIds`).
  * That traffic is answered in the login panel, so it never counts as "needs
- * you" (OS notification, goal strip, island count, sidebar badge).
+ * you" (goal strip, island count, sidebar badge).
  */
 export function isUserBlockingRequest(
 	state: Pick<ExtensionUiStore, "loginRequestIds">,

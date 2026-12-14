@@ -288,7 +288,6 @@ fn sources_preserve_the_desktop_contract() {
             "routines",
             "memory",
             "sidebar",
-            "notify",
             "transcript-seed",
             "unknown"
         ]

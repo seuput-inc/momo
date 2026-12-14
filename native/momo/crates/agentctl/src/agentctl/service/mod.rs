@@ -1445,15 +1445,6 @@ impl AgentControl {
                 .await
                 .map_err(Fail::Tool)
             }
-            Tool::Notify => {
-                let args: types::NotifyArgs = typed(parsed, tool)?;
-                self.host.notify(
-                    &caller.tab_id,
-                    &args.title,
-                    args.body.as_deref().unwrap_or(""),
-                );
-                Ok("Notification shown.".to_owned())
-            }
             Tool::Stop => {
                 let args: types::StopArgs = typed(parsed, tool)?;
                 let device = match &args.device {
@@ -2064,7 +2055,6 @@ fn start(
     let (host_tools, gui_tools) = split_host_tools(params.host_tools, params.gui_tools);
     let _ = control.native_tools.set(host_tools);
     let _ = control.gui_tools.set(gui_tools);
-    control.tell_quiet_folders();
     if let Some(config) = params.runtime {
         let invalidate = || -> Box<dyn Fn() + Send + Sync> {
             let port = control.host.port().clone();

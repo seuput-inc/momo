@@ -13,7 +13,7 @@ use crate::autopilot::{
     desktop,
 };
 use crate::ipc::{Caller, IpcContext};
-use crate::server::{Fault, PushCall};
+use crate::server::Fault;
 use crate::sidecar::{LocalCommand, LocalLane};
 use serde_json::{Value, json};
 
@@ -298,7 +298,6 @@ async fn handle(method: &'static str, args: Value) -> R<Value> {
         "landShell" => shell(args["command"].as_str().unwrap_or_default()).await,
         "prText" => Ok(desktop::pr_text(&args)),
         "ready" => wait_ready(tab).await,
-        "notify" if !enabled("notifications").await? => Ok(Value::Null),
         "runEnded" => Ok(Value::Null), // No hosted charge owner in a local pool.
         "log" => {
             eprintln!("autopilot: {}", args["message"]);
@@ -342,23 +341,6 @@ async fn pool_request(ctx: Ctx, method: &str, tab: String, args: Value) -> R<Val
             if let Some(win) = args["call"].as_i64() {
                 ctx.send_tab_list(win, Some(&[tab]), None).await?;
             }
-            Ok(Value::Null)
-        }
-        "notify" => {
-            let (win, events) = ctx
-                .with(|p| Some((p.entry(&tab)?.win_id, p.desktop.as_ref()?.events.clone())))
-                .ok_or_else(gone)?;
-            let mut notice = args["notice"].clone();
-            notice["tabId"] = json!(tab);
-            notice["windowId"] = json!(win);
-            let send = super::desktop_control::IPC
-                .push("procs.tabNotice")
-                .expect("desktop notices");
-            send(PushCall {
-                events,
-                params: serde_json::value::to_raw_value(&notice).map_err(Fault::internal)?,
-                bin: None,
-            });
             Ok(Value::Null)
         }
         "runLog" | "turnStop" => log(&ctx, method, args),

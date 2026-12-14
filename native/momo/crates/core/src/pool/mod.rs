@@ -1368,21 +1368,10 @@ pub(crate) async fn ipc_resources(request: crate::ipc::resources::PoolRequest) -
                     PoolRequest::MemoryTabs => json!([]),
                     PoolRequest::GiveBack(_) => json!("busy"),
                     PoolRequest::SleepWorkspace(_) => json!({"slept":[],"kept":[]}),
-                    PoolRequest::Notification(_) => Value::Null,
                 });
             };
             match request {
                 PoolRequest::MemoryTabs => ctx.memory_tabs().await,
-                PoolRequest::Notification(tab) => {
-                    // Keep the reply on the pool thread. A quiet result suppresses only bot completions.
-                    let quiet = ctx.with(|pool| {
-                        pool.entry(&tab)
-                            .and_then(|e| e.tracking.last_outcome())
-                            .and_then(|last| last["reply"].as_str())
-                            .is_some_and(crate::schedules::quiet_result)
-                    });
-                    Ok(json!({"quiet":quiet,"shared":ctx.is_shared(&tab)}))
-                }
                 PoolRequest::SleepWorkspace(path) => {
                     let inside = ctx.workspace_tabs(&path).await?;
                     Ok(ctx.sleep_tabs(inside).await)
@@ -2360,10 +2349,6 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 .await
         }),
         "deviceSessionFiles" => now(ctx.device_session_files(&p.s("device").unwrap_or_default())),
-        "hostNoticeTab" => now(ctx.host_notice_tab(
-            &p.s("host").unwrap_or_default(),
-            &p.s("sessionFile").unwrap_or_default(),
-        )),
         "closeHostDeletedSessions" => later(async move {
             // `backend`: whose native session ids the paths are; the tombstones then block only that backend's.
             let backend = p

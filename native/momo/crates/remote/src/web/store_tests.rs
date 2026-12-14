@@ -28,7 +28,7 @@ fn captured() -> Value {
 }
 
 /// A version-1 document (the TypeScript's) as this store writes it back: version 2, and a device holding exactly the 7
-/// defaults of before item 216 holding every permission (`devices.rs` `upgraded_grants`); nothing else changes.
+/// defaults of before item 216 holding every permission (`devices.rs` `upgraded_grants`); the retired push subscription is discarded.
 fn upgraded(document: &str) -> String {
     let legacy = "\t\t\t\t\"desktop-control\",\n\t\t\t\t\"device-self\"\n\t\t\t],";
     assert_eq!(
@@ -40,7 +40,11 @@ fn upgraded(document: &str) -> String {
         document.starts_with("{\n\t\"v\": 1,\n"),
         "a version-1 document"
     );
-    document
+    let mut current = parse(document);
+    for device in current["devices"].as_array_mut().unwrap() {
+        device.as_object_mut().unwrap().remove("push");
+    }
+    document_text(&current)
         .replacen("{\n\t\"v\": 1,\n", "{\n\t\"v\": 2,\n", 1)
         .replace(
             legacy,
@@ -154,8 +158,6 @@ mod devices_file {
             text(&fixture["ids"], "b"),
             text(&fixture["ids"], "c"),
         );
-        let push = book.get(&a).unwrap().push.clone().unwrap();
-        assert!(book.set_push(&a, push).0);
         let prefs = book.get(&b).unwrap().ui_prefs.clone();
         assert!(book.set_ui_prefs(&b, prefs).0);
         let patch = |limits: Value, usage: Value| Patch {
@@ -297,13 +299,14 @@ mod devices_file {
     }
 
     #[test]
-    fn a_damaged_push_block_costs_the_device_only_its_notification_settings() {
+    fn legacy_push_is_ignored_without_losing_the_pairing() {
         let entry = |push: Value| {
             json!({"v": 1, "devices": [{"deviceId": "d", "name": "n", "userAgent": "u", "tailscaleLogin": null,
                 "secretSha256": "0".repeat(64), "publicKeyJwk": null, "grants": [], "uiPrefs": {},
                 "createdAt": 1, "push": push}]})
         };
         for damaged in [
+            json!({"subscription": null,"hideContent":true,"categories":["ask"]}),
             json!({"subscription": {"endpoint": 1}, "hideContent": "x"}),
             json!({"subscription": {"endpoint": "", "keys": {"p256dh": "p", "auth": "a"}}, "hideContent": false, "categories": []}),
             json!({"subscription": null, "hideContent": false, "categories": ["ask", "news"]}),
@@ -312,22 +315,9 @@ mod devices_file {
             json!("push"),
         ] {
             let book = Book::parse(&entry(damaged.clone()));
-            let device = book.get("d").unwrap_or_else(|| panic!("kept: {damaged}"));
-            assert_eq!(device.push, None, "{damaged}");
+            assert!(book.get("d").is_some());
+            assert!(book.records()[0].get("push").is_none());
         }
-        let book = Book::parse(&entry(
-            json!({"subscription": {"endpoint": "https://push.example.com/a", "keys": {"p256dh": "p", "auth": "a", "extra": 1}},
-                "hideContent": true, "categories": ["error"], "more": 1}),
-        ));
-        let push = book.get("d").unwrap().push.clone().unwrap();
-        assert!(push.hide_content);
-        assert_eq!(push.subscription.unwrap().auth, "a");
-        assert_eq!(
-            book.records()[0]["push"],
-            json!({"subscription": {"endpoint": "https://push.example.com/a", "keys": {"p256dh": "p", "auth": "a"}},
-                "hideContent": true, "categories": ["error"]}),
-            "members the schema does not name are not kept"
-        );
     }
 
     #[test]
@@ -792,68 +782,11 @@ mod devices_store {
     }
 
     #[tokio::test]
-    async fn push_settings_forgetting_and_quota_follow_the_typescripts_rules() {
-        let dir = scratch("push");
+    async fn quota_follows_the_typescripts_rules() {
+        let dir = scratch("quota");
         let devices = store(&dir).devices;
         let (a, _) = devices.create(phone("a"), 1);
         let (b, _) = devices.create(phone("b"), 2);
-        let (never, _) = devices.create(phone("never"), 3);
-        let settings = |name: &str, hide: bool, categories: &[&str]| PushSettings {
-            subscription: Some(crate::web::devices::PushSubscription {
-                endpoint: format!("https://push.example.com/{name}"),
-                p256dh: "p".repeat(87),
-                auth: "a".repeat(22),
-            }),
-            hide_content: hide,
-            categories: categories.iter().map(|c| (*c).to_owned()).collect(),
-        };
-        assert!(devices.set_push(&a.device_id, settings("old", true, &["error"])));
-        assert!(devices.set_push(&a.device_id, settings("fresh", true, &["error"])));
-        assert!(!devices.set_push("ghost", settings("x", false, &[])));
-        // Only while it is still the endpoint the push service refused.
-        assert!(!devices.apply(Some(1), |book| {
-            book.forget_push(&a.device_id, "https://push.example.com/old")
-        }));
-        assert!(
-            devices
-                .get(&a.device_id)
-                .unwrap()
-                .push
-                .unwrap()
-                .subscription
-                .is_some()
-        );
-        assert!(devices.apply(Some(2), |book| {
-            book.forget_push(&a.device_id, "https://push.example.com/fresh")
-        }));
-        let kept = devices.get(&a.device_id).unwrap().push.unwrap();
-        assert_eq!(
-            (kept.subscription, kept.hide_content, kept.categories),
-            (None, true, vec!["error".to_owned()])
-        );
-        assert!(!devices.apply(Some(3), |book| {
-            book.forget_push(&a.device_id, "https://push.example.com/fresh")
-        }));
-        assert!(!devices.apply(Some(4), |book| book.forget_push("ghost", "x")));
-        // A new VAPID key: every subscription goes, the preferences stay, a device that never subscribed stays as is.
-        assert!(devices.set_push(&a.device_id, settings("a", true, &["ask"])));
-        assert!(devices.set_push(&b.device_id, settings("b", false, &["error"])));
-        assert_eq!(devices.apply(Some(5), |book| book.drop_all_push()), 2);
-        assert_eq!(devices.apply(Some(6), |book| book.drop_all_push()), 0);
-        assert_eq!(
-            devices.get(&a.device_id).unwrap().push.unwrap().categories,
-            ["ask"]
-        );
-        assert!(
-            devices
-                .get(&b.device_id)
-                .unwrap()
-                .push
-                .unwrap()
-                .subscription
-                .is_none()
-        );
-        assert_eq!(devices.get(&never.device_id).unwrap().push, None);
         // Quota: limits and usage ride the record; a limit of `null` removes it.
         let update = |devices: &FileDevices, patch: Value| {
             let member = |key: &str| patch.get(key).map(|v| (!v.is_null()).then(|| v.clone()));

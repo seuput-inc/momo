@@ -35,8 +35,8 @@ export interface SettingsSearchResult {
 /** Extra match terms per section (wire words and the things a section manages). */
 const SECTION_ALIASES: Record<SettingsSectionId, string[]> = {
 	general: [
-		"general language notifications profile window side panel sidebar shortcuts github proxy network",
-		"언어 알림 프로필 창 프록시 네트워크",
+		"general language profile window side panel sidebar shortcuts github proxy network",
+		"언어 프로필 창 프록시 네트워크",
 	],
 	appearance: [
 		"appearance theme dark light font size density color transcript display",
@@ -52,8 +52,8 @@ const SECTION_ALIASES: Record<SettingsSectionId, string[]> = {
 		"모델 비교",
 	],
 	devicePermissions: [
-		"macOS accessibility screen recording full disk access files folders automation notifications microphone",
-		"손쉬운 사용 화면 기록 전체 디스크 접근 파일 폴더 자동화 알림 마이크",
+		"macOS accessibility screen recording full disk access files folders automation microphone",
+		"손쉬운 사용 화면 기록 전체 디스크 접근 파일 폴더 자동화 마이크",
 	],
 	permissions: ["permissions security approval secrets scan", "권한 보안 승인 비밀 검사"],
 	agent: ["agent behavior plan goal loop ttsr advisor compaction retry speech", "에이전트 압축 재시도 음성"],

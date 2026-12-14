@@ -336,7 +336,7 @@ async fn opens_and_starts_the_tab_on_the_host_then_re_emits_the_hosts_events() {
     );
     r.tab.handle_event(
         "hostToolCall",
-        Some(&json!({"id": "ht-1", "toolName": "gui_notify"})),
+        Some(&json!({"id": "ht-1", "toolName": "momo_report"})),
     );
     assert_eq!(
         r.out.outs(),
@@ -351,7 +351,7 @@ async fn opens_and_starts_the_tab_on_the_host_then_re_emits_the_hosts_events() {
             },
             Out::Event {
                 name: "hostToolCall".into(),
-                arg: json!({"id": "ht-1", "toolName": "gui_notify"})
+                arg: json!({"id": "ht-1", "toolName": "momo_report"})
             },
         ]
     );

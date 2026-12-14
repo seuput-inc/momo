@@ -1037,7 +1037,6 @@ async fn memory_upkeep_with_write_approval_can_only_read_and_propose_memory_chan
             json!({ "action": "memory_tidy", "bot": "Nobody" }),
         ),
         ("momo_schedule", json!({ "action": "add" })),
-        ("momo_notify", json!({ "text": "hi" })),
     ] {
         assert!(
             scope_refused(&control, tool, args.clone()).await,

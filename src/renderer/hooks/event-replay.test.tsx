@@ -318,7 +318,6 @@ it("ends every reordered and replayed delivery around snapshot loads as the run 
 		},
 		sidecar: { getStatus: async () => ({ status: "starting", cwd: "/tmp" }) },
 		sessions: { consumePendingOpen: async () => null },
-		system: { notify: () => {} },
 		prefs: { get: async () => null, set: async () => {} },
 	});
 	const container = document.createElement("div");

@@ -1,21 +1,12 @@
-import { describe, expect, it, type Mock, vi } from "vitest";
-import type { WebPushPayload } from "../../shared/web-push";
+import { describe, expect, it, vi } from "vitest";
 import {
-	type AppBadgeLike,
 	ASSET_OUTAGE_MS,
 	ASSET_RETRY_MS,
 	type CacheLike,
 	type CacheStorageLike,
-	type ClientsLike,
 	cacheNameFor,
-	handleNotificationClick,
-	handlePush,
 	installShell,
-	type NotificationLike,
-	type NotificationShowOptions,
 	PRECACHE_LIMITS,
-	type PushRegistrationLike,
-	parsePushPayload,
 	pruneCaches,
 	RUNTIME_LIMITS,
 	respondToFetch,
@@ -23,196 +14,7 @@ import {
 	type ShellDeps,
 	selectPrecache,
 	trimRuntimeCache,
-	type WindowClientLike,
 } from "./sw-core";
-
-const PAYLOAD: WebPushPayload = {
-	v: 1,
-	kind: "completion",
-	title: "Done",
-	body: "my-repo finished",
-	tabId: "t1",
-	tag: "t1:completion",
-};
-
-function registration(shown: NotificationLike[] = []) {
-	const showNotification = vi.fn(async (_title: string, _options: NotificationShowOptions) => undefined);
-	const getNotifications = vi.fn(async (filter?: { tag?: string }) =>
-		shown.filter(item => filter?.tag === undefined || item.tag === filter.tag),
-	);
-	return {
-		api: { showNotification, getNotifications } satisfies PushRegistrationLike,
-		showNotification,
-		getNotifications,
-	};
-}
-
-function notification(tag: string, data?: unknown): NotificationLike & { close: Mock } {
-	return { tag, data, close: vi.fn() };
-}
-
-describe("parsePushPayload", () => {
-	it("accepts the contract shape and drops anything else", () => {
-		expect(parsePushPayload(PAYLOAD)).toEqual(PAYLOAD);
-		expect(parsePushPayload({ ...PAYLOAD, v: 2 })).toBeNull();
-		expect(parsePushPayload({ ...PAYLOAD, kind: "other" })).toBeNull();
-		expect(parsePushPayload({ ...PAYLOAD, title: 3 })).toBeNull();
-		expect(parsePushPayload({ ...PAYLOAD, tabId: 3 })).toBeNull();
-		expect(parsePushPayload(null)).toBeNull();
-		expect(parsePushPayload("text")).toBeNull();
-		expect(parsePushPayload({ ...PAYLOAD, badge: 3 })).toEqual({ ...PAYLOAD, badge: 3 });
-		for (const badge of [-1, 1.5, "3", Number.NaN]) expect(parsePushPayload({ ...PAYLOAD, badge })).toBeNull();
-	});
-});
-
-describe("handlePush", () => {
-	it("shows the notification with tag, silent and the tab to open", async () => {
-		const { api, showNotification } = registration();
-		expect(await handlePush({ json: () => PAYLOAD }, api)).toBe("shown");
-		expect(showNotification).toHaveBeenCalledWith("Done", {
-			body: "my-repo finished",
-			tag: "t1:completion",
-			silent: false,
-			renotify: true,
-			icon: "/icons/icon-192.png",
-			badge: "/icons/badge-96.png",
-			data: { tabId: "t1", url: "/#/open?tab=t1" },
-		});
-	});
-
-	it("shows a silent replacement without alerting again", async () => {
-		const { api, showNotification } = registration();
-		await handlePush({ json: () => ({ ...PAYLOAD, silent: true }) }, api);
-		expect(showNotification.mock.calls[0]?.[1]).toMatchObject({ silent: true, renotify: false });
-	});
-
-	it("shows only the title when the host hides content (empty body, no tab)", async () => {
-		const { api, showNotification } = registration();
-		const hidden = { ...PAYLOAD, body: "", tabId: undefined };
-		await handlePush({ json: () => hidden }, api);
-		expect(showNotification.mock.calls[0]).toEqual([
-			"Done",
-			expect.objectContaining({ body: "", data: { url: "/" } }),
-		]);
-	});
-
-	it("closes the notifications with the tag on `clear` and shows nothing", async () => {
-		const mine = notification("t1:ask");
-		const other = notification("t2:ask");
-		const { api, showNotification } = registration([mine, other]);
-		const clear: WebPushPayload = { v: 1, kind: "clear", title: "", body: "", tag: "t1:ask" };
-		expect(await handlePush({ json: () => clear }, api)).toBe("cleared");
-		expect(mine.close).toHaveBeenCalledTimes(1);
-		expect(other.close).not.toHaveBeenCalled();
-		expect(showNotification).not.toHaveBeenCalled();
-	});
-
-	it("ignores an unknown payload version, unreadable data and an empty push", async () => {
-		const { api, showNotification } = registration();
-		expect(await handlePush({ json: () => ({ ...PAYLOAD, v: 9 }) }, api)).toBe("ignored");
-		expect(
-			await handlePush(
-				{
-					json: () => {
-						throw new SyntaxError("bad json");
-					},
-				},
-				api,
-			),
-		).toBe("ignored");
-		expect(await handlePush(null, api)).toBe("ignored");
-		expect(showNotification).not.toHaveBeenCalled();
-	});
-
-	describe("the app icon's badge", () => {
-		function badgeApi() {
-			const setAppBadge = vi.fn(async (_count: number) => undefined);
-			const clearAppBadge = vi.fn(async () => undefined);
-			return { api: { setAppBadge, clearAppBadge } satisfies AppBadgeLike, setAppBadge, clearAppBadge };
-		}
-		const clear: WebPushPayload = { v: 1, kind: "clear", title: "", body: "", tag: "t1:ask" };
-
-		it("sets the host's count with a shown push", async () => {
-			const { api, setAppBadge, clearAppBadge } = badgeApi();
-			expect(await handlePush({ json: () => ({ ...PAYLOAD, badge: 3 }) }, registration().api, api)).toBe("shown");
-			expect(setAppBadge).toHaveBeenCalledWith(3);
-			expect(clearAppBadge).not.toHaveBeenCalled();
-		});
-
-		it("clears it when a `clear` says nothing needs the person any more", async () => {
-			const { api, setAppBadge, clearAppBadge } = badgeApi();
-			expect(await handlePush({ json: () => ({ ...clear, badge: 0 }) }, registration().api, api)).toBe("cleared");
-			expect(clearAppBadge).toHaveBeenCalledTimes(1);
-			expect(setAppBadge).not.toHaveBeenCalled();
-		});
-
-		it("leaves the badge alone when the host sent no count", async () => {
-			const { api, setAppBadge, clearAppBadge } = badgeApi();
-			await handlePush({ json: () => PAYLOAD }, registration().api, api);
-			await handlePush({ json: () => clear }, registration().api, api);
-			expect(setAppBadge).not.toHaveBeenCalled();
-			expect(clearAppBadge).not.toHaveBeenCalled();
-		});
-
-		it("still shows the notification without the Badging API or when the browser refuses the badge", async () => {
-			const { api, showNotification } = registration();
-			expect(await handlePush({ json: () => ({ ...PAYLOAD, badge: 2 }) }, api, {})).toBe("shown");
-			const refusing: AppBadgeLike = { setAppBadge: () => Promise.reject(new DOMException("denied")) };
-			expect(await handlePush({ json: () => ({ ...PAYLOAD, badge: 2 }) }, api, refusing)).toBe("shown");
-			expect(showNotification).toHaveBeenCalledTimes(2);
-		});
-	});
-});
-
-function client(url: string, focused = false) {
-	const focus = vi.fn(async () => undefined);
-	const postMessage = vi.fn();
-	return { api: { url, focused, focus, postMessage } satisfies WindowClientLike, focus, postMessage };
-}
-
-function clients(open: WindowClientLike[]) {
-	const openWindow = vi.fn(async () => undefined);
-	const matchAll = vi.fn(async () => open);
-	return { api: { matchAll, openWindow } satisfies ClientsLike, openWindow, matchAll };
-}
-
-describe("handleNotificationClick", () => {
-	it("focuses an open page, preferring the focused one, and tells it the tab", async () => {
-		const idle = client("https://mac.tail.ts.net:47831/");
-		const front = client("https://mac.tail.ts.net:47831/", true);
-		const { api, openWindow, matchAll } = clients([idle.api, front.api]);
-		const clicked = notification("t1:completion", { tabId: "t1", url: "/#/open?tab=t1" });
-		expect(await handleNotificationClick(clicked, api)).toBe("focused");
-		expect(clicked.close).toHaveBeenCalled();
-		expect(matchAll).toHaveBeenCalledWith({ type: "window", includeUncontrolled: true });
-		expect(front.focus).toHaveBeenCalled();
-		expect(front.postMessage).toHaveBeenCalledWith({ type: "notification-click", payload: { tabId: "t1" } });
-		expect(idle.focus).not.toHaveBeenCalled();
-		expect(openWindow).not.toHaveBeenCalled();
-	});
-
-	it("only focuses when the notification names no tab (a batch)", async () => {
-		const page = client("https://mac.tail.ts.net:47831/");
-		const { api } = clients([page.api]);
-		await handleNotificationClick(notification("batch", { url: "/" }), api);
-		expect(page.focus).toHaveBeenCalled();
-		expect(page.postMessage).not.toHaveBeenCalled();
-	});
-
-	it("opens the page at the open URL when none is open", async () => {
-		const { api, openWindow } = clients([]);
-		expect(await handleNotificationClick(notification("t1:ask", { tabId: "t1", url: "/#/open?tab=t1" }), api)).toBe(
-			"opened",
-		);
-		expect(openWindow).toHaveBeenCalledWith("/#/open?tab=t1");
-	});
-
-	it("rebuilds the URL from the tab when the notification carries none", async () => {
-		const { api, openWindow } = clients([]);
-		await handleNotificationClick(notification("t 1", { tabId: "t 1" }), api);
-		expect(openWindow).toHaveBeenCalledWith("/#/open?tab=t%201");
-	});
-});
 
 describe("selectPrecache", () => {
 	const entry = (url: string, size: number) => ({ url, size });
@@ -490,7 +292,7 @@ describe("shell cache", () => {
 
 	it("never touches the API, the socket, blobs, uploads, other methods, other origins or other pages", () => {
 		const { deps } = shellDeps();
-		for (const path of ["/api/push", "/api/session", "/ws", "/blob/abc", "/upload", "/healthz"]) {
+		for (const path of ["/api/session", "/ws", "/blob/abc", "/upload", "/healthz"]) {
 			expect(respondToFetch(GET(path, "navigate"), deps)).toBeNull();
 			expect(respondToFetch(GET(path), deps)).toBeNull();
 		}

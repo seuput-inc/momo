@@ -3,7 +3,7 @@
  * own `uiPrefs` record (`web:device.uiPrefs.get/set`, src/main/web/devices-store.ts) instead of its prefs
  * store, so a theme chosen on the phone never reaches the desktop and the desktop's never reaches the phone.
  *
- * Appearance and layout are device-local. Agent behaviour, models, accounts, notification policy, the
+ * Appearance and layout are device-local. Agent behaviour, models, accounts, the
  * keyboard map and every other key stay the host's. The web page's shim (src/renderer/web/shim.ts) routes by
  * `isDeviceLocalPref`; the desktop window never calls it.
  */
