@@ -4,6 +4,7 @@
 use serde_json::{Map, Value, json};
 
 use super::AutoCloseTurn;
+use super::peer::shows_tabs;
 use super::split::{
     SplitNode, as_split_layout, forget_split_tab, map_split_leaves, remembered_split_of,
 };
@@ -1092,14 +1093,17 @@ impl Ctx {
             }
         }
         if !defer_start {
-            let active = self.with(|pool| {
-                if let Some(active) = pool.active_by_window.get(&win) {
-                    return active == tab;
-                }
-                pool.active_by_window.insert(win, tab.to_string());
-                pool.visible_by_window.insert(win, vec![tab.to_string()]);
-                true
-            });
+            // The host pool has no page that shows a tab. A worker a hosted chat opened there would otherwise become
+            // its active, visible tab and read as looked at by the person, so it was never retired (#635).
+            let active = shows_tabs(win)
+                && self.with(|pool| {
+                    if let Some(active) = pool.active_by_window.get(&win) {
+                        return active == tab;
+                    }
+                    pool.active_by_window.insert(win, tab.to_string());
+                    pool.visible_by_window.insert(win, vec![tab.to_string()]);
+                    true
+                });
             if active {
                 self.sync_full_wiring(win).await?;
             }
@@ -1207,24 +1211,32 @@ impl Ctx {
     // ---- releasing ----------------------------------------------------------------------------------------------
 
     pub(super) async fn release(&self, tab: &str) -> R<()> {
-        self.release_entry(tab, None, None, false).await.map(|_| ())
+        self.release_entry(tab, None, None, false, false)
+            .await
+            .map(|_| ())
     }
 
     /// Remove the entry before notifying or disposing anything. Return its window only if it was removed.
     /// `unless_dirty`: an agent's release of a paired page's tab is refused while a live connection of that page
     /// names it dirty, checked under the router's lock in the same step that removes it (`NoLateDirtyRelease`).
     /// `reject_if_busy`: refuse release atomically under the pool lock while a turn or compaction is active.
+    /// `unviewed`: refuse while another window or a paired device has the tab open, in the same step. A viewer can
+    /// join while an agent's release of a host-pool tab awaits its worktree settings or the device's host.
     pub(super) async fn release_entry(
         &self,
         tab: &str,
         expected: Option<AutoCloseTurn>,
         unless_dirty: Option<&FileEditGuard>,
         reject_if_busy: bool,
+        unviewed: bool,
     ) -> R<Option<i64>> {
         let removed = self.with(|pool| {
             let mut remove = || {
                 let at = pool.index(tab)?;
                 if reject_if_busy && pool.entries[at].reject_close_busy() {
+                    return None;
+                }
+                if unviewed && !pool.entries[at].unviewed() {
                     return None;
                 }
                 if let Some(expected) = &expected
@@ -1411,6 +1423,11 @@ impl Ctx {
                 return Next::Sync;
             }
             pool.active_by_window.remove(&win);
+            // No page shows the host pool's tabs: none of them takes over as its active one.
+            if !shows_tabs(win) {
+                pool.visible_by_window.remove(&win);
+                return Next::Sync;
+            }
             Next::Elect
         });
         match next {
@@ -1976,7 +1993,10 @@ async fn open_bot_in(ctx: Option<Ctx>, win: i64, launch: Value, home: bool) -> R
                 || !ctx
                     .with(owner)
                     .is_some_and(|o| o.0 == seq && o.2 == win && o.3 == "asleep")
-                || ctx.release_entry(&tab, None, None, true).await?.is_none()
+                || ctx
+                    .release_entry(&tab, None, None, true, false)
+                    .await?
+                    .is_none()
             {
                 return Ok(occupied());
             }

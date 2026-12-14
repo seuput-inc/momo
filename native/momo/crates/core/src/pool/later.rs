@@ -204,7 +204,11 @@ impl Ctx {
             if busy {
                 return Ok(None);
             }
-            if self.release_entry(&tab, None, None, true).await?.is_none() {
+            if self
+                .release_entry(&tab, None, None, true, false)
+                .await?
+                .is_none()
+            {
                 if self.with(|pool| pool.entry(&tab).is_some_and(Entry::reject_close_busy)) {
                     return Ok(None);
                 }

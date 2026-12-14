@@ -2587,9 +2587,10 @@ impl Ctx {
         expected: Option<AutoCloseTurn>,
         unless_dirty: Option<&FileEditGuard>,
         reject_if_busy: bool,
+        unviewed: bool,
     ) -> R<bool> {
         let Some(win) = self
-            .release_entry(tab, expected, unless_dirty, reject_if_busy)
+            .release_entry(tab, expected, unless_dirty, reject_if_busy, unviewed)
             .await?
         else {
             return Ok(false);
@@ -3246,9 +3247,15 @@ impl Ctx {
                 entry.hosted_view = tab["hosted"].as_bool() == Some(true);
                 entry.sync_local_status(tab);
                 entry.recovering_acquire = tab["acquiring"].as_bool() == Some(true);
+                // Nothing shows the host pool's tabs (#635).
                 let wired: Vec<i64> = tab["full"]
                     .as_array()
-                    .map(|wins| wins.iter().filter_map(Value::as_i64).collect())
+                    .map(|wins| {
+                        wins.iter()
+                            .filter_map(Value::as_i64)
+                            .filter(|win| super::peer::shows_tabs(*win))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 for &win in &wired {
                     entry.page.wired(win);
@@ -3262,7 +3269,8 @@ impl Ctx {
                     .map(|views| views.iter().filter_map(Value::as_u64).collect())
                     .unwrap_or_default();
                 // A pending acquire that never wired the window has not claimed it, especially a deferred tab.
-                if !pool.active_by_window.contains(&win)
+                if super::peer::shows_tabs(win)
+                    && !pool.active_by_window.contains(&win)
                     && (!entry.recovering_acquire || entry.wired_in(win))
                 {
                     pool.active_by_window.insert(win, id.to_string());

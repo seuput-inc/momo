@@ -334,7 +334,9 @@ async fn pool_request(ctx: Ctx, method: &str, tab: String, args: Value) -> R<Val
                     Some((entry.page.lane.clone()?, entry.local_lane.clone()?))
                 })
                 .ok_or_else(gone)?;
-            if !ctx.release_tab(&tab, None, None, false).await? || !lane.exit_confirmed(&id).await {
+            if !ctx.release_tab(&tab, None, None, false, false).await?
+                || !lane.exit_confirmed(&id).await
+            {
                 return Err(gone());
             }
             if let Some(win) = args["call"].as_i64() {

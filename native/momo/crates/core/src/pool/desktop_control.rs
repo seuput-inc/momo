@@ -159,9 +159,10 @@ async fn snapshot(ctx: &Ctx) -> R<Value> {
             }) else {
                 continue;
             };
-            // A remote tab in the host pool has no page to answer a close.
-            // Use core release and check for viewers there.
-            if win == super::peer::HOST && row["device"].is_string() {
+            // Nothing in the host pool has a page to answer a close: a paired device's tab, the chat a device keeps
+            // here and every worker that chat opened. A window's close request reached nobody, so a finished worker
+            // of a hosted bot chat stayed open for good (#635). Use core release and check for viewers there.
+            if win == super::peer::HOST {
                 entry["webEdits"] = json!("unreported");
             }
             if row["shared"] == true && row["device"].is_string() {

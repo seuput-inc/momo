@@ -187,8 +187,15 @@ impl Main {
     }
 
     async fn release_if_idle(&mut self, tab: &str) -> bool {
-        let close =
-            super::ipc_close_tab(Some(self.instance), 1, tab.into(), None, None, true, false);
+        let close = super::ipc_close_tab(
+            Some(self.instance),
+            1,
+            tab.into(),
+            None,
+            None,
+            true,
+            super::Only::Any,
+        );
         self.serve(close).await == super::TabClose::Released
     }
 
@@ -200,7 +207,7 @@ impl Main {
             Some(expected.clone()),
             None,
             false,
-            false,
+            super::Only::Any,
         );
         self.serve(close).await == super::TabClose::Released
     }
@@ -463,6 +470,86 @@ async fn a_failed_local_launch_callback_releases_the_reservation_and_session_fil
         assert!(main.owner("/s/original", None).await.is_null());
         assert_eq!(main.acquire("failed", 1, None, true).await["ok"], true);
     }
+}
+
+/// #635: a bot chat a paired device keeps here runs in the host pool, and so does every worker it opens. No page shows
+/// that pool, yet its first worker took the pool's active, visible tab and full channel: agent control read it as
+/// looked at by the person and never retired it, and closing it handed the same to the next worker. They start and
+/// list unshown now, and an agent's release takes each once no window and no device has it open.
+#[tokio::test]
+async fn host_pool_workers_start_unshown_and_an_agent_release_takes_them_once_unviewed() {
+    const HOST: i64 = super::peer::HOST;
+    let workers = ["15f440504e6ab184", "15f44a48f2eab189"];
+    let mut main = Main::start(opts()).await;
+    // The chat as `peer.rs` acquires it, then its workers as `spawn` does.
+    main.acquire("hosted-10", HOST, None, true).await;
+    for worker in workers {
+        assert_eq!(main.acquire(worker, HOST, None, false).await["ok"], true);
+    }
+    assert_eq!(main.asks("start"), 2);
+    let instance = main.instance;
+    let close = |tab: &str| {
+        super::ipc_close_tab(
+            Some(instance),
+            HOST,
+            tab.to_owned(),
+            None,
+            None,
+            false,
+            super::Only::Unviewed,
+        )
+    };
+    let device_views = |tab: &'static str, views: Vec<u64>| {
+        super::on_pool(Some(instance), move |ctx| {
+            Box::pin(async move {
+                ctx.unwrap()
+                    .with(|p| p.entry_mut(tab).unwrap().device_views = views);
+            })
+        })
+    };
+    // Agent control reads `active`, `visible` and `viewerCount` from these rows as looked at.
+    let looked = |tabs: &Value| -> Vec<String> {
+        tabs.as_array()
+            .unwrap()
+            .iter()
+            .filter(|tab| {
+                ["active", "visible", "viewerCount"]
+                    .iter()
+                    .any(|k| tab.get(*k).is_some())
+            })
+            .map(|tab| tab["tabId"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let tabs = main.call("tabsForWindow", json!({"win": HOST})).await;
+    assert_eq!(tabs.as_array().unwrap().len(), 3, "{tabs}");
+    assert_eq!(looked(&tabs), Vec::<String>::new(), "{tabs}");
+    assert!(
+        !main.items.iter().any(|item| item["k"] == "shown"),
+        "{:?}",
+        main.items
+    );
+
+    assert_eq!(
+        main.serve(close(workers[0])).await,
+        super::TabClose::Released
+    );
+    let tabs = main.call("tabsForWindow", json!({"win": HOST})).await;
+    assert_eq!(tabs.as_array().unwrap().len(), 2, "{tabs}");
+    assert_eq!(looked(&tabs), Vec::<String>::new(), "{tabs}");
+
+    // A paired device has the second open: it stays until the device leaves it.
+    main.serve(device_views(workers[1], vec![18])).await;
+    assert_eq!(
+        main.serve(close(workers[1])).await,
+        super::TabClose::Refused
+    );
+    assert_eq!(main.call("size", json!({})).await, 2);
+    main.serve(device_views(workers[1], vec![])).await;
+    assert_eq!(
+        main.serve(close(workers[1])).await,
+        super::TabClose::Released
+    );
+    assert_eq!(main.call("size", json!({})).await, 1);
 }
 
 #[tokio::test]
@@ -4569,7 +4656,7 @@ async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
             expected,
             guard,
             false,
-            false,
+            super::Only::Any,
         )
     };
     use super::TabClose::{Left, Refused, Released};
@@ -4625,9 +4712,17 @@ async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
         .unwrap();
     // A pool main never opened refuses both.
     assert_eq!(
-        super::ipc_close_tab(Some(u64::MAX), 1, "b".into(), None, None, false, false)
-            .await
-            .unwrap(),
+        super::ipc_close_tab(
+            Some(u64::MAX),
+            1,
+            "b".into(),
+            None,
+            None,
+            false,
+            super::Only::Any
+        )
+        .await
+        .unwrap(),
         Refused
     );
     assert_eq!(
@@ -4912,7 +5007,7 @@ async fn an_automatic_close_rejects_a_malformed_fence_and_a_replaced_entry() {
         Some(collected.clone()),
         Some(json!({"host": "invalid"})),
         false,
-        false,
+        super::Only::Any,
     );
     assert_eq!(main.serve(invalid_guard).await, super::TabClose::Refused);
     let with = |key: &str, value: Value| {

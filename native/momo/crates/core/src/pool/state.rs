@@ -354,6 +354,11 @@ impl Entry {
         self.tracking.run.reject_close_busy()
     }
 
+    /// No other window and no paired device has the tab open.
+    pub(super) fn unviewed(&self) -> bool {
+        self.viewers.is_empty() && self.device_views.is_empty()
+    }
+
     pub(super) fn wired_in(&self, win_id: i64) -> bool {
         self.full
             .as_ref()

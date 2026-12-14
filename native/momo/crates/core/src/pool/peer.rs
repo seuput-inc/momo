@@ -17,6 +17,13 @@ use std::{
 
 // Outside both the desktop and web window spaces. Never published or persisted.
 pub(super) const HOST: i64 = i64::MIN;
+
+/// Whether a window has a page that shows its tabs. The host pool has none: paired devices view its tabs on their
+/// own, so none of them is its active or visible tab.
+pub(super) fn shows_tabs(win: i64) -> bool {
+    win != HOST
+}
+
 const GRACE: Duration = Duration::from_secs(600);
 type Key = (String, String);
 struct View {

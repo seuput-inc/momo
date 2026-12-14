@@ -206,16 +206,16 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
         }
         "release" => {
             let win = window(ctx, tab)?;
-            if win <= 0
-                && !(win == pool::peer::HOST
-                    && ctx.with(|p| {
-                        p.entry(tab).is_some_and(|e| {
-                            e.device.is_some() && e.viewers.is_empty() && e.device_views.is_empty()
-                        })
-                    }))
-            {
+            // The host pool has no page of its own: a tab there (a paired device's, a hosted chat's worker) closes
+            // here once no window and no device views it. The pool checks that in the step that removes it, since a
+            // viewer can join while the close waits on the worktree settings or the device's host.
+            let only = if win == pool::peer::HOST {
+                pool::Only::Unviewed
+            } else if win > 0 {
+                pool::Only::Any
+            } else {
                 return Ok(json!(false));
-            }
+            };
             let closed = pool::ipc_close_tab(
                 Some(DESKTOP),
                 win,
@@ -223,7 +223,7 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
                 args.get("expectedTurn").cloned(),
                 None,
                 false,
-                false,
+                only,
             )
             .await?;
             return Ok(json!(closed == pool::TabClose::Released));
@@ -1025,8 +1025,68 @@ pub(crate) async fn test_hosted_caller() {
             });
             assert_eq!(dispatch(&ctx, "release", &args).await.unwrap(), true);
             assert_eq!(send("prompt").await.unwrap_err().code, "tab_closed");
+            hosted_chat_worker_closes_in_core(&ctx).await;
         })
     })
     .await
     .unwrap();
+}
+
+/// #635: a worker a hosted bot chat opened on this computer (a throwaway cross-review in another worker's worktree,
+/// a one-off push) runs in the host pool, which has no page. Agent control's close asked a window that never
+/// answered, so every finished worker of a bot chat a paired device keeps here stayed open as `✓ 대기` for good.
+/// The snapshot tells agent control to use core release, and core releases it once nobody views it.
+#[cfg(test)]
+async fn hosted_chat_worker_closes_in_core(ctx: &Ctx) {
+    use pool::peer::HOST;
+    let tab = "15f440504e6ab184";
+    ctx.with(|p| {
+        let mut worker = pool::state::Entry::new(
+            p.next_seq(),
+            tab.into(),
+            HOST,
+            "agent".into(),
+            "ready".into(),
+        );
+        worker.cwd = Some("/Users/me/momo/workspaces/momo/agent-15f43c45b3486791".into());
+        worker.opened_by = Some("hosted-24".into());
+        worker.agent_opened = true;
+        p.entries.push(worker);
+    });
+    let state = super::snapshot(ctx).await.unwrap();
+    let row = state["observed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["row"]["tabId"] == tab)
+        .unwrap();
+    assert_eq!(row["opener"], "hosted-24");
+    assert_eq!(row["parentKnown"], true);
+    assert!(row["row"]["device"].is_null(), "{row}");
+    assert_eq!(row["webEdits"], "unreported", "{row}");
+    let args = json!({"tabId":tab, "callerTabId":"hosted-24"});
+    // The person (another window, or their paired device) is at it: it stays.
+    ctx.with(|p| p.entry_mut(tab).unwrap().viewers.push(3));
+    assert_eq!(dispatch(ctx, "release", &args).await.unwrap(), false);
+    ctx.with(|p| {
+        let entry = p.entry_mut(tab).unwrap();
+        entry.viewers.clear();
+        entry.device_views.push(18);
+    });
+    assert_eq!(dispatch(ctx, "release", &args).await.unwrap(), false);
+    assert!(ctx.with(|p| p.entry(tab).is_some()));
+    ctx.with(|p| p.entry_mut(tab).unwrap().device_views.clear());
+    // A device opens it after the release began and before the pool removes it. It is not taken from under them.
+    let joining = ctx.clone();
+    crate::hub::spawn(async move {
+        joining.with(|p| p.entry_mut(tab).unwrap().device_views.push(19));
+    });
+    assert_eq!(dispatch(ctx, "release", &args).await.unwrap(), false);
+    assert_eq!(
+        ctx.with(|p| p.entry(tab).unwrap().device_views.clone()),
+        [19]
+    );
+    ctx.with(|p| p.entry_mut(tab).unwrap().device_views.clear());
+    assert_eq!(dispatch(ctx, "release", &args).await.unwrap(), true);
+    assert!(ctx.with(|p| p.entry(tab).is_none()));
 }
