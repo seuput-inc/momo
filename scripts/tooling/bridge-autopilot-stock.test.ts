@@ -13,7 +13,7 @@ import * as http from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, describe, it, vi } from "vitest";
 import {
 	type AutopilotCycleRecord,
 	type AutopilotStatus,
@@ -30,6 +30,9 @@ import { removeWhenFree } from "./test-folders";
  * model; the protocol section rides every goal-continuation turn byte for byte; the `tool_call` guard blocks
  * a push, an edit outside the worktree and an `eval`; the cycle record and the frames arrive, and two unreported
  * cycles in a row do not stop the run; disarm restores the tool set.
+ *
+ * Every case owns its provider, repository and omps and runs beside the others, with its own `expect`; a test hook
+ * reaches one omp through `startOmp`'s `env`, never through this process's environment, which every omp inherits.
  */
 
 const PLAIN_QUESTION = "plain question";
@@ -176,7 +179,13 @@ afterAll(async () => {
 	for (const cleanup of cleanups.reverse()) await cleanup();
 });
 
-async function startOmp(provider: Provider, previous?: Harness, approvalMode?: string): Promise<Harness> {
+/** `env` is set over the test's environment for this omp (test hooks). */
+async function startOmp(
+	provider: Provider,
+	previous?: Harness,
+	approvalMode?: string,
+	env: Record<string, string> = {},
+): Promise<Harness> {
 	const isolated = previous?.isolated ?? mkdtempSync(join(tmpdir(), "momo-autopilot-"));
 	chmodSync(isolated, 0o700);
 	const agentDir = join(isolated, "agent");
@@ -205,7 +214,7 @@ async function startOmp(provider: Provider, previous?: Harness, approvalMode?: s
 		].join("\n"),
 	);
 	const address = newBridgeAddress();
-	const env: Record<string, string | undefined> = {
+	const childEnv: Record<string, string | undefined> = {
 		...process.env,
 		PI_CODING_AGENT_DIR: agentDir,
 		PI_CONFIG_DIR: configDirName(isolated),
@@ -213,9 +222,11 @@ async function startOmp(provider: Provider, previous?: Harness, approvalMode?: s
 		PI_PROFILE: "",
 		MOMO_BRIDGE: address,
 		MOMO_APPROVAL_MODE: approvalMode,
+		...env,
 	};
-	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
-	for (const key of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"]) Reflect.deleteProperty(env, key);
+	Reflect.deleteProperty(childEnv, "ELECTRON_RUN_AS_NODE");
+	for (const key of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"])
+		Reflect.deleteProperty(childEnv, key);
 	const child: ChildProcessWithoutNullStreams = spawn(
 		OMP_COMMAND.file,
 		[
@@ -231,7 +242,7 @@ async function startOmp(provider: Provider, previous?: Harness, approvalMode?: s
 			"-e",
 			resolve("resources/gui-bridge/index.ts"),
 		],
-		{ cwd: root, env: env as NodeJS.ProcessEnv },
+		{ cwd: root, env: childEnv as NodeJS.ProcessEnv },
 	);
 	let stderr = "";
 	child.stderr.on("data", chunk => {
@@ -376,8 +387,8 @@ function firstCycle(inTurn: number): Step {
 	}
 }
 
-describe.skipIf(!existsSync(omp))("autopilot on stock omp", () => {
-	it("arms, guards, finalizes cycles, keeps going through unreported ones and disarms", async () => {
+describe.skipIf(!existsSync(omp)).concurrent("autopilot on stock omp", () => {
+	it("arms, guards, finalizes cycles, keeps going through unreported ones and disarms", async ({ expect }) => {
 		const provider = await startProvider(createScript());
 		cleanups.push(() => provider.close());
 		const h = await startOmp(provider, undefined, "write");
@@ -517,7 +528,9 @@ describe.skipIf(!existsSync(omp))("autopilot on stock omp", () => {
 		expect(plain?.tools.some(name => name === "autopilot" || name.endsWith("_autopilot"))).toBe(false);
 	}, 240_000);
 
-	it("takes the commit a call beside `end` made: end waits for the calls in its message before it reads HEAD", async () => {
+	it("takes the commit a call beside `end` made: end waits for the calls in its message before it reads HEAD", async ({
+		expect,
+	}) => {
 		// Cycle 90 of this repository's own run sent its commit and `end` in one message with a mistyped hash: `end` read
 		// HEAD before the commit landed, the cycle had no commit and no change, and was never landed.
 		const commit =
@@ -574,7 +587,9 @@ describe.skipIf(!existsSync(omp))("autopilot on stock omp", () => {
 		await h.stop();
 	}, 120_000);
 
-	it("takes the commit of a call listed after `end` in the same message: stock reports that call's start after end's", async () => {
+	it("takes the commit of a call listed after `end` in the same message: stock reports that call's start after end's", async ({
+		expect,
+	}) => {
 		const commit =
 			"sleep 1 && echo more >> a.txt && git add a.txt && git -c user.name=t -c user.email=t@t commit -qm second";
 		let turns = 0;
@@ -629,7 +644,9 @@ describe.skipIf(!existsSync(omp))("autopilot on stock omp", () => {
 		await h.stop();
 	}, 120_000);
 
-	it("records nothing while a call beside `end` still runs past the wait, and takes the commit from the next end", async () => {
+	it("records nothing while a call beside `end` still runs past the wait, and takes the commit from the next end", async ({
+		expect,
+	}) => {
 		// A wait that ran out is no settlement: reading HEAD then would record a cycle without the running commit.
 		const commit =
 			"sleep 3 && echo more >> a.txt && git add a.txt && git -c user.name=t -c user.email=t@t commit -qm second";
@@ -656,12 +673,7 @@ describe.skipIf(!existsSync(omp))("autopilot on stock omp", () => {
 			return { text: "cycle done" };
 		});
 		cleanups.push(() => provider.close());
-		const previous = process.env.MOMO_TEST_AUTOPILOT_SIBLING_WAIT_MS;
-		process.env.MOMO_TEST_AUTOPILOT_SIBLING_WAIT_MS = "500";
-		const h = await startOmp(provider).finally(() => {
-			if (previous === undefined) delete process.env.MOMO_TEST_AUTOPILOT_SIBLING_WAIT_MS;
-			else process.env.MOMO_TEST_AUTOPILOT_SIBLING_WAIT_MS = previous;
-		});
+		const h = await startOmp(provider, undefined, undefined, { MOMO_TEST_AUTOPILOT_SIBLING_WAIT_MS: "500" });
 		await h.bridge.request<AutopilotStatus>(M.arm, {
 			role: "parent",
 			root: h.root,
@@ -680,7 +692,9 @@ describe.skipIf(!existsSync(omp))("autopilot on stock omp", () => {
 		await h.stop();
 	}, 120_000);
 
-	it("follows the journal after a restart: the guard is on before arm, and the resumed run continues at the next cycle number", async () => {
+	it("follows the journal after a restart: the guard is on before arm, and the resumed run continues at the next cycle number", async ({
+		expect,
+	}) => {
 		const first = await startProvider(createScript({ hangAfterFirst: true }));
 		cleanups.push(() => first.close());
 		const before = await startOmp(first);
@@ -767,7 +781,9 @@ describe.skipIf(!existsSync(omp))("autopilot on stock omp", () => {
 		expect(record, trace).toMatchObject({ n: 3, area: "bugs", title: "after restart", verify: "green" });
 	}, 240_000);
 
-	it("after Momo goes away mid-turn, the relaunch sees the goal cut off and the resumed run keeps its armed tools", async () => {
+	it("after Momo goes away mid-turn, the relaunch sees the goal cut off and the resumed run keeps its armed tools", async ({
+		expect,
+	}) => {
 		const presentation = async (h: Harness) => {
 			const state = (await h.send({ type: "get_state" })).data as
 				| { dumpTools?: Array<{ name: string }> }
@@ -818,7 +834,9 @@ describe.skipIf(!existsSync(omp))("autopilot on stock omp", () => {
 		expectArmed(await presentation(after));
 	}, 120_000);
 
-	it("after a SIGKILL of omp, the relaunch names a background bash job the last process started (no session_exit)", async () => {
+	it("after a SIGKILL of omp, the relaunch names a background bash job the last process started (no session_exit)", async ({
+		expect,
+	}) => {
 		// The turn starts a background job, then the model never answers again: the turn is streaming at the kill. The
 		// tested omp has no bash `async`: a message that arrives while a command runs moves it to the background.
 		const streaming = Promise.withResolvers<void>();

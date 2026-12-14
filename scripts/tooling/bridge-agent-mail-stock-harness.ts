@@ -170,7 +170,11 @@ export async function startProvider(): Promise<Provider> {
 			if (shell && body.includes(STEPS) && results < 3) {
 				// Only the first shell needs to stay busy for the sender. Still run both
 				// subsequent calls through stock, with distinct outputs and step boundaries.
-				const command = results === 0 ? "sleep 2" : `echo step-${results + 1}`;
+				// HELD_STEPS's first shell is backgrounded by the asides queued while its request was held, and stock
+				// hands a finished job's result over as a follow-up: a job that ended before the turn did would add a
+				// request of its own, whenever the turn's later steps took longer than it. So it outlives the test.
+				const first = body.includes(HELD_STEPS) ? "sleep 300" : "sleep 2";
+				const command = results === 0 ? first : `echo step-${results + 1}`;
 				reply([{ id: `call_s${results + 1}`, name: shell, args: { command } }]);
 				return;
 			}
@@ -240,11 +244,15 @@ export interface Omp {
 	write(frame: Record<string, unknown>): void;
 }
 
-/** A fresh omp, or (`again`) a second process on the folders and session file an earlier one left, as a relaunch is. */
+/**
+ * A fresh omp, or (`again`) a second process on the folders and session file an earlier one left, as a relaunch is.
+ * `env` is set over the test's environment for this omp (test hooks).
+ */
 export async function startOmp(
 	provider: Provider,
 	again?: { isolated: string; root: string; session: string },
 	assert = expect,
+	env: Record<string, string> = {},
 ): Promise<Omp> {
 	const isolated = again?.isolated ?? mkdtempSync(join(tmpdir(), "momo-mail-"));
 	chmodSync(isolated, 0o700);
@@ -275,16 +283,18 @@ export async function startOmp(
 		].join("\n"),
 	);
 	const address = newBridgeAddress();
-	const env: Record<string, string | undefined> = {
+	const childEnv: Record<string, string | undefined> = {
 		...process.env,
 		PI_CODING_AGENT_DIR: agentDir,
 		PI_CONFIG_DIR: configDirName(isolated),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
 		MOMO_BRIDGE: address,
+		...env,
 	};
-	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
-	for (const key of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"]) Reflect.deleteProperty(env, key);
+	Reflect.deleteProperty(childEnv, "ELECTRON_RUN_AS_NODE");
+	for (const key of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"])
+		Reflect.deleteProperty(childEnv, key);
 	const child: ChildProcessWithoutNullStreams = spawn(
 		OMP_COMMAND.file,
 		[
@@ -293,7 +303,7 @@ export async function startOmp(
 			...["--model", "fake/m1", "-e", resolve("resources/gui-bridge/index.ts")],
 			...(again ? ["--resume", again.session] : []),
 		],
-		{ cwd: root, env: env as NodeJS.ProcessEnv },
+		{ cwd: root, env: childEnv as NodeJS.ProcessEnv },
 	);
 	let stderr = "";
 	child.stderr.on("data", chunk => {

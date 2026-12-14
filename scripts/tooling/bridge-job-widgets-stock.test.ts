@@ -22,7 +22,10 @@ import { removeWhenFree } from "./test-folders";
  * message moves it to the background at once (stock's steering signal): omp 19.4.10 took bash `async` away, and the
  * 60 s window would outlast the job.
  */
-const JOB = "for i in $(seq 1 24); do echo line $i; sleep 1; done";
+const JOB_LINES = 24;
+const JOB = `for i in $(seq 1 ${JOB_LINES}); do echo line $i; sleep 1; done`;
+/** The job's last output line: its command never contains it, so only the finished job's output carries it. */
+const LAST_LINE = `line ${JOB_LINES}`;
 
 interface Provider {
 	url: string;
@@ -32,11 +35,16 @@ interface Provider {
 	widgetBytes: number;
 	/** Resolves once the main agent's turn has a tool result: the background job is running. */
 	jobStarted: Promise<void>;
+	/**
+	 * Resolves once a main-agent request carries the job's last line: the job ended and stock handed its output to the
+	 * agent (it measured about 0.2 s after the job's row turned `completed`).
+	 */
+	jobEnded: Promise<void>;
 	close(): Promise<void>;
 }
 
-/** The tool names and the count of tool messages of an OpenAI chat request body. */
-function requestShape(body: string): { tools: string[]; toolResults: number } {
+/** The tool names, the count of tool messages and the lines of the messages' text of an OpenAI chat request body. */
+function requestShape(body: string): { tools: string[]; toolResults: number; lines: string[] } {
 	const parsed: unknown = JSON.parse(body);
 	const field = (key: string): unknown[] => {
 		if (!parsed || typeof parsed !== "object" || !(key in parsed)) return [];
@@ -51,7 +59,18 @@ function requestShape(body: string): { tools: string[]; toolResults: number } {
 	const toolResults = field("messages").filter(
 		message => message && typeof message === "object" && Reflect.get(message, "role") === "tool",
 	).length;
-	return { tools, toolResults };
+	const text = (content: unknown): string =>
+		typeof content === "string"
+			? content
+			: Array.isArray(content)
+				? content.map(part => text(part && typeof part === "object" ? Reflect.get(part, "text") : "")).join("\n")
+				: "";
+	const lines = field("messages")
+		.flatMap(message =>
+			text(message && typeof message === "object" ? Reflect.get(message, "content") : "").split("\n"),
+		)
+		.map(line => line.trim());
+	return { tools, toolResults, lines };
 }
 
 function sse(chunks: unknown[]): string {
@@ -83,11 +102,13 @@ function reply(content: { text: string } | { tool: string; args: Record<string, 
 /** The main agent starts {@link JOB} in the background, then ends its turn; a widget request gets a plain answer. */
 async function startProvider(): Promise<Provider> {
 	const started = Promise.withResolvers<void>();
+	const ended = Promise.withResolvers<void>();
 	const provider: Provider = {
 		url: "",
 		widgetRequests: 0,
 		widgetBytes: 0,
 		jobStarted: started.promise,
+		jobEnded: ended.promise,
 		close: async () => undefined,
 	};
 	const server = http.createServer((req, res) => {
@@ -100,7 +121,7 @@ async function startProvider(): Promise<Provider> {
 				res.writeHead(404).end();
 				return;
 			}
-			const { tools, toolResults } = requestShape(body);
+			const { tools, toolResults, lines } = requestShape(body);
 			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
 			if (tools.includes("respond")) {
 				provider.widgetRequests++;
@@ -110,6 +131,7 @@ async function startProvider(): Promise<Provider> {
 			}
 			const main = tools.some(tool => tool.endsWith("bash"));
 			if (main && toolResults > 0) started.resolve();
+			if (main && lines.includes(LAST_LINE)) ended.resolve();
 			res.end(
 				reply(main && toolResults === 0 ? { tool: "bash", args: { command: JOB } } : { text: "STARTED" }, tools),
 			);
@@ -243,12 +265,10 @@ interface Run {
 	polls: number;
 }
 
-/** The job's whole life (24 s) and a margin: past it nothing is running and a settled job never gets a spec. */
-const JOB_LIFE_MS = 27_000;
-
 /**
  * Start the job through the agent, then read the jobs the way the GUI does (every second) or not at all, through
- * the job's whole life, and count the widget requests.
+ * the job's whole life (until its output reaches the agent: past it nothing is running and a settled job never gets
+ * a spec), and count the widget requests.
  */
 async function scenario(config: string, poll: boolean): Promise<Run> {
 	const provider = await startProvider();
@@ -259,13 +279,16 @@ async function scenario(config: string, poll: boolean): Promise<Run> {
 	session.send({ type: "steer", message: "carry on while it runs" });
 	await provider.jobStarted;
 	let polls = 0;
-	const end = Date.now() + JOB_LIFE_MS;
-	while (Date.now() < end) {
+	let ended = false;
+	void provider.jobEnded.then(() => {
+		ended = true;
+	});
+	while (!ended) {
 		if (poll) {
 			const rows = await session.bridge.request<unknown[]>("composer.jobs", {});
 			if (rows.length > 0) polls++;
 		}
-		await pause(1_000);
+		await Promise.race([pause(1_000), provider.jobEnded]);
 	}
 	return { widgetRequests: provider.widgetRequests, widgetBytes: provider.widgetBytes, polls };
 }

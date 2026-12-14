@@ -1,5 +1,10 @@
 import { existsSync } from "node:fs";
 import { afterAll, describe, expect, it } from "vitest";
+import {
+	commandDrainMs,
+	QUIT_COMMAND_DRAIN_ENV,
+	QUIT_COMMAND_DRAIN_MS,
+} from "../../resources/gui-bridge/quit-journal-core";
 import type { MailKind } from "./agent-control/mail";
 import {
 	atEnd,
@@ -30,10 +35,17 @@ import { INSTALLED_OMP as omp } from "./test-bridge-probe";
  */
 afterAll(runCleanups, CLEANUP_MS);
 
+/**
+ * The stop's wait for a running command (quit-journal.ts, 20 s) as these omps have it: the shell call under test sleeps
+ * far past it, so the stop still ends the wait with the call running and aborts it, a second after it began. The
+ * relaunch below gets it too: the cleanup's stop of that omp also found a command running.
+ */
+const DRAIN = { [QUIT_COMMAND_DRAIN_ENV]: "1000" };
+
 async function busyOmp(prompt: string, assert = expect): Promise<{ provider: Provider; session: Omp }> {
 	const provider = await startProvider();
 	atEnd(() => provider.close());
-	const session = await startOmp(provider, undefined, assert);
+	const session = await startOmp(provider, undefined, assert, DRAIN);
 	// Stock writes the session file with its first reply; the turn under test comes after it.
 	await session.send({ type: "prompt", message: "first" });
 	await assert.poll(() => session.frames.some(frame => frame.type === "agent_end"), { timeout: 30_000 }).toBe(true);
@@ -59,7 +71,7 @@ describe.skipIf(!existsSync(omp))("a report accepted by a busy receiver whose om
 		["note", "a model request", HOLD],
 	];
 	// Each case owns its provider, bridge, omp, working tree and journal. Let
-	// Vitest overlap the real command drain on quit (20 s per busy shell).
+	// Vitest overlap the real command drain on quit (`DRAIN` per busy shell).
 	// Keep the crash and resume sequence below separate.
 	for (const [kind, where, prompt] of cases) {
 		it.concurrent(`is journaled: ${kind} during ${where}`, async ({ expect }) => {
@@ -83,11 +95,12 @@ describe.skipIf(!existsSync(omp))("a report accepted by a busy receiver whose om
 
 		// The relaunch: the same session file in a new omp.
 		const [file] = sessionFiles(session.isolated);
-		const again = await startOmp(provider, {
-			isolated: session.isolated,
-			root: session.root,
-			session: file as string,
-		});
+		const again = await startOmp(
+			provider,
+			{ isolated: session.isolated, root: session.root, session: file as string },
+			expect,
+			DRAIN,
+		);
 		const asked: unknown[] = [];
 		// One pass: each kept report goes again, with its id, to the omp that holds the session; an answer that says the
 		// journal holds it settles it.
@@ -109,4 +122,13 @@ describe.skipIf(!existsSync(omp))("a report accepted by a busy receiver whose om
 		expect(outbox).toEqual([]);
 		expect(journaledMail(session.isolated)).toEqual(["killed-done"]);
 	}, 180_000);
+});
+
+describe("the stop's wait for a running command", () => {
+	it("is 20 s, and a test hook only shortens it", () => {
+		expect(QUIT_COMMAND_DRAIN_MS).toBe(20_000);
+		expect(commandDrainMs(undefined)).toBe(20_000);
+		expect(commandDrainMs(DRAIN[QUIT_COMMAND_DRAIN_ENV])).toBe(1_000);
+		for (const override of ["", "0", "-5", "soon", "60000"]) expect(commandDrainMs(override)).toBe(20_000);
+	});
 });

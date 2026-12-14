@@ -1,6 +1,6 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, type ExpectStatic, it } from "vitest";
 import {
 	type Frame,
 	fakeAgent,
@@ -17,6 +17,8 @@ import { INSTALLED_OMP as omp } from "./test-bridge-probe";
  * The waste guards (waste-guards.ts) on the installed omp with a scripted provider, no spend:
  * a service start whose `ready.log` cannot match is refused before it runs (it would wait `ready.timeout`), and the
  * first poll gets the hint in the request after its result, the second poll none.
+ *
+ * Every case owns its omp, provider and folders and runs beside the others, with its own `expect`.
  */
 
 const REFUSED = "ready.log can never match";
@@ -52,7 +54,7 @@ function releaseJobs(session: Omp): () => void {
  * away, and the 60 s window is the only other way a command reaches the background in an rpc-ui session (a `cmd &`
  * job there is observe-only).
  */
-async function backgroundHeldShell(session: Omp, from: number): Promise<void> {
+async function backgroundHeldShell(expect: ExpectStatic, session: Omp, from: number): Promise<void> {
 	await expect
 		.poll(() => session.frames.slice(from).some(f => f.type === "tool_execution_start" && f.toolName === "bash"), {
 			timeout: 60_000,
@@ -77,8 +79,8 @@ function watchedRunningMs(frames: readonly Frame[]): number {
 	}
 	return longest;
 }
-describe.skipIf(!existsSync(omp))("waste guards, on stock omp", () => {
-	it("refuses a ready.log that cannot match at once, without running the command", async () => {
+describe.skipIf(!existsSync(omp)).concurrent("waste guards, on stock omp", () => {
+	it("refuses a ready.log that cannot match at once, without running the command", async ({ expect }) => {
 		const script = [
 			toolCall("bash", {
 				command: "sleep 120 > x.log 2>&1",
@@ -93,6 +95,7 @@ describe.skipIf(!existsSync(omp))("waste guards, on stock omp", () => {
 			...fakeAgent(provider.url),
 			model: "fake/m1",
 			bridge: resolve("resources/gui-bridge/index.ts"),
+			assert: expect,
 		});
 		const started = Date.now();
 		await session.turn("Run the tests as a service");
@@ -102,7 +105,7 @@ describe.skipIf(!existsSync(omp))("waste guards, on stock omp", () => {
 		expect(existsSync(join(session.root, "x.log"))).toBe(false);
 	}, 180_000);
 
-	it("hints at the first poll of a kind only", async () => {
+	it("hints at the first poll of a kind only", async ({ expect }) => {
 		const poll = { command: "sleep 0.1; echo POLLRESULT" };
 		const script = [toolCall("bash", poll), toolCall("bash", poll)];
 		const provider = await startProvider(step =>
@@ -112,6 +115,7 @@ describe.skipIf(!existsSync(omp))("waste guards, on stock omp", () => {
 			...fakeAgent(provider.url),
 			model: "fake/m1",
 			bridge: resolve("resources/gui-bridge/index.ts"),
+			assert: expect,
 		});
 		const frames = await session.turn("Look twice");
 		// The first result carries the hint at its end; the second is the command's output alone.
@@ -132,7 +136,7 @@ describe.skipIf(!existsSync(omp))("waste guards, on stock omp", () => {
 	// Hashline edits anchor to a read's tags. omp 19.4 made `sloppy` (`@@:open` / `@@:find` / `@@:rep`, text-matched,
 	// no read needed) the default `edit.mode`, so the hashline variant is pinned here as a user's `edit.mode: hashline`
 	// (or a model `edit.modelVariants` maps to it) runs it.
-	it("hints once at an edit anchored to lines the session never read", async () => {
+	it("hints once at an edit anchored to lines the session never read", async ({ expect }) => {
 		const blind = { input: "[notes.txt#0000]\nPUT 2.=2:\n+changed" };
 		const script = [
 			toolCall("bash", { command: "printf 'one\\ntwo\\nthree\\n' > notes.txt" }),
@@ -147,6 +151,7 @@ describe.skipIf(!existsSync(omp))("waste guards, on stock omp", () => {
 			model: "fake/m1",
 			bridge: resolve("resources/gui-bridge/index.ts"),
 			env: { PI_EDIT_VARIANT: "hashline" },
+			assert: expect,
 		});
 		const frames = await session.turn("Edit without reading");
 		const results = frames
@@ -157,7 +162,7 @@ describe.skipIf(!existsSync(omp))("waste guards, on stock omp", () => {
 		expect(results[1]).not.toContain(EDIT_HINT_START);
 	}, 180_000);
 
-	it("blocks a wait until the job it watches finishes, past stock's first windows", async () => {
+	it("blocks a wait until the job it watches finishes, past stock's first windows", async ({ expect }) => {
 		const script = [toolCall("bash", { command: `${HOLD}; echo JOB_$((40 + 2))` }), toolCall("wait", {})];
 		const provider = await startProvider(step =>
 			step <= script.length ? sse(script[step - 1], "tool_calls") : sse([{ content: "DONE" }], "stop"),
@@ -166,12 +171,13 @@ describe.skipIf(!existsSync(omp))("waste guards, on stock omp", () => {
 			...fakeAgent(provider.url),
 			model: "fake/m1",
 			bridge: resolve("resources/gui-bridge/index.ts"),
+			assert: expect,
 		});
 		const release = releaseJobs(session);
 		const from = session.frames.length;
 		const done = session.turn("Start a job and wait for it", 90_000);
 		done.catch(() => undefined);
-		await backgroundHeldShell(session, from);
+		await backgroundHeldShell(expect, session, from);
 		// Stock's wait returns after its first window with the job still running, and the model would be asked again for
 		// nothing: the job is let go only once the wait has watched it run past that window.
 		try {
@@ -194,7 +200,7 @@ describe.skipIf(!existsSync(omp))("waste guards, on stock omp", () => {
 		expect(provider.bodies[2]).not.toContain("Still Running");
 	}, 180_000);
 
-	it("still ends a blocked wait at once when a message comes in", async () => {
+	it("still ends a blocked wait at once when a message comes in", async ({ expect }) => {
 		const script = [toolCall("bash", { command: `${HOLD}; echo LATE` }), toolCall("wait", {})];
 		const provider = await startProvider(step =>
 			step <= script.length ? sse(script[step - 1], "tool_calls") : sse([{ content: "DONE" }], "stop"),
@@ -203,12 +209,13 @@ describe.skipIf(!existsSync(omp))("waste guards, on stock omp", () => {
 			...fakeAgent(provider.url),
 			model: "fake/m1",
 			bridge: resolve("resources/gui-bridge/index.ts"),
+			assert: expect,
 		});
 		const release = releaseJobs(session);
 		const from = session.frames.length;
 		const done = session.turn("Start a long job and wait for it", 90_000);
 		done.catch(() => undefined);
-		await backgroundHeldShell(session, from);
+		await backgroundHeldShell(expect, session, from);
 		await expect
 			.poll(() => session.frames.slice(from).some(f => f.type === "tool_execution_start" && f.toolName === "wait"), {
 				timeout: 60_000,

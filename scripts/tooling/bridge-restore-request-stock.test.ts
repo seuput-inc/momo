@@ -14,9 +14,10 @@ import * as http from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, it, type TestContext } from "vitest";
 import { RM_TEMP } from "../../e2e/fixture/test-fake-omp";
 import { KEEP_CLI_ENV } from "../../resources/gui-bridge/kept-jobs-core";
+import { QUIT_COMMAND_DRAIN_ENV } from "../../resources/gui-bridge/quit-journal-core";
 import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "./bridge-client";
 import { nativeBinPath } from "./native-bin";
 import { configDirName, OMP_COMMAND, INSTALLED_OMP as omp, stockSource, stopOmpDaemon } from "./test-bridge-probe";
@@ -36,7 +37,11 @@ import { configDirName, OMP_COMMAND, INSTALLED_OMP as omp, stockSource, stopOmpD
  *
  * The test widens that window with a second extension whose `context` handler (awaited before every model request)
  * waits until the abort, then quits the way Momo does: stdin closes.
+ *
+ * Every case owns its provider, folders and omps and runs beside the others (each `describe` is concurrent), so a helper
+ * takes the case's own `expect` and `onTestFinished` (`T`): the module's would not know which running case is theirs.
  */
+type T = Pick<TestContext, "expect" | "onTestFinished">;
 const FIRST = "FIRST-MARK say hello";
 const SECOND = "SECOND-MARK go on";
 
@@ -78,7 +83,7 @@ interface Provider {
 }
 
 /** The first prompt is answered in text; the second runs `secondTurn` (one step per tool result since it), then `CONTINUED`. */
-async function startProvider(secondTurn: readonly Step[]): Promise<Provider> {
+async function startProvider(t: T, secondTurn: readonly Step[]): Promise<Provider> {
 	const provider: Provider = { url: "", continued: 0, requests: [] };
 	const server = http.createServer((req, res) => {
 		let body = "";
@@ -122,7 +127,7 @@ async function startProvider(secondTurn: readonly Step[]): Promise<Provider> {
 	await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
 	const { port } = server.address() as { port: number };
 	provider.url = `http://127.0.0.1:${port}/v1`;
-	onTestFinished(() => {
+	t.onTestFinished(() => {
 		const closed = server[Symbol.asyncDispose]();
 		server.closeAllConnections();
 		return closed;
@@ -170,11 +175,11 @@ interface Omp {
 	kill(): Promise<void>;
 }
 
-function testFolders(prefix: string) {
+function testFolders(t: T, prefix: string) {
 	const isolated = mkdtempSync(join(tmpdir(), `momo-${prefix}-`));
 	chmodSync(isolated, 0o700);
 	const root = realpathSync(mkdtempSync(join(tmpdir(), `momo-${prefix}-repo-`)));
-	onTestFinished(() => {
+	t.onTestFinished(() => {
 		// omp 19's daemon for this config folder keeps it and the repository busy on Windows.
 		stopOmpDaemon(isolated);
 		rmSync(isolated, RM_TEMP);
@@ -184,6 +189,7 @@ function testFolders(prefix: string) {
 }
 
 async function startOmp(
+	t: T,
 	provider: Provider,
 	isolated: string,
 	root: string,
@@ -268,9 +274,9 @@ async function startOmp(
 		await exited;
 		removeBridgeAddress(address);
 	};
-	onTestFinished(quit);
-	await expect.poll(() => frames.some(frame => frame.type === "ready"), { timeout: 60_000 }).toBe(true);
-	await expect
+	t.onTestFinished(quit);
+	await t.expect.poll(() => frames.some(frame => frame.type === "ready"), { timeout: 60_000 }).toBe(true);
+	await t.expect
 		.poll(
 			() =>
 				bridge.connect(1_000).then(
@@ -331,14 +337,16 @@ const messagesOf = (entries: readonly Entry[]) => entries.filter(entry => entry.
  * stock's graceful quit ended the process first; a race this test cannot time, so it removes what followed the exit).
  */
 async function quitBeforeRequest(
+	t: T,
 	secondTurn: readonly Step[],
 	holdAfter: "user" | "toolResult",
 	options: { lostAfterExit?: boolean } = {},
 ) {
-	const { isolated, root } = testFolders("request");
-	const provider = await startProvider(secondTurn);
+	const { expect } = t;
+	const { isolated, root } = testFolders(t, "request");
+	const provider = await startProvider(t, secondTurn);
 	const { hold, held } = writeHoldExtension(isolated, holdAfter);
-	const first = await startOmp(provider, isolated, root, false);
+	const first = await startOmp(t, provider, isolated, root, false);
 	await first.send({ type: "prompt", message: FIRST });
 	await expect.poll(() => first.frames.some(frame => frame.type === "agent_end"), { timeout: 60_000 }).toBe(true);
 	await first.send({ type: "prompt", message: SECOND });
@@ -359,14 +367,16 @@ async function quitBeforeRequest(
 	}
 	const before = journal(isolated);
 	rmSync(hold);
-	const second = await startOmp(provider, isolated, root, true);
+	const second = await startOmp(t, provider, isolated, root, true);
 	const outcome = await second.bridge.request<{ turn: boolean }>("composer.restore_interrupted", {});
 	return { provider, isolated, outcome, before };
 }
 
-describe.skipIf(!existsSync(omp))("a quit while omp prepares the next model request, on stock omp", () => {
-	it("continues the turn whose bash result the model had not answered yet, without running bash again", async () => {
+describe.skipIf(!existsSync(omp)).concurrent("a quit while omp prepares the next model request, on stock omp", () => {
+	it("continues the turn whose bash result the model had not answered yet, without running bash again", async t => {
+		const { expect } = t;
 		const { provider, isolated, outcome } = await quitBeforeRequest(
+			t,
 			[{ tool: "bash", args: { command: "echo probe", i: "probing" } }],
 			"toolResult",
 			{ lostAfterExit: true },
@@ -379,8 +389,9 @@ describe.skipIf(!existsSync(omp))("a quit while omp prepares the next model requ
 		expect(messagesOf(journal(isolated)).filter(entry => entry.message?.role === "toolResult")).toHaveLength(1);
 	}, 240_000);
 
-	it("answers a prompt whose first request was being prepared, with the prompt in the journal once", async () => {
-		const { provider, isolated, outcome, before } = await quitBeforeRequest([], "user");
+	it("answers a prompt whose first request was being prepared, with the prompt in the journal once", async t => {
+		const { expect } = t;
+		const { provider, isolated, outcome, before } = await quitBeforeRequest(t, [], "user");
 		// Stock journals an unanswered prompt only as its process ends, after the exit record: its own restore sees it.
 		// From omp 18.18.2 it also writes the aborted reply there ("Request was aborted"), the record this relaunch would
 		// otherwise make itself (`requestCutAtExit` then declines: a message follows the exit); older omps write the prompt alone.
@@ -410,15 +421,18 @@ describe.skipIf(!existsSync(omp))("a quit while omp prepares the next model requ
  * queued since an earlier relaunch. Stock's `retry` reads the conversation's end past its eval snapshots only, so the
  * custom message hid the aborted reply: the relaunch logged `restored: nothing, retried: false` and both sat idle.
  */
-describe.skipIf(!existsSync(omp))(
-	"a quit that aborted a tool, with a note journaled after the abort, on stock omp",
-	() => {
-		it("goes on with the turn after the relaunch", async () => {
-			const { isolated, root } = testFolders("noted");
-			const provider = await startProvider([{ tool: "bash", args: { command: "sleep 120", i: "long check" } }]);
+describe
+	.skipIf(!existsSync(omp))
+	.concurrent("a quit that aborted a tool, with a note journaled after the abort, on stock omp", () => {
+		it("goes on with the turn after the relaunch", async t => {
+			const { expect } = t;
+			const { isolated, root } = testFolders(t, "noted");
+			const provider = await startProvider(t, [{ tool: "bash", args: { command: "sleep 120", i: "long check" } }]);
 			const { hold } = writeHoldExtension(isolated, "user");
 			rmSync(hold);
-			const first = await startOmp(provider, isolated, root, false);
+			// The quit cuts `sleep 120` whatever the stop's wait for a running command (quit-journal.ts, 20 s): a second of
+			// it is enough for the same abort.
+			const first = await startOmp(t, provider, isolated, root, false, { [QUIT_COMMAND_DRAIN_ENV]: "1000" });
 			await first.send({ type: "prompt", message: FIRST });
 			await expect
 				.poll(() => first.frames.some(frame => frame.type === "agent_end"), { timeout: 60_000 })
@@ -448,7 +462,7 @@ describe.skipIf(!existsSync(omp))(
 				details: { id: "m1", from: "child", kind: "progress", text: "still working" },
 			};
 			writeFileSync(journalFile(isolated), `${[...lines, JSON.stringify(note)].join("\n")}\n`);
-			const second = await startOmp(provider, isolated, root, true);
+			const second = await startOmp(t, provider, isolated, root, true);
 			const outcome = await second.bridge.request<{ turn: boolean; followUp: boolean }>(
 				"composer.restore_interrupted",
 				{},
@@ -459,8 +473,7 @@ describe.skipIf(!existsSync(omp))(
 				.poll(() => messagesOf(journal(isolated)).at(-1)?.message?.content, { timeout: 30_000 })
 				.toEqual([expect.objectContaining({ text: "CONTINUED" })]);
 		}, 240_000);
-	},
-);
+	});
 
 /**
  * A relaunch never cuts a short command nor runs one a second time (quit-journal.ts). Stock aborts a running command
@@ -471,14 +484,15 @@ describe.skipIf(!existsSync(omp))(
  * (`replayableBranch`), which a command that reached the shell never is. Each command appends a line to a counter
  * file, so the counter says how often it ran.
  */
-describe.skipIf(!existsSync(omp))("a command a stop or a crash cuts, on stock omp", () => {
-	async function cutCommand(script: (counter: string) => string, end: "quit" | "kill") {
-		const { isolated, root } = testFolders("once");
+describe.skipIf(!existsSync(omp)).concurrent("a command a stop or a crash cuts, on stock omp", () => {
+	async function cutCommand(t: T, script: (counter: string) => string, end: "quit" | "kill") {
+		const { expect } = t;
+		const { isolated, root } = testFolders(t, "once");
 		const counter = join(root, "counter").replaceAll("\\", "/");
-		const provider = await startProvider([{ tool: "bash", args: { command: script(counter), i: "counted" } }]);
+		const provider = await startProvider(t, [{ tool: "bash", args: { command: script(counter), i: "counted" } }]);
 		const { hold } = writeHoldExtension(isolated, "user");
 		rmSync(hold);
-		const first = await startOmp(provider, isolated, root, false);
+		const first = await startOmp(t, provider, isolated, root, false);
 		await first.send({ type: "prompt", message: FIRST });
 		await expect.poll(() => first.frames.some(frame => frame.type === "agent_end"), { timeout: 60_000 }).toBe(true);
 		await first.send({ type: "prompt", message: SECOND });
@@ -487,15 +501,17 @@ describe.skipIf(!existsSync(omp))("a command a stop or a crash cuts, on stock om
 		const runs = () => readFileSync(counter, "utf8").split("\n").filter(Boolean).length;
 		const results = () => messagesOf(journal(isolated)).filter(entry => entry.message?.role === "toolResult");
 		const cut = results();
-		const second = await startOmp(provider, isolated, root, true);
+		const second = await startOmp(t, provider, isolated, root, true);
 		const outcome = await second.bridge.request<{ turn: boolean }>("composer.restore_interrupted", {});
 		expect(outcome).toMatchObject({ turn: true });
 		await expect.poll(() => provider.continued, { timeout: 60_000 }).toBe(1);
 		return { cut, results, runs };
 	}
 
-	it("lets the stop finish a running command, and the relaunch goes on from its whole output", async () => {
+	it("lets the stop finish a running command, and the relaunch goes on from its whole output", async t => {
+		const { expect } = t;
 		const { cut, results, runs } = await cutCommand(
+			t,
 			counter => `echo ran >> "${counter}"; sleep 3; echo WHOLE-OUTPUT`,
 			"quit",
 		);
@@ -505,16 +521,18 @@ describe.skipIf(!existsSync(omp))("a command a stop or a crash cuts, on stock om
 		expect(runs()).toBe(1);
 	}, 240_000);
 
-	it("never runs a command again that failed while the stop waited for it", async () => {
-		const { results, runs } = await cutCommand(counter => `echo ran >> "${counter}"; sleep 2; exit 3`, "quit");
+	it("never runs a command again that failed while the stop waited for it", async t => {
+		const { expect } = t;
+		const { results, runs } = await cutCommand(t, counter => `echo ran >> "${counter}"; sleep 2; exit 3`, "quit");
 		expect(results()).toHaveLength(1);
 		expect(textOf(results()[0]?.message?.content)).toContain("[exit code 3]");
 		expect(runs()).toBe(1);
 	}, 240_000);
 
-	it("never runs a command again that a crash cut", async () => {
+	it("never runs a command again that a crash cut", async t => {
+		const { expect } = t;
 		// The killed omp leaves its command running on Windows: a short one, so it lets the test's folders go.
-		const { results, runs } = await cutCommand(counter => `echo ran >> "${counter}"; sleep 8`, "kill");
+		const { results, runs } = await cutCommand(t, counter => `echo ran >> "${counter}"; sleep 8`, "kill");
 		expect(results()).toHaveLength(1);
 		expect(textOf(results()[0]?.message?.content)).toContain("its outcome is unknown");
 		expect(runs()).toBe(1);
@@ -536,22 +554,24 @@ const bashTakesAsync = (() => {
  * while it sleeps. One of the two tests is registered, by the installed omp: a skipped stock test fails CI's omp runs
  * unless it names a reason (`EXPECTED_STOCK_SKIPS`), and each omp has one behavior.
  */
-describe.skipIf(!existsSync(omp) || !existsSync(nativeBinPath("momo")))("a background job on stock omp", () => {
+const withoutKeepCli = !existsSync(omp) || !existsSync(nativeBinPath("momo"));
+describe.skipIf(withoutKeepCli).concurrent("a background job on stock omp", () => {
 	const keep = { [KEEP_CLI_ENV]: nativeBinPath("momo") };
 	const lines = (counter: string) => readFileSync(counter, "utf8").split("\n").filter(Boolean);
 
 	if (bashTakesAsync) {
 		// Stock ran a job (`async: true`) in omp's own shell, so the relaunch ended it and the agent was told to start
 		// it again: kept-jobs.ts runs it under `momo keep` and registers it again after the relaunch.
-		it("keeps running through a relaunch, once, and its result reaches the agent after it", async () => {
-			const { isolated, root } = testFolders("kept");
+		it("keeps running through a relaunch, once, and its result reaches the agent after it", async t => {
+			const { expect } = t;
+			const { isolated, root } = testFolders(t, "kept");
 			const counter = join(root, "counter").replaceAll("\\", "/");
 			// The output is computed, so it reaches a request only from the job's result, never from the call's command.
 			const command = `echo started >> "${counter}"; sleep 8; echo KEPT-$((40 + 2)); echo finished >> "${counter}"`;
-			const provider = await startProvider([{ tool: "bash", args: { command, async: true, i: "kept" } }]);
+			const provider = await startProvider(t, [{ tool: "bash", args: { command, async: true, i: "kept" } }]);
 			const { hold } = writeHoldExtension(isolated, "user");
 			rmSync(hold);
-			const first = await startOmp(provider, isolated, root, false, keep);
+			const first = await startOmp(t, provider, isolated, root, false, keep);
 			await first.send({ type: "prompt", message: FIRST });
 			await expect
 				.poll(() => first.frames.filter(frame => frame.type === "agent_end").length, { timeout: 60_000 })
@@ -561,7 +581,7 @@ describe.skipIf(!existsSync(omp) || !existsSync(nativeBinPath("momo")))("a backg
 			await expect.poll(() => provider.continued, { timeout: 60_000 }).toBe(1);
 			await first.quit();
 			expect(lines(counter)).toEqual(["started"]);
-			const second = await startOmp(provider, isolated, root, true, keep);
+			const second = await startOmp(t, provider, isolated, root, true, keep);
 			const outcome = await second.bridge.request<{ jobs: string[]; followUp: boolean }>(
 				"composer.restore_interrupted",
 				{},
@@ -577,14 +597,15 @@ describe.skipIf(!existsSync(omp) || !existsSync(nativeBinPath("momo")))("a backg
 		// The tested omp's bash has no `async`: a command reaches the background by itself (its 60 s window, or a
 		// message that arrives while it runs) in omp's own shell, the relaunch ends it, and nothing is kept. The
 		// relaunch names it once, by id, intent and command; neither Momo nor stock runs it again.
-		it("is named once, with its command, by the relaunch that ended it, and never runs again", async () => {
-			const { isolated, root } = testFolders("named");
+		it("is named once, with its command, by the relaunch that ended it, and never runs again", async t => {
+			const { expect } = t;
+			const { isolated, root } = testFolders(t, "named");
 			const counter = join(root, "counter").replaceAll("\\", "/");
 			const command = `echo started >> "${counter}"; sleep 30; echo finished >> "${counter}"`;
-			const provider = await startProvider([{ tool: "bash", args: { command, i: "slow suite" } }]);
+			const provider = await startProvider(t, [{ tool: "bash", args: { command, i: "slow suite" } }]);
 			const { hold } = writeHoldExtension(isolated, "user");
 			rmSync(hold);
-			const first = await startOmp(provider, isolated, root, false, keep);
+			const first = await startOmp(t, provider, isolated, root, false, keep);
 			await first.send({ type: "prompt", message: FIRST });
 			await expect
 				.poll(() => first.frames.filter(frame => frame.type === "agent_end").length, { timeout: 60_000 })
@@ -596,7 +617,7 @@ describe.skipIf(!existsSync(omp) || !existsSync(nativeBinPath("momo")))("a backg
 			await expect.poll(() => provider.continued, { timeout: 60_000 }).toBeGreaterThanOrEqual(1);
 			await first.quit();
 			expect(lines(counter)).toEqual(["started"]);
-			const second = await startOmp(provider, isolated, root, true, keep);
+			const second = await startOmp(t, provider, isolated, root, true, keep);
 			const outcome = await second.bridge.request<{ jobs: string[]; followUp: boolean }>(
 				"composer.restore_interrupted",
 				{},
