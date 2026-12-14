@@ -37,7 +37,7 @@ mod desktop_paired;
 pub(crate) use desktop_paired::connect_restored_tabs;
 mod desktop_resume;
 mod desktop_slot;
-pub(crate) use close_tab::{TabClose, ipc_close_tab};
+pub(crate) use close_tab::{Only, TabClose, ipc_close_tab};
 pub mod drain;
 mod lane;
 pub(crate) use lane::{ipc_restart, open_local_lane};
@@ -2201,7 +2201,9 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
         }),
         // Main's own release of a tab no window asked to close (Autopilot's, worktree finalize's, a dormant Bots tab's).
         "releaseTab" => later(async move {
-            let released = ctx.release_tab(&p.s("tab")?, None, None, false).await?;
+            let released = ctx
+                .release_tab(&p.s("tab")?, None, None, false, false)
+                .await?;
             Ok(Value::from(released))
         }),
         // What a paired page's live connections report of one of its tabs' Files edits (`FileEditReports.edits`).

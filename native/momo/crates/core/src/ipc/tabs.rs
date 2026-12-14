@@ -154,7 +154,11 @@ impl Close {
             agent,
         } = self;
         let unless_dirty = agent.as_ref().and_then(|a| a.unless_dirty.clone());
-        let require_unsaved = agent.as_ref().is_some_and(|a| a.require_unsaved);
+        let only = if agent.as_ref().is_some_and(|a| a.require_unsaved) {
+            crate::pool::Only::Unsaved
+        } else {
+            crate::pool::Only::Any
+        };
         match crate::pool::ipc_close_tab(
             None,
             win,
@@ -162,7 +166,7 @@ impl Close {
             expected,
             unless_dirty,
             reject_if_busy,
-            require_unsaved,
+            only,
         )
         .await?
         {

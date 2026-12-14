@@ -13,6 +13,17 @@ pub(crate) enum TabClose {
     Released,
 }
 
+/// What the tab must still be when the close removes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Only {
+    /// Whatever the close names.
+    Any,
+    /// The window's own local tab, with no session saved and nothing running.
+    Unsaved,
+    /// A tab no other window and no paired device has open, checked in the step that removes it.
+    Unviewed,
+}
+
 pub(crate) async fn ipc_close_tab(
     id: Option<u64>,
     win: i64,
@@ -20,7 +31,7 @@ pub(crate) async fn ipc_close_tab(
     expected: Option<Value>,
     unless_dirty: Option<Value>,
     reject_if_busy: bool,
-    require_unsaved: bool,
+    only: Only,
 ) -> Result<TabClose, Fault> {
     on_pool(id, move |ctx| {
         Box::pin(async move {
@@ -39,7 +50,7 @@ pub(crate) async fn ipc_close_tab(
             }) else {
                 return Ok(TabClose::Refused);
             };
-            if require_unsaved && (remote || owner != win) {
+            if only == Only::Unsaved && (remote || owner != win) {
                 return Ok(TabClose::Refused);
             }
             if owner != win {
@@ -72,13 +83,13 @@ pub(crate) async fn ipc_close_tab(
             let host_close = remote && (turn.is_some() || reject_if_busy);
             if host_close
                 && !ctx
-                    .close_on_host(&tab, seq, turn.as_ref(), guard.as_ref())
+                    .close_on_host(&tab, seq, turn.as_ref(), guard.as_ref(), only)
                     .await
             {
                 return Ok(TabClose::Refused);
             }
             if !current()
-                || (require_unsaved
+                || (only == Only::Unsaved
                     && !ctx.with(|p| {
                         p.entry(&tab)
                             .is_some_and(|e| e.session_file.is_none() && !e.reject_close_busy())
@@ -89,7 +100,13 @@ pub(crate) async fn ipc_close_tab(
             // release_tab enters the router-locked removal before its first await. After an idle host ACK
             // the host's decision stands even if the mirror still reads busy.
             if ctx
-                .release_tab(&tab, turn, guard.as_ref(), reject_if_busy && !host_close)
+                .release_tab(
+                    &tab,
+                    turn,
+                    guard.as_ref(),
+                    reject_if_busy && !host_close,
+                    only == Only::Unviewed,
+                )
                 .await?
             {
                 Ok(TabClose::Released)
@@ -110,6 +127,7 @@ impl Ctx {
         seq: u64,
         turn: Option<&AutoCloseTurn>,
         guard: Option<&FileEditGuard>,
+        only: Only,
     ) -> bool {
         let Some(mut opening) = self.with(|p| {
             p.entry(tab)?
@@ -125,8 +143,11 @@ impl Ctx {
         };
         if !self.out.open()
             || !self.with(|p| {
-                p.entry(tab)
-                    .is_some_and(|e| e.seq == seq && turn.is_none_or(|t| p.can_release(e, t)))
+                p.entry(tab).is_some_and(|e| {
+                    e.seq == seq
+                        && turn.is_none_or(|t| p.can_release(e, t))
+                        && (only != Only::Unviewed || e.unviewed())
+                })
             })
         {
             return false;

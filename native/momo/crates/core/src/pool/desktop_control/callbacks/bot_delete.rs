@@ -104,7 +104,16 @@ async fn close_unsaved(ctx: &Ctx, tab: &str, hosted: bool) -> R<()> {
     // A first journal may have arrived during Stop. ipc_close_tab also checks
     // this guard immediately before removal, after the worktree policy read.
     if !current()
-        || pool::ipc_close_tab(Some(DESKTOP), win, tab.into(), None, None, true, true).await?
+        || pool::ipc_close_tab(
+            Some(DESKTOP),
+            win,
+            tab.into(),
+            None,
+            None,
+            true,
+            pool::Only::Unsaved,
+        )
+        .await?
             != pool::TabClose::Released
     {
         return Err(changed());
