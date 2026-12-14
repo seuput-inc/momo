@@ -211,6 +211,19 @@ pub(super) fn skill_name_ok(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+/// Existing bots and worktrees may still live under a legacy directory.
+/// Allow reading them, including for import, without writing skills there.
+pub(super) fn check_skill_destination(folder: &Path) -> R<()> {
+    let root = folder.canonicalize().or_else(|e| fail(e.to_string()))?;
+    if root
+        .iter()
+        .any(|part| part.eq_ignore_ascii_case(std::ffi::OsStr::new(".omp")))
+    {
+        return fail("This folder is read-only for skills. Choose a Momo skill folder.");
+    }
+    Ok(())
+}
+
 pub(super) fn seed_skill(skill: &Value) -> R<(&str, &str)> {
     let name = skill["name"].as_str().unwrap_or("");
     let content = skill["content"].as_str().unwrap_or("");
@@ -245,6 +258,9 @@ pub fn seed(
     }
     if skills.len() > SKILLS_MAX {
         return fail(format!("A new bot takes at most {SKILLS_MAX} skills."));
+    }
+    if !skills.is_empty() {
+        check_skill_destination(folder)?;
     }
     let mut seeded: Vec<(String, String)> = Vec::new();
     for skill in skills {

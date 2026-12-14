@@ -7479,16 +7479,11 @@ done"#,
         assert_eq!(names(&first[0].1), ["momo"]);
 
         // The sign-in stores a fresh token under the same key.
-        let db = rusqlite::Connection::open(agent.path().join("agent.db")).unwrap();
-        db.execute(
-            "INSERT INTO auth_credentials (provider, credential_type, data) VALUES (?1, 'oauth', ?2)",
-            rusqlite::params![
-                format!("mcp_oauth:profile:default:{MOBBIN}"),
-                json!({"access": "fresh-token", "refresh": "r2", "expires": 4_000_000_000_000_i64}).to_string()
-            ],
+        std::fs::write(
+            agent.path().join("mcp-auth.json"),
+            json!({(MOBBIN):{"access":"fresh-token","expires":4_000_000_000_000_i64}}).to_string(),
         )
         .unwrap();
-        drop(db);
 
         adapter
             .send_turn(&session, TurnInput::text("after the sign-in"))

@@ -92,6 +92,7 @@ describe("nativized command affordances", () => {
 		["todo export", "action"],
 		["todo import", "action"],
 		["mcp enable", "action"],
+		["mcp unauth", "action"],
 		["mcp disable", "action"],
 		["mcp remove", "action"],
 		["mcp reconnect", "action"],
@@ -116,7 +117,6 @@ describe("nativized command affordances", () => {
 	it.each([
 		"advisor status",
 		"advisor dump",
-		"mcp unauth",
 		"mcp resources",
 		"mcp prompts",
 		"mcp notifications",

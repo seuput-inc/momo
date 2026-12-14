@@ -15,9 +15,11 @@ async function agentDirs(session: AgentSession): Promise<{ user: string; project
 	// Dynamic: `config` is a source copy whose first import transpiles omp's source tree (~540 ms of omp's only thread), so it loads on use, not at startup.
 	const { findAllNearestProjectConfigDirs, getConfigDirs } = await import("../omp/pi-coding-agent/config");
 	const cwd = path.resolve(session.sessionManager.getCwd());
-	const user = getConfigDirs("agents", { project: false }).find(entry => entry.source === ".omp")?.path;
+	// Newer config helpers return native directories only and omit the former source discriminator.
+	const native = (entry: { path: string; source?: string }) => entry.source === undefined || entry.source === ".omp";
+	const user = getConfigDirs("agents", { project: false }).find(native)?.path;
 	if (!user) throw new Error("omp reports no user agents directory");
-	const nearest = findAllNearestProjectConfigDirs("agents", cwd).find(entry => entry.source === ".omp")?.path;
+	const nearest = findAllNearestProjectConfigDirs("agents", cwd).find(native)?.path;
 	return { user: path.resolve(user), project: path.resolve(nearest ?? path.join(cwd, ".omp", "agents")) };
 }
 

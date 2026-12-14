@@ -46,6 +46,7 @@ function Review({ candidate }: { candidate: SkillReview }) {
 
 export function SkillCatalog({
 	external,
+	initialSource = "",
 	inventory,
 	ask,
 	query,
@@ -53,6 +54,7 @@ export function SkillCatalog({
 	hasProject,
 }: {
 	external: boolean;
+	initialSource?: string;
 	inventory: SkillInventory;
 	ask: SkillHubCall;
 	query: string;
@@ -61,7 +63,7 @@ export function SkillCatalog({
 }) {
 	const t = useT();
 	const l = useSkillLabels();
-	const [source, setSource] = useState("");
+	const [source, setSource] = useState(initialSource);
 	const [destination, setDestination] = useState("global");
 	const [search, setSearch] = useState("");
 	const [category, setCategory] = useState("all");

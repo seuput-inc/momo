@@ -393,7 +393,7 @@ describe("one capability per action", () => {
 		expect(turnedOffBy("AgentSession.navigateTree")).toEqual(["switchLeaf"]);
 		expect(turnedOffBy("AgentSession.sessionManager.appendLabelChange")).toEqual(["entryLabel"]);
 		expect(turnedOffBy("AgentSession.goalRuntime.onBudgetMutated")).toEqual(["goalBudget"]);
-		expect(turnedOffBy(`${AGENT}/mcp/config-writer#setMcpServerEnabled`)).toEqual(["mcpToggle"]);
+		expect(turnedOffBy(`${AGENT}/mcp/manager#MCPManager.prototype.discoverAndConnect`)).toEqual(["mcpSync"]);
 		expect(
 			turnedOffBy(`${AGENT}/extensibility/plugins/marketplace#MarketplaceManager.prototype.upgradePlugin`),
 		).toEqual(["pluginInstall"]);
@@ -412,18 +412,11 @@ describe("one capability per action", () => {
 		]);
 	});
 
-	it("keeps all five MCP capabilities satisfied on omp 19.3.0 without removed foreign user-source helpers", () => {
-		// omp 19.3.0 removed `isForeignUserProvider` and `isUserSourceEnabled` from `@oh-my-pi/pi-coding-agent/capability`
-		// along with foreign `~/` discovery; only `loadCapability` and `isProviderEnabled` remain on that module.
-		const capability193 = { loadCapability() {}, isProviderEnabled() {} };
-		const modules = new Map<string, unknown>([[`${AGENT}/capability`, capability193]]);
-		for (const feature of ["mcp", "mcpToggle", "mcpAdopt", "mcpAdd", "mcpReload"] as const) {
-			const missing = missingFor(
-				{ modules: { [`${AGENT}/capability`]: REQUIREMENTS[feature].modules?.[`${AGENT}/capability`] ?? [] } },
-				sources({ modules }),
-			);
-			expect(missing, feature).toEqual([]);
-		}
+	it("needs neither backend MCP persistence nor a managed-skill writer", () => {
+		const modules = Object.values(REQUIREMENTS).flatMap(requirement => Object.keys(requirement.modules ?? {}));
+		expect(
+			modules.filter(name => /\/(?:mcp\/(?:config|config-writer|oauth-reauth)|tools\/manage-skill)$/.test(name)),
+		).toEqual([]);
 	});
 
 	it("keeps what only the stock helper loads out of the bridge's own actions", () => {
@@ -437,13 +430,7 @@ describe("one capability per action", () => {
 	});
 
 	it("lists a shared helper's internals under every action that runs it", () => {
-		// Stock's MCP reload runs after a remove, an add, a sign-in and a reload; /copy and /open replay the transcript.
-		expect(turnedOffBy("AgentSession.setMCPPromptCommands")).toEqual([
-			"mcpRemove",
-			"mcpAdd",
-			"mcpReauth",
-			"mcpReload",
-		]);
+		expect(turnedOffBy(`${AGENT}/discovery/helpers#expandEnvVarsDeep`)).toEqual(["mcpSync", "mcpUpdateReconnect"]);
 		expect(turnedOffBy(`${AGENT}/session/session-context#buildSessionContext`)).toEqual([
 			"copyTargets",
 			"lastLink",

@@ -1,4 +1,4 @@
-import { Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RpcResponse, RpcSkillDetail, RpcSkillInfo, RpcSkillsResult } from "../../../shared/rpc-types";
 import type { HubSkill, SkillInventory, SkillScope } from "../../../shared/skills-hub";
@@ -34,7 +34,7 @@ import { SkillCatalog } from "./SkillCatalog";
 import { SkillVersions, skillRef } from "./SkillVersions";
 import { useTabRoute } from "./shared";
 
-type EditorState = { mode: "create" | "update"; name: string; description: string; body: string };
+type EditorState = { name: string; description: string; body: string };
 
 async function rpcData<T>(call: Promise<RpcResponse>): Promise<T> {
 	const response = await call;
@@ -48,32 +48,29 @@ function bridgeDisconnected(reason: unknown) {
 }
 
 function ManagedEditor({
-	initial,
 	close,
 	save,
 	busy,
 }: {
-	initial: EditorState;
 	close: () => void;
 	save: (editor: EditorState) => Promise<void>;
 	busy: boolean;
 }) {
 	const t = useT();
-	const [editor, setEditor] = useState(initial);
+	const l = useSkillLabels();
+	const [editor, setEditor] = useState<EditorState>({ name: "", description: "", body: "# Instructions\n\n" });
 	const patchEditor = (patch: Partial<EditorState>) => setEditor(current => ({ ...current, ...patch }));
 
 	return (
 		<div className="flex flex-col gap-4">
 			<div className="flex items-start justify-between gap-3">
-				<div>
-					<h3 className="text-sc-lg font-semibold text-(--sc-text)">
-						{t(`settings.skills.editor.${editor.mode}`)}
-					</h3>
+				<div className="flex items-center gap-2">
+					<h3 className="text-sc-lg font-semibold text-(--sc-text)">{t("settings.skills.editor.create")}</h3>
+					<Badge>{l.global}</Badge>
 				</div>
 				<IconButton icon={<X />} label={t("common.cancel")} onClick={() => close()} size="sm" />
 			</div>
 			<Input
-				disabled={editor.mode === "update"}
 				label={t("settings.skills.field.name")}
 				mono
 				onChange={e => patchEditor({ name: e.target.value })}
@@ -114,7 +111,7 @@ function ManagedEditor({
 	);
 }
 
-function ProviderDetail({ skill, rpc, edit }: { skill: RpcSkillInfo; rpc: TabRpc; edit: (e: EditorState) => void }) {
+function ProviderDetail({ skill, rpc, onImport }: { skill: RpcSkillInfo; rpc: TabRpc; onImport?: () => void }) {
 	const t = useT();
 	const [detail, setDetail] = useState<RpcSkillDetail>();
 	const [error, setError] = useState<string | null>(null);
@@ -139,15 +136,9 @@ function ProviderDetail({ skill, rpc, edit }: { skill: RpcSkillInfo; rpc: TabRpc
 			<div className="flex flex-wrap items-center gap-2 pb-2 text-sc-xs text-(--sc-text-muted)">
 				<span className="min-w-0 flex-1 wrap-anywhere">{shortenPath(skill.location)}</span>
 				{skill.hidden && <Badge>{t("settings.skills.manualOnly")}</Badge>}
-				{skill.managed && detail && (
-					<Button
-						size="sm"
-						icon={<Pencil />}
-						onClick={() =>
-							edit({ mode: "update", name: skill.name, description: skill.description, body: detail.body })
-						}
-					>
-						{t("common.edit")}
+				{onImport && (
+					<Button size="sm" onClick={onImport}>
+						{t("import.import")}
 					</Button>
 				)}
 			</div>
@@ -216,7 +207,7 @@ export function filterSkills(
 		const matched = scope === "all" || row.scope === scope || (scope === "learned" && row.native?.learned);
 		if (!matched) return false;
 		if (category.startsWith("tag:") && !row.tags.includes(category.slice(4))) return false;
-		if (category === "managed" && !row.provider?.managed) return false;
+		if (category === "managed" && !row.native && !row.provider?.managed) return false;
 		if ((category === "enabled" && !row.enabled) || (category === "disabled" && row.enabled)) return false;
 		const text = [
 			row.name,
@@ -252,7 +243,7 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 	const ask = useSkillHub(device, cwd);
 	const [inventory, setInventory] = useState<SkillInventory>();
 	const [providers, setProviders] = useState<RpcSkillInfo[]>();
-	const canManage = bridgeReady && providers !== undefined;
+	const canManage = !!inventory;
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [loading, setLoading] = useState(true);
@@ -261,9 +252,9 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 	const [scope, setScope] = useState("all");
 	const [category, setCategory] = useState("all");
 	const [open, setOpen] = useState<string | null>(null);
-	const [editor, setEditor] = useState<EditorState | null>(null);
-	const [pendingDelete, setDeleting] = useState<Row | null>(null);
-	const deleting = canManage || pendingDelete?.native ? pendingDelete : null;
+	const [creating, setCreating] = useState(false);
+	const [deleting, setDeleting] = useState<HubSkill | null>(null);
+	const [importPath, setImportPath] = useState("");
 	const generation = useRef(0);
 	const refresh = useCallback(async () => {
 		const read = ++generation.current;
@@ -294,8 +285,8 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 		};
 	}, [refresh]);
 	const rows = useMemo(
-		() => combineSkills(inventory?.skills ?? [], canManage ? providers : []),
-		[inventory, providers, canManage],
+		() => combineSkills(inventory?.skills ?? [], bridgeReady ? (providers ?? []) : []),
+		[inventory, providers, bridgeReady],
 	);
 	const tags = Array.from(new Set(rows.flatMap(row => row.tags))).sort();
 	const visible = filterSkills(rows, query, scope, category, search, inventory?.bots);
@@ -305,7 +296,7 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 		try {
 			await call();
 			setDeleting(null);
-			setEditor(null);
+			setCreating(false);
 			await refresh();
 			if (message) toast({ variant: "success", message });
 		} catch (error) {
@@ -316,35 +307,18 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 	}
 	const save = (editor: EditorState) =>
 		mutate(
-			() =>
-				rpcData(
-					rpc.manageSkill({
-						action: editor.mode,
-						name: editor.name,
-						description: editor.description,
-						body: editor.body,
-					}),
-				),
+			() => ask({ action: "create", scope: "global", ...editor }),
 			t("settings.skills.saveFailed"),
-			t(`settings.skills.${editor.mode}Success`),
+			t("settings.skills.createSuccess"),
 		);
-	const remove = (row: Row) =>
+	const remove = (skill: HubSkill) =>
 		mutate(
-			() =>
-				row.native
-					? ask({ ...skillRef(row.native), action: "delete" })
-					: rpcData(rpc.manageSkill({ action: "delete", name: row.name })),
+			() => ask({ ...skillRef(skill), action: "delete" }),
 			t("settings.skills.deleteFailed"),
 			t("settings.skills.deleteSuccess"),
 		);
-	const toggle = (row: Row, enabled: boolean) =>
-		mutate(
-			() =>
-				row.native
-					? ask({ ...skillRef(row.native), action: "toggle", enabled })
-					: rpcData(rpc.setSkillEnabled(row.name, enabled)),
-			t("settings.skills.toggleFailed"),
-		);
+	const toggle = (skill: HubSkill, enabled: boolean) =>
+		mutate(() => ask({ ...skillRef(skill), action: "toggle", enabled }), t("settings.skills.toggleFailed"));
 	return (
 		<div
 			data-skills-hub=""
@@ -353,7 +327,10 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 			<div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
 				<Tabs
 					activeId={page}
-					onChange={setPage}
+					onChange={id => {
+						setImportPath("");
+						setPage(id);
+					}}
 					variant="segmented"
 					ariaLabel={t("settings.skills.title")}
 					tabs={(["installed", "catalog", "external"] as const).map(id => ({
@@ -377,7 +354,7 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 								icon={<Plus />}
 								onClick={() => {
 									setOpen(null);
-									setEditor({ mode: "create", name: "", description: "", body: "# Instructions\n\n" });
+									setCreating(true);
 								}}
 							>
 								{t("settings.skills.new")}
@@ -390,6 +367,7 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 				<SkillCatalog
 					key={page}
 					external={page === "external"}
+					initialSource={importPath}
 					ask={ask}
 					inventory={inventory}
 					query={query}
@@ -430,17 +408,9 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 							{visible.length} / {rows.length}
 						</span>
 					</div>
-					{editor && canManage && (
-						<ManagedEditor
-							key={editor.mode + editor.name}
-							initial={editor}
-							close={() => setEditor(null)}
-							save={save}
-							busy={busy}
-						/>
-					)}
+					{creating && canManage && <ManagedEditor close={() => setCreating(false)} save={save} busy={busy} />}
 					<AsyncSection loading={loading} hasData={rows.length > 0} error={error} onRetry={refresh}>
-						{!visible.length && !(editor && canManage) ? (
+						{!visible.length && !(creating && canManage) ? (
 							<EmptyState
 								id="settings-skills-empty"
 								title={t(rows.length ? "settings.skills.empty" : "settings.skills.none")}
@@ -483,18 +453,24 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 														)}
 													</span>
 												</DisclosureButton>
-												<Switch
-													checked={row.enabled}
-													disabled={busy || loading}
-													label={row.name}
-													onCheckedChange={enabled => void toggle(row, enabled)}
-												/>
-												{(skill || row.provider?.managed) && (
+												{skill ? (
+													<Switch
+														checked={row.enabled}
+														disabled={busy || loading}
+														label={row.name}
+														onCheckedChange={enabled => void toggle(skill, enabled)}
+													/>
+												) : (
+													<Badge>
+														{t(row.enabled ? "settings.skills.enabled" : "settings.skills.disabled")}
+													</Badge>
+												)}
+												{skill && (
 													<IconButton
 														icon={<Trash2 />}
 														label={t("bots.learning.delete", { name: row.name })}
 														disabled={busy || loading}
-														onClick={() => setDeleting(row)}
+														onClick={() => setDeleting(skill)}
 													/>
 												)}
 											</div>
@@ -507,7 +483,18 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 														<SkillVersions key={skill.digest} skill={skill} ask={ask} refresh={refresh} />
 													) : (
 														row.provider && (
-															<ProviderDetail skill={row.provider} rpc={rpc} edit={setEditor} />
+															<ProviderDetail
+																skill={row.provider}
+																rpc={rpc}
+																onImport={
+																	inventory && row.scope !== "builtin"
+																		? () => {
+																				setImportPath(row.provider?.location ?? "");
+																				setPage("external");
+																			}
+																		: undefined
+																}
+															/>
 														)
 													)}
 												</div>

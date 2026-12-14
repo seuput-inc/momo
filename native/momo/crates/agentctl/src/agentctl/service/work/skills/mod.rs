@@ -1,6 +1,5 @@
-//! Runtime-neutral workflows for the local chat folder. Stock's manage-skill
-//! owns its package roots and mutation queue inside omp. These two Momo roots
-//! also serve sessions with no omp process.
+//! The Skills Hub and momo_skill share Momo's files and revision journal.
+//! A backend may discover these files, but never selects the write destination.
 pub(super) mod episode;
 mod history;
 mod hub;
@@ -19,6 +18,8 @@ use serde_json::{Value, json};
 use super::super::fail::Fail;
 use super::{AgentControl, ControlTab, R, bot_files, fail};
 use crate::relock::Relock;
+
+pub(super) const MOMO_SKILLS: &str = ".momo/skills";
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -47,8 +48,7 @@ impl Scope {
     fn dir(self) -> &'static str {
         match self {
             Self::Bot => crate::paths::BOT_SKILLS,
-            Self::Project => ".momo/skills",
-            Self::Global => ".agents/skills",
+            Self::Project | Self::Global => MOMO_SKILLS,
         }
     }
     fn disabled(self, name: &str) -> String {
@@ -59,10 +59,13 @@ impl Scope {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Args {
     action: String,
+    // Only the Settings form can mark a new skill as owner-authored.
+    #[serde(skip)]
+    owner_authored: bool,
     scope: Option<Scope>,
     name: Option<String>,
     description: Option<String>,
@@ -110,9 +113,6 @@ impl AgentControl {
         {
             return fail("momo_skill needs a local chat with a working folder.");
         }
-        if args.scope == Some(Scope::Global) {
-            return fail("Global changes require Settings.");
-        }
         if args.action == "catalog" {
             return Ok(source::catalog(args.query.as_deref().unwrap_or("")).to_string());
         }
@@ -125,6 +125,12 @@ impl AgentControl {
         } else {
             Scope::Project
         });
+        if scope == Scope::Project
+            && self.project_is_home(&caller.cwd)
+            && !matches!(args.action.as_str(), "scan" | "list")
+        {
+            return fail("Skills under the home folder require global scope.");
+        }
         let mut args = args;
         let candidate = if matches!(args.action.as_str(), "scan" | "install") {
             let source = required("source", &args.source)?;
@@ -155,7 +161,7 @@ impl AgentControl {
                     "create" | "patch" | "delete" | "install"
                 )
             {
-                let file = Path::new(&caller.cwd).join(scope.file(name));
+                let file = self.skill_folder(caller, scope).join(scope.file(name));
                 let (title, message) = if state.app.korean {
                     (
                         "스킬 변경",
@@ -180,6 +186,19 @@ impl AgentControl {
         })
         .await
         .map_err(|e| Fail::other(e.to_string()))?
+    }
+
+    // A tab opened at home must not give the same SKILL.md a second
+    // project history, or turn a local change into a global one.
+    fn project_is_home(&self, cwd: &str) -> bool {
+        crate::agentctl::runtime::same_bot_cwd(cwd, &self.momo_home.to_string_lossy())
+    }
+
+    fn skill_folder<'a>(&'a self, caller: &'a ControlTab, scope: Scope) -> &'a Path {
+        match scope {
+            Scope::Global => &self.momo_home,
+            Scope::Bot | Scope::Project => Path::new(&caller.cwd),
+        }
     }
 
     fn skill_bot(&self, caller: &ControlTab) -> Option<String> {
@@ -213,16 +232,11 @@ impl AgentControl {
         {
             return fail("The local session or its skill folder changed.");
         }
-        let folder = Path::new(&caller.cwd);
-        if !bot_files::real_bot_folder(folder) {
-            return fail("The skill root must be a real folder.");
-        }
-        let root = fs::canonicalize(folder).map_err(|e| Fail::other(e.to_string()))?;
-        let key = |scope: Scope, name: &str| scope.key(bot, &root, name);
+        let target = |scope| hub::Target::new(self.skill_folder(caller, scope), scope, bot);
         if args.action != "list" {
             let name = required("name", &args.name)?;
+            let target = target(scope)?;
             if let Some(candidate) = candidate {
-                let target = hub::Target::new(folder, scope, bot)?;
                 let existing = store.owner_skill(&target, name)?;
                 if existing.as_ref().map(|s| s.history.version()) != args.version
                     || existing.as_ref().is_some_and(|s| !s.enabled)
@@ -235,16 +249,20 @@ impl AgentControl {
                         .to_string(),
                 );
             }
-            let result = store.apply(folder, scope, &key(scope, name), args, self.now() as u64)?;
+            let result = store.apply(&target, args, self.now() as u64)?;
             return Ok(result.to_string());
         }
         let mut rows = Vec::new();
-        for s in [Scope::Bot, Scope::Project] {
-            if args.scope.is_some_and(|scope| scope != s) || (s == Scope::Bot && bot.is_none()) {
+        for s in [Scope::Bot, Scope::Project, Scope::Global] {
+            if args.scope.is_some_and(|scope| scope != s)
+                || (s == Scope::Bot && bot.is_none())
+                || (s == Scope::Project && self.project_is_home(&caller.cwd))
+            {
                 continue;
             }
-            for name in names(folder, s)? {
-                match store.summary(folder, s, &key(s, &name), &name) {
+            let target = target(s)?;
+            for name in names(&target.folder, s)? {
+                match store.summary(&target.folder, s, &target.key(&name), &name) {
                     Ok(Some(summary)) => rows.push(summary),
                     Ok(None) => (),
                     Err(_) => rows.push(
@@ -294,8 +312,14 @@ impl Store {
         Ok(Some(summary))
     }
 
-    fn apply(&mut self, folder: &Path, scope: Scope, key: &str, args: &Args, now: u64) -> R<Value> {
+    fn apply(&mut self, target: &hub::Target, args: &Args, now: u64) -> R<Value> {
         let name = required("name", &args.name)?;
+        if !valid_name(name) {
+            return fail("Invalid skill name.");
+        }
+        let scope = target.scope;
+        let folder = &target.folder;
+        let key = &target.key(name);
         let rel = scope.file(name);
         let old = bot_files::read_text(folder, &rel)?;
         let mut history = match (&old, args.action.as_str()) {
@@ -354,12 +378,19 @@ impl Store {
             }
             _ => return fail("Unknown skill action."),
         };
+        if args.owner_authored || scope == Scope::Global {
+            hub::review_owned(scan::scan(&next).risk)?;
+        }
         let change = Change {
             key,
             folder,
             rel: &rel,
             old: old.as_deref(),
-            action: &args.action,
+            action: if args.owner_authored {
+                "author"
+            } else {
+                &args.action
+            },
             now,
             reason: args.reason.clone(),
         };
@@ -377,6 +408,7 @@ impl Store {
             now,
             ref reason,
         } = *change;
+        bot_files::check_skill_destination(folder)?;
         if next.trim().is_empty() || next.contains('\0') {
             return fail("Empty or invalid skill.");
         }

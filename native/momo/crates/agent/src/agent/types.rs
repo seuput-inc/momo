@@ -717,8 +717,7 @@ pub struct SessionSpec {
     /// `false` under `always-ask` and `ReadOnly`.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub allow_session_grants: bool,
-    /// Where a hosted session finds the MCP servers the person installed and signed in to in omp
-    /// (`agent::user_mcp`), which Claude Code, Codex and Antigravity get beside Momo's own. Only the local sidecar
+    /// Where a hosted session finds Momo MCP definitions and sign-ins. Only the local sidecar
     /// sets it: a wire request never names a folder the core would read credentials from.
     #[serde(skip)]
     pub user_mcp: Option<crate::agent::user_mcp::UserMcpSource>,

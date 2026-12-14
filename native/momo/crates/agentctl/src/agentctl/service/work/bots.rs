@@ -420,7 +420,7 @@ impl AgentControl {
         if let Some(mode) = &bot.chat_approval {
             flags.extend(["--approval-mode".to_owned(), mode.clone()]);
         }
-        // The bot's own `skills/` (runtime-neutral; omp itself finds only an older bot's `.omp/skills`).
+        // Project folders use the same Momo root as the Skills Hub and native routing.
         let own_skills = crate::paths::bot_skills_dir(Path::new(&bot.folder));
         let own_skills = own_skills.is_dir().then_some(own_skills);
         if (own_skills.is_some() || !bot.skill_projects.is_empty())
@@ -434,14 +434,11 @@ impl AgentControl {
             let folders: Vec<String> = own_skills
                 .iter()
                 .map(|own| own.to_string_lossy().into_owned())
-                .chain(bot.skill_projects.iter().flat_map(|project| {
-                    [".momo", ".omp", ".claude", ".agents"].map(|kind| {
-                        Path::new(project)
-                            .join(kind)
-                            .join("skills")
-                            .to_string_lossy()
-                            .into_owned()
-                    })
+                .chain(bot.skill_projects.iter().map(|project| {
+                    Path::new(project)
+                        .join(super::skills::MOMO_SKILLS)
+                        .to_string_lossy()
+                        .into_owned()
                 }))
                 .collect();
             let text = json!({ "skills": { "customDirectories": folders } }).to_string();

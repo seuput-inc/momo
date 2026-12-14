@@ -2,8 +2,9 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+
 import { expect, test } from "@playwright/test";
+import { OMP_COMMAND, stockFixtureEnv, stopOmpDaemon } from "../scripts/tooling/test-bridge-probe";
 import { processesBelow, waitForProcessesToExit } from "./process-tree";
 
 /** Bun's launcher for the global omp: `omp.exe` on Windows. */
@@ -22,16 +23,16 @@ import { loadCapability } from "@oh-my-pi/pi-coding-agent/capability";
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
 import { formatModelString } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { createAgentsHubDeps } from "@oh-my-pi/pi-coding-agent/modes/agents-hub-deps";
-import { loadAllMCPConfigs } from "@oh-my-pi/pi-coding-agent/mcp/config";
+import { installMomoHubs,sessionMcp } from "./extensions/native-hubs";
 import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
-import { cfgMcpEnableProjectConfig } from "@oh-my-pi/pi-coding-agent/mcp/settings";
 import { MCPCommandController } from "@oh-my-pi/pi-coding-agent/modes/controllers/mcp-command-controller";
 import { buildMcpArgumentCompletions } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-completions";
 import { BUILTIN_SLASH_COMMANDS_INTERNAL } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
 import { PluginManager } from "@oh-my-pi/pi-coding-agent/extensibility/plugins/manager";
 import { parseAgent } from "@oh-my-pi/pi-coding-agent/task/agents";
 
-export default function(pi) {
+export default async function(pi) {
+ await installMomoHubs(pi);
  pi.on("session_start", async (_event, ctx) => {
   const report = {};
   try {
@@ -65,31 +66,38 @@ export default function(pi) {
      assert.equal(agent.advisorPattern, hub.effectiveAdvisorPattern(stock));
      assert.equal(agent.disabled, stock.disabled);
     }
-    const active = await loadAllMCPConfigs(cwd, {enableProjectConfig:cfgMcpEnableProjectConfig.get(session.settings),filterExa:false,extensionRoots:session.effectiveExtensionRoots});
+    const active = await sessionMcp(cwd);
     for (const server of mcpList.servers) assert.equal(server.enabled, Object.hasOwn(active.configs,server.name));
     // Evidence excludes connection URLs/commands, which may contain credentials.
     return { skills:skillList.skills.map(({name,enabled,provider,managed,hidden})=>({name,enabled,provider,managed,hidden})), plugins:pluginList.plugins, agents:agentList.agents, mcp:mcpList.servers.map(({name,transport,status,toolCount,enabled,scope,authState})=>({name,transport,status,toolCount,enabled,scope,authState})) };
    };
+   // This event can precede the end of the initial server scan. Exercise the live sync first.
+   await mcp.mcp_sync({},env);
    report.before = await snapshot();
-   assert.equal(report.before.mcp.find(s=>s.name==="momo-force-probe")?.enabled,cfgMcpEnableProjectConfig.get(session.settings));
+   assert.equal(report.before.mcp.find(s=>s.name==="momo-force-probe")?.enabled,true);
    const skillName = "momo-duplication-probe";
    assert.equal(report.before.skills.find(s => s.name === skillName)?.enabled,true);
-   report.skillDisabled = await skills.set_skill_enabled({name:skillName,enabled:false},env);
-   assert.equal(report.skillDisabled.enabled,false);
-   assert.ok(lookup("disabledExtensions").get(session.settings).includes("skill:"+skillName));
-   report.skillEnabled = await skills.set_skill_enabled({name:skillName,enabled:true},env);
-   assert.equal(report.skillEnabled.enabled,true);
-   report.mcpEnabled = await mcp.mcp_action({name:"momo-probe",action:"enable"},env);
-   assert.equal((await mcp.get_mcp_servers({},env)).servers.find(s=>s.name==="momo-probe").enabled,true);
-   // Add/remove use the same public reload path; direct stock reload is also
-   // exercised here before comparing its connection state with the GUI path.
+   assert.equal(skills.set_skill_enabled, undefined);
+   assert.equal(skills.manage_skill, undefined);
+   assert.equal(mcp.mcp_action, undefined);
+   assert.equal(mcp.mcp_add, undefined);
+   // Simulate another tab enabling a server. Both the live sync and a backend reload
+   // must keep using the host definitions.
+   const userPath = process.env.MOMO_TEST_MOMO_HOME+"/.momo/mcp.json";
+   const user = await Bun.file(userPath).json();
+   user.mcpServers["momo-probe"].enabled = true;
+   await Bun.write(userPath,JSON.stringify(user));
+   report.mcpEnabled = await mcp.mcp_sync({names:["momo-probe"]},env);
+   assert.ok(report.mcpEnabled.connected.includes("momo-probe"));
    await new MCPCommandController({session,settings:session.settings,mcpManager:manager,presentCommandOutput:output=>{throw new Error(output.render(120).join("\\n"));}}).reloadServers();
    report.stockReloadStatus = manager.getConnectionStatus("momo-probe");
-   report.guiReload = await mcp.mcp_add({name:"momo-reload-probe",scope:"user",config:{transport:"stdio",command:process.execPath,args:[process.env.MOMO_MCP_PROBE]}},env);
-   assert.equal(report.guiReload.added,true);
-   assert.equal(manager.getConnectionStatus("momo-probe"),report.stockReloadStatus);
-   report.mcpDisabled = await mcp.mcp_action({name:"momo-probe",action:"disable"},env);
-   assert.equal((await mcp.get_mcp_servers({},env)).servers.find(s=>s.name==="momo-probe").enabled,false);
+   report.guiReload = await mcp.mcp_sync({},env);
+   assert.ok(manager.getAllServerNames().includes("momo-probe"));
+   user.mcpServers["momo-probe"].enabled = false;
+   await Bun.write(userPath,JSON.stringify(user));
+   report.mcpDisabled = await mcp.mcp_sync({names:["momo-probe"]},env);
+   assert.ok(report.mcpDisabled.disconnected.includes("momo-probe"));
+   assert.ok(!manager.getAllServerNames().includes("momo-probe"));
    const spec = BUILTIN_SLASH_COMMANDS_INTERNAL.find(s=>s.name==="mcp");
    report.completions = {};
    for (const prefix of ["", "enable ", "disable ", "test ", "remove ", "reauth ", "unauth "]) {
@@ -110,15 +118,8 @@ export default function(pi) {
    assert.ok(stockError);
    try { await agents.validate_agent_definition({content:invalid,source:"invalid.md"},env); assert.fail("invalid definition accepted"); }
    catch(error) { assert.equal(error.message,stockError); report.invalidFieldError = error.message; }
-   // A project layer must remain authoritative when the global member is removed.
-   const setting = lookup("disabledExtensions");
-   await Bun.write(cwd+"/.omp/config.yml", "disabledExtensions:\\n  - skill:"+skillName+"\\n");
-   await session.settings.reloadFromDisk();
-   await session.refreshSkills();
-   report.projectDisabled = await skills.set_skill_enabled({name:skillName,enabled:true},env);
-   assert.equal(report.projectDisabled.enabled,false);
-   assert.equal(report.projectDisabled.provenance,"project");
    report.after = await snapshot();
+   assert.ok(!report.after.mcp.some(s => s.name === "momo-probe"));
   } catch(error) { report.error = error.stack ?? String(error); }
   await Bun.write(${JSON.stringify(reportPath)},JSON.stringify(report,null,2));
  });
@@ -136,7 +137,7 @@ readline.createInterface({input:process.stdin}).on("line",line=>{
 });
 `;
 
-test("extension inventories, mutations, completions and agent validation match stock omp", async () => {
+test("Momo projects native extensions into stock sessions and preserves completions and agent validation", async () => {
 	test.setTimeout(180_000);
 	test.skip(!(await fs.stat(omp).catch(() => null)), "stock omp is not installed");
 	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-stock-extensions-"));
@@ -148,23 +149,11 @@ test("extension inventories, mutations, completions and agent validation match s
 	const server = path.join(profile, "mcp-probe.cjs");
 	await fs.chmod(profile, 0o700);
 	await fs.mkdir(agentDir, { mode: 0o700 });
-	await fs.mkdir(path.join(project, ".omp"), { recursive: true });
-	const sourceDir = path.join(os.homedir(), ".omp", "agent");
-	await fs.copyFile(path.join(sourceDir, "config.yml"), path.join(agentDir, "config.yml")).catch(error => {
-		if (error.code !== "ENOENT") throw error;
-	});
-	if (await fs.stat(path.join(sourceDir, "agent.db")).catch(() => null)) {
-		// node:sqlite, not the sqlite3 CLI, which Windows does not ship.
-		const db = new DatabaseSync(path.join(sourceDir, "agent.db"), { readOnly: true });
-		try {
-			db.exec(`VACUUM INTO '${path.join(agentDir, "agent.db").replaceAll("'", "''")}'`);
-		} finally {
-			db.close();
-		}
-	}
-	await fs.mkdir(path.join(agentDir, "skills", "momo-duplication-probe"), { recursive: true });
+	const native = path.join(profile, ".momo");
+	await fs.mkdir(path.join(project, ".momo"), { recursive: true });
+	await fs.mkdir(path.join(native, "skills", "momo-duplication-probe"), { recursive: true });
 	await fs.writeFile(
-		path.join(agentDir, "skills", "momo-duplication-probe", "SKILL.md"),
+		path.join(native, "skills", "momo-duplication-probe", "SKILL.md"),
 		"---\nname: momo-duplication-probe\ndescription: Isolated inventory probe\n---\nTest knowledge.\n",
 	);
 	await fs.mkdir(path.join(agentDir, "agents"), { recursive: true });
@@ -174,14 +163,14 @@ test("extension inventories, mutations, completions and agent validation match s
 	);
 	await fs.writeFile(server, mcpProbe);
 	await fs.writeFile(
-		path.join(agentDir, "mcp.json"),
+		path.join(native, "mcp.json"),
 		JSON.stringify({
 			mcpServers: { "momo-probe": { type: "stdio", command: process.execPath, args: [server], enabled: false } },
 			enabledServers: ["momo-force-probe"],
 		}),
 	);
 	await fs.writeFile(
-		path.join(project, ".mcp.json"),
+		path.join(project, ".momo", "mcp.json"),
 		JSON.stringify({
 			mcpServers: {
 				"momo-force-probe": { type: "stdio", command: process.execPath, args: [server], enabled: false },
@@ -190,19 +179,27 @@ test("extension inventories, mutations, completions and agent validation match s
 	);
 	await fs.cp(path.resolve("resources/gui-bridge"), bridge, { recursive: true });
 	await fs.writeFile(extension, stockCheckExtension(reportPath));
+	const env = {
+		...stockFixtureEnv(profile),
+		MOMO_TEST_MOMO_HOME: profile,
+		OPENAI_API_KEY: "unused-test-key",
+	};
 	const child = spawn(
-		omp,
-		["--mode", "rpc-ui", "--no-extensions", "--no-rules", "--model", "openai/gpt-4o", "-e", extension],
+		OMP_COMMAND.file,
+		[
+			...OMP_COMMAND.args,
+			"--mode",
+			"rpc-ui",
+			"--no-extensions",
+			"--no-rules",
+			"--model",
+			"openai/gpt-4o",
+			"-e",
+			extension,
+		],
 		{
 			cwd: project,
-			env: {
-				...process.env,
-				PI_CODING_AGENT_DIR: agentDir,
-				PI_CONFIG_DIR: path.relative(os.homedir(), profile),
-				OMP_PROFILE: "",
-				PI_PROFILE: "",
-				MOMO_MCP_PROBE: server,
-			},
+			env,
 			stdio: ["pipe", "pipe", "pipe"],
 		},
 	);
@@ -237,15 +234,12 @@ test("extension inventories, mutations, completions and agent validation match s
 			JSON.stringify(
 				{
 					before: report.before,
-					skillDisabled: report.skillDisabled,
-					skillEnabled: report.skillEnabled,
 					mcpEnabled: report.mcpEnabled,
 					mcpDisabled: report.mcpDisabled,
 					stockReloadStatus: report.stockReloadStatus,
 					guiReload: report.guiReload,
 					completions: report.completions,
 					preview: report.preview,
-					projectDisabled: report.projectDisabled,
 					after: report.after,
 					invalidFieldError: report.invalidFieldError,
 				},
@@ -269,6 +263,7 @@ test("extension inventories, mutations, completions and agent validation match s
 		const guard = setTimeout(() => child.kill("SIGTERM"), 30_000);
 		await exited;
 		clearTimeout(guard);
+		stopOmpDaemon(profile, env);
 		await waitForProcessesToExit(owned, 10_000);
 		await fs.rm(profile, { recursive: true, force: true });
 	}

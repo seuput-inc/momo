@@ -16,7 +16,7 @@ Translate Cursor playbooks as follows:
 - Transcripts: `momo_sessions` and `momo_session_read` read `~/.omp/agent/sessions/<cwd-slug>/<timestamp>_<id>.jsonl`.
 - PRs: `gh` or `github`. For repos that push straight to main, use small ordered conventional commits, no PR.
 - Bugbot, Cursor Automations, cloud agents: write `Skipped: <step>. <reason>.` and continue.
-- `deslop` → `ponytail-review` if installed, else **unslop** and **principle-laziness-protocol**. `control-ui`/`control-cli` ("the control skill") → `ego-browser` or Momo preview for UI, `bash` or `debug` for CLI. `create-skill` → `writing-great-skills` if installed, else `manage_skill`.
+- `deslop` → `ponytail-review` if installed, else **unslop** and **principle-laziness-protocol**. `control-ui`/`control-cli` ("the control skill") → `ego-browser` or Momo preview for UI, `bash` or `debug` for CLI. `create-skill` → use `writing-great-skills` for drafting if available. Manage skills with `momo_skill`.
 - `tdd`/`teach` → `pstack-tdd`/`pstack-teach`.
 
 ## Routing gate

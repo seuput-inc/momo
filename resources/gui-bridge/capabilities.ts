@@ -69,15 +69,7 @@ export const FEATURES = {
 	thinkingDefault: "Auto thinking by default",
 	delegation: "Delegation strength (Solo to Swarm)",
 	mcp: "MCP server list",
-	mcpToggle: "Turning an MCP server on or off",
-	mcpReconnect: "Reconnecting an MCP server",
-	mcpRemove: "Removing an MCP server",
-	mcpAdopt: "Using an MCP server another tool's config declares",
-	mcpAdd: "Adding an MCP server",
-	mcpTest: "MCP connection test",
-	mcpReauth: "MCP server sign-in (OAuth)",
 	mcpSync: "Following MCP changes another tab made",
-	mcpReload: "MCP reload (/mcp reload)",
 	mcpUpdateReconnect: "Reconnecting MCP servers after an extension update",
 	plugins: "Installed plugins list",
 	marketplaces: "Marketplaces and the plugins they offer",
@@ -94,8 +86,6 @@ export const FEATURES = {
 	skills: "Skills list",
 	ponytail: "Built-in Ponytail skills",
 	skillDetail: "Skill preview",
-	skillToggle: "Turning a skill on or off",
-	manageSkill: "Creating, editing and deleting a managed skill",
 	hooks: "Hooks list",
 	hookToggle: "Turning a hook on or off",
 	contextFiles: "Instruction files list (AGENTS.md and the like)",
@@ -270,86 +260,24 @@ const TRANSCRIPT_REPLAY: FeatureRequirement = {
 	modules: { [`${AGENT}/session/session-context`]: ["buildSessionContext()"] },
 };
 
-/** extensions/mcp.ts `listMcpServers`: user and project config, stock's discovery and the live manager's state. */
-const MCP_LIST: FeatureRequirement = {
-	session: [
-		"settings",
-		"settings.getAgentDir()",
-		"effectiveExtensionRoots",
-		"sessionManager.getCwd()",
-		"modelRegistry.authStorage",
-	],
-	modules: {
-		// `isForeignUserProvider` and `isUserSourceEnabled` were removed in omp 19.3.0 along with foreign `~/`
-		// discovery; extensions/mcp.ts feature-detects both so 19.2.x keeps foreign `~/` adoption and 19.3.0+ works.
-		[`${AGENT}/capability`]: ["loadCapability()", "isProviderEnabled()"],
-		[`${AGENT}/mcp/config`]: ["loadAllMCPConfigs()"],
-		[`${AGENT}/mcp/config-writer`]: ["readMCPConfigFile()"],
-		[`${AGENT}/mcp/manager`]: [
-			"MCPManager.instance()",
-			"MCPManager.prototype.waitForStartup()",
-			"MCPManager.prototype.getAllServerNames()",
-			"MCPManager.prototype.getTools()",
-			"MCPManager.prototype.getServerConfig()",
-			"MCPManager.prototype.getConnectionStatus()",
-		],
-		[`${AGENT}/mcp/oauth-credentials`]: ["hasMcpAuthorizationHeader()", "lookupMcpOAuthCredential()"],
-		[`${AGENT}/mcp/oauth-discovery`]: ["analyzeAuthError()"],
-		[`${AGENT}/mcp/settings`]: ["cfgMcpEnableProjectConfig.get()"],
-		[`${AGENT}/extensibility/inventory/mcp-runtime`]: ["inferMcpTransport()"],
-		[UTILS]: ["getMCPConfigPath()"],
-	},
-};
-
-/**
- * extensions/mcp.ts `reloadMcpServers`: stock's `MCPCommandController.reloadServers` on a context the bridge builds
- * (manager, session, settings), so what that controller asks of the session and the manager is listed; its warning
- * view is painted to text by stock's offline renderer in the plain theme.
- */
-const MCP_RELOAD: FeatureRequirement = {
-	session: [
-		"settings",
-		"effectiveExtensionRoots",
-		"getEvalPreludes()",
-		"getActiveToolNames()",
-		"setMCPPromptCommands()",
-		"refreshMCPTools()",
-	],
-	modules: {
-		[`${AGENT}/modes/controllers/mcp-command-controller`]: ["MCPCommandController.prototype.reloadServers()"],
-		"@oh-my-pi/pi-tui/term/render": ["renderBlock()"],
-		"@oh-my-pi/pi-tui/theme/plain": ["PLAIN_THEME"],
-		[`${AGENT}/mcp/manager`]: [
-			"MCPManager.instance()",
-			"MCPManager.prototype.disconnectAll()",
-			"MCPManager.prototype.discoverAndConnect()",
-			"MCPManager.prototype.getTools()",
-		],
-	},
-};
-
-/** extensions/mcp.ts `syncMcpServers`: this session's connections brought to what config and credentials say now. */
+/** Momo's native MCP Hub projects live tools and credentials into the session at startup and on sync. */
 const MCP_SYNC: FeatureRequirement = {
-	session: [
-		"settings",
-		"effectiveExtensionRoots",
-		"sessionManager.getCwd()",
-		"getEvalPreludes()",
-		"refreshMCPTools()",
-		"modelRegistry.authStorage.credentials.reload()",
-	],
+	session: ["sessionManager.getCwd()", "refreshMCPTools()"],
 	modules: {
-		[`${AGENT}/capability/fs`]: ["clearCache()"],
-		[`${AGENT}/mcp/config`]: ["loadAllMCPConfigs()"],
-		[`${AGENT}/mcp/settings`]: ["cfgMcpEnableProjectConfig.get()"],
+		[`${AGENT}/discovery/helpers`]: ["expandEnvVarsDeep()"],
 		[`${AGENT}/mcp/manager`]: [
 			"MCPManager.instance()",
+			"MCPManager.prototype.discoverAndConnect()",
+			"MCPManager.prototype.setAuthStorage()",
+			"MCPManager.prototype.setAuthHandler()",
 			"MCPManager.prototype.getAllServerNames()",
 			"MCPManager.prototype.getConnectionStatus()",
 			"MCPManager.prototype.getServerConfig()",
 			"MCPManager.prototype.disconnectServer()",
 			"MCPManager.prototype.connectServers()",
 			"MCPManager.prototype.getTools()",
+			"MCPManager.prototype.getConnectedServers()",
+			"MCPManager.prototype.addConnectionStatusListener()",
 		],
 	},
 };
@@ -415,9 +343,9 @@ const EXTENSION_TOGGLE: FeatureRequirement = {
 const SKILL_LIST: FeatureRequirement = {
 	session: ["skills", "settings", "settings.getAgentDir()", "effectiveExtensionRoots", "sessionManager.getCwd()"],
 	modules: {
-		[`${AGENT}/capability`]: ["loadCapability()"],
-		[`${AGENT}/autolearn/managed-skills`]: ["MANAGED_SKILLS_PROVIDER_ID"],
-		[`${AGENT}/config/registry`]: ["lookup()", "Setting.prototype.get()"],
+		[`${AGENT}/capability`]: ["loadCapability()", "getCapability()", "registerProvider()"],
+		[`${AGENT}/discovery/helpers`]: ["scanSkillsFromDir()"],
+		[`${AGENT}/config/registry`]: ["lookup()", "Setting.prototype.get()", "Setting.prototype.override()"],
 	},
 };
 
@@ -1309,92 +1237,23 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 			],
 		},
 	},
-	mcp: MCP_LIST,
-	/**
-	 * mcp_action enable and disable: one config flag and stock's runtime toggle, so a server that can be turned off
-	 * but not on again is not offered. A name no config or manager knows is looked up in the listed servers.
-	 */
-	mcpToggle: union(MCP_LIST, {
-		session: ["getEvalPreludes()", "refreshMCPTools()"],
-		modules: {
-			[`${AGENT}/mcp/config-writer`]: ["setMcpServerEnabled()"],
-			[`${AGENT}/modes/components/extensions/mcp-runtime`]: ["applyMcpToggleRuntime()"],
-			[`${AGENT}/mcp/manager`]: ["MCPManager.prototype.getSource()"],
-		},
-	}),
-	mcpReconnect: {
-		session: ["sessionManager.getCwd()", "refreshMCPTools()"],
+	mcp: {
 		modules: {
 			[`${AGENT}/mcp/manager`]: [
 				"MCPManager.instance()",
-				"MCPManager.prototype.reconnectServer()",
+				"MCPManager.prototype.getAllServerNames()",
 				"MCPManager.prototype.getTools()",
+				"MCPManager.prototype.getServerConfig()",
 				"MCPManager.prototype.getConnectionStatus()",
 			],
 		},
 	},
-	mcpRemove: union(MCP_RELOAD, {
-		session: ["sessionManager.getCwd()"],
-		modules: {
-			[`${AGENT}/mcp/config-writer`]: ["readMCPConfigFile()", "removeMCPServer()"],
-			[UTILS]: ["getMCPConfigPath()"],
-		},
-	}),
-	/**
-	 * mcp_action adopt: one server of another tool's config written into omp's own with stock's writer, then connected.
-	 * On omp 19.2.x foreign `~/` discovery uses `isForeignUserProvider`/`isUserSourceEnabled` (feature-detected in
-	 * extensions/mcp.ts); omp 19.3.0 removed both along with foreign user-level discovery.
-	 */
-	mcpAdopt: union(MCP_SYNC, {
-		session: ["settings.getAgentDir()"],
-		modules: {
-			[`${AGENT}/capability`]: ["loadCapability()"],
-			[`${AGENT}/mcp/config-writer`]: ["addMCPServer()"],
-			[`${AGENT}/mcp/manager`]: ["MCPManager.prototype.waitForStartup()"],
-			[`${AGENT}/extensibility/inventory/mcp-runtime`]: ["inferMcpTransport()"],
-			[UTILS]: ["getMCPConfigPath()"],
-		},
-	}),
-	/** mcp_add: the write, stock's reload, then the new server's row from the list. */
-	mcpAdd: union(MCP_LIST, MCP_RELOAD, {
-		modules: { [`${AGENT}/mcp/config-writer`]: ["addMCPServer()", "updateMCPServer()"] },
-	}),
-	/** mcp_test: a throwaway manager and connection; the shared pool is never touched. */
-	mcpTest: {
-		session: ["sessionManager.getCwd()", "modelRegistry.authStorage"],
-		modules: {
-			[`${AGENT}/mcp/client`]: ["connectToServer()", "disconnectServer()", "listTools()"],
-			[`${AGENT}/mcp/config`]: ["validateServerConfig()"],
-			[`${AGENT}/mcp/config-writer`]: ["readMCPConfigFile()"],
-			[`${AGENT}/mcp/manager`]: ["MCPManager.prototype.setAuthStorage()", "MCPManager.prototype.prepareConfig()"],
-			[UTILS]: ["getMCPConfigPath()"],
-		},
-	},
-	/** mcp_reauth: stock's own reauth, then the reload. mcp_reauth_cancel uses no omp internal and has no guard. */
-	mcpReauth: union(MCP_RELOAD, {
-		session: ["sessionManager.getCwd()", "modelRegistry.authStorage.credentials.set()"],
-		modules: {
-			[`${AGENT}/mcp/oauth-reauth`]: [
-				"findMcpServerForAuth()",
-				"reauthorizeMcpServer()",
-				"MCPOAuthCancelledError()",
-			],
-			[`${AGENT}/mcp/settings`]: ["cfgMcpEnableProjectConfig.get()"],
-			[UTILS]: ["Snowflake.next()"],
-		},
-	}),
 	mcpSync: MCP_SYNC,
-	/** mcp_reload: `/mcp reload` for the GUI, answered with the fresh list. */
-	mcpReload: union(MCP_LIST, MCP_RELOAD, {
-		session: ["modelRegistry.authStorage.credentials.reload()"],
-		modules: { [`${AGENT}/capability/fs`]: ["clearCache()"] },
-	}),
 	/** extension_update.reconnect: the servers whose package the extension updater replaced. */
 	mcpUpdateReconnect: {
-		session: ["settings", "effectiveExtensionRoots", "sessionManager.getCwd()", "refreshMCPTools()"],
+		session: ["sessionManager.getCwd()", "refreshMCPTools()"],
 		modules: {
-			[`${AGENT}/mcp/config`]: ["loadAllMCPConfigs()"],
-			[`${AGENT}/mcp/settings`]: ["cfgMcpEnableProjectConfig.get()"],
+			[`${AGENT}/discovery/helpers`]: ["expandEnvVarsDeep()"],
 			[`${AGENT}/mcp/manager`]: [
 				"MCPManager.instance()",
 				"MCPManager.prototype.getAllServerNames()",
@@ -1517,27 +1376,11 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 			[`${AGENT}/discovery`]: ["initializeWithSettings()", "loadCapability()"],
 			[`${AGENT}/extensibility/settings`]: ["cfgSkills.get()", "cfgDisabledExtensions.get()", "cfgExtensions.get()"],
 			[`${AGENT}/extensibility/skills`]: ["loadSkills()"],
-			[`${AGENT}/skillshare/client`]: [
-				"SkillshareClient.create()",
-				"SkillshareClient.prototype.packument()",
-				"SkillshareClient.prototype.close()",
-			],
-			[`${AGENT}/skillshare/installer`]: ["listInstalledSkills()", "resolveSkillVersion()", "updateSkillPackages()"],
-			[`${AGENT}/skillshare/manifest`]: ["getProjectSkillsInstallPaths()"],
 			[UTILS]: ["getPluginsPackageJson()", "getPluginsNodeModules()", "expandTilde()"],
 		},
 	},
 	skills: SKILL_LIST,
 	skillDetail: union(SKILL_LIST, { modules: { [UTILS]: ["parseFrontmatter()"] } }),
-	skillToggle: union(EXTENSION_TOGGLE, { session: ["skills", "refreshSkills()"] }),
-	/** manage_skill: writes go through stock's tool, the session's own per-skill mutation chain (see COPY_SAFE). */
-	manageSkill: union(SKILL_LIST, {
-		session: ["refreshSkills()"],
-		modules: {
-			[`${AGENT}/autolearn/managed-skills`]: ["sanitizeSkillName()"],
-			[`${AGENT}/tools/manage-skill`]: ["ManageSkillTool.prototype.execute()"],
-		},
-	}),
 	hooks: {
 		session: ["settings", "sessionManager.getCwd()"],
 		modules: {
@@ -2372,15 +2215,10 @@ export const COPY_SAFE: Readonly<Record<string, string>> = {
 	"@oh-my-pi/pi-ai/auth/blocks": "block-scope constants and key helpers: no setting, no state",
 	"@oh-my-pi/pi-ai/auth/rank": "the usage-ranking comparator: pure, imports nothing",
 	"@oh-my-pi/pi-ai/auth/usage-report": "usage-window arithmetic: pure",
-	[`${AGENT}/autolearn/managed-skills`]:
-		"only the provider id and the name sanitizer (pure); writes go through stock's `manage_skill` tool, never the copy's own per-skill mutation chain",
 	[`${AGENT}/config`]:
 		"the `.omp` config dirs only: the copy's provider switches are unbound defaults and `.omp` is never a switchable foreign provider",
 	[`${AGENT}/sdk`]: "presence probe only: the stock helper loads it from omp's package in its own process",
 	[`${AGENT}/security/store`]: "scan files on disk under stock's file lock: no setting",
-	[`${AGENT}/skillshare/client`]: "presence probe only: the stock helper loads it in its own process",
-	[`${AGENT}/skillshare/installer`]: "presence probe only: the stock helper loads it in its own process",
-	[`${AGENT}/skillshare/manifest`]: "presence probe only: the stock helper loads it in its own process",
 	[`${AGENT}/tiny/text`]: "title text helpers: pure",
 	[`${AGENT}/tts/models`]: "the local voice and model tables: data",
 	[`${AGENT}/tts/tts-client`]:
@@ -2400,9 +2238,6 @@ export const COPY_SAFE: Readonly<Record<string, string>> = {
 export const HEAVY_COPIES: Readonly<Record<string, string>> = {
 	[`${AGENT}/config`]: "extensions/agents.ts loads it on use",
 	[`${AGENT}/sdk`]: "presence probe only",
-	[`${AGENT}/skillshare/client`]: "presence probe only",
-	[`${AGENT}/skillshare/installer`]: "presence probe only",
-	[`${AGENT}/skillshare/manifest`]: "presence probe only",
 	[`${AGENT}/tts/models`]: "voice.ts loads it on use",
 	[`${AGENT}/tts/tts-client`]: "voice.ts loads it on use",
 	[`${AGENT}/tts/wav`]: "voice.ts loads it on use",
@@ -2418,9 +2253,6 @@ export const HEAVY_COPIES: Readonly<Record<string, string>> = {
  */
 export const PRESENCE_ONLY: Readonly<Record<string, true>> = {
 	[`${AGENT}/sdk`]: true,
-	[`${AGENT}/skillshare/client`]: true,
-	[`${AGENT}/skillshare/installer`]: true,
-	[`${AGENT}/skillshare/manifest`]: true,
 };
 
 /**

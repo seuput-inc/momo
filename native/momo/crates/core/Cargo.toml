@@ -56,6 +56,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "float_roundtrip", "preserve_order"] }
 # The history's commit links read a remote's URL as node's `URL` does: the WHATWG URL standard (host, IDNA, path).
 url = "2"
+# Read Codex MCP definitions for explicit imports without starting a provider.
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 # The core's HTTP stack, chosen once (`http.rs`; native-rust ledger 5d): hyper's HTTP/1 connection for the client of
 # the ai-memory server, hyper-util's adapter from tokio's sockets to hyper's I/O traits, http-body-util to build
 # a request's body and collect an answer's under a bound. No pooled client: it comes with the unit that needs it. The

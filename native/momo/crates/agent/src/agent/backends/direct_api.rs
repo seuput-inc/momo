@@ -1537,6 +1537,23 @@ async fn stream_http_sse(
 pub(crate) async fn post_json(
     request: &DirectApiHttpRequest,
 ) -> Result<hyper::Response<hyper::body::Incoming>, AgentError> {
+    send_http(request, hyper::Method::POST).await
+}
+
+/// Legacy MCP SSE transport opens its response stream before sending any JSON.
+pub(crate) async fn mcp_event_stream(
+    url: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+) -> Result<hyper::Response<hyper::body::Incoming>, AgentError> {
+    let mut request = DirectApiHttpRequest::mcp(url, headers, Value::Null);
+    request.headers = vec![("accept".into(), "text/event-stream".into())];
+    send_http(&request, hyper::Method::GET).await
+}
+
+async fn send_http(
+    request: &DirectApiHttpRequest,
+    method: hyper::Method,
+) -> Result<hyper::Response<hyper::body::Incoming>, AgentError> {
     let (url, tls, host) = validate_direct_api_url(&request.url, request.carries_credentials())?;
     let port = url
         .port_or_known_default()
@@ -1546,8 +1563,13 @@ pub(crate) async fn post_json(
     let authority = url[Position::BeforeHost..Position::AfterPort].to_owned();
     let path = url[Position::BeforePath..Position::AfterQuery].to_owned();
 
+    let body_bytes = if method == hyper::Method::GET {
+        Vec::new()
+    } else {
+        request.body_bytes()?
+    };
     let mut builder = hyper::Request::builder()
-        .method("POST")
+        .method(method)
         .uri(path.as_str())
         .header("host", authority.as_str())
         .header("connection", "close");
@@ -1564,7 +1586,6 @@ pub(crate) async fn post_json(
         builder = builder.header(name, value);
     }
 
-    let body_bytes = request.body_bytes()?;
     let http_req = builder
         .body(Full::new(Bytes::from(body_bytes)))
         .map_err(|error| AgentError::InvalidSpec {

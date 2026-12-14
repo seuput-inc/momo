@@ -51,12 +51,9 @@ const LOADERS: Readonly<Record<string, () => Promise<unknown>>> = {
 	"@oh-my-pi/pi-ai/usage/registry": () => import("@oh-my-pi/pi-ai/usage/registry"),
 	"@oh-my-pi/pi-ai/utils/retry-after": () => import("@oh-my-pi/pi-ai/utils/retry-after"),
 	"@oh-my-pi/pi-catalog/types": () => import("@oh-my-pi/pi-catalog/types"),
-	"@oh-my-pi/pi-coding-agent/autolearn/managed-skills": () =>
-		import("@oh-my-pi/pi-coding-agent/autolearn/managed-skills"),
 	"@oh-my-pi/pi-coding-agent/capability": () => import("@oh-my-pi/pi-coding-agent/capability"),
 	"@oh-my-pi/pi-coding-agent/capability/context-file": () =>
 		import("@oh-my-pi/pi-coding-agent/capability/context-file"),
-	"@oh-my-pi/pi-coding-agent/capability/fs": () => import("@oh-my-pi/pi-coding-agent/capability/fs"),
 	"@oh-my-pi/pi-coding-agent/capability/hook": () => import("@oh-my-pi/pi-coding-agent/capability/hook"),
 	"@oh-my-pi/pi-coding-agent/capability/ssh": () => import("@oh-my-pi/pi-coding-agent/capability/ssh"),
 	"@oh-my-pi/pi-coding-agent/commands/settings": () => import("@oh-my-pi/pi-coding-agent/commands/settings"),
@@ -91,20 +88,9 @@ const LOADERS: Readonly<Record<string, () => Promise<unknown>>> = {
 	"@oh-my-pi/pi-coding-agent/internal-urls/router": () => import("@oh-my-pi/pi-coding-agent/internal-urls/router"),
 	"@oh-my-pi/pi-coding-agent/internal-urls/local-protocol": () =>
 		import("@oh-my-pi/pi-coding-agent/internal-urls/local-protocol"),
-	"@oh-my-pi/pi-coding-agent/mcp/client": () => import("@oh-my-pi/pi-coding-agent/mcp/client"),
-	"@oh-my-pi/pi-coding-agent/mcp/config": () => import("@oh-my-pi/pi-coding-agent/mcp/config"),
-	"@oh-my-pi/pi-coding-agent/mcp/config-writer": () => import("@oh-my-pi/pi-coding-agent/mcp/config-writer"),
 	"@oh-my-pi/pi-coding-agent/mcp/manager": () => import("@oh-my-pi/pi-coding-agent/mcp/manager"),
-	"@oh-my-pi/pi-coding-agent/mcp/oauth-credentials": () => import("@oh-my-pi/pi-coding-agent/mcp/oauth-credentials"),
-	"@oh-my-pi/pi-coding-agent/mcp/oauth-discovery": () => import("@oh-my-pi/pi-coding-agent/mcp/oauth-discovery"),
 	"@oh-my-pi/pi-coding-agent/mcp/oauth-flow": () => import("@oh-my-pi/pi-coding-agent/mcp/oauth-flow"),
-	"@oh-my-pi/pi-coding-agent/mcp/oauth-reauth": () => import("@oh-my-pi/pi-coding-agent/mcp/oauth-reauth"),
-	"@oh-my-pi/pi-coding-agent/mcp/settings": () => import("@oh-my-pi/pi-coding-agent/mcp/settings"),
 	"@oh-my-pi/pi-coding-agent/modes/agents-hub-deps": () => import("@oh-my-pi/pi-coding-agent/modes/agents-hub-deps"),
-	"@oh-my-pi/pi-coding-agent/modes/controllers/mcp-command-controller": () =>
-		import("@oh-my-pi/pi-coding-agent/modes/controllers/mcp-command-controller"),
-	"@oh-my-pi/pi-coding-agent/modes/components/extensions/mcp-runtime": () =>
-		import("@oh-my-pi/pi-coding-agent/modes/components/extensions/mcp-runtime"),
 	"@oh-my-pi/pi-coding-agent/modes/controllers/input-controller": () =>
 		import("@oh-my-pi/pi-coding-agent/modes/controllers/input-controller"),
 	"@oh-my-pi/pi-coding-agent/modes/controllers/omfg-rule": () =>
@@ -155,9 +141,6 @@ const LOADERS: Readonly<Record<string, () => Promise<unknown>>> = {
 	"@oh-my-pi/pi-coding-agent/session/ttsr-outputs": () => import("@oh-my-pi/pi-coding-agent/session/ttsr-outputs"),
 	"@oh-my-pi/pi-coding-agent/session/turn-persistence": () =>
 		import("@oh-my-pi/pi-coding-agent/session/turn-persistence"),
-	"@oh-my-pi/pi-coding-agent/skillshare/client": () => import("@oh-my-pi/pi-coding-agent/skillshare/client"),
-	"@oh-my-pi/pi-coding-agent/skillshare/installer": () => import("@oh-my-pi/pi-coding-agent/skillshare/installer"),
-	"@oh-my-pi/pi-coding-agent/skillshare/manifest": () => import("@oh-my-pi/pi-coding-agent/skillshare/manifest"),
 	"@oh-my-pi/pi-coding-agent/slash-commands/builtin-completions": () =>
 		import("@oh-my-pi/pi-coding-agent/slash-commands/builtin-completions"),
 	"@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry": () =>
@@ -190,7 +173,6 @@ const LOADERS: Readonly<Record<string, () => Promise<unknown>>> = {
 	"@oh-my-pi/pi-coding-agent/tools/gh-common": () => import("@oh-my-pi/pi-coding-agent/tools/gh-common"),
 	"@oh-my-pi/pi-coding-agent/tools/gh-pr-checkout": () => import("@oh-my-pi/pi-coding-agent/tools/gh-pr-checkout"),
 	"@oh-my-pi/pi-coding-agent/tools/gh-run-watch": () => import("@oh-my-pi/pi-coding-agent/tools/gh-run-watch"),
-	"@oh-my-pi/pi-coding-agent/tools/manage-skill": () => import("@oh-my-pi/pi-coding-agent/tools/manage-skill"),
 	"@oh-my-pi/pi-coding-agent/tools/path-utils": () => import("@oh-my-pi/pi-coding-agent/tools/path-utils"),
 	"@oh-my-pi/pi-coding-agent/tools/security-scan": () => import("@oh-my-pi/pi-coding-agent/tools/security-scan"),
 	"@oh-my-pi/pi-coding-agent/tools/todo": () => import("@oh-my-pi/pi-coding-agent/tools/todo"),
@@ -207,8 +189,6 @@ const LOADERS: Readonly<Record<string, () => Promise<unknown>>> = {
 	"@oh-my-pi/pi-coding-agent/modes/view-model/overlays/copy-targets": () =>
 		import("@oh-my-pi/pi-coding-agent/modes/view-model/overlays/copy-targets"),
 	"@oh-my-pi/pi-tui/text/markdown/lexer": () => import("@oh-my-pi/pi-tui/text/markdown/lexer"),
-	"@oh-my-pi/pi-tui/term/render": () => import("@oh-my-pi/pi-tui/term/render"),
-	"@oh-my-pi/pi-tui/theme/plain": () => import("@oh-my-pi/pi-tui/theme/plain"),
 	"@oh-my-pi/pi-coding-agent/modes/view-model/overlays/job-tree": () =>
 		import("@oh-my-pi/pi-coding-agent/modes/view-model/overlays/job-tree"),
 	"@oh-my-pi/pi-coding-agent/modes/view-model/overlays/model-browser": () =>
@@ -217,8 +197,6 @@ const LOADERS: Readonly<Record<string, () => Promise<unknown>>> = {
 	"@oh-my-pi/pi-coding-agent/ui/overlays/settings/pages": () =>
 		import("@oh-my-pi/pi-coding-agent/ui/overlays/settings/pages"),
 	"@oh-my-pi/pi-coding-agent/utils/render-utils": () => import("@oh-my-pi/pi-coding-agent/utils/render-utils"),
-	"@oh-my-pi/pi-coding-agent/extensibility/inventory/mcp-runtime": () =>
-		import("@oh-my-pi/pi-coding-agent/extensibility/inventory/mcp-runtime"),
 	"@oh-my-pi/pi-utils": () => import("@oh-my-pi/pi-utils"),
 	"@oh-my-pi/pi-utils/ar": () => import("@oh-my-pi/pi-utils/ar"),
 	"@oh-my-pi/pi-coding-agent/session/context-usage": () => import("@oh-my-pi/pi-coding-agent/session/context-usage"),

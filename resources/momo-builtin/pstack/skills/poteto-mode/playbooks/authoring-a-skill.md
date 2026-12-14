@@ -4,7 +4,7 @@
 
 **You own the skill's voice.**
 
-1. Use the user's skill-writing skill (`writing-great-skills`) when it is installed, else the `manage_skill` tool.
+1. Draft with `writing-great-skills` if available. Create or update skills with `momo_skill` in the requested scope (project, bot or global).
 2. Validate the skill: frontmatter has `name` and `description`, referenced files exist, cross-skill links resolve.
 3. Test cases if structural. Skip if subjective.
 4. Run **Opening a PR**.

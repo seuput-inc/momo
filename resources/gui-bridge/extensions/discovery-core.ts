@@ -34,7 +34,7 @@ export interface SkillInfo {
 }
 
 /** One skill's row; `enabled` is whether the session (or the folder's settings) loads it. */
-export function skillRow(skill: DiscoveredSkill, enabled: boolean, managedProvider: string): SkillInfo {
+export function skillRow(skill: DiscoveredSkill, enabled: boolean, managedProvider?: string): SkillInfo {
 	return {
 		name: skill.name,
 		description: skill.frontmatter?.description ?? "",
@@ -44,7 +44,7 @@ export function skillRow(skill: DiscoveredSkill, enabled: boolean, managedProvid
 		provider: skill._source.provider,
 		providerName: skill._source.providerName,
 		level: skill._source?.level ?? "user",
-		managed: skill._source?.provider === managedProvider,
+		managed: managedProvider !== undefined && skill._source?.provider === managedProvider,
 		hidden: skill.frontmatter?.hide === true || skill.frontmatter?.disableModelInvocation === true,
 	};
 }

@@ -284,19 +284,12 @@ export interface SessionRpcClient {
 	}): Promise<RpcResponse>;
 	tan(work: string): Promise<RpcResponse>;
 	omfg(complaint: string): Promise<RpcResponse>;
-	setSkillEnabled(name: string, enabled: boolean): Promise<RpcResponse>;
-	manageSkill(args: {
-		action: "create" | "update" | "delete";
-		name: string;
-		description?: string;
-		body?: string;
-	}): Promise<RpcResponse>;
 	setHookEnabled(hookId: string, enabled: boolean): Promise<RpcResponse>;
 	setContextFileEnabled(contextFileId: string, enabled: boolean): Promise<RpcResponse>;
 	setPluginEnabled(pluginId: string, enabled: boolean, scope?: "user" | "project"): Promise<RpcResponse>;
 	mcpAction(
 		name: string,
-		action: "enable" | "disable" | "reconnect" | "remove" | "adopt",
+		action: "enable" | "disable" | "reconnect" | "remove" | "adopt" | "unauth",
 		scope?: "user" | "project",
 	): Promise<RpcResponse>;
 	setTodos(phases: TodoPhase[]): Promise<RpcResponse>;
@@ -673,8 +666,6 @@ export function createSessionRpcClient(transport: RpcTransport): SessionRpcClien
 		setGoal: args => rpcCommand({ type: "set_goal", ...args }),
 		tan: work => rpcCommand({ type: "tan", work }),
 		omfg: complaint => rpcCommand({ type: "omfg", complaint }),
-		setSkillEnabled: (name, enabled) => rpcCommand({ type: "set_skill_enabled", name, enabled }),
-		manageSkill: args => rpcCommand({ type: "manage_skill", ...args }),
 		setHookEnabled: (hookId, enabled) => rpcCommand({ type: "set_hook_enabled", hookId, enabled }),
 		setContextFileEnabled: (contextFileId, enabled) =>
 			rpcCommand({ type: "set_context_file_enabled", contextFileId, enabled }),

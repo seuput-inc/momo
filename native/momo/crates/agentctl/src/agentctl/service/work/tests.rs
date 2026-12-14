@@ -1556,6 +1556,7 @@ fn bot_files(root: &Scratch) -> Files {
     Files {
         mail_outbox: Some(super::super::JournalFile::default()),
         bots_root: Some(root.0.clone()),
+        momo_home: Some(root.0.clone()),
         items: Some(root.0.join("items.json")),
         ..Files::default()
     }
@@ -3512,9 +3513,7 @@ async fn only_the_owner_picks_the_approval_mode_and_skill_projects_a_bots_chats_
     let overlay = std::fs::read_to_string(flags[3].as_str().unwrap()).unwrap();
     let overlay: Value = serde_json::from_str(&overlay).unwrap();
     let dirs = overlay["skills"]["customDirectories"].as_array().unwrap();
-    for kind in [".momo", ".omp"] {
-        assert!(dirs.contains(&json!(Path::new(&repo).join(kind).join("skills"))));
-    }
+    assert_eq!(dirs, &[json!(Path::new(&repo).join(".momo/skills"))]);
     assert!(
         control
             .bots_command(json!({ "action": "update", "id": id, "chatApproval": "everything" }))

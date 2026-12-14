@@ -34,6 +34,7 @@ async fn skill_scope_version_history_and_outcomes_survive_reopening() {
     let folder = root.0.join("ada");
     let path = folder.join("skills/release-check/SKILL.md");
     let original = fs::read_to_string(&path).unwrap();
+    assert!(!folder.join(".omp").exists());
     assert!(original.starts_with(
         "---\nname: \"release-check\"\ndescription: \"Release: \\\"QA\\\" #1\"\n---\n"
     ));
@@ -674,4 +675,150 @@ async fn skills_project_install_needs_no_registered_bot() {
         fs::read_to_string(root.0.join(".momo/skills/check/SKILL.md")).unwrap(),
         content
     );
+}
+
+#[tokio::test]
+async fn global_hub_and_chat_share_native_skills_and_never_write_legacy_files() {
+    let root = Scratch::new();
+    let project = root.0.join("project");
+    fs::create_dir(&project).unwrap();
+    let (control, asked) = rig_files(
+        bot_world(project.to_str().unwrap()),
+        Caps::default(),
+        &bot_files(&root),
+        bots_main(Mails::default(), approve),
+    );
+    let hub = |params: Value| {
+        control.bots_command(json!({"action":"learning","id":"","device":null,"request":{"op":"skillHub","params":params}}))
+    };
+    let mut args = create();
+    args["scope"] = json!("global");
+    let path = root.0.join(".momo/skills/release-check/SKILL.md");
+    assert_eq!(call(&control, args.clone()).await["scope"], "global");
+    assert!(path.is_file());
+    assert!(asked.lock().unwrap().iter().any(|(method, params)| {
+        method == "confirm"
+            && params["message"]
+                .as_str()
+                .is_some_and(|s| s.contains(path.to_str().unwrap()))
+    }));
+    assert!(hub(args).await.is_err());
+    let list = hub(json!({"action":"list", "cwd":project})).await.unwrap();
+    assert_eq!(list["skills"][0]["location"], json!(path));
+    let state = control.host.state();
+    let owner = &state.tabs[1];
+    let routed = control.bot_skill_context(owner, NAME, None).await;
+    assert!(
+        routed.contains("1. Check logs.") && routed.contains("global"),
+        "{routed}"
+    );
+    let note = control
+        .stock_skill_note("bot1", &owner.cwd, owner.session_path.as_deref(), NAME)
+        .await
+        .unwrap();
+    assert!(note.contains("1. Check logs."));
+    let mut editor = create();
+    editor["name"] = json!("global-editor");
+    editor["scope"] = json!("global");
+    hub(editor).await.unwrap();
+    let list = hub(json!({"action":"list"})).await.unwrap();
+    assert_eq!(list["skills"][0]["name"], "global-editor");
+    assert_eq!(list["skills"][0]["generated"], false);
+    assert_eq!(
+        call(&control, json!({"action":"list","scope":"global"})).await["skills"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let patch = json!({"action":"patch","name":"global-editor","scope":"global","reason":"cache","workaround":"rebuild","version":1});
+    assert_eq!(call(&control, patch).await["version"], 2);
+    let global = root.0.join(".momo/skills/global-editor/SKILL.md");
+    assert!(fs::read_to_string(&global).unwrap().contains("rebuild"));
+    call(
+        &control,
+        json!({"action":"delete","scope":"global","name":"global-editor"}),
+    )
+    .await;
+    assert!(!global.exists());
+    call(&control, create()).await;
+    assert!(
+        project
+            .join(".momo/skills/release-check/SKILL.md")
+            .is_file()
+    );
+    for folder in [&root.0, &project] {
+        assert!(!folder.join(".agents").exists());
+        assert!(!folder.join(".omp").exists());
+    }
+
+    let legacy = project.join(".omp/skills/existing");
+    fs::create_dir_all(&legacy).unwrap();
+    let old = legacy.join("SKILL.md");
+    let original = "---\nname: existing\ndescription: Existing skill\n---\nRead the manual.";
+    fs::write(&old, original).unwrap();
+    let scan = call(&control, json!({"action":"scan","source":old})).await;
+    call(
+        &control,
+        json!({"action":"install","scope":"global","source":old,"digest":scan["digest"]}),
+    )
+    .await;
+    call(&control,json!({"action":"patch","name":"existing","scope":"global","reason":"cache","workaround":"rebuild"})).await;
+    assert_eq!(fs::read_to_string(old).unwrap(), original);
+    assert!(
+        fs::read_to_string(root.0.join(".momo/skills/existing/SKILL.md"))
+            .unwrap()
+            .contains("rebuild")
+    );
+}
+
+#[tokio::test]
+async fn skills_in_a_legacy_working_folder_cannot_be_mutated() {
+    let root = Scratch::new();
+    let folder = root.0.join(".omp/bots/legacy");
+    fs::create_dir_all(&folder).unwrap();
+    let (control, _) = rig_files(
+        bot_world(folder.to_str().unwrap()),
+        Caps::default(),
+        &bot_files(&root),
+        bots_main(Mails::default(), approve),
+    );
+    assert!(control.run("bot1", TOOL, create(), None).await.is_error);
+    assert!(!folder.join(".momo").exists());
+    assert!(
+        super::super::bot_files::seed(
+            &folder,
+            "legacy",
+            None,
+            None,
+            &[json!({"name": "review","content": "# Review"})]
+        )
+        .is_err()
+    );
+    assert!(!folder.join("skills").exists());
+    let linked = root.0.join(".momo");
+    if crate::fs::disk::test_symlink(&folder, &linked) {
+        let mut args = create();
+        args["scope"] = json!("global");
+        assert!(control.run("bot1", TOOL, args, None).await.is_error);
+        assert!(!folder.join("skills").exists());
+    }
+}
+
+#[tokio::test]
+async fn home_folder_skills_have_one_global_scope_and_history() {
+    let root = Scratch::new();
+    let (control, _) = rig_files(
+        bot_world(root.0.to_str().unwrap()),
+        Caps::default(),
+        &bot_files(&root),
+        bots_main(Mails::default(), approve),
+    );
+    assert!(control.run("bot1", TOOL, create(), None).await.is_error);
+    let mut args = create();
+    args["scope"] = json!("global");
+    call(&control, args).await;
+    let list = call(&control, json!({"action":"list"})).await;
+    assert_eq!(list["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(list["skills"][0]["scope"], "global");
 }

@@ -98,11 +98,6 @@ export interface CommandMenuItem {
 	 * a partial match (see `commandGuard` / `enterNeedsConfirm`).
 	 */
 	guard?: CommandGuard;
-	/**
-	 * A typed `/mcp <verb>` runs its `action`/`window` affordance (composer-submit); this one is still sent as text
-	 * because stock's own reply (a listing in the transcript) is what the person typed it for.
-	 */
-	typedAsPrompt?: boolean;
 }
 
 /** Palette sections, in display order (design spec §2 IA). */
@@ -357,13 +352,12 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 	const subWindow = (
 		name: string,
 		open: () => void,
-		opts?: { desc?: boolean; category?: CommandCategory; typedAsPrompt?: boolean },
+		opts?: { desc?: boolean; category?: CommandCategory },
 	): CommandMenuItem => ({
 		name,
 		label: t(`cmd.${keyOf(name)}`),
 		...(opts?.desc ? { description: t(`cmd.${keyOf(name)}.desc`) } : {}),
 		category: opts?.category ?? "extensions",
-		...(opts?.typedAsPrompt ? { typedAsPrompt: true } : {}),
 		affordance: { kind: "window", open },
 	});
 
@@ -442,7 +436,10 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 	};
 
 	/** /mcp enable|disable|remove|reconnect <name>; a bare invocation opens the native MCP tab. */
-	const runMcpAction = async (verb: "enable" | "disable" | "reconnect" | "remove", args?: string): Promise<void> => {
+	const runMcpAction = async (
+		verb: "enable" | "disable" | "reconnect" | "remove" | "unauth",
+		args?: string,
+	): Promise<void> => {
 		const name = args?.trim();
 		if (!name) {
 			ctx.openSettings("tools:mcp");
@@ -814,7 +811,7 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 	win("commands", "extensions", () => ctx.openSettings("tools:commands"));
 	submenu("mcp", "extensions", [
 		subWindow("mcp panel", () => ctx.openSettings("tools:mcp"), { desc: true }),
-		subWindow("mcp list", () => ctx.openSettings("tools:mcp"), { desc: true, typedAsPrompt: true }),
+		subWindow("mcp list", () => ctx.openSettings("tools:mcp"), { desc: true }),
 		// add/test are covered natively by the MCP tab (wizard + cards); reauth with a name signs in from here.
 		subWindow("mcp add", () => ctx.openSettings("tools:mcp")),
 		subAction("mcp remove", args => runMcpAction("remove", args)),
@@ -822,7 +819,7 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 		subAction("mcp enable", args => runMcpAction("enable", args)),
 		subAction("mcp disable", args => runMcpAction("disable", args)),
 		subAction("mcp reauth", args => runMcpReauth(args)),
-		sub("mcp unauth", "/mcp unauth ", "<name>"),
+		subAction("mcp unauth", args => runMcpAction("unauth", args)),
 		subAction("mcp reconnect", args => runMcpAction("reconnect", args)),
 		subAction("mcp reload", () => runMcpReload()),
 		sub("mcp resources", "/mcp resources"),

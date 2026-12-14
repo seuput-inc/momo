@@ -50,12 +50,12 @@ Present the synthesizer's full Accepted / Rejected / Backlog output and wait for
 
 File each Backlog item to your team's devex or backlog tracker without waiting. Only the Accepted list waits for approval.
 
-Never edit a skill in a built-in or installed pack (Momo's `resources/momo-builtin/`, an omp plugin). Before approval, show its destination, `.omp/skills/<skill>/` or `~/.omp/agent/skills/<skill>/`. After approval, copy the skill folder there and edit the copy. Never open a PR or push.
+Never edit a built-in or installed pack. Show the user the proposed Momo destination (`.momo/skills/<skill>/` for this project, `~/.momo/skills/<skill>/` for all projects). After approval, use `momo_skill` to create or update a local copy there. Never open a PR or push.
 
 Follow each approved row's Routing exactly:
 
 - Trivial existing-skill edit (a one-line bullet, a tightened sentence, a stale fact corrected): the parent does it directly.
-- Substantive existing-skill edit (a new section, a new pattern table, more than ~10 lines): hand to the user's skill-writing skill (`writing-great-skills`) when installed, else the `manage_skill` tool, and run its draft / test / iterate loop.
+- Substantive existing-skill edit (a new section, a new pattern table, more than ~10 lines): draft, test and iterate with `writing-great-skills` if installed. Apply the approved update with `momo_skill`.
 - `tune description: <skill path>` (the skill exists but didn't trigger when it should have): hand to `create-skill` and run its description-optimization loop.
 - `new skill via create-skill: <kebab-name>`: hand creation to `create-skill`. Do not invent the shape ad hoc.
 
