@@ -2,19 +2,25 @@
 
 ## [0.18.3] - 2026-12-15
 
-macOS에서 미리보기를 닫을 때 브라우저가 멈추던 문제와 디스크 공간 부족 알림 상태가 어긋나던 문제를 고쳤고, Windows 릴리즈 빌드 시간을 줄였습니다.
+봇 채팅에서 끊긴 MCP 도구 연결을 복구하고, 워커가 한 공급자의 사용 한도를 모두 쓰면 같은 역할에 지정된 다른 공급자로 작업을 이어갑니다.
 
+- **봇 채팅** — 계정 전환이 실패해도 기존 대화의 MCP 도구를 계속 쓸 수 있습니다. 연결 자격이 만료되면 다음 턴에 같은 대화를 다시 연결합니다. 긴급할 때 봇은 `momo_bot`의 `restart_self` 동작이나 터미널의 `momo bot restart-self`로 자기 채팅만 재시작할 수 있습니다. (#659)
+- **워커 배정** — 모델을 지원하는 활성 계정 전체의 잔여 한도와 부하를 보고 워커를 배정합니다. 작업 시작 전이나 실행 중에 한도에 도달하면 같은 모델의 다른 계정을 먼저 시도하고, 모두 소진되면 역할 목록에서 다른 공급자의 모델을 골라 대화 이력을 넘깁니다. (#660)
+- **CLI** — 재시도가 예약된 탭이 있을 때 `momo bot work list`와 MCP 도구가 데스크톱 상태를 읽지 못하던 문제를 고쳤습니다. (#661)
 - **미리보기** — macOS에서 임시 프로필로 연 미리보기도 키체인을 조회하지 않습니다. 종료할 때 키체인 응답을 기다리다 Chromium이 강제 종료되던 문제를 고쳤습니다. Windows에서 첫 페이지를 여는 동작도 안정화했습니다. (#655)
 - **디스크 공간 부족** — 공간이 확보된 뒤 다시 저장에 성공하면 공간 부족 대기 상태를 저장 잠금 안에서 바로 해제합니다. 저장이 끝났는데도 알림 상태가 잠시 공간 부족으로 남던 문제를 고쳤습니다. (#655)
-- **릴리즈** — Windows 단위 테스트를 크레이트별 세 그룹으로 나누고 `momo_core`를 통합 테스트와 같은 작업에서 빌드합니다. 중복 빌드가 없어져 릴리즈 시간이 줄었습니다. (#656)
+- **릴리즈** — Windows 단위 테스트를 크레이트별 세 그룹으로 나누고 `momo_core`를 통합 테스트와 같은 작업에서 빌드해 중복 빌드를 줄였습니다. (#656)
 
 <!-- en -->
 
-Fixed Preview hanging on close on macOS and a low disk space warning state that could fall out of step, and shortened Windows release builds.
+Bot chats can recover their MCP tools, and workers can continue with another provider assigned to the same role when a provider runs out of quota.
 
+- **Bot chats** — A failed account switch leaves the current chat's MCP tools connected. If the session lease expires, Momo reconnects the same conversation on the next turn. In an emergency, a bot can restart only its own chat using the `restart_self` action of `momo_bot` or the `momo bot restart-self` command. (#659)
+- **Worker routing** — Momo considers remaining quota and load across all active accounts that support each model. If quota runs out before or during a turn, the worker tries other accounts for the same model first, then carries the conversation over to another provider's model configured for that role. (#660)
+- **CLI** — Fixed a desktop state parsing error that blocked `momo bot work list` and MCP tools when a tab had a scheduled retry. (#661)
 - **Preview** — On macOS, Preview with a temporary profile no longer queries the Keychain, so Chromium is no longer force-quit while waiting for a Keychain response on close. The first page load on Windows is also more reliable. (#655)
 - **Low disk space** — When a retried save succeeds after space frees up, Momo clears the low disk space hold under the save lock right away, so the warning state no longer briefly outlasts the finished save. (#655)
-- **Releases** — Windows unit tests now run in three crate groups, and `momo_core` builds in the same job as the integration tests. Removing duplicate builds shortens releases. (#656)
+- **Releases** — Windows unit tests now run in three crate groups, and `momo_core` builds in the same job as the integration tests to reduce duplicate builds. (#656)
 
 ## [0.18.2] - 2026-12-15
 
