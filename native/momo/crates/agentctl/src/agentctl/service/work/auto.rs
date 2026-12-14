@@ -6,7 +6,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::super::AgentControl;
-use super::super::fail::R;
+use super::super::fail::{Fail, R};
 use super::super::host::Deadline;
 use super::super::js::{cut, trim};
 use super::super::pace::pace_line;
@@ -152,11 +152,16 @@ impl AgentControl {
             else {
                 return Vec::new();
             };
-            return self
-                .host
-                .stored_messages(&self.tab_row(tab, &path))
-                .await
-                .unwrap_or_default();
+            return match self.host.stored_messages(&self.tab_row(tab, &path)).await {
+                Ok(messages) => messages,
+                Err(_) if tab.device.is_none() && tab.agent_worker => {
+                    crate::sessions::ipc::isolated_worker(&path)
+                        .await
+                        .map(|(_, messages)| messages)
+                        .unwrap_or_default()
+                }
+                Err(_) => Vec::new(),
+            };
         }
         self.host
             .command(
@@ -384,7 +389,7 @@ impl AgentControl {
                 .await;
             // Closing the item is the opener's collection. A worker still running at `momo_item done` lost its
             // `collected` mark on that pass, and its idle edge then waited for a busy bot to rest (#602).
-            if matches!(cleanup, Some(Cleanup::ItemClosed)) {
+            if item_finished == Some(true) {
                 facts.collected = true;
             }
             if matches!(cleanup, Some(Cleanup::Throwaway))
@@ -442,18 +447,25 @@ impl AgentControl {
             if mail.as_ref().is_some_and(|s| s.waiting) {
                 continue;
             }
+            // A busy opener may keep working through many one-off requests. Its receipt
+            // of this dispatch's done report counts as collection on the next pass.
+            let delivered = mail.is_some_and(|s| s.last.kind == MailKind::Done)
+                && self.mailbox.dispatch_finished(&tab.tab_id, &caller.tab_id);
             // A successful one-off assignment needs no explicit throwaway flag.
             // Review, failure and fallback wakeups do not authorize deletion.
             if cleanup.is_none()
                 && facts.result == Verdict::Ok
                 && facts.ended == Ended::Ok
                 && facts.stored
-                && (saved_done
-                    || mail.is_some_and(|s| s.last.kind == MailKind::Done)
-                        && self.mailbox.dispatch_finished(&tab.tab_id, &caller.tab_id))
+                && (saved_done || delivered)
             {
                 cleanup = Some(Cleanup::Reported);
                 facts.throwaway = true;
+            }
+            if matches!(cleanup, Some(Cleanup::Reported))
+                || (delivered && matches!(cleanup, Some(Cleanup::Throwaway)))
+            {
+                facts.collected = true;
             }
             match auto_close_decision(&facts) {
                 AutoCloseDecision::Close {
@@ -567,6 +579,16 @@ impl AgentControl {
             && state.last.dispatch == dispatch
             && matches!(state.last.kind, MailKind::Done | MailKind::Review)
         {
+            // post_during records state before delivery. Retry a failed one-off
+            // with its original id, kind and attachments before retiring it.
+            if !open_item && !self.mailbox.dispatch_finished(&tab.tab_id, &caller.tab_id) {
+                self.mailbox
+                    .post_during(state.last.clone(), state.busy_since)
+                    .await
+                    .map_err(Fail::other)?;
+                self.arrive(&caller.tab_id);
+                return Ok(true);
+            }
             return Ok(false);
         }
         // Told once per ended turn, not once per dispatch (#168): a dispatch whose turn ended silently, was told, and

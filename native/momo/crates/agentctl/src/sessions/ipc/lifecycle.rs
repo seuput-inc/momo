@@ -59,7 +59,7 @@ fn notify_deleted(path: &str, device: Option<&str>, backend: Option<BackendId>) 
     }
 }
 
-fn hosted(path: &str) -> Vec<Value> {
+pub(super) fn hosted(path: &str) -> Vec<Value> {
     let key = path
         .ends_with(".jsonl")
         .then(|| canonical_local_path_key(path));
@@ -285,7 +285,7 @@ async fn remove_stock(index: &Binding, path: &str) -> Result<(), Fault> {
 // Isolated omp launches override PI_CODING_AGENT_DIR. Resolve only the
 // fixed account layout under this host's profile, including residual files
 // after account removal. Stock still checks the file and all companions.
-fn bot_stock_index(
+pub(super) fn stock_index(
     mut index: Binding,
     profile: Option<&Path>,
     path: &str,
@@ -333,6 +333,7 @@ fn bot_stock_index(
 }
 
 async fn cleanup_stock_file<F: Future<Output = Result<(), Fault>>>(
+    bot: bool,
     mut remove: impl FnMut() -> F,
 ) -> Result<(), Fault> {
     // Stock already treats ENOENT as success. A scanner or a just-exited
@@ -349,6 +350,9 @@ async fn cleanup_stock_file<F: Future<Output = Result<(), Fault>>>(
         {
             tokio::time::sleep(Duration::from_millis(ms)).await;
             continue;
+        }
+        if !bot {
+            return Err(error);
         }
         return Err(Fault::new(
             "bot_session_file",
@@ -457,21 +461,18 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
         owner_changed();
         Some(backend)
     } else {
+        // Resolve on the owning computer. Keep the mutation claim through
+        // retries and re-check the fixed account layout on each attempt.
         let index = binding();
-        if bot {
-            let file = opening::local_file(path, cfg!(windows)).ok_or_else(invalid)?;
-            cleanup_stock_file(|| async {
-                let Some(index) = bot_stock_index(index.clone(), ctx.user_data.as_deref(), &file)?
-                else {
-                    changed(vec![file.clone()]);
-                    return Ok(());
-                };
-                remove_stock(&index, &file).await
-            })
-            .await?;
-        } else {
-            remove_stock(&index, path).await?;
-        }
+        let file = opening::local_file(path, cfg!(windows)).ok_or_else(invalid)?;
+        cleanup_stock_file(bot, || async {
+            let Some(index) = stock_index(index.clone(), ctx.user_data.as_deref(), &file)? else {
+                changed(vec![file.clone()]);
+                return Ok(());
+            };
+            remove_stock(&index, &file).await
+        })
+        .await?;
         None
     };
     deleted::add_of(path, device, backend);
@@ -1019,6 +1020,75 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn omp_worker_delete_uses_the_owning_root_for_stop_and_retirement() {
+        let _guard = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let previous = INDEX.relock().replace(Binding {
+            profile: Some(profile.into()),
+            bots: Some(json!({"root":profile.join("bots"),"file":profile.join("bots.json")})),
+            sessions_root: Some(profile.join("default/sessions")),
+            stock_request: Some(|method, params| {
+                let file = Path::new(params["sessionPath"].as_str().unwrap());
+                let root = Path::new(params["sessionsRoot"].as_str().unwrap());
+                if file.parent().and_then(Path::parent) != Some(root) {
+                    return Err(invalid());
+                }
+                match method {
+                    "sessions.list_directory" => return Ok(json!([{"path":file, "cwd":root.join("project"),"id":"01a27200-0000-7000-8000-000000000001"}])),
+                    "sessions.messages" => return Ok(json!([{"role":"assistant","content":"Result: ok"}])),
+                    "sessions.delete" => {},
+                    _ => panic!("unexpected {method}"),
+                }
+                fs::remove_file(file).map_err(Fault::io)?;
+                Ok(Value::Null)
+            }),
+            ..Default::default()
+        });
+        let mut results = Vec::new();
+        for (mode, payload) in [
+            (
+                "stop",
+                json!({"backend":{"kind":"omp"},"resumeHandle":null}),
+            ),
+            ("auto", json!({"onlyIfClosed":true})),
+        ] {
+            let file = profile
+                .join("accounts/omp/acc_123/sessions")
+                .join(mode)
+                .join("2026-12-14_01a27200-0000-7000-8000-000000000001.jsonl");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, "{}").unwrap();
+            let mut target = payload;
+            target["sessionPath"] = json!(file);
+            let history = isolated_worker(file.to_str().unwrap()).await;
+            let result = super::super::tests::worker_delete(profile, target).await;
+            results.push((file, history, result));
+        }
+        let hidden = profile.join("accounts/omp/acc_123/sessions/hidden/2026-12-14_01a27200-0000-7000-8000-000000000001.jsonl");
+        fs::create_dir_all(hidden.parent().unwrap()).unwrap();
+        fs::write(&hidden, "{}").unwrap();
+        crate::prefs::set(
+            &profile.join("prefs.json").to_string_lossy(),
+            "sidebar.agentHidden",
+            json!([hidden]),
+        )
+        .unwrap();
+        let refused = isolated_worker(hidden.to_str().unwrap()).await;
+        *INDEX.relock() = previous;
+        assert!(refused.is_none());
+        assert!(hidden.exists());
+        for (file, history, result) in results {
+            let (row, messages) = history.expect("isolated worker history");
+            assert_eq!(Path::new(&row.path), file);
+            assert_eq!(messages.len(), 1);
+            result.unwrap();
+            assert!(!file.exists());
+            assert!(deleted::has(file.to_str().unwrap(), None));
+        }
+    }
+
     #[test]
     fn bot_delete_uses_the_owning_profiles_sessions_root_even_after_account_removal() {
         let dir = tempfile::tempdir().unwrap();
@@ -1030,7 +1100,7 @@ mod tests {
             ..Default::default()
         };
         let resolve = |file: &Path| {
-            bot_stock_index(index(), Some(profile), file.to_str().unwrap())
+            stock_index(index(), Some(profile), file.to_str().unwrap())
                 .map(|binding| binding.and_then(|index| index.sessions_root))
         };
         assert_eq!(resolve(&file).unwrap(), None);
@@ -1065,9 +1135,9 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn bot_delete_retries_a_sharing_violation_then_marks_only_exhausted_file_cleanup() {
+    async fn worker_delete_retries_sharing_violations_and_preserves_non_bot_errors() {
         let mut calls = 0;
-        cleanup_stock_file(|| {
+        cleanup_stock_file(false, || {
             calls += 1;
             std::future::ready(if calls == 1 {
                 Err(Fault::new("port_error", "sharing violation (os error 32)"))
@@ -1078,8 +1148,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(calls, 2);
+        assert_eq!(
+            cleanup_stock_file(false, || std::future::ready(Err(invalid()))).await,
+            Err(invalid())
+        );
         let mut denied = 0;
-        let error = cleanup_stock_file(|| {
+        let error = cleanup_stock_file(true, || {
             denied += 1;
             std::future::ready(Err(Fault::new("io", "PermissionDenied")))
         })

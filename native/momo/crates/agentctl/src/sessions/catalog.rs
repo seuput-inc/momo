@@ -127,6 +127,22 @@ impl Audience {
     }
 }
 
+/// Apply catalog ownership to an exact worker file outside the default stock index.
+pub(super) fn worker_visible(
+    profile: PathBuf,
+    bots: Value,
+    path: &str,
+    cwd: &str,
+) -> Result<bool, Fault> {
+    let (audience, _) = Audience::load(Scope {
+        profile,
+        bots: serde_json::from_value(bots).map_err(Fault::internal)?,
+    })?;
+    Ok(!audience.managed.contains(path)
+        && audience.visible(cwd)
+        && audience.bots.owner(cwd, Some(path), None).is_none())
+}
+
 fn unavailable(reason: &str) -> Fault {
     Fault::new("session_unavailable", reason)
 }
