@@ -113,6 +113,24 @@ impl Drop for ClosedPeers {
     }
 }
 
+/// What a local deletion of a native conversation id removes.
+enum Native {
+    /// The journal this verified owner names (and the one its provisional id was promoted to).
+    Journal(DeleteOwner),
+    /// A bot's chat whose first turn never wrote a journal: nothing on disk, only its record.
+    Unwritten,
+}
+
+/// A bot's chat that no tab holds reaches deletion with no backend, so only this
+/// host's bot registry and journals may name its owner (`catalog::bot_chat_owner`).
+async fn bot_chat_owner(ctx: &IpcContext, path: &str) -> Result<Native, Fault> {
+    let profile = ctx.user_data.clone().ok_or_else(invalid)?;
+    let bots = binding().bots.ok_or_else(invalid)?;
+    let id = path.to_owned();
+    let owner = sessions::blocking(move || catalog::bot_chat_owner(&profile, bots, &id)).await?;
+    Ok(owner.map_or(Native::Unwritten, Native::Journal))
+}
+
 /// Check every holder before closing any of them. Stock and native deletion
 /// both wait for the actual exit of every process, including detached tabs.
 async fn close(
@@ -120,7 +138,7 @@ async fn close(
     path: &str,
     device: Option<&str>,
     payload: &Value,
-) -> Result<(Option<DeleteOwner>, ClosedPeers), Fault> {
+) -> Result<(Option<Native>, ClosedPeers), Fault> {
     let window = pool_action(
         ctx.clone(),
         json!({"action":"inspect","sessionPath":path,"device":device}),
@@ -140,11 +158,17 @@ async fn close(
         return Err(running());
     }
     let target = if device.is_none() && crate::schedules::rules::native_session_id(path) {
-        Some(resolve_owner(
-            path,
-            payload,
-            peers.iter().chain(window.as_object().map(|_| &window)),
-        )?)
+        let held = !peers.is_empty() || window.is_object();
+        let named = payload.get("backend").is_some() || payload.get("resumeHandle").is_some();
+        Some(if held || named {
+            Native::Journal(resolve_owner(
+                path,
+                payload,
+                peers.iter().chain(window.as_object().map(|_| &window)),
+            )?)
+        } else {
+            bot_chat_owner(&ctx, path).await?
+        })
     } else {
         None
     };
@@ -422,7 +446,11 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
         let (method, params) = peer_delete(path, payload, bot);
         request(host, method, params, None).await?;
         DeleteOwner::verified(path, payload).map(|o| o.backend)
-    } else if let Some(target) = target {
+    } else if let Some(Native::Unwritten) = target {
+        changed(vec![path.into()]);
+        owner_changed();
+        None
+    } else if let Some(Native::Journal(target)) = target {
         let backend = target.backend;
         let profile_root = ctx.user_data.clone().ok_or_else(invalid)?;
         let mut native_id = path.to_owned();
@@ -440,10 +468,12 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
                 _promoted_lock = Mutation::begin(&confirmed, None)?;
                 // Never take the promoted conversation from a tab that reopened it.
                 let payload = json!({"onlyIfClosed":true,"backend":backend,"resumeHandle":{"backend":backend,"nativeId":confirmed}});
-                target = close(ctx, &confirmed, None, &payload)
-                    .await?
-                    .0
-                    .ok_or_else(invalid)?;
+                let Some(Native::Journal(confirmed_owner)) =
+                    close(ctx, &confirmed, None, &payload).await?.0
+                else {
+                    return Err(invalid());
+                };
+                target = confirmed_owner;
                 native_id = confirmed;
             }
         }
@@ -1087,6 +1117,164 @@ mod tests {
             assert!(!file.exists());
             assert!(deleted::has(file.to_str().unwrap(), None));
         }
+    }
+
+    /// The Bots panel's Chats deletes a chat no tab holds by its id alone: an empty New chat,
+    /// a closed chat of every backend, and a stock chat in an isolated account. Only a chat
+    /// this host's bot registry lists, with journals that verify as that bot's, may go.
+    #[tokio::test]
+    async fn bot_chats_no_tab_holds_delete_on_every_backend_and_nothing_else_does() {
+        use crate::agent::journal::{JournalHeader, JournalStore, cli_journal_id};
+        use crate::agent::{DirectApiProvider, ProviderCliKind};
+        let _guard = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let folder = profile.join("bots").join("도우미");
+        let elsewhere = profile.join("project");
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        let store = JournalStore::new(profile.join("agent-journals"));
+        let write =
+            |backend: BackendId, journal: &str, native: &str, cwd: &Path, more: &[(&str, &str)]| {
+                let mut header = JournalHeader::new(journal, backend);
+                header.cwd = Some(cwd.to_owned());
+                if matches!(backend, BackendId::ProviderCli(_)) {
+                    header
+                        .metadata
+                        .insert("catalogNativeId".into(), native.into());
+                }
+                for (key, value) in more {
+                    header.metadata.insert((*key).into(), (*value).into());
+                }
+                store.create_new(&header).unwrap();
+                store.root().join(format!("{journal}.jsonl"))
+            };
+        let cli = |kind| BackendId::ProviderCli(kind);
+        let claude = cli(ProviderCliKind::ClaudeCode);
+        let mut chats = Vec::new();
+        for (backend, id) in [
+            (claude, "8f0d3c1e-5b2a-4c7d-9e10-2a3b4c5d6e7f"),
+            (
+                cli(ProviderCliKind::Codex),
+                "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+            ),
+            (cli(ProviderCliKind::Antigravity), "antigravity-bot-chat-1"),
+        ] {
+            let journal = cli_journal_id(backend, id);
+            // An isolated account's conversation names its account in the journal.
+            let file = write(
+                backend,
+                &journal,
+                id,
+                &folder,
+                &[("accountId", "acc_0a1b2c3d4e5f")],
+            );
+            chats.push((id.to_owned(), Some(file)));
+        }
+        let direct = "direct:0f1e2d3c-4b5a-4968-8776-655443322110";
+        let file = write(
+            BackendId::DirectApi(DirectApiProvider::OpenAi),
+            "0f1e2d3c-4b5a-4968-8776-655443322110",
+            direct,
+            &folder,
+            &[],
+        );
+        chats.push((direct.to_owned(), Some(file)));
+        // New chat that never ran: its id is only in the registry.
+        let empty = "momo-pending-0123456789abcdef0123456789abcdef";
+        chats.push((empty.to_owned(), None));
+        // A provisional id whose CLI committed the named journal before the registry caught up.
+        let pending = "momo-pending-fedcba9876543210fedcba9876543210";
+        let confirmed = "5a4b3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d";
+        let promoted = write(
+            claude,
+            &cli_journal_id(claude, confirmed),
+            confirmed,
+            &folder,
+            &[("previousPendingId", pending)],
+        );
+        chats.push((pending.to_owned(), Some(promoted)));
+        // A stock chat of a bot that runs in an isolated omp account.
+        let stock = profile
+            .join("accounts/omp/acc_123/sessions/-bots-도우미")
+            .join("2026-12-15_01a27200-0000-7000-8000-000000000009.jsonl");
+        fs::create_dir_all(stock.parent().unwrap()).unwrap();
+        fs::write(&stock, "{}").unwrap();
+        let stock = stock.to_string_lossy().into_owned();
+        // Refused: a journal of the listed id in another folder, and an id two bots list.
+        let foreign = "foreign-folder-chat";
+        let foreign_file = write(
+            claude,
+            &cli_journal_id(claude, foreign),
+            foreign,
+            &elsewhere,
+            &[],
+        );
+        let shared = "momo-pending-11111111111111111111111111111111";
+        let mut sessions: Vec<String> = chats.iter().map(|(id, _)| id.clone()).collect();
+        sessions.extend([stock.clone(), foreign.into(), shared.into()]);
+        fs::write(
+            profile.join("bots.json"),
+            json!([
+                {"id":"helper","name":"도우미","folder":folder,"home":"/s/home.jsonl","sessions":sessions},
+                {"id":"other","name":"Other","folder":elsewhere,"sessions":[shared]},
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let previous = INDEX.relock().replace(Binding {
+            profile: Some(profile.into()),
+            bots: Some(json!({"root":profile.join("bots"),"file":profile.join("bots.json")})),
+            sessions_root: Some(profile.join("default/sessions")),
+            stock_request: Some(|method, params| {
+                assert_eq!(method, "sessions.delete");
+                let file = Path::new(params["sessionPath"].as_str().unwrap());
+                let root = Path::new(params["sessionsRoot"].as_str().unwrap());
+                if !file.starts_with(root) {
+                    return Err(invalid());
+                }
+                fs::remove_file(file).map_err(Fault::io)?;
+                Ok(Value::Null)
+            }),
+            ..Default::default()
+        });
+        let delete =
+            |path: &str| super::super::tests::worker_delete(profile, json!({"sessionPath":path}));
+        let mut deleted = Vec::new();
+        for (id, _) in &chats {
+            deleted.push(delete(id).await);
+        }
+        let stock_deleted = delete(&stock).await;
+        let mut refused = Vec::new();
+        for path in [
+            foreign,
+            shared,
+            "momo-pending-22222222222222222222222222222222",
+            "../bots.json",
+            "/etc/hosts",
+            &format!(
+                "{}/../outside.jsonl",
+                profile.join("default/sessions").display()
+            ),
+        ] {
+            refused.push((path.to_owned(), delete(path).await));
+        }
+        *INDEX.relock() = previous;
+        for ((id, file), result) in chats.iter().zip(deleted) {
+            result.unwrap_or_else(|error| panic!("{id}: {error:?}"));
+            assert!(deleted::has(id, None), "{id} tombstoned");
+            if let Some(file) = file {
+                assert!(!file.exists(), "{id} journal removed");
+            }
+        }
+        stock_deleted.unwrap();
+        assert!(!Path::new(&stock).exists());
+        for (path, result) in refused {
+            assert_eq!(result.unwrap_err().code, "invalid_session_path", "{path}");
+            assert!(!deleted::has(&path, None), "{path} kept");
+        }
+        assert!(foreign_file.exists());
+        assert!(profile.join("bots.json").exists());
     }
 
     #[test]
