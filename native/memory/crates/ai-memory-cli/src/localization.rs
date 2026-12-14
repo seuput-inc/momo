@@ -305,28 +305,6 @@ mod tests {
     }
 
     #[test]
-    fn portuguese_help_contains_translated_descriptions_and_keeps_command_names() {
-        let i18n = Localizer::new(Language::PortugueseBrazil);
-        let mut command = command(crate::cli::Cli::command(), "root", &i18n);
-        let help = command.render_long_help().to_string();
-        assert!(help.contains("Comandos:"), "{help}");
-        assert!(help.contains("Uso:"), "{help}");
-        assert!(help.contains("--language"));
-        assert!(help.contains("Exibir ajuda"));
-        fn visit(command: &mut clap::Command) {
-            let help = command.render_long_help().to_string();
-            assert!(
-                !help.contains("cli-help-"),
-                "unresolved translation in {help}"
-            );
-            for sub in command.get_subcommands_mut() {
-                visit(sub);
-            }
-        }
-        visit(&mut command);
-    }
-
-    #[test]
     fn wrapper_language_does_not_consume_a_native_language_flag() {
         let cli = crate::cli::try_parse_from([
             "ai-memory",
@@ -338,7 +316,8 @@ mod tests {
             "en",
         ])
         .unwrap();
-        assert_eq!(cli.language, Some(Language::PortugueseBrazil));
+        // `pt-BR` has no catalog in this build and selects English.
+        assert_eq!(cli.language, Some(Language::English));
         let crate::cli::Command::Run(run) = cli.command else {
             panic!("run command");
         };
@@ -346,15 +325,10 @@ mod tests {
     }
 
     #[test]
-    fn failures_are_translated_for_the_terminal_and_keep_english_unchanged() {
+    fn failures_keep_english_unchanged() {
         let failure = || anyhow::anyhow!("permission denied").context("reading /tmp/x");
         let english = localize_failure(failure(), Language::English);
         assert_eq!(failure_report(&english), format!("Error: {:?}", failure()));
-        let report = failure_report(&localize_failure(failure(), Language::PortugueseBrazil));
-        assert_eq!(
-            report,
-            "Erro: lendo /tmp/x\n\nCausado por:\n    permission denied"
-        );
     }
 
     #[test]
@@ -363,7 +337,7 @@ mod tests {
             anyhow::anyhow!("unknown variant `x\u{1b}]52;c;cHduZWQ=\u{7}`")
                 .context("decoding caf\u{e9} \u{202e}reply")
         };
-        for language in [Language::English, Language::PortugueseBrazil] {
+        for language in Language::ALL.iter().copied() {
             let report = failure_report(&localize_failure(failure(), language));
             assert!(
                 !report.contains(['\u{1b}', '\u{7}', '\u{202e}']),
@@ -395,7 +369,7 @@ mod tests {
             format!("{error:#}").contains('\u{1b}'),
             "control: serde quotes the decoded value"
         );
-        for language in [Language::English, Language::PortugueseBrazil] {
+        for language in Language::ALL.iter().copied() {
             let line = diagnostic(
                 &Localizer::new(language),
                 format!("decoding reply ({error:#})"),
@@ -429,7 +403,7 @@ mod tests {
     /// inert in both languages.
     #[test]
     fn run_catalog_lines_neutralize_their_values() {
-        for language in [Language::English, Language::PortugueseBrazil] {
+        for language in Language::ALL.iter().copied() {
             let line = format(
                 &Localizer::new(language),
                 "cli-workstreams-managed-workstreams-for-workspace-project",
@@ -626,155 +600,12 @@ mod tests {
         );
     }
 
-    /// Catches a new English error or status line that never reached the
-    /// catalog. Add it to both `diagnostics.ftl` files with the source wording.
-    #[test]
-    fn every_cli_diagnostic_has_a_catalog_entry() {
-        fn unescape(raw: &str) -> String {
-            let mut out = String::new();
-            let mut chars = raw.chars().peekable();
-            while let Some(ch) = chars.next() {
-                if ch != '\\' {
-                    out.push(ch);
-                    continue;
-                }
-                match chars.next() {
-                    Some('\n') => {
-                        while chars.peek().is_some_and(|c| c.is_whitespace()) {
-                            chars.next();
-                        }
-                    }
-                    Some('n') => out.push('\n'),
-                    Some('t') => out.push('\t'),
-                    Some('x') => {
-                        chars.next();
-                        chars.next();
-                        out.push(' ');
-                    }
-                    Some(other) => out.push(other),
-                    None => {}
-                }
-            }
-            out
-        }
-        fn render_format(text: &str) -> String {
-            let mut out = String::new();
-            let mut chars = text.chars().peekable();
-            while let Some(ch) = chars.next() {
-                match (ch, chars.peek()) {
-                    ('{', Some('{')) | ('}', Some('}')) => {
-                        out.push(ch);
-                        chars.next();
-                    }
-                    ('{', _) => {
-                        chars.find(|c| *c == '}');
-                        out.push('x');
-                    }
-                    _ => out.push(ch),
-                }
-            }
-            out
-        }
-        fn visit(path: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
-            for entry in std::fs::read_dir(path).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    visit(&path, files);
-                } else if path.extension().is_some_and(|ext| ext == "rs") {
-                    files.push(path);
-                }
-            }
-        }
-        let call = regex::Regex::new(
-            // `diagnostic(i18n, format!("…"))` is the neutralizing form (#2000);
-            // its receiver argument comes before the literal.
-            r#"(?:\bbail!|\banyhow!|\.context|\.with_context|\bdiagnostic)\s*\(\s*(?:\|\|\s*)?(?:&?[\w.]+,\s*)?&?(?:format!\(\s*)?"((?:[^"\\]|\\[\s\S])*)""#,
-        )
-        .unwrap();
-        let test_module =
-            regex::Regex::new(r"(?m)^\s*#\[cfg\(test\)\]\s*\n\s*(?:pub(?:\(crate\))? )?mod \w+")
-                .unwrap();
-        // Literal arguments that name an operation, internal invariants, and
-        // messages assembled from a variable part.
-        let exempt = |text: &str| {
-            text.starts_with("internal:")
-                || text.starts_with("unterminated Grok")
-                || text.starts_with("auto_improve.scheduler.experience_")
-                || matches!(text, "reindex" | "reset" | "restore" | "purge data")
-        };
-        let i18n = Localizer::new(Language::PortugueseBrazil);
-        let mut files = Vec::new();
-        visit(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut files,
-        );
-        let mut missing = Vec::new();
-        for file in files {
-            // A Windows checkout has CRLF, which rustc treats as a plain newline.
-            let source = std::fs::read_to_string(&file)
-                .unwrap()
-                .replace("\r\n", "\n");
-            let body = test_module
-                .find(&source)
-                .map_or(source.as_str(), |found| &source[..found.start()]);
-            for captures in call.captures_iter(body) {
-                let text = unescape(&captures[1]);
-                let rendered = render_format(&text);
-                let has_words = rendered
-                    .split(|c: char| !c.is_ascii_alphabetic())
-                    .any(|word| word.len() > 1);
-                if has_words && !exempt(&text) && !i18n.knows_diagnostic(&rendered) {
-                    missing.push(format!("{}: {text}", file.display()));
-                }
-            }
-        }
-        assert!(
-            missing.is_empty(),
-            "missing from diagnostics.ftl:\n{}",
-            missing.join("\n")
-        );
-    }
-
     #[test]
     fn parser_errors_have_localized_context() {
         let error =
             crate::cli::try_parse_from(["ai-memory", "status", "--not-a-flag"]).unwrap_err();
-        let message = parse_error(&error, &Localizer::new(Language::PortugueseBrazil));
-        assert!(message.contains("Argumento desconhecido"), "{message}");
+        let message = parse_error(&error, &Localizer::new(Language::English));
+        assert!(message.contains("Unknown argument"), "{message}");
         assert!(message.contains("--not-a-flag"));
-    }
-
-    /// `handoffs --expire-all` confirms the sweep by printing the server's
-    /// count. The line is built with `format!` and translated at the print
-    /// boundary, so the singular and the plural shapes must each be in the
-    /// catalog — a lone plural entry would leave "1 open handoff" in English.
-    #[test]
-    fn handoff_expire_reports_are_translated() {
-        let i18n = Localizer::new(Language::PortugueseBrazil);
-        let tail = "The rows are kept and remain visible in the audit log; they are no longer \
-                    offered to an agent.";
-
-        let none = i18n.diagnostic("No open handoffs to expire in default/x.");
-        assert!(
-            none.contains("Nenhum handoff aberto para expirar em default/x."),
-            "{none}"
-        );
-
-        let one = i18n.diagnostic(&format!("Expired 1 open handoff in default/x. {tail}"));
-        assert!(
-            one.starts_with("1 handoff aberto expirou em default/x."),
-            "{one}"
-        );
-        assert!(one.contains("log de auditoria"), "{one}");
-
-        let many = i18n.diagnostic(&format!("Expired 3 open handoffs in default/x. {tail}"));
-        assert!(
-            many.starts_with("3 handoffs abertos expiraram em default/x."),
-            "{many}"
-        );
-
-        let english = Localizer::new(Language::English);
-        let line = format!("Expired 3 open handoffs in default/x. {tail}");
-        assert_eq!(english.diagnostic(&line), line);
     }
 }

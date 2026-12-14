@@ -7479,7 +7479,7 @@ mod tests {
     /// #2010: the workstream name comes back from the server and a session
     /// id from a harness transcript. A hostile value carrying an OSC 52
     /// clipboard write, a CSI and a bidi override prints inert in both
-    /// prompts, in English and in Portuguese, while the rest of the line is
+    /// prompts, in every built-in language, while the rest of the line is
     /// still there.
     #[test]
     fn server_and_transcript_names_print_inert_in_run_prompts() {
@@ -7487,7 +7487,7 @@ mod tests {
         let name = "re\u{1b}]52;c;cHduZWQ=\u{7}search\u{1b}[2J\u{202e}";
         let id = "new\u{1b}[31mest";
         let has_control = |text: &str| text.contains(['\u{1b}', '\u{7}', '\u{202e}']);
-        for language in [Language::English, Language::PortugueseBrazil] {
+        for language in Language::ALL.iter().copied() {
             let i18n = Localizer::new(language);
             let mut output = Vec::new();
             choose_after_run(
@@ -9537,15 +9537,6 @@ mod tests {
         assert_eq!(key.len(), 1);
         assert!(key[0].contains("claude_true_yolo is deprecated and ignored"));
         assert_eq!(yolo_deprecation_notes(true, true).len(), 2);
-        let catalog =
-            ai_memory_core::i18n::Localizer::new(ai_memory_core::i18n::Language::PortugueseBrazil);
-        for note in yolo_deprecation_notes(true, true) {
-            assert_ne!(
-                catalog.diagnostic(note),
-                note,
-                "pt-BR catalog entry for {note}"
-            );
-        }
     }
 
     #[test]

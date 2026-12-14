@@ -35,6 +35,11 @@ tracing.workspace = true
 jiff.workspace = true
 uuid.workspace = true
 
+[features]
+# Only for the `#[ignore]`d local-embeddings usefulness suite
+# (tests/suite/local_embeddings.rs).
+local-embeddings = ["ai-memory-llm/local-embeddings"]
+
 [dev-dependencies]
 ai-memory-test-support.workspace = true
 async-trait.workspace = true

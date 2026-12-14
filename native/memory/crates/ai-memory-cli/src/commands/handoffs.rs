@@ -233,28 +233,10 @@ mod tests {
         assert_eq!(humanize_age_secs(-5), "just now");
     }
 
-    /// `--expire-all` confirms the sweep with the server's count: each shape,
-    /// the singular included, reaches a Portuguese terminal translated and an
-    /// English one unchanged, and the echoed scope prints inert.
+    /// `--expire-all` confirms the sweep with the server's count, the
+    /// singular included, and the echoed scope prints inert.
     #[test]
-    fn expire_report_is_localized_in_every_shape() {
-        let portuguese = Localizer::new(Language::PortugueseBrazil);
-        assert_eq!(
-            expire_report(&portuguese, 0, "default", "x"),
-            "Nenhum handoff aberto para expirar em default/x."
-        );
-        let one = expire_report(&portuguese, 1, "default", "x");
-        assert!(
-            one.starts_with("1 handoff aberto expirou em default/x."),
-            "{one}"
-        );
-        assert!(one.contains("log de auditoria"), "{one}");
-        let many = expire_report(&portuguese, 3, "default", "x");
-        assert!(
-            many.starts_with("3 handoffs abertos expiraram em default/x."),
-            "{many}"
-        );
-
+    fn expire_report_renders_every_shape() {
         let english = Localizer::new(Language::English);
         assert_eq!(
             expire_report(&english, 1, "default", "x"),
@@ -281,16 +263,16 @@ mod tests {
             confirm: false,
         };
         let endpoint = ServerEndpoint::from_pair(Some("http://127.0.0.1:9".to_owned()), None);
-        let portuguese = Localizer::new(Language::PortugueseBrazil);
-        let error = expire(&endpoint, &portuguese, "default", "x", &args)
+        let english = Localizer::new(Language::English);
+        let error = expire(&endpoint, &english, "default", "x", &args)
             .await
             .expect_err("--expire-all without --confirm refuses");
         let report = crate::localization::failure_report(&crate::localization::localize_failure(
             error,
-            Language::PortugueseBrazil,
+            Language::English,
         ));
         assert!(
-            report.contains("--expire-all marca todos os handoffs abertos em default/x"),
+            report.contains("--expire-all marks every open handoff in default/x"),
             "{report}"
         );
         assert!(

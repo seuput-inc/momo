@@ -62,7 +62,8 @@ pub struct DreamArgs {
     #[arg(long, default_value_t = 5)]
     terms: usize,
     /// What dream clusters by: the pages' terms (no embedder, Momo's
-    /// setting) or the server's default local embedder.
+    /// setting) or the server's default local embedder (needs the
+    /// `local-embeddings` feature).
     #[arg(long, value_enum, default_value_t = Vectors::Lexical)]
     embedder: Vectors,
     /// Folder holding (or receiving) the local embedder's model.
@@ -184,7 +185,12 @@ pub async fn run(args: DreamArgs) -> Result<()> {
     }
     let embedder = match args.embedder {
         Vectors::Lexical => None,
+        #[cfg(feature = "local-embeddings")]
         Vectors::Local => Some(local_embedder(&args, tmp.path(), &store, &wiki, &scopes).await?),
+        #[cfg(not(feature = "local-embeddings"))]
+        Vectors::Local => {
+            bail!("--embedder local needs ai-memory-eval built with --features local-embeddings")
+        }
     };
     let params = DecayParams {
         // Every decayable page is cold: the store as it reads once aged.
@@ -523,6 +529,7 @@ fn coord(embedder: &Arc<dyn Embedder>) -> EmbeddingCoord {
 /// into `--models` (or the snapshot) when missing, and every page of the
 /// measured projects embedded into the snapshot, as the server's startup
 /// backfill would.
+#[cfg(feature = "local-embeddings")]
 async fn local_embedder(
     args: &DreamArgs,
     snapshot: &Path,

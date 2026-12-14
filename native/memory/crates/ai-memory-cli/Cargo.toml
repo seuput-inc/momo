@@ -26,6 +26,10 @@ test = false
 [features]
 default = []
 management-ui = ["ai-memory-mcp/management-ui", "ai-memory-web/management-ui"]
+# In-process embeddings (candle + tokenizers, ~50 crates). Off in Momo's build:
+# without it `embedding_provider = "local"` is refused with a clear error and an
+# unset provider means no embedder (full-text, entity and graph search).
+local-embeddings = ["ai-memory-llm/local-embeddings"]
 
 [dependencies]
 askama.workspace = true

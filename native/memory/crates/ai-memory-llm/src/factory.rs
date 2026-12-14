@@ -159,6 +159,18 @@ pub struct ProviderConfig {
     pub extra_headers: crate::ExtraHeaders,
 }
 
+/// Model identity of the `local` provider, as stored on `page_embeddings` rows.
+pub const LOCAL_MODEL: &str = "all-MiniLM-L6-v2";
+/// Output dimensionality of [`LOCAL_MODEL`].
+pub const LOCAL_DIM: u32 = 384;
+
+/// Why an explicitly configured `local` embedding provider cannot start in a
+/// build compiled without the `local-embeddings` feature (Momo's build).
+pub const LOCAL_EMBEDDINGS_UNAVAILABLE: &str = "embedding_provider = \"local\" is not available: \
+     this ai-memory build does not include local embeddings. Set embedding_provider = \"none\" \
+     (full-text, entity and graph search) or a remote provider: openai, voyage, google, \
+     openai-compat (Ollama, LM Studio, vLLM) or copilot";
+
 /// Embedding providers available to ai-memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmbedderChoice {
@@ -174,8 +186,9 @@ pub enum EmbedderChoice {
     /// In-process pure-Rust embeddings (all-MiniLM-L6-v2, 384-dim) —
     /// no API key, no server. Requires the model files under
     /// `<data_dir>/models/` (fetched at serve startup or dropped in
-    /// manually; docs/local-embeddings.md).
-    #[cfg(feature = "local-embeddings")]
+    /// manually; docs/local-embeddings.md). Always a valid choice to name;
+    /// a build without the `local-embeddings` feature refuses to build it
+    /// with [`LOCAL_EMBEDDINGS_UNAVAILABLE`].
     Local,
     /// GitHub Copilot's OpenAI-compatible `/embeddings` endpoint. Reuses the
     /// Copilot OAuth login (no separate API key).
@@ -192,7 +205,6 @@ impl EmbedderChoice {
             Self::Voyage => "voyage",
             Self::Google => "google",
             Self::OpenAiCompat => "openai-compat",
-            #[cfg(feature = "local-embeddings")]
             Self::Local => "local",
             Self::Copilot => "copilot",
         }
@@ -295,6 +307,10 @@ pub fn build_embedder(config: EmbedderConfig) -> LlmResult<Arc<dyn Embedder>> {
             })?;
             Arc::new(crate::local::LocalEmbedder::load(&models_dir)?)
         }
+        #[cfg(not(feature = "local-embeddings"))]
+        EmbedderChoice::Local => {
+            return Err(LlmError::NotConfigured(LOCAL_EMBEDDINGS_UNAVAILABLE.into()));
+        }
         EmbedderChoice::Copilot => {
             let auth = config.copilot_auth.ok_or_else(|| {
                 LlmError::NotConfigured("copilot embedding provider requires Copilot auth".into())
@@ -324,8 +340,7 @@ pub fn try_default_embedding_dim(provider: EmbedderChoice, model: &str) -> Optio
         (EmbedderChoice::OpenAi, _) => Some(1536),
         (EmbedderChoice::Voyage, "voyage-3-large") => Some(1024),
         (EmbedderChoice::Voyage, _) => Some(1024),
-        #[cfg(feature = "local-embeddings")]
-        (EmbedderChoice::Local, _) => Some(crate::local::LOCAL_DIM),
+        (EmbedderChoice::Local, _) => Some(LOCAL_DIM),
         (EmbedderChoice::Google, "gemini-embedding-2") => Some(768),
         (EmbedderChoice::Google, "gemini-embedding-001") => Some(768),
         (EmbedderChoice::Google, _) => Some(768),

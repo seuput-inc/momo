@@ -18,11 +18,7 @@ use tokenizers::Tokenizer;
 
 use crate::embedding::Embedder;
 use crate::error::{LlmError, LlmResult};
-
-/// Model identity as stored on `page_embeddings` rows.
-pub const LOCAL_MODEL: &str = "all-MiniLM-L6-v2";
-/// Output dimensionality of [`LOCAL_MODEL`].
-pub const LOCAL_DIM: u32 = 384;
+use crate::factory::{LOCAL_DIM, LOCAL_MODEL};
 /// Token cap per input (the model's positional limit is 512; sentence
 /// embeddings degrade past ~256 anyway, matching sentence-transformers'
 /// own default).

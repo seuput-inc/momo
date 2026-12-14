@@ -30,14 +30,16 @@ uuid.workspace = true
 jiff.workspace = true
 sha2.workspace = true
 # Local in-process embeddings (2.0 item 5): pure-Rust BERT inference,
-# feature-gated so a slim build can drop the ML dependency tree.
+# feature-gated so a slim build can drop the ML dependency tree. Momo's build
+# leaves it off (its configs set `embedding_provider = "none"`); the CLI's own
+# `local-embeddings` feature turns it back on.
 candle-core = { workspace = true, optional = true }
 candle-nn = { workspace = true, optional = true }
 candle-transformers = { workspace = true, optional = true }
 tokenizers = { workspace = true, optional = true }
 
 [features]
-default = ["local-embeddings"]
+default = []
 local-embeddings = [
     "dep:candle-core",
     "dep:candle-nn",

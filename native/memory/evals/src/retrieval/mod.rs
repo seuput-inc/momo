@@ -533,10 +533,18 @@ pub async fn run(args: RetrievalArgs) -> Result<()> {
             .as_ref()
             .is_some_and(|c| c.embeddings == EvalEmbeddings::Local);
     if needs_local || args.reachability {
-        let root = PathBuf::from("evals/models");
-        if !ai_memory_llm::model_present(&root) {
-            tracing::info!("fetching the local embedding model into evals/models (~87 MB)");
-            ai_memory_llm::fetch_model(&root).await?;
+        #[cfg(not(feature = "local-embeddings"))]
+        anyhow::bail!(
+            "--embeddings local and --reachability need ai-memory-eval built with \
+             --features local-embeddings"
+        );
+        #[cfg(feature = "local-embeddings")]
+        {
+            let root = PathBuf::from("evals/models");
+            if !ai_memory_llm::model_present(&root) {
+                tracing::info!("fetching the local embedding model into evals/models (~87 MB)");
+                ai_memory_llm::fetch_model(&root).await?;
+            }
         }
     }
 

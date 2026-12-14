@@ -3275,9 +3275,12 @@ impl Config {
         // layer degrades to no-embedder if the model cannot be fetched or
         // loaded); `embedding_provider = "none"` opts out entirely, and an
         // explicitly configured provider keeps hard-failure semantics.
+        // Built without `local-embeddings` (Momo's build), an unset
+        // provider means no embedder and an explicit `local` is refused.
         let (provider_raw, defaulted) = match non_empty(self.embedding_provider.as_deref()) {
             Some("none" | "off" | "disabled") => return Ok(None),
             Some(raw) => (raw, false),
+            None if !cfg!(feature = "local-embeddings") => return Ok(None),
             None => ("local", true),
         };
         let provider = match provider_raw {
@@ -3285,7 +3288,12 @@ impl Config {
             "voyage" => EmbedderChoice::Voyage,
             "google" | "gemini" => EmbedderChoice::Google,
             "openai-compat" | "openai_compat" => EmbedderChoice::OpenAiCompat,
-            "local" => EmbedderChoice::Local,
+            "local" if cfg!(feature = "local-embeddings") => EmbedderChoice::Local,
+            "local" => {
+                return Err(LlmError::NotConfigured(
+                    ai_memory_llm::LOCAL_EMBEDDINGS_UNAVAILABLE.into(),
+                ));
+            }
             "copilot" => EmbedderChoice::Copilot,
             other => {
                 return Err(LlmError::NotConfigured(format!(
@@ -6645,6 +6653,25 @@ input_token_safety_margin = {margin}
             missing_base.embedder_config().unwrap_err(),
             LlmError::NotConfigured(msg) if msg.contains("AI_MEMORY_EMBEDDING_BASE_URL")
         ));
+    }
+
+    /// Momo's build has no in-process embedder: an unset provider is no
+    /// embedder (full-text, entity and graph search), and an explicit
+    /// `local` is refused with an error that names the way out.
+    #[cfg(not(feature = "local-embeddings"))]
+    #[test]
+    fn without_local_embeddings_unset_is_no_embedder_and_local_is_refused() {
+        assert!(Config::default().embedder_config().unwrap().is_none());
+        let local = Config {
+            embedding_provider: Some("local".into()),
+            ..Config::default()
+        };
+        let error = local.embedder_config().unwrap_err().to_string();
+        assert!(
+            error.contains("embedding_provider = \"local\" is not available"),
+            "{error}"
+        );
+        assert!(error.contains("embedding_provider = \"none\""), "{error}");
     }
 
     #[test]

@@ -531,10 +531,5 @@ mod tests {
         assert!(lines[0].contains("openai/task-model"));
         assert!(lines[0].contains("error"));
         assert!(lines[1].contains("circuit open until"));
-        let pt =
-            ai_memory_core::i18n::Localizer::new(ai_memory_core::i18n::Language::PortugueseBrazil);
-        let lines = task_chain_lines(&pt, &chains);
-        assert!(lines[0].contains("rerank"));
-        assert!(lines[0].contains(&pt.status("error")));
     }
 }
