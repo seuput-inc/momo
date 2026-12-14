@@ -424,7 +424,8 @@ impl AgentControl {
                 row.id,
                 start("wake"),
                 if matches!(frequency, ScheduleFrequency::Once { .. }) {
-                    "It is deleted once its run succeeds (a failed one stays a day).".to_owned()
+                    "It is deleted once its run ends, whether it succeeded, failed or was stopped."
+                        .to_owned()
                 } else {
                     format!(
                         "Cancel it when you no longer need it with momo_schedule {{\"action\":\"cancel\",\"id\":\"{}\"}}.",
