@@ -14,7 +14,7 @@
 //
 // Crate split (NATIVE_UNIT_CRATES, native-check's `unit-crates`): a leg may run only some lib crates' unit tests, the
 // other leg of the same OS running the rest ("momo_core" here, "!momo_core" there). It still builds with the one
-// `cargo test --workspace` command, so every unit it compiles has the workspace's features; rustc-stub.sh compiles an
+// `cargo test --workspace` command, so every unit it compiles has the workspace's features; rustc-stub.rs compiles an
 // empty stand-in for the lib-test units it leaves out, and in a `--lib` build for the libs only those units link. On
 // macOS arm64 one leg compiling all ten crates' tests beside their libs took 192-811 s (median ~590 s) while the
 // integration leg built the same lib chain in 85-208 s (release runs 49245146629, 49294402528 and 24 more): momo-core's
@@ -24,7 +24,7 @@
 //
 // Usage (in native/momo): node unit-shard.mjs <index>/<total>
 
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -103,10 +103,10 @@ export function workspaceLibManifests(metadataJson) {
 		.sort();
 }
 
-/** The one test of the stand-in rustc-stub.sh compiles in place of a unit another leg runs. */
+/** The one test of the stand-in rustc-stub.rs compiles in place of a unit another leg runs. */
 export const STAND_IN_TEST = "native_check_stand_in";
 
-export const STAND_IN_SOURCE = `// A workspace unit another native-check leg runs (.github/actions/native-check/rustc-stub.sh).
+export const STAND_IN_SOURCE = `// A workspace unit another native-check leg runs (.github/actions/native-check/rustc-stub.rs).
 #[test]
 fn ${STAND_IN_TEST}() {}
 `;
@@ -170,7 +170,7 @@ export function unitTestLegs(legs) {
 }
 
 /**
- * The workspace units a leg running `filter`'s crates compiles as stand-ins (rustc-stub.sh): the lib-test units of the
+ * The workspace units a leg running `filter`'s crates compiles as stand-ins (rustc-stub.rs): the lib-test units of the
  * other lib crates and, when `libs` (a `--lib` build, where only lib tests link libs), the libs the build compiles that
  * none of the remaining lib tests links. A build with bins and integration tests keeps every lib. `metadataJson` is a
  * full `cargo metadata` (its `resolve` graph). Throws when the filter names no workspace lib crate or leaves none.
@@ -210,9 +210,9 @@ function depsOf(nodes, id, kinds) {
 		.map(dep => dep.pkg);
 }
 
-/** rustc-stub.sh's list form of `libs`' sources: each path between colons, "" for none. */
+/** Rust's env::split_paths uses semicolons on Windows, leaving drive letters intact. */
 export function standInList(libs) {
-	return libs.length === 0 ? "" : `:${libs.map(lib => lib.srcPath).join(":")}:`;
+	return libs.map(lib => lib.srcPath).join(path.delimiter);
 }
 
 /** Workspace lib manifests that produced no test binary (must be empty). */
@@ -392,17 +392,23 @@ function swapUsage() {
 	return "";
 }
 
-/** The stand-ins and rustc-stub.sh environment of a crate-split leg (see the header), or the plain environment. */
+/** Build outside the workspace so the wrapper never lands in the Cargo cache. */
+export function buildWrapper(dir, compiler = "rustc") {
+	const wrapper = path.join(dir, process.platform === "win32" ? "rustc-stub.exe" : "rustc-stub");
+	const source = fileURLToPath(new URL("./rustc-stub.rs", import.meta.url));
+	execFileSync(compiler, ["--edition=2024", source, "-o", wrapper], { stdio: "inherit" });
+	return wrapper;
+}
+
+/** The stand-ins and rustc-stub.rs environment of a crate-split leg (see the header), or the plain environment. */
 function splitEnvironment(filter, withIntegration, metadataJson, tag) {
 	if (filter === null) {
 		if (withIntegration) throw new Error(`${tag}: NATIVE_UNIT_WITH_INTEGRATION needs NATIVE_UNIT_CRATES`);
 		return { env: process.env, dir: null };
 	}
-	if (process.platform === "win32") throw new Error(`${tag}: NATIVE_UNIT_CRATES needs rustc-stub.sh (bash), not Windows`);
 	if (process.env.RUSTC_WRAPPER)
 		throw new Error(`${tag}: NATIVE_UNIT_CRATES sets RUSTC_WRAPPER, already ${JSON.stringify(process.env.RUSTC_WRAPPER)}`);
 	const plan = standInPlan(metadataJson, filter, { libs: !withIntegration });
-	const real = libs => libs.map(lib => ({ ...lib, srcPath: fs.realpathSync(lib.srcPath) }));
 	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "native-check-stand-in-")));
 	const source = path.join(dir, "stand_in.rs");
 	fs.writeFileSync(source, STAND_IN_SOURCE);
@@ -412,9 +418,9 @@ function splitEnvironment(filter, withIntegration, metadataJson, tag) {
 	);
 	const env = {
 		...process.env,
-		RUSTC_WRAPPER: path.join(path.dirname(fileURLToPath(import.meta.url)), "rustc-stub.sh"),
-		NATIVE_UNIT_STUB_TESTS: standInList(real(plan.stubTests)),
-		NATIVE_UNIT_STUB_LIBS: standInList(real(plan.stubLibs)),
+		RUSTC_WRAPPER: buildWrapper(dir),
+		NATIVE_UNIT_STUB_TESTS: standInList(plan.stubTests),
+		NATIVE_UNIT_STUB_LIBS: standInList(plan.stubLibs),
 		NATIVE_UNIT_STUB_SOURCE: source,
 	};
 	return { env, dir };
@@ -428,11 +434,16 @@ async function main() {
 	const withIntegration = process.env.NATIVE_UNIT_WITH_INTEGRATION === "1";
 
 	const started = Date.now();
-	const metadataJson = cargo(["metadata", "--locked", "--format-version", "1", ...(filter ? [] : ["--no-deps"])]);
+	// The split needs dependency edges, but fetching other platforms' registry crates on each runner is wasted work.
+	const resolve = filter
+		? ["--filter-platform", execFileSync("rustc", ["--print", "host-tuple"], { encoding: "utf8" }).trim()]
+		: ["--no-deps"];
+	const metadataJson = cargo(["metadata", "--locked", "--format-version", "1", ...resolve]);
 	const libManifests = workspaceLibManifests(metadataJson);
 	const { env, dir } = splitEnvironment(filter, withIntegration, metadataJson, tag);
 	const selection = withIntegration ? ["--lib", "--bins", "--test", "*"] : ["--lib"];
 	const targets = [];
+	let standIns = 0;
 	let discoveredTotal = 0;
 	let shardTotal = 0;
 	async function* plans() {
@@ -453,11 +464,12 @@ async function main() {
 			const tests = parseTestList(listed.stdout);
 			const standIn = tests.includes(STAND_IN_TEST);
 			if (!includesCrate(filter, target.name)) {
-				if (!standIn) console.log(`${tag}: ${target.name} was compiled for real; another leg runs its unit tests`);
+				if (standIn) standIns++;
+				else console.log(`${tag}: ${target.name} was compiled for real; another leg runs its unit tests`);
 				continue;
 			}
 			// A stand-in stays fresh for cargo while its source exists, so a target dir reused across legs could hand one over.
-			if (standIn) throw new Error(`${tag}: ${target.name}'s unit-test binary is a rustc-stub.sh stand-in`);
+			if (standIn) throw new Error(`${tag}: ${target.name}'s unit-test binary is a rustc-stub.rs stand-in`);
 			const mine = selectShard(tests, shard, total);
 			discoveredTotal += tests.length;
 			shardTotal += mine.length;
@@ -465,7 +477,7 @@ async function main() {
 			yield { target, tests, mine, batches: invocationBatches(mine, total) };
 		}
 		console.log(
-			`${tag}: built ${targets.length} workspace --lib test binaries in ${Math.round((Date.now() - started) / 1000)}s`,
+			`${tag}: built ${targets.length - standIns} workspace --lib test binaries and ${standIns} stand-ins in ${Math.round((Date.now() - started) / 1000)}s`,
 		);
 		const missing = missingLibBinaries(libManifests, targets);
 		if (targets.length === 0 || missing.length > 0)

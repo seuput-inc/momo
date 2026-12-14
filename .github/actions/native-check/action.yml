@@ -13,7 +13,7 @@ inputs:
     description: "Optional unit-test shard specifier '<index>/<total>' (e.g. '1/2' or '2/2') when `checks` is 'unit': compiles workspace --lib test binaries once, then runs each binary directly with its sorted round-robin share of the tests (unit-shard.mjs)."
     default: ""
   unit-crates:
-    description: "Optional lib crates (target names, comma-separated) whose unit tests this leg runs, '!a,b' for every other one; '' (default) runs every lib crate's. With 'unit' it narrows that leg; with 'integration' it also builds and runs those crates' unit tests, in the same graph as the bins and integration tests. The same `cargo test --workspace` build compiles the left-out units as empty stand-ins (rustc-stub.sh), so features and units stay the workspace's. Not on Windows."
+    description: "Optional lib crates (target names, comma-separated) whose unit tests this leg runs, '!a,b' for every other one; '' (default) runs every lib crate's. With 'unit' it narrows that leg; with 'integration' it also builds and runs those crates' unit tests, in the same graph as the bins and integration tests. The same `cargo test --workspace` build compiles the left-out units as empty stand-ins (rustc-stub.rs), so features and units stay the workspace's."
     default: ""
 
 runs:
@@ -120,7 +120,7 @@ runs:
 
     # `unit-crates` on the integration leg: one `cargo test --workspace --lib --bins --test '*' --no-run` builds those
     # crates' unit tests beside the bins and integration tests (every other lib's unit tests as stand-ins) and runs them
-    # as they link; the step below then finds its targets built. macOS arm64 runs momo-core's unit tests here, since this
+    # as they link; the step below then finds its targets built. Windows and macOS arm64 run momo-core's unit tests here, since this
     # leg already builds every lib they link (the unit leg took 192-811 s compiling all ten crates' tests beside them).
     - name: cargo test (unit ${{ inputs.unit-crates }}, beside bins and integration)
       if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && inputs.checks == 'integration' && inputs.unit-crates != '' }}

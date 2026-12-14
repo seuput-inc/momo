@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import {
+	buildWrapper,
 	crateFilterCoverage,
 	discoverTestBinaries,
 	includesCrate,
@@ -18,12 +19,13 @@ import {
 	workspaceLibManifests,
 	workspaceLibTargets,
 } from "../.github/actions/native-check/unit-shard.mjs";
+import { cargoPath, rustcPath } from "./cargo";
 
 // #638: macOS arm64 runs momo-core's unit tests on the integration leg, every other lib crate's on the unit leg.
 
 const ROOT = join(import.meta.dirname, "..");
 const ACTION_DIR = join(ROOT, ".github/actions/native-check");
-const STUB = join(ACTION_DIR, "rustc-stub.sh");
+const STUB = join(ACTION_DIR, "rustc-stub.rs");
 /** A GitHub Actions expression, `${{ inner }}`, as the workflow files spell it. */
 const expr = (inner: string) => `\${{ ${inner} }}`;
 
@@ -67,8 +69,8 @@ describe("release.yml native unit tests split across the macOS legs (#638)", () 
 			["macos arm64 unit", "unit", "!momo_core"],
 			["macos arm64 integration", "integration", "momo_core"],
 		]);
-		// Linux and Windows build one leg's lib tests on 16 GB and 4 cores: unsplit (and rustc-stub.sh is bash).
-		for (const entry of nativeMatrix.filter(item => !String(item.os).startsWith("macos")))
+		// Linux remains unsplit. ci-workflow.test.ts pins the Windows partition.
+		for (const entry of nativeMatrix.filter(item => item.os === "ubuntu-latest"))
 			expect(entry["unit-crates"], String(entry.name)).toBeUndefined();
 		expect(readFileSync(join(ROOT, "native/momo/crates/core/Cargo.toml"), "utf8")).toMatch(
 			/^\[lib\]\nname = "momo_core"$/m,
@@ -313,10 +315,10 @@ describe("unit-shard.mjs stand-in plan (#638)", () => {
 		);
 	});
 
-	it("lists sources between colons for rustc-stub.sh", () => {
+	it("lists sources for the native wrapper with the host path separator", () => {
 		expect(standInList([])).toBe("");
 		expect(standInList([{ srcPath: "/w/a/src/lib.rs" }, { srcPath: "/w/b/src/lib.rs" }])).toBe(
-			":/w/a/src/lib.rs:/w/b/src/lib.rs:",
+			`/w/a/src/lib.rs${delimiter}/w/b/src/lib.rs`,
 		);
 	});
 
@@ -339,25 +341,33 @@ describe("unit-shard.mjs stand-in plan (#638)", () => {
 	});
 });
 
-describe.skipIf(process.platform === "win32")("rustc-stub.sh (#638)", () => {
+describe("native rustc wrapper (#638, #656)", () => {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "rustc-stub-test-")));
 	afterAll(() => rmSync(dir, { recursive: true, force: true }));
-	const rustc = join(dir, "fake-rustc");
-	writeFileSync(rustc, '#!/usr/bin/env bash\nprintf "%s\\n" "$@"\nexit 3\n', { mode: 0o755 });
+	const cargo = cargoPath();
+	const wrapper = buildWrapper(dir, cargo ? rustcPath(cargo) : "rustc");
+	const rustc = join(dir, "fake rustc.cjs");
+	writeFileSync(rustc, 'console.log(process.argv.slice(2).join("\\n")); process.exitCode = 3;');
 	mkdirSync(join(dir, "crates/core/src"), { recursive: true });
 	mkdirSync(join(dir, "crates/base/src"), { recursive: true });
 	const core = join(dir, "crates/core/src/lib.rs");
 	const base = join(dir, "crates/base/src/lib.rs");
+	writeFileSync(core, "");
+	writeFileSync(base, "");
 	const standIn = join(dir, "stand_in.rs");
 	const env = (extra: Record<string, string>) => ({
-		PATH: process.env.PATH ?? "",
-		NATIVE_UNIT_STUB_TESTS: `:${core}:`,
-		NATIVE_UNIT_STUB_LIBS: `:${base}:`,
+		...process.env,
+		NATIVE_UNIT_STUB_TESTS: standInList([{ srcPath: core }]),
+		NATIVE_UNIT_STUB_LIBS: standInList([{ srcPath: base }]),
 		NATIVE_UNIT_STUB_SOURCE: standIn,
 		...extra,
 	});
 	const stub = (args: string[], extra: Record<string, string> = {}) => {
-		const result = spawnSync("bash", [STUB, rustc, ...args], { cwd: dir, env: env(extra), encoding: "utf8" });
+		const result = spawnSync(wrapper, [process.execPath, rustc, ...args], {
+			cwd: dir,
+			env: env(extra),
+			encoding: "utf8",
+		});
 		return { status: result.status, args: result.stdout.split("\n").slice(0, -1), stderr: result.stderr };
 	};
 
@@ -417,8 +427,13 @@ describe.skipIf(process.platform === "win32")("rustc-stub.sh (#638)", () => {
 		expect(result.stderr).toContain("NATIVE_UNIT_STUB_SOURCE is not set");
 	});
 
-	it("is executable and hands cargo's jobserver and rustc's status through exec", () => {
-		expect(statSync(STUB).mode & 0o111).toBe(0o111);
-		expect(readFileSync(STUB, "utf8")).toMatch(/\nexec "\$\{args\[@\]\}"\n$/);
+	it("forwards the compiler status and arguments beyond cmd.exe's length limit", () => {
+		const args = ["--cfg", 'feature="test-support"', "--test", core, "-L", "x".repeat(9000)];
+		expect(stub(args)).toEqual({ status: 3, args: args.map(arg => (arg === core ? standIn : arg)), stderr: "" });
+	});
+
+	it("keeps cargo's jobserver descriptors through exec on Unix", () => {
+		if (process.platform !== "win32") expect(statSync(wrapper).mode & 0o111).toBe(0o111);
+		expect(readFileSync(STUB, "utf8")).toContain("rustc.exec()");
 	});
 });
