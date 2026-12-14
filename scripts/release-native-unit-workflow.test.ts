@@ -1,0 +1,424 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import {
+	crateFilterCoverage,
+	discoverTestBinaries,
+	includesCrate,
+	isLibKind,
+	parseCrateFilter,
+	STAND_IN_SOURCE,
+	STAND_IN_TEST,
+	standInList,
+	standInPlan,
+	unitTestLegs,
+	workspaceLibManifests,
+	workspaceLibTargets,
+} from "../.github/actions/native-check/unit-shard.mjs";
+
+// #638: macOS arm64 runs momo-core's unit tests on the integration leg, every other lib crate's on the unit leg.
+
+const ROOT = join(import.meta.dirname, "..");
+const ACTION_DIR = join(ROOT, ".github/actions/native-check");
+const STUB = join(ACTION_DIR, "rustc-stub.sh");
+/** A GitHub Actions expression, `${{ inner }}`, as the workflow files spell it. */
+const expr = (inner: string) => `\${{ ${inner} }}`;
+
+interface Step {
+	name?: string;
+	if?: string;
+	uses?: string;
+	run?: string;
+	with?: Record<string, unknown>;
+	env?: Record<string, unknown>;
+}
+
+interface MatrixEntry {
+	os?: string;
+	name?: string;
+	checks?: string;
+	shard?: string;
+	"unit-crates"?: string;
+}
+
+const releaseWorkflow = parse(readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8")) as {
+	jobs: Record<string, { steps?: Step[]; strategy?: { matrix?: { include?: MatrixEntry[] } } }>;
+};
+const action = parse(readFileSync(join(ACTION_DIR, "action.yml"), "utf8")) as {
+	inputs: Record<string, { default?: string }>;
+	runs: { steps: Step[] };
+};
+const nativeJob = releaseWorkflow.jobs.native;
+const nativeMatrix = nativeJob?.strategy?.matrix?.include ?? [];
+const steps = action.runs.steps;
+const step = (name: string) => steps.find(item => item.name === name);
+const stepIndex = (name: string) => steps.findIndex(item => item.name === name);
+const INTEGRATION_UNIT_STEP = `cargo test (unit ${expr("inputs.unit-crates")}, beside bins and integration)`;
+
+describe("release.yml native unit tests split across the macOS legs (#638)", () => {
+	it("pins momo_core's unit tests to the macOS integration leg and every other lib crate's to the unit leg", () => {
+		const mac = nativeMatrix.filter(entry => String(entry.os).startsWith("macos"));
+		expect(mac.map(entry => [entry.name, entry.checks, entry["unit-crates"]])).toEqual([
+			["macos arm64 clippy (tests)", "clippy-lib-test", undefined],
+			["macos arm64 clippy (targets)", "clippy-targets", undefined],
+			["macos arm64 unit", "unit", "!momo_core"],
+			["macos arm64 integration", "integration", "momo_core"],
+		]);
+		// Linux and Windows build one leg's lib tests on 16 GB and 4 cores: unsplit (and rustc-stub.sh is bash).
+		for (const entry of nativeMatrix.filter(item => !String(item.os).startsWith("macos")))
+			expect(entry["unit-crates"], String(entry.name)).toBeUndefined();
+		expect(readFileSync(join(ROOT, "native/momo/crates/core/Cargo.toml"), "utf8")).toMatch(
+			/^\[lib\]\nname = "momo_core"$/m,
+		);
+	});
+
+	it("forwards the matrix's unit-crates and shard to native-check", () => {
+		const check = nativeJob?.steps?.find(item => item.uses === "./.github/actions/native-check");
+		expect(check?.with).toEqual({
+			checks: expr("matrix.checks"),
+			shard: expr("matrix.shard"),
+			"unit-crates": expr("matrix.unit-crates"),
+		});
+	});
+
+	it("runs every lib crate's unit tests exactly once on each OS", () => {
+		const oses = [...new Set(nativeMatrix.map(entry => String(entry.os)))].sort();
+		expect(oses).toEqual(["macos-latest", "ubuntu-latest", "windows-latest"]);
+		for (const os of oses) {
+			const legs = nativeMatrix
+				.filter(entry => entry.os === os)
+				.map(entry => ({ checks: String(entry.checks), shard: entry.shard, unitCrates: entry["unit-crates"] }));
+			expect(crateFilterCoverage(unitTestLegs(legs)), os).toEqual([]);
+		}
+	});
+});
+
+describe("native-check action: unit-crates (#638)", () => {
+	it("defaults unit-crates to every lib crate and forwards it to both unit steps", () => {
+		expect(action.inputs["unit-crates"]?.default).toBe("");
+		for (const name of ["cargo test (unit)", `cargo test (unit shard ${expr("inputs.shard")})`])
+			expect(step(name)?.env?.NATIVE_UNIT_CRATES, name).toBe(expr("inputs.unit-crates"));
+	});
+
+	it("builds the integration leg's unit tests in one graph with the bins and integration tests, before they run", () => {
+		const unit = step(INTEGRATION_UNIT_STEP);
+		expect(unit).toBeDefined();
+		for (const condition of [
+			"!cancelled()",
+			"steps.toolchain.outcome == 'success'",
+			"inputs.checks == 'integration'",
+			"inputs.unit-crates != ''",
+		])
+			expect(unit?.if).toContain(condition);
+		expect(unit?.env).toEqual({
+			UNIT_SHARD_SCRIPT: `${expr("github.action_path")}/unit-shard.mjs`,
+			NATIVE_UNIT_CRATES: expr("inputs.unit-crates"),
+			NATIVE_UNIT_WITH_INTEGRATION: "1",
+		});
+		expect(unit?.run).toBe('node "$UNIT_SHARD_SCRIPT" "1/1"');
+		const integration = stepIndex("cargo test (bins and integration)");
+		expect(stepIndex(INTEGRATION_UNIT_STEP)).toBe(integration - 1);
+		expect(step("cargo test (bins and integration)")?.run).toBe("cargo test --locked --workspace --bins --test '*'");
+		expect(step("cargo test (doc)")?.run).toBe("cargo test --locked --workspace --doc");
+		const source = readFileSync(join(ACTION_DIR, "unit-shard.mjs"), "utf8");
+		expect(source).toContain('const selection = withIntegration ? ["--lib", "--bins", "--test", "*"] : ["--lib"];');
+		expect(source).toContain('"test", "--locked", "--workspace", ...selection, "--no-run"');
+	});
+
+	it("keeps the fast CI profiles and the split clippy/test caches", () => {
+		const profiles = step("Configure fast CI Cargo profiles")?.run ?? "";
+		for (const line of [
+			'echo "CARGO_INCREMENTAL=0"',
+			'echo "CARGO_PROFILE_DEV_DEBUG=0"',
+			'echo "CARGO_PROFILE_TEST_DEBUG=0"',
+			'echo "CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=off"',
+			'echo "CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=off"',
+		])
+			expect(profiles).toContain(line);
+		expect(steps.find(item => item.uses === "./.github/actions/native-toolchain")?.with?.["shared-key"]).toBe(
+			expr("startsWith(inputs.checks, 'clippy') && 'native-check-clippy-debug0' || 'native-check-test-debug0'"),
+		);
+	});
+});
+
+describe("unit-shard.mjs crate filters (#638)", () => {
+	it("parses unit-crates", () => {
+		for (const spec of [undefined, "", "  "]) expect(parseCrateFilter(spec)).toBeNull();
+		expect(parseCrateFilter("momo_core")).toEqual({ exclude: false, names: ["momo_core"] });
+		expect(parseCrateFilter("!momo_core")).toEqual({ exclude: true, names: ["momo_core"] });
+		expect(parseCrateFilter(" momo_b, momo_a,momo_b ")).toEqual({ exclude: false, names: ["momo_a", "momo_b"] });
+		for (const spec of ["momo-core", "!", "a,,b", "!!a", "a b"])
+			expect(() => parseCrateFilter(spec), spec).toThrow("Invalid native-check unit-crates");
+	});
+
+	it("selects crates", () => {
+		expect(includesCrate(null, "momo_core")).toBe(true);
+		expect(includesCrate(parseCrateFilter("momo_core"), "momo_core")).toBe(true);
+		expect(includesCrate(parseCrateFilter("momo_core"), "momo_base")).toBe(false);
+		expect(includesCrate(parseCrateFilter("!momo_core"), "momo_core")).toBe(false);
+		expect(includesCrate(parseCrateFilter("!momo_core"), "momo_base")).toBe(true);
+	});
+
+	it("reports each crate a set of legs would skip or run twice", () => {
+		const f = parseCrateFilter;
+		expect(crateFilterCoverage([null])).toEqual([]);
+		expect(crateFilterCoverage([f("!momo_core"), f("momo_core")])).toEqual([]);
+		expect(crateFilterCoverage([f("!a,b"), f("a"), f("b")])).toEqual([]);
+		expect(crateFilterCoverage([f("!momo_core")])).toEqual([{ name: "momo_core", legs: 0 }]);
+		expect(crateFilterCoverage([f("momo_core")])).toEqual([{ name: "(any other crate)", legs: 0 }]);
+		expect(crateFilterCoverage([f("!momo_core"), null])).toEqual([{ name: "(any other crate)", legs: 2 }]);
+		expect(crateFilterCoverage([f("momo_core"), null])).toEqual([{ name: "momo_core", legs: 2 }]);
+		expect(crateFilterCoverage([])).toEqual([{ name: "(any other crate)", legs: 0 }]);
+	});
+
+	it("counts each leg's unit-test run, a full shard set once", () => {
+		const f = parseCrateFilter;
+		expect(
+			unitTestLegs([
+				{ checks: "clippy" },
+				{ checks: "unit", shard: "2/2" },
+				{ checks: "unit", shard: "1/2" },
+				{ checks: "integration" },
+				{ checks: "clippy-lib-test", unitCrates: "momo_core" },
+			]),
+		).toEqual([null]);
+		expect(
+			unitTestLegs([
+				{ checks: "unit", unitCrates: "!momo_core" },
+				{ checks: "integration", unitCrates: "momo_core" },
+				{ checks: "all" },
+			]),
+		).toEqual([f("!momo_core"), f("momo_core"), null]);
+		expect(() => unitTestLegs([{ checks: "unit", shard: "1/2" }])).toThrow("are 1 of 2");
+		expect(() =>
+			unitTestLegs([
+				{ checks: "unit", shard: "1/2" },
+				{ checks: "unit", shard: "1/2" },
+			]),
+		).toThrow("are 1, 1 of 2");
+	});
+});
+
+/** A `cargo metadata` shaped like the workspace: checks -build-> base -> remote; agentctl (dev: remote) -> core. */
+function fixtureMetadata() {
+	const lib = (crate: string, extra: Record<string, unknown> = {}) => ({
+		id: `path+file:///w/crates/${crate}#0.1.0`,
+		name: `momo-${crate}`,
+		manifest_path: `/w/crates/${crate}/Cargo.toml`,
+		targets: [{ name: `momo_${crate}`, kind: ["lib"], src_path: `/w/crates/${crate}/src/lib.rs`, ...extra }],
+	});
+	const id = (crate: string) => `path+file:///w/crates/${crate}#0.1.0`;
+	const dep = (crate: string, kind: string | null = null) => ({ pkg: id(crate), dep_kinds: [{ kind }] });
+	const packages = [
+		lib("base"),
+		lib("checks"),
+		lib("remote"),
+		lib("agentctl"),
+		lib("shellenv"),
+		lib("core"),
+		lib("notest", { test: false }),
+		{
+			id: id("cli"),
+			name: "momo-cli",
+			manifest_path: "/w/crates/cli/Cargo.toml",
+			targets: [{ name: "momo", kind: ["bin"], src_path: "/w/crates/cli/src/main.rs" }],
+		},
+		{
+			id: "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.0",
+			name: "serde",
+			manifest_path: "/r/serde/Cargo.toml",
+			targets: [{ name: "serde", kind: ["lib"], src_path: "/r/serde/src/lib.rs" }],
+		},
+	];
+	const nodes = [
+		{ id: id("base"), deps: [dep("checks", "build"), { pkg: packages[8]?.id, dep_kinds: [{ kind: null }] }] },
+		{ id: id("checks"), deps: [] },
+		{ id: id("remote"), deps: [dep("base"), dep("shellenv", "dev")] },
+		{ id: id("agentctl"), deps: [dep("base"), dep("remote", "dev")] },
+		{ id: id("shellenv"), deps: [] },
+		{ id: id("core"), deps: [dep("agentctl"), dep("base"), dep("shellenv")] },
+		{ id: id("notest"), deps: [] },
+		{ id: id("cli"), deps: [dep("core")] },
+	];
+	return JSON.stringify({
+		packages,
+		workspace_members: packages.slice(0, 8).map(pkg => pkg.id),
+		resolve: { nodes },
+	});
+}
+
+describe("unit-shard.mjs stand-in plan (#638)", () => {
+	const metadata = fixtureMetadata();
+	const names = (libs: { name: string }[]) => libs.map(lib => lib.name).sort();
+
+	it("lists the workspace's testable lib targets", () => {
+		expect(names(workspaceLibTargets(metadata))).toEqual([
+			"momo_agentctl",
+			"momo_base",
+			"momo_checks",
+			"momo_core",
+			"momo_remote",
+			"momo_shellenv",
+		]);
+		expect(workspaceLibManifests(metadata)).toEqual(
+			workspaceLibTargets(metadata)
+				.map(lib => lib.manifestPath)
+				.sort(),
+		);
+		for (const kind of ["lib", "rlib", "cdylib", "staticlib", "dylib"]) expect(isLibKind(kind), kind).toBe(true);
+		for (const kind of ["bin", "test", "bench", "example", "custom-build"]) expect(isLibKind(kind), kind).toBe(false);
+	});
+
+	it("stubs the other crates' unit tests and, in a --lib build, the libs only they link", () => {
+		const plan = standInPlan(metadata, { exclude: true, names: ["momo_core"] }, { libs: true });
+		expect(names(plan.run)).toEqual(["momo_agentctl", "momo_base", "momo_checks", "momo_remote", "momo_shellenv"]);
+		expect(names(plan.stubTests)).toEqual(["momo_core"]);
+		// momo_core's tests alone link agentctl; remote's unit tests link shellenv (a dev-dependency), so it stays.
+		expect(names(plan.stubLibs)).toEqual(["momo_agentctl"]);
+	});
+
+	it("keeps a lib a remaining unit test links through a dev-dependency, but not a dependency's dev-dependencies", () => {
+		const plan = standInPlan(metadata, { exclude: false, names: ["momo_agentctl"] }, { libs: true });
+		expect(names(plan.run)).toEqual(["momo_agentctl"]);
+		expect(names(plan.stubTests)).toEqual(["momo_base", "momo_checks", "momo_core", "momo_remote", "momo_shellenv"]);
+		expect(names(plan.stubLibs)).toEqual(["momo_agentctl", "momo_shellenv"]);
+	});
+
+	it("keeps every lib beside bins and integration tests", () => {
+		const plan = standInPlan(metadata, { exclude: false, names: ["momo_core"] }, { libs: false });
+		expect(names(plan.run)).toEqual(["momo_core"]);
+		expect(names(plan.stubTests)).toEqual([
+			"momo_agentctl",
+			"momo_base",
+			"momo_checks",
+			"momo_remote",
+			"momo_shellenv",
+		]);
+		expect(plan.stubLibs).toEqual([]);
+	});
+
+	it("rejects a filter naming no workspace lib crate, or leaving none", () => {
+		expect(() => standInPlan(metadata, { exclude: true, names: ["momo_cor"] }, { libs: true })).toThrow(
+			"names no workspace lib crate: momo_cor",
+		);
+		expect(() => standInPlan(metadata, { exclude: false, names: ["momo"] }, { libs: false })).toThrow(
+			"names no workspace lib crate: momo",
+		);
+		const all = names(workspaceLibTargets(metadata));
+		expect(() => standInPlan(metadata, { exclude: true, names: all }, { libs: true })).toThrow(
+			"leaves no lib crate to test",
+		);
+	});
+
+	it("lists sources between colons for rustc-stub.sh", () => {
+		expect(standInList([])).toBe("");
+		expect(standInList([{ srcPath: "/w/a/src/lib.rs" }, { srcPath: "/w/b/src/lib.rs" }])).toBe(
+			":/w/a/src/lib.rs:/w/b/src/lib.rs:",
+		);
+	});
+
+	it("marks a stand-in with one test and records each test binary's target kinds", () => {
+		expect(STAND_IN_TEST).toBe("native_check_stand_in");
+		expect(STAND_IN_SOURCE).toContain(`#[test]\nfn ${STAND_IN_TEST}() {}`);
+		const artifact = (name: string, kind: string[]) =>
+			JSON.stringify({
+				reason: "compiler-artifact",
+				profile: { test: true },
+				executable: `/t/${name}`,
+				manifest_path: "/w/crates/core/Cargo.toml",
+				target: { name, kind },
+			});
+		const found = discoverTestBinaries([artifact("momo_core", ["lib"]), artifact("smoke", ["test"])].join("\n"));
+		expect(found.map(target => [target.name, target.kinds])).toEqual([
+			["momo_core", ["lib"]],
+			["smoke", ["test"]],
+		]);
+	});
+});
+
+describe.skipIf(process.platform === "win32")("rustc-stub.sh (#638)", () => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "rustc-stub-test-")));
+	afterAll(() => rmSync(dir, { recursive: true, force: true }));
+	const rustc = join(dir, "fake-rustc");
+	writeFileSync(rustc, '#!/usr/bin/env bash\nprintf "%s\\n" "$@"\nexit 3\n', { mode: 0o755 });
+	mkdirSync(join(dir, "crates/core/src"), { recursive: true });
+	mkdirSync(join(dir, "crates/base/src"), { recursive: true });
+	const core = join(dir, "crates/core/src/lib.rs");
+	const base = join(dir, "crates/base/src/lib.rs");
+	const standIn = join(dir, "stand_in.rs");
+	const env = (extra: Record<string, string>) => ({
+		PATH: process.env.PATH ?? "",
+		NATIVE_UNIT_STUB_TESTS: `:${core}:`,
+		NATIVE_UNIT_STUB_LIBS: `:${base}:`,
+		NATIVE_UNIT_STUB_SOURCE: standIn,
+		...extra,
+	});
+	const stub = (args: string[], extra: Record<string, string> = {}) => {
+		const result = spawnSync("bash", [STUB, rustc, ...args], { cwd: dir, env: env(extra), encoding: "utf8" });
+		return { status: result.status, args: result.stdout.split("\n").slice(0, -1), stderr: result.stderr };
+	};
+
+	it("compiles the stand-in for a listed lib-test unit, by absolute or relative source path", () => {
+		for (const source of [core, "crates/core/src/lib.rs"]) {
+			const args = [
+				"--crate-name",
+				"momo_core",
+				"--edition=2024",
+				source,
+				"--test",
+				"--emit=link",
+				"-C",
+				"opt-level=1",
+			];
+			expect(stub(args), source).toEqual({
+				status: 3,
+				args: args.map(arg => (arg === source ? standIn : arg)),
+				stderr: "",
+			});
+		}
+	});
+
+	it("compiles the stand-in for a listed lib unit, either --crate-type form", () => {
+		for (const crateType of [["--crate-type", "lib"], ["--crate-type=rlib"], ["--crate-type", "rlib"]]) {
+			const args = ["--crate-name", "momo_base", "--edition=2024", "crates/base/src/lib.rs", ...crateType];
+			expect(stub(args).args, crateType.join(" ")).toEqual(
+				args.map(arg => (arg === "crates/base/src/lib.rs" ? standIn : arg)),
+			);
+		}
+	});
+
+	it("passes everything else to rustc unchanged", () => {
+		for (const args of [
+			// The lib of a crate whose tests are stubbed, and the tests of a crate whose lib is.
+			["--crate-name", "momo_core", core, "--crate-type", "lib"],
+			["--crate-name", "momo_base", base, "--test"],
+			// A bin, a build script, cargo's probes, and a path only ending in a listed one.
+			["--crate-name", "momo", base, "--crate-type", "bin"],
+			["--crate-name", "build_script_build", "crates/core/build.rs", "--crate-type", "bin"],
+			["-vV"],
+			["-", "--crate-name", "___", "--print=file-names", "--crate-type", "lib"],
+			["--crate-name", "momo_core", `/elsewhere${core}`, "--test"],
+		]) {
+			expect(stub(args), args.join(" ")).toEqual({ status: 3, args, stderr: "" });
+		}
+		const empty = stub(["--crate-name", "momo_core", core, "--test"], {
+			NATIVE_UNIT_STUB_TESTS: "",
+			NATIVE_UNIT_STUB_LIBS: "",
+		});
+		expect(empty.args).toEqual(["--crate-name", "momo_core", core, "--test"]);
+	});
+
+	it("fails loudly without a stand-in source", () => {
+		const result = stub(["--crate-name", "momo_core", core, "--test"], { NATIVE_UNIT_STUB_SOURCE: "" });
+		expect(result.status).not.toBe(0);
+		expect(result.stderr).toContain("NATIVE_UNIT_STUB_SOURCE is not set");
+	});
+
+	it("is executable and hands cargo's jobserver and rustc's status through exec", () => {
+		expect(statSync(STUB).mode & 0o111).toBe(0o111);
+		expect(readFileSync(STUB, "utf8")).toMatch(/\nexec "\$\{args\[@\]\}"\n$/);
+	});
+});

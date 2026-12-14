@@ -7,10 +7,13 @@ description: cargo fmt (Linux), clippy with warnings denied and the workspace's 
 
 inputs:
   checks:
-    description: "Which checks to run: 'all' (default), 'clippy' (fmt+clippy), 'clippy-lib-test' (clippy --lib --profile test), 'clippy-targets' (clippy --lib --bins --test '*'), 'unit' (cargo test --lib), or 'integration' (cargo test --bins --test '*' and --doc)."
+    description: "Which checks to run: 'all' (default), 'clippy' (fmt+clippy), 'clippy-lib-test' (clippy --lib --profile test), 'clippy-targets' (clippy --lib --bins --test '*'), 'unit' (cargo test --lib), or 'integration' (cargo test --bins --test '*' and --doc, plus `unit-crates`' unit tests when given)."
     default: "all"
   shard:
     description: "Optional unit-test shard specifier '<index>/<total>' (e.g. '1/2' or '2/2') when `checks` is 'unit': compiles workspace --lib test binaries once, then runs each binary directly with its sorted round-robin share of the tests (unit-shard.mjs)."
+    default: ""
+  unit-crates:
+    description: "Optional lib crates (target names, comma-separated) whose unit tests this leg runs, '!a,b' for every other one; '' (default) runs every lib crate's. With 'unit' it narrows that leg; with 'integration' it also builds and runs those crates' unit tests, in the same graph as the bins and integration tests. The same `cargo test --workspace` build compiles the left-out units as empty stand-ins (rustc-stub.sh), so features and units stay the workspace's. Not on Windows."
     default: ""
 
 runs:
@@ -98,6 +101,7 @@ runs:
       working-directory: native/momo
       env:
         UNIT_SHARD_SCRIPT: ${{ github.action_path }}/unit-shard.mjs
+        NATIVE_UNIT_CRATES: ${{ inputs.unit-crates }}
       # Start tests as Cargo finishes linking (all on macOS, heavy crates first on Linux).
       run: node "$UNIT_SHARD_SCRIPT" "1/1"
 
@@ -108,10 +112,25 @@ runs:
       env:
         SHARD_SPEC: ${{ inputs.shard }}
         UNIT_SHARD_SCRIPT: ${{ github.action_path }}/unit-shard.mjs
+        NATIVE_UNIT_CRATES: ${{ inputs.unit-crates }}
       # Builds the workspace --lib test binaries once and runs this shard's tests from those executables directly
       # (never another `cargo test -p`/`--manifest-path`, whose per-package feature set rebuilt each crate: ~10.5 min
       # per Windows shard in run 48234635067). It fails when a workspace lib crate has no test binary.
       run: node "$UNIT_SHARD_SCRIPT" "$SHARD_SPEC"
+
+    # `unit-crates` on the integration leg: one `cargo test --workspace --lib --bins --test '*' --no-run` builds those
+    # crates' unit tests beside the bins and integration tests (every other lib's unit tests as stand-ins) and runs them
+    # as they link; the step below then finds its targets built. macOS arm64 runs momo-core's unit tests here, since this
+    # leg already builds every lib they link (the unit leg took 192-811 s compiling all ten crates' tests beside them).
+    - name: cargo test (unit ${{ inputs.unit-crates }}, beside bins and integration)
+      if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && inputs.checks == 'integration' && inputs.unit-crates != '' }}
+      shell: bash
+      working-directory: native/momo
+      env:
+        UNIT_SHARD_SCRIPT: ${{ github.action_path }}/unit-shard.mjs
+        NATIVE_UNIT_CRATES: ${{ inputs.unit-crates }}
+        NATIVE_UNIT_WITH_INTEGRATION: "1"
+      run: node "$UNIT_SHARD_SCRIPT" "1/1"
 
     # Use `--test '*'` (integration tests in `tests/*.rs` only), NEVER `--tests`!
     # In Cargo, `--tests` includes `lib` unit tests (`momo-core`'s 3,575 unit tests), which duplicates the `unit` leg

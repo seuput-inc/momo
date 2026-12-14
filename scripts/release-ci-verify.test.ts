@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { crateFilterCoverage, unitTestLegs } from "../.github/actions/native-check/unit-shard.mjs";
 import {
 	ALLOWED_OPTIONAL_JOB_CONCLUSIONS,
 	CI_WORKFLOW_PATH,
@@ -212,6 +213,46 @@ describe("release-ci-verify", () => {
 		}
 		expect(REQUIRED_CI_JOBS).toHaveLength(14);
 		expect([...REQUIRED_CI_JOBS].sort()).toEqual([...derived].sort());
+	});
+
+	// A CI run accepted here stands in for release.yml's own `native` job (ci_verified), so its native legs must run every
+	// lib crate's unit tests on each OS exactly once: a `unit-crates` split needs its complement on another leg (#638).
+	it("accepts only CI native legs that run every lib crate's unit tests exactly once per OS", () => {
+		type Leg = { os?: string; name?: string; checks?: string; shard?: string; "unit-crates"?: string };
+		type Job = { "runs-on"?: string; steps?: Array<{ uses?: string; with?: Record<string, unknown> }> };
+		const read = (file: string) =>
+			parse(fs.readFileSync(path.join(ROOT, file), "utf8")) as { jobs: Record<string, Job> };
+		const ciNative = read(".github/workflows/ci.yml").jobs.native as Job & {
+			strategy: { matrix: { include: string } };
+		};
+		const macNative = read(".github/workflows/mac-checks.yml").jobs.native as Job & {
+			strategy: { matrix: { include: Leg[] } };
+		};
+		const ciLegs = [...String(ciNative.strategy.matrix.include).matchAll(/\{"os":[^}]*\}/g)].map(
+			match => JSON.parse(match[0]) as Leg,
+		);
+		const macLegs = macNative.strategy.matrix.include.map(leg => ({ ...leg, os: macNative["runs-on"] }));
+		expect(macLegs.map(leg => `mac / native (${leg.name})`).sort()).toEqual([...REQUIRED_MAC_CI_JOBS].sort());
+
+		const byOs = new Map<string, Leg[]>();
+		for (const [job, legs] of [
+			[ciNative, ciLegs],
+			[macNative, macLegs],
+		] as const) {
+			const inputs = job.steps?.find(item => item.uses === "./.github/actions/native-check")?.with ?? {};
+			for (const leg of legs) {
+				for (const key of ["checks", "shard", "unit-crates"] as const)
+					if (key in leg) expect(inputs[key], `${leg.name}: ${key}`).toBe(`\${{ matrix.${key} }}`);
+				byOs.set(String(leg.os), [...(byOs.get(String(leg.os)) ?? []), leg]);
+			}
+		}
+		expect([...byOs.keys()].sort()).toEqual(["macos-latest", "ubuntu-latest", "windows-latest"]);
+		for (const [os, legs] of byOs) {
+			const runs = unitTestLegs(
+				legs.map(leg => ({ checks: String(leg.checks), shard: leg.shard, unitCrates: leg["unit-crates"] })),
+			);
+			expect(crateFilterCoverage(runs), os).toEqual([]);
+		}
 	});
 
 	describe("selectCandidateRuns", () => {
