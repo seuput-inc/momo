@@ -385,10 +385,16 @@ it("keeps this computer's bots in the launch cache through many row updates (#13
 			remove: [],
 			counts: {},
 		});
-		f.change(null);
-		await vi.waitFor(() =>
-			expect(useBotsStore.getState().state.items.some(item => item.version === version)).toBe(true),
-		);
+		// Wait for this push to publish before delivering the next one. Polling
+		// for each row adds an entire waitFor interval to every update.
+		await new Promise<void>(resolve => {
+			const unsubscribe = useBotsStore.subscribe(() => {
+				unsubscribe();
+				resolve();
+			});
+			f.change(null);
+		});
+		expect(useBotsStore.getState().state.items.some(item => item.version === version)).toBe(true);
 	}
 	vi.resetModules();
 	const restored = (await import("./bots")).useBotsStore.getState();

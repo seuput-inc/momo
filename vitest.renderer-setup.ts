@@ -5,6 +5,17 @@
 import { parseHTML } from "linkedom";
 import { beforeAll } from "vitest";
 
+// Linkedom forwards unknown window properties to Node. With no storage file,
+// reading Node 25's getter warns in every worker and returns an empty object
+// on which even localStorage?.setItem throws. Leave storage to each fixture.
+if (
+	Object.getOwnPropertyDescriptor(globalThis, "localStorage")?.get &&
+	!process.execArgv.some(flag => flag.startsWith("--localstorage-file")) &&
+	!process.env.NODE_OPTIONS?.includes("--localstorage-file")
+) {
+	Reflect.deleteProperty(globalThis, "localStorage");
+}
+
 const documentProto = Object.getPrototypeOf(parseHTML("<!doctype html><html></html>").document) as object;
 if (!("compatMode" in documentProto)) {
 	Object.defineProperty(documentProto, "compatMode", { configurable: true, get: () => "CSS1Compat" });

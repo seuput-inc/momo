@@ -6,17 +6,18 @@
  * deliberate exception carries `locale-ok: <reason>` in a comment on the line.
  */
 import ts from "@typescript/typescript6";
+import { rendererTree } from "./lint-tsx.mjs";
 
 const METHODS = new Set(["toLocaleString", "toLocaleDateString", "toLocaleTimeString"]);
 
 /**
- * @param {string} source
+ * @param {string | ts.SourceFile} source
  * @param {string} [fileName]
  * @returns {{ line: number; text: string }[]}
  */
 export function findLocaleViolations(source, fileName = "file.tsx") {
-	const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-	const lines = source.split("\n");
+	const file = rendererTree(source, fileName);
+	const lines = file.text.split("\n");
 	/** @type {{ line: number; text: string }[]} */
 	const found = [];
 	/** @param {ts.Node} node */

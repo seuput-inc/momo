@@ -30,19 +30,19 @@ import { INSTALLED_OMP as omp } from "./test-bridge-probe";
  */
 afterAll(runCleanups, CLEANUP_MS);
 
-async function busyOmp(prompt: string): Promise<{ provider: Provider; session: Omp }> {
+async function busyOmp(prompt: string, assert = expect): Promise<{ provider: Provider; session: Omp }> {
 	const provider = await startProvider();
 	atEnd(() => provider.close());
-	const session = await startOmp(provider);
+	const session = await startOmp(provider, undefined, assert);
 	// Stock writes the session file with its first reply; the turn under test comes after it.
 	await session.send({ type: "prompt", message: "first" });
-	await expect.poll(() => session.frames.some(frame => frame.type === "agent_end"), { timeout: 30_000 }).toBe(true);
+	await assert.poll(() => session.frames.some(frame => frame.type === "agent_end"), { timeout: 30_000 }).toBe(true);
 	await session.send({ type: "prompt", message: prompt });
 	if (prompt === TOOL)
-		await expect
+		await assert
 			.poll(() => session.frames.some(frame => frame.type === "tool_execution_start"), { timeout: 30_000 })
 			.toBe(true);
-	else await expect.poll(() => provider.turns, { timeout: 30_000 }).toBeGreaterThan(1);
+	else await assert.poll(() => provider.turns, { timeout: 30_000 }).toBeGreaterThan(1);
 	return { provider, session };
 }
 
@@ -58,9 +58,12 @@ describe.skipIf(!existsSync(omp))("a report accepted by a busy receiver whose om
 		["progress", "a tool call", TOOL],
 		["note", "a model request", HOLD],
 	];
+	// Each case owns its provider, bridge, omp, working tree and journal. Let
+	// Vitest overlap the real command drain on quit (20 s per busy shell).
+	// Keep the crash and resume sequence below separate.
 	for (const [kind, where, prompt] of cases) {
-		it(`is journaled: ${kind} during ${where}`, async () => {
-			const { session } = await busyOmp(prompt);
+		it.concurrent(`is journaled: ${kind} during ${where}`, async ({ expect }) => {
+			const { session } = await busyOmp(prompt, expect);
 			expect(await session.bridge.request("agent_control.mail", mail(kind, `m-${kind}`))).toEqual({});
 			await session.stop();
 			expect(journaledMail(session.isolated)).toEqual([`m-${kind}`]);

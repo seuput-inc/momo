@@ -62,6 +62,7 @@ import { findImeViolations } from "./lint-ime.mjs";
 import { findLocaleViolations } from "./lint-locale.mjs";
 import { findOmpImportViolations, productionFiles } from "./lint-omp-imports.mjs";
 import { findPromptHookViolations } from "./lint-prompt-sections.mjs";
+import { rendererTree } from "./lint-tsx.mjs";
 import { findUnhandledCalls } from "./lint-unhandled.mjs";
 
 // fileURLToPath, not URL.pathname: the latter is "/D:/…" on Windows runners.
@@ -151,20 +152,7 @@ const retiredRole =
 	/--sc-(?:bg|surface-[123]|elevated|field|divider|border(?:-subtle|-strong)?|(?:code|dialog|composer|inline-code)-border(?:-focus)?|sidebar-section-divider|sidebar-row-selected|composer-bg|code-bg)(?![\w-])/;
 const rawRadius = /\brounded-(?:sm|md|lg|xl|2xl|\[)/;
 
-for (const file of collect(ROOT, true)) {
-	const rel = relative(ROOT, file).split(sep).join("/");
-	if (/\.test\.[cm]?[jt]sx?$/.test(rel)) continue;
-	const source = readFileSync(file, "utf8");
-	if (file.endsWith(".css")) checkResponsiveSelectors(source, rel);
-	for (const [index, line] of source.split("\n").entries()) {
-		if (retiredRole.test(line)) violations.push(`${rel}:${index + 1}  retired surface token`);
-		if (line.includes("--omp-")) violations.push(`${rel}:${index + 1}  retired legacy CSS token`);
-		if (/\[html\[data-(?:input|shell)=/.test(line))
-			violations.push(`${rel}:${index + 1}  use a scoped responsive style`);
-		if (rawRadius.test(line)) violations.push(`${rel}:${index + 1}  use a radius token`);
-	}
-	if (!file.endsWith(".tsx") || !(/\bsize\s*=/.test(source) || source.includes("<PageLayout"))) continue;
-	const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
+function checkIconsAndHeaders(tree, rel) {
 	const icons = new Set(["Icon", "Glyph", "HeadIcon", "StatusIcon", "LeadingIcon"]);
 	for (const stmt of tree.statements) {
 		if (!ts.isImportDeclaration(stmt) || stmt.moduleSpecifier.text !== "lucide-react") continue;
@@ -197,10 +185,8 @@ for (const file of collect(ROOT, true)) {
 	}
 	visit(tree);
 }
-for (const file of collect(ROOT)) {
-	const rel = relative(ROOT, file);
-	const budget = { ...fillBudgets[rel.split(sep).join("/")] };
-	const lines = readFileSync(file, "utf8").split("\n");
+function checkFills(lines, rel) {
+	const budget = { ...fillBudgets[rel] };
 	lines.forEach((line, index) => {
 		if (line.includes("surface-ok")) return;
 		for (const pattern of [FILL_PAREN, FILL_BRACKET]) {
@@ -223,16 +209,39 @@ for (const file of collect(ROOT)) {
 			violations.push(`${rel}:${index + 1}  raw pixel font class  ${match[0]}  (use text-sc-*)`);
 		}
 	});
-	if (!/\.test\.tsx?$/.test(rel)) {
-		for (const hit of findImeViolations(lines.join("\n"), file)) {
+}
+
+for (const file of collect(ROOT, true)) {
+	const rel = relative(ROOT, file).split(sep).join("/");
+	const source = readFileSync(file, "utf8");
+	const lines = source.split("\n");
+	// Fill and type rules include tests but exclude styles. The token and icon
+	// rules include styles but exclude tests. Only the latter need a CSS parse.
+	const content = EXTENSIONS.has(extname(file)) && !rel.split("/").includes("styles");
+	if (content) checkFills(lines, rel);
+	if (/\.test\.[cm]?[jt]sx?$/.test(rel)) continue;
+	if (file.endsWith(".css")) checkResponsiveSelectors(source, rel);
+	for (const [index, line] of lines.entries()) {
+		if (retiredRole.test(line)) violations.push(`${rel}:${index + 1}  retired surface token`);
+		if (line.includes("--omp-")) violations.push(`${rel}:${index + 1}  retired legacy CSS token`);
+		if (/\[html\[data-(?:input|shell)=/.test(line))
+			violations.push(`${rel}:${index + 1}  use a scoped responsive style`);
+		if (rawRadius.test(line)) violations.push(`${rel}:${index + 1}  use a radius token`);
+	}
+	const icons = file.endsWith(".tsx") && (/\bsize\s*=/.test(source) || source.includes("<PageLayout"));
+	if (!content && !icons) continue;
+	const tree = rendererTree(source, file);
+	if (icons) checkIconsAndHeaders(tree, rel);
+	if (content) {
+		for (const hit of findImeViolations(tree)) {
 			violations.push(`${rel}:${hit.line}  Enter without IME guard  ${hit.text}  (use isImeKeyEvent from lib/ime)`);
 		}
-		for (const hit of findUnhandledCalls(lines.join("\n"), file)) {
+		for (const hit of findUnhandledCalls(tree)) {
 			violations.push(
 				`${rel}:${hit.line}  rejection not handled  ${hit.text}  (add .catch, or unhandled-ok: <reason>)`,
 			);
 		}
-		for (const hit of findLocaleViolations(lines.join("\n"), file)) {
+		for (const hit of findLocaleViolations(tree)) {
 			violations.push(`${rel}:${hit.line}  OS locale  ${hit.text}  (pass uiLocale(), or locale-ok: <reason>)`);
 		}
 	}

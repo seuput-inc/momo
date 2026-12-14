@@ -15,9 +15,12 @@
  * in where the run has no cached duration: a Linux job starts from a fresh checkout, sorted by file size, and its
  * last half minute ran one or two long files beside idle workers.
  */
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { BaseSequencer, type TestSpecification } from "vitest/node";
+import { claimRunTemp } from "./run-temp";
 import { deal } from "./shard-deal";
+import { needsNative, startNativeStage, verifiedNative } from "./vitest-native-stage";
 import costs from "./vitest-shard-costs.json";
 
 const COSTS_BY_PLATFORM: Record<string, Readonly<Record<string, number>> | undefined> = costs;
@@ -53,11 +56,30 @@ export class CostSequencer extends BaseSequencer {
 	}
 
 	override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
+		const { root, testNamePattern } = this.ctx.config;
 		const order = files.map(spec => {
 			const file = this.#file(spec);
 			const cached = this.ctx.cache.getTestSpecificationResult(spec);
-			return { spec, failed: cached?.failed ?? false, ms: cached?.duration ?? fileSeconds(file) * 1000 };
+			const native = needsNative(file, !!testNamePattern);
+			return {
+				spec,
+				native,
+				failed: cached?.failed ?? false,
+				ms: cached?.duration ?? fileSeconds(file) * 1000,
+			};
 		});
-		return order.sort((a, b) => Number(b.failed) - Number(a.failed) || b.ms - a.ms).map(entry => entry.spec);
+		const stage = !verifiedNative(root) && order.some(entry => entry.native);
+		if (stage) startNativeStage(root, claimRunTemp());
+		// On a fresh checkout keep workers busy while Cargo runs. This directory
+		// is only a scheduling hint, never evidence that a binary is valid.
+		const cold = stage && !existsSync(path.join(root, ".cache", "momo-bin"));
+		return order
+			.sort(
+				(a, b) =>
+					Number(cold && a.native) - Number(cold && b.native) ||
+					Number(b.failed) - Number(a.failed) ||
+					b.ms - a.ms,
+			)
+			.map(entry => entry.spec);
 	}
 }
