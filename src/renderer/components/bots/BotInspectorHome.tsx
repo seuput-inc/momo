@@ -38,7 +38,7 @@ import {
 	Repeat,
 	Square,
 } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { type Bot, type BotWorker, itemsNeedingYou } from "../../../shared/bots";
 import { activityAt } from "../../../shared/item-activity";
@@ -50,9 +50,10 @@ import {
 	type ItemLiveLine,
 	useBotHome,
 } from "../../hooks/use-bot-home";
-import { useWorkerItemTitles } from "../../hooks/use-item-links";
+import { useWorkerLinks } from "../../hooks/use-item-links";
 import { cx, formatClock, formatElapsed, formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
+import { linkedItemTitle } from "../../lib/item-links";
 import { useNowTick } from "../../lib/now-tick";
 import { itemSessionRefs } from "../../lib/session-work";
 import { openBotQuestion } from "../../stores/bot-questions";
@@ -83,64 +84,61 @@ const RECENT_DONE = 3;
 /** How many items at work the phone sheet's closed Items line keeps in view (#242); the rest is one "+N" line. */
 const SHEET_AT_WORK = 4;
 
-/**
- * The bot's done items, most recent first, and whether every one is read. The open feed holds no closed row and its
- * `closedTotal` groups done and canceled, so the rows come from the versioned archive, page by page (the newest page
- * shows at once); a list without an archive (`listed`) is sorted here the way the archive orders its own.
- */
 const NO_CLOSED_IDS: ReadonlySet<string> = new Set();
+type ArchiveRequest = Extract<ItemsV2Request, { action: "itemsPage" }>;
+interface DonePage {
+	source: string;
+	rows: ListedItem[];
+	closedIds: ReadonlySet<string>;
+	total?: number;
+	next: ArchiveRequest["before"] | null;
+}
 
+/** Only fetch enough pages to fill the fold. Keep the cursor when opening it, including offline.
+ * An older host without a separate done count needs the full walk to exclude canceled rows. */
 function useDoneItems(
 	bot: Bot,
 	online: boolean,
 	listed: readonly ListedItem[],
 	source: string | null,
-): { rows: readonly ListedItem[]; closedIds: ReadonlySet<string>; complete: boolean } {
-	const [read, setRead] = useState<{
-		source: string;
-		rows: ListedItem[];
-		closedIds: ReadonlySet<string>;
-		complete: boolean;
-	}>();
+	expanded: boolean,
+) {
+	const [read, setRead] = useState<DonePage>();
 	const { id, device } = bot;
+	const current = read?.source === source ? read : undefined;
 	useEffect(() => {
-		if (source === null) return;
+		if (source === null || current?.next === null) return;
+		if (!expanded && current?.total !== undefined && current.rows.length >= Math.min(RECENT_DONE, current.total))
+			return;
 		let active = true;
-		const rows: ListedItem[] = [];
-		const closedIds = new Set<string>();
-		async function walk(source: string) {
-			let request: Extract<ItemsV2Request, { action: "itemsPage" }> = { protocol: 2, action: "itemsPage", id };
-			while (active) {
-				const page =
-					cachedItemQuery(device ?? null, request) ?? (online && (await queryItems(device ?? null, request)));
-				if (!page || !active) return;
-				const before = request.before;
-				if (
-					page.next &&
-					before &&
-					(page.next.at > before.at || (page.next.at === before.at && page.next.number >= before.number))
-				)
-					return;
-				for (const row of page.closed) {
-					if (closedIds.has(row.id)) continue;
-					closedIds.add(row.id);
-					if (row.status === "done") rows.push(device ? { ...row, device } : row);
-				}
-				setRead({ source, rows: [...rows], closedIds: new Set(closedIds), complete: !page.next });
-				if (!page.next) return;
-				request = { ...request, before: page.next };
+		async function load(source: string) {
+			const before = current?.next;
+			const request: ArchiveRequest = { protocol: 2, action: "itemsPage", id, ...(before && { before }) };
+			const page =
+				cachedItemQuery(device ?? null, request) ?? (online && (await queryItems(device ?? null, request)));
+			if (!page || !active) return;
+			if (
+				page.next &&
+				before &&
+				(page.next.at > before.at || (page.next.at === before.at && page.next.number >= before.number))
+			)
+				return;
+			const rows = current ? [...current.rows] : [];
+			const closedIds = new Set(current?.closedIds);
+			for (const row of page.closed) {
+				if (closedIds.has(row.id)) continue;
+				closedIds.add(row.id);
+				if (row.status === "done") rows.push(device ? { ...row, device } : row);
 			}
+			setRead({ source, rows, closedIds, total: page.next ? page.doneTotal : rows.length, next: page.next });
 		}
-		void walk(source).catch(() => {});
+		void load(source).catch(() => {});
 		return () => {
 			active = false;
 		};
-	}, [device, id, online, source]);
+	}, [current, device, expanded, id, online, source]);
 	return useMemo(() => {
-		if (source !== null)
-			return read?.source === source
-				? { rows: read.rows, closedIds: read.closedIds, complete: read.complete }
-				: { rows: [], closedIds: NO_CLOSED_IDS, complete: false };
+		if (source !== null) return current ?? { rows: [], closedIds: NO_CLOSED_IDS, total: undefined };
 		const now = Date.now();
 		const rows = listed
 			.filter(item => item.status === "done")
@@ -148,8 +146,8 @@ function useDoneItems(
 			.sort((a, b) => b.at - a.at || b.item.number - a.item.number)
 			.map(entry => entry.item);
 		const closedIds = new Set(listed.filter(item => isClosed(item.status)).map(item => item.id));
-		return { rows, closedIds, complete: true };
-	}, [listed, read, source]);
+		return { rows, closedIds, total: rows.length };
+	}, [current, listed, source]);
 }
 
 /**
@@ -875,6 +873,37 @@ function Identity({ bot, identity, sheet }: { bot: Bot; identity: BotHomeIdentit
 	);
 }
 
+// A live rate update for one worker must not render the rest of the list again.
+const StaticItemRow = memo(function StaticItemRow({ bot, item }: { bot: Bot; item: ListedItem }) {
+	const t = useT();
+	const closed = item.status === "done";
+	return (
+		<li className="@container/item">
+			<ListRow
+				leading={<ItemStatusIcon live={itemLive(item)} status={item.status} />}
+				// A done row's mark says it: it carries no status word, and its title steps back.
+				meta={
+					!closed || item.usageTotal ? (
+						<span className="flex items-center gap-2 text-sc-xs text-(--sc-text-subtle)">
+							{!closed && t(`bots.items.status.${item.status}`)}
+							<ItemTokens total={item.usageTotal} />
+						</span>
+					) : undefined
+				}
+				onClick={() => openItem(panelItemsOwner(bot), itemPlace(bot.id, bot.device, item.id))}
+				rowProps={closed ? { "data-inspector-done-item": item.id } : { "data-inspector-open-item": item.id }}
+				size="sm"
+				title={
+					<span className={closed ? "text-(--sc-text-muted)" : undefined}>
+						<span className="text-(--sc-text-subtle) tabular-nums">#{item.number}</span> {item.title}
+					</span>
+				}
+				titleText={`#${item.number} ${item.title}`}
+			/>
+		</li>
+	);
+});
+
 export function BotInspectorHome({
 	bot,
 	sheet = false,
@@ -900,11 +929,13 @@ export function BotInspectorHome({
 	const counts = useBotsStore(() => itemCounts(bot.device, bot.id));
 	const itemRev = useBotsStore(s => s.itemRevision(bot.device, bot.id));
 	const online = useBotsStore(s => s.hostLive(bot.device));
+	const [earlier, setEarlier] = useState(false);
 	const done = useDoneItems(
 		bot,
 		online,
 		items,
 		counts?.closedTotal ? JSON.stringify([bot.device, bot.id, epoch, counts.archiveRevision]) : null,
+		earlier,
 	);
 	const closedIds = done.closedIds;
 	const staleOpenIds = useMemo(
@@ -916,7 +947,6 @@ export function BotInspectorHome({
 	const needs = itemsNeedingYou(open, null, Date.now());
 	const needed = new Set(needs);
 	const unasked = open.filter(item => !needed.has(item));
-	const [earlier, setEarlier] = useState(false);
 
 	// Re-read this host's feed when Bot Home opens so a dropped push never leaves stale open items behind (#233).
 	useEffect(() => {
@@ -935,7 +965,24 @@ export function BotInspectorHome({
 	const home = useBotHome(bot, { online, active: !opened, hasRunningWork, refreshKey });
 	// One state reads together (#323): what waits for its merge, what a worker is at, then the rest by status.
 	const links = useMemo(() => itemLinks(items, done.rows), [items, done.rows]);
-	const { linked, unlinked: unlinkedWorkers } = useMemo(() => homeWorkers(links, home.workers), [links, home.workers]);
+	const { linked, unlinked } = useMemo(() => homeWorkers(links, home.workers), [links, home.workers]);
+	// A worker may belong to a done item behind the fold. Resolve those sessions together
+	// from the host's link index, without fetching more pages or individual item histories.
+	const partial = done.total !== undefined && done.total > done.rows.length;
+	const workerLinks = useWorkerLinks(bot, unlinked, partial);
+	const archived = useMemo(() => {
+		const ids = new Set<string>();
+		const sessions = new Set<string>();
+		if (partial)
+			for (const link of workerLinks) {
+				if (!link.doneId) continue;
+				ids.add(link.doneId);
+				sessions.add(link.session);
+			}
+		return { ids, sessions };
+	}, [partial, workerLinks]);
+	const unlinkedWorkers = unlinked.filter(worker => !archived.sessions.has(worker.session));
+	const unlinkedTitle = (worker: BotWorker) => linkedItemTitle(workerLinks, worker.session);
 	const workOf = (item: ListedItem) => itemWork(item, linked.get(item), home.liveByItem.has(item.id));
 	const rest = homeItemOrder(unasked, workOf);
 
@@ -947,14 +994,15 @@ export function BotInspectorHome({
 		if (home.authoritative) {
 			const openIds = new Set(items.map(item => item.id));
 			for (const itemId of home.liveByItem.keys()) {
-				if (!openIds.has(itemId) && !closedIds.has(itemId)) missing.push(itemId);
+				if (!openIds.has(itemId) && !closedIds.has(itemId) && !archived.ids.has(itemId)) missing.push(itemId);
 			}
 			for (const worker of home.workers) {
 				if (
 					worker.state === "working" &&
 					worker.itemId &&
 					!openIds.has(worker.itemId) &&
-					!closedIds.has(worker.itemId)
+					!closedIds.has(worker.itemId) &&
+					!archived.ids.has(worker.itemId)
 				)
 					missing.push(worker.itemId);
 			}
@@ -962,22 +1010,28 @@ export function BotInspectorHome({
 		if (staleOpenIds.length === 0 && missing.length === 0) return null;
 		const uniqueMissing = [...new Set(missing)].sort();
 		return JSON.stringify([bot.device ?? null, bot.id, itemRev, staleOpenIds, uniqueMissing]);
-	}, [bot.device, bot.id, closedIds, home.authoritative, home.liveByItem, home.workers, itemRev, items, staleOpenIds]);
+	}, [
+		archived,
+		bot.device,
+		bot.id,
+		closedIds,
+		home.authoritative,
+		home.liveByItem,
+		home.workers,
+		itemRev,
+		items,
+		staleOpenIds,
+	]);
 	useEffect(() => {
 		if (!feedMismatchKey || lastFeedHeal.current === feedMismatchKey) return;
 		lastFeedHeal.current = feedMismatchKey;
 		syncBotFeed(bot.device ?? null, true);
 	}, [bot.device, feedMismatchKey]);
 
-	const unresolvedUnlinked = useMemo(
-		() => unlinkedWorkers.filter(worker => worker.itemNumber === undefined),
-		[unlinkedWorkers],
-	);
-	const unlinkedTitle = useWorkerItemTitles(bot, unresolvedUnlinked);
-
 	// The done rows, the latest done first (#323); the three latest show before the fold (#76).
 	const doneRows = useMemo(() => homeItemOrder(done.rows), [done.rows]);
 	const recentDone = useMemo(() => doneRows.slice(0, RECENT_DONE), [doneRows]);
+	const earlierCount = (done.total ?? doneRows.length) - RECENT_DONE;
 	const earlierDone = useMemo(() => doneRows.slice(RECENT_DONE), [doneRows]);
 	const [openedBot, openedId] = opened ? parseItemPlace(botPageKey(bot.id, bot.device), opened) : ["", null];
 	if (openedId != null && openedBot === botPageKey(bot.id, bot.device)) {
@@ -1004,48 +1058,20 @@ export function BotInspectorHome({
 	const workingRow = (item: ListedItem) =>
 		item.status === "working" || (!isClosed(item.status) && workOf(item) !== undefined);
 	const itemRow = (item: ListedItem) => {
-		const closed = item.status === "done";
-		const openHere = () => openItem(owner, itemPlace(bot.id, bot.device, item.id));
-		const linkedWorker = closed ? undefined : linked.get(item);
+		if (!workingRow(item)) return <StaticItemRow key={item.id} bot={bot} item={item} />;
 		const line = home.liveByItem.get(item.id);
-		if (workingRow(item))
-			return (
-				<WorkingItemRow
-					actions={!sheet}
-					bot={bot}
-					fresh={home.fresh && (home.authoritative || line?.tokensPerSecond !== undefined)}
-					item={item}
-					key={item.id}
-					line={line}
-					onOpen={openHere}
-					online={online}
-					worker={linkedWorker}
-				/>
-			);
 		return (
-			<li className="@container/item" key={item.id}>
-				<ListRow
-					leading={<ItemStatusIcon live={itemLive(item)} status={item.status} />}
-					// A done row's mark says it: it carries no status word, and its title steps back.
-					meta={
-						!closed || item.usageTotal ? (
-							<span className="flex items-center gap-2 text-sc-xs text-(--sc-text-subtle)">
-								{!closed && t(`bots.items.status.${item.status}`)}
-								<ItemTokens total={item.usageTotal} />
-							</span>
-						) : undefined
-					}
-					onClick={openHere}
-					rowProps={closed ? { "data-inspector-done-item": item.id } : { "data-inspector-open-item": item.id }}
-					size="sm"
-					title={
-						<span className={closed ? "text-(--sc-text-muted)" : undefined}>
-							<span className="text-(--sc-text-subtle) tabular-nums">#{item.number}</span> {item.title}
-						</span>
-					}
-					titleText={`#${item.number} ${item.title}`}
-				/>
-			</li>
+			<WorkingItemRow
+				actions={!sheet}
+				bot={bot}
+				fresh={home.fresh && (home.authoritative || line?.tokensPerSecond !== undefined)}
+				item={item}
+				key={item.id}
+				line={line}
+				onOpen={() => openItem(owner, itemPlace(bot.id, bot.device, item.id))}
+				online={online}
+				worker={linked.get(item)}
+			/>
 		);
 	};
 	const hasRows = rest.length > 0 || unlinkedWorkers.length > 0 || recentDone.length > 0;
@@ -1071,7 +1097,7 @@ export function BotInspectorHome({
 					{recentDone.map(itemRow)}
 				</ul>
 			)}
-			{earlierDone.length > 0 && (
+			{earlierCount > 0 && (
 				<>
 					<Button
 						aria-expanded={earlier}
@@ -1082,7 +1108,7 @@ export function BotInspectorHome({
 						size="sm"
 						variant="ghost"
 					>
-						{t(earlier ? "bots.inspector.doneLess" : "bots.inspector.doneMore", { count: earlierDone.length })}
+						{t(earlier ? "bots.inspector.doneLess" : "bots.inspector.doneMore", { count: earlierCount })}
 					</Button>
 					{earlier && (
 						// However many there are, they scroll in here: the sections under them keep their place.
@@ -1097,7 +1123,7 @@ export function BotInspectorHome({
 			)}
 		</>
 	) : null;
-	const doneCount = done.complete ? done.rows.length : "—";
+	const doneCount = done.total ?? "—";
 	// The phone sheet keeps what is at work in view under its closed Items line (#242), in Home's order; with nothing
 	// at work the line stands alone.
 	const atWork = sheet ? rest.filter(item => item.status === "needs_you" || workingRow(item)) : [];

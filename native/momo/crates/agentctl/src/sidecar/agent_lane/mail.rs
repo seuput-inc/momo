@@ -111,7 +111,6 @@ impl AgentBackend {
                     .pointer("/content/0/text")
                     .or_else(|| msg.get("content"))
                     .and_then(Value::as_str)
-                    .map(str::to_owned)
                 else {
                     continue;
                 };
@@ -131,7 +130,7 @@ impl AgentBackend {
                         }
                     }
                 } else {
-                    text.clone()
+                    text.to_owned()
                 };
                 if restored == text && text.starts_with(&marker) {
                     restored = String::new();

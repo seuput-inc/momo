@@ -118,21 +118,30 @@ export function useMailItemNumber(tabId: string | null, sender: string | undefin
 	return number ?? newestItemLink(links, session)?.number;
 }
 
+/** Look up both aliases together, including workers already titled when their archive row is off-page. */
+export function useWorkerLinks(
+	bot: Bot | undefined,
+	workers: readonly BotWorker[] | undefined,
+	includeTitled: boolean,
+) {
+	const sessionKey = useMemo(() => {
+		const aliases = new Map<string, string>();
+		for (const worker of workers ?? []) {
+			if (!includeTitled && worker.itemNumber !== undefined) continue;
+			aliases.set(worker.session, worker.session);
+			if (worker.tabId) aliases.set(worker.tabId, worker.session);
+		}
+		return linkSessionKey(aliases);
+	}, [workers, includeTitled]);
+	return useItemLinks(bot?.id, bot?.device, sessionKey);
+}
+
 /** The title each of a bot's workers is shown by: its item's, else undefined (the caller keeps the session's). */
 export function useWorkerItemTitles(
 	bot: Bot | undefined,
 	workers: readonly BotWorker[] | undefined,
 ): (worker: BotWorker) => string | undefined {
-	const sessionKey = useMemo(() => {
-		const aliases = new Map<string, string>();
-		for (const worker of workers ?? []) {
-			if (worker.itemNumber !== undefined) continue;
-			aliases.set(worker.session, worker.session);
-			if (worker.tabId) aliases.set(worker.tabId, worker.session);
-		}
-		return linkSessionKey(aliases);
-	}, [workers]);
-	const links = useItemLinks(bot?.id, bot?.device, sessionKey);
+	const links = useWorkerLinks(bot, workers, false);
 	return useMemo(() => (worker: BotWorker) => linkedItemTitle(links, worker.session), [links]);
 }
 

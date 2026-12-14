@@ -11,6 +11,7 @@
  * is held to ten frames a second by `lib/cue-clock.ts` like every loop.
  */
 import { type CSSProperties, memo, useLayoutEffect, useMemo, useRef } from "react";
+import { useNearViewport } from "../../hooks/use-near-viewport";
 import { cx } from "../../lib/format";
 import { useWindowVisible } from "./LiveShimmer";
 import { fieldParticles, type Particle, type ParticleDepth, type ParticleFieldShape } from "./particle-field";
@@ -20,6 +21,12 @@ const DRIFT = "omp-particles-drift";
 
 /** Give `layer`'s drift the period `periodMs`, from where it is now. */
 function retime(layer: HTMLElement, periodMs: number): void {
+	// The first period has no phase to preserve. Asking for animations here would
+	// flush styles after the previous layer's write for every newly mounted item.
+	if (!layer.style.getPropertyValue("--particle-period")) {
+		layer.style.setProperty("--particle-period", `${periodMs}ms`);
+		return;
+	}
 	const drift =
 		typeof layer.getAnimations === "function"
 			? layer.getAnimations().find(animation => (animation as CSSAnimation).animationName === DRIFT)
@@ -85,6 +92,7 @@ export function ParticleField({
 }) {
 	const visible = useWindowVisible();
 	const root = useRef<HTMLSpanElement>(null);
+	const onScreen = useNearViewport(root, { continuous: true, margin: "0px" });
 	const held = Math.max(field.count, capacity ?? 0);
 	const layers = useMemo(() => {
 		const dots = fieldParticles(seed, held).map((particle, index) => ({ ...particle, off: index >= field.count }));
@@ -105,7 +113,7 @@ export function ParticleField({
 			data-particles={field.flow}
 			data-particles-layers={field.layers}
 			data-particles-period={field.periodMs}
-			data-paused={visible ? undefined : ""}
+			data-paused={visible && onScreen ? undefined : ""}
 			ref={root}
 			style={{ "--particle-glow": field.glow, "--particle-opacity": field.opacity } as CSSProperties}
 		>

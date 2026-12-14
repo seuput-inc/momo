@@ -317,7 +317,7 @@ const reply = {
 	itemsFeed: z.discriminatedUnion("kind", [seed, delta]),
 	itemsLinked: z.strictObject({
 		...meta,
-		links: z.array(z.strictObject({ session: sessionKey, number, title: text })),
+		links: z.array(z.strictObject({ session: sessionKey, number, title: text, doneId: z.optional(key) })),
 	}),
 	itemsLive: z.strictObject({
 		...meta,
@@ -383,6 +383,8 @@ const reply = {
 		...meta,
 		closed: z.array(summary.check(z.refine(isClosed))).check(z.maxLength(50)),
 		closedTotal: nat,
+		/** Excludes canceled rows. Older hosts only provide the combined total. */
+		doneTotal: z.optional(nat),
 		next: z.nullable(cursor),
 		unreadTotal: z.optional(nat),
 	}),
@@ -517,7 +519,12 @@ export function projectLegacyItemsV2<R extends ItemsV2Request>(r: R, raw: unknow
 				.flatMap(i =>
 					i.links
 						.filter(l => l.kind === "session" && sessions.has(l.ref))
-						.map(l => ({ session: l.ref, number: i.number, title: i.title })),
+						.map(l => ({
+							session: l.ref,
+							number: i.number,
+							title: i.title,
+							...(i.status === "done" && { doneId: i.id }),
+						})),
 				),
 		};
 	} else if (r.action === "itemsLive") {
@@ -572,6 +579,7 @@ export function projectLegacyItemsV2<R extends ItemsV2Request>(r: R, raw: unknow
 			...flags,
 			closed: page.slice(0, 50).map(p => p.item),
 			closedTotal: filtered.length,
+			doneTotal: filtered.filter(item => item.status === "done").length,
 			next: page.length > 50 ? { at: page[49].at, number: page[49].item.number } : null,
 			...(seen === undefined ? {} : { unreadTotal: ordered.length }),
 		};

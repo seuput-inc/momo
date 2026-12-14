@@ -126,7 +126,7 @@ describe("previous host item projection", () => {
 			item(3),
 		]);
 		const result = projectLegacyItemsV2(request, raw);
-		expect(result.links).toEqual([{ session: "session", number: 2, title: "Item 2" }]);
+		expect(result.links).toEqual([{ session: "session", number: 2, title: "Item 2", doneId: "i2" }]);
 		expect(() => parseItemsV2Reply({ ...request, sessions: ["different"] }, result)).toThrow();
 	});
 	it("refuses a nested host or mixed batch operation on the compact write channel", () => {

@@ -10,6 +10,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
+import { useRemoteStore } from "../../../stores/remote";
 import { I18nProvider } from "../../i18n";
 import type { ModelSource } from "./load";
 import Model3DViewer, { type Model3DViewerProps, type Model3dEngine } from "./Model3DViewer";
@@ -41,6 +42,7 @@ const ownComputedStyle = globalThis.getComputedStyle;
 afterEach(async () => {
 	await act(async () => root?.unmount());
 	root = undefined;
+	useRemoteStore.setState({ awaitingReconnectState: false });
 	document.body.innerHTML = "";
 	Object.assign(window, { matchMedia: undefined, omp: undefined });
 	Object.assign(globalThis, { getComputedStyle: ownComputedStyle });
@@ -79,6 +81,7 @@ function recorder(clips: StageClip[] = [], { rigged = false, stats = STATS } = {
 		setAutoRotate: on => void calls.push(`rotate:${on}`),
 		setView: view => void calls.push(`view:${view}`),
 		resetCamera: () => void calls.push("reset"),
+		cameraPose: () => ({ position: [1, 2, 3], target: [0, 0, 0], touched: true }),
 		setImmersive: on => void calls.push(`immersive:${on}`),
 		play: index => void calls.push(`play:${index}`),
 		pause: () => void calls.push("pause"),
@@ -97,7 +100,8 @@ function recorder(clips: StageClip[] = [], { rigged = false, stats = STATS } = {
 			if (state.fail) throw new ModelError(state.fail);
 			return SOURCE;
 		},
-		open: async (host, source, events) => {
+		open: async (host, source, events, _signal, pose) => {
+			if (pose) calls.push(`restore:${pose.position.join(",")}`);
 			calls.push(
 				`open:${host.getAttribute("data-a2ui-model3d-stage") === "" ? "stage" : "elsewhere"}:${source.name}`,
 			);
@@ -138,7 +142,7 @@ const OPENED = [
 	"immersive:false",
 ];
 
-async function render(engine: Model3dEngine, props: Partial<Model3DViewerProps> = {}): Promise<void> {
+async function render(engine: Model3dEngine | undefined, props: Partial<Model3DViewerProps> = {}): Promise<void> {
 	if (!root) {
 		const container = document.createElement("div");
 		document.body.appendChild(container);
@@ -192,6 +196,19 @@ const clips = (...names: string[]): StageClip[] => names.map(name => ({ name, du
 const select = (label: string) => document.querySelector(`select[aria-label="${label}"]`);
 
 describe("Model3DViewer", () => {
+	it("gives back the offscreen context and restores the camera on return", async () => {
+		const { engine, calls } = recorder();
+		await render(engine, { near: false });
+		expect(calls).toEqual([]);
+		await render(engine);
+		expect(calls).toEqual(OPENED);
+		calls.length = 0;
+		await render(engine, { near: false });
+		expect(calls).toEqual(["dispose"]);
+		await render(engine);
+		expect(calls.slice(1, 4)).toEqual([OPENED[0], "restore:1,2,3", OPENED[1]]);
+	});
+
 	it("opens the model on its stage with the props' choices, words only in tooltips, and frees it when it leaves", async () => {
 		const { engine, calls } = recorder();
 		await render(engine, { showGrid: true, autoRotate: true, renderMode: "normals", showAxes: true });
@@ -392,6 +409,9 @@ describe("Model3DViewer", () => {
 		// The very element the stage draws in moved into the window-filling view: nothing was opened again.
 		expect(sheet?.querySelector("[data-a2ui-model3d-stage]")).toBe(stage);
 		expect(pressed("Leave the full view")).toBe("true");
+		await render(engine, { near: false });
+		expect(calls).toEqual(["immersive:true"]);
+		await render(engine);
 
 		await click(button("Leave the full view"));
 		expect(calls).toEqual(["immersive:true", "immersive:false"]);
@@ -488,6 +508,54 @@ describe("Model3DViewer", () => {
 		expect(calls.slice(-2)).toEqual(["rotate:true", "play:0"]);
 	});
 
+	it("keeps the failure and its height through viewport changes without another file read", async () => {
+		const reads: string[] = [];
+		Object.assign(window, {
+			omp: {
+				fs: {
+					readBinary: async (path: string) => {
+						reads.push(path);
+						return { ok: true, truncated: true };
+					},
+				},
+			},
+		});
+		const transitions: boolean[] = [];
+		const onFailure = (failed: boolean) => void transitions.push(failed);
+		await render(undefined, { near: true, onFailure });
+		expect(failed()).toBe("tooLarge");
+		const card = document.querySelector("[data-a2ui-model3d-failed]");
+		for (const near of [false, true, false, true]) {
+			await render(undefined, { near, onFailure });
+			expect(document.querySelector("[data-a2ui-model3d-failed]")).toBe(card);
+			expect(document.querySelector(".omp-skeleton")).toBeNull();
+		}
+		expect(reads).toEqual([PROPS.path]);
+		expect(transitions).toEqual([false, true]);
+	});
+
+	it.each([true, false])(
+		"retries once after reconnect (near=%s) and keeps the working stage on the next reconnect",
+		async near => {
+			const { engine, calls, state } = recorder();
+			state.fail = "unreadable";
+			await render(engine);
+			expect(failed()).toBe("unreadable");
+			state.fail = undefined;
+			await act(async () => useRemoteStore.setState({ awaitingReconnectState: true }));
+			await render(engine, { near });
+			await act(async () => useRemoteStore.setState({ awaitingReconnectState: false }));
+			if (!near) {
+				expect(calls).toEqual([OPENED[0]]);
+				await render(engine);
+			}
+			expect(failed()).toBeUndefined();
+			await act(async () => useRemoteStore.setState({ awaitingReconnectState: true }));
+			await act(async () => useRemoteStore.setState({ awaitingReconnectState: false }));
+			expect(calls).toEqual([OPENED[0], ...OPENED]);
+		},
+	);
+
 	it("says why a model is not shown, and retries only what a second try can mend", async () => {
 		const { engine, calls, state } = recorder();
 		state.fail = "unsupported";
@@ -516,6 +584,10 @@ describe("Model3DViewer", () => {
 		await render(engine);
 		calls.length = 0;
 		await act(async () => state.events?.onLost());
+		expect(calls).toEqual(["dispose"]);
+		expect(failed()).toBe("lost");
+		await render(engine, { near: false });
+		await render(engine);
 		expect(calls).toEqual(["dispose"]);
 		expect(failed()).toBe("lost");
 		expect(document.querySelector("[data-a2ui-model3d-controls]")).toBeNull();

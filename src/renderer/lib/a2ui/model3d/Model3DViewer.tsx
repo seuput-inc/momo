@@ -52,7 +52,7 @@ import { useT } from "../../i18n";
 import { loadModel } from "./load";
 import { Model3DFallback, type Model3dFailure } from "./Model3DFallback";
 import { ModelError } from "./model-files";
-import { type ModelStats, openStage, type Stage } from "./scene";
+import { type CameraPose, type ModelStats, openStage, type Stage } from "./scene";
 
 /** How a viewer gets its model and its stage; a test passes its own. */
 export interface Model3dEngine {
@@ -84,6 +84,8 @@ export interface Model3DViewerProps {
 	/** Told whether the frame shows a reason instead of the model, so the frame can be as short as a reason needs. */
 	onFailure?: (failed: boolean) => void;
 	engine?: Model3dEngine;
+	/** The inline frame is near the viewport. A full-window stage stays active independently. */
+	near?: boolean;
 }
 
 type State = { status: "loading" } | { status: "ready"; stage: Stage } | { status: "failed"; reason: Model3dFailure };
@@ -233,6 +235,7 @@ function Viewer({
 	autoRotate,
 	animation,
 	onFailure,
+	near = true,
 	engine = ENGINE,
 	onRetry,
 }: Model3DViewerProps & { onRetry: () => void }) {
@@ -289,33 +292,64 @@ function Viewer({
 		setState({ status: "failed", reason: "lost" });
 	});
 	const tick = useEffectEvent((seconds: number) => setTime(seconds));
+	const active = near || expanded;
+	const failed = state.status === "failed";
+	// Scrolling can resume a released stage, but a failed file stays at its fallback height.
+	// Only a new connection or the Retry button (which remounts Viewer) starts another attempt.
 	useEffect(() => {
-		if (waiting || opened.current) return;
-		let cancelled = false;
-		setState({ status: "loading" });
+		if (!waiting) setState(current => (current.status === "failed" ? { status: "loading" } : current));
+	}, [waiting]);
+	const pose = useRef<CameraPose | undefined>(undefined);
+	const resume = useEffectEvent((next: Stage) => {
+		if (!pose.current) return;
+		pose.current = undefined;
+		if (time && next.clips[clip]) next.seek(clip, time);
+	});
+	useEffect(() => {
+		if (!active) {
+			if (opened.current) {
+				pose.current = opened.current.cameraPose();
+				opened.current.dispose();
+				opened.current = undefined;
+				setState({ status: "loading" });
+			}
+			return;
+		}
+		if (waiting || failed || opened.current) return;
+		const controller = new AbortController();
 		engine
 			.load(path, format, tabId)
 			.then(source =>
-				cancelled ? undefined : engine.open(host, source, { onTakeOver: takeOver, onLost: lose, onTime: tick }),
+				controller.signal.aborted
+					? undefined
+					: engine.open(
+							host,
+							source,
+							{ onTakeOver: takeOver, onLost: lose, onTime: tick },
+							controller.signal,
+							pose.current,
+						),
 			)
 			.then(next => {
-				if (cancelled) return next?.dispose();
+				if (controller.signal.aborted) return next?.dispose();
 				if (!next) return;
+				resume(next);
 				opened.current = next;
 				setState({ status: "ready", stage: next });
 			})
 			.catch((error: unknown) => {
-				if (cancelled) return;
+				if (controller.signal.aborted) return;
 				setState({ status: "failed", reason: error instanceof ModelError ? error.reason : "invalid" });
 			});
 		return () => {
-			cancelled = true;
+			controller.abort();
 		};
-	}, [engine, host, path, format, tabId, waiting]);
-	// Only when the viewer leaves: the effect above keeps a drawn model through a dropped link.
+	}, [active, engine, failed, host, path, format, tabId, waiting]);
+	// Also release the stage when virtualization removes the row before an observer notification.
 	useEffect(() => () => opened.current?.dispose(), []);
-	const failed = state.status === "failed";
-	useEffect(() => onFailure?.(failed), [onFailure, failed]);
+	useEffect(() => {
+		onFailure?.(failed);
+	}, [onFailure, failed]);
 
 	useEffect(() => stage?.setRenderMode(mode), [stage, mode]);
 	useEffect(() => stage?.setGrid(grid), [stage, grid]);

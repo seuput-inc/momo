@@ -73,6 +73,13 @@ export interface StageClip {
 	duration: number;
 }
 
+/** Small enough to retain while the frame has given back its WebGL context. */
+export interface CameraPose {
+	position: number[];
+	target: number[];
+	touched: boolean;
+}
+
 /** What a viewer's toolbar does to its stage. */
 export interface Stage {
 	/** The model's animation clips, in the file's order. */
@@ -90,6 +97,7 @@ export interface Stage {
 	setView(view: Model3dView): void;
 	/** The view the model opened in. */
 	resetCamera(): void;
+	cameraPose(): CameraPose;
 	/** The viewer fills the window: the wheel and every swipe go to the model. */
 	setImmersive(on: boolean): void;
 	/** Plays the clip at `index` from where it stood, or from its start when another one played. */
@@ -220,6 +228,7 @@ export class ModelStage implements Stage {
 		private readonly host: HTMLElement,
 		model: ParsedModel,
 		private readonly events: StageEvents,
+		pose?: CameraPose,
 	) {
 		this.root = model.root;
 		this.canvas = host.ownerDocument.createElement("canvas");
@@ -307,6 +316,15 @@ export class ModelStage implements Stage {
 		this.canvas.addEventListener("wheel", this.ungateWheel, { passive: true });
 		this.canvas.style.touchAction = "pan-y";
 
+		// Seed the camera before the first draw. A hidden host may not get a size until a later
+		// ResizeObserver callback, or may give up the stage again before that happens.
+		if (pose) {
+			this.touched = pose.touched;
+			this.camera.position.fromArray(pose.position);
+			this.controls.target.fromArray(pose.target);
+		} else {
+			this.camera.position.copy(VIEW_DIRECTIONS.iso);
+		}
 		host.append(this.canvas);
 		this.resize();
 		if (typeof ResizeObserver === "function") {
@@ -366,6 +384,14 @@ export class ModelStage implements Stage {
 		this.touched = false;
 		this.frameModel(VIEW_DIRECTIONS[view]);
 		this.invalidate();
+	}
+
+	cameraPose(): CameraPose {
+		return {
+			position: this.camera.position.toArray(),
+			target: this.controls.target.toArray(),
+			touched: this.touched,
+		};
 	}
 
 	resetCamera(): void {
@@ -498,21 +524,23 @@ export class ModelStage implements Stage {
 		return this.action;
 	}
 
-	/** Puts the whole model in view from `direction`, for the frame's shape as it is now. */
-	private frameModel(direction: Vector3): void {
+	/** Set the limits for the model and viewport. A restored manual view keeps its zoom and pan. */
+	private frameModel(direction?: Vector3): void {
 		const { center, radius } = this.bounds;
 		const vertical = MathUtils.degToRad(this.camera.fov) / 2;
 		const horizontal = Math.atan(Math.tan(vertical) * this.camera.aspect);
 		const distance = (radius / Math.sin(Math.min(vertical, horizontal))) * FIT_MARGIN;
-		this.camera.position.copy(center).addScaledVector(direction, distance);
+		if (direction) {
+			this.camera.position.copy(center).addScaledVector(direction, distance);
+			this.controls.target.copy(center);
+		}
 		this.camera.near = distance / 100;
 		this.camera.far = distance * 100;
 		this.camera.updateProjectionMatrix();
-		this.controls.target.copy(center);
 		this.controls.minDistance = radius * 0.25;
 		this.controls.maxDistance = distance * 5;
-		this.controls.update();
 		this.framed = true;
+		this.controls.update(0);
 	}
 
 	private readonly resize = (): void => {
@@ -522,15 +550,19 @@ export class ModelStage implements Stage {
 		this.renderer.setSize(width, height, false);
 		this.camera.aspect = width / height;
 		// A model that turns by itself keeps the side it shows; only its distance follows the new shape.
-		if (this.touched) this.camera.updateProjectionMatrix();
-		else if (this.framed) this.frameModel(this.camera.position.clone().sub(this.controls.target).normalize());
-		else this.frameModel(VIEW_DIRECTIONS.iso);
+		if (!this.touched) {
+			this.frameModel(this.camera.position.clone().sub(this.controls.target).normalize());
+		} else if (!this.framed) {
+			this.frameModel();
+		} else {
+			this.camera.updateProjectionMatrix();
+		}
 		// A new size clears the canvas: it is drawn again before the browser paints.
 		this.draw(0);
 	};
 
 	private readonly invalidate = (): void => {
-		if (this.frame || this.disposed || !this.visible) return;
+		if (!this.framed || this.frame || this.disposed || !this.visible) return;
 		this.frame = requestAnimationFrame(this.step);
 	};
 
@@ -592,6 +624,19 @@ export class ModelStage implements Stage {
 	};
 }
 
-export async function openStage(host: HTMLElement, source: ModelSource, events: StageEvents): Promise<Stage> {
-	return new ModelStage(host, await parseModel(source), events);
+export async function openStage(
+	host: HTMLElement,
+	source: ModelSource,
+	events: StageEvents,
+	signal?: AbortSignal,
+	pose?: CameraPose,
+): Promise<Stage> {
+	const model = await parseModel(source);
+	// Textures and format loaders can finish after the row has left. Avoid constructing
+	// a renderer and compiling shaders for a stage that would immediately be released.
+	if (signal?.aborted) {
+		model.root.traverse(release);
+		signal.throwIfAborted();
+	}
+	return new ModelStage(host, model, events, pose);
 }

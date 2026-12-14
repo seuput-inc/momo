@@ -15,6 +15,7 @@ import {
 	a2uiSurfaceMarker,
 } from "../../../../../resources/gui-bridge/modes/a2ui-contracts";
 import type { AgentMessage, ExtensionUIResponse } from "../../../../shared/rpc-types";
+import { A2uiSession } from "../../../lib/a2ui/session";
 import { I18nProvider, translate } from "../../../lib/i18n";
 import { useExtensionUiStore } from "../../../stores/extension-ui";
 import { useMessagesStore } from "../../../stores/messages";
@@ -132,6 +133,30 @@ const off = (element: Element | undefined) =>
 	(element as HTMLInputElement | undefined)?.disabled === true || element?.getAttribute("aria-disabled") === "true";
 
 describe("A2uiCard answers", () => {
+	it("folds each transcript once across the chat card and its work step, including while streaming", async () => {
+		const sync = vi.spyOn(A2uiSession.prototype, "sync");
+		try {
+			useMessagesStore.setState({ messages: [call] });
+			root = createRoot(document.body as unknown as Element);
+			await act(async () =>
+				root?.render(
+					<I18nProvider>
+						<A2uiCard live toolCallId="call_1" />
+						<A2uiCard toolCallId="call_1" />
+					</I18nProvider>,
+				),
+			);
+			expect(sync).toHaveBeenCalledTimes(1);
+			expect(document.querySelectorAll("[data-a2ui-card]")).toHaveLength(2);
+			await act(async () =>
+				useMessagesStore.setState({ liveMessages: [{ role: "assistant", content: "More", timestamp: 2 }] }),
+			);
+			expect(sync).toHaveBeenCalledTimes(2);
+		} finally {
+			sync.mockRestore();
+		}
+	});
+
 	it("answers the call's pending form with the pressed action and the surface's data model", async () => {
 		const card = await show([call], { live: true, pending: true });
 		expect(card.querySelector("[data-a2ui-live]")).not.toBeNull();

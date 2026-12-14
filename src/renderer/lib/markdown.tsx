@@ -22,6 +22,7 @@ import {
 	useEffect,
 	useEffectEvent,
 	useMemo,
+	useRef,
 	useState,
 	useSyncExternalStore,
 } from "react";
@@ -44,6 +45,7 @@ import {
 } from "../components/tools/media/chat-media";
 import { FileCard } from "../components/tools/media/FileCard";
 import { ChatMedia } from "../components/tools/media/ToolMedia";
+import { useNearViewport } from "../hooks/use-near-viewport";
 import { useRemoteStore } from "../stores/remote";
 import { useRuntimeTabId } from "../stores/session-runtime-context";
 import { useTabsStore } from "../stores/tabs";
@@ -825,7 +827,7 @@ type ImageReads = ReadonlyMap<string, string | false>;
 
 /** A snapshot can paint before the phone reconnects or the host binds the tab on its new link.
  * Keep successful pictures in place across either transition and retry only missing ones. */
-function useImageReads(paths: readonly string[]): ImageReads {
+function useImageReads(paths: readonly string[], near: boolean): ImageReads {
 	const tabId = useRuntimeTabId();
 	const device = useTabsStore(state => state.tabs.find(tab => tab.id === tabId)?.device);
 	const attaching = useTabsStore(state => {
@@ -845,7 +847,7 @@ function useImageReads(paths: readonly string[]): ImageReads {
 	const reads = state.key === key ? state.reads : new Map<string, string | false>();
 	const missing = useEffectEvent(() => [...new Set(paths)].filter(path => !reads.get(path)));
 	useEffect(() => {
-		if (attaching || (link && link !== "online")) return;
+		if (!near || attaching || (link && link !== "online")) return;
 		let cancelled = false;
 		for (const path of missing()) {
 			window.omp.fs
@@ -865,14 +867,25 @@ function useImageReads(paths: readonly string[]): ImageReads {
 		return () => {
 			cancelled = true;
 		};
-	}, [key, tabId, attaching, link]);
+	}, [key, tabId, attaching, link, near]);
 	return reads;
 }
 
-function MarkdownImageFallback({ alt, path, failed }: { alt: string; path?: string; failed?: boolean }) {
+function MarkdownImageFallback({
+	alt,
+	path,
+	failed,
+	ref,
+}: {
+	alt: string;
+	path?: string;
+	failed?: boolean;
+	ref?: React.Ref<HTMLSpanElement>;
+}) {
 	const t = useT();
 	return (
 		<span
+			ref={ref}
 			title={path}
 			className="omp-md-image-chip my-1 inline-flex max-w-full items-center gap-1.5 rounded-(--sc-radius-md) border border-[var(--sc-line)] px-2 py-1 text-omp-md text-[var(--sc-text-muted)]"
 		>
@@ -926,7 +939,7 @@ function LoadedMarkdownImage({
 		<MarkdownImageFallback failed alt={props.alt} path={props.path} />
 	) : (
 		<>
-			<ZoomableImage {...props} viewport onError={() => setFailed(props.src)} />
+			<ZoomableImage decoding="async" loading="lazy" {...props} viewport onError={() => setFailed(props.src)} />
 			{caption && <figcaption>{caption}</figcaption>}
 		</>
 	);
@@ -945,8 +958,10 @@ function LocalMarkdownImage({
 	title?: string;
 	thumbnail?: ThumbnailStyle;
 }) {
-	const read = useImageReads([path]).get(path);
-	if (!read) return <MarkdownImageFallback alt={alt} path={path} failed={read === false} />;
+	const chip = useRef<HTMLSpanElement>(null);
+	const near = useNearViewport(chip, { settleMs: 80 });
+	const read = useImageReads([path], near).get(path);
+	if (!read) return <MarkdownImageFallback ref={chip} alt={alt} path={path} failed={read === false} />;
 	return (
 		<LoadedMarkdownImage
 			src={read}
@@ -1004,9 +1019,14 @@ function figureImages(node: HastElement | undefined): FigureImage[] | null {
 }
 
 function FigureRow({ images }: { images: readonly FigureImage[] }) {
-	const reads = useImageReads(images.flatMap(image => (image.source.kind === "local" ? [image.source.path] : [])));
+	const row = useRef<HTMLDivElement>(null);
+	const near = useNearViewport(row, { settleMs: 80 });
+	const reads = useImageReads(
+		images.flatMap(image => (image.source.kind === "local" ? [image.source.path] : [])),
+		near,
+	);
 	return (
-		<div className="omp-md-figures" data-figure-row={images.length}>
+		<div ref={row} className="omp-md-figures" data-figure-row={images.length}>
 			{images.map((image, index) => {
 				const { source } = image;
 				const path = source.kind === "local" ? source.path : undefined;

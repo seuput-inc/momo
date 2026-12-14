@@ -73,9 +73,47 @@ afterEach(async () => {
 	container?.remove();
 	document.body.innerHTML = "";
 	readImage.mockReset();
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
 	useRemoteStore.getState().reset();
 	deleteSessionRuntime("remote-tab");
 	useTabsStore.setState({ tabs: [], activeTabId: null });
+});
+
+it("skips pictures passing through the viewport while the tail settles and loads each settled row once", async () => {
+	vi.useFakeTimers();
+	const observers: Array<(near: boolean) => void> = [];
+	vi.stubGlobal(
+		"IntersectionObserver",
+		class {
+			constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+				observers.push(near => callback([{ isIntersecting: near }]));
+			}
+			observe() {}
+			disconnect() {}
+		},
+	);
+	await render("Before ![one](/one.png) after\n\n![two](/two.png) ![three](/three.png)");
+	expect(observers).toHaveLength(2);
+	await act(async () => {
+		for (const show of observers) {
+			show(true);
+			show(false);
+		}
+		vi.advanceTimersByTime(500);
+	});
+	expect(readImage).not.toHaveBeenCalled();
+	await act(async () => {
+		for (const show of observers) show(true);
+		vi.advanceTimersByTime(500);
+	});
+	expect(readImage.mock.calls.map(([path]) => path).sort()).toEqual(["/one.png", "/three.png", "/two.png"]);
+	const images = [...container.querySelectorAll("img")];
+	expect(images).toHaveLength(3);
+	for (const image of images) {
+		expect(image.getAttribute("loading")).toBe("lazy");
+		expect(image.getAttribute("decoding")).toBe("async");
+	}
 });
 
 it("reads decoded reply pictures through the paired pane even when a local tab has focus", async () => {

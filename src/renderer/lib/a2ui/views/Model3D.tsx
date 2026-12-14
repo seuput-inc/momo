@@ -20,6 +20,7 @@ import {
 	model3dRenderMode,
 } from "../../../../../resources/gui-bridge/modes/a2ui-model3d-contracts";
 import { Skeleton } from "../../../components/common";
+import { useNearViewport } from "../../../hooks/use-near-viewport";
 import { lazyChunk } from "../../chunk-load";
 import { basename } from "../../format";
 import { useT } from "../../i18n";
@@ -52,25 +53,6 @@ function hasWebgl2(): boolean {
 	return webgl2;
 }
 
-/** True once the element has come near the screen; at once where the page cannot tell. */
-function useNearScreen(): [React.RefObject<HTMLDivElement | null>, boolean] {
-	const frame = useRef<HTMLDivElement>(null);
-	const [near, setNear] = useState(() => typeof IntersectionObserver !== "function");
-	useEffect(() => {
-		const element = frame.current;
-		if (near || !element) return;
-		const observer = new IntersectionObserver(
-			entries => {
-				if (entries.some(entry => entry.isIntersecting)) setNear(true);
-			},
-			{ rootMargin: NEAR_SCREEN },
-		);
-		observer.observe(element);
-		return () => observer.disconnect();
-	}, [near]);
-	return [frame, near];
-}
-
 const FRAME = "relative max-h-[70dvh] w-full overflow-hidden rounded-(--sc-radius-md) border border-(--sc-line)";
 
 function LocalModel({
@@ -84,8 +66,13 @@ function LocalModel({
 	title: string;
 	props: ViewProps["props"];
 }) {
-	const [frame, near] = useNearScreen();
-	const [supported] = useState(hasWebgl2);
+	const frame = useRef<HTMLDivElement>(null);
+	const near = useNearViewport(frame, { continuous: true, margin: NEAR_SCREEN, settleMs: 100 });
+	// Even the support check creates a context. Never run it for an unseen frame.
+	const [supported, setSupported] = useState<boolean>();
+	useEffect(() => {
+		if (near && supported === undefined) setSupported(hasWebgl2());
+	}, [near, supported]);
 	const [failed, setFailed] = useState(false);
 	const animation = props.animation;
 	return (
@@ -94,13 +81,14 @@ function LocalModel({
 			data-a2ui-model3d-frame=""
 			ref={frame}
 			// A frame that shows only a reason is as short as a viewer may be.
-			style={{ height: supported && !failed ? model3dHeight(props.height) : MODEL3D_HEIGHT.min }}
+			style={{ height: supported !== false && !failed ? model3dHeight(props.height) : MODEL3D_HEIGHT.min }}
 		>
-			{!supported ? (
+			{supported === false ? (
 				<Model3DFallback reason="webgl" />
-			) : near ? (
+			) : supported ? (
 				<Suspense fallback={<Skeleton className="absolute inset-0" />}>
 					<LazyViewer
+						near={near}
 						animation={typeof animation === "string" || typeof animation === "boolean" ? animation : undefined}
 						autoRotate={props.autoRotate === true}
 						background={model3dBackground(props.background)}

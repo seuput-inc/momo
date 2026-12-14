@@ -889,7 +889,7 @@ impl JournalStore {
     /// Appends one serialized [`JournalEntry`] line durably to the journal file.
     ///
     /// Serialized under the per-journal lock. If a prior partial write left a truncated or
-    /// corrupt trailing line on disk, it repairs the tail via [`parse_journal_bytes`] and
+    /// corrupt trailing line on disk, it repairs the tail via [`replay_journal`] and
     /// atomically rewrites the journal with the new entry (temp-file + sync + rename) so retries
     /// never turn a partial write into interior corruption. On the normal append path, if writing
     /// or syncing fails partway, the file is truncated back to its pre-write offset so no
@@ -933,11 +933,9 @@ impl JournalStore {
                 return write_bytes_atomic(&self.root, &path, &bytes);
             }
             if !tail_valid {
-                file.seek(SeekFrom::Start(0))?;
-                let mut raw = Vec::with_capacity(usize::try_from(orig_len).unwrap_or(0));
-                file.read_to_end(&mut raw)?;
-                drop(file);
-                let (_snapshot, mut clean_bytes) = parse_journal_bytes(clean_id, &raw)?;
+                file.rewind()?;
+                let (_, end) = replay_journal(clean_id, &mut file)?;
+                let mut clean_bytes = repair_prefix(file, end.unwrap_or(orig_len))?;
                 clean_bytes.extend_from_slice(&line);
                 write_bytes_atomic(&self.root, &path, &clean_bytes)?;
                 return Ok(());
@@ -970,9 +968,7 @@ impl JournalStore {
         let path = self.root.join(format!("{clean_id}.jsonl"));
         let lock = journal_lock_for(&path);
         let _guard = lock.relock();
-        let raw = fs::read(&path)?;
-        let (snapshot, _) = parse_journal_bytes(clean_id, &raw)?;
-        Ok(snapshot)
+        Ok(replay_journal(clean_id, fs::File::open(path)?)?.0)
     }
 
     /// Replays a journal from disk and atomically rewrites the file whenever tail recovery
@@ -982,10 +978,10 @@ impl JournalStore {
         let path = self.root.join(format!("{clean_id}.jsonl"));
         let lock = journal_lock_for(&path);
         let _guard = lock.relock();
-        let raw = fs::read(&path)?;
-        let (snapshot, clean_bytes) = parse_journal_bytes(clean_id, &raw)?;
-        let missing_trailing_newline = !raw.is_empty() && !raw.ends_with(b"\n");
-        if snapshot.recovered_corrupt_tail || missing_trailing_newline {
+        let mut file = fs::File::open(&path)?;
+        let (snapshot, repair) = replay_journal(clean_id, &mut file)?;
+        if let Some(end) = repair {
+            let clean_bytes = repair_prefix(file, end)?;
             write_bytes_atomic(&self.root, &path, &clean_bytes)?;
         }
         Ok(snapshot)
@@ -1285,9 +1281,7 @@ impl JournalStore {
         let mut file = self.open_catalog_file(id)?.ok_or_else(missing)?;
         read_journal_header(&mut file, id)?.ok_or_else(missing)?;
         file.rewind()?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        Ok(parse_journal_bytes(id, &bytes)?.0)
+        Ok(replay_journal(id, file)?.0)
     }
 
     /// Persist a displayed title on its own journal under the same lock as appends.
@@ -1599,44 +1593,31 @@ fn read_last_non_empty_line(
     file: &mut fs::File,
     file_len: u64,
 ) -> std::io::Result<Option<Vec<u8>>> {
-    const CHUNK: u64 = 4096;
+    // Accumulate backwards. Prepending each block recopied a multi-MiB tool result thousands of times.
+    let mut buf = [0; 4096];
     let mut end = file_len;
     let mut tail = Vec::new();
-    let mut found_non_ws = false;
     while end > 0 {
-        let start = end.saturating_sub(CHUNK);
-        let len = (end - start) as usize;
+        let start = end.saturating_sub(buf.len() as u64);
+        let block = &mut buf[..(end - start) as usize];
         file.seek(SeekFrom::Start(start))?;
-        let mut buf = vec![0u8; len];
-        file.read_exact(&mut buf)?;
-        if !found_non_ws {
-            if let Some(pos) = buf.iter().rposition(|b| !b.is_ascii_whitespace()) {
-                found_non_ws = true;
-                let slice = &buf[..=pos];
-                if let Some(nl) = slice.iter().rposition(|&b| b == b'\n') {
-                    tail.extend_from_slice(&slice[nl + 1..]);
-                    return Ok(Some(tail));
-                }
-                tail.extend_from_slice(slice);
-            }
-        } else if let Some(nl) = buf.iter().rposition(|&b| b == b'\n') {
-            let mut full = Vec::with_capacity((buf.len() - nl - 1) + tail.len());
-            full.extend_from_slice(&buf[nl + 1..]);
-            full.extend_from_slice(&tail);
-            return Ok(Some(full));
-        } else {
-            let mut full = Vec::with_capacity(buf.len() + tail.len());
-            full.extend_from_slice(&buf);
-            full.extend_from_slice(&tail);
-            tail = full;
-        }
+        file.read_exact(block)?;
         end = start;
+        let mut bytes = &block[..];
+        if tail.is_empty() {
+            let Some(last) = bytes.iter().rposition(|b| !b.is_ascii_whitespace()) else {
+                continue;
+            };
+            bytes = &bytes[..=last];
+        }
+        if let Some(nl) = bytes.iter().rposition(|&b| b == b'\n') {
+            tail.extend(bytes[nl + 1..].iter().rev().copied());
+            break;
+        }
+        tail.extend(bytes.iter().rev().copied());
     }
-    if found_non_ws {
-        Ok(Some(tail))
-    } else {
-        Ok(None)
-    }
+    tail.reverse();
+    Ok((!tail.is_empty()).then_some(tail))
 }
 
 fn append_bytes_with_rollback(
@@ -1671,52 +1652,70 @@ fn replace_journal(
     })
 }
 
-fn parse_journal_bytes(
+/// Resume needs the whole history, including checkpoints and mail. Keep only one input line
+/// alongside it. Return a valid prefix length only when a writer needs to repair the file.
+fn replay_journal(
     journal_id: &str,
-    raw: &[u8],
-) -> Result<(JournalSnapshot, Vec<u8>), AgentError> {
+    file: impl Read,
+) -> Result<(JournalSnapshot, Option<u64>), AgentError> {
+    let mut input = BufReader::with_capacity(64 * 1024, file);
     let mut snapshot = JournalSnapshot::empty(journal_id);
-    let mut clean_bytes = Vec::with_capacity(raw.len());
-    let mut pending_bad: Vec<(usize, String)> = Vec::new();
-
-    for (line_idx, raw_line) in raw.split(|&b| b == b'\n').enumerate() {
-        let trimmed = trim_ascii_bytes(raw_line);
+    let mut line = Vec::new();
+    let mut line_number = 0;
+    let mut valid_end = 0;
+    let mut terminated = true;
+    let mut first_bad = None;
+    loop {
+        line.clear();
+        let len = input.read_until(b'\n', &mut line)?;
+        if len == 0 {
+            break;
+        }
+        line_number += 1;
+        terminated = line.ends_with(b"\n");
+        let trimmed = trim_ascii_bytes(&line);
         if trimmed.is_empty() {
+            if first_bad.is_none() {
+                valid_end += len as u64;
+            }
             continue;
         }
-        let parsed = std::str::from_utf8(trimmed)
-            .map_err(|err| format!("invalid UTF-8: {err}"))
-            .and_then(|text| {
-                serde_json::from_str::<JournalEntry>(text)
-                    .map_err(|err| format!("invalid JSONL entry: {err}"))
-            });
-
-        match parsed {
+        match serde_json::from_slice::<JournalEntry>(trimmed) {
             Ok(entry) => {
-                if let Some((bad_line, reason)) = pending_bad.first() {
+                if let Some((bad_line, reason)) = first_bad {
                     return Err(AgentError::Protocol {
                         message: format!(
-                            "corrupt interior journal line {} in `{journal_id}`: {reason}",
-                            bad_line + 1
+                            "corrupt interior journal line {bad_line} in `{journal_id}`: invalid JSONL entry: {reason}"
                         ),
                     });
                 }
                 apply_entry(&mut snapshot, entry);
-                clean_bytes.extend_from_slice(trimmed);
-                clean_bytes.push(b'\n');
+                valid_end += len as u64;
             }
             Err(reason) => {
-                pending_bad.push((line_idx, reason));
+                first_bad.get_or_insert((line_number, reason));
+                snapshot.discarded_lines += 1;
             }
         }
     }
+    snapshot.recovered_corrupt_tail = first_bad.is_some();
+    let repair = (snapshot.recovered_corrupt_tail || !terminated).then_some(valid_end);
+    Ok((snapshot, repair))
+}
 
-    if !pending_bad.is_empty() {
-        snapshot.recovered_corrupt_tail = true;
-        snapshot.discarded_lines = pending_bad.len();
+/// Only a repair needs a second copy. Read the verified prefix from the same handle under the journal lock.
+fn repair_prefix(mut file: fs::File, end: u64) -> std::io::Result<Vec<u8>> {
+    file.rewind()?;
+    let mut clean = Vec::new();
+    for line in BufReader::new(file.take(end)).split(b'\n') {
+        let line = line?;
+        let trimmed = trim_ascii_bytes(&line);
+        if !trimmed.is_empty() {
+            clean.extend_from_slice(trimmed);
+            clean.push(b'\n');
+        }
     }
-
-    Ok((snapshot, clean_bytes))
+    Ok(clean)
 }
 
 fn trim_ascii_bytes(bytes: &[u8]) -> &[u8] {
@@ -1846,24 +1845,22 @@ pub fn conversation_messages_to_omp_transcript_with_timestamps(
                 ConversationRole::User => {
                     let mut blocks = Vec::new();
                     if !msg.content.is_empty() {
-                        blocks.push(json!({ "type": "text", "text": msg.content }));
+                        blocks.push(transcript_text(msg.content));
                     }
-                    for att in &msg.attachments {
+                    for att in msg.attachments {
                         if att.mime_type.starts_with("image/")
-                            && let Some(data) = &att.data_base64
+                            && let Some(data) = att.data_base64
                         {
-                            blocks.push(json!({
-                                "type": "image",
-                                "data": data,
-                                "mimeType": att.mime_type,
-                            }));
+                            let mut image = json!({"type":"image", "mimeType":att.mime_type});
+                            image["data"] = Value::String(data);
+                            blocks.push(image);
                         }
                     }
-                    if blocks.is_empty() {
-                        json!({ "role": "user", "content": msg.content })
-                    } else {
-                        json!({ "role": "user", "content": blocks })
+                    let mut user = json!({ "role": "user", "content": "" });
+                    if !blocks.is_empty() {
+                        user["content"] = Value::Array(blocks);
                     }
+                    user
                 }
                 // A notice the adapter recorded in place of an answer (a message Momo did not send): shown as the
                 // turn's error, never as model text.
@@ -1876,28 +1873,27 @@ pub fn conversation_messages_to_omp_transcript_with_timestamps(
                 ConversationRole::Assistant => {
                     let mut content = Vec::new();
                     if !msg.content.is_empty() {
-                        content.push(json!({ "type": "text", "text": msg.content }));
+                        content.push(transcript_text(msg.content));
                     }
                     for tc in msg.tool_calls {
-                        content.push(json!({
-                            "type": "toolCall",
-                            "id": tc.call_id,
-                            "name": tc.name,
-                            "arguments": tc.arguments,
-                        }));
+                        let mut call = json!({"type":"toolCall", "id":tc.call_id, "name":tc.name});
+                        call["arguments"] = tc.arguments;
+                        content.push(call);
                     }
-                    json!({
-                        "role": "assistant",
-                        "content": content,
-                    })
+                    let mut assistant = json!({"role":"assistant"});
+                    assistant["content"] = Value::Array(content);
+                    assistant
                 }
-                ConversationRole::Tool => json!({
-                    "role": "toolResult",
-                    "toolCallId": msg.tool_call_id.unwrap_or_default(),
-                    "toolName": msg.tool_name.unwrap_or_else(|| "tool".to_owned()),
-                    "content": [{ "type": "text", "text": msg.content }],
-                    "isError": msg.is_error,
-                }),
+                ConversationRole::Tool => {
+                    let mut tool = json!({
+                        "role": "toolResult",
+                        "toolCallId": msg.tool_call_id.unwrap_or_default(),
+                        "toolName": msg.tool_name.unwrap_or_else(|| "tool".to_owned()),
+                        "isError": msg.is_error,
+                    });
+                    tool["content"] = Value::Array(vec![transcript_text(msg.content)]);
+                    tool
+                }
             };
             if msg.role == ConversationRole::Assistant
                 && let Some(reply) = msg.reply
@@ -1921,6 +1917,12 @@ pub fn conversation_messages_to_omp_transcript_with_timestamps(
             val
         })
         .collect()
+}
+
+fn transcript_text(text: String) -> Value {
+    let mut block = json!({"type":"text"});
+    block["text"] = Value::String(text);
+    block
 }
 
 /// Maps a CLI backend + native session/thread ID into a deterministic, collision-free,
@@ -2945,6 +2947,38 @@ mod tests {
         assert_eq!(store.list_ids().unwrap(), vec!["sess-42".to_owned()]);
         assert!(store.delete("sess-42", None).unwrap());
         assert!(!store.delete("sess-42", None).unwrap());
+    }
+
+    #[test]
+    fn large_tail_survives_chunk_boundaries_blank_lines_and_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(dir.path());
+        let path = store.path_for("large").unwrap();
+        let message = "한글".repeat(20_000);
+        let entry = JournalEntry::Message {
+            seq: 1,
+            timestamp_ms: 1,
+            message: ConversationMessage::user(&message),
+        };
+        let row = serde_json::to_string(&entry).unwrap();
+        let raw = format!("\n{row}  \r\n{}\n", " ".repeat(8192));
+        fs::write(&path, &raw).unwrap();
+        let mut file = fs::File::open(&path).unwrap();
+        assert_eq!(
+            read_last_non_empty_line(&mut file, raw.len() as u64)
+                .unwrap()
+                .unwrap(),
+            row.as_bytes()
+        );
+        drop(file);
+        assert_eq!(
+            store.load_and_repair("large").unwrap().messages[0].content,
+            message
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+        fs::write(&path, format!("{raw}{{\n\n{{")).unwrap();
+        assert_eq!(store.load_and_repair("large").unwrap().discarded_lines, 2);
+        assert_eq!(fs::read_to_string(path).unwrap(), format!("{row}\n"));
     }
 
     #[test]

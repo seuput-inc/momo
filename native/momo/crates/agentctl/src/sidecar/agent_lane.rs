@@ -790,6 +790,36 @@ impl AgentTranscriptBridge {
         }
     }
 
+    /// Bound backward reads before cloning any values. Count string bytes (including nested
+    /// tool arguments and images) without serializing the history to find its size. As on the
+    /// stock path this is a soft budget: keep the newest turn together, even when it alone
+    /// exceeds the budget. The cursor still addresses the first row actually returned.
+    fn tail_start(&self, floor: usize, end: usize) -> usize {
+        fn payload(value: &Value) -> usize {
+            match value {
+                Value::String(s) => s.len(),
+                Value::Array(a) => a.iter().map(payload).sum(),
+                Value::Object(o) => o.iter().map(|(k, v)| k.len() + payload(v)).sum(),
+                _ => 0,
+            }
+        }
+        let mut size = 0;
+        let mut turn = None;
+        for i in (floor..end).rev() {
+            let row = &self.history[i];
+            size += payload(row);
+            if size > crate::sessions::transcript::PAGE_BUDGET
+                && let Some(start) = turn
+            {
+                return start;
+            }
+            if row["role"] == "user" {
+                turn = Some(i);
+            }
+        }
+        floor
+    }
+
     /// Serves stock-compatible `get_transcript_page` pagination over the committed transcript.
     pub(super) fn transcript_page(&self, request: &Value) -> Result<Value, Fault> {
         let version = format!("agent-v{}", self.version);
@@ -843,18 +873,20 @@ impl AgentTranscriptBridge {
             .unwrap_or(100)
             .clamp(1, 256) as usize;
         let (start, end) = if back {
-            (offset.saturating_sub(limit), offset)
+            (
+                self.tail_start(offset.saturating_sub(limit), offset),
+                offset,
+            )
         } else {
             (offset, total.min(offset + limit))
         };
 
-        let messages = self.history[start..end].to_vec();
         let mut page = json!({
             "version": version,
             "totalMessages": total,
             "startIndex": start,
-            "messages": messages,
         });
+        page["messages"] = Value::Array(self.history[start..end].to_vec());
         if back && start > 0 {
             page["prevCursor"] = json!(format!("{version}:b:{start}"));
         }
@@ -4792,13 +4824,14 @@ impl AgentBackend {
             }
             "get_transcript_page" => {
                 let page = self.transcript.transcript_page(parsed)?;
-                Ok(DispatchOutcome::Immediate(json!({
+                let mut response = json!({
                     "id": req_id,
                     "type": "response",
                     "command": "get_transcript_page",
                     "success": true,
-                    "data": page,
-                })))
+                });
+                response["data"] = page;
+                Ok(DispatchOutcome::Immediate(response))
             }
             "get_transcript" | "get_messages" => Ok(DispatchOutcome::Immediate(json!({
                 "id": req_id,
@@ -10190,6 +10223,36 @@ the task"
         assert_eq!(bridge.history.len(), 1);
         assert!(bridge.pending_users.is_empty());
         assert!(!bridge.turn_active);
+    }
+
+    #[test]
+    fn transcript_budget_defers_an_oversized_tool_turn_and_pages_it_back_whole() {
+        let mut bridge = AgentTranscriptBridge::default();
+        bridge.record_user_message("tab", "first", &[], None, 1);
+        bridge.record_user_message("tab", "second", &[], None, 2);
+        bridge
+            .history
+            .push(json!({"role":"assistant","content":[{"type":"toolCall","id":"x"}]}));
+        bridge.history.push(json!({"role":"toolResult","toolCallId":"x","content":[{"text":"x".repeat(crate::sessions::transcript::PAGE_BUDGET)}]}));
+        bridge.record_user_message("tab", "latest", &[], None, 3);
+
+        let tail = bridge
+            .transcript_page(&json!({"fromEnd":true,"limit":200}))
+            .unwrap();
+        assert_eq!(tail["startIndex"], 4);
+        let older = bridge
+            .transcript_page(&json!({"cursor":tail["prevCursor"]}))
+            .unwrap();
+        assert_eq!(older["startIndex"], 1);
+        let first = bridge
+            .transcript_page(&json!({"cursor":older["prevCursor"]}))
+            .unwrap();
+        assert!(first.get("prevCursor").is_none());
+        let all: Vec<_> = [first, older, tail]
+            .into_iter()
+            .flat_map(|mut page| page["messages"].take().as_array().unwrap().clone())
+            .collect();
+        assert_eq!(all, bridge.history);
     }
 
     #[test]
