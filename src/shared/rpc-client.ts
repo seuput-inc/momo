@@ -66,7 +66,11 @@ export interface SessionRpcClient {
 	forkFrom(entryId: string): Promise<RpcResponse>;
 	switchLeaf(entryId: string, options?: { summarize?: boolean; customInstructions?: string }): Promise<RpcResponse>;
 	getCommandArgCompletions(command: string, prefix: string): Promise<RpcResponse>;
-	mcpAdd(name: string, config: RpcMcpServerInput, scope?: "user" | "project"): Promise<RpcResponse>;
+	mcpAdd(
+		name: string,
+		config: RpcMcpServerInput | { preset: string; input?: string },
+		scope?: "user" | "project",
+	): Promise<RpcResponse>;
 	mcpTest(probe: { name?: string; config?: RpcMcpServerInput }): Promise<RpcResponse>;
 	mcpReauth(name: string): Promise<RpcResponse>;
 	mcpReauthCancel(name: string): Promise<RpcResponse>;
@@ -619,7 +623,7 @@ export function createSessionRpcClient(transport: RpcTransport): SessionRpcClien
 		installAgentTemplates: (scope, names) => rpcCommand({ type: "install_agent_templates", scope, names }),
 		getHooks: () => rpcCommand({ type: "get_hooks" }),
 		getContextFiles: () => rpcCommand({ type: "get_context_files" }),
-		getMcpServers: () => rpcCommand({ type: "get_mcp_servers" }),
+		getMcpServers: () => rpcCommand({ type: "get_mcp_servers" }, 30_000),
 		getGuiThemes: () => rpcCommand({ type: "get_gui_themes" }),
 		getPlugins: () => rpcCommand({ type: "get_plugins" }),
 		getMarketplaces: () => rpcCommand({ type: "get_marketplaces" }),

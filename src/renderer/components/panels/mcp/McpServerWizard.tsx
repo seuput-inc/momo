@@ -6,7 +6,7 @@
 
 import { Globe, Radio, Terminal } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
-import type { RpcMcpServerInput } from "../../../../shared/rpc-types";
+import type { RpcMcpServerInfo, RpcMcpServerInput } from "../../../../shared/rpc-types";
 import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
 import { useSessionStore } from "../../../stores/session";
@@ -104,13 +104,14 @@ export function buildMcpServerInput(values: McpWizardValues): RpcMcpServerInput 
 export interface McpServerWizardProps {
 	open: boolean;
 	onClose: () => void;
-	onAdded: () => void;
+	onAdded: (name: string) => void;
+	editing?: RpcMcpServerInfo;
 }
 
-const TRANSPORTS: Array<{ id: McpTransport; icon: ReactNode; hintKey: string }> = [
-	{ id: "stdio", icon: <Terminal className="size-(--sc-icon-sm)" />, hintKey: "mcp.wizard.transport.stdioHint" },
-	{ id: "http", icon: <Globe className="size-(--sc-icon-sm)" />, hintKey: "mcp.wizard.transport.httpHint" },
-	{ id: "sse", icon: <Radio className="size-(--sc-icon-sm)" />, hintKey: "mcp.wizard.transport.sseHint" },
+const TRANSPORTS: Array<{ id: McpTransport; icon: ReactNode }> = [
+	{ id: "stdio", icon: <Terminal className="size-(--sc-icon-sm)" /> },
+	{ id: "http", icon: <Globe className="size-(--sc-icon-sm)" /> },
+	{ id: "sse", icon: <Radio className="size-(--sc-icon-sm)" /> },
 ];
 
 const SCOPES: Array<{ id: McpScope; labelKey: string; hintKey: string }> = [
@@ -124,22 +125,48 @@ const NAME_ERROR_KEY: Record<McpNameError, string> = {
 	invalidChars: "mcp.wizard.nameInvalid",
 };
 
-export function McpServerWizard({ open, onClose, onAdded }: McpServerWizardProps) {
+export function McpServerWizard({ open, onClose, onAdded, editing }: McpServerWizardProps) {
 	const t = useT();
 	return (
-		<Modal bodyClassName="p-0" onClose={onClose} open={open} size="md" title={t("mcp.wizard.title")}>
-			<McpServerWizardForm onAdded={onAdded} onCancel={onClose} />
+		<Modal
+			bodyClassName="p-0"
+			panelClassName="[&_button]:min-w-9 [&_button]:min-h-9 [&_input]:min-h-9"
+			onClose={onClose}
+			open={open}
+			size="md"
+			title={t(editing ? "mcp.hub.edit" : "mcp.wizard.title")}
+		>
+			<McpServerWizardForm
+				key={editing?.name ?? "new"}
+				editing={editing}
+				initialValues={
+					editing
+						? {
+								...editing.edit,
+								args: editing.edit?.args ?? [],
+								command: editing.edit?.command ?? "",
+								url: editing.edit?.url ?? "",
+								name: editing.name,
+								scope: editing.scope ?? "user",
+								transport: editing.transport === "unknown" ? "stdio" : editing.transport,
+							}
+						: undefined
+				}
+				onAdded={onAdded}
+				onCancel={onClose}
+			/>
 		</Modal>
 	);
 }
 
 export interface McpServerWizardFormProps {
 	onCancel: () => void;
-	onAdded: () => void;
+	onAdded: (name: string) => void;
+	editing?: RpcMcpServerInfo;
 	initialValues?: Partial<McpWizardValues>;
 }
 
-export function McpServerWizardForm({ onCancel, onAdded, initialValues }: McpServerWizardFormProps) {
+export function McpServerWizardForm({ onCancel, onAdded, initialValues, editing }: McpServerWizardFormProps) {
 	const tabRpc = useTabRpc();
 	const t = useT();
 	const sidecarReady = useSessionStore(state => state.status) === "ready";
@@ -199,13 +226,17 @@ export function McpServerWizardForm({ onCancel, onAdded, initialValues }: McpSer
 			setSubmitting,
 			async () => {
 				const name = values.name.trim();
-				const res = await tabRpc.mcpAdd(name, buildMcpServerInput(values), values.scope);
+				const res = await tabRpc.mcpAdd(
+					name,
+					{ ...buildMcpServerInput(values), ...(editing ? { edit: true } : {}) },
+					values.scope,
+				);
 				if (!res.success) {
 					setSubmitError(res.error);
 					return;
 				}
-				toast({ variant: "success", message: t("mcp.wizard.added", { name }) });
-				onAdded();
+				toast({ variant: "success", message: t(editing ? "mcp.hub.saved" : "mcp.wizard.added", { name }) });
+				onAdded(name);
 			},
 			setSubmitError,
 		);
@@ -213,7 +244,7 @@ export function McpServerWizardForm({ onCancel, onAdded, initialValues }: McpSer
 	const notConnectedReason = !sidecarReady ? t("common.notConnected") : undefined;
 
 	return (
-		<div className="flex max-h-[70vh] flex-col">
+		<div className="flex max-h-[76dvh] flex-col">
 			{!sidecarReady && (
 				<p className="px-4 pt-3 text-omp-sm text-(--sc-warning)" role="status">
 					{t("common.notConnected")}
@@ -222,9 +253,8 @@ export function McpServerWizardForm({ onCancel, onAdded, initialValues }: McpSer
 			<div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4">
 				<Input
 					autoFocus
-					disabled={busy}
+					disabled={busy || !!editing}
 					error={errors.name ? t(NAME_ERROR_KEY[errors.name]) : undefined}
-					hint={t("mcp.wizard.nameHint")}
 					label={t("mcp.wizard.name")}
 					mono
 					onChange={event => patch({ name: event.target.value })}
@@ -244,8 +274,9 @@ export function McpServerWizardForm({ onCancel, onAdded, initialValues }: McpSer
 						options={TRANSPORTS.map(tr => ({
 							value: tr.id,
 							icon: tr.icon,
-							title: <span className="font-mono">{tr.id}</span>,
-							hint: t(tr.hintKey),
+							title: (
+								<span className="font-mono">{tr.id === "http" ? "HTTP" : tr.id === "sse" ? "SSE" : tr.id}</span>
+							),
 						}))}
 						value={values.transport}
 					/>
@@ -272,7 +303,7 @@ export function McpServerWizardForm({ onCancel, onAdded, initialValues }: McpSer
 						</div>
 						<div>
 							<FieldLabel as="span">{t("mcp.wizard.env")}</FieldLabel>
-							<RecordKvEditor disabled={busy} onCommit={env => patch({ env })} value={values.env} />
+							<RecordKvEditor maskValues disabled={busy} onCommit={env => patch({ env })} value={values.env} />
 						</div>
 					</>
 				) : (
@@ -308,7 +339,7 @@ export function McpServerWizardForm({ onCancel, onAdded, initialValues }: McpSer
 					<ChoiceCards
 						aria-labelledby={scopeLabel}
 						className="grid-cols-2"
-						disabled={busy}
+						disabled={busy || !!editing}
 						onChange={scope => patch({ scope })}
 						optionAttr="data-mcp-scope"
 						options={SCOPES.map(s => ({ value: s.id, title: t(s.labelKey), hint: t(s.hintKey) }))}
@@ -326,10 +357,10 @@ export function McpServerWizardForm({ onCancel, onAdded, initialValues }: McpSer
 					/>
 				)}
 			</div>
-			<div className="flex shrink-0 items-center gap-2 border-t border-(--sc-line) px-4 py-3">
+			<div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-(--sc-line) px-4 py-3">
 				<Button
-					disabled={!sidecarReady || submitting}
-					disabledReason={notConnectedReason}
+					disabled={!sidecarReady || submitting || !!editing}
+					disabledReason={editing ? t("mcp.hub.saveTest") : notConnectedReason}
 					loading={testing}
 					onClick={() => void handleTest()}
 					size="sm"
@@ -349,7 +380,7 @@ export function McpServerWizardForm({ onCancel, onAdded, initialValues }: McpSer
 					size="sm"
 					variant="primary"
 				>
-					{t("mcp.wizard.submit")}
+					{t(editing ? "mcp.hub.save" : "mcp.wizard.submit")}
 				</Button>
 			</div>
 		</div>

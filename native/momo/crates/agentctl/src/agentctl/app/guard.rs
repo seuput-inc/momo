@@ -257,8 +257,12 @@ pub fn rpc_tier(command: &Value, full: bool) -> Tier {
         "set_setting" => field("path").map_or(Tier::Never, |path| setting_tier(path, full)),
         "set_model" | "set_model_role" | "set_thinking_level" => Tier::Change,
         "login" | "mcp_add" | "mcp_reauth" => Tier::Sensitive,
+        "mcp_test" if field("name").is_some() && command.get("config").is_none() => Tier::Sensitive,
         "mcp_action" => {
-            if field("action") == Some("adopt") {
+            if matches!(
+                field("action"),
+                Some("adopt" | "enable" | "disable" | "remove")
+            ) {
                 Tier::Sensitive
             } else {
                 Tier::Never

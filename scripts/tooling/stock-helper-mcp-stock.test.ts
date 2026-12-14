@@ -329,6 +329,63 @@ describe.skipIf(!existsSync(path.join(realRoot, "package.json")) || process.plat
 			expect(await list()).toBeUndefined();
 		});
 
+		it("adopts only the chosen external server and never lists its credentials", async () => {
+			const { ask, home, project: cwd } = await startWorker();
+			await fs.mkdir(path.join(home, ".codex"), { recursive: true });
+			await fs.writeFile(
+				path.join(home, ".codex", "config.toml"),
+				'[mcp_servers.docs]\ncommand="docs"\nargs=["--local"]\nenv_vars=["DOCS_KEY"]\n',
+			);
+			await fs.writeFile(
+				path.join(home, ".claude.json"),
+				JSON.stringify({ mcpServers: { chat: { command: "chat", env: { CHAT_KEY: "private-value" } } } }),
+			);
+			const list = async () => (await ask<{ servers: Row[] }>("folder.mcpServers", { cwd })).servers;
+			const before = await list();
+			expect(before).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						name: "docs",
+						offReason: expect.objectContaining({ kind: "otherTool", tool: "Codex" }),
+					}),
+					expect.objectContaining({ name: "chat", enabled: false }),
+				]),
+			);
+			expect(JSON.stringify(before)).not.toContain("private-value");
+			await expect(ask("mcp.action", { cwd, name: "docs", action: "adopt", hostMcp: [] })).rejects.toThrow(
+				"Blocked",
+			);
+			await ask("mcp.action", { cwd, name: "docs", action: "adopt" });
+			const saved = JSON.parse(await fs.readFile(path.join(home, "agent", "mcp.json"), "utf8"));
+			expect(Object.keys(saved.mcpServers)).toEqual(["docs"]);
+			expect(saved.mcpServers.docs.env.DOCS_KEY).toBe(`\${DOCS_KEY}`);
+			const rows = await list();
+			expect(rows.filter(row => row.name === "docs")).toHaveLength(1);
+			expect(rows.find(row => row.name === "docs")).toMatchObject({ enabled: true, scope: "user", alsoIn: "Codex" });
+		});
+		it("updates one existing server in place, preserving masked secrets only for the same target", async () => {
+			const { ask, home, project: cwd } = await startWorker();
+			const server = { cwd, name: "local", scope: "user" };
+			const config = {
+				transport: "stdio",
+				command: "docs",
+				args: ["--token", "private-argument"],
+				env: { KEY: "private-value" },
+			};
+			await ask("mcp.add", { ...server, config });
+			const listing = await ask<{ servers: { edit: typeof config }[] }>("folder.mcpServers", { cwd });
+			expect(JSON.stringify(listing)).not.toContain("private-value");
+			expect(JSON.stringify(listing)).not.toContain("private-argument");
+			const edit = { ...listing.servers[0].edit, transport: "stdio", edit: true };
+			await ask("mcp.add", { ...server, config: edit });
+			const read = async () =>
+				JSON.parse(await fs.readFile(path.join(home, "agent", "mcp.json"), "utf8")).mcpServers.local;
+			expect((await read()).env.KEY).toBe("private-value");
+			expect((await read()).args).toEqual(["--token", "private-argument"]);
+			await expect(ask("mcp.add", { ...server, config: { ...edit, command: "other" } })).rejects.toThrow("Re-enter");
+			await ask("mcp.add", { ...server, config: { ...edit, command: "other", args: ["--local"], env: {} } });
+			expect(await read()).toEqual({ type: "stdio", command: "other", args: ["--local"], env: {} });
+		});
 		it("keeps project servers visible without probing them when project config is off", async () => {
 			const { ask, home, project: cwd } = await startWorker();
 			await fs.writeFile(path.join(home, "agent", "config.yml"), "mcp:\n  enableProjectConfig: false\n");
@@ -404,6 +461,7 @@ describe.skipIf(!existsSync(path.join(realRoot, "package.json")) || process.plat
 				authState: "authorized",
 				status: "connected",
 				toolCount: 1,
+				toolNames: ["search_screens"],
 			});
 			// Stock keeps the credential by the server's url (agent.db): the config entry stays as it was added.
 			const saved = JSON.parse(await fs.readFile(path.join(home, "agent", "mcp.json"), "utf8"));

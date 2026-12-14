@@ -27,7 +27,14 @@
 
 import { botScopeRefusal, parseHostMcp, scopeAllows } from "../extensions/mcp-bot-scope";
 import { installMcpConfigRenameRetry } from "../extensions/mcp-config-rename";
-import { authStateOf, inputToServerConfig, type McpAuthState } from "../extensions/mcp-core";
+import {
+	authStateOf,
+	editedConfig,
+	inputToServerConfig,
+	type McpAuthState,
+	mcpDisplayUrl,
+} from "../extensions/mcp-core";
+import { externalServers } from "../extensions/mcp-external";
 import { loadOmpModule } from "../omp-package";
 import type { HelperMethods } from "./dispatch";
 
@@ -69,6 +76,7 @@ interface ConfigWriterModule {
 		enabled: boolean;
 	}): Promise<void>;
 	removeMCPServer(filePath: string, name: string): Promise<void>;
+	updateMCPServer(filePath: string, name: string, config: ServerConfig): Promise<void>;
 	addMCPServer(filePath: string, name: string, config: ServerConfig): Promise<void>;
 	readMCPConfigFile(filePath: string): Promise<McpConfigFile>;
 }
@@ -217,12 +225,14 @@ export function challengedAnonymously(url: string, now = Date.now()): Promise<bo
 
 /** What the last live connection to a server showed. */
 export interface LiveState {
+	toolNames?: string[];
 	status: "connected" | "connecting" | "disconnected";
 	toolCount: number;
 	lastError?: string;
 }
 
 interface LiveEntry {
+	toolNames?: string[];
 	/** The config it was made with (`liveKey`): another url or command is another server. */
 	key: string;
 	at: number;
@@ -243,6 +253,7 @@ function remember(name: string, config: ServerConfig, result: TestResult, now = 
 		key: liveKey(config),
 		at: now,
 		ok: result.ok,
+		toolNames: result.ok ? result.toolNames : undefined,
 		toolCount: result.ok ? result.toolCount : 0,
 		...(result.ok ? {} : { error: result.error }),
 	});
@@ -293,6 +304,7 @@ export async function liveStates(
 			states.set(name, {
 				status: entry.ok ? "connected" : "disconnected",
 				toolCount: entry.toolCount,
+				toolNames: entry.toolNames,
 				...(entry.error ? { lastError: entry.error } : {}),
 			});
 		else if (probing.has(name)) states.set(name, { status: "connecting", toolCount: 0 });
@@ -350,7 +362,7 @@ async function serverRow(params: unknown, name: string, config: ServerConfig, sc
 		enabled: allowed && config.enabled !== false,
 		authed: auth?.authed ?? false,
 		scope,
-		...(typeof config.url === "string" ? { url: config.url } : {}),
+		...(typeof config.url === "string" ? { url: mcpDisplayUrl(config.url) } : {}),
 		authState: auth?.authState ?? "none",
 		...(!allowed ? { offReason: { kind: "botScope" } } : {}),
 	};
@@ -423,11 +435,22 @@ async function add(params: unknown) {
 	const name = nameOf(params);
 	const scope = record(params).scope === "user" ? "user" : "project";
 	const [writer, utils] = await Promise.all([
-		loadOmpModule<ConfigWriterModule>("pi-coding-agent/mcp/config-writer", "addMCPServer"),
+		loadOmpModule<ConfigWriterModule>(
+			"pi-coding-agent/mcp/config-writer",
+			"addMCPServer",
+			"updateMCPServer",
+			"readMCPConfigFile",
+		),
 		loadOmpModule<UtilsModule>("pi-utils", "getMCPConfigPath"),
 	]);
-	const config = inputToServerConfig(record(params).config) as ServerConfig;
-	await writer.addMCPServer(utils.getMCPConfigPath(scope, cwd), name, config);
+	const path = utils.getMCPConfigPath(scope, cwd);
+	const input = record(params).config;
+	const editing = record(input).edit === true;
+	const config: ServerConfig = editing
+		? editedConfig((await writer.readMCPConfigFile(path)).mcpServers?.[name], input)
+		: inputToServerConfig(input);
+	if (editing) await writer.updateMCPServer(path, name, config);
+	else await writer.addMCPServer(path, name, config);
 	if (typeof config.url === "string") challenges.delete(config.url);
 	live.delete(name);
 	return { added: true, server: await serverRow(params, name, config, scope) };
@@ -438,6 +461,17 @@ async function action(params: unknown) {
 	const cwd = cwdOf(params);
 	const name = nameOf(params);
 	const { action, scope } = record(params);
+	if (action === "adopt") {
+		if (!mcpAllowed(params, name)) throw new Error(botScopeRefusal(name));
+		const source = (await externalServers()).get(name);
+		if (!source) throw new Error("External MCP server not found.");
+		const { userPath, project } = await mcpFiles(cwd);
+		if (Object.hasOwn(project.mcpServers ?? {}, name)) throw new Error("Already configured in this project.");
+		const writer = await loadOmpModule<ConfigWriterModule>("pi-coding-agent/mcp/config-writer", "addMCPServer");
+		await writer.addMCPServer(userPath, name, source.config);
+		live.delete(name);
+		return { name, action, from: source.tool };
+	}
 	if (action === "reconnect") {
 		const result = await test(params);
 		if (!result.ok) throw new Error(result.error);

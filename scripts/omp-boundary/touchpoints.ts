@@ -906,7 +906,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "bridge",
 		contract: "internal",
 		summary:
-			"MCP inventory, mutations and reauth through stock's capability, mcp client/config/config-writer/manager/oauth modules and the MCP command and runtime modules. In-memory patch (Windows): the omp's fs.promises.rename retries a refused rename onto an MCP config file, which stock's config writer does not.",
+			"MCP inventory, add/updateMCPServer and reauth through stock's capability, mcp client/config/config-writer/manager/oauth modules and the MCP command and runtime modules. In-memory patch (Windows): the omp's fs.promises.rename retries a refused rename onto an MCP config file, which stock's config writer does not.",
 		files: [
 			"resources/gui-bridge/extensions/mcp.ts",
 			"resources/gui-bridge/extensions/mcp-config-rename.ts",
@@ -2247,7 +2247,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "helper",
 		contract: "internal",
 		summary:
-			"MCP changes without a session, for a tab on another backend: stock's `addMCPServer`, `setMcpServerEnabled`, `removeMCPServer`, the sign-in (`findMcpServerForAuth` + `reauthorizeMcpServer`, the browser through `openPath`), the auth state a row shows (`lookupMcpOAuthCredential`, `hasMcpAuthorizationHeader`) and a live test with `MCPManager.prepareConfig` (refreshes an expired token) and the MCP client.",
+			"MCP changes without a session, for a tab on another backend: stock's `addMCPServer`, `updateMCPServer`, `setMcpServerEnabled`, `removeMCPServer`, the sign-in (`findMcpServerForAuth` + `reauthorizeMcpServer`, the browser through `openPath`), the auth state a row shows (`lookupMcpOAuthCredential`, `hasMcpAuthorizationHeader`) and a live test with `MCPManager.prepareConfig` (refreshes an expired token) and the MCP client.",
 		files: ["resources/gui-bridge/stock-helper/mcp.ts"],
 		stock: [
 			"@oh-my-pi/pi-utils",

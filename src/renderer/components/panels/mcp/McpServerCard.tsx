@@ -4,14 +4,35 @@
  * Pure presentation; state and RPC dispatch live in ExtensionsSection.
  */
 
-import { FlaskConical, KeyRound, Lock, MoreHorizontal, Plug, Power, RefreshCw, Trash2 } from "lucide-react";
-import type { ReactNode } from "react";
+import {
+	ChevronDown,
+	ChevronRight,
+	FlaskConical,
+	KeyRound,
+	Lock,
+	MoreHorizontal,
+	Pencil,
+	Plug,
+	Power,
+	RefreshCw,
+	Trash2,
+} from "lucide-react";
+import { type ReactNode, useState } from "react";
 import type { RpcMcpServerInfo } from "../../../../shared/rpc-types";
 import { useT } from "../../../lib/i18n";
-import { Badge, type BadgeVariant, Button, type ContextMenuItem, MenuButton, SettingInfo, Spinner } from "../../common";
+import {
+	Badge,
+	type BadgeVariant,
+	Button,
+	type ContextMenuItem,
+	IconButton,
+	MenuButton,
+	Spinner,
+	Switch,
+} from "../../common";
 import { McpTestResultView, type McpTestView } from "./McpFeedback";
 
-export type McpCardAction = "enable" | "disable" | "reconnect" | "remove" | "test" | "reauth" | "adopt";
+export type McpCardAction = "enable" | "disable" | "reconnect" | "remove" | "test" | "reauth" | "adopt" | "edit";
 export type McpReauthPhase = "running" | "cancelling";
 
 export const MCP_STATUS_VARIANT: Record<RpcMcpServerInfo["status"], BadgeVariant> = {
@@ -49,7 +70,6 @@ type Translate = (key: string, params?: Record<string, string | number>) => stri
 
 interface McpNote {
 	texts: string[];
-	info?: string;
 	title?: string;
 	button?: { action: McpCardAction; label: string; icon?: ReactNode };
 }
@@ -58,6 +78,7 @@ const SESSION_BACKENDS: Record<string, string> = {
 	claude_code: "Claude Code",
 	codex: "Codex",
 	antigravity: "Antigravity",
+	direct_api: "Direct API",
 };
 const SESSION_REASONS = new Set(["not_allowed", "credential_sealed", "command_value", "invalid", "unsupported"]);
 
@@ -88,11 +109,8 @@ function mcpNote(
 		if (reason.kind === "otherTool")
 			return {
 				texts,
-				info: t("mcp.reason.otherTool.info", params),
 				button: { action: "adopt", label: t("mcp.action.adopt") },
 			};
-		if (reason.kind === "offInTool" || reason.kind === "disabled")
-			return { texts, button: { action: "enable", label: t("mcp.action.turnOn") } };
 		return { texts };
 	}
 	const texts = server.alsoIn ? [t("mcp.reason.alsoIn", { tool: server.alsoIn })] : [];
@@ -138,13 +156,22 @@ export function McpServerCard({
 	const target = (server.transport === "stdio" ? server.command : server.url) ?? server.command ?? server.url;
 	const note = mcpNote(server, enabled, reauth, t);
 	const noteButton = note?.button;
+	const [expanded, setExpanded] = useState(false);
+	const names = server.toolNames ?? [];
+	const needsAuth = server.authState === "required" || server.authState === "expired";
+	const failed = testView?.kind === "error" || (!testView && server.lastError && server.status !== "connected");
+	const status = testView?.kind === "ok" ? "connected" : server.status;
+	const switchable = enabled || !server.offReason || ["disabled", "offInTool"].includes(server.offReason.kind);
+	const canTest = enabled && !testing && !busy && !disabled && !reauth;
+	const toggle = () => onMenuAction(enabled ? "disable" : "enable");
 
 	const items: ContextMenuItem[] = [
 		{
 			id: "toggle",
 			label: t(enabled ? "extPanel.action.disable" : "extPanel.action.enable"),
 			icon: Power,
-			onSelect: () => onMenuAction(enabled ? "disable" : "enable"),
+			onSelect: toggle,
+			disabled: !switchable,
 		},
 		{
 			id: "reconnect",
@@ -157,15 +184,22 @@ export function McpServerCard({
 			id: "test",
 			label: t("mcp.action.test"),
 			icon: FlaskConical,
-			disabled: testing,
+			disabled: !canTest,
 			onSelect: () => onMenuAction("test"),
 		},
 		{
 			id: "reauth",
 			label: t("mcp.action.reauth"),
 			icon: KeyRound,
-			disabled: reauth !== null,
+			disabled: reauth !== null || !enabled,
 			onSelect: () => onMenuAction("reauth"),
+		},
+		{
+			id: "edit",
+			label: t("mcp.hub.edit"),
+			icon: Pencil,
+			disabled: !server.scope || !server.edit,
+			onSelect: () => onMenuAction("edit"),
 		},
 		{
 			id: "remove",
@@ -179,88 +213,135 @@ export function McpServerCard({
 	];
 
 	return (
-		<div className="@container flex flex-col gap-1 py-1.5">
-			<div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1 @lg:grid-cols-[auto_minmax(0,1fr)_7.5rem_4.5rem_6.5rem_auto] @lg:items-center">
-				<Plug
-					aria-hidden
-					className="col-start-1 row-start-1 mt-0.5 size-(--sc-icon-md) shrink-0 text-(--sc-text-muted) @lg:mt-0"
-				/>
-				<div className="col-start-2 row-start-1 flex min-w-0 flex-col">
-					<div className="flex min-w-0 flex-wrap items-center gap-1.5">
-						<span className="font-mono text-sc-md font-medium break-all text-(--sc-text)">{server.name}</span>
-						<Badge variant="default">{server.transport}</Badge>
-						{server.scope && <Badge variant="muted">{t(`mcp.card.scope.${server.scope}`)}</Badge>}
-						{!enabled && <Badge variant="muted">{t("extPanel.disabled")}</Badge>}
-						<AuthBadge server={server} />
+		<div className="@container flex min-w-0 flex-col gap-1 py-2" data-mcp-row={server.name}>
+			<div
+				className={
+					enabled
+						? "flex min-w-0 flex-col gap-1 @min-[38rem]:flex-row @min-[38rem]:items-center"
+						: "flex min-w-0 items-center gap-1"
+				}
+			>
+				<div className="flex min-w-0 flex-1 items-start gap-2">
+					<Plug aria-hidden className="mt-0.5 size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)" />
+					<div className="min-w-0 flex-1">
+						<div className="flex flex-wrap items-center gap-1">
+							<span className="mr-1 text-sc-md font-medium break-all">{server.name}</span>
+							<Badge>{server.transport}</Badge>
+							{server.scope && <Badge variant="muted">{t(`mcp.card.scope.${server.scope}`)}</Badge>}
+							{enabled && <AuthBadge server={server} />}
+							{!enabled ? (
+								<Badge dot variant="muted">
+									{t("mcp.hub.off")}
+								</Badge>
+							) : needsAuth ? null : failed ? (
+								<Badge dot variant="error">
+									{t("mcp.hub.error")}
+								</Badge>
+							) : (
+								<Badge dot variant={MCP_STATUS_VARIANT[status]}>
+									{t(`extPanel.status.${status}`)}
+								</Badge>
+							)}
+						</div>
+						{target && (
+							<div
+								className="truncate font-mono text-sc-xs text-(--sc-text-muted)"
+								data-mcp-target
+								title={target}
+							>
+								{target}
+							</div>
+						)}
+						{note && (
+							<p className="break-words text-sc-xs text-(--sc-text-muted)" data-mcp-note title={note.title}>
+								{note.texts.join(" · ")}
+							</p>
+						)}
 					</div>
-					{target && (
-						<span
-							className="line-clamp-2 font-mono text-sc-xs break-all text-(--sc-text-muted)"
-							data-mcp-target
-							title={target}
-						>
-							{target}
+				</div>
+				<div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+					{noteButton && (
+						<span data-mcp-meta>
+							<Button
+								className="min-h-9"
+								disabled={disabled || busy}
+								icon={noteButton.icon}
+								onClick={() => onMenuAction(noteButton.action)}
+								size="sm"
+								variant="secondary"
+							>
+								{noteButton.label}
+							</Button>
 						</span>
 					)}
-					{note && (
-						<p
-							className="min-w-0 text-sc-xs text-(--sc-text-muted) [--hit-gap-x:6px] [--hit-gap-y:4px]"
-							data-mcp-note
-						>
-							<span title={note.title}>{note.texts.join(" · ")}</span>
-							{note.info && (
-								<span className="ml-1.5 inline-flex align-middle">
-									<SettingInfo text={note.info} />
-								</span>
-							)}
-						</p>
+					{enabled && (
+						<>
+							<Button
+								size="sm"
+								variant="ghost"
+								className="min-h-9"
+								disabled={!canTest}
+								aria-expanded={expanded || !!testView}
+								icon={expanded || testView ? <ChevronDown /> : <ChevronRight />}
+								onClick={() => {
+									if (testView) {
+										onDismissTest();
+										setExpanded(false);
+									} else if (names.length) setExpanded(!expanded);
+									else onMenuAction("test");
+								}}
+							>
+								{t("extPanel.tools", {
+									count: testView?.kind === "ok" ? testView.toolCount : server.toolCount,
+								})}
+							</Button>
+							<IconButton
+								className="min-h-9 min-w-9"
+								disabled={!canTest}
+								label={t("mcp.action.test")}
+								icon={<FlaskConical />}
+								onClick={() => {
+									setExpanded(false);
+									onMenuAction("test");
+								}}
+							/>
+						</>
 					)}
-				</div>
-				<div
-					className="col-span-2 col-start-2 row-start-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @lg:contents"
-					data-mcp-meta
-				>
-					{noteButton && (
-						<Button
-							className="order-3 ml-auto @lg:order-none @lg:col-start-3 @lg:row-start-1 @lg:justify-self-end"
-							disabled={disabled || busy}
-							icon={noteButton.icon}
-							onClick={() => onMenuAction(noteButton.action)}
-							size="sm"
-							variant="secondary"
-						>
-							{noteButton.label}
-						</Button>
+					{switchable && (
+						<Switch
+							className="min-h-9 min-w-9 justify-center"
+							label={`${server.name} ${t(enabled ? "extPanel.action.disable" : "mcp.action.turnOn")}`}
+							checked={enabled}
+							disabled={disabled || busy || testing || !!reauth}
+							onCheckedChange={toggle}
+						/>
 					)}
-					<span className="order-2 shrink-0 text-sc-sm tabular-nums text-(--sc-text-muted) @lg:order-none @lg:col-start-4 @lg:row-start-1 @lg:justify-self-end">
-						{t("extPanel.tools", { count: server.toolCount })}
-					</span>
-					<Badge
-						className="order-1 @lg:order-none @lg:col-start-5 @lg:row-start-1 @lg:justify-self-start"
-						dot
-						pulse={server.status === "connecting"}
-						variant={MCP_STATUS_VARIANT[server.status]}
-					>
-						{t(`extPanel.status.${server.status}`)}
-					</Badge>
-				</div>
-				{busy ? (
-					<span className="col-start-3 row-start-1 flex size-(--sc-control-sm) shrink-0 items-center justify-center @lg:col-start-6">
-						<Spinner size="sm" />
-					</span>
-				) : (
 					<MenuButton
 						align="end"
-						className="col-start-3 row-start-1 @lg:col-start-6"
-						disabled={disabled}
+						className="min-h-9 min-w-9"
+						disabled={disabled || busy || testing || !!reauth}
 						icon={<MoreHorizontal />}
 						items={items}
 						label={t("extPanel.mcp.menu", { name: server.name })}
 						size="sm"
 					/>
-				)}
+				</div>
 			</div>
-			{(testing || testView) && <McpTestResultView onDismiss={onDismissTest} testing={testing} view={testView} />}
+			{enabled && expanded && !testView && (
+				<div className="flex max-h-48 flex-wrap gap-1 overflow-y-auto px-1 py-1" data-mcp-tools>
+					{names.map(name => (
+						<code
+							key={name}
+							className="rounded-(--sc-radius-xs) bg-(--sc-selected) px-2 py-1 text-sc-xs break-all"
+						>
+							{name}
+						</code>
+					))}
+				</div>
+			)}
+			{enabled && (testing || testView) && (
+				<McpTestResultView onDismiss={onDismissTest} testing={testing} view={testView} />
+			)}
 			{reauth !== null && (
 				<div className="flex items-center gap-2" role="status">
 					<Spinner size="sm" />

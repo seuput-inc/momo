@@ -140,6 +140,7 @@ it("accounts for RPC names in the native dispatchers and internal controllers", 
 	};
 	for (const file of [
 		"core/src/pool/desktop_gui",
+		"core/src/pool/desktop_gui/mcp",
 		"core/src/pool/desktop_gui/repository",
 		"core/src/pool/desktop_gui/session",
 		"core/src/pool/desktop_gui/session_extra",

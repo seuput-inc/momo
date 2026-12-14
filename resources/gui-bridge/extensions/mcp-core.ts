@@ -206,3 +206,83 @@ export function inputToServerConfig(raw: unknown): McpServerEntry {
 			throw new Error(`Unsupported transport: ${String(input.transport)}`);
 	}
 }
+
+/** Only field names leave the host. A masked value may be kept on the same
+ * endpoint, never silently forwarded to a replacement program or service. */
+const MASK = "••••••••";
+
+/** Credentials embedded in a URL or command line are not form defaults. */
+export function mcpDisplayUrl(raw: string): string {
+	try {
+		const url = new URL(raw);
+		if (!url.username && !url.password && !url.search && !url.hash) return raw;
+		url.username = "";
+		url.password = "";
+		url.search = "";
+		url.hash = "";
+		return url.href;
+	} catch {
+		return raw;
+	}
+}
+
+function displayArgs(args: string[] | undefined) {
+	const sensitive = /token|passw(?:or)?d|secret|api[-_]?key|authorization|credential/i;
+	return args?.map((value, index) => {
+		const previous = args[index - 1] ?? "";
+		const secret =
+			(sensitive.test(previous) && !previous.includes("=")) ||
+			(sensitive.test(value) && value.includes("=")) ||
+			/^(?:bearer |gh[pousr]_|github_pat_|sk-)/i.test(value) ||
+			mcpDisplayUrl(value) !== value;
+		return secret ? MASK : value;
+	});
+}
+
+export function editFields(value: unknown) {
+	const entry = value as Record<string, unknown> | undefined;
+	if (!entry) return {};
+	const masked = (values: unknown) =>
+		Object.fromEntries(Object.keys(stringRecord(values) ?? {}).map(key => [key, MASK]));
+	return {
+		edit: {
+			command: entry.command,
+			url: typeof entry.url === "string" ? mcpDisplayUrl(entry.url) : undefined,
+			args: displayArgs(stringList(entry.args)),
+			env: masked(entry.env),
+			headers: masked(entry.headers),
+		},
+	};
+}
+
+export function editedConfig(previous: unknown, raw: unknown) {
+	if (!previous || typeof previous !== "object") throw new Error("Server no longer exists.");
+	const old = previous as Record<string, unknown>;
+	const next = inputToServerConfig(raw);
+	if (next.type === "stdio" && next.args?.includes(MASK)) {
+		const args = stringList(old.args);
+		if (next.command !== old.command || JSON.stringify(next.args) !== JSON.stringify(displayArgs(args)))
+			throw new Error("Re-enter arguments for a changed server.");
+		next.args = args;
+	}
+	if (next.type !== "stdio" && typeof old.url === "string" && next.url === mcpDisplayUrl(old.url)) next.url = old.url;
+	const same =
+		next.type === "stdio"
+			? next.command === old.command && JSON.stringify(next.args ?? []) === JSON.stringify(old.args ?? [])
+			: next.url === old.url;
+	const field = next.type === "stdio" ? "env" : "headers";
+	const values = next.type === "stdio" ? next.env : next.headers;
+	for (const [key, value] of Object.entries(values ?? {})) {
+		if (value !== MASK || !values) continue;
+		const source = stringRecord(old[field]);
+		if (!same || !source || !Object.hasOwn(source, key))
+			throw new Error("Re-enter credentials for a changed server.");
+		values[key] = source[key];
+	}
+	const keep = { ...old };
+	for (const key of ["type", "command", "url", "args", "env", "headers"]) delete keep[key];
+	if (!same) {
+		for (const key of ["auth", "oauth", "cwd"]) delete keep[key];
+	}
+	return { ...keep, ...next };
+}
