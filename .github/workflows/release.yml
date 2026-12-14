@@ -512,8 +512,6 @@ jobs:
       - uses: ./.github/actions/install
         with:
           builder: "true"
-      # The pinned, signed Brave runtime Preview browses with (resources/preview-browser.json); packaging verifies it.
-      - uses: ./.github/actions/stage-preview-browser
       - uses: ./.github/actions/memory
       # The release Tauri host (system WebView), rollback launcher : built/restored right here in
       # parallel with `build` (out/) and `bins-mac` (momo-bin) because `mac` is its sole consumer on macOS.
@@ -664,13 +662,8 @@ jobs:
           [[ "$MINOS" == 14.* ]]
           bun scripts/verify-no-node.ts artifact "$APP"
           test -f "$APP/Contents/Resources/app/out/preload/tauri.js"
-          # Preview's own browser runtime (resources/preview-browser.json, bun scripts/stage-preview-browser.ts): its record
-          # and the executable it names are in the package, signed like the rest.
-          PB="$APP/Contents/Resources/preview-browser"
-          test -f "$PB/runtime.json"
-          PBBIN="$PB/$(jq -er .binary "$PB/runtime.json")"
-          test -f "$PBBIN"
-          codesign --verify --strict --verbose=2 "$PBBIN"
+          # Preview runs the browser installed on the computer: the package carries none.
+          test ! -e "$APP/Contents/Resources/preview-browser"
           # Reuse this single DMG mount to copy Momo.app out for the release-automation check (saves a second ~20 s
           # `hdiutil attach`). The copied app is never changed before proving it has no WebDriver server below.
           mkdir -p "$RUNNER_TEMP/release-app"
@@ -1026,13 +1019,11 @@ jobs:
         run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
       # The packaged app runs the Tauri host (no test fixture needed);
       # `builder: "true"` keeps electron-builder's NSIS downloads cached. `native: "false"` defers `momo-bin`
-      # until after pre-staging (`stage-preview-browser`, `ci-fetch-out`) to hide
+      # until after pre-staging (`ci-fetch-out`) to hide
       # the wait behind `bins-win (windows, core)`.
       - uses: ./.github/actions/install
         with:
           builder: "true"
-      # The pinned, signed Brave runtime Preview browses with (resources/preview-browser.json); packaging verifies it.
-      - uses: ./.github/actions/stage-preview-browser
       # `build` uploads out/ about when this install ends; `needs: build`
       # would instead start this job only once the build job is done too.
       - name: Wait for out/ from the build job
@@ -1128,11 +1119,8 @@ jobs:
           test -f dist/win-unpacked/resources/app/out/preload/tauri.js
           test -f dist/win-unpacked/resources/app/out/renderer/index.html
           test ! -e dist/win-unpacked/resources/app.asar
-          # Preview's own browser runtime (resources/preview-browser.json, bun scripts/stage-preview-browser.ts): its record
-          # and the executable it names are in the package.
-          PB=dist/win-unpacked/resources/preview-browser
-          test -f "$PB/runtime.json"
-          test -f "$PB/$(jq -er .binary "$PB/runtime.json")"
+          # Preview runs the browser installed on the computer: the package carries none.
+          test ! -e dist/win-unpacked/resources/preview-browser
           AIM=dist/win-unpacked/resources/ai-memory-bin/ai-memory.exe
           test -f "$AIM"
           "$AIM" --version | grep -F "$(jq -r .version native/memory/momo.json)"

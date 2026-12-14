@@ -72,9 +72,6 @@ export const RESOURCE_COPIES: [string, string][] = [
 	["LICENSES", "LICENSES"],
 ];
 
-/** The Tauri host's Preview browser, staged by scripts/stage-preview-browser.ts; the host reads `Resources/preview-browser/runtime.json`. */
-export const TAURI_COPIES: [string, string][] = [["resources/preview-browser/darwin-arm64", "preview-browser"]];
-
 const copy = (from: string, to: string) => {
 	fs.mkdirSync(path.dirname(to), { recursive: true });
 	fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true, force: true });
@@ -123,7 +120,7 @@ export function assembleBundle(repo: string, out: string, version?: string): str
 	fs.writeFileSync(path.join(contents, "Info.plist"), plist.build(info));
 	fs.copyFileSync(recordFile, path.join(resources, "momo-tauri.build.json"));
 
-	for (const [from, to] of [...RESOURCE_COPIES, ...TAURI_COPIES]) {
+	for (const [from, to] of RESOURCE_COPIES) {
 		const source = path.join(repo, from);
 		if (!fs.existsSync(source))
 			fail(`${source} is missing (see the header of scripts/package-mac.ts for what builds it)`);
@@ -197,12 +194,7 @@ export function signBundle(
 	];
 	const contents = path.join(app, "Contents");
 	// Loose Mach-O files first (the Rust binaries, agent-desktop), then the shell and the app.
-	// The Preview browser keeps its vendor signature (scripts/stage-preview-browser.ts verified it); the app seal
-	// hashes it as a resource, so it is never re-signed with Momo's identity.
-	const vendor = path.join(contents, "Resources", "preview-browser");
-	for (const file of machOFiles(path.join(contents, "Resources"))) {
-		if (!file.startsWith(`${vendor}${path.sep}`)) exec([...options, file]);
-	}
+	for (const file of machOFiles(path.join(contents, "Resources"))) exec([...options, file]);
 	// The shell is a code object of its own inside Contents/MacOS (only the CFBundleExecutable is sealed with the app):
 	// its identifier is the bundle's, so the requirement of the keychain item Electron made (`identifier
 	// "com.seuput.momo" and certificate root = …`) holds for the process that reads it. The launcher is the app's

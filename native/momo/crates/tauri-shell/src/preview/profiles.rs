@@ -90,8 +90,8 @@ async fn launch(id: &str) -> Result<Running, WireError> {
         ))
     })
     .await?;
-    let executable = crate::runtime_inputs::preview_binary(&service.resources, service.packaged)
-        .map_err(|message| WireError::new("runtime-missing", message))?;
+    let executable = crate::runtime_inputs::preview_binary()
+        .map_err(|message| WireError::new("browser-missing", message))?;
     let browser = Arc::new(
         Browser::launch_persistent(
             LaunchConfig {

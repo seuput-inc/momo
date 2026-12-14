@@ -48,7 +48,7 @@ extraResources:
     to: app-icon.png
   # Momo's own Apache-2.0 license and NOTICE, the generated third-party notices (bun run
   # gen:licenses; they carry the attribution of the vendored code), the license texts of
-  # vendored code (LICENSES/). The OS supplies WebView2; Preview's separate runtime carries its own notices.
+  # vendored code (LICENSES/). The OS supplies WebView2; Preview runs the browser installed on the computer.
   - from: LICENSE
     to: LICENSE
   - from: NOTICE
@@ -57,10 +57,6 @@ extraResources:
     to: THIRD_PARTY_NOTICES.txt
   - from: LICENSES
     to: LICENSES
-  # The Preview browser with its vendor signature and notices, staged by scripts/stage-preview-browser.ts; the Tauri
-  # host reads resources/preview-browser/runtime.json and checks the executable against it.
-  - from: resources/preview-browser/win32-x64
-    to: preview-browser
 protocols:
   - name: momo
     schemes:

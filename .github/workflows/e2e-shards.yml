@@ -62,15 +62,9 @@ jobs:
       - uses: ./.github/actions/tauri-shell
         with:
           test-automation: "true"
-      # Preview uses staged Brave; phone and web specs launch Playwright's headless Chromium or WebKit.
-      - name: Prepare Preview and Playwright browsers
-        run: |
-          bun scripts/stage-preview-browser.ts &
-          preview=$!
-          status=0
-          bunx playwright install --only-shell chromium webkit || status=$?
-          wait "$preview" || status=$?
-          exit "$status"
+      # Preview runs the runner's installed Chrome; phone and web specs launch Playwright's headless Chromium or WebKit.
+      - name: Playwright browsers
+        run: bunx playwright install --only-shell chromium webkit
       # The runner is ephemeral: real-core and deep-audit run the real omp.
       - uses: ./.github/actions/install-omp
       # The bundle is the same bytes whichever OS built it.

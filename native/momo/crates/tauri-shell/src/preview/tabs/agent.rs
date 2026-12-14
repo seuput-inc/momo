@@ -929,6 +929,9 @@ mod tests {
         fn host_scale(&self) -> Reply {
             Box::pin(async { Ok(json!(1.0)) })
         }
+        fn browser(&self) -> Result<(), WireError> {
+            Ok(())
+        }
     }
 
     fn begin(link: u64, wc: u64, remote: bool) -> Start {
@@ -1161,6 +1164,9 @@ mod tests {
             }
             fn host_scale(&self) -> Reply {
                 Box::pin(async { Ok(json!(1.0)) })
+            }
+            fn browser(&self) -> Result<(), WireError> {
+                Ok(())
             }
         }
         let fake = Arc::new(Refusing(Fake::default()));

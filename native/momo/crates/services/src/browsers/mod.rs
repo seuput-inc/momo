@@ -16,7 +16,8 @@ pub use ego::installed_now as ego_installed_now;
 pub use relay::{InstallParams, install};
 
 use momo_base::handle;
-use std::path::PathBuf;
+use momo_shellenv::browsers::{self, Install, Platform};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -33,12 +34,10 @@ pub enum Id {
     Chromium,
 }
 
-/// Where a browser is installed and keeps its profiles.
+/// Where a browser is installed (`momo_shellenv::browsers`, the table Preview's browser comes from too) and keeps its
+/// profiles.
 struct Definition {
-    /// macOS bundle name.
-    app: Option<&'static str>,
-    /// Windows exe under a program folder.
-    exe: Option<&'static [&'static str]>,
+    install: Install,
     /// User data folder under `~/Library/Application Support`.
     mac_data: &'static [&'static str],
     /// User data folder under `%LOCALAPPDATA%`.
@@ -61,37 +60,31 @@ impl Id {
     fn definition(self) -> Definition {
         match self {
             Id::Chrome => Definition {
-                app: Some("Google Chrome.app"),
-                exe: Some(&["Google", "Chrome", "Application", "chrome.exe"]),
+                install: browsers::CHROME,
                 mac_data: &["Google", "Chrome"],
                 win_data: Some(&["Google", "Chrome", "User Data"]),
                 scheme: "chrome",
             },
             Id::Edge => Definition {
-                app: Some("Microsoft Edge.app"),
-                exe: Some(&["Microsoft", "Edge", "Application", "msedge.exe"]),
+                install: browsers::EDGE,
                 mac_data: &["Microsoft Edge"],
                 win_data: Some(&["Microsoft", "Edge", "User Data"]),
                 scheme: "edge",
             },
             Id::Brave => Definition {
-                app: Some("Brave Browser.app"),
-                exe: Some(&["BraveSoftware", "Brave-Browser", "Application", "brave.exe"]),
+                install: browsers::BRAVE,
                 mac_data: &["BraveSoftware", "Brave-Browser"],
                 win_data: Some(&["BraveSoftware", "Brave-Browser", "User Data"]),
                 scheme: "brave",
             },
-            // Arc ships as a Store app on Windows, with no standard install place to look in.
             Id::Arc => Definition {
-                app: Some("Arc.app"),
-                exe: None,
+                install: browsers::ARC,
                 mac_data: &["Arc", "User Data"],
                 win_data: None,
                 scheme: "arc",
             },
             Id::Chromium => Definition {
-                app: Some("Chromium.app"),
-                exe: Some(&["Chromium", "Application", "chrome.exe"]),
+                install: browsers::CHROMIUM,
                 mac_data: &["Chromium"],
                 win_data: Some(&["Chromium", "User Data"]),
                 scheme: "chrome",
@@ -158,11 +151,11 @@ fn text(path: PathBuf) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// The first of `roots` holding `parts`, as a path that stats (a link is followed).
-fn first_in(roots: &[String], parts: &[&str]) -> Option<PathBuf> {
+/// The first of `roots` holding `relative`, as a path that stats (a link is followed).
+fn first_in(roots: &[String], relative: &Path) -> Option<PathBuf> {
     roots
         .iter()
-        .map(|root| joined(root, parts))
+        .map(|root| Path::new(root).join(relative))
         .find(|candidate| std::fs::metadata(candidate).is_ok())
 }
 
@@ -170,12 +163,18 @@ fn find_one(named: Named, places: &Places) -> Option<Found> {
     let definition = named.id.definition();
     let (app, data_dir) = match places.platform.as_str() {
         "darwin" => (
-            first_in(&places.app_dirs, &[definition.app?])?,
+            first_in(
+                &places.app_dirs,
+                &definition.install.installed(Platform::Mac)?,
+            )?,
             joined(&places.home, &["Library", "Application Support"])
                 .join(joined("", definition.mac_data)),
         ),
         "win32" => (
-            first_in(&places.program_dirs, definition.exe?)?,
+            first_in(
+                &places.program_dirs,
+                &definition.install.installed(Platform::Windows)?,
+            )?,
             joined(&places.local_app_data, definition.win_data?),
         ),
         _ => return None,

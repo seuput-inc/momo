@@ -353,8 +353,6 @@ jobs:
           builder: "true"
       # Stage the Tauri host used by the package.
       - uses: ./.github/actions/tauri-shell
-      # The pinned, signed Brave runtime Preview browses with (resources/preview-browser.json); packaging verifies it.
-      - uses: ./.github/actions/stage-preview-browser
       - run: bun run build
       # The memory binary, built or restored from its cache and checked, as in release.yml's win job.
       - id: memory-cache

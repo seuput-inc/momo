@@ -111,6 +111,26 @@ async function checkApp(context) {
 	}
 }
 
+/**
+ * Momo ships no browser (the owner's decision, 14 Dec 2026: the bundled Brave was 621 MiB, 71 % of the app): Preview
+ * runs the Chrome, Edge or Chromium installed on the computer. A `preview-browser` folder or a Brave bundle, framework
+ * or executable anywhere in the packed app fails the package, as a stale Node runtime does.
+ */
+const BUNDLED_BROWSER = /^(preview-browser|Brave Browser\.app|Brave Browser Framework\.framework|brave\.exe)$/i;
+
+async function checkNoBundledBrowser(context) {
+	const pending = [layout(context).contents];
+	while (pending.length > 0) {
+		const dir = pending.pop();
+		for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+			const file = path.join(dir, entry.name);
+			if (BUNDLED_BROWSER.test(entry.name))
+				throw new Error(`Unexpected bundled browser: ${file} (Preview runs the browser installed on the computer)`);
+			if (entry.isDirectory()) pending.push(file);
+		}
+	}
+}
+
 /** The notices that must travel with the binary: the app's own and its dependencies' (committed at the repo root). */
 async function checkLicenses(context) {
 	const resources = layout(context).resources;
@@ -296,6 +316,7 @@ async function afterExtract(context) {
 async function afterPack(context) {
 	await checkTauri(context, await tauriRecord(context));
 	await checkApp(context);
+	await checkNoBundledBrowser(context);
 	await checkLicenses(context);
 	await checkInfoPlist(context);
 	await checkAiMemory(context);
@@ -303,4 +324,4 @@ async function afterPack(context) {
 	await checkNative(context);
 }
 
-module.exports = { afterExtract, afterPack, NATIVE_BINARIES, SHELL_BINARIES };
+module.exports = { afterExtract, afterPack, checkNoBundledBrowser, NATIVE_BINARIES, SHELL_BINARIES };

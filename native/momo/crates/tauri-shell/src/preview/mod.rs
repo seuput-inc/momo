@@ -360,8 +360,6 @@ fn awaits_cdp_script(params: &Value) -> bool {
 pub struct Service {
     send: mpsc::UnboundedSender<Message>,
     pages: Arc<Pages>,
-    resources: std::path::PathBuf,
-    packaged: bool,
     profile_root: std::path::PathBuf,
     stop: Mutex<Option<oneshot::Sender<()>>>,
     joined: Mutex<Option<oneshot::Receiver<Result<(), String>>>>,
@@ -376,34 +374,20 @@ pub(crate) fn test_partition(wc: u64) -> Option<String> {
         .map(|e| e.partition.clone())
 }
 impl Service {
-    pub fn new(
-        resources: std::path::PathBuf,
-        packaged: bool,
-        profile_root: std::path::PathBuf,
-    ) -> Self {
+    pub fn new(profile_root: std::path::PathBuf) -> Self {
         let (send, receive) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel();
         let (finished, joined) = oneshot::channel();
         let pages = Arc::new(Pages::default());
         let actor_pages = Arc::clone(&pages);
-        let (actor_resources, actor_root) = (resources.clone(), profile_root.clone());
+        let actor_root = profile_root.clone();
         tauri::async_runtime::spawn(async move {
-            let result = serve(
-                actor_resources,
-                packaged,
-                actor_root,
-                actor_pages,
-                receive,
-                stopped,
-            )
-            .await;
+            let result = serve(actor_root, actor_pages, receive, stopped).await;
             let _ = finished.send(result);
         });
         Self {
             send,
             pages,
-            resources,
-            packaged,
             profile_root,
             stop: Mutex::new(Some(stop)),
             joined: Mutex::new(Some(joined)),
@@ -488,8 +472,6 @@ fn owns(pages: &Pages, wc: u64, entry: &Arc<Entry>) -> Result<(), WireError> {
     }
 }
 async fn serve(
-    resources: std::path::PathBuf,
-    packaged: bool,
     profile_root: std::path::PathBuf,
     pages: Arc<Pages>,
     mut receive: mpsc::UnboundedReceiver<Message>,
@@ -551,8 +533,8 @@ async fn serve(
         }
         if browser.is_none() {
             let launched = async {
-                let executable = crate::runtime_inputs::preview_binary(&resources, packaged)
-                    .map_err(|message| WireError::new("runtime-missing", message))?;
+                let executable = crate::runtime_inputs::preview_binary()
+                    .map_err(|message| WireError::new("browser-missing", message))?;
                 Browser::launch_with_hooks(
                     LaunchConfig {
                         executable,

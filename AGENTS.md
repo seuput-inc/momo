@@ -57,7 +57,7 @@ React renderer → src/preload/tauri.ts → Tauri shell → momo-core → instal
 Paired web page → WebSocket → momo-core
 ```
 
-The shipped app uses Tauri 2 with WKWebView on macOS and WebView2 on Windows. The shell starts and supervises the native desktop in `entry::start_desktop` and `cores.rs`. Preview runs the bundled Brave. The application ships no Node or Electron runtime. Build and test clients under `scripts/tooling` stay outside the app.
+The shipped app uses Tauri 2 with WKWebView on macOS and WebView2 on Windows. The shell starts and supervises the native desktop in `entry::start_desktop` and `cores.rs`. Preview runs the Chromium browser installed on the computer (Chrome, then Edge, then Chromium; never a Brave unless `MOMO_PREVIEW_BROWSER` names it): the app ships none (the owner's decision, 14 Dec 2026). The application ships no Node or Electron runtime. Build and test clients under `scripts/tooling` stay outside the app.
 
 ### Command routing and IPC
 
@@ -106,7 +106,7 @@ The shipped app uses Tauri 2 with WKWebView on macOS and WebView2 on Windows. Th
 ### Packaging
 
 - Packaged apps ship `resources/gui-bridge` as a plain folder beside the app (`extraResources`). macOS: `scripts/package-mac.ts` assembles `Momo.app` from the Tauri host and electron-builder only lays out the DMG (`--prepackaged`); Windows: `electron-builder.win.yml` packs the NSIS setup over the staged host (`electronDist`). No asar (`asar: false`; Node reads `resources/app/out`). `src/main/packaging-config.test.ts` enforces it. The app contains no `omp` binary.
-- The shell sends the system's preferred languages as each Preview session's Accept-Language at `session.create` (tauri-shell `sessions/policy.rs` `accept_languages`) instead of the bundled browser's own locale; `e2e/preview.e2e.ts` checks the header under `--lang=de`. The system WebViews follow the OS for their own windows' languages and spellchecker.
+- The shell sends the system's preferred languages as each Preview session's Accept-Language at `session.create` (tauri-shell `sessions/policy.rs` `accept_languages`) instead of the browser's own locale; `e2e/preview.e2e.ts` checks the header under `--lang=de`. The system WebViews follow the OS for their own windows' languages and spellchecker.
 - Build and stage the preload and renderer. `scripts/check-main-bundle.ts` checks their output. Run `scripts/verify-no-node.ts` on each package and keep the native E2E inventory free of host evaluations.
 
 ### Where a new feature goes
@@ -204,7 +204,7 @@ For this repository, `origin/dev` integrates ordinary work; `main` is release-on
    - `publish` requires both installed-update jobs on its own artifacts: `release-update-mac` updates a previous published app to the main-signed DMG and verifies its installed signature; `win-update-real` updates v0.131.0 to the packaged setup in both `installer` and `feed` modes. `release.yml --ref main -f dry_run=true` rehearses both without publishing. A run on a published tag or a different build does not satisfy either gate.
 4. Watch: `bun scripts/watch-run.ts <run-id>` (a release push's run: `--release --sha <pushed commit>`) as a plain bash command (past 60 s omp moves it to the background by itself; `async: true` on an omp before 19.4.10), then `wait`, never a foreground poll or `gh run watch --exit-status` (e2e-ci-windows › CI). It exits 1 at the first failed job with its failed step and first error lines, 0 when the run succeeds. A failure the code didn't cause (runner, network, flaky test): `gh run rerun <run-id> --failed`, never a whole new run. Otherwise fix on `main` and re-run with `gh workflow run release.yml`. Rehearse from any branch: `gh workflow run release.yml --ref <branch> -f dry_run=true`.
 
-- Manual fallback: build the package inputs first (`scripts/package-mac.ts`'s header lists them: `bun run build:tauri`, `build:native`, `build:memory`, `build:agent-desktop`, `bun scripts/stage-preview-browser.ts`), then `bun run package:mac` on a Mac, `bun run package:win -- --publish never` on Windows; copy `dist/momo-X.Y.Z-arm64.dmg` → `momo-mac-arm64.dmg` and `dist/momo-X.Y.Z-setup.exe` → `momo-windows-setup.exe`; append the metadata comment to the notes as that step does (a release without it is not offered as an update); `gh release create vX.Y.Z --target main --title vX.Y.Z --notes-file <notes> momo-mac-arm64.dmg momo-windows-setup.exe`.
+- Manual fallback: build the package inputs first (`scripts/package-mac.ts`'s header lists them: `bun run build:tauri`, `build:native`, `build:memory`, `build:agent-desktop`), then `bun run package:mac` on a Mac, `bun run package:win -- --publish never` on Windows; copy `dist/momo-X.Y.Z-arm64.dmg` → `momo-mac-arm64.dmg` and `dist/momo-X.Y.Z-setup.exe` → `momo-windows-setup.exe`; append the metadata comment to the notes as that step does (a release without it is not offered as an update); `gh release create vX.Y.Z --target main --title vX.Y.Z --notes-file <notes> momo-mac-arm64.dmg momo-windows-setup.exe`.
 
 ### Signing
 

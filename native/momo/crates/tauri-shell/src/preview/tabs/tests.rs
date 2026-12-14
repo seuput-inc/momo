@@ -7,7 +7,7 @@ use crate::wire::WireError;
 use serde_json::{Value, json};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,6 +21,7 @@ struct Fake {
     jobs: Mutex<Vec<(Duration, Job)>>,
     ids: AtomicU64,
     now: Mutex<f64>,
+    no_browser: AtomicBool,
 }
 
 impl Fake {
@@ -99,6 +100,12 @@ impl Driver for Fake {
     fn host_scale(&self) -> Reply {
         Box::pin(async { Ok(json!(2.0)) })
     }
+    fn browser(&self) -> Result<(), WireError> {
+        if self.no_browser.load(Ordering::Relaxed) {
+            return Err(WireError::new("browser-missing", "no browser"));
+        }
+        Ok(())
+    }
 }
 
 fn table() -> (Arc<Fake>, Tabs) {
@@ -120,6 +127,25 @@ fn command(
 
 fn shown_wc(tabs: &Tabs, owner: i64) -> u64 {
     tabs.hosts[&owner].active().wc.unwrap()
+}
+
+#[test]
+fn without_a_browser_no_preview_is_made_until_one_is_installed() {
+    let (fake, mut tabs) = table();
+    fake.no_browser.store(true, Ordering::Relaxed);
+    let layout = json!({"action":"layout","bounds":{"x":10,"y":20,"width":400,"height":300},"visible":true,"dpr":2});
+    for owner in [APP, VIEWER] {
+        let error = command(&mut tabs, owner, layout.clone(), None).unwrap_err();
+        assert_eq!(error.code, "browser-missing");
+    }
+    assert!(tabs.hosts.is_empty());
+    assert!(fake.calls.lock().unwrap().is_empty());
+    // "Try again" after the install: the same command makes the Preview.
+    fake.no_browser.store(false, Ordering::Relaxed);
+    command(&mut tabs, APP, layout, None).unwrap();
+    assert_eq!(fake.calls("session.create").len(), 2);
+    assert_eq!(fake.calls("view.create").len(), 1);
+    assert_eq!(fake.last_push(APP)["error"], Value::Null);
 }
 
 #[test]

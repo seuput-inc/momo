@@ -1,6 +1,15 @@
 import type { PreviewProfileRef, PreviewProfilesRequest, PreviewProfilesResults } from "./preview-profiles";
 
 export const PREVIEW_COMMAND = "preview:command";
+/**
+ * The shell's answer when this computer has no browser Preview can run (`BROWSER_MISSING` in
+ * native/momo/crates/tauri-shell/src/runtime_inputs.rs, whose test pins this spelling): Momo ships no browser of its
+ * own and runs the installed Chrome, Edge or Chromium (Brave only when `MOMO_PREVIEW_BROWSER` names it).
+ */
+export const PREVIEW_BROWSER_MISSING =
+	"Preview needs Google Chrome, Microsoft Edge or Chromium installed on this computer";
+/** Where the missing-browser notice sends a person for one. */
+export const PREVIEW_BROWSER_DOWNLOAD = "https://www.google.com/chrome/";
 export const PREVIEW_SAVE_PDF = "preview:save-pdf";
 export const PREVIEW_STATE = "preview:state";
 /** Renderer → main: one page interaction on the shown preview page (element picker, pins, tweaks). */
