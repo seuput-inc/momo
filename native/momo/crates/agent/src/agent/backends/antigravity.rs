@@ -3794,7 +3794,7 @@ impl AntigravityCliAdapter {
     }
 
     /// Shortens the cancel grace for a test whose `agy acp` never confirms `session/cancel`.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn with_cancel_grace(mut self, grace: Duration) -> Self {
         self.cancel_grace = grace;
         self
