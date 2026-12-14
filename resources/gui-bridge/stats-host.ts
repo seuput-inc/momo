@@ -44,8 +44,18 @@ interface PageRead {
 	idsSql: string;
 }
 
-async function records(p: PageRead) {
+interface BotRead {
+	botSql: string;
+	sessions: string[];
+	since: number;
+	until: number;
+}
+
+async function records(p: PageRead | BotRead) {
 	const db = await statsDb.initDb();
+	if ("botSql" in p) {
+		return db.prepare(p.botSql).all(JSON.stringify(p.sessions), p.since, p.until);
+	}
 	const cutoff = p.cursor ? p.cursor[2] : getTimeRangeConfig(p.range).cutoff;
 	const maxId = p.cursor ? p.cursor[5] : db.prepare(p.maxSql).get().id;
 	const bounds = [p.until, maxId, cutoff];

@@ -1271,6 +1271,7 @@ impl Ctx {
         self.settle_watch_forget(tab);
         let (win, device, hosted, session_file) = self.with(|pool| {
             let entry = pool.by_seq(seq).expect("a released entry is detached");
+            super::bot_usage::detached(pool, entry);
             (
                 entry.win_id,
                 entry.device.clone(),

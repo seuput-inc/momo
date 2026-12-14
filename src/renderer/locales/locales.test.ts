@@ -19,6 +19,7 @@ import { ko } from "./ko";
 /** Namespaces completed or extended in the i18n-switcher wave. */
 const TRANSLATED_NAMESPACES = [
 	"titlebar.",
+	"sessionStatus.",
 	"sidebar.",
 	"input.",
 	"fork.",

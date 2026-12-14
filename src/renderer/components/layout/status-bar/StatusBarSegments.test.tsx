@@ -62,10 +62,10 @@ function host(deviceId: string, state: HostView["state"]): HostView {
 	return { deviceId, name: deviceId, state } as HostView;
 }
 
-async function mount(): Promise<void> {
+async function mount(botChatId?: string): Promise<void> {
 	useSessionStore.setState({ status: "ready" });
 	useTabsStore.setState({
-		tabs: [{ id: "t1", cwd: "/w", status: "ready", kind: "agent", unreadDone: false }],
+		tabs: [{ id: "t1", botChatId, cwd: "/w", status: "ready", kind: "agent", unreadDone: false }],
 		activeTabId: "t1",
 	});
 	container = document.createElement("div") as unknown as HTMLElement;
@@ -86,6 +86,7 @@ afterEach(async () => {
 	container?.remove();
 	useSidebarFolds.getState().reset();
 	useSessionStore.getState().reset();
+	useTabsStore.getState().reset();
 	useRemoteStore.getState().reset();
 	useUpdaterStore.setState({ status: { state: "idle" } });
 	resetUsageOverviewFeedForTest();
@@ -95,11 +96,25 @@ afterEach(async () => {
 });
 
 describe("the desktop status bar", () => {
+	it("leaves both the bot trigger and its menu item out of an ordinary session", async () => {
+		await mount();
+		expect(container.querySelector("[data-status-session]")).toBeNull();
+		const menu = Object.assign(new Event("contextmenu", { bubbles: true, cancelable: true }), {
+			clientX: 10,
+			clientY: 10,
+		});
+		await act(async () => {
+			container.querySelector("footer")?.dispatchEvent(menu as unknown as globalThis.Event);
+		});
+		expect(document.body.querySelectorAll('[role="menuitemcheckbox"]')).toHaveLength(4);
+		expect(document.body.textContent).not.toContain("Bot status");
+	});
+
 	it.each(["contextmenu", "keydown"])("restores a hidden item from the empty footer by %s", async type => {
 		useSidebarFolds.setState({
 			statusHidden: { usage: true, resources: true, link: true, update: true, session: true },
 		});
-		await mount();
+		await mount("bot");
 		const bar = container.querySelector<HTMLElement>("footer[data-status-bar]");
 		expect(bar?.getAttribute("tabindex")).toBe("0");
 		expect(bar?.querySelector("button")).toBeNull();
@@ -125,7 +140,7 @@ describe("the desktop status bar", () => {
 			state: { hosts: [host("pc-b", "online"), host("pc-c", "offline")] } as never,
 		});
 		useUpdaterStore.setState({ status: { state: "downloaded", version: "0.144.0", mode: "automatic" } as never });
-		await mount();
+		await mount("bot");
 
 		const usage = container.querySelector("[data-status-usage]");
 		// Each sign-in by its mark and its weekly window's share, even before the catalog lists the provider.
@@ -142,9 +157,9 @@ describe("the desktop status bar", () => {
 		);
 		expect(container.querySelector("[data-status-update]")?.textContent).toContain("0.144.0");
 		const stats = container.querySelector<HTMLButtonElement>("[data-status-session]");
-		expect(stats?.getAttribute("aria-label")).toContain("Session status");
+		expect(stats?.getAttribute("aria-label")).toContain("Bot status");
 		await act(async () => stats?.click());
-		expect(document.body.querySelector('[role="dialog"][aria-label="Session status"]')).not.toBeNull();
+		expect(document.body.querySelector('[role="dialog"][aria-label="Bot status"]')).not.toBeNull();
 		await act(async () => stats?.click());
 
 		const bar = container.firstElementChild as unknown as Record<string, unknown>;
@@ -157,7 +172,7 @@ describe("the desktop status bar", () => {
 			"Resources",
 			"Connected computers",
 			"App update",
-			"Session status",
+			"Bot status",
 		]);
 		expect(items.map(item => item.getAttribute("aria-checked"))).toEqual(["true", "true", "true", "true", "true"]);
 		expect(container.querySelector("[data-status-resources]")).not.toBeNull();

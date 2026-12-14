@@ -2002,8 +2002,8 @@ fn parse_antigravity_usage(obj: &Map<String, Value>) -> TokenUsage {
 }
 
 /// ACP's `usage_update` (`{"sessionUpdate": "usage_update", "used": …, "size": …, "cost": …}`): `used` is the tokens
-/// the context holds now (cached ones included), `size` the window. Its `cost` is the session's running total, never
-/// one request's, so it is left to the turn's own usage. An update in the token-count shape is read as one.
+/// the context holds now (cached ones included), `size` the window. The lease tracks the session's running
+/// cost separately in `AcpLiveCache`. An update in the token-count shape is read as one.
 fn parse_acp_usage_update(update: &Map<String, Value>) -> TokenUsage {
     let used = update.get("used").and_then(Value::as_u64);
     let size = update
@@ -2381,6 +2381,37 @@ struct AcpLiveCache {
     current_mode: Option<String>,
     config_options: Option<Vec<AcpConfigOptionInfo>>,
     replay_usage: Option<TokenUsage>,
+    session_usd: Option<f64>,
+    turn_start_usd: Option<f64>,
+}
+
+impl AcpLiveCache {
+    fn observe_cost(&mut self, child: u64, cost: &Value) {
+        if self.child_gen == child {
+            self.session_usd = cost["amount"]
+                .as_f64()
+                .filter(|n| cost["currency"] == "USD" && n.is_finite() && *n >= 0.);
+        }
+    }
+
+    fn begin_turn(&mut self, child: u64) {
+        if self.child_gen == child {
+            // A missing final reading leaves no baseline for the next prompt. Never
+            // attribute a resumed session's old charges to the first turn we see.
+            self.turn_start_usd = self.session_usd.take();
+        }
+    }
+
+    fn complete_usage(&self, child: u64, mut usage: TokenUsage) -> TokenUsage {
+        if self.child_gen == child
+            && usage.cost_usd.is_none()
+            && let (Some(start), Some(end)) = (self.turn_start_usd, self.session_usd)
+            && end > start
+        {
+            usage.cost_usd = Some(end - start);
+        }
+        usage
+    }
 }
 
 struct AcpSessionHandle {
@@ -3268,6 +3299,14 @@ async fn ensure_acp_session(
                                 .get("update")
                                 .and_then(Value::as_object)
                                 .unwrap_or(params);
+                            if non_empty_str(update, "sessionUpdate") == Some("usage_update")
+                                && let Some(cost) = update.get("cost")
+                            {
+                                runtime_sup
+                                    .live_cache
+                                    .relock()
+                                    .observe_cost(child_gen, cost);
+                            }
                             match non_empty_str(update, "sessionUpdate") {
                                 // ACP reports the current session's occupancy even during load or between turns.
                                 // Replayed transcript chunks stay suppressed below, as do old leases' readings.
@@ -3359,6 +3398,14 @@ async fn ensure_acp_session(
                         }
                         if let Ok(events) = parser.parse_line(&trimmed) {
                             for event in events {
+                                if matches!(&event, AgentEvent::Usage { usage } if usage.cost_usd.is_some())
+                                {
+                                    // A streamed charge already reached the journal and the live ledger.
+                                    let mut cache = runtime_sup.live_cache.relock();
+                                    if cache.child_gen == child_gen {
+                                        cache.turn_start_usd = None;
+                                    }
+                                }
                                 if runtime_sup.spec.bot_coordinator
                                     && matches!(&event, AgentEvent::TextDelta { text, .. } if !text.trim().is_empty())
                                 {
@@ -3519,6 +3566,12 @@ async fn ensure_acp_session(
                     .map_err(AcpRpcFailure::into_agent_error)?
             };
 
+            if existing_resume.is_none() {
+                let mut cache = runtime.live_cache.relock();
+                if cache.child_gen == child_gen {
+                    cache.session_usd.get_or_insert(0.);
+                }
+            }
             let session_id = session_result
                 .get("sessionId")
                 .or_else(|| session_result.get("session_id"))
@@ -4067,6 +4120,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                     }
                 };
 
+                runtime_bg.live_cache.relock().begin_turn(child_gen);
                 *runtime_bg.active_turn_child.relock() = Some(child_gen);
                 *runtime_bg.guard_refusals.relock() = BotRefusals::default();
 
@@ -4125,11 +4179,11 @@ impl AgentAdapter for AntigravityCliAdapter {
                             let refused = std::mem::take(&mut *runtime_bg.guard_refusals.relock());
                             let reason = match answer {
                                 Ok(Ok(result)) => {
-                                    if let Some(usage_obj) = result.get("usage").and_then(Value::as_object) {
-                                        let usage = parse_antigravity_usage(usage_obj);
-                                        if !usage.is_empty() {
-                                            closing.push(AgentEvent::Usage { usage });
-                                        }
+                                    let usage = result.get("usage").and_then(Value::as_object)
+                                        .map(parse_antigravity_usage).unwrap_or_default();
+                                    let usage = runtime_bg.live_cache.relock().complete_usage(child_gen, usage);
+                                    if !usage.is_empty() {
+                                        closing.push(AgentEvent::Usage { usage });
                                     }
                                     let stop_reason = result
                                         .get("stopReason")
@@ -5633,6 +5687,44 @@ mod tests {
             )),
             "{events:?}"
         );
+    }
+
+    #[test]
+    fn acp_cost_uses_only_known_usd_deltas_and_preserves_prompt_pricing() {
+        let mut live = AcpLiveCache {
+            child_gen: 7,
+            ..Default::default()
+        };
+        let total = |amount: f64| json!({"currency":"USD","amount":amount});
+        let cost = |live: &AcpLiveCache| live.complete_usage(7, TokenUsage::default()).cost_usd;
+        live.begin_turn(7);
+        live.observe_cost(7, &total(8.));
+        assert_eq!(cost(&live), None, "unknown balance on resume");
+        live.begin_turn(7);
+        live.observe_cost(7, &total(8.25));
+        live.observe_cost(7, &total(8.50));
+        live.observe_cost(6, &total(100.));
+        assert_eq!(cost(&live), Some(0.50));
+        let usage = TokenUsage {
+            output_tokens: 12,
+            cost_usd: Some(0.25),
+            ..Default::default()
+        };
+        assert_eq!(live.complete_usage(7, usage.clone()), usage);
+        live.begin_turn(7);
+        live.observe_cost(7, &total(8.50));
+        assert_eq!(cost(&live), None);
+        live.begin_turn(7);
+        live.observe_cost(7, &total(1.));
+        assert_eq!(cost(&live), None, "counter reset");
+        live.begin_turn(7);
+        live.observe_cost(7, &json!({"currency":"EUR","amount":4.}));
+        assert_eq!(cost(&live), None);
+        live.observe_cost(7, &total(9.));
+        live.begin_turn(7);
+        live.begin_turn(7);
+        live.observe_cost(7, &total(12.));
+        assert_eq!(cost(&live), None, "missing prior boundary");
     }
 
     #[test]
@@ -7497,12 +7589,13 @@ done"#,
       ;;
     *'"method":"session/load"'*)
       echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-load-1","update":{"sessionUpdate":"usage_update","used":980000,"size":1000000}}}'
-      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-load-1","update":{"sessionUpdate":"usage_update","used":338000,"size":1000000}}}'
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-load-1","update":{"sessionUpdate":"usage_update","used":338000,"size":1000000,"cost":{"amount":8,"currency":"USD"}}}}'
       echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-load-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OLD HISTORY"}}}}'
       echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"conv-load-1\",\"modes\":{\"currentModeId\":\"default\"}}}"
       ;;
     *'"method":"session/prompt"'*)
       echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-load-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"NEW REPLY"}}}}'
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-load-1","update":{"sessionUpdate":"usage_update","used":338100,"size":1000000,"cost":{"amount":8.25,"currency":"USD"}}}}'
       echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
       ;;
   esac
@@ -7527,7 +7620,14 @@ done"#;
                 .iter()
                 .filter_map(|u| u.context_tokens)
                 .collect::<Vec<_>>(),
-            [338_000]
+            [338_000, 338_100]
+        );
+        assert_eq!(
+            usages(&seen2)
+                .iter()
+                .filter_map(|u| u.cost_usd)
+                .collect::<Vec<_>>(),
+            [0.25]
         );
         let reply2: String = seen2
             .iter()

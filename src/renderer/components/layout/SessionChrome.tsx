@@ -19,7 +19,7 @@ import { PanelToggle } from "./PanelToggle";
 import { SessionBackendMark } from "./SessionBackendMark";
 import { SessionIdentity, SessionRename, sessionCommands } from "./SessionControls";
 import { StatusPill, useSessionStatus } from "./SessionStatus";
-import { SessionUsage } from "./SessionUsage";
+import { SessionUsage, useBotUsageChat } from "./SessionUsage";
 
 /** A destination page's bar (Settings, Agents) shows the phone page's lost link the way the title bar does. */
 export function WebLinkStatus() {
@@ -67,6 +67,7 @@ export function WebSessionBar() {
 	const pillTitles = useBotBanner({ cwd, device: tab?.device, sessionPath: tab?.sessionPath })?.home === true;
 	const displayName = combinedTitle(displayParts);
 	const state = useSessionStatus();
+	const usageChat = useBotUsageChat();
 	const startRename = () => setEditingName(true);
 	const ui = useUiStore.getState;
 	return (
@@ -128,7 +129,7 @@ export function WebSessionBar() {
 
 			{/* `ml-auto`, not an empty flex-1 spacer: the spacer cost the bar one more gap, 14 px of a phone's title. */}
 			<div data-titlebar-actions className="no-drag ml-auto flex shrink-0 items-center gap-0.5">
-				<SessionUsage statusPill={<StatusPill label={state.label} tone={state.tone} />} />
+				{usageChat && <SessionUsage key={usageChat.tabId} chat={usageChat} />}
 				<MenuButton
 					align="end"
 					icon={<MoreHorizontal />}

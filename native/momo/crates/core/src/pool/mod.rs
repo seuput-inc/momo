@@ -24,6 +24,8 @@ pub(crate) use active::{
     file_peer_cwd, ipc_peer_cwd, ipc_project_target, ipc_session_cwd, ipc_status,
 };
 mod api;
+mod bot_usage;
+pub(crate) use bot_usage::bot_usage;
 mod claims;
 mod close_tab;
 mod desktop_autopilot;

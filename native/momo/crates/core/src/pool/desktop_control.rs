@@ -107,7 +107,10 @@ fn questions(group: &Value, tab: &str) -> Vec<Value> {
 
 // Tab ids change on relaunch. Resolve the saved parent on its own device each
 // time, even when the worker restored before the parent or in another window.
-fn opener<'a>(pool: &'a super::state::Pool, entry: &'a super::state::Entry) -> Option<&'a str> {
+pub(super) fn opener<'a>(
+    pool: &'a super::state::Pool,
+    entry: &'a super::state::Entry,
+) -> Option<&'a str> {
     let explicit = entry.opened_by.as_deref().filter(|id| *id != entry.tab_id);
     if explicit.is_some_and(|id| pool.entry(id).is_some()) {
         return explicit;

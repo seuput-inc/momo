@@ -1,5 +1,6 @@
 //! The core owns the dashboard listener, child and retry budget. The installed stock modules run only in Bun.
 mod benchmark;
+pub(crate) mod bot;
 pub(crate) use benchmark::weight as benchmark_weight;
 mod front;
 pub(crate) mod ipc;
@@ -127,6 +128,7 @@ impl State {
 struct Host {
     state: Mutex<State>,
     demand: Notify,
+    ready: Notify,
     /// A read found the running server hung (`Endpoint::fetch`): `child` kills it and the restart ladder runs.
     hung: Notify,
 }
@@ -230,6 +232,7 @@ async fn serving(host: &Host, input: ChildStdin, output: ChildStdout) -> io::Res
         state.budget.note_ready();
         state.phase = Phase::Ready(endpoint.clone());
     }
+    host.ready.notify_waiters();
     tokio::select! {
         result = front::serve(&endpoint.listener, upstream, &endpoint.queries) => result,
         result = database(input, output, rx) => result,
