@@ -31,9 +31,9 @@ import {
 	Users,
 	X,
 } from "lucide-react";
-import { type ComponentProps, type ReactNode, startTransition, useEffect, useId, useOptimistic, useState } from "react";
+import { type ComponentProps, type ReactNode, startTransition, useEffect, useOptimistic, useState } from "react";
 import type { BotAppearance } from "../../../shared/bot-avatar";
-import { BOT_HOST_MCP_MAX, BOT_SKILL_PROJECTS_MAX, LOOK_EVERY, LOOK_FOCUS_MAX } from "../../../shared/bot-limits";
+import { BOT_HOST_MCP_MAX, BOT_SKILL_PROJECTS_MAX } from "../../../shared/bot-limits";
 import { BOT_QUIET_KINDS, type Bot, type BotFile, type BotQuietKind, type BotsRequest } from "../../../shared/bots";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
@@ -58,7 +58,6 @@ import {
 	SegmentedChoice,
 	Select,
 	SwitchField,
-	TextArea,
 	TextEditor,
 } from "../common";
 import { copyBotPath, exportBot } from "./BotActionsMenu";
@@ -141,6 +140,7 @@ function SettingsRow({
 		<ListRow
 			{...props}
 			leading={<RowIcon icon={icon} />}
+			rowProps={page ? { ...props.rowProps, "data-bot-page-link": "" } : props.rowProps}
 			size="sm"
 			trailing={page ? <RowIcon className="text-(--sc-text-subtle)" icon={ChevronRight} /> : undefined}
 		/>
@@ -226,19 +226,13 @@ function BotSettingsRoot({
 	onPage: (page: Page) => void;
 }) {
 	const t = useT();
-	const id = useId();
 	const update = useUpdate(bot);
 	const [name, setName] = useState(bot.name);
 	const [appearance, preview] = useOptimistic(bot, (current, patch: Partial<BotAppearance>) => ({
 		...current,
 		...patch,
 	}));
-	const [tidyTime, setTidyTime] = useState("03:00");
-	const [focus, setFocus] = useState(bot.lookSetting?.focus ?? "");
 	useEffect(() => setName(bot.name), [bot.name]);
-	useEffect(() => setFocus(bot.lookSetting?.focus ?? ""), [bot.lookSetting?.focus]);
-	const look = bot.lookSetting;
-	const lookOn = look?.on ?? bot.lookAround !== null;
 	const quietToggle = (kind: BotQuietKind, on: boolean) =>
 		update({ quiet: on ? bot.quiet.filter(known => known !== kind) : [...bot.quiet, kind] });
 	return (
@@ -317,68 +311,6 @@ function BotSettingsRoot({
 			</Group>
 
 			<Automations bot={bot} />
-			<Group data-bot-look-around gap="gap-2" label={t("bots.settings.schedule")}>
-				<SwitchField
-					checked={lookOn}
-					label={t("bots.settings.lookAround")}
-					onCheckedChange={on => update({ lookAround: { on } })}
-				/>
-				{lookOn && (
-					<div className="flex flex-col gap-2 ps-1">
-						<Select
-							label={t("bots.settings.lookEvery")}
-							onChange={event => {
-								const every = LOOK_EVERY.find(choice => choice === event.target.value);
-								if (every) update({ lookAround: { every } });
-							}}
-							options={LOOK_EVERY.map(every => ({ value: every, label: t(`bots.settings.lookEvery.${every}`) }))}
-							value={look?.every ?? "every-4h"}
-						/>
-						<SwitchField
-							checked={look?.weekdaysOnly ?? true}
-							label={t("bots.settings.lookWeekdays")}
-							onCheckedChange={weekdaysOnly => update({ lookAround: { weekdaysOnly } })}
-						/>
-						<div className="flex flex-col gap-1.5">
-							<FieldLabel as="label" htmlFor={`${id}-focus`}>
-								{t("bots.settings.lookFocus")}
-							</FieldLabel>
-							<TextArea
-								id={`${id}-focus`}
-								maxLength={LOOK_FOCUS_MAX}
-								onBlur={() => {
-									if (focus.trim() !== (look?.focus ?? "")) update({ lookAround: { focus: focus.trim() } });
-								}}
-								onChange={event => setFocus(event.target.value)}
-								rows={2}
-								value={focus}
-							/>
-						</div>
-					</div>
-				)}
-				<div className="grid min-w-0 gap-2 @md:grid-cols-[minmax(0,1fr)_auto] @md:items-center">
-					<SwitchField
-						checked={bot.tidy !== null}
-						className="min-w-0 flex-1"
-						disabled={!bot.home}
-						label={t("bots.settings.tidy")}
-						onCheckedChange={on => update({ tidy: { on, time: tidyTime } })}
-					/>
-					<Input
-						aria-label={t("bots.settings.time", { name: t("bots.settings.tidy") })}
-						className="min-w-0 @md:w-36"
-						controlSize="sm"
-						disabled={!bot.home}
-						onBlur={() => {
-							if (bot.tidy !== null) update({ tidy: { on: true, time: tidyTime } });
-						}}
-						onChange={event => setTidyTime(event.target.value)}
-						type="time"
-						value={tidyTime}
-					/>
-				</div>
-			</Group>
-
 			<Group gap="gap-2" label={t("bots.settings.items")}>
 				<Select
 					label={t("bots.settings.staleAfter")}

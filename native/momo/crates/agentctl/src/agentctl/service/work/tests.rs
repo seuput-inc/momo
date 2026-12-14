@@ -3461,270 +3461,6 @@ async fn legacy_peer_request_skips_paused_and_listed_bots_and_obeys_the_owners_c
     );
 }
 
-/// The `schedules.create` drafts main was asked for, oldest first.
-fn created(asked: &Asked) -> Vec<Value> {
-    asked
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(method, _)| method == "schedules.create")
-        .map(|(_, args)| args["draft"].clone())
-        .collect()
-}
-
-fn deleted(asked: &Asked, schedule: &str) -> bool {
-    asked.lock().unwrap().iter().any(|(method, args)| {
-        method == "schedules.command"
-            && args["request"]["action"] == "delete"
-            && args["request"]["id"] == schedule
-    })
-}
-
-/// Orca's `bot-look-around.ts:42-62`: on for a new bot, every 4 hours on weekdays, its schedule saved once the bot has
-/// its home chat; a change names only its fields and saves the schedule again; off removes it.
-#[tokio::test]
-async fn look_around_is_on_for_a_new_bot_every_four_hours_on_weekdays_and_follows_its_setting() {
-    let root = Scratch::new();
-    let (control, asked, id) = ada(&root, Mails::default(), |method, args| {
-        (method == "schedules.create").then(|| {
-            let mut made = scheduled(
-                "sch-look",
-                args["draft"]["name"].as_str().unwrap(),
-                args["draft"]["frequency"].clone(),
-            );
-            made["wakeSession"] = args["draft"]["wakeSession"].clone();
-            json!({ "id": "sch-look", "state": { "schedules": [made] } })
-        })
-    })
-    .await;
-    assert!(control.bot_named("Ada").unwrap().look().on);
-    // A bot whose chats may write without asking still looks around without that approval (it only reads).
-    control
-        .bots()
-        .change(&id, |record| record.auto_approve = true);
-    control.arm_looks().await;
-    let first = created(&asked);
-    assert_eq!(first.len(), 1);
-    assert_eq!(first[0]["name"], "Ada: Look around");
-    assert_eq!(first[0]["autoApprove"], false);
-    assert_eq!(first[0]["wakeSession"], "/s/bot.jsonl");
-    assert_eq!(
-        first[0]["frequency"],
-        json!({ "kind": "cron", "expr": "0 8,12,16,20 * * 1-5" })
-    );
-    let prompt = first[0]["prompt"].as_str().unwrap();
-    assert!(prompt.contains("\"action\":\"suggest\""), "{prompt}");
-    assert!(prompt.contains("NO_REPLY"), "{prompt}");
-    assert_eq!(
-        control.bot_named("Ada").unwrap().look_around.as_deref(),
-        Some("sch-look")
-    );
-    // Armed once: a second pass saves nothing.
-    control.arm_looks().await;
-    assert_eq!(created(&asked).len(), 1);
-
-    control
-        .bots_command(json!({ "action": "update", "id": id, "lookAround": { "every": "mornings", "weekdaysOnly": false, "focus": "PR reviews" } }))
-        .await
-        .unwrap();
-    assert!(deleted(&asked, "sch-look"));
-    let again = created(&asked);
-    assert_eq!(again.len(), 2);
-    assert_eq!(
-        again[1]["frequency"],
-        json!({ "kind": "cron", "expr": "0 8 * * *" })
-    );
-    assert!(
-        again[1]["prompt"]
-            .as_str()
-            .unwrap()
-            .contains("Look for: PR reviews")
-    );
-    let look = control.bot_named("Ada").unwrap().look();
-    assert!(look.on && !look.weekdays_only && look.every == "mornings");
-
-    let refused = control
-        .bots_command(json!({ "action": "update", "id": id, "lookAround": { "every": "hourly" } }))
-        .await;
-    assert!(refused.is_err());
-
-    control
-        .bots_command(json!({ "action": "update", "id": id, "lookAround": { "on": false } }))
-        .await
-        .unwrap();
-    assert_eq!(control.bot_named("Ada").unwrap().look_around, None);
-    assert!(!control.bot_named("Ada").unwrap().look().on);
-    control.arm_looks().await;
-    assert_eq!(created(&asked).len(), 2);
-}
-
-#[tokio::test]
-async fn an_antigravity_bot_cannot_arm_or_enable_a_read_only_look_around() {
-    let root = Scratch::new();
-    let (control, asked, id) = ada(&root, Mails::default(), |_, _| None).await;
-    control.bots().change(&id, |bot| {
-        bot.backend = Some(crate::agent::BackendId::ProviderCli(
-            crate::agent::ProviderCliKind::Antigravity,
-        ));
-        bot.home = Some("native-thread".into());
-    });
-    control.arm_looks().await;
-    let rejected = control
-        .bots_command(json!({"action":"update","id":id,"lookAround":{"on":true}}))
-        .await
-        .unwrap_err();
-    assert!(rejected.message().contains("read_only_look_around"));
-    let bot = control.bot_named("Ada").unwrap();
-    assert!(!bot.look().on);
-    assert!(bot.look_around.is_none());
-    assert!(created(&asked).is_empty());
-}
-
-/// A Look around schedule is saved with no routine of the save's own (the host stamps it) and, while it cannot be
-/// removed, stays on the bot's record: no second one beside it, no change that left the old one running as an
-/// ordinary wake, and a turn-off that did not remove it leaves the setting on.
-#[tokio::test]
-async fn a_look_around_whose_schedule_cannot_be_removed_stays_the_bot_s_and_nothing_else_is_made() {
-    let root = Scratch::new();
-    let stuck = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let refuses = stuck.clone();
-    let (control, asked, id) = ada(&root, Mails::default(), move |method, args| match method {
-        "schedules.create" => {
-            let mut made = scheduled(
-                "sch-look",
-                args["draft"]["name"].as_str().unwrap(),
-                args["draft"]["frequency"].clone(),
-            );
-            made["wakeSession"] = args["draft"]["wakeSession"].clone();
-            Some(json!({ "id": "sch-look", "state": { "schedules": [made] } }))
-        }
-        // Main could not delete it (a full disk, a schedule service that went away): not "Schedule not found".
-        "schedules.command"
-            if args["request"]["action"] == "delete" && refuses.load(Ordering::SeqCst) =>
-        {
-            Some(json!(false))
-        }
-        _ => None,
-    })
-    .await;
-    control.arm_looks().await;
-    let first = created(&asked);
-    assert_eq!(first.len(), 1);
-    assert!(first[0].get("routine").is_none(), "{}", first[0]);
-
-    stuck.store(true, Ordering::SeqCst);
-    for change in [json!({ "every": "mornings" }), json!({ "on": false })] {
-        let refused = control
-            .bots_command(json!({ "action": "update", "id": id, "lookAround": change }))
-            .await
-            .unwrap_err();
-        assert!(
-            refused.message().contains("could not be removed"),
-            "{}",
-            refused.message()
-        );
-        assert_eq!(
-            control.bot_named("Ada").unwrap().look_around.as_deref(),
-            Some("sch-look")
-        );
-        assert!(control.bot_named("Ada").unwrap().look().on);
-        assert_eq!(created(&asked).len(), 1);
-    }
-    // A pass meanwhile makes no second one beside the schedule that stays.
-    control.arm_looks().await;
-    assert_eq!(created(&asked).len(), 1);
-    // Removed at last: the change goes through, the schedule first and then the setting.
-    stuck.store(false, Ordering::SeqCst);
-    control
-        .bots_command(json!({ "action": "update", "id": id, "lookAround": { "on": false } }))
-        .await
-        .unwrap();
-    assert!(deleted(&asked, "sch-look"));
-    assert_eq!(control.bot_named("Ada").unwrap().look_around, None);
-    assert!(!control.bot_named("Ada").unwrap().look().on);
-    control.arm_looks().await;
-    assert_eq!(created(&asked).len(), 1);
-}
-
-/// Orca's `bot-look-around-state.ts`: a look's list replaces the open one (a repeat keeps its id and age), a dismissed
-/// one is refused in any spacing or case, a credential is refused, and only a bot's own chat suggests.
-#[tokio::test]
-async fn a_look_replaces_the_suggestions_list_and_a_dismissed_one_stays_out() {
-    let root = Scratch::new();
-    let (control, _, id) = ada(&root, Mails::default(), |_, _| None).await;
-    let suggest = |list: Value| {
-        let control = control.clone();
-        async move {
-            let outcome = control
-                .run(
-                    "bot1",
-                    "momo_bot",
-                    json!({ "action": "suggest", "suggestions": list }),
-                    None,
-                )
-                .await;
-            (outcome.text, outcome.is_error)
-        }
-    };
-    let listed = |control: &AgentControl| -> Vec<Value> {
-        control.bots_state()["looks"][0]["items"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-    };
-    let one = json!({ "title": "Review PR 12", "why": "It waits on you.", "ask": "Review PR 12", "link": "https://github.com/o/r/pull/12/files#r1" });
-    let two = json!({ "title": "Answer Kim", "why": "She asked twice.", "ask": "Draft my answer to Kim" });
-    let (text, is_error) = suggest(json!([one, two])).await;
-    assert!(!is_error, "{text}");
-    let before = listed(&control);
-    assert_eq!(before.len(), 2);
-    // The same pull request by another link: it keeps its id; Kim, not listed again, is replaced.
-    let again = json!({ "title": "Review pull request 12", "why": "Still waiting.", "ask": "Review it", "link": "https://github.com/o/r/pull/12" });
-    let (text, is_error) = suggest(json!([again])).await;
-    assert!(!is_error, "{text}");
-    let after = listed(&control);
-    assert_eq!(after.len(), 1);
-    assert_eq!(after[0]["id"], before[0]["id"]);
-    assert_eq!(after[0]["title"], "Review pull request 12");
-
-    let suggestion = after[0]["id"].as_str().unwrap().to_owned();
-    control
-        .bots_command(
-            json!({ "action": "suggestion", "id": id, "suggestion": suggestion, "act": "dismiss" }),
-        )
-        .await
-        .unwrap();
-    assert!(listed(&control).is_empty());
-    let (text, is_error) = suggest(json!([{ "title": "Review  PR 12", "why": "w", "ask": "a", "link": "https://GitHub.com/o/r/pull/12#x" }])).await;
-    assert!(is_error && text.contains("dismissed"), "{text}");
-    let (text, is_error) = suggest(json!([{ "title": "Rotate the key", "why": "w", "ask": "use ghp_0123456789abcdefghijABCDEFGHIJ" }])).await;
-    assert!(is_error && text.contains("credential"), "{text}");
-    // A session in no bot's folder is not a look.
-    let outcome = control
-        .run(
-            "main0001",
-            "momo_bot",
-            json!({ "action": "suggest", "suggestions": [two] }),
-            None,
-        )
-        .await;
-    assert!(outcome.is_error, "{}", outcome.text);
-    // Seen: nothing listed is new any more.
-    let (text, is_error) =
-        suggest(json!([{ "title": "Answer Kim", "why": "w", "ask": "a" }])).await;
-    assert!(!is_error, "{text}");
-    control
-        .bots_command(json!({ "action": "looksSeen", "id": id }))
-        .await
-        .unwrap();
-    let seen = control.bots_state()["looks"][0]["seenAt"].as_f64().unwrap();
-    assert!(
-        listed(&control)
-            .iter()
-            .all(|item| item["createdAt"].as_f64().unwrap() <= seen)
-    );
-}
-
 /// Orca's `bot-types.ts:207` `permissionMode`: the owner picks how a bot's chats start; the bot cannot widen it.
 #[tokio::test]
 async fn only_the_owner_picks_the_approval_mode_and_skill_projects_a_bots_chats_start_with() {
@@ -4751,7 +4487,6 @@ async fn paired_create_uses_the_hosts_folder_and_returns_its_copy() {
     let bot = host.bot_named("Ada!").unwrap();
     assert_eq!(bot.kickoff.as_deref(), Some("Begin."));
     assert!(!bot.first_run);
-    assert!(!bot.look_setting.as_ref().unwrap().on);
     assert_eq!(bot.model.as_deref(), Some("host/review"));
     assert_eq!(
         std::fs::read_to_string(folder.join("SOUL.md")).unwrap(),
@@ -5532,7 +5267,7 @@ async fn a_rename_moves_the_bots_folder_its_sessions_and_routines_and_tells_its_
     let root = Scratch::new();
     let folder = root.0.join("ada").to_string_lossy().into_owned();
     let book = Arc::new(Mutex::new(vec![
-        routine("r1", "Ada: Look around", &folder),
+        routine("r1", "Ada: Weekly report", &folder),
         scheduled(
             "u1",
             "Ada: mine",
@@ -5559,7 +5294,7 @@ async fn a_rename_moves_the_bots_folder_its_sessions_and_routines_and_tells_its_
     );
     assert_eq!((bot.moving, bot.renamed_from), (None, None));
     let book = book.lock().unwrap();
-    assert_eq!(book[0]["name"], "Bea: Look around");
+    assert_eq!(book[0]["name"], "Bea: Weekly report");
     assert_eq!(book[0]["cwd"], json!(to));
     assert_eq!(book[0]["wakeSession"], json!(moved_to(&to, "/s/bot.jsonl")));
     assert_eq!(
@@ -5958,7 +5693,7 @@ async fn a_move_cut_off_by_a_crash_finishes_on_the_next_start() {
         });
         std::fs::rename(&from, &to).unwrap();
     }
-    let book = Arc::new(Mutex::new(vec![routine("r1", "Bea: Look around", &from)]));
+    let book = Arc::new(Mutex::new(vec![routine("r1", "Bea: Weekly report", &from)]));
     let schedules = schedule_book(book.clone());
     let (control, asked) = rig_files(
         bot_world(&from),
@@ -6698,7 +6433,7 @@ async fn a_new_dispatch_s_silent_turn_end_wakes_the_opener_even_after_a_pass_saw
 }
 
 /// A non-OMP tab's GUI tools (`gui_tools.rs`): listed whatever the control tools' switch says, run through main's
-/// `guiTool` for the calling tab alone, refused for a tab that no longer holds the session and under a Look around.
+/// `guiTool` for the calling tab alone, refused for a tab that no longer holds the session and under a memory upkeep.
 #[tokio::test]
 async fn a_non_omp_tab_runs_the_gui_tools_through_main_for_its_own_tab_alone() {
     let lane = json!({ "kind": "provider_cli", "provider": "claude_code" });
@@ -6768,11 +6503,11 @@ async fn a_non_omp_tab_runs_the_gui_tools_through_main_for_its_own_tab_alone() {
             .is_error
     );
     assert_eq!(asks(), 1);
-    // Under a Look around the scope decides, as omp's guard and a direct API's loop do: neither tool only reads files.
+    // Under a memory upkeep run the scope decides, as omp's guard and a direct API's loop do: neither tool only reads files.
     control.scope_turn(
         "native-cc",
         crate::agentctl::service::turn_scope::ScopedTurn {
-            scope: crate::agent::TurnPermissionScope::ReadOnlyLookAround,
+            scope: crate::agent::TurnPermissionScope::MemoryUpkeep,
             bot: "bot-1".into(),
             run: "run-1".into(),
             token: "0123456789abcdef".into(),
@@ -6782,7 +6517,7 @@ async fn a_non_omp_tab_runs_the_gui_tools_through_main_for_its_own_tab_alone() {
         .gui_tool("cc", "native-cc", "gui_visualize", json!({}))
         .await;
     assert!(
-        refused.is_error && refused.text.contains("read_only_look_around"),
+        refused.is_error && refused.text.contains("memory_upkeep"),
         "{}",
         refused.text
     );

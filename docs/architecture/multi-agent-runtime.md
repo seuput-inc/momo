@@ -102,7 +102,7 @@ Once active branches `#12` (`sidecar/lane`, `memory`, `pool`, `procs`), `#11` (`
    - Map `SessionLifecycleState` cleanly to the UI's existing `SidecarStatus` surface via `omp_contract::map_sidecar_status` (and its inverse) so the renderer experiences zero regressions while migrating.
 3. **Bots (`crates/agentctl/src/agentctl/journal/bots.rs`, `service/work/bots.rs`, `src/main/bots.ts`)**
    - Extend `BotRecord` with an optional `backend: Option<BackendId>` (defaulting to `None` -> registry default / `Omp` for backward compatibility with existing `bots.json`).
-   - Route bot kickoffs, scheduled `look_around` runs, and peer mail wakeups through `AgentAdapter::start` / `send_turn` / `steer` instead of constructing OMP-specific CLI launch flags (`omp_launch`) and relying exclusively on `gui-bridge`'s `agent_control.bot` RPC.
+   - Route bot kickoffs, scheduled memory upkeep, and peer mail wakeups through `AgentAdapter::start` / `send_turn` / `steer` instead of constructing OMP-specific CLI launch flags (`omp_launch`) and relying exclusively on `gui-bridge`'s `agent_control.bot` RPC.
    - Preserve bot folder isolation (`cwd = bot.folder`), approval policy (`BotRecord.chat_approval` -> `SessionSpec.approval_mode`), and quiet notification rules uniformly across all backends.
 4. **Idle Hibernation (`crates/agent/src/memory/idle.rs`, `src/main/memory-watch.ts`, `src/main/idle-release.ts`)**
    - Today `memory::idle::WatchProcesses` identifies quiet tabs via OS process trees (assuming a Windows `omp.exe -> bun.exe` launcher shape) and releases them via `sidecar.sleep`.

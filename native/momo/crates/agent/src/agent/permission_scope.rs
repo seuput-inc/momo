@@ -3,9 +3,9 @@
 //! `tool_call` guard), the direct API's tool loop (`backends/direct_api.rs`) and the core's control-tool boundary
 //! (`agentctl::service::AgentControl::run`). Both sides check the cases in `permission_scope_cases.json`.
 //!
-//! [`TurnPermissionScope::ReadOnlyLookAround`] lets a turn read (files, searches, read-only LSP queries, a short list
-//! of `git`/`gh` commands in their safe form with no character a shell or `cmd.exe` interprets) and record the bot's
-//! suggestions; every write, mutating command, external post, worker launch and anything not named is refused.
+//! [`TurnPermissionScope::MemoryUpkeep`] lets a turn read (files, searches, read-only LSP queries, a short list
+//! of `git`/`gh` commands in their safe form with no character a shell or `cmd.exe` interprets) and propose checked
+//! memory changes; every write, mutating command, external post, worker launch and anything not named is refused.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -47,7 +47,7 @@ fn policy() -> &'static Policy {
         let policy: Policy = serde_json::from_str(POLICY_JSON).expect("turn-scope-policy.json");
         assert_eq!(
             policy.scope,
-            TurnPermissionScope::ReadOnlyLookAround.name(),
+            TurnPermissionScope::MemoryUpkeep.name(),
             "turn-scope-policy.json names another scope"
         );
         policy
@@ -62,7 +62,7 @@ pub fn refusal(what: &str) -> String {
 /// Names with at least one allowed operation. A concrete call still needs the argument checks below.
 pub(crate) fn offers(scope: TurnPermissionScope, tool: &str) -> bool {
     match scope {
-        TurnPermissionScope::ReadOnlyLookAround => {
+        TurnPermissionScope::MemoryUpkeep => {
             let policy = policy();
             policy
                 .read_tools
@@ -78,7 +78,7 @@ pub(crate) fn offers(scope: TurnPermissionScope, tool: &str) -> bool {
 /// Why `scope` refuses the tool call `tool` with `input`; None when it may run.
 pub fn tool_refusal(scope: TurnPermissionScope, tool: &str, input: &Value) -> Option<String> {
     match scope {
-        TurnPermissionScope::ReadOnlyLookAround => {
+        TurnPermissionScope::MemoryUpkeep => {
             let policy = policy();
             if policy.read_tools.iter().any(|name| name == tool) {
                 return None;
@@ -121,7 +121,7 @@ pub fn control_refusal(
     action: Option<&str>,
 ) -> Option<String> {
     match scope {
-        TurnPermissionScope::ReadOnlyLookAround => {
+        TurnPermissionScope::MemoryUpkeep => {
             let allowed = match policy().control_tools.get(tool) {
                 Some(None) => true,
                 Some(Some(actions)) => {
@@ -204,16 +204,12 @@ mod tests {
 
     /// The cases omp's bridge checks too (`src/main/bridge-turn-scope.test.ts`).
     #[test]
-    fn the_read_only_look_around_scope_allows_reads_and_suggestions_only() {
+    fn the_memory_upkeep_scope_allows_reads_and_memory_changes_only() {
         let cases: Vec<Case> =
             serde_json::from_str(include_str!("permission_scope_cases.json")).unwrap();
         assert!(cases.len() > 30);
         for case in cases {
-            let refused = tool_refusal(
-                TurnPermissionScope::ReadOnlyLookAround,
-                &case.tool,
-                &case.input,
-            );
+            let refused = tool_refusal(TurnPermissionScope::MemoryUpkeep, &case.tool, &case.input);
             assert_eq!(
                 refused.is_none(),
                 case.allowed,
@@ -222,7 +218,7 @@ mod tests {
                 case.input
             );
             if let Some(reason) = refused {
-                assert!(reason.contains("read_only_look_around"), "{reason}");
+                assert!(reason.contains("memory_upkeep"), "{reason}");
             }
         }
     }
@@ -230,18 +226,14 @@ mod tests {
     #[test]
     fn a_refusal_names_what_was_refused() {
         let reason = tool_refusal(
-            TurnPermissionScope::ReadOnlyLookAround,
+            TurnPermissionScope::MemoryUpkeep,
             "momo_session_open",
             &json!({}),
         )
         .unwrap();
         assert!(reason.contains("momo_session_open"), "{reason}");
-        let reason = control_refusal(
-            TurnPermissionScope::ReadOnlyLookAround,
-            "momo_item",
-            Some("done"),
-        )
-        .unwrap();
+        let reason =
+            control_refusal(TurnPermissionScope::MemoryUpkeep, "momo_item", Some("done")).unwrap();
         assert!(reason.contains("momo_item done"), "{reason}");
     }
 }

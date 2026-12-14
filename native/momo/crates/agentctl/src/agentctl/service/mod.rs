@@ -70,7 +70,6 @@ use crate::agentctl::journal::bots::{BotRecord, Bots};
 use crate::agentctl::journal::call_journal::{CallBegin, CallJournal, CallRecord, CallResult};
 use crate::agentctl::journal::connector_replies::ReplyReceipts as ConnectorReplies;
 use crate::agentctl::journal::items::Items;
-use crate::agentctl::journal::looks::Looks;
 use crate::agentctl::journal::mail_outbox::MailOutbox;
 use crate::agentctl::journal::pending_cleanups::PendingCleanups;
 use crate::agentctl::journal::rooms::Rooms;
@@ -214,20 +213,14 @@ pub struct Mem {
     /// First-run home chats (`bot_first_run.rs`) by the last finished turn they were asked after (`lastRun.id`); one
     /// absent is asked again at the next bot pass.
     pub bot_first_asked: HashMap<String, Option<u64>>,
-    /// Chats (by session file) whose current turn the core holds to a scope (`turn_scope.rs`): a bot's Look around.
+    /// Chats (by session file) whose current turn the core holds to a scope (`turn_scope.rs`): a bot's memory upkeep.
     pub turn_scopes: HashMap<String, turn_scope::ScopedTurn>,
     /// Scopes whose run ended, held until their tab's boundary released them (`turn_scope.rs`).
     pub scope_releases: HashMap<String, turn_scope::ScopeRelease>,
     /// The scope questions asked again until answered (`turn_scope.rs` `reconcile_scope`), each woken early by its key.
     pub scope_probes: HashMap<String, Arc<tokio::sync::Notify>>,
-    /// Bots whose Look around schedule could not be saved this launch (`arm_looks`): not tried again every pass.
-    pub look_unarmed: HashSet<String>,
-    /// The Look around schedules were stamped this launch (`arm_looks`, `crate::schedules::stamp_look_arounds`).
-    pub looks_stamped: bool,
     /// `<bot id>\n<folder>` moves whose directory rename failed this launch (`bot_move.rs`): tried again next launch.
     pub folder_unmoved: HashSet<String>,
-    /// Bots whose memory upkeep routine was brought to this version's prompt this launch (`arm_tidies`).
-    pub tidy_synced: HashSet<String>,
     /// Each bot chat's last finished turn (`lastRun.id`) whose memory changes were taken (`work/bot_memory.rs`).
     pub memory_runs: HashMap<String, Option<u64>>,
     /// Each bot's MEMORY.md as this launch last knew it, in the process only (Orca keeps its record text there; no
@@ -298,8 +291,6 @@ pub struct Inner {
     /// What this computer shares of its bots with paired devices, and its hosts' bots as last heard (`bots_share`);
     /// never held with `bots`, `items` or `rooms`.
     across: Mutex<work::bots_share::Across>,
-    /// Each bot's Look around suggestions (`looks.json` beside `items.json`); never held with another lock.
-    looks: Mutex<Looks>,
     /// What bots posted through their connectors (`connector-replies.json` beside `items.json`), so a reply posts at
     /// most once; never held across a post or with another lock.
     pub replies: Mutex<ConnectorReplies>,
@@ -369,11 +360,6 @@ impl Inner {
     /// The bots shared with paired devices and the paired hosts' copies.
     pub fn across(&self) -> MutexGuard<'_, work::bots_share::Across> {
         self.across.relock()
-    }
-
-    /// Each bot's Look around suggestions.
-    pub fn looks(&self) -> MutexGuard<'_, Looks> {
-        self.looks.relock()
     }
 
     /// `Date.now()`.
@@ -517,12 +503,6 @@ impl AgentControl {
                     .items
                     .as_ref()
                     .map(|items| items.with_file_name("bots-remote.json")),
-            )),
-            looks: Mutex::new(Looks::new(
-                files
-                    .items
-                    .as_ref()
-                    .map(|items| items.with_file_name("looks.json")),
             )),
             replies: Mutex::new(ConnectorReplies::with_clock(
                 files
@@ -932,7 +912,7 @@ impl AgentControl {
                 });
             }
         }
-        // A turn the core scoped (a bot's Look around) runs only what its scope allows, whatever the chat's own
+        // A turn the core scoped (a bot's memory upkeep) runs only what its scope allows, whatever the chat's own
         // permissions are: checked before anything else of the call, its replay included.
         if let Some(reason) = tabs
             .iter()

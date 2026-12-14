@@ -1,8 +1,7 @@
 /**
  * A bot's automations (Orca's `BotUpcomingSection.tsx`, `bot-automation-card.ts:144-200`): this computer's schedules
  * that run in its folder or wake one of its chats, ranked failed first, then running, then the soonest next start;
- * one with no next start keeps its place, a paused one goes last. Its own Look around and memory upkeep are named
- * apart (they always show, outside the cap).
+ * one with no next start keeps its place, a paused one goes last.
  */
 import { AGENT_SCHEDULE_PREFIX } from "../../../shared/agent-control";
 import { isBotSchedule } from "../../../shared/bot-connectors";
@@ -17,8 +16,6 @@ export interface BotAutomation {
 	last: ScheduleRun | undefined;
 	next: string | null;
 	state: "failed" | "running" | "paused" | "scheduled";
-	/** The bot's own routine. */
-	own: "lookAround" | "tidy" | null;
 }
 
 export function botAutomations(bot: Bot, state: SchedulesState): BotAutomation[] {
@@ -40,7 +37,6 @@ export function botAutomations(bot: Bot, state: SchedulesState): BotAutomation[]
 							: !schedule.enabled || state.paused
 								? "paused"
 								: "scheduled",
-				own: schedule.id === bot.lookAround ? "lookAround" : schedule.id === bot.tidy ? "tidy" : null,
 			};
 		});
 	const rank = { failed: 0, running: 1, scheduled: 2, paused: 3 } as const;
@@ -76,19 +72,6 @@ export function spentAgentOnce(schedule: Schedule, last: ScheduleRun | undefined
 		last !== undefined &&
 		last.status !== "running"
 	);
-}
-
-/**
- * Why the schedule `id` is off when the app turned it off after failed runs in a row (the core's `wake_failures`
- * records a skipped run saying so): the newest failure's error, "" when it gave none; null when it is on or the owner
- * turned it off.
- */
-export function turnedOffAfterFailures(state: SchedulesState, id: string): string | null {
-	const schedule = state.schedules.find(entry => entry.id === id);
-	if (!schedule || schedule.enabled) return null;
-	const runs = state.runs.filter(run => run.scheduleId === id);
-	if (runs[0]?.status !== "skipped" || !runs[0].error?.startsWith("Turned off after")) return null;
-	return runs.find(run => run.status === "failed")?.error ?? "";
 }
 
 /** A schedule's name as a bot's row says it: without the agent marker and the bot's own name in front. */

@@ -701,7 +701,7 @@
 	{
 		"tool": "bash",
 		"input": {
-			"command": "momo bot '{\"action\":\"suggest\"}'"
+			"command": "momo bot '{\"action\":\"memory_tidy\"}'"
 		},
 		"allowed": false
 	},
@@ -770,15 +770,15 @@
 	{
 		"tool": "momo_bot",
 		"input": {
-			"action": "suggestions"
+			"action": "list"
 		},
 		"allowed": true
 	},
 	{
 		"tool": "momo_bot",
 		"input": {
-			"action": "suggest",
-			"suggestions": []
+			"action": "memory_tidy",
+			"changes": []
 		},
 		"allowed": true
 	},

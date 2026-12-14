@@ -316,7 +316,7 @@ async fn a_wake_up_is_kept_and_handed_to_the_tab_that_holds_the_session() {
     let kept = control.host.outbox().unwrap().pending();
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].id, "wake-run-1");
-    // Marked as holding no scope, which is what has the outbox send it again (a Look around is never kept).
+    // Marked as holding no scope, which is what has the outbox send it again (a memory upkeep run is never kept).
     assert_eq!(kept[0].details["wakeScope"], "none");
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while told_of(&told, "mail").is_empty() {
@@ -775,11 +775,11 @@ async fn a_wake_of_a_paused_bot_s_chat_is_refused_and_reaches_nothing() {
 }
 
 /// A bot Ada whose home chat `/s/boss.jsonl` is held by the tab `boss` in its folder `/w`, with write approval on and the
-/// Look around schedule `look-1`; `backend` is its configured backend (None: resolved from the running tab or enabled accounts).
-fn look_bots(backend: Option<Value>) -> (std::path::PathBuf, std::path::PathBuf) {
-    let dir = crate::fs::disk::make_temp_dir("momo-look-").unwrap();
+/// memory upkeep schedule `memory-upkeep-bot-1`; `backend` is its configured backend (None: resolved from the running tab or enabled accounts).
+fn upkeep_bots(backend: Option<Value>) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = crate::fs::disk::make_temp_dir("momo-upkeep-").unwrap();
     let file = dir.join("bots.json");
-    let mut bot = json!({ "id": "bot-1", "name": "Ada", "folder": "/w", "home": "/s/boss.jsonl", "sessions": ["/s/boss.jsonl"], "autoApprove": true, "lookAround": "look-1", "tidy": "tidy-1" });
+    let mut bot = json!({ "id": "bot-1", "name": "Ada", "folder": "/w", "home": "/s/boss.jsonl", "sessions": ["/s/boss.jsonl"], "autoApprove": true });
     if let Some(backend) = backend {
         bot["backend"] = backend;
     }
@@ -842,7 +842,7 @@ impl Bridge {
                     if state.refuse {
                         return Ok(json!({
                             "success": false,
-                            "error": "This chat started a turn first, which a read-only look never joins.",
+                            "error": "This chat started a turn first, which memory upkeep never joins.",
                             "code": "busy",
                         }));
                     }
@@ -850,9 +850,7 @@ impl Bridge {
                     if state.lose_start {
                         return Err("timed out".to_owned());
                     }
-                    return Ok(
-                        json!({ "success": true, "data": { "scope": "read_only_look_around" } }),
-                    );
+                    return Ok(json!({ "success": true, "data": { "scope": "memory_upkeep" } }));
                 }
                 if args["command"]["action"] == "stop" {
                     let aborts = state.held.as_deref() == Some(token.as_str());
@@ -880,7 +878,7 @@ impl Bridge {
     }
 }
 
-fn look_main(method: &str, args: &Value) -> Result<Value, String> {
+fn upkeep_main(method: &str, args: &Value) -> Result<Value, String> {
     Bridge::default().tab()(method, args)
 }
 
@@ -905,13 +903,13 @@ fn scope_actions(told: &Told) -> Vec<String> {
         .collect()
 }
 
-/// Whether the control tool call was refused by the Look around's scope.
+/// Whether the control tool call was refused by the memory upkeep's scope.
 async fn scope_refused(control: &AgentControl, tool: &str, args: Value) -> bool {
     let out = control.run("boss", tool, args, None).await;
-    out.is_error && out.text.contains("read_only_look_around")
+    out.is_error && out.text.contains("memory_upkeep")
 }
 
-async fn look(
+async fn upkeep(
     runtime: &Arc<Runtime>,
     run: &str,
 ) -> Result<(), crate::agentctl::service::fail::Fail> {
@@ -919,11 +917,14 @@ async fn look(
         .wake(
             run,
             "/s/boss.jsonl",
-            "Ada: Look around",
-            "Look",
+            "Ada: memory upkeep",
+            "Never use a stored prompt for system upkeep.",
             130,
-            Some("look-1"),
-            None,
+            Some("memory-upkeep-bot-1"),
+            Some(&WakeRoutine {
+                kind: "memory_tidy".into(),
+                bot: Some("bot-1".into()),
+            }),
         )
         .await
 }
@@ -940,16 +941,19 @@ async fn held_until(control: &AgentControl, held: bool) {
 }
 
 /// A rig whose home chat's tab is `bridge`.
-fn look_rig(port: u64, bridge: &Bridge) -> (std::path::PathBuf, AgentControl, Arc<Runtime>, Told) {
-    look_rig_tuned(port, bridge, Tuning::default())
+fn upkeep_rig(
+    port: u64,
+    bridge: &Bridge,
+) -> (std::path::PathBuf, AgentControl, Arc<Runtime>, Told) {
+    upkeep_rig_tuned(port, bridge, Tuning::default())
 }
 
-fn look_rig_tuned(
+fn upkeep_rig_tuned(
     port: u64,
     bridge: &Bridge,
     tuning: Tuning,
 ) -> (std::path::PathBuf, AgentControl, Arc<Runtime>, Told) {
-    let (dir, file) = look_bots(None);
+    let (dir, file) = upkeep_bots(None);
     let (control, runtime, told) = rig_tuned(
         port,
         state(vec![tab("boss", "/s/boss.jsonl")]),
@@ -988,11 +992,11 @@ async fn done_within(told: &Told, run: &str, ms: u64) -> Option<Value> {
 }
 
 #[tokio::test]
-async fn a_look_around_with_write_approval_still_only_reads_and_records_suggestions_until_its_tab_released_it()
+async fn memory_upkeep_with_write_approval_can_only_read_and_propose_memory_changes_until_its_tab_released_it()
  {
     let bridge = Bridge::default();
-    let (dir, control, runtime, told) = look_rig(7_490, &bridge);
-    look(&runtime, "run-l").await.unwrap();
+    let (dir, control, runtime, told) = upkeep_rig(7_490, &bridge);
+    upkeep(&runtime, "run-l").await.unwrap();
     // The scope and the wake-up reach the tab in one step: no separate mail, nothing kept to be sent again.
     settle().await;
     assert!(told_of(&told, "mail").is_empty());
@@ -1001,17 +1005,14 @@ async fn a_look_around_with_write_approval_still_only_reads_and_records_suggesti
         .into_iter()
         .find(|args| args["command"]["action"] == "start")
         .unwrap();
-    assert_eq!(start["command"]["scope"], "read_only_look_around");
+    assert_eq!(start["command"]["scope"], "memory_upkeep");
     assert_eq!(start["command"]["bot"], "bot-1");
-    assert_eq!(
-        start["command"]["details"]["turnScope"],
-        "read_only_look_around"
-    );
+    assert_eq!(start["command"]["details"]["turnScope"], "memory_upkeep");
     assert!(
         start["command"]["content"]
             .as_str()
             .unwrap()
-            .contains("Look")
+            .contains("Tidy your memory")
     );
     let token = start["command"]["token"].as_str().unwrap().to_owned();
     assert_eq!(token.len(), 32);
@@ -1033,7 +1034,7 @@ async fn a_look_around_with_write_approval_still_only_reads_and_records_suggesti
         ("momo_bot", json!({ "action": "create", "name": "Eve" })),
         (
             "momo_bot",
-            json!({ "action": "suggestions", "bot": "Nobody" }),
+            json!({ "action": "memory_tidy", "bot": "Nobody" }),
         ),
         ("momo_schedule", json!({ "action": "add" })),
         ("momo_notify", json!({ "text": "hi" })),
@@ -1044,24 +1045,16 @@ async fn a_look_around_with_write_approval_still_only_reads_and_records_suggesti
         );
     }
     assert!(told_of(&told, "spawn").is_empty());
-    // Reading and recording this bot's suggestions run.
-    assert!(!scope_refused(&control, "momo_sessions", json!({})).await);
-    assert!(!scope_refused(&control, "momo_bot", json!({ "action": "suggestions" })).await);
-    let suggested = control
+    let answer = control
         .run(
             "boss",
             "momo_bot",
-            json!({ "action": "suggest", "suggestions": [{ "title": "Review PR 12", "why": "It waits on you", "ask": "Review PR 12" }] }),
+            json!({ "action": "memory_tidy", "changes":[] }),
             None,
         )
         .await;
-    assert!(!suggested.is_error, "{}", suggested.text);
-    assert!(
-        suggested.text.contains("Listed 1 suggestion"),
-        "{}",
-        suggested.text
-    );
-
+    assert!(!answer.is_error, "{}", answer.text);
+    assert!(answer.text.contains("Nothing to tidy"), "{}", answer.text);
     // The run ends with its own turn, which the tab says by its token: then the core lets go, and the chat's next
     // turn has its own permissions.
     runtime.activity(activity(ActivityKind::Busy, "boss", None));
@@ -1078,19 +1071,19 @@ async fn a_look_around_with_write_approval_still_only_reads_and_records_suggesti
         )
         .await
     );
-    // A pass of the outbox later (the tab reopened, a relaunch) sends no Look around again.
+    // A pass of the outbox later (the tab reopened, a relaunch) sends no memory upkeep again.
     control.redeliver_mail_now().await;
     settle().await;
     assert!(told_of(&told, "mail").is_empty());
 
-    // An aborted look, one that failed and one whose tab went release the chat the same way, each by its own token.
+    // An aborted upkeep run, one that failed and one whose tab went release the chat the same way, each by its own token.
     // How each ended is the tab's word for its own token's turn, never an idle's outcome.
     for (run, outcome) in [
         ("run-a", Some(("aborted", None))),
         ("run-e", Some(("error", Some("rate limited")))),
         ("run-r", None),
     ] {
-        look(&runtime, run).await.unwrap();
+        upkeep(&runtime, run).await.unwrap();
         assert!(scope_refused(&control, "momo_session_open", json!({ "message": "x" })).await);
         runtime.activity(activity(ActivityKind::Busy, "boss", None));
         match outcome {
@@ -1129,11 +1122,14 @@ async fn a_look_around_with_write_approval_still_only_reads_and_records_suggesti
         .wake(
             "run-o",
             "/s/boss.jsonl",
-            "Ada: Memory upkeep",
-            "Tidy",
+            "Ada: Summary",
+            "Summarize the day",
             130,
-            Some("tidy-1"),
-            None,
+            Some("summary"),
+            Some(&WakeRoutine {
+                kind: "normal".into(),
+                bot: None,
+            }),
         )
         .await
         .unwrap();
@@ -1144,10 +1140,10 @@ async fn a_look_around_with_write_approval_still_only_reads_and_records_suggesti
 }
 
 #[tokio::test]
-async fn a_look_around_ends_only_with_the_turn_of_its_own_token_however_its_tab_s_idles_come() {
+async fn memory_upkeep_ends_only_with_its_own_turn_regardless_of_idle_events() {
     let bridge = Bridge::default();
-    let (dir, control, runtime, told) = look_rig(7_494, &bridge);
-    look(&runtime, "run-i").await.unwrap();
+    let (dir, control, runtime, told) = upkeep_rig(7_494, &bridge);
+    upkeep(&runtime, "run-i").await.unwrap();
     // An idle of another moment (the turn before's late one, a refresh, a user's turn's) while its own turn runs:
     // the tab says the token is still held, so the run and both holds go on.
     runtime.activity(activity(ActivityKind::Idle, "boss", Some(("stop", None))));
@@ -1167,10 +1163,10 @@ async fn a_look_around_ends_only_with_the_turn_of_its_own_token_however_its_tab_
 }
 
 #[tokio::test]
-async fn a_look_around_whose_last_answer_was_lost_is_asked_again_and_ends_without_another_idle() {
+async fn memory_upkeep_whose_last_answer_was_lost_is_asked_again_and_ends_without_another_idle() {
     let bridge = Bridge::default();
-    let (dir, control, runtime, told) = look_rig(7_499, &bridge);
-    look(&runtime, "run-q").await.unwrap();
+    let (dir, control, runtime, told) = upkeep_rig(7_499, &bridge);
+    upkeep(&runtime, "run-q").await.unwrap();
     runtime.activity(activity(ActivityKind::Busy, "boss", None));
     // The turn ended, and the tab's answer to the core's question after it is lost twice: the core asks again with a
     // growing pause and finishes, no later idle needed.
@@ -1198,10 +1194,10 @@ async fn a_look_around_whose_last_answer_was_lost_is_asked_again_and_ends_withou
 }
 
 #[tokio::test]
-async fn a_stopped_look_around_keeps_the_chat_held_until_its_aborted_turn_ended() {
+async fn a_stopped_memory_upkeep_keeps_the_chat_held_until_its_aborted_turn_ended() {
     let bridge = Bridge::default();
-    let (dir, control, runtime, told) = look_rig(7_495, &bridge);
-    look(&runtime, "run-s").await.unwrap();
+    let (dir, control, runtime, told) = upkeep_rig(7_495, &bridge);
+    upkeep(&runtime, "run-s").await.unwrap();
     runtime.activity(activity(ActivityKind::Busy, "boss", None));
     // Stopped: main hears it at once and aborts the turn, which still runs meanwhile.
     let (holder, started, token) = runtime.wake_stop("run-s");
@@ -1234,11 +1230,11 @@ async fn a_stopped_look_around_keeps_the_chat_held_until_its_aborted_turn_ended(
 }
 
 #[tokio::test]
-async fn a_look_around_whose_idle_came_before_its_agent_end_ends_once_that_end_came_with_no_other_idle()
+async fn memory_upkeep_whose_idle_came_before_its_agent_end_ends_once_that_end_came_with_no_other_idle()
  {
     let bridge = Bridge::default();
-    let (dir, control, runtime, told) = look_rig_tuned(7_440, &bridge, quick_asks());
-    look(&runtime, "run-h").await.unwrap();
+    let (dir, control, runtime, told) = upkeep_rig_tuned(7_440, &bridge, quick_asks());
+    upkeep(&runtime, "run-h").await.unwrap();
     runtime.activity(activity(ActivityKind::Busy, "boss", None));
     // Stock's idle comes first; the boundary's own `agent_end` has not run, so the tab still holds the token.
     runtime.activity(activity(ActivityKind::Idle, "boss", Some(("stop", None))));
@@ -1250,7 +1246,7 @@ async fn a_look_around_whose_idle_came_before_its_agent_end_ends_once_that_end_c
     held_until(&control, false).await;
 
     // The same after a stop: the release asked at the stop is held, and goes once the aborted turn ended.
-    look(&runtime, "run-k").await.unwrap();
+    upkeep(&runtime, "run-k").await.unwrap();
     runtime.activity(activity(ActivityKind::Busy, "boss", None));
     let (_, _, token) = runtime.wake_stop("run-k");
     assert!(token.is_some());
@@ -1271,11 +1267,11 @@ async fn a_look_around_whose_idle_came_before_its_agent_end_ends_once_that_end_c
 }
 
 #[tokio::test]
-async fn a_look_around_whose_answers_are_lost_more_than_its_attempts_ends_once_the_tab_answers_again()
+async fn memory_upkeep_whose_answers_are_lost_more_than_its_attempts_ends_once_the_tab_answers_again()
  {
     let bridge = Bridge::default();
-    let (dir, control, runtime, told) = look_rig_tuned(7_441, &bridge, quick_asks());
-    look(&runtime, "run-w").await.unwrap();
+    let (dir, control, runtime, told) = upkeep_rig_tuned(7_441, &bridge, quick_asks());
+    upkeep(&runtime, "run-w").await.unwrap();
     runtime.activity(activity(ActivityKind::Busy, "boss", None));
     bridge.end_turn();
     // More lost answers than one question's attempts: that question goes unanswered, and the core asks again later.
@@ -1291,7 +1287,7 @@ async fn a_look_around_whose_answers_are_lost_more_than_its_attempts_ends_once_t
     );
 
     // A stopped run's release lost the same way still goes once the tab answers.
-    look(&runtime, "run-v").await.unwrap();
+    upkeep(&runtime, "run-v").await.unwrap();
     runtime.activity(activity(ActivityKind::Busy, "boss", None));
     runtime.wake_stop("run-v");
     bridge.end_turn();
@@ -1311,12 +1307,11 @@ async fn a_look_around_whose_answers_are_lost_more_than_its_attempts_ends_once_t
 }
 
 #[tokio::test]
-async fn a_look_around_s_stop_names_its_token_and_a_turn_that_failed_before_it_started_fails_the_run()
- {
+async fn stopping_memory_upkeep_names_its_token_and_a_failed_start_fails_the_run() {
     let bridge = Bridge::default();
-    let (dir, control, runtime, told) = look_rig_tuned(7_442, &bridge, quick_asks());
+    let (dir, control, runtime, told) = upkeep_rig_tuned(7_442, &bridge, quick_asks());
     // Admitted, and stock's prompt settled before the turn started: the run fails, never reported as done.
-    look(&runtime, "run-f").await.unwrap();
+    upkeep(&runtime, "run-f").await.unwrap();
     bridge.end_turn_with(json!({ "status": "failed", "error": "The model is unavailable" }));
     runtime.activity(activity(ActivityKind::Idle, "boss", None));
     let failed = done_within(&told, "run-f", 3_000).await.unwrap();
@@ -1331,7 +1326,7 @@ async fn a_look_around_s_stop_names_its_token_and_a_turn_that_failed_before_it_s
     held_until(&control, false).await;
 
     // A stop before the tab said busy: main gets the run's own token even though no turn was seen to start.
-    look(&runtime, "run-p").await.unwrap();
+    upkeep(&runtime, "run-p").await.unwrap();
     let token = scope_commands(&told)
         .into_iter()
         .rev()
@@ -1365,11 +1360,11 @@ async fn a_look_around_s_stop_names_its_token_and_a_turn_that_failed_before_it_s
 }
 
 #[tokio::test]
-async fn a_look_around_whose_start_answer_was_lost_still_releases_its_token_and_holds_until_then() {
+async fn memory_upkeep_whose_start_answer_was_lost_still_releases_its_token_and_holds_until_then() {
     let bridge = Bridge::default();
     bridge.set(|state| state.lose_start = true);
-    let (dir, control, runtime, told) = look_rig(7_496, &bridge);
-    assert!(look(&runtime, "run-t").await.is_err());
+    let (dir, control, runtime, told) = upkeep_rig(7_496, &bridge);
+    assert!(upkeep(&runtime, "run-t").await.is_err());
     settle().await;
     let sent = scope_commands(&told);
     assert_eq!((sent[1].0.as_str(), &sent[1].1), ("clear", &sent[0].1));
@@ -1382,7 +1377,7 @@ async fn a_look_around_whose_start_answer_was_lost_still_releases_its_token_and_
     held_until(&control, false).await;
     // A closed port forgets every hold, so a later one starts clean.
     bridge.set(|state| state.lose_start = false);
-    look(&runtime, "run-u").await.unwrap();
+    upkeep(&runtime, "run-u").await.unwrap();
     assert!(control.mem().turn_scopes.contains_key("/s/boss.jsonl"));
     runtime.drop_scopes();
     assert!(control.mem().turn_scopes.is_empty());
@@ -1391,8 +1386,8 @@ async fn a_look_around_whose_start_answer_was_lost_still_releases_its_token_and_
 }
 
 #[tokio::test]
-async fn a_look_around_with_no_known_backend_or_enabled_account_never_opens_a_tab() {
-    let (dir, file) = look_bots(None);
+async fn memory_upkeep_with_no_known_backend_or_enabled_account_never_opens_a_tab() {
+    let (dir, file) = upkeep_bots(None);
     let (control, runtime, told) = rig(
         7_515,
         state(vec![]),
@@ -1400,9 +1395,9 @@ async fn a_look_around_with_no_known_backend_or_enabled_account_never_opens_a_ta
             bots: Some(file),
             ..with_outbox()
         },
-        look_main,
+        upkeep_main,
     );
-    let error = look(&runtime, "no-account").await.unwrap_err();
+    let error = upkeep(&runtime, "no-account").await.unwrap_err();
     assert!(
         matches!(error, crate::agentctl::service::fail::Fail::Other { code: Some(code), .. } if code == "unsupported_capability")
     );
@@ -1412,7 +1407,7 @@ async fn a_look_around_with_no_known_backend_or_enabled_account_never_opens_a_ta
 }
 
 #[tokio::test]
-async fn a_look_around_on_a_backend_that_cannot_hold_it_to_reading_is_refused_before_anything_is_sent()
+async fn memory_upkeep_on_a_backend_that_cannot_hold_it_to_reading_is_refused_before_anything_is_sent()
  {
     // Antigravity keeps one ACP session's policy; omp, a direct API, Claude Code and Codex hold a turn to reading.
     for (port, backend, named) in [(
@@ -1420,7 +1415,7 @@ async fn a_look_around_on_a_backend_that_cannot_hold_it_to_reading_is_refused_be
         json!({ "kind": "provider_cli", "provider": "antigravity" }),
         "Antigravity",
     )] {
-        let (dir, file) = look_bots(Some(backend));
+        let (dir, file) = upkeep_bots(Some(backend));
         let (control, runtime, told) = rig(
             port,
             state(vec![tab("boss", "/s/boss.jsonl")]),
@@ -1428,12 +1423,12 @@ async fn a_look_around_on_a_backend_that_cannot_hold_it_to_reading_is_refused_be
                 bots: Some(file),
                 ..with_outbox()
             },
-            look_main,
+            upkeep_main,
         );
-        let refused = look(&runtime, "run-u").await.unwrap_err();
+        let refused = upkeep(&runtime, "run-u").await.unwrap_err();
         let message = refused.message();
         assert!(message.contains("unsupported_capability"), "{message}");
-        assert!(message.contains("read_only_look_around"), "{message}");
+        assert!(message.contains("memory_upkeep"), "{message}");
         assert!(message.contains(named), "{message}");
         assert!(message.contains("omp"), "{message}");
         assert!(
@@ -1451,9 +1446,9 @@ async fn a_look_around_on_a_backend_that_cannot_hold_it_to_reading_is_refused_be
 }
 
 #[tokio::test]
-async fn a_look_around_never_joins_a_turn_its_home_chat_is_in_nor_runs_when_the_tab_refuses_the_scope()
+async fn memory_upkeep_never_joins_a_turn_its_home_chat_is_in_nor_runs_when_the_tab_refuses_the_scope()
  {
-    let (dir, file) = look_bots(None);
+    let (dir, file) = upkeep_bots(None);
     let mut busy = tab("boss", "/s/boss.jsonl");
     busy["busy"] = json!(true);
     let (control, runtime, told) = rig(
@@ -1463,9 +1458,9 @@ async fn a_look_around_never_joins_a_turn_its_home_chat_is_in_nor_runs_when_the_
             bots: Some(file.clone()),
             ..with_outbox()
         },
-        look_main,
+        upkeep_main,
     );
-    let refused = look(&runtime, "run-b").await.unwrap_err();
+    let refused = upkeep(&runtime, "run-b").await.unwrap_err();
     assert!(
         refused.message().contains("in a turn"),
         "{}",
@@ -1493,7 +1488,7 @@ async fn a_look_around_never_joins_a_turn_its_home_chat_is_in_nor_runs_when_the_
             bridge.tab()
         },
     );
-    let refused = look(&runtime, "run-n").await.unwrap_err();
+    let refused = upkeep(&runtime, "run-n").await.unwrap_err();
     assert!(
         refused.message().contains("could not be held to reading"),
         "{}",
@@ -1512,144 +1507,9 @@ async fn a_look_around_never_joins_a_turn_its_home_chat_is_in_nor_runs_when_the_
 }
 
 #[tokio::test]
-async fn a_look_around_schedule_that_is_no_longer_its_bot_s_wakes_nothing() {
-    let (dir, file) = look_bots(None);
-    let (control, runtime, told) = rig(
-        7_498,
-        state(vec![tab("boss", "/s/boss.jsonl")]),
-        Files {
-            bots: Some(file),
-            ..with_outbox()
-        },
-        look_main,
-    );
-    let marked = |bot: &str| WakeRoutine {
-        kind: "look_around".to_owned(),
-        bot: Some(bot.to_owned()),
-    };
-    // An old schedule whose removal failed, one for another bot, and the current one under a forged bot.
-    for (schedule, routine) in [
-        ("look-0", marked("bot-1")),
-        ("look-1", marked("bot-2")),
-        ("look-9", marked("bot-9")),
-    ] {
-        let refused = runtime
-            .wake(
-                "run-x",
-                "/s/boss.jsonl",
-                "Ada: Look around",
-                "Look",
-                130,
-                Some(schedule),
-                Some(&routine),
-            )
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&refused, crate::agentctl::service::fail::Fail::Other { code: Some(code), .. } if code == "stale_look_around"),
-            "{schedule}: {}",
-            refused.message()
-        );
-    }
-    // The bot's Look around turned off: its schedule's next start wakes nothing either.
-    control
-        .change_bot("bot-1", |record| record.look_around = None)
-        .unwrap();
-    let refused = runtime
-        .wake(
-            "run-y",
-            "/s/boss.jsonl",
-            "Ada: Look around",
-            "Look",
-            130,
-            Some("look-1"),
-            Some(&marked("bot-1")),
-        )
-        .await
-        .unwrap_err();
-    assert!(
-        refused.message().contains("no longer"),
-        "{}",
-        refused.message()
-    );
-    settle().await;
-    assert!(told_of(&told, "reach").is_empty());
-    assert!(told_of(&told, "mail").is_empty());
-    assert!(told_of(&told, "command").is_empty());
-    assert!(control.host.outbox().unwrap().pending().is_empty());
-    assert!(runtime.rt().wakes.is_empty());
-    control.host.port().close();
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// A Look around saved before the core stamped its routine, not stamped yet: known by its own prompt, it wakes nothing
-/// once it is not the bot's current one, never a turn with the chat's own permissions.
-#[tokio::test]
-async fn an_unstamped_look_around_that_is_no_longer_its_bot_s_wakes_nothing() {
-    let (dir, file) = look_bots(None);
-    let (control, runtime, told) = rig(
-        7_485,
-        state(vec![tab("boss", "/s/boss.jsonl")]),
-        Files {
-            bots: Some(file),
-            ..with_outbox()
-        },
-        look_main,
-    );
-    let prompt = format!(
-        "{} and suggest up to 3 next steps.",
-        crate::agentctl::service::types::LOOK_PROMPT_OPENING
-    );
-    let wake = |run: &'static str, schedule: Option<&'static str>| {
-        let (runtime, prompt) = (runtime.clone(), prompt.clone());
-        async move {
-            runtime
-                .wake(
-                    run,
-                    "/s/boss.jsonl",
-                    "Ada: Look around",
-                    &prompt,
-                    130,
-                    schedule,
-                    None,
-                )
-                .await
-        }
-    };
-    // An old schedule whose removal failed, and one that names no schedule at all.
-    for (run, schedule) in [("run-a", Some("look-0")), ("run-b", None)] {
-        let refused = wake(run, schedule).await.unwrap_err();
-        assert!(
-            matches!(&refused, crate::agentctl::service::fail::Fail::Other { code: Some(code), .. } if code == "stale_look_around"),
-            "{schedule:?}: {}",
-            refused.message()
-        );
-    }
-    // The bot's Look around turned off: its own unstamped schedule's next start wakes nothing either.
-    control
-        .change_bot("bot-1", |record| record.look_around = None)
-        .unwrap();
-    let refused = wake("run-c", Some("look-1")).await.unwrap_err();
-    assert!(
-        refused.message().contains("no longer"),
-        "{}",
-        refused.message()
-    );
-    settle().await;
-    assert!(told_of(&told, "reach").is_empty());
-    assert!(told_of(&told, "mail").is_empty());
-    assert!(told_of(&told, "command").is_empty());
-    assert!(control.host.outbox().unwrap().pending().is_empty());
-    assert!(runtime.rt().wakes.is_empty());
-    control.host.port().close();
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[tokio::test]
-async fn an_unmarked_connector_into_a_bot_s_home_chat_runs_before_the_launch_s_stamp_and_an_unmarked_timer_does_not()
- {
-    let (dir, file) = look_bots(None);
-    // The schedules as an older build saved them, open before the bots pass stamped anything.
+async fn a_legacy_bot_connector_runs_but_an_unmarked_timer_still_needs_confirmation() {
+    let (dir, file) = upkeep_bots(None);
+    // The schedules as an older build saved them, with no routine stamps.
     let schedule = |id: &str, frequency: Value| {
         json!({
             "id": id, "name": "Ada", "prompt": "Answer", "cwd": "/w", "frequency": frequency, "model": null,
@@ -1670,7 +1530,7 @@ async fn an_unmarked_connector_into_a_bot_s_home_chat_runs_before_the_launch_s_s
             bots: Some(file),
             ..with_outbox()
         },
-        look_main,
+        upkeep_main,
     );
     let wake = |run: &'static str, schedule: &'static str| {
         let runtime = runtime.clone();
@@ -1688,10 +1548,10 @@ async fn an_unmarked_connector_into_a_bot_s_home_chat_runs_before_the_launch_s_s
                 .await
         }
     };
-    // A connector's ask starts on an event, never a Look around's clock: an ordinary wake, with no scope.
+    // A connector's ask starts on an event, independent of the clock: an ordinary wake, with no scope.
     wake("run-l", "linear-1").await.unwrap();
     wake("run-s", "slack-1").await.unwrap();
-    // An unmarked timer into the same home chat may be an old Look around: still refused.
+    // An unmarked timer into the same home chat still needs confirmation.
     let refused = wake("run-d", "daily-1").await.unwrap_err();
     assert!(
         matches!(&refused, crate::agentctl::service::fail::Fail::Other { code: Some(code), .. } if code == "unmarked_bot_wake"),
@@ -1708,8 +1568,8 @@ async fn an_unmarked_connector_into_a_bot_s_home_chat_runs_before_the_launch_s_s
 }
 
 #[tokio::test]
-async fn an_unmarked_schedule_into_a_bot_s_home_chat_fails_safe_and_a_marked_ordinary_one_runs() {
-    let (dir, file) = look_bots(None);
+async fn only_ordinary_wakes_keep_their_normal_permissions() {
+    let (dir, file) = upkeep_bots(None);
     let (control, runtime, told) = rig(
         7_443,
         state(vec![tab("boss", "/s/boss.jsonl")]),
@@ -1717,51 +1577,38 @@ async fn an_unmarked_schedule_into_a_bot_s_home_chat_fails_safe_and_a_marked_ord
             bots: Some(file),
             ..with_outbox()
         },
-        look_main,
+        upkeep_main,
     );
-    let normal = super::wake::WakeRoutine {
+    let normal = WakeRoutine {
         kind: crate::agentctl::service::types::NORMAL_ROUTINE.to_owned(),
         bot: None,
     };
-    let wake =
-        |run: &'static str, schedule: &'static str, routine: Option<super::wake::WakeRoutine>| {
-            let runtime = runtime.clone();
-            async move {
-                runtime
-                    .wake(
-                        run,
-                        "/s/boss.jsonl",
-                        "Ada: Daily summary",
-                        "Summarize the day",
-                        130,
-                        Some(schedule),
-                        routine.as_ref(),
-                    )
-                    .await
-            }
-        };
-    // Saved before schedules were marked, into the bot's home chat, and not its memory upkeep: it may be an old Look
-    // around whose prompt changed, so it never runs there with the chat's own permissions.
-    let refused = wake("run-u", "daily-1", None).await.unwrap_err();
-    assert!(
-        matches!(&refused, crate::agentctl::service::fail::Fail::Other { code: Some(code), .. } if code == "unmarked_bot_wake"),
-        "{}",
-        refused.message()
-    );
-    assert!(
-        refused.message().contains("Save it again"),
-        "{}",
-        refused.message()
-    );
-    settle().await;
-    assert!(told_of(&told, "reach").is_empty());
-    assert!(told_of(&told, "mail").is_empty());
-    assert!(runtime.rt().wakes.is_empty());
-    // Marked ordinary (any save now), or the bot's own memory upkeep: an ordinary wake, with no scope.
+    let wake = |run: &'static str, schedule: &'static str, routine: Option<WakeRoutine>| {
+        let runtime = runtime.clone();
+        async move {
+            runtime
+                .wake(
+                    run,
+                    "/s/boss.jsonl",
+                    "Ada: Daily summary",
+                    "Summarize the day",
+                    130,
+                    Some(schedule),
+                    routine.as_ref(),
+                )
+                .await
+        }
+    };
     wake("run-n", "daily-1", Some(normal)).await.unwrap();
-    wake("run-t", "tidy-1", None).await.unwrap();
+    for kind in ["look_around", "memory_tidy"] {
+        let retired = WakeRoutine {
+            kind: kind.into(),
+            bot: Some("bot-1".into()),
+        };
+        assert!(wake("run-t", "weekly", Some(retired)).await.is_err());
+    }
     settle().await;
-    assert_eq!(told_of(&told, "reach").len(), 2);
+    assert_eq!(told_of(&told, "reach").len(), 1);
     assert!(scope_commands(&told).is_empty());
     assert!(control.mem().turn_scopes.is_empty());
     control.host.port().close();

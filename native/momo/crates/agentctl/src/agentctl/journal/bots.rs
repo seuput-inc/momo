@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::looks::LookSetting;
 use super::{read_array, write_text};
 
 /// Days an open item may go untouched before it reads as stale, unless the bot says otherwise (`ITEM_STALE_DAYS`).
@@ -67,10 +66,6 @@ pub struct BotRecord {
     pub legacy_peer_request: Option<String>,
     /// None = never stale.
     pub stale_days: Option<f64>,
-    /// Its Look around schedule's id.
-    pub look_around: Option<String>,
-    /// Its Look around setting; None on a record from before it (`look`).
-    pub look_setting: Option<LookSetting>,
     /// The approval mode (`tools.approvalMode`) its chats start in; None starts them as any chat.
     pub chat_approval: Option<String>,
     /// Every linked worker, oldest first. The page shows only the newest `WORKERS_KEPT`.
@@ -85,8 +80,6 @@ pub struct BotRecord {
     pub moving: Option<FolderMove>,
     /// The rename record: the name it had before a rename whose folder has not followed yet (`bot_move.rs`).
     pub renamed_from: Option<String>,
-    /// Its memory upkeep schedule's id (`tidy_memory`).
-    pub tidy: Option<String>,
     /// Notification kinds the owner turned off for its chats: `permission`, `done`, `failed`.
     pub quiet: Vec<String>,
     pub created_at: String,
@@ -264,14 +257,6 @@ impl BotRecord {
             .as_ref()
             .is_none_or(|allowed| allowed.iter().any(|name| name == server))
     }
-
-    /// Its Look around setting: a record from before the setting keeps on only while it has the schedule.
-    pub fn look(&self) -> LookSetting {
-        self.look_setting.clone().unwrap_or_else(|| LookSetting {
-            on: self.look_around.is_some(),
-            ..LookSetting::default()
-        })
-    }
 }
 
 /// The registry.
@@ -444,7 +429,18 @@ impl BotFolders {
 
 type HomeGate = std::sync::Arc<tokio::sync::Mutex<()>>;
 
+/// The original private schedule ids must survive a registry save during session restore.
+pub(crate) fn legacy_schedule_ids(rows: &[serde_json::Value]) -> impl Iterator<Item = &str> {
+    rows.iter().flat_map(|bot| {
+        ["lookAround", "look_around", "tidy"]
+            .into_iter()
+            .filter_map(|key| bot[key].as_str())
+            .filter(|id| !id.is_empty())
+    })
+}
+
 pub struct Bots {
+    legacy_schedule_ids: Vec<String>,
     home_gates: std::collections::HashMap<String, HomeGate>,
     file: Option<PathBuf>,
     bots: Vec<BotRecord>,
@@ -453,10 +449,9 @@ pub struct Bots {
 impl Bots {
     /// Loads `file` (None: memory only); a record without an id, a name or a folder is left out.
     pub fn new(file: Option<PathBuf>) -> Bots {
-        let bots = file
-            .as_deref()
-            .map(read_array)
-            .unwrap_or_default()
+        let rows = file.as_deref().map(read_array).unwrap_or_default();
+        let legacy_schedule_ids = legacy_schedule_ids(&rows).map(str::to_owned).collect();
+        let bots = rows
             .into_iter()
             .filter_map(|item| serde_json::from_value::<BotRecord>(item).ok())
             .filter(|bot| !bot.id.is_empty() && !bot.name.is_empty() && !bot.folder.is_empty())
@@ -464,8 +459,14 @@ impl Bots {
         Bots {
             file,
             bots,
+            legacy_schedule_ids,
             home_gates: Default::default(),
         }
+    }
+
+    /// Only the scheduler gets this launch snapshot. It is never saved with the bot.
+    pub fn legacy_schedule_ids(&self) -> &[String] {
+        &self.legacy_schedule_ids
     }
 
     pub fn home_gate(&mut self, id: &str) -> Option<HomeGate> {

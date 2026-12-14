@@ -25,7 +25,6 @@ use super::bots::{
 use super::items::{item_sessions, item_store_error, read_facts, session_state};
 use crate::agentctl::journal::bots::{BotRecord, WORKERS_KEPT, specialty};
 use crate::agentctl::journal::items::{ItemRecord, Items, STATUSES, parse_iso};
-use crate::agentctl::journal::looks::OPEN_FOR_MS;
 
 const MAX_SAFE: u64 = (1 << 53) - 1;
 pub const PEER_QUERY: &str = "host.bots.itemsV2";
@@ -614,13 +613,6 @@ fn bot_home_routines(bot: &BotRecord, schedules: &SchedulesState) -> Vec<Value> 
                 "scheduled" => 2,
                 _ => 3,
             };
-            let own = if bot.look_around.as_deref() == Some(schedule.id.as_str()) {
-                Some("lookAround")
-            } else if bot.tidy.as_deref() == Some(schedule.id.as_str()) {
-                Some("tidy")
-            } else {
-                None
-            };
             let next_ms = next.as_deref().and_then(parse_iso);
             (
                 index,
@@ -631,7 +623,6 @@ fn bot_home_routines(bot: &BotRecord, schedules: &SchedulesState) -> Vec<Value> 
                     "name": schedule.draft.name,
                     "state": state,
                     "next": next,
-                    "own": own,
                 }),
             )
         })
@@ -1096,7 +1087,7 @@ impl AgentControl {
             view.expires = expiry;
             let records = bots.all().to_owned();
             drop(bots);
-            // Rooms and looks have their own locks, never taken with the bots or items locks.
+            // Rooms have their own lock, never taken with the bots or items locks.
             for bot in &records {
                 if answer["counts"].get(&bot.id).is_none() {
                     answer["counts"][&bot.id] =
@@ -1106,7 +1097,6 @@ impl AgentControl {
             let metadata = self.bot_metadata(
                 records,
                 state,
-                now,
                 if peer { BotView::Peer } else { BotView::Local },
                 &worker_items,
             );
@@ -1115,18 +1105,6 @@ impl AgentControl {
             }
             if let Value::Object(fields) = metadata {
                 for (key, value) in fields {
-                    if key == "looks" {
-                        for look in value.as_array().into_iter().flatten() {
-                            for at in look["items"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|s| s["createdAt"].as_f64())
-                            {
-                                view.expires = view.expires.min((at + OPEN_FOR_MS).next_up());
-                            }
-                        }
-                    }
                     answer[key] = value;
                 }
             }

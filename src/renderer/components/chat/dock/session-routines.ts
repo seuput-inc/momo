@@ -11,7 +11,7 @@ export interface SessionRoutines {
 export const NO_SESSION_ROUTINES: SessionRoutines = { count: 0, running: false, next: null };
 
 /**
- * The enabled schedules that wake this session (`momo_schedule` `target: "self"`, a bot's Look around into its chat)
+ * The enabled schedules that wake this session (`momo_schedule` `target: "self"`)
  * or send their answers into it (`results_to: "self"`). A paused schedule list still counts them, with no next start.
  */
 export function sessionRoutines(state: SchedulesState, sessionFile: string | null | undefined): SessionRoutines {

@@ -4,7 +4,7 @@
 //! (`guiTool`, the code omp's `host_tool_call` runs) for the calling tab alone. Like omp's registration they do not
 //! follow the control tools' switch. `momo_a2ui` rides with them (the service adds it to `guiTools` at `open`): an
 //! inline card is the chat's own UI, not a control action, so it is offered on every backend with the switch off too,
-//! and runs here through `run_a2ui` instead of main. A turn the core scoped (a bot's Look around) runs one only when its scope allows it
+//! and runs here through `run_a2ui` instead of main. A turn the core scoped (a bot's memory upkeep) runs one only when its scope allows it
 //! (`permission_scope::tool_refusal`), as omp's bridge guard and a direct API's tool loop decide.
 
 use crate::relock::Relock;

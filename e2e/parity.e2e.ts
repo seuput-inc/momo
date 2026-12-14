@@ -246,8 +246,6 @@ async function seedAwayHostBots(userData: string): Promise<void> {
 		autoApprove: false,
 		reach: [],
 		staleDays: 7,
-		lookAround: null,
-		tidy: null,
 		quiet: [],
 		specialty: "Carries notes between computers.",
 		createdAt: at,

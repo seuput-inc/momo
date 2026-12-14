@@ -26,7 +26,6 @@ export class ItemFeed {
 	rows: Summary[] = [];
 	bots: Bot[] = [];
 	rooms?: BotsState["rooms"];
-	looks?: BotsState["looks"];
 	counts: Seed["counts"] = Object.create(null);
 	version?: string;
 	ready = false;
@@ -45,7 +44,6 @@ export class ItemFeed {
 		const { device } = this;
 		this.bots = device ? seed.bots.map(bot => ({ ...bot, device })) : seed.bots;
 		this.rooms = seed.rooms;
-		this.looks = seed.looks;
 		this.rows = device ? seed.open.map(row => ({ ...row, device })) : [...seed.open];
 		this.indexRows();
 		this.revisions.clear();
@@ -219,7 +217,6 @@ export class ItemFeed {
 				counts: this.counts,
 				bots: this.bots,
 				rooms: this.rooms,
-				looks: this.looks,
 			});
 			this.base = this.version;
 		} else if (patched && this.head) {

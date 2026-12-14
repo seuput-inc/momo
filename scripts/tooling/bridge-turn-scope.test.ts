@@ -1,5 +1,5 @@
 /**
- * gui-bridge turn-scope.ts: a bot's Look around holds every bind's tool calls to reading, from the core's `start` (the
+ * gui-bridge turn-scope.ts: a bot's memory upkeep holds every bind's tool calls to reading, from the core's `start` (the
  * scope and the wake-up's own turn in one step through stock `promptCustomMessage`, refused while the chat works or a
  * prompt is being set up, never steered into another turn) until that turn's terminal `agent_end` (stock's
  * `willContinue: true` is not one). The core asks by its token how the turn stands and how it ended, and stops that
@@ -13,7 +13,7 @@ import { methods } from "../../resources/gui-bridge/agent-control";
 import {
 	clearScopedTurn,
 	installTurnScopeGuard,
-	READ_ONLY_LOOK_AROUND,
+	MEMORY_UPKEEP,
 	startScopedTurn,
 	TURN_SCOPE_START,
 	TURN_SCOPE_STOP,
@@ -46,7 +46,7 @@ function bind() {
 	};
 }
 
-it("protects shell roots outside Look around and leaves named app and external folder cleanup alone", () => {
+it("protects shell roots outside memory upkeep and leaves named app and external folder cleanup alone", () => {
 	const { call } = bind();
 	for (const toolName of ["bash", "run_command"]) {
 		for (const command of DELETES.blocked) expect(call({ toolName, input: { command } })?.block, command).toBe(true);
@@ -97,12 +97,12 @@ function stock(options: { streaming?: boolean; admitted?: boolean; raceLost?: bo
 	};
 }
 
-const look = (token = TOKEN) => ({ scope: READ_ONLY_LOOK_AROUND, bot: "bot1", token });
+const upkeep = (token = TOKEN) => ({ scope: MEMORY_UPKEEP, bot: "bot1", token });
 let wakes = 0;
 const wake = (token = TOKEN, id = `wake-${++wakes}`) => ({
-	...look(token),
-	content: "Look around",
-	details: { id, turnScope: READ_ONLY_LOOK_AROUND },
+	...upkeep(token),
+	content: "memory upkeep",
+	details: { id, turnScope: MEMORY_UPKEEP },
 });
 const write: Call = { toolName: "write", input: { path: "a.txt", content: "x" } };
 const start = methods[TURN_SCOPE_START] as (params: unknown, env: BridgeEnv) => Promise<unknown>;
@@ -116,13 +116,13 @@ afterEach(() => {
 	expect(turnScope()).toBeUndefined();
 });
 
-describe("the read-only Look around policy", () => {
-	it("allows the core's read and suggestion cases and refuses every other one, naming the scope", () => {
+describe("the read-only memory upkeep policy", () => {
+	it("allows the core's read and memory upkeep cases and refuses every other one, naming the scope", () => {
 		expect(CASES.length).toBeGreaterThan(60);
 		for (const { tool, input, allowed } of CASES) {
 			const reason = toolRefusal(tool, input);
 			expect(reason === undefined, `${tool} ${JSON.stringify(input)}: ${reason}`).toBe(allowed);
-			if (reason) expect(reason).toContain(READ_ONLY_LOOK_AROUND);
+			if (reason) expect(reason).toContain(MEMORY_UPKEEP);
 		}
 	});
 
@@ -172,10 +172,10 @@ describe("the read-only Look around policy", () => {
 	});
 });
 
-describe("a Look around's start", () => {
+describe("a memory upkeep's start", () => {
 	it("starts the wake-up's own turn through stock's prompt with no streaming behavior, so it is never a steer", async () => {
 		const tab = stock();
-		await expect(start(wake(), tab.env)).resolves.toEqual({ scope: READ_ONLY_LOOK_AROUND });
+		await expect(start(wake(), tab.env)).resolves.toEqual({ scope: MEMORY_UPKEEP });
 		expect(tab.prompted).toHaveLength(1);
 		expect(tab.prompted[0]?.options).not.toHaveProperty("streamingBehavior");
 		expect(tab.prompted[0]?.options).not.toHaveProperty("deliverAs");
@@ -200,20 +200,20 @@ describe("a Look around's start", () => {
 		// The person's turn runs with its own permissions.
 		expect(bind().call(write)).toBeUndefined();
 		// The same wake-up may be sent again later: it was never kept as delivered.
-		await expect(start(wake(TOKEN, "wake-raced"), stock().env)).resolves.toEqual({ scope: READ_ONLY_LOOK_AROUND });
+		await expect(start(wake(TOKEN, "wake-raced"), stock().env)).resolves.toEqual({ scope: MEMORY_UPKEEP });
 	});
 
 	it("never starts beside another scope, an unknown one or without its token", async () => {
 		await start(wake(), stock().env);
 		await expect(start(wake(OTHER), stock().env)).rejects.toBeInstanceOf(TurnScopeBusy);
-		expect(() => startScopedTurn({ ...look(), token: "short" }, false, async () => true)).toThrow(/token/);
-		expect(() => startScopedTurn({ ...look(OTHER), scope: "anything_goes" }, false, async () => true)).toThrow(
+		expect(() => startScopedTurn({ ...upkeep(), token: "short" }, false, async () => true)).toThrow(/token/);
+		expect(() => startScopedTurn({ ...upkeep(OTHER), scope: "anything_goes" }, false, async () => true)).toThrow(
 			/unknown turn scope/,
 		);
 	});
 });
 
-describe("a Look around's scope", () => {
+describe("a memory upkeep's scope", () => {
 	it("holds every bind's tools through its turn's continuations and lets go at its terminal end", async () => {
 		const main = bind();
 		const subagent = bind();
@@ -224,9 +224,9 @@ describe("a Look around's scope", () => {
 			expect(guard.call(write)?.block).toBe(true);
 			expect(guard.call({ toolName: "momo_session_open", input: {} })?.block).toBe(true);
 			expect(guard.call({ toolName: "read", input: { path: "README.md" } })).toBeUndefined();
-			expect(guard.call({ toolName: "momo_bot", input: { action: "suggest" } })).toBeUndefined();
+			expect(guard.call({ toolName: "momo_bot", input: { action: "memory_tidy" } })).toBeUndefined();
 		}
-		// A subagent's turn ending is not the Look around's.
+		// A subagent's turn ending is not the memory upkeep's.
 		main.end({}, SUB);
 		expect(main.call(write)?.block).toBe(true);
 		// Stock's auto-retry and compaction continuations end the loop with `willContinue: true`: the run goes on.
@@ -256,7 +256,7 @@ describe("a Look around's scope", () => {
 		const main = bind();
 		await start(wake(), stock().env);
 		main.start();
-		// Another run's token (an older look's late question): nothing of this run's is touched.
+		// Another run's token (an older run's late question): nothing of this run's is touched.
 		expect(clearScopedTurn({ token: OTHER })).toEqual({ released: true });
 		expect(() => clearScopedTurn({})).toThrow(/token/);
 		// The core's own token while its turn runs (a stop's clear before the abort finished): held until the end.
@@ -283,7 +283,7 @@ describe("a Look around's scope", () => {
 		// Never a success: the core fails the run.
 		expect(clearScopedTurn({ token: TOKEN })).toEqual({
 			released: true,
-			end: { status: "failed", error: "The Look around's turn ended before it started." },
+			end: { status: "failed", error: "The upkeep turn ended before it started." },
 		});
 	});
 
@@ -301,7 +301,7 @@ describe("a Look around's scope", () => {
 	});
 });
 
-describe("a Look around's stop", () => {
+describe("a memory upkeep's stop", () => {
 	it("aborts its admitted turn before stock said busy, and it ends as stopped", async () => {
 		const main = bind();
 		const tab = stock();
@@ -331,14 +331,14 @@ describe("a Look around's stop", () => {
 		expect(clearScopedTurn({ token: TOKEN })).toEqual({ released: true, end: { status: "stopped" } });
 	});
 
-	it("never aborts a turn that is not its token's: another run's, or a person's after the Look around ended", async () => {
+	it("never aborts a turn that is not its token's: another run's, or a person's after the memory upkeep ended", async () => {
 		const main = bind();
 		const tab = stock();
 		await start(wake(), tab.env);
 		main.start();
 		await expect(stop({ token: OTHER }, tab.env)).resolves.toEqual({ stopped: false });
 		main.end();
-		// The person's own turn runs in the same chat now: the Look around's late stop touches nothing.
+		// The person's own turn runs in the same chat now: the memory upkeep's late stop touches nothing.
 		main.start();
 		await expect(stop({ token: TOKEN }, tab.env)).resolves.toEqual({ stopped: false });
 		expect(tab.abort).not.toHaveBeenCalled();

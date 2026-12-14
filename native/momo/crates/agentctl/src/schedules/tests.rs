@@ -59,7 +59,7 @@ fn ts_view(text: &str, pretty: bool) -> String {
         for schedule in schedules.iter_mut().filter_map(Value::as_object_mut) {
             stripped |= schedule.shift_remove("quotaCursor").is_some();
             stripped |= schedule.shift_remove("fired").is_some();
-            // What a schedule is for is the core's own mark (`stamp_look_arounds`, every save's ordinary one).
+            // What a schedule is for is the core's own mark (`sync_memory_upkeep`, every save's ordinary one).
             stripped |= schedule.shift_remove("routine").is_some();
         }
     }
@@ -2425,160 +2425,6 @@ fn a_waits_deadline_during_a_test_run_comes_once_that_run_ended() {
 }
 
 #[test]
-fn only_the_host_makes_a_schedule_a_look_around_and_a_later_save_never_unmakes_it() {
-    use crate::agentctl::journal::bots::BotRecord;
-    let mut engine = engine(std::sync::Arc::default());
-    engine.load(None, 0);
-    let draft = |routine: Value| {
-        let mut draft = serde_json::json!({
-            "name": "Ada: Look around", "prompt": "Look", "cwd": "/work",
-            "frequency": { "kind": "interval", "minutes": 60 }, "model": null, "autoApprove": false,
-            "enabled": true, "wakeSession": "/s/boss.jsonl",
-        });
-        if !routine.is_null() {
-            draft["routine"] = routine;
-        }
-        draft
-    };
-    let routine_of = |engine: &Engine, id: &str| {
-        engine.state()["schedules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|schedule| schedule["id"] == id)
-            .unwrap()
-            .get("routine")
-            .cloned()
-    };
-    let look = serde_json::json!({ "kind": "look_around", "bot": "bot-1" });
-    let normal = serde_json::json!({ "kind": "normal" });
-    // A create or save that names a routine (a window, a paired device, an agent) makes nothing of it: each is marked
-    // an ordinary schedule in so many words.
-    let id = engine.create(&draft(look.clone()), None, 0).unwrap();
-    assert_eq!(routine_of(&engine, &id), Some(normal.clone()));
-    let save = serde_json::json!({ "action": "save", "draft": draft(look.clone()) });
-    engine.command(&save, None, None, 0).unwrap();
-    assert!(
-        engine.state()["schedules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|schedule| schedule.get("routine") == Some(&normal))
-    );
-    // The host stamps the bot's own one.
-    let bot: BotRecord = serde_json::from_value(serde_json::json!({
-        "id": "bot-1", "name": "Ada", "folder": "/work", "home": "/s/boss.jsonl", "lookAround": id,
-    }))
-    .unwrap();
-    assert_eq!(
-        engine.stamp_look_arounds(std::slice::from_ref(&bot)),
-        vec![id.clone()]
-    );
-    assert_eq!(routine_of(&engine, &id), Some(look.clone()));
-    // An edit that drops it or names another bot changes nothing.
-    for routine in [
-        Value::Null,
-        serde_json::json!({ "kind": "look_around", "bot": "bot-2" }),
-    ] {
-        let save = serde_json::json!({ "action": "save", "id": id, "draft": draft(routine) });
-        engine.command(&save, None, None, 0).unwrap();
-        assert_eq!(routine_of(&engine, &id), Some(look.clone()));
-    }
-}
-
-/// Look around schedules saved before the host stamped them: the bot's current one and one that outlived its removal
-/// (the Look around's prompt into a bot's home chat) are stamped at launch, an ordinary schedule never, and once.
-#[test]
-fn a_launch_stamps_every_unstamped_look_around_of_a_bot_and_nothing_else() {
-    use crate::agentctl::journal::bots::BotRecord;
-    use crate::agentctl::service::types::LOOK_PROMPT_OPENING;
-    let mut engine = engine(std::sync::Arc::default());
-    engine.load(None, 0);
-    let make = |engine: &mut Engine, prompt: &str, wakes: &str| {
-        engine
-            .create(
-                &serde_json::json!({
-                    "name": "Ada: Look around", "prompt": prompt, "cwd": "/work",
-                    "frequency": { "kind": "interval", "minutes": 60 }, "model": null, "autoApprove": false,
-                    "enabled": true, "wakeSession": wakes,
-                }),
-                None,
-                0,
-            )
-            .unwrap()
-    };
-    let look = format!("{LOOK_PROMPT_OPENING} and suggest up to 3 next steps.");
-    let current = make(
-        &mut engine,
-        "Look, as the bot's record says",
-        "/s/boss.jsonl",
-    );
-    let stale = make(&mut engine, &look, "/s/boss.jsonl");
-    let ordinary = make(&mut engine, "Summarize the day", "/s/boss.jsonl");
-    let elsewhere = make(&mut engine, &look, "/s/someone-else.jsonl");
-    let tidy = make(&mut engine, "Tidy your memory", "/s/boss.jsonl");
-    let slack = engine
-        .create(
-            &serde_json::json!({
-                "name": "Ada: Slack", "prompt": "Answer", "cwd": "/work",
-                "frequency": { "kind": "event", "event": { "source": "slack", "account": "app-1", "from": ["*"] } },
-                "model": null, "autoApprove": false, "enabled": true, "wakeSession": "/s/boss.jsonl",
-            }),
-            None,
-            0,
-        )
-        .unwrap();
-    // Saved before every save marked what a schedule is for: none of them has a mark.
-    let mut state = engine.state();
-    for schedule in state["schedules"].as_array_mut().unwrap() {
-        schedule.as_object_mut().unwrap().shift_remove("routine");
-    }
-    engine.load(Some(&state.to_string()), 0);
-    let bot: BotRecord = serde_json::from_value(serde_json::json!({
-        "id": "bot-1", "name": "Ada", "folder": "/work", "home": "/s/boss.jsonl", "lookAround": current,
-        "tidy": tidy,
-    }))
-    .unwrap();
-    let mut stamped = engine.stamp_look_arounds(std::slice::from_ref(&bot));
-    stamped.sort();
-    let mut expected = vec![current.clone(), stale.clone(), tidy.clone(), slack.clone()];
-    expected.sort();
-    assert_eq!(stamped, expected);
-    let routine_of = |engine: &Engine, id: &str| {
-        engine.state()["schedules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|schedule| schedule["id"] == id)
-            .unwrap()
-            .get("routine")
-            .cloned()
-    };
-    for id in [&current, &stale] {
-        assert_eq!(
-            routine_of(&engine, id),
-            Some(serde_json::json!({ "kind": "look_around", "bot": "bot-1" }))
-        );
-    }
-    // The bot's own memory upkeep and connector are ordinary; another unmarked one into its home chat stays unmarked,
-    // which its wake refuses, and one elsewhere is left to the wake's own check of the Look around's prompt
-    // (`runtime/wake.rs`).
-    for id in [&tidy, &slack] {
-        assert_eq!(
-            routine_of(&engine, id),
-            Some(serde_json::json!({ "kind": "normal" }))
-        );
-    }
-    assert_eq!(routine_of(&engine, &ordinary), None);
-    assert_eq!(routine_of(&engine, &elsewhere), None);
-    assert!(
-        engine
-            .stamp_look_arounds(std::slice::from_ref(&bot))
-            .is_empty()
-    );
-}
-
-#[test]
 fn self_cancelling_a_running_wake_skips_stop_and_settles_cleanly_while_external_cancels_stop() {
     let wake_draft = |session: &str| {
         serde_json::json!({
@@ -2762,4 +2608,279 @@ fn self_cancelling_a_running_wake_skips_stop_and_settles_cleanly_while_external_
         Ok(Commanded::Done)
     ));
     assert!(has_stop(&engine.outs, &run_fresh));
+}
+
+#[test]
+fn legacy_bot_jobs_are_removed_before_catch_up_without_touching_user_or_agent_schedules() {
+    use serde_json::json;
+    let mut engine = engine(std::sync::Arc::default());
+    let row = |id: &str| {
+        json!({
+            "id":id,"name":"Ada: Look around","prompt":"Summarize the day","cwd":"/work",
+            "enabled":true,"autoApprove":false,"wakeSession":"/s/home.jsonl","model":null,
+            "frequency":{"kind":"daily","time":"03:00","days":[]},
+        })
+    };
+    let mut marked = row("orphan");
+    marked["routine"] = json!({"kind":"look_around","bot":"gone"});
+    let mut old = row("old");
+    old["prompt"] = json!(
+        "Look around: find what is waiting on your owner and suggest up to 5 next steps for their Suggestions list."
+    );
+    let mut agent = row("agent");
+    agent["name"] = json!("[agent] Summary");
+    agent["routine"] = json!({"kind":"normal"});
+    let mut other = row("other");
+    other["prompt"] = old["prompt"].clone();
+    other["wakeSession"] = json!("/s/someone-else.jsonl");
+    let journal =
+        json!({"schedules":[row("user"),marked,old,row("by-id"),agent,row("old-tidy"),other]});
+    let registry =
+        [json!({"id":"ada","home":"/s/home.jsonl","lookAround":"by-id","tidy":"old-tidy"})];
+    engine.load_with_registry(Some(&journal.to_string()), 0, &registry, &[]);
+    let stored: Value = serde_json::from_str(&engine.journal()).unwrap();
+    assert_eq!(stored["schedules"], json!([row("user"), agent, other]));
+    assert_eq!(engine.state()["schedules"], stored["schedules"]);
+}
+
+#[test]
+fn a_save_cannot_claim_the_system_memory_schedule() {
+    use serde_json::json;
+    let mut play = Play::new(0);
+    let mut fake = draft(json!({"kind":"daily","time":"03:00","days":[]}));
+    fake["routine"] = json!({"kind":"memory_tidy","bot":"b"});
+    play.run(json!({"action":"save", "draft":fake})).unwrap();
+    let state = play.engine.state();
+    let row = &state["schedules"][0];
+    assert_eq!(row["routine"], json!({"kind":"normal"}));
+    play.run(json!({"action":"save","id":row["id"],"draft":fake}))
+        .unwrap();
+    assert_eq!(
+        play.engine.state()["schedules"][0]["routine"],
+        row["routine"]
+    );
+}
+
+#[test]
+fn bot_memory_upkeep_is_private_daily_and_survives_disabled_legacy_settings_and_failures() {
+    use crate::agentctl::journal::bots::BotRecord;
+    use serde_json::json;
+    let mut play = Play::new(0);
+    let mut bot: BotRecord = serde_json::from_value(json!({
+        "id":"b","name":"Ada","folder":"/work","lookAround":{"on":true},
+        "lookSetting":false,"look_around":true,"tidy":false,"memory_tidy":false,
+    }))
+    .unwrap();
+    let saved = serde_json::to_value(&bot).unwrap();
+    for key in [
+        "lookAround",
+        "lookSetting",
+        "look_around",
+        "tidy",
+        "memory_tidy",
+    ] {
+        assert!(saved.get(key).is_none());
+    }
+    play.engine
+        .sync_memory_upkeep(std::slice::from_ref(&bot), play.now);
+    assert!(!play.engine.has_due(3 * HOUR));
+    bot.home = Some("/s/home.jsonl".into());
+    play.engine
+        .sync_memory_upkeep(std::slice::from_ref(&bot), play.now);
+    play.settle();
+    play.engine
+        .sync_memory_upkeep(std::slice::from_ref(&bot), play.now);
+    assert!(play.engine.outs.is_empty());
+    let id = super::upkeep_id("b");
+    for action in ["setEnabled", "delete", "runNow"] {
+        assert!(
+            play.run(json!({"action":action,"id":id,"enabled":false}))
+                .is_err()
+        );
+    }
+    for day in 0..4 {
+        play.now = (24 * day + 3) * HOUR;
+        assert!(!play.engine.has_due(play.now - 1));
+        assert!(play.engine.has_due(play.now));
+        play.engine.tick(play.now);
+        play.settle();
+        assert_eq!(play.launches.len() as i64, day + 1);
+        let schedule = play.told.last().unwrap();
+        assert_eq!(schedule["routine"], json!({"kind":"memory_tidy","bot":"b"}));
+        assert_eq!(schedule["wakeSession"], json!(bot.home));
+        assert_eq!(
+            schedule["prompt"],
+            crate::agentctl::service::work::TIDY_PROMPT
+        );
+        assert!(play.launches.last().unwrap().2);
+        play.end_last(Some(1), Some("busy"));
+        assert_eq!(play.engine.state()["schedules"], json!([]));
+        assert_eq!(play.engine.state()["runs"], json!([]));
+        assert_eq!(play.engine.state()["nextRuns"], json!({}));
+        if day == 0 {
+            play.relaunch(HOUR);
+            bot.home = Some("/s/new.jsonl".into());
+            play.engine
+                .sync_memory_upkeep(std::slice::from_ref(&bot), play.now);
+        }
+    }
+    assert!(play.notes.is_empty());
+    play.engine.sync_memory_upkeep(&[], play.now);
+    assert!(!play.engine.has_due(120 * HOUR));
+}
+
+#[tokio::test]
+async fn a_registry_save_during_restore_cannot_strand_private_bot_schedules() {
+    use crate::agentctl::journal::bots::Bots;
+    use crate::agentctl::service::work::TIDY_PROMPT;
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let registry = dir.path().join("bots.json");
+    let home = "/s/home.jsonl";
+    std::fs::write(
+        &registry,
+        json!([{
+            "id":"ada","name":"Ada","folder":"/work","home":home,
+            "lookAround":"camel","look_around":"snake","tidy":"edited-tidy"
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let mut bots = Bots::new(Some(registry.clone()));
+    bots.change("ada", |bot| bot.name = "New name".into())
+        .unwrap();
+    let rewritten = crate::agentctl::journal::read_array(&registry);
+    assert_eq!(rewritten[0]["name"], "New name");
+    assert!(
+        crate::agentctl::journal::bots::legacy_schedule_ids(&rewritten)
+            .next()
+            .is_none()
+    );
+    let wake = |id: &str, prompt: &str, session: &str| {
+        json!({
+            "id":id,"name":"Ada: Memory upkeep","prompt":prompt,"wakeSession":session,
+            "cwd":"/work","enabled":true,"autoApprove":false,"model":null,
+            "routine":{"kind":"normal"},"frequency":{"kind":"daily","time":"03:00","days":[]},
+        })
+    };
+    let user = wake("user", "Tidy my project", home);
+    let elsewhere = wake("elsewhere", TIDY_PROMPT, "/s/different.jsonl");
+    let mut agent = wake("agent", TIDY_PROMPT, home);
+    agent["name"] = json!("[agent] Review");
+    let saved = json!({"schedules":[
+        wake("camel","changed",home),wake("snake","changed",home),
+        wake("edited-tidy","changed",home),wake("unlinked",TIDY_PROMPT,home),
+        user,elsewhere,agent
+    ]});
+    let name = super::open_with_legacy_for_test(
+        &dir.path().join("schedules.json"),
+        &saved,
+        bots.legacy_schedule_ids(),
+    );
+    let service = super::SERVICES.relock().remove(&name).unwrap();
+    let state = service.engine.relock().state();
+    assert_eq!(state["schedules"], json!([user, elsewhere, agent]));
+}
+
+fn upkeep_home(id: &str) -> crate::agentctl::journal::bots::BotRecord {
+    crate::agentctl::journal::bots::BotRecord {
+        id: id.into(),
+        name: id.into(),
+        folder: format!("/work/{id}"),
+        home: Some(format!("/s/{id}.jsonl")),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn memory_upkeep_runs_cannot_be_read_resent_or_stopped_even_after_home_deletion() {
+    use serde_json::json;
+    let mut play = Play::new(0);
+    play.engine.sync_memory_upkeep(&[upkeep_home("a")], 0);
+    play.settle();
+    play.now = 3 * HOUR;
+    play.engine.tick(play.now);
+    let failed = play
+        .engine
+        .outs
+        .iter()
+        .find_map(|out| match out {
+            Out::Prepare { run, .. } => Some(run.clone()),
+            _ => None,
+        })
+        .unwrap();
+    play.engine
+        .prepared(&failed, Some("unavailable".into()), play.now);
+    play.settle();
+    let stored: Value = serde_json::from_str(&play.engine.journal()).unwrap();
+    assert_eq!(stored["runs"][0]["notStarted"], true);
+    assert!(play.run(json!({"action":"resend","runId":failed})).is_err());
+    assert!(play.launches.is_empty());
+    play.now += 24 * HOUR;
+    play.engine.tick(play.now);
+    play.settle();
+    let run = play.launches[0].0.clone();
+    let stop = json!({"action":"stop","runId":run});
+    assert!(play.run(stop.clone()).is_err());
+    assert!(!play.engine.has_run(&run));
+    play.engine.sync_memory_upkeep(&[], play.now);
+    // The host has not yet acknowledged the automatic stop.
+    let stored: Value = serde_json::from_str(&play.engine.journal()).unwrap();
+    assert_eq!(stored["schedules"], json!([]));
+    assert_eq!(stored["runs"][0]["status"], "running");
+    assert!(play.runs().is_empty());
+    assert!(!play.engine.has_run(&run));
+    assert!(play.engine.command(&stop, None, None, play.now).is_err());
+    play.settle();
+    assert!(play.runs().is_empty());
+    play.relaunch(HOUR);
+    assert!(play.runs().is_empty());
+    play.engine.prune(play.now, play.now);
+    let journal: Value = serde_json::from_str(&play.engine.journal()).unwrap();
+    assert_eq!(journal["runs"], json!([]));
+}
+
+#[test]
+fn memory_upkeep_preserves_all_two_hundred_user_runs_across_insertion_pruning_and_reload() {
+    use serde_json::json;
+    let mut play = Play::new(0);
+    let user: Vec<Value> = (0..200)
+        .map(|n| {
+            json!({
+                "id":format!("run-{n}"),"scheduleId":"one-older-schedule","status":"succeeded"
+            })
+        })
+        .collect();
+    play.engine.load(Some(&json!({"runs":user}).to_string()), 0);
+    play.engine
+        .sync_memory_upkeep(&[upkeep_home("a"), upkeep_home("b")], 0);
+    play.settle();
+    for day in 0..4 {
+        play.now = (24 * day + 3) * HOUR;
+        play.engine.tick(play.now);
+        play.settle();
+        assert_eq!(play.launches.len() as i64, (day + 1) * 2);
+        let recent = play.launches.iter().rev().take(2);
+        for (run, _, _) in recent {
+            play.engine.ended(run, Some(0), None, play.now);
+        }
+        play.settle();
+        assert_eq!(play.runs(), user);
+    }
+    play.relaunch(HOUR);
+    play.engine.prune(play.now, play.now);
+    assert_eq!(play.runs(), user);
+    let journal: Value = serde_json::from_str(&play.engine.journal()).unwrap();
+    for bot in ["a", "b"] {
+        let id = super::upkeep_id(bot);
+        assert_eq!(
+            journal["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|run| run["scheduleId"] == id)
+                .count(),
+            2
+        );
+    }
 }

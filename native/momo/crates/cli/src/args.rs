@@ -681,7 +681,6 @@ const BOT_ACTIONS: &[&str] = &[
     "rename",
     "chat",
     "new-chat",
-    "look-around",
     "hand",
     "item list",
     "work list",
@@ -721,12 +720,6 @@ fn build_bot(p: &Parsed) -> Result<Built, String> {
                 "reach",
             ],
         ),
-        "look-around" => action_shape(
-            p,
-            "bot",
-            &["BOT", "on|off"],
-            &["every", "every-day", "focus"],
-        ),
         "rename" => action_shape(p, "bot", &["BOT", "NAME"], &[]),
         "hand" if p.str("text-file").is_some() => {
             action_shape(p, "bot", &["BOT", "SESSION"], &["text-file"])
@@ -756,18 +749,6 @@ fn build_bot(p: &Parsed) -> Result<Built, String> {
             p.args_into(&mut a, &["model", "auto-approve", "stale-days", "reach"]);
             if p.bool("no-auto-approve") {
                 a.insert("auto_approve".into(), false.into());
-            }
-        }
-        "look-around" => {
-            let on = match p.pos(2) {
-                Some("on") => true,
-                Some("off") => false,
-                _ => return Err("bot look-around takes on or off".into()),
-            };
-            a.insert("on".into(), on.into());
-            p.args_into(&mut a, &["every", "focus"]);
-            if p.bool("every-day") {
-                a.insert("weekdays_only".into(), false.into());
             }
         }
         "rename" => {
@@ -1468,7 +1449,7 @@ pub static SPECS: &[Spec] = &[
     },
     Spec {
         name: "bot",
-        usage: "bot [ACTION] [ARGS]; ACTION is chat BOT [--chat home|new] | new-chat BOT | item ACTION [ARGS] (see momo item --help) | work list | create NAME [--folder F] [--model M] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | look-around BOT on|off [--every every-4h|every-2h|twice-daily|mornings] [--every-day] [--focus TEXT] | hand BOT SESSION TEXT|-|--text-file PATH|-",
+        usage: "bot [ACTION] [ARGS]; ACTION is chat BOT [--chat home|new] | new-chat BOT | item ACTION [ARGS] (see momo item --help) | work list | create NAME [--folder F] [--model M] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | hand BOT SESSION TEXT|-|--text-file PATH|-",
         summary: "Bots: a folder whose sessions are its chats (momo_bot). --model \"\" clears it, --stale-days 0 is never.",
         flags: &[
             ("chat", S),
@@ -1478,9 +1459,6 @@ pub static SPECS: &[Spec] = &[
             ("no-auto-approve", B),
             ("stale-days", N),
             ("reach", M),
-            ("every", S),
-            ("every-day", B),
-            ("focus", S),
             ("text-file", S),
         ],
         min: 0,
@@ -2209,30 +2187,6 @@ mod tests {
                 ),
             ),
             (
-                &[
-                    "bot",
-                    "look-around",
-                    "Ops",
-                    "on",
-                    "--every",
-                    "mornings",
-                    "--every-day",
-                    "--focus",
-                    "reviews",
-                ],
-                tool(
-                    "momo_bot",
-                    json!({ "action": "look_around", "bot": "Ops", "on": true, "every": "mornings", "focus": "reviews", "weekdays_only": false }),
-                ),
-            ),
-            (
-                &["bot", "look-around", "Ops", "off"],
-                tool(
-                    "momo_bot",
-                    json!({ "action": "look_around", "bot": "Ops", "on": false }),
-                ),
-            ),
-            (
                 &["bot", "rename", "Ops", "Opal"],
                 tool(
                     "momo_bot",
@@ -2577,7 +2531,7 @@ mod tests {
             (
                 &["bot", "explode"],
                 Some(
-                    "--action is one of create, list, pause, resume, set, rename, chat, new-chat, look-around, hand, item list, work list",
+                    "--action is one of create, list, pause, resume, set, rename, chat, new-chat, hand, item list, work list",
                 ),
             ),
             (&["bot", "hand", "Ops", "s"], Some("bot hand needs TEXT")),
@@ -2589,10 +2543,6 @@ mod tests {
             (
                 &["bot", "set", "Ops", "--auto-approve", "--no-auto-approve"],
                 Some("--auto-approve and --no-auto-approve exclude each other"),
-            ),
-            (
-                &["bot", "look-around", "Ops", "maybe"],
-                Some("bot look-around takes on or off"),
             ),
             (
                 &["bot", "set", "Ops", "--stale-days", "x"],

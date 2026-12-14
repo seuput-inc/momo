@@ -537,7 +537,7 @@ async fn a_guard_that_could_not_write_tries_again_on_the_next_pass() {
 }
 
 #[tokio::test]
-async fn a_paired_computer_reads_the_memory_history_and_a_failed_upkeep_update_is_tried_again() {
+async fn a_paired_computer_reads_the_memory_history() {
     let root = Scratch::new();
     let turns = Turns::default();
     let (control, bot, _) = ada_with_memory(&root, &turns, "- 2026-11-01 a\n").await;
@@ -574,46 +574,6 @@ async fn a_paired_computer_reads_the_memory_history_and_a_failed_upkeep_update_i
             && args["request"]["action"] == "memoryHistory"
     }));
     quit(control).await;
-
-    // A memory upkeep routine saved by an older version, whose first update fails.
-    let folder = root.0.join("ada");
-    let mut bots: Value = serde_json::from_slice(&std::fs::read(root.0.join("bots.json")).unwrap())
-        .unwrap_or_else(|_| json!([]));
-    if bots.as_array().is_none_or(Vec::is_empty) {
-        bots = json!([{ "id": bot, "name": "Ada", "folder": folder, "home": "/s/bot.jsonl" }]);
-    }
-    bots[0]["tidy"] = json!("sch1");
-    std::fs::write(root.0.join("bots.json"), bots.to_string()).unwrap();
-    let book = Arc::new(Mutex::new(vec![scheduled(
-        "sch1",
-        "Ada: Memory upkeep",
-        json!({ "kind": "daily", "time": "03:00", "days": [] }),
-    )]));
-    let failed_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let saves = schedule_book(book.clone());
-    let failing = failed_once.clone();
-    let (control, _) = rig_files(
-        quiet_world(),
-        Caps::default(),
-        &kept_files(&root),
-        bots_main(Mails::default(), move |method, args| {
-            if method == "schedules.command"
-                && args["request"]["action"] == "save"
-                && !failing.swap(true, Ordering::SeqCst)
-            {
-                return Some(Value::Null);
-            }
-            saves(method, args)
-        }),
-    );
-    control.arm_tidies().await;
-    assert_eq!(book.lock().unwrap()[0]["prompt"], "p", "the update failed");
-    control.arm_tidies().await;
-    assert_eq!(
-        book.lock().unwrap()[0]["prompt"],
-        super::super::bots::TIDY_PROMPT,
-        "tried again and brought over"
-    );
 }
 
 #[tokio::test]

@@ -137,7 +137,12 @@ async fn git() -> R<Value> {
 
 impl Services {
     pub(super) async fn open_schedules(&self) -> R<Value> {
+        let legacy_ids = self
+            .control()
+            .map(|control| control.bots().legacy_schedule_ids().to_vec())
+            .unwrap_or_default();
         let state = self.call("schedules.open", json!({
+            "legacyBotScheduleIds": legacy_ids,
             "service":SERVICE,"file":self.profile.join("schedules.json"),
             "logDir":self.profile.join("schedule-runs"),
             "tickMs":timing("MOMO_TEST_SCHEDULE_TICK_MS").unwrap_or(30_000),

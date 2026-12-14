@@ -38,8 +38,6 @@ const bot: Bot = {
 	autoApprove: false,
 	reach: [],
 	staleDays: null,
-	lookAround: null,
-	tidy: null,
 	quiet: [],
 	createdAt: AT,
 };
@@ -1282,10 +1280,9 @@ describe("the bot Home's items in progress (#79)", () => {
 			routines: [
 				{
 					id: "look-1",
-					name: "Look around",
+					name: "Weekly report",
 					state: "scheduled" as const,
 					next: "2026-12-08T09:00:00Z",
-					own: "lookAround" as const,
 				},
 			],
 			identity: { specialty: "Keeps builds green", soulExists: true, memoryExists: true },
@@ -1331,7 +1328,7 @@ describe("the bot Home's items in progress (#79)", () => {
 		expect(remoteView.workerSubs).toEqual(["Idle · agent-done"]);
 		expect(remoteView.itemActivity).toBe("Bash · cargo test");
 		expect(remoteView.itemSide).toBe("2/3");
-		expect(remoteView.routines).toEqual(["Look around"]);
+		expect(remoteView.routines).toEqual(["Weekly report"]);
 
 		// Remote Open (↗) on the linked item row opens the worker session on the paired host instead of switching to a local tab id.
 		const openSpy = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("remote-view-1");

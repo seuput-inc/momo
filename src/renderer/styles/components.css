@@ -3903,6 +3903,11 @@ html[data-shell="phone"] .settings-content .omp-list-row {
 	align-items: start;
 	row-gap: var(--sc-space-1);
 }
+/* A disclosure chevron belongs beside its label, even when settings controls stack. */
+html[data-shell="phone"] .settings-content [data-bot-page-link] {
+	display: flex;
+	align-items: center;
+}
 html[data-shell="phone"] .settings-content [data-list-row-leading] {
 	grid-column: 1;
 	grid-row: 1;

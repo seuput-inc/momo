@@ -52,8 +52,6 @@ function questions(ko: boolean): BotsState {
 		autoApprove: false,
 		reach: [],
 		staleDays: null,
-		lookAround: null,
-		tidy: null,
 		quiet: [],
 		createdAt: new Date(now - 86400000).toISOString(),
 	}));

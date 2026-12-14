@@ -452,7 +452,7 @@ export const methods: BridgeMethods = {
 		return {};
 	},
 	/**
-	 * `{scope, bot, token, content, details}` → `{scope}`: a bot's Look around (the core's wake, `runtime/wake.rs`). The
+	 * `{scope, bot, token, content, details}` → `{scope}`: a bot's memory upkeep (the core's wake, `runtime/wake.rs`). The
 	 * scope and the wake-up's own turn start together, or neither: stock's `promptCustomMessage` with no streaming
 	 * behavior starts the turn or refuses (`AgentBusyError`) at its own check, so the wake-up is never steered into a
 	 * turn that started first, and a chat whose main agent works or sets up a prompt is refused before anything is sent
@@ -484,9 +484,9 @@ export const methods: BridgeMethods = {
 			throw error;
 		}
 	},
-	/** `{token}` → `{released, end?}`: how the core's Look around's turn stands here (turn-scope.ts `clearScopedTurn`). */
+	/** `{token}` → `{released, end?}`: how the core's memory upkeep's turn stands here (turn-scope.ts `clearScopedTurn`). */
 	[TURN_SCOPE_CLEAR]: async params => clearScopedTurn(params),
-	/** `{token}` → `{stopped}`: the core's stop of its Look around, that token's turn alone (turn-scope.ts `stopScopedTurn`). */
+	/** `{token}` → `{stopped}`: the core's stop of its memory upkeep, that token's turn alone (turn-scope.ts `stopScopedTurn`). */
 	[TURN_SCOPE_STOP]: async (params, env) => {
 		const session = env.session();
 		return stopScopedTurn(params, () => void session.abort().catch(() => undefined));

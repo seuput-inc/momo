@@ -845,12 +845,15 @@ mod tests {
             gap
         );
 
-        let look = RequiredCapabilities::none().with(HarnessCapability::ReadOnlyLookAround);
-        // A Look around runs where the turn's tools can be held to reading: omp, a direct API, Claude Code and Codex
+        let upkeep = RequiredCapabilities::none().with(HarnessCapability::MemoryUpkeep);
+        // A memory upkeep run runs where the turn's tools can be held to reading: omp, a direct API, Claude Code and Codex
         // (`holds_turn_scope`); Antigravity keeps one ACP session's policy.
-        assert!(reg.preflight(claude, &look).is_ok());
+        assert!(reg.preflight(claude, &upkeep).is_ok());
         let gap = reg
-            .preflight(BackendId::ProviderCli(ProviderCliKind::Antigravity), &look)
+            .preflight(
+                BackendId::ProviderCli(ProviderCliKind::Antigravity),
+                &upkeep,
+            )
             .unwrap_err();
         assert!(gap.supported_by.contains(&BackendId::Omp));
         assert!(gap.supported_by.contains(&claude));

@@ -95,7 +95,7 @@ impl OutboxMail {
     }
 
     /// Never kept nor sent again: a scoped wake-up (sent again it would start a turn without its scope), and a routine's
-    /// wake-up that does not say it holds none. An older build kept a bot's Look around in the outbox as a plain
+    /// wake-up that does not say it holds none. An older build kept a bot's memory upkeep in the outbox as a plain
     /// wake-up, with nothing that tells it from another routine's, so only one this build marked is sent again (a
     /// routine's run fails anyway once its wake-up started no turn within its wait).
     pub fn never_replayed(&self) -> bool {
@@ -225,7 +225,7 @@ impl MailOutbox {
         self.state.relock()
     }
 
-    /// Keep an accepted report (the same id replaces its entry). A wake-up that starts a scoped turn (a Look around),
+    /// Keep an accepted report (the same id replaces its entry). A wake-up that starts a scoped turn (memory upkeep),
     /// or a routine's that does not say it holds none, is never kept (`OutboxMail::never_replayed`).
     pub fn keep(&self, entry: OutboxMail) {
         if entry.never_replayed() {

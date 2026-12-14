@@ -161,10 +161,10 @@ impl BackendId {
             HarnessCapability::LiveInstructionUpdate => {
                 !matches!(self, Self::ProviderCli(ProviderCliKind::GenericPty))
             }
-            // A whole Look around: the scope and its wake-up taken in one step (omp's bridge, `turn-scope.ts`; another
+            // A whole memory upkeep: the scope and its wake-up taken in one step (omp's bridge, `turn-scope.ts`; another
             // backend's lane, `sidecar/agent_lane/turn_scope.rs`), held at the backend's tool boundary
-            // (`holds_turn_scope`), and the bot's `momo_bot suggest` through the core's control boundary.
-            HarnessCapability::ReadOnlyLookAround => self.holds_turn_scope(),
+            // (`holds_turn_scope`), and the bot's `momo_bot memory_tidy` through the core's control boundary.
+            HarnessCapability::MemoryUpkeep => self.holds_turn_scope(),
             HarnessCapability::PtyWorker => {
                 matches!(self, Self::ProviderCli(ProviderCliKind::GenericPty))
             }
@@ -888,24 +888,24 @@ impl TurnInput {
 }
 
 /// A restriction the host lays on one turn, apart from the session's [`ApprovalMode`]: the turn may do less than the
-/// session allows, never more. Issued only by Momo's core (a bot's Look around wake), never by a model or a prompt.
+/// session allows, never more. Issued only by Momo's core (a bot's memory upkeep wake), never by a model or a prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnPermissionScope {
-    /// A bot's background Look around: read-only inspection and recording that bot's suggestions, nothing else
+    /// A bot's background memory upkeep: read-only inspection and submitting checked memory changes, nothing else
     /// (`agent/permission_scope.rs`).
-    ReadOnlyLookAround,
+    MemoryUpkeep,
 }
 
 impl TurnPermissionScope {
     pub const fn name(self) -> &'static str {
         match self {
-            Self::ReadOnlyLookAround => "read_only_look_around",
+            Self::MemoryUpkeep => "memory_upkeep",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        (value == "read_only_look_around").then_some(Self::ReadOnlyLookAround)
+        (value == "memory_upkeep").then_some(Self::MemoryUpkeep)
     }
 }
 
@@ -923,8 +923,8 @@ pub enum HarnessCapability {
     InteractiveApproval,
     /// A changed standing instruction (a bot's rules) reaches the live conversation's next turn.
     LiveInstructionUpdate,
-    /// A turn held to [`TurnPermissionScope::ReadOnlyLookAround`] at the host's tool boundary.
-    ReadOnlyLookAround,
+    /// A turn held to [`TurnPermissionScope::MemoryUpkeep`] at the host's tool boundary.
+    MemoryUpkeep,
     /// The backend runs as an interactive terminal program (a PTY).
     PtyWorker,
 }
@@ -935,7 +935,7 @@ impl HarnessCapability {
         Self::Steer,
         Self::InteractiveApproval,
         Self::LiveInstructionUpdate,
-        Self::ReadOnlyLookAround,
+        Self::MemoryUpkeep,
         Self::PtyWorker,
     ];
 
@@ -945,7 +945,7 @@ impl HarnessCapability {
             Self::Steer => "steer",
             Self::InteractiveApproval => "interactive_approval",
             Self::LiveInstructionUpdate => "live_instruction_update",
-            Self::ReadOnlyLookAround => "read_only_look_around",
+            Self::MemoryUpkeep => "memory_upkeep",
             Self::PtyWorker => "pty_worker",
         }
     }

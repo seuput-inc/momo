@@ -2165,10 +2165,10 @@ pub(super) struct AgentBackend {
     title_task: Option<TitleTask>,
     /// Which session a title request names: a new session moves it on, and an answer for an older one is dropped.
     title_epoch: u64,
-    /// A host-issued restriction for the next turn (`agent_turn_scope`, a bot's Look around): taken by the turn it
+    /// A host-issued restriction for the next turn (`agent_turn_scope`, a bot's memory upkeep): taken by the turn it
     /// starts, so it never outlives that turn, whether it ends, fails or is stopped.
     turn_scope: Option<crate::agent::TurnPermissionScope>,
-    /// The Look around holding this chat and how the last ones' turns ended (`agent_lane/turn_scope.rs`).
+    /// The memory upkeep holding this chat and how the last ones' turns ended (`agent_lane/turn_scope.rs`).
     scopes: turn_scope::Scopes,
     /// What the session's turns do, as their accepted events showed it (`get_state` → `turnState`, `isCompacting`).
     turn_observer: TurnObserver,
@@ -5709,7 +5709,7 @@ impl AgentBackend {
                     "data": data,
                 })))
             }
-            // The core's Look around wake (`agent_lane/turn_scope.rs`): `start` takes the scope and starts the wake-up's
+            // The core's memory upkeep wake (`agent_lane/turn_scope.rs`): `start` takes the scope and starts the wake-up's
             // own turn in one step, `clear` says how that token's turn stands, `stop` aborts that turn alone.
             momo_base::control::TURN_SCOPE => {
                 self.turn_scope_command(parsed, &req_id, tab, cwd, seq, generation, now_ms, inbox)
@@ -8485,20 +8485,20 @@ mod tests {
         }
     }
 
-    fn look_start(token: &str) -> Value {
+    fn upkeep_start(token: &str) -> Value {
         json!({
             "action": "start",
-            "scope": "read_only_look_around",
+            "scope": "memory_upkeep",
             "bot": "b1",
             "token": token,
-            "content": "Look around: read, then suggest.",
-            "details": { "id": format!("wake-{token}"), "turnScope": "read_only_look_around" },
+            "content": "Review MEMORY.md.",
+            "details": { "id": format!("wake-{token}"), "turnScope": "memory_upkeep" },
         })
     }
 
     #[tokio::test]
-    async fn a_look_around_holds_exactly_its_own_turn_and_answers_for_its_token() {
-        use crate::agent::TurnPermissionScope::ReadOnlyLookAround;
+    async fn a_memory_upkeep_holds_exactly_its_own_turn_and_answers_for_its_token() {
+        use crate::agent::TurnPermissionScope::MemoryUpkeep;
         let journals = tempfile::tempdir().unwrap();
         let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
         let (mut backend, inbox, mut rx) = started_lane(&adapter, None).await;
@@ -8514,18 +8514,15 @@ mod tests {
         .unwrap();
         assert_eq!(unknown["data"], json!({ "released": true }));
 
-        let started = scope_command(&mut backend, inbox.clone(), look_start(TOKEN)).unwrap();
-        assert_eq!(started["data"]["scope"], "read_only_look_around");
+        let started = scope_command(&mut backend, inbox.clone(), upkeep_start(TOKEN)).unwrap();
+        assert_eq!(started["data"]["scope"], "memory_upkeep");
         // The wake-up's own turn took the scope.
         let super::super::lane::Msg::AgentCommandDone { .. } = rx.recv().await.unwrap() else {
             panic!("expected the wake-up's turn");
         };
-        assert_eq!(
-            *adapter.scopes.lock().unwrap(),
-            vec![Some(ReadOnlyLookAround)]
-        );
-        assert!(adapter.turns.lock().unwrap()[0].contains("Look around: read, then suggest."));
-        // While it runs: held, a second Look around is refused, and a stop of another token touches nothing.
+        assert_eq!(*adapter.scopes.lock().unwrap(), vec![Some(MemoryUpkeep)]);
+        assert!(adapter.turns.lock().unwrap()[0].contains("Review MEMORY.md."));
+        // While it runs: held, a second memory upkeep is refused, and a stop of another token touches nothing.
         let held = scope_command(
             &mut backend,
             inbox.clone(),
@@ -8535,7 +8532,7 @@ mod tests {
         assert_eq!(held["data"], json!({ "released": false }));
         let other = "fedcba9876543210fedc";
         assert_eq!(
-            scope_command(&mut backend, inbox.clone(), look_start(other))
+            scope_command(&mut backend, inbox.clone(), upkeep_start(other))
                 .unwrap_err()
                 .code,
             "busy"
@@ -8585,7 +8582,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stopped_look_around_reads_as_stopped_and_a_busy_chat_refuses_one() {
+    async fn a_stopped_memory_upkeep_reads_as_stopped_and_a_busy_chat_refuses_one() {
         let journals = tempfile::tempdir().unwrap();
         let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
         let (mut backend, inbox, mut rx) = started_lane(&adapter, None).await;
@@ -8594,14 +8591,14 @@ mod tests {
         backend.registry = Some(Arc::new(reg));
         backend.turn_state.lock().unwrap().active_turn_in_flight = true;
         assert_eq!(
-            scope_command(&mut backend, inbox.clone(), look_start(TOKEN))
+            scope_command(&mut backend, inbox.clone(), upkeep_start(TOKEN))
                 .unwrap_err()
                 .code,
             "busy"
         );
         assert!(backend.turn_scope.is_none());
         backend.turn_state.lock().unwrap().active_turn_in_flight = false;
-        scope_command(&mut backend, inbox.clone(), look_start(TOKEN)).unwrap();
+        scope_command(&mut backend, inbox.clone(), upkeep_start(TOKEN)).unwrap();
         let _ = rx.recv().await;
         let stopped = scope_command(
             &mut backend,
@@ -8628,7 +8625,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_lane_that_can_hold_reading_takes_a_look_around() {
+    fn only_a_lane_that_can_hold_reading_takes_a_memory_upkeep() {
         use crate::agent::ProviderCliKind;
         for (cli, approval) in [
             (ProviderCliKind::Antigravity, ApprovalMode::AutoApprove),
@@ -8639,7 +8636,7 @@ mod tests {
             let mut backend = AgentBackend::new(BackendId::ProviderCli(cli), None, None, None);
             backend.approval_mode = approval;
             let (inbox, _rx) = mpsc::unbounded_channel();
-            let refused = scope_command(&mut backend, inbox, look_start(TOKEN)).unwrap_err();
+            let refused = scope_command(&mut backend, inbox, upkeep_start(TOKEN)).unwrap_err();
             assert_eq!(refused.code, "unsupported_capability", "{cli}");
             assert!(backend.turn_scope.is_none());
         }

@@ -15,6 +15,8 @@ use sha2::{Digest, Sha256};
 
 use super::hooks;
 use super::rules::{self, Zone};
+use crate::agentctl::service::types::MEMORY_ROUTINE;
+use crate::agentctl::service::work::TIDY_PROMPT;
 use crate::control::js::string_of_value;
 use crate::routines::connectors::{self, SlackEvent};
 use crate::routines::slack_mirror;
@@ -22,6 +24,27 @@ use crate::server::Fault;
 
 /// Event lines kept for the run after the running one (the newest).
 const PENDING_DETAILS_MAX: usize = 20;
+
+fn upkeep_bot(schedule: &Object) -> Option<&str> {
+    let mark = schedule.get("routine")?;
+    if mark.get("kind")?.as_str()? != MEMORY_ROUTINE {
+        return None;
+    }
+    mark.get("bot")?.as_str()
+}
+
+const UPKEEP_PREFIX: &str = "memory-upkeep-";
+const UPKEEP_RUNS_KEPT: usize = 2;
+
+pub(crate) fn upkeep_id(bot: &str) -> String {
+    format!("{UPKEEP_PREFIX}{bot}")
+}
+
+/// The schedule may have disappeared while the wake was stopping. Its reserved id stays on the run.
+fn upkeep_run(run: &Object) -> bool {
+    text(run, "scheduleId").is_some_and(|id| id.starts_with(UPKEEP_PREFIX))
+}
+
 /// The exit status of a run its supervisor stopped (`SUPERVISOR_STOPPED_CODE`), which a stopped wake-up answers too.
 const STOPPED_CODE: i64 = 130;
 const CLOSED_DURING_RUN: &str = "Momo closed during the run";
@@ -566,8 +589,7 @@ impl Engine {
             .position(|schedule| id_of(schedule) == id)
     }
 
-    /// Whether schedule `id` starts on an event (a connector's ask, a webhook, a mail, a feed) rather than a clock, as
-    /// it is stored; None for no such schedule. A Look around always runs on its clock.
+    /// Only event triggers can safely wake a bot home from a journal predating host stamps.
     pub(super) fn starts_on_event(&self, id: &str) -> Option<bool> {
         let at = self.find(id)?;
         Some(
@@ -604,7 +626,18 @@ impl Engine {
 
     /// Loads the journal (`stored`: the file, none when it cannot be read): a run left running by a crash ends as
     /// stopped, every schedule gets its next start.
+    #[cfg(test)]
     pub fn load(&mut self, stored: Option<&str>, now: i64) {
+        self.load_with_registry(stored, now, &[], &[]);
+    }
+
+    pub(super) fn load_with_registry(
+        &mut self,
+        stored: Option<&str>,
+        now: i64,
+        registry: &[Value],
+        legacy_ids: &[String],
+    ) {
         self.now = now;
         let (paused, schedules, runs) = self.read_stored(stored).unwrap_or_default();
         self.paused = paused;
@@ -623,6 +656,41 @@ impl Engine {
                 run.insert("error".into(), CLOSED_DURING_RUN.into());
             }
         }
+        // Before catch-up or publication, remove retired wakes and superseded opt-in tidies.
+        // Names alone are not evidence of ownership. Old unstamped wakes used a fixed prompt.
+        let obsolete: std::collections::HashSet<_> =
+            crate::agentctl::journal::bots::legacy_schedule_ids(registry)
+                .chain(legacy_ids.iter().map(String::as_str))
+                .collect();
+        for at in (0..self.schedules.len()).rev() {
+            let row = &self.schedules[at];
+            let kind = row
+                .get("routine")
+                .and_then(|r| r.get("kind"))
+                .and_then(Value::as_str);
+            let previous_prompt = match kind {
+                None | Some(crate::agentctl::service::types::NORMAL_ROUTINE) => {
+                    let prompt = text(row, "prompt").unwrap_or_default();
+                    prompt == TIDY_PROMPT
+                        || (kind.is_none()
+                            && prompt
+                                .trim_start()
+                                .starts_with("Look around: find what is waiting on your owner"))
+                }
+                _ => false,
+            };
+            let legacy_wake = previous_prompt
+                && !self.agents(row)
+                && text(row, "wakeSession").is_some_and(|session| {
+                    registry
+                        .iter()
+                        .any(|bot| bot["home"].as_str() == Some(session))
+                });
+            if kind == Some("look_around") || legacy_wake || obsolete.contains(id_of(row)) {
+                self.delete(at);
+            }
+        }
+        self.trim_runs(false);
         self.reschedule_all();
         self.changed();
     }
@@ -763,7 +831,6 @@ impl Engine {
             .flatten()
             .filter_map(Value::as_object)
             .filter(|run| text(run, "id").is_some())
-            .take(self.limits.runs_kept)
             .cloned()
             .collect();
         Some((
@@ -784,16 +851,21 @@ impl Engine {
 
     pub fn state(&self) -> Value {
         let mut next_runs = Object::new();
+        let mut schedules = Vec::new();
         for schedule in &self.schedules {
             let id = id_of(schedule);
+            if upkeep_bot(schedule).is_some() {
+                continue;
+            }
+            schedules.push(shown(schedule));
             let next = self.next.get(id).map(|next| rules::iso(*next));
             next_runs.insert(id.to_owned(), next.map_or(Value::Null, Value::String));
         }
-        let schedules: Vec<Object> = self.schedules.iter().map(shown).collect();
+        let runs: Vec<_> = self.runs.iter().filter(|run| !upkeep_run(run)).collect();
         let mut state = json!({
             "paused": self.paused,
             "schedules": schedules,
-            "runs": self.runs,
+            "runs": runs,
             "nextRuns": next_runs,
         });
         if let Some(calls) = self.per_schedule(&self.calls) {
@@ -1550,12 +1622,27 @@ impl Engine {
         now: i64,
     ) -> Result<Commanded, Fault> {
         self.now = now;
+        if let Some(run) = request.get("runId").and_then(Value::as_str)
+            && self
+                .runs
+                .iter()
+                .any(|record| id_of(record) == run && upkeep_run(record))
+        {
+            return Err(fault("Run not found"));
+        }
         let id = request.get("id");
         let named = |engine: &Engine| {
             id.and_then(Value::as_str)
                 .and_then(|id| engine.find(id))
                 .ok_or_else(|| fault("Schedule not found"))
         };
+        if id
+            .and_then(Value::as_str)
+            .and_then(|id| self.find(id))
+            .is_some_and(|at| upkeep_bot(&self.schedules[at]).is_some())
+        {
+            return Err(fault("Schedule not found"));
+        }
         if let Some(at) = id.and_then(Value::as_str).and_then(|id| self.find(id))
             && self.schedules[at].contains_key("peerBotRequester")
             && !matches!(request["action"].as_str(), Some("get" | "delete"))
@@ -1808,58 +1895,72 @@ impl Engine {
         Ok(())
     }
 
-    /// Stamps each schedule that is a bot's Look around (`routine {kind: "look_around", bot}`): the one a bot's record
-    /// names (unstamped, or stamped ordinary by its save just before), or an unstamped one that wakes a bot's home chat
-    /// with the Look around's own prompt (saved before the core stamped them, or left behind by a removal that did not
-    /// land). An unstamped one that wakes a bot's home chat as its memory upkeep or one of its connectors is stamped
-    /// ordinary; any other unstamped one into a bot's home chat stays unmarked, which its wake refuses. The ids stamped.
-    pub(super) fn stamp_look_arounds(
+    /// Exactly one system wake per home. Reuse the scheduler's clock, quota, sleep and pause guards,
+    /// but keep these rows out of editable schedules. A changed home must never wake the previous chat.
+    pub(super) fn sync_memory_upkeep(
         &mut self,
         bots: &[crate::agentctl::journal::bots::BotRecord],
-    ) -> Vec<String> {
-        use crate::agentctl::service::types::{
-            LOOK_AROUND_ROUTINE, LOOK_PROMPT_OPENING, NORMAL_ROUTINE,
-        };
-        let mut stamped = Vec::new();
-        for schedule in &mut self.schedules {
-            let unmarked = match schedule
-                .get("routine")
-                .map(|routine| routine.get("kind").and_then(Value::as_str))
+        now: i64,
+    ) {
+        self.now = now;
+        const TIME: &str = "03:00";
+        let mut pending: BTreeMap<_, _> = bots
+            .iter()
+            .filter_map(|bot| Some((upkeep_id(&bot.id), (bot, bot.home.as_deref()?))))
+            .collect();
+        let mut changed = false;
+        for at in (0..self.schedules.len()).rev() {
+            let row = &self.schedules[at];
+            let id = id_of(row);
+            let Some(owner) = upkeep_bot(row) else {
+                // Never replace a user or agent schedule, even on an id collision.
+                pending.remove(id);
+                continue;
+            };
+            let Some(&(bot, home)) = pending.get(id).filter(|(bot, _)| bot.id == owner) else {
+                self.delete(at);
+                changed = true;
+                continue;
+            };
+            if text(row, "wakeSession") == Some(home)
+                && text(row, "cwd") == Some(&bot.folder)
+                && text(row, "prompt") == Some(TIDY_PROMPT)
+                && self.enabled(at)
+                && row.get("frequency").is_some_and(|f| {
+                    f["kind"] == "daily"
+                        && f["time"] == TIME
+                        && f["days"].as_array().is_some_and(Vec::is_empty)
+                })
             {
-                None => true,
-                Some(Some(NORMAL_ROUTINE)) => false,
-                Some(_) => continue,
-            };
-            let id = schedule
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let wakes = schedule.get("wakeSession").and_then(Value::as_str);
-            let looks = schedule
-                .get("prompt")
-                .and_then(Value::as_str)
-                .is_some_and(|prompt| prompt.trim_start().starts_with(LOOK_PROMPT_OPENING));
-            let home = bots
-                .iter()
-                .find(|bot| wakes.is_some() && bot.home.as_deref() == wakes);
-            let look = bots
-                .iter()
-                .find(|bot| !id.is_empty() && bot.look_around.as_deref() == Some(id.as_str()))
-                .or_else(|| home.filter(|_| unmarked && looks));
-            let routine = match (look, home) {
-                (Some(bot), _) => json!({ "kind": LOOK_AROUND_ROUTINE, "bot": bot.id }),
-                (None, Some(bot))
-                    if unmarked && (bot.tidy.as_deref() == Some(id.as_str()) || asks(schedule)) =>
-                {
-                    json!({ "kind": NORMAL_ROUTINE })
-                }
-                _ => continue,
-            };
-            stamped.push(id);
-            schedule.insert("routine".into(), routine);
+                pending.remove(id);
+            }
         }
-        stamped
+        for (id, (bot, home)) in pending {
+            let existing = self.find(&id);
+            let draft = json!({
+                "name":"Memory upkeep", "cwd":bot.folder, "prompt":TIDY_PROMPT,
+                "frequency":{"kind":"daily","time":TIME,"days":[]},
+                "model":null, "enabled":true, "autoApprove":false, "wakeSession":home,
+            });
+            let held = existing.map(|_| json!(id));
+            match self.save(&draft, held.as_ref(), None, Some(&id)) {
+                Ok(_) => {
+                    let at = existing.unwrap_or(self.schedules.len() - 1);
+                    self.schedules[at].insert(
+                        "routine".into(),
+                        json!({"kind": MEMORY_ROUTINE, "bot":bot.id}),
+                    );
+                    changed = true;
+                }
+                Err(error) => eprintln!(
+                    "[bots] {}: memory upkeep not scheduled: {}",
+                    bot.id, error.message
+                ),
+            }
+        }
+        if changed {
+            self.changed();
+        }
     }
 
     pub(super) fn move_dormant_routine(
@@ -1945,17 +2046,13 @@ impl Engine {
             None => None,
         };
         let mut clean = super::draft::clean(draft);
-        // The routine a schedule was made for is never a draft's (`draft::clean` drops it) and never changes: an edit
-        // keeps the one the host stamped, so a Look around stays one whatever a later save says
-        // (`agentctl/runtime/wake.rs`).
+        // Only the host can stamp a system routine.
         if let Some(kept) = existing
             .and_then(|at| self.schedules[at].get("routine"))
             .cloned()
         {
             clean.insert("routine".into(), kept);
         }
-        // Saved with none: an ordinary schedule, said in so many words (a bot's Look around is stamped as one after its
-        // save by the host, `stamp_look_arounds`), so a wake of one saved before this mark is told apart from it.
         if !clean.contains_key("routine") {
             clean.insert(
                 "routine".into(),
@@ -3044,7 +3141,11 @@ impl Engine {
     /// itself off, says so in its history and tells its session with a quiet note, so it stops spending turns on a
     /// cause that does not go away.
     fn wake_failures(&mut self, id: &str) {
-        let Some(at) = self.find(id).filter(|at| self.enabled(*at)) else {
+        // Upkeep gets another chance at its next daily slot, never an immediate retry.
+        let Some(at) = self
+            .find(id)
+            .filter(|at| self.enabled(*at) && upkeep_bot(&self.schedules[*at]).is_none())
+        else {
             return;
         };
         let Some(session) = text(&self.schedules[at], "wakeSession").map(str::to_owned) else {
@@ -3188,10 +3289,14 @@ impl Engine {
             .runs
             .iter()
             .filter(|run| {
-                text(run, "status") != Some("running")
-                    && text(run, "scheduleId")
-                        .and_then(|id| self.find(id))
-                        .is_some_and(|at| self.agents(&self.schedules[at]))
+                if text(run, "status") == Some("running") {
+                    return false;
+                }
+                let schedule = text(run, "scheduleId").and_then(|id| self.find(id));
+                if upkeep_run(run) {
+                    return schedule.is_none();
+                }
+                schedule.is_some_and(|at| self.agents(&self.schedules[at]))
                     && self
                         .ended_at(run)
                         .is_some_and(|ended| ended < at - 7 * DAY_MS)
@@ -3231,16 +3336,30 @@ impl Engine {
         {
             self.schedules[at].insert("quotaCursor".into(), id_of(&run).into());
         }
+        let user_insert = !upkeep_run(&run);
         self.runs.insert(0, run);
+        self.trim_runs(user_insert);
+    }
+
+    /// The journal can hold more than the per-schedule limit for one user schedule. As before,
+    /// only a new ordinary run applies that limit. Private wakes have their own budget throughout.
+    fn trim_runs(&mut self, user_insert: bool) {
+        let mut visible = 0;
         let mut kept = Vec::with_capacity(self.runs.len());
         let mut dropped = Vec::new();
         let mut per_schedule: HashMap<String, usize> = HashMap::new();
         for run in std::mem::take(&mut self.runs) {
             let of = string_of_value(run.get("scheduleId").unwrap_or(&Value::Null));
             let count = per_schedule.get(&of).copied().unwrap_or(0);
-            if text(&run, "status") == Some("running")
-                || (kept.len() < self.limits.runs_kept && count < self.limits.runs_per_schedule)
-            {
+            let system = upkeep_run(&run);
+            let within_budget = if system {
+                count < UPKEEP_RUNS_KEPT
+            } else {
+                visible < self.limits.runs_kept
+                    && (!user_insert || count < self.limits.runs_per_schedule)
+            };
+            if text(&run, "status") == Some("running") || within_budget {
+                visible += usize::from(!system);
                 per_schedule.insert(of, count + 1);
                 kept.push(run);
             } else {
@@ -3332,7 +3451,9 @@ impl Engine {
 
     /// Whether the history holds the run (its log may be read).
     pub fn has_run(&self, run: &str) -> bool {
-        self.runs.iter().any(|record| id_of(record) == run)
+        self.runs
+            .iter()
+            .any(|record| id_of(record) == run && !upkeep_run(record))
     }
 
     /// The service closes (app quit, the core's input ended): every running run is recorded as stopped and the

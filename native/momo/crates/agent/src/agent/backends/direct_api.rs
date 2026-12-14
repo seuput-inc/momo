@@ -3141,7 +3141,7 @@ impl AgentAdapter for DirectApiAdapter {
                             cwd: runtime_bg.spec.cwd.clone(),
                         };
 
-                        // A host-issued turn scope (a bot's Look around) or Autopilot guard narrows this turn first:
+                        // A host-issued turn scope (a bot's memory upkeep) or Autopilot guard narrows this turn first:
                         // what it refuses never reaches the session's approval policy, whatever that allows.
                         let scope_denial = input
                             .permission_scope
@@ -5208,7 +5208,7 @@ pub mod tests {
 
     /// One Anthropic round asking for `calls` (`(id, tool, input JSON)`), or answering in text when empty.
     #[tokio::test]
-    async fn a_look_around_turn_reads_but_never_writes_under_full_access_and_the_next_turn_is_unrestricted()
+    async fn a_memory_upkeep_turn_reads_but_never_writes_under_full_access_and_the_next_turn_is_unrestricted()
      {
         let ws = tempfile::tempdir().unwrap();
         std::fs::write(ws.path().join("notes.md"), "hello").unwrap();
@@ -5237,14 +5237,14 @@ pub mod tests {
         let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, executor)
             .with_api_key("sk-ant-scope-test")
             .with_transport(transport);
-        let mut spec = SessionSpec::new("tab-look", ws.path());
+        let mut spec = SessionSpec::new("tab-upkeep", ws.path());
         spec.approval_mode = ApprovalMode::FullAccess;
         let mut session = adapter.start(spec).await.unwrap();
         let mut rx = session.take_events().unwrap();
 
-        let mut look = TurnInput::text("Look around");
-        look.permission_scope = Some(crate::agent::types::TurnPermissionScope::ReadOnlyLookAround);
-        adapter.send_turn(&session, look).await.unwrap();
+        let mut upkeep = TurnInput::text("memory upkeep");
+        upkeep.permission_scope = Some(crate::agent::types::TurnPermissionScope::MemoryUpkeep);
+        adapter.send_turn(&session, upkeep).await.unwrap();
         let events = finished_turn(&mut rx).await;
         assert!(!ws.path().join("owned.txt").exists());
         assert!(!ws.path().join("pwned.txt").exists());
@@ -5262,9 +5262,9 @@ pub mod tests {
             .collect();
         for denied in ["w1", "c1", "c2"] {
             assert!(
-                finished.iter().any(|(id, err, out)| *id == denied
-                    && *err
-                    && out.contains("read_only_look_around")),
+                finished
+                    .iter()
+                    .any(|(id, err, out)| *id == denied && *err && out.contains("memory_upkeep")),
                 "{denied}: {finished:?}"
             );
         }

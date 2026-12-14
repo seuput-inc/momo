@@ -36,8 +36,6 @@ const bot = (id: string, over: Partial<Bot> = {}): Bot => ({
 	autoApprove: false,
 	reach: [],
 	staleDays: 7,
-	lookAround: null,
-	tidy: null,
 	quiet: [],
 	createdAt: "2026-11-01T00:00:00.000Z",
 	...over,
