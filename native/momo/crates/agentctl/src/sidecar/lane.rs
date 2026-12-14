@@ -769,6 +769,8 @@ pub struct Tuning {
     pub kill_wait_ms: Option<u64>,
     pub stderr_drain_ms: Option<u64>,
     pub restart_delays_ms: Option<Vec<u64>>,
+    /// How long `negotiate_protocol` may wait for its answer (`COMMAND_TIMEOUT`).
+    pub negotiate_timeout_ms: Option<u64>,
 }
 
 /// A hosted lane with a new backend needs that backend's process tag, permissions and host options.
@@ -6256,15 +6258,19 @@ impl Lane {
             });
         }
         if v2 {
+            let wait = self
+                .tuning
+                .negotiate_timeout_ms
+                .map_or(COMMAND_TIMEOUT, Duration::from_millis);
             let id = self.internal(
                 json!({ "type": "negotiate_protocol", "protocolVersion": 2 }),
                 Waiter::Negotiate(generation),
-                Some(COMMAND_TIMEOUT),
+                Some(wait),
             );
             if let Some(id) = id {
                 let inbox = self.inbox.clone();
                 tokio::spawn(async move {
-                    tokio::time::sleep(COMMAND_TIMEOUT).await;
+                    tokio::time::sleep(wait).await;
                     let _ = inbox.send(Msg::NegotiateTimeout { generation, id });
                 });
             }

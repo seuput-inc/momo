@@ -34,6 +34,8 @@ pub const MIN_FREE_ENV: &str = "MOMO_HEAVY_MIN_FREE_GB";
 pub const WRITES_ENV: &str = "MOMO_WRITE_BYTES";
 /// Free space under which a running heavy command is stopped, in GB (default `watch::DANGER`); for tests.
 pub const DANGER_ENV: &str = "MOMO_HEAVY_DANGER_GB";
+/// How often a running heavy command's volumes are read, in milliseconds (default `watch::EVERY`); for tests.
+pub const WATCH_MS_ENV: &str = "MOMO_HEAVY_WATCH_MS";
 
 const GIB: u64 = 1024 * 1024 * 1024;
 /// Conservative available-RAM reserve required per concurrent heavy slot (Rust/test builds easily peak at 4-6 GB).
@@ -316,6 +318,8 @@ pub struct Volumes {
     pub need: Option<u64>,
     /// Free bytes under which a running command is stopped.
     pub danger: u64,
+    /// How often a running command's volumes are read (`MOMO_HEAVY_WATCH_MS`); `None` is `watch::EVERY`.
+    pub every: Option<Duration>,
     probe: Probe,
     claims: Result<Option<BTreeMap<PathBuf, u64>>, String>,
     undeclared: Claim,
@@ -433,6 +437,10 @@ impl Volumes {
         };
         let need = gb_of(MIN_FREE_ENV);
         let danger = gb_of(DANGER_ENV).unwrap_or(crate::watch::DANGER);
+        let every = env(WATCH_MS_ENV)
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|ms| *ms > 0)
+            .map(Duration::from_millis);
         Volumes {
             paths,
             need,
@@ -445,6 +453,7 @@ impl Volumes {
             wait_for_host_load: true,
             pressure: std::sync::Arc::new(crate::sys::pressure),
             danger,
+            every,
             probe: std::sync::Arc::new(|path| {
                 let dir = existing(path)?;
                 let (free, total) = crate::sys::disk_space(&dir)?;

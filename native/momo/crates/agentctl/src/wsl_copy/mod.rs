@@ -303,7 +303,12 @@ impl Session {
 
     /// The host must reconcile the previous guest process before admission; this lease fences host writers only.
     pub fn admit(&self) -> io::Result<Writer> {
-        let lease = files::lease(&self.dir.join("lease"))?;
+        self.admit_within(files::LEASE_SETTLE)
+    }
+
+    /// [`Session::admit`], waiting at most `settle` for a lease that still reads as held.
+    fn admit_within(&self, settle: std::time::Duration) -> io::Result<Writer> {
+        let lease = files::lease(&self.dir.join("lease"), settle)?;
         Ok(Writer {
             session: self.clone(),
             spawn: random_id()?,

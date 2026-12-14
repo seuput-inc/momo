@@ -179,6 +179,18 @@ fn invoke(argv: &[&str], dir: &Path, cwd: &Path, env: &[(&str, &str)]) -> Ran {
 }
 
 fn invoke_with(argv: &[&str], dir: &Path, cwd: &Path, env: &[(&str, &str)], input: &[u8]) -> Ran {
+    invoke_within(argv, dir, cwd, env, input, crate::run::APP_PROBE_DEADLINE)
+}
+
+/// `invoke_with` whose `agent-context` waits `app_probe_deadline` for a running Momo.
+fn invoke_within(
+    argv: &[&str],
+    dir: &Path,
+    cwd: &Path,
+    env: &[(&str, &str)],
+    input: &[u8],
+    app_probe_deadline: std::time::Duration,
+) -> Ran {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut stdin: &[u8] = input;
     let mut vars: HashMap<String, String> = env
@@ -209,6 +221,7 @@ fn invoke_with(argv: &[&str], dir: &Path, cwd: &Path, env: &[(&str, &str)], inpu
             cwd: cwd.display().to_string(),
             uid: crate::sys::uid(),
             exit_on_interrupt: false,
+            app_probe_deadline,
         },
     );
     Ran {
@@ -631,14 +644,17 @@ fn agent_context_answers_from_the_schema_when_momo_stops_answering() {
     // A Momo that takes the connection and never writes a byte, not even to the hello.
     let fake = serve_with(Box::new(|_| Vec::new()), false);
     let dir = fake.dir.clone();
+    // The deadline runs out for real, shortened from `APP_PROBE_DEADLINE`'s 1.5 s.
+    let deadline = std::time::Duration::from_millis(300);
     let started = std::time::Instant::now();
-    let ran = invoke(&["agent-context", "--json"], &dir, &dir, &[]);
+    let ran = invoke_within(&["agent-context", "--json"], &dir, &dir, &[], b"", deadline);
     let took = started.elapsed();
     // Its thread stays blocked on that connection; the test leaves it, as the process would.
     drop(fake);
     assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(took >= deadline, "{took:?}");
     assert!(
-        took < crate::run::APP_PROBE_DEADLINE + std::time::Duration::from_secs(3),
+        took < deadline + std::time::Duration::from_secs(3),
         "{took:?}"
     );
     let doc = ran.json();

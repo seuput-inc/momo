@@ -33,6 +33,8 @@ pub struct Io<'a> {
     pub uid: Option<u32>,
     /// `events` installs the process's Ctrl-C handler (exit 0); in-process tests leave it off.
     pub exit_on_interrupt: bool,
+    /// How long `agent-context` waits for a running Momo (`APP_PROBE_DEADLINE`; in-process tests may shorten it).
+    pub app_probe_deadline: std::time::Duration,
 }
 
 fn put(w: &mut dyn Write, text: &str) {
@@ -1097,7 +1099,7 @@ fn offline(command: &RunCommand, body: &Map<String, Value>, io: &mut Io) -> i32 
                 .map(str::to_owned)
                 .collect();
             let mut doc = crate::discovery::schema(&wanted);
-            match probe(command, io, APP_PROBE_DEADLINE) {
+            match probe(command, io, io.app_probe_deadline) {
                 Ok(app) => {
                     doc["appConnected"] = true.into();
                     doc["app"] = app;
@@ -1519,6 +1521,7 @@ mod end_to_end {
                 cwd: dir.display().to_string(),
                 uid,
                 exit_on_interrupt: false,
+                app_probe_deadline: APP_PROBE_DEADLINE,
             },
         );
         Ran {

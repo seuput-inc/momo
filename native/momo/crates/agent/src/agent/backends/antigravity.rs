@@ -358,6 +358,16 @@ pub async fn probe_agy_version(
     is_windows: bool,
     env: &std::collections::BTreeMap<String, String>,
 ) -> Option<(u32, u32, u32)> {
+    probe_agy_version_within(binary, is_windows, env, AGY_VERSION_PROBE_TIMEOUT).await
+}
+
+/// [`probe_agy_version`] bounded by `bound`.
+async fn probe_agy_version_within(
+    binary: &std::path::Path,
+    is_windows: bool,
+    env: &std::collections::BTreeMap<String, String>,
+    bound: Duration,
+) -> Option<(u32, u32, u32)> {
     let spec = CliCommandSpec::new(
         binary.to_path_buf(),
         vec!["--version".to_owned()],
@@ -373,7 +383,7 @@ pub async fn probe_agy_version(
     let mut text = String::new();
     let read = match child.stdout.take() {
         Some(stdout) => tokio::time::timeout(
-            AGY_VERSION_PROBE_TIMEOUT,
+            bound,
             tokio::io::AsyncReadExt::read_to_string(
                 &mut tokio::io::AsyncReadExt::take(stdout, AGY_VERSION_PROBE_LIMIT),
                 &mut text,
@@ -3712,6 +3722,8 @@ pub struct AntigravityCliAdapter {
     journal_store: Option<Arc<JournalStore>>,
     shared_pool: Arc<AcpSharedServerPool>,
     sessions: Arc<StdMutex<HashMap<u64, Arc<AntigravitySessionRuntime>>>>,
+    /// How long `interrupt` waits for `agy acp` to confirm a cancel ([`AGY_ACP_CANCEL_GRACE`]).
+    cancel_grace: Duration,
 }
 
 impl Default for AntigravityCliAdapter {
@@ -3728,7 +3740,15 @@ impl AntigravityCliAdapter {
             journal_store: None,
             shared_pool: AcpSharedServerPool::new(idle_timeout),
             sessions: Arc::new(StdMutex::new(HashMap::new())),
+            cancel_grace: AGY_ACP_CANCEL_GRACE,
         }
+    }
+
+    /// Shortens the cancel grace for a test whose `agy acp` never confirms `session/cancel`.
+    #[cfg(test)]
+    fn with_cancel_grace(mut self, grace: Duration) -> Self {
+        self.cancel_grace = grace;
+        self
     }
 
     /// Configures the idle auto-shutdown timeout for shared `agy acp` processes after their last
@@ -3917,6 +3937,7 @@ impl AgentAdapter for AntigravityCliAdapter {
         let runtime = self.lookup_session(session.instance_id());
         let backend = self.id();
         let shared_pool = Arc::clone(&self.shared_pool);
+        let cancel_grace = self.cancel_grace;
         Box::pin(async move {
             crate::agent::attachments::validate(backend, &input.attachments)?;
             let runtime = runtime?;
@@ -4160,7 +4181,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                             runtime_bg.cancel_pending_permissions();
                             let _ = lease.send_frame(&acp_session_cancel_frame(&acp_session_id));
                             let confirmed =
-                                tokio::time::timeout(AGY_ACP_CANCEL_GRACE, &mut prompt_rx).await;
+                                tokio::time::timeout(cancel_grace, &mut prompt_rx).await;
                             lease.remove_rpc_waiter(prompt_id);
                             // Fence detachment by `child_gen`: if the server did not confirm cancel
                             // within grace, drain the server and detach this session's lease (shuts
@@ -7076,7 +7097,9 @@ while IFS= read -r line; do
 done"#,
             pid_file = pid_file.display()
         );
-        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
+        // The grace for a cancel nobody confirms runs out for real, shorter than 2 s.
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body))
+            .with_cancel_grace(Duration::from_millis(300));
         let mut spec = SessionSpec::new("tab-hang", dir.path());
         spec.approval_mode = ApprovalMode::FullAccess;
         let mut session = adapter.start(spec).await.unwrap();
@@ -7684,7 +7707,9 @@ done"#;
       ;;
   esac
 done"#;
-        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", body));
+        // The grace for a cancel nobody confirms runs out for real, shorter than 2 s.
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", body))
+            .with_cancel_grace(Duration::from_millis(300));
         let mut spec = SessionSpec::new("tab-steer", dir.path());
         spec.approval_mode = ApprovalMode::FullAccess;
         let mut session = adapter.start(spec).await.unwrap();
@@ -7900,12 +7925,14 @@ done"#,
         )
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Long enough for the wrapper to start its child and write its pid on a loaded machine.
+        let bound = std::time::Duration::from_secs(1);
         let started = std::time::Instant::now();
         assert_eq!(
-            probe_agy_version(&path, false, &BTreeMap::new()).await,
+            probe_agy_version_within(&path, false, &BTreeMap::new(), bound).await,
             None
         );
-        assert!(started.elapsed() < AGY_VERSION_PROBE_TIMEOUT + std::time::Duration::from_secs(3));
+        assert!(started.elapsed() < bound + std::time::Duration::from_secs(3));
         let pid = std::fs::read_to_string(&pid_file)
             .unwrap()
             .trim()
@@ -8478,7 +8505,9 @@ done"#,
         let rpc_log = dir.path().join("rpc.log");
         let env_log = dir.path().join("env.log");
         let bin = write_multiplex_fake_acp(dir.path(), &spawns_log, &rpc_log, &env_log);
-        let adapter = AntigravityCliAdapter::with_binary(bin);
+        // The grace for a cancel nobody confirms runs out for real, shorter than 2 s.
+        let adapter =
+            AntigravityCliAdapter::with_binary(bin).with_cancel_grace(Duration::from_millis(300));
 
         let mut s1 = adapter
             .start(SessionSpec::new("lane-acp-stubborn-1", dir.path()))

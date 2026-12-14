@@ -1165,7 +1165,12 @@ async fn memory_upkeep_ends_only_with_its_own_turn_regardless_of_idle_events() {
 #[tokio::test]
 async fn memory_upkeep_whose_last_answer_was_lost_is_asked_again_and_ends_without_another_idle() {
     let bridge = Bridge::default();
-    let (dir, control, runtime, told) = upkeep_rig(7_499, &bridge);
+    // The pauses before each ask again, from 10 ms rather than 500 ms: they still double.
+    let tuning = Tuning {
+        scope_ask_retry_ms: 10,
+        ..Tuning::default()
+    };
+    let (dir, control, runtime, told) = upkeep_rig_tuned(7_499, &bridge, tuning);
     upkeep(&runtime, "run-q").await.unwrap();
     runtime.activity(activity(ActivityKind::Busy, "boss", None));
     // The turn ended, and the tab's answer to the core's question after it is lost twice: the core asks again with a

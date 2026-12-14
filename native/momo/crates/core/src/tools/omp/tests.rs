@@ -184,6 +184,8 @@ struct Opt {
     enabled: bool,
     installed: Option<&'static str>,
     follow: bool,
+    /// `testInstaller`: setup's plans run through it, with nothing downloaded.
+    test_installer: Option<&'static str>,
 }
 
 impl Default for Opt {
@@ -193,6 +195,7 @@ impl Default for Opt {
             enabled: true,
             installed: Some("18.8.7"),
             follow: true,
+            test_installer: None,
         }
     }
 }
@@ -233,7 +236,7 @@ fn harness_in(opt: Opt, dir: Rc<tempfile::TempDir>, stock: Rc<RefCell<Stock>>) -
     let file = prefs_file(&dir);
     crate::prefs::set(&file, "toolsAutoUpdate", json!(opt.enabled)).unwrap();
     crate::prefs::set(&file, "ompFollowVerified", json!(opt.follow)).unwrap();
-    let opts = serde_json::from_value(json!({
+    let mut opts = json!({
         "platform": "win32",
         "arch": "x64",
         "toolsDir": dir.path().join("tools").to_string_lossy(),
@@ -244,8 +247,11 @@ fn harness_in(opt: Opt, dir: Rc<tempfile::TempDir>, stock: Rc<RefCell<Stock>>) -
         "scheduled": {"omp": opt.scheduled, "cli": false, "ext": false},
         "manual": true,
         "now": T0,
-    }))
-    .unwrap();
+    });
+    if let Some(installer) = opt.test_installer {
+        opts["testInstaller"] = json!(installer);
+    }
+    let opts = serde_json::from_value(opts).unwrap();
     let tools = Tools::new(
         opts,
         w.clone(),
@@ -1207,7 +1213,11 @@ fn the_repair_pass_respects_pref_schedule_and_exact_tested_pin() {
 #[test]
 fn the_repair_call_leaves_a_missing_or_broken_omp_to_setup() {
     run(|| async {
-        let h = harness(Opt::default());
+        // Setup's retry runs its plans through the offline installer instead of downloading one from the network.
+        let h = harness(Opt {
+            test_installer: Some("installer"),
+            ..Opt::default()
+        });
         h.tools.setup.borrow_mut().items[2].presence =
             Some(super::super::setup::Presence::Broken {
                 detail: "compiled".into(),

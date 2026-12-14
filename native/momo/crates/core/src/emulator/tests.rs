@@ -376,6 +376,13 @@ esac
 
 const UDID: &str = "A1B2C3D4-0000-4000-8000-00000000000A";
 
+/// `sim_input::WAITS` cut down for a test that runs them out: a deaf helper's key and end, the paste settle.
+const SHORT_WAITS: sim_input::Waits = sim_input::Waits {
+    key: Duration::from_millis(400),
+    finish: Duration::from_millis(200),
+    paste_settle: Duration::from_millis(100),
+};
+
 #[cfg(unix)]
 #[tokio::test]
 async fn text_reaches_the_simulator_keyboard_and_the_pasteboard_is_put_back() {
@@ -451,11 +458,12 @@ async fn a_failing_or_deaf_simulator_keyboard_is_reported_and_ended() {
     // A helper that stops answering is killed: the request fails, and its pid is gone.
     std::fs::write(dir.join("deaf"), "").unwrap();
     let started = std::time::Instant::now();
-    let deaf = sim_input::send_with(
+    let deaf = sim_input::send_within(
         &tools(&dir, 1),
         &helper,
         UDID,
         &sim_input::plan_text("한").unwrap(),
+        SHORT_WAITS,
     )
     .await
     .unwrap_err();
@@ -1138,11 +1146,11 @@ async fn each_paste_settles_before_the_next_takes_the_pasteboard() {
         ]
     );
     let started = std::time::Instant::now();
-    sim_input::send_with(&tools(&dir, 1), &helper, UDID, &ops)
+    sim_input::send_within(&tools(&dir, 1), &helper, UDID, &ops, SHORT_WAITS)
         .await
         .unwrap();
     // One settle between the pastes, one before the put-back.
-    assert!(started.elapsed() >= sim_input::PASTE_SETTLE * 2);
+    assert!(started.elapsed() >= SHORT_WAITS.paste_settle * 2);
     assert_eq!(
         std::fs::read_to_string(dir.join("pasteboard.log")).unwrap(),
         "안녕|\n세상|\nheld before|\n"

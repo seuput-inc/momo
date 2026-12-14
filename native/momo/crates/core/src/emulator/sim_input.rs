@@ -33,6 +33,22 @@ pub(super) const TEXT_CHARS: usize = 4000;
 pub(super) const PASTE_SETTLE: Duration = Duration::from_millis(400);
 /// One key's answer from the helper, at most.
 const KEY_WAIT: Duration = Duration::from_secs(5);
+/// How long a helper whose stdin closed has to end before it is killed.
+const FINISH_WAIT: Duration = Duration::from_secs(1);
+
+/// How long a request waits on the helper and the device: `WAITS`, shorter only in a test.
+#[derive(Clone, Copy)]
+pub(super) struct Waits {
+    pub key: Duration,
+    pub finish: Duration,
+    pub paste_settle: Duration,
+}
+
+pub(super) const WAITS: Waits = Waits {
+    key: KEY_WAIT,
+    finish: FINISH_WAIT,
+    paste_settle: PASTE_SETTLE,
+};
 
 const SHIFT: u8 = 1;
 const COMMAND: u8 = 2;
@@ -175,7 +191,18 @@ pub(super) async fn send_with(
     udid: &str,
     ops: &[Op],
 ) -> Result<(), Fault> {
-    let mut keyboard = helper.start(tools, udid).await?;
+    send_within(tools, helper, udid, ops, WAITS).await
+}
+
+/// `send_with` under `waits`.
+pub(super) async fn send_within(
+    tools: &Tools,
+    helper: &Helper,
+    udid: &str,
+    ops: &[Op],
+    waits: Waits,
+) -> Result<(), Fault> {
+    let mut keyboard = helper.start(tools, udid, waits).await?;
     let pastes = ops.iter().any(|op| matches!(op, Op::Paste(_)));
     // What the device's pasteboard held, to put back; none when it could not be read (then it is emptied, so the
     // typed text does not stay).
@@ -195,7 +222,7 @@ pub(super) async fn send_with(
                     // The device reads its pasteboard after ⌘V's answer: the next run waits as the put-back does
                     // ("안녕 세상" is two pastes, and the second must not land on the first's pasteboard).
                     if pasted {
-                        tokio::time::sleep(PASTE_SETTLE).await;
+                        tokio::time::sleep(waits.paste_settle).await;
                     }
                     pasted = true;
                     Run {
@@ -213,7 +240,7 @@ pub(super) async fn send_with(
     .await;
     keyboard.finish().await;
     if pastes {
-        tokio::time::sleep(PASTE_SETTLE).await;
+        tokio::time::sleep(waits.paste_settle).await;
         let _ = Run {
             input: Some(&held),
             ..Run::new("xcrun", &["simctl", "pbcopy", udid], &tools.path, TEXT_MAX)
@@ -269,7 +296,7 @@ impl Helper {
         })
     }
 
-    async fn start(&self, tools: &Tools, udid: &str) -> Result<Keyboard, Fault> {
+    async fn start(&self, tools: &Tools, udid: &str, waits: Waits) -> Result<Keyboard, Fault> {
         let mut child = Command::new(&self.binary)
             .args([udid, &self.developer_dir, &self.simulator_kit])
             .env("PATH", super::search_path(&tools.path))
@@ -289,6 +316,7 @@ impl Helper {
             child,
             stdin: Some(stdin),
             stdout,
+            waits,
         };
         match keyboard.answer(Duration::from_secs(15)).await {
             Ok(said) if said == "ready" => Ok(keyboard),
@@ -437,6 +465,7 @@ pub(super) struct Keyboard {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
+    waits: Waits,
 }
 
 impl Keyboard {
@@ -468,7 +497,7 @@ impl Keyboard {
             .flush()
             .await
             .map_err(|error| failed(error.to_string()))?;
-        let said = self.answer(KEY_WAIT).await?;
+        let said = self.answer(self.waits.key).await?;
         match said.strip_prefix("err ") {
             None if said == "ok" => Ok(()),
             Some(message) => Err(failed(message.to_owned())),
@@ -476,10 +505,10 @@ impl Keyboard {
         }
     }
 
-    /// Closes its stdin (it ends), and kills and reaps it if it has not ended within a second.
+    /// Closes its stdin (it ends), and kills and reaps it if it has not ended within `waits.finish` (a second).
     async fn finish(mut self) {
         self.stdin.take();
-        if tokio::time::timeout(Duration::from_secs(1), self.child.wait())
+        if tokio::time::timeout(self.waits.finish, self.child.wait())
             .await
             .is_err()
         {

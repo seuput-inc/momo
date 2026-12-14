@@ -541,7 +541,8 @@ async fn a_stopped_step_cancels_its_installer_and_the_next_install_starts() {
                 env
             };
             // A real bound, short: the step that runs the held installer is stopped by it, as the 30 min one stops a pass.
-            let (queue, stalls) = queue(5_000);
+            // Both stand-ins start in milliseconds, so 1.5 s still leaves the installer ample time to hold.
+            let (queue, stalls) = queue(1_500);
             let work = |mode: &'static str| {
                 let (runner, spec, env) = (Rc::clone(&runner), installer.clone(), env(mode));
                 move |ctx: Ctx| -> LocalFuture<Answer> {
@@ -558,7 +559,7 @@ async fn a_stopped_step_cancels_its_installer_and_the_next_install_starts() {
                 .enqueue(step("install gh", StepKind::Install, work("quick")))
                 .unwrap();
             assert_eq!(held.await.unwrap_err().code, "step_stalled");
-            assert_eq!(*stalls.borrow(), ["update scheduler: tool CLI update 5000"]);
+            assert_eq!(*stalls.borrow(), ["update scheduler: tool CLI update 1500"]);
             let next = next.await.unwrap();
             assert_eq!(
                 serde_json::to_value(RunOutcome::Succeeded).unwrap(),

@@ -115,13 +115,12 @@ fn every_kind_has_a_delivery() {
     }
 }
 
-/// The mailbox on tokio's paused clock, stepped a millisecond at a time as the capture's fake timers were.
+/// The mailbox on tokio's paused clock, as the capture's fake timers: while the test sleeps, the idle runtime moves
+/// the clock to each due timer in turn and runs what it woke before going on.
 async fn tick(ms: u64) {
-    for _ in 0..ms {
-        tokio::time::advance(Duration::from_millis(1)).await;
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-        }
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
     }
 }
 

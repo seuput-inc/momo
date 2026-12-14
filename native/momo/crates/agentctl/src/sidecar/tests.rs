@@ -1885,7 +1885,8 @@ async fn local_commands_reach_their_omp_once_and_release_cancelled_waiters() {
 #[tokio::test]
 async fn host_tools_are_registered_when_the_protocol_negotiation_times_out() {
     let mut rig = Rig::new("slow-negotiate", "slow-negotiate").await;
-    let _open = rig.open(no_queue());
+    // The negotiation's deadline runs out for real, in 400 ms rather than `COMMAND_TIMEOUT`'s 8 s.
+    let _open = rig.open(json!({ "startsAtOnce": 0, "negotiateTimeoutMs": 400 }));
     rig.tab_call("sidecar.start", json!({})).await.unwrap();
     rig.status("ready").await;
     let text = log(&rig);
@@ -3238,7 +3239,8 @@ async fn unbound_omp_lane_refuses_host_launch_even_when_omp_account_exists() {
 
 fn handoff_rig_params(rig: &mut Rig) -> Value {
     let seq = rig.seq();
-    let mut params = rig.open_params(seq, no_queue());
+    // An omp that crashes (the R14 lost answers) restarts at once rather than after the app's 1 s back-off.
+    let mut params = rig.open_params(seq, json!({ "startsAtOnce": 0, "restartDelaysMs": [10] }));
     params["initialHistory"] = json!([
         { "role": "user", "content": "Remember codename ORION" },
         { "role": "assistant", "content": "Stored codename ORION." }
@@ -3571,7 +3573,13 @@ async fn codex_r12_late_refusal_of_first_prompt_still_restores_the_handoff() {
         timed_out.is_err(),
         "the caller times out first: {timed_out:?}"
     );
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    // omp answers in order: once this state is back, the late refusal before it was read.
+    rig.tab_call(
+        "sidecar.command",
+        json!({ "command": { "type": "get_state" } }),
+    )
+    .await
+    .unwrap();
     rig.tab_call(
         "sidecar.command",
         json!({ "command": { "type": "prompt", "message": "What is the codename?" } }),

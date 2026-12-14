@@ -2126,7 +2126,8 @@ mod tests {
                 env: env.clone(),
                 timeout_ms: 10_000,
                 tags: vec![mine.clone()],
-                sample_ms: Some(2_000),
+                // The two are compared with each other over the same window, so half a second tells them apart.
+                sample_ms: Some(500),
                 ..ListParams::default()
             },
             Scope::detached(),
@@ -2360,7 +2361,8 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
 
-        let report = end(ending(&env, &[&mine], None, 1_000), Scope::detached())
+        // The stubborn shell takes the whole grace before it is forced; the polite one ends at once on TERM.
+        let report = end(ending(&env, &[&mine], None, 500), Scope::detached())
             .await
             .unwrap();
         let said = std::fs::read_to_string(&bye);

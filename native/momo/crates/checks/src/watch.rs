@@ -111,7 +111,7 @@ impl Watch {
             stopped_for_memory.clone(),
             paused_flag.clone(),
         );
-        let every = every.unwrap_or(EVERY);
+        let every = every.or(volumes.every).unwrap_or(EVERY);
         let begun = Instant::now();
         let first: Vec<(String, u64)> = volumes
             .read()

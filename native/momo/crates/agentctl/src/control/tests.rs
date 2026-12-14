@@ -487,14 +487,24 @@ async fn replay(table: &str, expected_rows: usize) {
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn waits_answer_as_the_typescript_router_did() {
-    replay("waits", 487).await;
+/// `#[tokio::test(start_paused = true)]` without the I/O driver: a replay only yields and moves the clock, and a
+/// driver polled at each of its yields took most of its run. Anything that needs I/O panics here instead.
+fn paused_without_io() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap()
 }
 
-#[tokio::test(start_paused = true)]
-async fn sends_answer_as_the_typescript_router_did() {
-    replay("sends", 907).await;
+#[test]
+fn waits_answer_as_the_typescript_router_did() {
+    paused_without_io().block_on(replay("waits", 487));
+}
+
+#[test]
+fn sends_answer_as_the_typescript_router_did() {
+    paused_without_io().block_on(replay("sends", 907));
 }
 
 /// `<DIR>` and `<HOME>` in a captured row are a real folder and the caller's home here.
@@ -598,8 +608,9 @@ async fn authenticated_connection_ends(revoke: impl FnOnce(Arc<super::session::E
 
 /// What a connection gets back, line for line, and what main was asked: 120 scripts through the TypeScript server
 /// (the hello and every refusal of it, both frame limits, every shape of a bad request, each method's checks in the
-/// order they were made, ids and numbers as JavaScript spelled them).
-#[tokio::test]
+/// order they were made, ids and numbers as JavaScript spelled them). On a paused clock: each wait below moves it a
+/// millisecond only once every task is idle, so a server that would answer or hang up has done so by then.
+#[tokio::test(start_paused = true)]
 async fn a_connection_gets_what_the_typescript_server_wrote() {
     let rows = captured("lines");
     assert_eq!(rows.len(), 120);
@@ -690,7 +701,7 @@ async fn a_connection_gets_what_the_typescript_server_wrote() {
                     if lines(&got).len() > index || got.lock().unwrap().1 {
                         break;
                     }
-                    tokio::task::yield_now().await;
+                    tokio::time::sleep(Duration::from_millis(1)).await;
                 }
             })
             .await;
@@ -704,7 +715,7 @@ async fn a_connection_gets_what_the_typescript_server_wrote() {
         if !ended {
             ended = tokio::time::timeout(Duration::from_millis(30), async {
                 while !got.lock().unwrap().1 {
-                    tokio::task::yield_now().await;
+                    tokio::time::sleep(Duration::from_millis(1)).await;
                 }
             })
             .await

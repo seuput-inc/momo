@@ -23,6 +23,18 @@ const SETTLE: Duration = Duration::from_millis(300);
 /// second, not a watch of the parent, whose own FSEvents stream could start after the root was made and never report it.
 const ROOT_POLL: Duration = Duration::from_secs(1);
 
+/// A watch's `SETTLE` and `ROOT_POLL`; the tests run theirs shorter.
+#[derive(Clone, Copy)]
+struct Pace {
+    settle: Duration,
+    root_poll: Duration,
+}
+
+const PACE: Pace = Pace {
+    settle: SETTLE,
+    root_poll: ROOT_POLL,
+};
+
 /// What a watch says, in order.
 pub enum Report {
     /// The tree is watched from now on. `missed`: it was not before (the root was not there yet, or an earlier watch
@@ -54,10 +66,10 @@ impl Drop for Watch {
 
 /// Watches `root` until the returned value is dropped, waiting for the root while it is not there.
 pub fn spawn(root: PathBuf, report: impl Fn(Report) + Send + Sync + 'static) -> Watch {
-    Watch(tokio::spawn(run(root, report)))
+    Watch(tokio::spawn(run(root, PACE, report)))
 }
 
-async fn run(root: PathBuf, report: impl Fn(Report) + Send + Sync + 'static) {
+async fn run(root: PathBuf, pace: Pace, report: impl Fn(Report) + Send + Sync + 'static) {
     let mut missed = false;
     let mut refused = false;
     loop {
@@ -69,7 +81,7 @@ async fn run(root: PathBuf, report: impl Fn(Report) + Send + Sync + 'static) {
             Ok(source) => {
                 refused = false;
                 report(Report::Watching { missed });
-                let why = settle(&root, &mut raw, &report).await;
+                let why = settle(&root, pace.settle, &mut raw, &report).await;
                 drop(source);
                 eprintln!("momo-core: the watch of {} ended: {why}", root.display());
                 report(Report::Unwatched);
@@ -83,7 +95,7 @@ async fn run(root: PathBuf, report: impl Fn(Report) + Send + Sync + 'static) {
             }
         }
         missed = true;
-        tokio::time::sleep(ROOT_POLL).await;
+        tokio::time::sleep(pace.root_poll).await;
     }
 }
 
@@ -93,6 +105,7 @@ type Signature = (Option<SystemTime>, u64);
 /// Reports what settles until the source ends; returns why it ended.
 async fn settle(
     root: &Path,
+    quiet: Duration,
     raw: &mut mpsc::UnboundedReceiver<Raw>,
     report: &(impl Fn(Report) + Sync),
 ) -> String {
@@ -110,7 +123,7 @@ async fn settle(
                 Some(Raw::Ended(why)) => return why,
                 Some(Raw::Anything) => report(Report::Anything),
                 Some(Raw::Names(names)) => {
-                    let at = Instant::now() + SETTLE;
+                    let at = Instant::now() + quiet;
                     for name in names {
                         if name.is_empty() {
                             // The root itself changed: when it went, so did this watch of it.
@@ -202,6 +215,11 @@ mod tests {
 
     /// As long as a report may take on a busy machine; a test that passes never waits this long.
     const PATIENCE: Duration = Duration::from_secs(30);
+    /// `PACE` cut down: a settle still many times one write's events apart, a root tried ten times a second.
+    const QUICK: Pace = Pace {
+        settle: Duration::from_millis(100),
+        root_poll: Duration::from_millis(100),
+    };
 
     /// A watched temp root and what its watch reported.
     struct Rig {
@@ -228,7 +246,7 @@ mod tests {
                 fs::create_dir_all(&root).unwrap();
             }
             let (sender, reports) = mpsc::unbounded_channel();
-            let mut task = Box::pin(run(root.clone(), move |report| {
+            let mut task = Box::pin(run(root.clone(), QUICK, move |report| {
                 let _ = sender.send(report);
             }));
             if !made {

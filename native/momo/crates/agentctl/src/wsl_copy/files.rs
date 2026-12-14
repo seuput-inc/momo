@@ -65,12 +65,13 @@ pub(super) fn lock(path: &Path, writing: bool) -> io::Result<File> {
 /// thread) holds a copy of every descriptor between its fork and its exec, and a `flock` belongs to the open file, not
 /// to the descriptor (CI run 48432968876: `admit` right after `drop(w)` refused with WouldBlock). A writer that is
 /// really live keeps its lease far longer than this, so it is still refused, only a little later.
-const LEASE_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+pub(super) const LEASE_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
 
-pub(super) fn lease(path: &Path) -> io::Result<File> {
+/// The lease at `path`, waiting at most `settle` ([`LEASE_SETTLE`]) for one that still reads as held.
+pub(super) fn lease(path: &Path, settle: std::time::Duration) -> io::Result<File> {
     regular(path)?;
     let file = OpenOptions::new().read(true).write(true).open(path)?;
-    let deadline = std::time::Instant::now() + LEASE_SETTLE;
+    let deadline = std::time::Instant::now() + settle;
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),

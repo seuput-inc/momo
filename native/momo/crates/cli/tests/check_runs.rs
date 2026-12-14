@@ -121,9 +121,11 @@ fn a_command_stopped_for_disk_space_is_never_a_pass_or_reused() {
         "-c",
         "trap 'exit 0' TERM; sleep 60 & wait",
     ];
+    // The watch reads the disk every 400 ms instead of every 5 s: the stop is the same, sooner.
     let low = [
         ("MOMO_HEAVY_MIN_FREE_GB", "0"),
         ("MOMO_HEAVY_DANGER_GB", "1000000"),
+        ("MOMO_HEAVY_WATCH_MS", "400"),
     ];
     let (out, text) = case.run(&cmd, &low);
     assert_ne!(out.status.code(), Some(0), "{text}");

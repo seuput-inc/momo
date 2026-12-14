@@ -638,12 +638,13 @@ fn process_death_releases_lease_but_not_baseline_or_unsealed_bytes() {
         let base = snapshot(&mut w, &old).checkpoint;
         w.begin_turn().unwrap();
         let stale = bytes(&w, old.as_bytes(), SOURCE);
+        // `w` holds the lease for the whole wait, so a short settle refuses exactly like `LEASE_SETTLE`.
         assert!(
             Store::open(profile.path())
                 .unwrap()
                 .session(s.key())
                 .unwrap()
-                .admit()
+                .admit_within(std::time::Duration::from_millis(50))
                 .is_err()
         );
         drop(w);

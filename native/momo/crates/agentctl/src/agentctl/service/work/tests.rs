@@ -75,6 +75,8 @@ fn rig_files(
     let tuning = Tuning {
         close_wait_ms: 50,
         ready_poll_ms: 20,
+        // No main here starts a turn on a send: a receipt stops waiting for one sooner than 1.5 s.
+        turn_start_wait_ms: 50,
         ..Tuning::default()
     };
     let control = AgentControl::new(port, caps, files, tuning, system_clock()).unwrap();

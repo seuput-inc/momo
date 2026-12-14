@@ -110,6 +110,7 @@ fn main() {
             cwd,
             uid: sys::uid(),
             exit_on_interrupt: true,
+            app_probe_deadline: run::APP_PROBE_DEADLINE,
         },
     );
     let _ = stdout.flush();
