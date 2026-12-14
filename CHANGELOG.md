@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.18.2] - 2026-12-15
+
+Momo 설치 파일이 크게 작아졌고, 봇 채팅에서 오늘과 전날의 사용량과 비용을 한눈에 비교할 수 있습니다.
+
+- **미리보기** — 내장 Brave를 제거했습니다. 미리보기를 열면 컴퓨터에서 Chrome, Edge, Chromium 순으로 설치된 브라우저를 찾습니다. 브라우저가 다시 설치 파일에 포함되지 않도록 다섯 단계에서 검사합니다. (#639)
+- **앱 용량** — macOS에서 `momo-core`, `momo`, `momo-shell`의 불필요한 심볼 내보내기 정보와 4 MiB를 차지하던 창 아이콘을 줄였습니다. 중복된 `.br` 파일과 라이선스 고지를 정리하고, Mermaid는 필요한 다이어그램만 불러오도록 JSZip과 분리했습니다. (#640, #641, #643, #644)
+- **메모리 서비스** — `ai-memory`를 크기 우선 설정(`opt-level="s"`)으로 빌드하고 로컬 임베딩, 내장 문서와 `pt-BR` 번역을 제외했습니다. 로컬 임베딩을 직접 지정했다면 설정을 비우거나 원격 제공자를 선택하세요. (#640, #642)
+- **봇 사용량** — 봇 채팅 하단에만 `오늘(전날)` 형식으로 사용량이나 비용을 표시합니다. 눌러서 본 채팅과 하위 워커의 합계와 세부 내역을 확인하세요. OMP, Claude Code, Codex, Antigravity, Direct API에서 모두 사용할 수 있습니다. (#647)
+- **채팅 관리** — 봇의 ‘채팅’ 탭에서 행을 우클릭해 열기, 홈 채팅 지정, 이름 변경, 삭제를 할 수 있습니다. 모든 백엔드에서 열려 있지 않은 채팅을 삭제할 때 발생하던 `Invalid session path` 오류도 고쳤습니다. (#653)
+- **MCP와 스킬** — 모든 백엔드가 Momo의 MCP 설정(`~/.momo/mcp.json`), 스킬 저장소와 스킬 프롬프트를 함께 씁니다. 터미널에서는 `momo mcp`로 서버를 관리할 수 있습니다. (#651)
+- **알림 변경** — 데스크톱 알림, 웹 푸시, 알림 소리와 `momo_notify`를 제거했습니다. 예약, 내부 메일과 받은함은 유지되며 이전 버전의 설정도 계속 읽습니다. (#652)
+- **작업 위임** — OMP 봇의 쓰기 보호 규칙이 `momo_item`, `momo_session_open` 등 작업 위임에 필요한 도구까지 차단하던 문제를 고치고 다섯 백엔드에서 도구 권한을 검증했습니다. (#645)
+- **대화 기록** — 턴을 중단하고 새 메시지를 보낼 때 순서가 뒤집히거나, 채팅이 진행 중일 때 이전 메시지를 불러오면 `stale_cursor` 오류가 나거나, 이미지 때문에 전송량이 16 MiB를 넘어 페어링 기기의 채팅이 비던 문제를 고쳤습니다. Antigravity 봇의 답변에 `NO_REPLY` 복원 지시문이 노출되던 문제도 해결했습니다. (#646, #650)
+- **이미지 생성** — 오케스트레이션의 ‘이미지 생성’ 목록에는 이미지를 만들 수 있는 모델만 표시합니다. 저장된 모델이 이미지를 만들 수 없거나 서비스가 503 오류를 반환하면 `momo_generate_image`가 사용 가능한 구독을 찾아 다시 시도합니다. (#648)
+- **릴리즈와 테스트** — macOS arm64 단위 테스트와 통합 테스트를 별도로 실행하고 릴리즈 노트 문구를 정리했습니다. 로컬 도구는 같은 조건에서 검증된 다른 워크트리의 빌드를 재사용하고, Rust 크레이트 네 개의 테스트 대기 시간을 줄였습니다. (#631, #633, #638)
+
+<!-- en -->
+
+Momo installers are much smaller, and bot chats now let you compare today’s usage and cost with yesterday’s at a glance.
+
+- **Preview** — Momo no longer bundles Brave. It checks for Chrome first, then Edge, then Chromium. Five checks keep the browser out of future installers. (#639)
+- **App size** — On macOS we trimmed unused symbol exports from `momo-core`, `momo` and `momo-shell` and shrank a window icon that took up 4 MiB. We removed duplicate `.br` files and license notices and separated Mermaid from JSZip so diagrams load only the code they need. (#640, #641, #643, #644)
+- **Memory service** — We optimized `ai-memory` for size (`opt-level="s"`) and removed local embeddings, bundled documentation and the `pt-BR` translation. If you explicitly selected local embeddings, clear that setting or choose a remote provider. (#640, #642)
+- **Bot usage** — The status bar in bot chats shows usage or cost as `Today (Yesterday)`. Click to see totals and a breakdown for the chat and its workers across OMP, Claude Code, Codex, Antigravity and Direct API. (#647)
+- **Chat management** — Right-click a row in a bot’s Chats tab to open, set as home, rename or delete a chat. Fixed the `Invalid session path` error when deleting a closed chat across all backends. (#653)
+- **MCP and skills** — All backends now share Momo’s MCP configuration (`~/.momo/mcp.json`), skill storage and skill prompts. Manage servers from the terminal with `momo mcp`. (#651)
+- **Notifications** — We removed desktop notifications, web push, notification sounds and `momo_notify`. Schedules, internal mail and the inbox remain available, and Momo still reads settings from earlier versions. (#652)
+- **Delegation** — Fixed the OMP bot write guard blocking delegation tools such as `momo_item` and `momo_session_open`. We checked tool permissions across all five backends. (#645)
+- **Chat history** — Fixed out-of-order messages after interrupting a turn, `stale_cursor` errors when loading earlier messages in a busy chat, and blank chats on paired devices when images pushed a transfer over 16 MiB. Antigravity bot replies no longer expose `NO_REPLY` recovery instructions. (#646, #650)
+- **Image generation** — The Image generation picker in Orchestration lists only models that can create images. If a saved model cannot generate images or the service returns a 503 error, `momo_generate_image` retries with an available subscription. (#648)
+- **Releases and tests** — macOS arm64 unit and integration tests now run separately. We simplified release notes, enabled local tooling to reuse verified builds from sibling worktrees with matching inputs, and shortened test waits in four Rust crates. (#631, #633, #638)
+
 ## [0.18.1] - 2026-12-14
 
 페어링한 기기의 봇 채팅에서 끝난 워커가 남아 있던 문제와 실행 중인 세션의 대화 기록을 읽지 못하던 문제를 고쳤고, 릴리즈와 테스트 실행 시간을 줄였습니다.
