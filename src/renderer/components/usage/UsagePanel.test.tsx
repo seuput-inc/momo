@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UsageReport } from "../../../shared/rpc-types";
 import type { UsageHistory, UsageOverview, UsageRefreshRequest, UsageSort } from "../../../shared/usage-overview";
 import { I18nProvider } from "../../lib/i18n";
+import { flush } from "../../test-support/clock";
 import {
 	antigravityEntry,
 	antigravityWindows,
@@ -62,11 +63,6 @@ const { AccountUsageNotes, AccountUsageWindows } = await import("../settings/acc
 let root: Root;
 let container: HTMLElement;
 
-/** Lets pending promise continuations and timers run. */
-async function settle(): Promise<void> {
-	for (let i = 0; i < 4; i++) await act(async () => new Promise<void>(resolve => setTimeout(resolve, 0)));
-}
-
 type TestTab = ReturnType<typeof useTabsStore.getState>["tabs"][number];
 const LOCAL_TAB = { id: "t1", cwd: "/w", status: "ready", kind: "agent", unreadDone: false } as TestTab;
 
@@ -77,7 +73,7 @@ async function mount(element: React.ReactElement, tab: TestTab = LOCAL_TAB): Pro
 	document.body.appendChild(container as never);
 	root = createRoot(container as unknown as Element);
 	await act(async () => root.render(<I18nProvider>{element}</I18nProvider>));
-	await settle();
+	await flush();
 }
 
 const strip = () => container.querySelector<HTMLButtonElement>("[data-status-usage]");
@@ -85,7 +81,7 @@ const panel = () => document.body.querySelector('[data-usage-panel="popover"]');
 const rows = () => [...(panel()?.querySelectorAll("[data-usage-entry]") ?? [])];
 const click = async (element: Element | null | undefined) => {
 	await act(async () => (element as unknown as { click: () => void } | null)?.click());
-	await settle();
+	await flush();
 };
 
 async function openPopover(): Promise<void> {
@@ -338,7 +334,7 @@ describe("the usage popover", () => {
 		expect(getUsage).toHaveBeenLastCalledWith(true);
 		expect(refreshCall).toHaveBeenLastCalledWith({ sort: { key: "usage", order: "desc" }, force: true, exclude: [] });
 		read.resolve();
-		await settle();
+		await flush();
 		expect(panel()?.querySelector("[data-usage-refreshing]")).toBeNull();
 		expect(overviewCall.mock.calls.length).toBeGreaterThan(before);
 	});
@@ -937,7 +933,7 @@ describe("whose usage and when it is read", () => {
 		overview = overviewOf([ompEntry("anthropic", "work", [usageWindow("5h", 0.3)], { active: true })]);
 		useUsageOverviewStore.setState({ hidden: ["acct_omp"] });
 		await mount(<UsageDetails />, { ...LOCAL_TAB, accountId: "acct_omp" });
-		for (let i = 0; i < 50 && !container.querySelector("[data-usage-details-view]"); i++) await settle();
+		await act(() => vi.dynamicImportSettled());
 		expect(container.querySelector("[data-usage-details-view]")).not.toBeNull();
 		expect(getUsage).not.toHaveBeenCalled();
 	});
@@ -956,7 +952,7 @@ describe("whose usage and when it is read", () => {
 		Reflect.set(window.omp as object, "accountTarget", accountTarget);
 		setFocusedSessionRuntime("t9");
 		await mount(<UsageDetails />, { ...LOCAL_TAB, id: "t9", device: "dev-b" } as TestTab);
-		for (let i = 0; i < 50 && !container.querySelector("[data-usage-details-view]"); i++) await settle();
+		await act(() => vi.dynamicImportSettled());
 		expect(useUsageOverviewStore.getState().device).toBe("dev-b");
 		expect(accountTarget).toHaveBeenCalledWith("dev-b");
 		expect(remoteHistory).toHaveBeenCalled();
@@ -973,7 +969,7 @@ describe("whose usage and when it is read", () => {
 		await mount(limits());
 		expect(container.querySelectorAll("[data-account-usage-window]").length).toBe(2);
 		await act(async () => useUsageOverviewStore.getState().setHidden("acct_omp", true));
-		await settle();
+		await flush();
 		expect(container.querySelectorAll("[data-account-usage-window]").length).toBe(0);
 		expect(container.textContent).toContain("Usage off");
 	});
@@ -1002,12 +998,12 @@ describe("whose usage and when it is read", () => {
 		const auto = store().autoRefresh();
 		// The person changes the order while the core is still reading: the new order's read answers the old book.
 		await act(async () => store().cycleSort());
-		await settle();
+		await flush();
 		expect(store().sort).toEqual({ key: "usage", order: "asc" });
 		expect(store().overview?.entries.map(e => e.key)).toEqual(["acct_a"]);
 		slow.resolve();
 		await act(async () => auto);
-		await settle();
+		await flush();
 		// The read's figures land, in the order chosen meanwhile.
 		expect(store().overview?.entries.map(e => e.key)).toEqual(["acct_b", "acct_a"]);
 		overviewCall.mockImplementation(async (_sort?: UsageSort) => overview);

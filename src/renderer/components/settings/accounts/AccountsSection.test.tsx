@@ -12,6 +12,7 @@ import { setFocusedSessionRuntime } from "../../../stores/session-runtime-contex
 import { useTabsStore } from "../../../stores/tabs";
 import { useToastStore } from "../../../stores/toast";
 import { useUsageOverviewStore } from "../../../stores/usage-overview";
+import { advance } from "../../../test-support/clock";
 import { cliEntry, ompEntry, overviewOf, usageWindow } from "../../../test-support/usage-overview";
 import { SettingsNavigationProvider } from "../settings-navigation";
 import { AccountsSection } from "./AccountsSection";
@@ -61,6 +62,7 @@ function focusTab(device?: string, accountId?: string) {
 }
 
 afterEach(async () => {
+	vi.useRealTimers();
 	if (root) {
 		await act(async () => root?.unmount());
 		root = null;
@@ -201,6 +203,7 @@ describe("AccountsSection", () => {
 			accountTarget: () => ({ accounts: remote, orchestration: {} }),
 		});
 		try {
+			vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 			await mount(<AccountsSection device="mini" deviceName="맥미니" sub="add" />);
 			const click = (selector: string) =>
 				act(async () => {
@@ -210,9 +213,7 @@ describe("AccountsSection", () => {
 			await click('[data-wizard-backend="codex"]');
 			await click("[data-wizard-open-auth-url]");
 			expect(openExternal).toHaveBeenCalledWith(url);
-			await act(async () => {
-				await new Promise(resolve => setTimeout(resolve, 1350));
-			});
+			await advance(1350);
 			expect(document.querySelector("[data-device-code]")?.textContent).toBe("DEMO-CODE");
 			expect(local).not.toHaveBeenCalled();
 		} finally {
@@ -918,6 +919,7 @@ describe("AccountsSection", () => {
 	});
 
 	it.each(["list", "poll"])("finishes pending CLI login once when %s reports readiness first", async source => {
+		if (source === "poll") vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 		const pendingAcct: RegisteredAccount = {
 			id: "acct_cli_pending_1",
 			kind: "provider_cli",
@@ -990,10 +992,7 @@ describe("AccountsSection", () => {
 
 		const { useToastStore } = await import("../../../stores/toast");
 		useToastStore.setState({ toasts: [] });
-		if (source === "poll")
-			await act(async () => {
-				await new Promise(resolve => setTimeout(resolve, 1350));
-			});
+		if (source === "poll") await advance(1350);
 		// Once the account actually transitions to `ready`, the modal closes cleanly (`role="dialog"` disappears).
 		await act(async () => {
 			useAccountsStore.getState().applySnapshot({

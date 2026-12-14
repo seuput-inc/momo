@@ -10,6 +10,7 @@ import { useAutopilotStore } from "../../stores/autopilot";
 import { awaitedInput, useExtensionUiStore } from "../../stores/extension-ui";
 import { type SessionRuntime, SessionRuntimeProvider } from "../../stores/session-runtime-context";
 import { useToastStore } from "../../stores/toast";
+import { advance, flush, requestFrame, useTimeoutClock } from "../../test-support/clock";
 import { ExtensionDialog } from "./ExtensionDialog";
 import { AskDockSlot, BelowEditorDockSlot } from "./prompt/ask-dock";
 
@@ -23,7 +24,7 @@ globals.CustomEvent = CustomEvent;
 globals.HTMLElement = HTMLElement;
 globals.Node = Node;
 globals.IS_REACT_ACT_ENVIRONMENT = true;
-globals.requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
+globals.requestAnimationFrame = requestFrame;
 globals.CSS ??= { escape: (value: string) => value };
 
 const elementPrototype = HTMLElement.prototype as unknown as Record<string, unknown>;
@@ -60,14 +61,6 @@ let root: Root;
 let respondExtensionUi: Mock<(response: ExtensionUIResponse, tabId?: string) => void>;
 let submitWorkQuestion: typeof respondExtensionUi;
 let openExternal: Mock<(url: string) => Promise<void>>;
-
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
 
 async function mount({
 	withComposerDock = false,
@@ -116,13 +109,6 @@ async function push(...requests: ExtensionUIRequest[]): Promise<void> {
 function buttonWithText(text: string): TestElement | undefined {
 	const buttons = Array.from(document.querySelectorAll("button")) as unknown as TestElement[];
 	return buttons.find(button => button.textContent?.includes(text));
-}
-
-/** A single-select pick moves on after it showed as chosen (Orca's 200 ms auto-advance). */
-async function afterAutoAdvance(): Promise<void> {
-	await act(async () => {
-		await new Promise(resolve => setTimeout(resolve, 260));
-	});
 }
 
 async function click(element: TestElement): Promise<void> {
@@ -479,6 +465,7 @@ describe("ExtensionDialog ask", () => {
 	});
 
 	it("walks one question at a time: picking moves on, digits pick, the last step submits every answer", async () => {
+		useTimeoutClock();
 		await mount({ withComposerDock: true });
 		await act(async () =>
 			useExtensionUiStore.getState().pushRequest({
@@ -547,7 +534,7 @@ describe("ExtensionDialog ask", () => {
 		if (!production) throw new Error("missing Production option");
 		await click(production);
 		// The pick shows as chosen first, then the card moves on (Orca's auto-advance).
-		await afterAutoAdvance();
+		await advance(260);
 		expect(card().textContent).toContain("Run the tests first?");
 		expect(card().querySelector('[data-ask-step="0"] svg')).not.toBeNull();
 		// The check mark is decorative: the chip's words say the step is answered.
@@ -583,6 +570,7 @@ describe("ExtensionDialog ask", () => {
 	});
 
 	it("counts its steps, a digit on a middle question moves on, and a multi-select stays put until Next", async () => {
+		useTimeoutClock();
 		await mount({ withComposerDock: true });
 		await act(async () =>
 			useExtensionUiStore.getState().pushRequest({
@@ -620,7 +608,7 @@ describe("ExtensionDialog ask", () => {
 		);
 		expect(card().textContent?.match(/Where should this deploy\?/g)).toHaveLength(1);
 		await press("2");
-		await afterAutoAdvance();
+		await advance(260);
 		expect(card().textContent).toContain("Which checks should run first?");
 		expect(card().getAttribute("aria-label")).toBe(
 			translate("extDialog.ask.regionStep", { title: "Which checks should run first?", step: 2, total: 3 }),
@@ -1502,6 +1490,7 @@ describe("a child's question in its opener's dock", () => {
 		const shownQuestion = () => dockedCard().textContent ?? "";
 
 		it("shows a single-select pick as chosen for a moment before the next question (Orca's auto-advance)", async () => {
+			useTimeoutClock();
 			await mount({ withComposerDock: true });
 			await push(twoQuestions);
 			const option = buttonWithText("Staging");
@@ -1510,9 +1499,7 @@ describe("a child's question in its opener's dock", () => {
 			expect(shownQuestion()).toContain("Where?");
 			const chosen = option as unknown as Element;
 			expect(chosen.getAttribute("aria-checked") ?? chosen.getAttribute("aria-pressed")).toBe("true");
-			await act(async () => {
-				await new Promise(resolve => setTimeout(resolve, 260));
-			});
+			await advance(260);
 			expect(shownQuestion()).toContain("When?");
 		});
 

@@ -2,13 +2,14 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { RpcQueuedMessage } from "../../../../shared/rpc-types";
 import { I18nProvider } from "../../../lib/i18n";
 import { useComposerStore } from "../../../stores/composer";
 import { useMessagesStore } from "../../../stores/messages";
 import { useQueueStore } from "../../../stores/queue";
 import { useSessionStore } from "../../../stores/session";
+import { flush, requestFrame } from "../../../test-support/clock";
 import { ComposerQueue, ComposerQueueLive } from "./ComposerQueue";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -19,7 +20,7 @@ globals.Event = Event;
 globals.HTMLElement = HTMLElement;
 globals.Node = Node;
 globals.IS_REACT_ACT_ENVIRONMENT = true;
-globals.requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
+globals.requestAnimationFrame = requestFrame;
 interface TestElement {
 	textContent: string | null;
 	getAttribute(name: string): string | null;
@@ -39,14 +40,6 @@ let queueRemove: Mock;
 let queueClear: Mock;
 let command: Mock;
 let getQueue: Mock;
-
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
 
 async function click(element: TestElement): Promise<void> {
 	await act(async () => {
@@ -338,14 +331,12 @@ describe("ComposerQueue", () => {
 
 describe("ComposerQueueLive", () => {
 	/** The queue hydrates right after mount: the region stays quiet for the first moments. */
-	const QUIET = 850;
-	async function quiet(): Promise<void> {
-		await act(async () => {
-			const { promise, resolve } = Promise.withResolvers<void>();
-			setTimeout(resolve, QUIET);
-			await promise;
-		});
-	}
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
 	const live = () => document.querySelector("[data-composer-live]") as unknown as TestElement;
 
 	it("is one polite status region, empty until something happens", async () => {
@@ -357,7 +348,7 @@ describe("ComposerQueueLive", () => {
 
 	it("says Queued (n) when a message joins and where an edited one landed", async () => {
 		await mount([queued("s1", "one")], []);
-		await quiet();
+		vi.advanceTimersByTime(850);
 		await act(async () =>
 			useQueueStore.getState().setFromFrame({ steering: [queued("s1", "one")], followUp: [queued("f1", "two")] }),
 		);
@@ -370,7 +361,7 @@ describe("ComposerQueueLive", () => {
 
 	it("says a Stop brought the queue back", async () => {
 		await mount([queued("s1", "one")], []);
-		await quiet();
+		vi.advanceTimersByTime(850);
 		await act(async () => {
 			useComposerStore.getState().holdRestored([{ lane: "steering", text: "one", images: [] }]);
 		});

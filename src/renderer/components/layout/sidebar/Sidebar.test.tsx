@@ -67,6 +67,7 @@ import { ensureTabRuntime } from "../../../stores/tab-runtime";
 import { useTabsStore } from "../../../stores/tabs";
 import { useToastStore } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
+import { flush, requestFrame } from "../../../test-support/clock";
 import { setWebPwa, type WebPwa } from "../../../web/pwa";
 import * as web from "../../../web/runtime";
 import type { WsConnectionState } from "../../../web/ws-transport";
@@ -91,7 +92,7 @@ globals.Event = Event;
 globals.HTMLElement = HTMLElement;
 globals.Node = Node;
 globals.IS_REACT_ACT_ENVIRONMENT = true;
-globals.requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
+globals.requestAnimationFrame = requestFrame;
 (HTMLElement.prototype as unknown as { select: () => void }).select = () => {};
 
 interface TestElement {
@@ -303,14 +304,6 @@ function session(path: string, cwd: string, overrides: Partial<SessionInfo> = {}
 let container: TestElement;
 let root: Root;
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
 async function mount(element: ReactElement): Promise<void> {
 	container = document.createElement("div") as unknown as TestElement;
 	document.body.appendChild(container as never);
@@ -319,6 +312,14 @@ async function mount(element: ReactElement): Promise<void> {
 		root.render(<I18nProvider>{element}</I18nProvider>);
 	});
 	await flush();
+}
+
+// These fixtures only read the final rows. Expand all groups in one React update.
+async function expandWorkspaceGroups(): Promise<void> {
+	await act(async () => {
+		for (const header of container.querySelectorAll('[data-workspace-group] button[aria-expanded="false"]'))
+			(header as unknown as HTMLButtonElement).click();
+	});
 }
 
 /** Drive a React onClick/onContextMenu prop on an element. */
@@ -499,6 +500,17 @@ async function commitRenameInput(current: string, name: string): Promise<void> {
 	await flush();
 }
 
+// Give each render an empty, usable store. In Node, reading the locale otherwise
+// throws for every translated label in every row.
+beforeEach(() => {
+	const storage = new Map<string, string>();
+	vi.stubGlobal("localStorage", {
+		getItem: (key: string) => storage.get(key) ?? null,
+		setItem: (key: string, value: string) => storage.set(key, value),
+		removeItem: (key: string) => storage.delete(key),
+	});
+});
+
 afterEach(async () => {
 	// Customize sidebar's sheet is one open state for the whole page (sidebar-customize.tsx): every test starts closed.
 	resetSidebarCustomizeForTests();
@@ -509,6 +521,7 @@ afterEach(async () => {
 		});
 	}
 	container?.remove();
+	vi.unstubAllGlobals();
 	document.body.innerHTML = "";
 	useSessionStore.getState().reset();
 	useTabsStore.getState().reset();
@@ -2692,12 +2705,11 @@ describe("Sidebar menus and pinned ordering", () => {
 
 		omp.tabs.spawn.mockResolvedValueOnce({ tabId: null, refusal: "folder-missing", folder: "/work/alpha" } as never);
 		await fire(rowButton("Session /work/alpha/one"), "onClick");
-		await vi.waitFor(() =>
-			expect(useUiStore.getState().missingFolder).toEqual({
-				sessionPath: "/work/alpha/one.jsonl",
-				folder: "/work/alpha",
-			}),
-		);
+		await act(() => vi.dynamicImportSettled()); // openTab loads tab-open-refusal on demand.
+		expect(useUiStore.getState().missingFolder).toEqual({
+			sessionPath: "/work/alpha/one.jsonl",
+			folder: "/work/alpha",
+		});
 		expect(useToastStore.getState().toasts).toEqual([]);
 	});
 
@@ -6714,8 +6726,7 @@ describe("Sidebar device sections", () => {
 		await mount(<Sidebar />);
 
 		// A group the host's sidebar draws folded renders no rows: open them all before reading.
-		for (const header of container.querySelectorAll('[data-workspace-group] button[aria-expanded="false"]'))
-			await act(async () => (header as unknown as HTMLButtonElement).click());
+		await expandWorkspaceGroups();
 		type Placed = Record<string, { missing: boolean; titles: string[] }>;
 		const place = (groups: Element[], key: string, text: (group: Element) => string): Placed =>
 			Object.fromEntries(
@@ -6844,8 +6855,7 @@ describe("Sidebar device sections", () => {
 			useSidebarSubagentsStore.setState({ expanded: new Set([at(undefined, "boss"), DEVICE_BOSS]) });
 			pairHost("online");
 			await mount(<Sidebar />);
-			for (const header of container.querySelectorAll('[data-workspace-group] button[aria-expanded="false"]'))
-				await act(async () => (header as unknown as HTMLButtonElement).click());
+			await expandWorkspaceGroups();
 
 			const shown = (text: string | null | undefined) => titles.filter(title => (text ?? "").includes(title));
 			const host = shown(container.querySelector(`[data-session-group="${YUYU}"]`)?.textContent);
@@ -7373,8 +7383,7 @@ describe("Sidebar device sections", () => {
 				});
 			});
 			await flush();
-			for (const header of container.querySelectorAll('[data-workspace-group] button[aria-expanded="false"]'))
-				await act(async () => (header as unknown as HTMLButtonElement).click());
+			await expandWorkspaceGroups();
 			act(() => useSidebarSubagentsStore.setState({ expanded: new Set([BOSS]) }));
 			await flush();
 			return read(
@@ -7507,8 +7516,7 @@ describe("Sidebar device sections", () => {
 				});
 			});
 			await flush();
-			for (const header of container.querySelectorAll('[data-workspace-group] button[aria-expanded="false"]'))
-				await act(async () => (header as unknown as HTMLButtonElement).click());
+			await expandWorkspaceGroups();
 			act(() => useSidebarSubagentsStore.setState({ expanded: new Set([BOSS]) }));
 			await flush();
 			const host = familyOf(container as unknown as Element);
@@ -7605,8 +7613,7 @@ describe("Sidebar device sections", () => {
 			};
 			useTabsStore.setState({ tabs: [], activeTabId: null, bundles: new Map() });
 			await mount(<Sidebar />);
-			for (const header of container.querySelectorAll('[data-workspace-group] button[aria-expanded="false"]'))
-				await act(async () => (header as unknown as HTMLButtonElement).click());
+			await expandWorkspaceGroups();
 			const host = paths(container.querySelector(`[data-session-group="${APP}"]`) as unknown as Element | null);
 			act(() => root.unmount());
 			container.remove();
@@ -7759,15 +7766,7 @@ describe("Sidebar device sections", () => {
 	});
 
 	describe("order", () => {
-		beforeEach(() => {
-			const storage = new Map<string, string>();
-			vi.stubGlobal("localStorage", {
-				getItem: (key: string) => storage.get(key) ?? null,
-				setItem: (key: string, value: string) => storage.set(key, value),
-			});
-		});
 		afterEach(() => {
-			vi.unstubAllGlobals();
 			vi.restoreAllMocks();
 			delete document.documentElement.dataset.platform;
 			Object.assign(window, { matchMedia: undefined });

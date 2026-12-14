@@ -8,9 +8,10 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { SessionInfo } from "../../shared/ipc-types";
 import { resetSessionListFeeds } from "../stores/session-list";
+import { advance } from "../test-support/clock";
 import { useSessionList } from "./use-session-list";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -85,13 +86,9 @@ function Probe() {
 	);
 }
 
-async function flush(ms = 0): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, ms);
-		await promise;
-	});
-}
+beforeEach(() => {
+	vi.useFakeTimers();
+});
 
 function probeText(selector: string): string {
 	const el = document.querySelector(selector);
@@ -107,6 +104,7 @@ afterEach(async () => {
 	}
 	container?.remove();
 	onSessionsChanged = undefined;
+	vi.useRealTimers();
 });
 
 describe("useSessionList silent refresh", () => {
@@ -120,7 +118,7 @@ describe("useSessionList silent refresh", () => {
 		await act(async () => {
 			root.render(<Probe />);
 		});
-		await flush();
+		await advance(0);
 
 		// Initial load settles: loading off, one session shown.
 		expect(probeText('[data-testid="loading"]')).toBe("false");
@@ -133,7 +131,7 @@ describe("useSessionList silent refresh", () => {
 		await act(async () => {
 			onSessionsChanged?.({});
 		});
-		await flush(400);
+		await advance(400);
 
 		expect(probeText('[data-testid="loading"]')).toBe("false");
 		expect(probeText('[data-testid="count"]')).toBe("2");
@@ -152,7 +150,7 @@ describe("useSessionList silent refresh", () => {
 		await act(async () => {
 			root.render(<Probe />);
 		});
-		await flush();
+		await advance(0);
 
 		expect(probeText('[data-testid="loading"]')).toBe("false");
 		expect(probeText('[data-testid="count"]')).toBe("0");
@@ -162,7 +160,7 @@ describe("useSessionList silent refresh", () => {
 		await act(async () => {
 			onSessionsChanged?.({});
 		});
-		await flush(400);
+		await advance(400);
 
 		expect(probeText('[data-testid="count"]')).toBe("1");
 		expect(probeText('[data-testid="error"]')).toBe("");
@@ -190,7 +188,7 @@ describe("useSessionList silent refresh", () => {
 				</>,
 			);
 		});
-		await flush();
+		await advance(0);
 		expect(omp.sessions.list).toHaveBeenCalledTimes(1);
 		expect(omp.events.onSessionsChanged).toHaveBeenCalledTimes(1);
 		const loaded = seen.at(-1);
@@ -203,7 +201,7 @@ describe("useSessionList silent refresh", () => {
 			onSessionsChanged?.({});
 			onSessionsChanged?.({});
 		});
-		await flush(400);
+		await advance(400);
 		expect(omp.sessions.list).toHaveBeenCalledTimes(2);
 		expect(seen.at(-1)).toBe(loaded);
 
@@ -212,7 +210,7 @@ describe("useSessionList silent refresh", () => {
 		await act(async () => {
 			onSessionsChanged?.({});
 		});
-		await flush(400);
+		await advance(400);
 		const next = seen.at(-1);
 		expect(next).not.toBe(loaded);
 		expect(next?.[0]).toBe(loaded?.[0]);
@@ -234,13 +232,13 @@ describe("useSessionList silent refresh", () => {
 		await act(async () => {
 			onSessionsChanged?.({});
 		});
-		await flush(400);
+		await advance(400);
 		// The debounced refresh waits behind the in-flight first read.
 		expect(omp.sessions.list).toHaveBeenCalledTimes(1);
 		await act(async () => {
 			pending.resolve([session("/s/one.jsonl")]);
 		});
-		await flush();
+		await advance(0);
 		expect(omp.sessions.list).toHaveBeenCalledTimes(2);
 		expect(probeText('[data-testid="count"]')).toBe("2");
 	});

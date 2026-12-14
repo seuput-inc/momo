@@ -320,11 +320,14 @@ describe("AddAccountModal › OMP", () => {
 				});
 			const providers = audit.map(({ helper }) => ({ id: helper, name: helper, available: true }));
 			const host = fakeHost(providers);
+			// The host lists the entire roster. On each click the session re-reads availability.
+			// Keep the selected and next route available so the picker needn't rebuild every row per login.
+			let available = providers;
 			runtimeCommand.fn.mockImplementation(async command => ({
 				type: "response",
 				// End the simulated login without a credential so the next provider can be exercised in the same dialog.
 				success: command.type !== "login",
-				data: { providers },
+				data: { providers: available },
 			}));
 			await mount(host, { device });
 			await click('[data-wizard-category="omp"]');
@@ -333,7 +336,8 @@ describe("AddAccountModal › OMP", () => {
 					row.getAttribute("data-provider-connect"),
 				).sort(),
 			).toEqual(audit.map(row => row.ui));
-			for (const { ui } of audit) {
+			for (const [index, { ui }] of audit.entries()) {
+				available = providers.slice(index, index + 2);
 				await click(`[data-provider-connect="${ui}"]`);
 				if (ui === "anthropic") await click("[data-claude-connect] button");
 			}
