@@ -59,6 +59,18 @@ it("binds the paired computer requests sent by the native clients exactly once",
 			sent.add(name);
 		for (const name of captures(code, /\brequest_in\(\s*[^,]+,\s*[^,]+,\s*"([\w.]+)"/g)) sent.add(name);
 	}
+	// remote_models formats the Some(account) branch first, then the global fallback.
+	// Calls with an optional account can send either method. None only sends the global one.
+	const models = source("core/src/models/ipc.rs");
+	const remoteModels = models.split("async fn remote_models(")[1].split("\n}")[0];
+	expect(remoteModels).toMatch(/host_call::page_request\(\s*host,\s*&method,/);
+	const prefixes = captures(remoteModels, /format!\("([\w.]+)\{action\}"\)/g);
+	expect(prefixes).toHaveLength(2);
+	const [accountPrefix, globalPrefix] = prefixes;
+	for (const [, action, account] of models.matchAll(/\bremote_models\(\s*&?\w+,\s*"(\w+)",\s*(\w+\??),/g)) {
+		sent.add(globalPrefix + action);
+		if (account !== "None") sent.add(accountPrefix + action);
+	}
 	// Operations selected from an enum, shared constant or dynamically built tab name.
 	const tab = source(`${devices}tab.rs`);
 	for (const name of captures(tab, /\.tab_method\("(\w+)"\)/g)) sent.add(`tab.${name}`);
