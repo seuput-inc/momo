@@ -862,12 +862,17 @@ pub(in crate::pool) async fn command(
             .map_err(Fault::internal)?;
         return Ok(json!({"type":"response","command":kind,"success":true,"data":data}));
     }
+    // Stock omp has no transcript page RPC. Keep the same bridge route and
+    // argument checks as a page, including when a cursor is supplied.
+    let local = if stock && kind == "get_transcript_page" {
+        LocalCommand::from_page(&request)
+            .ok_or_else(|| Fault::invalid_params("Invalid transcript page request"))?
+    } else {
+        LocalCommand::internal(request)
+    };
     // A lane can decline a command while its session is changing. Only the
     // absence of the tab itself means that the session was closed.
-    match lane
-        .command(LocalCommand::internal(request), timeout)
-        .await?
-    {
+    match lane.command(local, timeout).await? {
         Some(response) => Ok(response),
         None if ctx.with(|p| p.entry(tab).is_none()) => Err(gone()),
         None => Ok(json!({"type":"response","command":kind,"success":false,
@@ -948,6 +953,51 @@ fn worker_branch_preserves_the_last_component_and_custom_prefix() {
         split_branch(None, "x"),
         ("momo/agent/".into(), "agent-x".into())
     );
+}
+
+#[tokio::test]
+async fn live_omp_transcript_pages_use_the_gui_route_only_for_stock() {
+    use crate::agent::{BackendId, DirectApiProvider, ProviderCliKind};
+    let (_dir, ctx) = pool::desktop_resume::test_desktop();
+    let lane = "control-transcript";
+    let page = json!({"messages":[{"role":"assistant","content":"hello"}],"totalMessages":2,
+        "startIndex":1,"prevCursor":"older"});
+    let mut seen = crate::sidecar::register_test_command_lane_with_state(lane, Some(page.clone()));
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    let read = |request| command(&ctx, "held", request, Duration::from_secs(5));
+    let last = json!({"type":"get_transcript_page","fromEnd":true,"limit":1});
+    let answer = read(last.clone()).await.unwrap();
+    assert_eq!(seen.try_recv().unwrap(), json!({"gui":true,"command":last}));
+    assert_eq!(answer["data"], page);
+    let older =
+        json!({"type":"get_transcript_page","cursor":answer["data"]["prevCursor"],"limit":1});
+    read(older.clone()).await.unwrap();
+    assert_eq!(
+        seen.try_recv().unwrap(),
+        json!({"gui":true,"command":older})
+    );
+    for bad in [
+        json!({"type":"get_transcript_page","spawnId":1}),
+        json!({"type":"get_transcript_page","id":"gui-m-1"}),
+    ] {
+        assert_eq!(read(bad).await.unwrap_err().code, "invalid_params");
+    }
+    assert!(seen.try_recv().is_err());
+    for backend in [
+        BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+        BackendId::ProviderCli(ProviderCliKind::Codex),
+        BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        BackendId::DirectApi(DirectApiProvider::Anthropic),
+    ] {
+        ctx.with(|p| p.entry_mut("held").unwrap().backend = Some(backend));
+        read(last.clone()).await.unwrap();
+        assert_eq!(
+            seen.try_recv().unwrap(),
+            json!({"gui":false,"command":last})
+        );
+    }
+    ctx.name_lane("held", None);
 }
 
 // Share the peer loopback's process-lifetime desktop.

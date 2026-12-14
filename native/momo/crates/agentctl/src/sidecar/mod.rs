@@ -1063,6 +1063,16 @@ pub fn register_test_command_lane_with_state(
                 {
                     let _=reply.send(Ok(Some(serde_json::json!({"type":"response","command":"get_state","success":true,"data":state}))));
                 }
+                Msg::LocalCommand { command, reply, .. }
+                    if command.0["type"] == "get_transcript_page" =>
+                {
+                    let gui = matches!(command.1, Some(lane::PageGui::Transcript));
+                    seen.send(serde_json::json!({"gui":gui,"command":command.0}))
+                        .unwrap();
+                    let _ = reply.send(Ok(Some(serde_json::json!({
+                        "type":"response","command":"get_transcript_page","success":true,"data":state
+                    }))));
+                }
                 Msg::SubmitTurn {
                     command,
                     reply,
