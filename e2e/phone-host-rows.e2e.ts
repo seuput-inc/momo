@@ -72,8 +72,6 @@ async function makeBuildB(): Promise<string> {
 	const worker = await fs.readFile(workerPath, "utf8");
 	await fs.writeFile(htmlPath, html.replaceAll(a.entry, entry).replaceAll(a.id, id));
 	await fs.writeFile(workerPath, worker.replaceAll(a.entry, entry).replaceAll(`"${a.id}"`, `"${id}"`));
-	// The build's own brotli copies are build A's: the server would send them (server.ts `#brotliOf`).
-	await Promise.all([fs.rm(`${htmlPath}.br`, { force: true }), fs.rm(`${workerPath}.br`, { force: true })]);
 	return out;
 }
 
