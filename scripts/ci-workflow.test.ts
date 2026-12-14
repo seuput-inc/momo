@@ -2,7 +2,14 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { parse } from "yaml";
-import { schedulePlans, selectShard } from "../.github/actions/native-check/unit-shard.mjs";
+import {
+	crateFilterCoverage,
+	includesCrate,
+	parseCrateFilter,
+	schedulePlans,
+	selectShard,
+	unitTestLegs,
+} from "../.github/actions/native-check/unit-shard.mjs";
 import costs from "./e2e-shard-costs.json";
 import { deal } from "./shard-deal";
 
@@ -101,6 +108,69 @@ it("keeps one focused shard and all 25 measured full-suite shards with a literal
 	expect(Math.min(...totals)).toBeGreaterThan(0);
 	// The longest indivisible file sets a lower bound. It should have a runner to itself.
 	expect(Math.max(...totals)).toBe(Math.max(...weights.values()));
+});
+
+interface NativeLeg {
+	os: string;
+	checks: string;
+	shard?: string;
+	"unit-crates"?: string;
+}
+
+function windowsReleaseLegs() {
+	const matrix: NativeLeg[] = jobs("release").native.strategy.matrix.include;
+	return matrix
+		.filter(leg => leg.os === "windows-latest")
+		.map(leg => ({
+			checks: leg.checks,
+			shard: leg.shard,
+			unitCrates: leg["unit-crates"],
+		}));
+}
+
+it("partitions all Windows lib tests exactly once, including future crates (#656)", () => {
+	const legs = windowsReleaseLegs();
+	expect(crateFilterCoverage(unitTestLegs(legs))).toEqual([]);
+	expect(legs.filter(leg => leg.checks === "clippy")).toHaveLength(1);
+	expect(legs.filter(leg => leg.checks === "integration")).toHaveLength(1);
+
+	// Each group builds whole test binaries. A second shard of any group would compile them twice again.
+	const groups = legs.filter(leg => leg.checks === "unit" || leg.checks === "integration");
+	expect(groups).toHaveLength(4);
+	for (const leg of groups) {
+		expect(leg.shard).toBeUndefined();
+		expect(parseCrateFilter(leg.unitCrates)).not.toBeNull();
+	}
+	const owners = (name: string) => groups.filter(leg => includesCrate(parseCrateFilter(leg.unitCrates), name));
+	expect(owners("momo_core")).toEqual([expect.objectContaining({ checks: "integration", unitCrates: "momo_core" })]);
+	expect(owners("momo_agentctl")).toEqual([expect.objectContaining({ checks: "unit", unitCrates: "momo_agentctl" })]);
+	expect(owners("momo_agent")).toEqual([
+		expect.objectContaining({ checks: "unit", unitCrates: "momo_agent,momo_services" }),
+	]);
+	expect(owners("momo_base")).toEqual(owners("momo_future"));
+	expect(owners("momo_base")).toHaveLength(1);
+});
+
+it("keeps the Windows crate split on a single workspace build per runner without manual concurrency caps (#656)", () => {
+	const release = jobs("release");
+	const native = release.native;
+	expect(native.needs).toBe("prepare");
+	expect(native.strategy["fail-fast"]).toBe(false);
+	expect(native.strategy["max-parallel"]).toBeUndefined();
+	expect(release.publish.needs).toContain("native");
+	expect(release.publish.if).toContain("needs.native.result == 'success'");
+	const dir = join(import.meta.dirname, "../.github/actions/native-check");
+	const action = readFileSync(join(dir, "action.yml"), "utf8");
+	const runner = readFileSync(join(dir, "unit-shard.mjs"), "utf8");
+	expect(runner).toContain("RUSTC_WRAPPER: buildWrapper(dir)");
+	expect(runner).toContain("NATIVE_UNIT_STUB_TESTS: standInList(plan.stubTests)");
+	expect(runner).toContain("NATIVE_UNIT_STUB_LIBS: standInList(plan.stubLibs)");
+	expect(runner).toContain('"test", "--locked", "--workspace", ...selection, "--no-run"');
+	expect(runner).toContain("missingLibBinaries(libManifests, targets)");
+	expect(runner).toContain("if (standIn) throw");
+	expect([JSON.stringify(native), action, runner].join("\n")).not.toMatch(
+		/CARGO_BUILD_JOBS|RUST_TEST_THREADS|--test-threads|--jobs\b|\s-j(?:\d|\s)/,
+	);
 });
 
 it.each(["win32", "linux"] as const)(

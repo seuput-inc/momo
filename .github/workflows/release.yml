@@ -16,8 +16,8 @@
 # `bun run gate` runs locally), all of it starting right after `prepare`:
 # `build` builds the app bundle (`out/`) once and uploads it; `static` runs
 # types, Biome and the surface policy. Two renderer shards run alongside
-# Momo's own Rust (fmt, clippy, `cargo test`, with Windows unit sharded 1/2 & 2/2
-# and macOS momo-core's unit tests on its integration leg)
+# Momo's own Rust (fmt, clippy, `cargo test`, with three Windows unit groups
+# and momo-core's unit tests on the Windows and macOS integration legs)
 # on Linux, Windows and macOS arm64; single-producer `bins-linux`, `bins-mac` and
 # `bins-win` warm `momo-bin` once per OS (zero cache contention) and `bins-win` /
 # Wave-2 `bins-mac-test` warm the Tauri hosts while keeping the Wave-1 macOS burst
@@ -929,6 +929,10 @@ jobs:
   # (Linux), clippy with warnings denied and `cargo test`, as ci.yml's `native`
   # (.github/actions/native-check). Much of the core is platform code that only
   # its own OS compiles and runs.
+  # Windows: run 49394112227 built all ten lib-test binaries twice (423/431 s even on exact cache hits)
+  # to split just their execution. Build each once. Base (106/117 s per half) can start early while its group
+  # links. Keep agentctl off the agent test runner and put core on integration, already building agentctl's lib.
+  # The negated group picks up new crates. All groups keep the workspace feature graph and test cache.
   # macOS arm64 runs momo-core's unit tests on the integration leg and every other lib crate's on the unit leg
   # (`unit-crates`, each the other's complement, one workspace build each): on one 3-vCPU, 7 GB runner the unit leg's
   # 19 units (all ten crates' tests beside nine libs) starved the lib chain they wait on, 192-811 s of build against
@@ -960,16 +964,21 @@ jobs:
             name: windows clippy
             checks: clippy
           - os: windows-latest
-            name: windows unit 1/2
+            name: windows unit (base and remaining crates)
             checks: unit
-            shard: "1/2"
+            unit-crates: "!momo_agent,momo_services,momo_agentctl,momo_core"
           - os: windows-latest
-            name: windows unit 2/2
+            name: windows unit (agent and services)
             checks: unit
-            shard: "2/2"
+            unit-crates: momo_agent,momo_services
+          - os: windows-latest
+            name: windows unit (agentctl)
+            checks: unit
+            unit-crates: momo_agentctl
           - os: windows-latest
             name: windows integration
             checks: integration
+            unit-crates: momo_core
           - os: macos-latest
             name: macos arm64 clippy (tests)
             checks: clippy-lib-test
