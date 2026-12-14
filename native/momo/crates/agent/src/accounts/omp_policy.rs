@@ -1,12 +1,13 @@
-//! An isolated OMP account may use Bedrock only after registering it. Host AWS credentials
-//! remain available to its tools. Stock resolves project, profile and CLI settings before we
-//! add the account restriction, because disabledProviders arrays replace each other.
+//! An isolated OMP account may use Bedrock or Apple's on-device model only after registering it.
+//! Host AWS credentials remain available to its tools. Stock resolves project, profile and CLI
+//! settings before we add the account restriction, because disabledProviders arrays replace each other.
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
     path::Path,
     process::Stdio,
+    sync::LazyLock,
     time::Duration,
 };
 
@@ -15,7 +16,18 @@ use serde::Deserialize;
 use tempfile::NamedTempFile;
 use tokio::{io::AsyncReadExt, process::Command};
 
-pub(super) const BEDROCK_PROVIDERS: [&str; 2] = ["amazon-bedrock", "bedrock-mantle"];
+/// Stock offers these to every profile without its own setup: Bedrock through the host's AWS
+/// credentials, and Apple's on-device model, which stock's model registry adds by itself on Apple
+/// silicon (`#addImplicitDiscoverableProviders`) and lists as `apple/on-device` ("Apple AFM 3 Core
+/// Advanced") whenever Apple Intelligence is on (#613). A profile serves one only once it registered
+/// it. The renderer reads the same list for a paired host whose core predates an entry.
+pub(super) fn registration_gated() -> &'static [&'static str] {
+    static GATED: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("omp-registration-gated.json"))
+            .expect("OMP registration-gated providers")
+    });
+    &GATED
+}
 
 /// Stock's available models include routes with no sign-in (e.g. Apple on-device).
 /// Only this profile's provider names are evidence for Settings. Never read secret data.
@@ -55,8 +67,9 @@ pub(super) fn registered(dir: &Path) -> BTreeSet<String> {
 
 pub(super) fn unregistered(dir: &Path) -> Vec<&'static str> {
     let active = registered(dir);
-    BEDROCK_PROVIDERS
-        .into_iter()
+    registration_gated()
+        .iter()
+        .copied()
         .filter(|id| !active.contains(*id))
         .collect()
 }
@@ -210,9 +223,9 @@ mod tests {
         fs::write(&models, "providers:\n  openai: {}\n").unwrap();
         assert_eq!(
             unregistered(dir.path()),
-            ["amazon-bedrock", "bedrock-mantle"]
+            ["amazon-bedrock", "bedrock-mantle", "apple"]
         );
-        fs::write(&models, "providers:\n  bedrock-mantle: {}\n").unwrap();
+        fs::write(&models, "providers:\n  bedrock-mantle: {}\n  apple: {}\n").unwrap();
         assert_eq!(unregistered(dir.path()), ["amazon-bedrock"]);
         let db = Connection::open(dir.path().join("agent.db")).unwrap();
         db.execute_batch("CREATE TABLE auth_credentials(provider TEXT, disabled_cause TEXT); INSERT INTO auth_credentials VALUES ('amazon-bedrock','signed out'), ('openai',NULL);").unwrap();
@@ -224,7 +237,25 @@ mod tests {
         .unwrap();
         assert!(unregistered(dir.path()).is_empty());
         fs::remove_file(models).unwrap();
-        assert_eq!(unregistered(dir.path()), ["bedrock-mantle"]);
+        assert_eq!(unregistered(dir.path()), ["bedrock-mantle", "apple"]);
+    }
+
+    /// Stock lists `apple/on-device` ("Apple AFM 3 Core Advanced") with no sign-in on an Apple
+    /// silicon Mac with Apple Intelligence on, unless `disabledProviders` names it (#613).
+    #[test]
+    fn apples_on_device_model_stays_off_until_the_profile_registers_it() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(unregistered(dir.path()).contains(&"apple"));
+        let models = dir.path().join("models.yml");
+        fs::write(&models, "providers:\n  apple: {}\n").unwrap();
+        assert!(!unregistered(dir.path()).contains(&"apple"));
+        fs::remove_file(models).unwrap();
+        let db = Connection::open(dir.path().join("agent.db")).unwrap();
+        db.execute_batch("CREATE TABLE auth_credentials(provider TEXT, disabled_cause TEXT); INSERT INTO auth_credentials VALUES ('apple','signed out');").unwrap();
+        assert!(unregistered(dir.path()).contains(&"apple"));
+        db.execute("UPDATE auth_credentials SET disabled_cause=NULL", [])
+            .unwrap();
+        assert!(!unregistered(dir.path()).contains(&"apple"));
     }
 
     #[test]
@@ -364,6 +395,8 @@ mod tests {
             for provider in ["amazon-bedrock", "bedrock-mantle"] {
                 assert_eq!(has(provider), available, "{provider}");
             }
+            // Listed without the overlay only on an Apple silicon Mac with Apple Intelligence on.
+            assert!(available || !has("apple"));
         }
         let mut child = command(&[
             "--mode",

@@ -5870,6 +5870,61 @@ fn a_stale_omp_session_cannot_publish_host_bedrock_to_an_unregistered_account() 
     assert_eq!(providers(&reopened, &explicit.id), ["openai"]);
 }
 
+/// The owner's MacBook (14 Dec 2026, omp 19.6.0, macOS 27): a profile signed in to Anthropic alone
+/// listed stock's `apple/on-device` as an Apple tab in the model picker (#613).
+#[test]
+fn an_isolated_omp_catalog_never_lists_apples_on_device_model_it_did_not_register() {
+    let temp = tempfile::tempdir().unwrap();
+    let reg = isolated_registry(temp.path());
+    let account = reg
+        .add_omp(AddOmpRequest {
+            label: "OMP".into(),
+            mode: OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap();
+    let dir =
+        PathBuf::from(&reg.resolve_session(&account.id).unwrap().isolated_env["OMP_AGENT_DIR"]);
+    rusqlite::Connection::open(dir.join("agent.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE auth_credentials(provider TEXT, disabled_cause TEXT);
+             INSERT INTO auth_credentials VALUES ('anthropic',NULL);",
+        )
+        .unwrap();
+    let rows = vec![
+        serde_json::from_value(json!({"provider":"anthropic","id":"claude-sonnet-4-6","name":"Claude Sonnet 4.6"}))
+            .unwrap(),
+        serde_json::from_value(json!({"provider":"apple","id":"on-device","name":"Apple AFM 3 Core Advanced","contextWindow":8192}))
+            .unwrap(),
+    ];
+    // What the picker, orchestration and a paired device read: the registry's list.
+    let listed = |reg: &AccountRegistry| {
+        reg.list().unwrap().accounts[0]
+            .cached_models
+            .iter()
+            .map(|model| format!("{}/{}", model.provider, model.id))
+            .collect::<Vec<_>>()
+    };
+    reg.sync_omp_models_for_account(Some(&account.id), rows.clone())
+        .unwrap();
+    assert_eq!(listed(&reg), ["anthropic/claude-sonnet-4-6"]);
+    // Set up in the profile's models.yml, it is the person's own route.
+    fs::write(dir.join("models.yml"), "providers:\n  apple: {}\n").unwrap();
+    reg.sync_omp_models_for_account(Some(&account.id), rows)
+        .unwrap();
+    assert_eq!(
+        listed(&reg),
+        ["anthropic/claude-sonnet-4-6", "apple/on-device"]
+    );
+    // A row an older core stored goes once the registration is gone.
+    fs::remove_file(dir.join("models.yml")).unwrap();
+    assert_eq!(
+        listed(&isolated_registry(temp.path())),
+        ["anthropic/claude-sonnet-4-6"]
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn isolated_omp_catalog_refresh_receives_its_union_and_releases_the_overlay() {
@@ -5900,7 +5955,7 @@ esac"#,
         serde_json::from_slice(&fs::read(temp.path().join("policy.json")).unwrap()).unwrap();
     assert_eq!(
         policy,
-        json!({"disabledProviders":["openrouter","amazon-bedrock","bedrock-mantle"]})
+        json!({"disabledProviders":["openrouter","amazon-bedrock","bedrock-mantle","apple"]})
     );
     let path = fs::read_to_string(temp.path().join("policy-path")).unwrap();
     assert!(!std::path::Path::new(path.trim()).exists());

@@ -1635,6 +1635,85 @@ describe("CoordinatorModelPicker", () => {
 			expect(document.body.querySelector("[data-model-picker-manage-accounts]")).toBeNull();
 		});
 
+		describe("Apple's on-device model a profile never connected (#613)", () => {
+			const sonnet = { ...ACCOUNTS[0].cachedModels[0], subProvider: "anthropic" };
+			// Stock omp lists it with no sign-in on an Apple silicon Mac with Apple Intelligence on.
+			const apple = {
+				id: "on-device",
+				name: "Apple AFM 3 Core Advanced",
+				provider: "apple",
+				subProvider: "apple",
+				contextWindow: 8_192,
+			};
+			const omp = {
+				...ACCOUNTS[0],
+				id: "acct_omp",
+				kind: "omp",
+				backend: { kind: "omp" },
+				label: "OMP",
+				identity: null,
+				storage: { kind: "omp_profile", isolated: true },
+				ompProviders: ["anthropic", "google-ai-ultra"],
+				cachedModels: [
+					sonnet,
+					apple,
+					{
+						id: "gemini-4-hydrogen",
+						name: "Gemini 4 Hydrogen",
+						provider: "google-ai-ultra",
+						subProvider: "google-ai-ultra",
+					},
+				],
+			} as RegisteredAccount;
+			const accounts = [omp, ACCOUNTS[0], codex];
+
+			async function expectNoApple() {
+				expect(tabNames()).toEqual(["Anthropic", "Google", "OpenAI"]);
+				expect(document.body.querySelector('[data-tab-id="apple"]')).toBeNull();
+				// The same model over the OMP sign-in and Claude Code stays one row.
+				expect(rowNames()).toEqual(["Claude Sonnet 4.6"]);
+				for (const query of ["apple", "AFM"]) {
+					await typeQuery(query);
+					expect(rowNames()).toEqual([]);
+				}
+				expect(document.body.textContent).not.toContain("Apple AFM 3 Core Advanced");
+			}
+
+			it("lists no Apple tab or row on this computer", async () => {
+				await open(accounts, { accountId: "acct_personal", modelId: "claude-sonnet-4-6" });
+				await expectNoApple();
+			});
+
+			it("lists none for a paired computer whose core still sends the row", async () => {
+				const tab = "paired-apple";
+				const device = "macbook";
+				const list = vi.fn(async () => ({ accounts, revision: 1 }));
+				Reflect.set(window, "omp", {
+					accountTarget: () => ({ accounts: { list } }),
+					rpc: { commandForTab: vi.fn(async () => ({ success: true, data: { model: sonnet } })) },
+				});
+				useRemoteStore.setState({
+					state: { hosts: [{ deviceId: device, name: "MacBook", state: "online" }] } as ReturnType<
+						typeof useRemoteStore.getState
+					>["state"],
+				});
+				useTabsStore.setState({
+					activeTabId: tab,
+					tabs: [{ id: tab, device, cwd: "/repo", kind: "agent", status: "ready", unreadDone: false }],
+				});
+				try {
+					useUiStore.setState({ modelPickerOpen: true });
+					await mount(tab);
+					await act(async () => {});
+					expect(list).toHaveBeenCalled();
+					await expectNoApple();
+				} finally {
+					useRemoteStore.getState().reset();
+					useTabsStore.getState().reset();
+				}
+			});
+		});
+
 		describe("accounts of one provider", () => {
 			const model = (id: string, name: string) => ({ id, name, provider: "anthropic", contextWindow: 200_000 });
 			const OPUS = model("claude-opus-5-5", "Opus 5.5");
