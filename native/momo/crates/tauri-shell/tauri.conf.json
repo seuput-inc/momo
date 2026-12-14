@@ -15,6 +15,10 @@
     "macOS": {
       "minimumSystemVersion": "14.0.0"
     },
-    "icon": ["../../../../resources/icon.png", "../../../../resources/icon.ico", "../../../../resources/icon.icns"]
+    "icon": [
+      "../../../../resources/brand/default-window-icon.png",
+      "../../../../resources/icon.ico",
+      "../../../../resources/icon.icns"
+    ]
   }
 }
