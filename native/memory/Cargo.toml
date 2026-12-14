@@ -229,6 +229,11 @@ all = { level = "warn", priority = -1 }
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+# Momo: size over speed for the binary every install ships (`crates/ai-memory-cli/build.rs` also drops the macOS
+# export trie). `panic` stays `unwind`: nothing here calls `catch_unwind`, but the server keeps running past a
+# panicking task through tokio's `JoinError` (`StoreError::PoolPanic` from the reader pool and the password KDF, the
+# wiki watcher's walk, the health probe), where `abort` would end the whole per-user service.
+opt-level = "s"
 
 [profile.dev]
 opt-level = 0

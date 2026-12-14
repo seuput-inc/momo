@@ -29,9 +29,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRenameBlocked, RENAME_RETRY_MS } from "../resources/gui-bridge/rename-retry";
+import compatibility from "../src/shared/app-compatibility.json";
 import { withoutGitSelectors } from "../src/shared/git-env";
 import { cargoEnv, cargoPath, rustcPath } from "./cargo";
-import { releaseStripEnv, stripMachO } from "./mac-strip";
+import { releaseLinkEnv, releaseStripEnv, stripMachO } from "./mac-strip";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const NATIVE_DIR = path.join(REPO_ROOT, "native", "momo");
@@ -83,6 +84,7 @@ export function sourceFiles(root = REPO_ROOT): string[] {
 		"resources/gui-bridge/turn-scope-policy.json",
 		"resources/gui-bridge/worker-contract.json",
 		"src/shared/native-agent-templates.json",
+		"src/shared/app-compatibility.json",
 		"src/shared/omp-minimum.json",
 		"src/shared/ipc-error-codes.ts",
 		"src/shared/ipc-types.ts",
@@ -162,7 +164,8 @@ export function fingerprintEnv(
 	// cleaned compiled the same sources again.
 	const cargoEnvKey = new RegExp(/^CARGO_(BUILD_(?!JOBS$)|PROFILE_RELEASE_|TARGET_|ENCODED_RUSTFLAGS$)/.source, flags);
 	// GitHub's `ImageOS` (macos15, ubuntu24, win25) names the OS a binary is built for; `ImageVersion` (the weekly image
-	// build) does not: the toolchain is pinned by rust-toolchain.toml, the macOS floor by MACOSX_DEPLOYMENT_TARGET.
+	// build) does not: the toolchain is pinned by rust-toolchain.toml, the macOS floor by app-compatibility.json (the
+	// `MACOSX_DEPLOYMENT_TARGET` `buildNative` sets).
 	// Keying on it split the `momo-bin` cache while a new image rolled out, `bins-mac` and `mac`/`mac-native` landing
 	// on different builds of the same image and each building its own copy.
 	const compilerEnvKey = new RegExp(
@@ -362,7 +365,14 @@ export function buildNative(options: { quiet?: boolean } = {}): string {
 	const started = Date.now();
 	const run = spawnSync(cargo, ["build", "--locked", "--release", "--workspace"], {
 		cwd: NATIVE_DIR,
-		env: { ...cargoEnv(cargo), ...releaseStripEnv(), CARGO_BUILD_DEP_INFO_BASEDIR: NATIVE_DIR },
+		env: {
+			...cargoEnv(cargo),
+			...releaseStripEnv(),
+			...releaseLinkEnv(),
+			// The app's macOS floor (the bundle's `LSMinimumSystemVersion`), as build-tauri.ts builds the shell for.
+			...(process.platform === "darwin" ? { MACOSX_DEPLOYMENT_TARGET: compatibility.minimumMacOS } : {}),
+			CARGO_BUILD_DEP_INFO_BASEDIR: NATIVE_DIR,
+		},
 		stdio: options.quiet ? ["ignore", "ignore", "pipe"] : "inherit",
 		encoding: "utf8",
 	});

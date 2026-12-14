@@ -20,6 +20,21 @@ export function releaseStripEnv(platform: string = process.platform): Record<str
 	return platform === "darwin" ? { CARGO_PROFILE_RELEASE_STRIP: "none" } : {};
 }
 
+/**
+ * Link arguments of `build-native.ts`'s release executables on `platform` (`MOMO_BIN_LINK_ARGS`, which the build
+ * scripts of `momo-core` and the CLI hand their own binary alone: `native/momo/crates/core/release_link.rs`).
+ *
+ * ld64 puts every global symbol of an executable into its export trie, and without LTO a Rust executable has
+ * hundreds of thousands. `/usr/bin/strip` then unlinks the trie's root and keeps its bytes: v0.18.1's `momo-core` had
+ * 40.4 of its 143.3 MiB in a trie that names one symbol (about 9 MiB of the LZFSE DMG). `-exported_symbol,_main`
+ * exports `_main` alone, which leaves a trie of a few bytes; dyld starts the executable through `LC_MAIN`, and nothing
+ * looks up a symbol of Momo's executables by name. Off macOS, nothing: MSVC's `link.exe` would only warn on a `-Wl,`
+ * option.
+ */
+export function releaseLinkEnv(platform: string = process.platform): Record<string, string> {
+	return platform === "darwin" ? { MOMO_BIN_LINK_ARGS: "-Wl,-exported_symbol,_main" } : {};
+}
+
 /** Thin 64-bit Mach-O (either byte order) or a universal binary. */
 const MACH_O_MAGICS = new Set([0xfeedfacf, 0xcffaedfe, 0xcafebabe, 0xbebafeca]);
 

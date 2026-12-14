@@ -44,6 +44,11 @@ opt-level = "s"
 # took 16m 49s on hosted macOS arm64 (7 GiB RAM swap) and 10m 32s on Windows in run 47983026333, pushing the
 # release critical path to 25 min. Keeping `momo-core` at `opt-level = 0` while all CPU-bound dependencies stay
 # at `opt-level = "s"` cuts cold compile CPU by ~3.7x (~2-3 min on CI runners).
+# Measured again on 14 Dec 2026 for this crate and the six split from it below, with the dead export trie gone
+# (`releaseLinkEnv`, `scripts/mac-strip.ts`), on an M4 at `workerBudget()` jobs (2): `0` 61 s, 102 CPU-s, 4.3 GiB
+# summed compiler RSS, `momo-core` 31.3 MiB LZFSE; `"s"` 306 s, 594 CPU-s, 6.1 GiB, 29.7 MiB; `"z"` 277 s, 538 CPU-s,
+# 5.7 GiB, 28.7 MiB; `1` 342 s, 657 CPU-s, 5.5 GiB, 36.5 MiB. Five times the build for 1.6-2.6 MiB of DMG, and too
+# close to the 7 GiB runner.
 opt-level = 0
 
 [profile.release.package.momo-base]

@@ -1,6 +1,6 @@
 //! Embeds Momo's built-in skills (`resources/momo-builtin/skills/<topic>/SKILL.md` and `references/*.md`) so
 //! `momo skills get` serves the docs of exactly this binary, offline. `scripts/build-native.ts` fingerprints the same
-//! folder.
+//! folder. Also hands the `momo` binary the release link arguments that script names (`crates/core/release_link.rs`).
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -9,11 +9,15 @@ use std::{env, fs};
 #[path = "src/skill_files.rs"]
 mod skill_files;
 
+#[path = "../core/release_link.rs"]
+mod release_link;
+
 fn literal(path: &Path) -> String {
     format!("{:?}", path.to_str().expect("a UTF-8 path"))
 }
 
 fn main() {
+    release_link::forward();
     let manifest = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
     // The checkout root, four folders above crates/cli. Not `canonicalize`: on Windows that gives a `\\?\` path, which
     // Cargo's dep-info then carries and `scripts/build-native.ts` cannot match to the fingerprint.
