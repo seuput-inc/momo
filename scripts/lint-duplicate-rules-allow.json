@@ -2,11 +2,10 @@
 	{
 		"rule": "/^ {0,3}(`{3,}|~{3,})/",
 		"files": [
-			"src/renderer/components/tools/media/chat-media.ts",
 			"src/renderer/lib/list-continue.ts",
 			"src/shared/file-mentions.ts"
 		],
-		"reason": "Known duplicate: CommonMark's fence opener in chat-media.ts, list-continue.ts and src/shared/file-mentions.ts; merge into one shared export."
+		"reason": "Known duplicate: CommonMark's fence opener in list-continue.ts and src/shared/file-mentions.ts; merge into one shared export."
 	},
 	{
 		"rule": "/key|token|secret|password/i",

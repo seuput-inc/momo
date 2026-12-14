@@ -42,7 +42,7 @@ import {
 	MenuButton,
 } from "../common";
 import { A2uiChatCard } from "../tools";
-import { isAbsoluteChatPath, referencedFiles } from "../tools/media/chat-media";
+import { isAbsoluteChatPath } from "../tools/media/chat-media";
 import { ToolImage } from "../tools/media/ToolImage";
 import { type RunningIndicator, ToolCard } from "../tools/ToolCard";
 import { AgentCommunication } from "./AgentCommunication";
@@ -53,7 +53,7 @@ import { CustomMessageCard, isCustomMessageCardType, MailNote, MemoryRecallNote,
 import { DividerRow } from "./cards/DividerRow";
 import { useDisclosure } from "./disclosure-store";
 import { stripVisualDirectiveLines } from "./inline-visual-directive";
-import { type PromptFile, PromptFiles, ReplyFiles } from "./ReplyFiles";
+import { type PromptFile, PromptFiles } from "./PromptFiles";
 import { isRestartNote, RestartNote } from "./RestartNote";
 import { ReasoningRow, reasoningDisclosureKey } from "./reasoning/ReasoningRow";
 import { MessageTimestamp } from "./rows/MessageTimestamp";
@@ -931,16 +931,6 @@ export const MessageBubble = memo(function MessageBubble({
 			}
 		}
 	}
-	// Media and documents the reply links or quotes play or open under it, once each
-	// (an image embed or a raw <video> already renders in place).
-	const references = isAssistant
-		? referencedFiles(
-				content
-					.flatMap(block => (block.type === "text" && isRenderableMessageText(block.text) ? [block.text] : []))
-					.join("\n\n"),
-			)
-		: [];
-
 	const failure =
 		(Boolean(message.errorMessage) && !silentAbort) || stopped || (isAssistant && message.stopReason === "error");
 	if (blocks.length === 0 && !failure && !customLabel && !isSteering) return null;
@@ -969,7 +959,6 @@ export const MessageBubble = memo(function MessageBubble({
 					</div>
 				)}
 				{blocks}
-				<ReplyFiles references={references} message={message} />
 				{failure && (
 					<TurnErrorNotice
 						claudeRoute={route?.provider === message.provider ? route : undefined}

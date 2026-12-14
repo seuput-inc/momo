@@ -1,11 +1,10 @@
 /**
- * The chat's players and the files a reply names. A local tab's audio/video
+ * The chat's players, links, embeds and attachments. A local tab's audio/video
  * plays from main's `momo-media://` stream (any size, seekable); a paired host's
  * tab reads its bytes through `fs.readBinary` under the host's cap. Everything
  * reads only once it nears the viewport, for the tab it belongs to; missing,
  * refused, oversized and undecodable recordings show their chip; a player never
- * autoplays or loops and starts muted; every other file is a FileCard
- * (FileCard.test.tsx); a picture a tool already showed is not drawn twice.
+ * autoplays or loops and starts muted.
  */
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
@@ -18,16 +17,12 @@ import type {
 	IpcFsReadImageResult,
 	IpcFsReadResult,
 } from "../../../../shared/ipc-types";
-import type { AgentMessage } from "../../../../shared/rpc-types";
 import { I18nProvider } from "../../../lib/i18n";
 import { MarkdownRenderer, preloadMarkdownPipeline } from "../../../lib/markdown";
-import { useMessagesStore } from "../../../stores/messages";
-import { useSessionStore } from "../../../stores/session";
 import { SessionRuntimeProvider } from "../../../stores/session-runtime-context";
-import { type ToolEntry, useToolsStore } from "../../../stores/tools";
 import { useUiStore } from "../../../stores/ui";
 import { MessageBubble } from "../../chat/MessageBubble";
-import { ReplyFiles } from "../../chat/ReplyFiles";
+import { FileCard } from "./FileCard";
 import { ChatMedia, ToolResultMedia } from "./ToolMedia";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -136,9 +131,6 @@ afterEach(async () => {
 	await act(async () => root?.unmount());
 	container?.remove();
 	useUiStore.setState({ filePreviewPath: null });
-	useToolsStore.getState().reset();
-	useMessagesStore.getState().reset();
-	useSessionStore.setState({ cwd: "" });
 	vi.restoreAllMocks();
 	Reflect.deleteProperty(globalThis, "IntersectionObserver");
 });
@@ -320,142 +312,27 @@ describe("files a reply names", () => {
 		expect(script).not.toContain("data-chat-media");
 	});
 
-	it("lists the files a reply names under it, once each", () => {
-		const html = renderToStaticMarkup(
-			<I18nProvider>
-				<MessageBubble
-					message={{
-						role: "assistant",
-						content: [
-							{
-								type: "text",
-								text: "Saved [the demo](out/demo.webm), `out/demo.webm`, `tone.mp3`, `report.pdf` and [the page](site/index.html).",
-							},
-						],
-						timestamp: "2026-10-14T00:00:00Z",
-					}}
-				/>
-			</I18nProvider>,
-		);
-		const list = parseHTML(`<div>${html}</div>`).document.querySelector("[aria-label='Files in this reply']");
-		expect(list?.querySelectorAll("[data-chat-media='video']")).toHaveLength(1);
-		expect(list?.querySelectorAll("[data-chat-media='audio']")).toHaveLength(1);
-		expect(list?.querySelector("[data-file-card='pdf']")).not.toBeNull();
-		expect(list?.querySelector("[data-file-card='html'] .omp-file-card-name")?.textContent).toBe("index.html");
-	});
-
-	it("draws pictures the reply names, except one a tool of this tab already showed", async () => {
+	it("keeps links and quoted paths inline and opens the linked file on click", async () => {
 		install();
-		useSessionStore.setState({ cwd: "/w" });
-		const shot: ToolEntry = {
-			toolName: "read",
-			args: { path: "shots/home.png" },
-			status: "done",
-			streamingArgs: "",
-			isError: false,
-			startTime: 1,
-			endTime: 2,
-			result: {
-				content: [{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }],
-				details: { mediaPath: "/w/shots/home.png" },
-			},
-		};
-		useToolsStore.setState({ finishedTools: new Map([["read-1", shot]]), finishedVersion: 1 });
-		await mount(
-			<ReplyFiles
-				references={[
-					{ path: "shots/home.png", kind: "image" },
-					{ path: "./out/chart.svg", kind: "image" },
-				]}
-			/>,
-		);
-		const thumbs = [...container.querySelectorAll("[data-file-card='image']")];
-		expect(thumbs).toHaveLength(1);
-		expect(thumbs[0]?.querySelector("img")?.getAttribute("src")).toBe(PNG);
-		expect(fs.readImage.mock.calls).toEqual([["./out/chart.svg"]]);
-	});
-
-	it.each(["mediaPath", "argument"])(
-		"preserves raw tool %s characters when comparing Markdown file URLs",
-		async source => {
-			install();
-			useSessionStore.setState({ cwd: "/repo" });
-			const shown = ["a.png#1.png", "b.png?2.png", "issue #593/shot.png", "shot:1.png", "literal%20space.png"];
-			const other = ["a.png", "b.png", "literal space.png"];
-			const transcript: AgentMessage[] = shown.flatMap((path): AgentMessage[] => [
-				{
-					role: "assistant",
-					content: [
-						{
-							type: "toolCall",
-							id: path,
-							name: "read",
-							arguments: { path: source === "argument" ? path : "unused.png" },
-						},
-					],
-				},
-				{
-					role: "toolResult",
-					toolCallId: path,
-					toolName: "read",
-					details: source === "mediaPath" ? { mediaPath: `/repo/${path}` } : {},
-					content: [{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }],
-				},
-			]);
-			const message: AgentMessage = {
-				role: "assistant",
-				content: [...shown, ...other].map(path => `[file](file:///repo/${encodeURIComponent(path)})`).join(" "),
-			};
-			transcript.push(message);
-			useToolsStore.getState().hydrateMessages(transcript);
-			useMessagesStore.setState({ messages: transcript });
-			await mount(<MessageBubble message={message} />);
-			expect(
-				[...container.querySelectorAll("[data-reply-files] .omp-file-card-name")].map(el => el.textContent),
-			).toEqual(other);
-		},
-	);
-
-	it("matches a paired /blob picture by its source file, keeping unreadable images and the next turn's links", async () => {
-		install();
-		useSessionStore.setState({ cwd: "C:\\work" });
-		const transcript: AgentMessage[] = [
-			{ role: "user", content: "Show the results" },
-			{
-				role: "assistant",
-				content: ["read", "missing"].map(id => ({
-					type: "toolCall",
-					id,
-					name: "read",
-					arguments: { path: `${id}.png` },
-				})),
-			},
-			{
-				role: "toolResult",
-				toolCallId: "read",
-				toolName: "read",
-				details: { mediaPath: "file:///c:/work/%ED%95%9C%20image.png?rev=1" },
-				content: [{ type: "image", data: "", blobUrl: "/blob/tok_1-A", mimeType: "image/png" }],
-			},
-			{
-				role: "toolResult",
-				toolCallId: "missing",
-				toolName: "read",
-				content: [{ type: "image", data: "", mimeType: "image/png" }],
-			},
-			{ role: "user", steering: true, content: "Link them, too" },
-		];
-		const message: AgentMessage = {
-			role: "assistant",
-			content: "[A](./folder/../한%20image.png) [B](missing.png) [C](next.png)",
-		};
-		transcript.push(message, { role: "user", content: "Next" }, { role: "assistant", content: "![later](next.png)" });
-		useToolsStore.getState().hydrateMessages(transcript);
-		useMessagesStore.setState({ messages: transcript });
-		await mount(<MessageBubble message={message} />);
-		expect(
-			[...container.querySelectorAll("[data-reply-files] .omp-file-card-name")].map(name => name.textContent),
-		).toEqual(["missing.png", "next.png"]);
+		const text = [
+			"[shot.png](file:///other/my%20shot.png) [app.zip](file:///other/app.zip)",
+			"[ipc.ts](file:///other/ipc.ts) [src](file:///other/src)",
+			"[clip](out/demo.webm) `out/tone.mp3` `out/report.pdf` out/chart.svg [page][site]",
+			"",
+			"[site]: site/index.html",
+		].join("\n");
+		await mount(<MessageBubble message={{ role: "assistant", content: text }} />);
+		expect(container.querySelector("[data-reply-files], [data-file-card], [data-chat-media], img")).toBeNull();
+		expect(fs.readImage).not.toHaveBeenCalled();
+		expect(fs.mediaStream).not.toHaveBeenCalled();
+		expect(fs.stat).not.toHaveBeenCalled();
+		for (const name of ["app.zip", "ipc.ts", "src"]) {
+			expect(container.querySelector(`a[href="file:///other/${name}"]`)?.textContent).toBe(name);
+		}
+		const link = container.querySelector('a[href="file:///other/my%20shot.png"]');
+		expect(link?.textContent).toBe("shot.png");
+		await act(async () => link?.dispatchEvent(new Event("click", { bubbles: true })));
+		expect(useUiStore.getState().filePreviewPath).toBe("/other/my shot.png");
 	});
 
 	it("shows a picture it cannot read as a compact file chip, never a broken image", async () => {
@@ -468,19 +345,11 @@ describe("files a reply names", () => {
 				code: "file_not_found",
 			})),
 		});
-		await mount(<ReplyFiles references={[{ path: "gone.png", kind: "image" }]} />);
+		await mount(<FileCard path="gone.png" />);
 		expect(container.querySelector("img")).toBeNull();
 		expect(container.querySelector("[data-file-card='image']")?.getAttribute("data-shape")).toBe("row");
 		expect(container.querySelector("[data-file-card='image'] .omp-file-card-chip-icon")).not.toBeNull();
 		expect(container.querySelector("[data-file-card='image'] .omp-file-card-name")?.textContent).toBe("gone.png");
-	});
-
-	it("draws nothing for a document the reply names that is gone, never a Deleted card", async () => {
-		install({ stat: vi.fn(async () => ({ ok: false, error: "missing", code: "file_not_found" })) });
-		await mount(<ReplyFiles references={[{ path: "요구사항.csv", kind: "document" }]} />);
-		await vi.waitFor(() => expect(window.omp.fs.stat).toHaveBeenCalled());
-		await vi.waitFor(() => expect(container.querySelector("[data-file-card]")).toBeNull());
-		expect(container.textContent).not.toContain("Deleted");
 	});
 
 	it("draws the files a prompt attached as cards under it, without the line that only named them", () => {
@@ -492,7 +361,7 @@ describe("files a reply names", () => {
 						content: [
 							{
 								type: "text",
-								text: 'Read this\n@"/up/this-computer/u1/report v2.docx"\nand @notes.md too, with @"C:\\Users\\kim\\My Docs\\plan.docx" and @kim',
+								text: 'Read this\n@photo.png\n@"/up/this-computer/u1/report v2.docx"\nand @notes.md too, with @"C:\\Users\\kim\\My Docs\\plan.docx" and @kim',
 							},
 						],
 						timestamp: "2026-10-14T00:00:00Z",
@@ -503,6 +372,7 @@ describe("files a reply names", () => {
 		const doc = parseHTML(`<div>${html}</div>`).document;
 		const cards = [...doc.querySelectorAll("[data-prompt-files] [data-file-card]")];
 		expect(cards.map(card => card.querySelector(".omp-file-card-name")?.textContent)).toEqual([
+			"photo.png",
 			"report v2.docx",
 			"notes.md",
 			"plan.docx",
@@ -518,33 +388,8 @@ describe("files a reply names", () => {
 		expect(text).toBe("Read this\nand @notes.md too, with plan.docx and @kim");
 	});
 
-	it("keeps source and folder links in the reply and shows only the archive below it", async () => {
+	it("shows a picture the reply embeds once, in place, and leaves other files as links", async () => {
 		install();
-		useSessionStore.setState({ cwd: "/w" });
-		const links = [
-			"[local.ts](file:///w/local.ts)",
-			"[ipc.ts](file:///other/ipc.ts)",
-			"[src](file:///other/src)",
-			"[app.zip](file:///other/app.zip)",
-		];
-		await mount(
-			<MessageBubble
-				message={{
-					role: "assistant",
-					content: [{ type: "text", text: links.join(" ") }],
-					timestamp: "2026-10-14T00:00:00Z",
-				}}
-			/>,
-		);
-		expect(container.querySelector('a[href="file:///other/ipc.ts"]')?.textContent).toBe("ipc.ts");
-		expect(container.querySelector('a[href="file:///other/src"]')?.textContent).toBe("src");
-		expect(
-			[...container.querySelectorAll("[data-reply-files] .omp-file-card-name")].map(name => name.textContent),
-		).toEqual(["app.zip"]);
-	});
-	it("shows a picture the reply embeds once, in place, and keeps cards for files it only links", async () => {
-		install();
-		useSessionStore.setState({ cwd: "/w" });
 		const text = [
 			"![after](/shots/mail-attachments-top-after.png)",
 			"",
@@ -556,11 +401,8 @@ describe("files a reply names", () => {
 				message={{ role: "assistant", content: [{ type: "text", text }], timestamp: "2026-12-11T00:00:00Z" }}
 			/>,
 		);
-		await vi.waitFor(() =>
-			expect(
-				[...container.querySelectorAll("[data-reply-files] .omp-file-card-name")].map(name => name.textContent),
-			).toEqual(["linked.png", "report.pdf"]),
-		);
+		expect(container.querySelector("[data-file-card]")).toBeNull();
+		expect(container.querySelectorAll("img")).toHaveLength(1);
 		expect(container.querySelector('img[alt="after"]')).not.toBeNull();
 	});
 });

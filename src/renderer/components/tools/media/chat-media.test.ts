@@ -1,13 +1,12 @@
 /**
  * Where the chat finds audio, video and documents: stock tool results carry
  * them only as paths (read's mediaPath, write's resolvedPath, tts's saved file,
- * a browser recording's returned path), and replies name them by link or as a
- * quoted path.
+ * a browser recording's returned path).
  */
 import { describe, expect, it } from "vitest";
 import type { ToolEntry } from "../../../stores/tools";
 import { workOutcomes } from "../../chat/work/work-view";
-import { chatMediaKind, chatReferenceKind, localFilePath, referencedFiles, toolResultMedia } from "./chat-media";
+import { chatMediaKind, chatReferenceKind, localFilePath, toolResultMedia } from "./chat-media";
 
 describe("chat media kinds", () => {
 	it("follows the Files viewer's extension table", () => {
@@ -45,15 +44,13 @@ it.each([
 	["file:///C:/Users/test/shot.png", "C:/Users/test/shot.png"],
 	["file://localhost/c:/My%20Files/%ED%95%9C.png#L10-L20", "c:/My Files/한.png"],
 	["file:///Users/test/My%20shot.png", "/Users/test/My shot.png"],
-])("uses the same path for a link and its file card: %s", (href, path) => {
+])("decodes the path of a file link: %s", (href, path) => {
 	expect(localFilePath(href)).toBe(path);
-	expect(referencedFiles(`[shot](${href})`)).toEqual([{ path, kind: "image" }]);
 });
 
-it("preserves a UNC link's authority and waits for a click to read it", () => {
+it("preserves a UNC link's authority", () => {
 	const href = "file://server/share/a%20b.png";
 	expect(localFilePath(href)).toBe("//server/share/a b.png");
-	expect(referencedFiles(`[shot](${href})`)).toEqual([]);
 });
 
 describe("tool result media", () => {
@@ -131,62 +128,6 @@ describe("tool result media", () => {
 		expect(outcome.media).toEqual([
 			{ path: "/w/out/demo.webm", kind: "video" },
 			{ path: "tone.mp3", kind: "audio" },
-		]);
-	});
-});
-
-describe("files a reply names", () => {
-	it("finds linked and quoted media and documents, in order, once each", () => {
-		const reply = [
-			"Rendered [the demo](out/demo.mp4) and the narration `out/voice.mp3`.",
-			"The report is [here](<docs/my report.pdf>) and `./out/demo.mp4` again.",
-			"See also [site][page].",
-			"",
-			"[page]: site/index.html",
-		].join("\n");
-		expect(referencedFiles(reply)).toEqual([
-			{ path: "out/demo.mp4", kind: "video" },
-			{ path: "out/voice.mp3", kind: "audio" },
-			{ path: "docs/my report.pdf", kind: "pdf" },
-			{ path: "site/index.html", kind: "html" },
-		]);
-	});
-
-	it("skips embeds, fenced code, commands, web links and plain files", () => {
-		const reply = [
-			"![inline](out/inline.mp4) plays in place.",
-			"Ran `ffmpeg -i in.mp4 out.mp4` and `rm *.mp4`.",
-			"Online: [video](https://example.com/clip.mp4), source `src/app.ts`.",
-			"```sh",
-			"open `fenced.mp4`",
-			"[fenced](fenced.webm)",
-			"```",
-		].join("\n");
-		expect(referencedFiles(reply)).toEqual([]);
-	});
-
-	it("keeps external source, text and folder citations inline alongside a linked archive", () => {
-		const reply = [
-			"[ipc.ts](file:///other/ipc.ts) [lib.rs](/other/lib.rs) [summary.md](file:///other/summary.md)",
-			"[notes](C:\\other\\notes.txt) [src](file:///other/src) [out](/other/out/)",
-			"[line](/other/ipc.ts#L42) [archive](/other/dist/app.zip)",
-		].join("\n");
-		expect(referencedFiles(reply)).toEqual([{ path: "/other/dist/app.zip", kind: "file" }]);
-	});
-	it("drops a picture the reply already embeds, however a link or quote names it again", () => {
-		const reply = [
-			"![after](/tmp/shots/mail-attachments-top-after.png)",
-			"Saved [mail-attachments-top-after.png](file:///tmp/shots/mail-attachments-top-after.png).",
-			"![spaced](<./out/my shot.png>) is [this one](out/my%20shot.png), also `out/my shot.png`.",
-			'<img src="file:///C:/shots/win.png"> is [win.png](C:\\shots\\win.png).',
-			"[only linked](/tmp/shots/linked-only.png) [report](/tmp/shots/report.pdf) [bundle](/tmp/shots/app.zip)",
-			"[doc](file:///tmp/shots/notes.docx) ![pdf embed](/tmp/shots/report.pdf)",
-		].join("\n");
-		expect(referencedFiles(reply)).toEqual([
-			{ path: "/tmp/shots/linked-only.png", kind: "image" },
-			{ path: "/tmp/shots/report.pdf", kind: "pdf" },
-			{ path: "/tmp/shots/app.zip", kind: "file" },
-			{ path: "/tmp/shots/notes.docx", kind: "document" },
 		]);
 	});
 });

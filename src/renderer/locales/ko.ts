@@ -3717,7 +3717,6 @@ export const ko: Record<string, string> = {
 	"chat.media.unavailable": "파일을 불러올 수 없어요",
 	"chat.media.unplayable": "여기서 재생할 수 없는 파일이에요",
 	"chat.media.tooLarge": "너무 커서 여기서 재생할 수 없어요 ({size})",
-	"chat.media.referenced": "이 답변의 파일",
 	"chat.promptFiles": "이 메시지에 붙인 파일",
 	"chat.media.htmlFrame": "{name} 미리보기",
 	"chat.copyMessage": "메시지 텍스트 복사",

@@ -212,6 +212,38 @@ afterEach(async () => {
 	useBotsStore.getState().reset();
 });
 
+it.each(["generate_image", "momo_generate_image"])(
+	"keeps the %s result beside a reply linking the image",
+	async name => {
+		const image = { type: "image" as const, data: "iVBORw0KGgo=", mimeType: "image/png" };
+		served = [
+			{ role: "user", content: "Draw a cat.", timestamp: 1 },
+			{
+				role: "assistant",
+				content: [{ type: "toolCall", id: "draw", name, arguments: { prompt: "cat" } }],
+				timestamp: 2,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "draw",
+				toolName: name,
+				content: [image],
+				details: { imagePaths: ["/repo/cat.png"] },
+				timestamp: 3,
+			},
+			{ role: "assistant", content: "[cat.png](file:///repo/cat.png)", timestamp: 4 },
+		];
+		await preloadMarkdownPipeline();
+		await open();
+		await act(async () => hydrateSession());
+		expect(host.querySelector(".omp-work-images img")?.getAttribute("src")).toBe(
+			"data:image/png;base64,iVBORw0KGgo=",
+		);
+		expect(host.querySelector('a[href="file:///repo/cat.png"]')?.textContent).toBe("cat.png");
+		expect(host.querySelector("[data-reply-files], [data-file-card]")).toBeNull();
+	},
+);
+
 describe("a completed A2UI call in the compact transcript", () => {
 	const payload = {
 		messages: [
@@ -230,7 +262,7 @@ describe("a completed A2UI call in the compact transcript", () => {
 		["Windows", "C:\\shots\\한 face.jpg", "file://localhost/c:/shots/%ED%95%9C%20face.jpg?v=2#preview"],
 		["drive", "file:///C:/shots/face.jpg", "c:\\shots\\face.jpg"],
 		["bound", { "@path": "/shot/url" }, "file:///repo/shots/%ED%95%9C%20face.jpg"],
-	] as const)("keeps the link but omits the %s image card across rows in just its turn", async (id, url, href) => {
+	] as const)("keeps %s links inline with and without an A2UI image", async (id, url, href) => {
 		const surfaceId = "preview";
 		const name = "momo_a2ui";
 		const messages = [
@@ -265,13 +297,17 @@ describe("a completed A2UI call in the compact transcript", () => {
 				content: [
 					{
 						type: "text",
-						text: `[Portrait file](${href}) [Inline file](/repo/shots/inline.png) [Other](else/face.jpg) [Bundle](out.zip)`,
+						text: `[Portrait file](${href}) [Inline file](/repo/shots/inline.png) [Other](file:///repo/else/face.jpg) [Bundle](file:///repo/out.zip)`,
 					},
 				],
 				timestamp: 5,
 			},
 			{ role: "user", content: "Link again.", timestamp: 6 },
-			{ role: "assistant", content: [{ type: "text", text: `[Portrait again](${href})` }], timestamp: 7 },
+			{
+				role: "assistant",
+				content: [{ type: "text", text: `[Portrait again](${href}) [Document](file:///repo/report.pdf)` }],
+				timestamp: 7,
+			},
 		];
 		await Promise.all([import("../tools/renderers/A2uiRenderer"), preloadMarkdownPipeline()]);
 		await open();
@@ -282,16 +318,16 @@ describe("a completed A2UI call in the compact transcript", () => {
 			},
 		});
 		await act(async () => hydrateSession());
-		const lists = host.querySelectorAll("[data-reply-files]");
-		expect(lists).toHaveLength(2);
-		const link = [...host.querySelectorAll("a[href]")].find(a => a.textContent === "Portrait file");
-		expect(link?.getAttribute("href")).toBe(id === "drive" ? "file:///c:/shots/face.jpg" : href);
+		const links = [...host.querySelectorAll("a[href]")];
+		const hrefFor = (name: string) => links.find(a => a.textContent === name)?.getAttribute("href");
+		expect(hrefFor("Portrait file")).toBe(id === "drive" ? "file:///c:/shots/face.jpg" : href);
+		expect(hrefFor("Portrait again")).toBe(hrefFor("Portrait file"));
+		expect(hrefFor("Other")).toBe("file:///repo/else/face.jpg");
+		expect(hrefFor("Bundle")).toBe("file:///repo/out.zip");
+		expect(hrefFor("Document")).toBe("file:///repo/report.pdf");
 		expect(host.querySelectorAll("[data-a2ui-surface] img")).toHaveLength(1);
-		expect([...lists[0]!.querySelectorAll(".omp-file-card-name")].map(el => el.textContent)).toEqual([
-			"face.jpg",
-			"out.zip",
-		]);
-		expect(lists[1]?.querySelectorAll("[data-file-card=image]")).toHaveLength(1);
+		expect(host.querySelectorAll('img[alt="Inline"]')).toHaveLength(1);
+		expect(host.querySelector("[data-reply-files], [data-file-card]")).toBeNull();
 	});
 	const wrapped = { ServerName: "momo", ToolName: "momo_a2ui", Arguments: payload };
 	it.each([

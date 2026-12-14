@@ -2,8 +2,8 @@
  * Media and documents the agent made show in the chat. The fake omp writes a
  * tiny WebM clip, an MP3, a 40 MB MP4, a PNG, an SVG, a PDF and a page into the
  * project, reads the clip and the PNG back (stock read's `details.mediaPath`),
- * speaks the MP3 with tts ("Saved … to out/tone.mp3"), and its reply names them
- * all plus a file that is gone; a finished subagent made media of its own.
+ * speaks the MP3 with tts ("Saved … to out/tone.mp3"), and its reply embeds the
+ * media and documents plus a file that is gone; a finished subagent made media of its own.
  * Players stream from main's `momo-media://` (metadata loads, the 40 MB file
  * seeks, nothing autoplays), the picture a tool already showed is not drawn
  * twice, the PDF shows its first page, the page is drawn in an empty sandbox,
@@ -201,8 +201,8 @@ for (const language of variants(["en", "ko"] as const))
 				await input.fill("fixture media");
 				await input.press("Enter");
 
-				// The reply: the linked clip, the quoted narration and the long take play; the gone draft is a chip.
-				const reply = page.locator(".omp-chat-media-list").last();
+				// The reply: the embedded clip, narration and long take play; the gone draft is a chip.
+				const reply = page.locator('.markdown-body:has(a[href="out/clip.webm"])');
 				await expect(reply).toBeVisible({ timeout: 30_000 });
 				const playerNamed = (name: string) => reply.locator(".omp-chat-media").filter({ hasText: name });
 				const replyVideo = playerNamed("clip.webm").locator("video");
@@ -242,12 +242,13 @@ for (const language of variants(["en", "ko"] as const))
 					.toBe(true);
 				expect((await fs.stat(path.join(project, "out", "long.mp4"))).size).toBeGreaterThan(40 * 1024 * 1024);
 
-				// Pictures: the chart draws; the frame the read already showed is not drawn again.
-				const chart = reply.locator("[data-file-card='image']");
-				await expect(chart).toHaveCount(1);
-				await expect(chart).toContainText("chart.svg");
+				// Only the embedded chart draws. A link and a quoted path add no picture cards.
+				await expect(reply.locator('a[href="out/chart.svg"]')).toBeVisible();
+				await expect(page.locator("[data-reply-files]")).toHaveCount(0);
+				await expect(reply.locator("[data-file-card='image']")).toHaveCount(0);
+				const chart = reply.locator('img[alt="chart.svg"]');
 				await expect
-					.poll(() => chart.locator("img").evaluate(image => (image as HTMLImageElement).naturalWidth))
+					.poll(() => chart.evaluate(image => (image as HTMLImageElement).naturalWidth))
 					.toBeGreaterThan(0);
 				// The PDF's first page.
 				const pdf = reply.locator("[data-file-card='pdf']");
@@ -365,7 +366,7 @@ for (const language of variants(["en", "ko"] as const))
 					const pane = page.locator(`[data-tab-id="${first}"]`);
 					// Players load only near the viewport, and a quarter pane under the composer's suggestion chips
 					// shows a few lines: bring the reply's last clip in first, then its player mounts.
-					const paneMedia = pane.locator(".omp-chat-media-list [data-chat-media='video']").last();
+					const paneMedia = pane.locator(".markdown-body [data-chat-media='video']").last();
 					await paneMedia.scrollIntoViewIfNeeded();
 					const paneVideo = paneMedia.locator("video");
 					await expectLoadedAndIdle(paneVideo, "video");
@@ -378,8 +379,7 @@ for (const language of variants(["en", "ko"] as const))
 					await pane.locator("textarea").click();
 					await expect(pane).toHaveAttribute("data-active", "true");
 				}
-				// The subagent transcript sheet: its read's contact sheet, the clip it read, and the
-				// files its reply names.
+				// The subagent transcript sheet: its read's contact sheet, the clip it read, and its reply.
 				await openDestination(page, "agents");
 				await page
 					.getByRole("button", { name: language === "en" ? "View messages" : "메시지 보기" })
@@ -393,12 +393,12 @@ for (const language of variants(["en", "ko"] as const))
 				const clip = toolMedia.locator("[data-chat-media='video']").first();
 				await clip.scrollIntoViewIfNeeded();
 				await expectLoadedAndIdle(clip.locator("video"), "video");
-				// The files its reply names sit under the reply, as in the main transcript.
-				const replyFiles = sheet.locator(".omp-chat-media-list").last();
-				const narration = replyFiles.locator("[data-chat-media='audio']");
+				// The subagent's embedded narration plays, and its chart stays a link.
+				const narration = sheet.locator(".markdown-body [data-chat-media='audio']");
 				await narration.scrollIntoViewIfNeeded();
 				await expectLoadedAndIdle(narration.locator("audio"), "audio");
-				await expect(replyFiles.locator("[data-file-card='image']")).toContainText("chart.svg");
+				await expect(sheet.locator('a[href="out/chart.svg"]')).toContainText("chart.svg");
+				await expect(sheet.locator("[data-reply-files], [data-file-card]")).toHaveCount(0);
 				await capture(page, `${language}-${theme}-subagent-sheet`);
 
 				// The project still holds what the agent wrote; the player read it, never moved it.
