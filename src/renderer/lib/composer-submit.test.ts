@@ -671,17 +671,13 @@ describe("planComposerSubmit typed /mcp", () => {
 		expect(omp.rpc.prompt).not.toHaveBeenCalled();
 	});
 
-	it("still sends /mcp list and verbs with no GUI affordance to stock as text", async () => {
+	it("keeps MCP management in Momo even before command discovery", () => {
 		const omp = installMockOmp();
-		for (const message of ["/mcp list", "/mcp unauth foo", "/mcp"]) {
-			const submit = submitTyped(message);
-			expect(submit.kind).toBe("send");
-			if (submit.kind !== "send") continue;
-			await submit.request();
-			expect(omp.rpc.prompt).toHaveBeenLastCalledWith(message, []);
+		for (const message of ["/mcp list", "/mcp unauth foo", "/mcp", "/mcp install foo"]) {
+			expect(submitTyped(message).kind).toBe("handled");
 		}
-		expect(omp.rpc.mcpReauth).not.toHaveBeenCalled();
-		expect(omp.rpc.mcpReload).not.toHaveBeenCalled();
+		expect(omp.rpc.mcpAction).toHaveBeenCalledExactlyOnceWith("foo", "unauth");
+		expect(omp.rpc.prompt).not.toHaveBeenCalled();
 	});
 });
 

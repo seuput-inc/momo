@@ -65,6 +65,7 @@ impl Store {
         content: &str,
         history: &History,
     ) -> R<()> {
+        bot_files::check_skill_destination(folder)?;
         let path = bot_files::inside(folder, rel)?;
         if bot_files::read_text(folder, rel)?.as_deref() != Some(content) {
             return fail("Skill changed before deletion.");
@@ -94,6 +95,7 @@ impl Store {
         enabled: bool,
     ) -> R<()> {
         if enabled != skill.enabled {
+            bot_files::check_skill_destination(&target.folder)?;
             let rel = if enabled {
                 target.scope.file(name)
             } else {

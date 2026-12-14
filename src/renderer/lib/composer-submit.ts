@@ -108,22 +108,19 @@ function runGuiOnlyBuiltin(message: string, commands: AvailableCommand[]): boole
 	return runGuiAffordance(item.affordance, args);
 }
 
-/**
- * Typed `/mcp <verb> [args]`: stock's headless `/mcp` cannot sign in (it answers "TUI only") and its `reload` only
- * refreshes commands, so a verb the GUI has its own action or window for (the registry's `mcp` submenu) runs that
- * with the args instead of going out as prompt text. Items the registry marks `typedAsPrompt` and verbs with no
- * such affordance still go to stock.
- */
+/** MCP management always runs on the host. Only live read-only queries reach the session. */
 function runGuiMcpVerb(message: string, commands: AvailableCommand[]): boolean | undefined {
 	const parsed = parseSlashCommand(message);
 	if (parsed?.name !== "mcp") return undefined;
 	const [verb, ...rest] = parsed.args.split(/\s+/);
-	if (!verb) return undefined;
+	if (["resources", "prompts", "notifications", "help"].includes(verb ?? "")) return undefined;
 	const submenu = buildCurrentCommandMenu(commands).find(item => item.name === "mcp")?.affordance;
-	if (submenu?.kind !== "submenu") return undefined;
-	const item = submenu.items.find(candidate => candidate.name === `mcp ${verb}`);
-	if (!item || item.typedAsPrompt) return undefined;
-	if (item.affordance.kind !== "action" && item.affordance.kind !== "window") return undefined;
+	if (submenu?.kind !== "submenu") return false;
+	const item =
+		submenu.items.find(candidate => candidate.name === `mcp ${verb?.toLowerCase()}`) ??
+		submenu.items.find(candidate => candidate.name === "mcp panel");
+	if (!item) return false;
+	if (item.affordance.kind !== "action" && item.affordance.kind !== "window") return false;
 	return runGuiAffordance(item.affordance, rest.join(" ") || undefined);
 }
 

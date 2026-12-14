@@ -29,6 +29,7 @@ import {
 import { crossFamily, JUDGE_ROLES, modelFamily } from "./agent-control-judge-core";
 import { ITEM_WORK, type ItemToolFence, managedWorkerEntry, WORKER_ENTRY } from "./item-work";
 import { autopilotRunning } from "./modes/autopilot-core";
+import SECTION from "./modes/bot-section.json" with { type: "json" };
 import { BOT_HOME_OBSERVATION, type BotHomeManager, botHomeOf, requireBotHome } from "./modes/bots-contracts";
 import { latestBot } from "./modes/bots-core";
 import { completeOnSmol, type ModelLike, type NextPromptSession } from "./modes/next-prompt-engine";
@@ -223,6 +224,10 @@ type ControlHost = PromptSectionHost & {
 
 export function install(pi: ControlHost & Partial<MailHost> & RegistryHost, fullAccess = () => false): void {
 	if (!mailHost && typeof pi.sendMessage === "function") mailHost = pi as MailHost;
+	// A bot already has this guidance in its own section.
+	registerPromptSection(pi, "momo-extensions", ctx =>
+		ctx.agent.kind === "main" && !latestBot(ctx.sessionManager.getBranch()) ? SECTION.extensions : undefined,
+	);
 	registerPromptSection(pi, "momo-session-messages", ctx =>
 		ctx.agent.kind === "main" ? MESSAGE_GUIDANCE : undefined,
 	);

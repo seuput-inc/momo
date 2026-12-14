@@ -86,7 +86,6 @@ fn bridge_method(kind: &str) -> Option<&'static str> {
         "get_ssh_hosts" => "ssh_hosts",
         "get_theme_colors" => "get_theme_colors",
         "guided_goal" => "modes.guided_goal",
-        "manage_skill" => "manage_skill",
         "omfg" => "modes.omfg",
         "project_ask_form" => "project_ask_form",
         "read_image_blob" => "read_image_blob",
@@ -101,7 +100,6 @@ fn bridge_method(kind: &str) -> Option<&'static str> {
         "set_plugin_enabled" => "set_plugin_enabled",
         "set_plugin_features" => "set_plugin_features",
         "set_plugin_setting" => "set_plugin_setting",
-        "set_skill_enabled" => "set_skill_enabled",
         "ssh_manage" => "ssh_manage",
         "ssh_test" => "ssh_test",
         "stt_stream_audio" => "stt_stream_audio",
@@ -113,7 +111,7 @@ fn bridge_method(kind: &str) -> Option<&'static str> {
     })
 }
 mod dictation;
-mod mcp;
+pub(super) mod mcp;
 pub(super) mod repository;
 mod rewrite;
 mod session;
@@ -411,12 +409,12 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
         fields.remove("id");
         fields.remove("type");
     }
-    if let Some(helper) = mcp::helper(kind) {
+    if mcp::handles(kind) {
         return mcp::run(
             ctx,
             lane.as_ref().ok_or_else(disconnected)?,
-            cwd.as_deref(),
-            (kind, helper),
+            folder()?,
+            kind,
             params,
             timeout,
             omp,
@@ -718,8 +716,11 @@ fn repository_page_commands_have_native_handlers() {
 }
 
 #[tokio::test]
-async fn agent_and_settings_list_mcp_on_the_same_bridge() {
-    let (_profile, ctx) = super::desktop_resume::test_desktop();
+async fn agent_and_settings_share_the_native_mcp_store_and_sync_the_live_bridge() {
+    let (profile, ctx) = super::desktop_resume::test_desktop();
+    ctx.with(|pool| {
+        pool.entry_mut("held").unwrap().cwd = Some(profile.path().to_string_lossy().into_owned())
+    });
     let name = "mcp-app-list";
     let (task, mut calls) = crate::sidecar::register_test_bridge_lane(name);
     ctx.name_lane("held", Some(name.into()));
@@ -738,10 +739,11 @@ async fn agent_and_settings_list_mcp_on_the_same_bridge() {
         );
     }
     let added = super::desktop_control::command(&ctx,"held",
-        json!({"type":"mcp_add","name":"docs","scope":"user","config":{"transport":"stdio","command":"test-docs"}}),
+        json!({"type":"mcp_add","name":"docs","scope":"project","config":{"transport":"stdio","command":"test-docs"}}),
         Duration::from_secs(1)).await.unwrap();
     assert_eq!(added["success"], true, "{added}");
-    assert_eq!(calls.try_recv().unwrap().0, "mcp_add");
+    assert!(profile.path().join(".momo/mcp.json").is_file());
+    assert!(!profile.path().join(".omp").exists());
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(2), calls.recv())
             .await

@@ -6,27 +6,18 @@
  */
 
 import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from "node:child_process";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, expect } from "vitest";
-import { RM_TEMP } from "../../e2e/fixture/test-fake-omp";
 import { guiEnvNames } from "../../scripts/gui-env";
 import { CLEANUP_MS } from "./bridge-agent-mail-stock-harness";
 import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "./bridge-client";
 import { configDirName, OMP_COMMAND, stopOmpDaemon } from "./test-bridge-probe";
+import { removeWhenFree } from "./test-folders";
 
 export type Frame = {
 	type: string;
@@ -115,7 +106,7 @@ export async function startProvider(
 export function fakeAgent(url: string): { agentDir: string; isolated: string } {
 	const isolated = mkdtempSync(join(tmpdir(), "momo-todo-stock-"));
 	chmodSync(isolated, 0o700);
-	cleanups.push(() => rmSync(isolated, { recursive: true, force: true }));
+	cleanups.push(() => removeWhenFree(isolated));
 	const agentDir = join(isolated, "agent");
 	mkdirSync(agentDir, { recursive: true });
 	writeFileSync(
@@ -129,7 +120,7 @@ export function fakeAgent(url: string): { agentDir: string; isolated: string } {
 export function realAgent(): { agentDir: string; isolated: string; smol: string } {
 	const isolated = mkdtempSync(join(tmpdir(), "momo-todo-stock-real-"));
 	chmodSync(isolated, 0o700);
-	cleanups.push(() => rmSync(isolated, { recursive: true, force: true }));
+	cleanups.push(() => removeWhenFree(isolated));
 	const agentDir = join(isolated, "agent");
 	mkdirSync(agentDir, { recursive: true, mode: 0o700 });
 	const config = readFileSync(join(homedir(), ".omp/agent/config.yml"), "utf8");
@@ -150,7 +141,7 @@ export function realAgent(): { agentDir: string; isolated: string; smol: string 
 /** The bridge as it was at `ref`, extracted beside a copy of `src/shared` its type imports name. */
 export function bridgeAt(ref: string): string {
 	const dir = mkdtempSync(join(tmpdir(), "momo-todo-stock-before-"));
-	cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+	cleanups.push(() => removeWhenFree(dir));
 	const archive = execFileSync("git", ["archive", ref, "resources/gui-bridge", "src/shared"], { maxBuffer: 1 << 28 });
 	execFileSync("tar", ["-x", "-C", dir], { input: archive });
 	return join(dir, "resources/gui-bridge/index.ts");
@@ -204,13 +195,14 @@ export async function startOmp(options: {
 	for (const key of ["ELECTRON_RUN_AS_NODE", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"])
 		Reflect.deleteProperty(env, key);
 	for (const key of guiEnvNames) if (key !== "MOMO_BRIDGE") Reflect.deleteProperty(env, key);
+	env.MOMO_TEST_MOMO_HOME = options.isolated;
 	Object.assign(env, options.env);
 	// Windows: a process whose working folder this is keeps it from removal (EBUSY) while it runs: omp 18's service
 	// broker, which ended with omp here (vitest.setup.ts `OMP_DAEMON_IDLE_GRACE_MS`), and omp 19's daemon, which does not.
 	if (!options.resume)
 		cleanups.push(() => {
 			stopOmpDaemon(options.isolated);
-			rmSync(root, RM_TEMP);
+			return removeWhenFree(root);
 		});
 	const child: ChildProcessWithoutNullStreams = spawn(
 		OMP_COMMAND.file,

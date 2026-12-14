@@ -39,7 +39,6 @@ pub use host::{Installation, desktop, desktop_env, observe_install, set_runtime}
 mod install_stamp;
 mod lease;
 mod login_pty;
-mod mcp_refresh;
 pub mod pty_registry;
 mod scrollback;
 mod search;
@@ -83,7 +82,6 @@ const READ_BUFFER: usize = 64 * 1024;
 
 pub fn register(registry: &mut Registry) {
     registry.add("stock.bind", |call| at_once(host::bind(&call)));
-    registry.add("stock.mcpHold", mcp_refresh::open);
     login_pty::register(registry);
     shells::register(registry);
     scrollback::register(registry);

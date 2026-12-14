@@ -57,6 +57,7 @@ describe.skipIf(!existsSync(omp))("one missing omp internal, on stock omp", () =
 			Reflect.deleteProperty(env, key);
 		for (const key of guiEnvNames) Reflect.deleteProperty(env, key);
 		withoutAwsCredentials(env, isolated);
+		env.MOMO_TEST_MOMO_HOME = isolated;
 		env.MOMO_BRIDGE = address;
 		env.MOMO_BRIDGE_PROBE_HIDE = `${HIDDEN},${GONE}`;
 		// The bridge beside the test's own adapter for the completions module, which no longer has the export.

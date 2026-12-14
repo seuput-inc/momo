@@ -17,7 +17,7 @@ import {
 	skillRow,
 	takesInlineArguments,
 } from "./discovery-core";
-import { optString, paramsOf, readSetting, requireString, setExtensionDisabled } from "./shared";
+import { paramsOf, readSetting, requireString, setExtensionDisabled } from "./shared";
 
 const MAX_SKILL_DETAIL_BYTES = 256_000;
 
@@ -27,10 +27,7 @@ const MAX_SKILL_DETAIL_BYTES = 256_000;
  * inventory keeps disabled skills visible without changing provider policy.
  */
 async function listSkills(session: AgentSession): Promise<SkillInfo[]> {
-	const [{ loadCapability }, { MANAGED_SKILLS_PROVIDER_ID }] = await Promise.all([
-		import("../omp/pi-coding-agent/capability"),
-		import("../omp/pi-coding-agent/autolearn/managed-skills"),
-	]);
+	const { loadCapability } = await import("../omp/pi-coding-agent/capability");
 	const enabledNames = new Set(session.skills.map(skill => skill.name));
 	const disabledExtensions = (await readSetting<string[]>(session, "disabledExtensions")) ?? [];
 	const discovered = await loadCapability<Skill>("skills", {
@@ -40,9 +37,7 @@ async function listSkills(session: AgentSession): Promise<SkillInfo[]> {
 		includeDisabled: true,
 		disabledExtensions,
 	});
-	return discovered.items.map(skill =>
-		skillRow(skill as unknown as DiscoveredSkill, enabledNames.has(skill.name), MANAGED_SKILLS_PROVIDER_ID),
-	);
+	return discovered.items.map(skill => skillRow(skill as unknown as DiscoveredSkill, enabledNames.has(skill.name)));
 }
 
 async function findSkill(session: AgentSession, rawName: string): Promise<SkillInfo> {
@@ -69,54 +64,6 @@ export const methods: BridgeMethods = {
 			const { parseFrontmatter } = await import("../omp/pi-utils");
 			const { body } = parseFrontmatter(await file.text(), { source: skill.location });
 			return { ...skill, body: body.trim() };
-		},
-	}),
-	...guard("skillToggle", {
-		/** `skill:<name>` in `disabledExtensions`; `refreshSkills` re-reads it live. */
-		set_skill_enabled: async (params, env) => {
-			const p = paramsOf(params);
-			const name = requireString(p, "name");
-			if (!name.trim()) throw new Error("Skill name cannot be empty");
-			if (typeof p.enabled !== "boolean") throw new Error("`enabled` must be a boolean");
-			const enabled = p.enabled === true;
-			const session = env.session();
-			const state = await setExtensionDisabled(session, `skill:${name}`, enabled);
-			await session.refreshSkills();
-			return { name, ...state, enabled: session.skills.some(skill => skill.name === name) };
-		},
-	}),
-	...guard("manageSkill", {
-		/** Create/update/delete only omp-managed skills; authored and plugin skills stay read-only. */
-		manage_skill: async (params, env) => {
-			const p = paramsOf(params);
-			const action = p.action;
-			if (action !== "create" && action !== "update" && action !== "delete") {
-				throw new Error(`Unknown manage_skill action: ${String(action)}`);
-			}
-			const session = env.session();
-			const { sanitizeSkillName } = await import("../omp/pi-coding-agent/autolearn/managed-skills");
-			const name = sanitizeSkillName(requireString(p, "name"));
-			const description = optString(p, "description") ?? "";
-			const body = optString(p, "body") ?? "";
-			if (action === "create") {
-				if ((await listSkills(session)).some(skill => skill.name === name)) {
-					throw new Error(`Skill "${name}" already exists. Choose a different name.`);
-				}
-			} else {
-				const existing = await findSkill(session, name);
-				if (!existing.managed) {
-					throw new Error(`Skill "${name}" is managed by ${existing.providerName} and is read-only here.`);
-				}
-			}
-			// Stock's own tool, so the write joins the session's per-skill mutation chain (`autolearn/managed-skills`
-			// is not in omp's bundle: a direct import is a copy with a chain of its own, racing the agent's writes).
-			const { ManageSkillTool } = await import("../omp/pi-coding-agent/tools/manage-skill");
-			const result = await new ManageSkillTool().execute("momo-skills", { action, name, description, body });
-			if (result.isError) {
-				throw new Error(result.content.map(part => (part.type === "text" ? part.text : "")).join(" "));
-			}
-			await session.refreshSkills();
-			return { action, name };
 		},
 	}),
 	...guard("hooks", {

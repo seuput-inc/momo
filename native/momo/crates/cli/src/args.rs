@@ -885,6 +885,75 @@ fn build_device(p: &Parsed) -> Result<Built, String> {
     Ok(tool("momo_app", json!({"action":"remote.devices"})))
 }
 
+// Bare `momo mcp` remains the leased stdio server in run.rs. Management goes
+// through the same schema, permissions and approval as the chat tool.
+const MCP_ACTIONS: &[&str] = &[
+    "list", "add", "test", "sign-in", "use", "enable", "disable", "remove",
+];
+fn build_mcp(p: &Parsed) -> Result<Built, String> {
+    one_of(p.pos(0), MCP_ACTIONS, "action")?;
+    let op = p.pos(0).unwrap_or_default();
+    one_of(p.str("scope"), &["user", "project"], "scope")?;
+    let mut args = p.args(&["scope"]);
+    if let Some(name) = p.pos(1) {
+        args.insert("name".into(), name.into());
+    }
+    let action = match op {
+        "list" => {
+            action_shape(p, "mcp", &[], &[])?;
+            "extensions.mcp_servers"
+        }
+        "add" => {
+            action_shape(p, "mcp", &["NAME"], &["url", "command", "args", "scope"])?;
+            match (p.str("url"), p.str("command")) {
+                (Some(url), None) if p.str("args").is_none() => {
+                    args.insert("url".into(), url.into());
+                    args.insert("transport".into(), "http".into());
+                }
+                (None, Some(command)) => {
+                    args.insert("command".into(), command.into());
+                    args.insert("transport".into(), "stdio".into());
+                    if let Some(raw) = p.str("args") {
+                        let values = parse_json(raw, "--args")?;
+                        if !values
+                            .as_array()
+                            .is_some_and(|a| a.iter().all(Value::is_string))
+                        {
+                            return Err("--args needs a JSON array of strings".into());
+                        }
+                        args.insert("args".into(), values);
+                    }
+                }
+                _ => return Err("Use --url URL or --command COMMAND [--args JSON_ARRAY]".into()),
+            }
+            "extensions.install_mcp"
+        }
+        "sign-in" | "use" => {
+            action_shape(p, "mcp", &["NAME"], &[])?;
+            if op == "sign-in" {
+                "extensions.mcp_sign_in"
+            } else {
+                "extensions.mcp_use"
+            }
+        }
+        "test" | "enable" | "disable" | "remove" => {
+            action_shape(
+                p,
+                "mcp",
+                &["NAME"],
+                if op == "remove" { &["scope"] } else { &[] },
+            )?;
+            if op == "remove" && p.str("scope").is_none() {
+                return Err("mcp remove needs --scope user|project".into());
+            }
+            args.insert("action".into(), op.into());
+            "extensions.mcp_manage"
+        }
+        _ => return Err("Unknown mcp command. See momo mcp --help".into()),
+    };
+    Ok(tool("momo_app", json!({"action":action,"args":args})))
+}
+
 fn build_app(p: &Parsed) -> Result<Built, String> {
     let action = p.pos(0).unwrap_or_default();
     if action == "list" {
@@ -1032,6 +1101,22 @@ const fn file(flag: &'static str, replaces: Replaces, target: &'static [&'static
 }
 
 pub static SPECS: &[Spec] = &[
+    Spec {
+        name: "mcp",
+        usage: "mcp list | add NAME (--url URL | --command COMMAND [--args JSON_ARRAY]) [--scope user|project] | test|sign-in|use|enable|disable NAME | remove NAME --scope user|project",
+        summary: "Manage Momo MCP servers from a chat through approved app actions. Bare mcp serves the session over stdio.",
+        flags: &[("url", S), ("command", S), ("args", S), ("scope", S)],
+        min: 1,
+        max: 2,
+        build: build_mcp,
+        scope: OutsideCli,
+        tool: "momo_app",
+        positionals: &["list|add|test|sign-in|use|enable|disable|remove", "[NAME]"],
+        actions: MCP_ACTIONS,
+        aliases: &[],
+        files: &[],
+        exclusive: &[("url", "command")],
+    },
     Spec {
         name: "device",
         usage: "device list",
@@ -1911,6 +1996,36 @@ mod tests {
 
     fn tool(name: &str, args: Value) -> Value {
         json!({ "method": "tool", "tool": name, "args": args })
+    }
+
+    #[test]
+    fn mcp_management_uses_approved_actions() {
+        let request = |args: &[&str]| Value::Object(run(args).body);
+        assert_eq!(
+            request(&["mcp", "list"]),
+            tool(
+                "momo_app",
+                json!({"action":"extensions.mcp_servers","args":{}})
+            )
+        );
+        assert_eq!(
+            request(&["mcp", "test", "docs"])["args"],
+            json!({"action":"extensions.mcp_manage","args":{"action":"test","name":"docs"}})
+        );
+        assert_eq!(
+            request(&[
+                "mcp",
+                "add",
+                "docs",
+                "--command",
+                "npx",
+                "--args",
+                r#"["-y","docs"]"#,
+                "--scope",
+                "project"
+            ])["args"],
+            json!({"action":"extensions.install_mcp","args":{"name":"docs","transport":"stdio","command":"npx","args":["-y","docs"],"scope":"project"}})
+        );
     }
 
     #[test]

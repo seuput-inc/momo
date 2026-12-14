@@ -2,7 +2,7 @@
  * The stock helper's folder reads (resources/gui-bridge/stock-helper/folder.ts): what a tab on another backend shows
  * in Settings, Skills and Extensions with no omp session open in its folder (Item 160 B1/B2). On the real omp, when
  * this machine has one, a folder's own project files are read for that folder alone, in a throwaway HOME and agent
- * dir: its project setting, skill, context file and MCP server, never another folder's.
+ * dir: its project setting, skill and context file, never another folder's.
  */
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -63,7 +63,7 @@ async function writeTree(root: string, files: Record<string, string>): Promise<v
 }
 
 describe.skipIf(!existsSync(path.join(realRoot, "package.json")))("the real stock omp's folder reads", () => {
-	it("reads a folder's own setting, skill, context file and MCP server, and none of another folder's", async () => {
+	it("reads a folder's own setting, skill and context file, and none of another folder's", async () => {
 		const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-folder-")));
 		tempDirs.push(home);
 		const projectA = path.join(home, "project-a");
@@ -74,7 +74,7 @@ describe.skipIf(!existsSync(path.join(realRoot, "package.json")))("the real stoc
 			".omp/skills/alpha-review/SKILL.md":
 				"---\nname: alpha-review\ndescription: Reviews project A's changes.\n---\n\nReview the diff.\n",
 			"AGENTS.md": "# Project A\n\nRun the tests first.\n",
-			".omp/mcp.json": JSON.stringify({ mcpServers: { "alpha-docs": { command: "alpha-docs-server" } } }),
+			".momo/mcp.json": JSON.stringify({ mcpServers: { "alpha-docs": { command: "alpha-docs-server" } } }),
 		});
 		await fs.mkdir(projectB, { recursive: true });
 		const ask = startWorker(home);
@@ -97,11 +97,10 @@ describe.skipIf(!existsSync(path.join(realRoot, "package.json")))("the real stoc
 				await ask<{ files: Array<{ files: Array<{ path: string }> }> }>("folder.contextFiles", { cwd })
 			).files.flatMap(row => row.files.map(file => file.path));
 		expect(await contextPaths(projectA)).toContain(path.join(projectA, "AGENTS.md"));
+		for (const method of ["folder.mcpServers", "mcp.add", "mcp.action", "mcp.test", "mcp.signIn", "mcp.refresh"]) {
+			await expect(ask(method, { cwd: projectA })).rejects.toThrow();
+		}
 		await expect(ask("folder.hooks", { cwd: projectA })).resolves.toMatchObject({ hooks: expect.any(Array) });
-		const servers = await ask<{ servers: Array<{ name: string; scope: string }> }>("folder.mcpServers", {
-			cwd: projectA,
-		});
-		expect(servers.servers).toContainEqual(expect.objectContaining({ name: "alpha-docs", scope: "project" }));
 		await expect(ask("folder.securityDashboard", { cwd: projectA })).resolves.toMatchObject({
 			enabled: true,
 			scans: [],
@@ -117,9 +116,6 @@ describe.skipIf(!existsSync(path.join(realRoot, "package.json")))("the real stoc
 		const skillsB = await ask<{ skills: Array<{ name: string }> }>("folder.skills", { cwd: projectB });
 		expect(skillsB.skills.map(skill => skill.name)).not.toContain("alpha-review");
 		expect(await contextPaths(projectB)).not.toContain(path.join(projectA, "AGENTS.md"));
-		const serversB = await ask<{ servers: Array<{ name: string }> }>("folder.mcpServers", { cwd: projectB });
-		expect(serversB.servers.map(server => server.name)).not.toContain("alpha-docs");
-
 		await expect(ask("folder.skills", { cwd: "relative" })).rejects.toThrow(/absolute/);
 	}, 90_000);
 });

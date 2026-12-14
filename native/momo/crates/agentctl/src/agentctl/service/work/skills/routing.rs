@@ -1,5 +1,5 @@
-//! Stock resolves explicit skill invocations. This index also serves providers
-//! without omp and uses Momo's revision-specific outcomes to break close ties.
+//! Momo routes its skills into every local backend. Revision-specific outcomes
+//! break close ties between matching procedures.
 use super::super::{bot_memory::key_words, cut, one_line};
 use super::{AgentControl, ControlTab, Scope, bot_files, names};
 use crate::relock::Relock;
@@ -263,7 +263,7 @@ impl Disclosure {
 
     fn render(self, worker: bool, stock: bool) -> String {
         let mut out = String::new();
-        if !worker && !stock {
+        if !worker && !stock && !self.index.is_empty() {
             out.push_str("Skill index (reference material)\n");
             out.push_str(&self.index);
         }
@@ -279,7 +279,7 @@ impl Disclosure {
             out.push_str(if worker {
                 "Report the names and results of skills actually used to your opener."
             } else {
-                "For a local bot or project skill actually used, call momo_skill action=record_outcome with scope, name, version, success and reason on failure."
+                "For a local bot, project or global skill actually used, call momo_skill action=record_outcome with scope, name, version, success and reason on failure."
             });
         }
         // Keep the enclosing bot note and dispatch intact, including when
@@ -354,7 +354,7 @@ impl AgentControl {
             || caller.device.is_some()
             || caller.viewing
             || worker.is_some_and(|tab| tab.device.is_some() || !tab.still_new_worker())
-            || self.skill_bot(caller).is_none()
+            || (worker.is_some() && self.skill_bot(caller).is_none())
         {
             return String::new();
         }
@@ -381,27 +381,28 @@ impl AgentControl {
             {
                 return String::new();
             }
-            let Some(id) = control.skill_bot(&caller) else {
+            let bot = control.skill_bot(&caller).and_then(|id| {
+                control
+                    .bot_of_folder(&caller.cwd)
+                    .filter(|bot| bot.id == id)
+            });
+            if child.is_some() && bot.is_none() {
                 return String::new();
-            };
-            let Some(bot) = control
-                .bot_of_folder(&caller.cwd)
-                .filter(|bot| bot.id == id)
-            else {
-                return String::new();
-            };
+            }
             let intent = Intent::new(&message);
             let mut result = Disclosure::default();
             let mut projects = BTreeSet::new();
-            let mut scan = |cwd: &str, scope: Scope| {
-                let folder = Path::new(cwd);
+            let mut scan = |folder: &Path, scope: Scope| {
                 if !folder.is_absolute() || !bot_files::real_bot_folder(folder) {
                     return;
                 }
                 let Ok(root) = folder.canonicalize() else {
                     return;
                 };
-                if scope == Scope::Project && !projects.insert(root.clone()) {
+                if scope == Scope::Project && control.project_is_home(&folder.to_string_lossy()) {
+                    return;
+                }
+                if scope != Scope::Bot && !projects.insert(root.clone()) {
                     return;
                 }
                 for name in names(folder, scope).unwrap_or_default() {
@@ -409,7 +410,8 @@ impl AgentControl {
                     let Some(hint) = control.skill_hint(folder, &file, &name) else {
                         continue;
                     };
-                    let local = child.as_ref().map_or(&caller.cwd, |c| &c.cwd) == cwd;
+                    let local = scope == Scope::Global
+                        || Path::new(child.as_ref().map_or(&caller.cwd, |c| &c.cwd)) == folder;
                     let reference = if local {
                         format!("{} {file}", scope.label())
                     } else if child.is_some() {
@@ -423,7 +425,7 @@ impl AgentControl {
                         if doc.manual {
                             return None;
                         }
-                        let key = scope.key(Some(&id), &root, &name);
+                        let key = scope.key(bot.as_ref().map(|b| b.id.as_str()), &root, &name);
                         let h = control.skills.relock().load(&key, &text, false).ok()?;
                         Some((
                             cut(doc.body, PROCEDURE),
@@ -432,13 +434,21 @@ impl AgentControl {
                     });
                 }
             };
-            scan(&caller.cwd, Scope::Bot);
-            if let Some(tab) = &child {
-                scan(&tab.cwd, Scope::Project);
+            if bot.is_some() {
+                scan(Path::new(&caller.cwd), Scope::Bot);
             }
-            scan(&caller.cwd, Scope::Project);
-            for folder in &bot.skill_projects {
-                scan(folder, Scope::Project);
+            if let Some(tab) = &child {
+                scan(Path::new(&tab.cwd), Scope::Project);
+            }
+            scan(Path::new(&caller.cwd), Scope::Project);
+            if let Some(bot) = &bot {
+                for folder in &bot.skill_projects {
+                    scan(Path::new(folder), Scope::Project);
+                }
+            }
+            scan(&control.momo_home, Scope::Global);
+            if bot.is_none() {
+                return result.render(false, stock);
             }
             for ((name, text), hint) in BUILTINS.iter().zip(TOPICS.iter()) {
                 result.add(

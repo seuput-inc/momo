@@ -1,8 +1,7 @@
 /**
  * The rename a held target refuses on Windows, and how long a non-blocking writer tries it again. A write that stages
  * a temp file and renames it over its target fails (EPERM, sometimes EACCES or EBUSY) while any process (a virus
- * scan, an indexer, a reader that opened the target without delete sharing) has the target open. One policy for main
- * (`src/main/atomic-file.ts`) and the bridge (`extensions/mcp-config-rename.ts`).
+ * scan, an indexer, a reader that opened the target without delete sharing) has the target open.
  */
 
 /** 20 ms doubling, about 5 s in all. */

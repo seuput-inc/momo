@@ -2094,6 +2094,7 @@ pub(super) struct AgentBackend {
     approval_policy_shared: Arc<StdMutex<(ApprovalMode, bool)>>,
     /// The external omp's agent folder (`~/.omp/agent`): only read, once, for an approval mode an older Momo kept there.
     pub agent_dir: Option<PathBuf>,
+    mcp_root: PathBuf,
     /// Momo's `prefs.json`, where `tools.approvalMode` of non-OMP tabs persists (`paths::APPROVAL_MODE_PREF`).
     pub approval_prefs: Option<PathBuf>,
     /// Settings › General's conversation language and profile as main renders them for omp's bridge
@@ -2259,6 +2260,7 @@ impl AgentBackend {
             approval_update_lock: Arc::new(AsyncMutex::new(())),
             approval_policy_shared: Arc::new(StdMutex::new((ApprovalMode::Ask, true))),
             agent_dir: None,
+            mcp_root: crate::paths::momo_home().join(".momo"),
             approval_prefs: None,
             person_sections: PersonSections::default(),
             approvals: HashMap::new(),
@@ -4058,7 +4060,7 @@ impl AgentBackend {
         spec.env.clone_from(&self.control_env);
         spec.isolated_env = self.own_isolated_env();
         spec.api_config = self.own_api_config();
-        // The MCP servers the person installed and signed in to in omp (`agent::user_mcp`), in a bot's folder only the
+        // The MCP servers the person installed and signed in to in Momo (`agent::user_mcp`), in a bot's folder only the
         // ones its owner allows; each backend reads them when it launches, so a sign-in made since counts.
         let bot_scope = crate::agentctl::service::bot_host_mcp(cwd);
         spec.bot_coordinator = bot_scope.is_some()
@@ -4066,21 +4068,17 @@ impl AgentBackend {
                 .bot
                 .as_ref()
                 .is_some_and(|bot| crate::agentctl::runtime::same_bot_cwd(&bot.folder, cwd));
-        spec.user_mcp = self.agent_dir.clone().map(|agent_dir| UserMcpSource {
-            agent_dir,
+        spec.user_mcp = Some(UserMcpSource {
+            root: self.mcp_root.clone(),
             allowed: bot_scope.flatten(),
         });
         spec
     }
 
-    /// `get_session_mcp`'s answer: `{backend, servers: [{name, passed, transport?, reason?}]}`; `servers` is empty for
-    /// a lane without omp's agent folder, which hands its backend none.
+    /// `get_session_mcp`'s answer: `{backend, servers: [{name, passed, transport?, reason?}]}`.
     pub(super) fn session_mcp(&self, cwd: &str, now_ms: u64) -> Value {
-        let Some(agent_dir) = self.agent_dir.clone() else {
-            return json!({ "backend": self.backend.to_string(), "servers": [] });
-        };
         let source = UserMcpSource {
-            agent_dir,
+            root: self.mcp_root.clone(),
             allowed: crate::agentctl::service::bot_host_mcp(cwd).flatten(),
         };
         let mut mcp = crate::agent::user_mcp::UserMcp::load(
@@ -4418,7 +4416,7 @@ impl AgentBackend {
                 });
                 Ok(DispatchOutcome::Deferred)
             }
-            // The person's omp MCP servers as this tab's backend gets them (`agent::user_mcp`): the ones it hands its
+            // The person's Momo MCP servers as this tab's backend gets them (`agent::user_mcp`): the ones it hands its
             // agent and, by name with a reason code, the ones it leaves out. Read from disk now, as the backend's next
             // launch or turn reads them (Antigravity and Codex reopen on a change, Claude Code reads them every turn),
             // so a sign-in made a moment ago shows here (#186).
@@ -5077,13 +5075,11 @@ impl AgentBackend {
                 }
                 self.choose_turn_options(parsed, &mut input);
                 self.include_mail_notes(&mut input);
-                let skill_owner = self.bot.as_ref().and_then(|_| {
-                    crate::agentctl::service::native_lane(
-                        tab,
-                        self.backend,
-                        self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
-                    )
-                });
+                let skill_owner = crate::agentctl::service::native_lane(
+                    tab,
+                    self.backend,
+                    self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
+                );
                 self.include_bot_note(&mut input);
                 let registered_backend = self.account_id.as_ref().map(|_| self.backend);
                 let response_command = if wire_command == "steer" {
@@ -8091,6 +8087,45 @@ mod tests {
                     && text.contains("repo list")
                     && text.contains("items.sqlite3")
             );
+        }
+    }
+
+    #[test]
+    fn chats_workers_and_bots_use_native_mcp_and_skill_guidance() {
+        use crate::agent::ProviderCliKind;
+        let folder = tempfile::tempdir().unwrap();
+        for backend in [
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        ] {
+            let mut lane = AgentBackend::new(backend, None, None, None);
+            lane.control_env
+                .insert("MOMO_CLI_COMMAND".into(), "momo".into());
+            let chat = lane.standing_instructions().unwrap();
+            lane.mark_worker();
+            let worker = lane.standing_instructions().unwrap();
+            lane.worker = false;
+            lane.bot = Some(super::super::bot_rules::BotRules {
+                name: "Ada".into(),
+                folder: folder.path().to_string_lossy().into_owned(),
+                first_run: false,
+            });
+            for text in [chat, worker, lane.standing_instructions().unwrap()] {
+                assert_eq!(text.matches("extensions.install_mcp").count(), 1);
+                for term in [
+                    "momo mcp test",
+                    "momo_skill",
+                    "~/.momo/skills/",
+                    ".momo/skills/",
+                ] {
+                    assert!(text.contains(term), "{backend:?} missing {term}");
+                }
+                for stale in [".omp/skills", ".omp/agent/", ".omp/mcp", "manage_skill"] {
+                    assert!(!text.contains(stale), "{backend:?} unexpected {stale}");
+                }
+            }
         }
     }
 
@@ -13427,28 +13462,22 @@ the task"
         }
     }
 
-    /// #180: a non-OMP lane hands its backend omp's agent folder, where the person's MCP servers and their sign-ins
-    /// are (`agent::user_mcp`); outside a bot's folder every server is allowed, and a lane without the folder gets none.
     #[test]
-    fn a_non_omp_lane_s_session_reads_the_person_s_omp_mcp_servers() {
-        let agy = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
-        let mut backend = AgentBackend::new(agy, None, None, None);
-        assert_eq!(backend.build_spec("tab", "/repo").user_mcp, None);
-        let dir = tempfile::tempdir().unwrap();
-        let agent_dir = dir.path().join(".omp").join("agent");
-        backend.agent_dir = Some(agent_dir.clone());
-        assert_eq!(
-            backend.build_spec("tab", "/not-a-bot-folder").user_mcp,
-            Some(UserMcpSource {
-                agent_dir,
-                allowed: None
-            })
+    fn session_reads_native_mcp_even_without_an_agent_dir() {
+        let backend = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
+            None,
+            None,
+            None,
         );
+        let source = backend.build_spec("tab", "/repo").user_mcp.unwrap();
+        assert_eq!(source.root, crate::paths::momo_home().join(".momo"));
+        assert!(source.allowed.is_none());
     }
 
     /// #186: `get_session_mcp` says which of the person's servers this lane's backend hands its agent, read from disk
     /// at the moment it is asked: before the sign-in Mobbin is out (`sign_in_expired`), right after it in, with no
-    /// restart; an SSE server Antigravity cannot reach is out as `unsupported`. A lane without omp's folder has none.
+    /// restart; an SSE server Antigravity cannot reach is out as `unsupported`.
     #[tokio::test]
     async fn get_session_mcp_follows_a_sign_in_without_a_restart() {
         let agy = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
@@ -13474,12 +13503,12 @@ the task"
             assert_eq!(resp["success"], true, "{resp}");
             resp["data"].clone()
         };
+        let dir = tempfile::tempdir().unwrap();
+        backend.mcp_root = dir.path().to_path_buf();
         assert_eq!(
             ask(&mut backend),
-            json!({"backend": "antigravity", "servers": []})
+            json!({"backend":"antigravity","servers":[]})
         );
-
-        let dir = tempfile::tempdir().unwrap();
         let mobbin = "https://api.mobbin.com/mcp";
         std::fs::write(
             dir.path().join("mcp.json"),
@@ -13490,24 +13519,14 @@ the task"
             .to_string(),
         )
         .unwrap();
-        let db = rusqlite::Connection::open(dir.path().join("agent.db")).unwrap();
-        db.execute_batch(
-            "CREATE TABLE auth_credentials (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, \
-             credential_type TEXT NOT NULL, data TEXT NOT NULL, salt TEXT DEFAULT NULL, disabled_cause TEXT DEFAULT NULL)",
-        )
-        .unwrap();
         let row = |access: &str, expires: i64| {
-            db.execute(
-                "INSERT INTO auth_credentials (provider, credential_type, data) VALUES (?1, 'oauth', ?2)",
-                rusqlite::params![
-                    format!("mcp_oauth:profile:default:{mobbin}"),
-                    json!({"access": access, "refresh": "r", "expires": expires}).to_string()
-                ],
+            std::fs::write(
+                dir.path().join("mcp-auth.json"),
+                json!({(mobbin):{"access":access,"expires":expires}}).to_string(),
             )
             .unwrap();
         };
-        row("expired", 1_000);
-        backend.agent_dir = Some(dir.path().to_path_buf());
+        row("expired", 1000);
         let reason = |data: &Value, name: &str| {
             data["servers"]
                 .as_array()

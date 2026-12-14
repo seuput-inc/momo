@@ -41,6 +41,16 @@ function frontmatter(text: string): { name: string; description: string } {
 const packFiles = BUMPED_PACKS.flatMap(files);
 const textFiles = [...packFiles.filter(file => /\.(md|ts|mjs|js|json|txt)$/.test(file)), PSTACK_TEXT];
 
+it("keeps every built-in guide and template on Momo's native MCP and skill paths after a pack bump", () => {
+	const stale =
+		/\.omp\/(?:agent\/)?(?:skills|\.?mcp\.json)|\bmanage_skill\b|\bomp\s+(?:mcp|skills?)\b|into omp's config/i;
+	const guides = files(BUILTIN).filter(file => /\.(md|json)$/.test(file));
+	expect([...guides, PSTACK_TEXT].filter(file => stale.test(readFileSync(file, "utf8")))).toEqual([]);
+	const kernel = readFileSync(path.join(BUILTIN, "skills/momo/SKILL.md"), "utf8");
+	for (const term of ["extensions.install_mcp", "momo mcp test", "momo_skill", "~/.momo/skills/"])
+		expect(kernel).toContain(term);
+});
+
 describe("the built-in formal-verification skill across skill-pack bumps", () => {
 	it("is the one skill for the job: no bumped pack ships another", () => {
 		const rivals = packFiles

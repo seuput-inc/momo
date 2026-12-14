@@ -1,5 +1,5 @@
 /**
- * The marketplaces, plugins and MCP servers of this computer's omp keep current, end to end, with the fake
+ * The marketplaces, plugins and Momo MCP servers on this computer keep current, end to end, with the fake
  * installer (`MOMO_TEST_INSTALLER`; `MOMO_TEST_EXT_UPDATES=1` lets a test launch check on its own, like
  * the packaged app). The fixture omp's stock package carries stand-in modules at the specifiers the stock
  * helper's `extensions` worker imports (resources/gui-bridge/stock-helper/extensions.ts); their state lives in
@@ -46,10 +46,9 @@ if (args[0] === "cli-mcp-mcp-thing" && args[2] === "update") {
 `;
 
 /** The stand-in modules' shared source: every stock specifier the worker imports maps to this one file. */
-const STOCK_STAND_IN = (ext: string, agent: string) => `
+const STOCK_STAND_IN = (ext: string) => `
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 const DIR = ${JSON.stringify(ext)};
-const AGENT = ${JSON.stringify(agent)};
 const read = () => JSON.parse(readFileSync(DIR + "/state.json", "utf8"));
 const write = state => writeFileSync(DIR + "/state.json", JSON.stringify(state));
 const log = (...entry) => appendFileSync(DIR + "/calls.log", JSON.stringify(entry) + "\\n");
@@ -112,15 +111,7 @@ export const cfgDisabledExtensions = { get: () => [] };
 export const cfgExtensions = { get: () => [] };
 export const loadSkills = async () => ({ skills: [], warnings: [] });
 export const initializeWithSettings = () => () => {};
-export const loadCapability = async (id, options) => ({
-	items: read().mcpItems.map(item => ({ ...item, _source: { provider: "mcp-json", path: AGENT + "/mcp.json", level: "user" } })).filter(item => !options.filter || options.filter(item)),
-});
-export const loadAllMCPConfigs = async () => ({ configs: Object.fromEntries(read().mcpItems.map(item => [item.name, { type: "stdio" }])) });
-export const SkillshareClient = { create: async () => ({ packument: async () => ({ distTags: {} }), close() {} }) };
-export const listInstalledSkills = async () => [];
-export const resolveSkillVersion = () => ({ version: "0.0.0" });
-export const updateSkillPackages = async () => [];
-export const getProjectSkillsInstallPaths = async () => { throw new Error("not a project"); };
+export const loadCapability = async () => ({ items: [] });
 `;
 
 /** The `specifier → file` exports the worker's `load()` resolves against the fixture's stock package. */
@@ -135,10 +126,6 @@ const STOCK_SPECIFIERS = [
 	"extensibility/settings",
 	"extensibility/skills",
 	"discovery",
-	"mcp/config",
-	"skillshare/client",
-	"skillshare/installer",
-	"skillshare/manifest",
 ];
 
 interface Launched {
@@ -208,10 +195,16 @@ async function launch(name: string, prefs: Record<string, unknown>, held: boolea
 			refreshedAt: "2026-01-01T00:00:00.000Z",
 			installed: "1.0.0",
 			catalog: "1.1.0",
-			mcpItems: [
-				{ name: "mcp-thing", command: "mcp-thing", args: [] },
-				{ name: "pinned-pkg", command: "npx", args: ["-y", "pinned-pkg@1.0.0"] },
-			],
+		}),
+	);
+	await fs.mkdir(path.join(home, ".momo"));
+	await fs.writeFile(
+		path.join(home, ".momo", "mcp.json"),
+		JSON.stringify({
+			mcpServers: {
+				"mcp-thing": { type: "stdio", command: "mcp-thing", args: [] },
+				"pinned-pkg": { type: "stdio", command: "npx", args: ["-y", "pinned-pkg@1.0.0"] },
+			},
 		}),
 	);
 	await fs.writeFile(path.join(ext, "catalog.json"), "{}");
@@ -223,7 +216,7 @@ async function launch(name: string, prefs: Record<string, unknown>, held: boolea
 	);
 	for (const specifier of STOCK_SPECIFIERS) manifest.exports[`./${specifier}`] = "./extensions-stand-in.ts";
 	await fs.writeFile(path.join(stock, "package.json"), JSON.stringify(manifest));
-	await fs.writeFile(path.join(stock, "extensions-stand-in.ts"), STOCK_STAND_IN(ext, agent));
+	await fs.writeFile(path.join(stock, "extensions-stand-in.ts"), STOCK_STAND_IN(ext));
 	const utils = path.join(path.dirname(stock), "pi-utils");
 	await fs.mkdir(utils, { recursive: true });
 	await fs.writeFile(
@@ -233,7 +226,6 @@ async function launch(name: string, prefs: Record<string, unknown>, held: boolea
 	await fs.writeFile(
 		path.join(utils, "index.ts"),
 		`export const getPluginsPackageJson = () => ${JSON.stringify(path.join(ext, "plugins-package.json"))};
-export const getMCPConfigPath = () => ${JSON.stringify(path.join(agent, "mcp.json"))};
 export const expandTilde = filePath => filePath;
 `,
 	);
@@ -254,6 +246,7 @@ export const expandTilde = filePath => filePath;
 		PATH,
 		...(WIN ? {} : { SHELL: shell }),
 		HOME: home,
+		MOMO_TEST_MOMO_HOME: home,
 		PI_CODING_AGENT_DIR: agent,
 		PI_CONFIG_DIR: "omp-config",
 		OMP_PROFILE: "",

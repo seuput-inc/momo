@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import desktop from "../../native/momo/crates/agentctl/src/agentctl/service/desktop_tools.json";
 import { methods, WORKER_CONTRACT } from "../../resources/gui-bridge/agent-control";
 import { install } from "../../resources/gui-bridge/agent-control-install";
 import { AUTOPILOT_STATE_ENTRY } from "../../resources/gui-bridge/modes/autopilot-contracts";
 import { botWriteRefusal } from "../../resources/gui-bridge/modes/bot-write-guard";
+import { BOT_ENTRY } from "../../resources/gui-bridge/modes/bots-contracts";
 import { botSection } from "../../resources/gui-bridge/modes/bots-core";
 import { type JournalEntry, withTurnSections } from "../../resources/gui-bridge/prompt-sections";
 
@@ -28,6 +30,24 @@ function chat(branch: JournalEntry[]) {
 		prompt: (kind = "main") => withTurnSections([], { agent: { kind }, sessionManager }).join("\n"),
 	};
 }
+
+it("routes chat, worker and bot requests through Momo's native MCP and skill tools", async () => {
+	const worker = chat([]);
+	const ordinary = worker.prompt();
+	await worker.mark({ worktree: true });
+	const bot = { id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false };
+	const coordinator = chat([{ type: "custom", customType: BOT_ENTRY, data: { bot } }]);
+	for (const prompt of [ordinary, worker.prompt(), coordinator.prompt() + botSection(bot, null)]) {
+		expect(prompt.match(/extensions\.install_mcp/g)).toHaveLength(1);
+		for (const word of ["momo mcp list", "momo mcp add", "momo mcp test", "momo_skill", "~/.momo/skills/"])
+			expect(prompt).toContain(word);
+		expect(prompt).not.toMatch(/\.omp\/(?:agent\/)?(?:skills|mcp)|manage_skill/);
+	}
+	const description = (name: string) => desktop.hostTools.find(tool => tool.name === name)?.description;
+	expect(description("momo_app_list")).toContain("query=mcp");
+	expect(description("momo_app")).toContain("extensions.install_mcp");
+	expect(description("momo_skill")).toContain("Skills Hub");
+});
 
 describe("worker system maintenance", () => {
 	it("requires an explicit plain open and the worker's current Full Access mode, including after restart", async () => {

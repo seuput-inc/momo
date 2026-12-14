@@ -32,14 +32,6 @@ impl Target {
     pub fn key(&self, name: &str) -> String {
         self.scope.key(self.bot.as_deref(), &self.root, name)
     }
-
-    fn global() -> R<Self> {
-        Self::new(
-            &bot_files::home_folder().ok_or_else(|| Fail::Tool("Missing user folder.".into()))?,
-            Scope::Global,
-            None,
-        )
-    }
 }
 
 #[derive(Deserialize)]
@@ -55,12 +47,21 @@ struct Request {
     expected: Option<String>,
     version: Option<u32>,
     content: Option<String>,
+    description: Option<String>,
+    body: Option<String>,
     enabled: Option<bool>,
     accept_warning: Option<bool>,
 }
 
 impl AgentControl {
+    fn global_target(&self) -> R<Target> {
+        Target::new(&self.momo_home, Scope::Global, None)
+    }
+
     fn project_target(&self, cwd: &str) -> R<Target> {
+        if self.project_is_home(cwd) {
+            return fail("Skills under the home folder require global scope.");
+        }
         if !self
             .host
             .state()
@@ -75,7 +76,7 @@ impl AgentControl {
 
     fn hub_target(&self, request: &Request) -> R<Target> {
         match request.scope {
-            Some(Scope::Global) => Target::global(),
+            Some(Scope::Global) => self.global_target(),
             Some(Scope::Project) => self.project_target(required("cwd", &request.cwd)?),
             Some(Scope::Bot) => {
                 let id = required("bot", &request.bot)?;
@@ -90,7 +91,7 @@ impl AgentControl {
     }
 
     fn inventory(&self, request: &Request) -> R<Value> {
-        let mut targets = vec![Target::global()?];
+        let mut targets = vec![self.global_target()?];
         if let Some(cwd) = &request.cwd
             && let Ok(target) = self.project_target(cwd)
         {
@@ -145,6 +146,20 @@ impl AgentControl {
         let target = self.hub_target(&request)?;
         let mut store = self.skills.relock();
         let now = self.now() as u64;
+        if request.action == "create" {
+            return store.apply(
+                &target,
+                &Args {
+                    action: request.action,
+                    owner_authored: true,
+                    name: request.name,
+                    description: request.description,
+                    body: request.body,
+                    ..Args::default()
+                },
+                now,
+            );
+        }
         if let Some(candidate) = candidate {
             let existing = store.owner_skill(&target, &candidate.name)?;
             if existing.as_ref().map(|s| s.history.digest()) != request.expected.as_deref() {
@@ -182,7 +197,7 @@ impl AgentControl {
                 &skill.content,
                 &skill.history,
             )?,
-            "promote" => store.promote(&Target::global()?, name, &skill, now)?,
+            "promote" => store.promote(&self.global_target()?, name, &skill, now)?,
             "rollback" | "save" => {
                 let next = if request.action == "rollback" {
                     store.restore(
@@ -228,7 +243,7 @@ impl AgentControl {
 
 // Editing, restoring and promoting already-owned instructions share a policy.
 // External installations still require explicit acceptance of warnings.
-fn review_owned(risk: scan::Risk) -> R<()> {
+pub(super) fn review_owned(risk: scan::Risk) -> R<()> {
     if risk == scan::Risk::Danger {
         return fail("Skill rejected by review.");
     }
@@ -309,7 +324,9 @@ mod tests {
         let mut store = Store::new(Some(&root.join("items")));
         let bot = Target::new(root, Scope::Bot, Some("ada")).unwrap();
         let global = Target::new(root, Scope::Global, None).unwrap();
-        let project = Target::new(root, Scope::Project, None).unwrap();
+        let project_root = root.join("project");
+        fs::create_dir(&project_root).unwrap();
+        let project = Target::new(&project_root, Scope::Project, None).unwrap();
         let src = root.join("SKILL.md");
         let doc =
             |body: &str| format!("---\nname: audit\ndescription: Inspect changes\n---\n{body}");
@@ -352,7 +369,7 @@ mod tests {
         store.promote(&global, "audit", &restored, 4).unwrap();
         assert!(store.promote(&global, "audit", &restored, 5).is_err());
         assert_eq!(
-            fs::read_to_string(root.join(".agents/skills/audit/SKILL.md")).unwrap(),
+            fs::read_to_string(root.join(".momo/skills/audit/SKILL.md")).unwrap(),
             first.content
         );
         store.install(&project, &first, None, 6).unwrap();
@@ -387,7 +404,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let mut store = Store::new(None);
-        let global = Target::new(root, Scope::Global, None).unwrap();
+        let home = root.join("home");
+        fs::create_dir(&home).unwrap();
+        let global = Target::new(&home, Scope::Global, None).unwrap();
         for target in [
             Target::new(root, Scope::Bot, Some("ada")).unwrap(),
             Target::new(root, Scope::Project, None).unwrap(),

@@ -2,7 +2,7 @@
 
 People, scripts and `task` subagents (which have no host tools) can use the CLI from any shell while Momo is running. Unlike the session tools, CLI `open` and `send` have no opener or sender session. `momo help` lists the commands; `momo help <command>` lists its flags. Parts adapted from the Orca CLI guide (MIT, Copyright (c) 2026 Lovecast Inc.).
 
-Commands: `device list` (paired computers and connection status), `repo list` (registered projects on this computer, or on a paired computer with `--on DEVICE`), `sessions`, `open`, `send`, `wait`, `state`, `result`, `read`, `answer`, `stop`, `show`, `notify`, `compare`, `merge`, `report`, `schedule`, `autopilot`, `bot`, `item`, `app list`, `app <action> [json]`, `call <tool> [json]` (any tool, raw args), `events` (one line per event until interrupted), `request show` (what a `--request-id` did), `terminal list`, `terminal read` and `terminal wait` (this computer's terminals, read-only), `worktree ps` and `worktree show` (checkouts across computers, read-only), `skills list`, `skills get` and `agent-context` (all three answer without a running Momo).
+Commands: `device list` (paired computers and connection status), `repo list` (registered projects on this computer, or on a paired computer with `--on DEVICE`), `sessions`, `open`, `send`, `wait`, `state`, `result`, `read`, `answer`, `stop`, `show`, `notify`, `compare`, `merge`, `report`, `schedule`, `autopilot`, `bot`, `item`, `mcp`, `app list`, `app <action> [json]`, `call <tool> [json]` (any tool, raw args), `events` (one line per event until interrupted), `request show` (what a `--request-id` did), `terminal list`, `terminal read` and `terminal wait` (this computer's terminals, read-only), `worktree ps` and `worktree show` (checkouts across computers, read-only), `skills list`, `skills get` and `agent-context` (all three answer without a running Momo).
 
 ## Start here
 
@@ -12,6 +12,12 @@ Commands: `device list` (paired computers and connection status), `repo list` (r
 - `--caller NAME` (or `MOMO_CALLER`) labels the outside caller; it does not authenticate a session.
 - Unsure of a command or flag? `momo agent-context --json` lists every command, flag, positional and scope from the parser itself (plus the running app's actions and devices when it answers); `momo skills get momo --reference cli` prints this guide. Neither needs Momo running.
 - With `--json`, a refusal reads `{"ok":false,"error":{"code","message","reason","nextSteps":[{"argv","why"}]}}`: every failure has this one shape, `reason` tells `app_not_running`, `control_off`, `socket_denied`, `unknown_command`, `bad_arguments`, `agent_blocked`, `ambiguous_selector` and the input refusals (`input_too_large` over 1 MiB, `unreadable_input`, `not_text`, `empty_input`, `bad_stdin_json`) apart, and `argv` is the next command to run as is. An input is refused before anything reaches Momo.
+
+## Native MCP and skills
+
+In a Momo chat, use `momo mcp list`, then `momo mcp add NAME --url URL` or `momo mcp add NAME --command COMMAND --args '["arg"]'`. Add `--scope project` for a project server. Verify with `momo mcp test NAME`. Use `momo mcp sign-in NAME` when needed and let the user complete it. Never include credentials. `momo mcp` with no subcommand starts the stdio bridge.
+
+`momo skills list` and `momo skills get NAME` read built-in skills. Use the chat’s `momo_skill` tool for your own skills. Use only Momo for both MCP and skills. Never write to `.omp/` or run a backend CLI to manage them. See skill://momo/references/app-control.md.
 
 ## Hand off or supervise
 

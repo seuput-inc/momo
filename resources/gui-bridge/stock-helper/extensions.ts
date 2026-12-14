@@ -1,11 +1,10 @@
 /**
  * The `extensions` worker (`host.ts extensions`): everything the extension updater (the core's `tools/ext.rs`)
- * asks of this computer's omp without a session: what is installed (marketplaces, plugins, registry skills,
- * MCP servers), the catalog refresh, the plugin and skill version checks and their upgrades. The contracts
+ * asks of this computer's omp without a session: what is installed (marketplaces, plugins,
+ * MCP servers), the catalog refresh, the plugin version checks and their upgrades. The contracts
  * are in extensions-contracts.ts; the pure decisions beside stock's records (linked/pinned plugins, skill origins) in extension-specs.ts.
  *
- * Stock does every mutation (`MarketplaceManager.updateMarketplace` / `upgradePlugin`, `PluginManager.upgrade`,
- * `updateSkillPackages`); this file only reads stock's state, shapes it, and decides what Momo must not
+ * Stock does every mutation (`MarketplaceManager.updateMarketplace` / `upgradePlugin`, `PluginManager.upgrade`); this file only reads stock's state, shapes it, and decides what Momo must not
  * touch. Stock modules are imported at call time from the user's omp (`OMP_PACKAGE_ROOT`, omp-package.ts), never at
  * module load: the stock and terminals workers must start on an install that has none of them. No answer carries an
  * env value, a header, a token or a URL credential.
@@ -19,6 +18,7 @@ import {
 	type PluginActivation,
 	pluginRequiresRestart,
 } from "../extensions/activation-core";
+import { loadMomoMcp } from "../extensions/mcp-projection";
 import { loadOmpModule } from "../omp-package";
 import { classifySkillOrigin, isLinkedSpec, isPinnedGitRef, isPinnedNpmSpec } from "./extension-specs";
 import type {
@@ -26,17 +26,13 @@ import type {
 	HelperMarketplace,
 	HelperMcpServer,
 	HelperPlugin,
-	HelperRegistrySkill,
 	MarketplaceRefreshResult,
 	PluginCheckResult,
 	PluginPreviewResult,
 	PluginSelector,
 	PluginUpgradeResult,
-	SkillCheckResult,
-	SkillSelector,
-	SkillUpdateResult,
 } from "./extensions-contracts";
-import { type DiscoveryModule, discoverSkills, withoutCredentials, withSettings } from "./folder";
+import { discoverSkills, withoutCredentials } from "./folder";
 
 /** One metadata request to an npm registry. */
 const REGISTRY_TIMEOUT_MS = 30_000;
@@ -127,7 +123,6 @@ interface UtilsModule {
 	getPluginsPackageJson(): string;
 	getPluginsNodeModules(): string;
 	expandTilde(filePath: string): string;
-	getMCPConfigPath(scope: "user" | "project", cwd?: string): string;
 }
 interface NpmRegistry {
 	url: string;
@@ -136,61 +131,6 @@ interface NpmRegistry {
 interface NpmRegistryModule {
 	loadNpmRegistryResolver(): Promise<(pkg: string) => NpmRegistry>;
 	npmRegistryPackageUrl(registry: NpmRegistry, pkg: string, tag?: string): string;
-}
-
-interface SkillPackument {
-	distTags: Record<string, string>;
-}
-interface StockSkillClient {
-	packument(scope: string, name: string): Promise<SkillPackument>;
-	close(): void;
-}
-interface SkillClientModule {
-	SkillshareClient: { create(): Promise<StockSkillClient> };
-}
-interface SkillChange {
-	id: string;
-	from?: string;
-	to: string;
-}
-interface InstalledSkillInfo {
-	id: string;
-	range?: string;
-	version?: string;
-	scope: "project" | "user";
-}
-interface SkillInstallerModule {
-	listInstalledSkills(cwd: string): Promise<InstalledSkillInfo[]>;
-	resolveSkillVersion(packument: SkillPackument, request: string): { version: string };
-	updateSkillPackages(
-		client: StockSkillClient,
-		options: { names: string[]; global: boolean; cwd: string; yes?: boolean },
-		hooks: { confirmScripts(request: unknown): Promise<boolean>; warn(message: string): void },
-	): Promise<SkillChange[]>;
-}
-interface SkillManifestModule {
-	getProjectSkillsInstallPaths(cwd: string): Promise<{ dir: string }>;
-}
-
-interface SourceMeta {
-	provider: string;
-	path: string;
-	level: "user" | "project" | "native";
-	pluginName?: string;
-}
-interface McpServerItem {
-	name: string;
-	command?: string;
-	args?: string[];
-	url?: string;
-	transport?: string;
-	_source: SourceMeta;
-}
-interface McpConfigModule {
-	loadAllMCPConfigs(
-		cwd: string,
-		options: { enableProjectConfig: boolean; filterExa: boolean },
-	): Promise<{ configs: Record<string, { type?: string }> }>;
 }
 
 /** Where a run that needs a working directory but has no project uses: the user's home, never a project. */
@@ -223,14 +163,6 @@ function pluginSelector(params: unknown): PluginSelector {
 	const channel = input.channel;
 	if (channel !== "marketplace" && channel !== "npm" && channel !== "git") throw new Error("Invalid plugin channel");
 	return { channel, id: stringParam(input, "id"), scope: scopeParam(input), cwd: cwdParam(input) };
-}
-
-function skillSelector(params: unknown): SkillSelector {
-	const input = record(params);
-	const scope = scopeParam(input);
-	const cwd = cwdParam(input);
-	if (scope === "project" && cwd === null) throw new Error("A project scope needs its folder");
-	return { id: stringParam(input, "id"), scope, cwd };
 }
 
 /** `cwds`, resolved and deduplicated in order. */
@@ -473,84 +405,24 @@ async function packageCandidate(selector: PluginSelector): Promise<[PackageManif
 	return [installed, await sourceManifest({ name: selector.id, source }, {})];
 }
 
-// ─── Skills ─────────────────────────────────────────────────────────────────────────────────────────────────
-
-async function installedSkills(cwd: string | null): Promise<InstalledSkillInfo[]> {
-	const installer = await loadOmpModule<SkillInstallerModule>(
-		"pi-coding-agent/skillshare/installer",
-		"listInstalledSkills",
-	);
-	return installer.listInstalledSkills(cwd ?? neutralCwd());
-}
-
-/** `@scope/name` → `[scope, name]`. */
-function splitSkillId(id: string): [string, string] {
-	const match = /^@([^/]+)\/(.+)$/.exec(id);
-	if (!match?.[1] || !match[2]) throw new Error(`Invalid skill id "${id}"`);
-	return [match[1], match[2]];
-}
-
-async function withSkillClient<T>(fn: (client: StockSkillClient) => Promise<T>): Promise<T> {
-	const clientModule = await loadOmpModule<SkillClientModule>("pi-coding-agent/skillshare/client", "SkillshareClient");
-	const client = await clientModule.SkillshareClient.create();
-	try {
-		return await fn(client);
-	} finally {
-		client.close();
-	}
-}
-
-async function skillPackument(client: StockSkillClient, id: string): Promise<SkillPackument> {
-	const [scope, name] = splitSkillId(id);
-	try {
-		return await client.packument(scope, name);
-	} catch (error) {
-		// `fetchPackument` in stock's skillshare/installer.ts (not exported) words a missing package this way.
-		if (error instanceof Error && "status" in error && error.status === 404) {
-			throw new Error(`${id} was not found in the registry`);
-		}
-		throw error;
-	}
-}
-
 // ─── MCP servers ────────────────────────────────────────────────────────────────────────────────────────────
 
-/** Servers the user's omp loads outside any project: their config, plugins' and other tools' (enabled or not). */
+/** The updater can inspect installed programs, never sign-in data. */
 async function mcpInventory(): Promise<HelperMcpServer[]> {
-	const [discovery, mcpConfig, utils] = await Promise.all([
-		loadOmpModule<DiscoveryModule>("pi-coding-agent/discovery", "initializeWithSettings", "loadCapability"),
-		loadOmpModule<McpConfigModule>("pi-coding-agent/mcp/config", "loadAllMCPConfigs"),
-		loadOmpModule<UtilsModule>("pi-utils", "getMCPConfigPath"),
-	]);
-	const cwd = neutralCwd();
-	const userPath = utils.getMCPConfigPath("user", cwd);
-	return withSettings(cwd, async () => {
-		const [all, active] = await Promise.all([
-			discovery.loadCapability<McpServerItem>("mcps", {
-				cwd,
-				includeDisabled: true,
-				filter: server => server._source.level !== "project",
+	const { configs } = await loadMomoMcp(neutralCwd(), { enableProjectConfig: false });
+	return Object.entries(configs)
+		.map(
+			([name, entry]): HelperMcpServer => ({
+				name,
+				type: entry.type,
+				command: entry.type === "stdio" ? entry.command : null,
+				args: entry.type === "stdio" ? (entry.args ?? []) : [],
+				url: entry.type === "stdio" ? null : withoutCredentials(entry.url),
+				enabled: true,
+				origin: "user",
 			}),
-			mcpConfig.loadAllMCPConfigs(cwd, { enableProjectConfig: false, filterExa: false }),
-		]);
-		const seen = new Set<string>();
-		const servers: HelperMcpServer[] = [];
-		for (const item of all.items) {
-			if (seen.has(item.name)) continue;
-			seen.add(item.name);
-			const live = Object.hasOwn(active.configs, item.name) ? active.configs[item.name] : undefined;
-			servers.push({
-				name: item.name,
-				type: live?.type ?? item.transport ?? (item.url ? "http" : "stdio"),
-				command: item.command ?? null,
-				args: Array.isArray(item.args) ? item.args.filter(arg => typeof arg === "string") : [],
-				url: item.url ? withoutCredentials(item.url) : null,
-				enabled: live !== undefined,
-				origin: item._source.path === userPath ? "user" : "other",
-			});
-		}
-		return servers.sort((a, b) => a.name.localeCompare(b.name));
-	});
+		)
+		.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 // ─── Methods ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -617,32 +489,6 @@ async function inventory(params: unknown): Promise<HelperInventory> {
 		});
 	}
 
-	const registrySkills: HelperRegistrySkill[] = [];
-	const seenSkills = new Set<string>();
-	const manifestModule = await loadOmpModule<SkillManifestModule>(
-		"pi-coding-agent/skillshare/manifest",
-		"getProjectSkillsInstallPaths",
-	);
-	for (const cwd of probeCwds) {
-		const projectDir = await manifestModule
-			.getProjectSkillsInstallPaths(cwd)
-			.then(paths => paths.dir)
-			.catch(() => null);
-		for (const skill of await installedSkills(cwd)) {
-			const key = skill.scope === "project" ? `project\0${projectDir}\0${skill.id}` : `user\0${skill.id}`;
-			if (skill.scope === "project" && projectDir === null) continue;
-			if (seenSkills.has(key)) continue;
-			seenSkills.add(key);
-			registrySkills.push({
-				id: skill.id,
-				scope: skill.scope,
-				cwd: skill.scope === "project" ? cwd : null,
-				range: skill.range ?? null,
-				installed: skill.version ?? null,
-			});
-		}
-	}
-
 	// Counts are display only: a folder whose settings or skills fail to load leaves the others' counts.
 	const discovered = new Map<string, "plugin" | "local">();
 	for (const cwd of probeCwds) {
@@ -662,7 +508,8 @@ async function inventory(params: unknown): Promise<HelperInventory> {
 	return {
 		marketplaces,
 		plugins,
-		registrySkills,
+		// Provider installations are read-only. Updates go through the native Skills Hub.
+		registrySkills: [],
 		pluginSkills: origins.filter(origin => origin === "plugin").length,
 		localSkills: origins.filter(origin => origin === "local").length,
 		mcpServers: await mcpInventory(),
@@ -759,65 +606,10 @@ function activationOf(before: ScopedPlugin[], after: ScopedPlugin[], loader: Loa
 	);
 }
 
-async function skillCheck(params: unknown): Promise<SkillCheckResult> {
-	const selector = skillSelector(params);
-	const installer = await loadOmpModule<SkillInstallerModule>(
-		"pi-coding-agent/skillshare/installer",
-		"resolveSkillVersion",
-	);
-	const info = (await installedSkills(selector.cwd)).find(
-		skill => skill.id === selector.id && skill.scope === selector.scope,
-	);
-	if (!info) throw new Error(`${selector.id} is not installed in ${selector.scope} scope`);
-	const packument = await withSkillClient(client => skillPackument(client, selector.id));
-	const range = info.range ?? null;
-	return {
-		installed: info.version ?? null,
-		latest: packument.distTags.latest ?? null,
-		within: range === null ? null : installer.resolveSkillVersion(packument, range).version,
-		// The core decides whether an exact range pins the skill, by the rule its inventory seeds use.
-		range,
-	};
-}
-
-async function skillUpdate(params: unknown): Promise<SkillUpdateResult> {
-	const selector = skillSelector(params);
-	const installer = await loadOmpModule<SkillInstallerModule>(
-		"pi-coding-agent/skillshare/installer",
-		"updateSkillPackages",
-	);
-	const before = (await installedSkills(selector.cwd)).find(
-		skill => skill.id === selector.id && skill.scope === selector.scope,
-	);
-	try {
-		const changes = await withSkillClient(client =>
-			installer.updateSkillPackages(
-				client,
-				{ names: [selector.id], global: selector.scope === "user", cwd: selector.cwd ?? neutralCwd(), yes: false },
-				// A version that ships scripts needs a person's yes: answer no, and say so below.
-				{ confirmScripts: async () => false, warn: () => {} },
-			),
-		);
-		const change = changes.find(item => item.id === selector.id);
-		if (!change) {
-			const version = before?.version ?? null;
-			return { blocked: null, from: version, to: version, changed: false };
-		}
-		return { blocked: null, from: change.from ?? null, to: change.to, changed: change.from !== change.to };
-	} catch (error) {
-		// `applyPlans` in stock's skillshare/installer.ts: "Installation of @scope/name@1.2.3 was declined".
-		const declined = /@([^@\s]+) was declined$/.exec(error instanceof Error ? error.message : "");
-		if (declined?.[1]) return { blocked: "needs-approval", version: declined[1] };
-		throw error;
-	}
-}
-
 export const methods: Record<string, (params: unknown) => Promise<unknown>> = {
 	"extensions.inventory": inventory,
 	"extensions.marketplace.refresh": marketplaceRefresh,
 	"extensions.plugin.check": pluginCheck,
 	"extensions.plugin.preview": pluginPreview,
 	"extensions.plugin.upgrade": pluginUpgrade,
-	"extensions.skill.check": skillCheck,
-	"extensions.skill.update": skillUpdate,
 };

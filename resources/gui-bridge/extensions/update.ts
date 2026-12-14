@@ -9,6 +9,7 @@
 import { guard } from "../health";
 import type { BridgeMethods } from "../types";
 import { serializeMcpReload } from "./mcp";
+import { sessionMcp } from "./native-hubs";
 import { paramsOf, reloadPluginState } from "./shared";
 
 function serverNames(params: unknown): string[] {
@@ -36,19 +37,11 @@ export const methods: BridgeMethods = {
 		"extension_update.reconnect": async (params, env) => {
 			const names = serverNames(params);
 			const session = env.session();
-			const [{ loadAllMCPConfigs }, { MCPManager }, { cfgMcpEnableProjectConfig }] = await Promise.all([
-				import("../omp/pi-coding-agent/mcp/config"),
-				import("../omp/pi-coding-agent/mcp/manager"),
-				import("../omp/pi-coding-agent/mcp/settings"),
-			]);
+			const { MCPManager } = await import("../omp/pi-coding-agent/mcp/manager");
 			const manager = MCPManager.instance();
 			if (!manager) throw new Error("MCP manager not available.");
 			return serializeMcpReload(async () => {
-				const enabled = await loadAllMCPConfigs(session.sessionManager.getCwd(), {
-					enableProjectConfig: cfgMcpEnableProjectConfig.get(session.settings),
-					filterExa: false,
-					extensionRoots: session.effectiveExtensionRoots,
-				});
+				const enabled = await sessionMcp(session.sessionManager.getCwd());
 				const known = new Set(manager.getAllServerNames());
 				const reconnected: string[] = [];
 				const skipped: string[] = [];

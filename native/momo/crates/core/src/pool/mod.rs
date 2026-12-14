@@ -1064,6 +1064,7 @@ async fn open_desktop_pool(
     crate::hub::open_local(&KIND, DESKTOP, &options, owner)?;
     let ctx = ctx_of(DESKTOP).ok_or_else(no_desktop)?;
     desktop_control::open(&events, &profile).await?;
+    desktop_gui::mcp::start_refresh();
     crate::routines::sidebar_projects::start_desktop(
         events.clone(),
         profile.clone(),

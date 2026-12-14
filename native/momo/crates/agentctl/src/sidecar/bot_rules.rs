@@ -42,6 +42,7 @@ const MEMORY_BYTES_MAX: u64 = 200_000;
 #[serde(rename_all = "camelCase")]
 struct Section {
     tools: String,
+    extensions: String,
     intro: String,
     rules: Vec<String>,
     soul: String,
@@ -101,7 +102,10 @@ pub(super) const A2UI_HINT: &str = "Use momo_a2ui unprompted whenever a visual r
 
 pub(super) fn discovery_tools() -> &'static str {
     static TOOLS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    TOOLS.get_or_init(|| format!("{}\n{A2UI_HINT}", section_text().tools))
+    TOOLS.get_or_init(|| {
+        let words = section_text();
+        format!("{}\n{}\n{A2UI_HINT}", words.tools, words.extensions)
+    })
 }
 
 pub(crate) fn memory_line_budget() -> usize {
@@ -218,6 +222,7 @@ pub(super) fn section(bot: &BotRules, soul: Option<&str>) -> String {
         ),
     ];
     lines.push(words.tools.clone());
+    lines.push(words.extensions.clone());
     lines.extend(words.rules.iter().cloned());
     lines.push(if bot.first_run {
         format!("{who}\n{}", words.first_run.join("\n"))

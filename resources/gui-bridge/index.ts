@@ -134,18 +134,7 @@ const AREAS: readonly Area[] = [
 	},
 	{
 		name: "extensions/mcp",
-		features: [
-			"mcp",
-			"mcpToggle",
-			"mcpReconnect",
-			"mcpRemove",
-			"mcpAdopt",
-			"mcpAdd",
-			"mcpTest",
-			"mcpReauth",
-			"mcpSync",
-			"mcpReload",
-		],
+		features: ["mcp", "mcpSync"],
 		load: () => import("./extensions/mcp"),
 	},
 	{
@@ -169,8 +158,6 @@ const AREAS: readonly Area[] = [
 		features: [
 			"skills",
 			"skillDetail",
-			"skillToggle",
-			"manageSkill",
 			"hooks",
 			"hookToggle",
 			"contextFiles",
@@ -363,6 +350,9 @@ export default async function guiBridge(pi: ExtensionAPI): Promise<void> {
 	// A host-issued turn scope (a bot's memory upkeep, turn-scope.ts) holds every bind's tool calls the same way.
 	installTurnScopeGuard(pi);
 	guardBotWrites(pi);
+	pi.on("tool_call", async event => {
+		if (event.toolName === "manage_skill") return { block: true, reason: "Manage skills with momo_skill in Momo." };
+	});
 	// A bot chat's host MCP scope from its spawn on (extensions/mcp-bot-scope.ts): a fresh chat has no journal and its
 	// first payload comes with the core's next bot pass, while stock connects every server and a turn can call one.
 	seedBotMcpScope(process.env[BOT_HOST_MCP_ENV]);
@@ -384,6 +374,9 @@ export default async function guiBridge(pi: ExtensionAPI): Promise<void> {
 		await processBind.bound;
 		return;
 	}
+	// The SDK starts MCP and skill discovery before session_start. A later hook could already
+	// have launched a server from a backend config.
+	await import("./extensions/native-hubs").then(module => module.installMomoHubs(pi));
 	const first = Promise.withResolvers<LoadedMethods | undefined>();
 	processBind.bound = first.promise;
 	// The bots module adds the same guard when it loads; on the main agent it is here before the first turn can run

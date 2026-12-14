@@ -440,15 +440,6 @@ export type RpcCommand =
 	| { id?: string; type: "typed_prompt"; text: string; steer: boolean }
 
 	// Domain actions (mutating)
-	| { id?: string; type: "set_skill_enabled"; name: string; enabled: boolean }
-	| {
-			id?: string;
-			type: "manage_skill";
-			action: "create" | "update" | "delete";
-			name: string;
-			description?: string;
-			body?: string;
-	  }
 	| { id?: string; type: "set_hook_enabled"; hookId: string; enabled: boolean }
 	| { id?: string; type: "set_context_file_enabled"; contextFileId: string; enabled: boolean }
 	| { id?: string; type: "set_plugin_enabled"; pluginId: string; enabled: boolean; scope?: "user" | "project" }
@@ -456,8 +447,8 @@ export type RpcCommand =
 			id?: string;
 			type: "mcp_action";
 			name: string;
-			/** `adopt`: copy a server another tool's user config declares into omp's own user mcp.json, so omp uses it. */
-			action: "enable" | "disable" | "reconnect" | "remove" | "adopt";
+			/** `adopt`: copy a server another tool's user config declares into Momo's configuration. */
+			action: "enable" | "disable" | "reconnect" | "remove" | "adopt" | "unauth";
 			scope?: "user" | "project";
 	  }
 	| { id?: string; type: "security_start"; target: RpcSecurityTargetInput }
@@ -1222,7 +1213,7 @@ export interface RpcMcpServerInfo {
 	authState?: "none" | "authorized" | "expired" | "required";
 	/** Why the server is not used (only while `enabled` is false). */
 	offReason?: McpOffReason;
-	/** omp's own config declares it and another tool's user config does too (the copy `adopt` made, or by hand). */
+	/** Momo's config declares it and another tool's user config does too (the copy `adopt` made, or by hand). */
 	alsoIn?: string;
 	/**
 	 * A tab on another backend (Claude Code, Codex CLI, Antigravity): whether that backend hands the server to its agent

@@ -368,6 +368,16 @@ fn skill_schema_reaches_host_tools_and_rejects_arbitrary_paths() {
     );
     assert_eq!(mcp["inputSchema"]["additionalProperties"], false);
     let run = |args: Value| parse(&json!({"tool":"momo_skill","args":args,"loose":true}));
+    assert_eq!(
+        mcp["inputSchema"]["properties"]["scope"],
+        TOOLS["arguments"]["momo_skill"]["properties"]["scope"]
+    );
+    assert_eq!(
+        run(
+            json!({"action":"create","scope":"global","name":"check","description":"Check","body":"Verify."})
+        )["ok"],
+        true
+    );
     for args in [
         json!({"action":"catalog","query":"design"}),
         json!({"action":"scan","source":"frontend-design"}),

@@ -70,6 +70,7 @@ describe.skipIf(!existsSync(omp))("an omp whose stdin closes, on stock omp", () 
 		for (const key of ["ELECTRON_RUN_AS_NODE", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"])
 			Reflect.deleteProperty(env, key);
 		for (const key of guiEnvNames) Reflect.deleteProperty(env, key);
+		env.MOMO_TEST_MOMO_HOME = isolated;
 		env.MOMO_BRIDGE = address;
 		env.MOMO_TEST_SAVED = saved;
 		const go = join(isolated, "go");

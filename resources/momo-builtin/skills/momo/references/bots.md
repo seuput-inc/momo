@@ -1,6 +1,6 @@
 # Bots and their items
 
-A bot is a folder on this computer (default `~/.momo/bots/<name>`; one an older Momo made stays in `~/.omp/bots/<name>`); every session in that folder is one of its chats, one of them its current home chat. `SOUL.md` there says who it is (the bot writes it on its first run; its first paragraph is the bot's specialty), `MEMORY.md` there is what it remembers (one fact per list line; it forgets a fact by deleting its line). Its own skills are `skills/<name>/SKILL.md` there, on every runtime its chats run on (an older bot's `.omp/skills` is still read). The owner sees bots and items on the Bots page; only the owner deletes a bot.
+A bot is a folder on this computer (default `~/.momo/bots/<name>`; one an older Momo made stays in `~/.omp/bots/<name>`); every session in that folder is one of its chats, one of them its current home chat. `SOUL.md` there says who it is (the bot writes it on its first run; its first paragraph is the bot's specialty), `MEMORY.md` there is what it remembers (one fact per list line; it forgets a fact by deleting its line). Use `momo_skill` with `scope=bot` to manage its own `skills/<name>/SKILL.md` on every backend. Treat legacy skills as read-only. The owner sees bots and items on the Bots page; only the owner deletes a bot.
 
 ## `momo_bot`
 

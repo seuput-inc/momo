@@ -60,6 +60,7 @@ export type SkillPreview = {
 export type SkillHubParams = { cwd?: string } & (
 	| { action: "list" }
 	| { action: "scan"; source: string }
+	| (SkillSource & { action: "create"; name: string; description: string; body: string })
 	| (SkillSource & { action: "install"; source: string; digest: string; acceptWarning: boolean; expected?: string })
 	| (SkillSource & { name: string; digest: string } & (
 				| { action: "delete" | "promote" | "preview" }

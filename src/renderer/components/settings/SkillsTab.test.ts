@@ -127,6 +127,7 @@ it("merges equivalent locations without hiding same-named bot and project skills
 		[skill({ name: item.name, location: item.location }), skill({ name: "builtin", level: "native" })],
 	);
 	expect(rows).toHaveLength(3);
+	expect(filterSkills(rows, "", "all", "managed")).toHaveLength(2);
 	expect(
 		filterSkills(rows, "Review", "learned", "tag:quality", "Ara", [{ id: "ada", name: "Ara" }]).map(r => r.native),
 	).toEqual([item]);
@@ -170,7 +171,7 @@ describe("Skills settings management", () => {
 		await mountHub(backend);
 		expect(getSkills).not.toHaveBeenCalled();
 		expect(document.querySelector("[data-skill=review]")).not.toBeNull();
-		expect(document.body.textContent).not.toContain("New managed skill");
+		expect(document.body.textContent).toContain("New managed skill");
 		expect(document.body.textContent).not.toContain(disconnected.error);
 		await click("Catalog");
 	});
@@ -187,7 +188,7 @@ describe("Skills settings management", () => {
 		await mountHub({ kind: "omp" });
 		expect(getSkills).toHaveBeenCalledTimes(1);
 		expect(document.querySelector("[data-skill=review]")).not.toBeNull();
-		expect(document.body.textContent).not.toContain("New managed skill");
+		expect(document.body.textContent).toContain("New managed skill");
 		expect(document.body.textContent).not.toContain(disconnected.error);
 		expect(document.body.textContent).not.toContain("Disconnected by code");
 	});
@@ -201,26 +202,62 @@ describe("Skills settings management", () => {
 		expect(document.body.textContent).toContain("Provider read failed");
 	});
 
-	it("keeps the managed-skill editor open when the New action clears the current selection", async () => {
-		const listed = skill({ name: "existing-skill", description: "Existing skill" });
+	it("imports a provider skill through review and keeps the original read-only", async () => {
+		const listed = skill({
+			name: "existing-skill",
+			description: "Existing skill",
+			managed: true,
+			location: "/home/test/.omp/skills/existing-skill/SKILL.md",
+		});
 		const detail: RpcSkillDetail = { ...listed, body: "# Existing" };
 		const getSkills = vi.fn(async () => ({ success: true as const, data: { skills: [listed] } }));
 		const getSkillDetail = vi.fn(async () => ({ success: true as const, data: detail }));
-		const ompWindow = window as unknown as {
-			omp: { rpc: { getSkills: typeof getSkills; getSkillDetail: typeof getSkillDetail } };
-		};
-		ompWindow.omp = { rpc: { getSkills, getSkillDetail } };
-		await mountHub();
-		const buttons = Array.from(document.querySelectorAll("button")) as unknown as TestElement[];
-		const createButton = buttons.find(button => button.textContent?.includes("New managed skill"));
-		if (!createButton) throw new Error("missing New managed skill button");
-		await act(async () => {
-			createButton.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
-		});
+		Reflect.set(window, "omp", { rpc: { getSkills, getSkillDetail }, bots: { learning } });
+		await mountHub({ kind: "omp" });
+		const row = document.querySelector('[data-skill="existing-skill"]');
+		expect(row?.querySelector('[role="switch"]')).toBeNull();
+		await act(async () =>
+			row?.querySelector("[aria-expanded]")?.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })),
+		);
 		await flush();
+		expect(row?.textContent).not.toContain("Edit");
+		await click("Import");
+		expect(document.querySelector("form input")?.getAttribute("value")).toBe(listed.location);
+	});
 
+	it.each([...backends, { kind: "omp" } as const])("saves new skills via the native hub on %j", async backend => {
+		const learn = vi.fn(learning);
+		const getSkills = vi.fn(async () => disconnected);
+		Reflect.set(window, "omp", { rpc: { getSkills }, bots: { learning: learn } });
+		useModelStore.setState({ nativeBackend: true });
+		await mountHub(backend);
+		await click("New managed skill");
 		expect(document.body.textContent).toContain("Create managed skill");
 		expect(document.querySelector("textarea")).not.toBeNull();
+		for (const [selector, value] of [
+			['input[placeholder="my-skill"]', "audit"],
+			['input[placeholder^="When should"]', "Review releases"],
+			["textarea", "Run checks."],
+		]) {
+			const input = document.querySelector(selector) as unknown as Record<string, unknown>;
+			const key = Object.keys(input).find(k => k.startsWith("__reactProps$"));
+			if (!key) throw new Error("Missing React field");
+			const props = input[key] as { onChange: (e: object) => void };
+			await act(async () => props.onChange({ target: { value } }));
+		}
+		await click("Save");
+		expect(learn).toHaveBeenCalledWith("", null, {
+			op: "skillHub",
+			params: {
+				action: "create",
+				scope: "global",
+				cwd: "/repo",
+				name: "audit",
+				description: "Review releases",
+				body: "Run checks.",
+			},
+		});
+		expect(document.querySelector("textarea")).toBeNull();
 	});
 });
 
