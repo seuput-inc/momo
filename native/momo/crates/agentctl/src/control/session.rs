@@ -1,16 +1,18 @@
 //! The local CLI's session identity, issued only by the host that started its adapter.
 //! The socket token authenticates the local user. This additional proof identifies a particular adapter start.
 use crate::relock::Relock;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
+use super::router::Failure;
 use crate::agent::{BackendId, SessionSpec};
+use crate::agentctl::service::native_lane;
 use crate::agentctl::service::types::ControlTab;
-use crate::agentctl::service::{AgentControl, native_lane};
 
 pub type Epoch = tokio::sync::watch::Sender<u64>;
 
-pub use crate::agent::lease::ENV;
+pub use crate::agent::lease::{ENV, RESTART_ENV, is_proof};
 static LEASES: LazyLock<Mutex<HashMap<String, Arc<Lease>>>> = LazyLock::new(Default::default);
 
 pub struct Lease {
@@ -18,6 +20,54 @@ pub struct Lease {
     backend: BackendId,
     epoch: Weak<Epoch>,
     generation: u64,
+    restart_only: bool,
+    attached: Arc<AtomicBool>,
+}
+
+/// Owns one adapter's credentials. A proposed replacement has its own lifetime
+/// until the lane commits it, so a failed switch cannot revoke the running chat.
+pub(crate) struct Binding {
+    epoch: Arc<Epoch>,
+    key: String,
+    attached: Arc<AtomicBool>,
+}
+
+impl Binding {
+    pub(crate) fn issue(
+        spec: &mut SessionSpec,
+        generation: u64,
+        replacing: bool,
+    ) -> std::io::Result<Option<Self>> {
+        let epoch = Arc::new(Epoch::new(generation));
+        let Some(attached) = issue(spec, generation, &epoch)? else {
+            return Ok(None);
+        };
+        // Discovery can run during startup, but the replacement must not act
+        // on the old account's conversation before the switch is committed.
+        attached.store(!replacing, Ordering::Release);
+        Ok(Some(Self {
+            epoch,
+            key: crate::sha256_hex(spec.env[ENV].as_bytes()),
+            attached,
+        }))
+    }
+
+    pub(crate) fn attach(&self) {
+        self.attached.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn matches(&self, lane: &str, backend: BackendId) -> bool {
+        LEASES
+            .relock()
+            .get(&self.key)
+            .is_some_and(|lease| lease.valid() && lease.lane == lane && lease.backend == backend)
+    }
+}
+
+impl Drop for Binding {
+    fn drop(&mut self) {
+        self.epoch.send_modify(|value| *value += 1);
+    }
 }
 
 impl Lease {
@@ -37,7 +87,20 @@ impl Lease {
     }
 
     pub(super) fn may_discover(&self) -> bool {
-        self.valid() && !crate::agentctl::service::revoked_native_session(&self.lane, None)
+        !self.restart_only
+            && self.valid()
+            && !crate::agentctl::service::revoked_native_session(&self.lane, None)
+    }
+
+    /// The emergency credential cannot discover or invoke other tools, or even select a target.
+    pub(super) fn allows(&self, frame: &super::frame::Frame) -> bool {
+        !self.restart_only
+            || (frame.text("method").as_deref() == Some("tool")
+                && frame.text("tool").as_deref() == Some("momo_bot")
+                && frame
+                    .raw("args")
+                    .and_then(|args| serde_json::from_str::<serde_json::Value>(args).ok())
+                    == Some(serde_json::json!({"action":"restart_self"})))
     }
 
     pub fn lookup(proof: &str) -> Option<Arc<Self>> {
@@ -51,9 +114,13 @@ impl Lease {
             .cloned()
     }
 
-    pub(super) async fn owner(&self) -> Option<(AgentControl, ControlTab)> {
-        if !self.valid() {
-            return None;
+    pub(super) async fn owner(&self) -> Result<ControlTab, Failure> {
+        let revoked = || Failure {
+            code: "unauthorized",
+            message: "This session lease was revoked or its conversation ended.".into(),
+        };
+        if !self.valid() || !self.attached.load(Ordering::Acquire) {
+            return Err(revoked());
         }
         // A replacement adapter can call MCP before the new lane's first
         // observation is published. Refresh the desktop even on a cache miss.
@@ -62,24 +129,43 @@ impl Lease {
             .map(|(control, _)| control)
             .or_else(|| {
                 crate::agentctl::service::instance(crate::agentctl::service::desktop::PORT).ok()
-            })?;
-        control.host.fresh().await.ok()?;
-        let (control, tab) = native_lane(&self.lane, self.backend, None)?;
-        (self.valid() && !control.worker_revoked(&tab)).then_some((control, tab))
+            })
+            .ok_or_else(revoked)?;
+        // A snapshot failure says nothing about revocation. Never authorize from the
+        // cached row or echo the snapshot. The next call can refresh this same lease.
+        control.host.fresh().await.map_err(|_| Failure {
+            code: "unavailable",
+            message: "Could not refresh the desktop session state. Retry the tool call.".into(),
+        })?;
+        let (control, tab) = native_lane(&self.lane, self.backend, None).ok_or_else(revoked)?;
+        if !self.valid() || control.worker_revoked(&tab) {
+            return Err(revoked());
+        }
+        Ok(tab)
     }
 }
 
-pub fn issue(spec: &mut SessionSpec, generation: u64, epoch: &Arc<Epoch>) -> std::io::Result<()> {
-    spec.env.retain(|key, _| !key.eq_ignore_ascii_case(ENV));
+pub fn issue(
+    spec: &mut SessionSpec,
+    generation: u64,
+    epoch: &Arc<Epoch>,
+) -> std::io::Result<Option<Arc<AtomicBool>>> {
+    spec.env.retain(|key, _| !is_proof(key));
     if !spec.hosted || !spec.env.contains_key("MOMO_CLI_COMMAND") {
-        return Ok(());
+        return Ok(None);
     }
     let Some(backend) = spec.backend.filter(|b| b.uses_session_cli()) else {
-        return Ok(());
+        return Ok(None);
     };
-    let proof = issue_for_lane(&spec.session_id, backend, generation, epoch)?;
-    spec.env.insert(ENV.to_owned(), proof);
-    Ok(())
+    issue_for_lane(
+        &spec.session_id,
+        backend,
+        generation,
+        epoch,
+        spec.bot_coordinator && !spec.ephemeral && !spec.disable_tools,
+        &mut spec.env,
+    )
+    .map(Some)
 }
 
 pub fn issue_for_lane(
@@ -87,25 +173,84 @@ pub fn issue_for_lane(
     backend: BackendId,
     generation: u64,
     epoch: &Arc<Epoch>,
-) -> std::io::Result<String> {
-    let mut bytes = [0; 32];
+    bot: bool,
+    env: &mut BTreeMap<String, String>,
+) -> std::io::Result<Arc<AtomicBool>> {
+    // Both proofs die with the adapter start. A broken MCP connection or missing tool
+    // credential must not prevent the bot's own shell from asking for a restart.
+    let mut bytes = [0; 64];
     crate::sys::random(&mut bytes)?;
-    let proof = crate::hex(&bytes);
-    let lease = Lease {
-        lane: lane.to_owned(),
-        backend,
-        epoch: Arc::downgrade(epoch),
-        generation,
-    };
     let mut leases = LEASES.relock();
     leases.retain(|_, lease| lease.valid());
-    leases.insert(crate::sha256_hex(proof.as_bytes()), Arc::new(lease));
-    Ok(proof)
+    let attached = Arc::new(AtomicBool::new(true));
+    for (key, secret) in [(ENV, &bytes[..32]), (RESTART_ENV, &bytes[32..])] {
+        if key == RESTART_ENV && !bot {
+            continue;
+        }
+        let proof = crate::hex(secret);
+        let lease = Lease {
+            lane: lane.to_owned(),
+            backend,
+            epoch: Arc::downgrade(epoch),
+            generation,
+            restart_only: key == RESTART_ENV,
+            attached: Arc::clone(&attached),
+        };
+        leases.insert(crate::sha256_hex(proof.as_bytes()), Arc::new(lease));
+        env.insert(key.into(), proof);
+    }
+    Ok(attached)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bot_restart_self_survives_a_lost_tool_proof_but_not_a_replaced_start() {
+        let mut spec = SessionSpec::new("self-restart", ".");
+        spec.hosted = true;
+        spec.backend = Some(BackendId::ProviderCli(
+            crate::agent::ProviderCliKind::Antigravity,
+        ));
+        spec.env.insert("MOMO_CLI_COMMAND".into(), "momo".into());
+        spec.env
+            .insert(RESTART_ENV.to_lowercase(), "inherited".into());
+        let epoch = Arc::new(Epoch::new(1));
+        issue(&mut spec, 1, &epoch).unwrap();
+        assert!(
+            !spec
+                .env
+                .keys()
+                .any(|key| key.eq_ignore_ascii_case(RESTART_ENV))
+        );
+        spec.bot_coordinator = true;
+        issue(&mut spec, 1, &epoch).unwrap();
+        let ordinary = &spec.env[ENV];
+        let recovery = &spec.env[RESTART_ENV];
+        LEASES
+            .relock()
+            .remove(&crate::sha256_hex(ordinary.as_bytes()));
+        assert!(Lease::lookup(ordinary).is_none());
+        let held = Lease::lookup(recovery).unwrap();
+        assert_eq!(held.lane(), "self-restart");
+        assert!(!held.may_discover());
+        let allows = |request| held.allows(&super::super::frame::Frame::parse(request).unwrap());
+        assert!(allows(
+            r#"{"method":"tool","tool":"momo_bot","args":{"action":"restart_self"}}"#
+        ));
+        for frame in [
+            r#"{"method":"hostTools"}"#,
+            r#"{"method":"tool","tool":"momo_sessions","args":{}}"#,
+            r#"{"method":"tool","tool":"momo_bot","args":{"action":"list"}}"#,
+            r#"{"method":"tool","tool":"momo_bot","args":{"action":"restart_self","bot":"other"}}"#,
+        ] {
+            assert!(!allows(frame));
+        }
+        epoch.send_replace(2);
+        assert!(Lease::lookup(recovery).is_none());
+        assert!(!held.valid());
+    }
+
     #[test]
     fn a_wire_spec_cannot_claim_a_lane_and_stopped_starts_lose_their_proof() {
         let mut spec: SessionSpec = serde_json::from_value(serde_json::json!({

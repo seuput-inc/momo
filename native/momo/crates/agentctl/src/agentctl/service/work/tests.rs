@@ -1633,6 +1633,53 @@ const NOTE: crate::agentctl::rules::mail::MailDelivery =
     };
 
 #[tokio::test]
+async fn bot_restart_self_is_limited_to_the_calling_live_chat() {
+    let root = Scratch::new();
+    let folder = root.0.join("ada").to_string_lossy().into_owned();
+    let mut state = bot_world(&folder);
+    state["tabs"][1]["laneTab"] = json!("ada-lane");
+    state["tabs"][1]["busy"] = json!(true);
+    let (control, asked) = rig_files(
+        state,
+        Caps::default(),
+        &bot_files(&root),
+        bots_main(Mails::default(), |_, _| None),
+    );
+    let bot = control.create_bot("Ada", None, None).unwrap();
+    control.observe_bots();
+    let restart = json!({"action":"restart_self"});
+    for (tab, args) in [
+        ("main0001", restart.clone()),
+        ("bot1", json!({"action":"restart_self","bot":"Ada"})),
+        ("bot1", json!({"action":"restart_self","session":"send1"})),
+    ] {
+        assert!(control.run(tab, "momo_bot", args, None).await.is_error);
+    }
+    let answer = control.run("bot1", "momo_bot", restart.clone(), None).await;
+    assert!(!answer.is_error, "{}", answer.text);
+    control
+        .change_bot(&bot.id, |bot| bot.paused = true)
+        .unwrap();
+    assert!(
+        control
+            .run("bot1", "momo_bot", restart, None)
+            .await
+            .is_error
+    );
+    let calls: Vec<_> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(name, _)| name == "bots.restartSelf")
+        .map(|(_, args)| args.clone())
+        .collect();
+    assert_eq!(
+        calls,
+        [json!({"tabId":"bot1","laneTab":"ada-lane","sessionPath":"/s/bot.jsonl","botId":bot.id})]
+    );
+}
+
+#[tokio::test]
 async fn a_bot_is_made_in_its_own_folder_and_its_first_chat_becomes_its_home_once() {
     let root = Scratch::new();
     let (control, asked, _) = ada(&root, Mails::default(), |_, _| None).await;

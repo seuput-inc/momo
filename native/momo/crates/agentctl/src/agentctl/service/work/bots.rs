@@ -1087,6 +1087,39 @@ impl AgentControl {
             }
         };
         match args.action.as_str() {
+            "restart_self" => {
+                if args
+                    != (BotArgs {
+                        action: args.action.clone(),
+                        ..BotArgs::default()
+                    })
+                {
+                    return fail("restart_self takes no arguments besides action.");
+                }
+                let _lifecycle = self.bot_moves.read().await;
+                let (Some(bot), Some(path), Some(lane)) =
+                    (own(), &caller.session_path, &caller.lane_tab)
+                else {
+                    return fail("Only a live bot chat can restart itself.");
+                };
+                if !caller.status.is_up()
+                    || caller.viewing
+                    || caller.agent_worker
+                    || caller.bot_chat_id.as_ref().is_some_and(|id| id != &bot.id)
+                    || !bot.has_session(path)
+                    || bot.moving.is_some()
+                    || self.host.state().deleted_at_path(path, None).is_some()
+                    || self.worker_revoked(caller)
+                    || self.native_worker(caller)
+                {
+                    return fail("Only the active bot chat can restart itself.");
+                }
+                self.refuse_paused(caller)?;
+                self.host.ask::<()>("bots.restartSelf", json!({
+                    "tabId":caller.tab_id, "laneTab":lane, "sessionPath":path, "botId":bot.id,
+                })).await?;
+                Ok("Restart requested for this chat. The current turn will end.".into())
+            }
             "create" => {
                 let name = args.name.as_deref().unwrap_or("").trim().to_owned();
                 if !self.host.state().manage_enabled {

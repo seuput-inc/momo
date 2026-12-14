@@ -2591,6 +2591,12 @@ pub fn bot_host_mcp(cwd: &str) -> Option<Option<Vec<String>>> {
     bot_setting(cwd, |bot| bot.host_mcp.clone())
 }
 
+/// A replacement process has no initial bot grant. A saved chat can still receive the
+/// restricted restart credential. The request itself rechecks the active host binding.
+pub(crate) fn registered_bot_chat(cwd: &str, session: &str) -> bool {
+    bot_setting(cwd, |bot| bot.moving.is_none() && bot.has_session(session)).unwrap_or(false)
+}
+
 /// A restored chat or replacement backend may have no fresh bot grant. As for the OMP launch
 /// flags, resolve the owner's choice on the host by folder, never from a viewer's snapshot.
 pub(crate) fn bot_chat_approval(cwd: &str) -> Option<String> {

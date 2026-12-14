@@ -447,6 +447,7 @@ fn bot_schema_only_offers_checked_memory_changes_for_maintenance() {
     let strict = &TOOLS["arguments"]["momo_bot"]["properties"];
     assert_eq!(parameters["action"]["enum"], strict["action"]["enum"]);
     let bot = |args: Value| parse(&json!({"tool":"momo_bot","args":args}));
+    assert_eq!(bot(json!({"action":"restart_self"}))["ok"], true);
     assert_eq!(
         bot(json!({"action":"memory_tidy","changes":[]}))["ok"],
         true

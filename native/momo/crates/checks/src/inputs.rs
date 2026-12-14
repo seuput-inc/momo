@@ -663,6 +663,7 @@ pub fn volatile_env(name: &str) -> bool {
         // A tab's process tag and the check's own nesting markers: a new value per tab or per hold.
         "MOMO_SESSION_TAG",
         "MOMO_SESSION_LEASE",
+        "MOMO_BOT_RESTART",
         "MOMO_HEAVY_HELD",
         "MOMO_CHECK_RUN",
         "MOMO_BUILD_LOCK_HELD",
@@ -1299,6 +1300,7 @@ mod tests {
     #[test]
     fn plumbing_variables_are_not_inputs() {
         assert!(volatile_env("MOMO_SESSION_TAG"));
+        assert!(volatile_env("MOMO_BOT_RESTART"));
         assert!(volatile_env("TERM_SESSION_ID"));
         assert!(!volatile_env("PATH"));
         assert!(!volatile_env("CI"));

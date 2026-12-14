@@ -67,12 +67,13 @@ static NEXT_OWN: AtomicU64 = AtomicU64::new(OWN_GENERATIONS);
 /// What no core inherits from the shell's environment: a Momo session's control endpoints the app may have been launched
 /// from and the endpoints and profile each start names afresh.
 /// The comparison ignores case, as Windows' variables do.
-const NOT_INHERITED: [&str; 11] = [
+const NOT_INHERITED: [&str; 12] = [
     "MOMO_SOCKET",
     "MOMO_CONTROL_DIR",
     "MOMO_CONTROL_OFF",
     "MOMO_CLI_COMMAND",
     "MOMO_SESSION_LEASE",
+    "MOMO_BOT_RESTART",
     "MOMO_HUB",
     "MOMO_HUB_TOKEN",
     "MOMO_CLIENTS",
@@ -712,6 +713,7 @@ mod tests {
             ("HOME", "/Users/a"),
             ("momo_socket", "/tmp/session.sock"),
             ("MOMO_SESSION_LEASE", "lease"),
+            ("momo_bot_restart", "restart"),
             ("MOMO_HUB", "/tmp/old-hub"),
             ("MOMO_HUB_TOKEN", "old"),
             ("MOMO_CLIENTS", "/tmp/old-clients"),

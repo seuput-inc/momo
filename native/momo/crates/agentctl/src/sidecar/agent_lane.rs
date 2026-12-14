@@ -39,6 +39,7 @@ use crate::agent::{
     ResumeHandle, SessionSpec, TurnAttachment, TurnFinishReason, TurnInput,
 };
 use crate::agentctl::service::{AgentControl, a2ui};
+use crate::control::session::Binding;
 use crate::server::Fault;
 
 /// Live non-OMP session running inside a tab lane.
@@ -50,6 +51,19 @@ pub(super) struct ActiveAgent {
     pub pid: Option<u32>,
     pub capabilities: AgentCapabilities,
     pub streaming: Arc<AtomicBool>,
+}
+
+/// Launch and lazy reconnect must select the same conversation, including
+/// providers whose resume handshake differs from a new session.
+async fn open_adapter(
+    adapter: &dyn AgentAdapter,
+    mut spec: SessionSpec,
+) -> Result<AgentSession, AgentError> {
+    crate::agent::backends::detect::with_workspace_tool_env(&spec.cwd, &mut spec.env).await;
+    match spec.resume.clone() {
+        Some(handle) if handle.backend == adapter.id() => adapter.resume(handle, spec).await,
+        _ => adapter.start(spec).await,
+    }
 }
 
 /// Deferred `set_model` account-switch caller reply owned by [`super::lane::Lane::on_agent_started`]
@@ -2178,6 +2192,8 @@ pub(super) struct AgentBackend {
     /// and stops so racing `set_model` / `prompt` / `spawn_start` / `stop` calls can NEVER start
     /// two adapters concurrently or let a late completion overwrite the winning account.
     start_epoch: Arc<crate::control::session::Epoch>,
+    cli_binding: Option<Binding>,
+    pub(super) switch_binding: Option<Binding>,
     pub(super) start_gate: Arc<AsyncMutex<()>>,
     pub start_in_flight: bool,
     /// R8 P1-6: Profile-neutral conversation turns captured across an account/backend switch.
@@ -2326,6 +2342,8 @@ impl AgentBackend {
             stall: stall::TurnStallWatchdog::default(),
             steer_tail: None,
             start_epoch: Arc::new(crate::control::session::Epoch::new(0)),
+            cli_binding: None,
+            switch_binding: None,
             start_gate: Arc::new(AsyncMutex::new(())),
             start_in_flight: false,
             handoff_history: Vec::new(),
@@ -2375,7 +2393,27 @@ impl AgentBackend {
         *self.start_epoch.borrow()
     }
 
-    pub(super) fn revoke_start(&self) {
+    pub(super) fn commit_switch(&mut self, sw: CommittedAccountSwitch, binding: Option<Binding>) {
+        self.cli_binding = binding;
+        self.account_id = Some(sw.account_id);
+        self.backend = sw.backend;
+        self.model = Some(sw.model);
+        self.sub_provider = sw.sub_provider;
+        self.isolated_env = sw.isolated_env;
+        self.direct_api = sw.direct_api;
+        if sw.clear_resume_handle {
+            self.resume_handle = None;
+        }
+        self.clamp_model_options();
+        self.transcript.reset();
+        if let Some(binding) = &self.cli_binding {
+            binding.attach();
+        }
+    }
+
+    pub(super) fn revoke_start(&mut self) {
+        self.cli_binding = None;
+        self.switch_binding = None;
         self.start_epoch.send_modify(|epoch| *epoch += 1);
     }
 
@@ -2387,6 +2425,7 @@ impl AgentBackend {
         Arc<AsyncMutex<()>>,
     ) {
         let next = self.current_start_epoch() + 1;
+        self.switch_binding = None;
         self.start_epoch.send_replace(next);
         self.start_in_flight = true;
         (
@@ -4156,9 +4195,9 @@ impl AgentBackend {
     }
 
     /// Build a hosted spawn with a new lease for the current start, including judge boots and lazy restarts.
-    pub(super) fn build_start_spec(&self, tab: &str, cwd: &str) -> Result<SessionSpec, Fault> {
+    pub(super) fn build_start_spec(&mut self, tab: &str, cwd: &str) -> Result<SessionSpec, Fault> {
         let mut spec = self.build_spec(tab, cwd);
-        crate::control::session::issue(&mut spec, self.current_start_epoch(), &self.start_epoch)
+        self.cli_binding = Binding::issue(&mut spec, self.current_start_epoch(), false)
             .map_err(|error| Fault::new("io", error.to_string()))?;
         Ok(spec)
     }
@@ -4239,17 +4278,12 @@ impl AgentBackend {
                     ));
                 };
                 let mut spec = spec?;
-                let resume_handle = spec.resume.clone();
                 let (start_mode, start_allow) = *policy_shared.relock();
                 spec.approval_mode = start_mode;
                 spec.allow_session_grants = start_allow;
-                crate::agent::backends::detect::with_workspace_tool_env(&spec.cwd, &mut spec.env)
-                    .await;
-                let mut session = match resume_handle {
-                    Some(handle) if handle.backend == backend => adapter.resume(handle, spec).await,
-                    _ => adapter.start(spec).await,
-                }
-                .map_err(|error| Fault::new(error.code(), error.to_string()))?;
+                let mut session = open_adapter(adapter.as_ref(), spec)
+                    .await
+                    .map_err(|error| Fault::new(error.code(), error.to_string()))?;
                 if *latest_epoch.borrow() != my_epoch {
                     let _ = adapter.stop(&mut session).await;
                     return Err(Fault::new("superseded", "Adapter start was superseded"));
@@ -4701,9 +4735,7 @@ impl AgentBackend {
                             self.handoff_history.clone()
                         }
                     };
-                    let mut spec = SessionSpec::new(tab, PathBuf::from(cwd));
-                    spec.hosted = true;
-                    spec.env.clone_from(&self.control_env);
+                    let mut spec = self.build_spec(tab, cwd);
                     spec.backend = Some(target_backend);
                     spec.account_id = Some(target_account_id.clone());
                     spec.model = Some(model_id.clone());
@@ -4722,8 +4754,11 @@ impl AgentBackend {
                     let policy_shared = Arc::clone(&self.approval_policy_shared);
                     self.judge.cancel();
                     let (my_epoch, latest_epoch, start_gate) = self.begin_start();
-                    crate::control::session::issue(&mut spec, my_epoch, &latest_epoch)
-                        .map_err(|e| Fault::new("io", e.to_string()))?;
+                    self.switch_binding =
+                        Binding::issue(&mut spec, my_epoch, true).map_err(|e| {
+                            self.start_in_flight = false;
+                            Fault::new("io", e.to_string())
+                        })?;
                     let structured_model = self.structured_model_info_for(
                         Some(&target_account_id),
                         target_backend,
@@ -4776,9 +4811,7 @@ impl AgentBackend {
                                 .relock();
                             spec.approval_mode = start_mode;
                             spec.allow_session_grants = start_allow;
-                            crate::agent::backends::detect::with_workspace_tool_env(&spec.cwd, &mut spec.env).await;
-                            let mut session = adapter
-                                .start(spec)
+                            let mut session = open_adapter(adapter.as_ref(), spec)
                                 .await
                                 .map_err(|error| Fault::new(error.code(), error.to_string()))?;
                             if *latest_epoch.borrow() != my_epoch {
@@ -5053,7 +5086,18 @@ impl AgentBackend {
                     self.judge.admitted = Some(turn);
                     return Ok(accepted());
                 }
-                let active_triple = self.active.as_ref().map(|active| {
+                // The CLI and its MCP child keep their launch environment. Never
+                // reauthorize an old proof. Reopen on the next admitted turn,
+                // retaining the conversation and all queued instructions.
+                let reconnect = self.active.is_some()
+                    && self.backend.uses_session_cli()
+                    && self.control_env.contains_key("MOMO_CLI_COMMAND")
+                    && self
+                        .cli_binding
+                        .as_ref()
+                        .is_none_or(|binding| !binding.matches(tab, self.backend))
+                    && (!self.active_turn_in_flight() || (!judge && self.judge.admitted.is_some()));
+                let active_triple = self.active.as_ref().filter(|_| !reconnect).map(|active| {
                     (
                         Arc::clone(&active.adapter),
                         Arc::clone(&active.session),
@@ -5070,10 +5114,14 @@ impl AgentBackend {
                     };
                     let policy_shared = Arc::clone(&self.approval_policy_shared);
                     let (my_epoch, latest_epoch, start_gate) = self.begin_start();
-                    let spec = self.build_start_spec(tab, cwd)?;
+                    let spec = self
+                        .build_start_spec(tab, cwd)
+                        .inspect_err(|_| self.start_in_flight = false)?;
+                    let stale = self.active.take();
                     Some((
                         adapter,
                         spec,
+                        stale,
                         policy_shared,
                         my_epoch,
                         latest_epoch,
@@ -5185,6 +5233,7 @@ impl AgentBackend {
                     } else if let Some((
                         adapter,
                         spec,
+                        stale,
                         policy_shared,
                         my_epoch,
                         latest_epoch,
@@ -5192,6 +5241,10 @@ impl AgentBackend {
                     )) = lazy_start
                     {
                         let _guard = start_gate.lock().await;
+                        if let Some(stale) = stale {
+                            let mut session = stale.session.lock().await;
+                            let _ = stale.adapter.stop(&mut session).await;
+                        }
                         if *latest_epoch.borrow() != my_epoch {
                             Err(AgentError::Protocol {
                                 message: "Backend startup was superseded by a newer selection"
@@ -5202,12 +5255,7 @@ impl AgentBackend {
                             let (start_mode, start_allow) = *policy_shared.relock();
                             spec.approval_mode = start_mode;
                             spec.allow_session_grants = start_allow;
-                            crate::agent::backends::detect::with_workspace_tool_env(
-                                &spec.cwd,
-                                &mut spec.env,
-                            )
-                            .await;
-                            match adapter.start(spec).await {
+                            match open_adapter(adapter.as_ref(), spec).await {
                                 Ok(mut session) => {
                                     if *latest_epoch.borrow() != my_epoch {
                                         let _ = adapter.stop(&mut session).await;
@@ -7553,6 +7601,7 @@ mod tests {
         /// Each turn's host-issued scope (`TurnInput.permission_scope`).
         scopes: Arc<StdMutex<Vec<Option<crate::agent::TurnPermissionScope>>>>,
         resumed_ids: Arc<StdMutex<Vec<String>>>,
+        proofs: StdMutex<Vec<String>>,
         emit_tx: Arc<StdMutex<Option<mpsc::Sender<AgentEvent>>>>,
     }
 
@@ -7565,6 +7614,7 @@ mod tests {
                 systems: Arc::new(StdMutex::new(Vec::new())),
                 scopes: Arc::new(StdMutex::new(Vec::new())),
                 resumed_ids: Arc::new(StdMutex::new(Vec::new())),
+                proofs: StdMutex::default(),
                 emit_tx: Arc::new(StdMutex::new(None)),
             }
         }
@@ -7600,6 +7650,9 @@ mod tests {
 
         fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
             let id = self.id();
+            if let Some(p) = spec.env.get(crate::control::session::ENV) {
+                self.proofs.lock().unwrap().push(p.clone());
+            }
             let caps = self.capabilities();
             let emit_tx = Arc::clone(&self.emit_tx);
             Box::pin(async move {
@@ -7680,6 +7733,9 @@ mod tests {
             spec: SessionSpec,
         ) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
             let id = self.id();
+            if let Some(p) = spec.env.get(crate::control::session::ENV) {
+                self.proofs.lock().unwrap().push(p.clone());
+            }
             let caps = self.capabilities();
             let resumed = Arc::clone(&self.resumed_ids);
             let emit_tx = Arc::clone(&self.emit_tx);
@@ -7826,6 +7882,81 @@ mod tests {
             assert_eq!(state["data"]["thinkingLevel"], json!(level), "{cli}");
             assert_eq!(state["data"]["thinkingConfigured"], json!(level), "{cli}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_revoked_adapter_resumes_the_same_chat_with_a_fresh_lease_before_the_next_prompt() {
+        use super::super::lane::Msg;
+        use crate::control::session::Lease;
+        let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
+        let mut registry = AdapterRegistry::new();
+        registry.register(adapter.clone());
+        let mut backend = AgentBackend::new(adapter.id(), None, None, None).with_account(
+            Some("test".into()),
+            None,
+            BTreeMap::new(),
+        );
+        backend.registry = Some(Arc::new(registry));
+        backend
+            .control_env
+            .insert("MOMO_CLI_COMMAND".into(), "momo".into());
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+        backend.spawn_start("healing".into(), "/repo".into(), 1, inbox.clone());
+        let Some(Msg::AgentStarted { result, .. }) = rx.recv().await else {
+            panic!("initial start")
+        };
+        let started = result.unwrap();
+        backend.start_in_flight = false;
+        backend.resume_handle = started.session.resume_handle().cloned();
+        backend.active = Some(ActiveAgent {
+            session_id: started.session.id().into(),
+            adapter: started.adapter,
+            session: Arc::new(AsyncMutex::new(started.session)),
+            pid: None,
+            capabilities: adapter.capabilities(),
+            streaming: Arc::new(AtomicBool::new(false)),
+        });
+        let first = adapter.proofs.lock().unwrap()[0].clone();
+        assert!(Lease::lookup(&first).is_some());
+        backend.revoke_start();
+        assert!(Lease::lookup(&first).is_none());
+        backend
+            .dispatch_command(
+                r#"{"type":"prompt","message":"continue"}"#,
+                "healing",
+                "/repo",
+                2,
+                1,
+                1000,
+                inbox.clone(),
+                &mut None,
+            )
+            .unwrap();
+        let Some(Msg::AgentStarted { result, .. }) = next_lane_msg(&mut rx).await else {
+            panic!("the next prompt reused an adapter with a revoked lease")
+        };
+        let mut resumed = result.unwrap();
+        assert!(matches!(
+            next_lane_msg(&mut rx).await,
+            Some(Msg::AgentCommandDone { result: Ok(_), .. })
+        ));
+        assert_eq!(*adapter.turns.lock().unwrap(), ["continue"]);
+        assert_eq!(*adapter.resumed_ids.lock().unwrap(), ["direct:mock-1"]);
+        let current = adapter.proofs.lock().unwrap()[1].clone();
+        assert_eq!(Lease::lookup(&current).unwrap().lane(), "healing");
+        assert!(Lease::lookup(&first).is_none());
+        resumed.adapter.stop(&mut resumed.session).await.unwrap();
+        backend.stop();
+        assert!(Lease::lookup(&current).is_none());
+        backend.spawn_start("reopened".into(), "/repo".into(), 2, inbox.clone());
+        let Some(Msg::AgentStarted { result, .. }) = rx.recv().await else {
+            panic!("reopen")
+        };
+        let mut reopened = result.unwrap();
+        let proof = adapter.proofs.lock().unwrap()[2].clone();
+        assert_eq!(Lease::lookup(&proof).unwrap().lane(), "reopened");
+        assert!(Lease::lookup(&current).is_none());
+        reopened.adapter.stop(&mut reopened.session).await.unwrap();
     }
 
     #[tokio::test]
@@ -12873,6 +13004,17 @@ the task"
                     )
                 })
             }
+            fn resume(
+                &self,
+                handle: ResumeHandle,
+                spec: SessionSpec,
+            ) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+                assert_eq!(
+                    handle.native_id,
+                    format!("direct:{}", spec.account_id.as_deref().unwrap())
+                );
+                crate::agent::adapter::resume_by_start(self, handle, spec)
+            }
             fn send_turn<'a>(
                 &'a self,
                 _session: &'a AgentSession,
@@ -13017,14 +13159,8 @@ the task"
         };
         let started_b = result.unwrap();
         backend.start_in_flight = false;
-        if let Some(sw) = started_b.committed_switch {
-            backend.account_id = Some(sw.account_id);
-            backend.backend = sw.backend;
-            backend.model = Some(sw.model);
-            backend.sub_provider = sw.sub_provider;
-            backend.isolated_env = sw.isolated_env;
-            backend.direct_api = sw.direct_api;
-        }
+        let binding = backend.switch_binding.take();
+        backend.commit_switch(*started_b.committed_switch.unwrap(), binding);
         backend.resume_handle = started_b.session.resume_handle().cloned();
         backend.active = Some(ActiveAgent {
             session_id: String::new(),
@@ -13147,6 +13283,7 @@ the task"
         type SeenHistoryLog =
             Arc<StdMutex<Vec<(Option<String>, Vec<crate::agent::types::HistoryMessage>)>>>;
         struct FlakySwitchAdapter {
+            proofs: Arc<StdMutex<Vec<String>>>,
             fail_account: Arc<StdMutex<Option<String>>>,
             seen_histories: SeenHistoryLog,
             turns_sent: Arc<StdMutex<Vec<String>>>,
@@ -13168,6 +13305,10 @@ the task"
                 })
             }
             fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+                self.proofs
+                    .lock()
+                    .unwrap()
+                    .push(spec.env[crate::control::session::ENV].clone());
                 let fail_acct = self.fail_account.lock().unwrap().clone();
                 let seen_histories = Arc::clone(&self.seen_histories);
                 Box::pin(async move {
@@ -13236,7 +13377,9 @@ the task"
         let fail_account = Arc::new(StdMutex::new(Some(acct_b.id.clone())));
         let seen_histories = Arc::new(StdMutex::new(Vec::new()));
         let turns_sent = Arc::new(StdMutex::new(Vec::new()));
+        let proofs = Arc::new(StdMutex::new(Vec::new()));
         let adapter = Arc::new(FlakySwitchAdapter {
+            proofs: Arc::clone(&proofs),
             fail_account: Arc::clone(&fail_account),
             seen_histories: Arc::clone(&seen_histories),
             turns_sent: Arc::clone(&turns_sent),
@@ -13252,6 +13395,9 @@ the task"
         )
         .with_account(Some(acct_a.id.clone()), None, BTreeMap::new());
         backend.registry = Some(Arc::new(reg));
+        backend
+            .control_env
+            .insert("MOMO_CLI_COMMAND".into(), "momo".into());
 
         let (inbox, mut rx) = mpsc::unbounded_channel();
         backend.spawn_start("tab-r8".into(), "/repo".into(), 1, inbox.clone());
@@ -13349,6 +13495,11 @@ the task"
         );
         assert_eq!(backend.account_id.as_deref(), Some(acct_a.id.as_str()));
         assert!(backend.active.is_some());
+
+        // Drop the rejected start as the lane does, leaving only A able to call tools.
+        backend.switch_binding = None;
+        assert!(crate::control::session::Lease::lookup(&proofs.lock().unwrap()[0]).is_some());
+        assert!(crate::control::session::Lease::lookup(&proofs.lock().unwrap()[1]).is_none());
 
         // Subsequent prompt MUST NOT be stuck in `"busy"` and dispatches cleanly on Account A!
         backend

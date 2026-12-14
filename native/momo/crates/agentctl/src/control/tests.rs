@@ -527,7 +527,7 @@ fn place_value(value: &Value, dir: &str, home: &str) -> Value {
 
 #[tokio::test]
 async fn a_revoked_session_cannot_reuse_its_authenticated_mcp_connection() {
-    authenticated_connection_ends(|epoch| {
+    authenticated_connection_ends(65901, |epoch| {
         epoch.send_replace(2);
     })
     .await;
@@ -535,21 +535,25 @@ async fn a_revoked_session_cannot_reuse_its_authenticated_mcp_connection() {
 
 #[tokio::test]
 async fn revoking_a_lane_closes_an_already_authenticated_connection() {
-    authenticated_connection_ends(drop).await;
+    authenticated_connection_ends(65902, drop).await;
 }
 
-async fn authenticated_connection_ends(revoke: impl FnOnce(Arc<super::session::Epoch>)) {
+async fn authenticated_connection_ends(id: u64, revoke: impl FnOnce(Arc<super::session::Epoch>)) {
     use tokio::io::AsyncBufReadExt as _;
-    let mut spec = crate::agent::SessionSpec::new("worker-lease-socket", ".");
+    let lane = format!("worker-lease-{id}");
+    let mut spec = crate::agent::SessionSpec::new(&lane, ".");
     spec.hosted = true;
     spec.backend = Some(crate::agent::BackendId::ProviderCli(
         crate::agent::ProviderCliKind::Codex,
     ));
     spec.env.insert("MOMO_CLI_COMMAND".into(), "momo".into());
     let epoch = Arc::new(super::session::Epoch::new(1));
-    super::session::issue(&mut spec, 1, &epoch).unwrap();
+    let attached = super::session::issue(&mut spec, 1, &epoch)
+        .unwrap()
+        .unwrap();
+    attached.store(false, std::sync::atomic::Ordering::Release);
     let token = "7".repeat(64);
-    let main = Main::new(Tuning::default());
+    let mut main = Main::new(Tuning::default());
     let serving = Serving {
         link: main.link.clone(),
         token: token.as_str().into(),
@@ -591,9 +595,75 @@ async fn authenticated_connection_ends(revoke: impl FnOnce(Arc<super::session::E
         let answer: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(answer["ok"], accepted, "{answer}");
         if request["id"] == 1 {
-            assert_eq!(answer["result"]["caller"], "worker-lease-socket");
+            assert_eq!(answer["result"]["caller"], lane);
         }
     }
+    // A failed desktop refresh must fail closed without poisoning this client's next call.
+    use crate::agentctl::{journal::system_clock, service};
+    let (events, _keep, mut asks) = crate::server::Events::capture();
+    let state = serde_json::from_value(json!({"enabled":true, "tabs":[{
+        "tabId":lane, "laneTab":lane, "sessionPath":"conversation", "backend":spec.backend,
+        "status":"running"
+    }]}))
+    .unwrap();
+    let port = crate::ports::Port::open(&events, id, state).unwrap();
+    let control = service::AgentControl::new(
+        port.clone(),
+        Default::default(),
+        &Default::default(),
+        Default::default(),
+        system_clock(),
+    )
+    .unwrap();
+    service::test_register(id, control);
+    let exercise = async {
+        for request in [3, 4, 5] {
+            let call = json!({"id":request,"method":"tool","tool":"momo_sessions","args":{}});
+            write
+                .write_all(format!("{call}\n").as_bytes())
+                .await
+                .unwrap();
+            if request == 3 {
+                // A proposed adapter can discover tools but cannot act as the live chat.
+                let line = lines.next_line().await.unwrap().unwrap();
+                let answer: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(answer["error"]["code"], "unauthorized");
+                assert!(asks.is_empty() && main.asks.is_empty());
+                attached.store(true, std::sync::atomic::Ordering::Release);
+                continue;
+            }
+            let ask = asks.recv().await.unwrap();
+            let frame: Value = serde_json::from_slice(ask.parts().0).unwrap();
+            let ask = frame["data"]["ask"].as_u64().unwrap();
+            if request == 4 {
+                crate::ports::apply_answer(&port, ask, Err(("invalid snapshot", None)));
+            } else {
+                crate::ports::apply_answer(&port, ask, Ok("null"));
+                let Some(Ask::Run { call, caller, .. }) = main.asks.recv().await else {
+                    panic!("expected a tool call")
+                };
+                assert_eq!(caller.id, lane);
+                assert_eq!(caller.local_session.as_deref(), Some("conversation"));
+                main.push(Push::Reply {
+                    call,
+                    result: Ok(raw(json!({"text":"ok","isError":false}).to_string())),
+                    began: None,
+                });
+            }
+            let line = lines.next_line().await.unwrap().unwrap();
+            let answer: Value = serde_json::from_str(&line).unwrap();
+            if request == 4 {
+                assert_eq!(answer["error"]["code"], "unavailable");
+                assert!(main.asks.is_empty());
+            } else {
+                assert_eq!(answer["ok"], true);
+            }
+        }
+    };
+    let result = tokio::time::timeout(Duration::from_secs(3), exercise).await;
+    service::test_unregister(id);
+    port.close();
+    result.unwrap();
     revoke(epoch);
     assert!(
         tokio::time::timeout(Duration::from_secs(3), lines.next_line())

@@ -1201,12 +1201,26 @@ fn caller_name<'a>(command: &'a RunCommand, io: &'a Io) -> Option<&'a str> {
 
 /// The endpoint to reach and the hello to say there; reading them needs `io`, the rest does not.
 fn hello_for(command: &RunCommand, io: &Io) -> Result<(crate::endpoint::Endpoint, Frame), Refused> {
-    session_hello(command.socket.as_deref(), caller_name(command, io), io)
+    let proof = if command.name == "bot" && command.body["args"]["action"] == "restart_self" {
+        Some(io.env.get("MOMO_BOT_RESTART").ok_or_else(|| Refused {
+            reason: "socket_denied",
+            message: "Run bot restart-self from a live bot chat.".into(),
+        })?)
+    } else {
+        io.env.get("MOMO_SESSION_LEASE")
+    };
+    session_hello(
+        command.socket.as_deref(),
+        caller_name(command, io),
+        proof,
+        io,
+    )
 }
 
 fn session_hello(
     socket: Option<&str>,
     caller: Option<&str>,
+    proof: Option<&String>,
     io: &Io,
 ) -> Result<(crate::endpoint::Endpoint, Frame), Refused> {
     let endpoint = read_endpoint(socket, io).map_err(Refused::of)?;
@@ -1214,7 +1228,7 @@ fn session_hello(
     hello.insert("method".into(), "hello".into());
     hello.insert("token".into(), endpoint.token.clone().into());
     hello.insert("protocol".into(), CONTROL_PROTOCOL_VERSION.into());
-    if let Some(lease) = io.env.get("MOMO_SESSION_LEASE") {
+    if let Some(lease) = proof {
         if io.env.get("MOMO_SOCKET") != Some(&endpoint.path)
             || (io.platform != "win32" && !std::path::Path::new(&endpoint.path).is_absolute())
             || (io.platform == "win32" && !endpoint.path.starts_with(r"\\.\pipe\"))
@@ -1458,7 +1472,7 @@ mod end_to_end {
                 let id = request["id"].clone();
                 let answers = if request["method"] == "hello" {
                     if request["token"] == token {
-                        vec![json!({ "id": id, "ok": true, "result": {} })]
+                        vec![json!({ "id": id, "ok": true, "result": {"caller":"local-lane"} })]
                     } else {
                         vec![
                             json!({ "id": id, "ok": false, "error": { "code": "unauthorized", "message": "bad token" } }),
@@ -1537,6 +1551,27 @@ mod end_to_end {
 
     fn answer(result: Value) -> impl Fn(&Value) -> Vec<Value> + Send + 'static {
         move |request| vec![json!({ "id": request["id"], "ok": true, "result": result })]
+    }
+
+    #[test]
+    fn bot_restart_self_uses_only_the_separate_recovery_proof() {
+        let fake = serve("tok", answer(json!({"text":"requested","isError":false})));
+        let ran = invoke(
+            &["bot", "restart-self"],
+            &fake.dir,
+            &[
+                ("MOMO_SOCKET", fake.socket.to_str().unwrap()),
+                ("MOMO_SESSION_LEASE", "stale"),
+                ("MOMO_BOT_RESTART", "recovery"),
+            ],
+            me(),
+        );
+        assert_eq!(ran.code, 0, "{}", ran.err);
+        let seen = fake.finish();
+        assert_eq!(seen[0]["sessionLease"], "recovery");
+        assert_eq!(seen[1]["tool"], "momo_bot");
+        assert_eq!(seen[1]["args"], json!({"action":"restart_self"}));
+        assert!(!seen[1].to_string().contains("recovery"));
     }
 
     #[test]

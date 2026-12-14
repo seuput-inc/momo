@@ -14,6 +14,7 @@ pub struct Policy {
     discovery: Vec<String>,
     queries: Vec<ShellCommand>,
     named_discovery: Vec<String>,
+    restart_self: Vec<String>,
     read_commands: Vec<String>,
     cli_prefixes: Vec<String>,
 }
@@ -384,6 +385,10 @@ pub fn coordinator_command(
     if !effective.is_absolute() || (cfg!(windows) && command.contains('\'')) {
         return false;
     }
+    // A standalone action, never a discovery query or part of a command chain.
+    if policy().restart_self.iter().any(|safe| safe == command) {
+        return true;
+    }
     !command.contains(['\n', '\r'])
         && command
             .split("&&")
@@ -466,6 +471,35 @@ pub(crate) fn control_tools() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bot_restart_self_is_standalone_and_has_no_target_or_shell_override() {
+        let cwd = std::env::temp_dir();
+        for command in &policy().restart_self {
+            assert!(!discovery_command(command));
+            assert!(coordinator_command(command, &cwd, &Value::Null, None));
+            assert!(!coordinator_command(
+                command,
+                &cwd,
+                &serde_json::json!({"env":{}}),
+                None
+            ));
+            for suffix in [" Ada", " && momo sessions", " > .omp/config"] {
+                assert!(!coordinator_command(
+                    &format!("{command}{suffix}"),
+                    &cwd,
+                    &Value::Null,
+                    None
+                ));
+            }
+        }
+        for command in [
+            "momo bot restart-self",
+            r#""${MOMO_CLI_COMMAND:-momo}" bot restart-self"#,
+        ] {
+            assert!(!coordinator_command(command, &cwd, &Value::Null, None));
+        }
+    }
 
     #[test]
     fn coordinator_queries_with_quoted_patterns_and_remote_syncs_run() {

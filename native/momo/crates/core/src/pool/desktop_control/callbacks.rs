@@ -77,6 +77,29 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
         "state" => {}
         "wakeDone" => crate::hub::desktop::wake_done(args),
         "reach" => return reach(ctx, args["sessionPath"].as_str().ok_or_else(gone)?).await,
+        "bots.restartSelf" => {
+            // The tool resolved the authenticated chat. Recheck the exact local binding on the
+            // pool thread before reserving its ordered restart. Never follow a replacement tab.
+            let file = args["sessionPath"].as_str().ok_or_else(gone)?;
+            let lane = args["laneTab"].as_str().ok_or_else(gone)?;
+            let bot = args["botId"].as_str().ok_or_else(gone)?;
+            if !ctx.with(|pool| {
+                pool.entry(tab).is_some_and(|e| {
+                    e.device.is_none()
+                        && !e.hosted_view
+                        && !e.agent_opened
+                        && e.local_lane.is_some()
+                        && e.status == "ready"
+                        && e.page.lane.as_deref() == Some(lane)
+                        && e.session_file.as_deref() == Some(file)
+                        && e.bot_chat_id.as_deref().is_none_or(|id| id == bot)
+                })
+            }) {
+                return Err(gone());
+            }
+            ctx.start_or_restart(tab, "restart", Some(file.into()))
+                .await?;
+        }
         "bots.hostedTabs"
         | "bots.closeHosted"
         | "bots.closeNative"
@@ -938,6 +961,35 @@ fn worker_branch_preserves_the_last_component_and_custom_prefix() {
         split_branch(None, "x"),
         ("momo/agent/".into(), "agent-x".into())
     );
+}
+
+#[tokio::test]
+async fn bot_restart_self_rechecks_the_binding_and_reserves_one_ordered_restart() {
+    let (_dir, ctx) = pool::desktop_resume::test_desktop();
+    let lane = "control-restart-self";
+    let _commands = crate::sidecar::register_test_command_lane(lane);
+    ctx.name_lane("held", Some(lane.into()));
+    ctx.with(|p| {
+        p.desktop.as_mut().unwrap().next.insert("held".into(), 1);
+        let tab = p.entry_mut("held").unwrap();
+        tab.session_file = Some("chat".into());
+        tab.bot_chat_id = Some("ada".into());
+        tab.tracking.run.running = true;
+    });
+    let args = json!({"tabId":"held","laneTab":lane,"sessionPath":"chat","botId":"ada"});
+    for field in ["tabId", "laneTab", "sessionPath", "botId"] {
+        let mut stale = args.clone();
+        stale[field] = json!("other");
+        assert!(dispatch(&ctx, "bots.restartSelf", &stale).await.is_err());
+    }
+    dispatch(&ctx, "bots.restartSelf", &args).await.unwrap();
+    assert!(dispatch(&ctx, "bots.restartSelf", &args).await.is_err());
+    ctx.with(|p| {
+        assert_eq!(p.desktop.as_ref().unwrap().next["held"], 2);
+        assert_eq!(p.entry("held").unwrap().status, "starting");
+    });
+    ctx.name_lane("held", None);
+    crate::sidecar::unregister_test_lane(lane);
 }
 
 #[tokio::test]

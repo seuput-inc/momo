@@ -69,6 +69,13 @@ export async function botWriteRefusal(
 				: POLICY.refusal;
 		// cmd.exe does not group single-quoted arguments. Require cross-shell quoting on Windows.
 		if (typeof command !== "string" || (process.platform === "win32" && command.includes("'"))) return refusal;
+		if (POLICY.restartSelf.includes(command)) {
+			return input &&
+				typeof input === "object" &&
+				Object.keys(input).every(key => key === "command" || key === "timeout")
+				? undefined
+				: refusal;
+		}
 		if (coordinatorQueries(command) || (await artifactCopy(command, session))) return undefined;
 		// The CLI checks the target worktree's Git state in the actual working directory.
 		// Only potential cleanup calls pay for that check. It checks the entire chain.

@@ -389,6 +389,12 @@ impl Conn {
                         });
                     }
                 }
+                if lease.as_ref().is_some_and(|scope| !scope.allows(&frame)) {
+                    return Err(router::Failure {
+                        code: "unauthorized",
+                        message: "This proof can only restart its own bot chat.".into(),
+                    });
+                }
                 if method == "hostTools" && lease.as_ref().is_some_and(|scope| scope.may_discover())
                 {
                     return Ok(serde_json::to_string(
@@ -397,10 +403,7 @@ impl Conn {
                     .expect("host tool definitions are JSON"));
                 }
                 if let Some(lease) = lease {
-                    let (_, tab) = lease.owner().await.ok_or_else(|| router::Failure {
-                        code: "unauthorized",
-                        message: "This session lease was revoked or its conversation ended.".into(),
-                    })?;
+                    let tab = lease.owner().await?;
                     connection.caller = Arc::new(Caller {
                         name: format!(
                             "session-{}",

@@ -3130,7 +3130,11 @@ impl AgentAdapter for DirectApiAdapter {
                         let mut control_env =
                             crate::agent::types::control_env(&runtime_bg.spec.env);
                         if runtime_bg.spec.hosted {
-                            for key in [crate::procs::SESSION_TAG_ENV, crate::agent::lease::ENV] {
+                            for key in [
+                                crate::procs::SESSION_TAG_ENV,
+                                crate::agent::lease::ENV,
+                                crate::agent::lease::RESTART_ENV,
+                            ] {
                                 if let Some(value) = runtime_bg.spec.env.get(key) {
                                     control_env.insert(key.to_owned(), value.clone());
                                 }

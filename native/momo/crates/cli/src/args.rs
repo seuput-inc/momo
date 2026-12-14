@@ -674,6 +674,7 @@ const BOT_ACTIONS: &[&str] = &[
     "rename",
     "chat",
     "new-chat",
+    "restart-self",
     "hand",
     "item list",
     "work list",
@@ -699,7 +700,7 @@ fn build_bot(p: &Parsed) -> Result<Built, String> {
     one_of(Some(action), BOT_ACTIONS, "action")?;
     let shape = match action {
         "create" => action_shape(p, "bot", &["NAME"], &["folder", "model"]),
-        "list" => action_shape(p, "bot", &[], &[]),
+        "list" | "restart-self" => action_shape(p, "bot", &[], &[]),
         "chat" => action_shape(p, "bot", &["BOT"], &["chat"]),
         "set" => action_shape(
             p,
@@ -1511,8 +1512,8 @@ pub static SPECS: &[Spec] = &[
     },
     Spec {
         name: "bot",
-        usage: "bot [ACTION] [ARGS]; ACTION is chat BOT [--chat home|new] | new-chat BOT | item ACTION [ARGS] (see momo item --help) | work list | create NAME [--folder F] [--model M] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | hand BOT SESSION TEXT|-|--text-file PATH|-",
-        summary: "Bots: a folder whose sessions are its chats (momo_bot). --model \"\" clears it, --stale-days 0 is never.",
+        usage: "bot [ACTION] [ARGS]; ACTION is chat BOT [--chat home|new] | new-chat BOT | restart-self | item ACTION [ARGS] (see momo item --help) | work list | create NAME [--folder F] [--model M] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | hand BOT SESSION TEXT|-|--text-file PATH|-",
+        summary: "Bots: a folder whose sessions are its chats (momo_bot). restart-self interrupts and reloads the calling bot chat only. --model \"\" clears it, --stale-days 0 is never.",
         flags: &[
             ("chat", S),
             ("folder", S),
@@ -2009,6 +2010,10 @@ mod tests {
     fn builds_each_command() {
         let table: Vec<(&[&str], Value)> = vec![
             (&["bot"], tool("momo_bot", json!({"action":"list"}))),
+            (
+                &["bot", "restart-self"],
+                tool("momo_bot", json!({"action":"restart_self"})),
+            ),
             (
                 &["bot", "item", "list"],
                 tool("momo_item", json!({"action":"list"})),
@@ -2619,11 +2624,15 @@ mod tests {
             (
                 &["bot", "explode"],
                 Some(
-                    "--action is one of create, list, pause, resume, set, rename, chat, new-chat, hand, item list, work list",
+                    "--action is one of create, list, pause, resume, set, rename, chat, new-chat, restart-self, hand, item list, work list",
                 ),
             ),
             (&["bot", "hand", "Ops", "s"], Some("bot hand needs TEXT")),
             (&["bot", "list", "x"], Some("bot list takes no argument")),
+            (
+                &["bot", "restart-self", "Ada"],
+                Some("bot restart-self takes no argument"),
+            ),
             (
                 &["bot", "pause", "Ops", "--model", "m"],
                 Some("--model does not go with bot pause"),

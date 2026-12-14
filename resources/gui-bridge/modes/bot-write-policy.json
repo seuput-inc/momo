@@ -29,6 +29,11 @@
 		"skills get momo --reference orchestration"
 	],
 	"namedDiscovery": ["repo list --on ", "skills get "],
+	"restartSelf": [
+		"\"$MOMO_CLI_COMMAND\" bot restart-self",
+		"& $env:MOMO_CLI_COMMAND bot restart-self",
+		"\"%MOMO_CLI_COMMAND%\" bot restart-self"
+	],
 	"cliPrefixes": [
 		"momo ",
 		"\"$MOMO_CLI_COMMAND\" ",

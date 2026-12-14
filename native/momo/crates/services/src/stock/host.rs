@@ -186,6 +186,7 @@ pub(super) async fn launch(omp: Installed, worker: Worker) -> Result<Launch, Fau
                     | "MOMO_CONTROL_OFF"
                     | "MOMO_CLI_COMMAND"
                     | "MOMO_SESSION_LEASE"
+                    | "MOMO_BOT_RESTART"
                     | "MOMO_HUB_TOKEN"
                     | "MOMO_CLIENTS_TOKEN"
                     | "MOMO_SHELL_TOKEN"

@@ -74,6 +74,7 @@ pub struct AcpServerKey {
     pub cwd: PathBuf,
     /// [`session_lease_fingerprint`] of the lease baked into the process-global `momo` MCP server.
     pub lease_fingerprint: Option<String>,
+    restart: super::shared_server::BotRestart,
     pub binary: PathBuf,
     pub is_windows: bool,
     pub account_id: Option<String>,
@@ -98,6 +99,7 @@ impl AcpServerKey {
             session_id: spec.session_id.clone(),
             cwd: spec.cwd.clone(),
             lease_fingerprint: session_lease_fingerprint(&spec.env),
+            restart: super::shared_server::BotRestart::from_spec(spec),
             binary,
             is_windows,
             account_id: spec.account_id.clone(),
@@ -357,6 +359,7 @@ impl AcpSharedServer {
         pin_acp_profile(&mut cmd_spec, &self.key.env);
         let neutral_cwd = std::env::temp_dir();
         let mut cmd = build_tokio_command(&cmd_spec, Some(&neutral_cwd), &self.key.env, &[]);
+        self.key.restart.apply(&mut cmd);
         let (mut child, mut process_tree) = spawn_cli_child(
             &mut cmd,
             "agy acp",

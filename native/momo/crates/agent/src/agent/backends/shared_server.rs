@@ -45,9 +45,36 @@ pub const LEASE_QUEUE_HARD_CAP: usize = 4096;
 /// processes are (control-tools › Session processes).
 pub fn sanitize_shared_env(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     env.iter()
-        .filter(|(key, _)| !key.eq_ignore_ascii_case(crate::agent::lease::ENV))
+        .filter(|(key, _)| !crate::agent::lease::is_proof(key))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
+}
+
+/// These servers are keyed by session and start. Their shells need the restricted recovery
+/// proof, never the ordinary MCP lease. Keep it out of the printable environment and keys.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct BotRestart(Option<String>);
+
+impl std::fmt::Debug for BotRestart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BotRestart(..)")
+    }
+}
+
+impl BotRestart {
+    pub(super) fn from_spec(spec: &crate::agent::SessionSpec) -> Self {
+        Self(if spec.hosted && spec.bot_coordinator {
+            spec.env.get(crate::agent::lease::RESTART_ENV).cloned()
+        } else {
+            None
+        })
+    }
+
+    pub(super) fn apply(&self, cmd: &mut tokio::process::Command) {
+        if let Some(proof) = &self.0 {
+            cmd.env(crate::agent::lease::RESTART_ENV, proof);
+        }
+    }
 }
 
 /// SHA-256 of the session's `MOMO_SESSION_LEASE` proof (never the raw secret), used in shared
@@ -735,6 +762,28 @@ impl<S: PooledServer> Drop for SharedPool<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bot_restart_self_is_private_to_the_hosted_bot_server() {
+        use crate::agent::lease::RESTART_ENV;
+        let mut spec = crate::agent::SessionSpec::new("bot", ".");
+        spec.env
+            .insert(RESTART_ENV.into(), "fixture-restart".into());
+        assert!(sanitize_shared_env(&spec.env).is_empty());
+        assert!(BotRestart::from_spec(&spec).0.is_none());
+        spec.hosted = true;
+        spec.bot_coordinator = true;
+        let restart = BotRestart::from_spec(&spec);
+        assert!(!format!("{restart:?}").contains("fixture-restart"));
+        let mut cmd = tokio::process::Command::new("fixture-server");
+        restart.apply(&mut cmd);
+        assert!(
+            cmd.as_std()
+                .get_envs()
+                .any(|(key, value)| key == RESTART_ENV
+                    && value.is_some_and(|value| value == "fixture-restart"))
+        );
+    }
 
     #[test]
     fn sanitize_shared_env_strips_the_lease_case_insensitively_and_keeps_the_tabs_tag() {

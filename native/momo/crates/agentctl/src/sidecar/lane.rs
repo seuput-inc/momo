@@ -3412,6 +3412,7 @@ impl Lane {
             return;
         }
         self.agent.start_in_flight = false;
+        let switch_binding = self.agent.switch_binding.take();
         let judge_boot = std::mem::take(&mut self.agent.judge.booting);
         match result {
             Ok(mut started) => {
@@ -3458,17 +3459,7 @@ impl Lane {
                             let _ = old_active.adapter.stop(&mut guard).await;
                         });
                     }
-                    self.agent.account_id = Some(sw.account_id);
-                    self.agent.backend = sw.backend;
-                    self.agent.model = Some(sw.model);
-                    self.agent.sub_provider = sw.sub_provider;
-                    self.agent.isolated_env = sw.isolated_env;
-                    self.agent.direct_api = sw.direct_api;
-                    if sw.clear_resume_handle {
-                        self.agent.resume_handle = None;
-                    }
-                    self.agent.clamp_model_options();
-                    self.agent.transcript.reset();
+                    self.agent.commit_switch(*sw, switch_binding);
                 } else if let Some(acct) = self.agent.account_id.clone() {
                     let account_still_enabled = match &self.agent.accounts_override {
                         Some(reg) => reg.resolve_session(&acct).is_ok(),
@@ -3841,6 +3832,7 @@ impl Lane {
                     self.emit_agent_frames(&withdrawn);
                     let a2ui_withdrawn = self.agent.withdraw_a2ui_forms();
                     self.emit_agent_frames(&a2ui_withdrawn);
+                    self.agent.revoke_start();
                     self.agent.active = None;
                 }
                 if let Some(reply) = reply {
@@ -4804,7 +4796,7 @@ impl Lane {
                 }
                 start
                     .env
-                    .retain(|k, _| !k.eq_ignore_ascii_case(crate::control::session::ENV));
+                    .retain(|k, _| !crate::control::session::is_proof(k));
                 self.host_tools = host_tools;
                 self.start_process(generation, &mut start, bridge_address, proof, None)
             }
@@ -4907,26 +4899,26 @@ impl Lane {
         self.spawn_counter += 1;
         let spawn_id = self.spawn_counter;
         let cli_epoch = Arc::new(crate::control::session::Epoch::new(spawn_id));
-        let lease_env = crate::control::session::ENV;
         start
             .env
-            .retain(|key, _| !key.eq_ignore_ascii_case(lease_env));
-        if self.agent.control_env.contains_key("MOMO_CLI_COMMAND") {
-            match crate::control::session::issue_for_lane(
+            .retain(|key, _| !crate::control::session::is_proof(key));
+        if self.agent.control_env.contains_key("MOMO_CLI_COMMAND")
+            && let Err(error) = crate::control::session::issue_for_lane(
                 &self.tab,
                 BackendId::Omp,
                 spawn_id,
                 &cli_epoch,
-            ) {
-                Ok(proof) => {
-                    start.env.insert(lease_env.into(), proof);
-                }
-                Err(error) => {
-                    self.release_slot = None;
-                    self.set_status("error", Detail::message(error.to_string()));
-                    return;
-                }
-            }
+                bot.is_some()
+                    || (start.cwd == self.cwd
+                        && self.session_path.as_deref().is_some_and(|path| {
+                            crate::agentctl::service::registered_bot_chat(&start.cwd, path)
+                        })),
+                &mut start.env,
+            )
+        {
+            self.release_slot = None;
+            self.set_status("error", Detail::message(error.to_string()));
+            return;
         }
         let inbox = self.inbox.clone();
         // An exit is told after the frames omp wrote before it were read (its stdout closed), at most `stderr_drain`

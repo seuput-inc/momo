@@ -5199,6 +5199,12 @@ mod tests {
                 workspace,
             )
         };
+        let restart = json!({"title":"run_command","kind":"execute","rawInput":{"CommandLine":"\"$MOMO_CLI_COMMAND\" bot restart-self"}});
+        assert!(decide(restart.clone(), ApprovalMode::Ask, false, false).is_none());
+        assert!(matches!(
+            decide(restart, ApprovalMode::AutoApprove, false, false),
+            Some(ApprovalDecision::AllowOnce)
+        ));
         let spec = SessionSpec {
             bot_coordinator: true,
             ..SessionSpec::new("bot", root.path())
@@ -7778,6 +7784,10 @@ done"#,
       echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
       ;;
     *'"method":"session/load"'*)
+      case "$line" in
+        *'"name":"MOMO_SESSION_LEASE"'*'"value":"reopened-proof"'*) ;;
+        *) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"missing current lease\"}}"; continue ;;
+      esac
       echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-load-1","update":{"sessionUpdate":"usage_update","used":980000,"size":1000000}}}'
       echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-load-1","update":{"sessionUpdate":"usage_update","used":338000,"size":1000000,"cost":{"amount":8,"currency":"USD"}}}}'
       echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-load-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OLD HISTORY"}}}}'
@@ -7794,6 +7804,11 @@ done"#;
             AntigravityCliAdapter::with_binary(fake_agy(dir2.path(), "1.5.23", load_script));
         let mut spec2 = SessionSpec::new("tab-load-conv", dir2.path());
         spec2.approval_mode = ApprovalMode::FullAccess;
+        spec2.hosted = true;
+        spec2.env.insert("MOMO_CLI_COMMAND".into(), "momo".into());
+        spec2
+            .env
+            .insert(crate::agent::lease::ENV.into(), "reopened-proof".into());
         let handle2 = ResumeHandle::new(
             BackendId::ProviderCli(ProviderCliKind::Antigravity),
             "conv-load-1",

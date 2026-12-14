@@ -9,10 +9,11 @@ use tokio::task::JoinSet;
 const MAX_PENDING: usize = 16;
 
 pub(super) fn serve(io: &mut Io) -> Result<(), String> {
-    if !io.env.contains_key("MOMO_SESSION_LEASE") {
+    let Some(proof) = io.env.get("MOMO_SESSION_LEASE") else {
         return Err("Momo MCP requires a running Momo session.".into());
-    }
-    let (endpoint, hello) = session_hello(None, None, io).map_err(|why| why.message)?;
+    };
+    let (endpoint, hello) =
+        session_hello(None, None, Some(proof), io).map_err(|why| why.message)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

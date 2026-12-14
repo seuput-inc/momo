@@ -62,6 +62,7 @@ pub struct CodexServerKey {
     /// [`session_lease_fingerprint`] so a restarted session never reattaches to a process that may
     /// still hold a loaded thread whose `momo` MCP server carries the revoked proof.
     pub lease_fingerprint: Option<String>,
+    restart: super::shared_server::BotRestart,
     pub binary: PathBuf,
     pub is_windows: bool,
     pub account_id: Option<String>,
@@ -82,6 +83,7 @@ impl CodexServerKey {
         Self {
             session_id: spec.session_id.clone(),
             lease_fingerprint: session_lease_fingerprint(&spec.env),
+            restart: super::shared_server::BotRestart::from_spec(spec),
             binary,
             is_windows,
             account_id: spec.account_id.clone(),
@@ -355,6 +357,7 @@ impl CodexSharedServer {
                 let neutral_cwd = std::env::temp_dir();
                 let mut cmd =
                     build_tokio_command(&cmd_spec, Some(&neutral_cwd), &self.key.env, &[]);
+                self.key.restart.apply(&mut cmd);
                 let (mut child, tree) = spawn_cli_child(
                     &mut cmd,
                     "codex app-server",

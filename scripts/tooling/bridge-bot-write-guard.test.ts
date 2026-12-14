@@ -44,6 +44,24 @@ const bash = (command: string, s: unknown = session) =>
 	botWriteRefusal(root, { toolName: "bash", input: { command } }, s as Session);
 
 describe("a bot chat's Momo tool commands", () => {
+	it("permits only a standalone emergency restart of this chat", async () => {
+		expect(POLICY.restartSelf).toHaveLength(3);
+		for (const command of POLICY.restartSelf) {
+			expect(await bash(command)).toBeUndefined();
+			expect(
+				await botWriteRefusal(root, { toolName: "bash", input: { command, timeout: 30 } }, undefined),
+			).toBeUndefined();
+			for (const unsafe of [`${command} Ada`, `${command} && momo sessions`, `${command} > .omp/config`]) {
+				expect(await bash(unsafe)).toBe(POLICY.refusal);
+			}
+			expect(await botWriteRefusal(root, { toolName: "bash", input: { command, env: {} } }, undefined)).toBe(
+				POLICY.refusal,
+			);
+		}
+		expect(await bash("momo bot restart-self")).toBe(POLICY.refusal);
+		expect(await bash(`"\${MOMO_CLI_COMMAND:-momo}" bot restart-self`)).toBe(POLICY.refusal);
+	});
+
 	it("runs a line made only of the core's momo_* tools, on Windows with single quotes too", async () => {
 		for (const os of ["darwin", "linux", "win32"]) {
 			Object.defineProperty(process, "platform", { value: os });
