@@ -340,15 +340,7 @@ fn check<'a>(pool: &'a Pool, win: i64, tab: &str, token: Option<u64>) -> R<&'a E
 }
 
 fn waiting(entry: &Entry) -> bool {
-    entry.status == "waiting"
-        || entry
-            .failure
-            .as_ref()
-            .is_some_and(|failure| failure["code"] == "needs_account")
-        || entry
-            .local_status
-            .as_ref()
-            .is_some_and(|status| status["needsAccount"] == true)
+    entry.status == "waiting" || entry.needs_account()
 }
 
 #[derive(Debug, PartialEq)]

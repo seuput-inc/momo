@@ -2418,16 +2418,7 @@ impl Ctx {
             return Ok(false);
         }
         self.ensure_started(tab).await?;
-        let blocked = self.with(|pool| {
-            pool.entry(tab).is_some_and(|entry| {
-                entry
-                    .failure
-                    .as_ref()
-                    .and_then(|f| f.get("code"))
-                    .and_then(Value::as_str)
-                    == Some("needs_account")
-            })
-        });
+        let blocked = self.with(|pool| pool.entry(tab).is_some_and(Entry::needs_account));
         Ok(!blocked)
     }
 

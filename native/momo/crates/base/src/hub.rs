@@ -280,6 +280,48 @@ pub fn spawn(task: impl Future<Output = ()> + 'static) {
     Arc::new(TaskWaker { id }).wake();
 }
 
+/// Runs the tasks this thread spawned until none moves: a test that is its own hub thread (its instances' tasks live
+/// in its thread's set, which the hub thread's executor never sees) drives what its calls woke. Every task is polled,
+/// woken or not, as a future may be; a pass that finished, spawned or woke one runs another.
+#[cfg(any(test, feature = "test-support"))]
+pub fn run_here() {
+    struct Moved(std::sync::atomic::AtomicBool);
+    impl Wake for Moved {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let moved = Arc::new(Moved(std::sync::atomic::AtomicBool::new(true)));
+    let waker = Waker::from(Arc::clone(&moved));
+    while moved.0.swap(false, Ordering::SeqCst) {
+        let (ids, spawned) = TASKS.with(|tasks| {
+            let tasks = tasks.borrow();
+            (tasks.live.keys().copied().collect::<Vec<_>>(), tasks.next)
+        });
+        for id in ids {
+            let future =
+                TASKS.with(|tasks| tasks.borrow_mut().live.get_mut(&id).and_then(Option::take));
+            let Some(mut future) = future else { continue };
+            let done = future
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_ready();
+            TASKS.with(|tasks| {
+                let mut tasks = tasks.borrow_mut();
+                if done {
+                    tasks.live.remove(&id);
+                    moved.0.store(true, Ordering::SeqCst);
+                } else if let Some(slot) = tasks.live.get_mut(&id) {
+                    *slot = Some(future);
+                }
+            });
+        }
+        if TASKS.with(|tasks| tasks.borrow().next) != spawned {
+            moved.0.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
 // ---- connections, instances and what goes to main -----------------------------------------------------------------
 
 type ConnId = u64;

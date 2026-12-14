@@ -136,17 +136,30 @@ impl Armed {
     }
 }
 
+/// How a continuation's wait for its tab's omp ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Up {
+    /// It takes commands.
+    Ready,
+    /// It failed or exited before it was ready. `lasting`: only the person can bring it up (the tab has no account to
+    /// run on), so no further try can.
+    Ended { lasting: bool },
+    /// The wait was ended from outside: the tab closed or the continuation was called off.
+    Dropped,
+}
+
 struct Wait {
     tab: String,
     listener: Option<u64>,
-    done: Option<oneshot::Sender<bool>>,
+    done: Option<oneshot::Sender<Up>>,
 }
 
 #[derive(Clone)]
 enum Listener {
     /// A continuation waiting for its tab's omp to come up.
     Ready(u64),
-    /// A failed launch continuation that tries again once its tab next reads `ready`.
+    /// A failed launch continuation that tries again once its tab next reads `ready` (the person's Restart, an omp
+    /// update's), or when its pause (`Timer::Retry`) ends, whichever comes first.
     Retry {
         tab: String,
         action: Action,
@@ -157,6 +170,8 @@ enum Listener {
 struct Retrying {
     marker: u64,
     listener: u64,
+    /// The pause before the next try.
+    timer: u64,
 }
 
 enum Timer {
@@ -165,6 +180,8 @@ enum Timer {
     /// A relaunch's continuation of a turn that waited for a provider's limit, due at the time its marker recorded; it
     /// also looks every `limit_look_ms` before then whether the limit lifted (re-review W2-B1).
     Launch(String, Action, HeldFor),
+    /// A failed launch continuation's pause is over: it tries again, starting its tab's omp again if that ended.
+    Retry(String),
 }
 
 /// A relaunch's continuation of a limit wait held until its marker's time (`defer_launch`).
@@ -379,14 +396,19 @@ struct Sidecar {
     /// `sidecar.statusPayload.status` (the status itself when it has no payload), and its `sessionHeld`.
     payload_status: String,
     session_held: bool,
+    /// The tab has no account to run on (`needs_account`: none was bound, or the one it ran on was removed or turned
+    /// off): its omp stays down until the person gives it one.
+    needs_account: bool,
     rpc: bool,
 }
 
 impl Sidecar {
-    /// Its omp failed (unless another omp still holds its session: the tab opens it by itself once that one lets go)
-    /// or exited.
+    /// Its omp failed (unless another omp still holds its session: the tab opens it by itself once that one lets go),
+    /// exited, or cannot start without an account.
     fn ended(&self) -> bool {
-        (self.payload_status == "error" && !self.session_held) || self.payload_status == "exited"
+        self.needs_account
+            || (self.payload_status == "error" && !self.session_held)
+            || self.payload_status == "exited"
     }
 }
 
@@ -942,17 +964,22 @@ impl Inst {
         }
     }
 
+    /// A failed launch continuation no longer waits for its next try: its listener and its pause go.
     fn retry_off(&self, tab: &str, listener: u64) {
         if self.st.borrow_mut().listeners.remove(&listener).is_some() {
             self.push(json!({"k": "unlisten", "listener": listener}));
         }
-        let mut st = self.st.borrow_mut();
-        if st
-            .retrying
-            .get(tab)
-            .is_some_and(|retry| retry.listener == listener)
-        {
-            st.retrying.remove(tab);
+        let pause = {
+            let mut st = self.st.borrow_mut();
+            let mine = st
+                .retrying
+                .get(tab)
+                .is_some_and(|retry| retry.listener == listener);
+            let retry = if mine { st.retrying.remove(tab) } else { None };
+            retry.and_then(|retry| st.timers.remove(&retry.timer).map(|_| retry.timer))
+        };
+        if let Some(timer) = pause {
+            self.push(json!({"k": "cancelTimer", "timer": timer}));
         }
     }
 
@@ -1219,7 +1246,7 @@ impl Inst {
                     let me = Rc::clone(self);
                     let since = self.baseline(&tab, held.since);
                     Some(Box::pin(async move {
-                        let _ = me.run(tab, held.action, since).await;
+                        let _ = me.run(tab, held.action, since, false).await;
                     }) as LocalFuture<()>)
                 })
                 .collect(),
@@ -1272,10 +1299,16 @@ impl Inst {
     }
 
     fn start_run(self: &Rc<Self>, tab: String, action: Action, since: HeldFor) {
+        self.start_run_as(tab, action, since, false);
+    }
+
+    /// `start_run` for a try that follows a failed one (its pause ended, or the person's Continue): an omp that failed
+    /// or exited stays down by itself, so `revive` starts it again first.
+    fn start_run_as(self: &Rc<Self>, tab: String, action: Action, since: HeldFor, revive: bool) {
         let since = self.baseline(&tab, since);
         let me = Rc::clone(self);
         start(async move {
-            let _ = me.run(tab, action, since).await;
+            let _ = me.run(tab, action, since, revive).await;
         });
     }
 
@@ -1353,8 +1386,14 @@ impl Inst {
     }
 
     /// Hands a tab's sidecar over (`pool.startTab`); with `listen` a status listener is attached at once when the omp
-    /// is not ready yet and has not failed, which is `whenReady`'s own look at it.
-    async fn start_tab(&self, tab: &str, listen: bool) -> R<Option<(Sidecar, Option<u64>)>> {
+    /// is not ready yet and has not failed, which is `whenReady`'s own look at it. With `revive` main first starts an
+    /// omp that failed or exited again, as the person's Restart does, unless the tab has no account to run on.
+    async fn start_tab(
+        &self,
+        tab: &str,
+        listen: bool,
+        revive: bool,
+    ) -> R<Option<(Sidecar, Option<u64>)>> {
         let listener = listen.then(|| self.next_id());
         // A question main answers with a promise: what it wakes continues in the microtasks of its answer, wherever the
         // task that asks started.
@@ -1362,7 +1401,7 @@ impl Inst {
         let answer = self
             .ask_later(
                 "startTab",
-                json!({"tab": tab, "listener": listener, "relaunch":relaunch}),
+                json!({"tab": tab, "listener": listener, "relaunch":relaunch, "revive": revive}),
             )
             .await?;
         let Some(map) = object(&answer) else {
@@ -1384,6 +1423,10 @@ impl Inst {
                 .get("sessionHeld")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            needs_account: map
+                .get("needsAccount")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             rpc: map.get("rpc").and_then(Value::as_bool).unwrap_or(false),
         };
         let listening = map
@@ -1393,17 +1436,20 @@ impl Inst {
         Ok(Some((sidecar, listening.then_some(listener).flatten())))
     }
 
-    /// Resolves once the omp can take commands; false when it fails or exits, has already failed, or the wait is ended
-    /// from outside (`end_ready_waits`). It carries no deadline: a spawn held by a worktree's `onStart` hook or a busy
-    /// machine is slow, not failed, and the continuation goes on when the tab reads `ready`.
-    async fn when_ready(&self, tab: &str, sidecar: &Sidecar, listener: Option<u64>) -> R<bool> {
+    /// Resolves once the omp can take commands (`Ready`); `Ended` when it fails or exits, or has already failed, and
+    /// `Dropped` when the wait is ended from outside (`end_ready_waits`). It carries no deadline: a spawn held by a
+    /// worktree's `onStart` hook or a busy machine is slow, not failed, and the continuation goes on when the tab reads
+    /// `ready`.
+    async fn when_ready(&self, tab: &str, sidecar: &Sidecar, listener: Option<u64>) -> R<Up> {
         if sidecar.status == "ready" {
-            return Ok(true);
+            return Ok(Up::Ready);
         }
         // No further status comes on its own (`startTab` starts only an asleep tab), except for a session another omp
         // still holds: the tab opens it by itself once that omp lets go, so the continuation waits on.
         if sidecar.ended() {
-            return Ok(false);
+            return Ok(Up::Ended {
+                lasting: sidecar.needs_account,
+            });
         }
         let (done, finished) = oneshot::channel();
         let wait = self.next_id();
@@ -1424,10 +1470,10 @@ impl Inst {
             ids.push(wait);
             st.ready_waits.insert(tab.to_owned(), ids);
         }
-        Ok(finished.await.unwrap_or(false))
+        Ok(finished.await.unwrap_or(Up::Dropped))
     }
 
-    fn finish_wait(&self, wait: u64, ready: bool) {
+    fn finish_wait(&self, wait: u64, up: Up) {
         let Some(mut found) = self.st.borrow_mut().waits.remove(&wait) else {
             return;
         };
@@ -1447,7 +1493,7 @@ impl Inst {
             }
         }
         if let Some(done) = found.done.take() {
-            let _ = done.send(ready);
+            let _ = done.send(up);
         }
     }
 
@@ -1461,7 +1507,7 @@ impl Inst {
             .cloned()
             .unwrap_or_default();
         for wait in waits {
-            self.finish_wait(wait, false);
+            self.finish_wait(wait, Up::Dropped);
         }
     }
 
@@ -1488,7 +1534,15 @@ impl Inst {
         })
     }
 
-    async fn run(self: Rc<Self>, tab: String, action: Action, held: HeldFor) -> R<bool> {
+    /// One continuation: its omp up, then its commands. `revive`: a try after a failed one, whose omp is started again
+    /// first if it ended (`start_tab`).
+    async fn run(
+        self: Rc<Self>,
+        tab: String,
+        action: Action,
+        held: HeldFor,
+        revive: bool,
+    ) -> R<bool> {
         let generation = self.cancel_gen(&tab);
         // The launch marker this continuation runs for; once a later exit of the tab's omp replaced it, the
         // continuation of the replacement owns the marker and the goal report.
@@ -1508,7 +1562,7 @@ impl Inst {
         let sidecar = if self.stale(&ctx).await? {
             None
         } else {
-            match self.start_tab(&tab, true).await {
+            match self.start_tab(&tab, true, revive).await {
                 Ok(sidecar) => sidecar,
                 Err(error) => {
                     start_error = Some(error.message);
@@ -1516,19 +1570,19 @@ impl Inst {
                 }
             }
         };
-        let ready = match &sidecar {
+        let up = match &sidecar {
             Some((sidecar, listener)) => self.when_ready(&tab, sidecar, *listener).await?,
-            None => false,
+            None => Up::Dropped,
         };
-        if ready {
+        if up == Up::Ready {
             self.stale(&ctx).await?;
         }
-        if sidecar.is_none() || !ready || self.called_off(&ctx) {
+        if sidecar.is_none() || up != Up::Ready || self.called_off(&ctx) {
             return self
                 .not_continued(
                     &ctx,
                     sidecar.map(|(sidecar, _)| sidecar.id),
-                    ready,
+                    up,
                     start_error,
                 )
                 .await;
@@ -1724,18 +1778,23 @@ impl Inst {
         }))
     }
 
-    /// The continuation ended before it sent anything: the tab is gone, its omp failed to start, or it was called off.
+    /// The continuation ended before it sent anything: the tab is gone, its omp failed to start (or ended before it was
+    /// up), or it was called off. Its opener hears of the failure only once no other try follows, as in `run`.
     async fn not_continued(
         self: &Rc<Self>,
         ctx: &RunCtx,
         sidecar: Option<u64>,
-        ready: bool,
+        up: Up,
         start_error: Option<String>,
     ) -> R<bool> {
         let env = self.look(Some(&ctx.tab), ALL).await?;
         Ok(self.stretch(env, |me| {
+            let ready = up == Up::Ready;
+            // A tab with no account to run on stays down until the person gives it one: no later try can start it.
+            let lasting = up == (Up::Ended { lasting: true });
             let failed = if sidecar.is_some() && !ready {
                 me.failed_try(ctx)
+                    .map(|(attempt, retrying)| (attempt, retrying && !lasting))
             } else {
                 None
             };
@@ -1743,15 +1802,22 @@ impl Inst {
             details.insert("tab".into(), json!(ctx.tab));
             details.insert("action".into(), json!(ctx.action.name()));
             if !ready {
-                let reason = start_error
-                    .as_deref()
-                    .unwrap_or("The worker process did not become ready.");
-                me.continuation_failed(ctx, reason);
+                let reason = start_error.as_deref().unwrap_or(if lasting {
+                    "The worker has no account to run on."
+                } else {
+                    "The worker process did not become ready."
+                });
+                if !matches!(failed, Some((_, true))) {
+                    me.continuation_failed(ctx, reason);
+                }
                 if start_error.is_some() {
                     details.insert("startError".into(), json!(reason));
                 }
             }
             details.insert("ready".into(), json!(ready));
+            if lasting {
+                details.insert("needsAccount".into(), json!(true));
+            }
             details.insert("cancelled".into(), json!(me.called_off(ctx)));
             if let Some((attempt, retrying)) = failed {
                 details.insert("attempt".into(), json!(attempt));
@@ -1783,8 +1849,10 @@ impl Inst {
     }
 
     /// A launch continuation that failed keeps its marker (so `sync()` keeps writing it and the next launch finds it):
-    /// it runs again once the tab's omp next reads `ready`, or, its attempts used up, is left for the next launch. Its
-    /// goal hears nothing while it waits; an abandoned one tells `none` and its "continuing" row goes.
+    /// it runs again once the tab's omp next reads `ready` or after a pause, whichever comes first, because an omp that
+    /// failed or exited never reads `ready` by itself, nor does one that is up but answered nothing. Its attempts used up
+    /// (or its tab has no account to run on), it is left for the next launch and offered to the person. Its goal hears
+    /// nothing while it waits; an abandoned one tells `none` and its "continuing" row goes.
     fn keep_failed(
         self: &Rc<Self>,
         tab: &str,
@@ -1797,6 +1865,8 @@ impl Inst {
         if retrying {
             let listener = self.next_id();
             let serial = marker.borrow().serial;
+            let failures = self.st.borrow().failures.get(&serial).copied().unwrap_or(1);
+            let timer = self.schedule(self.pause_after(failures), Timer::Retry(tab.to_owned()));
             {
                 let mut st = self.st.borrow_mut();
                 st.listeners.insert(
@@ -1812,6 +1882,7 @@ impl Inst {
                     Retrying {
                         marker: serial,
                         listener,
+                        timer,
                     },
                 );
             }
@@ -1834,6 +1905,64 @@ impl Inst {
             }
         }
         self.sync_inner();
+    }
+
+    /// The pause after a launch continuation's `failures`th failed try: the scheduled retry's backoff (`delays`), one
+    /// step per failed try, the last step repeating.
+    fn pause_after(&self, failures: u32) -> f64 {
+        let step = (failures.max(1) - 1) as usize;
+        self.delays
+            .get(step.min(self.delays.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// A failed launch continuation's pause is over: its next try, which starts the tab's omp again if that ended. A
+    /// pause called off meanwhile (the tab read `ready` first, the turn ran, the tab closed, Stop or Cancel) does
+    /// nothing; a move since is the try's own `stale()`'s, before any omp is started again.
+    async fn retry_due(self: Rc<Self>, tab: String, timer: u64) -> R<()> {
+        let due = |me: &Self| {
+            me.st
+                .borrow()
+                .retrying
+                .get(&tab)
+                .filter(|retry| retry.timer == timer)
+                .map(|retry| retry.listener)
+        };
+        if due(&self).is_none() {
+            return Ok(());
+        }
+        // The first wait of a task a timer starts: a question answered with a promise (`look_task`).
+        let env = Self::parse_env(
+            self.ask_later("look", json!({"tab": tab, "want": ALL}))
+                .await?,
+        )?;
+        self.stretch(env, |me| {
+            let Some(listener) = due(me) else { return };
+            let Some(Listener::Retry { action, since, .. }) =
+                me.st.borrow().listeners.get(&listener).cloned()
+            else {
+                return;
+            };
+            me.retry_off(&tab, listener);
+            me.try_again(&tab, action, since, true);
+        });
+        Ok(())
+    }
+
+    /// A failed launch continuation's next try, its listener and pause off: none while the app quits, and with the
+    /// setting turned off meanwhile the marker goes instead.
+    fn try_again(self: &Rc<Self>, tab: &str, action: Action, since: HeldFor, revive: bool) {
+        if self.frozen() {
+            return;
+        }
+        if !self.enabled() {
+            self.st.borrow_mut().pending.remove(tab);
+            self.goal_settled(tab, "none");
+            self.sync_inner();
+            return;
+        }
+        self.start_run_as(tab.to_owned(), action, since, revive);
     }
 }
 
@@ -1949,7 +2078,7 @@ impl Inst {
     /// What a limit wait reads from its tab's omp, none of it a request to a provider's model: stock's retry switch
     /// and fallback chains, the session's model, and stock's cached usage reports. `None` when the tab is gone.
     async fn read_limit(&self, tab: &str) -> R<Option<LimitReading>> {
-        let Some((sidecar, _)) = self.start_tab(tab, false).await? else {
+        let Some((sidecar, _)) = self.start_tab(tab, false, false).await? else {
             return Ok(None);
         };
         if !sidecar.rpc {
@@ -2378,7 +2507,7 @@ impl Inst {
         let Some(since) = held else { return Ok(()) };
         // Stock has nothing to retry (or the call failed): the chain is over. A move while its omp comes up calls it off.
         if !Rc::clone(&self)
-            .run(tab.clone(), Action::Retry, since)
+            .run(tab.clone(), Action::Retry, since, false)
             .await?
         {
             let mut st = self.st.borrow_mut();
@@ -2429,7 +2558,7 @@ impl Inst {
         self.st.borrow_mut().attempts.remove(tab);
     }
 
-    /// A timer main ran: the armed retry's, or a limit wait's look.
+    /// A timer main ran: the armed retry's, a limit wait's look, or a failed launch continuation's pause.
     pub fn on_timer(self: &Rc<Self>, timer: u64) {
         let task = self.st.borrow_mut().timers.remove(&timer);
         let me = Rc::clone(self);
@@ -2442,6 +2571,9 @@ impl Inst {
             }),
             Some(Timer::Launch(tab, action, since)) => start(async move {
                 let _ = me.launch_due(tab, action, since, timer).await;
+            }),
+            Some(Timer::Retry(tab)) => start(async move {
+                let _ = me.retry_due(tab, timer).await;
             }),
             None => {}
         }
@@ -2538,7 +2670,8 @@ impl Inst {
             if me.should_wait() {
                 me.hold(tab, offer.action, since);
             } else {
-                me.start_run(tab.to_owned(), offer.action, since);
+                // The person asks for it now: an omp the failed tries left down starts again first.
+                me.start_run_as(tab.to_owned(), offer.action, since, true);
             }
         });
     }
@@ -2653,42 +2786,42 @@ impl Inst {
         if enabled { "now" } else { "off" }
     }
 
-    /// A status event of a sidecar main listens to for this instance.
+    /// A status event of a sidecar main listens to for this instance. `needs_account`: the tab has no account to run
+    /// on, so its omp cannot come up until the person gives it one.
     pub async fn on_status(
         self: &Rc<Self>,
         listener: u64,
         status: &str,
         session_held: bool,
+        needs_account: bool,
     ) -> R<()> {
         let kind = self.st.borrow().listeners.get(&listener).cloned();
         match kind {
             None => Ok(()),
             Some(Listener::Ready(wait)) => {
                 if status == "ready" {
-                    self.finish_wait(wait, true);
-                } else if (status == "error" && !session_held) || status == "exited" {
-                    self.finish_wait(wait, false);
+                    self.finish_wait(wait, Up::Ready);
+                } else if needs_account
+                    || (status == "error" && !session_held)
+                    || status == "exited"
+                {
+                    self.finish_wait(
+                        wait,
+                        Up::Ended {
+                            lasting: needs_account,
+                        },
+                    );
                 }
                 Ok(())
             }
+            // Only `ready` cuts the pause short: an omp that fails again leaves the next try to the pause.
             Some(Listener::Retry { tab, action, since }) => {
                 if status != "ready" {
                     return Ok(());
                 }
                 self.retry_off(&tab, listener);
                 let env = self.look(None, ALL).await?;
-                self.stretch(env, |me| {
-                    if me.frozen() {
-                        return;
-                    }
-                    if !me.enabled() {
-                        me.st.borrow_mut().pending.remove(&tab);
-                        me.goal_settled(&tab, "none");
-                        me.sync_inner();
-                        return;
-                    }
-                    me.start_run(tab.clone(), action, since.clone());
-                });
+                self.stretch(env, |me| me.try_again(&tab, action, since, false));
                 Ok(())
             }
         }
@@ -3093,3 +3226,6 @@ impl Inst {
             .map(|(_, fact)| fact.tab_id.clone()))
     }
 }
+
+#[cfg(test)]
+mod tests;
