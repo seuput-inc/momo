@@ -195,15 +195,19 @@ impl Saves {
         if matches!(&result, Err(fault) if disk_full(fault)) {
             return false;
         }
-        let kept = self
-            .lock()
-            .kept
-            .remove(file)
-            .expect("kept under this file's turn");
+        // Release the disk-full hold before anyone can observe the file missing from `kept`.
+        // The retry already owns the bytes it wrote, even if a newer save takes the next turn.
+        {
+            let mut state = self.lock();
+            state
+                .kept
+                .remove(file)
+                .expect("kept under this file's turn");
+        }
         // `saved_after_retry` takes the visuals catalog's lock, whose holder may be waiting for this file's turn.
         drop(held);
         match result {
-            Ok(true) => crate::visuals::saved_after_retry(file, &kept.bytes, self),
+            Ok(true) => crate::visuals::saved_after_retry(file, &bytes, self),
             Err(fault) => eprintln!(
                 "momo-core: couldn't save {} after the disk was full: {}",
                 file.display(),
@@ -382,13 +386,14 @@ mod tests {
         assert!(saves.write(&file, b"newer", Some(0o600), 0o700).is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "old");
         assert_eq!(watch.names(), ["state.json"]);
+        assert_eq!(watch.holders(&file), 1);
 
         full.store(false, Ordering::SeqCst);
         until("the newest content is saved", || {
             fs::read_to_string(&file).unwrap() == "newer"
         });
         until("the file is told as saved", || {
-            !saves.lock().kept.contains_key(&file)
+            !saves.waiting_for_space(&file)
         });
         assert!(watch.names().is_empty());
         assert!(fs::read_dir(&dir).unwrap().count() == 1, "no temp file");
