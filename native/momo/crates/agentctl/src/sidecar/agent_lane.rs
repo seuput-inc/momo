@@ -8369,6 +8369,98 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
+    const AGY_RESTORE: &str = concat!(
+        "NO_REPLYrestore user <USER_REQUEST> [momo-mail:deadbeef] Result: ok ",
+        "Judge it against the acceptance you gave. Open items: #7. Host: idle. </USER_REQUEST>\n",
+        "<ADDITIONAL_METADATA> The current local time is: 2001-01-01T00:00:00Z. </ADDITIONAL_METADATA>\n",
+        "<USER_SETTINGS_CHANGE> The user changed setting Model Selection from A to B. </USER_SETTINGS_CHANGE>",
+        "The following is a <SYSTEM_MESSAGE> not actually sent by the user. ",
+        "<SYSTEM_MESSAGE> [Message] timestamp=1 content=[Notice] All tasks stopped. </SYSTEM_MESSAGE>",
+    );
+
+    #[test]
+    fn agy_restore_is_never_sent_in_live_frames_or_saved_as_an_answer() {
+        use crate::agent::backends::AntigravityStreamParser;
+        use crate::agent::journal::CliTranscriptJournal;
+
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let mut journal = CliTranscriptJournal::new(backend, "/repo".into(), None, None, None);
+        journal.record_user("check", &[], None, Some(1)).unwrap();
+        let mut bridge = AgentTranscriptBridge::default();
+        let mut parser = AntigravityStreamParser::new();
+        let mut frames = Vec::new();
+        for chunk in AGY_RESTORE.as_bytes().chunks(5) {
+            let line = json!({"method":"session/update","params":{"sessionId":"s","update":{
+                "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":std::str::from_utf8(chunk).unwrap()}
+            }}});
+            for event in parser.parse_line(&line.to_string()).unwrap() {
+                journal.observe_event(&event, Some(1)).unwrap();
+                frames.extend(bridge.translate(backend, &event, 1, "s", 100));
+            }
+        }
+        let end = AgentEvent::TurnFinished {
+            turn_id: None,
+            resume_handle: None,
+            reason: TurnFinishReason::Completed,
+        };
+        journal.observe_event(&end, Some(1)).unwrap();
+        frames.extend(bridge.translate(backend, &end, 1, "s", 100));
+        let streamed: String = frames
+            .iter()
+            .filter_map(|f| f["assistantMessageEvent"]["delta"].as_str())
+            .collect();
+        assert_eq!(streamed, "NO_REPLY");
+        assert_eq!(bridge.all_messages()[0]["content"][0]["text"], "NO_REPLY");
+        assert_eq!(journal.omp_messages()[1]["content"][0]["text"], "NO_REPLY");
+    }
+
+    #[test]
+    fn agy_restore_is_removed_from_old_replies_only() {
+        use crate::agent::journal::{CliTranscriptJournal, JournalStore};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        for cli in [
+            crate::agent::ProviderCliKind::Antigravity,
+            crate::agent::ProviderCliKind::ClaudeCode,
+        ] {
+            let backend = BackendId::ProviderCli(cli);
+            let open = || {
+                CliTranscriptJournal::new(
+                    backend,
+                    "/repo".into(),
+                    None,
+                    Some(store.clone()),
+                    Some("s"),
+                )
+            };
+            let mut writer = open();
+            writer.record_user(AGY_RESTORE, &[], None, Some(1)).unwrap();
+            for event in [
+                AgentEvent::TextDelta {
+                    text: AGY_RESTORE.into(),
+                    block_index: None,
+                },
+                AgentEvent::TurnFinished {
+                    turn_id: None,
+                    resume_handle: None,
+                    reason: TurnFinishReason::Completed,
+                },
+            ] {
+                writer.observe_event(&event, Some(1)).unwrap();
+            }
+            let mut restored = AgentTranscriptBridge::default();
+            restored.hydrate_history("s", open().omp_messages());
+            let rows = restored.all_messages();
+            assert_eq!(rows[0]["content"][0]["text"], AGY_RESTORE);
+            let expected = if cli == crate::agent::ProviderCliKind::Antigravity {
+                "NO_REPLY"
+            } else {
+                AGY_RESTORE
+            };
+            assert_eq!(rows[1]["content"][0]["text"], expected);
+        }
+    }
+
     #[test]
     fn acp_skills_and_memory_keep_late_input_in_one_live_and_saved_call() {
         use crate::agent::backends::AntigravityStreamParser;

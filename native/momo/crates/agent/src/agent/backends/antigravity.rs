@@ -16,6 +16,9 @@
 //! | Read only    | `agy acp`, `modeId: "plan"`            | 1.5.0+ | Plans without acting; auto-denies mutating tools |
 //! | Full access  | `agy acp --dangerously-skip-permissions`| 1.5.0+ | Runs tools without prompting                     |
 
+mod envelope;
+pub(crate) use envelope::clean_saved_reply;
+
 use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1189,6 +1192,7 @@ pub fn awaiting_activity_input(title: &str, input: Option<&Value>) -> bool {
 /// notifications into [`AgentEvent`].
 #[derive(Debug, Default)]
 pub struct AntigravityStreamParser {
+    output: envelope::Output,
     session_id: Option<String>,
     current_turn_id: Option<String>,
     turn_open: bool,
@@ -1226,6 +1230,7 @@ impl AntigravityStreamParser {
 
     /// Resets per-turn state while preserving the observed Antigravity session ID and tool names.
     pub fn reset_turn(&mut self) {
+        self.output = envelope::Output::default();
         self.current_turn_id = None;
         self.turn_open = false;
         self.started_tools.clear();
@@ -1253,13 +1258,14 @@ impl AntigravityStreamParser {
         let mut events = Vec::new();
         if let Some(method) = non_empty_str(obj, "method") {
             self.handle_acp_method(method, obj, &mut events);
-            return Ok(events);
-        }
-
-        if let Some(kind) = non_empty_str(obj, "type") {
+        } else if let Some(kind) = non_empty_str(obj, "type") {
             self.handle_stream_event(kind, obj, &mut events);
         } else if let Some(event) = non_empty_str(obj, "event") {
             self.handle_agy_event(event, obj, &mut events);
+        }
+        self.output.filter(&mut events);
+        if matches!(events.last(), Some(AgentEvent::TurnFinished { .. })) {
+            self.reset_turn();
         }
         Ok(events)
     }
@@ -1455,7 +1461,6 @@ impl AntigravityStreamParser {
         }
         let turn_id = self.current_turn_id.clone();
         let resume_handle = self.resume_handle().map(Box::new);
-        self.reset_turn();
         events.push(AgentEvent::TurnFinished {
             turn_id,
             reason,
@@ -1673,7 +1678,6 @@ impl AntigravityStreamParser {
                     .map(str::to_owned)
                     .or_else(|| self.current_turn_id.clone());
                 let resume_handle = self.resume_handle().map(Box::new);
-                self.reset_turn();
                 events.push(AgentEvent::TurnFinished {
                     turn_id,
                     reason,
@@ -2043,7 +2047,25 @@ pub async fn pump_antigravity_stream<R: AsyncBufRead + Unpin>(
     tx: &mpsc::Sender<AgentEvent>,
 ) -> Result<Option<ResumeHandle>, AgentError> {
     super::pump_cli_lines(reader, tx, |line| parser.parse_line(line)).await?;
+    for event in parser.output.finish() {
+        let _ = tx.send(event).await;
+    }
     Ok(parser.resume_handle())
+}
+
+/// Synthetic tool failures and ACP prompt/lease ends bypass the stream parser.
+/// Deliver the preceding text before recording a refusal or closing the prompt.
+async fn flush_acp_output(
+    parser: &mut AntigravityStreamParser,
+    runtime: &AntigravitySessionRuntime,
+    child_gen: u64,
+    turn_gen: Option<u64>,
+) {
+    for event in parser.output.finish() {
+        if *runtime.active_turn_child.relock() == Some(child_gen) {
+            send_tagged(&runtime.event_tx, turn_gen, runtime, event).await;
+        }
+    }
 }
 
 async fn send_tagged(
@@ -2052,6 +2074,11 @@ async fn send_tagged(
     runtime: &AntigravitySessionRuntime,
     event: AgentEvent,
 ) -> bool {
+    if runtime.spec.bot_coordinator
+        && matches!(&event, AgentEvent::TextDelta { text, .. } if !text.trim().is_empty())
+    {
+        *runtime.guard_refusals.relock() = BotRefusals::default();
+    }
     if let Err(error) = runtime.observe_event(&event, my_gen) {
         let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
     }
@@ -3239,6 +3266,13 @@ async fn ensure_acp_session(
                                     } = decision
                                     && let Some(call) = params["toolCall"].as_object()
                                 {
+                                    flush_acp_output(
+                                        &mut parser,
+                                        &runtime_sup,
+                                        child_gen,
+                                        parser_gen,
+                                    )
+                                    .await;
                                     if *runtime_sup.active_turn_child.relock() == Some(child_gen)
                                         && !runtime_sup.spec.disable_tools
                                     {
@@ -3381,8 +3415,7 @@ async fn ensure_acp_session(
                             }
                         }
 
-                        // Suppress `session/update` notifications emitted while `session/load`
-                        // replays old conversation history (B12).
+                        // Suppress historical updates from both session/resume and session/load (B12).
                         if runtime_sup.replaying_history.load(Ordering::SeqCst)
                             && non_empty_str(obj, "method") == Some("session/update")
                         {
@@ -3405,11 +3438,6 @@ async fn ensure_acp_session(
                                     if cache.child_gen == child_gen {
                                         cache.turn_start_usd = None;
                                     }
-                                }
-                                if runtime_sup.spec.bot_coordinator
-                                    && matches!(&event, AgentEvent::TextDelta { text, .. } if !text.trim().is_empty())
-                                {
-                                    *runtime_sup.guard_refusals.relock() = BotRefusals::default();
                                 }
                                 if !send_tagged(&runtime_sup.event_tx, my_gen, &runtime_sup, event)
                                     .await
@@ -3441,10 +3469,13 @@ async fn ensure_acp_session(
                         }
                     }
                     AcpLeaseEvent::ServerExited => {
-                        runtime_sup.clear_active_slots_for(child_gen);
-                        break;
+                        // The server closes this queue after the exit event. Also
+                        // acknowledge any barrier queued before the close.
+                        flush_acp_output(&mut parser, &runtime_sup, child_gen, parser_gen).await;
                     }
                     AcpLeaseEvent::Barrier(ack) => {
+                        // ACP closes prompts with RPC responses, not a parsed TurnFinished.
+                        flush_acp_output(&mut parser, &runtime_sup, child_gen, parser_gen).await;
                         let _ = ack.send(());
                     }
                 }
@@ -3483,72 +3514,37 @@ async fn ensure_acp_session(
             let session_result = if let Some(resume_id) = existing_resume.as_deref() {
                 // Pre-bind `resume_id` before sending so replayed notifications route ONLY here.
                 lease.bind_session(resume_id);
-                match lease
-                    .rpc_call_timed(
-                        acp_open_frame(
-                            lease.next_id(),
-                            "session/resume",
-                            &runtime.spec,
-                            caps,
-                            Some(resume_id),
-                            system_prompt,
-                        ),
-                        AGY_ACP_HANDSHAKE_TIMEOUT,
-                    )
-                    .await
-                {
-                    Ok(res) => res,
-                    Err(err) if err.is_method_not_found() => {
-                        let _replay_guard =
-                            ReplayingHistoryGuard::enter(&runtime.replaying_history);
-                        match lease
-                            .rpc_call_timed(
-                                acp_open_frame(
-                                    lease.next_id(),
-                                    "session/load",
-                                    &runtime.spec,
-                                    caps,
-                                    Some(resume_id),
-                                    system_prompt,
-                                ),
-                                AGY_ACP_HANDSHAKE_TIMEOUT,
-                            )
-                            .await
-                        {
-                            Ok(res) => {
-                                // Replay may contain one reading for every old call. Publish only its latest
-                                // reading once load succeeded; a failed load says nothing about this session.
-                                lease.flush_delivery().await;
-                                let usage = runtime.live_cache.relock().replay_usage.take();
-                                if let Some(usage) = usage {
-                                    let gen_id = *runtime.active_turn_gen.relock();
-                                    send_tagged(&runtime.event_tx, gen_id, runtime, AgentEvent::Usage { usage }).await;
-                                }
-                                res
-                            },
-                            Err(load_err) if load_err.is_resource_not_found() => {
-                                return Err(AgentError::Provider {
-                                    status: None,
-                                    message: format!(
-                                        "Antigravity could not restore conversation `{resume_id}` (not found). Start a new tab if you want a fresh conversation."
-                                    ),
-                                    retryable: false,
-                                });
-                            }
-                            Err(load_err) => return Err(load_err.into_agent_error()),
-                        }
-                    }
-                    Err(err) if err.is_resource_not_found() => {
-                        return Err(AgentError::Provider {
+                // A response can overtake queued replay updates on either open path.
+                // Drain them under the replay guard before this lease can own a prompt.
+                let _replay_guard = ReplayingHistoryGuard::enter(&runtime.replaying_history);
+                let open = |method| acp_open_frame(
+                    lease.next_id(), method, &runtime.spec, caps, Some(resume_id), system_prompt,
+                );
+                let mut result = lease.rpc_call_timed(open("session/resume"), AGY_ACP_HANDSHAKE_TIMEOUT).await;
+                if matches!(&result, Err(err) if err.is_method_not_found()) {
+                    result = lease.rpc_call_timed(open("session/load"), AGY_ACP_HANDSHAKE_TIMEOUT).await;
+                }
+                let res = result.map_err(|err| {
+                    if err.is_resource_not_found() {
+                        AgentError::Provider {
                             status: None,
                             message: format!(
                                 "Antigravity could not restore conversation `{resume_id}` (not found). Start a new tab if you want a fresh conversation."
                             ),
                             retryable: false,
-                        });
+                        }
+                    } else {
+                        err.into_agent_error()
                     }
-                    Err(err) => return Err(err.into_agent_error()),
+                })?;
+                lease.flush_delivery().await;
+                // Publish only the last occupancy reading after successful replay.
+                let usage = runtime.live_cache.relock().replay_usage.take();
+                if let Some(usage) = usage {
+                    let gen_id = *runtime.active_turn_gen.relock();
+                    send_tagged(&runtime.event_tx, gen_id, runtime, AgentEvent::Usage { usage }).await;
                 }
+                res
             } else {
                 lease
                     .rpc_call_timed(
@@ -4175,6 +4171,15 @@ impl AgentAdapter for AntigravityCliAdapter {
                             // last text chunk in the delivery queue, even on a JSON-RPC error.
                             if matches!(answer, Ok(Ok(_) | Err(AcpRpcFailure::JsonRpc { .. }))) {
                                 lease.flush_delivery().await;
+                            } else if !lease.is_alive() {
+                                // On server exit the RPC waiter wakes before ServerExited is
+                                // delivered, and a closed queue cannot accept a new barrier.
+                                let delivery = runtime_bg.acp.lock().await.as_mut()
+                                    .filter(|handle| handle.child_gen == child_gen)
+                                    .and_then(|handle| handle.delivery_task.take());
+                                if let Some(delivery) = delivery {
+                                    let _ = delivery.await;
+                                }
                             }
                             let refused = std::mem::take(&mut *runtime_bg.guard_refusals.relock());
                             let reason = match answer {
@@ -4740,6 +4745,191 @@ mod tests {
         }
     }
 
+    fn check_projection(
+        parser: &mut AntigravityStreamParser,
+        kind: &str,
+        text: &str,
+        expected: &str,
+    ) {
+        let mut shown = String::new();
+        let chunks = text.chars().map(|c| {
+            json!({"event":"step_update", "step_update":{
+                "step_type":kind, "text_delta":c.to_string()
+            }})
+        });
+        for line in chunks.chain([json!({"type":"done"})]) {
+            for event in parser.parse_line(&line.to_string()).unwrap() {
+                match event {
+                    AgentEvent::TextDelta { text, .. } | AgentEvent::ThinkingDelta { text, .. } => {
+                        shown.push_str(&text)
+                    }
+                    _ => {}
+                }
+            }
+            assert!(expected.starts_with(&shown), "{shown:?}");
+        }
+        assert_eq!(shown, expected);
+        let mut saved = text.to_owned();
+        clean_saved_reply(&mut saved);
+        assert_eq!(saved, expected);
+    }
+
+    #[test]
+    fn agy_boundary_preserves_markdown_examples_and_the_following_prose() {
+        for example in [
+            "```xml\n<USER_REQUEST>example</USER_REQUEST>\n```\nAfter",
+            "  ~~~~xml\n~~~\n<USER_REQUEST>\n~~~~~\nAfter",
+            "See `The following is a <SYSTEM_MESSAGE>` and `foo <USER_REQUEST>` here",
+            "See ``a ` restore user <USER_REQUEST> and [momo-mail:abc]`` here",
+        ] {
+            check_projection(
+                &mut AntigravityStreamParser::new(),
+                "agent_response",
+                example,
+                example,
+            );
+        }
+    }
+
+    #[test]
+    fn agy_boundary_blocks_private_text_after_closing_delimiters() {
+        for (answer, hidden) in [
+            ("`NO_REPLY`", "<USER_REQUEST>private"),
+            ("`NO_REPLY`", "[momo-mail:abc]private"),
+            ("Fixed `foo.rs`", "<ADDITIONAL_METADATA>private"),
+            ("See ``foo ` bar``", "<USER_SETTINGS_CHANGE>private"),
+            ("```xml\n<USER_REQUEST>\n```\n", "<SYSTEM_MESSAGE>private"),
+        ] {
+            check_hidden_tail(answer, hidden);
+        }
+    }
+
+    fn check_hidden_tail(answer: &str, hidden: &str) {
+        check_projection(
+            &mut AntigravityStreamParser::new(),
+            "agent_response",
+            &format!("{answer}{hidden}"),
+            answer,
+        );
+    }
+
+    #[test]
+    fn agy_markdown_closing_fence_can_touch_an_envelope() {
+        for hidden in [
+            "restore user <USER_REQUEST>private",
+            "<USER_REQUEST>private",
+            "[momo-mail:abc]private",
+            "The following is a <SYSTEM_MESSAGE>private",
+        ] {
+            check_hidden_tail("```sh\necho ok\n```", hidden);
+        }
+        check_hidden_tail("~~~sh\necho ok\n~~~", "<SYSTEM_MESSAGE>private");
+        check_hidden_tail("  ~~~sh\necho ok\n  ~~~~ \t", "<SYSTEM_MESSAGE>private");
+        // A failed opener match leaves the apparent closing run inside the fence.
+        let example = "```xml\n```restore user settings\n<USER_REQUEST>example\n```\n";
+        check_hidden_tail(example, "<SYSTEM_MESSAGE>private");
+    }
+
+    #[test]
+    fn agy_markdown_line_initial_backticks_can_be_an_inline_span() {
+        check_hidden_tail("```foo```\n", "<USER_REQUEST>private");
+        check_hidden_tail("```<USER_REQUEST>```\n", "<ADDITIONAL_METADATA>private");
+        check_hidden_tail("``` `bar` ```\n", "<USER_REQUEST>private");
+        check_hidden_tail("   ````a ``` <USER_REQUEST>````", "[momo-mail:abc]private");
+    }
+
+    #[test]
+    fn agy_markdown_unclosed_span_ends_at_a_blank_line() {
+        for blank in ["\n\n", "\n \t \n", "\r\n\r\n"] {
+            check_hidden_tail(&format!("A typo `here{blank}"), "<USER_REQUEST>private");
+        }
+        // A single CRLF is not a paragraph boundary. Fences can contain blank lines.
+        check_hidden_tail("`a\r\n<USER_REQUEST>`", "<SYSTEM_MESSAGE>private");
+        check_hidden_tail("```xml\n\n<USER_REQUEST>\n```\n", "<SYSTEM_MESSAGE>private");
+    }
+
+    #[test]
+    fn agy_boundary_finishes_thought_before_text_and_text_before_approval() {
+        let mut parser = AntigravityStreamParser::new();
+        parser
+            .parse_line(r#"{"type":"thinking_delta","delta":"consider","index":1}"#)
+            .unwrap();
+        let answer = parser
+            .parse_line(r#"{"type":"text_delta","delta":"start[","index":2}"#)
+            .unwrap();
+        assert!(
+            matches!(answer.as_slice(), [
+            AgentEvent::ThinkingDelta {text: tail, block_index:Some(1)},
+            AgentEvent::TextDelta {text, block_index:Some(2)},
+        ] if tail == "r" && text == "start"),
+            "{answer:?}"
+        );
+        let approval = parser
+            .parse_line(r#"{"method":"session/request_permission","id":1,"params":{}}"#)
+            .unwrap();
+        assert!(
+            matches!(approval.as_slice(), [
+            AgentEvent::TextDelta {text, block_index:Some(2)},
+            AgentEvent::ApprovalRequested {..}, ..
+        ] if text == "["),
+            "{approval:?}"
+        );
+    }
+
+    #[test]
+    fn agy_restore_never_becomes_an_answer_or_thought_in_stream_json() {
+        let mut parser = AntigravityStreamParser::new();
+        for (kind, text, expected) in [
+            (
+                "agent_response",
+                "NO_REPLY[momo-mail:dummy]private",
+                "NO_REPLY",
+            ),
+            (
+                "agent_response",
+                "NO_REPLY<USER_SETTINGS_CHANGE>private",
+                "NO_REPLY",
+            ),
+            (
+                "agent_response",
+                "The following is a <SYSTEM_MESSAGE> not actually sent",
+                "",
+            ),
+            ("agent_response", "ok<SYSTEM_MESSAGE>private", "ok"),
+            (
+                "agent_response",
+                "Use `<USER_REQUEST>` here",
+                "Use `<USER_REQUEST>` here",
+            ),
+            (
+                "agent_response",
+                "`NO_REPLY`restore user <USER_REQUEST>private",
+                "`NO_REPLY`",
+            ),
+            (
+                "agent_response",
+                "완료restore user <USER_REQUEST>private",
+                "완료",
+            ),
+            ("thought", "check<ADDITIONAL_METADATA>time", "check"),
+            ("agent_response", "NO_REPLY[mo", "NO_REPLY[mo"),
+            (
+                "agent_response",
+                "NO_REPLY가 아니라 restore user settings",
+                "NO_REPLY가 아니라 restore user settings",
+            ),
+            ("agent_response", "restore user", "restore user"),
+        ] {
+            check_projection(&mut parser, kind, text, expected);
+        }
+        let reply = parser.parse_line(r#"{"event":"result","result":{"status":"SUCCESS","response":"NO_REPLYrestore user <USER_REQUEST>hidden"}}"#).unwrap();
+        assert!(
+            reply
+                .iter()
+                .any(|e| matches!(e, AgentEvent::TextDelta { text, .. } if text == "NO_REPLY"))
+        );
+    }
+
     #[test]
     fn parses_agy_1_5_event_stream() {
         // Recorded from agy 1.5.20 (`--output-format stream-json --input-format stream-json -p=`), tools elided.
@@ -4755,13 +4945,7 @@ mod tests {
         for line in lines {
             events.extend(parser.parse_line(line).unwrap());
         }
-        let text: String = events
-            .iter()
-            .filter_map(|e| match e {
-                AgentEvent::TextDelta { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
+        let text = reply_text(&events);
         assert_eq!(text, "OK\n");
         assert!(events.iter().any(|e| matches!(e, AgentEvent::Usage { .. })));
         let Some(AgentEvent::TurnFinished {
@@ -5542,6 +5726,16 @@ mod tests {
             .collect()
     }
 
+    fn reply_text(events: &[AgentEvent]) -> String {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn usages(events: &[AgentEvent]) -> Vec<&TokenUsage> {
         events
             .iter()
@@ -5619,13 +5813,7 @@ mod tests {
                 ("conv-tool:4", Some("edit_file"), None, false),
             ]
         );
-        let text: String = events
-            .iter()
-            .filter_map(|e| match e {
-                AgentEvent::TextDelta { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
+        let text = reply_text(&events);
         assert_eq!(text, "violet-728\n");
         assert!(error_codes(&events).is_empty(), "{events:?}");
         assert!(matches!(
@@ -6151,13 +6339,7 @@ done"#,
                 .trim(),
             "written-by-agy"
         );
-        let reply: String = seen
-            .iter()
-            .filter_map(|e| match e {
-                AgentEvent::TextDelta { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
+        let reply = reply_text(&seen);
         assert_eq!(
             reply, "done",
             "ACP agent_message_chunk text must stream: {seen:?}"
@@ -6240,13 +6422,7 @@ done"#,
                 "antigravity_mode_notice must not be emitted: {seen:?}"
             );
             assert_eq!(dir.path().join("edited.txt").exists(), expect_written);
-            let reply: String = seen
-                .iter()
-                .filter_map(|e| match e {
-                    AgentEvent::TextDelta { text, .. } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect();
+            let reply = reply_text(&seen);
             assert_eq!(reply, if expect_written { "done" } else { "denied" });
             assert!(seen.iter().any(|e| matches!(
                 e,
@@ -6493,7 +6669,31 @@ done"#,
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_boundary_flushes_the_reply_before_an_unannounced_bot_refusal() {
+        for answers in [true, false] {
+            check_bot_refusal_after(r#""result":{"stopReason":"end_turn"}"#, 1, answers, false)
+                .await;
+        }
+    }
+
+    #[cfg(unix)]
     async fn check_bot_refusal(response_fields: &str, refusals: usize, answers: bool) {
+        check_bot_refusal_after(response_fields, refusals, answers, true).await;
+    }
+
+    #[cfg(unix)]
+    async fn check_bot_refusal_after(
+        response_fields: &str,
+        refusals: usize,
+        answers: bool,
+        announce: bool,
+    ) {
+        let intro = if announce {
+            "checking"
+        } else {
+            "Let me check our"
+        };
         let workspace = tempfile::tempdir().unwrap();
         let rpc_log = workspace.path().join("rpc.log");
         let script = format!(
@@ -6511,13 +6711,17 @@ while IFS= read -r line; do
     *'"method":"session/prompt"'*)
       PROMPTS=$((PROMPTS + 1))
       if [ "$PROMPTS" -le "{refusals}" ]; then
-        echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"conv-bot","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"checking"}}}}}}}}'
-        echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"conv-bot","update":{{"sessionUpdate":"tool_call","toolCallId":"tc-open","title":"MCP Tool momo_session_open","kind":"other"}}}}}}'
+        echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"conv-bot","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{intro}"}}}}}}}}'
+        if [ "{announce}" = true ]; then
+          echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"conv-bot","update":{{"sessionUpdate":"tool_call","toolCallId":"tc-open","title":"MCP Tool momo_session_open","kind":"other"}}}}}}'
+        fi
         echo '{{"jsonrpc":"2.0","id":501,"method":"session/request_permission","params":{{"sessionId":"conv-bot","toolCall":{{"toolCallId":"tc-sh-'"$PROMPTS"'","title":"run_command","kind":"execute","rawInput":{{"CommandLine":"npm install left-pad"}}}},"options":[{{"optionId":"allow-once","name":"Allow once","kind":"allow_once"}},{{"optionId":"reject-once","name":"Reject","kind":"reject_once"}}]}}}}'
         IFS= read -r reply || exit 0
         printf '%s\n' "$reply" >> "{rpc_log}"
         echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"conv-bot","update":{{"sessionUpdate":"tool_call_update","toolCallId":"tc-sh-'"$PROMPTS"'","status":"failed","rawOutput":"permission check failed for run_command: user denied permission to run command"}}}}}}'
-        echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"conv-bot","update":{{"sessionUpdate":"tool_call_update","toolCallId":"tc-open","status":"failed","rawOutput":"cancelled"}}}}}}'
+        if [ "{announce}" = true ]; then
+          echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"conv-bot","update":{{"sessionUpdate":"tool_call_update","toolCallId":"tc-open","status":"failed","rawOutput":"cancelled"}}}}}}'
+        fi
         echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"conv-bot","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":" "}}}}}}}}'
         echo '{{"jsonrpc":"2.0","id":'"$id"',{response_fields}}}'
       else
@@ -6550,14 +6754,20 @@ done"#,
                 AgentEvent::ToolCallFinished { call_id, is_error: true, .. } if call_id.starts_with("tc-sh-"))).count(),
             refusals, "{seen:?}"
         );
+        let first_tool = seen
+            .iter()
+            .position(|event| matches!(event, AgentEvent::ToolCallStarted { .. }))
+            .unwrap();
+        assert_eq!(reply_text(&seen[..first_tool]), intro, "{seen:?}");
         let expected = if answers {
             "handed to a worker"
         } else {
             &crate::agent::bot_guard::policy().refusal
         };
-        assert!(
-            seen.iter().any(|event| matches!(event,
-                AgentEvent::TextDelta { text, .. } if text == expected)),
+        // The final r in "worker" can arrive separately at the prompt barrier.
+        assert_eq!(
+            reply_text(&seen),
+            format!("{}{expected}", format!("{intro} ").repeat(refusals)),
             "{seen:?}"
         );
         assert!(
@@ -7350,13 +7560,7 @@ done"#,
         turn1.effort = Some("xhigh".to_owned());
         adapter.send_turn(&session, turn1).await.unwrap();
         let seen1 = until_finished(&mut events).await;
-        let reply1: String = seen1
-            .iter()
-            .filter_map(|e| match e {
-                AgentEvent::TextDelta { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
+        let reply1 = reply_text(&seen1);
         assert_eq!(reply1, "gemini-4-neon:xhigh");
 
         // Switch model back to `gemini-4-carbon` while STILL asking for `xhigh`: because the
@@ -7366,13 +7570,7 @@ done"#,
         turn2.effort = Some("xhigh".to_owned());
         adapter.send_turn(&session, turn2).await.unwrap();
         let seen2 = until_finished(&mut events).await;
-        let reply2: String = seen2
-            .iter()
-            .filter_map(|e| match e {
-                AgentEvent::TextDelta { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
+        let reply2 = reply_text(&seen2);
         assert_eq!(reply2, "gemini-4-carbon:xhigh");
         let mut next = TurnInput::text("same session, lower effort");
         next.model_override = Some("gemini-4-carbon".into());
@@ -7621,13 +7819,7 @@ done"#;
                 .collect::<Vec<_>>(),
             [0.25]
         );
-        let reply2: String = seen2
-            .iter()
-            .filter_map(|e| match e {
-                AgentEvent::TextDelta { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
+        let reply2 = reply_text(&seen2);
         assert_eq!(
             reply2, "NEW REPLY",
             "session/load history replay must not leak into current turn: {seen2:?}"
@@ -7685,13 +7877,7 @@ done"#;
             .await
             .unwrap();
         let seen = until_finished(&mut events).await;
-        let reply: String = seen
-            .iter()
-            .filter_map(|e| match e {
-                AgentEvent::TextDelta { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
+        let reply = reply_text(&seen);
         assert_eq!(reply, "mode-ok");
         adapter.stop(&mut session).await.unwrap();
     }
@@ -8099,6 +8285,7 @@ while IFS= read -r line; do
       sid=$(printf '%s\n' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
       case "$line" in
         *'"crash-now"'*)
+          echo "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"$sid\",\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":\"last letter\"}}}}}}"
           echo "simulated acp crash" >&2
           exit 1
           ;;
@@ -8153,6 +8340,62 @@ done"#,
         })
         .await
         .expect("timed out waiting for ACP TurnFinished")
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_restore_filter_ends_at_the_prompt_barrier_even_without_turn_ids() {
+        let body = r#"while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"session/resume"'*)
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"usage_update","used":110,"size":1000}}}'
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":"OLD HISTORY"}}}'
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"usage_update","used":250,"size":1000}}}'
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"s\"}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      case "$line" in
+        *quiet*) reply="NO_REPLYrestore user <USER_REQUEST>hidden" ;;
+        *) reply="restore user settings later" ;;
+      esac
+      echo "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":\"$reply\"}}}"
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
+      ;;
+    *) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"sessionId\":\"s\"}}" ;;
+  esac
+done"#;
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", body));
+        let mut spec = SessionSpec::new("tab-resume", dir.path());
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter
+            .resume(ResumeHandle::new(adapter.id(), "s"), spec)
+            .await
+            .unwrap();
+        let mut events = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("quiet"))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        assert_eq!(
+            usages(&seen)
+                .iter()
+                .filter_map(|u| u.context_tokens)
+                .collect::<Vec<_>>(),
+            [250]
+        );
+        let text = reply_text(&seen);
+        assert_eq!(text, "NO_REPLY");
+        adapter
+            .send_turn(&session, TurnInput::text("again"))
+            .await
+            .unwrap();
+        let (text, reason) = collect_acp_turn(&mut events).await;
+        assert_eq!(reason, TurnFinishReason::Completed);
+        assert_eq!(text, "restore user settings later");
+        adapter.stop(&mut session).await.unwrap();
     }
 
     #[cfg(unix)]
@@ -8550,7 +8793,8 @@ done"#,
             .send_turn(&s1, TurnInput::text("crash-now"))
             .await
             .unwrap();
-        let (_, crash_reason) = collect_acp_turn(&mut ev1).await;
+        let (partial, crash_reason) = collect_acp_turn(&mut ev1).await;
+        assert_eq!(partial, "last letter");
         assert_eq!(crash_reason, TurnFinishReason::Error);
 
         let deadline = std::time::Instant::now() + Duration::from_secs(5);

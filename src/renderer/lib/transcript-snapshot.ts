@@ -8,6 +8,7 @@
  * `prevCursor` (a cursor is bound to the live session snapshot), and `commitHydration` replaces it wholesale
  * instead of retaining it as loaded history.
  */
+import { isNativeSessionId } from "../../shared/native-session";
 import type { AgentMessage } from "../../shared/rpc-types";
 import type { MessagesStore } from "../stores/messages";
 import { sameMessageContent } from "./message-identity";
@@ -29,6 +30,12 @@ interface TabIdentity {
 export function transcriptKey(tab: TabIdentity): string | null {
 	if (tab.sessionPath) return `path:${tab.sessionPath}`;
 	return tab.sessionId ? `id:${tab.sessionId}` : null;
+}
+
+// The first frame can precede journal replay. Native snapshots made before agy's restore
+// filter may contain raw prompts. Version only those rows, keeping file and model keys intact.
+function snapshotKey(tab: TabIdentity, key: string): string {
+	return !tab.sessionPath || isNativeSessionId(tab.sessionPath) ? `v2:${key}` : key;
 }
 
 /** The newest rows of `messages` that fit one entry; committed rows only, never an unsent echo. */
@@ -53,7 +60,7 @@ export const isSeededTranscript = (messages: readonly AgentMessage[]): boolean =
 export function readTranscriptSnapshot(tab: TabIdentity): { messages: AgentMessage[]; at: number } | null {
 	const key = transcriptKey(tab);
 	if (!key) return null;
-	const hit = snapshots().read<AgentMessage[]>("transcript", snapshotNs(tab.device), key);
+	const hit = snapshots().read<AgentMessage[]>("transcript", snapshotNs(tab.device), snapshotKey(tab, key));
 	if (!hit || !Array.isArray(hit.value) || hit.value.length === 0) return null;
 	return { messages: hit.value, at: hit.at };
 }
@@ -93,6 +100,6 @@ export function reuseSeededRows(fetched: AgentMessage[], current: readonly Agent
 export function writeTranscriptSnapshot(tab: TabIdentity, messages: readonly AgentMessage[]): string | null {
 	const key = transcriptKey(tab);
 	if (!key || messages.length === 0 || seeded.has(messages)) return null;
-	snapshots().write("transcript", snapshotNs(tab.device), key, trimForSnapshot(messages));
+	snapshots().write("transcript", snapshotNs(tab.device), snapshotKey(tab, key), trimForSnapshot(messages));
 	return key;
 }
