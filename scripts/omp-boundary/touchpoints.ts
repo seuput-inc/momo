@@ -2388,7 +2388,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "files",
 		contract: "public",
 		summary:
-			"Direct edits of the global config.yml / config.yaml, keeping dotted keys as nested YAML; the power-settings migration resets those keys. Isolated accounts add Bedrock to stock’s effective disabledProviders on each launch unless the profile registered it.",
+			"Direct edits of the global config.yml / config.yaml, keeping dotted keys as nested YAML; the power-settings migration resets those keys. Isolated accounts add Bedrock and Apple's on-device provider (which stock's model registry adds by itself on Apple silicon) to stock’s effective disabledProviders on each launch unless the profile registered them.",
 		files: [
 			"native/momo/crates/agent/src/prefs/powers.rs",
 			"resources/gui-bridge/settings.ts",
@@ -2406,6 +2406,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"models.yml providers",
 			"agent.db auth_credentials",
 			"isManagedMCPOAuthCredentialId",
+			"config/model-registry #addImplicitDiscoverableProviders (apple)",
 		],
 		tests: ["native/momo/crates/agent/src/prefs/powers.rs", "native/momo/crates/agent/src/accounts/omp_policy.rs"],
 	},

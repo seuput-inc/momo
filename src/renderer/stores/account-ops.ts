@@ -16,7 +16,7 @@ import type {
 	AccountsUpdateRequest,
 	RegisteredAccount,
 } from "../../shared/accounts";
-import { withConcreteModels } from "../../shared/accounts";
+import { withServableModels } from "../../shared/accounts";
 import {
 	type AccountModelRef,
 	type FallbackTrigger,
@@ -101,7 +101,7 @@ async function addAccount(
 	ctx.ensureSync();
 	const response = await add(api);
 	if (response.ok) await ctx.get().load(true);
-	return response.account ? { ...response, account: withConcreteModels(response.account) } : response;
+	return response.account ? { ...response, account: withServableModels(response.account) } : response;
 }
 
 export const addApiAction = (ctx: AccountsOpCtx, request: AccountsAddApiRequest) =>
@@ -145,7 +145,7 @@ export async function updateAccountAction(
 	// Key storage leaves the document revision unchanged. Verification updates its readiness and revision.
 	if (request.apiKey !== undefined && response.ok) return ctx.get().verifyAccount(request.id);
 	if (response.ok && response.account) {
-		const updated = withConcreteModels(response.account);
+		const updated = withServableModels(response.account);
 		apply(accounts => accounts.map(item => (item.id === updated.id ? updated : item)), true);
 	}
 	return response;
@@ -157,7 +157,7 @@ export async function verifyAccountAction(ctx: AccountsOpCtx, id: string): Promi
 	const apply = beginAccountChange(ctx);
 	const response = await api.verify({ id });
 	if (response.ok && response.account) {
-		const verified = withConcreteModels(response.account);
+		const verified = withServableModels(response.account);
 		apply(accounts => accounts.map(item => (item.id === verified.id ? verified : item)), false);
 	}
 	return response;

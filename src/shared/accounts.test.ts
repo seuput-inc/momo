@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { type AccountModelDescriptor, findAccountModel, roleModelEffort } from "./accounts";
+import {
+	type AccountModelDescriptor,
+	enabledAccounts,
+	findAccountModel,
+	type RegisteredAccount,
+	roleModelEffort,
+	withServableModels,
+} from "./accounts";
 
 const AGY: AccountModelDescriptor[] = [
 	{
@@ -53,5 +60,59 @@ describe("findAccountModel", () => {
 			effort: "max",
 		});
 		expect(roleModelEffort([account], { accountId: "acct", modelId: "default" }).effort).toBeUndefined();
+	});
+});
+
+describe("an OMP profile's unregistered stock routes (#613)", () => {
+	const sonnet = {
+		id: "claude-sonnet-4-6",
+		name: "Claude Sonnet 4.6",
+		provider: "anthropic",
+		subProvider: "anthropic",
+	};
+	// What stock omp lists on an Apple silicon Mac with Apple Intelligence on, for a profile that never set Apple up.
+	const apple = {
+		id: "on-device",
+		name: "Apple AFM 3 Core Advanced",
+		provider: "apple",
+		subProvider: "apple",
+		contextWindow: 8_192,
+	};
+	const bedrock = { ...sonnet, provider: "amazon-bedrock", subProvider: "amazon-bedrock" };
+	const profile = (ompProviders: string[] | undefined): RegisteredAccount => ({
+		id: "acct_omp",
+		kind: "omp",
+		backend: { kind: "omp" },
+		label: "OMP",
+		enabled: true,
+		identity: null,
+		storage: { kind: "omp_profile", isolated: ompProviders !== undefined },
+		ompProviders,
+		cachedModels: [sonnet, apple, bedrock],
+		status: { state: "ready" },
+		createdAtMs: 1,
+		updatedAtMs: 1,
+	});
+	const ids = (account: RegisteredAccount) => account.cachedModels.map(m => `${m.subProvider}/${m.id}`);
+
+	it("never offers Apple's on-device model or Bedrock to a profile that did not register them", () => {
+		// A paired host whose core predates the gate still sends these rows beside its registrations.
+		expect(ids(enabledAccounts([profile(["anthropic"])])[0])).toEqual(["anthropic/claude-sonnet-4-6"]);
+		expect(ids(withServableModels(profile([])))).toEqual(["anthropic/claude-sonnet-4-6"]);
+	});
+
+	it("keeps a route the profile registered (its models.yml entry or credential row)", () => {
+		expect(ids(withServableModels(profile(["anthropic", "apple", "amazon-bedrock"])))).toEqual([
+			"anthropic/claude-sonnet-4-6",
+			"apple/on-device",
+			"amazon-bedrock/claude-sonnet-4-6",
+		]);
+	});
+
+	it("leaves an existing-host profile (no registration list) and an untouched catalog as they are", () => {
+		const host = profile(undefined);
+		expect(withServableModels(host)).toBe(host);
+		const clean = { ...profile(["anthropic"]), cachedModels: [sonnet] };
+		expect(withServableModels(clean)).toBe(clean);
 	});
 });

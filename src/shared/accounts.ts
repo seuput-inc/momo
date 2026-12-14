@@ -9,6 +9,7 @@
  */
 
 import { z } from "zod/mini";
+import registrationGated from "../../native/momo/crates/agent/src/accounts/omp-registration-gated.json";
 import { ipcBackendDisplayName, ipcBackendKey } from "./account-channels";
 import { accountListProvider, modelListKey } from "./account-provider";
 import { type BackendId, BackendIdSchema } from "./agent-backends";
@@ -332,14 +333,34 @@ export function groupAccountsByProvider(
 	return groups;
 }
 
-export function withConcreteModels(account: RegisteredAccount): RegisteredAccount {
-	const cachedModels = concreteModels(account.cachedModels);
+/**
+ * Stock routes every OMP profile is offered without setting them up: Bedrock through the host's AWS credentials,
+ * and Apple's on-device model on an Apple silicon Mac with Apple Intelligence on (#613). An isolated profile
+ * serves one only once its own models.yml or credentials register it (`ompProviders`). The core already keeps
+ * them out (`omp_policy.rs`); a paired host whose core predates that still sends the rows.
+ */
+const REGISTRATION_GATED: ReadonlySet<string> = new Set(registrationGated);
+
+function unregisteredRoute(account: RegisteredAccount, model: AccountModelDescriptor): boolean {
+	const registered = account.backend.kind === "omp" ? account.ompProviders : undefined;
+	return (
+		registered !== undefined &&
+		[model.provider, model.subProvider].some(id => id && REGISTRATION_GATED.has(id) && !registered.includes(id))
+	);
+}
+
+/** The rows an account can serve: concrete model ids, and no stock route its OMP profile never registered. */
+export function withServableModels(account: RegisteredAccount): RegisteredAccount {
+	const concrete = concreteModels(account.cachedModels);
+	const cachedModels = concrete.some(model => unregisteredRoute(account, model))
+		? concrete.filter(model => !unregisteredRoute(account, model))
+		: concrete;
 	return cachedModels === account.cachedModels ? account : { ...account, cachedModels };
 }
 
 /** Accounts eligible to serve models in Coordinator/Orchestration pickers. */
 export function enabledAccounts(accounts: readonly RegisteredAccount[]): RegisteredAccount[] {
-	return accounts.filter(account => account.enabled).map(withConcreteModels);
+	return accounts.filter(account => account.enabled).map(withServableModels);
 }
 
 type OmpProfileKey = "accounts.storage.isolatedOmp" | "accounts.storage.existingOmp";

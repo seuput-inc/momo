@@ -1366,10 +1366,11 @@ impl AccountRegistry {
             .max_by_key(|copy| copy.fetched_at)
     }
 
-    /// Re-check registrations even when the picker catalog hasn't changed. A sign-out
-    /// must retire its Settings row without removing local models from existing sessions.
+    /// Re-check registrations even when the picker catalog hasn't changed. A sign-out retires its
+    /// Settings row, and a catalog row of a registration-gated provider the profile no longer (or
+    /// never) registered leaves the picker, orchestration and rotation.
     fn refresh_omp_profile(&self, account: &mut StoredAccount) -> bool {
-        use super::omp_policy::{BEDROCK_PROVIDERS, registered};
+        use super::omp_policy::{registered, registration_gated};
         let AccountStorageSpec::OmpProfile {
             isolated: true,
             relative_dir,
@@ -1382,10 +1383,11 @@ impl AccountRegistry {
             .and_then(|rel| resolve_isolated_dir_verified(&self.user_data, rel).ok())
             .map(|dir| registered(&dir))
             .unwrap_or_default();
-        // Older cores and already-running sessions can publish ambient Bedrock.
+        // Older cores and already-running sessions can publish ambient Bedrock and Apple's
+        // on-device model, and an older core stored them.
         let before = account.cached_models.len();
         account.cached_models.retain(|model| {
-            !BEDROCK_PROVIDERS.iter().any(|id| {
+            !registration_gated().iter().any(|id| {
                 (model.provider == *id || model.sub_provider.as_deref() == Some(*id))
                     && !active.contains(*id)
             })

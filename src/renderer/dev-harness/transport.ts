@@ -368,6 +368,11 @@ const OMP_SUB_PROVIDER_MODELS = (
 		["openrouter", "deepseek/deepseek-v4", "DeepSeek V4"],
 	] as const
 ).map(([subProvider, id, name]) => ({ id, name, provider: "omp", subProvider, contextWindow: 200_000 }));
+/**
+ * `?omp=apple`: the OMP account is an isolated profile signed in to Anthropic and Google AI Ultra whose catalog, as a
+ * core before #613 stored it, still lists the on-device Apple model stock offers with no sign-in: no Apple tab shows.
+ */
+const OMP_UNREGISTERED_APPLE = new URLSearchParams(location.search).get("omp") === "apple";
 const FIRST_RUN_PROVIDERS = [
 	["anthropic", "Anthropic (Claude Pro/Max)"],
 	["cerebras", "Cerebras"],
@@ -1171,6 +1176,21 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 	if (OMP_SUB_PROVIDERS) {
 		const omp = fixtureAccounts.find(item => item.id === "acct_omp_host");
 		if (omp) omp.cachedModels = OMP_SUB_PROVIDER_MODELS;
+	}
+	if (OMP_UNREGISTERED_APPLE) {
+		const omp = fixtureAccounts.find(item => item.id === "acct_omp_host");
+		if (omp) {
+			omp.storage = { kind: "omp_profile", isolated: true };
+			omp.modelsSource = "live";
+			omp.ompProviders = ["anthropic", "google-ai-ultra"];
+			omp.cachedModels = (
+				[
+					["anthropic", "claude-opus-5-5", "Claude Opus 5.5", 200_000],
+					["google-ai-ultra", "gemini-4-hydrogen", "Gemini 4 Hydrogen", 1_000_000],
+					["apple", "on-device", "Apple AFM 3 Core Advanced", 8_192],
+				] as const
+			).map(([provider, id, name, contextWindow]) => ({ id, name, provider, subProvider: provider, contextWindow }));
+		}
 	}
 	const single = (modelId: string) => ({ accountId: "acct_claude_personal", modelId, subProvider: null });
 	let orchestrationRevision = 1;
