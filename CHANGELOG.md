@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.1] - 2026-12-14
+
+페어링한 기기의 봇 채팅에서 끝난 워커가 남아 있던 문제와 실행 중인 세션의 대화 기록을 읽지 못하던 문제를 고쳤고, 릴리즈와 테스트 실행 시간을 줄였습니다.
+
+- **끝난 워커 정리** — 페어링한 기기가 이 컴퓨터에 둔 봇 채팅에서 실행한 워커가 작업을 마친 뒤에도 닫히지 않고 세션도 삭제되지 않아 봇 할 일 목록(‘✓ 대기’)과 사이드바에 남던 문제를 고쳤습니다. 창이 없는 호스트에서도 끝난 워커를 바로 해제하고, 아무도 보고 있지 않은 워커를 열려 있는 탭으로 잘못 판단하지 않으며, 해제하는 사이 다른 창이나 기기가 그 워커를 열면 닫지 않습니다. (#635)
+- **실행 중인 세션의 대화 기록** — 실행 중인 세션의 대화 기록을 읽을 때(`momo_session_read`) 일부 에이전트 백엔드에서 `Unknown command` 오류로 실패하던 문제를 고쳤습니다. (#636)
+- **더 빠른 릴리즈와 테스트** — 릴리즈, CI, 야간 E2E와 로컬 테스트에서 작업을 겹쳐 실행하고 불필요한 대기를 없애 전체 실행 시간을 줄였습니다. (#628, #629, #630, #632, #634)
+
+<!-- en -->
+
+Finished workers no longer linger in bot chats hosted for paired devices, transcripts of running sessions can be read again, and releases and tests run faster.
+
+- **Finished worker cleanup** — Workers started from a bot chat that a paired device keeps on this computer now close and delete their sessions when they finish, instead of staying in the bot’s to-do list as waiting and in the sidebar. Momo releases them even on a host with no open window, no longer mistakes a worker nobody is viewing for an open tab, and keeps a worker open if a window or device opens it while it is being released. (#635)
+- **Running session transcripts** — Reading the transcript of a running session (`momo_session_read`) no longer fails with `Unknown command` on some agent backends. (#636)
+- **Faster releases and tests** — Releases, CI, nightly E2E and local test runs now overlap independent work and skip unnecessary waits, cutting their total run time. (#628, #629, #630, #632, #634)
+
 ## [0.18.0] - 2026-12-14
 
 이제 Momo에서 MCP 서버를 연결하고 스킬을 검토해 설치할 수 있으며, 대화가 긴 봇도 더 빨리 열립니다.
