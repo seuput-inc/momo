@@ -3,6 +3,8 @@
  * reads are `hooks/use-item-links.ts`.
  */
 export interface ItemLink {
+	/** Set for a done item, including those outside the loaded archive pages. */
+	doneId?: string;
 	session: string;
 	number: number;
 	title: string;

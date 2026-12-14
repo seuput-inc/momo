@@ -542,7 +542,7 @@ fn session_links_keep_archived_rows_and_duplicate_links_in_insertion_order() {
     let keys = ["tab", "file", "tab", "missing"];
     let expected = json!([
         {"session":"file","number":9,"title":"z"}, {"session":"file","number":9,"title":"z"},
-        {"session":"tab","number":3,"title":"a"}, {"session":"file","number":3,"title":"a"}
+        {"session":"tab","number":3,"title":"a","doneId":"a"}, {"session":"file","number":3,"title":"a","doneId":"a"}
     ]);
     assert_eq!(store.items_linked("b", &keys)["links"], expected);
     assert_eq!(store.latest_event("b"), 1);
@@ -565,13 +565,13 @@ fn session_links_keep_archived_rows_and_duplicate_links_in_insertion_order() {
     assert_eq!(
         store.items_linked("b", &["tab"])["links"],
         json!([
-            {"session":"tab","number":9,"title":"renamed"}, {"session":"tab","number":3,"title":"a"}
+            {"session":"tab","number":9,"title":"renamed"}, {"session":"tab","number":3,"title":"a","doneId":"a"}
         ])
     );
     assert_eq!(
         store.items_linked("b", &["file"])["links"],
         json!([
-            {"session":"file","number":3,"title":"a"}
+            {"session":"file","number":3,"title":"a","doneId":"a"}
         ])
     );
     assert_eq!(store.items_linked("b", &[])["links"], json!([]));
@@ -610,6 +610,7 @@ fn closed_keysets_keep_day_eight_ties_unread_and_reopens() {
     let page = store.items_page("b", None, None, now);
     assert_eq!(page["closed"].as_array().unwrap().len(), 50);
     assert_eq!(page["closed"][0]["number"], 101);
+    assert_eq!(page["doneTotal"], 101);
     let exactly_fifty = store.items_page("b", Some((0.0, 51)), None, now);
     assert_eq!(exactly_fifty["closed"].as_array().unwrap().len(), 50);
     assert!(exactly_fifty["next"].is_null());
@@ -641,6 +642,13 @@ fn closed_keysets_keep_day_eight_ties_unread_and_reopens() {
         seed["counts"]["b"]["archiveRevision"]
     );
     assert_eq!(store.items_page("b", None, Some(0), now)["unreadTotal"], 0);
+    assert_eq!(store.items_page("b", None, None, now)["doneTotal"], 100);
+    store
+        .change("i52", |item| item.status = "canceled".into())
+        .unwrap();
+    let page = store.items_page("b", None, None, now);
+    assert_eq!(page["doneTotal"], 99);
+    assert_eq!(page["closedTotal"], 100);
     let base = store.feed_revision();
     store.remove_bot("b").unwrap();
     let removed = store.feed_rows(Some(base));

@@ -234,8 +234,11 @@ describe("the side panel's bot Home", () => {
 			}),
 		);
 		const items = [asking, ...opened, ...closed];
-		window.omp.bots.itemsV2 = async (_device, request) =>
-			projectLegacyItemsV2(request, { version: "fixture.1", state: { bots: [bot], items } });
+		const pages: unknown[] = [];
+		window.omp.bots.itemsV2 = async (_device, request) => {
+			if (request.action === "itemsPage") pages.push(request.before);
+			return projectLegacyItemsV2(request, { version: "fixture.1", state: { bots: [bot], items } });
+		};
 		ensureBots();
 		await act(async () =>
 			root.render(
@@ -288,7 +291,9 @@ describe("the side panel's bot Home", () => {
 		expect(doc.querySelector("[data-inspector-done-earlier]")).toBeNull();
 
 		// Opened, they scroll inside their own list (a height limit and its own vertical scroll), the latest first.
+		expect(pages).toEqual([undefined]);
 		await click("[data-inspector-done-more]");
+		expect(pages).toEqual([undefined, expect.objectContaining({ number: 214 })]);
 		const earlier = doc.querySelector("[data-inspector-done-earlier]");
 		expect(earlier?.getAttribute("class")).toMatch(/(^| )max-h-\S+/);
 		expect(earlier?.getAttribute("class")).toMatch(/(^| )overflow-y-auto( |$)/);
@@ -307,6 +312,44 @@ describe("the side panel's bot Home", () => {
 		// A done row opens its item in place, like an open one.
 		await click(`[data-inspector-done-item="${done[1].id}"] button`);
 		expect(useItemsUi.getState().open[panelItemsOwner(bot)]).toBe(itemPlace(bot.id, undefined, done[1].id));
+	});
+
+	it("keeps a worker linked to an older done item out of the folded list without walking the archive", async () => {
+		const worker = {
+			session: "/s/old.jsonl",
+			title: "Previous work",
+			cwd: "/w/old",
+			branch: null,
+			since: AT,
+			state: "idle" as const,
+			itemId: "d-0",
+			itemNumber: 1,
+		};
+		const owner = { ...bot, workers: [worker] };
+		const items = Array.from({ length: 101 }, (_, i) =>
+			item(`d-${i}`, i + 1, {
+				status: "done",
+				closedAt: AT,
+				links: i === 0 ? [{ kind: "session", ref: worker.session }] : [],
+			}),
+		);
+		const reads: string[] = [];
+		window.omp.bots.itemsV2 = async (_device, request) => {
+			reads.push(request.action);
+			return projectLegacyItemsV2(request, { version: "fixture.1", state: { bots: [owner], items } });
+		};
+		ensureBots();
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={owner} />
+				</I18nProvider>,
+			),
+		);
+		expect(document.querySelector("[data-inspector-done-more]")?.textContent).toBe("+98 more");
+		expect(reads.filter(action => action === "itemsPage")).toHaveLength(1);
+		expect(reads).toContain("itemsLinked");
+		expect(document.querySelector("[data-bot-worker]")).toBeNull();
 	});
 
 	it("shows no fold while three done items or fewer exist, and lists them in the phone's sheet too", async () => {

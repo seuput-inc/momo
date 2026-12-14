@@ -95,6 +95,7 @@ struct BotIndex {
     by_session: HashMap<String, HashSet<String>>,
     archive_revision: u64,
     closed: HashMap<u32, Archived>,
+    done_count: usize,
     by_time: BTreeSet<Order>,
     by_wake: BTreeSet<Order>,
     by_unread: BTreeSet<(u64, u32)>,
@@ -143,6 +144,7 @@ impl BotIndex {
             self.by_wake.insert((w, n));
         }
         self.by_unread.insert((others, n));
+        self.done_count += usize::from(item.status == "done");
         self.closed.insert(
             n,
             Archived {
@@ -162,6 +164,7 @@ impl BotIndex {
         } else {
             let n = item.number;
             let entry = self.closed.remove(&n).expect("indexed closed item");
+            self.done_count -= usize::from(item.status == "done");
             self.by_time.remove(&(entry.at, n));
             if let Some(w) = entry.wake {
                 self.by_wake.remove(&(w, n));
@@ -330,9 +333,12 @@ impl Items {
             let item = &self.items[at];
             for link in &item.links {
                 if link.kind == "session" && wanted.contains(link.target.as_str()) {
-                    links.push(
-                        json!({"session":link.target,"number":item.number,"title":item.title}),
-                    );
+                    let mut row =
+                        json!({"session":link.target,"number":item.number,"title":item.title});
+                    if item.status == "done" {
+                        row["doneId"] = json!(item.id);
+                    }
+                    links.push(row);
                 }
             }
         }
@@ -483,7 +489,7 @@ impl Items {
         unread_since: Option<u64>,
         now: f64,
     ) -> Value {
-        let mut page = json!({"closed":[],"closedTotal":0,"next":null});
+        let mut page = json!({"closed":[],"closedTotal":0,"doneTotal":0,"next":null});
         if unread_since.is_some() {
             page["unreadTotal"] = json!(0);
         }
@@ -491,6 +497,7 @@ impl Items {
             return page;
         };
         page["closedTotal"] = json!(index.closed.len());
+        page["doneTotal"] = json!(index.done_count);
         let now = now.floor() as i64;
         let upper = before.map_or(Unbounded, |(at, n)| Excluded((at as i64, n)));
         let mut rows = BTreeSet::new();

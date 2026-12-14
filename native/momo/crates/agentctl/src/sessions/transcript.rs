@@ -7,7 +7,7 @@ use serde_json::{Value, json, value::RawValue};
 
 const MAX_PAGE: usize = 256;
 const MIN_SHRUNK: usize = 20;
-const PAGE_BUDGET: usize = 256 * 1024;
+pub(crate) const PAGE_BUDGET: usize = 256 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

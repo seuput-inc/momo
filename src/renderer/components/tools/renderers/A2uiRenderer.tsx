@@ -13,7 +13,7 @@
 
 import type { ActionPayload } from "@a2ui/web_core";
 import { AppWindow, Check } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
 	A2UI_ANSWER_FIELD,
 	A2UI_ANSWER_MAX_CHARS,
@@ -24,7 +24,7 @@ import {
 	parseA2uiToolResult,
 } from "../../../../../resources/gui-bridge/modes/a2ui-contracts";
 import { useExtensionUiResponder } from "../../../hooks/use-extension-ui";
-import { a2uiActionOf } from "../../../lib/a2ui/session";
+import { type A2uiSession, a2uiActionOf } from "../../../lib/a2ui/session";
 import { useA2uiSession } from "../../../lib/a2ui/use-session";
 import { SurfaceView } from "../../../lib/a2ui/views/SurfaceView";
 import { useT } from "../../../lib/i18n";
@@ -71,8 +71,22 @@ function entryKeyForSurface(entries: Iterable<[string, ToolEntry]>, surfaceId: s
 }
 
 export function A2uiCard({ toolCallId, live = false }: { toolCallId: string; live?: boolean }) {
-	const t = useT();
 	const session = useA2uiSession();
+	return <CardBody session={session} live={live} toolCallId={toolCallId} />;
+}
+
+// Streaming another tool changes the replay inputs but leaves this card and its controls alone.
+const CardBody = memo(function CardBody({
+	session,
+	live,
+	toolCallId,
+}: {
+	session: A2uiSession;
+	live: boolean;
+	toolCallId: string;
+}) {
+	const t = useT();
+	useSyncExternalStore(session.subscribe, () => session.version);
 	const call = session.call(toolCallId);
 	const callId = callIdOfEntryKey(toolCallId);
 	const ownedSurfaces = call ? [...call.surfaces].filter(id => session.owner(id) === toolCallId) : [];
@@ -166,7 +180,7 @@ export function A2uiCard({ toolCallId, live = false }: { toolCallId: string; liv
 			) : null}
 		</div>
 	);
-}
+});
 
 /**
  * The dock's one row for an `a2ui` form (ExtensionDialog's `form` case): where to answer, and Skip. It lives in this

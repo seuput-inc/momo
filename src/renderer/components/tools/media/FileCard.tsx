@@ -30,6 +30,7 @@ import {
 	Presentation,
 } from "lucide-react";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
+import { useNearViewport } from "../../../hooks/use-near-viewport";
 import { basename, formatBytes, uiLocale } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useLinkMenu } from "../../../lib/link-menu";
@@ -40,7 +41,6 @@ import { fileExtension, fileIconKind, viewerKind } from "../../panels/viewers/fi
 import { lineCount } from "../diff-stats";
 import { FileActions, previewFile } from "./file-actions";
 import { ToolImage } from "./ToolImage";
-import { useNearViewport } from "./ToolMedia";
 
 export type FileCardKind =
 	| "folder"

@@ -5,7 +5,8 @@
  * nears the viewport, through the shared media source.
  */
 import { FileAudio, FileVideo, type LucideIcon } from "lucide-react";
-import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { useNearViewport } from "../../../hooks/use-near-viewport";
 import { basename, formatBytes } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
@@ -19,29 +20,6 @@ const MEDIA_ICONS: Record<ChatMediaKind, LucideIcon> = {
 	video: FileVideo,
 	audio: FileAudio,
 };
-
-/** Previews start loading this far before they scroll into view. */
-const NEAR_VIEWPORT = "600px 0px";
-
-/** True once the element has come within NEAR_VIEWPORT of the screen (always, without IntersectionObserver). */
-export function useNearViewport(ref: RefObject<HTMLElement | null>): boolean {
-	const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
-	useEffect(() => {
-		const element = ref.current;
-		if (near || !element || typeof IntersectionObserver === "undefined") return;
-		const observer = new IntersectionObserver(
-			entries => {
-				if (!entries.some(entry => entry.isIntersecting)) return;
-				setNear(true);
-				observer.disconnect();
-			},
-			{ rootMargin: NEAR_VIEWPORT },
-		);
-		observer.observe(element);
-		return () => observer.disconnect();
-	}, [near, ref]);
-	return near;
-}
 
 /**
  * An inline player for a local audio or video file: native controls, the
