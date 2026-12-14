@@ -261,3 +261,174 @@ fn image_role_multi_provider_rotation_keeps_the_authorized_sign_in() {
         Api::Images
     ));
 }
+
+/// A sign-in profile serving `rows` (provider, model id), as `list_with_catalog_refresh` lists it.
+fn profile(registry: &AccountRegistry, label: &str, rows: &[(&str, &str)]) -> RegisteredAccount {
+    use crate::accounts::{curated_models_for, types::ModelsSource};
+    let mut profile = add(registry, "https://example.invalid/v1", label);
+    profile.backend = BackendId::Omp;
+    profile.custom_base_url = None;
+    profile.catalog.models_source = ModelsSource::Live;
+    profile.cached_models = rows
+        .iter()
+        .map(|(provider, id)| {
+            let mut row = curated_models_for(BackendId::DirectApi(Provider::Google)).remove(0);
+            row.id = (*id).into();
+            row.sub_provider = Some((*provider).into());
+            row
+        })
+        .collect();
+    profile
+}
+
+fn ultra_neon(account: &RegisteredAccount) -> AccountModelRef {
+    AccountModelRef {
+        sub_provider: Some("google-ai-ultra".into()),
+        ..account_model(account, "gemini-4-neon")
+    }
+}
+
+#[test]
+fn only_routes_that_make_images_count_as_image_models() {
+    use crate::agent::types::ProviderCliKind;
+    let omp = |provider, model| can_generate(BackendId::Omp, Some(provider), model);
+    let direct = |provider, model| can_generate(BackendId::DirectApi(provider), None, model);
+    // Antigravity and ChatGPT make the image with the service's own image model, whatever chat model is named.
+    assert!(can_generate(AGY, None, "gemini-4-neon"));
+    assert!(can_generate(CODEX, None, "gpt-6.3-astra"));
+    assert!(omp("antigravity-cli", "gemini-4-neon"));
+    assert!(omp("openai-codex", "gpt-6.3-astra"));
+    // Google AI Ultra's Gemini is a chat model there: the owner's pool entry (#648).
+    assert!(!omp("google-ai-ultra", "gemini-4-neon"));
+    assert!(!can_generate(BackendId::Omp, None, "gemini-4-neon"));
+    assert!(!can_generate(
+        BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+        None,
+        "claude-opus-5-5"
+    ));
+    // Where the model itself makes the image, only an image model does.
+    assert!(!omp("google", "gemini-4-neon"));
+    assert!(omp("google", "gemini-nano-banana-3"));
+    assert!(omp("openrouter", "google/gemini-3-pro-image"));
+    assert!(!direct(Provider::Google, "gemini-4-neon"));
+    assert!(direct(Provider::Google, "imagen-4.0-generate-001"));
+    assert!(direct(Provider::OpenAi, "gpt-6.3-astra"));
+    assert!(direct(Provider::OpenAiCompatible, "test-image"));
+    assert!(!direct(Provider::OpenRouter, "google/gemini-3-pro-image"));
+}
+
+#[test]
+fn a_chat_model_in_the_image_pool_makes_its_image_on_its_company_subscription() {
+    let folder = tempfile::tempdir().unwrap();
+    let registry = AccountRegistry::new(folder.path()).with_host_home(folder.path().join("host"));
+    let google = profile(
+        &registry,
+        "google",
+        &[
+            ("google-ai-ultra", "gemini-4-neon"),
+            ("antigravity-cli", "gemini-4-neon"),
+            ("openai-codex", "gpt-6.3-astra"),
+        ],
+    );
+    assert!(
+        registry
+            .orchestration_update(OrchestrationConfig {
+                image: Some(ultra_neon(&google)),
+                ..Default::default()
+            })
+            .ok
+    );
+    // Gemini on Google AI Ultra makes no image: Antigravity, the same company's subscription, makes it.
+    for selector in [None, Some("@stock")] {
+        let found = routes(&registry, std::slice::from_ref(&google), selector).unwrap();
+        assert_eq!(found.len(), 1, "{selector:?}");
+        assert_eq!(found[0].account_id, google.id);
+        assert_eq!(found[0].model_id, "gemini-4-neon");
+        assert_eq!(found[0].sub_provider.as_deref(), Some("antigravity-cli"));
+    }
+
+    // Without a Google subscription, any ChatGPT or Antigravity subscription makes it, as with an empty pool.
+    let mut chatgpt = profile(
+        &registry,
+        "chatgpt",
+        &[
+            ("google-ai-ultra", "gemini-4-neon"),
+            ("openai-codex", "gpt-6.3-astra"),
+        ],
+    );
+    chatgpt.id.clone_from(&google.id);
+    let fallback = routes(&registry, std::slice::from_ref(&chatgpt), None).unwrap();
+    assert_eq!(fallback.len(), 1);
+    assert_eq!(fallback[0].sub_provider.as_deref(), Some("openai-codex"));
+
+    // With nothing to make it, the error names the chat model, not a sign-in.
+    let mut alone = profile(&registry, "alone", &[("google-ai-ultra", "gemini-4-neon")]);
+    alone.id.clone_from(&google.id);
+    let error = routes(&registry, std::slice::from_ref(&alone), None).unwrap_err();
+    assert!(
+        error.starts_with("gemini-4-neon cannot generate images"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_billed_image_model_keeps_its_pool_entry_beside_a_chat_model() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let registry = AccountRegistry::new(root).with_host_home(root.join("host"));
+    let mut key = add(&registry, "https://example.invalid/v1", "key");
+    key.backend = BackendId::DirectApi(Provider::OpenAi);
+    let google = profile(&registry, "google", &[("google-ai-ultra", "gemini-4-neon")]);
+    let mut config = OrchestrationConfig {
+        image: Some(account_model(&key, "gpt-image-2")),
+        ..Default::default()
+    };
+    config
+        .role_alternates
+        .insert("image".into(), vec![ultra_neon(&google)]);
+    assert!(registry.orchestration_update(config).ok);
+    // No subscription of Google's company is signed in, and the billed model stays the only route: a chat model
+    // never opens a paid route, nor a subscription the person did not choose beside a pool that can run.
+    let found = routes(&registry, &[key.clone(), google], None).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].account_id, key.id);
+    assert_eq!(found[0].model_id, "gpt-image-2");
+}
+
+#[tokio::test]
+async fn an_unavailable_image_service_is_not_reported_as_a_settings_problem() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let registry = AccountRegistry::new(root).with_host_home(root.join("host"));
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", server.local_addr().unwrap());
+    let account = add(&registry, &url, "busy");
+    assert!(
+        registry
+            .orchestration_update(OrchestrationConfig {
+                image: Some(account_model(&account, "test-image")),
+                ..Default::default()
+            })
+            .ok
+    );
+    let serve = async {
+        let (mut client, _) = server.accept().await.unwrap();
+        crate::http::test_support::read_request(&mut client).await;
+        client
+            .write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 2\r\n\r\n{}")
+            .await
+            .unwrap();
+    };
+    let (result, served) = tokio::join!(
+        generate(&registry, root, request()),
+        timeout(Duration::from_secs(8), serve)
+    );
+    served.unwrap();
+    assert_eq!(
+        result.unwrap_err(),
+        "The image service is temporarily unavailable."
+    );
+    // A model that makes no image still points at the setting to change.
+    let refused = explain(&image_http::rejected(400));
+    assert!(refused.ends_with(CHOOSE), "{refused}");
+}

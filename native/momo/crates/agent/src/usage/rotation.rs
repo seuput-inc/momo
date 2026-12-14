@@ -225,7 +225,7 @@ fn available_at_for(
     reset
 }
 
-fn provider_key(provider: &str) -> &str {
+pub(crate) fn provider_key(provider: &str) -> &str {
     static ALIASES: LazyLock<BTreeMap<&str, &str>> = LazyLock::new(|| {
         serde_json::from_str(include_str!("../accounts/provider-aliases.json"))
             .expect("registered account provider aliases")

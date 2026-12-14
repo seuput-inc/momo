@@ -16,6 +16,8 @@ it("isolates a stock image request and returns only image data or a status", asy
 		"pi-ai/index.js",
 		`export function generateImage(model,input,options){
         if(input.prompt==="reject")throw Object.assign(new Error(options.apiKey),{status:429});
+        if(input.prompt==="busy")throw Object.assign(new Error("antigravity-cli/gemini-4-neon returned no image: 503 UNAVAILABLE"),{status:502});
+        if(input.prompt==="refused")throw Object.assign(new Error("antigravity-cli/gemini-4-neon returned no image: I can't draw that."),{status:502});
         if(input.prompt!=="나무" || (model.api==="antigravity-acp" ? JSON.parse(options.apiKey).token!=="grant" : options.apiKey!=="fixture" || options.carrier.id!==(model.kind==="image"?"carrier":model.id) || model.api!=="openai-codex-responses"))throw Error();
         return {images:[{data:"cG5n"}]};
     }`,
@@ -26,31 +28,15 @@ it("isolates a stock image request and returns only image data or a status", asy
 	);
 	write(
 		"pi-catalog/models.js",
-		`export const getBundledModel=(provider,id)=>id==="gpt-6.3-astra"?undefined:({provider,id,kind:id==="gpt-image-2"?"image":"chat",api:provider==="google-ai-ultra"?"google-interactions":"openai-codex-responses"});
+		`export const getBundledModel=(provider,id)=>id==="gpt-6.3-astra"?undefined:({provider,id,kind:id==="gpt-image-2"?"image":"chat",api:"openai-codex-responses"});
         export const getBundledModels=provider=>[{provider,id:"carrier",api:"openai-codex-responses",hostedImage:true}]`,
 	);
 	write(
 		"pi-coding-agent/sdk.js",
 		`export function discoverAuthStorage(dir){
         if(dir!=="selected")throw Error();
-        return {credentials:{reload(){},list(){return [{provider:"openai-codex"},{provider:"google-ai-ultra"}]}},keys:{get(){return "fixture"}},close(){}};
+        return {credentials:{reload(){},list(){return [{provider:"openai-codex"}]}},keys:{get(){return "fixture"}},close(){}};
     }`,
-	);
-	write("pi-utils/index.js", 'export const USER_AGENT="test-client"');
-	write(
-		"pi-ai/providers/google-interactions.js",
-		`
-        export const GOOGLE_INTERACTIONS_BASE_URL="https://example.invalid";
-        export const GOOGLE_INTERACTIONS_PATH="/interactions:createPerUserQuota";
-        export const buildInteractionsRequest=(model,ctx)=>({model:model.id,input:ctx.messages,store:false,stream:true});
-        globalThis.fetch=async(url,options)=>{
-            const body=JSON.parse(options.body);
-            if(body.input[0].content[0].text==="no image")return Response.json({steps:[]});
-            if(body.input[0].content[0].text==="quota")return new Response(null,{status:429});
-            if(!url.endsWith(GOOGLE_INTERACTIONS_PATH)||options.headers.Authorization!=="Bearer fixture"||options.redirect!=="error"||body.stream||body.store||body.response_format.type!=="image"||body.model!=="gemini-4-neon"||body.input[0].content[0].text!=="나무")throw Error();
-            return Response.json({steps:[{type:"thought",content:[{type:"image",data:"skip"}]},{type:"model_output",content:[{type:"image",data:"cG5n"}]}]});
-        };
-    `,
 	);
 	const call = async (provider: string, prompt = "나무", id = "chat") => {
 		const child = spawn(bunBin(), [resolve("resources/gui-bridge/stock-helper/image-request.ts")], {
@@ -82,9 +68,9 @@ it("isolates a stock image request and returns only image data or a status", asy
 		expect(await call("openai-codex", "나무", "gpt-6.3-astra")).toEqual({ data: "cG5n" });
 		expect(await call("openai-codex", "나무", "gpt-image-2")).toEqual({ data: "cG5n" });
 		expect(await call("antigravity-cli", "나무", "gemini-4-neon")).toEqual({ data: "cG5n" });
-		expect(await call("google-ai-ultra", "나무", "gemini-4-neon")).toEqual({ data: "cG5n" });
-		expect(await call("google-ai-ultra", "quota", "gemini-4-neon")).toEqual({ status: 429 });
-		expect(await call("google-ai-ultra", "no image", "gemini-4-neon")).toEqual({ status: 422 });
+		// Antigravity relays the image model's 503 inside a 502 "no image" turn: the core may try another subscription.
+		expect(await call("antigravity-cli", "busy", "gemini-4-neon")).toEqual({ status: 503 });
+		expect(await call("antigravity-cli", "refused", "gemini-4-neon")).toEqual({ status: 502 });
 		expect(await call("missing")).toEqual({ status: 401 });
 		expect(await call("openai-codex", "reject")).toEqual({ status: 429 });
 	} finally {

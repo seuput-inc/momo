@@ -1,0 +1,12 @@
+{
+	"providerCli": ["antigravity", "codex"],
+	"directApi": {
+		"anyModel": ["openai", "openai_compatible"],
+		"imageModel": ["google"]
+	},
+	"omp": {
+		"anyModel": ["antigravity-cli", "openai", "openai-codex"],
+		"imageModel": ["google", "openrouter"]
+	},
+	"imageModelIds": ["dall-e", "image", "nano-banana"]
+}
