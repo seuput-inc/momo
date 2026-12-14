@@ -482,12 +482,16 @@ describe("OrchestrationSection", () => {
 				`[data-orchestration-role="${role}"] [data-role-model]`,
 			)!;
 			await act(async () => trigger.click());
-			await act(async () =>
-				document.querySelector<HTMLButtonElement>('[data-model-provider-tab="openai"]')!.click(),
-			);
+			// Image generation has only ChatGPT here, so its picker draws no provider tabs.
+			if (role !== "image")
+				await act(async () =>
+					document.querySelector<HTMLButtonElement>('[data-model-provider-tab="openai"]')!.click(),
+				);
+			else expect(document.querySelector("[data-model-provider-tab]")).toBeNull();
 			await act(async () => document.querySelector<HTMLButtonElement>('[data-model-id="gpt-5.4"]')!.click());
 			expect(savedConfig[role]?.modelId).toBe("gpt-5.4");
-			if (role === "design" || role === "image") {
+			// Image generation lists no Claude Code model: its own test below.
+			if (role === "design") {
 				const add = document.querySelectorAll<HTMLButtonElement>(
 					`[data-orchestration-role="${role}"] [data-role-model]`,
 				)[1]!;
@@ -520,6 +524,67 @@ describe("OrchestrationSection", () => {
 		});
 		expect(update).toHaveBeenCalled();
 		expect(savedConfig.fallback.triggers).toContain("overloaded");
+	});
+
+	it("lists only what momo_generate_image can make an image with in the Image generation picker (#648)", async () => {
+		const agy = {
+			...SAMPLE_ACCOUNTS[0],
+			id: "acct_agy",
+			backend: { kind: "provider_cli", provider: "antigravity" },
+			label: "Antigravity CLI",
+			cachedModels: [{ id: "gemini-4-neon", name: "Gemini 4 Neon", provider: "google" }],
+		} as RegisteredAccount;
+		const ultra = { provider: "google-ai-ultra", subProvider: "google-ai-ultra" };
+		const omp = {
+			...SAMPLE_ACCOUNTS[0],
+			id: "acct_omp",
+			kind: "omp",
+			backend: { kind: "omp" },
+			label: "OMP",
+			storage: { kind: "omp_profile", isolated: true },
+			ompProviders: ["google-ai-ultra", "google"],
+			cachedModels: [
+				{ id: "gemini-4-neon", name: "Gemini 4 Neon", ...ultra },
+				{ id: "gemini-4-carbon", name: "Gemini 4 Carbon", ...ultra },
+				{ id: "gemini-nano-banana-3", name: "Gemini Nano Banana 3", provider: "google", subProvider: "google" },
+			],
+		} as RegisteredAccount;
+		// The owner's pool: Gemini 4 Neon on Google AI Ultra, a chat model there.
+		let savedConfig: OrchestrationConfig = {
+			...emptyOrchestrationConfig(),
+			image: { accountId: "acct_omp", modelId: "gemini-4-neon", subProvider: "google-ai-ultra", effort: "auto" },
+		};
+		const update = vi.fn(async ({ config }: { config: OrchestrationConfig }) => {
+			savedConfig = config;
+			return { ok: true, config, revision: update.mock.calls.length + 1 };
+		});
+		Reflect.set(window, "omp", {
+			accounts: {
+				list: vi.fn(async () => ({ accounts: [SAMPLE_ACCOUNTS[0], SAMPLE_ACCOUNTS[1], agy, omp], revision: 1 })),
+			},
+			orchestration: { get: vi.fn(async () => ({ config: savedConfig, revision: 1 })), update },
+		});
+		// Run's orchestration (Settings draws the same RoleModelPool, plus the profile's own sections).
+		await mount(<ComposerOrchestrationSection onClose={() => {}} />);
+		await act(async () => {});
+
+		const trigger = document.querySelector<HTMLButtonElement>('[data-orchestration-role="image"] [data-role-model]')!;
+		// The saved entry still reads as what it is.
+		expect(trigger.querySelector("[data-role-model-name]")?.textContent).toBe("Gemini 4 Neon");
+		await act(async () => trigger.click());
+		const tabs = () =>
+			[...document.querySelectorAll("[data-model-provider-tab]")].map(tab =>
+				tab.getAttribute("data-model-provider-tab"),
+			);
+		const models = () =>
+			[...document.querySelectorAll("[data-model-id]")].map(option => option.getAttribute("data-model-id"));
+		// No Claude Code tab, and no Google AI Ultra chat model (Gemini 4 Carbon is served only there).
+		expect(tabs()).toEqual(["google", "openai"]);
+		await act(async () => document.querySelector<HTMLButtonElement>('[data-model-provider-tab="google"]')!.click());
+		expect(models().sort()).toEqual(["gemini-4-neon", "gemini-nano-banana-3"]);
+		// Gemini 4 Neon is Antigravity's here: its only route that makes an image.
+		await act(async () => document.querySelector<HTMLButtonElement>('[data-model-id="gemini-4-neon"]')!.click());
+		expect(savedConfig.image).toMatchObject({ accountId: "acct_agy", modelId: "gemini-4-neon" });
 	});
 
 	it("reads and writes a Worker/Review role's effort, and a legacy effort-row step blocks its family in the chain", async () => {

@@ -1,7 +1,8 @@
 /** One request in an isolated process. Only stock knows how to open a profile's
  * sealed credentials and how to ask the Antigravity CLI for an image over ACP.
  * The core owns routing, quota, file validation and publication. No agent session
- * is started, and neither credentials nor provider errors go back over stdout. */
+ * is started, and neither credentials nor provider errors go back over stdout:
+ * only the image or an HTTP-like status. */
 import { createInterface } from "node:readline";
 import { loadOmpModule } from "../omp-package";
 
@@ -79,51 +80,14 @@ async function credential(input: Input) {
 	}
 }
 
-// The plan token must stay in this process. Stock's google-interactions
-// adapter builds the signed-in user request, but its chat stream discards
-// image output. Request a single, non-streamed image on the same plan endpoint.
-// https://ai.google.dev/gemini-api/docs/image-generation
-async function planImage(model: Model, request: Input["request"], apiKey: string) {
-	const interactions = await loadOmpModule<{
-		GOOGLE_INTERACTIONS_BASE_URL: string;
-		GOOGLE_INTERACTIONS_PATH: string;
-		buildInteractionsRequest(model: Model, context: unknown): Record<string, unknown>;
-	}>(
-		"pi-ai/providers/google-interactions",
-		"GOOGLE_INTERACTIONS_BASE_URL",
-		"GOOGLE_INTERACTIONS_PATH",
-		"buildInteractionsRequest",
-	);
-	const { USER_AGENT } = await loadOmpModule<{ USER_AGENT: string }>("pi-utils", "USER_AGENT");
-	const content = [
-		{ type: "text", text: request.prompt },
-		...request.inputImages.map(image => ({ ...image, type: "image" })),
-	];
-	const body = interactions.buildInteractionsRequest(model, {
-		messages: [{ role: "user", content, timestamp: Date.now() }],
-	});
-	const response = await fetch(interactions.GOOGLE_INTERACTIONS_BASE_URL + interactions.GOOGLE_INTERACTIONS_PATH, {
-		method: "POST",
-		redirect: "error",
-		signal: AbortSignal.timeout(290000),
-		headers: { "User-Agent": USER_AGENT, Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-		body: JSON.stringify({
-			...body,
-			stream: false,
-			response_format: { type: "image", aspect_ratio: request.aspectRatio, image_size: request.imageSize },
-		}),
-	});
-	if (!response.ok) return { status: response.status };
-	const result = (await response.json()) as {
-		steps?: { type: string; content?: { type: string; data?: string }[] }[];
-	};
-	for (const step of result.steps ?? []) {
-		if (step.type !== "model_output") continue;
-		const image = step.content?.find(part => part.type === "image" && part.data);
-		if (image) return { data: image.data };
-	}
-	// A completed response without an image may be a refusal. Never retry it elsewhere.
-	return { status: 422 };
+/** The status a failed request reports. Antigravity's image client ends a turn without an image as 502 whatever
+ * the cause; when its reply says the image service was unavailable (agy relays the model's 503), that is a 503,
+ * which the core may try on another subscription, and never a refusal. */
+export function failureStatus(error: unknown): number {
+	if (!error || typeof error !== "object" || !("status" in error) || typeof error.status !== "number") return 500;
+	const message = "message" in error && typeof error.message === "string" ? error.message : "";
+	if (error.status === 502 && /\b503\b|\bunavailable\b|\boverloaded\b/i.test(message)) return 503;
+	return error.status;
 }
 
 export async function generate(input: Input) {
@@ -150,8 +114,6 @@ export async function generate(input: Input) {
 	}
 	const apiKey = await credential(input).catch(() => undefined);
 	if (!apiKey) return { status: 401 };
-	if (provider === "google-ai-ultra" && model.api === "google-interactions")
-		return planImage(model, input.request, apiKey);
 	const result = await ai.generateImage(model, input.request, {
 		apiKey,
 		carrier,
@@ -169,11 +131,7 @@ if (import.meta.main) {
 		const result = await generate(JSON.parse(line));
 		await Bun.write(Bun.stdout, JSON.stringify(result));
 	} catch (error) {
-		const status =
-			error && typeof error === "object" && "status" in error && typeof error.status === "number"
-				? error.status
-				: 500;
-		await Bun.write(Bun.stdout, JSON.stringify({ status }));
+		await Bun.write(Bun.stdout, JSON.stringify({ status: failureStatus(error) }));
 	}
 	process.exit(0);
 }

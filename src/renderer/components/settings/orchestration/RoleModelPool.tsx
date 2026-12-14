@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import { type RegisteredAccount, roleModelKey, uniqueRoleModels } from "../../../../shared/accounts";
+import { canGenerateImage } from "../../../../shared/image-routes";
 import {
 	type AccountModelRef,
 	type OrchestrationConfig,
@@ -59,6 +60,8 @@ export function RoleModelPool({
 	const shared = stacked || align === "start";
 	const label = t(`orchestration.role.${role}.title`);
 	const defaultLabel = t(role === "image" ? "orchestration.role.image.auto" : "orchestration.role.inheritCoordinator");
+	// Image generation lists only what momo_generate_image can make an image with, never a chat-only route.
+	const canPick = role === "image" ? canGenerateImage : undefined;
 	const models = uniqueRoleModels(accounts, roleModels(config, role));
 	const keys = models.map(model => roleModelKey(accounts, model));
 	const excluding = (index: number) => new Set(keys.filter((_, other) => index !== other));
@@ -74,6 +77,7 @@ export function RoleModelPool({
 			useAutoEffort
 			accounts={accounts}
 			ariaLabel={`${label} · ${t("orchestration.role.addModel")}`}
+			canPick={canPick}
 			disabled={disabled}
 			excludeKeys={excluding(models.length)}
 			placeholder={t("orchestration.role.addModel")}
@@ -167,6 +171,7 @@ export function RoleModelPool({
 								useAutoEffort
 								accounts={displayAccounts}
 								ariaLabel={label}
+								canPick={canPick}
 								disabled={disabled}
 								excludeKeys={excluding(index)}
 								// A stacked line's model fills its column without the chevron, which a narrow phone needs for the name.

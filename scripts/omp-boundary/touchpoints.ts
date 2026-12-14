@@ -2229,13 +2229,10 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		id: "H17",
 		area: "helper",
 		contract: "internal",
-		summary:
-			"A one-shot image request uses stock profile credentials, Google AI Ultra plan requests or the Antigravity CLI image client.",
+		summary: "A one-shot image request uses stock profile credentials or the Antigravity CLI image client.",
 		files: ["resources/gui-bridge/stock-helper/image-request.ts"],
 		stock: [
 			"@oh-my-pi/pi-ai",
-			"@oh-my-pi/pi-ai/providers/google-interactions",
-			"@oh-my-pi/pi-utils",
 			"@oh-my-pi/pi-ai/providers/antigravity-cli/credentials",
 			"@oh-my-pi/pi-catalog/models",
 			"@oh-my-pi/pi-coding-agent/sdk",

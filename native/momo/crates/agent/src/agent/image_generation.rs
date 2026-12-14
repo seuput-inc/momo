@@ -13,7 +13,10 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{
     path::Path,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 mod files;
@@ -39,6 +42,70 @@ const UNSUPPORTED: &str = "This connection does not provide image generation.";
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 use image_http::error as route_error;
+
+/// What `attempt` can make an image on (`image-routes.json`; the Image generation picker reads the same file):
+/// any model of a route whose image comes from the service itself (ChatGPT's and an OpenAI key's hosted image
+/// tool, Antigravity's own image model, an OpenAI-compatible images endpoint), only an image model where the model
+/// itself makes it (a Gemini key, OpenRouter). Google AI Ultra and the other chat-only routes make none.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImageRoutes {
+    provider_cli: Vec<String>,
+    direct_api: RouteKinds,
+    omp: RouteKinds,
+    image_model_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RouteKinds {
+    any_model: Vec<String>,
+    image_model: Vec<String>,
+}
+
+/// Whether `momo_generate_image` can run `model` on an account of `backend` (`provider`: a profile's route).
+pub fn can_generate(backend: BackendId, provider: Option<&str>, model: &str) -> bool {
+    static ROUTES: LazyLock<ImageRoutes> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("image-routes.json")).expect("image generation routes")
+    });
+    let listed = |names: &[String], name: &str| names.iter().any(|n| n == name);
+    let kinds = |kinds: &RouteKinds, name: &str| {
+        let id = model.to_ascii_lowercase();
+        listed(&kinds.any_model, name)
+            || (listed(&kinds.image_model, name)
+                && ROUTES.image_model_ids.iter().any(|part| id.contains(part)))
+    };
+    match backend {
+        BackendId::ProviderCli(_) => listed(&ROUTES.provider_cli, backend.canonical_name()),
+        BackendId::DirectApi(_) => kinds(&ROUTES.direct_api, backend.canonical_name()),
+        BackendId::Omp => provider.is_some_and(|p| kinds(&ROUTES.omp, p)),
+    }
+}
+
+/// The company a route belongs to (Google AI Ultra and Antigravity are both Google), as the picker groups them.
+fn company(accounts: &[RegisteredAccount], route: &AccountModelRef) -> Option<String> {
+    let account = accounts.iter().find(|a| a.id == route.account_id)?;
+    Some(
+        rotation::provider_key(if account.backend == BackendId::Omp {
+            route.sub_provider.as_deref().unwrap_or("omp")
+        } else {
+            account.backend.canonical_name()
+        })
+        .to_owned(),
+    )
+}
+
+/// Only a choice the person can fix in Settings › Orchestration points there. An unavailable service, a used-up
+/// limit or a timeout says what happened and nothing else.
+fn explain(error: &Error) -> String {
+    if matches!(error.status, Some(400 | 401 | 403 | 404 | 422))
+        || [AUTH, UNSUPPORTED].contains(&error.message)
+    {
+        format!("{} {CHOOSE}", error.message)
+    } else {
+        error.message.to_owned()
+    }
+}
 
 fn account_model(account: &RegisteredAccount, id: &str) -> AccountModelRef {
     AccountModelRef {
@@ -113,7 +180,7 @@ fn routes(
     }
     // Only a genuinely empty pool lets the bridge use its original stock tool.
     if requested == Some("@stock") || (requested.is_none() && !pool.is_empty()) {
-        return Ok(pool);
+        return runnable(registry, accounts, pool);
     }
     if let Some(selector) = requested {
         let id = super::concrete_model(selector).ok_or(CHOOSE)?;
@@ -124,11 +191,67 @@ fn routes(
             })
         });
         if !pool.is_empty() {
-            return Ok(pool);
+            return runnable(registry, accounts, pool);
         }
         return Ok(subscription_routes(registry, accounts, Some(id)));
     }
     Ok(subscription_defaults(registry, accounts))
+}
+
+/// A pool entry no image can come from (a chat model saved before the picker listed only image routes, or one
+/// `orchestration.set` stored: Gemini on Google AI Ultra) stands for its company's subscriptions, so that Gemini
+/// makes its image on Antigravity. With none of them signed in and nothing else in the pool, any ChatGPT or
+/// Antigravity subscription makes it, as with an empty pool. Only subscriptions stand in: a billed key is used only
+/// for its own pool entry.
+fn runnable(
+    registry: &AccountRegistry,
+    accounts: &[RegisteredAccount],
+    pool: Vec<AccountModelRef>,
+) -> Result<Vec<AccountModelRef>, String> {
+    let mut routes = Vec::new();
+    let mut chat = Vec::new();
+    for route in pool {
+        match accounts.iter().find(|a| a.id == route.account_id) {
+            Some(account)
+                if !can_generate(
+                    account.backend,
+                    route.sub_provider.as_deref(),
+                    &route.model_id,
+                ) =>
+            {
+                chat.push(route);
+            }
+            _ => routes.push(route),
+        }
+    }
+    let Some(first) = chat.first() else {
+        return Ok(routes);
+    };
+    let companies = chat
+        .iter()
+        .map(|r| company(accounts, r))
+        .collect::<Vec<_>>();
+    let subscriptions = subscription_defaults(registry, accounts);
+    let mut stand_ins = subscriptions
+        .iter()
+        .filter(|r| companies.contains(&company(accounts, r)))
+        .cloned()
+        .collect::<Vec<_>>();
+    if stand_ins.is_empty() && routes.is_empty() {
+        stand_ins = subscriptions;
+    }
+    for route in stand_ins {
+        if !routes.contains(&route) {
+            routes.push(route);
+        }
+    }
+    if routes.is_empty() {
+        return Err(format!(
+            "{} cannot generate images, and no ChatGPT or Antigravity subscription is signed in to make them. {CHOOSE}",
+            first.model_id
+        ));
+    }
+    Ok(routes)
 }
 
 pub fn subscription_defaults(
@@ -300,112 +423,128 @@ pub async fn generate(
     })
     .await
     .map_err(|_| "Could not read the reference images.")??;
-    candidates.retain(|r| {
+    let ready = |r: &AccountModelRef| {
         accounts.iter().any(|a| {
             a.id == r.account_id
                 && a.enabled
                 && a.status == AccountStatus::Ready
                 && (a.backend != BackendId::Omp || r.sub_provider.is_some())
         })
-    });
+    };
+    candidates.retain(ready);
+    // A 503 means the service took nothing, so a subscription the pool does not name may make the image instead.
+    let mut spare = subscription_defaults(registry, &accounts);
+    spare.retain(|r| ready(r) && !candidates.contains(r));
     let now = crate::clock::now_ms();
     let usage =
         usage::book_for_dir(registry.user_data()).overview(&accounts, Default::default(), now);
-    let mut facts = candidates
-        .iter()
-        .map(|model| distribution::candidate_for(model, &usage.entries, now, 0.))
-        .collect::<Vec<_>>();
     let slot = NEXT.fetch_add(1, Ordering::Relaxed);
-    let mut reason = None;
-    while let Some(index) = distribution::pick(Some("image"), None, slot, &facts) {
-        facts.remove(index);
-        let route = candidates.remove(index);
-        let source = accounts
+    let mut reason: Option<Error> = None;
+    let mut unavailable = false;
+    loop {
+        let mut facts = candidates
             .iter()
-            .find(|a| a.id == route.account_id)
-            .ok_or(CHOOSE)?;
-        // Rotate subscription siblings here. Metered alternatives must go through
-        // the outer loop so each account/model pair has explicit pool consent.
-        let siblings = subscription(source.backend, route.sub_provider.as_deref());
-        let mut req = rotation::Request {
-            account_id: route.account_id,
-            provider: if source.backend == BackendId::Omp {
-                route.sub_provider
-            } else {
-                None
-            },
-            model: Some(route.model_id.clone()),
-            phase: Some(rotation::RotationPhase::Spawn),
-            exclude_account_ids: accounts
+            .map(|model| distribution::candidate_for(model, &usage.entries, now, 0.))
+            .collect::<Vec<_>>();
+        while let Some(index) = distribution::pick(Some("image"), None, slot, &facts) {
+            facts.remove(index);
+            let route = candidates.remove(index);
+            let source = accounts
                 .iter()
-                .filter(|a| {
-                    (!siblings && a.id != source.id)
-                        || a.backend != source.backend
-                        || a.custom_base_url != source.custom_base_url
-                        || !a.enabled
-                        || a.status != AccountStatus::Ready
-                })
-                .map(|a| a.id.clone())
-                .collect(),
-            ..Default::default()
-        };
-        loop {
-            let decision =
-                rotation::registered_on_provider(registry, &accounts, &req).map_err(|_| CHOOSE)?;
-            if decision["action"] == "stop" {
-                reason.get_or_insert("No image quota is available right now.");
-                break;
-            }
-            let id = decision["accountId"].as_str().unwrap_or(&req.account_id);
-            let Some(account) = accounts
-                .iter()
-                .find(|a| a.id == id && !req.exclude_account_ids.contains(&a.id))
-            else {
-                break;
-            };
-            let (model, provider) = req.selected_model(&decision).ok_or(CHOOSE)?;
-            if (!siblings && req.model.as_deref() != Some(model))
-                || (account.backend == BackendId::Omp && provider != req.provider.as_deref())
-            {
-                break;
-            }
-            match attempt(registry, account, model, provider, &args, &files.references).await {
-                Ok(bytes) => {
-                    let directory = cwd.to_owned();
-                    let model = model.to_owned();
-                    let provider = provider
-                        .unwrap_or(account.backend.canonical_name())
-                        .to_owned();
-                    let account = account.clone();
-                    return tokio::task::spawn_blocking(move || {
-                        files.save(&directory, bytes, &account, &model, &provider)
+                .find(|a| a.id == route.account_id)
+                .ok_or(CHOOSE)?;
+            // Rotate subscription siblings here. Metered alternatives must go through
+            // the outer loop so each account/model pair has explicit pool consent.
+            let siblings = subscription(source.backend, route.sub_provider.as_deref());
+            let mut req = rotation::Request {
+                account_id: route.account_id,
+                provider: if source.backend == BackendId::Omp {
+                    route.sub_provider
+                } else {
+                    None
+                },
+                model: Some(route.model_id.clone()),
+                phase: Some(rotation::RotationPhase::Spawn),
+                exclude_account_ids: accounts
+                    .iter()
+                    .filter(|a| {
+                        (!siblings && a.id != source.id)
+                            || a.backend != source.backend
+                            || a.custom_base_url != source.custom_base_url
+                            || !a.enabled
+                            || a.status != AccountStatus::Ready
                     })
-                    .await
-                    .map_err(|_| "Could not save the image.")?;
-                }
-                Err(error) => {
-                    reason = Some(error.message);
-                    if error.status == Some(429) {
-                        req.account_id.clone_from(&account.id);
-                        req.error = Some(
-                            json!({"code":"rate_limit_exceeded","message":"Image generation limit"}),
-                        );
-                        req.phase = Some(rotation::RotationPhase::Error);
-                        req.exclude_account_ids.push(account.id.clone());
-                        continue;
-                    }
-                    // Never repeat an ambiguous network failure or a rejected prompt.
-                    if !matches!(error.status, Some(401 | 403 | 404))
-                        && ![AUTH, UNSUPPORTED].contains(&error.message)
-                    {
-                        return Err(format!("{} {CHOOSE}", error.message));
-                    }
+                    .map(|a| a.id.clone())
+                    .collect(),
+                ..Default::default()
+            };
+            loop {
+                let decision = rotation::registered_on_provider(registry, &accounts, &req)
+                    .map_err(|_| CHOOSE)?;
+                if decision["action"] == "stop" {
+                    reason.get_or_insert(Error {
+                        status: Some(429),
+                        message: "No image quota is available right now.",
+                    });
                     break;
+                }
+                let id = decision["accountId"].as_str().unwrap_or(&req.account_id);
+                let Some(account) = accounts
+                    .iter()
+                    .find(|a| a.id == id && !req.exclude_account_ids.contains(&a.id))
+                else {
+                    break;
+                };
+                let (model, provider) = req.selected_model(&decision).ok_or(CHOOSE)?;
+                if (!siblings && req.model.as_deref() != Some(model))
+                    || (account.backend == BackendId::Omp && provider != req.provider.as_deref())
+                {
+                    break;
+                }
+                match attempt(registry, account, model, provider, &args, &files.references).await {
+                    Ok(bytes) => {
+                        let directory = cwd.to_owned();
+                        let model = model.to_owned();
+                        let provider = provider
+                            .unwrap_or(account.backend.canonical_name())
+                            .to_owned();
+                        let account = account.clone();
+                        return tokio::task::spawn_blocking(move || {
+                            files.save(&directory, bytes, &account, &model, &provider)
+                        })
+                        .await
+                        .map_err(|_| "Could not save the image.")?;
+                    }
+                    Err(error) => {
+                        if error.status == Some(429) {
+                            req.account_id.clone_from(&account.id);
+                            req.error = Some(
+                                json!({"code":"rate_limit_exceeded","message":"Image generation limit"}),
+                            );
+                            req.phase = Some(rotation::RotationPhase::Error);
+                            req.exclude_account_ids.push(account.id.clone());
+                            reason = Some(error);
+                            continue;
+                        }
+                        // Never repeat an ambiguous network failure or a rejected prompt.
+                        let next = matches!(error.status, Some(401 | 403 | 404 | 503))
+                            || [AUTH, UNSUPPORTED].contains(&error.message);
+                        unavailable |= error.status == Some(503);
+                        if !next {
+                            return Err(explain(&error));
+                        }
+                        reason = Some(error);
+                        break;
+                    }
                 }
             }
         }
+        if !unavailable || spare.is_empty() {
+            break;
+        }
+        candidates = std::mem::take(&mut spare);
     }
-    Err(reason.map_or_else(|| CHOOSE.to_owned(), |detail| format!("{detail} {CHOOSE}")))
+    Err(reason.map_or_else(|| CHOOSE.to_owned(), |error| explain(&error)))
 }
 
 #[cfg(test)]

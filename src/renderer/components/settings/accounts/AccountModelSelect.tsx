@@ -1,6 +1,12 @@
 import { ChevronDown, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
-import { accountModelKey, enabledAccounts, type RegisteredAccount, roleModelEffort } from "../../../../shared/accounts";
+import {
+	type AccountModelDescriptor,
+	accountModelKey,
+	enabledAccounts,
+	type RegisteredAccount,
+	roleModelEffort,
+} from "../../../../shared/accounts";
 import type { AccountModelRef } from "../../../../shared/orchestration";
 import { modelEffortOptions } from "../../../lib/thinking-label";
 import { BackendMark } from "../../agent-backends/BackendMark";
@@ -18,6 +24,8 @@ export interface AccountModelSelectProps {
 	useAutoEffort?: boolean;
 	disabled?: boolean;
 	excludeKeys?: ReadonlySet<string>;
+	/** Lists only the models this returns true for. The held label still reads every model of `accounts`. */
+	canPick?: (account: RegisteredAccount, model: AccountModelDescriptor) => boolean;
 	device?: string;
 	/** The trigger is a compact + (an "add another" slot at the end of a row); `ariaLabel` is its name. */
 	addIcon?: boolean;
@@ -39,6 +47,7 @@ export function AccountModelSelect({
 	useAutoEffort = Boolean(inheritLabel),
 	disabled = false,
 	excludeKeys,
+	canPick,
 	device,
 	addIcon = false,
 	fill = false,
@@ -48,12 +57,14 @@ export function AccountModelSelect({
 		// Run and Settings draw a trigger per slot. Only the open one needs to scan all models.
 		if (!open) return [];
 		const enabled = enabledAccounts(accounts);
-		if (!excludeKeys?.size) return enabled;
+		if (!excludeKeys?.size && !canPick) return enabled;
 		return enabled.map(account => ({
 			...account,
-			cachedModels: account.cachedModels.filter(model => !excludeKeys.has(accountModelKey(account, model))),
+			cachedModels: account.cachedModels.filter(
+				model => !excludeKeys?.has(accountModelKey(account, model)) && (canPick?.(account, model) ?? true),
+			),
 		}));
-	}, [accounts, excludeKeys, open]);
+	}, [accounts, excludeKeys, canPick, open]);
 	const currentModel = value && roleModelEffort(accounts, value).model;
 	const label = currentModel?.name || value?.modelId || inheritLabel || placeholder;
 	// The mark the model's row wears in the list this opens (`ProviderModelList`): its route's, else its account's.
