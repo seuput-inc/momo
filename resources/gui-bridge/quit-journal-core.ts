@@ -67,11 +67,24 @@ export function ranBefore(ran: string, toolCallId: string): boolean {
 }
 
 /**
- * How long a stop lets running commands finish before it aborts them. Inside the shell's quit watchdog (30 s,
+ * Test hook: shortens {@link QUIT_COMMAND_DRAIN_MS} (milliseconds) for an omp whose stop a stock test makes while a
+ * command still runs, so the test does not sit through the whole wait. Never longer than the 20 s.
+ */
+export const QUIT_COMMAND_DRAIN_ENV = "MOMO_TEST_QUIT_COMMAND_DRAIN_MS";
+
+/**
+ * How long a stop lets running commands finish before it aborts them: 20 s (shorter only through
+ * {@link QUIT_COMMAND_DRAIN_ENV} in tests). Inside the shell's quit watchdog (30 s,
  * native/momo/crates/tauri-shell/src/quit_chain.rs `FORCE_EXIT_AFTER`), which ends the core and with it every omp: the stop is told this bound by the exit-hold line
  * (`commandDrainLine`), so it waits instead of ending omp after its 5 s grace (core sidecar/stop.rs `Hold`).
  */
-export const QUIT_COMMAND_DRAIN_MS = 20_000;
+export const QUIT_COMMAND_DRAIN_MS = commandDrainMs(process.env[QUIT_COMMAND_DRAIN_ENV]);
+
+/** The stop's wait for running commands: 20 s, or a shorter positive `override` (milliseconds). */
+export function commandDrainMs(override: string | undefined): number {
+	const ms = Number(override);
+	return ms > 0 ? Math.min(ms, 20_000) : 20_000;
+}
 
 /** The stderr line the core's stop reads as a wait (`(up to N s)`, stop.rs `waits`). */
 export function commandDrainLine(count: number): string {

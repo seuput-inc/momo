@@ -28,6 +28,9 @@ import { removeWhenFree } from "./test-folders";
  *   request: provider request sent, no response, no output;
  * - a slow `before_agent_start` handler: the first output came late, and the longest wait is inside the handlers;
  * - a connection that is refused: the same retries, then the run ends errored with the provider's message.
+ *
+ * Each scenario runs on an omp, provider and folder of its own, side by side with the others, after a normal turn of
+ * its own that must write nothing.
  */
 /** Stock's first-event timer, shortened from its 300 s default (pi-ai `idle-iterator.ts`). */
 const FIRST_EVENT_TIMEOUT_MS = 3_000;
@@ -146,7 +149,7 @@ afterAll(async () => {
 	for (const cleanup of cleanups.reverse()) await cleanup();
 });
 
-async function startOmp(provider: Provider, isolated: string, extension: string): Promise<Omp> {
+async function startOmp(provider: Provider, isolated: string, extension: string, assert = expect): Promise<Omp> {
 	const agentDir = join(isolated, "agent");
 	mkdirSync(agentDir, { recursive: true });
 	writeFileSync(
@@ -220,8 +223,8 @@ async function startOmp(provider: Provider, isolated: string, extension: string)
 		await exited;
 		removeBridgeAddress(address);
 	});
-	await expect.poll(() => frames.some(frame => frame.type === "ready"), { timeout: 60_000 }).toBe(true);
-	await expect
+	await assert.poll(() => frames.some(frame => frame.type === "ready"), { timeout: 60_000 }).toBe(true);
+	await assert
 		.poll(
 			() =>
 				bridge.connect(1_000).then(
@@ -253,9 +256,9 @@ async function startOmp(provider: Provider, isolated: string, extension: string)
 		prompt: async message => {
 			const ended = frames.filter(frame => frame.type === "agent_end").length;
 			const response = await send({ type: "prompt", message });
-			expect(response.success, JSON.stringify(response)).toBe(true);
+			assert(response.success, JSON.stringify(response)).toBe(true);
 			return async () => {
-				await expect
+				await assert
 					.poll(() => frames.filter(frame => frame.type === "agent_end").length > ended, {
 						timeout: 90_000,
 						message: `the run never ended\n${stderr.slice(-1500)}`,
@@ -290,40 +293,57 @@ function slowHandlerExtension(dir: string, flag: string): string {
 	return file;
 }
 
+/**
+ * One omp with its own provider and folder, auto-retry off and its session named, after a normal turn: no line, and its
+ * one request went out and was answered.
+ */
+async function afterNormalTurn(prefix: string, assert: typeof expect) {
+	const provider = await startProvider();
+	cleanups.push(() => provider.stop());
+	const isolated = mkdtempSync(join(tmpdir(), `momo-${prefix}-`));
+	chmodSync(isolated, 0o700);
+	cleanups.push(() => removeWhenFree(isolated));
+	const flag = join(isolated, "slow");
+	const run = await startOmp(provider, isolated, slowHandlerExtension(isolated, flag), assert);
+	assert((await run.send({ type: "set_auto_retry", enabled: false })).success).toBe(true);
+	// A named session gets no title request: stock names a new one with a side request to the same provider once
+	// the first reply arrives, which landed 1.3 s after the turn's own and made `arrivals` two (omp-latest run
+	// 44615080026, Windows).
+	assert((await run.send({ type: "set_session_name", name: prefix })).success).toBe(true);
+	const lines = () => run.bridgeEvents.filter(event => event.type === TURN_STAGES_EVENT);
+	const details = (index: number): Record<string, unknown> => {
+		const found = lines()[index]?.details;
+		return typeof found === "object" && found !== null ? Object.fromEntries(Object.entries(found)) : {};
+	};
+	// The working cue's signals (`model_request`): one `sent` per request the main loop makes, `answered` at its headers.
+	const phases = () =>
+		run.bridgeEvents.filter(event => event.type === MODEL_REQUEST_EVENT).map(event => String(event.phase));
+
+	// A normal turn: no frame, and its one request went out and was answered.
+	await (await run.prompt("hello"))();
+	assert(provider.arrivals).toHaveLength(1);
+	assert(phases()).toEqual(["sent", "answered"]);
+	// No line yet: one here is the threshold too short for the machine, not a stage that waited.
+	assert(lines()).toHaveLength(0);
+	return { provider, flag, run, lines, details, phases };
+}
+
+/** Each frame is one runtime-log line (sidecar-factory.ts writes those with a message), and the normal turns sent none. */
+function expectLogLines(assert: typeof expect, lines: readonly Frame[], count: number): void {
+	assert(lines).toHaveLength(count);
+	for (const frame of lines) assert(typeof frame.message).toBe("string");
+}
+
 describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
-	it("writes no line for a normal turn and names the stage of each way a turn waits", async () => {
-		const provider = await startProvider();
-		cleanups.push(() => provider.stop());
-		const isolated = mkdtempSync(join(tmpdir(), "momo-turn-stages-"));
-		chmodSync(isolated, 0o700);
-		cleanups.push(() => removeWhenFree(isolated));
-		const flag = join(isolated, "slow");
-		const run = await startOmp(provider, isolated, slowHandlerExtension(isolated, flag));
-		expect((await run.send({ type: "set_auto_retry", enabled: false })).success).toBe(true);
-		// A named session gets no title request: stock names a new one with a side request to the same provider once
-		// the first reply arrives, which landed 1.3 s after the turn's own and made `arrivals` two (omp-latest run
-		// 44615080026, Windows).
-		expect((await run.send({ type: "set_session_name", name: "turn stages" })).success).toBe(true);
+	it.concurrent("writes no line for a normal turn and names the request of one accepted and never answered", async ({
+		expect,
+	}) => {
+		const { provider, run, lines, details, phases } = await afterNormalTurn("turn-stages", expect);
 		// The omp internals the tracing uses are all there (capabilities.ts `turnStages`).
 		const { unavailable } = await run.bridge.request<{ unavailable: Array<{ feature: string }> }>("capabilities", {});
 		expect(unavailable.map(entry => entry.feature)).not.toContain("turnStages");
-		const lines = () => run.bridgeEvents.filter(event => event.type === TURN_STAGES_EVENT);
-		const details = (index: number): Record<string, unknown> => {
-			const found = lines()[index]?.details;
-			return typeof found === "object" && found !== null ? Object.fromEntries(Object.entries(found)) : {};
-		};
-		// The working cue's signals (`model_request`): one `sent` per request the main loop makes, `answered` at its headers.
-		const phases = () =>
-			run.bridgeEvents.filter(event => event.type === MODEL_REQUEST_EVENT).map(event => String(event.phase));
 
-		// 1. A normal turn: no frame, and its one request went out and was answered.
-		await (await run.prompt("hello"))();
-		expect(provider.arrivals).toHaveLength(1);
-		expect(phases()).toEqual(["sent", "answered"]);
-		// No line yet: one here is the threshold too short for the machine, not a stage that waited.
-		expect(lines()).toHaveLength(0);
-
-		// 2. Accepted and never answered. Stock's first-event timer aborts each attempt at its timeout and the provider
+		// Accepted and never answered. Stock's first-event timer aborts each attempt at its timeout and the provider
 		// sends the request again; the user's Stop ends the run (as after the 28 Oct stalls).
 		provider.mode = "silent";
 		const first = provider.arrivals.length;
@@ -351,20 +371,31 @@ describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
 		expect(silent).not.toHaveProperty("at.provider_response");
 		expect(silent).not.toHaveProperty("at.first_output");
 		expect(Number(silent.waitedMs)).toBeGreaterThanOrEqual(FIRST_EVENT_TIMEOUT_MS);
+		expectLogLines(expect, lines(), 1);
+	}, 120_000);
 
-		// 3. A slow before_agent_start handler: the output comes, late, and the longest wait is the handlers'.
-		provider.mode = "answer";
+	it.concurrent("names the handlers of a slow before_agent_start handler: the output came, late", async ({
+		expect,
+	}) => {
+		const { flag, run, lines, details } = await afterNormalTurn("turn-slow", expect);
 		writeFileSync(flag, "");
 		await (await run.prompt("hello a third time"))();
-		await expect.poll(() => lines().length, { timeout: 30_000 }).toBe(2);
-		const slow = details(1);
+		await expect.poll(() => lines().length, { timeout: 30_000 }).toBe(1);
+		const slow = details(0);
 		expect(slow).toMatchObject({ outcome: "late", call: 0, providerRequestSent: true });
 		expect(String(slow.longestGap)).toMatch(/^handlers_start>handlers_end \d+ms$/);
 		expect(Number(slow["at.handlers_end"])).toBeGreaterThanOrEqual(SLOW_HANDLER_MS);
 		expect(Number(slow["at.first_output"])).toBeGreaterThanOrEqual(Number(slow["at.handlers_end"]));
+		expectLogLines(expect, lines(), 1);
+	}, 120_000);
 
-		// 3b. Stop while that handler holds the setup: stock ends the prompt with no agent event. One cancelled line, and
-		// the next normal turn writes nothing (before, the stale run's prompt time and handlers made it "late").
+	it.concurrent("writes one cancelled line for a Stop while that handler holds the setup, and none for the next turn", async ({
+		expect,
+	}) => {
+		const { flag, run, lines, details } = await afterNormalTurn("turn-stopped", expect);
+		writeFileSync(flag, "");
+		// Stock ends the prompt with no agent event. One cancelled line, and the next normal turn writes nothing (before,
+		// the stale run's prompt time and handlers made it "late").
 		const agentEnds = run.frames.filter(frame => frame.type === "agent_end").length;
 		const entered = `${flag}.entered`;
 		rmSync(entered, { force: true });
@@ -372,8 +403,8 @@ describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
 		// RPC answers a prompt before the session takes it: a Stop sent at once can cancel it in RPC's own input queue.
 		await expect.poll(() => existsSync(entered), { timeout: 30_000 }).toBe(true);
 		expect((await run.send({ type: "abort" })).success).toBe(true);
-		await expect.poll(() => lines().length, { timeout: 30_000 }).toBe(3);
-		const stopped = details(2);
+		await expect.poll(() => lines().length, { timeout: 30_000 }).toBe(1);
+		const stopped = details(0);
 		expect(stopped).toMatchObject({ outcome: "cancelled", providerRequestSent: false });
 		expect(String(stopped.longestGap)).toMatch(/^handlers_start>handlers_end \d+ms$/);
 		expect(Number(stopped["at.setup_end"])).toBeGreaterThanOrEqual(SLOW_HANDLER_MS);
@@ -381,37 +412,40 @@ describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
 		expect(run.frames.filter(frame => frame.type === "agent_end")).toHaveLength(agentEnds);
 		rmSync(flag);
 		await (await run.prompt("a normal turn after the Stop"))();
-		expect(lines()).toHaveLength(3);
+		expectLogLines(expect, lines(), 1);
+	}, 120_000);
 
-		// 4. Connection refused: stock retries the request (backoff 0.5 s doubling to 8 s, ten times), then the run ends
-		// errored with the provider's message; the request was sent, nothing answered.
+	// The file's longest case: stock's Anthropic provider sleeps 0.5 s doubling to 8 s between its ten retries (pi-ai
+	// `calculateAnthropicRetryDelayMs`, about 42-55 s with jitter). Its retry-wait hook (`providerRetryWait`) never
+	// reaches the provider from an extension (19.6's `mapOptionsForApi` does not hand it on), so the cases run side by side.
+	it.concurrent("names the request of a connection that is refused, after stock's own retries", async ({ expect }) => {
+		const { provider, run, lines, details } = await afterNormalTurn("turn-refused", expect);
+		// Stock retries the request (backoff 0.5 s doubling to 8 s, ten times), then the run ends errored with the
+		// provider's message; the request was sent, nothing answered.
 		await provider.stop();
 		await (await run.prompt("hello a fourth time"))();
-		await expect.poll(() => lines().length, { timeout: 30_000 }).toBe(4);
-		const refused = details(3);
+		await expect.poll(() => lines().length, { timeout: 30_000 }).toBe(1);
+		const refused = details(0);
 		expect(refused).toMatchObject({ outcome: "error", call: 0, providerRequestSent: true });
 		expect(String(refused.error)).toMatch(/connection refused/i);
 		expect(String(refused.longestGap)).toMatch(/^provider_request>stream_open \d+ms$/);
 		expect(refused).not.toHaveProperty("at.provider_response");
 		expect(refused).not.toHaveProperty("at.first_output");
-
-		// Each frame is one runtime-log line (sidecar-factory.ts writes those with a message), and the normal turns sent none.
-		expect(lines()).toHaveLength(4);
-		for (const frame of lines()) expect(typeof frame.message).toBe("string");
-	}, 240_000);
+		expectLogLines(expect, lines(), 1);
+	}, 120_000);
 
 	/**
 	 * The same wrapper writes the effort a request went out with on its reply (turn-stages-core.ts `requestEffort`,
 	 * #75). Stock must hand the level to the stream function, and journal and emit the object the wrapper wrote on:
 	 * the live `message_end` and the transcript page both name it, and a later turn names its own level.
 	 */
-	it("names the effort a reply's request went out with, live and in the transcript", async () => {
+	it.concurrent("names the effort a reply's request went out with, live and in the transcript", async ({ expect }) => {
 		const provider = await startProvider();
 		cleanups.push(() => provider.stop());
 		const isolated = mkdtempSync(join(tmpdir(), "momo-turn-effort-"));
 		chmodSync(isolated, 0o700);
 		cleanups.push(() => removeWhenFree(isolated));
-		const run = await startOmp(provider, isolated, slowHandlerExtension(isolated, join(isolated, "slow")));
+		const run = await startOmp(provider, isolated, slowHandlerExtension(isolated, join(isolated, "slow")), expect);
 		expect((await run.send({ type: "set_auto_retry", enabled: false })).success).toBe(true);
 		expect((await run.send({ type: "set_session_name", name: "turn effort" })).success).toBe(true);
 		const replies = () =>
@@ -440,13 +474,15 @@ describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
 		).toEqual([undefined, "high", "low"]);
 	}, 240_000);
 
-	it("uses local effort for automatic turns and re-evaluates before each tool continuation", async () => {
+	it.concurrent("uses local effort for automatic turns and re-evaluates before each tool continuation", async ({
+		expect,
+	}) => {
 		const provider = await startProvider();
 		cleanups.push(() => provider.stop());
 		const isolated = mkdtempSync(join(tmpdir(), "momo-adaptive-effort-"));
 		chmodSync(isolated, 0o700);
 		cleanups.push(() => removeWhenFree(isolated));
-		const run = await startOmp(provider, isolated, slowHandlerExtension(isolated, join(isolated, "slow")));
+		const run = await startOmp(provider, isolated, slowHandlerExtension(isolated, join(isolated, "slow")), expect);
 		const { unavailable } = await run.bridge.request<{ unavailable: Array<{ feature: string }> }>("capabilities", {});
 		expect(unavailable.filter(entry => entry.feature === "adaptiveEffort")).toEqual([]);
 		expect((await run.send({ type: "set_session_name", name: "adaptive effort" })).success).toBe(true);

@@ -4,7 +4,7 @@ import * as http from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, it, type TestContext } from "vitest";
 import { RM_TEMP } from "../../e2e/fixture/test-fake-omp";
 import { BLOCKING_UI_METHODS } from "../../src/shared/rpc-types";
 import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "./bridge-client";
@@ -121,12 +121,14 @@ interface Omp {
 	stop(how: Stop): Promise<void>;
 }
 
-const cleanups: Array<() => Promise<void> | void> = [];
-afterEach(async () => {
-	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
+/**
+ * The case's own `expect` and `onTestFinished`: every case owns its provider, folders and omps and runs beside the
+ * others, so what it started ends with it (the hooks run last registered first).
+ */
+type T = Pick<TestContext, "expect" | "onTestFinished">;
 
 async function startOmp(
+	t: T,
 	provider: Provider,
 	isolated: string,
 	root: string,
@@ -207,9 +209,9 @@ async function startOmp(
 		})();
 		return stopping;
 	};
-	cleanups.push(() => stop("stdin"));
-	await expect.poll(() => frames.some(frame => frame.type === "ready"), { timeout: 60_000 }).toBe(true);
-	await expect
+	t.onTestFinished(() => stop("stdin"));
+	await t.expect.poll(() => frames.some(frame => frame.type === "ready"), { timeout: 60_000 }).toBe(true);
+	await t.expect
 		.poll(
 			() =>
 				bridge.connect(1_000).then(
@@ -245,23 +247,24 @@ const cards = (o: Omp) =>
 		.map(({ method, title, options, html }) => (method === "form" ? { method, html } : { method, title, options }));
 
 /** The tab's turn waits on `step`'s card when the app quits into an update; the relaunch continues it as TurnResume does. */
-async function relaunchOverCard(step: Step, how: Stop, extra: string[] = []) {
+async function relaunchOverCard(t: T, step: Step, how: Stop, extra: string[] = []) {
+	const { expect } = t;
 	const provider = await startProvider(step);
-	cleanups.push(() => provider.close());
+	t.onTestFinished(() => provider.close());
 	const isolated = mkdtempSync(join(tmpdir(), "momo-card-"));
 	chmodSync(isolated, 0o700);
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "momo-card-repo-")));
-	cleanups.push(() => {
+	t.onTestFinished(() => {
 		stopOmpDaemon(isolated);
 		rmSync(isolated, RM_TEMP);
 		rmSync(root, RM_TEMP);
 	});
-	const first = await startOmp(provider, isolated, root, false, extra);
+	const first = await startOmp(t, provider, isolated, root, false, extra);
 	await first.send({ type: "prompt", message: PROMPT });
 	await expect.poll(() => cards(first).length, { timeout: 60_000 }).toBe(1);
 	await first.stop(how);
 	const asked = provider.requests;
-	const second = await startOmp(provider, isolated, root, true, extra);
+	const second = await startOmp(t, provider, isolated, root, true, extra);
 	const outcome = await second.bridge.request<{ turn?: boolean; followUp?: boolean }>(
 		"composer.restore_interrupted",
 		{},
@@ -279,10 +282,11 @@ const ASK: Step = {
 };
 const BASH: Step = { tool: "bash", args: { command: "echo approved-$((40+2))", i: "printing" } };
 
-describe.skipIf(!existsSync(omp))("a card open when the app quits into an update, on stock omp", () => {
+describe.skipIf(!existsSync(omp)).concurrent("a card open when the app quits into an update, on stock omp", () => {
 	for (const how of ["sigterm", "stdin"] as const) {
-		it(`reopens the same ask card after the relaunch (${how})`, async () => {
-			const { before, after, outcome, askedAgain } = await relaunchOverCard(ASK, how);
+		it(`reopens the same ask card after the relaunch (${how})`, async t => {
+			const { expect } = t;
+			const { before, after, outcome, askedAgain } = await relaunchOverCard(t, ASK, how);
 			expect(before).toEqual([
 				before[0]?.method === "form"
 					? { method: "form", html: ASK.args.html }
@@ -293,8 +297,9 @@ describe.skipIf(!existsSync(omp))("a card open when the app quits into an update
 			expect(askedAgain).toBe(0);
 		}, 240_000);
 
-		it(`reopens the same approval card after the relaunch (${how})`, async () => {
-			const { before, after, outcome, askedAgain } = await relaunchOverCard(BASH, how, [
+		it(`reopens the same approval card after the relaunch (${how})`, async t => {
+			const { expect } = t;
+			const { before, after, outcome, askedAgain } = await relaunchOverCard(t, BASH, how, [
 				"--approval-mode",
 				"always-ask",
 			]);

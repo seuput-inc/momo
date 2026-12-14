@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, type ExpectStatic, it } from "vitest";
 import { wrapAgentMessage } from "../../src/shared/agent-control";
 import {
 	atEnd,
@@ -20,6 +20,9 @@ import { INSTALLED_OMP as omp } from "./test-bridge-probe";
 
 afterAll(runCleanups, CLEANUP_MS);
 
+/** A suite on the installed omp whose cases each own their omp, provider and folders: they run side by side. */
+const stockSuite = describe.skipIf(!existsSync(omp)).concurrent;
+
 /**
  * What a message another session's agent sends (`momo_session_send`: stock `prompt` with the `streamingBehavior`
  * main chose) does to a receiver in the middle of a turn, on the installed omp with a scripted provider on loopback (no
@@ -30,12 +33,14 @@ afterAll(runCleanups, CLEANUP_MS);
  * until the turn's last reply; a steer is read at the next step. So main steers whatever reaches a running session the
  * sender did not open (`AgentControl.#handSend`), except while that session shows the person a card: stock reads a
  * message main sends as the person's, and closes the card for it.
+ *
+ * Every case owns its provider, omp and folders and runs beside the others, with its own `expect`.
  */
-async function busyOmp(): Promise<{ provider: Provider; session: Omp }> {
+async function busyOmp(expect: ExpectStatic): Promise<{ provider: Provider; session: Omp }> {
 	const provider = await startProvider();
 	provider.release();
 	atEnd(() => provider.close());
-	const session = await startOmp(provider);
+	const session = await startOmp(provider, undefined, expect);
 	// Stock writes the session file with its first reply; the turn under test comes after it.
 	await session.send({ type: "prompt", message: "first" });
 	await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(1);
@@ -56,9 +61,11 @@ const ended = (frames: readonly Frame[]) => frames.filter(frame => frame.type ==
 /** The first main-agent request that carries the message. */
 const firstWith = (provider: Provider, text: string) => provider.bodies.findIndex(body => body.includes(text));
 
-describe.skipIf(!existsSync(omp))("a message another session sends to a busy receiver on stock omp", () => {
-	it("as a steer, is read at the next step of the same turn, and no call of the turn is skipped", async () => {
-		const { provider, session } = await busyOmp();
+stockSuite("a message another session sends to a busy receiver on stock omp", () => {
+	it("as a steer, is read at the next step of the same turn, and no call of the turn is skipped", async ({
+		expect,
+	}) => {
+		const { provider, session } = await busyOmp(expect);
 		const answer = await session.send({
 			type: "prompt",
 			message: wrapAgentMessage("steer-now", "Other"),
@@ -77,8 +84,8 @@ describe.skipIf(!existsSync(omp))("a message another session sends to a busy rec
 		expect(session.frames.some(frame => frame.type === "queue_update" && frame.followUp?.length)).toBe(false);
 	}, 180_000);
 
-	it("as a follow-up, waits in the receiver's queue until the turn's last reply", async () => {
-		const { provider, session } = await busyOmp();
+	it("as a follow-up, waits in the receiver's queue until the turn's last reply", async ({ expect }) => {
+		const { provider, session } = await busyOmp(expect);
 		await session.send({
 			type: "prompt",
 			message: wrapAgentMessage("follow-later", "Other"),
@@ -101,33 +108,35 @@ describe.skipIf(!existsSync(omp))("a message another session sends to a busy rec
  * every aside waiting there at once and sits in no queue the person sees. The bridge's `agent_control.aside` is what
  * main sends a busy receiver.
  */
-describe.skipIf(!existsSync(omp))("several messages other sessions send one busy receiver on stock omp", () => {
+stockSuite("several messages other sessions send one busy receiver on stock omp", () => {
 	const queued = (frames: readonly Frame[]) =>
 		Math.max(0, ...frames.filter(frame => frame.type === "queue_update").map(frame => frame.steering?.length ?? 0));
 	const firsts = (provider: Provider, prefix: string) => [1, 2, 3].map(n => firstWith(provider, `${prefix}-${n}`));
 
 	/** A receiver in the middle of one long reply: its model request is held until `release`, no tool step. */
-	async function replying(): Promise<{ provider: Provider; session: Omp }> {
+	async function replying(expect: ExpectStatic): Promise<{ provider: Provider; session: Omp }> {
 		const provider = await startProvider();
 		atEnd(() => provider.close());
-		const session = await startOmp(provider);
+		const session = await startOmp(provider, undefined, expect);
 		await session.send({ type: "prompt", message: HOLD });
 		await provider.held;
 		return { provider, session };
 	}
 
-	async function steer(session: Omp, text: string): Promise<void> {
+	async function steer(expect: ExpectStatic, session: Omp, text: string): Promise<void> {
 		const message = wrapAgentMessage(text, "Other");
 		expect((await session.send({ type: "prompt", message, streamingBehavior: "steer" })).success).toBe(true);
 	}
-	async function aside(session: Omp, text: string): Promise<void> {
+	async function aside(expect: ExpectStatic, session: Omp, text: string): Promise<void> {
 		const message = wrapAgentMessage(text, "Other");
 		expect(await session.bridge.request("agent_control.aside", { message })).toEqual({});
 	}
 
-	it("as steers during one reply with no tool step, wait in the person's queue and cost one model request each", async () => {
-		const { provider, session } = await replying();
-		for (const n of [1, 2, 3]) await steer(session, `steer-${n}`);
+	it("as steers during one reply with no tool step, wait in the person's queue and cost one model request each", async ({
+		expect,
+	}) => {
+		const { provider, session } = await replying(expect);
+		for (const n of [1, 2, 3]) await steer(expect, session, `steer-${n}`);
 		expect(queued(session.frames)).toBe(3);
 		provider.release();
 		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(1);
@@ -136,9 +145,11 @@ describe.skipIf(!existsSync(omp))("several messages other sessions send one busy
 		expect(provider.turns).toBe(4);
 	}, 180_000);
 
-	it("as asides during one reply with no tool step, are read together in one request and never queued", async () => {
-		const { provider, session } = await replying();
-		for (const n of [1, 2, 3]) await aside(session, `aside-${n}`);
+	it("as asides during one reply with no tool step, are read together in one request and never queued", async ({
+		expect,
+	}) => {
+		const { provider, session } = await replying(expect);
+		for (const n of [1, 2, 3]) await aside(expect, session, `aside-${n}`);
 		provider.release();
 		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(1);
 		expect(firsts(provider, "aside")).toEqual([1, 1, 1]);
@@ -147,25 +158,27 @@ describe.skipIf(!existsSync(omp))("several messages other sessions send one busy
 		expect(session.frames.some(frame => frame.type === "queue_update" && frame.followUp?.length)).toBe(false);
 	}, 180_000);
 
-	it("as steers during a turn of tool steps, are read one per step", async () => {
-		const { provider, session } = await busyOmp();
-		for (const n of [1, 2, 3]) await steer(session, `step-steer-${n}`);
+	it("as steers during a turn of tool steps, are read one per step", async ({ expect }) => {
+		const { provider, session } = await busyOmp(expect);
+		for (const n of [1, 2, 3]) await steer(expect, session, `step-steer-${n}`);
 		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(2);
 		expect(firsts(provider, "step-steer")).toEqual([2, 3, 4]);
 		expect(provider.turns).toBe(5);
 	}, 180_000);
 
-	it("as asides during a turn of tool steps, are read together at the next step, and no call is skipped", async () => {
+	it("as asides during a turn of tool steps, are read together at the next step, and no call is skipped", async ({
+		expect,
+	}) => {
 		// An urgent aside backgrounds a running shell at the tool batch's next 250 ms peek, so asides sent one by one
 		// during a shell call can straddle a step boundary: all three are queued while the step's model request is held.
 		const provider = await startProvider();
 		atEnd(() => provider.close());
-		const session = await startOmp(provider);
+		const session = await startOmp(provider, undefined, expect);
 		await session.send({ type: "prompt", message: "first" });
 		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(1);
 		await session.send({ type: "prompt", message: HELD_STEPS });
 		await provider.held;
-		for (const n of [1, 2, 3]) await aside(session, `step-aside-${n}`);
+		for (const n of [1, 2, 3]) await aside(expect, session, `step-aside-${n}`);
 		provider.release();
 		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(2);
 		expect(firsts(provider, "step-aside")).toEqual([2, 2, 2]);
@@ -179,10 +192,12 @@ describe.skipIf(!existsSync(omp))("several messages other sessions send one busy
 		expect(queued(session.frames)).toBe(0);
 	}, 180_000);
 
-	it("as asides sent one by one during a running shell step, each reaches the model once, in order", async () => {
-		const { provider, session } = await busyOmp();
+	it("as asides sent one by one during a running shell step, each reaches the model once, in order", async ({
+		expect,
+	}) => {
+		const { provider, session } = await busyOmp(expect);
 		const texts = [1, 2, 3].map(n => `live-aside-${n}`);
-		for (const text of texts) await aside(session, text);
+		for (const text of texts) await aside(expect, session, text);
 		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(2);
 		// Whatever batches they ride (each may background the running shell): the order they first reached the model,
 		// and each once in what the model read last.
@@ -199,18 +214,18 @@ describe.skipIf(!existsSync(omp))("several messages other sessions send one busy
 		expect(queued(session.frames)).toBe(0);
 	}, 180_000);
 
-	it("sends an idle receiver nothing and says so, so main starts its turn with a prompt", async () => {
+	it("sends an idle receiver nothing and says so, so main starts its turn with a prompt", async ({ expect }) => {
 		const provider = await startProvider();
 		provider.release();
 		atEnd(() => provider.close());
-		const session = await startOmp(provider);
+		const session = await startOmp(provider, undefined, expect);
 		const message = wrapAgentMessage("idle-aside", "Other");
 		expect(await session.bridge.request("agent_control.aside", { message })).toEqual({ idle: true });
 		expect(provider.turns).toBe(0);
 	}, 180_000);
 });
 
-describe.skipIf(!existsSync(omp))("a message another session sends while the receiver shows the person a card", () => {
+stockSuite("a message another session sends while the receiver shows the person a card", () => {
 	const isCard = (frame: Frame) =>
 		frame.type === "extension_ui_request" &&
 		(frame.method === "form"
@@ -230,18 +245,20 @@ describe.skipIf(!existsSync(omp))("a message another session sends while the rec
 			frames.find(frame => frame.type === "tool_execution_end" && frame.toolCallId === "call_ask")?.result,
 		);
 
-	async function cardOpen(): Promise<{ provider: Provider; session: Omp; card: Frame }> {
+	async function cardOpen(expect: ExpectStatic): Promise<{ provider: Provider; session: Omp; card: Frame }> {
 		const provider = await startProvider();
 		provider.release();
 		atEnd(() => provider.close());
-		const session = await startOmp(provider);
+		const session = await startOmp(provider, undefined, expect);
 		await session.send({ type: "prompt", message: CARD });
 		await expect.poll(() => session.frames.some(isCard), { timeout: 30_000 }).toBe(true);
 		return { provider, session, card: session.frames.find(isCard) as Frame };
 	}
 
-	it("as a steer, closes the card, and the model reads the message instead of the person's answer", async () => {
-		const { provider, session, card } = await cardOpen();
+	it("as a steer, closes the card, and the model reads the message instead of the person's answer", async ({
+		expect,
+	}) => {
+		const { provider, session, card } = await cardOpen(expect);
 		await session.send({
 			type: "prompt",
 			message: wrapAgentMessage("steer-card", "Other"),
@@ -257,8 +274,10 @@ describe.skipIf(!existsSync(omp))("a message another session sends while the rec
 		expect(firstWith(provider, "steer-card")).toBe(1);
 	}, 180_000);
 
-	it("as a follow-up, leaves the card to the person and is read after the turn their answer goes on with", async () => {
-		const { provider, session, card } = await cardOpen();
+	it("as a follow-up, leaves the card to the person and is read after the turn their answer goes on with", async ({
+		expect,
+	}) => {
+		const { provider, session, card } = await cardOpen(expect);
 		await session.send({
 			type: "prompt",
 			message: wrapAgentMessage("follow-card", "Other"),
@@ -274,8 +293,10 @@ describe.skipIf(!existsSync(omp))("a message another session sends while the rec
 		expect(firstWith(provider, "follow-card")).toBe(2);
 	}, 180_000);
 
-	it("as an aside, leaves the card to the person and is read at the step right after their answer", async () => {
-		const { provider, session, card } = await cardOpen();
+	it("as an aside, leaves the card to the person and is read at the step right after their answer", async ({
+		expect,
+	}) => {
+		const { provider, session, card } = await cardOpen(expect);
 		const message = wrapAgentMessage("aside-card", "Other");
 		expect(await session.bridge.request("agent_control.aside", { message })).toEqual({});
 		answerCard(session, card);

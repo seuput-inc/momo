@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, type ExpectStatic, it } from "vitest";
 import { IMAGE_MODEL_REFUSED, SUBSCRIPTION_IMAGE_MODEL } from "../../resources/gui-bridge/image-subscription-core";
 import { fakeAgent, onCleanup, sse, startOmp, startProvider, toolCall } from "./bridge-todo-stock-rig";
 import { INSTALLED_OMP as omp } from "./test-bridge-probe";
@@ -12,6 +12,8 @@ import { INSTALLED_OMP as omp } from "./test-bridge-probe";
  * image model reachable with an API key (`paid/img`, the billed path) and no ChatGPT login. Stock alone would generate
  * on `paid/img`; with the bridge and no Momo pool, a call without `model` runs on the subscription model only and fails, and a call
  * naming `paid/img` is refused. Either way the paid endpoint never receives a generation request.
+ *
+ * Every case owns its omp, providers and folders and runs beside the others, with its own `expect`.
  */
 
 /** An image endpoint that counts what reaches it and fails every request. */
@@ -55,7 +57,12 @@ function imageCall(firstRequest: string, args: Record<string, unknown>): unknown
 	return toolCall("write", { path: "xd://generate_image", content });
 }
 
-async function run(args: Record<string, unknown>, answer?: string, mode?: "write" | "always-ask") {
+async function run(
+	expect: ExpectStatic,
+	args: Record<string, unknown>,
+	answer?: string,
+	mode?: "write" | "always-ask",
+) {
 	const paid = await startPaidImages();
 	const provider = await startProvider((step, body) =>
 		step === 1 ? sse(imageCall(body, args), "tool_calls") : sse([{ content: "DONE" }], "stop"),
@@ -86,6 +93,7 @@ async function run(args: Record<string, unknown>, answer?: string, mode?: "write
 					},
 				}
 			: undefined,
+		assert: expect,
 	});
 	await session.turn("Draw a cat");
 	return {
@@ -96,27 +104,30 @@ async function run(args: Record<string, unknown>, answer?: string, mode?: "write
 	};
 }
 
-describe.skipIf(!existsSync(omp))("image pool and subscription fallback on stock omp", () => {
-	it("runs a call without a model on the subscription model and never falls through to a paid one", async () => {
-		const { next, paidHits } = await run({ subject: "a cat" });
+describe.skipIf(!existsSync(omp)).concurrent("image pool and subscription fallback on stock omp", () => {
+	it("runs a call without a model on the subscription model and never falls through to a paid one", async ({
+		expect,
+	}) => {
+		const { next, paidHits } = await run(expect, { subject: "a cat" });
 		expect(paidHits).toEqual([]);
 		expect(next).toContain(SUBSCRIPTION_IMAGE_MODEL);
 		expect(next).not.toContain("paid/img");
 	}, 180_000);
 
-	it("refuses a call that names another image model", async () => {
-		const { next, paidHits } = await run({ subject: "a cat", model: "paid/img" });
+	it("refuses a call that names another image model", async ({ expect }) => {
+		const { next, paidHits } = await run(expect, { subject: "a cat", model: "paid/img" });
 		expect(paidHits).toEqual([]);
 		expect(next).toContain(IMAGE_MODEL_REFUSED.slice(0, 60));
 	}, 180_000);
 
-	it("routes an approved stock edit through the host once and returns its inline image", async () => {
+	it("routes an approved stock edit through the host once and returns its inline image", async ({ expect }) => {
 		const path = join(mkdtempSync(join(tmpdir(), "momo-image-")), "new.png");
 		onCleanup(() => rmSync(dirname(path), { recursive: true, force: true }));
 		const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 		const bytes = Buffer.from(data, "base64");
 		writeFileSync(path, bytes);
 		const { next, paidHits, calls, frames } = await run(
+			expect,
 			{
 				subject: "a cat",
 				changes: ["green eyes"],
@@ -166,8 +177,9 @@ describe.skipIf(!existsSync(omp))("image pool and subscription fallback on stock
 			expect(end.result?.details).toMatchObject(details);
 		}
 	}, 180_000);
-	it("preserves the stock ChatGPT pin when the host reports an empty pool", async () => {
+	it("preserves the stock ChatGPT pin when the host reports an empty pool", async ({ expect }) => {
 		const { next, paidHits, calls } = await run(
+			expect,
 			{ subject: "a cat" },
 			JSON.stringify({ useSubscription: true }),
 			"always-ask",
@@ -177,15 +189,20 @@ describe.skipIf(!existsSync(omp))("image pool and subscription fallback on stock
 		expect(next).toContain(SUBSCRIPTION_IMAGE_MODEL);
 	}, 180_000);
 
-	it("never retries a pool failure with stock or a billed fallback", async () => {
-		const { next, paidHits, calls } = await run({ subject: "a cat", model: "gpt-6.3-astra" }, JSON.stringify({}));
+	it("never retries a pool failure with stock or a billed fallback", async ({ expect }) => {
+		const { next, paidHits, calls } = await run(
+			expect,
+			{ subject: "a cat", model: "gpt-6.3-astra" },
+			JSON.stringify({}),
+		);
 		expect(paidHits).toEqual([]);
 		expect(calls).toMatchObject([{ toolName: "momo_generate_image", arguments: { model: "gpt-6.3-astra" } }]);
 		expect(next).toContain("Momo returned no image path.");
 		expect(next).not.toContain(SUBSCRIPTION_IMAGE_MODEL);
 	}, 180_000);
-	it("keeps a legacy explicit subscription pin on ChatGPT", async () => {
+	it("keeps a legacy explicit subscription pin on ChatGPT", async ({ expect }) => {
 		const { next, paidHits, calls } = await run(
+			expect,
 			{ subject: "a cat", model: SUBSCRIPTION_IMAGE_MODEL },
 			JSON.stringify({}),
 		);

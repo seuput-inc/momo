@@ -13,7 +13,7 @@ import * as http from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, type ExpectStatic, expect, it } from "vitest";
 import { isNewer } from "../../src/shared/version";
 import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "./bridge-client";
 import { parseOmpVersion } from "./omp-runtime";
@@ -212,7 +212,13 @@ afterAll(async () => {
 	for (const cleanup of cleanups.reverse()) await cleanup();
 });
 
-async function startOmp(provider: Provider, isolated: string, root: string, resume: boolean): Promise<Omp> {
+async function startOmp(
+	provider: Provider,
+	isolated: string,
+	root: string,
+	resume: boolean,
+	assert = expect,
+): Promise<Omp> {
 	const agentDir = join(isolated, "agent");
 	mkdirSync(agentDir, { recursive: true });
 	writeFileSync(
@@ -294,8 +300,8 @@ async function startOmp(provider: Provider, isolated: string, root: string, resu
 		removeBridgeAddress(address);
 	};
 	cleanups.push(() => kill());
-	await expect.poll(() => frames.some(frame => frame.type === "ready"), { timeout: 60_000 }).toBe(true);
-	await expect
+	await assert.poll(() => frames.some(frame => frame.type === "ready"), { timeout: 60_000 }).toBe(true);
+	await assert
 		.poll(
 			() =>
 				bridge.connect(1_000).then(
@@ -361,9 +367,10 @@ interface Restored {
  * One isolated omp life whose parent runs `script` until the subagent is mid-call (after `subagentScript`'s tool
  * calls), stopped by `signal`, then relaunched. `between` runs after the stop and before that relaunch (omp lives that
  * run no restore). With `midTool`, the subagent's last scripted call is still running at the stop: the file of that
- * name in the session's folder appears once it started.
+ * name in the session's folder appears once it started. `expect` is the case's own: the cases run side by side.
  */
 async function cutOff(
+	expect: ExpectStatic,
 	script: readonly Step[],
 	signal: Signal,
 	subagentScript: readonly Step[] = [],
@@ -379,7 +386,7 @@ async function cutOff(
 		await removeWhenFree(isolated);
 		await removeWhenFree(root);
 	});
-	const first = await startOmp(provider, isolated, root, false);
+	const first = await startOmp(provider, isolated, root, false, expect);
 	await first.send({ type: "prompt", message: "start the background work" });
 	if (midTool) await expect.poll(() => existsSync(join(root, midTool)), { timeout: 90_000 }).toBe(true);
 	else await expect.poll(() => provider.subagentRequests, { timeout: 90_000 }).toBeGreaterThan(subagentScript.length);
@@ -402,7 +409,7 @@ async function cutOff(
 	const requestsAtCut = provider.subagentRequests;
 	const parentCallsAtCut = provider.parentCalls.length;
 	await between?.({ provider, isolated, root });
-	const second = await startOmp(provider, isolated, root, true);
+	const second = await startOmp(provider, isolated, root, true, expect);
 	const outcome = await second.bridge.request<Restored>("composer.restore_interrupted", {});
 	return { provider, isolated, root, second, outcome, id: spawned?.id, requestsAtCut, parentCallsAtCut };
 }
@@ -434,10 +441,12 @@ function ageJournals(isolated: string, ms: number): void {
 	walk(join(isolated, "agent", "sessions"));
 }
 
-describe.skipIf(!existsSync(omp))("revived subagents on stock omp", () => {
-	it("reports a subagent the restore revived to omp's subagent registry, and tells the idle parent once", async () => {
+describe.skipIf(!existsSync(omp)).concurrent("revived subagents on stock omp", () => {
+	it("reports a subagent the restore revived to omp's subagent registry, and tells the idle parent once", async ({
+		expect,
+	}) => {
 		// The parent spawns the subagent in the background and ends its turn; the subagent is mid-call.
-		const { provider, isolated, second, outcome, id } = await cutOff([SPAWN, { text: "SPAWNED" }], "SIGKILL");
+		const { provider, isolated, second, outcome, id } = await cutOff(expect, [SPAWN, { text: "SPAWNED" }], "SIGKILL");
 		expect(outcome).toMatchObject({ turn: false, subagents: [id], followUp: true });
 		// Revived: its model call goes out again, and omp's registry lists it as running.
 		await expect.poll(() => provider.subagentRequests, { timeout: 90_000 }).toBeGreaterThan(1);
@@ -457,9 +466,11 @@ describe.skipIf(!existsSync(omp))("revived subagents on stock omp", () => {
 			]);
 	}, 240_000);
 
-	it("continues a parent cut off in `wait` in an eval journal: stock's restore (≥ 18.12.2) or the bridge's follow-up", async () => {
+	it("continues a parent cut off in `wait` in an eval journal: stock's restore (≥ 18.12.2) or the bridge's follow-up", async ({
+		expect,
+	}) => {
 		// v0.37.0: the parent waited on its background subagent; the update's quit (`STOP`) cut the `wait`.
-		const { provider, isolated, outcome, id } = await cutOff([EVAL, SPAWN, WAIT], "STOP");
+		const { provider, isolated, outcome, id } = await cutOff(expect, [EVAL, SPAWN, WAIT], "STOP");
 		// The eval-state-context still follows the interrupted-turn record on every omp.
 		expect(mainJournal(isolated).some(entry => entry.customType === "eval-state-context")).toBe(true);
 		if (restoresEvalTurn) {
@@ -479,8 +490,10 @@ describe.skipIf(!existsSync(omp))("revived subagents on stock omp", () => {
 	// subagents whose first requests took 1.5-5 minutes; the parent heard nothing of them and the work looked stalled.
 	// Its restored turn had also lost the prompt sections: they join through `before_agent_start`, which stock runs for
 	// a prompt, never for a turn its restore continues.
-	it("tells a turn stock's restore continues once, at once, which subagents work again, with its live prompt sections", async () => {
-		const { provider, isolated, outcome, id, parentCallsAtCut } = await cutOff([SPAWN, WAIT], "STOP");
+	it("tells a turn stock's restore continues once, at once, which subagents work again, with its live prompt sections", async ({
+		expect,
+	}) => {
+		const { provider, isolated, outcome, id, parentCallsAtCut } = await cutOff(expect, [SPAWN, WAIT], "STOP");
 		expect(outcome).toMatchObject({ turn: true, subagents: [id], followUp: true });
 		// At once: the subagent never answers here, so the rerun `wait` could only end on the notice (stock interrupts or
 		// skips an interruptible wait for a steer), never on the subagent's result.
@@ -498,8 +511,10 @@ describe.skipIf(!existsSync(omp))("revived subagents on stock omp", () => {
 	// 24 Oct 2026, two subagents lost: a graceful stop (stdin closed, as SidecarManager stops omp) disposes the session,
 	// stock parks its background subagents without a tombstone and their transcripts end on a "Request was aborted"
 	// reply, which stock's `hasRestorableTurn` reads as a finished turn: the relaunch's `wait` found nothing to wait for.
-	it("revives a background subagent a graceful stop (stdin closed) cut off, and tells the idle parent once", async () => {
-		const { provider, isolated, second, outcome, id } = await cutOff([SPAWN, { text: "SPAWNED" }], "EOF");
+	it("revives a background subagent a graceful stop (stdin closed) cut off, and tells the idle parent once", async ({
+		expect,
+	}) => {
+		const { provider, isolated, second, outcome, id } = await cutOff(expect, [SPAWN, { text: "SPAWNED" }], "EOF");
 		expect(outcome).toMatchObject({ turn: false, subagents: [id], followUp: true });
 		await expect.poll(() => provider.subagentRequests, { timeout: 90_000 }).toBeGreaterThan(1);
 		await expect
@@ -510,8 +525,10 @@ describe.skipIf(!existsSync(omp))("revived subagents on stock omp", () => {
 		await expect.poll(() => restartNotes(isolated), { timeout: 10_000 }).toHaveLength(1);
 	}, 240_000);
 
-	it("revives a background subagent a graceful stop cut off while the parent waited on it, and tells that turn once", async () => {
-		const { provider, second, isolated, outcome, id } = await cutOff([SPAWN, WAIT], "EOF");
+	it("revives a background subagent a graceful stop cut off while the parent waited on it, and tells that turn once", async ({
+		expect,
+	}) => {
+		const { provider, second, isolated, outcome, id } = await cutOff(expect, [SPAWN, WAIT], "EOF");
 		expect(outcome).toMatchObject({ turn: true, subagents: [id], followUp: true });
 		await expect
 			.poll(() => roster(second), { timeout: 30_000 })
@@ -526,9 +543,11 @@ describe.skipIf(!existsSync(omp))("revived subagents on stock omp", () => {
 	// 27 Oct 2026, the next update restart revived four, and each one's first request lacked every Momo prompt section
 	// (stock runs `before_agent_start` for a prompt, not for the turn its restore continues): the prompt prefix changed,
 	// the provider cache missed and the thinking was dropped, 1.5-5 minutes each before a word.
-	it("revives a subagent a graceful stop cut off between a tool result and its model's answer, with its live prompt sections", async () => {
+	it("revives a subagent a graceful stop cut off between a tool result and its model's answer, with its live prompt sections", async ({
+		expect,
+	}) => {
 		const READ: Step = { tool: "read", args: { path: ".", i: "listing the folder" } };
-		const { provider, second, outcome, id, requestsAtCut } = await cutOff([SPAWN, WAIT], "GONE", [READ]);
+		const { provider, second, outcome, id, requestsAtCut } = await cutOff(expect, [SPAWN, WAIT], "GONE", [READ]);
 		// Stock continues the parent's cut `wait`. On Windows the broken stdout sometimes reaches stock as a dispose that
 		// still answers the `wait` and ends the turn before the process is gone (2 of ~37 runs, 3 Nov 2026: `Operation
 		// aborted` and an empty aborted reply after the `dispose` exit), and the restart follow-up wakes the parent instead.
@@ -556,7 +575,9 @@ describe.skipIf(!existsSync(omp))("revived subagents on stock omp", () => {
 	// 20 Nov 2026 (the owner's B2: a relaunch never runs a command twice) quit-journal.ts answers that replay with what
 	// the earlier process recorded instead of running it, and the revived subagent's model goes on from there. Since
 	// omp 19.4.1 stock replays no started call: the revived subagent's model goes on from the cut call's result.
-	it("goes on with a subagent a stop cut off in a call, without running the call again, and names it in the parent's note", async () => {
+	it("goes on with a subagent a stop cut off in a call, without running the call again, and names it in the parent's note", async ({
+		expect,
+	}) => {
 		const BASH: Step = {
 			tool: "bash",
 			args: { command: "echo run >> runs.txt; sleep 300", i: "probing the stream" },
@@ -577,6 +598,7 @@ describe.skipIf(!existsSync(omp))("revived subagents on stock omp", () => {
 			return Promise.resolve();
 		};
 		const { provider, isolated, outcome, id, root, requestsAtCut } = await cutOff(
+			expect,
 			[SPAWN_PLAIN, WAIT],
 			"GONE",
 			[BASH],
@@ -601,16 +623,17 @@ describe.skipIf(!existsSync(omp))("revived subagents on stock omp", () => {
 // 30 Oct 2026: the parent's omp restart (`STOP`; SIGTERM on that Mac) cut a background subagent; the session went on without it (the
 // parent's work was handed to another subagent), relaunches ran no restore for the idle session, and ten hours later a
 // relaunch with a turn running revived it, because stock's restore revives every restorable subagent whatever its age.
-describe.skipIf(!existsSync(omp))("a subagent an earlier stop cut", () => {
-	it("is not revived by a later relaunch once the session went on without it", async () => {
+describe.skipIf(!existsSync(omp)).concurrent("a subagent an earlier stop cut", () => {
+	it("is not revived by a later relaunch once the session went on without it", async ({ expect }) => {
 		const { provider, outcome, requestsAtCut, isolated } = await cutOff(
+			expect,
 			[SPAWN, { text: "SPAWNED" }],
 			"STOP",
 			[],
 			async ({ provider: model, isolated: dir, root }) => {
 				// The cut happened hours ago; since then the session went on (a turn) and a relaunch ran no restore.
 				ageJournals(dir, 3 * 60 * 60_000);
-				const idle = await startOmp(model, dir, root, true);
+				const idle = await startOmp(model, dir, root, true, expect);
 				await idle.send({ type: "prompt", message: "something else" });
 				await expect
 					.poll(() => idle.frames.some(frame => frame.type === "agent_end"), { timeout: 60_000 })

@@ -185,7 +185,10 @@ export async function startOmp(options: {
 	resume?: string;
 	/** Variables set over the test's environment for this omp (after the Momo ones are removed). */
 	env?: Record<string, string>;
+	/** The case's own `expect`, for a case that runs beside others (`it.concurrent`). */
+	assert?: typeof expect;
 }): Promise<Omp> {
+	const assert = options.assert ?? expect;
 	const root = options.resume ?? realpathSync(mkdtempSync(join(tmpdir(), "momo-todo-stock-repo-")));
 	if (!options.resume) execFileSync("git", ["init", "--quiet"], { cwd: root });
 	const address = newBridgeAddress();
@@ -267,10 +270,10 @@ export async function startOmp(options: {
 			// not a frame
 		}
 	});
-	await expect
+	await assert
 		.poll(() => frames.some(frame => frame.type === "ready"), { timeout: 60_000, message: stderr })
 		.toBe(true);
-	await expect
+	await assert
 		.poll(
 			() =>
 				bridge.connect(1_000).then(
@@ -318,7 +321,7 @@ export async function startOmp(options: {
 		const from = frames.length;
 		await send({ type: "prompt", message });
 		try {
-			await expect
+			await assert
 				.poll(() => frames.slice(from).some(frame => frame.type === "session_settled"), { timeout: timeoutMs })
 				.toBe(true);
 		} catch (error) {
