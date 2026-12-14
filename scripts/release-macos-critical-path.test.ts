@@ -106,7 +106,7 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		}
 		expect(macWave1).toBeLessThanOrEqual(8);
 		expect(releaseWorkflow.jobs["mac-smoke"]?.needs).toEqual(["prepare", "mac"]);
-		expect(releaseWorkflow.jobs["release-update-mac"]?.needs).toEqual(["prepare", "mac"]);
+		expect(releaseWorkflow.jobs["release-update-mac"]?.needs).toEqual(["prepare", "tauri"]);
 	});
 });
 

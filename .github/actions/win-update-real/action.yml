@@ -25,6 +25,18 @@ runs:
         tag="${MOMO_BASELINE_TAG:-v0.1.0}"
         echo "OLD_VERSION=${tag#v}" >> "$GITHUB_ENV"
         gh release download "$tag" -R "$GITHUB_REPOSITORY" -p momo-windows-setup.exe --dir "$RUNNER_TEMP/win-update-real/old"
+    - name: Install the baseline before joining the package job
+      shell: pwsh
+      env:
+        MODE: ${{ inputs.mode }}
+      run: |
+        $w = Join-Path $env:RUNNER_TEMP 'win-update-real'
+        & ./scripts/shell-move/win-update-real.ps1 -Mode $env:MODE -PrepareBaseline `
+          -OldSetup (Join-Path $w 'old\momo-windows-setup.exe') -OldVersion $env:OLD_VERSION -Out (Join-Path $w "out-$env:MODE")
+    - uses: ./.github/actions/update-candidate
+      with:
+        producer: win
+        path: ${{ runner.temp }}/win-update-real/new
     - name: Update the installed app
       shell: pwsh
       env:
@@ -35,7 +47,7 @@ runs:
       run: |
         $w = Join-Path $env:RUNNER_TEMP 'win-update-real'
         $feed = if ($env:STAND_IN -eq 'true') { @{ FeedScript = (Resolve-Path 'scripts/shell-move/feed.ts').Path } } else { @{} }
-        & ./scripts/shell-move/win-update-real.ps1 -Mode $env:MODE `
+        & ./scripts/shell-move/win-update-real.ps1 -Mode $env:MODE -UsePreparedBaseline `
           -OldSetup (Join-Path $w 'old\momo-windows-setup.exe') -NewSetup (Join-Path $w 'new\momo-windows-setup.exe') `
           -OldVersion $env:OLD_VERSION -NewVersion $env:EXPECTED_VERSION -Out (Join-Path $w "out-$env:MODE") -CpuLoad ([int]$env:CPU_LOAD) @feed
         if (-not $?) { exit 1 }

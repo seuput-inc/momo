@@ -410,7 +410,11 @@ describe("mac-update-gate.sh", () => {
 
 	it("takes the candidate's checks from the action's single mount, and checks it itself without them", () => {
 		const gate = script();
-		const action = read(".github/actions/mac-update-candidate/action.yml");
+		const steps = read(".github/actions/mac-update-candidate/action.yml");
+		expect(steps.match(/source scripts\/ci-check-update-dmg.sh/g)).toHaveLength(2);
+		const action = read("scripts/ci-check-update-dmg.sh");
+		expect(action).toContain('ditto "$APP" "$W/baseline.app"');
+		expect(gate).toContain('mv "$STAGED_BASELINE" "$APP"');
 		expect(action).toContain('echo "NEXT_VERIFIED_REQUIREMENT=$REQUIREMENT" >> "$GITHUB_ENV"');
 		expect(action).toContain("hdiutil attach -readonly -nobrowse -noautoopen -noverify");
 		expect(action.match(/hdiutil attach/g)).toHaveLength(1);

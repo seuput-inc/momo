@@ -25,7 +25,9 @@ WebView2 runtime version, tauri-shell.jsonl, logs\gui-runtime.jsonl, Application
 param(
 	[Parameter(Mandatory)] [ValidateSet('installer', 'feed')] [string] $Mode,
 	[Parameter(Mandatory)] [string] $OldSetup,
-	[Parameter(Mandatory)] [string] $NewSetup,
+	[Parameter(Mandatory, ParameterSetName='Update')] [string] $NewSetup,
+	[Parameter(Mandatory, ParameterSetName='Prepare')] [switch] $PrepareBaseline,
+	[Parameter(ParameterSetName='Update')] [switch] $UsePreparedBaseline,
 	[Parameter(Mandatory)] [string] $OldVersion,
 	[Parameter(Mandatory)] [string] $Out,
 	[string] $NewVersion = '',
@@ -36,12 +38,8 @@ $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path -LiteralPath $Out).Path
 $OldSetup = (Resolve-Path -LiteralPath $OldSetup).Path
-$NewSetup = (Resolve-Path -LiteralPath $NewSetup).Path
 . (Join-Path $PSScriptRoot 'win-update-common.ps1')
 $canary = Join-Path $userData 'win-update-real-canary.txt'
-
-if (-not $NewVersion) { $NewVersion = (Get-Item -LiteralPath $NewSetup).VersionInfo.ProductVersion }
-if ($NewVersion -notmatch '^\d+\.\d+\.\d+$') { throw "the candidate's version is '$NewVersion': pass -NewVersion" }
 
 function Get-WebView2 {
 	$guid = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
@@ -136,18 +134,24 @@ function Show-Package {
 
 # ---- the runner, and the candidate ------------------------------------------------------------------------------------
 $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
-Evidence "mode $Mode; old v$OldVersion; candidate v$NewVersion ($((Get-Item -LiteralPath $NewSetup).Length) bytes)"
-Evidence "runner: $([Environment]::OSVersion.VersionString); elevated $($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)); session '$env:SESSIONNAME'; explorer.exe processes $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count); WebView2 runtime $(Get-WebView2)"
-Show-Package
-# The runner image sets HKLM ...\Windows Error Reporting DontShowUI=1, so a crash never shows a window here; a person's
-# Windows does not have it. The throwaway VM gets the default back, so a crash shows what it would show them.
-$werKey = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting'
-Evidence "WER DontShowUI before: $((Get-ItemProperty -LiteralPath $werKey -ErrorAction SilentlyContinue).DontShowUI)"
-Remove-ItemProperty -LiteralPath $werKey -Name DontShowUI -ErrorAction SilentlyContinue
-Evidence "WER DontShowUI now: $((Get-ItemProperty -LiteralPath $werKey -ErrorAction SilentlyContinue).DontShowUI) (unset is the Windows default)"
+if (-not $PrepareBaseline) {
+	$NewSetup = (Resolve-Path -LiteralPath $NewSetup).Path
+	if (-not $NewVersion) { $NewVersion = (Get-Item -LiteralPath $NewSetup).VersionInfo.ProductVersion }
+	if ($NewVersion -notmatch '^\d+\.\d+\.\d+$') { throw "the candidate's version is '$NewVersion': pass -NewVersion" }
+	Evidence "mode $Mode; old v$OldVersion; candidate v$NewVersion ($((Get-Item -LiteralPath $NewSetup).Length) bytes)"
+	Evidence "runner: $([Environment]::OSVersion.VersionString); elevated $($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)); session '$env:SESSIONNAME'; explorer.exe processes $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count); WebView2 runtime $(Get-WebView2)"
+	Show-Package
+}
+if (-not $UsePreparedBaseline) {
+	# The runner image sets HKLM ...\Windows Error Reporting DontShowUI=1, so a crash never shows a window here; a person's
+	# Windows does not have it. The throwaway VM gets the default back, so a crash shows what it would show them.
+	$werKey = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting'
+	Evidence "WER DontShowUI before: $((Get-ItemProperty -LiteralPath $werKey -ErrorAction SilentlyContinue).DontShowUI)"
+	Remove-ItemProperty -LiteralPath $werKey -Name DontShowUI -ErrorAction SilentlyContinue
+	Evidence "WER DontShowUI now: $((Get-ItemProperty -LiteralPath $werKey -ErrorAction SilentlyContinue).DontShowUI) (unset is the Windows default)"
 
-Check (-not (Test-Path -LiteralPath $installDir) -and -not (Get-Entry)) 'the runner starts without an Momo install'
-
+	Check (-not (Test-Path -LiteralPath $installDir) -and -not (Get-Entry)) 'the runner starts without a Momo install'
+}
 $noOmp = Join-Path $env:TEMP 'no-omp.cmd'
 $noInstall = Join-Path $env:SystemRoot 'System32\whoami.exe'
 function Start-Old([string[]] $Arguments) {
@@ -201,12 +205,20 @@ $certImported = $false
 $bodySucceeded = $false
 
 try {
-	# ---- v0.131.0, as published ---------------------------------------------------------------------------------------------
-	$old = Start-Process -FilePath $OldSetup -ArgumentList '/S' -Wait -PassThru
-	Evidence "v$OldVersion setup /S exit code $($old.ExitCode)"
+	# ---- Baseline, as published ---------------------------------------------------------------------------------------------
+	if (-not $UsePreparedBaseline) {
+		$old = Start-Process -FilePath $OldSetup -ArgumentList '/S' -Wait -PassThru
+		Evidence "v$OldVersion setup /S exit code $($old.ExitCode)"
+		Check ($old.ExitCode -eq 0) "v$OldVersion setup succeeded"
+	}
 	$entry = Get-Entry
-	Check ($old.ExitCode -eq 0 -and (Test-Path -LiteralPath $exe)) "v$OldVersion is installed in $installDir"
+	Check (Test-Path -LiteralPath $exe) "v$OldVersion is installed in $installDir"
 	Check ($entry -and $entry.DisplayVersion -eq $OldVersion) "the uninstall entry says $OldVersion"
+	if ($PrepareBaseline) {
+		if ($script:failures.Count) { throw "Baseline installation failed: $script:failures" }
+		$bodySucceeded = $true
+		return
+	}
 	$oldVersionInfo = Get-ExeVersion
 	Evidence "installed exe version $($oldVersionInfo | ConvertTo-Json -Compress)"
 	$fileVersionTracks = [bool]($oldVersionInfo -and ($oldVersionInfo.file -like "$OldVersion*" -or $oldVersionInfo.product -like "$OldVersion*"))

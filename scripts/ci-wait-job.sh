@@ -1,20 +1,38 @@
 #!/usr/bin/env bash
-# Wait briefly for a sibling producer job (e.g. `bins (macos arm64, release)`) in this workflow run
-# to complete so the following cache restore hits instead of compiling a duplicate copy.
-# Strictly fail-open: if the job fails, disappears, exceeds the wait budget, or the API errors,
-# exits 0 so the caller's normal cache-miss build runs as a fallback.
+# Cache consumers can rebuild on a miss. Artifact consumers must see a successful
+# upload in this run and the packaging job must pass before they launch the app.
 set -euo pipefail
-
-job_name="${1:?usage: ci-wait-job.sh <job-name> [max-seconds]}"
-max_seconds="${2:-240}"
+job_name="${1:?usage: ci-wait-job.sh <job-name> [seconds] [step|--require-success] [--required]}"
+deadline=$((SECONDS + ${2:-240}))
+step=${3:-}
+required=${4:-}
+if [[ "$step" == --require-success ]]; then step=; required=--required; fi
 run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-deadline=$((SECONDS + max_seconds))
 
 while (( SECONDS < deadline )); do
-	status=$(gh api "$run/jobs?filter=latest&per_page=100" | jq -r --arg name "$job_name" '.jobs[] | select(.name == $name) | .status' 2>/dev/null || true)
-	if [ -z "$status" ] || [ "$status" = "completed" ]; then
-		exit 0
-	fi
-	sleep 5
+  if state=$(gh api "$run/jobs?filter=latest&per_page=100" | jq -er --arg name "$job_name" --arg step "$step" '
+    [.jobs[] | select(.name == $name)] | if length != 1 then "missing" else
+    .[0] | if .status == "completed" and .conclusion != "success" then "failed"
+    elif $step == "" then .conclusion // "waiting"
+    elif any(.steps[]; .name == $step and .conclusion == "success") then "success"
+    elif .status == "completed" then "missing step"
+    else "waiting" end end'); then
+    # Native jq can emit CRLF when launched from Git Bash on Windows.
+    case "${state%$'\r'}" in
+      success) exit 0 ;;
+      failed|"missing step") break ;;
+      missing) [[ "$required" == --required ]] || exit 0 ;;
+    esac
+  elif [[ "$required" != --required ]]; then exit 0
+  fi
+  # Three Windows shards and two updater jobs can be waiting for minutes.
+  # Poll less often while waiting on a complete binary producer.
+  case "$job_name" in
+    bins-win* | bins-linux) sleep 5 ;;
+    *) sleep 3 ;;
+  esac
 done
-exit 0
+if [[ "$required" == --required ]]; then
+  echo "::error::No successful ${step:-completion} for $job_name in run $GITHUB_RUN_ID"
+  exit 1
+fi
