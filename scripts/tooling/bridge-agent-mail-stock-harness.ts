@@ -39,7 +39,7 @@ export const PARALLEL = "PARALLEL-MARK run";
  */
 export const WAIT = "WAIT-MARK run";
 
-/** A prompt whose turn takes three steps, one shell call each (`sleep 2`), then replies. */
+/** A prompt whose turn takes three steps, one shell call each, then replies. */
 export const STEPS = "STEPS-MARK run";
 
 /** `STEPS` with the turn's first model request held until `release` (`held` resolves); it contains `STEPS`. */
@@ -168,7 +168,10 @@ export async function startProvider(): Promise<Provider> {
 				await released.promise;
 			}
 			if (shell && body.includes(STEPS) && results < 3) {
-				reply([{ id: `call_s${results + 1}`, name: shell, args: { command: "sleep 2" } }]);
+				// Only the first shell needs to stay busy for the sender. Still run both
+				// subsequent calls through stock, with distinct outputs and step boundaries.
+				const command = results === 0 ? "sleep 2" : `echo step-${results + 1}`;
+				reply([{ id: `call_s${results + 1}`, name: shell, args: { command } }]);
 				return;
 			}
 			if (shell && body.includes(HELD_SHELL) && results === 0) {
@@ -241,6 +244,7 @@ export interface Omp {
 export async function startOmp(
 	provider: Provider,
 	again?: { isolated: string; root: string; session: string },
+	assert = expect,
 ): Promise<Omp> {
 	const isolated = again?.isolated ?? mkdtempSync(join(tmpdir(), "momo-mail-"));
 	chmodSync(isolated, 0o700);
@@ -316,8 +320,8 @@ export async function startOmp(
 		clearTimeout(timer);
 		removeBridgeAddress(address);
 	});
-	await expect.poll(() => frames.some(frame => frame.type === "ready"), { timeout: 60_000 }).toBe(true);
-	await expect
+	await assert.poll(() => frames.some(frame => frame.type === "ready"), { timeout: 60_000 }).toBe(true);
+	await assert
 		.poll(
 			() =>
 				bridge.connect(1_000).then(

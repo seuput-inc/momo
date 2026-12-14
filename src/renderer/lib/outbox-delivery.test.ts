@@ -142,14 +142,15 @@ describe("outbox delivery", () => {
 		});
 		setLink("open");
 		stop = installOutboxDelivery();
-		await vi.waitFor(
-			() =>
-				expect(useOutboxStore.getState().items.map(item => [item.state, item.error])).toEqual([
-					["failed", "no model"],
-					["held", undefined],
-				]),
-			{ timeout: 10_000, interval: 100 },
-		);
+		// waitFor sleeps between polls even with a fake clock. Drive the retry itself,
+		// checking that the first failure doesn't immediately resend the prompt.
+		await vi.advanceTimersByTimeAsync(1999);
+		expect(sentPrompts().map(prompt => prompt.message)).toEqual(["cut"]);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(useOutboxStore.getState().items.map(item => [item.state, item.error])).toEqual([
+			["failed", "no model"],
+			["held", undefined],
+		]);
 		const prompts = sentPrompts();
 		expect(prompts.map(prompt => prompt?.message)).toEqual(["cut", "cut", "refused"]);
 		expect(prompts[0]?.deliveryId).toBe(prompts[1]?.deliveryId);
@@ -158,10 +159,8 @@ describe("outbox delivery", () => {
 		if (!refused) throw new Error("the refused message is gone");
 		refusing = false;
 		useOutboxStore.getState().patch(refused.id, { state: "held", error: undefined });
-		await vi.waitFor(() => expect(useOutboxStore.getState().items).toEqual([]), {
-			timeout: 10_000,
-			interval: 100,
-		});
+		await vi.advanceTimersByTimeAsync(0);
+		expect(useOutboxStore.getState().items).toEqual([]);
 		expect(sentPrompts().map(prompt => prompt?.message)).toEqual(["cut", "cut", "refused", "refused", "after"]);
 	});
 
@@ -185,7 +184,11 @@ describe("outbox delivery", () => {
 
 		setLink("open");
 		stop = installOutboxDelivery();
-		await vi.waitFor(() => expect(useOutboxStore.getState().items).toEqual([]), { timeout: 10_000, interval: 100 });
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(useOutboxStore.getState().items[0]?.misses).toBe(2);
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(openRequests).toHaveBeenCalledTimes(3);
+		expect(useOutboxStore.getState().items).toEqual([]);
 		expect(respondExtensionUi).not.toHaveBeenCalled();
 		expect(useToastStore.getState().toasts.map(toast => toast.message)).toEqual([
 			translate("outbox.answerClosed", { summary }),

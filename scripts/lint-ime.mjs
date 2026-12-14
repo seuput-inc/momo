@@ -12,6 +12,7 @@
  * it runs on every path.
  */
 import ts from "@typescript/typescript6";
+import { rendererTree } from "./lint-tsx.mjs";
 
 const ENTER_VALUES = new Set(["Enter", "NumpadEnter"]);
 const EQUALITY = new Set([
@@ -35,12 +36,12 @@ function isEnterLiteral(node) {
 }
 
 /**
- * @param {string} source
+ * @param {string | ts.SourceFile} source
  * @param {string} [fileName]
  * @returns {{ line: number; text: string }[]}
  */
 export function findImeViolations(source, fileName = "file.tsx") {
-	const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+	const file = rendererTree(source, fileName);
 	/** @type {{ line: number; text: string }[]} */
 	const found = [];
 	/** @type {Set<ts.Node>} */
@@ -59,7 +60,7 @@ export function findImeViolations(source, fileName = "file.tsx") {
 		// An escape comment above `const handler = () => …` sits in the statement's trivia, not the arrow's.
 		let statement = scope;
 		while (statement.parent && !ts.isStatement(statement)) statement = statement.parent;
-		const text = `${source.slice(statement.getFullStart(), statement.getStart(file))}${scope.getFullText(file)}`;
+		const text = `${file.text.slice(statement.getFullStart(), statement.getStart(file))}${scope.getFullText(file)}`;
 		if (GUARD.test(text)) return;
 		if (reported.has(scope)) return;
 		reported.add(scope);

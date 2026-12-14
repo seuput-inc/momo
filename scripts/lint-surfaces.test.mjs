@@ -46,6 +46,23 @@ describe("lint-surfaces --only", () => {
 		expect(good.stdout).toContain("surface policy: clean");
 	});
 
+	it("checks every renderer rule on the same source, preserving line numbers", () => {
+		const file = "src/renderer/Checks.tsx";
+		write(
+			file,
+			[
+				'if (e.key === "Enter") go();',
+				"void window.omp.run();",
+				"x.toLocaleString();",
+				"const icon = <Icon size={10} />;",
+			].join("\n"),
+		);
+		const result = run("--only", file);
+		expect(result.status).toBe(1);
+		for (const text of ["1  Enter without IME", "2  rejection not handled", "3  OS locale", "4  use an icon scale"])
+			expect(result.stderr).toContain(`Checks.tsx:${text}`);
+	});
+
 	it("rejects destination subtitles and numeric icons in secondary panels", () => {
 		const file = "src/renderer/components/panels/Example.tsx";
 		write(

@@ -8,6 +8,7 @@
  * statement. Links go through lib/open-external.ts, update buttons through stores/updater.ts runUpdaterAction.
  */
 import ts from "@typescript/typescript6";
+import { rendererTree } from "./lint-tsx.mjs";
 
 /** @param {ts.Expression} node */
 function startsAtWindowOmp(node) {
@@ -47,12 +48,12 @@ function handled(node) {
 }
 
 /**
- * @param {string} source
+ * @param {string | ts.SourceFile} source
  * @param {string} [fileName]
  * @returns {{ line: number; text: string }[]}
  */
 export function findUnhandledCalls(source, fileName = "file.tsx") {
-	const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+	const file = rendererTree(source, fileName);
 	/** @type {{ line: number; text: string }[]} */
 	const found = [];
 	/** @param {ts.Node} node */
@@ -61,7 +62,7 @@ export function findUnhandledCalls(source, fileName = "file.tsx") {
 			let statement = /** @type {ts.Node} */ (node);
 			while (statement.parent && !ts.isStatement(statement) && !ts.isJsxAttribute(statement))
 				statement = statement.parent;
-			const text = `${source.slice(statement.getFullStart(), statement.getStart(file))}${statement.getText(file)}`;
+			const text = `${file.text.slice(statement.getFullStart(), statement.getStart(file))}${statement.getText(file)}`;
 			if (!handled(node.expression) && !/\bunhandled-ok\b/.test(text)) {
 				const line = file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
 				found.push({ line, text: node.getText(file).split("\n")[0] });
