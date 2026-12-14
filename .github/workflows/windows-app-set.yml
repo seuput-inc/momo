@@ -8,8 +8,8 @@ on:
       win_e2e_grep:
         type: string
         default: "@smoke"
-permissions:
-  contents: read
+# Inherit the caller's read-only token. Only release.yml grants actions: read
+# for the binary producer checks. A diagnostic run needs only contents: read.
 jobs:
   win-e2e:
     runs-on: windows-latest
@@ -46,6 +46,15 @@ jobs:
         with:
           name: out
           path: out
+      - name: Join the Windows binary producers
+        if: inputs.release_set
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for leg in core test-automation memory; do
+            bash scripts/ci-wait-job.sh "bins-win (windows, $leg)" 2700 --require-success
+          done
       - if: inputs.release_set
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

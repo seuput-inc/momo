@@ -90,6 +90,56 @@ describe("release-ci-verify", () => {
 		}
 	});
 
+	it("overlaps package verification with both update downloads but never launches an unchecked candidate (#628)", () => {
+		const yaml = (file: string) => parse(fs.readFileSync(path.join(ROOT, ".github", file), "utf8"));
+		const { jobs } = yaml("workflows/release.yml");
+		const action = (name: string) => yaml(`actions/${name}/action.yml`).runs.steps;
+		const [wait, download, verified] = action("update-candidate");
+		expect(wait.run).toContain('"Upload update candidate" --required');
+		expect(download.uses).toMatch(/^actions\/download-artifact@/);
+		expect(download.with.name).toContain("inputs.producer");
+		expect(verified.run).toContain("--require-success");
+		expect(jobs["win-update-real"].strategy.matrix.mode).toEqual(["installer", "feed"]);
+		for (const [os, gate, updater, prerequisite] of [
+			["mac", "release-update-mac", "mac-update-candidate", "tauri"],
+			["win", "win-update-real", "win-update-real", "build"],
+		]) {
+			expect(jobs[gate].needs).toEqual(["prepare", prerequisite]);
+			expect(jobs[gate].permissions.actions).toBe("read");
+			expect(jobs[gate].steps.at(-1).uses).toBe(`./.github/actions/${updater}`);
+			const steps = jobs[os].steps;
+			const names = steps.map((step: { name?: string }) => step.name);
+			const upload = names.indexOf("Upload update candidate");
+			expect(names.indexOf("Package")).toBeGreaterThan(-1);
+			expect(upload).toBeGreaterThan(names.indexOf("Package"));
+			expect(steps[upload].with).toMatchObject({ name: `momo-${os}`, "compression-level": 0, overwrite: true });
+			expect(names.indexOf(os === "mac" ? "Verify bundle" : "Verify package")).toBeGreaterThan(upload);
+			expect(names.indexOf("Prove the shipped app has no WebDriver server")).toBeGreaterThan(upload);
+			expect(steps.some((step: { run?: string }) => step.run?.includes('"Stage checked native binaries"'))).toBe(
+				true,
+			);
+			const stages = action(updater);
+			const join = stages.findIndex((step: { uses?: string }) => step.uses === "./.github/actions/update-candidate");
+			expect(join).toBeGreaterThan(0);
+			expect(stages[join].with.producer).toBe(os);
+			expect(stages[join - 1].run).toContain(
+				os === "mac" ? 'ci-check-update-dmg.sh "$W/old.dmg"' : "-PrepareBaseline",
+			);
+			expect(stages[join + 1].run).toContain(
+				os === "mac" ? 'ci-check-update-dmg.sh "$NEXT_DMG"' : "-UsePreparedBaseline",
+			);
+			for (const required of [os, gate]) {
+				expect(jobs.publish.needs).toContain(required);
+				expect(jobs.publish.if).toContain(`needs.${required}.result == 'success'`);
+			}
+		}
+		expect(jobs.publish.needs).toContain("bins-win");
+		expect(jobs.publish.if).toContain("needs.bins-win.result == 'success'");
+		const rerun = jobs.publish.steps.find((step: { run?: string }) => step.run?.includes("filter=latest"));
+		for (const producer of ["mac", "win", "bins-win (windows, core)"])
+			expect(rerun.run).toContain(`attempt("${producer}")`);
+	});
+
 	it("keeps retired desktop runtime steps out of workflows and composite actions", () => {
 		const github = path.join(ROOT, ".github");
 		for (const file of fs.readdirSync(github, { recursive: true, encoding: "utf8" })) {

@@ -182,7 +182,11 @@ else
   rm -rf "$W/next.app"
 fi
 stop_app "$APP" >/dev/null 2>&1; rm -rf "$APP" "$APP.previous" "$APP.updating"
-copy_app "$CANDIDATE_DMG" "$APP" || fatal "the candidate's DMG holds Momo.app and it copies into /Applications"
+if [ -n "${STAGED_BASELINE:-}" ]; then
+  mv "$STAGED_BASELINE" "$APP" || fatal "the verified baseline moves into /Applications"
+else
+  copy_app "$CANDIDATE_DMG" "$APP" || fatal "the candidate's DMG holds Momo.app and it copies into /Applications"
+fi
 CANDIDATE_VERSION=$(bundle_version "$APP")
 [ -n "$CANDIDATE_VERSION" ] && [ "$CANDIDATE_VERSION" != "$NEXT_VERSION" ] && [ "$(printf '%s\n%s\n' "$CANDIDATE_VERSION" "$NEXT_VERSION" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" = "$NEXT_VERSION" ]
 check $? "the installed candidate ($CANDIDATE_VERSION) is lower than the offered build ($NEXT_VERSION)"
