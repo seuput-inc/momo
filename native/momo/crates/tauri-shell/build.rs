@@ -25,7 +25,14 @@ const WINDOWS_APP_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" stand
 </assembly>
 "#;
 
+#[path = "../core/release_link.rs"]
+mod release_link;
+
 fn main() {
+    // `scripts/build-tauri.ts`'s macOS release link arguments (`releaseLinkEnv`: export `_main` alone) go to this
+    // package's binaries only, `momo-shell` and the `Momo` launcher: ld64 otherwise puts every global symbol into each
+    // executable's export trie, whose bytes Apple's strip keeps.
+    release_link::forward();
     // Momo starts directly on Tauri 2 with no legacy Electron rollback target.
     println!("cargo:rustc-env=MOMO_LAST_ELECTRON_TAG=");
     // tauri.conf.json's `version` is the app's package.json, which tauri-build writes into the Windows version resource

@@ -4,10 +4,14 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import compatibility from "../src/shared/app-compatibility.json";
 import {
+	bundleIcons,
 	checkTauri,
 	RECORD_NAME,
 	REPO_ROOT,
+	releaseEnv,
+	sourceFiles,
 	sourceSha256,
 	type TauriBuildRecord,
 	TEST_AUTOMATION,
@@ -73,5 +77,49 @@ describe("the staged Tauri host's features", () => {
 		});
 		expect(out.status).toBe(0);
 		expect(out.stdout.trim()).toBe(sourceSha256());
+	});
+});
+
+describe("the release host's size", () => {
+	it("links the macOS executables to export `_main` alone and hands any other target no linker option", () => {
+		expect(releaseEnv("darwin")).toEqual({
+			CARGO_PROFILE_RELEASE_STRIP: "none",
+			MOMO_BIN_LINK_ARGS: "-Wl,-exported_symbol,_main",
+			MACOSX_DEPLOYMENT_TARGET: compatibility.minimumMacOS,
+		});
+		expect(releaseEnv("win32")).toEqual({});
+	});
+
+	it("fingerprints the shared link arguments and every icon tauri.conf.json names", () => {
+		expect(bundleIcons()).toEqual([
+			"resources/brand/default-window-icon.png",
+			"resources/icon.ico",
+			"resources/icon.icns",
+		]);
+		const files = sourceFiles();
+		for (const file of [
+			"native/momo/crates/tauri-shell/build.rs",
+			"native/momo/crates/core/release_link.rs",
+			"scripts/mac-strip.ts",
+			...bundleIcons(),
+		])
+			expect(files.has(file), file).toBe(true);
+	});
+
+	it("embeds a 64 px default window icon and keeps the full-size executable and bundle icons", () => {
+		const read = (file: string) => fs.readFileSync(path.join(REPO_ROOT, file));
+		// tauri-codegen decodes the PNG to raw RGBA in the macOS host: 64 × 64 × 4 bytes.
+		const png = read("resources/brand/default-window-icon.png");
+		expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([64, 64]);
+		// The Windows executable's icon resource (tauri-build) is the whole .ico, 16 to 256 px.
+		const ico = read("resources/icon.ico");
+		const icoSizes = Array.from({ length: ico.readUInt16LE(4) }, (_, i) => ico.readUInt8(6 + i * 16) || 256);
+		expect(icoSizes).toEqual([16, 24, 32, 48, 64, 128, 256]);
+		// The Dock's .icns up to 512 pt @2x (`ic10`, 1024 px).
+		const icns = read("resources/icon.icns");
+		const types: string[] = [];
+		for (let at = 8; at < icns.length; at += icns.readUInt32BE(at + 4))
+			types.push(icns.toString("latin1", at, at + 4));
+		expect(types).toEqual(expect.arrayContaining(["ic07", "ic08", "ic09", "ic10"]));
 	});
 });

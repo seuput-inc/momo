@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import compatibility from "../src/shared/app-compatibility.json";
 import { cargoEnv, cargoPath, rustcPath } from "./cargo";
-import { releaseStripEnv, stripMachO } from "./mac-strip";
+import { releaseLinkEnv, releaseStripEnv, stripMachO } from "./mac-strip";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const TAURI_DIR = path.join(REPO_ROOT, "native/momo/crates/tauri-shell");
@@ -40,16 +40,34 @@ function sha256(file: string): string {
 	return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
+/**
+ * The icons tauri.conf.json names, by repository path. tauri-build puts the `.ico` into the Windows executable's
+ * resources (its icon, and Tauri's default window icon there); on macOS `generate_context!` embeds the `.png` decoded to
+ * raw RGBA as the default window icon, which macOS windows never show, and, since this crate builds without
+ * `custom-protocol` (`dev`), the `.icns` as it is for the Dock. The `.png` is therefore the 64 px
+ * `resources/brand/default-window-icon.png`: the 1024 px `icon.png` put 4 MiB of pixels into `momo-shell`.
+ */
+export function bundleIcons(): string[] {
+	const config = JSON.parse(fs.readFileSync(path.join(TAURI_DIR, "tauri.conf.json"), "utf8")) as {
+		bundle: { icon: string[] };
+	};
+	return config.bundle.icon.map(icon =>
+		path.relative(REPO_ROOT, path.resolve(TAURI_DIR, icon)).replaceAll(path.sep, "/"),
+	);
+}
+
 /** Every source file the host is built from, by repository path, with its hash. */
-function sourceFiles(): Map<string, string> {
+export function sourceFiles(): Map<string, string> {
 	const files = new Map<string, string>();
 	// Outside the crates: the toolchain, the core's owner (one file the host links from the core crate, `#[path]` in
-	// tauri-shell src/cores.rs), the core IPC channel manifest (`include_str!` in ipc_router.rs), the core workspace's
-	// manifest (it gives `crates/shellenv`, one of its members, its edition and lints), and the tray's pictures that
-	// tauri-shell/src/tray.rs embeds.
+	// tauri-shell src/cores.rs), the release link arguments build.rs shares with the core (`#[path]`), the core IPC
+	// channel manifest (`include_str!` in ipc_router.rs), the core workspace's manifest (it gives `crates/shellenv`, one
+	// of its members, its edition and lints), the tray's pictures that tauri-shell/src/tray.rs embeds, and the icons
+	// tauri.conf.json names (`bundleIcons`).
 	for (const file of [
 		"native/momo/rust-toolchain.toml",
 		"native/momo/crates/core/src/owner.rs",
+		"native/momo/crates/core/release_link.rs",
 		"native/momo/crates/base/src/fs/path.rs",
 		"native/momo/crates/core/src/ipc/channels.json",
 		"native/momo/crates/core/src/ipc/paired-shell.json",
@@ -60,6 +78,7 @@ function sourceFiles(): Map<string, string> {
 		"resources/brand/tray@2x.png",
 		"resources/brand/trayTemplate.png",
 		"resources/brand/trayTemplate@2x.png",
+		...bundleIcons(),
 	])
 		files.set(file, sha256(path.join(REPO_ROOT, file)));
 	for (const root of [
@@ -91,6 +110,20 @@ export function sourceSha256(files = sourceFiles()): string {
 function changedSources(before: Map<string, string>, after: Map<string, string>): string[] {
 	const names = new Set([...before.keys(), ...after.keys()]);
 	return [...names].filter(name => before.get(name) !== after.get(name)).sort();
+}
+
+/**
+ * The release build's environment on `platform`. macOS: cargo links unstripped (Apple's strip runs on the staged copy,
+ * `releaseStripEnv`), each executable exports `_main` alone (`releaseLinkEnv`, which build.rs hands the package's own
+ * binaries through `crates/core/release_link.rs`: `momo-shell` and the `Momo` launcher) and the target is the app's
+ * floor. Elsewhere nothing, so no `-Wl,` option reaches MSVC's `link.exe`.
+ */
+export function releaseEnv(platform: string = process.platform): Record<string, string> {
+	return {
+		...releaseStripEnv(platform),
+		...releaseLinkEnv(platform),
+		...(platform === "darwin" ? { MACOSX_DEPLOYMENT_TARGET: compatibility.minimumMacOS } : {}),
+	};
 }
 
 export function stagedDir(): string {
@@ -142,12 +175,7 @@ export async function buildTauri(testAutomation = false): Promise<string> {
 	const bins = ["momo-tauri-shell", ...(process.platform === "darwin" ? ["momo-launcher"] : [])];
 	const sourcesBefore = sourceFiles();
 	const sourceBefore = sourceSha256(sourcesBefore);
-	const env = {
-		...cargoEnv(cargo),
-		CARGO_TARGET_DIR: targetDir,
-		...releaseStripEnv(),
-		...(process.platform === "darwin" ? { MACOSX_DEPLOYMENT_TARGET: compatibility.minimumMacOS } : {}),
-	};
+	const env = { ...cargoEnv(cargo), CARGO_TARGET_DIR: targetDir, ...releaseEnv() };
 	const features = testAutomation ? [TEST_AUTOMATION] : [];
 	const args = ["build", "--locked", "--release", ...features.flatMap(name => ["--features", name])];
 	const child = Bun.spawn([cargo, ...args, ...bins.flatMap(name => ["--bin", name])], {

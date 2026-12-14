@@ -77,6 +77,7 @@ describe("brand mark sources", () => {
 			"icon.ico",
 			"dmg-background.tiff",
 			"brand/app-icon.png",
+			"brand/default-window-icon.png",
 			"brand/social-preview.png",
 			"brand/tray.png",
 			"brand/tray@2x.png",

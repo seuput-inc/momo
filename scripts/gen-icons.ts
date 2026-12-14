@@ -3,7 +3,8 @@
  * - writes the SVGs in scripts/brand-svgs.ts (resources/icon-source*.svg,
  *   resources/brand/*.svg) and, into src/renderer/index.html and web.html, the
  *   favicon data URL and the first-paint mark (`brandHtml`), then rasterizes the SVGs:
- * - icon-source.svg → icon.png (1024px master: dev dock icon); on macOS,
+ * - icon-source.svg → icon.png (1024px master) and brand/default-window-icon.png
+ *   (64px: the Tauri host's default window icon, tauri.conf.json); on macOS,
  *   icon.icns (via an iconset + iconutil) from icon-source.svg above 48px and
  *   icon-source-small.svg at 48px and below.
  * - brand/mark-tile.svg / mark-tile-small.svg (same size split) → icon.ico
@@ -41,6 +42,12 @@ const brand = path.join(resources, "brand");
 const iconset = path.join(resources, "icon.iconset");
 /** The 256 px window / About / notification icon. */
 const APP_ICON_PX = 256;
+/**
+ * tauri.conf.json's PNG: `generate_context!` embeds it decoded to raw RGBA as the host's default window icon on macOS,
+ * which shows no window icon (Windows reads its own from icon.ico in the executable). 64 px is 16 KiB of `momo-shell`;
+ * the 1024 px icon.png was 4 MiB.
+ */
+const DEFAULT_WINDOW_ICON_PX = 64;
 
 // (name, px) pairs for the macOS iconset; @2x entries are double resolution.
 const ICONSET: [string, number][] = [
@@ -129,6 +136,7 @@ async function main(): Promise<void> {
 	const mono = source("brand/mark-mono.svg");
 
 	await Bun.write(path.join(resources, "icon.png"), await render(appIcon, 1024));
+	await Bun.write(path.join(brand, "default-window-icon.png"), await render(appIcon, DEFAULT_WINDOW_ICON_PX));
 
 	if (process.platform === "darwin") {
 		await fs.rm(iconset, { recursive: true, force: true });
