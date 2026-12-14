@@ -377,6 +377,7 @@ esac
 const UDID: &str = "A1B2C3D4-0000-4000-8000-00000000000A";
 
 /// `sim_input::WAITS` cut down for a test that runs them out: a deaf helper's key and end, the paste settle.
+#[cfg(unix)]
 const SHORT_WAITS: sim_input::Waits = sim_input::Waits {
     key: Duration::from_millis(400),
     finish: Duration::from_millis(200),
