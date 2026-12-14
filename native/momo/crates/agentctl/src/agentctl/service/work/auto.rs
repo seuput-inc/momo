@@ -579,9 +579,10 @@ impl AgentControl {
             && state.last.dispatch == dispatch
             && matches!(state.last.kind, MailKind::Done | MailKind::Review)
         {
-            // post_during records state before delivery. Retry a failed one-off
-            // with its original id, kind and attachments before retiring it.
-            if !open_item && !self.mailbox.dispatch_finished(&tab.tab_id, &caller.tab_id) {
+            // post_during records state before delivery. Retry a failed delivery with its original id, kind and
+            // attachments: an item's worker too, whose report stood unseen, its opener never woken and its worker slot
+            // held for good (#626).
+            if !self.mailbox.dispatch_finished(&tab.tab_id, &caller.tab_id) {
                 self.mailbox
                     .post_during(state.last.clone(), state.busy_since)
                     .await
@@ -943,12 +944,17 @@ impl AgentControl {
             AutoCloseFacts {
                 opened_by_agent: tab.auto_closable,
                 stored: tab.session_path.is_some(),
+                // A lane that took the messages its opener sent during the turn that ended starts its next turn with
+                // them; between the two the pool shows the tab idle on the ended turn. That ending is no answer to them
+                // (#626): judged then, it was told as the latest dispatch's (a "never replied" problem), and the real
+                // answer of the turn that followed was never told.
                 idle: asleep
                     || down
                     || state.is_some_and(|s| {
                         !s.is_streaming
                             && !s.is_compacting
                             && s.queued_message_count.unwrap_or_default() == 0.0
+                            && s.agent_messages_pending != Some(true)
                     }),
                 settled: asleep || state.and_then(|state| state.is_settled) != Some(false),
                 answered: !trim(last.unwrap_or("")).is_empty(),

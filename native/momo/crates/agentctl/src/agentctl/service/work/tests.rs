@@ -7,6 +7,7 @@ mod bot_delete;
 mod bot_flow;
 mod bot_memory;
 mod bot_provenance;
+mod dispatch_queue;
 #[cfg(target_os = "linux")]
 mod item_cost;
 mod item_mail;

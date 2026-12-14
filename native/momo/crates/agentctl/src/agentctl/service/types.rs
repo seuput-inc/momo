@@ -810,6 +810,11 @@ pub struct SessionStateInfo {
     pub todo_phases: Vec<TodoPhase>,
     #[serde(default)]
     pub queued_message_count: Option<f64>,
+    /// A lane of another backend still holds work for this session that no queue shows: other sessions' messages
+    /// waiting for the turn that just ended, or the prompt it starts with them while its backend starts the turn
+    /// (`agentMessagesPending`, `AgentBackend::may_sleep`). omp says nothing (`None`).
+    #[serde(default)]
+    pub agent_messages_pending: Option<bool>,
     #[serde(default)]
     pub turn_state: Option<TurnStateBrief>,
     #[serde(default)]
