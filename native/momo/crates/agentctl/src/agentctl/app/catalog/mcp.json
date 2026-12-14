@@ -1,0 +1,16 @@
+[
+ {"id":"github","title":"GitHub","category":"dev","url":"https://api.githubcopilot.com/mcp/","input":"token"},
+ {"id":"context7","title":"Context7","category":"docs","url":"https://mcp.context7.com/mcp"},
+ {"id":"filesystem","title":"Filesystem","category":"data","command":"npx","args":["-y","@modelcontextprotocol/server-filesystem"],"input":"directory"},
+ {"id":"playwright","title":"Playwright","category":"web","command":"npx","args":["-y","@playwright/mcp@latest"]},
+ {"id":"notion","title":"Notion","category":"team","url":"https://mcp.notion.com/mcp","oauth":true},
+ {"id":"linear","title":"Linear","category":"team","url":"https://mcp.linear.app/mcp","oauth":true},
+ {"id":"supabase","title":"Supabase","category":"data","url":"https://mcp.supabase.com/mcp","oauth":true},
+ {"id":"figma","title":"Figma","category":"team","url":"https://mcp.figma.com/mcp","oauth":true},
+ {"id":"sentry","title":"Sentry","category":"dev","url":"https://mcp.sentry.dev/mcp","oauth":true},
+ {"id":"memory","title":"Memory","category":"data","command":"npx","args":["-y","@modelcontextprotocol/server-memory"]},
+ {"id":"fetch","title":"Fetch","category":"web","command":"uvx","args":["mcp-server-fetch"]},
+ {"id":"sequential-thinking","title":"Sequential Thinking","category":"dev","command":"npx","args":["-y","@modelcontextprotocol/server-sequential-thinking"]},
+ {"id":"neon","title":"Neon Postgres","category":"data","url":"https://mcp.neon.tech/mcp","oauth":true},
+ {"id":"openai-docs","title":"OpenAI Docs","category":"docs","url":"https://developers.openai.com/mcp"}
+]

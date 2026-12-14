@@ -1056,3 +1056,64 @@ async fn orchestration_set_refuses_what_the_models_do_not_offer_before_writing()
         "only the last call reached the write"
     );
 }
+
+#[tokio::test]
+async fn mcp_catalog_and_sensitive_actions_share_settings_commands() {
+    let fake = Fake::new();
+    let control = control(&fake);
+    fake.world().full = true;
+    let results = control
+        .run(
+            "tab",
+            Some(&json!("extensions.mcp_catalog")),
+            Some(&json!({"query":"CONTEXT","category":"docs"})),
+        )
+        .await
+        .unwrap();
+    assert!(results.contains("context7") && !results.contains("github"));
+    control
+        .run(
+            "tab",
+            Some(&json!("extensions.mcp_install_preset")),
+            Some(&json!({"id":"github"})),
+        )
+        .await
+        .unwrap();
+    for action in ["disable", "enable", "remove"] {
+        control
+            .run(
+                "tab",
+                Some(&json!("extensions.mcp_manage")),
+                Some(&json!({"action":action,"name":"github","scope":"user"})),
+            )
+            .await
+            .unwrap();
+    }
+    refused(
+        &control,
+        "extensions.mcp_manage",
+        json!({"action":"remove","name":"github"}),
+    )
+    .await;
+    refused(
+        &control,
+        "extensions.mcp_manage",
+        json!({"action":"test","name":"github"}),
+    )
+    .await;
+    let world = fake.world();
+    assert_eq!(world.rpcs.len(), 5);
+    assert_eq!(
+        world.rpcs[0]["config"]["headers"]["Authorization"],
+        "Bearer ${GITHUB_TOKEN}"
+    );
+    assert_eq!(
+        world.rpcs[3],
+        json!({"type":"mcp_action","action":"remove","scope":"user","name":"github"})
+    );
+    assert_eq!(world.rpcs[4], json!({"type":"mcp_test","name":"github"}));
+    assert_eq!(
+        rpc_tier(&json!({"type":"mcp_test","name":"x","config":{}}), true),
+        Tier::Never
+    );
+}

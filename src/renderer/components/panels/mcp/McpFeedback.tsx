@@ -15,12 +15,12 @@ export type McpTestView =
 	| { kind: "error"; error: string };
 
 /** Map a raw mcp_test `data` payload onto the inline result view model. */
-export function summarizeMcpTestData(data: unknown): McpTestView {
+export function summarizeMcpTestData(data: unknown, limit = MCP_TEST_SHOWN_LIMIT): McpTestView {
 	const payload = data as { ok?: boolean; toolNames?: string[]; toolCount?: number; error?: string } | undefined;
 	if (payload?.ok !== true) return { kind: "error", error: payload?.error ?? "" };
 	const names = payload.toolNames ?? [];
 	const toolCount = payload.toolCount ?? names.length;
-	const shown = names.slice(0, MCP_TEST_SHOWN_LIMIT);
+	const shown = names.slice(0, limit);
 	return { kind: "ok", toolCount, shown, extra: Math.max(0, Math.max(names.length, toolCount) - shown.length) };
 }
 
@@ -71,7 +71,7 @@ export function McpTestResultView({
 				)}
 				{onDismiss && (
 					<IconButton
-						className="-my-1 -mr-1.5"
+						className="-my-1 -mr-1.5 min-h-9 min-w-9"
 						icon={<X />}
 						label={t("mcp.test.dismiss")}
 						onClick={onDismiss}
@@ -80,10 +80,10 @@ export function McpTestResultView({
 				)}
 			</div>
 			{!isError && view.shown.length > 0 && (
-				<div className="mt-1 flex flex-wrap items-center gap-1">
+				<div className="mt-1 flex max-h-48 flex-wrap overflow-y-auto items-center gap-1">
 					{view.shown.map(name => (
 						<code
-							className="rounded-(--sc-radius-xs) bg-(--sc-selected) px-1.5 py-px font-mono text-sc-xs text-(--sc-text-secondary)"
+							className="break-all rounded-(--sc-radius-xs) bg-(--sc-selected) px-1.5 py-px font-mono text-sc-xs text-(--sc-text-secondary)"
 							key={name}
 						>
 							{name}

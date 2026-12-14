@@ -802,11 +802,16 @@ pub(in crate::pool) async fn command(
     // Keep the app action allowlist as narrow as agentctl/app/guard.rs.
     if pool::desktop_gui::repository_command(&kind)
         || matches!(kind.as_str(), "get_mcp_servers" | "mcp_add" | "mcp_reauth")
-        || (kind == "mcp_action" && request["action"] == "adopt")
+        || (kind == "mcp_action"
+            && matches!(
+                request["action"].as_str(),
+                Some("adopt" | "enable" | "disable" | "remove")
+            ))
+        || (kind == "mcp_test" && request["name"].is_string() && request.get("config").is_none())
     {
         let timeout = match kind.as_str() {
             "mcp_reauth" => Duration::from_secs(360),
-            "mcp_add" | "mcp_action" => Duration::from_secs(60),
+            "mcp_add" | "mcp_action" | "mcp_test" => Duration::from_secs(60),
             _ => timeout,
         };
         return pool::desktop_gui::page(

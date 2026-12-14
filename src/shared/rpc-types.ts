@@ -532,7 +532,13 @@ export type RpcCommand =
 	| { id?: string; type: "fork_from"; entryId: string }
 	| { id?: string; type: "switch_leaf"; entryId: string; summarize?: boolean; customInstructions?: string }
 	| { id?: string; type: "get_command_arg_completions"; command: string; prefix: string }
-	| { id?: string; type: "mcp_add"; name: string; config: RpcMcpServerInput; scope?: "user" | "project" }
+	| {
+			id?: string;
+			type: "mcp_add";
+			name: string;
+			config: RpcMcpServerInput | { preset: string; input?: string };
+			scope?: "user" | "project";
+	  }
 	| { id?: string; type: "mcp_test"; name?: string; config?: RpcMcpServerInput }
 	| { id?: string; type: "mcp_reauth"; name: string }
 	| { id?: string; type: "mcp_reauth_cancel"; name: string }
@@ -1196,6 +1202,8 @@ export interface RpcContextFilesResult {
 
 /** A configured or discovered MCP server with live connection state. */
 export interface RpcMcpServerInfo {
+	toolNames?: string[];
+	edit?: Pick<RpcMcpServerInput, "command" | "args" | "env" | "url" | "headers">;
 	name: string;
 	transport: "stdio" | "http" | "sse" | "unknown";
 	status: "connected" | "connecting" | "disconnected";
@@ -1251,6 +1259,7 @@ export interface RpcMcpServersResult {
 
 /** Input for adding an MCP server (C1 wizard). */
 export interface RpcMcpServerInput {
+	edit?: boolean;
 	transport: "stdio" | "http" | "sse";
 	command?: string;
 	args?: string[];

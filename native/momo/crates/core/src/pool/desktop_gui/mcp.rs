@@ -66,12 +66,34 @@ pub(super) async fn run(
     omp: bool,
 ) -> R<Value> {
     let (method, helper) = route;
+    if method == "mcp_add"
+        && let Some(id) = params["config"]["preset"].as_str()
+    {
+        let config =
+            crate::agentctl::app::catalog::mcp::resolve(id, params["config"]["input"].as_str())?;
+        params["name"] = json!(id);
+        params["scope"] = json!("user");
+        params["config"] = config;
+    }
+    let allowed = cwd
+        .and_then(crate::agentctl::service::bot_host_mcp)
+        .flatten();
+    if matches!(method, "mcp_add" | "mcp_action" | "mcp_test" | "mcp_reauth")
+        && let Some(name) = params["name"].as_str()
+        && let Some(allowed) = &allowed
+        && !allowed.iter().any(|server| server == name)
+    {
+        return Err(Fault::new(
+            "not_allowed",
+            "This bot cannot manage that server.",
+        ));
+    }
     let result = if omp {
         session::bridge(lane, method, &params, timeout).await?
     } else {
         let cwd = cwd.ok_or_else(super::super::no_desktop)?;
         params["cwd"] = json!(cwd);
-        params["hostMcp"] = json!(crate::agentctl::service::bot_host_mcp(cwd).flatten());
+        params["hostMcp"] = json!(allowed);
         folder(lane, helper, &params, timeout).await?
     };
     if let Some(busy) = result["busy"].as_str() {
@@ -163,6 +185,51 @@ async fn mcp_adapter_app_add_is_visible_in_settings_without_a_bridge() {
     assert!(settings["data"]["servers"][0].get("offReason").is_none());
     assert_eq!(app(list).await.unwrap(), settings);
     assert!(agent.join("mcp.json").is_file());
+    // The preset passes through the real writer. All four adapters read the
+    // same change, including when a bot owner narrows its host access.
+    use crate::agent::{
+        DirectApiProvider,
+        user_mcp::{UserMcp, UserMcpSource},
+    };
+    let added = super::page(
+        &ctx,
+        "held",
+        &json!({"command":{"type":"mcp_add","name":"memory","config":{"preset":"memory"}}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(added["data"]["server"]["name"], "memory", "{added}");
+    let check = |enabled: bool| {
+        for backend in [
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+        ] {
+            for allowed in [None, Some(vec!["docs".to_string()])] {
+                let expected = enabled && allowed.is_none();
+                let mut loaded = UserMcp::load(
+                    &UserMcpSource {
+                        agent_dir: agent.clone(),
+                        allowed,
+                    },
+                    &cwd,
+                    0,
+                );
+                loaded.keep_reachable(backend);
+                assert_eq!(loaded.servers.iter().any(|s| s.name == "memory"), expected);
+            }
+        }
+    };
+    check(true);
+    for action in ["disable", "enable", "remove"] {
+        let reply =
+            app(json!({"type":"mcp_action","action":action,"name":"memory","scope":"user"}))
+                .await
+                .unwrap();
+        assert_eq!(reply["success"], true, "{reply}");
+        check(action == "enable");
+    }
     assert!(calls.try_recv().is_err());
     ctx.name_lane("held", None);
     task.await.unwrap();

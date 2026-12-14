@@ -17,7 +17,8 @@ import {
 	type SkillInfo,
 	skillRow,
 } from "../extensions/discovery-core";
-import { foreignUserChecks, offReasonOf } from "../extensions/mcp-core";
+import { editFields, foreignUserChecks, mcpDisplayUrl, offReasonOf } from "../extensions/mcp-core";
+import { withExternal } from "../extensions/mcp-external";
 import { loadOmpModule } from "../omp-package";
 import { projectFinding, projectScan } from "../security-core";
 import {
@@ -443,9 +444,16 @@ async function mcpServers(params: unknown) {
 				enabled: live !== undefined && !blocked,
 				...(offReason ? { offReason } : {}),
 				authed: false,
-				...(scope ? { scope } : {}),
+				...(scope
+					? {
+							scope,
+							...(mcpAllowed(params, item.name)
+								? editFields((scope === "project" ? project : user).mcpServers?.[item.name])
+								: {}),
+						}
+					: {}),
 				...(item.command ? { command: item.command } : {}),
-				...(item.url ? { url: withoutCredentials(item.url) } : {}),
+				...(item.url ? { url: mcpDisplayUrl(item.url) } : {}),
 			});
 		}
 		return { servers, configs: active.configs };
@@ -455,7 +463,7 @@ async function mcpServers(params: unknown) {
 	const auth = await mcpAuthStates(enabled).catch(() => undefined);
 	const connections = await liveStates(cwd, enabled, auth).catch(() => undefined);
 	return {
-		servers: servers
+		servers: (await withExternal(servers, name => mcpAllowed(params, name)))
 			.map(server => {
 				const state = server.enabled ? auth?.get(server.name) : undefined;
 				const connection = server.enabled ? connections?.get(server.name) : undefined;

@@ -1,7 +1,6 @@
 /**
- * Settings › Tools & extensions › MCP servers with nothing configured: the
- * empty state carries the only "Add server" action and says there are none,
- * so the toolbar repeats neither the action nor a "0 servers" count.
+ * Settings › Tools & extensions › MCP servers with nothing configured and
+ * the first preset installed from the catalog.
  */
 
 import { parseHTML } from "linkedom";
@@ -37,17 +36,26 @@ afterEach(async () => {
 	vi.restoreAllMocks();
 });
 
-it("an empty MCP list shows one Add server action and no zero count", async () => {
+async function openMcpHub() {
+	const mcpAdd = vi.fn(async () => ({ success: true }));
+	const mcpTest = vi.fn(async () => ({
+		success: true,
+		data: { ok: true, toolCount: 1, toolNames: ["query-docs"] },
+	}));
 	const getMcpServers = vi.fn(async () => ({
 		type: "response",
 		command: "mcp",
 		success: true,
-		data: { servers: [] },
+		data: {
+			servers: mcpAdd.mock.calls.length
+				? [{ name: "context7", transport: "http", enabled: true, status: "connected", toolCount: 1 }]
+				: [],
+		},
 	}));
 	const prefs = { get: vi.fn(async () => undefined), set: vi.fn(async () => undefined) };
 	const controlSocket = { failure: vi.fn(async () => null) };
 	Object.assign(window as unknown as Record<string, unknown>, {
-		omp: { rpc: { getMcpServers }, prefs, controlSocket },
+		omp: { rpc: { getMcpServers, mcpAdd, mcpTest }, prefs, controlSocket },
 	});
 	useSessionStore.setState({ status: "ready", cwd: "/repo" });
 	useTabsStore.setState({
@@ -71,6 +79,11 @@ it("an empty MCP list shows one Add server action and no zero count", async () =
 		await Promise.resolve();
 	});
 
+	return { getMcpServers, mcpAdd, mcpTest };
+}
+
+it("an empty MCP list shows one Add server action and no zero count", async () => {
+	const { getMcpServers } = await openMcpHub();
 	expect(getMcpServers).toHaveBeenCalledTimes(1);
 	const text = document.body.textContent ?? "";
 	expect(text).toContain("No MCP servers configured.");
@@ -79,4 +92,18 @@ it("an empty MCP list shows one Add server action and no zero count", async () =
 	);
 	expect(add).toHaveLength(1);
 	expect(text).not.toContain("0 servers");
+});
+
+it("one click installs a native preset, tests it by name and shows the tools and installed badge", async () => {
+	const { mcpAdd, mcpTest } = await openMcpHub();
+	const card = '[data-mcp-preset="context7"]';
+	const button = document.querySelector(`${card} button`);
+	expect(button).toBeTruthy();
+	await act(async () => {
+		button?.dispatchEvent(new Event("click", { bubbles: true }));
+	});
+	expect(mcpAdd).toHaveBeenCalledWith("context7", { preset: "context7" }, "user");
+	expect(mcpTest).toHaveBeenCalledWith({ name: "context7" });
+	expect(document.querySelector(card)?.textContent).toContain("Installed");
+	expect(document.querySelector('[data-mcp-row="context7"]')?.textContent).toContain("query-docs");
 });

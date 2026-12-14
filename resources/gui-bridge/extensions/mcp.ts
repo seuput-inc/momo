@@ -20,7 +20,17 @@ import type { BridgeEnv, BridgeMethod, BridgeMethods } from "../types";
 import { botMcpScope, botScopeRefusal, scopeAllows, scopeRefusal } from "./mcp-bot-scope";
 import { installMcpConfigRenameRetry } from "./mcp-config-rename";
 import type { McpSyncResult } from "./mcp-contracts";
-import { adoptedEntry, authStateOf, foreignUserChecks, inputToServerConfig, offReasonOf } from "./mcp-core";
+import {
+	adoptedEntry,
+	authStateOf,
+	editedConfig,
+	editFields,
+	foreignUserChecks,
+	inputToServerConfig,
+	mcpDisplayUrl,
+	offReasonOf,
+} from "./mcp-core";
+import { externalServers, withExternal } from "./mcp-external";
 import { OAUTH_PASTE_PROMPT } from "./oauth-contracts";
 import { errorMessage, optScope, paramsOf, requireString } from "./shared";
 
@@ -279,25 +289,31 @@ async function listMcpServers(session: AgentSession) {
 		// The person's own reasons first; otherwise a server this bot's owner did not allow says so.
 		const offReasonHere = offReason ?? (scopeAllows(allowed, name) ? undefined : ({ kind: "botScope" } as const));
 		const lastError = failures.get(name);
+		const toolNames = tools.filter(tool => tool.mcpServerName === name).map(tool => tool.mcpToolName);
 		const alsoIn = scope !== undefined ? foreignAlso.get(name) : undefined;
 		return {
 			name,
 			transport: config?.type ?? (config ? "stdio" : "unknown"),
 			status: manager?.getConnectionStatus(name) ?? "disconnected",
-			toolCount: tools.filter(tool => tool.mcpServerName === name).length,
-			enabled,
+			toolNames,
+			toolCount: toolNames.length,
+			enabled: enabled && scopeAllows(allowed, name),
+			...(scope && scopeAllows(allowed, name)
+				? editFields((scope === "project" ? projectConfig : userConfig).mcpServers?.[name])
+				: {}),
 			authed: credential !== undefined || headerAuth,
 			...(scope !== undefined ? { scope } : {}),
 			...(config && "command" in config && config.command ? { command: config.command } : {}),
-			...(url ? { url } : {}),
+			...(url ? { url: mcpDisplayUrl(url) } : {}),
 			authState,
 			...(offReasonHere ? { offReason: offReasonHere } : {}),
 			...(alsoIn ? { alsoIn } : {}),
 			...(lastError ? { lastError } : {}),
 		};
 	});
-	servers.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
-	return servers;
+	const combined = await withExternal(servers, name => scopeAllows(allowed, name));
+	combined.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+	return combined;
 }
 
 async function mcpAction(session: AgentSession, name: string, action: unknown, scope: "user" | "project" | undefined) {
@@ -412,12 +428,7 @@ async function adoptServer(session: AgentSession, name: string) {
 		import("../omp/pi-utils"),
 	]);
 	const { loadCapability } = capability;
-	const { supported, isForeignUserProvider, isUserSourceEnabled } = foreignUserChecks(capability);
-	if (!supported) {
-		throw new Error(
-			"Importing MCP servers from other tools' user configs is not supported on this omp version; add the server directly to omp's MCP config instead.",
-		);
-	}
+	const { isForeignUserProvider, isUserSourceEnabled } = foreignUserChecks(capability);
 	const cwd = session.sessionManager.getCwd();
 	const inventory = await loadCapability<MCPServer>("mcps", {
 		cwd,
@@ -432,16 +443,19 @@ async function adoptServer(session: AgentSession, name: string) {
 			isForeignUserProvider(server._source.provider) &&
 			!isUserSourceEnabled(server._source.provider),
 	);
-	if (!foreign) throw new Error(`Server "${name}" is not declared only in another tool's config.`);
+	const fallback = foreign ? undefined : (await externalServers()).get(name);
+	if (!foreign && !fallback) throw new Error(`Server "${name}" is not declared only in another tool's config.`);
 	const userPath = getMCPConfigPath("user", cwd);
-	const entry = adoptedEntry(foreign as unknown as Record<string, unknown>, inferMcpTransport(foreign), process.env);
+	const entry = foreign
+		? adoptedEntry(foreign as unknown as Record<string, unknown>, inferMcpTransport(foreign), process.env)
+		: fallback?.config;
 	await addMCPServer(userPath, name, entry as unknown as MCPServerConfig);
 	const result = await syncMcpServers(session, [name]);
 	const manager = await mcpManager();
 	return {
 		name,
 		action: "adopt" as const,
-		from: foreign._source.providerName,
+		from: foreign?._source.providerName ?? fallback?.tool,
 		status: manager?.getConnectionStatus(name) ?? "disconnected",
 		...(result.failed.includes(name)
 			? { error: (await connectFailures(manager)).get(name) ?? "connect failed" }
@@ -665,12 +679,15 @@ export const methods: BridgeMethods = {
 			const name = requireString(p, "name");
 			if (!name.trim()) throw new Error("Server name cannot be empty");
 			const session = env.session();
-			const [{ addMCPServer }, { getMCPConfigPath }] = await Promise.all([
+			const [{ addMCPServer, updateMCPServer, readMCPConfigFile }, { getMCPConfigPath }] = await Promise.all([
 				import("../omp/pi-coding-agent/mcp/config-writer"),
 				import("../omp/pi-utils"),
 			]);
 			const filePath = getMCPConfigPath(optScope(p) ?? "project", session.sessionManager.getCwd());
-			await addMCPServer(filePath, name, inputToServerConfig(p.config) as MCPServerConfig);
+			if (paramsOf(p.config).edit === true) {
+				const old = (await readMCPConfigFile(filePath)).mcpServers?.[name];
+				await updateMCPServer(filePath, name, editedConfig(old, p.config) as MCPServerConfig);
+			} else await addMCPServer(filePath, name, inputToServerConfig(p.config) as MCPServerConfig);
 			// A server that does not connect (needs a sign-in, offline) was still added: its row says why.
 			const warning = await reloadMcpServers(session);
 			const server = (await listMcpServers(session)).find(entry => entry.name === name);

@@ -1356,7 +1356,9 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 		},
 	}),
 	/** mcp_add: the write, stock's reload, then the new server's row from the list. */
-	mcpAdd: union(MCP_LIST, MCP_RELOAD, { modules: { [`${AGENT}/mcp/config-writer`]: ["addMCPServer()"] } }),
+	mcpAdd: union(MCP_LIST, MCP_RELOAD, {
+		modules: { [`${AGENT}/mcp/config-writer`]: ["addMCPServer()", "updateMCPServer()"] },
+	}),
 	/** mcp_test: a throwaway manager and connection; the shared pool is never touched. */
 	mcpTest: {
 		session: ["sessionManager.getCwd()", "modelRegistry.authStorage"],

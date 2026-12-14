@@ -95,8 +95,8 @@ describe("McpServerCard reason line", () => {
 	}> = [
 		{
 			reason: { kind: "otherTool", tool: "Codex", provider: "codex" },
-			text: "Found in Codex's config · omp doesn't use it by default",
-			button: { label: "Use in omp", action: "adopt" },
+			text: "Detected in Codex settings",
+			button: { label: "Activate", action: "adopt" },
 		},
 		{
 			reason: { kind: "offInTool", tool: "Codex", provider: "codex" },
@@ -105,7 +105,7 @@ describe("McpServerCard reason line", () => {
 		},
 		{
 			reason: { kind: "toolOff", tool: "Codex", provider: "codex" },
-			text: "Reading Codex's config is turned off in omp",
+			text: "Reading Codex's config is turned off",
 			button: null,
 		},
 		{ reason: { kind: "disabled" }, text: "Turned off by you", button: { label: "Turn on", action: "enable" } },
@@ -125,6 +125,13 @@ describe("McpServerCard reason line", () => {
 				expect(noteButtons()).toHaveLength(0);
 				return;
 			}
+			if (button.action === "enable") {
+				const toggle = document.querySelector("button[role=switch]");
+				expect(toggle?.getAttribute("aria-label")).toContain(button.label);
+				await click(toggle ?? undefined);
+				expect(onMenuAction).toHaveBeenCalledExactlyOnceWith("enable");
+				return;
+			}
 			expect(noteButtons().map(item => item.textContent?.trim())).toEqual([button.label]);
 			expect(onMenuAction).not.toHaveBeenCalled();
 			await click(noteButtons()[0]);
@@ -132,14 +139,19 @@ describe("McpServerCard reason line", () => {
 		});
 	}
 
-	it("keeps the copy-one-server explanation behind an info glyph, not in the line", async () => {
+	it("keeps external settings neutral and compact", async () => {
 		await mount(server({ enabled: false, offReason: { kind: "otherTool", tool: "Codex", provider: "codex" } }));
-		const info = note()?.querySelector("[data-setting-info]");
-		expect(info).not.toBeNull();
-		expect(note()?.textContent).toContain("~/.omp/agent/mcp.json");
-		expect(note()?.querySelector(".sr-only")?.textContent).toContain("Codex's other servers, skills and rules");
+		expect(document.body.textContent).not.toMatch(/\bomp\b/i);
 	});
-
+	it("expands all tools without starting a second connection", async () => {
+		const toolNames = Array.from({ length: 18 }, (_, i) => `read_${i}`);
+		const action = await mount(server({ status: "connected", toolNames, toolCount: 18 }));
+		await click(document.querySelector("button[aria-expanded=false]") ?? undefined);
+		expect(document.querySelector("[data-mcp-tools]")?.textContent).toContain("read_17");
+		expect(action).not.toHaveBeenCalled();
+		await click(document.querySelector("button[role=switch]") ?? undefined);
+		expect(action).toHaveBeenCalledWith("disable");
+	});
 	it("has no line for a server turned off without a known reason, nor for a healthy one", async () => {
 		await mount(server({ enabled: false }));
 		expect(note()).toBeNull();
@@ -228,7 +240,7 @@ describe("McpServerCard sign-in", () => {
 
 	it("offers no Sign in on a server that is off, only its reason's fix", async () => {
 		await mount(server({ enabled: false, authState: "required", offReason: { kind: "disabled" } }));
-		expect(noteButtons().map(item => item.textContent?.trim())).toEqual(["Turn on"]);
+		expect(document.querySelector("button[role=switch]")?.getAttribute("aria-label")).toContain("Turn on");
 	});
 
 	it("hides Sign in while a sign-in is already running", async () => {

@@ -26,6 +26,7 @@ import {
 	type TabItem,
 	Tabs,
 } from "../common";
+import { McpCatalog } from "../panels/mcp/McpCatalog";
 import { type McpTestView, summarizeMcpTestData } from "../panels/mcp/McpFeedback";
 import { type McpCardAction, type McpReauthPhase, McpServerCard } from "../panels/mcp/McpServerCard";
 import { McpServerWizard } from "../panels/mcp/McpServerWizard";
@@ -328,6 +329,17 @@ function McpTab({ rpc, query }: { rpc: LazyRpc<RpcMcpServerInfo[]>; query: strin
 	const mutation = useRowMutation(rpc.refresh, rpc.ready);
 	const removeConfirm = useConfirm<RpcMcpServerInfo>();
 	const [wizardOpen, setWizardOpen] = useState(false);
+	const [editing, setEditing] = useState<RpcMcpServerInfo>();
+	const closeWizard = () => {
+		setEditing(undefined);
+		setWizardOpen(false);
+	};
+	useEffect(() => {
+		if (!rpc.ready || rpc.loading || !rpc.data?.some(s => s.enabled && s.status === "connecting")) return;
+		const timer = setTimeout(() => void rpc.refresh(), 2500);
+		return () => clearTimeout(timer);
+	}, [rpc.ready, rpc.loading, rpc.data, rpc.refresh]);
+
 	const [tests, setTests] = useState<Readonly<Record<string, { testing: boolean; view: McpTestView | null }>>>({});
 	const [reauths, setReauths] = useState<Readonly<Record<string, McpReauthPhase>>>({});
 	const reauthPhaseRef = useRef<Readonly<Record<string, McpReauthPhase>>>({});
@@ -361,21 +373,25 @@ function McpTab({ rpc, query }: { rpc: LazyRpc<RpcMcpServerInfo[]>; query: strin
 		setReauths(reauthPhaseRef.current);
 	};
 
-	const runTest = async (server: RpcMcpServerInfo) => {
+	const runTest = async (server: Pick<RpcMcpServerInfo, "name">) => {
 		if (!rpc.ready) return;
 		setTests(prev => ({ ...prev, [server.name]: { testing: true, view: null } }));
 		let view: McpTestView;
 		try {
 			const res = await tabRpc.mcpTest({ name: server.name });
-			view = res.success ? summarizeMcpTestData(res.data) : { kind: "error", error: res.error };
+			view = res.success
+				? summarizeMcpTestData(res.data, Number.POSITIVE_INFINITY)
+				: { kind: "error", error: res.error };
 		} catch (cause) {
 			view = { kind: "error", error: cause instanceof Error ? cause.message : String(cause) };
 		}
 		setTests(prev => ({ ...prev, [server.name]: { testing: false, view } }));
+		void rpc.refresh();
 	};
 
-	const runReauth = async (server: RpcMcpServerInfo) => {
+	const runReauth = async (server: Pick<RpcMcpServerInfo, "name">) => {
 		if (!rpc.ready) return;
+		dismissTest(server.name);
 		setReauthPhase(server.name, "running");
 		try {
 			const res = await tabRpc.mcpReauth(server.name);
@@ -420,17 +436,25 @@ function McpTab({ rpc, query }: { rpc: LazyRpc<RpcMcpServerInfo[]>; query: strin
 
 	const handleMenuAction = (server: RpcMcpServerInfo, action: McpCardAction) => {
 		if (!rpc.ready) return;
+		if (action === "edit") {
+			setEditing(server);
+			setWizardOpen(true);
+			return;
+		}
 		if (action === "remove") return removeConfirm.ask(server);
 		if (action === "test") return void runTest(server);
 		if (action === "reauth") return void runReauth(server);
+		dismissTest(server.name);
 		const next = action === "reconnect" ? null : action === "enable" || action === "adopt";
 		void mutation.run(
 			server.name,
 			next,
 			async () => {
 				const res = await tabRpc.mcpAction(server.name, action);
-				if (res.success && action === "adopt")
-					toast({ variant: "success", message: t("mcp.adopt.ok", { name: server.name }) });
+				if (res.success && (action === "adopt" || action === "enable")) {
+					if (action === "adopt") toast({ variant: "success", message: t("mcp.adopt.ok", { name: server.name }) });
+					void runTest(server);
+				}
 				return res;
 			},
 			t("extPanel.mcpActionFailed"),
@@ -450,8 +474,17 @@ function McpTab({ rpc, query }: { rpc: LazyRpc<RpcMcpServerInfo[]>; query: strin
 			);
 		});
 
+	const added = async (name: string, oauth = false) => {
+		closeWizard();
+		dismissTest(name);
+		await rpc.refresh();
+		if (editing && !editing.enabled) return;
+		if (oauth) void runReauth({ name });
+		else void runTest({ name });
+	};
 	const addButton = (
 		<Button
+			className="min-h-9"
 			disabled={!rpc.ready}
 			disabledReason={!rpc.ready ? t("extPanel.notConnected") : undefined}
 			icon={<Plus />}
@@ -465,14 +498,34 @@ function McpTab({ rpc, query }: { rpc: LazyRpc<RpcMcpServerInfo[]>; query: strin
 	return (
 		<>
 			<AgentControlRow query={query} />
-			<ListFrame
-				actions={addButton}
-				emptyAction={addButton}
-				query={query}
-				rpc={rpc}
-				tabId="mcp"
-				visible={visible.length}
-			>
+			<section data-mcp-hub className="mt-2 min-w-0">
+				<div className="flex flex-wrap items-center gap-2">
+					<SectionLabel count={visible.length}>{t("mcp.hub.servers")}</SectionLabel>
+					<span className="flex-1" />
+					{addButton}
+					<IconButton
+						className="min-h-9 min-w-9"
+						disabled={!rpc.ready}
+						icon={<RefreshCw />}
+						label={t("common.refresh")}
+						loading={rpc.loading}
+						onClick={() => void rpc.refresh()}
+					/>
+				</div>
+				{rpc.error && (
+					<SettingsErrorBanner
+						error={rpc.error}
+						onRetry={() => void rpc.refresh()}
+						retryDisabled={!rpc.ready}
+						title={t("extPanel.loadFailed")}
+					/>
+				)}
+				{!rpc.loaded && rpc.loading && <RpcSkeleton />}
+				{rpc.loaded && !visible.length && (
+					<p className="py-2 text-sc-sm text-(--sc-text-muted)">
+						{query.trim() ? t("extPanel.noMatch", { query }) : t("extPanel.empty.mcp")}
+					</p>
+				)}
 				<div className={HAIRLINE_LIST}>
 					{visible.map(server => (
 						<McpServerCard
@@ -490,13 +543,16 @@ function McpTab({ rpc, query }: { rpc: LazyRpc<RpcMcpServerInfo[]>; query: strin
 						/>
 					))}
 				</div>
-			</ListFrame>
+			</section>
+			<McpCatalog
+				disabled={!rpc.ready || !rpc.loaded || mutation.busyKey !== null}
+				servers={rpc.data ?? []}
+				onAdded={added}
+			/>
 			<McpServerWizard
-				onAdded={() => {
-					setWizardOpen(false);
-					void rpc.refresh();
-				}}
-				onClose={() => setWizardOpen(false)}
+				editing={editing}
+				onAdded={name => void added(name)}
+				onClose={closeWizard}
 				open={wizardOpen}
 			/>
 			<ConfirmDialog
