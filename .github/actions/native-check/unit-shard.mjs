@@ -190,15 +190,10 @@ function cargo(args) {
 	return result.stdout;
 }
 
-// macOS spent 442 s building and then 122 s running tests in 48996019640. Cargo emits
-// compiler-artifact only once a test executable is ready. Keep the full workspace feature
-// graph and one compile, without making earlier crates wait for momo-core.
+// Cargo emits compiler-artifact only once a test executable is ready. Keep the full
+// workspace feature graph and one compile, without making earlier crates wait for momo-core.
 async function* buildBinaries() {
 	const args = ["test", "--locked", "--workspace", "--lib", "--no-run", "--message-format=json-render-diagnostics"];
-	if (process.platform !== "darwin") {
-		yield* discoverTestBinaries(cargo(args));
-		return;
-	}
 	const child = spawn("cargo", args, { stdio: ["ignore", "pipe", "inherit"] });
 	const finished = new Promise(resolve => {
 		child.on("error", resolve);
@@ -214,6 +209,19 @@ async function* buildBinaries() {
 	} finally {
 		if (child.exitCode === null) child.kill();
 	}
+}
+
+// On Windows in 49117227187 the first shard waited 305s for the build, then spent
+// 59s on base and 69s on agentctl. Start those two as they link on Windows and
+// Linux. Hold lighter crates for the existing longest-first queue so they cannot
+// occupy both workers when a heavy crate arrives. macOS streams every crate.
+export async function* schedulePlans(plans, platform) {
+	const deferred = [];
+	for await (const plan of plans) {
+		if (platform === "darwin" || HEAVY_FIRST_CRATES.includes(plan.target.name)) yield plan;
+		else deferred.push(plan);
+	}
+	yield* orderPlans(deferred);
 }
 
 async function execute(plan, tag) {
@@ -242,8 +250,7 @@ async function main() {
 	const targets = [];
 	let discoveredTotal = 0;
 	let shardTotal = 0;
-	async function* tasks() {
-		const plans = [];
+	async function* plans() {
 		for await (const target of buildBinaries()) {
 			targets.push(target);
 			const listed = spawnSync(target.executable, ["--list", "--format", "terse"], {
@@ -261,9 +268,7 @@ async function main() {
 			discoveredTotal += tests.length;
 			shardTotal += mine.length;
 			if (mine.length === 0) continue;
-			const plan = { target, tests, mine, batches: invocationBatches(mine, total) };
-			if (process.platform === "darwin") yield () => execute(plan, tag);
-			else plans.push(plan);
+			yield { target, tests, mine, batches: invocationBatches(mine, total) };
 		}
 		console.log(
 			`${tag}: built ${targets.length} workspace --lib test binaries in ${Math.round((Date.now() - started) / 1000)}s`,
@@ -272,7 +277,13 @@ async function main() {
 		if (targets.length === 0 || missing.length > 0)
 			throw new Error(`${tag}: workspace lib crates without a unit-test binary: ${missing.join(", ") || "(all)"}`);
 		if (discoveredTotal === 0) throw new Error("Zero unit tests discovered across workspace --lib binaries");
-		for (const plan of orderPlans(plans)) yield () => execute(plan, tag);
+	}
+	async function* tasks() {
+		for await (const plan of schedulePlans(plans(), process.platform)) {
+			if (HEAVY_FIRST_CRATES.includes(plan.target.name))
+				console.log(`${tag}: starting ${plan.target.name} at ${Math.round((Date.now() - started) / 1000)}s`);
+			yield () => execute(plan, tag);
+		}
 	}
 	const results = await runPool(tasks(), parallel);
 

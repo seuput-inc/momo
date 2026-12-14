@@ -1,7 +1,7 @@
 # The full Playwright suite on GitHub's Windows runners, split over a matrix of
 # shards and run against the `out/` bundle another job of the same run uploaded.
 # Called by e2e-nightly.yml and by ci.yml's manual `e2e=true`, each after its
-# own `build-out` job; release.yml no longer calls it. It never runs on its own.
+# own Linux build and the Windows cache producers. A focused run needs only the build.
 #
 # Windows because that is where Playwright can drive the app: the Tauri host's page is WebView2, which opens a
 # DevTools port for the test child (e2e/fixture/shell-launch.ts). macOS's WKWebView has no CDP endpoint, so no
@@ -9,9 +9,9 @@
 # `mac-smoke`, release.yml's `mac`). The staged host (resources/momo-tauri/win32-x64) runs the built `out/` as an
 # unpackaged app, as the harness always did; Preview's own browser is staged beside it.
 #
-# On runs 44970103705 and 44971979122 the slowest of 18 shards spent 568 s and 588 s in test
-# bodies. Dealing the same selectors and replaying their logged durations at 20 gave 434 s and
-# 432 s. That excludes setup and queue time. A focused dispatch still uses one worker.
+# The slowest shard spent 870 s and 851 s in test bodies on 49007849274 and 49141273733.
+# Replaying each with the other run's rounded costs at 25 shards gave 608 s and 673 s.
+# e2e-shard-costs.json uses their mean for the current selectors. Setup and queue time excluded.
 name: e2e-shards
 
 on:
@@ -38,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.specs != '' && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]') }}
+        shard: ${{ fromJSON(inputs.specs != '' && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]') }}
     defaults:
       run:
         shell: bash
