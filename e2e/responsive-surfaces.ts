@@ -35,7 +35,7 @@ export interface Surface {
 	open(page: Page, look: Look, parityView?: "local" | "remote" | "phone"): Promise<void>;
 	/** A selector that must be visible before measuring (the surface failed to open when it never is). */
 	ready?: string;
-	/** Extra query for the harness page (`&pwa=push`); surfaces sharing a page need the same query. */
+	/** Extra query for the harness page (`&pwa=installed`); surfaces sharing a page need the same query. */
 	query?: string;
 	/** Milliseconds to wait after `open` for data and motion to settle. */
 	settle?: number;
@@ -3083,18 +3083,6 @@ export const SURFACES: readonly Surface[] = [
 		ready: "[data-settings-page]",
 		parity: { session: "work" },
 	},
-	{
-		id: "settings-connections-pwa",
-		area: "B",
-		title: "Settings › Devices & connections with the installed-app notification row",
-		query: "&pwa=push",
-		open: async page => {
-			await openSettings(page, "connections");
-			await page.locator("[data-settings-page] [data-web-push-state]").first().scrollIntoViewIfNeeded();
-		},
-		ready: "[data-settings-page] [data-web-push-state]",
-		settle: 900,
-	},
 	...(["live", "definitions", "prs", "github"] as const).map(
 		(tab): Surface => ({
 			id: `agents-${tab}`,
@@ -3672,8 +3660,8 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "settings-mobile-web-devices",
 		area: "B",
-		title: "Settings › Connections scrolled to Mobile web's devices and the device's push row",
-		query: "&pwa=push",
+		title: "Settings › Connections scrolled to Mobile web's devices",
+		query: "&pwa=installed",
 		open: async page => {
 			await openSettings(page, "connections");
 			await page.locator("[data-web-device-section]").first().scrollIntoViewIfNeeded();

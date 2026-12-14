@@ -53,7 +53,6 @@ pub(crate) fn asks(method: &str) -> bool {
             | "shell.openExternal"
             | "shell.openPageExternal"
             | "clipboard.writePassword"
-            | "notification.show"
     )
 }
 
@@ -98,20 +97,6 @@ fn run_with(ops: &Ops, method: &str, params: &Value) -> Result<Value, WireError>
                 crate::log::log("shell.open_external_failed", json!({ "error": why }));
                 WireError::new("failed", why)
             })
-        }
-        "notification.show" => {
-            let title = if let Some(name) = params["scheduleName"].as_str() {
-                crate::labels::fill(
-                    crate::tray::language(),
-                    "schedules.result.title",
-                    &[("name", name)],
-                )
-            } else {
-                text(params, "title", method)?.to_owned()
-            };
-            let body = text(params, "body", method)?;
-            crate::notification_popup::window::desktop_banner(&json!({"title":title,"body":body}));
-            Ok(Value::Null)
         }
         "clipboard.writePassword" => {
             let text = text(params, "text", method)?;
@@ -237,7 +222,6 @@ pub(crate) fn update_asks(method: &str) -> bool {
             | "update.saveToken"
             | "update.clearToken"
             | "update.tokenInfo"
-            | "update.ompHold"
     )
 }
 
@@ -602,35 +586,6 @@ pub(crate) fn update(method: &str, p: &Value) -> Result<Value, WireError> {
             (SYSTEM.open_path)(file).map_err(crate::failed)?;
             Ok(Value::Null)
         }
-        "update.ompHold" => {
-            let lang = crate::tray::language();
-            let (title, body) = match (
-                p["reason"] == "verifying",
-                p["days"].as_u64().unwrap_or_default() > 0,
-            ) {
-                (true, true) => ("ompHold.verifyingTitle", "ompHold.verifyingBodyDays"),
-                (true, false) => ("ompHold.verifyingTitle", "ompHold.verifyingBody"),
-                (false, true) => ("ompHold.title", "ompHold.bodyDays"),
-                (false, false) => ("ompHold.title", "ompHold.body"),
-            };
-            let facts: Vec<_> = p
-                .as_object()
-                .into_iter()
-                .flatten()
-                .map(|(k, v)| {
-                    (
-                        k.as_str(),
-                        v.as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| v.to_string()),
-                    )
-                })
-                .collect();
-            let values: Vec<_> = facts.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            let data = json!({"title":crate::labels::fill(lang,title,&values),"body":crate::labels::fill(lang,body,&values)});
-            crate::ui::run(move || crate::notification_popup::window::desktop_banner(&data));
-            Ok(Value::Null)
-        }
         _ => Err(crate::unsupported(method)),
     }
 }
@@ -653,7 +608,7 @@ mod tests {
         assert!(!detail.contains("hidden"));
         assert_eq!(dialog["defaultId"], 1);
         assert_eq!(dialog["cancelId"], 1);
-        assert!(asks("notification.show") && update_asks("update.confirm"));
+        assert!(update_asks("update.confirm"));
         assert!(!update_asks("app.startUpdateSwap"));
     }
 

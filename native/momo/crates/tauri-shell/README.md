@@ -1,6 +1,6 @@
 # Tauri system-WebView host
 
-The Tauri shell hosts the React page in WKWebView or WebView2. It starts and supervises `momo-core` directly. The shell handles native window, menu, dialog, notification, power and Preview services.
+The Tauri shell hosts the React page in WKWebView or WebView2. It starts and supervises `momo-core` directly. The shell handles native window, menu, dialog, power and Preview services.
 
 `startup::layout` recognises an installed app by `resources/app/out/preload/tauri.js`. In a checkout it uses `MOMO_APP_DIR` or the nearest ancestor of the executable containing `out/preload/tauri.js`. A pinned E2E snapshot supplies its `renderer/index.html` as `MOMO_APP_ENTRY` so both renderer and preload come from the same build. Missing assets are startup errors. An unpackaged run can use the loopback HTTP origin from `ELECTRON_RENDERER_URL` for Vite. Packaged runs ignore it.
 

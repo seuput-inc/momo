@@ -25,7 +25,6 @@ const bot: Bot = {
 	autoApprove: false,
 	reach: [],
 	staleDays: null,
-	quiet: [],
 	createdAt: at,
 };
 const remote = { ...bot, device: "desk" };

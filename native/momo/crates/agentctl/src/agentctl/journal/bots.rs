@@ -80,8 +80,6 @@ pub struct BotRecord {
     pub moving: Option<FolderMove>,
     /// The rename record: the name it had before a rename whose folder has not followed yet (`bot_move.rs`).
     pub renamed_from: Option<String>,
-    /// Notification kinds the owner turned off for its chats: `permission`, `done`, `failed`.
-    pub quiet: Vec<String>,
     pub created_at: String,
     /// The newest item event the owner had seen when they last opened its Items tab (`itemsOpened`): a row changed
     /// by anyone else since reads as new.

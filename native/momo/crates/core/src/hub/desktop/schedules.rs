@@ -830,15 +830,6 @@ impl Services {
     async fn deliver_result(&self, data: &Value) {
         let name = data["name"].as_str().unwrap_or_default();
         let text = data["text"].as_str().unwrap_or_default();
-        if data["to"]["kind"] == "notify" {
-            let body: String = text.chars().take(300).collect();
-            let _ = crate::ipc::shell_request::<Value>(
-                "notification.show",
-                &json!({"title":name,"scheduleName":name,"body":body}),
-            )
-            .await;
-            return;
-        }
         let (session, note) = if let Some(session) = data["to"]["session"].as_str() {
             (
                 session,

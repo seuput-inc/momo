@@ -215,7 +215,7 @@ impl AgentControl {
         Ok(true)
     }
 
-    /// A history or notification click names a specific native chat, including a former Home.
+    /// A history click names a specific native chat, including a former Home.
     pub fn saved_native_bot_chat(&self, id: &str, session: &str) -> R<Value> {
         let bots = self.bots();
         let journal = session.starts_with("momo-journal:");

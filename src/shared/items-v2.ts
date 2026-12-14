@@ -1,5 +1,5 @@
 import { z } from "zod/mini";
-import { BOT_QUIET_KINDS, type BotsState, ITEM_STATUSES, type Item, type RemoteBots } from "./bots";
+import { type BotsState, ITEM_STATUSES, type Item, type RemoteBots } from "./bots";
 import { activityAt, othersLast } from "./item-activity";
 import { APPROVAL_MODES } from "./tool-approval";
 
@@ -235,7 +235,6 @@ const bot = z.object({
 	autoApprove: z.boolean(),
 	reach: texts,
 	staleDays: z.nullable(z.number()),
-	quiet: z.array(z.enum(BOT_QUIET_KINDS)),
 	createdAt: text,
 	itemReceipts: z.optional(z.literal(true)),
 	chatApproval: z.optional(z.nullable(z.enum(APPROVAL_MODES))),

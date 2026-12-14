@@ -151,8 +151,6 @@ for (const language of ["en", "ko"] as const)
 				edits[0],
 				text("sidebar.menu.links"),
 				edits[1],
-				// Muting is this computer's own: a host's session has no such item.
-				text("sidebar.menu.mute"),
 				...edits.slice(2, 5),
 				// Handing over is this computer's own: its bots are (components/bots/HandToBotDialog.tsx).
 				text("bots.hand.menu"),

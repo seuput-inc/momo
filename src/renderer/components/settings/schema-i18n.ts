@@ -26,7 +26,10 @@ const EN_SETTINGS: Record<string, SettingText> = {
 };
 
 const SETTINGS: Record<Lang, Record<string, SettingText>> = { en: EN_SETTINGS, ko: KO_SETTINGS };
-const GROUP_TITLES: Record<Lang, Record<string, string>> = { en: {}, ko: KO_GROUP_TITLES };
+const GROUP_TITLES: Record<Lang, Record<string, string>> = {
+	en: { Notifications: "Questions and idle recap" },
+	ko: KO_GROUP_TITLES,
+};
 const OPTION_TEXT: Record<Lang, Readonly<Record<string, string>>> = { en: {}, ko: KO_SCHEMA_OPTION_TEXT };
 
 // Stock TAB_GROUPS headings already use display labels; ungrouped entries use

@@ -13,7 +13,6 @@ const bot: Bot = {
 	autoApprove: false,
 	reach: [],
 	staleDays: null,
-	quiet: [],
 	createdAt: date,
 	itemReceipts: true,
 };

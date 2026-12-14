@@ -30,7 +30,7 @@ The core's wire (`crates/base/src/wire.rs`), over the named pipe / unix socket t
   host stream before the core asks the shell to create them. Preview window/view constructors send their ids in
   `win.create` / `view.create` on that stream and return synchronously.
 - Requests that need the host's UI (`win.*`, `wc.*`, `view.*`, `session.*`, `menu.*`, `dialog.*`, `clipboard.*`,
-  `shell.*`, `notification.*`, `theme.*`, `power.*`, `net.*`, `system.*`) are sent by the shim only
+  `shell.*`, `theme.*`, `power.*`, `net.*`, `system.*`) are sent by the shim only
   **after `app.init` is answered** (it holds earlier calls, in order); `hello` and `app.*` are never held. The shell therefore
   never has to queue work for a UI that is not up.
 - Rects are `{x, y, width, height}` in DIP (device independent pixels, Electron's unit); colours are CSS strings
@@ -58,7 +58,7 @@ pushed event.
            pictures, videos, logs, crashDumps },        // every name app.getPath serves; absolute
   exe: string,                  // the shell's executable (`app.getPath("exe")`, what a relaunch starts)
   resourcesPath: string,        // `process.resourcesPath`: packaged <install>/resources, unpackaged: <appDir>/resources
-  appIcon: { path: string, notifications: "off" | "appIcon" | "systemIcon" }, // headless posts nothing; Windows toasts default to this PNG
+  appIcon: { path: string },
   appPath: string,              // `app.getAppPath()`: the folder holding out/main/index.js (package.json beside it)
   isPackaged: boolean,
   rendererRoot?: string,        // the renderer folder served as app://momo/ (dirname(entry)/../renderer); absent: <appPath>/out/renderer
@@ -91,9 +91,8 @@ Display = { id, label, bounds: Rect, workArea: Rect, scaleFactor, rotation: 0|90
 | `app.focus` | Node | `{steal?: boolean}` | `{}` |
 | `app.hide` / `app.show` | Node | `{}` | macOS `NSApp hide/unhide`; no-op elsewhere. |
 | `app.setBadge` | Node | `{text}` | macOS Dock badge (`app.dock.setBadge`); no-op elsewhere. |
-| `app.language` (event) | Node→shell | `{language: "en"\|"ko"}` | Tauri: main's UI language, at start (before `session.ready`) and on every change. The shell installs its app menu in it (`app_menu.rs`); the tray's menu uses it until a page reported its own, and the tray notice speaks it. |
-| `app.closeToTrayNoticeShown` (event) | shell (native) | `{}` | Tauri: the shell showed the one-time "keeps running in the tray" notice; answered in the shell (`native_sink.rs`), never sent to Node: the core's `prefs.update` stores `closeToTrayNoticeShown: true` and tells main's prefs copies `changed`. |
-| `window.notice` | shell (native) | `{kind: "hang"\|"resources"\|"crash"}` | Tauri: answered in the shell (`native_sink.rs`), never sent to Node. `hang` shows the stuck-page notification (`null`); `resources` and `crash` answer the restart dialog's `{message, detail, buttons: [restart, other]}` in the app's language, the first with the running and total tabs (the core's `pool.quitRisk`). |
+| `app.language` (event) | Node→shell | `{language: "en"\|"ko"}` | Tauri: main's UI language, at start (before `session.ready`) and on every change. The shell installs its app menu in it (`app_menu.rs`); the tray's menu uses it until a page reported its own. |
+| `window.notice` | shell (native) | `{kind: "resources"\|"crash"}` | Tauri: answered in the shell (`native_sink.rs`), never sent to Node. `resources` and `crash` answer the restart dialog's `{message, detail, buttons: [restart, other]}` in the app's language, the first with the running and total tabs (the core's `pool.quitRisk`). |
 | `window.log` (event) | shell (native) | `{wcId, entry: {source, message, url?, details?, stack?}}` | Tauri: a `gui-runtime.jsonl` line about an app window's page (`preload`, `renderer-process`, `renderer-unresponsive`, `application-resources`); never reaches Node: `native_sink.rs` has the core write it (`logs.runtime`) with the window's id and the cwd in the desktop pool. |
 | `app.setDockIcon` | Node | `{}` + `bin` PNG | macOS `app.dock.setIcon`. |
 | `app.setAppUserModelId` | Node | `{id}` | Windows AppUserModelID (also in `app.init`). |
@@ -171,8 +170,7 @@ the window on its first `ready-to-show` as `options.presence` says (`hidden`: no
 `showInactive`; none: `show`, or `showInactive` under `MOMO_HEADLESS=1`), and saves its bounds when it closes
 (the person's close, `win.op close`). **The last shown app window's close** (W4, `tauri-shell/src/last_close.rs`): a
 person's close and `win.op close` alike, while no other app window is shown and no quit is approved, hide the window
-on macOS, hide it on Windows when the tray exists and close-to-tray is on in the core's prefs (`prefs.watch`; then the one-time
-notice), and otherwise ask the quit chain with asker `last-window`; the window then stays open (`win.op close` answers
+on macOS, hide it on Windows when the tray exists and close-to-tray is on in the core's prefs (`prefs.watch`), and otherwise ask the quit chain with asker `last-window`; the window then stays open (`win.op close` answers
 `{}`). Node is not asked.
 
 `win.op` ops (`args` object):
@@ -336,7 +334,7 @@ when no item has that label; any other run answers `unsupported`.
 | `menu.event` (event) | shell→Node | `{menuId, name: "will-show"\|"will-close"}` | popup menus |
 | `menu.testClick` | Node | `{menu: "app"\|"tray", label}` | Tauri, test inspector only (above) |
 
-## 8. `dialog.*`, `clipboard.*`, `shell.*`, `notification.*`
+## 8. `dialog.*`, `clipboard.*`, `shell.*`
 
 | Method | Asks | Params | Result |
 |---|---|---|---|
@@ -354,17 +352,12 @@ when no item has that label; any other run answers `unsupported`.
 | `shell.openPath` / `shell.revealPath` / `shell.openExternal` | core → shell port | `{path}` / `{path}` / `{url}` | Tauri: the core's own way to the OS's shell, with no Node (`crates/core/src/ipc/shell.rs`, which also serves them as core methods of the same names and params to any client): the core asks on the shell's port (port 0, opened by `ipc.start {windowCreates: true}`, as `win.create`; an ask before the shell attached waits up to 30 s for it). The shell answers on the UI thread (`tauri-shell/src/core_shell.rs`) with the OS calls of the Node requests above: `openPath` answers `{error}` as `shell.openPath` does; `revealPath` is `shell.showItemInFolder` and answers `{}`; `openExternal` goes through `external_open::open` and answers `{}`. A refusal of `revealPath`/`openExternal` → `failed`; a missing argument → `invalid`; the shell's connection lost → `port_closed`. Any other port ask → `unknown_method` |
 | `shell.trashItem` | Node | `{path}` | `{}`; failure → `error.code "failed"` |
 | `shell.beep` | Node | `{}` | `{}` |
-| `notification.show` | Node | `{id, title, body, icon?, silent?, urgency?, timeoutType?, tab?}` | `{}`. Tauri: a card in the shell's popup (`tauri-shell/src/notification_popup/`), or the OS banner (Windows toast keyed on the AppUserModelID; macOS `UNUserNotificationCenter`) when Windows refuses notifications, the popup's window cannot be made or its page is not up within 3 s; muted from the popup's gear → only a `close` event with `reason: "muted"`. `tab`: a banner about that tab, kept until clicked, closed or failed |
-| `notification.close` | Node | `{id}` | `{}` |
-| `notification.closeTab` | Node | `{tab}` | `{}`: closes every banner still up about `tab` (the person looked at it); each one's `close` event follows |
-| `notification.event` (event) | shell→Node | `{id, name: "show"\|"click"\|"close"\|"failed", reason?}` | |
 
 Tauri files: `dialog.*` is `tauri-shell/src/native_chrome/dialog.rs` (the boxes' and dialogs' options read by
 `shell_core::dialog_spec`) over `shell_core`'s `sys/dialogs.rs` / `sys_mac/dialogs.rs`, the macOS alert's layout tested
 by `crates/shell/tests/mac_alert.rs`. `clipboard.*` is `tauri-shell/src/native_services/clipboard.rs` over the shell's
 own `tauri-shell/src/sys/clipboard.rs` / `sys_mac/clipboard.rs` (the password copy's expiry, `tauri-shell/src/clipboard_password.rs`).
-`shell.*` is `native_services/shellops.rs` over `tauri-shell/src/sys{,_mac}/shellops.rs`, `notification.*`
-`native_chrome/notification.rs` with the banners of `tauri-shell/src/sys{,_mac}/toast.rs`.
+`shell.*` is `native_services/shellops.rs` over `tauri-shell/src/sys{,_mac}/shellops.rs`.
 
 ## 9. `screen.*`, `theme.*`, `power.*`
 
@@ -376,8 +369,6 @@ own `tauri-shell/src/sys/clipboard.rs` / `sys_mac/clipboard.rs` (the password co
 | `theme.facts` | Node | `{}` | `{dark, highContrast, inverted, reducedMotion, system}`: the effective facts under the current source, `system` the OS's own `{dark, highContrast, inverted}` (a forced source hides it from the effective ones). Nothing pushes them (no `theme.changed` since H final's nineteenth unit): Node asks for `nativeTheme.shouldUseDarkColorsAsync()` and `systemPreferences.getAnimationSettingsAsync()` |
 | `power.event` (event) | shell→Node | `{name: "suspend"\|"resume"\|"lock-screen"\|"unlock-screen"\|"on-ac"\|"on-battery"\|"shutdown", onBattery?: boolean}` | `on-ac`/`on-battery` update the mirrored `isOnBatteryPower()` |
 | `power.idleTime` | Node | `{}` | `{seconds}` — idle input time (`GetLastInputInfo` / `CGEventSourceSecondsSinceLastEventType`) |
-| `power.desktopAway` | Node | `{}` | `{away}`: `true` the screen locked or no input for 180 s, `false` input within that time, `null` when the idle time cannot be read |
-| `power.desktopAway` (event) | shell→Node | `{away}` | each change, read every 3 s with `net.online`; the shim's `powerMonitor.desktopAway()` (`null` reads `undefined`) |
 | `power.blockerStart` | Node | `{id, type: "prevent-app-suspension"\|"prevent-display-sleep"}` | `{}` — `id` is Node's (Electron's `start()` returns it at once) |
 | `power.blockerStop` | Node | `{id}` | `{}` |
 | `net.online` (event) | shell→Node | `{online}` | mirrors `net.isOnline()` |
@@ -387,12 +378,12 @@ registers it at start (`shell_core::hotkey`, the hidden window's or Carbon's hot
 registers no global shortcut.
 
 Tauri files: `theme.*` is `tauri-shell/src/theme.rs`, `power.*` `tauri-shell/src/native_services/power.rs` (the
-blockers' bookkeeping and the away rule; `shell_core::desk_state` keeps the blocker set), `screen.*`
+blockers' bookkeeping; `shell_core::desk_state` keeps the blocker set), `screen.*`
 `native_services/screen.rs` (`screen.changed` from `shell_core::desk_state::displays_change`). Power and screen are fed by `native_services/system.rs`: the hidden message window on
 Windows, the system notification observers on macOS, over `shell_core`'s `sys/desk.rs` / `sys_mac/desk.rs` (displays,
 idle time, battery, cursor point, the OS power assertions).
 
-On macOS, `system.macPermission {permission, request}` queries or requests `microphone` or `notifications` in the signed host. Its reply is `{granted: true | false | null}`. Queries leave authorization unchanged. A null value requires checking System Settings.
+On macOS, `system.macPermission {permission, request}` queries or requests `microphone` in the signed host. Its reply is `{granted: true | false | null}`. Queries leave authorization unchanged. A null value requires checking System Settings.
 
 The system-permission calls main makes on macOS (`systemPreferences.isTrustedAccessibilityClient(prompt)`,
 `getMediaAccessStatus("screen")`) are `system.accessibilityTrusted {prompt}` → `{trusted}` and
@@ -406,12 +397,6 @@ main's `mac-permissions.ts`): `macPermissions.status {agentDesktop}` → the `Ma
 missing, never-asked grant at a time; pref `macPermissionsRequested`, read from `<userData>/prefs.json` and written
 through the core's `prefs.update`). `agentDesktop` is the executable sessions run, or null. Off macOS the status is
 null and nothing is asked.
-
-`system.watchFolderPrompts {}` → `{}` starts reading the system log for the folder dialogs macOS shows on Momo's
-account (Tauri shell, macOS only: `folder_prompts.rs`); each is the event `system.folderPrompt {service, responsible}`,
-which the shell handles itself (`native_sink.rs`, never sent to Node): the first shows the one Full Disk Access notice,
-stores `folderAccessNoticeShown: true` through the core's `prefs.update` and stops the watch.
-`system.unwatchFolderPrompts {}` → `{}` stops it sooner.
 
 ## 10. `net.*` (Electron's `net`)
 
@@ -616,8 +601,6 @@ What the Rust shell does differently from this table or from Electron. `../tauri
   macOS `messageBox` is app-modal, not a sheet. A cancelled message box: Windows clicks the TaskDialog's IDCANCEL,
   macOS queues an `abortModal` on the main queue that acts only while that alert's own modal session is live, so a late
   cancel never ends the next alert. File dialogs are not cancelled.
-- **`notification.*`**: WinRT toasts keyed on the AppUserModelID; without a Start-menu shortcut carrying it a toast may
-  not show, though `show` is still reported.
 - **`theme.setSource`** sets Tauri's theme on the app and on every app window (`theme.rs`: none under `system`, so a
   window follows the OS by itself; `light`/`dark` force it), and a window made later opens in it, painted in the page's
   own background for that scheme until its page paints.

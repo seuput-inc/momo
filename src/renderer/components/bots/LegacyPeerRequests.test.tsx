@@ -20,7 +20,6 @@ const bot: Bot = {
 	autoApprove: false,
 	reach: [],
 	staleDays: null,
-	quiet: [],
 	createdAt: "2026-11-01T00:00:00Z",
 };
 const state: BotsState = { bots: [bot], items: [] };

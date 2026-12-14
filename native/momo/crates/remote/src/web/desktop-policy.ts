@@ -14,7 +14,6 @@ import { SCHEDULES_COMMAND } from "../../../../../../src/shared/schedule-channel
 import { SIDEBAR_PROJECTS_COMMAND, SIDEBAR_PROJECTS_STATE } from "../../../../../../src/shared/sidebar-projects";
 import { WEB_DEVICE_CHANNELS as device, WEB_HOST_CHANNELS as host } from "../../../../../../src/shared/web-host";
 import { WEB_BUILD_META, WEB_PROTOCOL_VERSION } from "../../../../../../src/shared/web-protocol";
-import labels from "../../../tauri-shell/src/native_labels.json" with { type: "json" };
 
 // The explicit grants and command classifications now live in the packaged
 // JSON itself. Refresh only fields owned by shared code. A new channel must
@@ -60,12 +59,10 @@ const config = {
 	rpcPermissions,
 	hostOnly,
 	protocol: WEB_PROTOCOL_VERSION,
-	features: { push: true, preview: true, upload: true, passkey: false },
+	features: { preview: true, upload: true, passkey: false },
 	policy,
 	buildMeta: WEB_BUILD_META,
 	presets: WEB_GRANT_PRESETS,
-	title: labels["push.test.title"],
-	body: labels["push.test.body"],
 	modelCommands,
 	freeCommands,
 	ipc: {

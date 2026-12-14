@@ -1,5 +1,5 @@
 //! `system.*` (permission queries) and the hidden message window that feeds `power.event`, `screen.changed`,
-//! `shortcut.fired` and `net.online` (PROTOCOL.md §9); the network poll also tells `power.desktopAway` changes. The
+//! `shortcut.fired` and `net.online` (PROTOCOL.md §9). The
 //! theme is not pushed: Node asks `theme.facts` when it needs it.
 
 use std::time::Duration;
@@ -31,7 +31,6 @@ pub fn init() {
         crate::log::log("system.init_failed", json!({ "error": error }));
     }
     let mut last = native::online();
-    let mut away = crate::power::desktop_away();
     let spawned = std::thread::Builder::new()
         .name("net-online".into())
         .spawn(move || {
@@ -41,11 +40,6 @@ pub fn init() {
                 if now != last {
                     last = now;
                     crate::native_sink::emit("net.online", json!({ "online": now }));
-                }
-                let now_away = crate::power::desktop_away();
-                if now_away != away {
-                    away = now_away;
-                    crate::native_sink::emit("power.desktopAway", json!({ "away": away }));
                 }
             }
         });
@@ -95,7 +89,6 @@ pub fn handle(call: Call) {
             };
             match permission.as_deref() {
                 Some("microphone") => native::microphone_permission(request, reply),
-                Some("notifications") => crate::sys_mac::toast::permission(request, reply),
                 _ => reply(None),
             }
         }

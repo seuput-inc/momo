@@ -584,7 +584,6 @@ describe("WebHostUi", () => {
 		emitMenuAction: () => {},
 		onResynced: () => () => {},
 		reload: () => {},
-		requestNotifications: async () => "granted" as const,
 	});
 
 	it("shows nothing and registers nothing on the desktop", async () => {

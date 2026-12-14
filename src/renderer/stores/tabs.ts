@@ -73,13 +73,7 @@ import { pathBaseName, worktreeKindOf } from "../../shared/project-origin";
 import { BLOCKING_UI_METHODS, type ExtensionUIRequest, type RpcSessionState } from "../../shared/rpc-types";
 import { findSessionTab, normalizeSessionPathKey, sameSessionPath } from "../../shared/session-path-match";
 import { failureOf } from "../../shared/session-summary";
-import {
-	attachTabSession,
-	hydrateTabSession,
-	notifyRunEnd,
-	resetRetryPending,
-	supersedeTabHydration,
-} from "../hooks/use-rpc-events";
+import { attachTabSession, hydrateTabSession, resetRetryPending, supersedeTabHydration } from "../hooks/use-rpc-events";
 import { maxSplitPanes } from "../hooks/use-shell-mode";
 import { autoCloseHeld } from "../lib/agent-auto-close";
 import { basename } from "../lib/format";
@@ -2201,8 +2195,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			replaceTabRuntime(payload.tabId);
 			if (active) setFocusedSessionRuntime(payload.tabId);
 		}
-		// A background tab's run settled → done badge until the user visits, and
-		// the run-end notification its unforwarded agent_end would have raised.
+		// A background tab's run settled → done badge until the user visits.
 		const completedInBackground =
 			!visibleTabIds(state).includes(payload.tabId) && previous?.status === "running" && payload.status === "ready";
 		set(current => {
@@ -2226,7 +2219,6 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		if (sessionChanged && (payload.status === "ready" || payload.status === "running")) {
 			void attachTabSession(payload.tabId);
 		}
-		if (completedInBackground && payload.lastRun) notifyRunEnd(payload.tabId, payload.lastRun);
 	},
 
 	applyTabList: async (list, closed, shown) => {

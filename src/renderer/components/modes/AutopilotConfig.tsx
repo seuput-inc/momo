@@ -150,7 +150,7 @@ export function AutopilotModeConfig({ onStarted }: { onStarted?: () => void }) {
 			: t(`autopilot.ship.preset.${preset}.desc`);
 
 	const start = async () => {
-		// Only what the user chose is sent: main decides the rest (shipping from the repository, fan-out, notifications).
+		// Only what the user chose is sent: main decides the rest (shipping from the repository, fan-out).
 		const started = await run({
 			action: "start",
 			...(focus.length > 0 ? { focus } : {}),

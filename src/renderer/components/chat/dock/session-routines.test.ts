@@ -32,7 +32,7 @@ describe("sessionRoutines", () => {
 					schedule("results", { resultsTo: { kind: "session", session: FILE } }),
 					schedule("other", { wakeSession: "/s/b.jsonl" }),
 					schedule("off", { wakeSession: FILE, enabled: false }),
-					schedule("notify", { resultsTo: { kind: "notify" } }),
+					schedule("other-results", { resultsTo: { kind: "session", session: "/s/b.jsonl" } }),
 				],
 				nextRuns: { wake: "2026-12-06T10:30:00Z", results: "2026-12-06T10:05:00Z", other: "2026-12-06T10:00:00Z" },
 			}),

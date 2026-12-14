@@ -24,7 +24,6 @@ const pathOf = (path: string) => relative(process.cwd(), path).replaceAll("\\", 
 
 function category(file: string, body: string): string {
 	if (/webContents|armMain|readMain|__momoPreview/.test(body) && file.includes("preview")) return "Preview inspection";
-	if (/Notification|notices|__shown|__notifications/.test(body)) return "notifications";
 	if (
 		/getAppMetrics|getGPU|momoLag|monitorEventLoop|ProfilerSession|inspector\/promises|momoTranscriptBenchmark|momoIpc/.test(
 			body,

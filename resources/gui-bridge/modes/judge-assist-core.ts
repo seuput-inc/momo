@@ -20,7 +20,7 @@ export const NEEDS_USER_QUESTION = {
 	criteria: { true: "The user must answer or decide something", false: "Nothing waits on the user" },
 } as const;
 
-/** One request per reply text, so the notification and the suggestion engine share stock's answer cache. */
+/** A repeat of the same question can use stock's answer cache. */
 export function needsUserRequest(reply: string) {
 	return { state: { reply: replyTail(reply) }, questions: { needs: NEEDS_USER_QUESTION } };
 }

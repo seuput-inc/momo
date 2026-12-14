@@ -22,26 +22,6 @@ struct Settings {
     user_data: PathBuf,
     /// The page's WEB_GRANT_PRESETS; the same names appear on Settings rows and in its approval dialog.
     presets: BTreeMap<String, Vec<String>>,
-    test_push: TestPush,
-}
-
-#[derive(Deserialize)]
-struct TestPush {
-    fallback: String,
-    title: Words,
-    body: Words,
-}
-
-#[derive(Deserialize)]
-struct Words {
-    en: String,
-    ko: String,
-}
-
-impl Words {
-    fn in_language(&self, language: &str) -> &str {
-        if language == "ko" { &self.ko } else { &self.en }
-    }
 }
 
 struct Active {
@@ -265,29 +245,6 @@ fn devices(edit: impl FnOnce(&Settings, &Stores) -> Result<(), Fault>) -> Handle
             .await
             .map_err(Fault::internal)??;
         Ok(Some(rows))
-    })
-}
-
-/// Only the authenticated page selects the recipient. The explicit test ignores visibility,
-/// categories and presence; the endpoint comparison protects a subscription renewed during delivery.
-pub fn ipc_web_push_test(ctx: IpcContext, _: Vec<Value>) -> Handled {
-    Box::pin(async move {
-        let Some((settings, id)) = active().ok().zip(ctx.caller.device_id) else {
-            return Ok(Some(json!("none")));
-        };
-        let labels = &settings.test_push;
-        let file = settings.user_data.join("prefs.json");
-        let pref = crate::hooks::pref(&file.to_string_lossy(), "language");
-        let lang = pref
-            .as_ref()
-            .and_then(Value::as_str)
-            .filter(|lang| matches!(*lang, "en" | "ko"))
-            .unwrap_or(&labels.fallback);
-        let payload = json!({
-            "v": 1, "kind": "completion", "title": labels.title.in_language(lang), "body": labels.body.in_language(lang), "tag": "test"
-        });
-        let outcome = super::push::test_push(&settings.user_data, &id, payload).await;
-        Ok(Some(json!(outcome)))
     })
 }
 

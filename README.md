@@ -48,7 +48,7 @@ Momo's Rust core (`trait AgentAdapter`) runs three runtime families side by side
 </tr>
 <tr>
 <td width="50%" valign="top"><b>Windows WSL host &amp; Remote devices</b><br>On Windows, run sessions inside your existing registered WSL distros — Momo does not modify existing WSL distros or settings and does not use containers. Or drive sessions on another of your computers over your own Tailscale network (<a href="docs/remote-devices.md">setup</a>).<br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/devices-dark.webp"><img src="docs/media/devices.webp" alt="Momo Settings for Windows WSL execution host, Tailscale remote devices, SSH, and Mobile web" width="100%"></picture></td>
-<td width="50%" valign="top"><b>Mobile web (beta, off by default)</b><br>Steer running tasks from your phone over your own Tailscale network — no pairing code, with opt-in push notifications (<a href="docs/mobile-web.md">setup</a>).<br><a href="docs/media/phone.webp"><img src="docs/media/phone.webp" alt="Momo Mobile web view on a 390px phone viewport steering an active session" width="45%"></a></td>
+<td width="50%" valign="top"><b>Mobile web (beta, off by default)</b><br>Steer running tasks from your phone over your own Tailscale network — no pairing code (<a href="docs/mobile-web.md">setup</a>).<br><a href="docs/media/phone.webp"><img src="docs/media/phone.webp" alt="Momo Mobile web view on a 390px phone viewport steering an active session" width="45%"></a></td>
 </tr>
 </table>
 

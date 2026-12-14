@@ -46,9 +46,6 @@ export async function first(app: App) {
 export function theme(app: App) {
 	return ask<{ dark: boolean; source: string }>(app, "theme.facts");
 }
-export function notices(app: App) {
-	return ask<{ title: string; body: string }[]>(app, "notifications");
-}
 export function dialog(app: App, method: string, answer: object) {
 	return ask(app, "dialog", { dialog: { method: `dialog.${method}`, answer } });
 }

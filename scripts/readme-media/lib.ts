@@ -76,7 +76,6 @@ export async function makeProfile(options: ProfileOptions): Promise<Profile> {
 			themeName: options.theme ?? "light",
 			firstRunComplete: true,
 			lastProject: project,
-			batchNotifications: false,
 			...(options.prefs ?? {}),
 		}),
 	);

@@ -110,18 +110,9 @@ impl Services {
         let cfg = config();
         let user = json!({"userData":self.profile});
         self.call("web.devices.open", user.clone()).await?;
-        let lang = if self.opts["locale"]
-            .as_str()
-            .is_some_and(|l| l.starts_with("ko"))
-        {
-            "ko"
-        } else {
-            "en"
-        };
         self.call(
             "web.settings.open",
-            json!({"host":1,"userData":self.profile,"presets":cfg["presets"],
-            "testPush":{"fallback":lang,"title":cfg["title"],"body":cfg["body"]}}),
+            json!({"host":1,"userData":self.profile,"presets":cfg["presets"]}),
         )
         .await?;
         let mut mobile = self.mobile_params();

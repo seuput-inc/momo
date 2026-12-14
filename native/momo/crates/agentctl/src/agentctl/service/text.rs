@@ -269,7 +269,7 @@ pub(super) fn utc_date(value: &str) -> Option<f64> {
         .then_some(ms)
 }
 
-/// Calls whose effect a second run would repeat: recorded. Reads and a notification are not.
+/// Calls whose effect a second run would repeat: recorded. Reads are not.
 pub fn mutates(tool: Tool, args: &Value) -> bool {
     let action = args.get("action").and_then(Value::as_str);
     match tool {

@@ -42,7 +42,7 @@ Children tell you: each report (`momo_report`) lands in your session as a quiet 
 - you end your turn with a child's question or blocker unanswered: the user is notified, and a child that reported it is told nobody answered yet.
 
 - finished: use the answer; `momo_session_read` (`limit`, `before` cursor) when the summary is thin.
-- waiting for an answer: `momo_session_answer` only when the answer is a detail you know; a preference, a secret or the user's own choice goes to the user (`momo_tab_focus`, `momo_notify`).
+- waiting for an answer: `momo_session_answer` only when the answer is a detail you know; a preference, a secret or the user's own choice goes to the user (`momo_tab_focus`).
 - a worker's question or form delivered to your bot chat: answer with the card's `session` and `request`. For a form, send one entry in `answers` per field. If only the owner can decide, set `escalate` to true instead: the owner answers the original card in your chat.
 - timeout: still running. Wait again or report progress; silence alone is no reason to stop it.
 
@@ -66,7 +66,6 @@ Synthesize per session: what it found or changed, conflicts and overlaps, what i
 
 Never stop, close or delete a session the user or another agent opened unless the user asked. A session the user typed into, or one you did not open that they look at, allows cleanup only in a turn the user's own message started. Otherwise Momo keeps the refused call as a pending cleanup and lists it when their next message starts your turn. Make the ones still wanted then. A session you opened that the user only looks at is not held back.
 
-Children finishing reach the user through Momo's batched notifications. Use `momo_notify` (`title`, `body`) only for what those do not say.
 
 ## Another folder, model and mode, shown beside
 

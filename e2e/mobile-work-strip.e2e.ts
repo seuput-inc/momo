@@ -167,7 +167,6 @@ for (const engine of ENGINES)
 				[project, deskSession ?? ""] as const,
 			);
 			if (!viewed?.tabId) throw new Error(`the phone could not view it: ${JSON.stringify(viewed)}`);
-			// As a tapped notification about it opens it (web-boot's `#/open?tab=`).
 			await phone.goto(`${proxy.url}/#/open?tab=${viewed.tabId}`);
 			await expect(phone.locator("[data-composer-input]").first()).toBeEditable({ timeout: 60_000 });
 			await expect

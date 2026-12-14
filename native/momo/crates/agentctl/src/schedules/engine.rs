@@ -821,7 +821,14 @@ impl Engine {
                 .ok()?
                 .is_none()
             {
-                schedules.push(object.clone());
+                // Old journals can route a result to a removed notification. Keep the
+                // schedule and its history without asking the agent to send a report.
+                let mut row = object.clone();
+                row.retain(|key, to| {
+                    !matches!(key.as_str(), "resultsTo" | "results_to")
+                        || !crate::agentctl::service::types::retired_result_destination(to)
+                });
+                schedules.push(row);
             }
         }
         let runs = parsed

@@ -41,7 +41,6 @@ function setup(replies: Record<string, unknown> = {}, overrides: Partial<ShimEnv
 		confirms: [] as string[],
 		prompts: [] as string[],
 		saved: [] as { name: string; size: number; type: string }[],
-		notified: [] as string[],
 		errors: [] as string[],
 		tray: [] as unknown[],
 		colors: [] as unknown[],
@@ -88,7 +87,6 @@ function setup(replies: Record<string, unknown> = {}, overrides: Partial<ShimEnv
 			pending = null;
 			return taken;
 		},
-		notify: (title, body) => void log.notified.push(`${title}|${body ?? ""}`),
 		toastError: message => void log.errors.push(message),
 		save: async (name, blob): Promise<SaveOutcome> => {
 			log.saved.push({ name, size: blob.size, type: blob.type });
@@ -528,23 +526,7 @@ describe("the web shim", () => {
 		});
 	});
 
-	describe("notifications and chrome", () => {
-		it("shows the page's notification instead of asking the host's OS", async () => {
-			const { web, log, invoked } = setup();
-			web.api.system.notify("Done", "Finished", "t1", "completion");
-			await Promise.resolve();
-			expect(log.notified).toEqual(["Done|Finished"]);
-			expect(invoked).toEqual([]);
-		});
-
-		it("lets a hook claim the notification", async () => {
-			const { web, log } = setup();
-			unregister = registerWebHostHooks({ notify: () => true });
-			web.api.system.notify("Done");
-			await Promise.resolve();
-			expect(log.notified).toEqual([]);
-		});
-
+	describe("page chrome", () => {
 		it("turns the tray, progress and window-color pushes into page chrome and sends nothing", () => {
 			const { web, log, sent } = setup();
 			web.api.tray.pushState({ status: "approval" } as never);
@@ -604,19 +586,16 @@ describe("the web shim", () => {
 			await expect(web.api.sessions.consumePendingOpen()).resolves.toBeNull();
 		});
 
-		it("serves menu actions, deep links and notification clicks from the page, not the socket", () => {
+		it("serves menu actions and deep links from the page, not the socket", () => {
 			const { web, channels, pushed } = setup();
 			const seen: unknown[] = [];
 			web.api.events.onMenuAction(action => seen.push(action));
 			web.api.events.onDeepLink(link => seen.push(link));
-			web.api.events.onNotificationClick(click => seen.push(click));
 			web.emitMenuAction("new-session");
 			channels.emit(E.DEEP_LINK, { action: "new-session" });
-			channels.emit(E.NOTIFICATION_CLICK, { tabId: "t3" });
-			expect(seen).toEqual(["new-session", { action: "new-session" }, { tabId: "t3" }]);
+			expect(seen).toEqual(["new-session", { action: "new-session" }]);
 			expect(pushed.has(E.MENU_ACTION)).toBe(false);
 			expect(pushed.has(E.DEEP_LINK)).toBe(false);
-			expect(pushed.has(E.NOTIFICATION_CLICK)).toBe(false);
 		});
 
 		it("subscribes host pushes on the socket", () => {

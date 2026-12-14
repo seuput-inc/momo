@@ -48,7 +48,7 @@ Momo의 Rust 코어(`trait AgentAdapter`)는 세 가지 런타임 계열을 한 
 </tr>
 <tr>
 <td width="50%" valign="top"><b>Windows WSL 실행 호스트 &amp; 원격 기기</b><br>Windows에서는 이미 등록된 기존 WSL 배포판 안에서 세션을 실행할 수 있습니다. Momo는 기존 WSL 배포판이나 설정을 수정하지 않으며 컨테이너를 사용하지 않습니다. 또한 내 Tailscale 네트워크로 다른 컴퓨터의 세션도 제어합니다(<a href="docs/remote-devices.ko.md">연결 방법</a>).<br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/devices-dark.webp"><img src="docs/media/devices.webp" alt="Windows WSL 실행 호스트, Tailscale 원격 기기, SSH, 모바일 웹을 설정하는 Momo 화면" width="100%"></picture></td>
-<td width="50%" valign="top"><b>모바일 웹 (베타, 기본값 꺼짐)</b><br>내 Tailscale 네트워크를 통해 휴대폰에서 실행 중인 작업을 지시하고 선택적 푸시 알림을 받습니다(<a href="docs/mobile-web.ko.md">설정 방법</a>).<br><a href="docs/media/phone.webp"><img src="docs/media/phone.webp" alt="폭 390px 모바일 뷰포트에서 실행 중인 Momo 세션을 제어하는 화면" width="45%"></a></td>
+<td width="50%" valign="top"><b>모바일 웹 (베타, 기본값 꺼짐)</b><br>내 Tailscale 네트워크를 통해 휴대폰에서 실행 중인 작업을 지시합니다(<a href="docs/mobile-web.ko.md">설정 방법</a>).<br><a href="docs/media/phone.webp"><img src="docs/media/phone.webp" alt="폭 390px 모바일 뷰포트에서 실행 중인 Momo 세션을 제어하는 화면" width="45%"></a></td>
 </tr>
 </table>
 

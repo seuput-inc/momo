@@ -866,7 +866,6 @@ describe("WorkBoard sections", () => {
 								autoApprove: false,
 								reach: [],
 								staleDays: null,
-								quiet: [],
 								createdAt: at,
 							},
 						],

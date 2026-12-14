@@ -10,7 +10,7 @@
  * on computer", "Show on computer"; the host refuses those for a device without `desktop-control`), some on
  * the computer's disk (browse, save, models.yml), some on this device (download, pick a file).
  */
-import type { IpcNotifyKind, IpcOpenPathResult } from "../../shared/ipc-types";
+import type { IpcOpenPathResult } from "../../shared/ipc-types";
 import type {
 	WebHostListing,
 	WebHostListRequest,
@@ -68,8 +68,6 @@ export interface WebHostHooks {
 	confirmQuit(): Promise<boolean>;
 	/** Apply a downloaded update (restarts the host and the link), after a confirmation; false = cancelled. */
 	confirmUpdateApply(): Promise<boolean>;
-	/** The page's own notification (visible page): a toast. Returns true when it showed one. */
-	notify(title: string, body: string | undefined, tabId: string | undefined, kind: IpcNotifyKind | undefined): boolean;
 	/** The run-progress bar. */
 	progress(state: "working" | "waiting" | "idle"): void;
 }

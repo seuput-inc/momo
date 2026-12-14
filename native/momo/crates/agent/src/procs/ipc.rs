@@ -1,4 +1,4 @@
-//! Host resources. Desktop notifications and lifecycle requests live in momo-core.
+//! Host resources. Lifecycle requests live in momo-core.
 
 mod ledger;
 mod removal;

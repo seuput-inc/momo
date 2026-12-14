@@ -50,8 +50,7 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # permessage-deflate and context takeover both ways, as `ws` negotiates it (yawc is the one maintained crate found
 # that does; MPL-2.0, file-level).
 subtle = "2"
-# `ecdh` is Web Push's key agreement (RFC 8291), `ecdsa` signs its VAPID token (`web/push.rs`).
-p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "std"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 brotli = { version = "9", default-features = false, features = ["std"] }
 yawc = { version = "0.5", default-features = false, features = ["zlib"] }
 # The WebSocket handshake is answered here, byte for byte as `ws` answers it (yawc's own answer differs: it puts

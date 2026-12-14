@@ -12,7 +12,6 @@ pub(crate) enum PoolRequest {
     MemoryTabs,
     GiveBack(String),
     SleepWorkspace(String),
-    Notification(String),
 }
 
 pub(super) fn register(registry: &mut Registry) {

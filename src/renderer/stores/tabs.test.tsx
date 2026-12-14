@@ -2156,58 +2156,6 @@ describe("tabs store background tab signals", () => {
 		expect(session.getState().retryInfo).toBeNull();
 	});
 
-	it("notifies when a background run ends, telling a failure from a success", async () => {
-		seedTabs();
-		const notify = vi.fn();
-		const rpc = window.omp.rpc as unknown as Record<string, unknown>;
-		rpc.commandForTab = vi.fn(async () => ok({ values: { "error.notify": "on", "completion.notify": "on" } }));
-		(window.omp as unknown as Record<string, unknown>).system = { notify };
-		const doc = document as unknown as { hasFocus?: () => boolean };
-		const previousFocus = doc.hasFocus;
-		doc.hasFocus = () => false;
-		try {
-			const status = (payload: Partial<IpcTabStatusPayload>) =>
-				useTabsStore
-					.getState()
-					.applyTabStatus({ kind: "agent", tabId: "t1", cwd: "/beta", status: "ready", ...payload });
-			status({ status: "running", title: "Beta job" });
-			status({ lastRun: { stopReason: "error", errorMessage: "boom" } });
-			await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
-			expect(notify).toHaveBeenCalledWith(
-				"Beta job",
-				translate("events.notificationErrorDetail", { error: "boom" }),
-				"t1",
-				"error",
-			);
-
-			status({ status: "running" });
-			status({ lastRun: { stopReason: "stop" } });
-			await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
-			expect(notify).toHaveBeenLastCalledWith(
-				"Beta job",
-				translate("events.notificationComplete"),
-				"t1",
-				"completion",
-			);
-
-			// Main's outcome carries the reply's start: the banner reads its prose, Markdown removed.
-			status({ status: "running" });
-			status({ lastRun: { stopReason: "stop", reply: "## Done\n\nFixed **the parser**." } });
-			await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(3));
-			expect(notify).toHaveBeenLastCalledWith("Beta job", "Done. Fixed the parser.", "t1", "completion");
-
-			// A run the user aborted stays quiet.
-			status({ status: "running" });
-			status({ lastRun: { stopReason: "aborted" } });
-			const tick = Promise.withResolvers<void>();
-			setTimeout(tick.resolve, 0);
-			await tick.promise;
-			expect(notify).toHaveBeenCalledTimes(3);
-		} finally {
-			doc.hasFocus = previousFocus;
-		}
-	});
-
 	it("flags a background tab blocked on the user until omp withdraws the request", () => {
 		seedTabs();
 		pushTabExtensionUiRequest("t1", {

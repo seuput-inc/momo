@@ -384,6 +384,9 @@ describe("searchSettings", () => {
 		entry({ path: "compaction.enabled", tab: "context", group: "Compaction", label: "Auto-Compact" }),
 		entry({ path: "compaction.midTurnEnabled", tab: "context", group: "Compaction", label: "Mid-Turn Compaction" }),
 		entry({ path: "mystery.flag", label: "Mystery Flag", advanced: true }),
+		...["completion.notify", "ask.notify", "error.notify", "pty.notify"].map(path =>
+			entry({ path, tab: "interaction", group: "Notifications", label: "Notification preferences" }),
+		),
 	];
 	const search = (query: string) =>
 		searchSettings({
@@ -394,6 +397,17 @@ describe("searchSettings", () => {
 			schemaTabLabel: id => id,
 			schemaLabel: e => e.label ?? e.path,
 		});
+
+	it("leaves notification settings out of navigation, Advanced and search on older hosts", () => {
+		expect(SETTINGS_NAV.flatMap(group => group.items)).not.toContain("notifications");
+		const timeout = entry({ path: "ask.timeout", tab: "interaction", group: "Notifications", label: "Ask Timeout" });
+		const html = renderSchemaTab([...entries, timeout], "interaction", []);
+		expect(html).not.toContain("Notification preferences");
+		expect(html).not.toContain("Notifications");
+		expect(html).toContain("Ask Timeout");
+		expect(html).toContain("Questions and idle recap");
+		expect(search("notification")).toEqual([]);
+	});
 
 	it("returns one canonical result per key and preserves the future-schema fallback", () => {
 		const results = search("compaction.enabled").filter(result => result.path === "compaction.enabled");

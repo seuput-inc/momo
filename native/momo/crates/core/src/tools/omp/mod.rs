@@ -221,7 +221,7 @@ fn log(tools: &Tools, step: &str, details: Value) {
     tools.log("omp-update", step, Value::Object(line));
 }
 
-/// The state went to main (the windows, paired devices); a held omp under the verified list is told.
+/// Publish the state to the windows and paired devices.
 fn emit(tools: &Tools) {
     if tools.is_closed() {
         return;
@@ -229,62 +229,7 @@ fn emit(tools: &Tools) {
     let state = state(tools);
     tools
         .main
-        .push(json!({"k": "state", "part": "omp", "state": state.clone()}));
-    tell_hold(tools, &state);
-}
-
-fn hold_of(value: &Value) -> Option<Hold> {
-    let reason = match value["reason"].as_str()? {
-        "verifying" => "verifying",
-        "failed" => "failed",
-        "untested" => "untested",
-        "untested-major" => "untested-major",
-        _ => return None,
-    };
-    Some(Hold {
-        version: value["version"].as_str()?.to_owned(),
-        reason,
-        since: value["since"].as_str().map(str::to_owned),
-    })
-}
-
-/// `holdNotice` on every state main is sent: one failed once and again after a day, one still waiting for runners
-/// after 6 hours and then every 24 hours. The pref is written before the notice is asked for.
-fn tell_hold(tools: &Tools, state: &Value) {
-    let told = hold::parse_told(tools.pref(hold::TOLD_PREF).as_ref());
-    let held = hold_of(&state["held"]);
-    let now = tools.clock.now_ms() as f64;
-    let (Some(notice), told) = hold::notice(held.as_ref(), told, now) else {
-        return;
-    };
-    let prefs = std::path::Path::new(&tools.opts.user_data).join("prefs.json");
-    if let Some(told) = &told {
-        let value = told.to_value();
-        let _ = crate::prefs::update(&prefs.to_string_lossy(), hold::TOLD_PREF, |_| Some(value));
-    }
-    log(
-        tools,
-        "told",
-        json!({
-            "version": notice.version,
-            "reason": notice.reason,
-            "since": state["held"]["since"],
-            "hours": crate::json::js_number(notice.hours),
-            "installed": state["installed"],
-            "count": told.as_ref().map_or(Value::Null, |told| crate::json::js_number(told.count)),
-        }),
-    );
-    let params = json!({
-        "version": notice.version,
-        "reason": notice.reason,
-        "hours": crate::json::js_number(notice.hours),
-        "days": crate::json::js_number(notice.days),
-        "installed": state["installed"].as_str().unwrap_or(""),
-    });
-    let ask = tools.ask("notify", json!({"kind": "ompHold", "params": params}));
-    tools.spawn_task(async move {
-        let _ = ask.await;
-    });
+        .push(json!({"k": "state", "part": "omp", "state": state}));
 }
 
 /// `#set`: a change of the part, then the state goes out.

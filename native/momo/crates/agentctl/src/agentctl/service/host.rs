@@ -4,7 +4,7 @@
 //!   main pushes it when it observes a change and every answer carries it. A step that read several of them in one
 //!   synchronous block reads ONE `Arc<HostState>` (`Host::state()`) for the whole block.
 //! - The desktop services in `host_services` run in process. Remaining methods over main are asks, and synchronous effects
-//!   (`start`, `setTask`, `view`, `notify`, `reviewChanged`, `recordClosed`) are tells.
+//!   (`start`, `setTask`, `view`, `reviewChanged`, `recordClosed`) are tells.
 //! - `observe` is `Port::changes()`: a waiter sees every snapshot main pushed, in order (`Host::wait_for`), not only
 //!   the latest, so a state that held between two of main's steps is still seen.
 
@@ -1571,14 +1571,6 @@ impl Host {
         self.port.tell(
             "view",
             &json!({ "callerTabId": caller_tab_id, "event": event }),
-        );
-    }
-
-    /// `notify(callerTabId, title, body)`.
-    pub fn notify(&self, caller_tab_id: &str, title: &str, body: &str) {
-        self.port.tell(
-            "notify",
-            &json!({ "callerTabId": caller_tab_id, "title": title, "body": body }),
         );
     }
 

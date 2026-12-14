@@ -119,7 +119,6 @@
 	],
 	"protocol": 5,
 	"features": {
-		"push": true,
 		"preview": true,
 		"upload": true,
 		"passkey": false
@@ -319,7 +318,7 @@
 			"dir": "invoke",
 			"permission": "workspace",
 			"mode": "web",
-			"web": "The session a link or notification named rides the page's own URL"
+			"web": "The session a link named rides the page's own URL"
 		},
 		"tab:spawn": {
 			"dir": "invoke",
@@ -517,35 +516,6 @@
 			"permission": "workspace",
 			"mode": "web",
 			"web": "In-app host folder and file browser; files from the phone upload"
-		},
-		"system:notify": {
-			"dir": "invoke",
-			"permission": "device-self",
-			"mode": "web",
-			"web": "In-page toast or the service worker's notification; the host's OS notification only on request"
-		},
-		"system:desktop-away": {
-			"dir": "invoke",
-			"permission": "device-self",
-			"mode": "web",
-			"web": "Never asked: a page's own visibility is its presence (the shim answers null)"
-		},
-		"system:notify-test": {
-			"dir": "invoke",
-			"permission": "device-self",
-			"mode": "web",
-			"web": "Never asked: a page tests its own push (WEB_PUSH_TEST); the shim answers unsupported"
-		},
-		"system:notify-settings": {
-			"dir": "invoke",
-			"permission": "device-self",
-			"mode": "web",
-			"web": "Never asked: the host's system settings are not the phone's (the shim does nothing)"
-		},
-		"web-push:test": {
-			"dir": "invoke",
-			"permission": "device-self",
-			"mode": "pass"
 		},
 		"tray:state-push": {
 			"dir": "send",
@@ -1530,11 +1500,6 @@
 			"mode": "client",
 			"web": "momo:// links and the page's #/open URL route on the page"
 		},
-		"notification:click": {
-			"dir": "push",
-			"mode": "client",
-			"web": "The service worker's notification click opens the page at the tab"
-		},
 		"updater:status": {
 			"dir": "push",
 			"mode": "pass"
@@ -1851,14 +1816,6 @@
 			"workspace",
 			"device-self"
 		]
-	},
-	"title": {
-		"en": "Momo",
-		"ko": "Momo"
-	},
-	"body": {
-		"en": "Test notification",
-		"ko": "테스트 알림"
 	},
 	"modelCommands": [
 		"prompt",

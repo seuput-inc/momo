@@ -3,14 +3,8 @@
 use crate::{failed, host::Call, runtime, wire::WireError};
 use serde_json::{Value, json};
 use std::{fs, sync::Mutex, time::Duration};
-static SHOWN: Mutex<Option<Vec<Value>>> = Mutex::new(None);
 static DIALOG: Mutex<Option<Value>> = Mutex::new(None);
 
-pub fn notice(title: &str, body: &str) {
-    if let Some(list) = SHOWN.lock().unwrap().as_mut() {
-        list.push(json!({"title":title,"body":body}));
-    }
-}
 pub fn dialog(method: &str) -> Option<Value> {
     let mut pending = DIALOG.lock().unwrap();
     pending
@@ -176,11 +170,6 @@ fn read(p: &Value, method: &str) -> Result<Value, WireError> {
             *DIALOG.lock().unwrap() = Some(p["dialog"].clone());
             return Ok(Value::Null);
         }
-        "reset" => {
-            *SHOWN.lock().unwrap() = Some(vec![]);
-            return Ok(Value::Null);
-        }
-        "notifications" => return Ok(json!(*SHOWN.lock().unwrap())),
         _ => {}
     }
     let id = p["winId"]

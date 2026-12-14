@@ -60,8 +60,6 @@ pub const BOT_HOST_MCP_ENV: &str = "MOMO_BOT_HOST_MCP";
 /// core checks and writes (`bot_memory.rs`: the topic files and the archive first, then MEMORY.md; the history row the
 /// bot page reviews and undoes), never the files edited by the model. It asks for no copy of anything.
 pub(crate) const TIDY_PROMPT: &str = "Tidy your memory: read MEMORY.md in your folder (and memory/archive.md or a topic file memory/<topic>.md when a line needs it). Then call momo_bot once with action memory_tidy and every change in changes: merge lines that say the same thing and keep one of them word for word ({\"op\":\"merge\",\"lines\":[...],\"keep\":\"...\"}), file a detail into a topic ({\"op\":\"file\",\"line\":\"...\",\"topic\":\"...\"}) and move a line that no longer matters to the archive ({\"op\":\"archive\",\"line\":\"...\"}), naming each line as MEMORY.md writes it. Your owner's rules and undated lines stay as they are, and no change writes new words. Momo writes every file and lists the changes for your owner. Do not edit memory files yourself; no posts, no edits to projects, no sessions opened. Call it with no changes when nothing needs tidying. End with NO_REPLY.";
-/// Notification kinds a bot's chats can be quiet about (`Bot.quiet`).
-const QUIET_KINDS: [&str; 3] = ["permission", "done", "failed"];
 /// What a paired device may ask of this computer's bots (`bots_from`).
 const FROM_DEVICE: [&str; 14] = [
     "get",
@@ -534,30 +532,6 @@ impl AgentControl {
         }
     }
 
-    pub fn tell_quiet_folders(&self) {
-        let bots = self.bots();
-        #[derive(serde::Serialize)]
-        struct Folder<'a> {
-            folder: &'a str,
-            quiet: &'a [String],
-        }
-        #[derive(serde::Serialize)]
-        struct Folders<'a> {
-            folders: Vec<Folder<'a>>,
-        }
-        let folders = bots
-            .all()
-            .iter()
-            .map(|b| Folder {
-                folder: &b.folder,
-                quiet: &b.quiet,
-            })
-            .collect();
-        self.host
-            .port()
-            .tell("botQuietFolders", &Folders { folders });
-    }
-
     /// Makes a bot: its folder (`~/.momo/bots/<slug>`, made unique, unless one is named) exists afterwards. Its first run
     /// starts: once its home chat exists, Momo speaks first there (`bot_first_run.rs`).
     pub fn create_bot(
@@ -577,7 +551,6 @@ impl AgentControl {
         bots.add(bot.clone());
         drop(bots);
         self.items().new_board(&bot.id);
-        self.tell_quiet_folders();
         self.bots_changed();
         Ok(bot)
     }
@@ -762,7 +735,6 @@ impl AgentControl {
             return fail(error.to_string());
         }
         self.bots().remove(id).map_err(Fail::Tool)?;
-        self.tell_quiet_folders();
         self.bots_changed();
         Ok(json!({ "deleted": deleted }))
     }
@@ -2203,7 +2175,6 @@ impl AgentControl {
                 }
                 drop(bots);
                 self.items().new_board(&board);
-                self.tell_quiet_folders();
                 self.bots_changed();
             }
             // One of the bot's own files, read or written (`BotFileRequest`): its answer, not the state.
@@ -2269,22 +2240,13 @@ impl AgentControl {
                 let bot = self.create_bot(&name, None, None)?;
                 if let Err(error) = bot_package::seed(Path::new(&bot.folder), &bot.name, &package) {
                     self.bots().remove(&bot.id).map_err(Fail::Tool)?;
-                    self.tell_quiet_folders();
                     let _ = std::fs::remove_dir_all(&bot.folder);
                     self.bots_changed();
                     return Err(error);
                 }
                 self.change_bot(&bot.id, |record| {
-                    record.quiet = QUIET_KINDS
-                        .iter()
-                        .filter(|kind| package.quiet.iter().any(|given| given.as_str() == **kind))
-                        .map(|kind| (*kind).to_owned())
-                        .collect();
                     record.stale_days = package.stale_days.filter(|days| *days > 0.0);
                 })?;
-                if !package.quiet.is_empty() {
-                    self.tell_quiet_folders();
-                }
             }
             "update" => {
                 let avatar = Avatar::parse(&request).map_err(Fail::Tool)?;
@@ -2390,17 +2352,7 @@ impl AgentControl {
                         }
                         _ => {}
                     }
-                    if let Some(quiet) = request.get("quiet").and_then(Value::as_array) {
-                        record.quiet = QUIET_KINDS
-                            .iter()
-                            .filter(|kind| quiet.iter().any(|given| given.as_str() == Some(**kind)))
-                            .map(|kind| (*kind).to_owned())
-                            .collect();
-                    }
                 })?;
-                if request["quiet"].is_array() {
-                    self.tell_quiet_folders();
-                }
                 // Its live chats follow before the owner hears back: a revoked server is gone from them and refused
                 // there from this answer on (`modes/bots.ts`), not from the next pass of the bots tick.
                 if scope_changed {

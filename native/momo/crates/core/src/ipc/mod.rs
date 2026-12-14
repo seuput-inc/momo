@@ -50,7 +50,6 @@ fn local_read_window(ctx: &IpcContext) -> Option<i64> {
 
 pub fn register(registry: &mut Registry) {
     windows::register(registry);
-    procs::register(registry);
     fs::register(registry);
     resources::register(registry);
     preview::register(registry);
@@ -936,10 +935,6 @@ const OWNED: &[Owned] = &[
         handler: crate::stats::ipc::ipc_stats_fetch,
     },
     Owned {
-        channel: "system:notify",
-        handler: procs::notify,
-    },
-    Owned {
         channel: "system:open-path",
         handler: fs::open_path,
     },
@@ -1070,10 +1065,6 @@ const OWNED: &[Owned] = &[
     Owned {
         channel: "usage:refresh",
         handler: crate::usage::ipc::ipc_usage_refresh,
-    },
-    Owned {
-        channel: "web-push:test",
-        handler: crate::web::ipc::ipc_web_push_test,
     },
     Owned {
         channel: "worktree-lifecycle:answer",

@@ -222,8 +222,7 @@ export function signBundle(
 
 /**
  * The shell is not the bundle's CFBundleExecutable, so Foundation reads its main bundle's identifier from the
- * Info.plist embedded in its own binary (`native/momo/crates/tauri-shell/Info.plist`); 0.133.0's had none, and every
- * macOS notification failed ("macOS notifications need the app to run from an application bundle").
+ * Info.plist embedded in its own binary (`native/momo/crates/tauri-shell/Info.plist`).
  */
 function checkShellIdentity(app: string): void {
 	const shell = path.join(app, "Contents", "MacOS", bundle.SHELL);

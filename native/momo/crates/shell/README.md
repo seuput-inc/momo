@@ -3,7 +3,7 @@
 The library `tauri-shell` (`../tauri-shell`, the app's window host on the system WebView) links with default features
 off, and the macOS rollback launcher `momo-launcher`. It holds what the launcher and the host share and the pure,
 testable parts of the host: no Tauri, no window code, no CEF. The host itself (windows, pages, the host socket and
-its named pipe, the Node child, menus, tray, toasts, the clipboard, the shell's verbs) is `tauri-shell`'s; its README
+its named pipe, the Node child, menus, tray, the clipboard, the shell's verbs) is `tauri-shell`'s; its README
 describes the runtime.
 
 It is a cargo workspace of its own, excluded from `native/momo`'s (`exclude = ["crates/shell", …]`), so the core
@@ -32,6 +32,6 @@ cargo test
 | `src/sys_mac/` | the macOS twin: notification observers and hotkeys, NSAlert / open and save panels, the keychain's `safeStorage` key, the system facts |
 | `tests/mac_alert.rs` | the macOS message box's layout (no libtest harness: AppKit builds windows on the main thread) |
 
-The Windows calls only the host makes (toasts, menus, the taskbar, window styles, the shell's verbs, the clipboard,
+The Windows calls only the host makes (menus, the taskbar, window styles, the shell's verbs, the clipboard,
 child processes, durable file replace, the named pipes) are `../tauri-shell/src/sys/`; the macOS ones
 `../tauri-shell/src/sys_mac/`.

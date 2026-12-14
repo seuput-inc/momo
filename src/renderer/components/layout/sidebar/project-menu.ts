@@ -5,7 +5,7 @@
  * has no project rename).
  *
  * Groups, each set apart: new sessions · open (the folder in Finder/Explorer, copy its path; Orca's worktree menu) ·
- * edit (rename, pin, move up and down, mute notifications, archive all) · Delete, last. There is ONE Delete: it takes the project out of its computer's project list, and its confirm
+ * edit (rename, pin, move up and down, archive all) · Delete, last. There is ONE Delete: it takes the project out of its computer's project list, and its confirm
  * (`ProjectDeleteDialog`) offers to delete the project's saved sessions with it. There is no separate "Remove from
  * sidebar".
  */
@@ -13,8 +13,6 @@ import {
 	Archive,
 	ArrowDown,
 	ArrowUp,
-	Bell,
-	BellOff,
 	Copy,
 	FolderOpen,
 	FolderSearch,
@@ -34,8 +32,6 @@ import type { ContextMenuItem } from "../../common";
 /** What is true of the project; every list answers these the same way. */
 export interface ProjectMenuFacts {
 	pinned: boolean;
-	/** Its notifications are muted (this computer's projects only). */
-	muted: boolean;
 	canMoveUp: boolean;
 	canMoveDown: boolean;
 	/** Sessions "Archive all" can take (none held by a tab): zero disables the item. */
@@ -53,7 +49,6 @@ export interface ProjectMenuActions {
 	rename?: () => void;
 	togglePin?: () => void;
 	executionHost?: () => void;
-	toggleMute?: () => void;
 	moveUp?: () => void;
 	moveDown?: () => void;
 	archiveAll?: () => void;
@@ -167,13 +162,6 @@ export function projectMenuItems({ facts, actions, t, platform = PLATFORM }: Pro
 			label: facts.pinned ? t("sidebar.menu.unpin") : t("sidebar.menu.pin"),
 			icon: facts.pinned ? PinOff : Pin,
 			onSelect: actions.togglePin,
-		});
-	if (actions.toggleMute)
-		edit.push({
-			id: "group-mute",
-			label: facts.muted ? t("sidebar.menu.unmute") : t("sidebar.menu.mute"),
-			icon: facts.muted ? Bell : BellOff,
-			onSelect: actions.toggleMute,
 		});
 	if (actions.archiveAll)
 		edit.push({

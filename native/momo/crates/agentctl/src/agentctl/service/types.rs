@@ -1120,7 +1120,11 @@ pub struct ScheduleDraft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub precheck: Option<String>,
     /// Where a fresh run's answer goes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "session_destination",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub results_to: Option<ScheduleResultsTo>,
     /// A fresh run's `--thinking` level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1145,12 +1149,30 @@ pub struct ScheduleRoutine {
     pub bot: String,
 }
 
+pub(crate) fn retired_result_destination(to: &Value) -> bool {
+    to == "notify" || to["kind"] == "notify"
+}
+
+// Older paired hosts can still send a retired result destination.
+fn session_destination<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ScheduleResultsTo>, D::Error> {
+    let Some(to) = Option::<Value>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if retired_result_destination(&to) {
+        return Ok(None);
+    }
+    serde_json::from_value(to)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
 /// `ScheduleDraft.resultsTo`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum ScheduleResultsTo {
     Session { session: String },
-    Notify,
 }
 
 /// A saved schedule (`Schedule`): its draft plus the id, creation time and the device that saved it.
@@ -1601,13 +1623,6 @@ pub struct FocusArgs {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct NotifyArgs {
-    pub title: String,
-    #[serde(default)]
-    pub body: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct StopArgs {
     pub session: String,
     #[serde(default)]
@@ -1671,7 +1686,7 @@ pub struct ScheduleArgs {
     /// A shell command each start waits on; empty removes it.
     #[serde(default)]
     pub precheck: Option<String>,
-    /// `self` or `notify`.
+    /// `self`.
     #[serde(default)]
     pub results_to: Option<String>,
     /// A start: five-field cron in local time.
@@ -1950,7 +1965,6 @@ pub enum Tool {
     Read,
     Answer,
     Focus,
-    Notify,
     GenerateImage,
     Stop,
     Compare,
@@ -1970,7 +1984,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 24] = [
+    pub const ALL: [Tool; 23] = [
         Tool::List,
         Tool::Open,
         Tool::Send,
@@ -1978,7 +1992,6 @@ impl Tool {
         Tool::Read,
         Tool::Answer,
         Tool::Focus,
-        Tool::Notify,
         Tool::GenerateImage,
         Tool::Stop,
         Tool::Compare,
@@ -2006,7 +2019,6 @@ impl Tool {
             Tool::Read => "momo_session_read",
             Tool::Answer => "momo_session_answer",
             Tool::Focus => "momo_tab_focus",
-            Tool::Notify => "momo_notify",
             Tool::GenerateImage => "momo_generate_image",
             Tool::Stop => "momo_session_stop",
             Tool::Compare => "momo_compare",

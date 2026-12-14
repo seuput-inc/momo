@@ -62,7 +62,6 @@ describe("FileEditReporter", () => {
 			emitMenuAction: () => {},
 			onResynced: () => () => {},
 			reload: () => {},
-			requestNotifications: async () => "granted" as const,
 		});
 		await mount(<FileEditReporter />);
 		expect(reportFileEdits.mock.calls).toEqual([[null]]);

@@ -37,8 +37,6 @@ import { translate, useT } from "./lib/i18n";
 import { isImeKeyEvent } from "./lib/ime";
 import { chordFromEvent, compileKeymap, KEYMAP_ACTION_BY_ID, KEYMAP_ACTIONS, type KeymapActionId } from "./lib/keymap";
 import { restoreQueuedMessages, stopFromEscape } from "./lib/messages";
-import { openNotifiedTab } from "./lib/notification-click";
-import { isNotificationChoice } from "./lib/notification-sound";
 import { subscribeOmpUpdated } from "./lib/omp-update";
 import { loadOnDemandDialogs } from "./lib/on-demand-dialogs";
 import { installOutboxDelivery } from "./lib/outbox-delivery";
@@ -499,11 +497,6 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				"reduceVisualEffects",
 				"followAgentTheme",
 				"fontSize",
-				"notifications",
-				"notificationSound",
-				"notificationVolume",
-				"notificationTone",
-				"notificationSoundFile",
 				"linkPreview",
 				"panelSide",
 				"thinkingExpanded",
@@ -535,7 +528,6 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 					"colorBlindMode",
 					"reduceVisualEffects",
 					"followAgentTheme",
-					"notificationSound",
 					"linkPreview",
 				] as const) {
 					if (typeof prefs[key] === "boolean" && !changedPreferences.has(key))
@@ -543,23 +535,6 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				}
 				if (typeof prefs.fontSize === "number" && !changedPreferences.has("fontSize")) {
 					useUiStore.setState({ fontSize: prefs.fontSize });
-				}
-				if (typeof prefs.notifications === "boolean" && !changedPreferences.has("notifications")) {
-					useUiStore.setState({ notifications: prefs.notifications });
-				}
-				if (
-					typeof prefs.notificationVolume === "number" &&
-					prefs.notificationVolume >= 0 &&
-					prefs.notificationVolume <= 100 &&
-					!changedPreferences.has("notificationVolume")
-				) {
-					useUiStore.setState({ notificationVolume: prefs.notificationVolume });
-				}
-				if (isNotificationChoice(prefs.notificationTone) && !changedPreferences.has("notificationTone")) {
-					useUiStore.setState({ notificationTone: prefs.notificationTone });
-				}
-				if (typeof prefs.notificationSoundFile === "string" && !changedPreferences.has("notificationSoundFile")) {
-					useUiStore.setState({ notificationSoundFile: prefs.notificationSoundFile || null });
 				}
 				if ((prefs.panelSide === "left" || prefs.panelSide === "right") && !changedPreferences.has("panelSide")) {
 					useUiStore.setState({ panelSide: prefs.panelSide });
@@ -632,9 +607,6 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 	// Font changes do not participate in theme resolution.
 	useEffect(() => watchSystemTheme(theme, () => applyThemeByName("system", { persist: false })), [theme]);
 	useEffect(() => applyFontSize(fontSize), [fontSize]);
-
-	// A clicked notification about a tab brings that tab forward (lib/notification-click.ts).
-	useEffect(() => window.omp.events.onNotificationClick(({ tabId }) => openNotifiedTab(tabId)), []);
 
 	// Handle momo:// deep links (momo://new → new session; momo://session/<id> → switch).
 	useEffect(() => {

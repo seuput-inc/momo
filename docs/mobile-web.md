@@ -11,7 +11,7 @@ The page is served by Momo on your computer and published only to your own [Tail
 1. On the computer, open **Settings › Devices & connections › Mobile web** and turn on **Use Momo from a phone or tablet**. Momo walks you through what is missing: installing Tailscale, signing in, and (if your tailnet needs it) enabling HTTPS certificates.
 2. Install Tailscale on the phone and sign in with the same account.
 3. Press **Copy link** (or scan the QR code next to it) and open the link on the phone. The first visit connects the phone; you do not enter a code or approve anything.
-4. Optional: on iPhone and iPad, tap Share › Add to Home Screen to run it as an app and to get notifications.
+4. Optional: on iPhone and iPad, tap Share › Add to Home Screen to run it as an app.
 
 When a new device connects, Momo shows one quiet notice on the computer (for example "New device connected: SeuPut S25U") with a **Block** button. If you want to say yes first, turn on **Approve new devices on this computer** (off by default): a new device then waits for your OK in a dialog on the computer before it connects.
 
@@ -20,10 +20,6 @@ Your other computers come along: the computers this one is connected to (Setting
 A device that opens the link while signed in to a *different* Tailscale account sees a page that says so and names the accounts that may open it.
 
 In a narrow chat, the composer shows the model name ahead of its account label. Swipe sideways inside terminal output to read long lines. In Settings, paired computers wrap onto another row.
-
-## Notifications
-
-In the phone's **Settings › Devices & connections › Mobile web**, **Notifications on this device** is opt-in per device. Turn it on to hear when an agent finishes, fails or asks something while the page is closed. **Hide content** shows only what happened, without session names or text.
 
 ## Control who can do what
 

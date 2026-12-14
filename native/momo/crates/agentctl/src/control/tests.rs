@@ -1380,7 +1380,7 @@ async fn a_replayed_open_returns_its_first_receipt_and_opens_nothing_again() {
     let bad = routed(
         &mut main,
         &cli,
-        json!({ "method": "tool", "tool": "momo_notify", "args": {}, "requestId": "n" }),
+        json!({ "method": "tool", "tool": "momo_sessions", "args": {}, "requestId": "n" }),
         4,
     )
     .await;

@@ -1,4 +1,4 @@
-//! The Windows calls only this shell makes (toasts, menus, the taskbar, window styles, the shell's verbs, the
+//! The Windows calls only this shell makes (menus, the taskbar, window styles, the shell's verbs, the
 //! clipboard, child processes, durable file replace, the named pipes). What `shell_core`'s own modules need stays in `shell_core::sys`.
 //! `unsafe_code` is denied crate-wide and allowed here; each block carries its `// SAFETY:` line.
 #![allow(unsafe_code)]
@@ -17,8 +17,6 @@ pub mod pipe;
 pub mod shellops;
 #[path = "sys/taskbar.rs"]
 pub mod taskbar;
-#[path = "sys/toast.rs"]
-pub mod toast;
 #[path = "sys/winops.rs"]
 pub mod winops;
 

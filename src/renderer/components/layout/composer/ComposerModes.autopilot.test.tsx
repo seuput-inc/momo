@@ -192,7 +192,7 @@ describe("Autopilot start sheet", () => {
 		await flush();
 	}
 
-	it("sends only what the user chose: Start on the closed sheet leaves shipping, fan-out, notifications and ceilings to main", async () => {
+	it("sends only what the user chose: Start on the closed sheet leaves shipping, fan-out and ceilings to main", async () => {
 		installMockOmp();
 		await mount(<ComposerModes />);
 		await openSheet();
@@ -259,7 +259,7 @@ describe("Autopilot start sheet", () => {
 		}
 		// No text box at all: what the run should do first is typed into the composer once it runs.
 		expect(sheet.querySelectorAll("textarea")).toHaveLength(0);
-		// Nothing to cap or limit: no parallel picker, no notifications, no ceilings, no remote field.
+		// Nothing to cap or limit: no parallel picker, no ceilings, no remote field.
 		expect(sheet.querySelectorAll("select")).toHaveLength(0);
 		expect(sheet.querySelectorAll("input[type='number']")).toHaveLength(0);
 		expect($("button[data-autopilot-start]")).not.toBeNull();

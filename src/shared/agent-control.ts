@@ -1,7 +1,7 @@
 /**
  * Momo control tools (agent-control): host tools every tab's omp gets through stock RPC `set_host_tools`
  * (like `gui_terminal_read`), executed in main by `src/main/agent-control/`. They let the main agent open
- * sessions, message them, read their results, show them and notify the user. Stock registers host tools on
+ * sessions, message them, read their results, and show them. Stock registers host tools on
  * the RPC session only; subagents are separate sessions built without them, so only the main agent has them.
  *
  * Dependency-free: main, the renderer and their tests import it (and the bridge's dependency-free title rule).
@@ -85,7 +85,6 @@ export const AGENT_CONTROL_TOOLS = {
 	read: "momo_session_read",
 	answer: "momo_session_answer",
 	focus: "momo_tab_focus",
-	notify: "momo_notify",
 	generateImage: "momo_generate_image",
 	stop: "momo_session_stop",
 	compare: "momo_compare",

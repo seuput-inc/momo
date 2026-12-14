@@ -29,8 +29,8 @@ fn note(id: &str, from: &str, from_title: &str, text: &str) -> Value {
 }
 
 impl AgentControl {
-    /// One pass's look at a child `caller` opened: tells the opener (and, for an unanswered question, the child and
-    /// the person) what `ChildWatch::step` says is new. Never a session the person typed into, one hidden from agents,
+    /// One pass's look at a child `caller` opened: tells the opener (and, for an unanswered question, the child)
+    /// what `ChildWatch::step` says is new. Never a session the person typed into, one hidden from agents,
     /// or an Autopilot run's (those are not `auto_closable`).
     pub(super) async fn watch_child(
         &self,
@@ -409,42 +409,20 @@ impl AgentControl {
             .collect()
     }
 
-    /// The opener ended its turn with a question or blocker of `tab` unanswered: the person is notified, and a child
-    /// that reported it (no card of its own to hold it) hears that nobody answered yet, so it does not wait in a turn
-    /// for an answer that is not coming (after Orca's question reconciler, `mailbox/questions/`, MIT).
+    /// If the opener ends its turn without answering, a child that reported the question
+    /// hears that it can end its own turn and wait for a message. A card already holds the question.
     async fn tell_unanswered(&self, caller: &ControlTab, tab: &ControlTab, question: &str) {
-        let card = question.strip_prefix("card:");
-        let asked = match card {
-            Some(id) => tab
-                .asks
-                .iter()
-                .find(|ask| ask.id == id)
-                .and_then(|ask| ask.request.title.clone())
-                .unwrap_or_default(),
-            None => self
-                .mailbox
-                .state(&tab.tab_id, &caller.tab_id)
-                .map(|state| state.last.text)
-                .unwrap_or_default(),
-        };
-        let asked = one_line(&asked, 160);
-        let opener = caller.name().to_owned();
-        let state = self.host.state();
-        let title = state.text("unansweredTitle", &[("child", tab.name())]);
-        let body = state.text(
-            "unansweredMessage",
-            &[("opener", &opener), ("question", &asked)],
-        );
-        self.host.notify(&tab.tab_id, &title, &body);
-        if card.is_some() {
+        if question.starts_with("card:") {
             return;
         }
+        let Some(state) = self.mailbox.state(&tab.tab_id, &caller.tab_id) else {
+            return;
+        };
+        let asked = one_line(&state.last.text, 160);
         let text = format!(
-            "Momo: {} ended its turn without answering your {} ({asked}). The user was told. Wait for the answer as a message; do not guess it, and end your turn if there is nothing else to do.",
+            "Momo: {} ended its turn without answering your {} ({asked}). Wait for the answer as a message; do not guess it, and end your turn if there is nothing else to do.",
             label(caller),
-            self.mailbox
-                .state(&tab.tab_id, &caller.tab_id)
-                .map_or("report", |state| state.last.kind.as_str())
+            state.last.kind.as_str()
         );
         let id = format!(
             "unanswered:{}:{question}",
@@ -455,7 +433,7 @@ impl AgentControl {
             .mail(
                 &tab.tab_id,
                 &text,
-                &note(&id, &caller.tab_id, &opener, &text),
+                &note(&id, &caller.tab_id, caller.name(), &text),
                 delivery_for(MailKind::Note),
             )
             .await;

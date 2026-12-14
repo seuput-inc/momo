@@ -1,7 +1,7 @@
 /**
  * What the sidebar remembers, saved as one JSON blob under the `sidebar` prefs key: pinned projects and sessions,
  * project names, the dragged project and session order, archived sessions, the footer shortcuts, the workspace MRU
- * clock, the sessions hidden from other agents, the projects whose notifications are muted, and how session lists
+ * clock, the sessions hidden from other agents, and how session lists
  * sort and whether their sleeping rows fold.
  *
  * The core is the only owner of the stored blob. A window or a paired page never writes the whole of it from its own
@@ -64,10 +64,6 @@ export interface SidebarPrefs {
 	railPins: RailPin[];
 	/** Session files hidden from other agents (`momo_*` tools refuse them). */
 	agentHidden: string[];
-	/** This computer's projects (cwds) whose notifications are muted; a folder under one or a worktree of one is too (`isMutedFolder`). */
-	mutedGroups: string[];
-	/** Session files whose notifications are muted (a session row's menu); this computer's sessions only. */
-	mutedSessions: string[];
 	/** The group each project is filed under (cwd → the group's name); a group lives while a project names it. */
 	projectGroups: Record<string, string>;
 	/** A project's chosen color (cwd → one of `PROJECT_COLORS`), drawn on its header's glyph. */
@@ -114,9 +110,7 @@ const MAX_ENTRIES = 500;
  */
 export type SidebarChange =
 	| { op: "set-group-pinned"; cwd: string; pinned: boolean }
-	| { op: "set-group-muted"; cwd: string; muted: boolean }
 	| { op: "set-session-pinned"; path: string; pinned: boolean }
-	| { op: "set-session-muted"; path: string; muted: boolean }
 	| { op: "set-agent-hidden"; path: string; hidden: boolean }
 	/** An empty or absent alias shows the folder's own name again. */
 	| { op: "set-group-alias"; cwd: string; alias: string | null }
@@ -195,8 +189,6 @@ export function readSidebarPrefs(value: unknown): SidebarPrefs {
 		archivedSessions: stringList(blob.archivedSessions),
 		railPins: validRailPins(blob.railPins),
 		agentHidden: stringList(blob.agentHidden),
-		mutedGroups: stringList(blob.mutedGroups),
-		mutedSessions: stringList(blob.mutedSessions),
 		projectGroups: validAliases(blob.projectGroups),
 		projectColors: validAliases(blob.projectColors),
 		projectEmoji: validAliases(blob.projectEmoji),
@@ -207,24 +199,6 @@ export function readSidebarPrefs(value: unknown): SidebarPrefs {
 			: "manual",
 		hideSleeping: blob.hideSleeping === true,
 	};
-}
-
-/**
- * Whether a session folder's notifications are muted: its project (`worktrees` maps a linked worktree to the project it
- * was cut from) is a muted folder or lies under one. `/a/bc` is not under `/a/b`; both separators count.
- */
-export function isMutedFolder(
-	muted: readonly string[],
-	worktrees: Readonly<Record<string, string>>,
-	cwd: string,
-): boolean {
-	const project = worktrees[cwd] ?? cwd;
-	return muted.some(
-		folder =>
-			project === folder ||
-			(project.startsWith(folder) &&
-				(/[\\/]$/.test(folder) || project[folder.length] === "/" || project[folder.length] === "\\")),
-	);
 }
 
 function nextTimestamp(map: Record<string, number>, now: number): number {
@@ -252,14 +226,7 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
 	return a.length === b.length && a.every((item, index) => item === b[index]);
 }
 
-type ListField =
-	| "pinnedGroups"
-	| "pinnedSessions"
-	| "groupOrder"
-	| "archivedSessions"
-	| "agentHidden"
-	| "mutedGroups"
-	| "mutedSessions";
+type ListField = "pinnedGroups" | "pinnedSessions" | "groupOrder" | "archivedSessions" | "agentHidden";
 
 /** Empty when the list already holds `next`, so a change that changes nothing writes nothing. */
 function listPatch(state: SidebarPrefs, field: ListField, next: string[]): Partial<SidebarPrefs> {
@@ -278,12 +245,8 @@ export function sidebarPatch(
 	switch (change.op) {
 		case "set-group-pinned":
 			return listPatch(state, "pinnedGroups", withItem(state.pinnedGroups, change.cwd, change.pinned));
-		case "set-group-muted":
-			return listPatch(state, "mutedGroups", withItem(state.mutedGroups, change.cwd, change.muted));
 		case "set-session-pinned":
 			return listPatch(state, "pinnedSessions", withItem(state.pinnedSessions, change.path, change.pinned));
-		case "set-session-muted":
-			return listPatch(state, "mutedSessions", withItem(state.mutedSessions, change.path, change.muted));
 		case "set-agent-hidden":
 			return listPatch(state, "agentHidden", withItem(state.agentHidden, change.path, change.hidden));
 		case "set-group-alias": {

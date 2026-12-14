@@ -94,7 +94,7 @@ const HELLO = (resumed = false, minClient = 1): WebServerFrame => ({
 	minClient,
 	connId: "c1",
 	resumed,
-	features: { push: false, preview: true, upload: true, passkey: false },
+	features: { preview: true, upload: true, passkey: false },
 	grants: ["workspace", "device-self"],
 });
 

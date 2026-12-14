@@ -4,7 +4,7 @@ use crate::wire::WireError;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -130,7 +130,6 @@ fn runtime_log_path() -> Option<String> {
 
 /// Native `window.notice` handler (was `src/main/window.ts` `#notice`), in the shell's UI language (`tray::language()`,
 /// the language Node publishes) from `native_labels.json`:
-/// - `{kind: "hang"}` shows the stuck-page notification and answers `null`.
 /// - `{kind: "crash", reason?}` answers the repeated-crash dialog's text: `crash.title`, `crash.bodyMemory` for
 ///   `"oom"` else `crash.body` with `{logPath}`, buttons `[restart.now, crash.close]`.
 /// - `{kind: "resources"}` answers the resource-change restart dialog's text: `restart.title`, `restart.body` with
@@ -140,12 +139,6 @@ fn runtime_log_path() -> Option<String> {
 fn native_window_notice(params: Value, answer: Answer) -> RequestRoute {
     let lang = crate::tray::language();
     match params["kind"].as_str() {
-        Some("hang") => {
-            let title = crate::labels::text(lang, "rendererHang.title").to_owned();
-            let body = crate::labels::text(lang, "rendererHang.body").to_owned();
-            crate::notification_popup::window::show_native(native_id(), title, body);
-            answer(Ok(Value::Null));
-        }
         Some("resources") => {
             let risk = call_core("pool.quitRisk", json!({}));
             std::thread::spawn(move || {
@@ -195,73 +188,6 @@ fn restart_dialog(lang: crate::labels::Lang, working: &str, total: &str) -> Valu
             crate::labels::text(lang, "restart.later"),
         ],
     })
-}
-
-/// `closeToTrayNoticeShown` (`src/shared/desktop-prefs.ts` `CLOSE_TO_TRAY_NOTICE_PREF`).
-pub(crate) const CLOSE_TO_TRAY_NOTICE_PREF: &str = "closeToTrayNoticeShown";
-
-/// Native `app.closeToTrayNoticeShown` handler (was main's `prefs.set(CLOSE_TO_TRAY_NOTICE_PREF, true)`,
-/// `serveCloseToTray`): the core stores it (`prefs.update` on `<userData>/prefs.json`) and tells main's open prefs
-/// copies `changed`, so main's next read sees it. `last_close.rs` already holds it as shown. The write's answer is
-/// waited for off the caller's (UI) thread and only logged.
-fn native_close_to_tray_notice_shown(_data: Value) -> EventRoute {
-    set_pref_true(CLOSE_TO_TRAY_NOTICE_PREF);
-    EventRoute::Handled
-}
-
-/// Stores `true` at `key` of `<userData>/prefs.json` through the core's `prefs.update` (main's open prefs copies hear
-/// `changed`). Sent on the caller's thread; the answer is waited for off it and only logged.
-fn set_pref_true(key: &str) {
-    let started = match prefs_file() {
-        Some(file) => call_core(
-            "prefs.update",
-            json!({"file": file, "key": key, "value": true}),
-        ),
-        None => Err(json!({"code": "core_exited", "message": "momo-core has not started"})),
-    };
-    std::thread::spawn(move || {
-        let _ = wait_core("prefs.update", started);
-    });
-}
-
-/// `folderAccessNoticeShown` (main's `prefsStore()` key; main starts the watch only while it is not `true`).
-const FOLDER_ACCESS_NOTICE_PREF: &str = "folderAccessNoticeShown";
-
-/// System Settings › Privacy & Security › Full Disk Access.
-const FULL_DISK_ACCESS_PANE: &str =
-    "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
-
-/// Whether this run showed the Full Disk Access notice.
-static FOLDER_NOTICE_SHOWN: AtomicBool = AtomicBool::new(false);
-
-/// Native `system.folderPrompt {service, responsible}` handler (was main's `watchFolderPrompts` listener in
-/// `src/main/index.ts`): the first folder dialog macOS shows on Momo's account stops the watch
-/// (`folder_prompts::stop`), stores `folderAccessNoticeShown: true` through the core's `prefs.update` and shows the
-/// one notice (`folderAccess.title`/`.body`, in the shell's UI language) whose click opens Full Disk Access. A dialog
-/// the stopping watch still read changes nothing. The line main wrote to `gui-runtime.jsonl` (`background-task`,
-/// `mac-folder-prompt`) is the shell log's `folder_prompts.notice` now.
-fn native_folder_prompt(data: Value) -> EventRoute {
-    folder_prompt_once(&FOLDER_NOTICE_SHOWN, &data);
-    EventRoute::Handled
-}
-
-fn folder_prompt_once(shown: &AtomicBool, data: &Value) {
-    if shown.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    crate::folder_prompts::stop();
-    log::log(
-        "folder_prompts.notice",
-        json!({"service": data["service"], "responsible": data["responsible"]}),
-    );
-    set_pref_true(FOLDER_ACCESS_NOTICE_PREF);
-    let lang = crate::tray::language();
-    crate::notification_popup::window::show_native_opening(
-        native_id(),
-        crate::labels::text(lang, "folderAccess.title").to_owned(),
-        crate::labels::text(lang, "folderAccess.body").to_owned(),
-        FULL_DISK_ACCESS_PANE,
-    );
 }
 
 /// Native `tray.update` (was main's `serveTray` `update`: `{status: updateStatus(), notAvailableAt}`): the core's
@@ -572,21 +498,9 @@ fn wait_core(method: &str, started: Result<crate::core_ipc::PendingCall, Value>)
     }
 }
 
-/// `<userData>/prefs.json`, main's `prefsFile("prefs")`.
-fn prefs_file() -> Option<PathBuf> {
-    #[cfg(test)]
-    if let Some(file) =
-        TEST_CORE.with(|cell| cell.borrow().as_ref().map(|core| core.prefs_file.clone()))
-    {
-        return file;
-    }
-    crate::core_ipc::prefs_file()
-}
-
 /// A scripted core for this thread's tests: `call_core` answers through it instead of the core connection.
 #[cfg(test)]
 struct TestCore {
-    prefs_file: Option<PathBuf>,
     answer: TestAnswer,
 }
 
@@ -685,11 +599,6 @@ const ROUTES: Routes = Routes {
     ],
     events: &[
         ("app.childProcessGone", native_child_process_gone),
-        (
-            "app.closeToTrayNoticeShown",
-            native_close_to_tray_notice_shown,
-        ),
-        ("system.folderPrompt", native_folder_prompt),
         ("tray.runUpdate", native_tray_run_update),
         ("wc.cdp.message", crate::preview::tabs::cdp_message),
         ("wc.cdp.detached", crate::preview::tabs::cdp_detached),
@@ -706,7 +615,7 @@ const ROUTES: Routes = Routes {
 const NATIVE_ID: u64 = 1 << 63;
 static NEXT_NATIVE_ID: AtomicU64 = AtomicU64::new(1);
 
-pub(crate) fn native_id() -> u64 {
+fn native_id() -> u64 {
     NATIVE_ID | NEXT_NATIVE_ID.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -1010,124 +919,15 @@ mod tests {
     }
 
     #[test]
-    fn the_installed_router_routes_the_notices_natively() {
+    fn the_installed_router_routes_the_dialogs_and_events_natively() {
         assert!(ROUTES.request("window.notice").is_some());
         assert!(ROUTES.request("tray.update").is_some());
         assert!(ROUTES.event("app.childProcessGone").is_some());
         assert!(ROUTES.event("window.log").is_some());
-        assert!(ROUTES.event("app.closeToTrayNoticeShown").is_some());
-        assert!(ROUTES.event("system.folderPrompt").is_some());
         assert!(ROUTES.event("tray.runUpdate").is_some());
     }
 
     static LANG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    #[test]
-    fn window_notice_hang_is_handled_natively_in_english_and_korean() {
-        use crate::labels::Lang;
-        use crate::notification_popup::window::{NotifyIconPolicy, with_test_capture};
-
-        let _lang_guard = LANG_TEST_LOCK.relock();
-        let _ = take();
-        for (lang, expected_title, expected_body) in [
-            (
-                Lang::En,
-                "Momo's window stopped responding again",
-                "Its page was started again by itself, with its tabs and sessions. Nothing was lost.",
-            ),
-            (
-                Lang::Ko,
-                "Momo 창이 또 멈췄어요",
-                "창의 화면을 자동으로 다시 띄웠어요. 탭과 세션은 그대로예요.",
-            ),
-        ] {
-            crate::tray::set_language(lang);
-            let ((async_id, async_answer, blocking), shown) =
-                with_test_capture(Some(NotifyIconPolicy::SystemIcon), || {
-                    let (tx, rx) = mpsc::channel();
-                    let id = route_request_in(
-                        &ROUTES,
-                        &HOST_REQUESTS,
-                        "window.notice",
-                        json!({"kind": "hang"}),
-                        None,
-                        Box::new(move |result| {
-                            let _ = tx.send(result.map_err(|e| e.code));
-                        }),
-                    );
-                    let blocking = route_request_blocking_in(
-                        &ROUTES,
-                        &HOST_REQUESTS,
-                        "window.notice",
-                        json!({"kind": "hang"}),
-                        Duration::from_secs(1),
-                    );
-                    (id, rx.try_recv().unwrap(), blocking)
-                });
-            assert_ne!(async_id & NATIVE_ID, 0);
-            assert_eq!(async_answer, Ok(Value::Null));
-            assert_eq!(blocking.unwrap(), Value::Null);
-            // Never reached HOST.
-            assert!(take().is_empty());
-            assert_eq!(shown.len(), 2);
-            for spec in shown {
-                assert_ne!(spec.id & NATIVE_ID, 0);
-                assert_eq!(spec.title, expected_title);
-                assert_eq!(spec.body, expected_body);
-                assert_eq!(spec.icon, None);
-                assert!(!spec.silent);
-            }
-        }
-        crate::tray::set_language(Lang::En);
-    }
-
-    #[test]
-    fn window_notice_hang_respects_app_icon_notification_policy() {
-        use crate::notification_popup::window::{NotifyIconPolicy, with_test_capture};
-
-        let _ = take();
-        assert_eq!(
-            NotifyIconPolicy::from_fact(&json!({"notifications": "off", "path": "/a.png"})),
-            NotifyIconPolicy::Off
-        );
-        assert_eq!(
-            NotifyIconPolicy::from_fact(&json!({"notifications": "appIcon", "path": "/a.png"})),
-            NotifyIconPolicy::AppIcon("/a.png".to_owned())
-        );
-        assert_eq!(
-            NotifyIconPolicy::from_fact(&json!({"notifications": "systemIcon", "path": "/a.png"})),
-            NotifyIconPolicy::SystemIcon
-        );
-
-        let (result, shown_off) = with_test_capture(Some(NotifyIconPolicy::Off), || {
-            route_request_blocking_in(
-                &ROUTES,
-                &HOST_REQUESTS,
-                "window.notice",
-                json!({"kind": "hang"}),
-                Duration::from_secs(1),
-            )
-        });
-        assert_eq!(result.unwrap(), Value::Null);
-        assert!(shown_off.is_empty());
-
-        let (result, shown_icon) = with_test_capture(
-            Some(NotifyIconPolicy::AppIcon("/app-icon.png".into())),
-            || {
-                route_request_blocking_in(
-                    &ROUTES,
-                    &HOST_REQUESTS,
-                    "window.notice",
-                    json!({"kind": "hang"}),
-                    Duration::from_secs(1),
-                )
-            },
-        );
-        assert_eq!(result.unwrap(), Value::Null);
-        assert_eq!(shown_icon.len(), 1);
-        assert_eq!(shown_icon[0].icon.as_deref(), Some("/app-icon.png"));
-        assert!(take().is_empty());
-    }
 
     #[test]
     fn a_partial_native_method_falls_back_to_the_host_for_the_payloads_it_leaves() {
@@ -1303,10 +1103,9 @@ mod tests {
         });
     }
 
-    /// Runs `f` with this thread's core scripted: `prefs_file` as `<userData>/prefs.json`, `answer` per core method.
+    /// Runs `f` with this thread's core scripted, `answer` per core method.
     /// Returns what `f` returned and the calls the core got, in order.
     fn with_test_core<R>(
-        prefs_file: Option<&str>,
         answer: impl FnMut(&str, &Value) -> Result<Value, Value> + 'static,
         f: impl FnOnce() -> R,
     ) -> (R, Vec<(String, Value)>) {
@@ -1315,7 +1114,6 @@ mod tests {
         let mut answer = answer;
         TEST_CORE.with(|cell| {
             *cell.borrow_mut() = Some(TestCore {
-                prefs_file: prefs_file.map(PathBuf::from),
                 answer: Box::new(move |method, params| {
                     seen.borrow_mut().push((method.to_owned(), params.clone()));
                     answer(method, params)
@@ -1370,7 +1168,6 @@ mod tests {
             let expected = json!({"message": title, "detail": detail, "buttons": buttons});
             let answered = risk.clone();
             let ((id, answer, blocking), calls) = with_test_core(
-                None,
                 move |_, _| Ok(answered.clone()),
                 || {
                     let (tx, rx) = mpsc::channel();
@@ -1419,7 +1216,6 @@ mod tests {
         crate::tray::set_language(crate::labels::Lang::En);
         let _ = take();
         let (blocking, calls) = with_test_core(
-            None,
             |_, _| Err(json!({"code": "core_exited", "message": "momo-core is not running"})),
             || {
                 route_request_blocking_in(
@@ -1447,7 +1243,6 @@ mod tests {
         let status = json!({"status": {"state": "not-available", "version": "1.0.0"}, "notAvailableAt": 1_000});
         let answered = status.clone();
         let ((id, answer, blocking), calls) = with_test_core(
-            None,
             move |_, _| Ok(answered.clone()),
             || {
                 let (tx, rx) = mpsc::channel();
@@ -1489,7 +1284,6 @@ mod tests {
         assert!(take().is_empty());
         // No core: the request fails, as an unanswered Node's did (the tray logs it and offers a check).
         let (blocking, _) = with_test_core(
-            None,
             |_, _| Err(json!({"code": "core_exited", "message": "momo-core is not running"})),
             || {
                 route_request_blocking_in(
@@ -1530,7 +1324,6 @@ mod tests {
         let (((), calls), relaunched) = with_test_relaunch(|| {
             with_test_runtime_log_path(Some(log), || {
                 with_test_core(
-                    None,
                     |_, _| Ok(Value::Null),
                     || {
                         // A crash the guard settles: its line, no relaunch.
@@ -1604,7 +1397,6 @@ mod tests {
         let entry = json!({"source": "renderer-unresponsive", "message": "Renderer stopped responding", "url": "app://momo/index.html?slot=1"});
         let ((), calls) = with_test_runtime_log_path(Some(log), || {
             with_test_core(
-                None,
                 |_, _| Ok(Value::Null),
                 || {
                     for wc in [90_001, 90_002] {
@@ -1647,7 +1439,6 @@ mod tests {
         const FILE: &str = "/agent/models.yml";
         for editor in [true, false] {
             let (answer, calls) = with_test_core(
-                None,
                 |_, _| Ok(json!({"path": FILE})),
                 || {
                     open_models_config(&json!([]), dir, |opened| {
@@ -1667,7 +1458,6 @@ mod tests {
             );
         }
         let (refused, calls) = with_test_core(
-            None,
             |_, _| Ok(json!({"path": FILE})),
             || open_models_config(&json!(["peer"]), dir, |_| unreachable!()),
         );
@@ -1680,7 +1470,6 @@ mod tests {
         assert!(calls.is_empty());
         // The core's refusal reaches the page as it is, and nothing opens.
         let (failed, _) = with_test_core(
-            None,
             |_, _| Err(json!({"code": "models_failed", "message": "denied"})),
             || open_models_config(&json!([null]), dir, |_| unreachable!()),
         );
@@ -1717,7 +1506,6 @@ mod tests {
         };
         let ((), calls) = with_test_runtime_log_path(Some(log), || {
             with_test_core(
-                None,
                 |_, _| Ok(Value::Null),
                 || {
                     assert_eq!(page_error_report(&page, &report), Value::Null);
@@ -1777,7 +1565,6 @@ mod tests {
             });
             with_test_runtime_log_path(Some("/p/logs/gui-runtime.jsonl"), || {
                 with_test_core(
-                    None,
                     |_, _| {
                         Err(json!({"code": "core_exited", "message": "momo-core is not running"}))
                     },
@@ -1802,7 +1589,6 @@ mod tests {
     fn tray_run_update_is_run_by_the_cores_updater_not_node() {
         let _ = take();
         let ((), calls) = with_test_core(
-            None,
             |_, _| Ok(Value::Null),
             || {
                 for action in ["check", "download", "install", "apply", "nonsense"] {
@@ -1826,124 +1612,6 @@ mod tests {
             ]
         );
         assert!(take().is_empty());
-    }
-
-    #[test]
-    fn close_to_tray_notice_shown_is_stored_by_the_core_not_node() {
-        let _ = take();
-        let ((), calls) = with_test_core(
-            Some("/profile/prefs.json"),
-            |_, _| Ok(json!({"value": true})),
-            || {
-                route_event_in(
-                    &ROUTES,
-                    &HOST_EVENTS,
-                    "app.closeToTrayNoticeShown",
-                    json!({}),
-                );
-            },
-        );
-        assert_eq!(
-            calls,
-            vec![(
-                "prefs.update".to_owned(),
-                json!({"file": "/profile/prefs.json", "key": "closeToTrayNoticeShown", "value": true}),
-            )]
-        );
-        assert!(take().is_empty());
-        // Before `route_core` named `<userData>` there is nothing to write to: the core is not asked, Node neither.
-        let ((), calls) = with_test_core(
-            None,
-            |_, _| Ok(Value::Null),
-            || {
-                route_event_in(
-                    &ROUTES,
-                    &HOST_EVENTS,
-                    "app.closeToTrayNoticeShown",
-                    json!({}),
-                );
-            },
-        );
-        assert!(calls.is_empty());
-        assert!(take().is_empty());
-    }
-
-    #[test]
-    fn folder_prompt_shows_one_notice_opening_full_disk_access_and_stores_the_pref() {
-        use crate::labels::Lang;
-        use crate::notification_popup::window::{NotifyIconPolicy, test_click, with_test_capture};
-
-        let _lang_guard = LANG_TEST_LOCK.relock();
-        let _ = take();
-        let prompt = json!({"service": "kTCCServiceSystemPolicyDocumentsFolder", "responsible": "com.seuput.momo"});
-        for (lang, title, body_start) in [
-            (
-                Lang::En,
-                "macOS keeps asking about folders",
-                "Sessions read your Documents",
-            ),
-            (
-                Lang::Ko,
-                "macOS가 폴더 접근을 계속 물어봐요",
-                "세션이 문서·데스크탑·다운로드",
-            ),
-        ] {
-            crate::tray::set_language(lang);
-            let shown_once = AtomicBool::new(false);
-            let (((), calls), shown) =
-                with_test_capture(Some(NotifyIconPolicy::SystemIcon), || {
-                    with_test_core(
-                        Some("/profile/prefs.json"),
-                        |_, _| Ok(json!({"value": true})),
-                        || {
-                            folder_prompt_once(&shown_once, &prompt);
-                            // The watch may still read a dialog or two before it stops: no second notice, no write.
-                            folder_prompt_once(&shown_once, &prompt);
-                        },
-                    )
-                });
-            assert_eq!(
-                calls,
-                vec![(
-                    "prefs.update".to_owned(),
-                    json!({"file": "/profile/prefs.json", "key": "folderAccessNoticeShown", "value": true}),
-                )]
-            );
-            assert_eq!(shown.len(), 1);
-            assert_eq!(shown[0].title, title);
-            assert!(shown[0].body.starts_with(body_start), "{}", shown[0].body);
-            assert_ne!(shown[0].id & NATIVE_ID, 0);
-            // Its click opens Full Disk Access, once; a click of an id it never showed opens nothing.
-            assert_eq!(test_click(shown[0].id), vec![FULL_DISK_ACCESS_PANE]);
-            assert!(test_click(shown[0].id).is_empty());
-            assert!(take().is_empty());
-        }
-        crate::tray::set_language(Lang::En);
-    }
-
-    #[test]
-    fn folder_prompt_never_reaches_node() {
-        use crate::notification_popup::window::{NotifyIconPolicy, with_test_capture};
-
-        let _ = take();
-        let (((), _calls), _shown) = with_test_capture(Some(NotifyIconPolicy::Off), || {
-            with_test_core(
-                Some("/profile/prefs.json"),
-                |_, _| Ok(json!({"value": true})),
-                || {
-                    for _ in 0..2 {
-                        route_event_in(
-                            &ROUTES,
-                            &HOST_EVENTS,
-                            "system.folderPrompt",
-                            json!({"service": "kTCCServiceSystemPolicyDesktopFolder", "responsible": "com.seuput.momo"}),
-                        );
-                    }
-                },
-            )
-        });
-        assert!(take().is_empty());
-        assert!(FOLDER_NOTICE_SHOWN.load(Ordering::SeqCst));
     }
 
     #[test]

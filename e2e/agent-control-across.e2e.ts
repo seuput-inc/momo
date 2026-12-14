@@ -531,8 +531,6 @@ test.describe("on a paired device", () => {
 
 		// The child runs on the host's omp; its control tools are answered here, as this computer's tab.
 		const asChild = await caller(app.page, hostProfile.record, child);
-		const notified = await asChild("momo_notify", { title: "From PC-B", body: "done there" });
-		expect(notified.isError, notified.text).toBe(false);
 		const report = await asChild("momo_report", { kind: "done", text: "Finished on PC-B", dispatch: "d1" });
 		expect(report.isError, report.text).toBe(false);
 		expect(report.text).not.toContain("not opened");

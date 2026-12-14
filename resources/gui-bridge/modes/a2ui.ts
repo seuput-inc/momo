@@ -2,7 +2,7 @@
  * A2UI (docs/design/a2ui.md): the `a2ui` tool. The main agent sends A2UI v1.0 messages; they are checked here
  * (a2ui-core.ts) and drawn by the renderer from the tool call itself. A surface with an event button waits for the
  * person through stock's blocking form channel (`ctx.ui.formDialog` with the marker form of a2ui-contracts.ts), so the
- * question's attention, notification, first-answer rule, paired relay and phone are the ask form's.
+ * question's attention, first-answer rule, paired relay and phone are the ask form's.
  *
  * Registered by index.ts's factory on the main bind only, before stock builds the session (as the waste guards'
  * `wait`): a tool added later moves in omp's tool order and rebuilds the prompt, and a turn stock's restore continues

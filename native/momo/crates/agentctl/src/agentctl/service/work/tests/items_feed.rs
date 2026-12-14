@@ -789,7 +789,6 @@ async fn compact_comments_deliver_once_and_publish_only_to_subscribed_v1_audienc
         );
         assert_eq!(count("botsChanged"), usize::from(local));
         assert_eq!(count("botsShared"), usize::from(peer));
-        assert_eq!(count("botQuietFolders"), 0);
         assert_eq!(count("mail"), 1);
         assert_eq!(delivered(&mails, &format!("item-collision-v{version}")), 1);
         if let Some((_, state)) = frames.iter().find(|(m, _)| m == "botsChanged") {
@@ -1036,7 +1035,7 @@ async fn compact_answer_replay_respects_the_question_that_was_actually_answered(
 }
 
 #[tokio::test]
-async fn notification_routing_follows_the_registry_without_a_legacy_subscriber() {
+async fn bot_changes_skip_legacy_events_without_a_subscriber() {
     let root = Scratch::new();
     let (host, asked) = rig_files(
         quiet_world(),
@@ -1044,11 +1043,7 @@ async fn notification_routing_follows_the_registry_without_a_legacy_subscriber()
         &bot_files(&root),
         bots_main(Mails::default(), |_, _| None),
     );
-    host.tell_quiet_folders();
     let bot = host.create_bot("New", None, None).unwrap();
-    host.bots_command(json!({"action":"update","id":bot.id,"quiet":["failed"]}))
-        .await
-        .unwrap();
     let preview = host
         .bots_command(json!({"action":"deletePreview","id":bot.id}))
         .await
@@ -1058,20 +1053,6 @@ async fn notification_routing_follows_the_registry_without_a_legacy_subscriber()
         .unwrap();
     host.host.port().fresh().await.unwrap();
     let calls = asked.lock().unwrap();
-    let routing: Vec<_> = calls
-        .iter()
-        .filter(|(m, _)| m == "botQuietFolders")
-        .map(|(_, v)| v.clone())
-        .collect();
-    assert_eq!(
-        routing,
-        [
-            json!({"folders":[]}),
-            json!({"folders":[{"folder":bot.folder,"quiet":[]}]}),
-            json!({"folders":[{"folder":bot.folder,"quiet":["failed"]}]}),
-            json!({"folders":[]}),
-        ]
-    );
     assert!(
         calls
             .iter()

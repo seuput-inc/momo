@@ -343,7 +343,7 @@ async fn an_answer_picks_the_option_and_a_tool_approval_needs_the_user_s_leave()
 }
 
 #[tokio::test]
-async fn a_child_s_card_reaches_its_opener_once_and_focus_and_notify_tell_main() {
+async fn a_childs_card_reaches_its_opener_once_and_focus_tells_main() {
     let mut card = tab("b");
     card["asks"] =
         json!([{ "id": "r1", "request": { "id": "r1", "method": "confirm", "title": "Go on?" } }]);

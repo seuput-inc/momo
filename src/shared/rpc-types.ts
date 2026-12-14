@@ -169,7 +169,7 @@ export type RpcCommand =
 	// Judge-model assists (gui-bridge modes/judge-assist.ts): does a capture of a page the agent opened show an error
 	// or a blank page. `judged: false` when no native judge decided: the caller keeps its code rule. `judge_available`
 	// asks first whether a native judge that takes images would answer at all (no model call), so a caller without
-	// one skips its extra work. The needs-you notification is not a command: main asks the bridge (notify-triage.ts).
+	// one skips its extra work.
 	| { id?: string; type: "judge_preview_check"; image: { data: string; mimeType: string } }
 	| { id?: string; type: "judge_available" }
 	// An Momo control tool's confirmation card (main/agent-control, gui-bridge agent-control.ts); never from a renderer
@@ -2572,7 +2572,7 @@ export type ThinkingLevel =
 
 /**
  * Extension-UI methods that block until the user responds — the "waiting for
- * input" surfaces (approval/ask flows). Used by the notification gate and the
+ * input" surfaces (approval/ask flows). Used by the
  * sidebar's waiting-for-confirmation signal.
  */
 export const BLOCKING_UI_METHODS: Record<string, true> = {

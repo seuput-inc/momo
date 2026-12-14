@@ -12,7 +12,6 @@ pub(crate) mod desktop;
 pub(crate) use desktop::call_desktop;
 pub(crate) mod desktop_slot;
 pub(crate) mod listen;
-mod notification_batch;
 #[cfg(test)]
 mod probe;
 mod session_list;
@@ -39,7 +38,6 @@ pub fn kinds() -> &'static [Kind] {
         momo_base::snowflake::KIND,
         bridge_health::KIND,
         desktop_slot::KIND,
-        notification_batch::KIND,
         session_list::KIND,
         session_summaries::KIND,
         worktree_removals::KIND,

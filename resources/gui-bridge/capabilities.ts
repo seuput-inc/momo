@@ -58,7 +58,7 @@ export const FEATURES = {
 	inlineCompletion: "Inline completion while typing in the composer",
 	promptRewrite: "Improve a composer draft",
 	autoTitle: "Automatic session titles (first message, as the work changes, regenerate)",
-	judgeAssist: "Judge-model assists (needs-you notifications, title check, preview check)",
+	judgeAssist: "Judge-model assists (prompt suggestions, title check, preview check)",
 	memoryRecall: "Memory recall (earlier decisions and conclusions for a typed prompt)",
 	outputStyle: "Output style (concise, detailed, minimal)",
 	userProfile: "User profile (name, experience)",
@@ -1931,8 +1931,8 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 		prompts: ["system/title-system.md"],
 	},
 	/**
-	 * modes/judge-assist.ts: one switch (judge_assist_set) and three questions asked of stock's judge through one
-	 * loader and one gate (available, needs_user, preview_check). One id: every stock call sits in the engine's `try`,
+	 * modes/judge-assist.ts: one switch (judge_assist_set) and two questions asked of stock's judge through one
+	 * loader and one gate (available, preview_check). One id: every stock call sits in the engine's `try`,
 	 * so a missing internal already means "the judge did not decide" for that question alone, and this guard only
 	 * names the judge when main asks it directly.
 	 */

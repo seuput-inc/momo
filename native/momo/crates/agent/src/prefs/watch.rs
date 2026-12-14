@@ -126,14 +126,14 @@ mod tests {
         let file = dir.path().join("prefs.json");
         std::fs::write(&file, r#"{"closeToTray": false, "other": 1}"#).unwrap();
         let file = file.to_string_lossy().into_owned();
-        let keys = ["closeToTray", "closeToTrayNoticeShown"].map(String::from);
+        let keys = ["closeToTray", "keepAwakeWhileWorking"].map(String::from);
         let (events, _keep, mut frames) = Events::capture();
 
         // As `prefs.read` answered: the values held now, `null` for a key that is not set.
         let answer = watch(&file, keys.to_vec(), events).unwrap();
         assert_eq!(
             Value::Object(answer),
-            json!({"closeToTray": false, "closeToTrayNoticeShown": null})
+            json!({"closeToTray": false, "keepAwakeWhileWorking": null})
         );
         assert!(told(&mut frames).is_empty());
 
@@ -142,7 +142,7 @@ mod tests {
         assert_eq!(
             told(&mut frames),
             vec![
-                json!({"file": file, "values": {"closeToTray": true, "closeToTrayNoticeShown": null}})
+                json!({"file": file, "values": {"closeToTray": true, "keepAwakeWhileWorking": null}})
             ]
         );
         // Another key, or the same value again: nothing to tell.
@@ -150,13 +150,13 @@ mod tests {
         super::super::set(&file, "closeToTray", json!(true)).unwrap();
         assert!(told(&mut frames).is_empty());
         // The shell's own `prefs.update` and a delete are changes like any other.
-        super::super::set_if_changed(&file, "closeToTrayNoticeShown", json!(true)).unwrap();
+        super::super::set_if_changed(&file, "keepAwakeWhileWorking", json!(true)).unwrap();
         super::super::delete(&file, "closeToTray").unwrap();
         assert_eq!(
             told(&mut frames),
             vec![
-                json!({"file": file, "values": {"closeToTray": true, "closeToTrayNoticeShown": true}}),
-                json!({"file": file, "values": {"closeToTray": null, "closeToTrayNoticeShown": true}}),
+                json!({"file": file, "values": {"closeToTray": true, "keepAwakeWhileWorking": true}}),
+                json!({"file": file, "values": {"closeToTray": null, "keepAwakeWhileWorking": true}}),
             ]
         );
         super::super::flush(std::time::Duration::from_secs(5));

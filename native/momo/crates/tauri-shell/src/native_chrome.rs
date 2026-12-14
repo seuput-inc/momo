@@ -1,4 +1,4 @@
-//! Node's native desktop chrome: dialogs, notifications and popup menus over the shell's OS backends.
+//! Node's native desktop chrome: dialogs and popup menus over the shell's OS backends.
 //! The application menu and the tray are the shell's own (app_menu.rs, tray.rs); Node asks only for popups.
 
 use crate::host::Call;
@@ -7,17 +7,12 @@ use crate::host::Call;
 pub mod dialog;
 #[path = "native_chrome/menu.rs"]
 pub mod menu;
-#[path = "native_chrome/notification.rs"]
-pub mod notification;
 
 pub fn dispatch(call: Call) -> Option<Call> {
     let handler: fn(Call) = match call.method.as_str() {
         "menu.popup" => menu::handle,
-        method => match method.split_once('.').map(|(namespace, _)| namespace) {
-            Some("notification") => notification::handle,
-            Some("dialog") => dialog::handle,
-            _ => return Some(call),
-        },
+        method if method.starts_with("dialog.") => dialog::handle,
+        _ => return Some(call),
     };
     handler(call);
     None

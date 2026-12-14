@@ -44,9 +44,9 @@ export const WEB_PERMISSIONS = [
 	"extensions-admin",
 	/** Updates, installs, restart and quit, paired desktop hosts. */
 	"host-admin",
-	/** Acting on the host's own screen: open a path or link there, its OS notifications. */
+	/** Acting on the host's own screen: open a path or link there. */
 	"desktop-control",
-	/** This device's own name, push subscription, passkey, revocation. */
+	/** This device's own name, passkey, revocation. */
 	"device-self",
 	/** Pairing codes, devices and their grants, allowed Tailscale users, turning mobile web off. */
 	"pairing-admin",
@@ -59,7 +59,6 @@ export const DEFAULT_WEB_GRANTS: readonly WebPermission[] = WEB_PERMISSIONS;
 
 /** What this host offers a web page, sent in `hello`; a page hides what is missing. */
 export interface WebFeatures {
-	push: boolean;
 	preview: boolean;
 	upload: boolean;
 	passkey: boolean;

@@ -825,7 +825,7 @@ async fn schedule_asks_for_every_precheck_and_sends_the_answer_where_asked() {
         &control,
         "momo_schedule",
         json!({ "action": "create", "name": "x", "prompt": "p", "every_minutes": 30, "within_minutes": 5,
-            "results_to": "notify", "target": "self" }),
+            "results_to": "self", "target": "self" }),
     )
     .await;
     assert!(is_error);
@@ -4022,7 +4022,7 @@ async fn the_owners_create_carries_the_purpose_and_a_refused_seed_makes_no_bot()
         .iter()
         .find(|bot| bot["name"] == "Rex")
         .unwrap();
-    assert_eq!(rex["quiet"], json!(["done"]));
+    assert!(rex.get("quiet").is_none());
     assert!(rex.get("picture").is_none());
     assert_eq!(std::fs::read(&old_picture).unwrap(), b"owner's file");
     let soul = control

@@ -2,7 +2,7 @@
 
 People, scripts and `task` subagents (which have no host tools) can use the CLI from any shell while Momo is running. Unlike the session tools, CLI `open` and `send` have no opener or sender session. `momo help` lists the commands; `momo help <command>` lists its flags. Parts adapted from the Orca CLI guide (MIT, Copyright (c) 2026 Lovecast Inc.).
 
-Commands: `device list` (paired computers and connection status), `repo list` (registered projects on this computer, or on a paired computer with `--on DEVICE`), `sessions`, `open`, `send`, `wait`, `state`, `result`, `read`, `answer`, `stop`, `show`, `notify`, `compare`, `merge`, `report`, `schedule`, `autopilot`, `bot`, `item`, `mcp`, `app list`, `app <action> [json]`, `call <tool> [json]` (any tool, raw args), `events` (one line per event until interrupted), `request show` (what a `--request-id` did), `terminal list`, `terminal read` and `terminal wait` (this computer's terminals, read-only), `worktree ps` and `worktree show` (checkouts across computers, read-only), `skills list`, `skills get` and `agent-context` (all three answer without a running Momo).
+Commands: `device list` (paired computers and connection status), `repo list` (registered projects on this computer, or on a paired computer with `--on DEVICE`), `sessions`, `open`, `send`, `wait`, `state`, `result`, `read`, `answer`, `stop`, `show`, `compare`, `merge`, `report`, `schedule`, `autopilot`, `bot`, `item`, `mcp`, `app list`, `app <action> [json]`, `call <tool> [json]` (any tool, raw args), `events` (one line per event until interrupted), `request show` (what a `--request-id` did), `terminal list`, `terminal read` and `terminal wait` (this computer's terminals, read-only), `worktree ps` and `worktree show` (checkouts across computers, read-only), `skills list`, `skills get` and `agent-context` (all three answer without a running Momo).
 
 ## Start here
 
@@ -26,7 +26,7 @@ A handoff gives the work away: `momo open - --folder F --worktree < brief.md` (o
 ## Messages and waiting
 
 - A message argument of `-` reads stdin: `echo "..." | momo open -`. Long text goes in a file through stdin; a shell here-document can hang the shell.
-- In PowerShell (or any shell that mangles quotes), pass the file itself: `momo open --prompt-file brief.md --folder F`, `momo send SESSION --text-file reply.md`, `momo report done --text-file summary.md`, `momo item comment ID --text-file note.md`, `momo notify TITLE --body-file body.md`. The file is read as UTF-8 (UTF-16 with its byte-order mark too) with CRLF as LF, the same on macOS and Windows; `-` reads stdin. A file flag and the literal text it replaces exclude each other.
+- In PowerShell (or any shell that mangles quotes), pass the file itself: `momo open --prompt-file brief.md --folder F`, `momo send SESSION --text-file reply.md`, `momo report done --text-file summary.md`, `momo item comment ID --text-file note.md`. The file is read as UTF-8 (UTF-16 with its byte-order mark too) with CRLF as LF, the same on macOS and Windows; `-` reads stdin. A file flag and the literal text it replaces exclude each other.
 - `momo send <session> "..." --wait` sends and returns when the turn ended; `momo wait <session> --until idle|blocked|done|any [--timeout SECONDS]` waits without sending.
 - `agent_blocked` means the session waits on the person for an answer or approval. Ask the person first. Never `--force` a message past a person's question without a reason you can state.
 - `agent_prompt_stalled`: the session did not start working on the message; check `momo state`.

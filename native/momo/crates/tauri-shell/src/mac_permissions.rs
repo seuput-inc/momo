@@ -29,13 +29,12 @@ pub const REQUESTED_PREF: &str = "macPermissionsRequested";
 const COMPUTER_USE: [&str; 2] = ["accessibility", "screen"];
 
 /// Every permission Settings lists (`MAC_PERMISSIONS`, `src/shared/mac-permissions.ts`).
-const ALL: [&str; 7] = [
+const ALL: [&str; 6] = [
     "accessibility",
     "screen",
     "full_disk_access",
     "files_and_folders",
     "automation",
-    "notifications",
     "microphone",
 ];
 
@@ -47,8 +46,8 @@ pub(crate) trait Mac {
     fn accessibility_trusted(&self, prompt: bool) -> Option<bool>;
     /// `CGPreflightScreenCaptureAccess`.
     fn screen_granted(&self) -> Option<bool>;
-    /// Microphone or notifications: read, or ask when `request`; None when unknown.
-    fn native_permission(&self, permission: &str, request: bool) -> Option<bool>;
+    /// Read microphone access or request it. None when unknown.
+    fn microphone_permission(&self, request: bool) -> Option<bool>;
     fn open_pane(&self, url: &str);
     /// The stored `macPermissionsRequested`.
     fn requested(&self) -> Value;
@@ -97,9 +96,6 @@ fn parse_agent_desktop(stdout: &str) -> Option<ComputerUse> {
 /// The System Settings pane with `permission`'s switch (`privacyPaneUrl`, `src/shared/agent-control.ts`).
 fn pane_url(permission: &str) -> String {
     let anchor = match permission {
-        "notifications" => {
-            return "x-apple.systempreferences:com.apple.Notifications-Settings.extension".into();
-        }
         "accessibility" => "Privacy_Accessibility",
         "screen" => "Privacy_ScreenCapture",
         "automation" => "Privacy_Automation",
@@ -133,8 +129,7 @@ pub(crate) fn status(mac: &dyn Mac, agent_desktop: Option<&Path>) -> Value {
     json!({
         "accessibility": computer.accessibility,
         "screen": computer.screen,
-        "microphone": mac.native_permission("microphone", false),
-        "notifications": mac.native_permission("notifications", false),
+        "microphone": mac.microphone_permission(false),
         "automation": null,
         "full_disk_access": null,
         "files_and_folders": null,
@@ -185,9 +180,7 @@ pub(crate) fn request(
         if let Some(asked) = COMPUTER_USE.into_iter().find(|p| *p == permission) {
             let _ = ask(mac, asked, agent_desktop);
             remember(mac, asked);
-        } else if matches!(permission, "notifications" | "microphone")
-            && mac.native_permission(permission, true) == Some(true)
-        {
+        } else if permission == "microphone" && mac.microphone_permission(true) == Some(true) {
             return status(mac, agent_desktop);
         }
     }
@@ -399,17 +392,13 @@ mod os {
             on_ui(|| native::media_access_status("screen") == "granted")
         }
 
-        fn native_permission(&self, permission: &str, request: bool) -> Option<bool> {
+        fn microphone_permission(&self, request: bool) -> Option<bool> {
             let (tx, rx) = mpsc::channel();
             let tx = std::sync::Mutex::new(tx);
             let reply = move |granted: Option<bool>| {
                 let _ = tx.lock().map(|tx| tx.send(granted));
             };
-            let permission = permission.to_string();
-            crate::ui::run(move || match permission.as_str() {
-                "microphone" => native::microphone_permission(request, reply),
-                _ => crate::sys_mac::toast::permission(request, reply),
-            });
+            crate::ui::run(move || native::microphone_permission(request, reply));
             rx.recv_timeout(NATIVE_BOUND).ok().flatten()
         }
 
@@ -474,8 +463,8 @@ mod tests {
         runs: RefCell<Vec<Vec<String>>>,
         panes: RefCell<Vec<String>>,
         trust_prompts: RefCell<Vec<bool>>,
-        natives: RefCell<Vec<(String, bool)>>,
-        native_answer: fn(&str) -> Option<bool>,
+        microphone_calls: RefCell<Vec<bool>>,
+        microphone: Option<bool>,
         run_answer: Option<Result<String, String>>,
         trust_fails: bool,
     }
@@ -489,8 +478,8 @@ mod tests {
                 runs: RefCell::default(),
                 panes: RefCell::default(),
                 trust_prompts: RefCell::default(),
-                natives: RefCell::default(),
-                native_answer: |_| None,
+                microphone_calls: RefCell::default(),
+                microphone: None,
                 run_answer: None,
                 trust_fails: false,
             }
@@ -525,11 +514,9 @@ mod tests {
         fn screen_granted(&self) -> Option<bool> {
             Some(*self.screen.borrow())
         }
-        fn native_permission(&self, permission: &str, request: bool) -> Option<bool> {
-            self.natives
-                .borrow_mut()
-                .push((permission.to_string(), request));
-            (self.native_answer)(permission)
+        fn microphone_permission(&self, request: bool) -> Option<bool> {
+            self.microphone_calls.borrow_mut().push(request);
+            self.microphone
         }
         fn open_pane(&self, url: &str) {
             self.panes.borrow_mut().push(url.to_string());
@@ -585,47 +572,33 @@ mod tests {
             trust_fails: true,
             ..Fake::new()
         };
-        mac.native_answer = |p| Some(p == "microphone");
+        mac.microphone = Some(true);
         assert_eq!(
             status(&mac, exe()),
-            json!({"accessibility": null, "screen": true, "microphone": true, "notifications": false,
+            json!({"accessibility": null, "screen": true, "microphone": true,
                 "automation": null, "full_disk_access": null, "files_and_folders": null})
         );
-        assert_eq!(
-            *mac.natives.borrow(),
-            vec![
-                ("microphone".into(), false),
-                ("notifications".into(), false)
-            ]
-        );
+        assert_eq!(*mac.microphone_calls.borrow(), [false]);
         let mut asker = Asker::default();
         assert!(asker.ask_missing(&mac, exe()).unwrap().is_empty());
     }
 
     #[test]
-    fn request_asks_natives_and_a_pane_alone_never_prompts() {
+    fn request_asks_for_microphone_and_a_pane_alone_never_prompts() {
         let mut mac = Fake::new();
-        mac.native_answer = |_| Some(true);
+        mac.microphone = Some(true);
         request(&mac, "microphone", false, exe());
-        request(&mac, "notifications", false, exe());
-        assert!(mac.natives.borrow().contains(&("microphone".into(), true)));
-        assert!(
-            mac.natives
-                .borrow()
-                .contains(&("notifications".into(), true))
-        );
+        assert!(mac.microphone_calls.borrow().contains(&true));
         assert!(mac.panes.borrow().is_empty());
-        mac.natives.borrow_mut().clear();
+        mac.microphone_calls.borrow_mut().clear();
         request(&mac, "microphone", true, exe());
-        request(&mac, "notifications", true, exe());
         request(&mac, "screen", true, exe());
-        assert!(mac.natives.borrow().iter().all(|(_, request)| !request));
+        assert!(mac.microphone_calls.borrow().iter().all(|request| !request));
         assert_eq!(mac.requests(), 0);
         assert_eq!(
             *mac.panes.borrow(),
             vec![
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
-                "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
             ]
         );

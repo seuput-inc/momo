@@ -15,7 +15,7 @@ import { QrCode } from "../common/QrCode";
 import { ConfirmNewDevicesRow, MobileWebAllowedUsers, MobileWebBlocked, MobileWebDevices } from "./MobileWebDevices";
 import { SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
 import { SettingsLoadGate, type Translate, useAsyncAction, useBusyAction, useCopyFeedback } from "./shared";
-import { IosInstallSteps, WebNotificationsSection } from "./WebNotificationsSection";
+import { IosInstallSteps, WebDeviceSection } from "./WebDeviceSection";
 
 type PhaseAction = Exclude<
 	MobileWebRequest["action"],
@@ -396,7 +396,7 @@ export function MobileWebSection() {
 	if (!pwa) return <MobileWebHostSection />;
 	return (
 		<>
-			<WebNotificationsSection pwa={pwa} />
+			<WebDeviceSection pwa={pwa} />
 			{pageMayUse("pairing-admin") && <MobileWebHostSection />}
 		</>
 	);

@@ -401,7 +401,6 @@ impl AgentControl {
                 error.message()
             ));
         }
-        self.tell_quiet_folders();
         self.bots_changed();
         self.finish_or_restore(&bot.id).await
     }
@@ -469,7 +468,6 @@ impl AgentControl {
         self.host
             .restart_folder_tabs(&from, &to, folder, &actual, &reverse)
             .await?;
-        self.tell_quiet_folders();
         self.bots_changed();
         Ok(format!("Its folder stays {folder}: {reason}"))
     }

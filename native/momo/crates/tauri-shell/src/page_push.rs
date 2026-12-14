@@ -228,43 +228,9 @@ pub(super) fn detached(id: Identity, channel: &str, args: &[Value]) {
     }
 }
 
-pub(super) fn wc_send(data: &Value) {
-    let (Some(wc), Some(channel), Some(args)) = (
-        data["wcId"].as_u64(),
-        data["channel"].as_str(),
-        data["args"].as_array(),
-    ) else {
-        return;
-    };
-    let id = runtime()
-        .registry
-        .lock()
-        .expect("registry")
-        .app_document(wc);
-    if let Some(id) = id {
-        detached(id, channel, args);
-    }
-}
-
-fn disk_state_args(data: Value) -> Option<[Value; 1]> {
-    fn file_name(value: &Value) -> bool {
-        value.as_str().is_some_and(|name| {
-            !name.contains(['/', '\\'])
-                && !matches!(name.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', ..])
-        })
-    }
-    if data.as_object()?.len() != 1 || !data["files"].as_array()?.iter().all(file_name) {
-        return None;
-    }
-    Some([data])
-}
-
-pub(super) fn disk_full_state(data: Value) {
-    let Some(args) = disk_state_args(data) else {
-        log::log("diskFull.invalid", json!({}));
-        return;
-    };
-    to_every_document(DISK_FULL, &args, None);
+/// The core receiver validated and saved this snapshot before forwarding it.
+pub(super) fn disk_full_state(data: &Value) {
+    to_every_document(DISK_FULL, std::slice::from_ref(data), None);
 }
 
 /// `channel` and its one argument of the core's `pages.broadcast {channel, data}`, for a channel it may send.
@@ -341,7 +307,7 @@ mod tests {
         let (ack, mut receipt) = oneshot::channel();
         let native = Push::new(id, "native", &[json!(2)], Some(ack));
         assert!(admit(&mut registry, id, native).unwrap());
-        let args = disk_state_args(json!({"files":["settings.json"]})).unwrap();
+        let args = [json!({"files":["settings.json"]})];
         assert!(admit(&mut registry, id, Push::new(id, DISK_FULL, &args, None)).unwrap());
         assert!(ready(&mut registry, id).unwrap().is_none());
         assert_eq!(receipt.try_recv(), Err(TryRecvError::Empty));
@@ -601,26 +567,6 @@ mod tests {
             json!({"data": {}}),
         ] {
             assert!(core_broadcast_args(&refused).is_none());
-        }
-    }
-
-    #[test]
-    fn disk_state_accepts_ordered_names_or_clear_but_never_forwards_paths_or_extra_fields() {
-        for files in [json!([]), json!(["z.json", "a.json", "z.json"])] {
-            let state = json!({"files":files});
-            assert_eq!(disk_state_args(state.clone()), Some([state]));
-        }
-        for state in [
-            json!(null),
-            json!({}),
-            json!({"files":"a"}),
-            json!({"files":[1]}),
-            json!({"files":[],"path":"/private/a"}),
-            json!({"files":["dir/a"]}),
-            json!({"files":["dir\\a"]}),
-            json!({"files":["C:secret"]}),
-        ] {
-            assert!(disk_state_args(state).is_none());
         }
     }
 }

@@ -1,6 +1,4 @@
-//! Every UI-language string the app ships outside the pages, in one catalog (`native_labels.json`): the app menu and
-//! the tray this shell builds, the notices it shows, and the dialogs, notifications and coded failures main still
-//! raises (`src/main/i18n.ts` `mainT` reads the same file through `i18n-text.ts`, and fills it as `fill` does here).
+//! The app's native UI strings for menus, tray, dialogs and coded failures.
 //! An entry is `{en, ko}`, with an optional `about` saying where its words appear.
 
 use serde::Deserialize;
@@ -162,7 +160,9 @@ mod tests {
             }
             found
         };
-        assert!(LABELS.len() > 200, "the catalog holds main's strings too");
+        for key in ["menu.settings", "stats.notReady", "autopilot.summary"] {
+            assert!(LABELS.contains_key(key), "missing native label {key}");
+        }
         for (key, words) in LABELS.iter() {
             assert!(!words.en.is_empty() && !words.ko.is_empty(), "{key}");
             assert_eq!(slots(&words.en), slots(&words.ko), "{key}");

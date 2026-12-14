@@ -3,19 +3,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
-import * as native from "./fixture/native-driver";
 import { capture, captureTo, exitApp, launchApp, recordsOfType } from "./harness";
 
-// What a tab does while another one is in front (v0.8.0): its blocking dialogs and
-// run-end notifications must still reach the user, and its sidebar row shows the run.
+// What a tab does while another one is in front (v0.8.0): its blocking dialogs
+// must still reach the user, and its sidebar row shows the run.
 // Every test drives one tab through the fake omp's `fixture:*` commands while a second
 // tab is focused, addressing the background tab's own omp with `commandForTab`. Plan
 // cards, subagent rows and row states are component-tested (Sidebar, SidebarSubagents).
-
-interface Notification {
-	title: string;
-	body?: string;
-}
 
 let app: ElectronApplication;
 let page: Page;
@@ -43,8 +37,6 @@ test.beforeEach(async () => {
 	page.on("pageerror", error => errors.push(error.message));
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
-	// Capture desktop notifications in main instead of showing them.
-	await native.ask(app, "reset");
 });
 
 test.afterEach(async () => {
@@ -128,10 +120,6 @@ async function switchTo(tabId: string): Promise<void> {
 	}
 }
 
-function notifications(): Promise<Notification[]> {
-	return native.notices(app);
-}
-
 async function startRun(text: string): Promise<void> {
 	await page.locator("textarea").first().fill(text);
 	await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -170,24 +158,15 @@ test("a background tab's confirm flags its sidebar row, shows on switch, and the
 	expect(errors).toEqual([]);
 });
 
-test("a background run finishing notifies under that tab's name", async () => {
-	// Notifications only fire while the window is unfocused. Headless windows are
-	// never focused, but Playwright emulates page focus for its pages (one CDP
-	// session cannot switch another's emulation off), so report the real state.
-	await page.evaluate(() => {
-		document.hasFocus = () => false;
-	});
+test("a background run finishing marks that tab done in the sidebar", async () => {
 	const background = await activeTab();
 	await nameTab(background, "Release notes run");
 	await startRun("fixture running");
 	const front = await openTab();
 	await nameTab(front, "Front task");
 	await expect.poll(async () => (await tabs()).find(tab => tab.tabId === background)?.status).toBe("running");
-	expect(await notifications()).toEqual([]);
 
 	await fixtureCommand(background, "fixture:finish");
-	// The banner reads the background reply (main's run outcome carries its start).
-	await expect.poll(notifications).toEqual([{ title: "Release notes run", body: "Background run finished" }]);
 	// The row reports the unseen finish.
 	await expect(sidebarRow(background).locator("[data-sidebar-done]")).toHaveCount(1);
 	expect(errors).toEqual([]);

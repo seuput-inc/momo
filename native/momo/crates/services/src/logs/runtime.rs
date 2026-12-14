@@ -101,7 +101,6 @@ const SOURCES: &[&str] = &[
     "routines",
     "memory",
     "sidebar",
-    "notify",
     "transcript-seed",
     "unknown",
 ];

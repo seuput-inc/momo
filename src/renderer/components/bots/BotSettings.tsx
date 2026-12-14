@@ -3,7 +3,7 @@
  * page's Settings tab and Settings › Bots both show (FK-B49), with drill-in pages for its soul, its memory and who can
  * ask it. Escape on a page goes back.
  *
- * - Root: name, activity, folder, schedules, items, access, package, notifications and deletion.
+ * - Root: name, activity, folder, schedules, items, access, package and deletion.
  * - Soul and Memory (`BotSoulEditor.tsx`, `BotFileChangedNotice.tsx`, FK-B21, FS72, FS73, FK-B22): read or edit the
  *   file; saved on Save or ⌘S; a file changed on disk under an edit asks Keep mine or Use theirs; Memory lists its
  *   topic files and the archive.
@@ -34,7 +34,7 @@ import {
 import { type ComponentProps, type ReactNode, startTransition, useEffect, useOptimistic, useState } from "react";
 import type { BotAppearance } from "../../../shared/bot-avatar";
 import { BOT_HOST_MCP_MAX, BOT_SKILL_PROJECTS_MAX } from "../../../shared/bot-limits";
-import { BOT_QUIET_KINDS, type Bot, type BotFile, type BotQuietKind, type BotsRequest } from "../../../shared/bots";
+import type { Bot, BotFile, BotsRequest } from "../../../shared/bots";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { MarkdownRenderer } from "../../lib/markdown";
@@ -233,8 +233,6 @@ function BotSettingsRoot({
 		...patch,
 	}));
 	useEffect(() => setName(bot.name), [bot.name]);
-	const quietToggle = (kind: BotQuietKind, on: boolean) =>
-		update({ quiet: on ? bot.quiet.filter(known => known !== kind) : [...bot.quiet, kind] });
 	return (
 		<div className="@container flex min-w-0 flex-col gap-5 p-4" data-bot-settings={bot.id}>
 			{bot.paused && (
@@ -422,17 +420,6 @@ function BotSettingsRoot({
 				</Group>
 			)}
 			{!bot.device && <BotConnectorsSection bot={bot} />}
-
-			<Group gap="gap-2" label={t("bots.settings.notifications")}>
-				{BOT_QUIET_KINDS.map(kind => (
-					<SwitchField
-						checked={!bot.quiet.includes(kind)}
-						key={kind}
-						label={t(`bots.settings.notify.${kind}`)}
-						onCheckedChange={on => quietToggle(kind, on)}
-					/>
-				))}
-			</Group>
 
 			<Button
 				className="self-start"

@@ -26,7 +26,7 @@ export const KO_GROUP_TITLES: Record<string, string> = {
 	Vision: "비전",
 	Input: "입력",
 	Approvals: "승인",
-	Notifications: "알림",
+	Notifications: "질문과 유휴 요약",
 	Speech: "음성",
 	Collab: "협업",
 	"Magic Keywords": "매직 키워드",
@@ -270,10 +270,6 @@ export const KO_SETTINGS: Record<string, { label: string; description?: string }
 		label: "MCP 서버 공유",
 		description:
 			"omp들이 데몬을 통해 서버 프로세스와 도구 목록을 공유해요. 세션 상태가 있는 서버나 공유할 수 없는 서버는 따로 실행해요.",
-	},
-	"pty.notify": {
-		label: "콘솔 입력 대기 알림",
-		description: "대화형 bash 콘솔(pty)이 입력을 기다릴 때 알려요.",
 	},
 	"tools.commandDocs": {
 		label: "프롬프트에 넣을 명령 도움말",
@@ -689,13 +685,10 @@ export const KO_SETTINGS: Record<string, { label: string; description?: string }
 		label: "Jevify 키워드",
 		description: "단독으로 쓴 jevify가 숨겨진 일괄 판정 분류 안내를 덧붙이도록 해요.",
 	},
-	"completion.notify": { label: "완료 알림", description: "에이전트가 턴을 마치면 알려요" },
-	"error.notify": { label: "오류 알림", description: "에이전트가 오류로 멈추면 알려요" },
 	"ask.timeout": {
 		label: "질문 타임아웃",
 		description: "이 초가 지나면 추천 질문 옵션을 자동 선택해요(0이면 사용 안 함)",
 	},
-	"ask.notify": { label: "질문 알림", description: "ask 도구가 입력을 기다릴 때 알려요" },
 	"recap.enabled": {
 		label: "유휴 요약",
 		description: "터미널이 한동안 유휴 상태면 현재 진행 상황을 짧게 정리한 LLM 요약을 생성해요",

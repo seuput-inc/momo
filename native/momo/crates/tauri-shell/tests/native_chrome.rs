@@ -2,9 +2,6 @@
 
 #[path = "../src/accelerator.rs"]
 mod accelerator;
-#[cfg(windows)]
-#[path = "../src/aumid.rs"]
-mod aumid;
 #[path = "../src/clipboard_password.rs"]
 mod clipboard_password;
 #[path = "../src/conn.rs"]
@@ -19,8 +16,6 @@ mod menu_model;
 mod native_chrome;
 #[path = "../src/native_ui.rs"]
 mod native_ui;
-#[path = "../src/notify_spec.rs"]
-mod notify_spec;
 #[path = "../../base/src/relock.rs"]
 mod relock;
 #[path = "../src/shell_args.rs"]
@@ -33,15 +28,6 @@ mod sys;
 mod sys_mac;
 #[path = "../src/wire.rs"]
 mod wire;
-// `notification.*` hands a well-formed request to the shell's popup; these requests are refused before it.
-mod notification_popup {
-    pub mod window {
-        pub fn show(_: &crate::notify_spec::ToastSpec) {}
-        pub fn close(_: u64) -> bool {
-            false
-        }
-    }
-}
 
 use serde_json::{Value, json};
 use std::sync::{LazyLock, Mutex, mpsc};
@@ -115,7 +101,6 @@ fn native_requests_preserve_validation_and_gone_answers() {
             "unsupported",
             false,
         ),
-        (5, "notification.close", json!({}), "invalid", false),
         (6, "dialog.unknown", json!({}), "unsupported", false),
     ] {
         assert_eq!(

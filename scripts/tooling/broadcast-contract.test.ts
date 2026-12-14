@@ -92,9 +92,9 @@ it("admits exactly the broadcasts produced by the core and declares every page p
 	}
 	expect(mapped).toEqual(tabKeys);
 	// The shell validates disk-full filenames separately. Browser chrome
-	// supplies its own menu, notification click and deep link events.
+	// supplies its own menu and deep link events.
 	expect(shell).toContain(`const DISK_FULL: &str = "${IPC_EVENTS.DISK_FULL}"`);
-	const clients = [IPC_EVENTS.MENU_ACTION, IPC_EVENTS.NOTIFICATION_CLICK, IPC_EVENTS.DEEP_LINK];
+	const clients = [IPC_EVENTS.MENU_ACTION, IPC_EVENTS.DEEP_LINK];
 	const emitted = new Set([...broadcast, ...targeted, IPC_EVENTS.DISK_FULL, ...clients]);
 	const pushes = Object.entries(web.policy).filter(([, rule]) => rule.dir === "push");
 	expect(pushes.map(([name]) => name).sort()).toEqual([...emitted].sort());

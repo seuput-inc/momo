@@ -48,7 +48,6 @@ const bot: Bot = {
 	autoApprove: false,
 	reach: [],
 	staleDays: null,
-	quiet: [],
 	createdAt: AT,
 };
 const asking = (n: number): Item => ({

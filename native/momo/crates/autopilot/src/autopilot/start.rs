@@ -144,7 +144,7 @@ pub struct NewRun {
 }
 
 /// What a start's options and the defaults make of a run's settings. Nothing is stored between runs: shipping nobody
-/// chose is decided per repository at the start, notifications are the stops a person must know of.
+/// chose is decided per repository at the start.
 pub fn start_settings(contracts: &Contracts, options: &Value) -> Value {
     let ship_options = options.get("ship").cloned().unwrap_or(Value::Null);
     let remote = text(&ship_options, "remote").unwrap_or("origin").to_owned();

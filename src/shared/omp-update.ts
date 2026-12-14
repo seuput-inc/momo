@@ -32,7 +32,7 @@ export interface OmpUpdateHold {
 	version: string;
 	reason: OmpUpdateHoldReason;
 	/**
-	 * When the hold began (ISO 8601), so Settings and the notification can say for how long: `failed`, when runners
+	 * When the hold began (ISO 8601), so Settings can say for how long: `failed`, when runners
 	 * first failed it; `verifying`, when this computer first saw it held.
 	 */
 	since?: string;

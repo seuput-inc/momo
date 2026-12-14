@@ -72,8 +72,26 @@ pub(super) const RETIRED: &[(&str, &str)] = &[
     ),
     (
         "batchNotifications",
-        "Desktop notifications and Web Push always batch (notification-batch.ts).",
+        "Desktop and Web Push notifications were removed.",
     ),
+    ("notifications", "Desktop notifications were removed."),
+    ("notificationSound", "Notification sounds were removed."),
+    ("notificationVolume", "Notification sounds were removed."),
+    ("notificationTone", "Notification sounds were removed."),
+    ("notificationSoundFile", "Notification sounds were removed."),
+    ("webPush", "Web Push was removed."),
+    ("sidebar.mutedGroups", "Project notifications were removed."),
+    (
+        "sidebar.mutedSessions",
+        "Session notifications were removed.",
+    ),
+    ("closeToTrayNoticeShown", "The tray notice was removed."),
+    (
+        "folderAccessNoticeShown",
+        "The folder access notice was removed.",
+    ),
+    ("ompHoldTold", "The held omp notice was removed."),
+    ("lowDiskNoticeAt", "The low disk notice was removed."),
     (
         "scheduledRetry",
         "The scheduled retry follows stock `retry.enabled` alone (turn-resume.ts).",
@@ -86,10 +104,7 @@ pub(super) const RETIRED: &[(&str, &str)] = &[
         "autopilotShip",
         "Autopilot shipping nobody picked is decided per repository at each start; other levels per run.",
     ),
-    (
-        "autopilotNotify",
-        "An Autopilot run notifies under the app's own notifications switch, never each cycle.",
-    ),
+    ("autopilotNotify", "Autopilot notifications were removed."),
     (
         "autopilotBranch",
         "The Autopilot sheet shows only the folder's own branch; the remembered choice is gone.",
@@ -190,6 +205,7 @@ pub(super) fn migrate(store: &mut Map<String, Value>, user_data: &Path) -> bool 
             let _ = write_key(store, merge.into, value);
         }
     }
+    store.retain(|key, _| !key.starts_with("notifyOn"));
     for (key, _) in RETIRED {
         if has(store, key) {
             let _ = remove_key(store, key);

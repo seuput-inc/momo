@@ -94,7 +94,6 @@ const bot = {
 	autoApprove: false,
 	reach: [],
 	staleDays: null,
-	quiet: [],
 	createdAt: "",
 };
 

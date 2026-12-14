@@ -252,7 +252,7 @@ export interface ScheduleDraft {
 	precheck?: string | null;
 	/**
 	 * Where a fresh run's answer goes when it succeeds (not a wake-up's: its session has it): a quiet note into a
-	 * session file on this computer, or a notification. An answer ending in `NO_REPLY` goes nowhere. Absent in a save
+	 * session file on this computer. An answer ending in `NO_REPLY` goes nowhere. Absent in a save
 	 * keeps the schedule's; null removes it.
 	 */
 	resultsTo?: ScheduleResultsTo | null;
@@ -270,7 +270,7 @@ export interface ScheduleDraft {
 export type ScheduleRoutine = { kind: "normal" };
 
 /** Where a fresh run's answer goes (`ScheduleDraft.resultsTo`). */
-export type ScheduleResultsTo = { kind: "session"; session: string } | { kind: "notify" };
+export type ScheduleResultsTo = { kind: "session"; session: string };
 
 /** Stock's `--thinking` levels (`CLI_THINKING_LEVELS` of pi-coding-agent's `thinking/levels`). */
 export const SCHEDULE_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"] as const;

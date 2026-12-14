@@ -174,8 +174,6 @@ impl Setting {
 pub static SETTINGS: LazyLock<Vec<Setting>> = LazyLock::new(|| {
     vec![
         pref("replyLanguage", "replyLanguage", "general", "Conversation language", "대화 언어", json!({"type":"string","minLength":1,"maxLength":60})),
-        pref("notifications", "notifications", "general", "Notifications", "알림", boolean()),
-        pref("notificationSound", "notificationSound", "general", "Notification sound", "알림 소리", boolean()),
         pref("linkPreview", "linkPreview", "general", "Open links in the preview", "링크를 미리보기에서 열기", boolean()),
         pref("panelDefault", "defaultPanelTab", "general", "Default side panel", "기본 사이드 패널", options(&["terminal", "diff", "preview", "files"])),
         pref("panelSide", "panelSide", "general", "Side panel edge", "사이드 패널 위치", options(&["left", "right"])),

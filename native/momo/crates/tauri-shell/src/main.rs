@@ -23,7 +23,6 @@ mod entry;
 mod evaluate;
 mod external_editor;
 mod external_open;
-mod folder_prompts;
 mod frame;
 mod gpu;
 mod js_date;
@@ -48,9 +47,6 @@ mod test_driver;
 #[allow(dead_code)]
 #[path = "../../base/src/fs/path.rs"]
 mod node_path;
-mod notification_popup;
-mod notify_spec;
-mod notify_triage;
 mod page_push;
 mod page_watch;
 mod preview_protocol;
@@ -173,7 +169,6 @@ struct Runtime {
     migration: Mutex<Migration>,
     app_initializations: Mutex<HashMap<u64, AppInitialization>>,
     host_navigations: Mutex<HashMap<u64, String>>,
-    notify_triage: Mutex<notify_triage::NotifyTriage>,
     preload: String,
     user_data: PathBuf,
     downloads: PathBuf,
@@ -1685,10 +1680,6 @@ async fn omp_ipc(
     payload: String,
     order: Option<core_ipc::OrderTicket>,
 ) -> Result<Value, Value> {
-    // The notification popup's page is written from a fixed document and asks only by navigation (window.rs).
-    if webview.label() == notification_popup::window::LABEL {
-        return Err(json!({"code":"denied","message":"the notification popup has no IPC"}));
-    }
     let url = webview
         .url()
         .map_err(|e| json!({"code":"failed","message":e.to_string()}))?;
@@ -1938,7 +1929,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         // SAFETY: the first statement after argv; no other thread exists yet to read the environment.
         unsafe { std::env::remove_var(name) };
     }
-    // Before any window or toast; Node's `app.init` may name another.
+    // Before any window; Node's `app.init` may name another.
     aumid::set(aumid::DEFAULT);
     #[cfg(target_os = "macos")]
     if let Some(code) = shell_core::sys_mac::keychain::cli(&argv[1..]) {
@@ -2051,8 +2042,6 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             .find_map(|s| s.strip_prefix("--lang=").map(str::to_owned)),
     };
     let mut facts = facts::collect(&launch, &mut log::log);
-    last_close::set_icon(facts["appIcon"]["path"].as_str());
-    notification_popup::window::set_app_icon(&facts["appIcon"]);
     let downloads = PathBuf::from(
         facts["paths"]["downloads"]
             .as_str()
@@ -2142,7 +2131,6 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                     }),
                     app_initializations: Mutex::new(HashMap::new()),
                     host_navigations: Mutex::new(HashMap::new()),
-                    notify_triage: Mutex::default(),
                     preload,
                     user_data,
                     downloads,
@@ -2204,7 +2192,6 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             });
             *runtime().instance_thread.lock().expect("instance thread") = Some(instance_thread);
             page_watch::run();
-            notification_popup::window::install();
             entry::start_desktop()?;
             app_menu::arm_test_click();
 #[cfg(feature="test-automation")] test_driver::start();
@@ -2231,12 +2218,6 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         RunEvent::Exit => {
             // The geometry of a window the quit closed reaches the disk before the core exits.
             window_state::flush(Duration::from_secs(2));
-            // The UI thread's toasts go before the process does (`toast::release_all`).
-            #[cfg(windows)]
-            log::log(
-                "toast.released",
-                json!({"held": crate::sys::toast::release_all()}),
-            );
             cores::end_all();
         }
         #[cfg(target_os = "macos")]

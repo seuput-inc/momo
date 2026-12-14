@@ -186,7 +186,7 @@ pub(super) fn clean(draft: &Value) -> serde_json::Map<String, Value> {
             command.into()
         };
     }
-    // Where a fresh run's result goes: a session file on this computer (a quiet note) or a notification; null: nowhere.
+    // Where a fresh run's result goes: a session file on this computer (a quiet note); null: nowhere.
     if let Some(to) = draft.get("resultsTo") {
         clean["resultsTo"] = match to.get("kind").and_then(Value::as_str) {
             Some("session") => match to.get("session").and_then(Value::as_str).map(trim) {
@@ -195,7 +195,6 @@ pub(super) fn clean(draft: &Value) -> serde_json::Map<String, Value> {
                 }
                 _ => Value::Null,
             },
-            Some("notify") => json!({"kind": "notify"}),
             _ => Value::Null,
         };
     }

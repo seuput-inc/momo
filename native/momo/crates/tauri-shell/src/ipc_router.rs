@@ -14,7 +14,6 @@
 use crate::core_ipc;
 use crate::log::log;
 use crate::native_services::diagnostic_logs::FeedbackRead;
-use crate::native_services::power;
 use crate::registry::Identity;
 use crate::relock::Relock;
 use crate::{page_dialogs, tray};
@@ -71,15 +70,8 @@ static CORE: LazyLock<Channels> = LazyLock::new(|| {
         .expect("core/src/ipc/channels.json is the core channel table")
 });
 
-/// Latest validated list of file basenames waiting for disk space (the core's `disk/full.rs`, passed on by main as
-/// `diskFull.state`), with the id of the one notice that says so while it is not empty.
-static DISK_FULL: LazyLock<Mutex<DiskFull>> = LazyLock::new(Mutex::default);
-
-#[derive(Default)]
-struct DiskFull {
-    files: Vec<String>,
-    notice: Option<u64>,
-}
+/// Validated file basenames waiting for disk space, from the core's diskFull.state.
+static DISK_FULL: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// What a native handler reads of the running shell.
 pub(crate) struct Context<'a> {
@@ -230,11 +222,6 @@ fn handler(channel: &str) -> Option<Handler> {
         "updater:version" => |ctx, _, _| Ok(Value::String(app_version(ctx.app_package))),
         // A desktop window starts its tab on its session, so nothing is pending; a paired page reads its own link.
         "session:consume-pending" => |_, _, _| Ok(Value::Null),
-        "system:desktop-away" => |_, _, _| Ok(desktop_away()),
-        "system:notify-settings" => |_, _, _| open_notify_settings(),
-        "system:notify-test" => {
-            |_, _, _| Ok(crate::notification_popup::window::notify_test().into())
-        }
         // A link on a page, in the default browser (external_open.rs).
         "system:open-external" => |_, _, args| crate::external_open::page_link(args),
         "system:save-dialog" => |_, caller, args| page_dialogs::save_dialog(caller, args),
@@ -255,47 +242,6 @@ fn handler(channel: &str) -> Option<Handler> {
     })
 }
 
-/// `system:notify-settings`: opens the OS notification settings pane on the UI thread, trying
-/// macOS's newer pane before the legacy one and ignoring errors as main's handler did.
-fn open_notify_settings() -> Result<Value, Value> {
-    let panes = notify_settings_panes();
-    if panes.is_empty() {
-        return Ok(Value::Null);
-    }
-    let (done, waited) = std::sync::mpsc::channel();
-    crate::ui::run(move || {
-        open_first_external(panes);
-        let _ = done.send(());
-    });
-    let _ = waited.recv();
-    Ok(Value::Null)
-}
-
-fn notify_settings_panes() -> &'static [&'static str] {
-    #[cfg(target_os = "macos")]
-    {
-        &[
-            "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
-            // macOS 12 and older name the pane this way.
-            "x-apple.systempreferences:com.apple.preference.notifications",
-        ]
-    }
-    #[cfg(windows)]
-    {
-        &["ms-settings:notifications"]
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        &[]
-    }
-}
-
-fn open_first_external(panes: &[&str]) {
-    let _ = panes
-        .iter()
-        .find(|pane| crate::external_open::open(pane).is_ok());
-}
-
 fn parse_disk_full_files(data: &Value) -> Option<Vec<String>> {
     fn file_name(value: &Value) -> Option<String> {
         let name = value.as_str()?;
@@ -313,97 +259,19 @@ fn parse_disk_full_files(data: &Value) -> Option<Vec<String>> {
         .collect::<Option<Vec<_>>>()
 }
 
-/// Records the validated file basenames from `diskFull.state` so `disk-full:get` answers directly from the shell, and
-/// keeps the person's one notice ("Momo couldn't save <what>; it will retry", in the shell's UI language): shown when
-/// the first file waits, never again while any still waits, and closed when the last one is on disk. The writers try
-/// again by themselves; this only tells.
-pub(crate) fn set_disk_full(data: &Value) {
+/// Keep a snapshot for windows that mount after the last disk-full change.
+pub(crate) fn set_disk_full(data: &Value) -> bool {
     let Some(files) = parse_disk_full_files(data) else {
-        return;
+        log("diskFull.invalid", json!({}));
+        return false;
     };
-    let mut state = DISK_FULL.relock();
-    match notice_step(state.notice, &files) {
-        NoticeStep::Show => {
-            let id = crate::native_sink::native_id();
-            state.notice = Some(id);
-            let lang = tray::language();
-            crate::notification_popup::window::show_native(
-                id,
-                crate::labels::text(lang, "diskFull.title").to_owned(),
-                crate::labels::fill(lang, "diskFull.body", &[("what", &describe_files(&files))]),
-            );
-        }
-        NoticeStep::Close(id) => {
-            state.notice = None;
-            close_notice(id);
-        }
-        NoticeStep::Keep => {}
-    }
-    state.files = files;
-}
-
-#[cfg(not(test))]
-fn close_notice(id: u64) {
-    crate::ui::run(move || crate::native_chrome::notification::close_any(id));
-}
-
-#[cfg(test)]
-thread_local! {
-    static CLOSED_NOTICES: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-#[cfg(test)]
-fn close_notice(id: u64) {
-    CLOSED_NOTICES.with_borrow_mut(|closed| closed.push(id));
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum NoticeStep {
-    Show,
-    Close(u64),
-    Keep,
-}
-
-fn notice_step(shown: Option<u64>, files: &[String]) -> NoticeStep {
-    match (shown, files.is_empty()) {
-        (None, false) => NoticeStep::Show,
-        (Some(id), true) => NoticeStep::Close(id),
-        _ => NoticeStep::Keep,
-    }
-}
-
-const NAMES_SHOWN: usize = 3;
-
-/// The files that wait as one phrase: the first few by name, then how many more.
-fn describe_files(files: &[String]) -> String {
-    let first = files
-        .iter()
-        .take(NAMES_SHOWN)
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join(", ");
-    match files.len().checked_sub(NAMES_SHOWN) {
-        Some(more) if more > 0 => format!("{first} +{more}"),
-        _ => first,
-    }
+    *DISK_FULL.relock() = files;
+    true
 }
 
 fn disk_full_snapshot() -> Value {
-    let files = DISK_FULL.relock().files.clone();
+    let files = DISK_FULL.relock().clone();
     json!({ "files": files })
-}
-
-fn desktop_away_from(forced: Option<&str>, native: Option<bool>) -> Value {
-    match forced {
-        Some("0") => Value::Bool(false),
-        Some("1") => Value::Bool(true),
-        _ => native.map_or(Value::Null, Value::Bool),
-    }
-}
-
-fn desktop_away() -> Value {
-    let forced = std::env::var("MOMO_TEST_DESKTOP_AWAY").ok();
-    desktop_away_from(forced.as_deref(), power::desktop_away())
 }
 
 /// Main's `appVersion()`: `package.json`'s `version` when it is a string, else `0.0.0` (its `readPackage`).
@@ -626,6 +494,9 @@ mod tests {
             Some(Vec::new())
         );
         for bad in [
+            json!(null),
+            json!({}),
+            json!({"files":"a"}),
             json!({"files": ["a/b"]}),
             json!({"files": ["a\\b"]}),
             json!({"files": ["C:x"]}),
@@ -634,41 +505,16 @@ mod tests {
         ] {
             assert_eq!(parse_disk_full_files(&bad), None, "{bad}");
         }
-        let ((), shown) = crate::notification_popup::window::with_test_capture(None, || {
-            set_disk_full(&json!({"files": ["prefs.json"]}));
-            assert_eq!(disk_full_snapshot(), json!({"files": ["prefs.json"]}));
-            // Invalid payload leaves the last valid snapshot untouched.
-            set_disk_full(&json!({"files": ["../escape"]}));
-            assert_eq!(disk_full_snapshot(), json!({"files": ["prefs.json"]}));
-            set_disk_full(&json!({"files": ["prefs.json", "journal.json"]}));
-            set_disk_full(&json!({"files": []}));
-            assert_eq!(disk_full_snapshot(), json!({"files": []}));
-        });
-        // One notice for the whole stretch, naming the files that waited first, closed once they are all saved.
-        assert_eq!(shown.len(), 1);
-        assert!(shown[0].body.contains("prefs.json"), "{}", shown[0].body);
-        assert_eq!(CLOSED_NOTICES.take(), [shown[0].id]);
-    }
-
-    #[test]
-    fn the_disk_full_notice_shows_on_the_first_file_and_closes_on_the_last() {
-        let names = |n: usize| (0..n).map(|i| format!("f{i}")).collect::<Vec<_>>();
-        assert_eq!(notice_step(None, &names(1)), NoticeStep::Show);
-        assert_eq!(notice_step(Some(7), &names(2)), NoticeStep::Keep);
-        assert_eq!(notice_step(Some(7), &[]), NoticeStep::Close(7));
-        assert_eq!(notice_step(None, &[]), NoticeStep::Keep);
-        assert_eq!(describe_files(&names(1)), "f0");
-        assert_eq!(describe_files(&names(3)), "f0, f1, f2");
-        assert_eq!(describe_files(&names(5)), "f0, f1, f2 +2");
-    }
-
-    #[test]
-    fn desktop_away_respects_test_override_and_falls_back_to_native() {
-        assert_eq!(desktop_away_from(Some("0"), Some(true)), json!(false));
-        assert_eq!(desktop_away_from(Some("1"), Some(false)), json!(true));
-        assert_eq!(desktop_away_from(Some("other"), Some(true)), json!(true));
-        assert_eq!(desktop_away_from(None, Some(false)), json!(false));
-        assert_eq!(desktop_away_from(None, None), Value::Null);
+        set_disk_full(&json!({"files": ["prefs.json"]}));
+        assert_eq!(disk_full_snapshot(), json!({"files": ["prefs.json"]}));
+        // Invalid payload leaves the last valid snapshot untouched.
+        assert!(!set_disk_full(&json!({"files": ["../escape"]})));
+        assert_eq!(disk_full_snapshot(), json!({"files": ["prefs.json"]}));
+        let next = json!({"files": ["z.json", "a.json", "z.json"]});
+        assert!(set_disk_full(&next));
+        assert_eq!(disk_full_snapshot(), next);
+        set_disk_full(&json!({"files": []}));
+        assert_eq!(disk_full_snapshot(), json!({"files": []}));
     }
 
     #[test]
@@ -685,13 +531,6 @@ mod tests {
         ] {
             std::fs::write(&package, text).unwrap();
             assert_eq!(app_version(&package), version, "{text}");
-        }
-    }
-
-    #[test]
-    fn notify_settings_panes_are_valid_external_urls() {
-        for pane in notify_settings_panes() {
-            assert_eq!(crate::shell_args::validate_external_url(pane), Ok(*pane));
         }
     }
 }

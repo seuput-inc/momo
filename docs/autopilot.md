@@ -48,9 +48,9 @@ The run does not stop on its own for a red cycle, a failed check or a rejected p
 - No force push, history rewrite, reset or branch deletion, and the agent itself never pushes: only Momo lands, pushes and releases, as the shipping level allows.
 - No edits outside its worktree, no secrets in commits, no changes to your accounts or settings.
 
-## Notifications
+## Run log
 
-A run tells you when it pauses or stops, when it ends, and how a release went, never after each cycle. Every end or pause also writes one summary line (cycles, green, commits, what landed) to Momo's log.
+Every end or pause writes one summary line (cycles, green, commits, what landed) to Momo's log.
 
 ## On another computer
 

@@ -1,7 +1,7 @@
 //! The paired devices and the blocks (`web/devices-store.ts`, `blocks-store.ts`), as the rules over their records:
 //! the file's records read as the TypeScript's validation read them (an entry that does not read is dropped alone),
 //! the cookie check (`authenticate`: only the SHA-256 of `<secret>` is kept, compared in constant time; 14 days
-//! sliding, 90 absolute), every change main makes (rename, grants, a device's own preferences, push, quota usage)
+//! sliding, 90 absolute), every change main makes (rename, grants, a device's own preferences, quota usage)
 //! and the block verdict. `Book` and `BlockBook` hold these rules once; what is done with the effect of a change
 //! (the 0600 file, the events to main) is `store.rs`'s. `MemoryDevices` and `MemoryBlocks` are the edge's
 //! doubles over the same rules, for tests that need no file.
@@ -67,93 +67,8 @@ fn upgraded_grants(grants: Vec<String>) -> Vec<String> {
         grants
     }
 }
-pub const PUSH_CATEGORIES: [&str; 3] = ["completion", "error", "ask"];
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PushSubscription {
-    pub endpoint: String,
-    pub p256dh: String,
-    pub auth: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PushSettings {
-    pub subscription: Option<PushSubscription>,
-    pub hide_content: bool,
-    pub categories: Vec<String>,
-}
-
-impl Default for PushSettings {
-    fn default() -> Self {
-        Self {
-            subscription: None,
-            hide_content: false,
-            categories: PUSH_CATEGORIES.iter().map(|c| (*c).to_owned()).collect(),
-        }
-    }
-}
-
 fn nonempty(value: Option<&Value>) -> Option<String> {
     value?.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
-}
-
-impl PushSettings {
-    /// The stored `push` block; one that does not read costs the device its push settings, never its pairing.
-    pub fn from_json(value: &Value) -> Option<PushSettings> {
-        let object = value.as_object()?;
-        let subscription = match object.get("subscription")? {
-            Value::Null => None,
-            Value::Object(subscription) => {
-                let keys = subscription.get("keys")?.as_object()?;
-                Some(PushSubscription {
-                    endpoint: nonempty(subscription.get("endpoint"))?,
-                    p256dh: nonempty(keys.get("p256dh"))?,
-                    auth: nonempty(keys.get("auth"))?,
-                })
-            }
-            _ => return None,
-        };
-        let categories = object
-            .get("categories")?
-            .as_array()?
-            .iter()
-            .map(|c| {
-                c.as_str()
-                    .filter(|c| PUSH_CATEGORIES.contains(c))
-                    .map(str::to_owned)
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(PushSettings {
-            subscription,
-            hide_content: object.get("hideContent")?.as_bool()?,
-            categories,
-        })
-    }
-
-    pub fn to_json(&self) -> Value {
-        let mut object = Map::new();
-        object.insert(
-            "subscription".into(),
-            match &self.subscription {
-                None => Value::Null,
-                Some(s) => {
-                    let mut keys = Map::new();
-                    keys.insert("p256dh".into(), s.p256dh.clone().into());
-                    keys.insert("auth".into(), s.auth.clone().into());
-                    let mut subscription = Map::new();
-                    subscription.insert("endpoint".into(), s.endpoint.clone().into());
-                    subscription.insert("keys".into(), keys.into());
-                    subscription.into()
-                }
-            },
-        );
-        object.insert("hideContent".into(), self.hide_content.into());
-        object.insert(
-            "categories".into(),
-            Value::Array(self.categories.iter().map(|c| c.clone().into()).collect()),
-        );
-        object.into()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,7 +94,6 @@ pub struct Device {
     pub limits: Option<Value>,
     /// `{day, requests, tokens}`.
     pub usage: Option<Value>,
-    pub push: Option<PushSettings>,
 }
 
 pub struct NewDevice {
@@ -206,7 +120,6 @@ pub trait Devices: Send + Sync {
     fn authenticate(&self, cookie: &str, now: i64) -> AuthResult;
     /// Pair a device; the cookie is the only time its secret exists in the clear.
     fn create(&self, device: NewDevice, now: i64) -> (Device, String);
-    fn set_push(&self, device_id: &str, push: PushSettings) -> bool;
 }
 
 /// `sanitizeGrants`: the known permissions a caller asks for, `pairing-admin` included, in the order
@@ -267,7 +180,7 @@ fn unusable_key() -> PublicKey {
 
 impl Device {
     /// One entry of `web-devices.json` as `StoredDevice` (zod) read it: `None` where it fails. Members the record
-    /// does not name are dropped; a damaged `push` block is dropped alone.
+    /// does not name are dropped.
     pub fn from_record(raw: &Value) -> Option<Device> {
         let object = raw.as_object()?;
         let text = |key: &str| object.get(key)?.as_str().map(str::to_owned);
@@ -322,7 +235,6 @@ impl Device {
             },
             limits: optional("limits", clean_limits)?,
             usage: optional("usage", clean_usage)?,
-            push: object.get("push").and_then(PushSettings::from_json),
         })
     }
 
@@ -354,9 +266,6 @@ impl Device {
         }
         if let Some(usage) = &self.usage {
             record.insert("usage".into(), usage.clone());
-        }
-        if let Some(push) = &self.push {
-            record.insert("push".into(), push.to_json());
         }
         record.into()
     }
@@ -536,7 +445,6 @@ impl Book {
             last_seen_at: Some(now),
             limits: None,
             usage: None,
-            push: None,
         };
         let cookie = format!("{}.{secret}", device.device_id);
         self.put(device.clone());
@@ -588,45 +496,6 @@ impl Book {
             }
             _ => (false, Effect::default()),
         }
-    }
-
-    pub fn set_push(&mut self, device_id: &str, push: PushSettings) -> (bool, Effect) {
-        match self.find(device_id) {
-            Some(device) => {
-                device.push = Some(push);
-                (true, Effect::saved())
-            }
-            None => (false, Effect::default()),
-        }
-    }
-
-    /// The push service said the subscription is gone (404/410): forget it, unless the device has since sent a new
-    /// one.
-    pub fn forget_push(&mut self, device_id: &str, endpoint: &str) -> (bool, Effect) {
-        let Some(push) = self.find(device_id).and_then(|d| d.push.as_mut()) else {
-            return (false, Effect::default());
-        };
-        if push.subscription.as_ref().map(|s| s.endpoint.as_str()) != Some(endpoint) {
-            return (false, Effect::default());
-        }
-        push.subscription = None;
-        (true, Effect::saved())
-    }
-
-    /// The VAPID keypair was made anew: every subscription was made against the old key and is dead.
-    pub fn drop_all_push(&mut self) -> (usize, Effect) {
-        let mut dropped = 0;
-        for push in self.devices.iter_mut().filter_map(|d| d.push.as_mut()) {
-            if push.subscription.take().is_some() {
-                dropped += 1;
-            }
-        }
-        let effect = if dropped > 0 {
-            Effect::saved()
-        } else {
-            Effect::default()
-        };
-        (dropped, effect)
     }
 
     /// Quota's write path: limits and usage ride the device record.
@@ -684,10 +553,6 @@ impl Devices for MemoryDevices {
 
     fn create(&self, init: NewDevice, now: i64) -> (Device, String) {
         self.lock().create(init, now).0
-    }
-
-    fn set_push(&self, device_id: &str, push: PushSettings) -> bool {
-        self.lock().set_push(device_id, push).0
     }
 }
 

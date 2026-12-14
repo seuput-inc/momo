@@ -1,12 +1,11 @@
 /**
  * Desktop behaviour (627bf30) and tab navigation (a09f8e2) on the fake omp:
- * - Settings › General: the notification chime plays from Play, the volume
- *   row follows the slider, a web link in a reply opens in Preview, the side
+ *   Settings › General: a web link in a reply opens in Preview, the side
  *   panel docks left, and "keep awake while working" holds a sleep blocker
  *   while a turn runs (the switch going off releases it at once);
  * - ⌃⇥ lists the tabs most recent first and switches on releasing ⌃, ⌘[ / ⌘]
  *   go back and forward, ⇧⌘A searches, reorders (⌘1 follows) and closes tabs.
- * A background tab's finished-turn banner is background-tabs.e2e.ts's; split-pane focus
+ * Split-pane focus
  * keys are split-drop's and keymap.test.ts's.
  * Close-to-tray is Windows-only and headless runs have no tray; a page's
  * context menu (Copy Image, spelling) is the system WebView's own.
@@ -24,7 +23,6 @@ type Theme = "light" | "dark";
 
 const TEXT = {
 	en: {
-		play: "Play",
 		previewUrl: "Preview URL",
 		switcher: "Open tabs, most recent first",
 		overview: "Tab overview",
@@ -33,7 +31,6 @@ const TEXT = {
 		close: (title: string) => `Close ${title}`,
 	},
 	ko: {
-		play: "들어 보기",
 		previewUrl: "미리보기 URL",
 		switcher: "열린 탭, 최근 순",
 		overview: "탭 개요",
@@ -129,23 +126,6 @@ async function openTab(page: Page, title: string): Promise<string> {
 	return created.tabId;
 }
 
-/** Counts the oscillators the chime starts (two per chime) in `window.__chimeNotes`. */
-async function countChimeNotes(page: Page): Promise<void> {
-	await page.evaluate(() => {
-		Reflect.set(window, "__chimeNotes", 0);
-		const proto = BaseAudioContext.prototype;
-		const original = proto.createOscillator;
-		proto.createOscillator = function (this: BaseAudioContext) {
-			Reflect.set(window, "__chimeNotes", Number(Reflect.get(window, "__chimeNotes")) + 1);
-			return original.call(this);
-		};
-	});
-}
-
-function chimeNotes(page: Page): Promise<number> {
-	return page.evaluate(() => Number(Reflect.get(window, "__chimeNotes")));
-}
-
 async function openGeneralSettings(page: Page) {
 	const settings = page.locator("[data-settings-page]");
 	await pressShortcutUntilVisible(page, "ControlOrMeta+Comma", settings);
@@ -156,34 +136,20 @@ async function openGeneralSettings(page: Page) {
 for (const [language, theme] of variants(RUNS)) {
 	const text = TEXT[language];
 
-	test(`Settings › General: chime, links in Preview, left side panel, keep awake while working (${language}-${theme})`, async () => {
+	test(`Settings › General: links in Preview, left side panel, keep awake while working (${language}-${theme})`, async () => {
 		test.setTimeout(120_000);
 		const { app, page, desktop, errors } = await launch(language, theme);
-		await countChimeNotes(page);
 		const opened = await watchExternalOpens(app);
 		const awake = () => native.ask<boolean>(app, "awake");
 
 		const settings = await openGeneralSettings(page);
-		const sound = settings.locator("#setting-gui-notificationSound");
-		await sound.scrollIntoViewIfNeeded();
-		await sound.getByRole("switch").click();
-		const volume = settings.locator("#setting-gui-notificationVolume");
-		await expect(volume).toBeVisible();
-		await sound.getByRole("button", { name: text.play, exact: true }).click();
-		await expect.poll(() => chimeNotes(page)).toBe(2);
-		await volume.locator('input[type="range"]').fill("40");
-		await expect(volume).toContainText("40%");
-
 		await settings.locator("#setting-gui-linkPreview").getByRole("switch").click();
 		await settings.locator("[data-settings-advanced] > summary").click();
 		await settings.locator("#setting-gui-panelSide select").selectOption("left");
-		await sound.scrollIntoViewIfNeeded();
 		await capture(page, `general-window-${language}-${theme}`);
 		await expect
 			.poll(async () => JSON.parse(await fs.readFile(path.join(desktop, "prefs.json"), "utf8")))
 			.toMatchObject({
-				notificationSound: true,
-				notificationVolume: 40,
 				linkPreview: true,
 				panelSide: "left",
 			});

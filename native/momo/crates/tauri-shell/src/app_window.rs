@@ -5,10 +5,10 @@
 //!
 //! Recovery: a page whose process ended loads again, unless it crashed again inside the cooldown (then a dialog offers
 //! a restart, once per window). A page that stopped answering (page_watch) gets [`HANG_RESTART`] to answer again before
-//! its process is ended and it loads again; a second such restart within the hour also tells the person. When an update
+//! its process is ended and it loads again. When an update
 //! replaced the packaged page under the running app, a reload would serve a page whose asset names this run's files do
 //! not have, so the app asks to restart instead, once per run. Each step writes main's `gui-runtime.jsonl` line
-//! (`window.log`, written by the core with the window's id and cwd); the dialogs' and the notice's text is
+//! (`window.log`, written by the core with the window's id and cwd); the dialogs' text is
 //! `window.notice`'s, in the app's language (both answered in the shell, `native_sink.rs`).
 
 use crate::relock::Relock;
@@ -29,8 +29,6 @@ const RECOVERY_COOLDOWN: Duration = Duration::from_secs(30);
 /// again before its process is ended and it loads again (19 Nov 2026: the Mac mini's page sat in a WebKit log-stream
 /// wait for hours).
 const HANG_RESTART: Duration = Duration::from_secs(15);
-/// A second stuck-page restart within this long tells the person once; a single one only goes to the log.
-const HANG_NOTICE_WITHIN: Duration = Duration::from_secs(60 * 60);
 /// A window shows this long after it was made though its page has not painted yet, in the theme's background: a fresh
 /// WebView2 runtime can take 50 s to start its browser process (nightly 45646449982), and a window that waited for the
 /// first paint did not exist on screen meanwhile, so a person clicked the app again.
@@ -102,11 +100,6 @@ fn with_window_query(url: &str, slot: u32, mica: bool) -> Option<String> {
 /// Reload a crash, but never turn a boot crash into a tight reload loop.
 fn should_reload(reason: &str, last: Option<Instant>, now: Instant) -> bool {
     reason != "clean-exit" && last.is_none_or(|at| now.duration_since(at) >= RECOVERY_COOLDOWN)
-}
-
-/// Whether this stuck-page restart is told to the person: it repeats one within the hour.
-fn hang_restart_notifies(last: Option<Instant>, now: Instant) -> bool {
-    last.is_some_and(|at| now.duration_since(at) < HANG_NOTICE_WITHIN)
 }
 
 /// The packaged page's file as the OS names it: a replacement is another file, or the same one rewritten.
@@ -192,7 +185,6 @@ struct Record {
     last_reload: Option<Instant>,
     /// The pending stuck-page restart.
     hang: Option<u64>,
-    last_hang_restart: Option<Instant>,
     crash_offered: bool,
 }
 
@@ -293,7 +285,6 @@ pub fn opened(win: u64, wc: u64, plan: Plan, shown_while_built: bool) -> Option<
         url: None,
         last_reload: None,
         hang: None,
-        last_hang_restart: None,
         crash_offered: false,
     };
     let early = shown_while_built
@@ -475,40 +466,20 @@ pub fn unresponsive(wc: u64) {
 }
 
 fn restart_stuck(wc: u64, token: u64) {
-    let now = Instant::now();
-    let notify = with(wc, |record| {
-        if record.hang != Some(token) {
-            return None;
-        }
-        record.hang = None;
-        let notify = hang_restart_notifies(record.last_hang_restart, now);
-        record.last_hang_restart = Some(now);
-        Some(notify)
+    if with(wc, |record| {
+        record.hang.take_if(|pending| *pending == token)
     })
-    .flatten();
-    let Some(notify) = notify else {
+    .flatten()
+    .is_none()
+    {
         return;
-    };
+    }
     runtime_log(
         wc,
         "renderer-unresponsive",
         "Restarting the stuck page",
-        Some(json!({"afterMs": HANG_RESTART.as_millis() as u64, "notified": notify})),
+        Some(json!({"afterMs": HANG_RESTART.as_millis() as u64})),
     );
-    if notify {
-        tauri::async_runtime::spawn_blocking(|| {
-            if let Err(error) = native_sink::request_blocking(
-                "window.notice",
-                json!({"kind": "hang"}),
-                Duration::from_secs(10),
-            ) {
-                log::log(
-                    "window.notice_failed",
-                    json!({"kind": "hang", "error": error.message}),
-                );
-            }
-        });
-    }
     crate::page_watch::end_stuck(wc);
 }
 
@@ -703,7 +674,6 @@ mod tests {
             url: None,
             last_reload: None,
             hang: None,
-            last_hang_restart: None,
             crash_offered: false,
         }
     }
@@ -778,17 +748,6 @@ mod tests {
             Some(at),
             at + Duration::from_millis(1)
         ));
-    }
-
-    #[test]
-    fn a_second_stuck_page_restart_within_the_hour_tells_the_person() {
-        let at = Instant::now();
-        assert!(!hang_restart_notifies(None, at));
-        assert!(hang_restart_notifies(
-            Some(at),
-            at + Duration::from_secs(59 * 60)
-        ));
-        assert!(!hang_restart_notifies(Some(at), at + HANG_NOTICE_WITHIN));
     }
 
     #[test]

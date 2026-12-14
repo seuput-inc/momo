@@ -22,7 +22,6 @@ const bot: Bot = {
 	autoApprove: false,
 	reach: [],
 	staleDays: null,
-	quiet: [],
 	createdAt: "",
 };
 const at = new Date(1000).toISOString();

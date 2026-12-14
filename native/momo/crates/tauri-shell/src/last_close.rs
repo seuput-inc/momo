@@ -3,11 +3,10 @@
 //! from the core's prefs store: read as each core connection opens and then told on every change, whoever made it
 //! (`prefs.watch` and its `prefs.changed` events on the shell's connection), so a close decides at once, with no Node.
 
-use crate::labels::text;
 use crate::{entry, quit_chain, tray};
 use serde_json::{Value, json};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
 
 /// What closing an app window does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,31 +21,24 @@ pub enum Action {
 struct Prefs {
     /// `closeToTray`: on unless stored `false` (Settings › General › Window).
     close_to_tray: bool,
-    /// `closeToTrayNoticeShown`.
-    notice_shown: bool,
 }
 
 impl Prefs {
-    /// From the stored values by key (`{closeToTray, closeToTrayNoticeShown}`, `null` when unset).
+    /// From the stored values by key (`{closeToTray}`, `null` when unset).
     fn parse(values: &Value) -> Self {
         Self {
             close_to_tray: values[CLOSE_TO_TRAY_PREF] != false,
-            notice_shown: values[crate::native_sink::CLOSE_TO_TRAY_NOTICE_PREF] == true,
         }
     }
 }
 
-/// Before the first read: the pref's default, and no notice, since nothing could record it was shown.
+/// Before the first read: the pref's default.
 static PREFS: Mutex<Prefs> = Mutex::new(Prefs {
     close_to_tray: true,
-    notice_shown: true,
 });
 
 /// Counts the core's change events, so a watch's answer sent before one never replaces what it told.
 static CHANGES: AtomicU64 = AtomicU64::new(0);
-
-/// The app icon the notice carries, as Node's notifications do on Windows (`hello`'s `appIcon.path`).
-static ICON: OnceLock<String> = OnceLock::new();
 
 /// Closing a window while no other app window is shown. An approved quit lets every window close. macOS hides it, so
 /// its tabs and their omp processes keep running and the Dock shows the same window again. Elsewhere close-to-tray
@@ -60,16 +52,6 @@ fn action(quit_approved: bool, macos: bool, close_to_tray: bool) -> Action {
     } else {
         Action::Quit
     }
-}
-
-/// After a hide: whether the one-time "keeps running in the tray" notice shows now. Never on macOS, where the Dock is
-/// the way back and needs no explanation.
-fn take_notice(prefs: &mut Prefs, macos: bool) -> bool {
-    if macos || prefs.notice_shown {
-        return false;
-    }
-    prefs.notice_shown = true;
-    true
 }
 
 /// Only watch snapshots contain `values`. A page edit's separate `{window, effect}` event must not reset them.
@@ -98,7 +80,7 @@ pub fn load() {
     let before = CHANGES.load(Ordering::SeqCst);
     match crate::cores::call(
         "prefs.watch",
-        json!({"file": file, "keys": [CLOSE_TO_TRAY_PREF, crate::native_sink::CLOSE_TO_TRAY_NOTICE_PREF, "themeSource"]}),
+        json!({"file": file, "keys": [CLOSE_TO_TRAY_PREF, "themeSource"]}),
     ) {
         Ok(read) => {
             read_answered(&PREFS, &CHANGES, before, &read);
@@ -119,15 +101,9 @@ fn read_answered(prefs: &Mutex<Prefs>, changes: &AtomicU64, before: u64, read: &
     true
 }
 
-pub fn set_icon(path: Option<&str>) {
-    if let Some(path) = path {
-        let _ = ICON.set(path.to_owned());
-    }
-}
-
 /// App window `win` is asked to close by its person (caption button, Alt+F4, ⌘W, Close Window) or by Node
 /// (`win.op close`, Electron's `close()`). UI thread. `Close`: the caller closes it. A window already closing, or
-/// beside another shown one, just closes. A hidden window stays an app window, so a notification click, the tray and
+/// beside another shown one, just closes. A hidden window stays an app window, so the tray and
 /// the Dock show it again.
 pub fn requested(win: u64) -> Action {
     let windows = entry::app_windows();
@@ -140,44 +116,14 @@ pub fn requested(win: u64) -> Action {
     }
     let macos = cfg!(target_os = "macos");
     let approved = crate::runtime().quit.lock().expect("quit chain").approved();
-    let (chosen, notice) = {
-        let mut prefs = PREFS.lock().expect("close prefs");
-        let chosen = action(approved, macos, tray::exists() && prefs.close_to_tray);
-        (
-            chosen,
-            chosen == Action::Hide && take_notice(&mut prefs, macos),
-        )
-    };
+    let close_to_tray = PREFS.lock().expect("close prefs").close_to_tray;
+    let chosen = action(approved, macos, tray::exists() && close_to_tray);
     match chosen {
         Action::Close => {}
         Action::Hide => entry::op(win, "hide"),
         Action::Quit => quit_chain::ask("last-window"),
     }
-    if notice {
-        show_notice();
-    }
     chosen
-}
-
-/// `closeToTrayNoticeShown` is stored (`native_sink`'s handler has the core's prefs owner write it), then the notice
-/// shows.
-fn show_notice() {
-    crate::native_sink::emit("app.closeToTrayNoticeShown", json!({}));
-    let lang = tray::language();
-    let spec = crate::notify_spec::ToastSpec {
-        // Node numbers its notifications from 1; this one never meets them.
-        id: u64::MAX,
-        title: text(lang, "tray.keepsRunningTitle").to_owned(),
-        body: text(lang, "tray.keepsRunningBody").to_owned(),
-        icon: ICON.get().cloned(),
-        silent: false,
-    };
-    #[cfg(windows)]
-    if let Err(error) = crate::sys::toast::show(&spec, |_, _, _| {}) {
-        crate::log::log("closeToTray.notice_failed", json!({"error":error}));
-    }
-    #[cfg(not(windows))]
-    let _ = spec;
 }
 
 #[cfg(test)]
@@ -201,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pref_is_on_unless_stored_false_and_the_notice_shown_only_when_stored_true() {
+    fn the_pref_is_on_unless_stored_false() {
         let read = |data: Value| Prefs::parse(&data);
         // quit-guard.test.ts: `closeToTrayEnabled(undefined | true)` on, `false` off.
         assert!(read(json!({})).close_to_tray);
@@ -209,54 +155,28 @@ mod tests {
         assert!(read(json!({"closeToTray":true})).close_to_tray);
         assert!(read(json!({"closeToTray":"no"})).close_to_tray);
         assert!(!read(json!({"closeToTray":false})).close_to_tray);
-        // index.ts: `prefs.get(CLOSE_TO_TRAY_NOTICE_PREF) === true`.
-        assert!(!read(json!({})).notice_shown);
-        assert!(!read(json!({"closeToTrayNoticeShown":null})).notice_shown);
-        assert!(!read(json!({"closeToTrayNoticeShown":"true"})).notice_shown);
-        assert!(read(json!({"closeToTrayNoticeShown":true})).notice_shown);
     }
 
     #[test]
-    fn the_notice_shows_once_and_never_on_macos() {
-        let mut prefs = Prefs::parse(&json!({}));
-        assert!(!take_notice(&mut prefs, true));
-        assert!(take_notice(&mut prefs, false));
-        assert!(!take_notice(&mut prefs, false));
-        assert!(!take_notice(
-            &mut Prefs::parse(&json!({"closeToTrayNoticeShown":true})),
-            false
-        ));
-        // Before the first read nothing could record it, so it does not show.
-        let mut before = *PREFS.lock().expect("close prefs");
-        assert!(!take_notice(&mut before, false));
-    }
-
-    #[test]
-    fn the_watchs_answer_sets_both_prefs_unless_the_core_told_a_change_since() {
-        let prefs = Mutex::new(Prefs::parse(&json!({"closeToTrayNoticeShown": true})));
+    fn the_watchs_answer_sets_the_pref_unless_the_core_told_a_change_since() {
+        let prefs = Mutex::new(Prefs::parse(&json!({})));
         let changes = AtomicU64::new(0);
-        let read = json!({"closeToTray": false, "closeToTrayNoticeShown": null});
+        let read = json!({"closeToTray": false});
         assert!(read_answered(&prefs, &changes, 0, &read));
         let now = |prefs: &Mutex<Prefs>| *prefs.lock().expect("close prefs");
         assert_eq!(
             now(&prefs),
             Prefs {
                 close_to_tray: false,
-                notice_shown: false
             }
         );
         // A `prefs.changed` event's values (a change in Settings, with no Node in between).
-        told(
-            &prefs,
-            &changes,
-            &json!({"closeToTray": true, "closeToTrayNoticeShown": true}),
-        );
+        told(&prefs, &changes, &json!({"closeToTray": true}));
         assert!(!read_answered(&prefs, &changes, 0, &read));
         assert_eq!(
             now(&prefs),
             Prefs {
                 close_to_tray: true,
-                notice_shown: true
             }
         );
     }

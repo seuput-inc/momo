@@ -1472,14 +1472,47 @@ fn a_person_paused_agent_alarm_stays_until_the_prune_and_the_owners_paused_one_s
 }
 
 #[test]
+fn legacy_notification_destinations_are_ignored_on_disk_and_from_a_paired_host() {
+    use crate::agentctl::service::types::Schedule;
+    use serde_json::json;
+
+    for (key, to) in [
+        ("results_to", json!("notify")),
+        ("resultsTo", json!("notify")),
+        ("resultsTo", json!({"kind":"notify"})),
+    ] {
+        let mut play = Play::new(0);
+        let id = play
+            .engine
+            .create(&draft(json!({"kind":"interval","minutes":60})), None, 0)
+            .unwrap();
+        let mut stored: Value = serde_json::from_str(&play.engine.journal()).unwrap();
+        stored["schedules"][0][key] = to;
+        let remote: Schedule = serde_json::from_value(stored["schedules"][0].clone()).unwrap();
+        assert!(remote.draft.results_to.is_none());
+
+        play.engine.load(Some(&stored.to_string()), 0);
+        play.settle();
+        let state = play.engine.state();
+        let row = &state["schedules"][0];
+        assert_eq!(row["id"], id);
+        assert!(row.get(key).is_none());
+        play.run(json!({"action":"runNow","id":id})).unwrap();
+        assert!(!play.launches[0].1.contains("NO_REPLY"));
+        play.end_last(Some(0), None);
+        assert!(play.results.is_empty());
+    }
+}
+
+#[test]
 fn a_fresh_runs_result_goes_where_its_schedule_says_unless_it_is_quiet() {
     let mut play = Play::new(0);
     let mut report = draft(serde_json::json!({"kind": "interval", "minutes": 60}));
-    report["resultsTo"] = serde_json::json!({"kind": "notify", "forged": true});
+    report["resultsTo"] = serde_json::json!({"kind": "session", "session": "/s/1", "forged": true});
     let id = play.engine.create(&report, None, 0).unwrap();
     assert_eq!(
         play.engine.state()["schedules"][0]["resultsTo"],
-        serde_json::json!({"kind": "notify"})
+        serde_json::json!({"kind": "session", "session": "/s/1"})
     );
     play.settle();
     assert!(
@@ -1499,7 +1532,10 @@ fn a_fresh_runs_result_goes_where_its_schedule_says_unless_it_is_quiet() {
     );
     play.end_last(Some(0), None);
     assert_eq!(play.results.len(), 1);
-    assert_eq!(play.results[0].1, serde_json::json!({"kind": "notify"}));
+    assert_eq!(
+        play.results[0].1,
+        serde_json::json!({"kind": "session", "session": "/s/1"})
+    );
 }
 
 #[test]

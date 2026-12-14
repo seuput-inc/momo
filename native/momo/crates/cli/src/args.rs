@@ -529,13 +529,6 @@ fn build_show(p: &Parsed) -> Result<Built, String> {
     Ok(tool("momo_tab_focus", a))
 }
 
-fn build_notify(p: &Parsed) -> Result<Built, String> {
-    let mut a = Map::new();
-    a.insert("title".into(), p.pos(0).unwrap_or_default().into());
-    p.args_into(&mut a, &["body"]);
-    Ok(tool("momo_notify", a))
-}
-
 fn build_compare(p: &Parsed) -> Result<Built, String> {
     let mut a = Map::new();
     if !p.pos.is_empty() {
@@ -1401,22 +1394,6 @@ pub static SPECS: &[Spec] = &[
         exclusive: &[],
     },
     Spec {
-        name: "notify",
-        usage: "notify TITLE [--body TEXT | --body-file PATH|-]",
-        summary: "Raise a notification for the person (momo_notify).",
-        flags: &[("body", S), ("body-file", S)],
-        min: 1,
-        max: 1,
-        build: build_notify,
-        scope: OutsideCli,
-        tool: "momo_notify",
-        positionals: &["TITLE"],
-        actions: &[],
-        aliases: &[],
-        files: &[file("body-file", Replaces::Flag("body"), &["args", "body"])],
-        exclusive: &[],
-    },
-    Spec {
         name: "compare",
         usage: "compare [SESSION...] [--criteria TEXT]...",
         summary: "Evidence and a ranked verdict over sessions (momo_compare).",
@@ -2154,10 +2131,6 @@ mod tests {
                 ),
             ),
             (
-                &["notify", "T", "--body", "B"],
-                tool("momo_notify", json!({ "title": "T", "body": "B" })),
-            ),
-            (
                 &["compare", "a", "b", "--criteria", "x"],
                 tool(
                     "momo_compare",
@@ -2821,7 +2794,6 @@ mod tests {
             "answer",
             "stop",
             "show",
-            "notify",
             "compare",
             "merge",
             "report",
@@ -2859,7 +2831,6 @@ mod tests {
                 &["args", "text"],
             ),
             (&["answer", "s1", "--text-file", "m.md"], &["args", "text"]),
-            (&["notify", "T", "--body-file", "m.md"], &["args", "body"]),
             (
                 &["schedule", "create", "--prompt-file", "m.md"],
                 &["args", "prompt"],
@@ -2913,10 +2884,6 @@ mod tests {
             (
                 &["answer", "s", "--text", "t", "--text-file", "m"],
                 "--text and --text-file exclude each other",
-            ),
-            (
-                &["notify", "T", "--body", "b", "--body-file", "m"],
-                "--body and --body-file exclude each other",
             ),
             (
                 &["bot", "hand", "Ops", "s1", "t", "--text-file", "m"],
@@ -3034,14 +3001,10 @@ mod tests {
 
     #[test]
     fn dash_and_double_dash_are_positionals() {
-        assert_eq!(run(&["notify", "-"]).body["args"]["title"], "-");
+        assert_eq!(run(&["show", "-"]).body["args"]["session"], "-");
         assert_eq!(
-            run(&["notify", "--", "--json"]).body["args"]["title"],
+            run(&["show", "--", "--json"]).body["args"]["session"],
             "--json"
-        );
-        assert_eq!(
-            run(&["notify", "T", "--body", "-"]).body["args"]["body"],
-            "-"
         );
         assert_eq!(
             run(&["sessions", "--limit", " 7 "]).body["args"]["limit"],

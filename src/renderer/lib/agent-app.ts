@@ -17,8 +17,6 @@ const UI_STATE_KEYS: Record<string, "boolean" | "number" | "string"> = {
 	compactDensity: "boolean",
 	colorBlindMode: "boolean",
 	followAgentTheme: "boolean",
-	notifications: "boolean",
-	notificationSound: "boolean",
 	linkPreview: "boolean",
 	thinkingExpanded: "boolean",
 	fontSize: "number",

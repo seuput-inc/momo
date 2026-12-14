@@ -494,26 +494,6 @@
       }
     },
     {
-      "name": "momo_notify",
-      "label": "Notify the user",
-      "description": "Show the user a system notification when work finishes or needs them.\nUse while the user is looking elsewhere. Clicking the notification opens this session.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "title": {
-            "type": "string"
-          },
-          "body": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "title"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
       "name": "momo_session_answer",
       "label": "Answer Momo session question",
       "description": "Answer the question another session is waiting on.\nAnswer the question another session is waiting on (shown by momo_sessions as waiting for the user's answer). The answer is marked as given by an agent. A tool approval is approved only if the user allowed agents to (Settings), else the user must; deny always works. A card a session raised for a bot's request comes to that bot's chat: only it answers it (a form too: answers, one entry per field), naming the card's request, or passes a choice only the owner can make on to them with escalate. attachments (a picture or file) reach that session first, as a note ahead of the answer; if one cannot be sent, nothing is. See skill://momo.",
@@ -640,7 +620,7 @@
     {
       "name": "momo_schedule",
       "label": "Schedule an Momo run",
-      "description": "Create, list, change or cancel scheduled runs and routines: on a timer, once, or on an event.\nCreate, list, change or cancel a scheduled run: a prompt that Momo runs as a fresh print-mode session in a folder, only while the app is open on that device (its Settings › Schedules shows it, marked [agent]). device picks the computer it runs on (default: the one your session runs on). create needs name, prompt and exactly one start: every_minutes, daily_at (HH:MM, optional days 0-6), cron (five fields, local time), at or in_minutes (once), or on (an event: webhook, github, files, git, session, email, calendar; with by or within_minutes it is a wait that runs once, on the event or at the deadline). With target \"self\" the prompt is instead delivered into your own session each time (a routine of yours, or a follow-up to check later). results_to sends a fresh run's answer into this session or a notification, unless the run ends its answer with NO_REPLY. thinking sets a fresh run's thinking level and worktree starts each fresh run in a new worktree of the folder. precheck runs a shell command before each start and starts the run only when it succeeds; the user confirms every precheck. update changes an agent-made one by id; pause, resume and run (a test run now) act on one; runs shows its run history with failure reasons. No card by default; the user confirms a new one only if they turned off \"Let agents manage other sessions\". It never runs with auto-approve, and you can change or cancel only agent-made schedules. See skill://momo.",
+      "description": "Create, list, change or cancel scheduled runs and routines: on a timer, once, or on an event.\nCreate, list, change or cancel a scheduled run: a prompt that Momo runs as a fresh print-mode session in a folder, only while the app is open on that device (its Settings › Schedules shows it, marked [agent]). device picks the computer it runs on (default: the one your session runs on). create needs name, prompt and exactly one start: every_minutes, daily_at (HH:MM, optional days 0-6), cron (five fields, local time), at or in_minutes (once), or on (an event: webhook, github, files, git, session, email, calendar; with by or within_minutes it is a wait that runs once, on the event or at the deadline). With target \"self\" the prompt is instead delivered into your own session each time (a routine of yours, or a follow-up to check later). results_to sends a fresh run's answer into this session, unless the run ends its answer with NO_REPLY. thinking sets a fresh run's thinking level and worktree starts each fresh run in a new worktree of the folder. precheck runs a shell command before each start and starts the run only when it succeeds; the user confirms every precheck. update changes an agent-made one by id; pause, resume and run (a test run now) act on one; runs shows its run history with failure reasons. No card by default; the user confirms a new one only if they turned off \"Let agents manage other sessions\". It never runs with auto-approve, and you can change or cancel only agent-made schedules. See skill://momo.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -794,10 +774,9 @@
           "results_to": {
             "type": "string",
             "enum": [
-              "self",
-              "notify"
+              "self"
             ],
-            "description": "create, update: a fresh run's answer goes into THIS session as a note (\"self\") or into a notification (\"notify\"); a run that ends its answer with the line NO_REPLY sends nothing. Not with target."
+            "description": "create, update: a fresh run's answer goes into THIS session as a note (\"self\"); a run that ends its answer with the line NO_REPLY sends nothing. Not with target."
           },
           "model": {
             "type": "string",
@@ -2230,25 +2209,6 @@
       ],
       "additionalProperties": false
     },
-    "momo_notify": {
-      "type": "object",
-      "properties": {
-        "title": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 200,
-          "x-trim": true
-        },
-        "body": {
-          "type": "string",
-          "maxLength": 2000
-        }
-      },
-      "required": [
-        "title"
-      ],
-      "additionalProperties": false
-    },
     "momo_session_stop": {
       "type": "object",
       "properties": {
@@ -2673,8 +2633,7 @@
         "results_to": {
           "type": "string",
           "enum": [
-            "self",
-            "notify"
+            "self"
           ]
         },
         "model": {

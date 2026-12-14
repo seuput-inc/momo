@@ -347,46 +347,6 @@
 		"en": "Error",
 		"ko": "오류"
 	},
-	"tray.keepsRunningTitle": {
-		"en": "Momo keeps running in the tray",
-		"ko": "Momo는 트레이에서 계속 실행돼요"
-	},
-	"tray.keepsRunningBody": {
-		"en": "Click the tray icon to bring the window back. Quit from the tray menu.",
-		"ko": "트레이 아이콘을 누르면 창이 돌아와요. 종료는 트레이 메뉴에서 해요."
-	},
-	"notificationPopup.close": {
-		"en": "Close",
-		"ko": "닫기"
-	},
-	"notificationPopup.more": {
-		"en": "+{count} more",
-		"ko": "외 {count}개"
-	},
-	"notificationPopup.options": {
-		"en": "Notification options",
-		"ko": "알림 옵션"
-	},
-	"notificationPopup.muteHour": {
-		"en": "Mute for 1 hour",
-		"ko": "1시간 동안 알림 끄기"
-	},
-	"notificationPopup.muteTomorrow": {
-		"en": "Mute until tomorrow",
-		"ko": "내일까지 알림 끄기"
-	},
-	"notificationPopup.settings": {
-		"en": "Notification settings…",
-		"ko": "알림 설정…"
-	},
-	"rendererHang.title": {
-		"en": "Momo's window stopped responding again",
-		"ko": "Momo 창이 또 멈췄어요"
-	},
-	"rendererHang.body": {
-		"en": "Its page was started again by itself, with its tabs and sessions. Nothing was lost.",
-		"ko": "창의 화면을 자동으로 다시 띄웠어요. 탭과 세션은 그대로예요."
-	},
 	"crash.title": {
 		"en": "Momo window crashed",
 		"ko": "Momo 창이 충돌했어요"
@@ -419,30 +379,6 @@
 		"en": "Later",
 		"ko": "나중에"
 	},
-	"diskFull.title": {
-		"en": "Disk is full",
-		"ko": "디스크가 가득 찼어요"
-	},
-	"diskFull.body": {
-		"en": "Momo couldn't save {what}; it will retry.",
-		"ko": "디스크가 가득 차서 {what} 저장에 실패했어요. 자동으로 다시 시도할게요."
-	},
-	"folderAccess.title": {
-		"en": "macOS keeps asking about folders",
-		"ko": "macOS가 폴더 접근을 계속 물어봐요"
-	},
-	"folderAccess.body": {
-		"en": "Sessions read your Documents, Desktop or Downloads, so macOS asks for Momo each time. Click to turn on Full Disk Access for Momo and stop the dialogs.",
-		"ko": "세션이 문서·데스크탑·다운로드 폴더를 읽을 때마다 macOS가 Momo 이름으로 물어봐요. 눌러서 Momo에 전체 디스크 접근 권한을 켜면 더 이상 묻지 않아요."
-	},
-	"push.test.title": {
-		"en": "Momo",
-		"ko": "Momo"
-	},
-	"push.test.body": {
-		"en": "Test notification",
-		"ko": "테스트 알림"
-	},
 	"accounts.quotaSwitched": {
 		"en": "Usage limit reached. Switched to {label}.",
 		"ko": "사용 한도에 도달해 {label} 계정으로 전환했어요."
@@ -459,85 +395,6 @@
 		"en": "Open project",
 		"ko": "프로젝트 열기"
 	},
-	"web.unknownDevice.title": {
-		"en": "An unknown device tried to connect",
-		"ko": "알 수 없는 기기가 접속을 시도했어요"
-	},
-	"web.unknownDevice.body": {
-		"en": "Mobile web refused it (no paired device). Nothing to do unless it was you.",
-		"ko": "모바일 웹이 거부했어요(페어링된 기기가 아니에요). 직접 시도한 게 아니라면 할 일은 없어요."
-	},
-	"schedules.result.title": {
-		"about": "A scheduled run's answer sent where its schedule says (`ScheduleDraft.resultsTo`).",
-		"en": "Scheduled run: {name}",
-		"ko": "예약 실행: {name}"
-	},
-	"autoCleanup.preview.title": {
-		"about": "The first automatic cleanup run after the update only previews (disk/cleanup-runner.ts): said once per launch.",
-		"en": "Automatic cleanup is waiting for you",
-		"ko": "자동 정리가 확인을 기다려요"
-	},
-	"autoCleanup.preview.body": {
-		"en": "Its rules would delete {count} workspaces. Nothing was deleted: check the list in Settings › This computer first.",
-		"ko": "규칙에 맞는 워크스페이스 {count}개를 삭제할 수 있어요. 아직 아무것도 지우지 않았어요. 먼저 설정 › 이 컴퓨터에서 목록을 확인해 주세요."
-	},
-	"storeRecovered.title": {
-		"about": "A preference file that no longer parsed, moved aside by the core (crates/agent/src/prefs `recover`).",
-		"en": "Settings file was damaged",
-		"ko": "설정 파일이 손상됐어요"
-	},
-	"storeRecovered.restored": {
-		"en": "Momo couldn't read {file}, so it put back the last good copy. Changes from the last hour may be missing.",
-		"ko": "설정 파일 {file}을 읽을 수 없어서 마지막으로 정상이던 사본으로 되돌렸어요. 최근 한 시간의 변경은 빠졌을 수 있어요."
-	},
-	"storeRecovered.reset": {
-		"en": "Momo couldn't read {file} and had no good copy, so those settings start from the defaults.",
-		"ko": "설정 파일 {file}을 읽을 수 없고 정상 사본도 없어서 해당 설정을 기본값으로 시작해요."
-	},
-	"diskLow.title": {
-		"about": "The volume with Momo's data under 10 GB free (the core's disk/low_space.rs): at most once a day.",
-		"en": "Disk is almost full",
-		"ko": "디스크 공간이 거의 없어요"
-	},
-	"diskLow.body": {
-		"en": "Only {gb} GB is free. Free up space before Momo and your sessions can no longer save.",
-		"ko": "남은 공간이 {gb} GB뿐이에요. Momo와 세션이 저장하지 못하게 되기 전에 공간을 확보하세요."
-	},
-	"ompHold.title": {
-		"about": "An omp runners found breaking this release, which Momo holds back (the core's tools/omp/hold.rs): once, then after a day.",
-		"en": "omp {version} is on hold",
-		"ko": "omp {version} 판을 보류하고 있어요"
-	},
-	"ompHold.body": {
-		"en": "It failed Momo's checks, so this computer stays on omp {installed}. Momo moves on by itself once a fix is out.",
-		"ko": "Momo 검사를 통과하지 못해서 이 컴퓨터는 omp {installed} 판을 그대로 써요. 고친 판이 나오면 저절로 올라가요."
-	},
-	"ompHold.bodyDays": {
-		"en": "On hold for {days} day(s): it failed Momo's checks, so this computer stays on omp {installed}. Momo moves on by itself once a fix is out.",
-		"ko": "{days}일째 보류 중이에요. Momo 검사를 통과하지 못해서 이 컴퓨터는 omp {installed} 판을 그대로 써요. 고친 판이 나오면 저절로 올라가요."
-	},
-	"ompHold.verifyingTitle": {
-		"about": "A newer omp that has waited 6 h or more for runners' verdict (the core's tools/omp/hold.rs): then again every 24 h.",
-		"en": "omp {version} is still waiting for Momo's checks",
-		"ko": "omp {version} 판이 아직 Momo 검사를 기다리고 있어요"
-	},
-	"ompHold.verifyingBody": {
-		"en": "It has waited {hours} hours (checks usually take under an hour), so this computer stays on omp {installed}. Update now in Settings › Updates & about installs it anyway.",
-		"ko": "{hours}시간째 기다리고 있어서(보통 한 시간 안에 끝나요) 이 컴퓨터는 omp {installed} 판을 그대로 써요. 설정 › 업데이트 및 정보에서 지금 업데이트를 누르면 바로 설치돼요."
-	},
-	"ompHold.verifyingBodyDays": {
-		"en": "It has waited {days} day(s) (checks usually take under an hour), so this computer stays on omp {installed}. Update now in Settings › Updates & about installs it anyway.",
-		"ko": "{days}일째 기다리고 있어서(보통 한 시간 안에 끝나요) 이 컴퓨터는 omp {installed} 판을 그대로 써요. 설정 › 업데이트 및 정보에서 지금 업데이트를 누르면 바로 설치돼요."
-	},
-	"recovery.stuckTitle": {
-		"about": "Tabs a lost core took that have no omp again minutes later (sidecar.ts `onRecoveryStuck`): one notice per loss.",
-		"en": "Sessions did not come back",
-		"ko": "세션이 다시 열리지 않았어요"
-	},
-	"recovery.stuckBody": {
-		"en": "{count} session(s) still have no agent {minutes} min after Momo's background process restarted. Press Restart on each one.",
-		"ko": "Momo 백그라운드 프로세스가 다시 시작된 뒤 {minutes}분이 지나도 세션 {count}개에 에이전트가 없어요. 각 세션에서 다시 시작을 눌러 주세요."
-	},
 	"recovery.stuckTab": {
 		"en": "This session's agent did not come back after Momo's background process restarted. Press Restart.",
 		"ko": "Momo 백그라운드 프로세스가 다시 시작된 뒤 이 세션의 에이전트가 돌아오지 않았어요. 다시 시작을 눌러 주세요."
@@ -546,19 +403,6 @@
 		"about": "The line a side-panel terminal shows between its saved output and the new shell after Momo restarted.",
 		"en": "Restored after a restart: earlier output above, a new shell below",
 		"ko": "재시작 후 복원됨: 위는 이전 출력, 아래는 새 셸"
-	},
-	"remote.hostWait.title": {
-		"about": "A paired device's session here waits on a call that device runs while it is away (host-services.ts `#syncHostWait`).",
-		"en": "Waiting for {device}",
-		"ko": "{device} 연결 대기 중"
-	},
-	"remote.hostWait.body": {
-		"en": "{session} waits for {device} to come back.",
-		"ko": "‘{session}’ 세션이 {device}의 재연결을 기다리고 있어요."
-	},
-	"remote.hostWait.bodyUntitled": {
-		"en": "A session waits for {device} to come back.",
-		"ko": "세션 하나가 {device}의 재연결을 기다리고 있어요."
 	},
 	"agentControl.stopTitle": {
 		"en": "An agent wants to stop a session",
@@ -649,23 +493,6 @@
 		"en": "Agent changed: {what} → {value}",
 		"ko": "에이전트가 바꿈: {what} → {value}"
 	},
-	"agentControl.unansweredTitle": {
-		"en": "“{child}” is waiting for an answer",
-		"ko": "“{child}” 세션이 답을 기다려요"
-	},
-	"agentControl.unansweredMessage": {
-		"en": "“{opener}” ended its turn without answering: {question}",
-		"ko": "“{opener}” 세션이 답하지 않고 차례를 마쳤어요: {question}"
-	},
-	"autopilot.paused.title": {
-		"about": "Autopilot (src/main/autopilot.ts): notifications and the readable failures of a start.",
-		"en": "Autopilot paused",
-		"ko": "오토파일럿이 멈췄어요"
-	},
-	"autopilot.ended.title": {
-		"en": "Autopilot ended",
-		"ko": "오토파일럿이 끝났어요"
-	},
 	"autopilot.summary": {
 		"en": "{branch}: {cycles} cycles ({green} green), {commits} commits; {shipped}. Stopped: {reason}",
 		"ko": "{branch}: 사이클 {cycles}개(초록 {green}개), 커밋 {commits}개. {shipped}. 멈춘 이유: {reason}"
@@ -689,14 +516,6 @@
 	"autopilot.summary.local": {
 		"en": "kept on this computer",
 		"ko": "이 컴퓨터에만 있음"
-	},
-	"autopilot.land.prTitle": {
-		"en": "Autopilot can't push to the default branch",
-		"ko": "오토파일럿이 기본 브랜치에 푸시할 수 없어요"
-	},
-	"autopilot.land.prBody": {
-		"en": "{branch} is protected. Green cycles now go to one pull request instead: {url}",
-		"ko": "{branch} 브랜치가 보호되어 있어요. 이제 초록 사이클은 풀 리퀘스트 하나로 올라가요: {url}"
 	},
 	"autopilot.reason.user": {
 		"en": "Ended by you.",
@@ -749,18 +568,6 @@
 	"autopilot.reason.agent_done": {
 		"en": "The agent declared the work done.",
 		"ko": "에이전트가 작업이 끝났다고 했어요."
-	},
-	"autopilot.release.ok": {
-		"en": "Release {version} succeeded.",
-		"ko": "릴리스 {version} 성공."
-	},
-	"autopilot.release.failed": {
-		"en": "Release {version} failed.",
-		"ko": "릴리스 {version} 실패."
-	},
-	"autopilot.release.title": {
-		"en": "Autopilot release",
-		"ko": "오토파일럿 릴리스"
 	},
 	"autopilot.denied": {
 		"en": "Denied a request that breaks a hard limit: {reason}",
@@ -881,65 +688,6 @@
 	"quit.workingTitle": {
 		"en": "Sessions are still running",
 		"ko": "아직 실행 중인 세션이 있어요"
-	},
-	"batch.finished.one": {
-		"about": "Batched completion notifications (notification-batch.ts): \"3 tasks finished · 1 needs you\".",
-		"en": "{count} task finished",
-		"ko": "작업 {count}개 완료"
-	},
-	"batch.finished.other": {
-		"en": "{count} tasks finished",
-		"ko": "작업 {count}개 완료"
-	},
-	"batch.failed": {
-		"en": "{count} failed",
-		"ko": "{count}개 실패"
-	},
-	"batch.needsYou.one": {
-		"en": "{count} needs you",
-		"ko": "{count}개 확인 필요"
-	},
-	"batch.needsYou.other": {
-		"en": "{count} need you",
-		"ko": "{count}개 확인 필요"
-	},
-	"batch.more": {
-		"en": "{list} +{count} more",
-		"ko": "{list} 외 {count}개"
-	},
-	"notify.needsInput": {
-		"about": "A finished turn whose last reply waits for the person (notify-triage.ts), in the renderer's `attention.question` word; {title} is the tab's title.",
-		"en": "Needs input · {title}",
-		"ko": "답변 필요 · {title}"
-	},
-	"push.complete": {
-		"about": "Web Push to a paired phone (web/web-push-notifier.ts). The body reads like the desktop banner's; a device that hides content gets only the title, and the batch summary above.",
-		"en": "Complete",
-		"ko": "완료"
-	},
-	"push.error": {
-		"en": "Stopped with error",
-		"ko": "오류로 중단됨"
-	},
-	"push.errorDetail": {
-		"en": "Stopped with error: {error}",
-		"ko": "오류로 중단됨: {error}"
-	},
-	"push.ask": {
-		"en": "Waiting for your input",
-		"ko": "입력을 기다리고 있어요"
-	},
-	"push.hidden.completion": {
-		"en": "A task finished",
-		"ko": "작업이 끝났어요"
-	},
-	"push.hidden.error": {
-		"en": "A task stopped with an error",
-		"ko": "작업이 오류로 중단됐어요"
-	},
-	"push.hidden.ask": {
-		"en": "A task needs you",
-		"ko": "작업에 확인이 필요해요"
 	},
 	"remote.offline": {
 		"about": "Status of a tab whose omp runs on a paired device that is unreachable.",

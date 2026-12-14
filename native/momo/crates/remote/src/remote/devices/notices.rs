@@ -4,7 +4,7 @@
 //! `ItemsV2Changed`, `PreviewRelayEvent` and `PortTunnelEvent`): the sessions waiting on each of its providers
 //! (`host.modelWait.changed`), a change of its sessions' links (`host.sessionLinks.changed`),
 //! its sidebar projects (`host.projects.changed`), the sessions it deleted
-//! (`host.sessionsDeleted`), an Autopilot run's notice (`host.autopilotNotice`), a change of its bots on the version a
+//! (`host.sessionsDeleted`), a change of its bots on the version a
 //! legacy reader holds (`host.bots.changed`) and of its item feed (`host.bots.itemsV2Changed`), a managed item's check
 //! (`host.item.check`, was `ItemChallenge`), its bot's post in this computer's group (`host.bots.roomPost`, was
 //! `BotsRoomPostSchema`), its omp updater state (`host.ompUpdate.changed`, matching `OmpUpdateStateSchema`), its
@@ -34,8 +34,6 @@ pub const SUMMARIES_METHOD: &str = "sessions.summaries";
 pub const PROJECTS_EVENT: &str = "host.projects.changed";
 /// Sessions the host deleted (`SESSIONS_DELETED_EVENT`: `{ paths, backend? }`).
 pub const SESSIONS_DELETED_EVENT: &str = "host.sessionsDeleted";
-/// An Autopilot run of the host stopped, ended or released (`AUTOPILOT_NOTICE_EVENT`).
-pub const AUTOPILOT_NOTICE_EVENT: &str = "host.autopilotNotice";
 /// What a legacy reader lists of the host's bots changed (`BOTS_EVENT`: a `SharedBotsDelta`).
 pub const BOTS_EVENT: &str = "host.bots.changed";
 /// The host's item feed changed (`ITEMS_V2_CHANGED`: exactly `{ protocol: 2 }`).
@@ -62,12 +60,11 @@ pub const SESSIONS_DELETED_METHOD: &str = "sessions.deleted";
 pub const SESSIONS_DELETED_MAX_PATHS: usize = 2000;
 
 /// The host's plain notices, which the client takes off the link whether or not they read well.
-pub const NOTICES: [&str; 13] = [
+pub const NOTICES: [&str; 12] = [
     MODEL_WAIT_EVENT,
     SESSION_LINKS_EVENT,
     PROJECTS_EVENT,
     SESSIONS_DELETED_EVENT,
-    AUTOPILOT_NOTICE_EVENT,
     BOTS_EVENT,
     ITEMS_V2_CHANGED,
     ITEM_CHECK_EVENT,
@@ -91,7 +88,6 @@ pub fn notice(event: &str, data: &Value) -> Option<(&'static str, Value)> {
         SESSION_LINKS_EVENT => Some(("sessionLinks", Value::Null)),
         PROJECTS_EVENT => data.is_object().then(|| ("projects", data.clone())),
         SESSIONS_DELETED_EVENT => sessions_deleted(data).map(|data| ("sessionsDeleted", data)),
-        AUTOPILOT_NOTICE_EVENT => autopilot(data).map(|data| ("autopilot", data)),
         BOTS_EVENT => bots_delta(data).then(|| ("bots", data.clone())),
         ITEMS_V2_CHANGED => items_changed(data).then_some(("itemsV2", Value::Null)),
         ITEM_CHECK_EVENT => item_check(data).map(|data| ("itemCheck", data)),
@@ -314,24 +310,6 @@ pub(super) fn is_uuid(id: &str) -> bool {
             parts[3].as_bytes()[0],
             b'8' | b'9' | b'a' | b'b' | b'A' | b'B'
         )
-}
-
-/// `{ kind, title, body, sessionPath? }` (`AutopilotNoticeEvent`), only those fields.
-fn autopilot(data: &Value) -> Option<Value> {
-    let kind = data.get("kind")?.as_str()?;
-    if !matches!(kind, "completion" | "error") {
-        return None;
-    }
-    let text = |key: &str, max: usize| {
-        data.get(key)
-            .and_then(Value::as_str)
-            .filter(|text| units(text) <= max)
-    };
-    let mut told = json!({"kind": kind, "title": text("title", 200)?, "body": text("body", 2000)?});
-    if data.get("sessionPath").is_some() {
-        told["sessionPath"] = json!(text("sessionPath", 4096)?);
-    }
-    Some(told)
 }
 
 /// `{ base, version, set: { bots, items }, remove: { bots, items } }` (`SharedBotsDeltaSchema`): every row set has a
@@ -762,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn checks_projects_deletes_autopilot_and_bots_notices() {
+    fn checks_projects_deletes_and_bots_notices() {
         let projects = json!({"projects": [], "removed": []});
         assert_eq!(
             notice(PROJECTS_EVENT, &projects),
@@ -788,23 +766,6 @@ mod tests {
             notice(SESSIONS_DELETED_EVENT, &json!({"paths": "/s"})),
             None
         );
-
-        let run = json!({"kind": "error", "title": "Paused", "body": "Gone.", "sessionPath": "/s/r", "x": 1});
-        assert_eq!(
-            notice(AUTOPILOT_NOTICE_EVENT, &run),
-            Some((
-                "autopilot",
-                json!({"kind": "error", "title": "Paused", "body": "Gone.", "sessionPath": "/s/r"})
-            ))
-        );
-        for bad in [
-            json!({"kind": "error", "title": 42, "body": ""}),
-            json!({"kind": "done", "title": "", "body": ""}),
-            json!({"kind": "error", "title": "x".repeat(201), "body": ""}),
-            json!({"kind": "error", "title": "", "body": "", "sessionPath": null}),
-        ] {
-            assert_eq!(notice(AUTOPILOT_NOTICE_EVENT, &bad), None, "{bad}");
-        }
 
         let delta = json!({
             "base": "v1", "version": "v2", "legacyOnly": true,

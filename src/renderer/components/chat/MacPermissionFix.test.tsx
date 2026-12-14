@@ -31,7 +31,6 @@ let root: Root;
 /** The computer's permissions as main answers them; `null` is Windows. */
 const extraPermissions = {
 	microphone: false,
-	notifications: true,
 	automation: null,
 	full_disk_access: null,
 	files_and_folders: null,
@@ -129,11 +128,11 @@ describe("the fix under a computer-use step that needed a macOS permission", () 
 });
 
 describe("Settings › Device permissions", () => {
-	it("shows all seven states, opens the target’s pane, refreshes, and hides the rows for Windows", async () => {
+	it("shows the six permission states, opens the target’s pane, refreshes, and hides the rows for Windows", async () => {
 		const mac = computer({ ...extraPermissions, accessibility: true, screen: false });
 		await mount(<MacPermissionRows device="paired-mac" />);
 		expect(mac.prefs.macPermissionsStatus).toHaveBeenCalledWith("paired-mac");
-		expect(container.querySelectorAll("[data-setting-row]")).toHaveLength(7);
+		expect(container.querySelectorAll("[data-setting-row]")).toHaveLength(6);
 		const row = container.querySelector("#setting-gui-macPermission-full_disk_access");
 		expect(row?.textContent).toContain("Check in Settings");
 		await act(async () => row?.querySelector("button")?.click());

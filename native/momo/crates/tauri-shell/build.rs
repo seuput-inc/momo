@@ -40,8 +40,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../../../../package.json");
     // tauri-codegen embeds Info.plist (merged with CFBundleName and the versions) as the shell's __TEXT,__info_plist.
     // The shell runs as Contents/MacOS/momo-shell, not the bundle's CFBundleExecutable, so Foundation takes the main
-    // bundle's identity from that embedded copy: without its CFBundleIdentifier the identifier is nil and
-    // UNUserNotificationCenter refuses every notification (0.133.0's `notification.failed`; package-mac.ts checks it).
+    // bundle's identity from that embedded copy: without its CFBundleIdentifier the identifier is nil.
     println!("cargo:rerun-if-changed=Info.plist");
     tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(
         tauri_build::WindowsAttributes::new().app_manifest(WINDOWS_APP_MANIFEST),
