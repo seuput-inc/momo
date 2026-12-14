@@ -1140,31 +1140,6 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(4));
     }
 
-    /// The #1947 diagnosis, nested timeout cause included, reaches a
-    /// Portuguese terminal translated; the URL stays verbatim.
-    #[tokio::test]
-    async fn the_unreachable_server_diagnosis_is_localized() {
-        use ai_memory_core::i18n::{Language, Localizer};
-        let url = "http://192.0.2.1:9/mcp";
-        let error = wait_for_server(url, Duration::from_millis(1), Duration::from_millis(1))
-            .await
-            .unwrap_err();
-        let english = format!("{error:#}");
-        let portuguese = Localizer::new(Language::PortugueseBrazil).diagnostic(&english);
-        assert!(
-            portuguese.starts_with(&format!(
-                "não foi possível alcançar o servidor ai-memory em {url}: "
-            )),
-            "{portuguese}"
-        );
-        if english.contains("the connection attempt timed out") {
-            assert!(
-                portuguese.contains("a tentativa de conexão esgotou o tempo"),
-                "{portuguese}"
-            );
-        }
-    }
-
     #[test]
     fn upstream_config_injects_session_id_and_raw_bearer_token() {
         let config = upstream_config(

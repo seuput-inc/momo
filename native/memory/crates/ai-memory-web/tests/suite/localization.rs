@@ -21,54 +21,49 @@ async fn body(response: axum::response::Response) -> String {
 }
 
 #[tokio::test]
-async fn concurrent_languages_are_isolated_and_cookie_overrides_negotiation() {
+async fn every_request_renders_the_built_in_english_catalog() {
     let tmp = TempDir::new().unwrap();
     let store = Store::open(tmp.path()).unwrap();
     let wiki = Wiki::new(tmp.path(), store.writer.clone()).unwrap();
     let router = crate::router(store.reader.clone(), wiki);
-    let request = |language| {
-        Request::builder()
+    let request = |language, cookie: Option<&str>| {
+        let mut builder = Request::builder()
             .uri("/")
-            .header(header::ACCEPT_LANGUAGE, language)
-            .body(Body::empty())
-            .unwrap()
+            .header(header::ACCEPT_LANGUAGE, language);
+        if let Some(cookie) = cookie {
+            builder = builder.header(header::COOKIE, cookie);
+        }
+        builder.body(Body::empty()).unwrap()
     };
-    let (pt, en) = tokio::join!(
-        router.clone().oneshot(request("pt-BR, en;q=0.5")),
-        router.clone().oneshot(request("en, pt-BR;q=0.1"))
-    );
-    let pt = pt.unwrap();
-    let en = en.unwrap();
-    assert_eq!(pt.headers()[header::CONTENT_LANGUAGE], "pt-BR");
-    assert_eq!(en.headers()[header::CONTENT_LANGUAGE], "en");
-    assert!(
-        pt.headers()
-            .get_all(header::VARY)
-            .iter()
-            .any(|value| value.to_str().unwrap().contains("Accept-Language"))
-    );
-    let pt = body(pt).await;
-    let en = body(en).await;
-    assert!(pt.contains("<html lang=\"pt-BR\""));
-    assert!(pt.contains("Painel de memória"));
-    assert!(!pt.contains("Memory dashboard"));
-    assert!(en.contains("Memory dashboard"));
-    assert!(pt.contains("Português (Brasil)"));
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/")
-                .header(header::ACCEPT_LANGUAGE, "pt-BR")
-                .header(header::COOKIE, "ai_memory_language=en")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.headers()[header::CONTENT_LANGUAGE], "en");
-    let response = router.oneshot(request("fr-CA")).await.unwrap();
-    assert_eq!(response.headers()[header::CONTENT_LANGUAGE], "en");
+    // pt-BR's catalog is not built in: a request (or a stored cookie) asking
+    // for it gets English rather than an error.
+    for (language, cookie) in [
+        ("pt-BR, en;q=0.5", None),
+        ("en", Some("ai_memory_language=pt-BR")),
+        ("fr-CA", None),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(request(language, cookie))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.headers()[header::CONTENT_LANGUAGE],
+            "en",
+            "{language}"
+        );
+        assert!(
+            response
+                .headers()
+                .get_all(header::VARY)
+                .iter()
+                .any(|value| value.to_str().unwrap().contains("Accept-Language"))
+        );
+        let html = body(response).await;
+        assert!(html.contains("<html lang=\"en\""));
+        assert!(html.contains("Memory dashboard"));
+        assert!(!html.contains("Português"));
+    }
 }
 
 #[tokio::test]
@@ -117,10 +112,10 @@ async fn localized_root_page_keeps_the_existing_admin_gate() {
         assert_eq!(response.status(), expected);
         let text = body(response).await;
         if level == AuthLevel::User {
-            assert!(text.contains("Acesso root necessário"), "{text}");
+            assert!(text.contains("Root access required"), "{text}");
         }
         if level == AuthLevel::Root {
-            assert!(text.contains("Gravações pendentes"), "{text}");
+            assert!(text.contains("Pending writes"), "{text}");
         }
     }
     let login = split
@@ -136,8 +131,8 @@ async fn localized_root_page_keeps_the_existing_admin_gate() {
         .unwrap();
     assert_eq!(login.status(), StatusCode::OK);
     let text = body(login).await;
-    assert!(text.contains("Nome de usuário"));
-    assert!(text.contains("Senha"));
+    assert!(text.contains("Username"));
+    assert!(text.contains("Password"));
 }
 
 #[tokio::test]
@@ -290,7 +285,7 @@ async fn project_tabs_script_finds_its_tablist_in_every_language() {
         .unwrap();
     let wiki = Wiki::new(tmp.path(), store.writer.clone()).unwrap();
     let router = crate::router(store.reader.clone(), wiki);
-    for (language, label) in [("pt-BR", "Seções do projeto"), ("en", "Project sections")] {
+    for (language, label) in [("en", "Project sections")] {
         let response = router
             .clone()
             .oneshot(

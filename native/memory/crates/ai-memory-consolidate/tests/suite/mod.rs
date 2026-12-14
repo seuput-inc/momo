@@ -17,6 +17,7 @@ mod entropy_experience;
 mod eval_results;
 mod ledger_sweep;
 mod lifecycle;
+#[cfg(feature = "local-embeddings")]
 mod local_embeddings;
 mod multi_machine;
 mod observation_retention;

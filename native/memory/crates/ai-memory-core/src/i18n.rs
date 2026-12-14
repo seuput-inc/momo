@@ -58,24 +58,29 @@ const FIXED_ERRORS: &[(&str, &str)] = &[
 /// Supported human interface languages, serialized as BCP 47 tags.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Language {
-    /// English is the compatibility fallback.
+    /// English, the only catalog Momo's build embeds. `pt-BR` (upstream's
+    /// other catalog, not built in) is still accepted so an existing
+    /// `language = "pt-BR"` setting loads; it renders English.
     #[default]
-    #[serde(rename = "en", alias = "en-US", alias = "en-GB")]
+    #[serde(
+        rename = "en",
+        alias = "en-US",
+        alias = "en-GB",
+        alias = "pt-BR",
+        alias = "pt",
+        alias = "pt_BR"
+    )]
     English,
-    /// Brazilian Portuguese.
-    #[serde(rename = "pt-BR", alias = "pt", alias = "pt_BR")]
-    PortugueseBrazil,
 }
 
 impl Language {
     /// All compiled interface languages. Keep router-owned catalogs in sync with this list.
-    pub const ALL: &[Self] = &[Self::English, Self::PortugueseBrazil];
+    pub const ALL: &[Self] = &[Self::English];
 
     /// Canonical HTML/HTTP language tag.
     pub const fn tag(self) -> &'static str {
         match self {
             Self::English => "en",
-            Self::PortugueseBrazil => "pt-BR",
         }
     }
 
@@ -134,9 +139,9 @@ impl FromStr for Language {
             .replace('_', "-")
             .to_ascii_lowercase();
         match normalized.as_str() {
-            "en" | "en-us" | "en-gb" | "c" | "posix" => Ok(Self::English),
-            "pt" | "pt-br" => Ok(Self::PortugueseBrazil),
-            _ => Err("supported languages: en, pt-BR"),
+            // `pt-BR` has no catalog in this build; see [`Language::English`].
+            "en" | "en-us" | "en-gb" | "c" | "posix" | "pt" | "pt-br" => Ok(Self::English),
+            _ => Err("supported languages: en"),
         }
     }
 }
@@ -393,11 +398,6 @@ impl Localizer {
         self.diagnostic(&text.to_string())
     }
 
-    /// Whether the catalog has a message matching this rendered English text.
-    pub fn knows_diagnostic(&self, text: &str) -> bool {
-        self.best_diagnostic(text).is_some()
-    }
-
     fn best_diagnostic<'a>(
         &'a self,
         text: &'a str,
@@ -514,9 +514,6 @@ impl Localizer {
 fn bundle(language: Language) -> FluentBundle<FluentResource> {
     let tag = match language {
         Language::English => unic_langid::LanguageIdentifier::from_str("en").unwrap_or_default(),
-        Language::PortugueseBrazil => {
-            unic_langid::LanguageIdentifier::from_str("pt-BR").unwrap_or_default()
-        }
     };
     let mut bundle = FluentBundle::new_concurrent(vec![tag]);
     // Paths, flags and identifiers must remain copyable in terminal output.
@@ -606,13 +603,6 @@ fn sources(language: Language) -> [&'static str; 5] {
             include_str!("../locales/en/cli-help.ftl"),
             include_str!("../locales/en/diagnostics.ftl"),
         ],
-        Language::PortugueseBrazil => [
-            include_str!("../locales/pt-BR/common.ftl"),
-            include_str!("../locales/pt-BR/web.ftl"),
-            include_str!("../locales/pt-BR/cli.ftl"),
-            include_str!("../locales/pt-BR/cli-help.ftl"),
-            include_str!("../locales/pt-BR/diagnostics.ftl"),
-        ],
     }
 }
 
@@ -692,30 +682,43 @@ mod tests {
 
     #[test]
     fn language_aliases_and_posix_locale_spellings() {
-        for value in ["pt-BR", "pt_BR.UTF-8", "pt", "PT-br", "pt_BR@variant"] {
-            assert_eq!(value.parse(), Ok(Language::PortugueseBrazil));
-        }
         for value in ["en", "en_US.UTF-8", "C", "C.UTF-8", "POSIX"] {
+            assert_eq!(value.parse(), Ok(Language::English));
+        }
+        // No pt-BR catalog is built in, but the tag still selects English.
+        for value in ["pt-BR", "pt_BR.UTF-8", "pt", "PT-br", "pt_BR@variant"] {
             assert_eq!(value.parse(), Ok(Language::English));
         }
         assert!("fr".parse::<Language>().is_err());
     }
 
     #[test]
-    fn negotiation_honors_weights_ties_exclusions_and_invalid_values() {
-        for (header, expected) in [
-            ("pt-BR, en;q=0.8", Language::PortugueseBrazil),
-            ("en;q=0.9,pt-BR;q=1", Language::PortugueseBrazil),
-            ("pt;q=0.5,en;q=0.5", Language::PortugueseBrazil),
-            ("pt-BR;q=0,en;q=0.1", Language::English),
-            ("fr,pt-BR;q=0.8", Language::PortugueseBrazil),
-            ("fr, *;q=0.1", Language::English),
-            ("pt-BR;q=NaN", Language::English),
-            ("pt-BR;q=2", Language::English),
-            ("pt-BR;q=oops", Language::English),
-            ("", Language::English),
+    fn a_stored_pt_br_setting_still_loads_as_english() {
+        #[derive(Deserialize)]
+        struct Settings {
+            language: Language,
+        }
+        for value in ["en", "pt-BR", "pt", "pt_BR"] {
+            let json = format!("{{\"language\":\"{value}\"}}");
+            let settings: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(settings.language, Language::English, "{value}");
+        }
+        assert_eq!(
+            Localizer::new(Language::English).text("web-search"),
+            "Search"
+        );
+    }
+
+    #[test]
+    fn negotiation_always_selects_the_one_built_in_language() {
+        for header in [
+            "pt-BR, en;q=0.8",
+            "fr, *;q=0.1",
+            "pt-BR;q=NaN",
+            "en;q=oops",
+            "",
         ] {
-            assert_eq!(Language::negotiate(header), expected, "{header}");
+            assert_eq!(Language::negotiate(header), Language::English, "{header}");
         }
         assert_eq!(
             Language::negotiate(&"pt-BR,".repeat(1000)),
@@ -724,11 +727,8 @@ mod tests {
     }
 
     #[test]
-    fn independent_localizers_do_not_change_one_another() {
+    fn localizers_are_shareable_across_threads() {
         let en = Localizer::default();
-        let pt = Localizer::new(Language::PortugueseBrazil);
-        assert_eq!(en.text("web-search"), "Search");
-        assert_eq!(pt.text("web-search"), "Pesquisar");
         assert_eq!(en.text("web-search"), "Search");
         fn send_sync<T: Send + Sync>() {}
         send_sync::<Localizer>();
@@ -736,7 +736,7 @@ mod tests {
 
     #[test]
     fn parameters_are_opaque_and_script_literals_cannot_close_script_tags() {
-        let localizer = Localizer::new(Language::PortugueseBrazil);
+        let localizer = Localizer::new(Language::English);
         let value = "</script><script>alert('x')</script>{ $other }";
         let text = localizer.one("web-diff-from-value0", value);
         assert!(text.contains(value));
@@ -754,60 +754,21 @@ mod coverage_tests {
     use super::*;
 
     #[test]
-    fn portuguese_plural_forms_and_future_times() {
-        let pt = Localizer::new(Language::PortugueseBrazil);
-        assert_eq!(pt.count("web-count-session", 1), "sessão");
-        assert_eq!(pt.count("web-count-session", 2), "sessões");
-        assert_eq!(pt.count("web-count-version", 2), "versões");
-        assert_eq!(pt.age(60), "há 1 minuto");
-        assert_eq!(pt.age(120), "há 2 minutos");
-        assert_eq!(pt.age(2 * 2_592_000), "há 2 meses");
-        assert_eq!(pt.age(-10), "agora mesmo");
-        assert_eq!(
-            pt.native_error("invalid credentials"),
-            "Credenciais inválidas"
-        );
-        assert_eq!(
-            pt.native_error("provider detail: keep exact"),
-            "provider detail: keep exact"
-        );
-    }
-
-    #[test]
-    fn diagnostics_translate_rendered_text_and_keep_unknown_details() {
-        let pt = Localizer::new(Language::PortugueseBrazil);
-        assert_eq!(pt.diagnostic("reading /tmp/a b"), "lendo /tmp/a b");
-        // The longest literal wins over the generic `reading { $path }`.
-        assert_eq!(
-            pt.diagnostic("reading the token from stdin"),
-            "lendo o token da entrada padrão"
-        );
-        assert_eq!(
-            pt.diagnostic("server returned 500: oops"),
-            "o servidor retornou 500: oops"
-        );
-        // Values are opaque unless their name marks a nested diagnostic.
-        assert_eq!(
-            pt.diagnostic("ai-memory: warning: disk full"),
-            "ai-memory: aviso: disk full"
-        );
-        assert_eq!(
-            pt.diagnostic("ai-memory: could not read the post-run choice (interrupted); exiting"),
-            "ai-memory: não foi possível ler a escolha pós-execução (interrompido); encerrando"
-        );
-        assert_eq!(pt.diagnostic("provider says no"), "provider says no");
-        assert_eq!(
-            pt.diagnostic("building HTTP client: dns failure"),
-            "criando o cliente HTTP: dns failure"
-        );
+    fn english_diagnostics_render_unchanged() {
         let en = Localizer::default();
-        assert_eq!(en.diagnostic("reading /tmp/a"), "reading /tmp/a");
+        for text in [
+            "reading /tmp/a b",
+            "server returned 500: oops",
+            "provider says no",
+        ] {
+            assert_eq!(en.diagnostic(text), text);
+        }
     }
 
     #[test]
     fn rich_messages_escape_everything_before_adding_code_spans() {
-        let pt = Localizer::new(Language::PortugueseBrazil);
-        let html = pt.rich_one(
+        let en = Localizer::new(Language::English);
+        let html = en.rich_one(
             "web-search-unknown-kind",
             "<script>`alert('x')`</script>",
             "font-mono",
@@ -816,48 +777,31 @@ mod coverage_tests {
         assert!(html.contains("&#60;/script&#62;</code>"));
         assert!(!html.contains("<script"));
         assert_eq!(
-            pt.rich("web-mailbox-agent-reads", ""),
-            "Um agente neste projeto as lê com <code>memory_message_pop</code>."
+            en.rich("web-mailbox-agent-reads", ""),
+            "An agent in this project reads them with <code>memory_message_pop</code>."
         );
     }
 
     #[test]
     fn diagnostic_values_are_never_reparsed() {
-        let pt = Localizer::new(Language::PortugueseBrazil);
+        let en = Localizer::new(Language::English);
         assert_eq!(
-            pt.diagnostic("reading { $other } \u{E000}x\u{E001}"),
-            "lendo { $other } \u{E000}x\u{E001}"
-        );
-    }
-
-    #[test]
-    fn plural_suffixes_in_english_diagnostics_select_portuguese_phrases() {
-        let pt = Localizer::new(Language::PortugueseBrazil);
-        assert!(
-            pt.diagnostic(
-                "ai-memory hook-drain: recovered 1, dropped 0 malformed, left 1 unreadable temp entry"
-            )
-            .ends_with("1 entrada temporária ilegível mantida")
-        );
-        assert!(
-            pt.diagnostic(
-                "ai-memory hook-drain: recovered 1, dropped 0 malformed, left 2 unreadable temp entries"
-            )
-            .ends_with("2 entradas temporárias ilegíveis mantidas")
+            en.diagnostic("reading { $other } \u{E000}x\u{E001}"),
+            "reading { $other } \u{E000}x\u{E001}"
         );
     }
 
     #[test]
     fn an_incomplete_locale_falls_back_to_english() {
         let en = Localizer::default();
-        let empty = FluentBundle::new_concurrent(vec!["pt-BR".parse().unwrap()]);
-        let pt = Localizer {
-            language: Language::PortugueseBrazil,
+        let empty = FluentBundle::new_concurrent(vec!["en".parse().unwrap()]);
+        let incomplete = Localizer {
+            language: Language::English,
             bundle: Arc::new(empty),
             fallback: Some(en.bundle),
             diagnostics: Arc::new(Vec::new()),
         };
-        assert_eq!(pt.text("web-search"), "Search");
+        assert_eq!(incomplete.text("web-search"), "Search");
     }
 
     #[test]

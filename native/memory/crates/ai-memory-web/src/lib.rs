@@ -8,7 +8,7 @@
 //!
 //! Routes (all under whatever prefix the host nests this router at):
 //! - `GET /`                              → project list (cards)
-//! - `GET /docs` / `GET /docs/:id` / `GET /docs/:id.md` → bundled product guides
+//! - `GET /docs`                          → installation states; guides are not bundled
 //! - `GET /inbox`                         → scoped received/sent history
 //! - `GET /inbox/notifications`           → access-filtered pending counts
 //! - `POST /messages`                     → authorized harness-addressed request
@@ -44,7 +44,6 @@ use ai_memory_wiki::Wiki;
 use axum::Router;
 
 mod diff;
-mod documentation;
 pub mod features;
 pub mod health;
 mod html_auth;

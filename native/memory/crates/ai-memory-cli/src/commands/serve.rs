@@ -3027,7 +3027,9 @@ async fn configure_embedder(
     let defaulted = cfg.defaulted;
     // Local embeddings: fetch the model once, checksum-pinned, before
     // the loader runs (docs/local-embeddings.md). Offline installs drop
-    // the files into models/ by hand and never hit the network.
+    // the files into models/ by hand and never hit the network. A build
+    // without the feature never gets here with `Local` (`embedder_config`).
+    #[cfg(feature = "local-embeddings")]
     if cfg.provider == ai_memory_llm::EmbedderChoice::Local
         && let Some(models_dir) = cfg.models_dir.as_deref()
         && !ai_memory_llm::model_present(models_dir)

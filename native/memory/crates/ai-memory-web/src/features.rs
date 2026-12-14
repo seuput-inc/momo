@@ -368,14 +368,5 @@ pub(crate) async fn states(
         "features#capture-exclusions-and-assistant-text",
         false,
     );
-    push(
-        "documentation",
-        "Documentation and changelogs",
-        "Available",
-        "Guides are bundled with this server build; installation states are separate from those reference pages.",
-        "Use Markdown or the authenticated docs API for agent-readable references.",
-        "features#documentation-and-changelog-access-for-agents",
-        false,
-    );
     Ok(rows)
 }

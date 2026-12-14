@@ -4,8 +4,9 @@
  *
  *   bun run build:memory
  *
- * `cargo build --locked --release -p ai-memory-cli` (the upstream's own release build: default features, the
- * workspace's thin-LTO `[profile.release]`) from `native/memory/Cargo.lock`, then
+ * `cargo build --locked --release -p ai-memory-cli` (the upstream's own release build: default features, which
+ * leave out in-process local embeddings, and the workspace's thin-LTO `[profile.release]`) from
+ * `native/memory/Cargo.lock`, then
  * `resources/ai-memory-bin/<platform>-<arch>/ai-memory[.exe]` and next to it `ai-memory.build.json`, the record of
  * THIS build (binary name, SHA-256, version, upstream tag, rustc, when and how long). Both are gitignored. The
  * record is what the packaging check (`scripts/after-pack.cjs`) and the app at run time hold the shipped bytes to

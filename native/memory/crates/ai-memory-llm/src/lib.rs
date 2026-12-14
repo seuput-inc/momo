@@ -130,8 +130,9 @@ pub use embedding::{
 pub use embedding_capacity::{EmbeddingCapacity, local_capacity};
 pub use error::{LlmError, LlmResult};
 pub use factory::{
-    EmbedderChoice, EmbedderConfig, ProviderChoice, ProviderConfig, build_embedder, build_provider,
-    default_embedding_dim, try_default_embedding_dim,
+    EmbedderChoice, EmbedderConfig, LOCAL_DIM, LOCAL_EMBEDDINGS_UNAVAILABLE, LOCAL_MODEL,
+    ProviderChoice, ProviderConfig, build_embedder, build_provider, default_embedding_dim,
+    try_default_embedding_dim,
 };
 pub use fallback::{CIRCUIT_COOLDOWN, Candidate, FallbackLlmProvider};
 pub use gemini::GeminiProvider;
@@ -142,7 +143,7 @@ pub use health::{
     error_status_and_message,
 };
 #[cfg(feature = "local-embeddings")]
-pub use local::{LOCAL_DIM, LOCAL_MODEL, LocalEmbedder, fetch_model, model_present};
+pub use local::{LocalEmbedder, fetch_model, model_present};
 pub use oidc::{
     DeviceAuthorizationResponse, OIDC_DEFAULT_SCOPE, OidcDiscovery, OidcExtras, OidcToken,
     OidcTokenResponse, PollOutcome, discover, poll_token_once, refresh_access_token,

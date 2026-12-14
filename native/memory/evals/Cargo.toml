@@ -10,6 +10,10 @@ publish = false
 name = "ai-memory-eval"
 path = "src/main.rs"
 
+[features]
+# `dream --embedder local` embeds in-process with `LocalEmbedder`.
+local-embeddings = ["ai-memory-llm/local-embeddings"]
+
 [dependencies]
 ai-memory-core.workspace = true
 ai-memory-llm.workspace = true

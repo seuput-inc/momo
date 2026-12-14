@@ -117,7 +117,7 @@ async fn contextual_states_report_effective_configuration_and_mask_admin_setting
             "Mask detail as well as the badge"
         );
     }
-    let (_, html) = get(&app, "/web/docs/features", AuthLevel::Root, None).await;
+    let (_, html) = get(&app, "/web/docs", AuthLevel::Root, None).await;
     assert!(html.contains("Effective installation state"));
     assert!(html.contains("Unavailable without LLM"));
     assert!(html.contains("Next step:"));

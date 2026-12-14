@@ -362,7 +362,11 @@ Output: a per-slice table on stdout plus
 provenance (commit, dataset sha, hardware, per-question scores).
 When publishing a baseline, copy the markdown into `docs/benchmarks/`.
 
-`--embeddings local` runs keep haystack document vectors in
+`--embeddings local` needs a server built with local embeddings
+(`cargo build --release -p ai-memory-cli --features local-embeddings`); Momo's
+default build refuses `embedding_provider = "local"`. It and `--reachability`
+also need the harness built with `--features local-embeddings`. These runs
+keep haystack document vectors in
 `evals/.cache/embeddings/` (gitignored) and reuse them on the next run, so a
 repeat run skips most of its embedding work; query embeddings stay live.
 `--no-embedding-cache` runs cold. See

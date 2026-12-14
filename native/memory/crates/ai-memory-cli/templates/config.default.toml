@@ -6,7 +6,7 @@
 # `data_dir` is intentionally absent here: it's set by `--data-dir`
 # or `AI_MEMORY_DATA_DIR`, and the config file lives inside it.
 
-# Human-facing terminal language: "en" or "pt-BR". --language overrides this.
+# Human-facing terminal language: "en". --language overrides this.
 # JSON, MCP, stored content and technical diagnostics keep their original format.
 language = "en"
 
@@ -267,14 +267,14 @@ log_level = "info"
 # default) keeps every ledger on disk.
 #   - Keep a year of ledgers: ledger_retention_months = 12
 # --- Embeddings (hybrid retrieval) ---------------------------------------
-# Unset = the 2.0 default: in-process local embeddings (all-MiniLM-L6-v2,
-# 384-dim), no API key, no data egress. The ~87 MB model is fetched once
-# into <data_dir>/models/ in the background (checksum-pinned; hybrid search
-# enables on the next start), and existing pages are backfilled
-# automatically at startup. See docs/local-embeddings.md.
+# Unset = no embedder: search is FTS5 + entity + graph. This build has no
+# in-process local embeddings (all-MiniLM-L6-v2; they come back with
+# `cargo build --features local-embeddings`), so `embedding_provider =
+# "local"` refuses to start. A remote provider turns hybrid retrieval on, and
+# existing pages are backfilled automatically at startup.
 #   embedding_provider = "none"           # opt out (FTS + entity + graph only)
 #   embedding_provider = "openai"         # or voyage | google | gemini |
-#                                         # openai-compat | local | copilot | none
+#                                         # openai-compat | copilot | none
 #   embedding_model    = "..."            # provider-specific override
 #   embedding_dim      = 384              # must match the model
 
