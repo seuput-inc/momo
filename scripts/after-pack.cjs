@@ -131,7 +131,14 @@ async function checkNoBundledBrowser(context) {
 	}
 }
 
-/** The notices that must travel with the binary: the app's own and its dependencies' (committed at the repo root). */
+/** A Rust crate list scripts/gen-crate-notices.ts commits under LICENSES/: THIRD_PARTY_NOTICES.txt carries it. */
+const CRATE_LIST = /-dependencies\.txt$/;
+
+/**
+ * The notices that must travel with the binary: the app's own and its dependencies' (committed at the repo root), and
+ * every license text under LICENSES/ that THIRD_PARTY_NOTICES.txt names. The crate lists stay out: the notices hold each
+ * of their crates and license texts already (sections 3 to 8), so a copy beside them only repeats 2 MiB.
+ */
 async function checkLicenses(context) {
 	const resources = layout(context).resources;
 	for (const name of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt"]) {
@@ -139,6 +146,20 @@ async function checkLicenses(context) {
 			throw new Error(`${path.join(resources, name)} is missing: the notices must travel with the binary`);
 		});
 	}
+	const licenses = path.join(resources, "LICENSES");
+	const shipped = new Set(await fs.readdir(licenses).catch(() => []));
+	const notices = await fs.readFile(path.join(resources, "THIRD_PARTY_NOTICES.txt"), "utf8");
+	const named = new Set([...notices.matchAll(/\bLICENSES\/([\w-]+(?:\.[\w-]+)*)/g)].map(match => match[1]));
+	const missing = [...named].filter(name => !shipped.has(name)).sort();
+	if (missing.length)
+		throw new Error(
+			`${licenses} lacks ${missing.join(", ")}: THIRD_PARTY_NOTICES.txt points to the license text there`,
+		);
+	const lists = [...shipped].filter(name => CRATE_LIST.test(name)).sort();
+	if (lists.length)
+		throw new Error(
+			`${licenses} holds ${lists.join(", ")}: THIRD_PARTY_NOTICES.txt carries these crate lists, so they stay out of the package`,
+		);
 }
 
 /**
@@ -324,4 +345,4 @@ async function afterPack(context) {
 	await checkNative(context);
 }
 
-module.exports = { afterExtract, afterPack, checkNoBundledBrowser, NATIVE_BINARIES, SHELL_BINARIES };
+module.exports = { afterExtract, afterPack, checkLicenses, checkNoBundledBrowser, NATIVE_BINARIES, SHELL_BINARIES };

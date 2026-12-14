@@ -7,9 +7,11 @@
  *   bun scripts/gen-crate-notices.ts momo    one (`ai-memory`, `momo`, `shell`, `tauri`, `preview`)
  *
  * Needs `cargo` and network access (crate sources). Run it whenever a workspace's Cargo.lock changes, then run
- * `bun run gen:licenses` and commit both outputs. The committed files are what the app ships;
+ * `bun run gen:licenses` and commit both outputs. The committed files are the input of THIRD_PARTY_NOTICES.txt, which
+ * the app ships: its sections 3 to 7 list every crate of every file and section 8 holds each license text once, so the
+ * files themselves stay out of the package (scripts/package-mac.ts, electron-builder.win.yml).
  * `bun run licenses:check` (scripts/generate-third-party-notices.ts) fails when a file's Cargo.lock SHA-256 differs
- * from its workspace's Cargo.lock.
+ * from its workspace's Cargo.lock, or when the file does not read back (`parseCrateList`) to exactly what it says.
  *
  * Method: `cargo metadata --locked` for each release target (aarch64-apple-darwin, x86_64-pc-windows-msvc) from the
  * crates Momo builds. The set is the union of both targets' graphs, following normal dependency edges only:
@@ -59,6 +61,119 @@ interface Crate {
 	license: string;
 	repository: string;
 	texts: string[];
+}
+
+/** A committed crate list: what `formatCrateList` writes and `parseCrateList` reads back. */
+export interface CrateList {
+	/** The lines above the crate table: the title, the Cargo.lock hash, the intro and the count. */
+	preamble: string[];
+	/** Each crate's `name version (license) repository` and the numbers (from 1, into `texts`) of the texts it ships. */
+	crates: { entry: string; texts: number[] }[];
+	/** The distinct license and notice texts, text n at index n - 1. */
+	texts: string[];
+	/** The crates whose package ships no license file, each `name version (license) repository`. */
+	unlicensed: string[];
+}
+
+const CRATES_HEAD = "Crates: name version (SPDX license expression) repository [license text numbers below]";
+const TEXTS_HEAD = "License and notice texts";
+const UNLICENSED_HEAD = "Crates whose published package ships no license file";
+
+/** The closing part of a list that has crates without a license file of their own. */
+export function unlicensedNote(entries: string[]): string[] {
+	return [
+		UNLICENSED_HEAD,
+		"",
+		"The following crates declare the license shown in their Cargo.toml but their package carries no",
+		"license text. The standard text of that license applies (Apache-2.0: LICENSES/Apache-2.0.txt",
+		"beside THIRD_PARTY_NOTICES.txt; MIT: the MIT text in this file), with the copyright of the crate's",
+		"authors as stated in the repository listed above.",
+		"",
+		...entries.map(entry => `- ${entry}`),
+		"",
+	];
+}
+
+/** The committed file of `list`: the crate table, each distinct text once, then the crates that ship none. */
+export function formatCrateList(list: CrateList): string {
+	const out = [
+		...list.preamble,
+		"",
+		RULE,
+		CRATES_HEAD,
+		RULE,
+		"",
+		...list.crates.map(crate => `${crate.entry} [${crate.texts.join(",") || "none shipped"}]`),
+		"",
+		RULE,
+		TEXTS_HEAD,
+		RULE,
+		"",
+	];
+	list.texts.forEach((text, index) => {
+		out.push(`[${index + 1}]`, "", text, "", THIN, "");
+	});
+	if (list.unlicensed.length) out.push(...unlicensedNote(list.unlicensed));
+	return `${out
+		.join("\n")
+		.replace(/\n{4,}/g, "\n\n\n")
+		.trimEnd()}\n`;
+}
+
+/**
+ * Reads a committed list back. Throws unless `formatCrateList` of the result is the file itself, so nothing in the file
+ * (a crate, a text, a crate's text numbers) can be dropped or changed on the way into THIRD_PARTY_NOTICES.txt.
+ */
+export function parseCrateList(file: string): CrateList {
+	const text = `${normalize(file)}\n`;
+	const split = (from: string, mark: string): [string, string] => {
+		const at = from.indexOf(mark);
+		if (at < 0) throw new Error(`not a crate list: no "${mark.trim().split("\n")[1] ?? mark.trim()}"`);
+		return [from.slice(0, at), from.slice(at + mark.length)];
+	};
+	const [preamble, rest] = split(text, `\n\n${RULE}\n${CRATES_HEAD}\n${RULE}\n\n`);
+	const [table, tail] = split(rest, `\n\n${RULE}\n${TEXTS_HEAD}\n${RULE}\n\n`);
+	// Text numbers start at 1.
+	const crates = table.split("\n").map(line => {
+		const match = /^(.+) \[(none shipped|[1-9]\d*(?:,[1-9]\d*)*)\]$/.exec(line);
+		if (!match) throw new Error(`not a crate line: ${line}`);
+		return { entry: match[1], texts: match[2] === "none shipped" ? [] : match[2].split(",").map(Number) };
+	});
+	// Every text is one some crate ships: a number no crate names would leave its text out of THIRD_PARTY_NOTICES.txt,
+	// and a last text no crate names would be read as the end of the text before it.
+	const used = new Set(crates.flatMap(crate => crate.texts));
+	const count = Math.max(0, ...used);
+	const unused = Array.from({ length: count }, (_, index) => index + 1).filter(id => !used.has(id));
+	if (unused.length) throw new Error(`crate list: no crate ships text [${unused.join("], [")}]`);
+	// Text n runs from its `[n]` to the rule before `[n + 1]`; the last one to the last rule (no unlicensed line has one).
+	// No text holds the start of another numbered text or of the unlicensed part: a text past the last number would end
+	// up inside the last text.
+	const nextPart = new RegExp(`\\n\\n${THIN}\\n\\n(?:\\[\\d+\\]|${UNLICENSED_HEAD})\\n\\n`);
+	const texts: string[] = [];
+	let at = 0;
+	for (let id = 1; id <= count; id++) {
+		const head = `[${id}]\n\n`;
+		if (!tail.startsWith(head, at)) throw new Error(`crate list: text [${id}] is not where it belongs`);
+		const end = id < count ? tail.indexOf(`\n\n${THIN}\n\n[${id + 1}]\n\n`, at) : tail.lastIndexOf(`\n\n${THIN}\n`);
+		if (end < at + head.length) throw new Error(`crate list: text [${id}] has no end`);
+		const body = tail.slice(at + head.length, end);
+		if (nextPart.test(body)) throw new Error(`crate list: text [${id}] runs into a text no crate ships`);
+		texts.push(body);
+		at = end + `\n\n${THIN}\n\n`.length;
+	}
+	const closing = tail.slice(at).trim();
+	const unlicensed = closing
+		? closing
+				.split("\n")
+				.filter(line => line.startsWith("- "))
+				.map(line => line.slice(2))
+		: [];
+	const shipNone = crates.filter(crate => crate.texts.length === 0).map(crate => crate.entry);
+	if (shipNone.join("\n") !== unlicensed.join("\n"))
+		throw new Error("crate list: the unlicensed list is not the crates that ship no text");
+	const list: CrateList = { preamble: preamble.split("\n"), crates, texts, unlicensed };
+	if (formatCrateList(list) !== text) throw new Error("crate list does not read back to the same file");
+	return list;
 }
 
 export interface Workspace {
@@ -158,10 +273,10 @@ export function lockHash(workspace: Workspace): string {
 }
 
 /**
- * The committed crate list of `name`; throws when it was made for another title (a version it names) or another
- * Cargo.lock.
+ * The committed crate list of `name`, read back; throws when it was made for another title (a version it names) or
+ * another Cargo.lock, or does not read back exactly (`parseCrateList`).
  */
-export function committedCrateList(name: WorkspaceName): string {
+export function committedCrateList(name: WorkspaceName): CrateList {
 	const workspace: Workspace = WORKSPACES[name];
 	const text = readFileSync(join(ROOT, workspace.output), "utf8").replace(/\r\n?/g, "\n").trim();
 	if (!text.startsWith(workspace.title()) || !text.includes(`Cargo.lock SHA-256: ${lockHash(workspace)}`)) {
@@ -169,7 +284,7 @@ export function committedCrateList(name: WorkspaceName): string {
 			`${workspace.output} is not for ${workspace.dir} with its current Cargo.lock: run bun scripts/gen-crate-notices.ts ${name} (needs cargo and network).`,
 		);
 	}
-	return text;
+	return parseCrateList(text);
 }
 
 function run(cmd: string, args: string[], cwd?: string): string {
@@ -265,46 +380,27 @@ function generate(workspace: Workspace, cargo: string): void {
 	for (const crate of flagged)
 		console.warn(`no license file shipped: ${crate.name}@${crate.version} (${crate.license})`);
 
-	const out: string[] = [
-		workspace.title(),
-		"",
-		`Cargo.lock SHA-256: ${lockHash(workspace)}`,
-		"",
-		...workspace.intro(),
-		"",
-		`${list.length} crates, ${textIds.size} distinct license/notice texts.`,
-		"",
-		RULE,
-		"Crates: name version (SPDX license expression) repository [license text numbers below]",
-		RULE,
-		"",
-	];
-	for (const crate of list) {
-		const refs = crate.texts.map(text => textIds.get(text)).join(",");
-		out.push(`${crate.name} ${crate.version} (${crate.license}) ${crate.repository} [${refs || "none shipped"}]`);
-	}
-	out.push("", RULE, "License and notice texts", RULE, "");
-	for (const [text, id] of textIds) out.push(`[${id}]`, "", text, "", THIN, "");
-	if (flagged.length) {
-		out.push(
-			"Crates whose published package ships no license file",
-			"",
-			"The following crates declare the license shown in their Cargo.toml but their package carries no",
-			"license text. The standard text of that license applies (Apache-2.0: LICENSES/Apache-2.0.txt",
-			"beside THIRD_PARTY_NOTICES.txt; MIT: the MIT text in this file), with the copyright of the crate's",
-			"authors as stated in the repository listed above.",
-			"",
-			...flagged.map(crate => `- ${crate.name} ${crate.version} (${crate.license}) ${crate.repository}`),
-			"",
-		);
-	}
+	const entry = (crate: Crate): string => `${crate.name} ${crate.version} (${crate.license}) ${crate.repository}`;
 	const output = join(ROOT, workspace.output);
 	writeFileSync(
 		output,
-		`${out
-			.join("\n")
-			.replace(/\n{4,}/g, "\n\n\n")
-			.trimEnd()}\n`,
+		formatCrateList({
+			preamble: [
+				workspace.title(),
+				"",
+				`Cargo.lock SHA-256: ${lockHash(workspace)}`,
+				"",
+				...workspace.intro(),
+				"",
+				`${list.length} crates, ${textIds.size} distinct license/notice texts.`,
+			],
+			crates: list.map(crate => ({
+				entry: entry(crate),
+				texts: crate.texts.map(text => textIds.get(text) as number),
+			})),
+			texts: [...textIds.keys()],
+			unlicensed: flagged.map(entry),
+		}),
 	);
 	console.log(
 		`Wrote ${output}: ${list.length} crates, ${textIds.size} texts, ${flagged.length} without license file.`,

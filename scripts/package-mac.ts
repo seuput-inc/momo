@@ -26,6 +26,7 @@ import { createRequire } from "node:module";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import compatibility from "../src/shared/app-compatibility.json";
+import { WORKSPACES } from "./gen-crate-notices";
 
 // CommonJS modules shared with the packaging check.
 const require = createRequire(import.meta.url);
@@ -72,10 +73,29 @@ export const RESOURCE_COPIES: [string, string][] = [
 	["LICENSES", "LICENSES"],
 ];
 
-const copy = (from: string, to: string) => {
+/**
+ * Repository files a copied folder holds that stay out of the bundle: the Rust crate lists scripts/gen-crate-notices.ts
+ * commits under LICENSES/. THIRD_PARTY_NOTICES.txt carries every crate of them and each of their license texts once
+ * (sections 3 to 8), so shipping them would only repeat 2 MiB of it; electron-builder.win.yml's LICENSES filter leaves
+ * out the same files and scripts/after-pack.cjs fails a package that has them.
+ */
+export const NOT_SHIPPED: ReadonlySet<string> = new Set(Object.values(WORKSPACES).map(workspace => workspace.output));
+
+const copy = (from: string, to: string, keep?: (file: string) => boolean) => {
 	fs.mkdirSync(path.dirname(to), { recursive: true });
-	fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true, force: true });
+	fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true, force: true, filter: keep });
 };
+
+/** Copies `copies` (RESOURCE_COPIES) from `repo` into the bundle's `resources`, without the files NOT_SHIPPED names. */
+export function copyResources(repo: string, resources: string, copies: [string, string][] = RESOURCE_COPIES): void {
+	const keep = (file: string) => !NOT_SHIPPED.has(path.relative(repo, file).split(path.sep).join("/"));
+	for (const [from, to] of copies) {
+		const source = path.join(repo, from);
+		if (!fs.existsSync(source))
+			fail(`${source} is missing (see the header of scripts/package-mac.ts for what builds it)`);
+		copy(source, path.join(resources, to), keep);
+	}
+}
 
 /**
  * Assemble `<out>/Momo.app` from staged inputs under `repo`. The launcher keeps the original app identity;
@@ -120,12 +140,7 @@ export function assembleBundle(repo: string, out: string, version?: string): str
 	fs.writeFileSync(path.join(contents, "Info.plist"), plist.build(info));
 	fs.copyFileSync(recordFile, path.join(resources, "momo-tauri.build.json"));
 
-	for (const [from, to] of RESOURCE_COPIES) {
-		const source = path.join(repo, from);
-		if (!fs.existsSync(source))
-			fail(`${source} is missing (see the header of scripts/package-mac.ts for what builds it)`);
-		copy(source, path.join(resources, to));
-	}
+	copyResources(repo, resources);
 	// Only the two page outputs belong in the bundle, even if out/ contains a stale build or test stamps.
 	const appDir = path.join(resources, "app");
 	fs.mkdirSync(appDir, { recursive: true });
