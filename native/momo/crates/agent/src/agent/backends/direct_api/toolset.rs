@@ -225,6 +225,47 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_reaches_every_control_tool_at_every_stage_and_cost() {
+        let control = crate::agent::bot_guard::control_tools();
+        let mut catalog = builtin_tool_schemas(true);
+        for name in &control {
+            let mut tool = catalog[0].clone();
+            tool.name = name.clone();
+            catalog.push(tool);
+        }
+        let mut spec = SessionSpec::new("bot", ".");
+        spec.bot_coordinator = true;
+        let turn = TurnInput::text("delegate");
+        for effort in [None, Some("low")] {
+            spec.effort = effort.map(str::to_owned);
+            for stage in [
+                Stage::Start,
+                Stage::Work,
+                Stage::Delegating,
+                Stage::Recovery,
+            ] {
+                let mut tools = Toolset::default();
+                tools.refresh(&catalog, &spec, &turn, stage);
+                let deferred = control
+                    .iter()
+                    .filter(|name| !has(&tools.schemas, name))
+                    .collect::<Vec<_>>();
+                // Each one is offered, or the loader lists it and loading it offers it.
+                if !deferred.is_empty() {
+                    assert!(
+                        !tools.load(&json!({ "names": deferred })).is_error,
+                        "{deferred:?}"
+                    );
+                    tools.refresh(&catalog, &spec, &turn, stage);
+                }
+                for name in &control {
+                    assert!(has(&tools.schemas, name), "{name}: {effort:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn projection_uses_cost_stage_and_new_mcp_schemas_and_keeps_the_scope() {
         let mut catalog = builtin_tool_schemas(true);
         let mut image = catalog[0].clone();

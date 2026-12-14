@@ -446,6 +446,24 @@ pub fn refuses(root: &Path, cwd: &Path, tool: &str, input: &Value) -> bool {
 }
 
 #[cfg(test)]
+/// The core's control tools (`set_host_tools`, every backend's `momo` MCP server) and the A2UI card it adds.
+pub(crate) fn control_tools() -> Vec<String> {
+    let catalog: Value = serde_json::from_str(include_str!(
+        "../../../agentctl/src/agentctl/service/desktop_tools.json"
+    ))
+    .unwrap();
+    catalog["hostTools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .filter(|name| name.starts_with("momo_"))
+        .chain(["momo_a2ui"])
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -517,5 +535,42 @@ mod tests {
             ])
         );
         assert_eq!(quoted_words("grep -n f(x) c"), None);
+    }
+
+    #[test]
+    fn the_cores_control_tools_pass_in_every_spelling_a_backend_reports() {
+        let tools = control_tools();
+        for name in [
+            "momo_item",
+            "momo_session_open",
+            "momo_merge",
+            "momo_schedule",
+        ] {
+            assert!(tools.iter().any(|tool| tool == name), "{name}");
+        }
+        let root = Path::new("/bot");
+        let input = serde_json::json!({"action": "list", "path": "/elsewhere/a.md"});
+        for name in &tools {
+            assert!(!file_writer_name(name), "{name}");
+            for spelled in [
+                name.clone(),
+                format!("mcp__momo__{name}"),
+                format!("MCP Tool {name}"),
+                format!("MCP Tool mcp__momo__{name}"),
+            ] {
+                assert!(momo_tool(&spelled), "{spelled}");
+                assert!(!mcp_writer(&spelled), "{spelled}");
+                assert!(!refuses(root, root, &spelled, &input), "{spelled}");
+            }
+        }
+        // Another server's writer, even one whose name starts with momo, stays refused.
+        for writer in [
+            "mcp__files__write_file",
+            "mcp__momo_evil__write_file",
+            "MCP Tool mcp__x__edit_file",
+        ] {
+            assert!(mcp_writer(writer), "{writer}");
+            assert!(refuses(root, root, writer, &input), "{writer}");
+        }
     }
 }

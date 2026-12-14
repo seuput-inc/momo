@@ -22,6 +22,9 @@ import {
 	toolRefusal,
 	turnScope,
 } from "../../resources/gui-bridge/turn-scope";
+import { toolCommandSession } from "./test-tool-commands";
+
+vi.mock("../../resources/gui-bridge/omp/pi-coding-agent/tools/shell-tokenize", () => import("./test-tool-commands"));
 
 type Handler = (event: unknown, ctx?: unknown) => unknown;
 type Call = { toolName: string; input?: unknown };
@@ -32,15 +35,21 @@ const OTHER = "fedcba9876543210fedcba9876543210";
 const MAIN = { agent: { kind: "main" } };
 const SUB = { agent: { kind: "task" } };
 
-/** One extension instance: its tool guard and the turn events stock would send it. */
-function bind() {
+type Refusal = { block: true; reason: string } | undefined;
+
+/** One extension instance: its tool guard and the turn events stock would send it; `session`: the main agent's. */
+function bind(session?: unknown) {
 	const handlers = new Map<string, Handler>();
+	const registry = { global: () => ({ get: (id: string) => (id === "main" ? { session } : undefined) }) };
 	installTurnScopeGuard({
 		on: (event: string, handler: Handler) => handlers.set(event, handler),
+		...(session === undefined ? {} : { pi: { MAIN_AGENT_ID: "main", AgentRegistry: registry } }),
 	} as unknown as Parameters<typeof installTurnScopeGuard>[0]);
 	const fire = (event: string, payload: unknown = {}, ctx: unknown = MAIN) => handlers.get(event)?.(payload, ctx);
 	return {
-		call: (call: Call) => fire("tool_call", call) as { block: true; reason: string } | undefined,
+		call: (call: Call) => fire("tool_call", call) as Refusal,
+		/** The guard's answer once settled: a `bash` line of tool commands waits for stock's tokenizer. */
+		settled: (call: Call) => Promise.resolve(fire("tool_call", call) as Refusal | Promise<Refusal>),
 		start: (ctx: unknown = MAIN) => fire("agent_start", {}, ctx),
 		end: (event: Record<string, unknown> = {}, ctx: unknown = MAIN) => fire("agent_end", event, ctx),
 	};
@@ -242,6 +251,32 @@ describe("a memory upkeep's scope", () => {
 		// The chat's next turn runs freely.
 		main.start();
 		expect(main.call(write)).toBeUndefined();
+	});
+
+	it("lets the scope's Momo tools run as stock's mounted bash commands, each command held to its own action", async () => {
+		const lines = [
+			"momo_bot --action memory_tidy",
+			"momo_item --action list",
+			"momo_bot --action memory_tidy && momo_item --action show",
+			"momo_session_open --folder /x",
+			"momo_bot --action memory_tidy && gui_visualize --x 1",
+		];
+		const main = bind(toolCommandSession(lines, ["momo_bot", "momo_item", "momo_session_open", "gui_visualize"]));
+		await start(wake(), stock().env);
+		main.start();
+		const bash = (command: string) => main.settled({ toolName: "bash", input: { command } });
+		for (const command of lines.slice(0, 3)) expect(await bash(command), command).toBeUndefined();
+		for (const command of [
+			...lines.slice(3),
+			"momo_bot --action memory_tidy && rm -rf MEMORY.md",
+			"momo_bot --action memory_tidy > MEMORY.md",
+		])
+			expect((await bash(command))?.reason, command).toContain(MEMORY_UPKEEP);
+		// Each command comes back as its own call, held to its action.
+		expect(main.call({ toolName: "momo_bot", input: { action: "memory_tidy" } })).toBeUndefined();
+		expect(main.call({ toolName: "momo_bot", input: { action: "create" } })?.block).toBe(true);
+		main.end();
+		expect(await bash("momo_session_open --folder /x")).toBeUndefined();
 	});
 
 	it("reads stock's end the way stock means it", () => {
