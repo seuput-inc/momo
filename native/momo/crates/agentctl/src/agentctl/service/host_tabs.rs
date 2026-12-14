@@ -5,12 +5,14 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Deserializer};
 
-use super::super::types::{ControlAsk, ControlTab, FileEdits, StartWait, TabStatus};
+use super::super::types::{
+    ControlAsk, ControlTab, FileEdits, ScheduledRetry, StartWait, TabStatus,
+};
 use super::Hosted;
 use crate::agent::types::ResumeHandle;
 
 /// Fields of ControlTabInfo that need interpretation. Serde reads the common pool/control fields
-/// (status, session, worktree, retry, former ids, etc.) directly into the same typed ControlTab.
+/// (status, session, worktree, former ids, etc.) directly into the same typed ControlTab.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PoolRow {
@@ -18,6 +20,9 @@ struct PoolRow {
     tab: ControlTab,
     title: Option<String>,
     facts: Option<Facts>,
+    // Like facts.runningSince, read scheduledRetry.at outside flatten. With the CLI's
+    // serde_json/arbitrary_precision, flatten buffers even a timestamp ending in .0 as a map.
+    scheduled_retry: Option<ScheduledRetry>,
     message: Option<String>,
     #[serde(default)]
     has_draft: bool,
@@ -96,6 +101,7 @@ impl Observed {
         tab.asks = self.asks;
         tab.busy = row.facts.as_ref().is_some_and(|facts| facts.busy);
         tab.busy_since = row.facts.and_then(|facts| facts.running_since);
+        tab.scheduled_retry = row.scheduled_retry;
         tab.failure = nonempty(row.message)
             .filter(|_| matches!(tab.status, TabStatus::Error | TabStatus::Exited));
         tab.start_wait = match (tab.status, row.queued, row.slow) {

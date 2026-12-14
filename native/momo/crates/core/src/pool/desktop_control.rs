@@ -342,6 +342,42 @@ fn control_tools_never_see_sign_in_or_another_tabs_card() {
 }
 
 #[tokio::test]
+async fn desktop_snapshot_preserves_retry_timestamps_in_the_control_host() {
+    let (profile, ctx) = super::desktop_resume::test_desktop();
+    let prefs = profile.path().join("prefs.json");
+    let closed = json!({"path":"done", "openedBySession":"parent", "closedAt":1234.5,
+        "cost":0.125, "split":{"charged":0.1, "estimate":0.025}});
+    crate::prefs::set(prefs.to_str().unwrap(), stored::CLOSED, json!([closed])).unwrap();
+    ctx.with(|pool| {
+        pool.desktop.as_mut().unwrap().inputs = json!({"prefs":prefs});
+        let mut active =
+            super::state::Entry::new(2, "active".into(), 6, "agent".into(), "ready".into());
+        active.cwd = Some("/work".into());
+        active.tracking.run.running = true;
+        active.tracking.run.since = Some(1234);
+        pool.entries.push(active);
+    });
+    // Turn resume emits f64 milliseconds. Exercise the same JSON text boundary as ports.push.
+    for at in [1_800_000_000_000.0, 1_800_000_000_000.125] {
+        let retry = json!({"at":at, "attempt":2, "limit":true});
+        ctx.set_scheduled_retry("held", Some(retry)).await.unwrap();
+        let wire = snapshot(&ctx).await.unwrap().to_string();
+        let state: service::host::HostState = serde_json::from_str(&wire).unwrap();
+        assert_eq!(state.tabs.len(), 2);
+        assert_eq!(state.tabs[0].tab_id, "held");
+        assert_eq!(state.tabs[1].busy_since, Some(1234.0));
+        let child = &state.closed_children[0];
+        assert_eq!(child.closed_at, 1234.5);
+        assert_eq!(child.cost, Some(0.125));
+        assert_eq!(json!(child.split), closed["split"]);
+        let scheduled = state.tabs[0].scheduled_retry.as_ref().unwrap();
+        assert_eq!(scheduled.at, at);
+        assert_eq!(scheduled.attempt, 2);
+        assert!(scheduled.limit);
+    }
+}
+
+#[tokio::test]
 async fn restored_worker_reports_to_the_current_owner_of_the_saved_home() {
     use super::state::Entry;
     let (_dir, ctx) = super::desktop_resume::test_desktop();
