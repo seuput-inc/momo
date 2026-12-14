@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentMessage } from "../../shared/rpc-types";
 import { createMessagesStore } from "../stores/messages";
-import { resetSnapshotsForTest } from "./snapshot-cache";
+import { resetSnapshotsForTest, snapshots } from "./snapshot-cache";
 import {
 	isSeededTranscript,
 	readTranscriptSnapshot,
@@ -47,6 +47,16 @@ afterEach(() => {
 });
 
 describe("transcript snapshot", () => {
+	it("never paints a native transcript cached before Antigravity restore filtering", () => {
+		const old = [{ role: "assistant", content: "NO_REPLYrestore user <USER_REQUEST> [momo-mail:abc]" }];
+		for (const tab of [{ sessionPath: "agy-123" }, { sessionId: "agy-123" }]) {
+			snapshots().write("transcript", "local", transcriptKey(tab)!, old);
+			expect(seedTranscript(createMessagesStore(), tab)).toBeNull();
+			writeTranscriptSnapshot(tab, [user(1)]);
+			expect(readTranscriptSnapshot(tab)?.messages).toEqual([user(1)]);
+		}
+	});
+
 	it("keys by the session file, else the session id, else nothing", () => {
 		expect(transcriptKey({ sessionPath: "/a.jsonl", sessionId: "x" })).toBe("path:/a.jsonl");
 		expect(transcriptKey({ sessionId: "x" })).toBe("id:x");

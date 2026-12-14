@@ -22,8 +22,8 @@ use super::backends::direct_api::{
 };
 use super::concrete_model;
 use super::types::{
-    AgentError, AgentEvent, BackendId, ResumeHandle, TokenUsage, TurnAttachment, TurnFinishReason,
-    TurnInput,
+    AgentError, AgentEvent, BackendId, ProviderCliKind, ResumeHandle, TokenUsage, TurnAttachment,
+    TurnFinishReason, TurnInput,
 };
 
 /// Schema version emitted on the header line of every Direct API session journal.
@@ -1750,9 +1750,17 @@ fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry) {
         JournalEntry::Message {
             seq,
             timestamp_ms,
-            message,
+            mut message,
         } => {
             snapshot.last_seq = snapshot.last_seq.max(seq);
+            // Older agy journals can already contain the prompt echo. Clean the
+            // in-memory replay for both a resumed tab and an offline transcript.
+            if snapshot.backend == Some(BackendId::ProviderCli(ProviderCliKind::Antigravity))
+                && message.role == ConversationRole::Assistant
+                && !message.is_error
+            {
+                super::backends::antigravity::clean_saved_reply(&mut message.content);
+            }
             if message.role == ConversationRole::User && !snapshot.mail.is_empty() {
                 for line in message.content.lines() {
                     if let Some(key) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
