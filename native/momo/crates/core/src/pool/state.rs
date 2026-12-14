@@ -89,6 +89,8 @@ pub(super) struct Entry {
     pub quota_retry: Option<QuotaRetry>,
     pub stopped_continuation: bool,
     pub quota_tried: Vec<String>,
+    /// Only a fresh role-routed delegation may change models after exhausting its siblings.
+    pub worker_pool: Option<crate::usage::rotation::WorkerPool>,
     /// A confirmed process exit has its own close fence even when it interrupted an unfinished turn.
     pub terminal_close: Option<(u64, Option<super::HostCloseTurn>)>,
     pub run_across_link: bool,
@@ -214,6 +216,7 @@ impl Entry {
             quota_retry: None,
             stopped_continuation: false,
             quota_tried: Vec::new(),
+            worker_pool: None,
             terminal_close: None,
             run_across_link: false,
             session_id: None,
@@ -309,8 +312,15 @@ impl Entry {
             return false;
         };
         self.tracking.run.cancel_pending_start(retry.token);
-        self.quota_tried.clear();
+        self.clear_quota_history();
         true
+    }
+
+    pub(super) fn clear_quota_history(&mut self) {
+        self.quota_tried.clear();
+        if let Some(pool) = &mut self.worker_pool {
+            pool.tried_providers.clear();
+        }
     }
 
     pub(super) fn stop_quota_retry(&mut self) -> bool {

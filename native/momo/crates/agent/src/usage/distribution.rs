@@ -111,8 +111,35 @@ pub struct Candidate {
     pub effort: Option<String>,
 }
 
-/// Rank a role member using only the registered account's existing usage readings. The caller
-/// supplies local load so session launches and standalone tools share the same quota rules.
+impl Candidate {
+    /// A role model gets the best available headroom. Only measured routes vote
+    /// on heat. Multiple sign-ins on a profile share its running worker count.
+    pub(super) fn group<'a>(
+        selection: &crate::accounts::AccountModelRef,
+        routes: impl Iterator<Item = (&'a str, Option<(f64, bool)>)>,
+        load: &std::collections::BTreeMap<String, usize>,
+    ) -> Self {
+        let mut accounts = std::collections::BTreeSet::new();
+        let mut facts = Self {
+            model_id: Some(selection.model_id.clone()),
+            effort: selection.effort.clone(),
+            ..Default::default()
+        };
+        for (id, reading) in routes {
+            if accounts.insert(id) {
+                facts.load += load.get(id).copied().unwrap_or_default() as f64;
+                facts.capacity += 1.;
+            }
+            if let Some((room, hot)) = reading {
+                facts.hot = (facts.headroom.is_none() || facts.hot) && hot;
+                facts.headroom = Some(room.max(facts.headroom.unwrap_or_default()));
+            }
+        }
+        facts
+    }
+}
+
+/// Standalone image tools authorize each metered account separately.
 pub fn candidate_for(
     selection: &crate::accounts::AccountModelRef,
     usage: &[super::UsageEntry],
@@ -147,7 +174,8 @@ pub fn candidate_for(
                 } else {
                     used.clamp(0., 1.)
                 };
-                facts.hot |= window.kind == WindowKind::FiveHour && used >= 0.85;
+                facts.hot |= window.kind == WindowKind::FiveHour
+                    && used >= super::rotation::HOT_PRIMARY_FRACTION;
                 facts.headroom = Some(facts.headroom.unwrap_or(1.).min(1. - used));
             }
         }
@@ -251,6 +279,32 @@ mod tests {
             model_id: Some(id.into()),
             ..Candidate::default()
         }
+    }
+
+    #[test]
+    fn worker_pool_uses_best_headroom_and_all_measured_heat_and_counts_load_once() {
+        let model =
+            serde_json::from_value(serde_json::json!({"accountId":"first","modelId":"model"}))
+                .unwrap();
+        let load = std::collections::BTreeMap::from([("first".to_owned(), 2), ("other".into(), 3)]);
+        let group = |hot| {
+            Candidate::group(
+                &model,
+                [
+                    ("first", Some((0.1, true))),
+                    ("other", None),
+                    ("first", Some((0.14, hot))),
+                ]
+                .into_iter(),
+                &load,
+            )
+        };
+        let selected = group(false);
+        assert_eq!(selected.headroom, Some(0.14));
+        assert_eq!(selected.capacity, 2.);
+        assert_eq!(selected.load, 5.);
+        assert!(!selected.hot);
+        assert!(group(true).hot);
     }
 
     #[test]

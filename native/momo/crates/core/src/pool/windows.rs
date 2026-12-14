@@ -48,6 +48,8 @@ pub(super) struct Acquire {
     pub agent_opened: bool,
     pub former_ids: Option<Vec<String>>,
     pub backend: Option<crate::agent::BackendId>,
+    /// A host capability check pins launch only. An explicit backend stays pinned.
+    pub backend_preflight: bool,
     pub account_id: Option<String>,
     pub model_id: Option<String>,
     pub sub_provider: Option<String>,
@@ -818,6 +820,20 @@ impl Ctx {
                     let seq = self.with(|pool| {
                         let entry = &mut pool.entries[at];
                         entry.preparing = true;
+                        if args.fresh
+                            && effective_resume_handle.is_none()
+                            && effective_account_id.is_none()
+                            && effective_model_id.is_none()
+                            && let Some(mut worker) = args
+                                .worker_route
+                                .as_ref()
+                                .and_then(super::selection::worker_pool)
+                        {
+                            if !args.backend_preflight {
+                                worker.pinned = effective_backend;
+                            }
+                            entry.worker_pool = Some(worker);
+                        }
                         entry.seq
                     });
                     self.when_closed(args.win, Closer::Entry(seq));

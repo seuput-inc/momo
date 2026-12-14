@@ -753,6 +753,18 @@ fn account_labels(accounts: &[RegisteredAccount]) -> HashMap<&str, String> {
         .collect()
 }
 
+pub(super) fn unmeasured(
+    account: &RegisteredAccount,
+    provider: Option<&str>,
+    now: u64,
+) -> UsageEntry {
+    let mut result = entry(account, &account.label, &account.id, None, None, now);
+    if let Some(p) = provider {
+        result.provider = p.to_owned();
+    }
+    result
+}
+
 fn entry(
     account: &RegisteredAccount,
     label: &str,

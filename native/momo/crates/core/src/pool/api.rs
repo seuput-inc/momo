@@ -3043,6 +3043,7 @@ impl Ctx {
                             opener: None,
                             agent_opened: tab["agentOpened"].as_bool() == Some(true),
                             former_ids: None,
+                            backend_preflight: false,
                             backend: tab.get("backend").filter(|v| !v.is_null()).and_then(|v| {
                                 serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok()
                             }),

@@ -813,7 +813,7 @@ impl Ctx {
                             // A continuation belongs to the same delegated request.
                             entry.opening = Opening::Closed;
                         } else {
-                            entry.quota_tried.clear();
+                            entry.clear_quota_history();
                             entry.opening = Opening::First;
                         }
                     }

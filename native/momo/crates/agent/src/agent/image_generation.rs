@@ -121,7 +121,7 @@ fn account_model(account: &RegisteredAccount, id: &str) -> AccountModelRef {
     }
 }
 
-fn subscription(backend: BackendId, provider: Option<&str>) -> bool {
+pub(crate) fn subscription(backend: BackendId, provider: Option<&str>) -> bool {
     matches!(backend, CODEX | AGY)
         || (backend == BackendId::Omp
             && matches!(provider, Some("openai-codex" | "antigravity-cli")))

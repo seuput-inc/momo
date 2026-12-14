@@ -897,6 +897,11 @@ impl Ctx {
             "resumeHandle":item["resumeHandle"],"sessionTitle":saved["sessionTitle"]["text"],
             "sessionTitleSource":saved["sessionTitle"]["source"],
         });
+        // The host already ranked a routed worker's siblings, including the
+        // preflight backend pin and any image billing restrictions.
+        if let Some(rotation) = selected.get("spawnRotation") {
+            params["spawnRotation"] = rotation.clone();
+        }
         if let Some(history) = item.get("initialHistory") {
             params["initialHistory"] = history.clone();
             params["spawnRotation"] = json!("already_selected");
@@ -1883,6 +1888,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 opener: p.os("opener"),
                 agent_opened: p.b("agentOpened"),
                 former_ids: p.has("formerIds").then(|| p.strings("formerIds")),
+                backend_preflight: false,
                 backend: p
                     .has("backend")
                     .then(|| p.v("backend"))

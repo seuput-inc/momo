@@ -14,6 +14,7 @@ use crate::agent::types::HistoryMessage;
 use crate::agent::{BackendId, DirectApiProvider, ResumeHandle, concrete_model};
 use crate::server::Fault;
 use crate::sidecar::{self, LaneEvent, LocalCommand, LocalLane};
+use crate::usage::rotation::WorkerPool;
 
 const READY_WAIT: Duration = Duration::from_secs(15);
 const READ_WAIT: Duration = Duration::from_secs(5);
@@ -860,6 +861,10 @@ impl<'a> Change<'a> {
             entry.account_id = Some(self.target.account.clone());
             entry.model_id = self.target.model.clone();
             entry.sub_provider = self.target.provider.clone();
+            if self.token.is_none() {
+                // A committed manual choice supersedes the original delegation.
+                entry.worker_pool = None;
+            }
             committed["lane"] = json!(entry.page.lane);
             if !preserve && entry.resume_handle == self.handle {
                 entry.resume_handle = None;
@@ -1188,37 +1193,31 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
             } else {
                 Vec::new()
             };
-            let candidates = config
-                .role_models(key)
-                .chain(&defaults)
-                .filter(available)
-                .collect::<Vec<_>>();
-            if key == "image" && candidates.is_empty() {
-                return Err(failed(crate::agent::image_generation::CHOOSE));
-            }
-            if !candidates.is_empty() {
-                if lookup != "routedWorker" || candidates.len() == 1 {
-                    return Ok(from_ref(candidates[0]));
+            let models = config.role_models(key).chain(&defaults).collect::<Vec<_>>();
+            if lookup == "routedWorker" && !models.is_empty() {
+                let mut worker = worker_pool(route).ok_or_else(|| failed("Invalid worker role"))?;
+                worker.pinned = backend;
+                if let Some(ctx) = super::ctx_of(super::DESKTOP) {
+                    ctx.with(|pool| pool.worker_load(&mut worker));
                 }
-                use crate::usage::distribution::pick;
-                let now = crate::clock::now_ms();
-                let usage = crate::usage::book_for_dir(registry.user_data()).overview(
-                    &accounts,
-                    Default::default(),
-                    now,
-                );
-                let facts = candidates
-                    .iter()
-                    .map(|r| worker_facts(r, &usage.entries, now))
-                    .collect::<Vec<_>>();
-                let index = pick(
-                    Some(key),
-                    serde_json::from_value(route["nature"].clone()).ok(),
-                    route["slot"].as_u64().unwrap_or_default(),
-                    &facts,
-                )
-                .unwrap_or_default();
-                return Ok(from_ref(candidates[index]));
+                let choice = worker
+                    .launch(
+                        &crate::usage::book_for_dir(registry.user_data()),
+                        &accounts,
+                        &models,
+                        config.rotation_strategy,
+                        item["tab"].is_string(),
+                    )
+                    .ok_or_else(|| failed("No eligible account has available quota."))?;
+                let mut selected = from_ref(&choice);
+                selected["spawnRotation"] = json!("already_selected");
+                return Ok(selected);
+            }
+            if let Some(choice) = models.into_iter().find(available) {
+                return Ok(from_ref(choice));
+            }
+            if key == "image" {
+                return Err(failed(crate::agent::image_generation::CHOOSE));
             }
             if !matches!(lookup, "coordinator" | "pinnedWorker" | "routedWorker") {
                 continue;
@@ -1264,23 +1263,35 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
     Ok(Value::Null)
 }
 
-fn worker_facts(
-    selection: &crate::accounts::AccountModelRef,
-    usage: &[crate::usage::UsageEntry],
-    now: u64,
-) -> crate::usage::distribution::Candidate {
-    let load = super::ctx_of(super::DESKTOP).map_or(0., |ctx| {
-        ctx.with(|pool| {
-            pool.entries
-                .iter()
-                .filter(|e| {
-                    e.account_id.as_deref() == Some(selection.account_id.as_str())
-                        && (e.busy() || e.is_starting())
-                })
-                .count() as f64
+pub(super) fn worker_pool(route: &Value) -> Option<WorkerPool> {
+    let role = route
+        .as_object()?
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("worker");
+    crate::accounts::OrchestrationConfig::ROLES
+        .iter()
+        .any(|(key, _)| *key == role)
+        .then(|| WorkerPool {
+            role: role.into(),
+            slot: route["slot"].as_u64().unwrap_or_default(),
+            nature: serde_json::from_value(route["nature"].clone()).ok(),
+            ..Default::default()
         })
-    });
-    crate::usage::distribution::candidate_for(selection, usage, now, load)
+}
+
+impl Pool {
+    pub(super) fn worker_load(&self, worker: &mut WorkerPool) {
+        for entry in &self.entries {
+            if entry.device.is_none()
+                && !entry.hosted_view
+                && (entry.busy() || entry.is_starting())
+                && let Some(id) = &entry.account_id
+            {
+                *worker.load.entry(id.clone()).or_default() += 1;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1433,6 +1444,109 @@ mod tests {
                 assert_eq!(pool.tab_status(entry, "/bot")["modelId"], "gemini-4-neon");
             });
         }
+    }
+
+    #[test]
+    fn worker_pool_spawn_counts_ready_siblings_and_drops_a_spent_group() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let [first, sibling, other] = super::super::turn::worker_pool_accounts(&registry);
+        let book = crate::usage::book_for_dir(profile.path());
+        let until = crate::clock::now_ms() + 60_000;
+        book.cool_down(&first.id, "google", until);
+        let launch = || {
+            select_launch(
+                &registry,
+                &json!({
+                    "fresh":true, "restoredAccount":{"workerRoute":{"role":"review","slot":0}}
+                }),
+            )
+            .unwrap()
+        };
+        assert_eq!(launch()["accountId"], sibling.id);
+        book.cool_down(&sibling.id, "google", until);
+        assert_eq!(launch()["accountId"], other.id);
+        let pinned = json!({"fresh":true,"backend":first.backend,
+            "restoredAccount":{"workerRoute":{"role":"review","slot":0}}});
+        assert!(select_launch(&registry, &pinned).is_err());
+    }
+
+    #[test]
+    fn worker_pool_does_not_revisit_a_provider_after_its_reading_recovers() {
+        use crate::usage::rotation::{self, Request, RotationPhase};
+        let profile = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let [first, sibling, other] = super::super::turn::worker_pool_accounts(&registry);
+        let request = Request {
+            account_id: other.id.clone(),
+            model: Some(other.cached_models[0].id.clone()),
+            exclude_account_ids: vec![first.id],
+            phase: Some(RotationPhase::Error),
+            ..Default::default()
+        };
+        let worker = worker_pool(&json!({"role":"review"})).unwrap();
+        let decide = |pool: Option<&WorkerPool>| {
+            rotation::registered_for_worker(&registry, &request, pool).unwrap()
+        };
+        assert_eq!(decide(None)["action"], "stop");
+        let pinned = WorkerPool {
+            pinned: Some(other.backend),
+            ..worker.clone()
+        };
+        assert_eq!(decide(Some(&pinned))["action"], "stop");
+        assert_eq!(decide(Some(&worker))["accountId"], sibling.id);
+        let worker = WorkerPool {
+            tried_providers: vec!["google".into()],
+            ..worker
+        };
+        assert_eq!(decide(Some(&worker))["action"], "stop");
+    }
+
+    #[test]
+    fn worker_pool_image_requires_an_explicit_entry_for_each_metered_sibling() {
+        use crate::usage::rotation::{self, Request};
+        let profile = tempfile::tempdir().unwrap();
+        let reg = crate::accounts::registry_for_dir(profile.path());
+        let [first, sibling] = super::super::turn::quota_accounts(&reg);
+        let model = &first.cached_models[0].id;
+        let route = json!({"role":"image","slot":0});
+        let launch = || {
+            select_launch(
+                &reg,
+                &json!({
+                    "fresh":true,"restoredAccount":{"workerRoute":route}
+                }),
+            )
+        };
+        let request = Request {
+            account_id: first.id.clone(),
+            model: Some(model.clone()),
+            ..Default::default()
+        };
+        let decide = || {
+            rotation::registered_for_worker(&reg, &request, worker_pool(&route).as_ref()).unwrap()
+        };
+        let mut config = json!({"image":{"accountId":first.id,"modelId":model}});
+        assert!(
+            reg.orchestration_update(serde_json::from_value(config.clone()).unwrap())
+                .ok
+        );
+        crate::usage::book_for_dir(profile.path()).cool_down(
+            &first.id,
+            "google",
+            crate::clock::now_ms() + 60_000,
+        );
+        assert!(launch().is_err());
+        assert_eq!(decide()["action"], "stop");
+        config["roleAlternates"] = json!({"image":[{"accountId":sibling.id,"modelId":model}]});
+        assert!(
+            reg.orchestration_update(serde_json::from_value(config).unwrap())
+                .ok
+        );
+        let selected = launch().unwrap();
+        assert_eq!(selected["accountId"], sibling.id);
+        assert_eq!(selected["spawnRotation"], "already_selected");
+        assert_eq!(decide()["accountId"], sibling.id);
     }
 
     #[test]

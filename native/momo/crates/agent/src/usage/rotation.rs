@@ -20,7 +20,10 @@ use serde_json::{Value, json};
 
 use super::book::window_duration_ms;
 use super::{UsageBook, UsageEntry, UsageState, UsageWindow, WindowKind, WindowStatus};
-use crate::accounts::{AccountModelDescriptor, AccountStatus, RegisteredAccount, RotationStrategy};
+use crate::accounts::{
+    AccountModelDescriptor, AccountModelRef, AccountStatus, OrchestrationConfig, RegisteredAccount,
+    RotationStrategy,
+};
 use crate::agent::types::{BackendId, ProviderCliKind};
 use crate::relock::Relock;
 use crate::server::{Answer, Call, Fault, Reply};
@@ -247,11 +250,26 @@ pub(crate) fn model_provider(model: &AccountModelDescriptor) -> &str {
     model.sub_provider.as_deref().unwrap_or(&model.provider)
 }
 
-fn provider_of(entry: &UsageEntry) -> &str {
-    if entry.backend == BackendId::Omp {
-        &entry.provider
+pub fn route_provider(backend: BackendId, sub: Option<&str>) -> &str {
+    if backend == BackendId::Omp {
+        sub.unwrap_or("omp")
     } else {
-        entry.backend.canonical_name()
+        backend.canonical_name()
+    }
+}
+
+fn provider_of(entry: &UsageEntry) -> &str {
+    route_provider(entry.backend, Some(&entry.provider))
+}
+
+fn destination_provider(
+    account: &RegisteredAccount,
+    row: &AccountModelDescriptor,
+) -> Option<String> {
+    if account.backend == BackendId::Omp {
+        Some(model_provider(row).into())
+    } else {
+        row.sub_provider.clone()
     }
 }
 
@@ -431,60 +449,71 @@ fn deduplicated_omp(entry: &UsageEntry, entries: &[UsageEntry]) -> bool {
         })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn pick_best<'a>(
-    current: &UsageEntry,
+struct Ranking<'a> {
     entries: &'a [UsageEntry],
-    accounts: &[RegisteredAccount],
-    model: Option<&str>,
-    strategy: RotationStrategy,
-    assignments: &BTreeMap<String, u64>,
-    cooldowns: &BTreeMap<String, BTreeMap<String, u64>>,
-    exclude_account_ids: &[String],
-    include_current: bool,
+    accounts: &'a [RegisteredAccount],
+    assignments: &'a BTreeMap<String, u64>,
+    cooldowns: &'a BTreeMap<String, BTreeMap<String, u64>>,
     now: u64,
-) -> Option<&'a UsageEntry> {
-    let mut candidates: Vec<&UsageEntry> = entries
-        .iter()
-        .filter(|e| {
-            (include_current || !same_selection(e, current))
-                && !exclude_account_ids.iter().any(|id| id == &e.account_id)
-                && scope_matches(current, e, accounts, model)
-                && (eligible_state(&e.state)
-                    || (matches!(e.state, UsageState::RefreshFailed { .. })
-                        && is_exhausted(current, model, cooldowns, now)))
-                && !is_exhausted(e, model, cooldowns, now)
-                && deduplicated_omp(e, entries)
-        })
-        .collect();
-    if candidates.is_empty() {
-        return None;
+}
+
+impl<'a> Ranking<'a> {
+    fn siblings(
+        &self,
+        current: &UsageEntry,
+        model: Option<&str>,
+        exclude_account_ids: &[String],
+        configured: Option<&RegisteredAccount>,
+        accept: impl Fn(&UsageEntry) -> bool,
+    ) -> Vec<&'a UsageEntry> {
+        let Self {
+            entries,
+            accounts,
+            assignments,
+            cooldowns,
+            now,
+        } = *self;
+        let mut candidates: Vec<_> = entries
+            .iter()
+            .filter(|e| {
+                accept(e)
+                    && !exclude_account_ids.contains(&e.account_id)
+                    // A user-configured role member may be newer than its own
+                    // cached catalog. Every sibling still needs a matching route.
+                    && (configured.is_some_and(|a| a.enabled && a.status == AccountStatus::Ready && same_selection(e,current))
+                        || scope_matches(current, e, accounts, model))
+                    && (eligible_state(&e.state)
+                        || (matches!(e.state, UsageState::RefreshFailed { .. })
+                            && is_exhausted(current, model, cooldowns, now)))
+                    && !is_exhausted(e, model, cooldowns, now)
+                    && deduplicated_omp(e, entries)
+            })
+            .collect();
+        candidates.sort_by(|a, b| {
+            let ra = quota_rank(a, model, now);
+            let rb = quota_rank(b, model, now);
+            let la = assignments.get(&a.account_id).copied().unwrap_or(0);
+            let lb = assignments.get(&b.account_id).copied().unwrap_or(0);
+            // A failed usage probe is a last resort when the source is spent,
+            // never a reason to prefer this login over a known usable sibling.
+            (!eligible_state(&a.state))
+                .cmp(&(!eligible_state(&b.state)))
+                .then_with(|| ra.band.cmp(&rb.band))
+                .then_with(|| rb.score.total_cmp(&ra.score))
+                .then_with(|| rb.headroom.total_cmp(&ra.headroom))
+                .then_with(|| la.cmp(&lb))
+                .then_with(|| a.account_id.cmp(&b.account_id))
+        });
+        candidates
     }
-    candidates.sort_by(|a, b| {
-        let _ = strategy;
-        let ra = quota_rank(a, model, now);
-        let rb = quota_rank(b, model, now);
-        let la = assignments.get(&a.account_id).copied().unwrap_or(0);
-        let lb = assignments.get(&b.account_id).copied().unwrap_or(0);
-        // A failed usage probe is a last resort when the source is spent,
-        // never a reason to prefer this login over a known usable sibling.
-        (!eligible_state(&a.state))
-            .cmp(&(!eligible_state(&b.state)))
-            .then_with(|| ra.band.cmp(&rb.band))
-            .then_with(|| rb.score.total_cmp(&ra.score))
-            .then_with(|| rb.headroom.total_cmp(&ra.headroom))
-            .then_with(|| la.cmp(&lb))
-            .then_with(|| a.account_id.cmp(&b.account_id))
-    });
-    candidates.into_iter().next()
 }
 
 pub(super) fn next_account<'a>(
     current: &UsageEntry,
     entries: &'a [UsageEntry],
-    accounts: &[RegisteredAccount],
-    assignments: &BTreeMap<String, u64>,
-    cooldowns: &BTreeMap<String, BTreeMap<String, u64>>,
+    accounts: &'a [RegisteredAccount],
+    assignments: &'a BTreeMap<String, u64>,
+    cooldowns: &'a BTreeMap<String, BTreeMap<String, u64>>,
     now: u64,
 ) -> Option<&'a UsageEntry> {
     // The overview has no tab selection. Show the next account for this provider's first model.
@@ -492,19 +521,23 @@ pub(super) fn next_account<'a>(
         .iter()
         .find(|a| a.id == current.account_id)
         .and_then(|a| scoped_models(a, current).next());
-    pick_best(
-        current,
+    Ranking {
         entries,
         accounts,
-        model.map(|m| m.id.as_str()),
-        RotationStrategy::Quota,
         assignments,
         cooldowns,
+        now,
+    }
+    .siblings(
+        current,
+        model.map(|m| m.id.as_str()),
         // nextAccountId cannot represent a provider switch within one account.
         std::slice::from_ref(&current.account_id),
-        false,
-        now,
+        None,
+        |_| true,
     )
+    .into_iter()
+    .next()
 }
 
 fn legacy_claude_reset(message: &str) -> Option<u64> {
@@ -859,6 +892,141 @@ pub fn record_rejection(
     Ok(())
 }
 
+/// A role is bound by the host on a fresh delegation. Ordinary sessions, manual
+/// model requests and the public rotation RPC never supply a worker pool.
+#[derive(Clone, Default)]
+pub struct WorkerPool {
+    pub role: String,
+    pub slot: u64,
+    pub nature: Option<super::distribution::Nature>,
+    pub pinned: Option<BackendId>,
+    pub load: BTreeMap<String, usize>,
+    pub tried_providers: Vec<String>,
+}
+
+impl WorkerPool {
+    /// Capability preflight only reads assignments. Commit a real launch under
+    /// the rotation lock so the next worker sees this pick.
+    pub fn launch(
+        &self,
+        book: &UsageBook,
+        accounts: &[RegisteredAccount],
+        models: &[&AccountModelRef],
+        strategy: RotationStrategy,
+        commit: bool,
+    ) -> Option<AccountModelRef> {
+        let _guard = book.rotation.relock();
+        let now = crate::clock::now_ms();
+        let usage =
+            book.account_overview(accounts, Default::default(), now, Some(&Request::default()));
+        let snapshot = Ranking {
+            entries: &usage.entries,
+            accounts,
+            assignments: &book.assignments_snapshot(),
+            cooldowns: &book.active_cooldowns(now),
+            now,
+        };
+        let (choice, _) = self.choose(&snapshot, models, strategy, None)?;
+        if commit {
+            book.record_assignment(&choice.account_id, now);
+        }
+        Some(choice)
+    }
+
+    // A metered image route needs its own explicit pool entry. It cannot be
+    // added as an implicit sibling of an authorized subscription.
+    fn implicit_sibling(&self, entry: &UsageEntry) -> bool {
+        self.role != "image"
+            || crate::agent::image_generation::subscription(entry.backend, Some(&entry.provider))
+    }
+
+    fn choose<'a>(
+        &self,
+        ranking: &Ranking<'a>,
+        models: &[&AccountModelRef],
+        strategy: RotationStrategy,
+        failed: Option<(&UsageEntry, &Request)>,
+    ) -> Option<(AccountModelRef, &'a UsageEntry)> {
+        use super::distribution::{Candidate, pick};
+        let mut facts = Vec::new();
+        let mut choices = Vec::new();
+        for &member in models {
+            let Some(id) = crate::agent::concrete_model(&member.model_id) else {
+                continue;
+            };
+            let req = Request {
+                account_id: member.account_id.clone(),
+                provider: member.sub_provider.clone(),
+                model: Some(id.to_owned()),
+                ..Default::default()
+            };
+            let Some(source) = ranking.accounts.iter().find(|a| a.id == member.account_id) else {
+                continue;
+            };
+            // The representative names the catalog and endpoint even when disabled.
+            // Only enabled, ready entries from the usage book can be destinations.
+            let disabled;
+            let anchor = if let Some(index) =
+                find_current_index(ranking.entries, ranking.accounts, &req)
+            {
+                &ranking.entries[index]
+            } else if !source.enabled {
+                disabled =
+                    super::book::unmeasured(source, member.sub_provider.as_deref(), ranking.now);
+                &disabled
+            } else {
+                continue;
+            };
+            let excluded = failed.map_or(&[][..], |(_, req)| req.exclude_account_ids.as_slice());
+            let siblings = ranking.siblings(anchor, Some(id), excluded, Some(source), |e| {
+                self.pinned.is_none_or(|backend| backend == e.backend)
+                    && (same_selection(e, anchor) || self.implicit_sibling(e))
+                    && failed.is_none_or(|(current, _)| {
+                        e.account_id != current.account_id
+                            && provider_of(e) != provider_of(current)
+                            && !self.tried_providers.iter().any(|p| p == provider_of(e))
+                    })
+            });
+            let Some(&best) = siblings.first() else {
+                continue;
+            };
+            let target = if strategy == RotationStrategy::Drain {
+                siblings
+                    .iter()
+                    .copied()
+                    .find(|e| same_selection(e, anchor))
+                    .unwrap_or(best)
+            } else {
+                best
+            };
+            let mut choice = member.clone();
+            if !same_selection(target, anchor) {
+                let dest = ranking
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == target.account_id)?;
+                choice.account_id.clone_from(&target.account_id);
+                if let Some(row) = destination_model(source, anchor, dest, target, id) {
+                    choice.model_id.clone_from(&row.id);
+                    choice.sub_provider = destination_provider(dest, row);
+                }
+            }
+            facts.push(Candidate::group(
+                member,
+                siblings.into_iter().map(|entry| {
+                    let rank = quota_rank(entry, Some(id), ranking.now);
+                    let measured = (rank.band < 2).then_some((rank.headroom, rank.band == 1));
+                    (entry.account_id.as_str(), measured)
+                }),
+                &self.load,
+            ));
+            choices.push((choice, target));
+        }
+        let index = pick(Some(&self.role), self.nature, self.slot, &facts)?;
+        Some(choices.swap_remove(index))
+    }
+}
+
 /// Core rotation decision function. Automatic account rotation is always ON.
 pub(super) fn decide(
     book: &UsageBook,
@@ -867,7 +1035,7 @@ pub(super) fn decide(
     strategy: RotationStrategy,
     now: u64,
 ) -> Value {
-    decide_scoped(book, accounts, req, strategy, now, None)
+    decide_scoped(book, accounts, req, strategy, now, None, None)
 }
 
 /// Image requests may switch accounts but must never switch from a selected
@@ -885,6 +1053,7 @@ pub(crate) fn registered_on_provider(
         strategy,
         crate::clock::now_ms(),
         req.provider.as_deref(),
+        None,
     ))
 }
 
@@ -895,6 +1064,7 @@ fn decide_scoped(
     strategy: RotationStrategy,
     now: u64,
     only_provider: Option<&str>,
+    worker: Option<(&WorkerPool, &OrchestrationConfig)>,
 ) -> Value {
     // A decision is one operation per profile: the next worker must see the cooldown
     // and the assignment together, even when both rejected the same account at once.
@@ -911,6 +1081,36 @@ fn decide_scoped(
         RotationPhase::TurnStart
     });
     let current = &entries[index];
+    let ranking = Ranking {
+        entries: &entries,
+        accounts,
+        assignments: &assignments,
+        cooldowns: &cooldowns,
+        now,
+    };
+    let pick_best = |include_current| {
+        ranking
+            .siblings(current, model, &req.exclude_account_ids, None, |e| {
+                (include_current || !same_selection(e, current))
+                    && worker.is_none_or(|(pool, config)| {
+                        let implicit = pool.implicit_sibling(e);
+                        let explicit = || {
+                            config.role_models(&pool.role).any(|r| {
+                                r.account_id == e.account_id
+                                    && Some(r.model_id.as_str()) == model
+                                    && (e.backend != BackendId::Omp
+                                        || r.sub_provider.as_deref() == Some(&e.provider))
+                            })
+                        };
+                        pool.pinned.is_none_or(|backend| backend == e.backend)
+                            && (implicit || explicit())
+                            && (provider_of(e) == provider_of(current)
+                                || !pool.tried_providers.iter().any(|p| p == provider_of(e)))
+                    })
+            })
+            .into_iter()
+            .next()
+    };
     let switch = |next: &UsageEntry| {
         book.record_assignment(&next.account_id, now);
         let mut result =
@@ -921,11 +1121,7 @@ fn decide_scoped(
             && let Some(row) = destination_model(source, current, dest, next, id)
         {
             result["modelId"] = json!(row.id);
-            result["subProvider"] = json!(if dest.backend == BackendId::Omp {
-                Some(model_provider(row))
-            } else {
-                row.sub_provider.as_deref()
-            });
+            result["subProvider"] = json!(destination_provider(dest, row));
         }
         result
     };
@@ -940,18 +1136,7 @@ fn decide_scoped(
         || !eligible_state(&current.state)
         || phase == RotationPhase::Error
     {
-        if let Some(next) = pick_best(
-            current,
-            &entries,
-            accounts,
-            model,
-            strategy,
-            &assignments,
-            &cooldowns,
-            &req.exclude_account_ids,
-            false,
-            now,
-        ) {
+        if let Some(next) = pick_best(false) {
             return switch(next);
         }
         // A failed usage probe alone does not make the last login unusable.
@@ -961,6 +1146,20 @@ fn decide_scoped(
             && phase != RotationPhase::Error
         {
             return json!({"action":"stay"});
+        }
+        // Only a routed worker may leave its concrete model. Keep this inside the
+        // same lock so no other launch can miss the rejection or the new assignment.
+        if let Some((pool, config)) = worker
+            && let Some((choice, target)) = pool.choose(
+                &ranking,
+                &config.role_models(&pool.role).collect::<Vec<_>>(),
+                strategy,
+                Some((current, req)),
+            )
+        {
+            book.record_assignment(&target.account_id, now);
+            return json!({"action":"switch","accountId":target.account_id,"label":target.account_label,
+                "modelId":choice.model_id,"subProvider":choice.sub_provider});
         }
         let reset = entries
             .iter()
@@ -975,18 +1174,7 @@ fn decide_scoped(
             if strategy == RotationStrategy::Drain {
                 return json!({"action":"stay"});
             }
-            if let Some(best) = pick_best(
-                current,
-                &entries,
-                accounts,
-                model,
-                strategy,
-                &assignments,
-                &cooldowns,
-                &req.exclude_account_ids,
-                true,
-                now,
-            ) {
+            if let Some(best) = pick_best(true) {
                 if !same_selection(best, current) {
                     return switch(best);
                 }
@@ -998,18 +1186,7 @@ fn decide_scoped(
             if strategy == RotationStrategy::Drain {
                 return json!({"action":"stay"});
             }
-            let Some(best) = pick_best(
-                current,
-                &entries,
-                accounts,
-                model,
-                strategy,
-                &assignments,
-                &cooldowns,
-                &req.exclude_account_ids,
-                false,
-                now,
-            ) else {
+            let Some(best) = pick_best(false) else {
                 return json!({"action":"stay"});
             };
             let cur_rank = quota_rank(current, model, now);
@@ -1060,17 +1237,36 @@ pub fn registered(
     registry: &crate::accounts::AccountRegistry,
     req: &Request,
 ) -> Result<Value, Fault> {
+    registered_for_worker(registry, req, None)
+}
+
+pub fn registered_for_worker(
+    registry: &crate::accounts::AccountRegistry,
+    req: &Request,
+    worker: Option<&WorkerPool>,
+) -> Result<Value, Fault> {
     let strategy = effective_strategy(registry, req.strategy)?;
     let accounts = registry
         .list()
         .map_err(|e| Fault::new("accounts_store", e))?
         .accounts;
-    Ok(decide(
-        &super::book_for_dir(registry.user_data()),
+    let book = super::book_for_dir(registry.user_data());
+    let now = crate::clock::now_ms();
+    let Some(worker) = worker else {
+        return Ok(decide(&book, &accounts, req, strategy, now));
+    };
+    let config = registry
+        .orchestration_get()
+        .map_err(|e| Fault::new("orchestration_store", e))?
+        .config;
+    Ok(decide_scoped(
+        &book,
         &accounts,
         req,
         strategy,
-        crate::clock::now_ms(),
+        now,
+        None,
+        Some((worker, &config)),
     ))
 }
 

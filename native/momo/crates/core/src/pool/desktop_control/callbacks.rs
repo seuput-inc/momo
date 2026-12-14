@@ -624,6 +624,7 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         worktree: reply.get("worktree").cloned(),
         role,
         backend,
+        backend_preflight: true,
         worker_route: request.get("workerRoute").cloned(),
         task: request["task"].as_str().map(str::to_owned),
         ..Default::default()
