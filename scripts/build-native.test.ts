@@ -1,8 +1,25 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
-import { checkCompilerInputs, REPO_ROOT, readBuildRecord, sourceFiles, sourceSha256, stagedDir } from "./build-native";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { gitSync, initRepo } from "../e2e/fixture/test-repos";
+import {
+	BINARIES,
+	BUILD_MANIFEST,
+	binaryFile,
+	checkCompilerInputs,
+	checkNative,
+	fingerprintEnv,
+	parseWorktreeList,
+	REPO_ROOT,
+	readBuildRecord,
+	repositoryCheckouts,
+	sourceFiles,
+	sourceSha256,
+	stagedDir,
+	stageFromOtherCheckout,
+} from "./build-native";
 
 afterEach(() => {
 	vi.unstubAllEnvs();
@@ -87,6 +104,62 @@ it("keys the build on the runner's OS image, not on which weekly build of it the
 	vi.stubEnv("ImageOS", "macos15");
 	vi.stubEnv("MACOSX_DEPLOYMENT_TARGET", "99.0");
 	expect(sourceSha256()).not.toBe(before);
+});
+
+it("keys the build on the release recipe, not on a session's build budget", () => {
+	const budget = ["CARGO_BUILD_JOBS", "CARGO_PROFILE_DEV_CODEGEN_UNITS", "CARGO_PROFILE_TEST_CODEGEN_UNITS"];
+	for (const key of budget) vi.stubEnv(key, undefined);
+	const before = sourceSha256();
+	for (const key of budget) vi.stubEnv(key, "3");
+	expect(sourceSha256()).toBe(before);
+	vi.stubEnv("CARGO_PROFILE_RELEASE_OPT_LEVEL", "0");
+	expect(sourceSha256()).not.toBe(before);
+	vi.stubEnv("CARGO_PROFILE_RELEASE_OPT_LEVEL", undefined);
+	vi.stubEnv("CARGO_BUILD_RUSTFLAGS", "-Ctarget-cpu=native");
+	expect(sourceSha256()).not.toBe(before);
+});
+
+it("hashes a CI runner's variables as before: only a session's build budget is left out", () => {
+	// The variables the fingerprint hashed before the budget was left out.
+	const previous = (key: string) =>
+		/^CARGO_(BUILD_|PROFILE_|TARGET_|ENCODED_RUSTFLAGS$)/.test(key) ||
+		/^(RUSTFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTUP_TOOLCHAIN|SDKROOT|MACOSX_DEPLOYMENT_TARGET|CC|CFLAGS|LDFLAGS|ImageOS)$/.test(
+			key,
+		);
+	const runner: Record<string, string> = {
+		ImageOS: "macos15",
+		ImageVersion: "20261208.0042",
+		GITHUB_ACTIONS: "true",
+		RUNNER_ENVIRONMENT: "github-hosted",
+		CARGO_HOME: "/Users/runner/.cargo",
+		CARGO_INCREMENTAL: "0",
+		CARGO_TERM_COLOR: "always",
+		CARGO_TARGET_DIR: "/Users/runner/work/target",
+		CARGO_BUILD_RUSTFLAGS: "-Dwarnings",
+		CARGO_PROFILE_RELEASE_STRIP: "none",
+		RUSTUP_TOOLCHAIN: "1.100.0",
+		MACOSX_DEPLOYMENT_TARGET: "12.0",
+		PATH: "/usr/bin",
+	};
+	const hashed = Object.entries(runner)
+		.filter(([key]) => previous(key))
+		.sort(([a], [b]) => (a < b ? -1 : 1));
+	expect(fingerprintEnv(runner, "darwin")).toEqual(hashed);
+	const session = {
+		...runner,
+		CARGO_BUILD_JOBS: "1",
+		CARGO_PROFILE_DEV_CODEGEN_UNITS: "1",
+		CARGO_PROFILE_TEST_CODEGEN_UNITS: "1",
+		CARGO_PROFILE_DEV_DEBUG: "0",
+	};
+	expect(fingerprintEnv(session, "darwin")).toEqual(hashed);
+	// Windows matches a name in any case and hashes it upper-cased (Git Bash hands them on so).
+	expect(
+		fingerprintEnv({ cargo_build_jobs: "2", Cargo_Profile_Release_Lto: "fat", ImageOS: "win25" }, "win32"),
+	).toEqual([
+		["CARGO_PROFILE_RELEASE_LTO", "fat"],
+		["IMAGEOS", "win25"],
+	]);
 });
 
 it("refuses a link in the built-in skills, which would embed a file from elsewhere", () => {
@@ -495,4 +568,156 @@ const D: &str = include_bytes!("../../../../../../resources/test-only-const.bin"
 		["include_str!", "resources/a.json"],
 		["include_bytes!", "src/shared/b.bin"],
 	]);
+});
+
+describe("another checkout's release build of the same sources", () => {
+	const key = `${process.platform}-${process.arch}`;
+	const source = sourceSha256();
+	let root = "";
+	afterEach(() => {
+		if (root) fs.rmSync(root, { recursive: true, force: true });
+	});
+
+	/** This checkout (`self`) and where its build is staged (`target`), in a fresh folder of sibling checkouts. */
+	function setup() {
+		root = fs.mkdtempSync(path.join(os.tmpdir(), "native-sibling-"));
+		const self = path.join(root, "self");
+		fs.mkdirSync(self);
+		return { self, target: path.join(self, ".cache/momo-bin", key) };
+	}
+	/** A checkout staging a release build of `from` whose binaries hold `bytes`; its record names `record`'s hashes. */
+	function checkout(name: string, options: { from?: string; bytes?: string; record?: string } = {}): string {
+		const dir = path.join(root, name);
+		const staged = path.join(dir, ".cache/momo-bin", key);
+		fs.mkdirSync(staged, { recursive: true });
+		const bytes = options.bytes ?? `${name} build`;
+		const binaries: Record<string, string> = {};
+		for (const bin of BINARIES) {
+			fs.writeFileSync(path.join(staged, binaryFile(bin)), `${bytes} ${bin}`);
+			binaries[binaryFile(bin)] = createHash("sha256")
+				.update(`${options.record ?? bytes} ${bin}`)
+				.digest("hex");
+		}
+		const record = {
+			binaries,
+			sourceSha256: options.from ?? source,
+			platform: process.platform,
+			arch: process.arch,
+			rustc: "rustc 1.100.0",
+			builtAt: "2026-12-14T00:00:00.000Z",
+			buildSeconds: 268,
+		};
+		fs.writeFileSync(path.join(staged, BUILD_MANIFEST), JSON.stringify(record));
+		return dir;
+	}
+	const staged = (dir: string, file = "") => path.join(dir, ".cache/momo-bin", key, file);
+	const read = (file: string) => fs.readFileSync(file, "utf8");
+	const leftovers = (target: string) =>
+		fs.existsSync(target) ? fs.readdirSync(target).filter(name => /\.(from|tmp)-/.test(name)) : [];
+
+	it("stages a sibling's verified binaries and record, which then pass this checkout's own check", () => {
+		const { self, target } = setup();
+		const sibling = checkout("sibling");
+		expect(stageFromOtherCheckout([sibling], target, source, self)).toBe(sibling);
+		expect(checkNative(target)).toEqual(readBuildRecord(staged(sibling, BUILD_MANIFEST)));
+		for (const bin of BINARIES) expect(read(path.join(target, binaryFile(bin)))).toBe(`sibling build ${bin}`);
+		expect(leftovers(target)).toEqual([]);
+	});
+
+	it("never takes this checkout's own folder, other sources or another platform's build", () => {
+		const { self, target } = setup();
+		// A complete build of these sources in this very checkout, as git also lists it: never a source.
+		fs.cpSync(path.join(checkout("twin"), ".cache"), path.join(self, ".cache"), { recursive: true });
+		const older = checkout("older", { from: "0".repeat(64) });
+		const other = checkout("other");
+		fs.writeFileSync(
+			staged(other, BUILD_MANIFEST),
+			JSON.stringify({ ...readBuildRecord(staged(other, BUILD_MANIFEST)), arch: "ppc" }),
+		);
+		expect(stageFromOtherCheckout([self, older, other], target, source, self)).toBeUndefined();
+		for (const bin of BINARIES) expect(read(path.join(target, binaryFile(bin)))).toBe(`twin build ${bin}`);
+	});
+
+	it("drops a build whose bytes differ from its record, or that misses a binary, and leaves this one's untouched", () => {
+		const { self, target } = setup();
+		fs.mkdirSync(target, { recursive: true });
+		fs.writeFileSync(path.join(target, BUILD_MANIFEST), "{}");
+		for (const bin of BINARIES) fs.writeFileSync(path.join(target, binaryFile(bin)), "mine");
+		const tampered = checkout("tampered", { record: "what was built" });
+		const partial = checkout("partial");
+		fs.rmSync(staged(partial, binaryFile(BINARIES[BINARIES.length - 1])));
+		expect(stageFromOtherCheckout([tampered, partial], target, source, self)).toBeUndefined();
+		expect(read(path.join(target, BUILD_MANIFEST))).toBe("{}");
+		for (const bin of BINARIES) expect(read(path.join(target, binaryFile(bin)))).toBe("mine");
+		expect(leftovers(target)).toEqual([]);
+		// The next checkout in the list still counts.
+		const good = checkout("good");
+		expect(stageFromOtherCheckout([tampered, partial, good], target, source, self)).toBe(good);
+		expect(() => checkNative(target)).not.toThrow();
+		expect(leftovers(target)).toEqual([]);
+	});
+
+	it("reads nothing through a link, or from a path git did not give as absolute", () => {
+		const { self, target } = setup();
+		const outside = checkout("outside");
+		// A folder link (a junction on Windows, which needs no privilege) at each level from the checkout down.
+		const linkedCheckout = path.join(root, "linked-checkout");
+		fs.symlinkSync(outside, linkedCheckout, "junction");
+		const linkedCache = path.join(root, "linked-cache");
+		fs.mkdirSync(linkedCache);
+		fs.symlinkSync(path.join(outside, ".cache"), path.join(linkedCache, ".cache"), "junction");
+		const linkedStage = path.join(root, "linked-stage");
+		fs.mkdirSync(path.join(linkedStage, ".cache/momo-bin"), { recursive: true });
+		fs.symlinkSync(staged(outside), staged(linkedStage), "junction");
+		const candidates = [linkedCheckout, linkedCache, linkedStage, path.relative(process.cwd(), outside)];
+		// A binary or the record linked to the same file elsewhere (file links need Developer Mode on Windows).
+		if (process.platform !== "win32") {
+			for (const [name, file] of [
+				["linked-binary", binaryFile("momo-core")],
+				["linked-record", BUILD_MANIFEST],
+			]) {
+				const dir = path.join(root, name);
+				fs.mkdirSync(path.dirname(staged(dir)), { recursive: true });
+				fs.cpSync(staged(outside), staged(dir), { recursive: true });
+				fs.rmSync(staged(dir, file));
+				fs.symlinkSync(staged(outside, file), staged(dir, file));
+				candidates.push(dir);
+			}
+		}
+		expect(stageFromOtherCheckout(candidates, target, source, self)).toBeUndefined();
+		expect(fs.existsSync(target)).toBe(false);
+		// The same build, read from its own real folder, is accepted.
+		expect(stageFromOtherCheckout([outside], target, source, self)).toBe(outside);
+	});
+
+	it("lists the main checkout and its linked worktrees from git, not bare or prunable ones", async () => {
+		const porcelain = `${[
+			"worktree /repo",
+			"HEAD 1111",
+			"branch refs/heads/dev",
+			"",
+			"worktree /repo.git",
+			"bare",
+			"",
+			"worktree /work/one",
+			"HEAD 2222",
+			"detached",
+			"locked",
+			"",
+			"worktree /work/gone",
+			"HEAD 3333",
+			"branch refs/heads/gone",
+			"prunable gitdir file points to non-existent location",
+			"",
+		].join("\0")}\0`;
+		expect(parseWorktreeList(porcelain)).toEqual(["/repo", "/work/one"]);
+
+		setup();
+		const main = path.join(root, "main");
+		await initRepo(main);
+		const linked = path.join(root, "linked");
+		gitSync(main, "worktree", "add", "-q", "--detach", linked);
+		const real = (dir: string) => fs.realpathSync(dir);
+		expect(repositoryCheckouts(linked).map(real)).toEqual([real(main), real(linked)]);
+	});
 });
