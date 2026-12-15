@@ -5,7 +5,7 @@ import { useTabsStore } from "../../stores/tabs";
 import { useUsageOverviewStore } from "../../stores/usage-overview";
 
 import { compareProviderNames } from "../settings/providers/provider-marks";
-import { compareUsageProviders, hasUsageProvider, usageCompany } from "./usage-display";
+import { compareUsageProviders, geminiPool, hasUsageProvider, usageCompany } from "./usage-display";
 
 interface ProviderGroup {
 	key: string;
@@ -30,12 +30,14 @@ function representative(candidates: UsageEntry[], selected: string | undefined, 
 	}
 	const available = candidates.flatMap(entry => {
 		if (usageNeedsAttention(entry) || (entry.cooldownUntilMs ?? 0) > now) return [];
-		const windows = entry.windows.filter(window => window.kind !== "model");
+		const gemini = geminiPool(entry);
+		const windows = (gemini ?? entry.windows).filter(window => window.kind !== "model");
 		if (windows.some(window => window.status === "exhausted" || (window.used ?? 0) >= 1)) return [];
 		const shares = windows.flatMap(window => (window.used === undefined ? [] : [window.used]));
 		return [
 			{
 				entry,
+				hasGemini: !!gemini,
 				peak: shares.length ? Math.max(...shares) : Infinity,
 				recommended: recommendations.get(entry.accountId)?.size ?? 0,
 			},
@@ -43,6 +45,7 @@ function representative(candidates: UsageEntry[], selected: string | undefined, 
 	});
 	available.sort(
 		(a, b) =>
+			Number(b.hasGemini) - Number(a.hasGemini) ||
 			Number(Number.isFinite(b.peak)) - Number(Number.isFinite(a.peak)) ||
 			Number(!!b.entry.active) - Number(!!a.entry.active) ||
 			b.recommended - a.recommended ||

@@ -627,11 +627,45 @@ describe("the usage popover", () => {
 });
 
 describe("Antigravity's quota pools", () => {
-	it("shows the fullest weekly pool in the strip and every window in the Detailed row and detail panel", async () => {
+	const spentThirdParty = { ...usageWindow("7d", 1), id: "7d:3p", group: "Claude/GPT" };
+	const geminiWeek = { ...usageWindow("7d", 0.25), id: "7d:gemini", group: "Gemini" };
+	const geminiHours = { ...usageWindow("5h", 0.1), id: "5h:gemini", group: "Gemini" };
+
+	it.each([
+		{ windows: [spentThirdParty, geminiWeek], expected: "7D 25%" },
+		{ windows: [spentThirdParty, geminiHours], expected: "5H 10%" },
+		{ windows: [spentThirdParty, geminiHours, { ...geminiWeek, used: 0 }], expected: "7D 0%" },
+		{ windows: [spentThirdParty], expected: "7D 100%" },
+	])("shows $expected when Claude/GPT is exhausted", async ({ windows, expected }) => {
+		overview = overviewOf([antigravityEntry(windows)]);
+		await mount(<UsageStrip />);
+		expect(strip()?.querySelector("[data-usage-chip]")?.textContent).toBe(expected);
+	});
+
+	it("ranks accounts by Gemini headroom and still follows the focused account", async () => {
+		overview = overviewOf([
+			{ ...antigravityEntry(antigravityWindows(["5h:3p"]), "5h:3p"), key: "third", accountId: "third" },
+			{ ...antigravityEntry([{ ...geminiWeek, used: 0.6 }], "7d:gemini"), key: "other", accountId: "other" },
+			antigravityEntry([spentThirdParty, geminiWeek]),
+		]);
+		await mount(<UsageStrip />);
+		expect(strip()?.textContent).toBe("7D 25%");
+		await act(() => useTabsStore.setState({ tabs: [{ ...LOCAL_TAB, accountId: "other" }] }));
+		expect(strip()?.textContent).toBe("7D 60%");
+	});
+
+	it("keeps both pools in Insights", async () => {
+		overview = overviewOf([antigravityEntry([spentThirdParty, geminiWeek])]);
+		await mount(<UsageDetails />);
+		expect(container.querySelector('[data-usage-card-window="7d:gemini"]')?.textContent).toContain("25%");
+		expect(container.querySelector('[data-usage-card-window="7d:3p"]')?.textContent).toContain("100%");
+	});
+
+	it("shows the Gemini week in the strip and every window in the Detailed row and detail panel", async () => {
 		overview = withAntigravity();
 		await mount(<UsageStrip />);
 		const chip = container.querySelector('[data-usage-chip="acct_agy"]');
-		expect(chip?.textContent).toBe("7D 50%");
+		expect(chip?.textContent).toBe("7D 20%");
 		await click(strip());
 		const row = rows().find(item => item.getAttribute("data-usage-entry") === "acct_agy");
 		expect([...(row?.querySelectorAll("[data-usage-window]") ?? [])].map(w => w.textContent)).toEqual([
@@ -676,14 +710,14 @@ describe("Antigravity's quota pools", () => {
 		expect(lines[1]?.textContent).toMatch(/^Claude\/GPT Weekly50%2d [89]h$/);
 		expect(row()?.querySelectorAll('[role="progressbar"]')).toHaveLength(2);
 		expect(row()?.textContent).not.toContain("5h");
-		expect(chip()?.textContent).toBe("7D 50%");
+		expect(chip()?.textContent).toBe("7D 20%");
 		// The compact row still opens the account's detail panel, every window in it.
 		const detail = await openDetail(row());
 		expect(detail?.querySelectorAll("[data-usage-detail-window]")).toHaveLength(4);
 		await click(panel()?.querySelector('[data-usage-mode-option="detailed"]'));
 		expect(row()?.querySelectorAll("[data-usage-window]")).toHaveLength(4);
 		expect(row()?.querySelector("[data-usage-compact]")).toBeNull();
-		expect(chip()?.textContent).toBe("7D 50%");
+		expect(chip()?.textContent).toBe("7D 20%");
 	});
 
 	it("Compact shows the one weekly pool an account reported, else its pools' other windows by name", async () => {
