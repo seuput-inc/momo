@@ -23,13 +23,13 @@
 use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot};
 
 use super::codex_cli::{
     ACCOUNT_READ_ID, APP_SERVER_HANDSHAKE_TIMEOUT, STEER_TIMEOUT,
@@ -40,7 +40,7 @@ use super::detect::{
     CliCommandSpec, build_tokio_command, finish_cli_child, spawn_bounded_stderr, spawn_cli_child,
 };
 use super::shared_server::{
-    LeaseQueue, Lifecycle, PooledServer, ServerHandshake, SharedPool, account_revision,
+    LeaseQueue, PooledServer, ServerLease, ServerState, SharedPool, account_revision,
     sanitize_shared_env, session_lease_fingerprint,
 };
 use crate::agent::parsers::codex_stream::{CodexServerRequest, codex_request_key};
@@ -136,84 +136,78 @@ struct CodexRoutes {
 
 /// One shared `codex app-server` process serving 0..N concurrent leased threads.
 pub struct CodexSharedServer {
-    server_id: u64,
-    key: CodexServerKey,
+    state: ServerState<Self>,
     cli_version: Option<String>,
-    pid: StdMutex<Option<u32>>,
-    next_rpc_id: AtomicU64,
-    stdin_tx: StdMutex<Option<mpsc::UnboundedSender<String>>>,
     rpc_waiters: StdMutex<HashMap<u64, oneshot::Sender<Result<Value, AgentError>>>>,
     routes: StdMutex<CodexRoutes>,
-    lifecycle: StdMutex<Lifecycle>,
-    handshake: ServerHandshake<()>,
-    exited_tx: watch::Sender<bool>,
-    exited_rx: watch::Receiver<bool>,
 }
 
 impl PooledServer for CodexSharedServer {
     type Key = CodexServerKey;
     type Io = CodexAppServerIo;
+    type Caps = ();
+    type Event = CodexLeaseEvent;
+    const NAME: &'static str = "codex app-server";
+
+    fn state(&self) -> &ServerState<Self> {
+        &self.state
+    }
+
     fn account_of(key: &Self::Key) -> Option<&str> {
         key.account_id.as_deref()
     }
-    fn key(&self) -> &Self::Key {
-        &self.key
+
+    fn register_lease(&self, lease_id: u64, queue: Arc<LeaseQueue<CodexLeaseEvent>>) {
+        self.routes.relock().leases.insert(lease_id, queue);
     }
-    fn id(&self) -> u64 {
-        self.server_id
-    }
-    fn lifecycle(&self) -> &StdMutex<Lifecycle> {
-        &self.lifecycle
-    }
-    fn stdin(&self) -> &StdMutex<Option<mpsc::UnboundedSender<String>>> {
-        &self.stdin_tx
-    }
-    fn exited(&self) -> &watch::Receiver<bool> {
-        &self.exited_rx
-    }
-    fn initializing(&self) -> bool {
-        self.handshake.pending()
-    }
-    fn fail_init(&self, err: AgentError) {
-        self.handshake.finish(Err(err));
-        let _ = self.exited_tx.send(true);
+
+    fn unregister_lease(&self, lease_id: u64) {
+        let (queue, orphaned_reqs) = {
+            let mut routes = self.routes.relock();
+            routes
+                .by_thread_id
+                .retain(|_, &mut owner| owner != lease_id);
+            routes.by_turn_rpc.retain(|_, &mut owner| owner != lease_id);
+            let mut orphaned = Vec::new();
+            routes.by_server_req.retain(|_, held| {
+                if held.lease_id == lease_id {
+                    orphaned.push((held.id.clone(), held.request, held.params.clone()));
+                    false
+                } else {
+                    true
+                }
+            });
+            (routes.leases.remove(&lease_id), orphaned)
+        };
+        // Decline any queued approval requests not yet popped by the lease's delivery task so the
+        // shared `codex app-server` never hangs waiting on a closed session.
+        let deny = ApprovalDecision::Deny {
+            reason: Some("Momo could not deliver the decision".to_owned()),
+        };
+        for (id, request, params) in orphaned_reqs {
+            let _ = self.send_frame(&app_server_approval_response_frame(
+                id, request, &params, &deny,
+            ));
+        }
+        if let Some(queue) = queue {
+            queue.close(true);
+        }
     }
 }
 
 impl CodexSharedServer {
     fn new(key: CodexServerKey, cli_version: Option<String>) -> Arc<Self> {
-        let (exited_tx, exited_rx) = watch::channel(false);
         Arc::new(Self {
-            server_id: NEXT_SERVER_ID.fetch_add(1, Ordering::Relaxed),
-            key,
+            state: ServerState::new(key, &NEXT_SERVER_ID),
             cli_version,
-            pid: StdMutex::new(None),
-            next_rpc_id: AtomicU64::new(1),
-            stdin_tx: StdMutex::new(None),
             rpc_waiters: StdMutex::new(HashMap::new()),
             routes: StdMutex::new(CodexRoutes::default()),
-            lifecycle: Lifecycle::new(),
-            handshake: ServerHandshake::new(),
-            exited_tx,
-            exited_rx,
         })
-    }
-
-    pub fn server_id(&self) -> u64 {
-        self.server_id
-    }
-
-    pub fn pid(&self) -> Option<u32> {
-        *self.pid.relock()
-    }
-
-    pub fn next_id(&self) -> u64 {
-        self.next_rpc_id.fetch_add(1, Ordering::Relaxed)
     }
 
     pub fn send_frame(&self, frame: &Value) -> Result<(), AgentError> {
         let tx = self
-            .stdin_tx
+            .stdin()
             .relock()
             .clone()
             .ok_or_else(|| AgentError::Transport {
@@ -280,43 +274,6 @@ impl CodexSharedServer {
         }
     }
 
-    fn register_lease(&self, lease_id: u64, queue: Arc<LeaseQueue<CodexLeaseEvent>>) {
-        self.routes.relock().leases.insert(lease_id, queue);
-    }
-
-    fn unregister_lease(&self, lease_id: u64) {
-        let (queue, orphaned_reqs) = {
-            let mut routes = self.routes.relock();
-            routes
-                .by_thread_id
-                .retain(|_, &mut owner| owner != lease_id);
-            routes.by_turn_rpc.retain(|_, &mut owner| owner != lease_id);
-            let mut orphaned = Vec::new();
-            routes.by_server_req.retain(|_, held| {
-                if held.lease_id == lease_id {
-                    orphaned.push((held.id.clone(), held.request, held.params.clone()));
-                    false
-                } else {
-                    true
-                }
-            });
-            (routes.leases.remove(&lease_id), orphaned)
-        };
-        // Decline any queued approval requests not yet popped by the lease's delivery task so the
-        // shared `codex app-server` never hangs waiting on a closed session.
-        let deny = ApprovalDecision::Deny {
-            reason: Some("Momo could not deliver the decision".to_owned()),
-        };
-        for (id, request, params) in orphaned_reqs {
-            let _ = self.send_frame(&app_server_approval_response_frame(
-                id, request, &params, &deny,
-            ));
-        }
-        if let Some(queue) = queue {
-            queue.close(true);
-        }
-    }
-
     pub fn clear_server_req(&self, key: &str) {
         self.routes.relock().by_server_req.remove(key);
     }
@@ -351,22 +308,22 @@ impl CodexSharedServer {
         match io {
             CodexAppServerIo::Spawn => {
                 let mut args = vec!["app-server".to_owned()];
-                args.extend(self.key.extra_args.iter().cloned());
+                args.extend(self.key().extra_args.iter().cloned());
                 let cmd_spec =
-                    CliCommandSpec::new(self.key.binary.clone(), args, self.key.is_windows);
+                    CliCommandSpec::new(self.key().binary.clone(), args, self.key().is_windows);
                 let neutral_cwd = std::env::temp_dir();
                 let mut cmd =
-                    build_tokio_command(&cmd_spec, Some(&neutral_cwd), &self.key.env, &[]);
-                self.key.restart.apply(&mut cmd);
+                    build_tokio_command(&cmd_spec, Some(&neutral_cwd), &self.key().env, &[]);
+                self.key().restart.apply(&mut cmd);
                 let (mut child, tree) = spawn_cli_child(
                     &mut cmd,
                     "codex app-server",
                     ProviderCliKind::Codex,
-                    &self.key.binary,
+                    &self.key().binary,
                 )?;
                 let stderr = spawn_bounded_stderr(child.stderr.take());
                 let pid = child.id();
-                *self.pid.relock() = pid;
+                *self.state.pid.relock() = pid;
                 let stdin = child.stdin.take().ok_or_else(|| AgentError::SpawnFailed {
                     message: "codex app-server stdin pipe unavailable".to_owned(),
                 })?;
@@ -405,7 +362,7 @@ impl CodexSharedServer {
         W: tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
-        *self.stdin_tx.relock() = Some(stdin_tx);
+        *self.stdin().relock() = Some(stdin_tx);
 
         let writer_task = tokio::spawn(async move {
             while let Some(line) = stdin_rx.recv().await {
@@ -418,7 +375,7 @@ impl CodexSharedServer {
         });
 
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
-        self.lifecycle.relock().shutdown_tx = Some(shutdown_tx);
+        self.lifecycle().relock().shutdown_tx = Some(shutdown_tx);
 
         let server = Arc::clone(self);
         tokio::spawn(async move {
@@ -488,11 +445,11 @@ impl CodexSharedServer {
             server.mark_exited();
 
             if let Some(pool) = pool.upgrade() {
-                pool.evict_server(server.server_id);
+                pool.evict_server(server.id());
             }
 
             // Wake any init waiter if the server died during initialize.
-            server.handshake.fail_if_pending(&why);
+            server.state.handshake.fail_if_pending(&why);
 
             // Fail every pending RPC waiter.
             let waiters: Vec<oneshot::Sender<Result<Value, AgentError>>> = server
@@ -521,7 +478,7 @@ impl CodexSharedServer {
                 });
                 queue.close(false);
             }
-            let _ = server.exited_tx.send(true);
+            let _ = server.state.exited_tx.send(true);
         });
     }
 
@@ -540,8 +497,8 @@ impl CodexSharedServer {
         // Display-only account metadata read.
         if obj.get("id").and_then(Value::as_str) == Some(ACCOUNT_READ_ID) {
             if let (Some(id), Some(home), Some(result)) = (
-                &self.key.account_id,
-                self.key.env.get("CODEX_HOME"),
+                &self.key().account_id,
+                self.key().env.get("CODEX_HOME"),
                 obj.get("result"),
             ) {
                 crate::accounts::shared_registry().codex_account_read(
@@ -591,8 +548,8 @@ impl CodexSharedServer {
         // 2. Global account-scoped notifications.
         if method == "account/rateLimits/updated" {
             crate::usage::observe_codex_rate_limits(
-                self.key.account_id.as_deref(),
-                self.key.env.get("CODEX_HOME").map(String::as_str),
+                self.key().account_id.as_deref(),
+                self.key().env.get("CODEX_HOME").map(String::as_str),
                 obj.get("params"),
             );
             return;
@@ -702,8 +659,8 @@ impl CodexSharedServer {
         };
         match res {
             Ok(()) => {
-                if self.key.env.contains_key("CODEX_HOME")
-                    && let Some(id) = &self.key.account_id
+                if self.key().env.contains_key("CODEX_HOME")
+                    && let Some(id) = &self.key().account_id
                     && crate::accounts::shared_registry()
                         .get_account(id)
                         .is_some_and(|a| {
@@ -716,11 +673,11 @@ impl CodexSharedServer {
                         "params": { "refreshToken": false }
                     }));
                 }
-                self.handshake.finish(Ok(()));
+                self.state.handshake.finish(Ok(()));
                 Ok(())
             }
             Err(err) => {
-                self.handshake.finish(Err(err.clone()));
+                self.state.handshake.finish(Err(err.clone()));
                 Err(err)
             }
         }
@@ -768,47 +725,16 @@ fn resolve_lease_id(
 }
 
 /// Active lease held by one `CodexSessionRuntime` on a [`CodexSharedServer`].
-pub struct CodexServerLease {
-    lease_id: u64,
-    pool: Weak<CodexSharedServerPool>,
-    server: Arc<CodexSharedServer>,
-    queue: Arc<LeaseQueue<CodexLeaseEvent>>,
-    released: AtomicBool,
-}
+pub type CodexServerLease = ServerLease<CodexSharedServer>;
 
-impl CodexServerLease {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn server_id(&self) -> u64 {
-        self.server.server_id()
-    }
-
-    pub fn pid(&self) -> Option<u32> {
-        self.server.pid()
-    }
-
-    pub fn is_alive(&self) -> bool {
-        !self.released.load(Ordering::SeqCst) && self.server.is_alive()
-    }
-
-    pub fn next_id(&self) -> u64 {
-        self.server.next_id()
-    }
-
+impl ServerLease<CodexSharedServer> {
     pub fn send_frame(&self, frame: &Value) -> Result<(), AgentError> {
-        if self.released.load(Ordering::SeqCst) {
-            return Err(AgentError::Transport {
-                message: "codex app-server lease already released".to_owned(),
-            });
-        }
+        self.check_active()?;
         self.server.send_frame(frame)
     }
 
     pub async fn request(&self, frame: Value) -> Result<Value, AgentError> {
-        if self.released.load(Ordering::SeqCst) {
-            return Err(AgentError::Transport {
-                message: "codex app-server lease already released".to_owned(),
-            });
-        }
+        self.check_active()?;
         self.server.request(frame).await
     }
 
@@ -831,39 +757,6 @@ impl CodexServerLease {
     pub fn clear_server_req(&self, key: &str) {
         self.server.clear_server_req(key);
     }
-
-    pub fn queue(&self) -> Arc<LeaseQueue<CodexLeaseEvent>> {
-        Arc::clone(&self.queue)
-    }
-
-    /// Marks the underlying server as draining (retires it from the pool's active slot while
-    /// allowing any sibling leases to finish cleanly).
-    pub fn drain_server(&self) {
-        SharedPool::drain_lease(&self.pool, &self.server);
-    }
-
-    /// Releases this lease without disturbing sibling sessions on the same server.
-    pub fn release(&self) -> bool {
-        if self.released.swap(true, Ordering::SeqCst) {
-            return false;
-        }
-        self.server.unregister_lease(self.lease_id);
-        SharedPool::release_lease(&self.pool, &self.server)
-    }
-
-    /// Releases this lease and, if the underlying server immediately began shutting down (e.g. it
-    /// was marked draining and this was its last lease), waits for process reaping to complete.
-    pub async fn release_and_wait_if_shutting_down(&self) {
-        if self.release() {
-            self.server.wait_exited().await;
-        }
-    }
-}
-
-impl Drop for CodexServerLease {
-    fn drop(&mut self) {
-        let _ = self.release();
-    }
 }
 
 /// Process pool multiplexing `codex app-server` instances across sessions/workers.
@@ -881,39 +774,17 @@ impl SharedPool<CodexSharedServer> {
         key: CodexServerKey,
         cli_version: Option<String>,
     ) -> Result<Arc<CodexServerLease>, AgentError> {
-        let (server, is_creator) =
-            self.checkout(key, |key| CodexSharedServer::new(key, cli_version));
-
-        let lease_id = NEXT_LEASE_ID.fetch_add(1, Ordering::Relaxed);
-        let queue = LeaseQueue::new();
-        server.register_lease(lease_id, Arc::clone(&queue));
-        let lease = Arc::new(CodexServerLease {
-            lease_id,
-            pool: Arc::downgrade(self),
-            server: Arc::clone(&server),
-            queue,
-            released: AtomicBool::new(false),
-        });
-
-        if is_creator {
-            let opened = server.open_stream(&self.io, Arc::downgrade(self));
-            let launched = self.launch(&server, opened, |server| async move {
-                server.run_initialize().await
-            });
-            if let Err(err) = launched {
-                let _ = lease.release();
-                return Err(err);
-            }
-        }
-
-        // Cancel-safe: if this future is dropped (e.g. via `tokio::select!`) while waiting for
-        // `initialize`, `lease`'s `Drop` immediately releases its refcount (shutting down the
-        // still-initializing server if no sibling caller is waiting on it).
-        if let Err(err) = server.handshake.wait("codex app-server").await {
-            let _ = lease.release();
-            return Err(err);
-        }
-
-        Ok(lease)
+        self.acquire_lease(
+            key,
+            |key| CodexSharedServer::new(key, cli_version),
+            &NEXT_LEASE_ID,
+            |server| {
+                let opened = server.open_stream(&self.io, Arc::downgrade(self));
+                self.launch(server, opened, |server| async move {
+                    server.run_initialize().await
+                })
+            },
+        )
+        .await
     }
 }
