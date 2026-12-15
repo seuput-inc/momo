@@ -89,7 +89,7 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		}
 	});
 
-	it("keeps Wave-1 macOS burst <= 8 and parallelizes post-packaging macOS gates", () => {
+	it("keeps Wave-1 macOS burst <= 8 and starts both package consumers as the two macOS Tauri runners finish", () => {
 		let macWave1 = 0;
 		for (const job of Object.values(releaseWorkflow.jobs)) {
 			const needs = typeof job.needs === "string" ? [job.needs] : (job.needs ?? []);
@@ -105,8 +105,26 @@ describe("release.yml macOS critical path guards (#202)", () => {
 			}
 		}
 		expect(macWave1).toBeLessThanOrEqual(8);
-		expect(releaseWorkflow.jobs["mac-smoke"]?.needs).toEqual(["prepare", "mac"]);
+		expect(releaseWorkflow.jobs["mac-smoke"]?.needs).toEqual(["prepare", "tauri"]);
 		expect(releaseWorkflow.jobs["release-update-mac"]?.needs).toEqual(["prepare", "tauri"]);
+	});
+
+	it("stages the test host once during packaging and only smokes the verified DMG (#668)", () => {
+		const jobs = releaseWorkflow.jobs;
+		expect(jobs["bins-mac-test"]).toBeUndefined();
+		for (const job of ["mac", "bins-mac", "tauri"]) expect(jobs[job]?.needs).toBe("prepare");
+		const steps = jobs["mac-smoke"]?.steps ?? [];
+		const hosts = steps.filter(step => step.uses === "./.github/actions/tauri-shell");
+		expect(hosts).toMatchObject([{ with: { "test-automation": "true" } }]);
+		const join = steps.findIndex(step => step.uses === "./.github/actions/update-candidate");
+		expect(join).toBeGreaterThan(steps.indexOf(hosts[0]));
+		expect(steps[join]?.with).toMatchObject({ producer: "mac", path: expect.stringMatching(/\/mac-smoke-dmg$/) });
+		expect(steps[join + 1]?.run).toContain("hdiutil attach");
+		const smoke = steps[join + 2]?.run;
+		expect(smoke).toContain("codesign --verify --strict");
+		expect(smoke).toContain("tauri-release-automation-check.ts --expect-automation");
+		expect(smoke).toContain("bun scripts/tauri-native-smoke.ts");
+		expect(JSON.stringify(steps)).not.toContain("ci-wait-job.sh");
 	});
 });
 
