@@ -7,274 +7,36 @@
  * that wake's later work). Every wake keeps its mail row and its own card, its answer reads under its work and above
  * the person's next question, live and reloaded alike.
  */
-import { parseHTML } from "linkedom";
-import { act } from "react";
-import type { Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
-import type { Bot } from "../../../shared/bots";
-import type { AgentMessage, AgentSessionEvent, RpcCommand, RpcResponse } from "../../../shared/rpc-types";
-import { I18nProvider } from "../../lib/i18n";
-import { useBotsStore } from "../../stores/bots";
+import { describe, expect, it } from "vitest";
+import type { AgentMessage, AgentSessionEvent } from "../../../shared/rpc-types";
 import { useMessagesStore } from "../../stores/messages";
 import { useSessionStore } from "../../stores/session";
-import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
-import { type SessionTab, useTabsStore } from "../../stores/tabs";
-import { useTodoStore } from "../../stores/todo";
-import { useToolsStore } from "../../stores/tools";
-
-const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
-const browser = {
-	matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-	requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0),
-	cancelAnimationFrame: (handle: number) => clearTimeout(handle),
-	ResizeObserver: class {
-		observe() {}
-		unobserve() {}
-		disconnect() {}
-	},
-};
-Object.assign(globalThis as Record<string, unknown>, {
-	document,
-	window,
-	Event,
-	HTMLElement,
-	Element,
-	Node,
-	IS_REACT_ACT_ENVIRONMENT: true,
-	...browser,
-});
-Object.assign(window, browser);
-
-const { createRoot } = await import("react-dom/client");
-const { ChatStream } = await import("./ChatStream");
-const { useRpcEvents } = await import("../../hooks/use-rpc-events");
-const { hydrateSession } = await import("../../hooks/session-hydration");
-// A bot chat draws each mail row through `lazyChunk(() => import("./BotCards"))`: loaded here, before anything renders,
-// so the live screen and the reloaded one both draw it. Left to the first render, how soon the import lands is the
-// machine's: the live text was read before it did and the reload after it (CI, Run 48214403867).
-await import("./bots/BotCards");
-
-type Batch = (events: AgentSessionEvent[], tabId: string) => void;
-let deliver: Batch = () => {};
-/** The host's transcript a reload reads (`get_transcript_page`). */
-let served: AgentMessage[] = [];
-let root: Root | undefined;
-let host: HTMLElement;
-
-function respond(command: RpcCommand): RpcResponse {
-	const data =
-		command.type === "get_state"
-			? { sessionId: "s1", cwd: "/bot", isStreaming: false, isCompacting: false, messageCount: 0, todoPhases: [] }
-			: command.type === "get_transcript_page"
-				? { messages: served, totalMessages: served.length, startIndex: 0, version: `v${served.length}` }
-				: {};
-	return { type: "response", command: command.type, success: true, data };
-}
-
-function installOmp(): void {
-	const events = new Proxy(
-		{},
-		{
-			get: (_target, key) =>
-				key === "onTabBatch"
-					? (callback: Batch) => {
-							deliver = callback;
-							return () => {};
-						}
-					: () => () => {},
-		},
-	);
-	Object.assign(window, {
-		omp: {
-			events,
-			rpc: { command: async (command: RpcCommand) => respond(command) },
-			sidecar: { getStatus: async () => ({ status: "ready", cwd: "/bot" }) },
-			sessions: { consumePendingOpen: async () => null },
-			system: { notify: () => {} },
-			prefs: { get: async () => null, set: async () => {} },
-		},
-	});
-}
-
-const bot = {
-	id: "yuyu",
-	name: "유유",
-	folder: "/bot",
-	home: "/bot/home.jsonl",
-	sessions: ["/bot/home.jsonl"],
-	paused: false,
-	model: null,
-	autoApprove: false,
-	reach: [],
-	staleDays: null,
-	quiet: [],
-	createdAt: "2026-12-01T00:00:00Z",
-} as unknown as Bot;
-
-function Window() {
-	useRpcEvents();
-	return <ChatStream />;
-}
-
-/** A bot chat when `botChat` (`useBotChat`: its tab's folder is a bot's), else a plain chat. */
-async function open(botChat: boolean): Promise<void> {
-	installOmp();
-	if (botChat) {
-		useBotsStore.setState({ state: { ...useBotsStore.getState().state, bots: [bot], items: [], remote: [] } });
-		const tab = {
-			id: "yuyu",
-			cwd: "/bot",
-			sessionPath: bot.home,
-			status: "ready",
-			kind: "agent",
-			unreadDone: false,
-		} as SessionTab;
-		useTabsStore.setState({ tabs: [tab] });
-		// The transcript reads the focused tab's bot (`useBotChat`); its stores stay the window's own here.
-		setFocusedSessionRuntime(tab.id);
-	}
-	host = document.createElement("div") as unknown as HTMLElement;
-	document.body.append(host as never);
-	root = createRoot(host as unknown as Element);
-	await act(async () =>
-		root?.render(
-			<I18nProvider>
-				<Window />
-			</I18nProvider>,
-		),
-	);
-	await act(async () => hydrateSession());
-}
-
-async function play(events: AgentSessionEvent[]): Promise<void> {
-	await act(async () => deliver(events, ""));
-}
-
-afterEach(async () => {
-	await act(async () => root?.unmount());
-	root = undefined;
-	setFocusedSessionRuntime(null);
-	document.body.innerHTML = "";
-	served = [];
-	deliver = () => {};
-	useMessagesStore.getState().reset();
-	useSessionStore.getState().reset();
-	useToolsStore.getState().reset();
-	useTodoStore.getState().reset();
-	useTabsStore.getState().reset();
-	useBotsStore.setState({ state: { ...useBotsStore.getState().state, bots: [], items: [], remote: [] } });
-});
-
-// ---- The timeline, as the core's transcript bridge sends it (agent_lane.rs, agent_lane/mail.rs) ----------------------
-
-const at = Date.parse("2026-12-09T00:25:00+09:00");
-let entry = 0;
-const id = () => `a82b4cb7:e-${++entry}`;
-
-function mail(key: string, ts: number, kind = "progress"): AgentMessage {
-	return {
-		role: "custom",
-		customType: "momo.mail",
-		display: true,
-		details: { id: key, from: "worker", kind, text: `${key} report` },
-		content: `<momo-mail from="worker" kind="${kind}">${key} report</momo-mail>`,
-		timestamp: ts,
-		entryId: `momo-mail:${key}`,
-	} as AgentMessage;
-}
-
-/** `show_mail`: the row goes out on its own, committed by no run. */
-const shown = (row: AgentMessage): AgentSessionEvent[] => [
-	{ type: "message_start", message: row },
-	{ type: "message_end", message: row },
-];
-
-interface Wake {
-	frames: AgentSessionEvent[];
-	committed: AgentMessage[];
-}
-
-/** One run: each tool a step and its result, then the closing words; `agent_end` commits them in order. */
-function run(start: number, tools: string[], words: string, prompt?: AgentMessage): Wake {
-	let ts = start;
-	const frames: AgentSessionEvent[] = [{ type: "agent_start" }, { type: "turn_start" }];
-	const committed: AgentMessage[] = [];
-	if (prompt) {
-		frames.push({ type: "message_start", message: prompt }, { type: "message_end", message: prompt });
-		committed.push(prompt);
-	}
-	for (const name of tools) {
-		const callId = `call-${++entry}`;
-		const step = {
-			role: "assistant",
-			entryId: id(),
-			content: [{ type: "toolCall", id: callId, name, arguments: {} }],
-			stopReason: "toolUse",
-			timestamp: ++ts,
-		} as AgentMessage;
-		const result = {
-			role: "toolResult",
-			entryId: id(),
-			toolCallId: callId,
-			toolName: name,
-			content: [{ type: "text", text: `${name} ok` }],
-			isError: false,
-			timestamp: ++ts,
-		} as AgentMessage;
-		frames.push(
-			{ type: "message_start", message: { ...step, content: [] } },
-			{ type: "message_end", message: step },
-			{ type: "turn_end" },
-			{ type: "tool_execution_start", toolCallId: callId, toolName: name, args: {} },
-			{ type: "tool_execution_end", toolCallId: callId, toolName: name, result: { content: result.content } },
-			{ type: "message_start", message: result },
-			{ type: "message_end", message: result },
-			{ type: "turn_start" },
-		);
-		committed.push(step, result);
-	}
-	const last = {
-		role: "assistant",
-		entryId: id(),
-		content: [{ type: "text", text: words }],
-		stopReason: "end_turn",
-		timestamp: ++ts,
-	} as AgentMessage;
-	frames.push(
-		{ type: "message_start", message: { ...last, content: [] } },
-		{ type: "message_end", message: last },
-		{ type: "turn_end" },
-	);
-	committed.push(last);
-	return { frames, committed };
-}
-
-const end = (wake: Wake): AgentSessionEvent[] => [{ type: "agent_end", messages: wake.committed } as AgentSessionEvent];
+import { at, end, host, mail, open, play, reload, shown, wakeSequence } from "./ChatStream.mail-fixture";
 
 const ANSWER = "문서 R3 (#104, PR #216) test 병합 완료";
 const FOLLOW_UP = "언제되는거야";
 const FOLLOW_UP_ANSWER = "Round 3는 이미 전부 완료되어 test에 병합되었습니다";
-
-/** The person's question and its answer, already on screen when the mail starts coming. */
-const question = {
-	role: "user",
-	entryId: id(),
-	content: [{ type: "text", text: "문서 R3 지금 어디까지 진행됐어?" }],
-	timestamp: at,
-} as AgentMessage;
-const reply = {
-	role: "assistant",
-	entryId: id(),
-	content: [{ type: "text", text: "워커를 깨웠습니다" }],
-	stopReason: "end_turn",
-	timestamp: at + 1,
-} as AgentMessage;
 
 /**
  * 00:26 mail → stop + open, NO_REPLY; 01:00 mail → read, NO_REPLY; 01:00 mail → NO_REPLY, and while that wake still
  * runs the 01:01 mail comes → NO_REPLY; 01:35 done mail → six tools and the report; 01:40 the person asks again.
  */
 function timeline() {
+	const { id, run } = wakeSequence();
+	/** The person's question and its answer, already on screen when the mail starts coming. */
+	const question = {
+		role: "user",
+		entryId: id(),
+		content: [{ type: "text", text: "문서 R3 지금 어디까지 진행됐어?" }],
+		timestamp: at,
+	} as AgentMessage;
+	const reply = {
+		role: "assistant",
+		entryId: id(),
+		content: [{ type: "text", text: "워커를 깨웠습니다" }],
+		stopReason: "end_turn",
+		timestamp: at + 1,
+	} as AgentMessage;
 	const m1 = mail("m1", at + 60_000);
 	const w1 = run(at + 60_001, ["mcp_momo_momo_session_stop", "mcp_momo_momo_session_open"], "NO_REPLY");
 	const m2 = mail("m2", at + 2_100_000);
@@ -303,9 +65,9 @@ function timeline() {
 		[...w6.frames, ...end(w6)],
 	];
 	// The core's transcript in its order: each mail above the wake it starts, one shown mid-wake under that wake's work.
+	const initial = [question, reply];
 	const transcript = [
-		question,
-		reply,
+		...initial,
 		m1,
 		...w1.committed,
 		m2,
@@ -318,7 +80,7 @@ function timeline() {
 		...w5.committed,
 		...w6.committed,
 	];
-	return { live, transcript };
+	return { initial, live, transcript };
 }
 
 const text = () => host.textContent ?? "";
@@ -349,10 +111,8 @@ describe("background mail wakes after NO_REPLY", () => {
 		["a bot chat", true],
 		["a plain chat", false],
 	])("keep every wake, its mail and the report that answers, live and after a reload, in %s", async (_, botChat) => {
-		entry = 2;
-		const { live, transcript } = timeline();
-		served = [question, reply];
-		await open(botChat);
+		const { initial, live, transcript } = timeline();
+		await open(botChat, initial);
 		for (const batch of live) await play(batch);
 		expect(useSessionStore.getState().isStreaming).toBe(false);
 		// What the live window holds is the core's transcript, row for row.
@@ -369,8 +129,7 @@ describe("background mail wakes after NO_REPLY", () => {
 		expect(cards()).toBe(0);
 		const liveText = text();
 
-		served = transcript;
-		await act(async () => hydrateSession());
+		await reload(transcript);
 		expectTimeline();
 		expect(foldedWakes()).toBe(liveCards);
 		expect(cards()).toBe(0);
