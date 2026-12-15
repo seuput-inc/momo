@@ -184,14 +184,6 @@ export async function ompRunEnv(bin: string, env?: Record<string, string>): Prom
 }
 
 /**
- * Main's own variables a tab's omp gets over the spawn environment its lane lays out (`tab_env`,
- * `crates/agentctl/src/sidecar/launch.rs`): what main set since the core started.
- */
-export function ompTabOwnEnv(): Record<string, string> {
-	return core().envSinceStart();
-}
-
-/**
  * The whole spawn environment of a process main still starts itself (the stock helper's workers, the land check's
  * shell, memory's commands; an omp tab's is its lane's, `tab_env`), laid out by the core (`tools.spawnEnvOver`, `crates/core/src/tools/env.rs`): `own`
  * (what main set since the core started, by default) over the core's spawn environment, which is main's variables at
@@ -394,12 +386,6 @@ let profileUsesOmp = () => true;
 /** Installed-tool discovery can read presence without starting a launcher in a CLI-only profile. */
 export function setOmpAccountCheck(check: () => boolean): void {
 	profileUsesOmp = check;
-}
-
-/** Setup and package consumers need only the path when this profile runs no omp sessions. */
-export function installedOmpForProfile(fresh = false) {
-	if (!profileUsesOmp()) return installedOmpPresence();
-	return fresh ? refreshSystemOmp() : systemOmp();
 }
 
 /**

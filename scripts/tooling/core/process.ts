@@ -865,15 +865,6 @@ export function core(): CoreProcess {
 }
 
 /**
- * Whether `error` is the core's refusal of work after the quit began (`shutdown` ran). A timer, a window event or a
- * status listener that reaches the core while the app quits has nothing left to do: its caller drops the error, and
- * one that does not is handled as a `core-shutdown` line by main's last-resort handlers (main-failures.ts).
- */
-export function isCoreShutdown(error: unknown): boolean {
-	return error instanceof CoreError && error.code === "core_unavailable" && instance?.shuttingDown === true;
-}
-
-/**
  * Whether `error` is a hub call main gave up (`hub_unknown`, `core/hub.ts`): the core lives and may still carry the call
  * out. A caller on a timer or a listener drops it and waits for its next turn; one that does not is handled as one `hub`
  * line by main's last-resort handlers (main-failures.ts), never by ending main.

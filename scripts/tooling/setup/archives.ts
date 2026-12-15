@@ -1,10 +1,7 @@
 /**
- * Release lookup for the archives setup downloads itself: the current Node.js LTS and GitHub CLI releases
- * (`archive`, macOS without Homebrew), the newest agent-desktop release (`agent-desktop-archive`, macOS and Windows)
- * and Tailscale's current stable package, each with the SHA-256 its publisher lists next to the download (Node's
- * SHASUMS256.txt, gh's and agent-desktop's checksums.txt, Tailscale's `<file>.sha256`). The lookups run in the core
- * (`crates/core/src/setup/archives.rs`); this is their typed client. Each call is one request and throws, as it
- * always did, a plain Error with a readable reason.
+ * The core looks up Node.js LTS, GitHub CLI and agent-desktop releases and their published SHA-256
+ * checksums (`crates/core/src/setup/archives.rs`). Each lookup makes one request to the core and
+ * reports a lookup failure as a plain Error.
  */
 import { CoreError, core } from "../core/process";
 import { NO_TIMEOUT_MS } from "./download";
@@ -13,15 +10,6 @@ import { NO_TIMEOUT_MS } from "./download";
 export interface ArchiveRelease {
 	item: "gh" | "node" | "agent-desktop";
 	version: string;
-	file: string;
-	url: string;
-	sha256: string;
-}
-
-/** A Tailscale package from the official index, with the SHA-256 published beside it. */
-export interface TailscaleRelease {
-	version: string;
-	/** The file name in the index (`Tailscale-1.104.1-macos.zip`, `tailscale-setup-1.104.1-amd64.msi`). */
 	file: string;
 	url: string;
 	sha256: string;
@@ -88,17 +76,4 @@ export function resolveAgentDesktopRelease(
 	options: LookupOptions = {},
 ): Promise<ArchiveRelease> {
 	return lookup("setup.resolveAgentDesktop", { platform, arch }, options);
-}
-
-/**
- * Tailscale's current stable package for `platform` from the official index (`?mode=json`): the macOS zip, or the
- * MSI named for `msiArch` (`amd64`, `arm64`, `x86`), with the SHA-256 Tailscale publishes as `<file>.sha256`. The
- * index only names files; the host is always pkgs.tailscale.com. Throws with a readable reason.
- */
-export function resolveTailscaleRelease(
-	platform: "darwin" | "win32",
-	msiArch: "amd64" | "arm64" | "x86" | null,
-	options: LookupOptions = {},
-): Promise<TailscaleRelease> {
-	return lookup("setup.resolveTailscale", { platform, msiArch }, options);
 }
