@@ -82,6 +82,61 @@ impl MockMemoryState {
         }
     }
 
+    fn with_legacy_collision(database: &str, project: &str) -> Self {
+        let mut state = Self::new(database);
+        state.ambiguous.insert(("default".into(), project.into()));
+        state.identities.insert(
+            ("default".into(), format!("org-{project}")),
+            format!("github.com/org/{project}"),
+        );
+        state
+    }
+
+    fn put_live_and_retired(
+        &mut self,
+        project: &str,
+        (live_path, live_body): (&str, &str),
+        (retired_path, retired_body): (&str, &str),
+    ) {
+        self.put_page_at(
+            project,
+            live_path,
+            live_body,
+            "2026-10-20T00:00:01.000Z",
+            None,
+        );
+        let retired_at = "2026-10-20T00:00:02.000Z";
+        self.put_page_at(
+            project,
+            retired_path,
+            retired_body,
+            retired_at,
+            Some(retired_at),
+        );
+    }
+
+    fn put_newer_host_page(&mut self) {
+        self.put_page_at(
+            "proj-a",
+            "decisions/newer.md",
+            "Newer healthy host page.",
+            "2026-10-20T00:00:05.000Z",
+            None,
+        );
+    }
+
+    // The healthy page and conclusion advance both cursors past the older project.
+    fn seed_legacy_host_history(&mut self, project: &str) {
+        self.put_live_and_retired(
+            project,
+            ("decisions/old-live.md", "Historical live decision."),
+            ("decisions/old-retired.md", "Historical retired decision."),
+        );
+        self.capture(project, "h-old", "Historical host conclusion.");
+        self.put_newer_host_page();
+        self.capture("proj-a", "h-new", "Newer healthy host conclusion.");
+    }
+
     fn next_time(&mut self) -> String {
         self.tick += 1;
         format!("2026-10-20T00:00:{:02}.000Z", self.tick)
@@ -880,13 +935,7 @@ fn ambiguous_project_classifier_distinguishes_ambiguity_from_transient_errors() 
 #[tokio::test]
 async fn ambiguous_captured_legacy_project_on_host_still_syncs_healthy_projects_and_reruns_idempotently()
  {
-    let mut host = MockMemoryState::new("host-db");
-    host.ambiguous
-        .insert(("default".to_owned(), "legacy-proj".to_owned()));
-    host.identities.insert(
-        ("default".to_owned(), "org-legacy-proj".to_owned()),
-        "github.com/org/legacy-proj".to_owned(),
-    );
+    let mut host = MockMemoryState::with_legacy_collision("host-db", "legacy-proj");
     host.put_page(
         "legacy-proj",
         "decisions/ambig.md",
@@ -1019,14 +1068,7 @@ async fn ambiguous_captured_legacy_project_on_device_logs_warning_and_keeps_curs
     host.capture("legacy-proj", "h-legacy", "Host legacy conclusion.");
     host.capture("proj-a", "h-a", "Host healthy conclusion.");
 
-    let mut device = MockMemoryState::new("device-db");
-    device
-        .ambiguous
-        .insert(("default".to_owned(), "legacy-proj".to_owned()));
-    device.identities.insert(
-        ("default".to_owned(), "org-legacy-proj".to_owned()),
-        "github.com/org/legacy-proj".to_owned(),
-    );
+    let mut device = MockMemoryState::with_legacy_collision("device-db", "legacy-proj");
     device.put_page("proj-b", "decisions/dev-b.md", "Healthy device page.");
     device.capture("proj-b", "d-b", "Device healthy conclusion.");
 
@@ -1119,14 +1161,7 @@ async fn ambiguous_project_warning_is_logged_once_a_run_not_every_round() {
     host.put_page("proj-a", "decisions/host-a.md", "Healthy host page.");
     host.capture("legacy-proj", "h-legacy", "Host legacy conclusion.");
 
-    let mut device = MockMemoryState::new("device-db");
-    device
-        .ambiguous
-        .insert(("default".to_owned(), "legacy-proj".to_owned()));
-    device.identities.insert(
-        ("default".to_owned(), "org-legacy-proj".to_owned()),
-        "github.com/org/legacy-proj".to_owned(),
-    );
+    let mut device = MockMemoryState::with_legacy_collision("device-db", "legacy-proj");
     device.put_page("proj-b", "decisions/dev-b.md", "Healthy device page.");
 
     let mut harness = SyncHarness::start(9132, device, host).await;
@@ -1407,38 +1442,8 @@ async fn pull_apply_failure_never_allows_push_to_overwrite_newer_or_expired_host
 #[tokio::test]
 async fn resolving_host_ambiguous_project_recovers_historical_pages_expiry_and_conclusions_across_restart()
  {
-    let mut host = MockMemoryState::new("host-db");
-    host.ambiguous
-        .insert(("default".to_owned(), "legacy-proj".to_owned()));
-    host.identities.insert(
-        ("default".to_owned(), "org-legacy-proj".to_owned()),
-        "github.com/org/legacy-proj".to_owned(),
-    );
-    // Colliding project has OLDER pages (T1 active + T2 expired) and OLDER conclusion (seq 1).
-    host.put_page_at(
-        "legacy-proj",
-        "decisions/old-live.md",
-        "Historical live decision.",
-        "2026-10-20T00:00:01.000Z",
-        None,
-    );
-    host.put_page_at(
-        "legacy-proj",
-        "decisions/old-retired.md",
-        "Historical retired decision.",
-        "2026-10-20T00:00:02.000Z",
-        Some("2026-10-20T00:00:02.000Z"),
-    );
-    host.capture("legacy-proj", "h-old", "Historical host conclusion.");
-    // Healthy project has NEWER page (T5) and NEWER conclusion (seq 2).
-    host.put_page_at(
-        "proj-a",
-        "decisions/newer.md",
-        "Newer healthy host page.",
-        "2026-10-20T00:00:05.000Z",
-        None,
-    );
-    host.capture("proj-a", "h-new", "Newer healthy host conclusion.");
+    let mut host = MockMemoryState::with_legacy_collision("host-db", "legacy-proj");
+    host.seed_legacy_host_history("legacy-proj");
 
     // Device also has an older conclusion targeting legacy-proj (seq 1) and a newer healthy one (seq 2).
     let mut device = MockMemoryState::new("device-db");
@@ -1585,28 +1590,18 @@ async fn resolving_device_ambiguous_project_recovers_historical_pages_expiry_and
     );
     host.capture("proj-a", "h-new", "Newer host healthy conclusion.");
 
-    let mut device = MockMemoryState::new("device-db");
-    device
-        .ambiguous
-        .insert(("default".to_owned(), "legacy-proj".to_owned()));
-    device.identities.insert(
-        ("default".to_owned(), "org-legacy-proj".to_owned()),
-        "github.com/org/legacy-proj".to_owned(),
-    );
+    let mut device = MockMemoryState::with_legacy_collision("device-db", "legacy-proj");
     // Device colliding project has OLDER pages (active + expired) and OLDER conclusion (seq 1).
-    device.put_page_at(
+    device.put_live_and_retired(
         "legacy-proj",
-        "decisions/dev-old-live.md",
-        "Historical device live decision.",
-        "2026-10-20T00:00:01.000Z",
-        None,
-    );
-    device.put_page_at(
-        "legacy-proj",
-        "decisions/dev-old-retired.md",
-        "Historical device retired decision.",
-        "2026-10-20T00:00:02.000Z",
-        Some("2026-10-20T00:00:02.000Z"),
+        (
+            "decisions/dev-old-live.md",
+            "Historical device live decision.",
+        ),
+        (
+            "decisions/dev-old-retired.md",
+            "Historical device retired decision.",
+        ),
     );
     device.capture("legacy-proj", "d-old", "Historical device conclusion.");
     // Healthy device project has NEWER page (T6) and NEWER conclusion (seq 2).
@@ -1735,28 +1730,25 @@ async fn resolving_device_ambiguous_project_recovers_historical_pages_expiry_and
 #[tokio::test]
 async fn ambiguous_sender_conclusions_never_misroute_into_unrelated_peer_repo_and_recover_after_resolution()
  {
+    fn unrelated_api_repo(database: &str) -> MockMemoryState {
+        let mut receiver = MockMemoryState::new(database);
+        receiver.identities.insert(
+            ("default".into(), "api".into()),
+            "github.com/other/api".into(),
+        );
+        receiver
+    }
+
     // Part A: Host -> Device
     {
-        let mut host = MockMemoryState::new("host-db");
-        // Identity-less folder project `api` collides with `org-api` (git_remote `github.com/org/api` -> legacy `api`).
+        let mut host = MockMemoryState::with_legacy_collision("host-db", "api");
         // Disable `/admin/project-coordinate` (404) as well to prove catalog detection alone catches the collision!
         host.no_coordinate_route = true;
-        host.ambiguous
-            .insert(("default".to_owned(), "api".to_owned()));
         host.put_page("api", "decisions/folder.md", "Host folder api.");
-        host.identities.insert(
-            ("default".to_owned(), "org-api".to_owned()),
-            "github.com/org/api".to_owned(),
-        );
         host.capture("api", "h-folder-api", "Distinctive host folder conclusion.");
         host.capture("proj-a", "h-healthy", "Healthy host conclusion.");
 
-        let mut device = MockMemoryState::new("device-db");
-        // Receiver has a DIFFERENT single repo project named `api`.
-        device.identities.insert(
-            ("default".to_owned(), "api".to_owned()),
-            "github.com/other/api".to_owned(),
-        );
+        let device = unrelated_api_repo("device-db");
 
         let mut harness = SyncHarness::start(9110, device, host).await;
         let first = harness.sync().await;
@@ -1806,24 +1798,10 @@ async fn ambiguous_sender_conclusions_never_misroute_into_unrelated_peer_repo_an
 
     // Part B: Device -> Host
     {
-        let mut host = MockMemoryState::new("host-db");
-        // Receiver (host) has a DIFFERENT single repo project named `api`.
-        host.identities.insert(
-            ("default".to_owned(), "api".to_owned()),
-            "github.com/other/api".to_owned(),
-        );
-
-        let mut device = MockMemoryState::new("device-db");
-        // Sender (device) has identity-less folder project `api` colliding with `org-api` (`github.com/org/api`).
+        let host = unrelated_api_repo("host-db");
+        let mut device = MockMemoryState::with_legacy_collision("device-db", "api");
         device.no_coordinate_route = true;
-        device
-            .ambiguous
-            .insert(("default".to_owned(), "api".to_owned()));
         device.put_page("api", "decisions/folder.md", "Device folder api.");
-        device.identities.insert(
-            ("default".to_owned(), "org-api".to_owned()),
-            "github.com/org/api".to_owned(),
-        );
         device.capture(
             "api",
             "d-folder-api",
@@ -1887,22 +1865,12 @@ async fn ambiguous_sender_conclusions_never_misroute_into_unrelated_peer_repo_an
 #[tokio::test]
 async fn identity_less_bare_name_never_routes_into_git_repo_via_legacy_key_and_recovers_when_cleared()
  {
-    // Direction 1: Host (folder `api`) -> Device (folder `api` + Git repo `org-api` with legacy key `api`)
-    {
+    fn host_with_api_history() -> MockMemoryState {
         let mut host = MockMemoryState::new("host-db");
-        host.put_page_at(
+        host.put_live_and_retired(
             "api",
-            "decisions/folder-live.md",
-            "Host folder api live.",
-            "2026-10-20T00:00:01.000Z",
-            None,
-        );
-        host.put_page_at(
-            "api",
-            "decisions/folder-retired.md",
-            "Host folder api retired.",
-            "2026-10-20T00:00:02.000Z",
-            Some("2026-10-20T00:00:02.000Z"),
+            ("decisions/folder-live.md", "Host folder api live."),
+            ("decisions/folder-retired.md", "Host folder api retired."),
         );
         host.capture("api", "h-api", "Host folder api conclusion.");
         host.put_page_at(
@@ -1913,21 +1881,38 @@ async fn identity_less_bare_name_never_routes_into_git_repo_via_legacy_key_and_r
             None,
         );
         host.capture("proj-a", "h-ok", "Healthy host conclusion.");
+        host
+    }
 
+    fn device_with_api_history() -> MockMemoryState {
         let mut device = MockMemoryState::new("device-db");
+        device.put_live_and_retired(
+            "api",
+            ("decisions/dev-live.md", "Device folder api live."),
+            ("decisions/dev-retired.md", "Device folder api retired."),
+        );
+        device.capture("api", "d-api", "Device folder api conclusion.");
+        device.put_page_at(
+            "proj-b",
+            "decisions/healthy.md",
+            "Healthy device.",
+            "2026-10-20T00:00:06.000Z",
+            None,
+        );
+        device.capture("proj-b", "d-ok", "Healthy device conclusion.");
         device
-            .ambiguous
-            .insert(("default".to_owned(), "api".to_owned()));
+    }
+
+    // Direction 1: Host (folder `api`) -> Device (folder `api` + Git repo `org-api` with legacy key `api`)
+    {
+        let host = host_with_api_history();
+        let mut device = MockMemoryState::with_legacy_collision("device-db", "api");
         device.put_page_at(
             "api",
             "decisions/local-folder.md",
             "Device folder api.",
             "2026-10-20T00:00:01.000Z",
             None,
-        );
-        device.identities.insert(
-            ("default".to_owned(), "org-api".to_owned()),
-            "github.com/org/api".to_owned(),
         );
 
         let mut harness = SyncHarness::start(9120, device, host).await;
@@ -1978,39 +1963,8 @@ async fn identity_less_bare_name_never_routes_into_git_repo_via_legacy_key_and_r
 
     // Direction 1b: Device clears Git repo `org-api` so folder `api` owns canonical name `api` -> full recovery!
     {
-        let mut host = MockMemoryState::new("host-db");
-        host.put_page_at(
-            "api",
-            "decisions/folder-live.md",
-            "Host folder api live.",
-            "2026-10-20T00:00:01.000Z",
-            None,
-        );
-        host.put_page_at(
-            "api",
-            "decisions/folder-retired.md",
-            "Host folder api retired.",
-            "2026-10-20T00:00:02.000Z",
-            Some("2026-10-20T00:00:02.000Z"),
-        );
-        host.capture("api", "h-api", "Host folder api conclusion.");
-        host.put_page_at(
-            "proj-a",
-            "decisions/healthy.md",
-            "Healthy host.",
-            "2026-10-20T00:00:05.000Z",
-            None,
-        );
-        host.capture("proj-a", "h-ok", "Healthy host conclusion.");
-
-        let mut device = MockMemoryState::new("device-db");
-        device
-            .ambiguous
-            .insert(("default".to_owned(), "api".to_owned()));
-        device.identities.insert(
-            ("default".to_owned(), "org-api".to_owned()),
-            "github.com/org/api".to_owned(),
-        );
+        let host = host_with_api_history();
+        let device = MockMemoryState::with_legacy_collision("device-db", "api");
 
         let mut harness = SyncHarness::start(9122, device, host).await;
         assert_eq!(
@@ -2076,38 +2030,8 @@ async fn identity_less_bare_name_never_routes_into_git_repo_via_legacy_key_and_r
     // Both (a) host renames folder `api` -> `api-local` (ZERO writes to `org-api`) and
     //      (b) host clears Git repo `org-api` (full recovery into host folder `api`).
     {
-        let mut host = MockMemoryState::new("host-db");
-        host.ambiguous
-            .insert(("default".to_owned(), "api".to_owned()));
-        host.identities.insert(
-            ("default".to_owned(), "org-api".to_owned()),
-            "github.com/org/api".to_owned(),
-        );
-
-        let mut device = MockMemoryState::new("device-db");
-        device.put_page_at(
-            "api",
-            "decisions/dev-live.md",
-            "Device folder api live.",
-            "2026-10-20T00:00:01.000Z",
-            None,
-        );
-        device.put_page_at(
-            "api",
-            "decisions/dev-retired.md",
-            "Device folder api retired.",
-            "2026-10-20T00:00:02.000Z",
-            Some("2026-10-20T00:00:02.000Z"),
-        );
-        device.capture("api", "d-api", "Device folder api conclusion.");
-        device.put_page_at(
-            "proj-b",
-            "decisions/healthy.md",
-            "Healthy device.",
-            "2026-10-20T00:00:06.000Z",
-            None,
-        );
-        device.capture("proj-b", "d-ok", "Healthy device conclusion.");
+        let host = MockMemoryState::with_legacy_collision("host-db", "api");
+        let device = device_with_api_history();
 
         let mut harness = SyncHarness::start(9124, device, host).await;
         assert_eq!(
@@ -2155,38 +2079,8 @@ async fn identity_less_bare_name_never_routes_into_git_repo_via_legacy_key_and_r
 
     // Direction 2b: Host removes Git repo `org-api` so folder `api` owns canonical name `api` -> full recovery!
     {
-        let mut host = MockMemoryState::new("host-db");
-        host.ambiguous
-            .insert(("default".to_owned(), "api".to_owned()));
-        host.identities.insert(
-            ("default".to_owned(), "org-api".to_owned()),
-            "github.com/org/api".to_owned(),
-        );
-
-        let mut device = MockMemoryState::new("device-db");
-        device.put_page_at(
-            "api",
-            "decisions/dev-live.md",
-            "Device folder api live.",
-            "2026-10-20T00:00:01.000Z",
-            None,
-        );
-        device.put_page_at(
-            "api",
-            "decisions/dev-retired.md",
-            "Device folder api retired.",
-            "2026-10-20T00:00:02.000Z",
-            Some("2026-10-20T00:00:02.000Z"),
-        );
-        device.capture("api", "d-api", "Device folder api conclusion.");
-        device.put_page_at(
-            "proj-b",
-            "decisions/healthy.md",
-            "Healthy device.",
-            "2026-10-20T00:00:06.000Z",
-            None,
-        );
-        device.capture("proj-b", "d-ok", "Healthy device conclusion.");
+        let host = MockMemoryState::with_legacy_collision("host-db", "api");
+        let device = device_with_api_history();
 
         let mut harness = SyncHarness::start(9126, device, host).await;
         assert_eq!(
@@ -2256,27 +2150,18 @@ async fn identity_less_bare_name_never_routes_into_git_repo_via_legacy_key_and_r
 async fn project_literally_named_precondition_recovers_historical_pages_and_expiry_after_collision()
 {
     let mut host = MockMemoryState::new("host-db");
-    host.put_page_at(
+    host.put_live_and_retired(
         "precondition",
-        "decisions/old-live.md",
-        "Live page in project named precondition.",
-        "2026-10-20T00:00:01.000Z",
-        None,
+        (
+            "decisions/old-live.md",
+            "Live page in project named precondition.",
+        ),
+        (
+            "decisions/old-retired.md",
+            "Retired page in project named precondition.",
+        ),
     );
-    host.put_page_at(
-        "precondition",
-        "decisions/old-retired.md",
-        "Retired page in project named precondition.",
-        "2026-10-20T00:00:02.000Z",
-        Some("2026-10-20T00:00:02.000Z"),
-    );
-    host.put_page_at(
-        "proj-a",
-        "decisions/newer.md",
-        "Newer healthy host page.",
-        "2026-10-20T00:00:05.000Z",
-        None,
-    );
+    host.put_newer_host_page();
 
     let mut device = MockMemoryState::new("device-db");
     // Hidden/restricted collision (not listed in `identities`) so `POST /admin/write-page` directly returns HTTP 400
@@ -2374,43 +2259,11 @@ async fn upgrading_from_legacy_sync_json_performs_one_time_rescan_and_recovers_s
     let mut host = MockMemoryState::new("host-db");
     // Host has already resolved its collision (`legacy-proj` -> `legacy-proj-resolved`) without changing timestamps
     // or conclusion seqs: historical items sit at T1, T2, seq 1 behind healthy `proj-a` at T5, seq 2.
-    host.put_page_at(
-        "legacy-proj-resolved",
-        "decisions/old-live.md",
-        "Historical live decision.",
-        "2026-10-20T00:00:01.000Z",
-        None,
-    );
-    host.put_page_at(
-        "legacy-proj-resolved",
-        "decisions/old-retired.md",
-        "Historical retired decision.",
-        "2026-10-20T00:00:02.000Z",
-        Some("2026-10-20T00:00:02.000Z"),
-    );
-    host.capture(
-        "legacy-proj-resolved",
-        "h-old",
-        "Historical host conclusion.",
-    );
-    host.put_page_at(
-        "proj-a",
-        "decisions/newer.md",
-        "Newer healthy host page.",
-        "2026-10-20T00:00:05.000Z",
-        None,
-    );
-    host.capture("proj-a", "h-new", "Newer healthy host conclusion.");
+    host.seed_legacy_host_history("legacy-proj-resolved");
 
     // Device already holds the healthy page & conclusion from pre-upgrade rounds.
     let mut device = MockMemoryState::new("device-db");
-    device.put_page_at(
-        "proj-a",
-        "decisions/newer.md",
-        "Newer healthy host page.",
-        "2026-10-20T00:00:05.000Z",
-        None,
-    );
+    device.put_newer_host_page();
     device.synced.push(StoredConclusion {
         workspace: "default".to_owned(),
         project: "proj-a".to_owned(),
