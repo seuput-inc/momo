@@ -1,6 +1,7 @@
 import { createStore } from "zustand/vanilla";
 import type { AgentMessage, AgentSessionEvent, MessagesPage, ReadGroupTarget } from "../../shared/rpc-types";
 import { messageIdentity, sameDelivery, sameMessageContent } from "../lib/message-identity";
+import { samePromptPictures } from "../lib/prompt-images";
 import { withoutRoutedNote } from "../lib/prompt-text";
 import { applyTurnMeterEvent, EMPTY_TURN_METER, type TurnMeter } from "../lib/turn-meter";
 import { createScopedStoreHook } from "./session-runtime-context";
@@ -83,7 +84,7 @@ export interface MessagesStore {
 	 * mergeFetchedTranscript before this replacement. A stream the transcript
 	 * already holds has ended; its buffers close.
 	 */
-	reconcileFetched: (fetched: AgentMessage[]) => void;
+	reconcileFetched: (fetched: AgentMessage[], hasOlder?: boolean) => void;
 	reset: () => void;
 }
 
@@ -181,7 +182,9 @@ function recordDelivery(
 	}
 	// The stock router appends a private bot note after the shared viewer sent its echo.
 	const text = withoutRoutedNote(userText(message));
-	let index = messages.findIndex(entry => isWaitingEcho(entry) && userText(entry) === text);
+	let index = messages.findIndex(
+		entry => isWaitingEcho(entry) && userText(entry) === text && samePromptPictures(entry, message),
+	);
 	if (index < 0 && !shared && !message.steering)
 		index = messages.findIndex(entry => isWaitingEcho(entry) && !entry.steering);
 	if (index >= 0) {
@@ -202,16 +205,30 @@ function recordDelivery(
 }
 
 /** Match the delivered prompt after its anchor, without consuming an unrelated queued prompt. */
-function optimisticUserWasCommitted(message: AgentMessage, fetched: AgentMessage[]): boolean {
+function optimisticUserWasCommitted(
+	message: AgentMessage,
+	fetched: AgentMessage[],
+	previousTail?: AgentMessage[],
+): boolean {
 	if (!isOptimisticUser(message) || message.optimisticAfterEntryId === undefined) return false;
 	const anchorIndex =
 		message.optimisticAfterEntryId === null
 			? -1
 			: fetched.findIndex(entry => entry.entryId === message.optimisticAfterEntryId);
-	if (message.optimisticAfterEntryId !== null && anchorIndex < 0) return false;
+	// A screenshot can take the entire page budget. If the echo followed the last row we held
+	// and the new tail starts beyond it, compare its pictures only against newly seen rows.
+	const clipped = message.optimisticAfterEntryId !== null && anchorIndex < 0;
+	if (
+		clipped &&
+		(previousTail?.at(-1)?.entryId !== message.optimisticAfterEntryId ||
+			!Array.isArray(message.content) ||
+			!message.content.some(block => block.type === "image"))
+	)
+		return false;
 	for (let i = anchorIndex + 1; i < fetched.length; i++) {
 		const entry = fetched[i];
 		if (entry.entryId === undefined || entry.role !== "user") continue;
+		if (clipped && previousTail?.some(old => old.entryId === entry.entryId)) continue;
 		if (sameMessageContent(message, entry)) return true;
 		// A snapshot can overtake message_end. Compare the original blocks, including attachments.
 		if (isWaitingEcho(message) && userText(entry).includes("<momo-routed-skills>")) {
@@ -638,7 +655,7 @@ export const createMessagesStore = () =>
 					? state
 					: { liveMessages: state.liveMessages.filter(isWaitingEcho) },
 			),
-		reconcileFetched: fetched => {
+		reconcileFetched: (fetched, hasOlder) => {
 			const state = get();
 			// A hydrated tail can retain thousands of older rows. Only live deliveries need a match.
 			const committedByIdentity = new Map<string, AgentMessage[]>();
@@ -661,7 +678,7 @@ export const createMessagesStore = () =>
 					matches?.splice(index, 1);
 					return false;
 				}
-				return !optimisticUserWasCommitted(message, fetched);
+				return !optimisticUserWasCommitted(message, fetched, hasOlder ? state.messages : undefined);
 			});
 			// A tab that sat in the background heard neither the end of the reply it last saw streaming nor anything
 			// after it: the transcript holds that reply now, and its text left in the buffers would show a second time
