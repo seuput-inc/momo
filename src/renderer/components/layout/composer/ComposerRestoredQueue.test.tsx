@@ -7,9 +7,10 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
-import { I18nProvider } from "../../../lib/i18n";
 import { useComposerStore } from "../../../stores/composer";
 import { useSessionStore } from "../../../stores/session";
+import { flushTimeout as flush } from "../../../test-support/clock";
+import { createDomRoot, mountWithI18n } from "../../../test-support/dom-fixture";
 import { HOLD_LEASE_MS } from "./ComposerQueueEdit";
 import { ComposerRestoredQueue } from "./ComposerRestoredQueue";
 
@@ -32,19 +33,11 @@ interface TestElement {
 const ok = () => ({ type: "response" as const, command: "x", success: true as const });
 const image = { type: "image" as const, data: "AA==", mimeType: "image/png" };
 
-let container: TestElement;
+let container: HTMLElement;
 let root: Root;
 let settled: Mock<() => void>;
 let prompt: Mock;
 let followUp: Mock;
-
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
 
 async function click(element: TestElement): Promise<void> {
 	await act(async () => {
@@ -61,23 +54,14 @@ function button(label: string, within: ParentNode = document): TestElement {
 	return found as unknown as TestElement;
 }
 
-async function mount(command?: Mock): Promise<void> {
+function mount(command?: Mock): Promise<void> {
 	settled = vi.fn();
 	prompt = vi.fn(async () => ok());
 	followUp = vi.fn(async () => ok());
 	(window as unknown as Record<string, unknown>).omp = { rpc: { prompt, followUp, ...(command ? { command } : {}) } };
 	useSessionStore.setState({ status: "ready" });
-	container = document.createElement("div") as unknown as TestElement;
-	document.body.appendChild(container as never);
-	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root.render(
-			<I18nProvider>
-				<ComposerRestoredQueue onSettled={settled} />
-			</I18nProvider>,
-		);
-	});
-	await flush();
+	({ root, container } = createDomRoot(document, createRoot));
+	return mountWithI18n(root, <ComposerRestoredQueue onSettled={settled} />);
 }
 
 afterEach(async () => {
@@ -95,7 +79,7 @@ describe("ComposerRestoredQueue", () => {
 		expect(useComposerStore.getState().restoredTrayMounted).toBe(1);
 		await act(async () => root.unmount());
 		expect(useComposerStore.getState().restoredTrayMounted).toBe(0);
-		root = createRoot(container as unknown as Element);
+		root = createRoot(container);
 	});
 
 	it("renders nothing until a Stop held something, then names the pause and each message", async () => {

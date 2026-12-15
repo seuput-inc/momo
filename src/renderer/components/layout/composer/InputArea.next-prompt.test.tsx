@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { NextPromptState } from "../../../../../resources/gui-bridge/modes/next-prompt-contracts";
 import type { RpcCommand, RpcResponse } from "../../../../shared/rpc-types";
-import { I18nProvider, translate } from "../../../lib/i18n";
+import { translate } from "../../../lib/i18n";
 import { useComposerStore } from "../../../stores/composer";
 import { useExtensionUiStore } from "../../../stores/extension-ui";
 import { useFirstRunStore } from "../../../stores/first-run";
@@ -14,6 +14,8 @@ import { useModelStore } from "../../../stores/model";
 import { useNextPromptStore } from "../../../stores/next-prompt";
 import { useSessionStore } from "../../../stores/session";
 import { useTabsStore } from "../../../stores/tabs";
+import { flushTimeout as flush } from "../../../test-support/clock";
+import { createDomRoot, mountWithI18n } from "../../../test-support/dom-fixture";
 import { InputArea } from "./InputArea";
 
 const { document, window, Event, CustomEvent, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -65,7 +67,7 @@ type Handler = (event: Record<string, unknown>) => void;
 
 const ok = (data?: unknown) => ({ type: "response" as const, command: "x", success: true as const, data });
 
-let container: TestElement;
+let container: HTMLElement;
 let root: Root;
 /** `complete_inline` calls the composer made. */
 let completeInline: Mock<(draft: string) => string | null>;
@@ -142,14 +144,6 @@ async function click(element: unknown): Promise<void> {
 	await act(async () => propsOf(element).onClick?.({}));
 }
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
 /** Advance fake time and let the requests it starts settle. */
 async function advance(ms: number): Promise<void> {
 	await act(async () => {
@@ -172,7 +166,7 @@ async function suggest(...candidates: string[]): Promise<void> {
 	);
 }
 
-async function mount(): Promise<void> {
+function mount(): Promise<void> {
 	rpcCommand = vi.fn(async (command: RpcCommand) => {
 		if (command.type === "get_queue") return ok({ steering: [], followUp: [] });
 		if (command.type === "complete_inline") {
@@ -208,17 +202,8 @@ async function mount(): Promise<void> {
 		activeTabId: "t0",
 		bundles: new Map(),
 	});
-	container = document.createElement("div") as unknown as TestElement;
-	document.body.appendChild(container as never);
-	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root.render(
-			<I18nProvider>
-				<InputArea />
-			</I18nProvider>,
-		);
-	});
-	await flush();
+	({ root, container } = createDomRoot(document, createRoot));
+	return mountWithI18n(root, <InputArea />);
 }
 
 beforeEach(() => {

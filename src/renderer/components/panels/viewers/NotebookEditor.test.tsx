@@ -9,7 +9,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FS_WRITE_MAX_BYTES } from "../../../../shared/ipc-types";
 import type { NotebookOperation, NotebookResult } from "../../../../shared/notebook-types";
-import { I18nProvider } from "../../../lib/i18n";
+import { flushTimeout as settle } from "../../../test-support/clock";
+import { mountWithI18n } from "../../../test-support/dom-fixture";
 import { NotebookEditor } from "./NotebookEditor";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -47,13 +48,6 @@ Object.assign(window as unknown as Record<string, unknown>, {
 });
 
 let root: Root | null = null;
-async function settle(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
 
 async function answer(state: string, frames: unknown[] = []): Promise<void> {
 	while (polls.length === 0) await settle();
@@ -70,28 +64,24 @@ async function answer(state: string, frames: unknown[] = []): Promise<void> {
 	await settle();
 }
 
-async function mount(
+function mount(
 	tabId: string | undefined,
 	onChange = vi.fn(),
 	{ text = NOTEBOOK, generation = 1 }: { text?: string; generation?: number } = {},
 ): Promise<void> {
 	root ??= createRoot(document.body as unknown as Element);
-	await act(async () =>
-		root?.render(
-			<I18nProvider>
-				<NotebookEditor
-					fallback={null}
-					generation={generation}
-					onChange={onChange}
-					onSave={() => {}}
-					path="nb/a.ipynb"
-					tabId={tabId}
-					text={text}
-				/>
-			</I18nProvider>,
-		),
+	return mountWithI18n(
+		root,
+		<NotebookEditor
+			fallback={null}
+			generation={generation}
+			onChange={onChange}
+			onSave={() => {}}
+			path="nb/a.ipynb"
+			tabId={tabId}
+			text={text}
+		/>,
 	);
-	await settle();
 }
 
 async function press(label: string): Promise<void> {

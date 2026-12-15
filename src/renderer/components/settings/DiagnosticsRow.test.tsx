@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
 import { useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
+import { flushTimeout as settle } from "../../test-support/clock";
 import { DiagnosticsRow } from "./DiagnosticsRow";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -39,13 +40,6 @@ const writeText = vi.fn(async (_text: string) => {});
 Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
 
 let root: Root | null = null;
-async function settle(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
 async function mount(): Promise<void> {
 	root = createRoot(document.body as unknown as Element);
 	await act(async () =>

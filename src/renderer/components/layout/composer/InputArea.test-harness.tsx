@@ -9,7 +9,6 @@ import type {
 	RpcGetQueueResult,
 	RpcResponse,
 } from "../../../../shared/rpc-types";
-import { I18nProvider } from "../../../lib/i18n";
 import { useComposerStore } from "../../../stores/composer";
 import { useExtensionUiStore } from "../../../stores/extension-ui";
 import { useInputHistoryStore } from "../../../stores/input-history";
@@ -21,6 +20,7 @@ import { useSessionStore } from "../../../stores/session";
 import { useTabsStore } from "../../../stores/tabs";
 import { useToastStore } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
+import { createDomRoot, mountWithI18n } from "../../../test-support/dom-fixture";
 import { InputArea } from "./InputArea";
 
 const { document, window, Event, CustomEvent, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -113,13 +113,7 @@ export async function press(
 	return state;
 }
 
-export async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
+export { flushTimeout as flush } from "../../../test-support/clock";
 
 export interface QueueOptions extends Partial<RpcGetQueueResult> {
 	streaming?: boolean;
@@ -175,18 +169,8 @@ export async function mount({ queue, inlineCompletion }: MountOptions = {}) {
 		activeTabId: "t0",
 		bundles: new Map(),
 	});
-	const container = document.createElement("div");
-	document.body.appendChild(container);
-	const root = createRoot(container);
-	mounted = { root, container };
-	await act(async () => {
-		root.render(
-			<I18nProvider>
-				<InputArea />
-			</I18nProvider>,
-		);
-	});
-	await flush();
+	mounted = createDomRoot(document, createRoot);
+	await mountWithI18n(mounted.root, <InputArea />);
 	return { prompt, rpcCommand, completeInline };
 }
 

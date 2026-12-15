@@ -2,6 +2,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
+import { flushTimeout as nextFrame } from "../../../test-support/clock";
 import { AskDockSlot } from "./ask-dock";
 
 const { document, window, Element, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -42,14 +43,6 @@ globals.ResizeObserver = class {
 const { createRoot } = await import("react-dom/client");
 
 let root: Root | null = null;
-
-async function nextFrame(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
 
 async function mount(): Promise<void> {
 	const container = document.createElement("div");

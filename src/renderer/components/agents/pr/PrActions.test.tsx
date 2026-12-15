@@ -11,9 +11,10 @@ import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { GithubPrConversation } from "../../../../shared/github";
 import type { RpcCommand, RpcPrDetail } from "../../../../shared/rpc-types";
 import type { GithubLoad } from "../../../lib/github";
-import { I18nProvider } from "../../../lib/i18n";
 import { usePrCenterStore } from "../../../stores/pr-center";
 import { useToastStore } from "../../../stores/toast";
+import { flushTimeout as flush } from "../../../test-support/clock";
+import { createDomRoot, dispatch, mountWithI18n } from "../../../test-support/dom-fixture";
 import { PrMergeButton } from "./PrActions";
 import { hunkTail, PrConversation, reviewFeedback } from "./PrConversation";
 
@@ -118,7 +119,7 @@ const loaded = (reload = vi.fn()): GithubLoad<GithubPrConversation> => ({
 
 let command: Mock<(cmd: RpcCommand) => Promise<unknown>>;
 let root: Root;
-let container: TestElement;
+let container: HTMLElement;
 
 function install(): void {
 	command = vi.fn(async (cmd: RpcCommand) => ({
@@ -136,33 +137,14 @@ function install(): void {
 	};
 }
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
-async function mount(node: React.ReactNode): Promise<void> {
-	container = document.createElement("div") as unknown as TestElement;
-	document.body.appendChild(container as never);
-	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root.render(<I18nProvider>{node}</I18nProvider>);
-	});
-	await flush();
+function mount(node: React.ReactNode): Promise<void> {
+	({ root, container } = createDomRoot(document, createRoot));
+	return mountWithI18n(root, node);
 }
 
 const queryAll = (selector: string) => Array.from(document.querySelectorAll(selector)) as unknown as TestElement[];
 const buttonByText = (text: string, scope = "") =>
 	queryAll(`${scope} button`).find(button => button.textContent?.trim() === text);
-async function dispatch(target: TestElement, event: InstanceType<typeof Event>): Promise<void> {
-	Object.defineProperty(event, "eventPhase", { value: 0, writable: true, configurable: true });
-	await act(async () => {
-		target.dispatchEvent(event);
-	});
-}
 const click = (element: TestElement) => dispatch(element, new Event("click", { bubbles: true, cancelable: true }));
 const sent = () => command.mock.calls.map(([cmd]) => cmd);
 

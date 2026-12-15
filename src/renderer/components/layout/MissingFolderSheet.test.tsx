@@ -19,6 +19,8 @@ import { useSidebarProjects } from "../../stores/sidebar-projects";
 import { useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
 import { type MissingFolderRequest, useUiStore } from "../../stores/ui";
+import { flushTimeout as flush } from "../../test-support/clock";
+import { createDomRoot } from "../../test-support/dom-fixture";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;
@@ -71,7 +73,6 @@ const MESSAGES: AgentMessage[] = [
 ];
 
 let root: Root | undefined;
-let container: TestElement;
 let messages: Mock<(sessionPath: string, device?: string) => Promise<AgentMessage[]>>;
 let listShared: Mock<(device?: string) => Promise<unknown>>;
 let openTab: Mock<(args?: unknown) => Promise<string | null>>;
@@ -89,18 +90,8 @@ const projectCommand = vi.fn(async (request: SidebarProjectsRequest, _device?: s
 	},
 }));
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
 async function mount(): Promise<void> {
-	container = document.createElement("div") as unknown as TestElement;
-	document.body.appendChild(container as never);
-	root = createRoot(container as unknown as Element);
+	root = createDomRoot(document, createRoot).root;
 	await act(async () => {
 		root?.render(
 			<I18nProvider>

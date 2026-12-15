@@ -11,6 +11,7 @@ import type { RpcCommand, RpcResponse } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
 import { useSessionStore } from "../../stores/session";
 import { useTabsStore } from "../../stores/tabs";
+import { flushTimeout as settle } from "../../test-support/clock";
 import { type SettingsData, useSettingsDataLoader } from "./settings-data";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -34,14 +35,6 @@ afterEach(async () => {
 
 const PATH = "compaction.reserveTokens";
 const response = (command: string, data: unknown): RpcResponse => ({ type: "response", command, success: true, data });
-
-async function settle(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
 
 describe("useSettingsDataLoader", () => {
 	it("locks a switched tab until its values arrive and rejects old saves, config pushes and reads", async () => {

@@ -16,11 +16,12 @@ import type {
 	RemoteState,
 } from "../../../../shared/ipc-types";
 import { loadHljs } from "../../../lib/highlight";
-import { I18nProvider } from "../../../lib/i18n";
 import { useRemoteStore } from "../../../stores/remote";
 import { setFocusedSessionRuntime } from "../../../stores/session-runtime-context";
 import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
+import { flushTimeout as flush } from "../../../test-support/clock";
+import { mountWithI18n } from "../../../test-support/dom-fixture";
 import { parseDelimited } from "./delimited";
 import { FileViewer } from "./FileViewer";
 import { fileIconKind, viewerKind } from "./file-kind";
@@ -57,22 +58,11 @@ interface TestElement {
 let container: TestElement;
 let root: Root | null = null;
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
 async function mount(element: ReactElement): Promise<void> {
 	container = document.createElement("div") as unknown as TestElement;
 	document.body.appendChild(container as never);
 	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root?.render(<I18nProvider>{element}</I18nProvider>);
-	});
-	await flush();
+	await mountWithI18n(root, element);
 	await flush();
 }
 

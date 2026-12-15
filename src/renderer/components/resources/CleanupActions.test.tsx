@@ -10,7 +10,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ResourcesAction } from "../../../shared/ipc-types";
 import { cleanupFixture, resourceUsageFixture, spaceStateFixture } from "../../dev-harness/fixture-resources";
-import { I18nProvider } from "../../lib/i18n";
+import { flushTimeout as flush } from "../../test-support/clock";
+import { mountWithI18n } from "../../test-support/dom-fixture";
 import { CleanupSection } from "./CleanupSection";
 import { MemoryPane } from "./MemoryPane";
 import ResourcesPopover from "./ResourcesPopover";
@@ -73,17 +74,9 @@ const sessions = {
 Object.assign(window as unknown as Record<string, unknown>, { omp: { sessions } });
 
 let root: Root | null = null;
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-async function mount(node: React.ReactNode): Promise<void> {
+function mount(node: React.ReactNode): Promise<void> {
 	root = createRoot(document.body as unknown as Element);
-	await act(async () => root?.render(<I18nProvider>{node}</I18nProvider>));
-	await flush();
+	return mountWithI18n(root, node);
 }
 const all = (selector: string) => [...document.body.querySelectorAll(selector)] as unknown as HTMLElement[];
 const one = (selector: string) => all(selector)[0];

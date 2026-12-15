@@ -2,8 +2,9 @@ import { parseHTML } from "linkedom";
 import { act, type ReactElement, useLayoutEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { I18nProvider } from "../../lib/i18n";
 import { motionMs } from "../../lib/motion";
+import { flushTimeout as flush } from "../../test-support/clock";
+import { createDomRoot, mountWithI18n } from "../../test-support/dom-fixture";
 import { Modal } from "./Modal";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -25,26 +26,13 @@ Object.defineProperty(document, "activeElement", {
 let container: HTMLElement;
 let root: Root;
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
 async function mount(element: ReactElement): Promise<void> {
-	container = document.createElement("div");
-	document.body.appendChild(container);
-	root = createRoot(container as unknown as Element);
+	({ root, container } = createDomRoot(document, createRoot));
 	await render(element);
 }
 
-async function render(element: ReactElement): Promise<void> {
-	await act(async () => {
-		root.render(<I18nProvider>{element}</I18nProvider>);
-	});
-	await flush();
+function render(element: ReactElement): Promise<void> {
+	return mountWithI18n(root, element);
 }
 
 async function pressEscape({ isComposing = false, keyCode = 27 } = {}): Promise<void> {

@@ -8,10 +8,11 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { SessionStats } from "../../../shared/rpc-types";
-import { I18nProvider } from "../../lib/i18n";
 import { useModelStore } from "../../stores/model";
 import { useSessionStore } from "../../stores/session";
 import { useUiStore } from "../../stores/ui";
+import { flushTimeout as flush } from "../../test-support/clock";
+import { createDomRoot, dispatch, mountWithI18n } from "../../test-support/dom-fixture";
 import { DAY, HOUR, ompEntry, overviewOf, usageWindow } from "../../test-support/usage-overview";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -129,29 +130,12 @@ interface TestElement {
 	closest: (selector: string) => unknown;
 }
 
-let container: TestElement;
+let container: HTMLElement;
 let root: Root;
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
-async function mount(): Promise<void> {
-	container = document.createElement("div") as unknown as TestElement;
-	document.body.appendChild(container as never);
-	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root.render(
-			<I18nProvider>
-				<InsightsPage />
-			</I18nProvider>,
-		);
-	});
-	await flush();
+function mount(): Promise<void> {
+	({ root, container } = createDomRoot(document, createRoot));
+	return mountWithI18n(root, <InsightsPage />);
 }
 
 function tab(label: string): TestElement | undefined {
@@ -162,10 +146,7 @@ function tab(label: string): TestElement | undefined {
 
 async function click(target: TestElement): Promise<void> {
 	const event = new Event("click", { bubbles: true, cancelable: true });
-	Object.defineProperty(event, "eventPhase", { value: 0, writable: true, configurable: true });
-	await act(async () => {
-		target.dispatchEvent(event);
-	});
+	await dispatch(target, event);
 	await flush();
 }
 

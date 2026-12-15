@@ -8,7 +8,8 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { I18nProvider } from "../../lib/i18n";
+import { flushTimeout as flush } from "../../test-support/clock";
+import { createDomRoot, mountWithI18n } from "../../test-support/dom-fixture";
 import { LangSwitcher } from "./LangSwitcher";
 
 const { document, window, Event, HTMLElement } = parseHTML("<html><body></body></html>");
@@ -27,29 +28,12 @@ interface TestElement {
 	dispatchEvent: (event: object) => boolean;
 }
 
-let container: TestElement | undefined;
+let container: HTMLElement | undefined;
 let root: Root | undefined;
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
-async function mountSwitcher(): Promise<void> {
-	container = document.createElement("div") as unknown as TestElement;
-	document.body.appendChild(container as never);
-	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root?.render(
-			<I18nProvider>
-				<LangSwitcher />
-			</I18nProvider>,
-		);
-	});
-	await flush();
+function mountSwitcher(): Promise<void> {
+	({ root, container } = createDomRoot(document, createRoot));
+	return mountWithI18n(root, <LangSwitcher />);
 }
 
 afterEach(async () => {

@@ -14,6 +14,8 @@ import { I18nProvider } from "../../lib/i18n";
 import { useReviewNotesStore } from "../../stores/review-notes";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { type SessionTab, useTabsStore } from "../../stores/tabs";
+import { flushTimeout as flush } from "../../test-support/clock";
+import { createDomRoot, dispatch, mountWithI18n } from "../../test-support/dom-fixture";
 import { RepositoryChanges } from "./RepositoryChanges";
 
 // What the panel last read of this checkout (lib/last-read.ts): a test seeds it; nothing is written back, so the
@@ -63,28 +65,11 @@ function installMockOmp(next: () => Promise<unknown>, extra: object = {}): void 
 }
 
 let root: ReturnType<typeof createRoot>;
-let container: TestElement;
+let container: HTMLElement;
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
-async function mount(): Promise<void> {
-	container = document.createElement("div") as unknown as TestElement;
-	document.body.appendChild(container as never);
-	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root.render(
-			<I18nProvider>
-				<RepositoryChanges />
-			</I18nProvider>,
-		);
-	});
-	await flush();
+function mount(): Promise<void> {
+	({ root, container } = createDomRoot(document, createRoot));
+	return mountWithI18n(root, <RepositoryChanges />);
 }
 
 function queryAll(selector: string): TestElement[] {
@@ -93,14 +78,6 @@ function queryAll(selector: string): TestElement[] {
 
 function bodyText(): string {
 	return document.body.textContent ?? "";
-}
-
-/** Dispatch inside act(); linkedom's Event has a getter-only eventPhase React writes to. */
-async function dispatch(target: TestElement, event: InstanceType<typeof Event>): Promise<void> {
-	Object.defineProperty(event, "eventPhase", { value: 0, writable: true, configurable: true });
-	await act(async () => {
-		target.dispatchEvent(event);
-	});
 }
 
 async function click(element: TestElement): Promise<void> {
@@ -400,9 +377,7 @@ describe("RepositoryChanges", () => {
 	});
 
 	async function mountWithTimers(): Promise<void> {
-		container = document.createElement("div") as unknown as TestElement;
-		document.body.appendChild(container as never);
-		root = createRoot(container as unknown as Element);
+		({ root, container } = createDomRoot(document, createRoot));
 		await act(async () => {
 			root.render(
 				<I18nProvider>

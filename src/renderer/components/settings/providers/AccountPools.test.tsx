@@ -4,10 +4,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fixtureProviderOptions } from "../../../../../e2e/models-config-fixture";
 import type { ProviderAccount, ProviderInfo, ProvidersResult, RpcResponse } from "../../../../shared/rpc-types";
-import { I18nProvider, translate } from "../../../lib/i18n";
+import { translate } from "../../../lib/i18n";
 import { useModelStore } from "../../../stores/model";
 import { useSessionStore } from "../../../stores/session";
 import { useToastStore } from "../../../stores/toast";
+import { flushTimeout as flush } from "../../../test-support/clock";
+import { mountWithI18n } from "../../../test-support/dom-fixture";
 import { routeCommands } from "../../../test-support/route-commands";
 import { SettingsNavigationProvider } from "../settings-navigation";
 import { AGENT_ACCOUNT_POOLS_PATH } from "./account-pools";
@@ -137,14 +139,6 @@ async function setChecked(input: HTMLInputElement | undefined, checked: boolean)
 	await act(async () => props?.onChange?.({ target: { checked }, currentTarget: { checked } }));
 }
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
 /** An item of the open overflow menu. */
 function menuItem(label: string): HTMLElement | undefined {
 	return Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(candidate =>
@@ -155,16 +149,12 @@ function menuItem(label: string): HTMLElement | undefined {
 async function mount(): Promise<void> {
 	useSessionStore.setState({ status: "ready" });
 	const root = createRoot(document.body as unknown as Element);
-	await act(async () => {
-		root.render(
-			<I18nProvider>
-				<SettingsNavigationProvider value={() => {}}>
-					<ProvidersSection sub="account-pools" />
-				</SettingsNavigationProvider>
-			</I18nProvider>,
-		);
-	});
-	await flush();
+	await mountWithI18n(
+		root,
+		<SettingsNavigationProvider value={() => {}}>
+			<ProvidersSection sub="account-pools" />
+		</SettingsNavigationProvider>,
+	);
 	await flush();
 	roots.push(root);
 }

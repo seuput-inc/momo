@@ -10,6 +10,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TOUCH_QUERY } from "../../hooks/shell-queries";
 import { resetShellModeForTests } from "../../hooks/use-shell-mode";
+import { flushTimeout as flush } from "../../test-support/clock";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -30,14 +31,6 @@ interface TestElement {
 
 let container: TestElement;
 let root: Root;
-
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
 
 async function mount(element: ReactElement): Promise<void> {
 	container = document.createElement("div") as unknown as TestElement;

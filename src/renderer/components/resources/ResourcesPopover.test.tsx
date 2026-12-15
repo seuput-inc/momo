@@ -10,12 +10,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineResources, SpaceState } from "../../../shared/ipc-types";
 import { machineCpuShare, machineResources } from "../../../shared/machine-resources";
 import { hostResourceUsageFixture, resourceUsageFixture, spaceStateFixture } from "../../dev-harness/fixture-resources";
-import { I18nProvider } from "../../lib/i18n";
 import { useRemoteStore } from "../../stores/remote";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
+import { flushTimeout as flush } from "../../test-support/clock";
+import { mountWithI18n } from "../../test-support/dom-fixture";
 import { goToTab, MemoryPane, memoryParts, momoCpu, sorted } from "./MemoryPane";
 import ResourcesPopover from "./ResourcesPopover";
 import { StoragePane } from "./StoragePane";
@@ -64,17 +65,9 @@ Object.assign(window as unknown as Record<string, unknown>, { omp: { sessions, t
 const showing = () => vi.fn(async (id: string) => useTabsStore.setState({ activeTabId: id }));
 
 let root: Root | null = null;
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-async function mount(node: React.ReactNode): Promise<void> {
+function mount(node: React.ReactNode): Promise<void> {
 	root = createRoot(document.body as unknown as Element);
-	await act(async () => root?.render(<I18nProvider>{node}</I18nProvider>));
-	await flush();
+	return mountWithI18n(root, node);
 }
 const all = (selector: string) => [...document.body.querySelectorAll(selector)] as unknown as HTMLElement[];
 async function click(element: Element | null | undefined): Promise<void> {

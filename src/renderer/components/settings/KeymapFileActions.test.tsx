@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
 import { THIS_COMPUTER_TAB } from "../../lib/local-files";
 import { useUiStore } from "../../stores/ui";
+import { flushTimeout as settle } from "../../test-support/clock";
 import { KeymapFileActions } from "./KeymapFileActions";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -37,13 +38,6 @@ Object.assign(window as unknown as Record<string, unknown>, {
 });
 
 let root: Root | null = null;
-async function settle(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
 
 async function mount(): Promise<void> {
 	root = createRoot(document.body as unknown as Element);

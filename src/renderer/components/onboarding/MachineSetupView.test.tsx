@@ -10,7 +10,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SetupItemState, SetupState } from "../../../shared/setup";
 import { formatElapsed } from "../../lib/format";
-import { I18nProvider, translate } from "../../lib/i18n";
+import { translate } from "../../lib/i18n";
 import { useFirstRunStore } from "../../stores/first-run";
 import { useMachineSetupStore } from "../../stores/machine-setup";
 import { type SessionStore, useSessionStore } from "../../stores/session";
@@ -22,6 +22,7 @@ import {
 import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
+import { mountWithI18n } from "../../test-support/dom-fixture";
 import { fakeSetupApi, setupState } from "../../test-support/machine-setup";
 import { SidecarBanner } from "../layout/SidecarBanner";
 import { FirstRunSetup } from "./FirstRunSetup";
@@ -100,20 +101,11 @@ function button(name: string): HTMLButtonElement | undefined {
 }
 const query = (selector: string) => document.body.querySelector(selector) as HTMLElement | null;
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
 const roots: Root[] = [];
 async function mount(element: ReactElement, state: SetupState): Promise<void> {
 	fake.current.state = state;
 	const root = createRoot(document.body as unknown as Element);
-	await act(async () => root.render(<I18nProvider>{element}</I18nProvider>));
-	await flush();
+	await mountWithI18n(root, element);
 	roots.push(root);
 }
 

@@ -18,6 +18,8 @@ import { MarkdownRenderer } from "../../lib/markdown";
 import { useSessionStore } from "../../stores/session";
 import { useTabsStore } from "../../stores/tabs";
 import { migrateDefaultPanelTab, PANEL_TABS, useUiStore } from "../../stores/ui";
+import { flushTimeout as flush } from "../../test-support/clock";
+import { createDomRoot, mountWithI18n } from "../../test-support/dom-fixture";
 import { usePanelClosedEnteringSheet } from "./AppShell";
 import { resetPanelDockForTests } from "./DockedPanel";
 import { PanelContainer, preloadPanelViews } from "./PanelContainer";
@@ -78,30 +80,12 @@ globals.requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0
 const ompWindow = window as unknown as { omp?: unknown };
 const initialOmp = ompWindow.omp;
 
-interface TestElement {
-	textContent: string | null;
-	remove: () => void;
-}
-
-let container: TestElement;
+let container: HTMLElement;
 let root: Root;
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
-async function mount(element: ReactElement): Promise<void> {
-	container = document.createElement("div") as unknown as TestElement;
-	document.body.appendChild(container as never);
-	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root.render(<I18nProvider>{element}</I18nProvider>);
-	});
-	await flush();
+function mount(element: ReactElement): Promise<void> {
+	({ root, container } = createDomRoot(document, createRoot));
+	return mountWithI18n(root, element);
 }
 
 afterEach(async () => {
@@ -557,7 +541,7 @@ describe("PanelContainer", () => {
 				expect(focusToggle).toHaveBeenCalled();
 				Reflect.deleteProperty(document, "activeElement");
 				toggle.remove();
-				root = createRoot(container as unknown as Element);
+				root = createRoot(container);
 			} finally {
 				dock.held = false;
 			}
@@ -605,7 +589,7 @@ describe("PanelContainer", () => {
 			expect(useChosenWidths.getState().panelDocked).toBe(true);
 			await act(async () => root.unmount());
 			expect(useChosenWidths.getState().panelDocked).toBe(false);
-			root = createRoot(container as unknown as Element);
+			root = createRoot(container);
 		});
 
 		it("gives the focus back when it is removed with no exit (reduced motion)", async () => {
@@ -624,7 +608,7 @@ describe("PanelContainer", () => {
 			expect(focusToggle).toHaveBeenCalled();
 			Reflect.deleteProperty(document, "activeElement");
 			toggle.remove();
-			root = createRoot(container as unknown as Element);
+			root = createRoot(container);
 		});
 
 		it("closes when the layout becomes the phone's sheet, and stays open through every wider layout", async () => {

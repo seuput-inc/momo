@@ -2,9 +2,10 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { I18nProvider, translate } from "../../lib/i18n";
+import { translate } from "../../lib/i18n";
 import { KEYMAP_ACTIONS, RESERVED_CHORDS } from "../../lib/keymap";
 import { useUiStore } from "../../stores/ui";
+import { createDomRoot, mountWithI18n } from "../../test-support/dom-fixture";
 import { KeyboardSection } from "./KeyboardSection";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -20,26 +21,9 @@ globals.IS_REACT_ACT_ENVIRONMENT = true;
 let container: HTMLElement;
 let root: Root;
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
-async function mount(query = ""): Promise<void> {
-	container = document.createElement("div");
-	document.body.appendChild(container);
-	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root.render(
-			<I18nProvider>
-				<KeyboardSection query={query} />
-			</I18nProvider>,
-		);
-	});
-	await flush();
+function mount(query = ""): Promise<void> {
+	({ root, container } = createDomRoot(document, createRoot));
+	return mountWithI18n(root, <KeyboardSection query={query} />);
 }
 
 /** The chord of every rendered row, in document order (one Kbd chip per alternative). */

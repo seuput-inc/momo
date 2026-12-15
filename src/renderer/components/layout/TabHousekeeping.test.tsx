@@ -10,7 +10,6 @@ import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { StoreApi } from "zustand";
 import type { IpcSpawnTabPayload, IpcTabInfo, IpcTabStatusPayload, SessionInfo } from "../../../shared/ipc-types";
 import type { AgentMessage, RpcCommand, RpcResponse } from "../../../shared/rpc-types";
-import { I18nProvider } from "../../lib/i18n";
 import { closeActiveTab } from "../../lib/tab-close";
 import { useComposerStore } from "../../stores/composer";
 import { type MessagesStore, useMessagesStore } from "../../stores/messages";
@@ -25,6 +24,8 @@ import { useTabsStore } from "../../stores/tabs";
 import { useTodoStore } from "../../stores/todo";
 import { useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
+import { flushTimeout as flush } from "../../test-support/clock";
+import { createDomRoot, mountWithI18n } from "../../test-support/dom-fixture";
 import { TabHousekeeping } from "./TabHousekeeping";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -38,15 +39,6 @@ globals.IS_REACT_ACT_ENVIRONMENT = true;
 globals.requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
 (window as unknown as { innerHeight: number; innerWidth: number }).innerWidth = 1024;
 (window as unknown as { innerHeight: number; innerWidth: number }).innerHeight = 768;
-
-interface TestElement {
-	textContent: string | null;
-	remove(): void;
-	getAttribute(name: string): string | null;
-	querySelector(selector: string): TestElement | null;
-	querySelectorAll(selector: string): TestElement[];
-	appendChild(child: TestElement): void;
-}
 
 function ok(data: unknown): RpcResponse {
 	return { type: "response", command: "test", success: true, data };
@@ -165,25 +157,12 @@ function installMockOmp(): MockOmp {
 }
 
 let omp: MockOmp;
-let container: TestElement;
+let container: HTMLElement;
 let root: Root;
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
-async function mount(element: ReactElement): Promise<void> {
-	container = document.createElement("div") as unknown as TestElement;
-	document.body.appendChild(container as never);
-	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root.render(<I18nProvider>{element}</I18nProvider>);
-	});
-	await flush();
+function mount(element: ReactElement): Promise<void> {
+	({ root, container } = createDomRoot(document, createRoot));
+	return mountWithI18n(root, element);
 }
 
 afterEach(async () => {

@@ -8,8 +8,10 @@ import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionLink, SessionLinksCommand } from "../../../../shared/session-links";
-import { I18nProvider, useT } from "../../../lib/i18n";
+import { useT } from "../../../lib/i18n";
 import { useAllSessionLinks, useSessionLinksStore } from "../../../stores/session-links";
+import { flushTimeout as flush } from "../../../test-support/clock";
+import { createDomRoot, mountWithI18n } from "../../../test-support/dom-fixture";
 import { SessionLinksDialog, sessionLinksWords } from "./SidebarSessionLinks";
 
 /** A row's tooltip words for PATH, as the sidebar builds them (a paired host's section passes its id). */
@@ -68,22 +70,9 @@ Reflect.set(window, "omp", omp);
 let container: HTMLElement;
 let root: Root;
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
-async function mount(element: ReactElement): Promise<void> {
-	container = document.createElement("div");
-	document.body.appendChild(container);
-	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root.render(<I18nProvider>{element}</I18nProvider>);
-	});
-	await flush();
+function mount(element: ReactElement): Promise<void> {
+	({ root, container } = createDomRoot(document, createRoot));
+	return mountWithI18n(root, element);
 }
 
 async function dispatch(target: EventTarget, event: Event): Promise<void> {
