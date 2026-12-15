@@ -23,9 +23,9 @@ import { useT } from "../../../lib/i18n";
 import { actionKbd, ariaKeyShortcut } from "../../../lib/keymap";
 import { useSidebarFolds } from "../../../stores/sidebar-folds";
 import { useUiStore } from "../../../stores/ui";
-import { anchorFromEvent, ContextMenu, type ContextMenuAnchor, IconButton, MenuButton } from "../../common";
+import { anchorFromEvent, IconButton, MenuButton } from "../../common";
 import { useListFocusHandoff } from "./list-focus-handoff";
-import { SIDEBAR_NAV_ROWS, type SidebarNavRow, useOfferedNavRows } from "./SidebarNav";
+import { SIDEBAR_NAV_ROWS, type SidebarNavRow, useOfferedNavRows, useSidebarNavMenu } from "./SidebarNav";
 import { useCustomizeSidebarItem, useHelpItems } from "./sidebar-help";
 import {
 	activateSessions,
@@ -82,7 +82,7 @@ export function SidebarRail({
 	// Keep the focused item across a switch between drawer and dock.
 	useListFocusHandoff(toolbar);
 	const [lastFocused, setLastFocused] = useState<RailItemId | null>(null);
-	const [menu, setMenu] = useState<{ row: SidebarNavRow; anchor: ContextMenuAnchor } | null>(null);
+	const { menu, openMenu } = useSidebarNavMenu();
 	const badgeId = useId();
 
 	const moreActive = overflow.some(row => row === active);
@@ -112,7 +112,7 @@ export function SidebarRail({
 			if (!(row in SIDEBAR_NAV_ROWS)) return;
 			event.preventDefault();
 			const rect = items[index].getBoundingClientRect();
-			setMenu({ row: row as SidebarNavRow, anchor: { x: rect.right || 8, y: rect.top || 8 } });
+			openMenu(row as SidebarNavRow, { x: rect.right || 8, y: rect.top || 8 });
 			return;
 		}
 		const next = nextRailFocusIndex(event.key, index, items.length);
@@ -148,9 +148,7 @@ export function SidebarRail({
 					icon={icon}
 					label={label}
 					onClick={onClick}
-					onContextMenu={
-						page ? event => setMenu({ row: id as SidebarNavRow, anchor: anchorFromEvent(event) }) : undefined
-					}
+					onContextMenu={page ? event => openMenu(id as SidebarNavRow, anchorFromEvent(event)) : undefined}
 					shortcut={shortcut}
 					size="md"
 					tabIndex={tabStop === id ? 0 : -1}
@@ -239,24 +237,7 @@ export function SidebarRail({
 					</span>
 				</div>
 			</div>
-			{menu && (
-				<ContextMenu
-					ariaLabel={t("sidebar.pin.menu", { name: t(SIDEBAR_NAV_ROWS[menu.row].labelKey) })}
-					items={[
-						{
-							id: "nav-hide",
-							label: t("sidebar.nav.hide"),
-							onSelect: () => {
-								setMenu(null);
-								useSidebarFolds.getState().setNavHidden(menu.row, true);
-							},
-						},
-					]}
-					onClose={() => setMenu(null)}
-					x={menu.anchor.x}
-					y={menu.anchor.y}
-				/>
-			)}
+			{menu}
 		</nav>
 	);
 }

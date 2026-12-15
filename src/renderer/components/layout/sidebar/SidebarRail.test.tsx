@@ -13,6 +13,7 @@ import { I18nProvider } from "../../../lib/i18n";
 import { useBotsStore } from "../../../stores/bots";
 import { useSidebarFolds } from "../../../stores/sidebar-folds";
 import { useUiStore } from "../../../stores/ui";
+import { SidebarNav } from "./SidebarNav";
 import { SidebarRail } from "./SidebarRail";
 import { resetSidebarCustomizeForTests, SidebarCustomizeHost } from "./sidebar-customize";
 
@@ -70,19 +71,20 @@ const initialNavHidden = useSidebarFolds.getState().navHidden;
 let root: Root | null = null;
 
 beforeAll(async () => {
+	Object.assign(window, { innerWidth: 1280, innerHeight: 860 });
 	// The counts are their own chunks: load them before a frame asserts on them.
 	await import("./InboxCount");
 	await import("../../board/board-counts");
 });
 
-async function mount(): Promise<void> {
+async function mount(navigation = <SidebarRail />): Promise<void> {
 	const host = document.createElement("div");
 	document.body.appendChild(host);
 	root = createRoot(host as unknown as Element);
 	await act(async () => {
 		root?.render(
 			<I18nProvider>
-				<SidebarRail />
+				{navigation}
 				<SidebarCustomizeHost />
 			</I18nProvider>,
 		);
@@ -99,9 +101,9 @@ const press = async (element: Element | null) => {
 		element?.dispatchEvent(new Event("click", { bubbles: true }));
 	});
 };
-const key = async (element: Element, name: string) => {
+const key = async (element: Element, name: string, shiftKey = false) => {
 	const event = new Event("keydown", { bubbles: true, cancelable: true });
-	Object.defineProperty(event, "key", { value: name });
+	Object.assign(event, { key: name, shiftKey });
 	await act(async () => {
 		element.dispatchEvent(event);
 	});
@@ -198,6 +200,18 @@ describe("SidebarRail", () => {
 		// The tab stop follows the last item the focus was on.
 		expect(stops()).toEqual([all.at(-1)]);
 		expect(toolbar).not.toBeNull();
+	});
+
+	it.each([
+		["rail", "60px", "80px"],
+		["list", "20px", "120px"],
+	] as const)("anchors Shift+F10 at the page button in the %s", async (view, left, top) => {
+		await mount(view === "rail" ? <SidebarRail /> : <SidebarNav />);
+		const stats = document.querySelector('[data-sidebar-nav-row="stats"]')!;
+		Object.assign(stats, { getBoundingClientRect: () => ({ left: 20, right: 60, top: 80, bottom: 120 }) });
+		await key(stats, "F10", true);
+		const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+		expect([menu.style.left, menu.style.top]).toEqual([left, top]);
 	});
 
 	it("leaves out a page hidden from Customize sidebar, and its right click hides one", async () => {

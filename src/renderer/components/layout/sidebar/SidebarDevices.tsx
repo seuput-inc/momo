@@ -71,7 +71,6 @@ import {
 import { deviceGroupKey, LOCAL_DEVICE } from "../../../lib/sidebar-memory";
 import { tabSignalPresentation } from "../../../lib/tab-signal";
 import { pickWorkspaceDirectory } from "../../../lib/workspace-dirs";
-import { useAgentReviewStore } from "../../../stores/agent-review";
 import { useBotsStore } from "../../../stores/bots";
 import { useBotsView } from "../../../stores/bots-view";
 import { type BranchRow, branchPrOf, branchPrTone, useBranchPrs, watchBranchPrs } from "../../../stores/branch-prs";
@@ -154,6 +153,7 @@ import {
 } from "./session-row-target";
 import { CHILD_TOKEN, hasFamilyChip, openedChildStatus, reviewKey } from "./sidebar-family";
 import { useHeld } from "./sidebar-hold";
+import { useSidebarReviews } from "./sidebar-review";
 import { useSidebarListMotion } from "./use-sidebar-list-motion";
 
 /** A host row: an indexed remote session, or an open remote tab the host has not listed yet. */
@@ -855,20 +855,7 @@ function DeviceSessions({
 	const moveSession = (session: DeviceSession, delta: -1 | 1) =>
 		reorder.moveBy(listOf(session), session.path, delta, sessionDisplayLabel(session, ""));
 
-	// A window viewing an opener here hears main's review list of what its agent opened (Sidebar.tsx): the child's
-	// verdict by its one identity, this host and its session file (`reviewKey`), whatever tab here holds it.
-	const reviewByTab = useAgentReviewStore(s => s.byTab);
-	const reviewOfPath = useMemo(
-		() =>
-			new Map(
-				Object.values(reviewByTab).flatMap(items =>
-					items.flatMap(item =>
-						item.sessionPath ? [[reviewKey(item.device, item.sessionPath), item] as const] : [],
-					),
-				),
-			),
-		[reviewByTab],
-	);
+	const { reviewOfPath } = useSidebarReviews();
 
 	const openSession = (session: DeviceSession) => {
 		if (!read) return;

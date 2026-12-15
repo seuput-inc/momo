@@ -239,6 +239,7 @@ import { CHILD_TOKEN, hasFamilyChip, isShownOpened, openedChildStatus, reviewKey
 import { useCustomizeSidebarItem, useHelpItems } from "./sidebar-help";
 import { SidebarHoldContext, useHeld, usePointingAt } from "./sidebar-hold";
 import { type DrawerScope, SESSION_LIST_ID } from "./sidebar-rail";
+import { useSidebarReviews } from "./sidebar-review";
 import { useSidebarListMotion } from "./use-sidebar-list-motion";
 
 /**
@@ -705,7 +706,7 @@ export function Sidebar({
 		() => new Map(closedChildren.flatMap(row => (row.cwd ? [[row.path, row.cwd] as const] : []))),
 		[closedChildren],
 	);
-	const reviewByTab = useAgentReviewStore(s => s.byTab);
+	const { reviewByTab, reviewOfPath } = useSidebarReviews();
 	// How many sessions each tab here opened wait on the person, for every parent row, not only the attached one: the
 	// board's own rows (`openedChildRows` over the tabs and that parent's review list).
 	const childrenWaitingOf = useMemo(() => {
@@ -717,21 +718,7 @@ export function Sidebar({
 		}
 		return waiting;
 	}, [localTabs, tabs, reviewByTab]);
-	// Main's review list says how each session an agent opened is, the one identity of an item being its computer and
-	// session file (`reviewKey`), never a tab: a window viewing an opener another window holds has no tab of them, and a
-	// tab the person opens on one (a click) is no tab main listed. Also → the opener's file (exact, where the brief only
-	// names a title that may have changed since).
-	const reviewOfPath = useMemo(
-		() =>
-			new Map(
-				Object.values(reviewByTab).flatMap(items =>
-					items.flatMap(item =>
-						item.sessionPath ? [[reviewKey(item.device, item.sessionPath), item] as const] : [],
-					),
-				),
-			),
-		[reviewByTab],
-	);
+	// The opener's file is exact even when the brief names a title that has since changed.
 	const recordedOpeners = useMemo(() => {
 		const openers = localClosedOpeners(closedChildren);
 		for (const [openerTabId, items] of Object.entries(reviewByTab)) {
