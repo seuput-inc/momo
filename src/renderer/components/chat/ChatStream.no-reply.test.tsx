@@ -4,154 +4,34 @@
  * Claude Code) with `end_turn` or no stop reason; a reply may also write it beside its tool calls. The work card stays,
  * live and after a reload; a reply that only mentions NO_REPLY keeps every word.
  */
-import { parseHTML } from "linkedom";
-import { act } from "react";
-import type { Root } from "react-dom/client";
+import { act, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import type { AgentMessage, AgentSessionEvent, RpcCommand, RpcResponse } from "../../../shared/rpc-types";
-import { I18nProvider } from "../../lib/i18n";
+import type { AgentMessage, AgentSessionEvent } from "../../../shared/rpc-types";
 import { useMessagesStore } from "../../stores/messages";
 import { useSessionStore } from "../../stores/session";
 import { useSettingsStore } from "../../stores/settings";
-import { useTabsStore } from "../../stores/tabs";
-import { useTodoStore } from "../../stores/todo";
-import { useToolsStore } from "../../stores/tools";
+import {
+	host,
+	hydrateSession,
+	installOmp,
+	mount,
+	play,
+	resetStream,
+	stream,
+	unmount,
+} from "./ChatStream.stream-fixture";
 
-const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
-const browser = {
-	matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-	// Frames run: the work card redraws what the store says on the next one (`useFrameSelector`).
-	requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0),
-	cancelAnimationFrame: (handle: number) => clearTimeout(handle),
-	ResizeObserver: class {
-		observe() {}
-		unobserve() {}
-		disconnect() {}
-	},
-};
-Object.assign(globalThis as Record<string, unknown>, {
-	document,
-	window,
-	Event,
-	HTMLElement,
-	Element,
-	Node,
-	IS_REACT_ACT_ENVIRONMENT: true,
-	...browser,
-});
-Object.assign(window, browser);
-
-// Loaded after the DOM above is installed: react-dom and the transcript's modules read it as they load.
-const { createRoot } = await import("react-dom/client");
-const { ChatStream } = await import("./ChatStream");
 const { MessageBubble } = await import("./MessageBubble");
-const { useRpcEvents } = await import("../../hooks/use-rpc-events");
-const { hydrateSession } = await import("../../hooks/session-hydration");
 
-type Batch = (events: AgentSessionEvent[], tabId: string) => void;
-let deliver: Batch = () => {};
-let streaming = false;
-/** What `get_transcript_page` serves: the host's transcript when the window opens. */
-let served: AgentMessage[] = [];
-/** What `get_state` says runs now (`runningToolCallIds`): a non-omp lane's, absent from stock's. */
-let runningIds: string[] | undefined;
-/** Runs as `get_transcript_page` is asked: live events that reach the window while the transcript is read. */
-let onTranscriptRead: (() => void) | undefined;
-let root: Root | undefined;
-let host: HTMLElement;
-
-function respond(command: RpcCommand): RpcResponse {
-	const data =
-		command.type === "get_state"
-			? {
-					sessionId: "s1",
-					cwd: "/repo",
-					isStreaming: streaming,
-					isCompacting: false,
-					messageCount: 0,
-					todoPhases: [],
-					...(runningIds ? { runningToolCallIds: runningIds } : {}),
-				}
-			: command.type === "get_transcript_page"
-				? { messages: served, totalMessages: served.length, startIndex: 0, version: `v${served.length}` }
-				: {};
-	return { type: "response", command: command.type, success: true, data };
-}
-
-/** Main's side of the window: every subscription is accepted, the tab batches reach `deliver`. */
-function installOmp(): void {
-	const unsubscribe = () => () => {};
-	const events = new Proxy(
-		{},
-		{
-			get: (_target, key) =>
-				key === "onTabBatch"
-					? (callback: Batch) => {
-							deliver = callback;
-							return () => {};
-						}
-					: unsubscribe,
-		},
-	);
-	Object.assign(window, {
-		omp: {
-			events,
-			rpc: {
-				command: async (command: RpcCommand) => {
-					if (command.type === "get_transcript_page") onTranscriptRead?.();
-					return respond(command);
-				},
-			},
-			sidecar: { getStatus: async () => ({ status: "ready", cwd: "/repo" }) },
-			sessions: { consumePendingOpen: async () => null },
-			system: { notify: () => {} },
-			prefs: { get: async () => null, set: async () => {} },
-		},
-	});
-}
-
-function Window() {
-	useRpcEvents();
-	return <ChatStream />;
-}
-
-async function open(): Promise<void> {
+async function open(children?: ReactNode): Promise<void> {
 	installOmp();
-	host = document.createElement("div") as unknown as HTMLElement;
-	document.body.append(host as never);
-	root = createRoot(host as unknown as Element);
-	await act(async () =>
-		root?.render(
-			<I18nProvider>
-				<Window />
-			</I18nProvider>,
-		),
-	);
-}
-
-async function play(events: AgentSessionEvent[]): Promise<void> {
-	for (const event of events) {
-		if (event.type === "agent_start") streaming = true;
-		if (event.type === "agent_end") streaming = false;
-	}
-	await act(async () => deliver(events, useTabsStore.getState().activeTabId ?? ""));
+	await mount(children);
 }
 
 afterEach(async () => {
-	await act(async () => root?.unmount());
-	root = undefined;
-	document.body.innerHTML = "";
-	streaming = false;
-	served = [];
-	runningIds = undefined;
-	onTranscriptRead = undefined;
-	deliver = () => {};
-	useMessagesStore.getState().reset();
-	useSessionStore.getState().reset();
+	await unmount();
+	resetStream();
 	useSettingsStore.setState({ showTokenUsage: false });
-	useToolsStore.getState().reset();
-	useTodoStore.getState().reset();
-	useTabsStore.getState().reset();
 });
 
 const now = Date.now();
@@ -244,7 +124,7 @@ it("keeps the same reply footer through the live batch and a fresh transcript re
 		return footer;
 	};
 	expectFooter();
-	served = [
+	stream.served = [
 		user,
 		{
 			...answer,
@@ -296,7 +176,7 @@ describe("a bare NO_REPLY in the transcript", () => {
 		async answer => {
 			useSettingsStore.setState({ showTokenUsage: true });
 			const name = "MCP Tool momo_session_answer";
-			served = [
+			stream.served = [
 				user,
 				...["read-1", "read-2"].flatMap((id, i) => [
 					{
@@ -331,7 +211,7 @@ describe("a bare NO_REPLY in the transcript", () => {
 	);
 
 	it("names the failed check when the model subsequently answered", async () => {
-		served = [
+		stream.served = [
 			user,
 			step,
 			{ ...result, isError: true, details: { exitCode: 1 }, content: "Build failed" },
@@ -348,7 +228,7 @@ describe("a bare NO_REPLY in the transcript", () => {
 		["aborted", "Request was aborted", "stopped"],
 	])("preserves a real %s end after a tool error", async (stopReason, errorMessage, expected) => {
 		const name = "MCP Tool momo_session_answer";
-		served = [
+		stream.served = [
 			user,
 			{ ...step, content: [{ ...call, name }] },
 			{ ...result, toolName: name, isError: true, content: "Invalid arguments" },
@@ -395,7 +275,7 @@ describe("a bare NO_REPLY in the transcript", () => {
 		expect(cards()).toBe(1);
 		expect(text()).not.toContain("NO_REPLY");
 		expect(host.querySelector("[data-turn-meta]")).toBeNull();
-		served = [
+		stream.served = [
 			user,
 			{
 				...final,
@@ -460,7 +340,7 @@ describe("a bare NO_REPLY in the transcript", () => {
 			entryId: "agy-conv-1:e-6",
 			content: [{ type: "text", text: "**NO_REPLY**" }],
 		};
-		served = [
+		stream.served = [
 			user,
 			toolAndDressed,
 			result,
@@ -479,10 +359,6 @@ describe("a bare NO_REPLY in the transcript", () => {
 	});
 
 	it("never renders bare NO_REPLY even when MessageBubble is mounted directly", async () => {
-		installOmp();
-		host = document.createElement("div") as unknown as HTMLElement;
-		document.body.append(host as never);
-		root = createRoot(host as unknown as Element);
 		const direct: AgentMessage[] = [
 			{
 				role: "assistant",
@@ -506,25 +382,17 @@ describe("a bare NO_REPLY in the transcript", () => {
 				timestamp: now + 22,
 			},
 		];
-		await act(async () =>
-			root?.render(
-				<I18nProvider>
-					{direct.map((message, index) => (
-						<MessageBubble key={index} message={message} />
-					))}
-				</I18nProvider>,
-			),
-		);
+		await open(direct.map((message, index) => <MessageBubble key={index} message={message} />));
 		expect(text()).toContain("NO_REPLY 또 있네");
 		expect(text()).toContain("NO_REPLY를 숨겼습니다");
 		expect(host.querySelectorAll(".omp-assistant-turn")).toHaveLength(2);
 	});
 
 	it("never shows in a reloaded history of a worked turn and its four quiet ends", async () => {
-		served = [user, step, result, ...quiet];
+		stream.served = [user, step, result, ...quiet];
 		await open();
 		await act(async () => hydrateSession());
-		expect(useMessagesStore.getState().messages).toHaveLength(served.length);
+		expect(useMessagesStore.getState().messages).toHaveLength(stream.served.length);
 		expect(cards()).toBe(1);
 		expect(text()).toContain("빌드 지켜봐줘");
 		expect(text()).not.toContain("NO_REPLY");
@@ -537,7 +405,7 @@ describe("a bare NO_REPLY in the transcript", () => {
 			timestamp: now + 3,
 			stopReason: "end_turn",
 		};
-		served = [user, step, result, mention];
+		stream.served = [user, step, result, mention];
 		await open();
 		await act(async () => hydrateSession());
 		expect(text()).toContain(MENTION);

@@ -8,13 +8,10 @@
  * shape. A bridge that kept one assistant message open for the whole turn lost the card between calls.
  */
 import { readFileSync } from "node:fs";
-import { parseHTML } from "linkedom";
 import { act } from "react";
-import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { A2UI_CATALOG_ID } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
-import type { AgentMessage, AgentSessionEvent, RpcCommand, RpcResponse } from "../../../shared/rpc-types";
-import { I18nProvider } from "../../lib/i18n";
+import type { AgentMessage, AgentSessionEvent } from "../../../shared/rpc-types";
 import { preloadMarkdownPipeline } from "../../lib/markdown";
 import { useBotsStore } from "../../stores/bots";
 import { useMessagesStore } from "../../stores/messages";
@@ -22,40 +19,21 @@ import { useSessionStore } from "../../stores/session";
 import { SessionRuntimeProvider, setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
-import { useTodoStore } from "../../stores/todo";
 import { selectToolEntry, useToolsStore } from "../../stores/tools";
 import { advance, useTimeoutClock } from "../../test-support/clock";
+import {
+	deliver,
+	host,
+	hydrateSession,
+	installOmp,
+	mount,
+	play,
+	resetStream,
+	StreamWindow,
+	stream,
+	unmount,
+} from "./ChatStream.stream-fixture";
 import { selectLiveStep } from "./work/live-step";
-
-const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
-const browser = {
-	matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-	// Frames run: the work card redraws what the store says on the next one (`useFrameSelector`).
-	requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0),
-	cancelAnimationFrame: (handle: number) => clearTimeout(handle),
-	ResizeObserver: class {
-		observe() {}
-		unobserve() {}
-		disconnect() {}
-	},
-};
-Object.assign(globalThis as Record<string, unknown>, {
-	document,
-	window,
-	Event,
-	HTMLElement,
-	Element,
-	Node,
-	IS_REACT_ACT_ENVIRONMENT: true,
-	...browser,
-});
-Object.assign(window, browser);
-
-// Loaded after the DOM above is installed: react-dom and the transcript's modules read it as they load.
-const { createRoot } = await import("react-dom/client");
-const { ChatStream } = await import("./ChatStream");
-const { useRpcEvents } = await import("../../hooks/use-rpc-events");
-const { hydrateSession } = await import("../../hooks/session-hydration");
 
 /** The frames of a bridge fixture `agent-live-work*.json`. */
 function fixture(name: string): AgentSessionEvent[] {
@@ -69,105 +47,20 @@ function fixture(name: string): AgentSessionEvent[] {
 
 const PROVIDER_CLI_TURN = fixture("agent-live-work.json");
 
-type Batch = (events: AgentSessionEvent[], tabId: string) => void;
-let deliver: Batch = () => {};
-let streaming = false;
-/** What `get_transcript_page` serves: the host's transcript when the window opens. */
-let served: AgentMessage[] = [];
-/** What `get_state` says runs now (`runningToolCallIds`): a non-omp lane's, absent from stock's. */
-let runningIds: string[] | undefined;
-/** Runs as `get_transcript_page` is asked: live events that reach the window while the transcript is read. */
-let onTranscriptRead: (() => void) | undefined;
-let root: Root | undefined;
-let host: HTMLElement;
-
-function respond(command: RpcCommand): RpcResponse {
-	const data =
-		command.type === "get_state"
-			? {
-					sessionId: "s1",
-					cwd: "/repo",
-					isStreaming: streaming,
-					isCompacting: false,
-					messageCount: 0,
-					todoPhases: [],
-					...(runningIds ? { runningToolCallIds: runningIds } : {}),
-				}
-			: command.type === "get_transcript_page"
-				? { messages: served, totalMessages: served.length, startIndex: 0, version: `v${served.length}` }
-				: {};
-	return { type: "response", command: command.type, success: true, data };
-}
-
-/** Main's side of the window: every subscription is accepted, the tab batches reach `deliver`. */
-function installOmp(): void {
-	const unsubscribe = () => () => {};
-	const events = new Proxy(
-		{},
-		{
-			get: (_target, key) =>
-				key === "onTabBatch"
-					? (callback: Batch) => {
-							deliver = callback;
-							return () => {};
-						}
-					: unsubscribe,
-		},
-	);
-	Object.assign(window, {
-		omp: {
-			events,
-			rpc: {
-				commandForTab: async (tabId: string, command: RpcCommand) => {
-					expect(tabId).toBe(useTabsStore.getState().activeTabId);
-					return respond(command);
-				},
-				command: async (command: RpcCommand) => {
-					if (command.type === "get_transcript_page") onTranscriptRead?.();
-					return respond(command);
-				},
-			},
-			sidecar: { getStatus: async () => ({ status: "ready", cwd: "/repo" }) },
-			sessions: { consumePendingOpen: async () => null },
-			system: { notify: () => {} },
-			prefs: { get: async () => null, set: async () => {} },
-		},
-	});
-}
-
-function Window() {
-	useRpcEvents();
-	return <ChatStream />;
+function checkTab(tabId: string): void {
+	expect(tabId).toBe(useTabsStore.getState().activeTabId);
 }
 
 async function open(tabId?: string): Promise<void> {
-	installOmp();
-	const runtime = tabId ? ensureTabRuntime(tabId) : undefined;
-	if (tabId) setFocusedSessionRuntime(tabId);
-	host = document.createElement("div") as unknown as HTMLElement;
-	document.body.append(host as never);
-	root = createRoot(host as unknown as Element);
-	await act(async () =>
-		root?.render(
-			<I18nProvider>
-				{runtime ? (
-					<SessionRuntimeProvider runtime={runtime}>
-						<Window />
-					</SessionRuntimeProvider>
-				) : (
-					<Window />
-				)}
-			</I18nProvider>,
-		),
+	installOmp("/repo", checkTab);
+	if (!tabId) return mount();
+	const runtime = ensureTabRuntime(tabId);
+	setFocusedSessionRuntime(tabId);
+	await mount(
+		<SessionRuntimeProvider runtime={runtime}>
+			<StreamWindow />
+		</SessionRuntimeProvider>,
 	);
-}
-
-async function play(events: AgentSessionEvent[]): Promise<void> {
-	for (const event of events) {
-		if (event.type === "agent_start") streaming = true;
-		if (event.type === "agent_end") streaming = false;
-	}
-	await act(async () => deliver(events, useTabsStore.getState().activeTabId ?? ""));
 }
 
 /** The frames up to and including the `count`th one `match` picks. */
@@ -197,19 +90,8 @@ function transcript() {
 }
 
 afterEach(async () => {
-	await act(async () => root?.unmount());
-	root = undefined;
-	document.body.innerHTML = "";
-	streaming = false;
-	served = [];
-	runningIds = undefined;
-	onTranscriptRead = undefined;
-	deliver = () => {};
-	useMessagesStore.getState().reset();
-	useSessionStore.getState().reset();
-	useToolsStore.getState().reset();
-	useTodoStore.getState().reset();
-	useTabsStore.getState().reset();
+	await unmount();
+	resetStream();
 	useBotsStore.getState().reset();
 });
 
@@ -217,7 +99,7 @@ it.each(["generate_image", "momo_generate_image"])(
 	"keeps the %s result beside a reply linking the image",
 	async name => {
 		const image = { type: "image" as const, data: "iVBORw0KGgo=", mimeType: "image/png" };
-		served = [
+		stream.served = [
 			{ role: "user", content: "Draw a cat.", timestamp: 1 },
 			{
 				role: "assistant",
@@ -281,7 +163,7 @@ describe("a completed A2UI call in the compact transcript", () => {
 			},
 			{ version: "1.0", updateDataModel: { surfaceId, value: { shot: { url: "shots/한 face.jpg" } } } },
 		];
-		served = [
+		stream.served = [
 			{ role: "user", content: "Show the portrait.", timestamp: 1 },
 			{ role: "assistant", content: [{ type: "toolCall", id, name, arguments: { messages } }], timestamp: 2 },
 			{
@@ -345,7 +227,7 @@ describe("a completed A2UI call in the compact transcript", () => {
 	] as const)("draws %s once beside the folded work card", async (name, args) => {
 		const read = { type: "toolCall" as const, name: "read", id: "read", arguments: { path: "report.json" } };
 		const view = { type: "toolCall" as const, name, id: "view", arguments: args };
-		served = [
+		stream.served = [
 			{ role: "user", content: "Show the report.", timestamp: 1 },
 			{ role: "assistant", content: [read, view], timestamp: 2 },
 			{
@@ -470,7 +352,7 @@ describe("a bot chat on this computer or a paired host", () => {
 				expect(transcript().cardText).not.toContain("MCP Tool");
 			};
 			await check();
-			served = [
+			stream.served = [
 				user,
 				route,
 				call,
@@ -480,7 +362,7 @@ describe("a bot chat on this computer or a paired host", () => {
 			await play([
 				{ type: "tool_execution_end", toolCallId: "patch", toolName: name, result, isError: false },
 				{ type: "message_end", message: result },
-				{ type: "agent_end", messages: served },
+				{ type: "agent_end", messages: stream.served },
 			]);
 			await check();
 			await act(async () => {
@@ -534,11 +416,16 @@ describe("a bot chat on this computer or a paired host", () => {
 			{ type: "tool_execution_start", toolCallId: id, toolName: name, args },
 		]);
 		expect(board()).toEqual(["Build green"]);
-		served = [user, call, result, { role: "assistant", content: "NO_REPLY", stopReason: "stop", timestamp: 4 }];
+		stream.served = [
+			user,
+			call,
+			result,
+			{ role: "assistant", content: "NO_REPLY", stopReason: "stop", timestamp: 4 },
+		];
 		await play([
 			{ type: "tool_execution_end", toolCallId: id, toolName: name, result, isError: false },
 			{ type: "message_end", message: result },
-			{ type: "agent_end", messages: served },
+			{ type: "agent_end", messages: stream.served },
 		]);
 		expect(board()).toEqual(["Build green"]);
 		await act(async () => {
@@ -701,8 +588,8 @@ describe("a window that opens a Provider CLI tab mid-turn", () => {
 	const cut = upTo(frames, isType("tool_execution_start"), 2);
 
 	it("shows the steps so far and the call running now, then commits each once", async () => {
-		served = endedMessages(frames.slice(0, cut));
-		streaming = true;
+		stream.served = endedMessages(frames.slice(0, cut));
+		stream.streaming = true;
 		await open();
 		// The window reads the tab as one opening it, or coming back to it, does.
 		await act(async () => hydrateSession());
@@ -846,9 +733,9 @@ describe("a window that opens a step's two calls mid-turn", () => {
 	const first = upTo(frames, isType("tool_execution_start"));
 
 	it("shows the call the host runs as running and the other waiting", async () => {
-		served = endedMessages(frames.slice(0, first));
-		streaming = true;
-		runningIds = ["call_sleep"];
+		stream.served = endedMessages(frames.slice(0, first));
+		stream.streaming = true;
+		stream.runningIds = ["call_sleep"];
 		await open();
 		await act(async () => hydrateSession());
 		expect([...toolEntries().values()].map(entry => [entry.toolName, entry.status])).toEqual([
@@ -882,9 +769,9 @@ describe("a window that opens a step's two calls after a prompt sent mid-turn", 
 	};
 
 	it("shows the call the host runs as running and the other waiting", async () => {
-		served = [...endedMessages(frames.slice(0, first)), steer];
-		streaming = true;
-		runningIds = ["call_sleep"];
+		stream.served = [...endedMessages(frames.slice(0, first)), steer];
+		stream.streaming = true;
+		stream.runningIds = ["call_sleep"];
 		await open();
 		await act(async () => hydrateSession());
 		expect(statusOf("call_sleep")).toBe("running");
@@ -935,9 +822,9 @@ describe("a window whose transcript read live events overtook", () => {
 	};
 
 	it("keeps the events' calls and the untouched call waiting", async () => {
-		served = [user, step];
-		streaming = true;
-		runningIds = ["call_1"];
+		stream.served = [user, step];
+		stream.streaming = true;
+		stream.runningIds = ["call_1"];
 		const overtake = () =>
 			deliver(
 				[
@@ -963,7 +850,7 @@ describe("a window whose transcript read live events overtook", () => {
 		await act(async () => hydrateSession());
 		expect([statusOf("call_1"), statusOf("call_2"), statusOf("call_3")]).toEqual(["running", "pending", "pending"]);
 		// The tab is read again (the window returns to it) and the events reach it while the transcript is read.
-		onTranscriptRead = overtake;
+		stream.onTranscriptRead = overtake;
 		await act(async () => hydrateSession());
 		expect(statusOf("call_1")).toBe("done");
 		expect(statusOf("call_2")).toBe("running");
@@ -1028,10 +915,10 @@ describe("a prompt sent while the turn runs", () => {
 			"user",
 			"assistant",
 		]);
-		await act(async () => root?.unmount());
+		await unmount();
 		useMessagesStore.getState().reset();
 		useToolsStore.getState().reset();
-		served = end.messages ?? [];
+		stream.served = end.messages ?? [];
 		await open();
 		await act(async () => hydrateSession());
 		expect(entryOrder()).toEqual(committed);
@@ -1091,14 +978,14 @@ describe("an omp turn whose error the auto-retry answered past", () => {
 	};
 
 	it("reads the card as complete when the retry answered", async () => {
-		served = [user, step, result, error(true), reply];
+		stream.served = [user, step, result, error(true), reply];
 		await open();
 		await act(async () => hydrateSession());
 		expect(cardState()).toBe("complete");
 	});
 
 	it("reads the card as failed when the error ended the turn", async () => {
-		served = [user, step, result, error(false)];
+		stream.served = [user, step, result, error(false)];
 		await open();
 		await act(async () => hydrateSession());
 		expect(cardState()).toBe("failed");
