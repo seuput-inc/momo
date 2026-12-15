@@ -6774,17 +6774,22 @@ async fn aborted_and_failed_turns_wake_once_each_even_when_the_sweep_missed_the_
     }
 }
 
-async fn run_ptc(control: &AgentControl, caller: &str, plan: Value) -> (Value, bool) {
+fn coordinator_call() -> super::super::CallId {
     static NEXT_CALL: AtomicU64 = AtomicU64::new(1);
-    let call = super::super::CallId {
+    super::super::CallId {
         id: format!(
             "coordinator-call-{}",
             NEXT_CALL.fetch_add(1, Ordering::Relaxed)
         ),
         resent: false,
         local_session: None,
-    };
-    let out = control.run(caller, "momo_ptc", plan, Some(call)).await;
+    }
+}
+
+async fn run_ptc(control: &AgentControl, caller: &str, plan: Value) -> (Value, bool) {
+    let out = control
+        .run(caller, "momo_ptc", plan, Some(coordinator_call()))
+        .await;
     assert!(out.text.len() <= 8192);
     (
         serde_json::from_str(&out.text).unwrap_or_else(|_| panic!("{}", out.text)),
@@ -6798,15 +6803,19 @@ fn check_page(exit: u32) -> Value {
     ],"totalMessages":1}})
 }
 
-#[tokio::test]
-async fn ptc_coordinator_collects_merges_and_opens_the_next_managed_worker() {
-    let root = Scratch::new();
+// Start each path from a fresh board. Only the model-facing calls below count,
+// excluding fixture setup, the plan's internal calls and subsequent visibility probes.
+async fn coordinator_calls(
+    root: &Scratch,
+    plan: Option<Value>,
+) -> (AgentControl, Value, Vec<String>) {
     let receiver = Arc::new(Mutex::new(None));
     let worker = bot_flow::worker_main(receiver.clone());
     let git = main_of(|method, _| {
         (method == "mergeBranch").then(|| json!({"merged":true,"sha":"abcd123"}))
     });
-    let (control, asked, board) = ada(&root, Mails::default(), move |method, args| match method {
+    let (control, asked, board) = ada(root, Mails::default(), move |method, args| match method {
+        "args.parse" => Some(super::super::desktop::args::parse(args)),
         "branchFacts" | "branchEvidence" | "mergeBranch" => Some(git(method, args).unwrap()),
         "command" if args["command"]["type"] == "get_transcript_page" => Some(check_page(0)),
         _ => worker(method, args),
@@ -6827,7 +6836,71 @@ async fn ptc_coordinator_collects_merges_and_opens_the_next_managed_worker() {
     world["tabs"][2]["worktree"] = worktree("omp/agent/a");
     crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
 
-    let (result, error) = run_ptc(&control, "bot1", json!({
+    let item = control
+        .items()
+        .find(&board, "#1")
+        .unwrap()
+        .unwrap()
+        .id
+        .clone();
+    let direct = [
+        ("momo_sessions", json!({"mine":true})),
+        ("momo_item", json!({"action":"show","item":"#1"})),
+        ("momo_compare", json!({"sessions":["send1"]})),
+        ("momo_merge", json!({"session":"send1"})),
+        (
+            "momo_session_open",
+            json!({"item":item,"worktree":false,"message":"Continue."}),
+        ),
+    ];
+    let requests = plan.map_or_else(|| direct.to_vec(), |args| vec![("momo_ptc", args)]);
+    asked.lock().unwrap().clear();
+    let mut replies = Vec::new();
+    for (tool, args) in requests {
+        let out = control
+            .run("bot1", tool, args, Some(coordinator_call()))
+            .await;
+        assert!(!out.is_error, "{tool}: {}", out.text);
+        replies.push(out.text);
+    }
+    *receiver.lock().unwrap() = None;
+
+    // Both paths must dispatch the same resolved arguments. Only the two
+    // independent reads may arrive in either order.
+    let events = asked.lock().unwrap();
+    let mut dispatched: Vec<_> = events
+        .iter()
+        .filter(|(method, _)| method == "args.parse")
+        .map(|(_, req)| (req["tool"].as_str().unwrap(), req["args"].clone()))
+        .collect();
+    if dispatched.first() == Some(&direct[1]) {
+        dispatched.swap(0, 1);
+    }
+    assert_eq!(dispatched, direct);
+    let calls: Vec<_> = events
+        .iter()
+        .filter(|(method, _)| matches!(method.as_str(), "mergeBranch" | "spawn"))
+        .map(|(m, _)| m.clone())
+        .collect();
+    assert_eq!(calls, ["mergeBranch", "spawn"]);
+
+    let store = control.items();
+    let assigned = store
+        .find(&board, "#1")
+        .unwrap()
+        .unwrap()
+        .work
+        .as_ref()
+        .unwrap();
+    assert_eq!(assigned.accepted_tab.as_deref(), Some("work1"));
+    assert_eq!(assigned.session.as_deref(), Some("/s/work.jsonl"));
+    drop(store);
+    (control, world, replies)
+}
+
+fn coordinator_plan() -> Value {
+    json!({
+        "request_id":"land-and-open",
         "steps":[
             {"id":"workers","tool":"momo_sessions","args":{"mine":true},"group":"look"},
             {"id":"task","tool":"momo_item","args":{"action":"show","item":"#1"},"group":"look"},
@@ -6840,9 +6913,14 @@ async fn ptc_coordinator_collects_merges_and_opens_the_next_managed_worker() {
         ],
         "select":["task/worker","compare/mergeReady","compare/sessions/0/mergeable","compare/sessions/0/mergeReady",
             "land/status","land/sha","next/status","next/session","next/tabId"]
-    })).await;
-    *receiver.lock().unwrap() = None;
-    assert!(!error, "{result}");
+    })
+}
+
+#[tokio::test]
+async fn ptc_coordinator_collects_merges_and_opens_the_next_managed_worker() {
+    let root = Scratch::new();
+    let (control, mut world, replies) = coordinator_calls(&root, Some(coordinator_plan())).await;
+    let result: Value = serde_json::from_str(&replies[0]).unwrap();
     assert_eq!(result["ops"].as_array().unwrap().len(), 5);
     assert!(
         result["ops"]
@@ -6866,15 +6944,6 @@ async fn ptc_coordinator_collects_merges_and_opens_the_next_managed_worker() {
             "next/status":"opened","next/session":"work1","next/tabId":"work1"})
     );
     assert!(!result.to_string().contains("Private task"));
-    let calls: Vec<_> = asked
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(method, _)| matches!(method.as_str(), "mergeBranch" | "spawn"))
-        .map(|(m, _)| m.clone())
-        .collect();
-    assert_eq!(calls, ["mergeBranch", "spawn"]);
-
     // The board's v1 list omits work credentials. Both reads should project the
     // same live worker and stop naming it as soon as it becomes hidden.
     for (version, expected) in [(2, json!("work1")), (3, Value::Null)] {
@@ -6893,16 +6962,34 @@ async fn ptc_coordinator_collects_merges_and_opens_the_next_managed_worker() {
             json!({"one/worker":expected, "all/items/0/worker":expected})
         );
     }
-    let store = control.items();
-    let assigned = store
-        .find(&board, "#1")
-        .unwrap()
-        .unwrap()
-        .work
-        .as_ref()
-        .unwrap();
-    assert_eq!(assigned.accepted_tab.as_deref(), Some("work1"));
-    assert_eq!(assigned.session.as_deref(), Some("/s/work.jsonl"));
+}
+
+#[tokio::test]
+async fn ptc_coordinator_reduces_model_calls_and_response_bytes() {
+    let mut plan = coordinator_plan();
+    plan["select"] = json!(["land/sha", "next/session"]);
+    let (_, _, before) = coordinator_calls(&Scratch::new(), None).await;
+    let (_, _, after) = coordinator_calls(&Scratch::new(), Some(plan)).await;
+    assert_eq!((before.len(), after.len()), (5, 1));
+    let result: Value = serde_json::from_str(&after[0]).unwrap();
+    assert_eq!(
+        result["selected"],
+        json!({"land/sha":"abcd123","next/session":"work1"})
+    );
+    assert_eq!(result["truncated"], false);
+    // Count the entire UTF-8 tool text, including all PTC receipts. The fixture's
+    // timestamps and generated item ids have fixed widths.
+    let bytes = |replies: &[String]| replies.iter().map(String::len).sum::<usize>();
+    let (direct, batched) = (bytes(&before), bytes(&after));
+    let saved = |a: usize, b: usize| 100.0 * (1.0 - b as f64 / a as f64);
+    eprintln!(
+        "model calls {} -> {} ({:.0}% fewer), response bytes {direct} -> {batched} ({:.2}% fewer)",
+        before.len(),
+        after.len(),
+        saved(before.len(), after.len()),
+        saved(direct, batched)
+    );
+    assert_eq!((direct, batched), (820, 380));
 }
 
 #[tokio::test]

@@ -7342,6 +7342,7 @@ mod tests {
                 Some("defaultCoordinator"),
                 Role::Coordinator,
                 &[
+                    "momo_ptc",
                     "momo_item",
                     "momo_session_open",
                     "momo_a2ui",
@@ -8314,7 +8315,10 @@ mod tests {
                 folder: folder.path().to_string_lossy().into_owned(),
                 first_run: false,
             });
-            for text in [chat, worker, lane.standing_instructions().unwrap()] {
+            let bot = lane.standing_instructions().unwrap();
+            assert_eq!(bot.matches("momo_ptc").count(), 1, "{backend:?}");
+            assert!(!chat.contains("momo_ptc") && !worker.contains("momo_ptc"));
+            for text in [chat, worker, bot] {
                 assert_eq!(text.matches("extensions.install_mcp").count(), 1);
                 for term in [
                     "momo mcp test",

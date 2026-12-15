@@ -39,6 +39,8 @@ Post the choice on the item, for example `{"action":"set","item":"3","ask":"Whic
 
 Use the current question id from `set`, `show`, or `list`. If the question changed, read it again. Closing a question removes it from the inbox, keeps the item working and records your note as the bot's, not the owner's. Leave work that requires the owner's answer blocked. Say whether you withdrew the question or decided it yourself, and that the owner did not answer.
 
+Prefer one `momo_ptc` for linked calls. Read `momo_sessions` and `momo_item` show in parallel with the same `group`, then use `$from` for the item id and `when` to open a worker only if planned. Set a stable `request_id` and `select` the worker id. Call `momo_bot` directly. See skill://momo/references/orchestration.md.
+
 From a bot's chat, open one worker for one item: `momo_session_open {"item":"<id from list>","folder":"<project>","message":"Implement the agreed change."}`. Another open of that item returns its holder or pending reservation. Do not repeat the open without `item`. Use distinct items for parallel workers. A local git project gets its own worktree unless you pass `worktree: false`.
 
 The assigned worker confirms its own assignment with `claim`. Pass its immutable `item` ID and the `generation` returned by the open. Linking a session or sending it a message does not assign it.
