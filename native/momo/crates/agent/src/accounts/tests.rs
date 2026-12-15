@@ -29,9 +29,9 @@ use super::store::{
     AccountRegistry, resolve_isolated_dir, validate_isolated_env_entry, validate_safe_segment,
 };
 use super::types::{
-    AccountModelRef, AccountRuntimeKind, AccountStatus, AccountStorageSummary, AddApiRequest,
-    AddCliStartRequest, AddOmpRequest, CliAddMode, FallbackConfig, FallbackTrigger, OmpAddMode,
-    OrchestrationConfig, UpdateAccountRequest,
+    AccountModelDescriptor, AccountModelRef, AccountRuntimeKind, AccountStatus,
+    AccountStorageSummary, AddApiRequest, AddCliStartRequest, AddOmpRequest, CliAddMode,
+    FallbackConfig, FallbackTrigger, OmpAddMode, OrchestrationConfig, UpdateAccountRequest,
 };
 
 fn test_ctx(user_data: PathBuf) -> IpcContext {
@@ -1277,37 +1277,62 @@ async fn a_claude_refresh_completes_only_a_builtin_list_from_the_newest_copy() {
     );
 }
 
+fn write_claude_catalog_copy(dir: &Path) {
+    fs::write(
+        dir.join("cache/model-catalog/org-hash-cc.json"),
+        claude_catalog_copy(1_796_310_639_609).to_string(),
+    )
+    .unwrap();
+}
+
+fn write_stored_claude_catalog(
+    reg: &AccountRegistry,
+    models: serde_json::Value,
+    cli_version: Option<&str>,
+    refreshed_at: Option<u64>,
+) {
+    let mut account = json!({
+        "id": "claude", "kind": "provider_cli",
+        "backend": {"kind": "provider_cli", "provider": "claude_code"},
+        "label": "Claude Code", "enabled": true,
+        "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
+            "env_var": "CLAUDE_CONFIG_DIR"},
+        "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
+    });
+    if let Some(time) = refreshed_at {
+        account["modelsRefreshedAt"] = json!(time);
+    }
+    if let Some(version) = cli_version {
+        account["modelsCliVersion"] = json!(version);
+    }
+    account["cachedModels"] = models;
+    fs::write(
+        reg.accounts_file(),
+        json!({"version": 2, "revision": 0, "accounts": [account]}).to_string(),
+    )
+    .unwrap();
+}
+
+fn load_claude_catalog_with_copy(
+    models: serde_json::Value,
+    cli_version: Option<&str>,
+) -> Vec<AccountModelDescriptor> {
+    let profile = tempfile::tempdir().unwrap();
+    let dir = profile.path().join("accounts/claude_code/fixture");
+    fs::create_dir_all(dir.join("cache/model-catalog")).unwrap();
+    write_claude_catalog_copy(&dir);
+    let reg = AccountRegistry::new(profile.path());
+    write_stored_claude_catalog(&reg, models, cli_version, None);
+    reg.list().unwrap().accounts.remove(0).cached_models
+}
+
 /// A catalog v0.7.4 stored from an older Claude Code (no resolved ids, no description kept): its rows' ids are the bare
 /// aliases (`opus` "Opus"). The account's catalog copy names those aliases, so the first load after the update heals
 /// it to the versioned models, each alias still answering; a custom model option ("Work", no alias of the copy) beside
 /// a settled catalog completes nothing.
 #[test]
 fn a_stored_v074_alias_id_claude_catalog_heals_from_the_copy_alias_targets() {
-    let load = |stored: serde_json::Value| {
-        let profile = tempfile::tempdir().unwrap();
-        let dir = profile.path().join("accounts/claude_code/fixture");
-        fs::create_dir_all(dir.join("cache/model-catalog")).unwrap();
-        fs::write(
-            dir.join("cache/model-catalog/org-hash-cc.json"),
-            claude_catalog_copy(1_796_310_639_609).to_string(),
-        )
-        .unwrap();
-        let reg = AccountRegistry::new(profile.path());
-        fs::write(
-            reg.accounts_file(),
-            json!({"version": 2, "revision": 0, "accounts": [{
-                "id": "claude", "kind": "provider_cli",
-                "backend": {"kind": "provider_cli", "provider": "claude_code"},
-                "label": "Claude Code", "enabled": true,
-                "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
-                    "env_var": "CLAUDE_CONFIG_DIR"},
-                "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
-                "modelsCliVersion": "2.1.336", "cachedModels": stored}]})
-            .to_string(),
-        )
-        .unwrap();
-        reg.list().unwrap().accounts[0].cached_models.clone()
-    };
+    let load = |stored| load_claude_catalog_with_copy(stored, Some("2.1.336"));
     let healed = load(json!([
         {"id": "opus", "name": "Opus", "provider": "anthropic"},
         {"id": "sonnet", "name": "Sonnet", "provider": "anthropic"},
@@ -1345,34 +1370,13 @@ fn a_stored_v074_alias_id_claude_catalog_heals_from_the_copy_alias_targets() {
 #[test]
 fn a_stored_alias_row_heals_only_under_its_targets_family_name() {
     let load = |rows: &[(&str, &str)]| {
-        let profile = tempfile::tempdir().unwrap();
-        let dir = profile.path().join("accounts/claude_code/fixture");
-        fs::create_dir_all(dir.join("cache/model-catalog")).unwrap();
-        fs::write(
-            dir.join("cache/model-catalog/org-hash-cc.json"),
-            claude_catalog_copy(1_796_310_639_609).to_string(),
-        )
-        .unwrap();
-        let reg = AccountRegistry::new(profile.path());
-        fs::write(
-            reg.accounts_file(),
-            json!({"version": 2, "revision": 0, "accounts": [{
-                "id": "claude", "kind": "provider_cli",
-                "backend": {"kind": "provider_cli", "provider": "claude_code"},
-                "label": "Claude Code", "enabled": true,
-                "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
-                    "env_var": "CLAUDE_CONFIG_DIR"},
-                "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
-                "modelsCliVersion": "2.1.336",
-                "cachedModels": rows.iter().map(|(id, name)| json!({"id": id, "name": name, "provider": "anthropic"}))
-                    .collect::<Vec<_>>()}]})
-            .to_string(),
-        )
-        .unwrap();
-        reg.list().unwrap().accounts[0]
-            .cached_models
+        let models = rows
             .iter()
-            .map(|m| (m.id.clone(), m.name.clone()))
+            .map(|(id, name)| json!({"id": id, "name": name, "provider": "anthropic"}))
+            .collect();
+        load_claude_catalog_with_copy(models, Some("2.1.336"))
+            .into_iter()
+            .map(|m| (m.id, m.name))
             .collect::<Vec<_>>()
     };
     let healed = load(&[("opus", "Opus")]);
@@ -1394,37 +1398,14 @@ fn a_stored_alias_row_heals_only_under_its_targets_family_name() {
 /// model a server refresh left out is not brought back by the next start.
 #[test]
 fn a_settled_claude_catalog_loads_without_the_copy() {
-    let profile = tempfile::tempdir().unwrap();
-    let dir = profile.path().join("accounts/claude_code/fixture");
-    fs::create_dir_all(dir.join("cache/model-catalog")).unwrap();
-    fs::write(
-        dir.join("cache/model-catalog/org-hash-cc.json"),
-        claude_catalog_copy(1_796_310_639_609).to_string(),
-    )
-    .unwrap();
-    let reg = AccountRegistry::new(profile.path());
-    fs::write(
-        reg.accounts_file(),
-        json!({"version": 2, "revision": 0, "accounts": [{
-            "id": "claude", "kind": "provider_cli",
-            "backend": {"kind": "provider_cli", "provider": "claude_code"},
-            "label": "Claude Code", "enabled": true,
-            "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
-                "env_var": "CLAUDE_CONFIG_DIR"},
-            "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
-            "cachedModels": [
-                {"id": "claude-opus-5-5", "name": "Opus 5.5", "provider": "anthropic", "aliases": ["opus"]},
-                {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "provider": "anthropic"},
-            ],
-        }]})
-        .to_string(),
-    )
-    .unwrap();
-    let names: Vec<String> = reg.list().unwrap().accounts[0]
-        .cached_models
-        .iter()
-        .map(|m| m.name.clone())
-        .collect();
+    let models = load_claude_catalog_with_copy(
+        json!([
+            {"id": "claude-opus-5-5", "name": "Opus 5.5", "provider": "anthropic", "aliases": ["opus"]},
+            {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "provider": "anthropic"},
+        ]),
+        None,
+    );
+    let names: Vec<String> = models.into_iter().map(|m| m.name).collect();
     assert_eq!(names, ["Opus 5.5", "Sonnet 5.5"]);
 }
 
@@ -1445,11 +1426,7 @@ fn a_stored_v074_family_only_claude_catalog_loads_with_every_version() {
         .to_string(),
     )
     .unwrap();
-    fs::write(
-        dir.join("cache/model-catalog/org-hash-cc.json"),
-        claude_catalog_copy(1_796_310_639_609).to_string(),
-    )
-    .unwrap();
+    write_claude_catalog_copy(&dir);
     fs::write(
         dir.join("cache/model-catalog/org-hash-cc.headless-failed.json"),
         json!({"failedAt": 1_796_347_579_738_u64, "failures": 1}).to_string(),
@@ -1461,26 +1438,17 @@ fn a_stored_v074_family_only_claude_catalog_loads_with_every_version() {
         json!({"id": id, "name": name, "provider": "anthropic", "reasoning": true,
             "reasoningEfforts": efforts, "aliases": aliases})
     };
-    fs::write(
-        reg.accounts_file(),
-        json!({"version": 2, "revision": 0, "accounts": [{
-            "id": "claude", "kind": "provider_cli",
-            "backend": {"kind": "provider_cli", "provider": "claude_code"},
-            "label": "Claude Code", "enabled": true,
-            "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
-                "env_var": "CLAUDE_CONFIG_DIR"},
-            "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
-            "modelsRefreshedAt": 1_796_372_071_780_u64, "modelsCliVersion": "2.1.336",
-            "cachedModels": [
-                stored("claude-opus-5-5", "Opus", &["opus", "default"]),
-                stored("claude-fable-5-2", "Fable", &["claude-fable-5-2[1m]"]),
-                stored("claude-sonnet-5-5", "Sonnet", &["sonnet"]),
-                stored("claude-haiku-5-5", "Haiku", &["haiku"]),
-            ],
-        }]})
-        .to_string(),
-    )
-    .unwrap();
+    write_stored_claude_catalog(
+        &reg,
+        json!([
+            stored("claude-opus-5-5", "Opus", &["opus", "default"]),
+            stored("claude-fable-5-2", "Fable", &["claude-fable-5-2[1m]"]),
+            stored("claude-sonnet-5-5", "Sonnet", &["sonnet"]),
+            stored("claude-haiku-5-5", "Haiku", &["haiku"]),
+        ]),
+        Some("2.1.336"),
+        Some(1_796_372_071_780),
+    );
     let listed = reg.list().unwrap();
     let models = &listed.accounts[0].cached_models;
     let names: Vec<(&str, &str)> = models
@@ -1533,24 +1501,16 @@ fn a_stored_claude_default_alias_loads_as_its_model_name() {
         json!({"id": "claude-opus-5-5", "name": name, "provider": "anthropic", "reasoning": true,
             "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"]})
     };
-    fs::write(
-        reg.accounts_file(),
-        json!({"version": 2, "revision": 0, "accounts": [{
-            "id": "claude", "kind": "provider_cli",
-            "backend": {"kind": "provider_cli", "provider": "claude_code"},
-            "label": "Claude Code", "enabled": true,
-            "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
-                "env_var": "CLAUDE_CONFIG_DIR"},
-            "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
-            "cachedModels": [
-                opus("Default (recommended)"),
-                opus("Opus 5.5"),
-                {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "provider": "anthropic", "reasoning": true},
-            ],
-        }]})
-        .to_string(),
-    )
-    .unwrap();
+    write_stored_claude_catalog(
+        &reg,
+        json!([
+            opus("Default (recommended)"),
+            opus("Opus 5.5"),
+            {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "provider": "anthropic", "reasoning": true},
+        ]),
+        None,
+        None,
+    );
     let listed = reg.list().unwrap();
     let names: Vec<(&str, &str)> = listed.accounts[0]
         .cached_models
@@ -1584,24 +1544,16 @@ fn a_role_saved_on_the_claude_default_alias_keeps_its_effort_and_fast() {
     let profile = tempfile::tempdir().unwrap();
     fs::create_dir_all(profile.path().join("accounts/claude_code/fixture")).unwrap();
     let reg = AccountRegistry::new(profile.path());
-    fs::write(
-        reg.accounts_file(),
-        json!({"version": 2, "revision": 0, "accounts": [{
-            "id": "claude", "kind": "provider_cli",
-            "backend": {"kind": "provider_cli", "provider": "claude_code"},
-            "label": "Claude Code", "enabled": true,
-            "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "claude_code/fixture",
-                "env_var": "CLAUDE_CONFIG_DIR"},
-            "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1, "modelsSource": "live",
-            "cachedModels": [
-                {"id": "sonnet", "name": "Sonnet 5.5", "provider": "anthropic", "reasoningEfforts": ["low", "high"]},
-                {"id": "opus", "name": "Opus 5.5", "provider": "anthropic", "aliases": ["default"],
-                    "reasoningEfforts": ["low", "high", "max"], "serviceTiers": ["fast"]},
-            ],
-        }]})
-        .to_string(),
-    )
-    .unwrap();
+    write_stored_claude_catalog(
+        &reg,
+        json!([
+            {"id": "sonnet", "name": "Sonnet 5.5", "provider": "anthropic", "reasoningEfforts": ["low", "high"]},
+            {"id": "opus", "name": "Opus 5.5", "provider": "anthropic", "aliases": ["default"],
+                "reasoningEfforts": ["low", "high", "max"], "serviceTiers": ["fast"]},
+        ]),
+        None,
+        None,
+    );
     let saved = reg.orchestration_update(OrchestrationConfig {
         worker: Some(AccountModelRef {
             account_id: "claude".into(),

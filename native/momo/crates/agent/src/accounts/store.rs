@@ -112,6 +112,21 @@ struct TerminalCliLogin {
     response: CliLoginStatusResponse,
 }
 
+const CLI_LOGIN_CANCELLED: &str = "CLI sign-in was cancelled.";
+
+impl CliLoginStatusResponse {
+    fn not_found(login_id: &str) -> Self {
+        Self {
+            device_code: None,
+            login_id: login_id.to_owned(),
+            account_id: None,
+            auth_url: None,
+            status: "not_found".to_owned(),
+            error: Some("login session not found".to_owned()),
+        }
+    }
+}
+
 const PENDING_CLEANUP_FILE_NAME: &str = "accounts-pending-cleanup.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1805,14 +1820,7 @@ impl AccountRegistry {
     /// `"error"` outcome) for a CLI login session started by local desktop.
     pub fn cli_login_status(&self, login_id: &str) -> CliLoginStatusResponse {
         self.cli_login_status_for_caller(login_id, "local")
-            .unwrap_or_else(|_| CliLoginStatusResponse {
-                device_code: None,
-                login_id: login_id.to_owned(),
-                account_id: None,
-                auth_url: None,
-                status: "not_found".to_owned(),
-                error: Some("login session not found".to_owned()),
-            })
+            .unwrap_or_else(|_| CliLoginStatusResponse::not_found(login_id))
     }
 
     /// Returns the status for `login_id` strictly scoped to the caller that started it
@@ -1843,14 +1851,7 @@ impl AccountRegistry {
             }
             return Ok(terminal.response);
         }
-        Ok(CliLoginStatusResponse {
-            device_code: None,
-            login_id: login_id.to_owned(),
-            account_id: None,
-            auth_url: None,
-            status: "not_found".to_owned(),
-            error: Some("login session not found".to_owned()),
-        })
+        Ok(CliLoginStatusResponse::not_found(login_id))
     }
 
     pub async fn answer_cli_login(
@@ -1875,7 +1876,26 @@ impl AccountRegistry {
             .map_err(|_| "Sign-in has ended.".to_owned())
     }
 
-    fn record_terminal_login(&self, owner_key: String, response: CliLoginStatusResponse) {
+    fn record_terminal_login(
+        &self,
+        owner_key: String,
+        login_id: &str,
+        account_id: String,
+        auth_url: Option<String>,
+        error: Option<String>,
+    ) {
+        let status = match error {
+            Some(_) => "error",
+            None => "completed",
+        };
+        let response = CliLoginStatusResponse {
+            device_code: None,
+            login_id: login_id.to_owned(),
+            account_id: Some(account_id),
+            auth_url,
+            status: status.to_owned(),
+            error,
+        };
         let mut map = self.terminal_logins.relock();
         if map.len() >= 64 {
             map.clear();
@@ -2673,6 +2693,15 @@ impl AccountRegistry {
                         }
                     }
                     let captured_url = bg_auth_url.relock().clone();
+                    let record_terminal = |error| {
+                        registry.record_terminal_login(
+                            bg_owner_key,
+                            &bg_login_id,
+                            bg_account_id.clone(),
+                            captured_url,
+                            error,
+                        );
+                    };
 
                     let mut retain_pending_for_cancel_retry = false;
                     if cancelled {
@@ -2724,17 +2753,7 @@ impl AccountRegistry {
                             }
                         }
                         if cleanup_succeeded {
-                            registry.record_terminal_login(
-                                bg_owner_key.clone(),
-                                CliLoginStatusResponse {
-                                    device_code: None,
-                                    login_id: bg_login_id.clone(),
-                                    account_id: Some(bg_account_id.clone()),
-                                    auth_url: captured_url,
-                                    status: "error".to_owned(),
-                                    error: Some("CLI sign-in was cancelled.".to_owned()),
-                                },
-                            );
+                            record_terminal(Some(CLI_LOGIN_CANCELLED.to_owned()));
                         } else {
                             retain_pending_for_cancel_retry = true;
                         }
@@ -2825,17 +2844,7 @@ impl AccountRegistry {
                             crate::agent::backends::shared_server::notify_account_changed(
                                 &bg_account_id,
                             );
-                            registry.record_terminal_login(
-                                bg_owner_key.clone(),
-                                CliLoginStatusResponse {
-                                    device_code: None,
-                                    login_id: bg_login_id.clone(),
-                                    account_id: Some(bg_account_id.clone()),
-                                    auth_url: captured_url,
-                                    status: "completed".to_owned(),
-                                    error: None,
-                                },
-                            );
+                            record_terminal(None);
                             if fetch_identity
                                 && let Some(account) = registry.get_account(&bg_account_id)
                             {
@@ -2843,17 +2852,7 @@ impl AccountRegistry {
                             }
                         } else {
                             let message = "CLI sign-in finished without creating valid authentication credentials.".to_owned();
-                            registry.record_terminal_login(
-                                bg_owner_key.clone(),
-                                CliLoginStatusResponse {
-                                    device_code: None,
-                                    login_id: bg_login_id.clone(),
-                                    account_id: Some(bg_account_id.clone()),
-                                    auth_url: captured_url,
-                                    status: "error".to_owned(),
-                                    error: Some(message.clone()),
-                                },
-                            );
+                            record_terminal(Some(message.clone()));
                             if fresh {
                                 registry.mark_account_status(
                                     &bg_account_id,
@@ -2872,17 +2871,7 @@ impl AccountRegistry {
                             Some(code) => format!("CLI sign-in failed (exit code {code})."),
                             None => "CLI sign-in terminated before completing.".to_owned(),
                         };
-                        registry.record_terminal_login(
-                            bg_owner_key.clone(),
-                            CliLoginStatusResponse {
-                                device_code: None,
-                                login_id: bg_login_id.clone(),
-                                account_id: Some(bg_account_id.clone()),
-                                auth_url: captured_url,
-                                status: "error".to_owned(),
-                                error: Some(message.clone()),
-                            },
-                        );
+                        record_terminal(Some(message.clone()));
                         if fresh {
                             registry.mark_account_status(
                                 &bg_account_id,
@@ -3043,14 +3032,10 @@ impl AccountRegistry {
             let captured_url = entry.auth_url.relock().clone();
             self.record_terminal_login(
                 entry.owner_key,
-                CliLoginStatusResponse {
-                    device_code: None,
-                    login_id: login_id.to_owned(),
-                    account_id: Some(account_id),
-                    auth_url: captured_url,
-                    status: "error".to_owned(),
-                    error: Some("CLI sign-in was cancelled.".to_owned()),
-                },
+                login_id,
+                account_id,
+                captured_url,
+                Some(CLI_LOGIN_CANCELLED.to_owned()),
             );
         }
         AddCliCancelResponse {
