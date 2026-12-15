@@ -38,12 +38,14 @@ import {
 	connectHost,
 	freePort,
 	type Language,
+	type LinkProxy,
 	launchRemote,
 	linkProxy,
 	makeRemoteProfile,
 	openHostFolder,
 	type RemoteInstance,
 	type RemoteProfile,
+	type Theme,
 } from "./remote-harness";
 
 test.describe.configure({ mode: "parallel" });
@@ -131,85 +133,149 @@ async function remoteStatus(page: Page, deviceId: string): Promise<string | unde
 	return (await page.evaluate(() => window.omp.tabs.list())).find(tab => tab.device === deviceId)?.status;
 }
 
+/** A profile survives restarts. The page, errors and teardown always follow its latest launch. */
+function remoteApp(profile: RemoteProfile) {
+	let current: RemoteInstance | undefined;
+	function running(): RemoteInstance {
+		if (!current) throw new Error("Remote app is stopped");
+		return current;
+	}
+	return {
+		profile,
+		get page() {
+			return running().page;
+		},
+		get errors() {
+			return running().errors;
+		},
+		async launch(options?: Parameters<typeof launchRemote>[1]) {
+			if (current) throw new Error("Remote app is already running");
+			current = await launchRemote(profile, options);
+		},
+		async stop(end: typeof crash = exitApp) {
+			if (!current) return;
+			await end(current.app, profile);
+			current = undefined;
+		},
+	};
+}
+
+interface RemotePair {
+	host: ReturnType<typeof remoteApp>;
+	client: ReturnType<typeof remoteApp>;
+	readonly proxy: LinkProxy;
+	/** Two scenarios start a session in the host window before connecting. */
+	connect(): Promise<string>;
+}
+
+async function withRemotePair(
+	options: {
+		name: string;
+		variant?: { language: Language; theme: Theme };
+		proxy?: boolean;
+		hostEnv?: Record<string, string>;
+		clientPrefs?: Record<string, unknown>;
+	},
+	run: (pair: RemotePair) => Promise<void>,
+): Promise<void> {
+	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `momo-remote-${options.name}-`)));
+	let proxy: LinkProxy | undefined;
+	try {
+		const port = await freePort();
+		if (options.proxy) proxy = await linkProxy(port);
+		const { language, theme } = options.variant ?? { language: "en", theme: "light" };
+		// The localized cases use opposite languages so the device must supply its own strings.
+		const hostProfile = await makeRemoteProfile(parent, "b", {
+			language: options.variant?.language === "en" ? "ko" : "en",
+			theme,
+			port,
+			env: options.hostEnv,
+		});
+		const clientProfile = await makeRemoteProfile(parent, "a", {
+			language,
+			theme,
+			port: proxy ? Number(proxy.address.split(":")[1]) : port,
+			prefs: options.clientPrefs,
+		});
+		const host = remoteApp(hostProfile);
+		const client = remoteApp(clientProfile);
+		try {
+			await host.launch();
+			await client.launch();
+			await run({
+				host,
+				client,
+				connect: () => connectHost(host.page, client.page, "Host B"),
+				get proxy() {
+					if (!proxy) throw new Error("This test needs a link proxy");
+					return proxy;
+				},
+			});
+		} finally {
+			await client.stop().finally(() => host.stop());
+		}
+	} finally {
+		await proxy?.close();
+		await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+	}
+}
+
 for (const language of variants(["en", "ko"] as const))
 	for (const theme of variants(["light", "dark"] as const))
 		test(`the host continues a device's turn after a crash; the device skips it and finds it running (${language} ${theme})`, async () => {
 			test.setTimeout(300_000);
 			const t = (key: string, vars?: Record<string, string | number>) => translate(language, key, vars);
-			const hostLanguage: Language = language === "en" ? "ko" : "en";
-			const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-resume-")));
-			let host: RemoteInstance | null = null;
-			let client: RemoteInstance | null = null;
-			try {
-				const hostProfile = await makeRemoteProfile(parent, "b", {
-					language: hostLanguage,
-					theme,
-					port: await freePort(),
-				});
-				const clientProfile = await makeRemoteProfile(parent, "a", {
-					language,
-					theme,
-					port: hostProfile.port,
-				});
-				host = await launchRemote(hostProfile);
-				client = await launchRemote(clientProfile);
-				const deviceId = await connectHost(host.page, client.page, "Host B");
-				await openHostFolder(client.page, deviceId, hostProfile.project);
+			await withRemotePair({ name: "resume", variant: { language, theme } }, async ({ host, client, connect }) => {
+				const deviceId = await connect();
+				await openHostFolder(client.page, deviceId, host.profile.project);
 
 				await test.step("B is killed mid-turn: B's relaunch continues it, A shows it go on", async () => {
-					if (!client || !host) throw new Error("expected both instances");
 					await send(client.page, "fixture running");
 					// B keeps the marker: the turn is B's to continue.
 					await expect
-						.poll(() => markers(hostProfile), { timeout: 30_000 })
+						.poll(() => markers(host.profile), { timeout: 30_000 })
 						.toMatchObject([{ reason: "running", peer: expect.any(String) }]);
-					await crash(host.app, hostProfile);
-					host = null;
+					await host.stop(crash);
 					await expect(client.page.locator(`[data-remote-reconnecting="${deviceId}"]`)).toBeVisible();
 					await capture(client.page, `${language}-${theme}-host-crashed`);
-					host = await launchRemote(hostProfile, { ready: false });
+					await host.launch({ ready: false });
 					await expect(client.page.getByText("Continued after the interruption.")).toBeVisible({
 						timeout: 60_000,
 					});
 					await expect(client.page.locator(`[data-remote-reconnecting="${deviceId}"]`)).toHaveCount(0);
 					// A announces nothing: the continuation is B's.
 					await expect(client.page.locator("[data-resuming]")).toHaveCount(0);
-					await expect.poll(() => markers(hostProfile), { timeout: 15_000 }).toEqual([]);
+					await expect.poll(() => markers(host.profile), { timeout: 15_000 }).toEqual([]);
 					await capture(client.page, `${language}-${theme}-host-continued`);
 				});
 
 				await test.step("A is killed mid-turn: A skips it and its restored tab finds it running on B", async () => {
-					if (!client || !host) throw new Error("expected both instances");
 					await send(client.page, "fixture running");
 					await expect
-						.poll(() => markers(hostProfile), { timeout: 30_000 })
+						.poll(() => markers(host.profile), { timeout: 30_000 })
 						.toMatchObject([{ reason: "running" }]);
 					// The tab runs the turn on B (main's synthesized "running" status).
-					await expect.poll(() => remoteStatus(client?.page as Page, deviceId)).toBe("running");
-					const before = ompPids(hostProfile).length;
-					await crash(client.app, clientProfile);
-					client = await launchRemote(clientProfile, { project: false, ready: false });
+					await expect.poll(() => remoteStatus(client.page, deviceId)).toBe("running");
+					const before = ompPids(host.profile).length;
+					await client.stop(crash);
+					await client.launch({ project: false, ready: false });
 					const a = client.page;
 					// Re-attached mid-turn: connected ("running" once the next run event arrives).
 					await expect.poll(() => remoteStatus(a, deviceId), { timeout: 60_000 }).toMatch(/^(ready|running)$/);
 					await expect(a.locator("[data-resuming]")).toHaveCount(0);
-					await expect.poll(() => markers(clientProfile)).toEqual([]);
+					await expect.poll(() => markers(client.profile)).toEqual([]);
 					// The restored tab is the running turn's, in the omp that runs it: no second omp on its session.
 					await expect(a.getByRole("button", { name: t("input.abort"), exact: true })).toBeVisible({
 						timeout: 30_000,
 					});
-					expect(ompPids(hostProfile).length).toBe(before);
+					expect(ompPids(host.profile).length).toBe(before);
 					await capture(a, `${language}-${theme}-client-relaunched`);
 					await a.getByRole("button", { name: t("input.abort"), exact: true }).click();
-					await expect.poll(() => markers(hostProfile), { timeout: 15_000 }).toEqual([]);
+					await expect.poll(() => markers(host.profile), { timeout: 15_000 }).toEqual([]);
 				});
 
 				expect(client.errors).toEqual([]);
-			} finally {
-				if (client) await exitApp(client.app);
-				if (host) await exitApp(host.app);
-				await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-			}
+			});
 		});
 
 for (const language of variants(["en", "ko"] as const))
@@ -217,25 +283,10 @@ for (const language of variants(["en", "ko"] as const))
 		test(`a network failure on the host waits for the host's connection, across a lost link (${language} ${theme})`, async () => {
 			test.setTimeout(300_000);
 			const t = (key: string, vars?: Record<string, string | number>) => translate(language, key, vars);
-			const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-wait-")));
-			let host: RemoteInstance | null = null;
-			let client: RemoteInstance | null = null;
-			try {
-				const hostProfile = await makeRemoteProfile(parent, "b", {
-					language: language === "en" ? "ko" : "en",
-					theme,
-					port: await freePort(),
-				});
-				const clientProfile = await makeRemoteProfile(parent, "a", {
-					language,
-					theme,
-					port: hostProfile.port,
-				});
-				host = await launchRemote(hostProfile);
-				client = await launchRemote(clientProfile);
+			await withRemotePair({ name: "wait", variant: { language, theme } }, async ({ host, client, connect }) => {
 				const a = client.page;
-				const deviceId = await connectHost(host.page, a, "Host B");
-				await openHostFolder(a, deviceId, hostProfile.project);
+				const deviceId = await connect();
+				await openHostFolder(a, deviceId, host.profile.project);
 
 				// B's connection drops; A's does not: the wait is B's, and A shows it.
 				await host.page.evaluate(() => window.dispatchEvent(new Event("offline")));
@@ -244,15 +295,14 @@ for (const language of variants(["en", "ko"] as const))
 				await expect(wait).toBeVisible({ timeout: 30_000 });
 				await expect(wait).toContainText(t("chat.connectionWaitHost", { device: "Host B" }));
 				await expect(a.locator(".omp-message-error")).toHaveCount(0);
-				await expect.poll(() => markers(hostProfile), { timeout: 15_000 }).toMatchObject([{ reason: "network" }]);
+				await expect.poll(() => markers(host.profile), { timeout: 15_000 }).toMatchObject([{ reason: "network" }]);
 				await capture(a, `${language}-${theme}-host-waiting`);
 
 				// A loses B while it waits; B comes back online and the turn goes on.
-				await exitApp(host.app);
-				host = null;
+				await host.stop();
 				await expect(a.locator(`[data-remote-reconnecting="${deviceId}"]`)).toBeVisible();
 				await capture(a, `${language}-${theme}-waiting-link-lost`);
-				host = await launchRemote(hostProfile, { ready: false });
+				await host.launch({ ready: false });
 				await expect(a.getByText("Back online: the turn went on.")).toBeVisible({ timeout: 60_000 });
 				await expect(wait).toHaveCount(0);
 				await expect(a.locator(".omp-message-error")).toHaveCount(0);
@@ -265,15 +315,11 @@ for (const language of variants(["en", "ko"] as const))
 				await wait.getByRole("button", { name: t("common.cancel") }).click();
 				await expect(wait).toHaveCount(0);
 				await expect(a.locator(".omp-message-error")).toBeVisible();
-				await expect.poll(() => markers(hostProfile), { timeout: 15_000 }).toEqual([]);
+				await expect.poll(() => markers(host.profile), { timeout: 15_000 }).toEqual([]);
 				await host.page.evaluate(() => window.dispatchEvent(new Event("online")));
 				await expect(a.getByText("Back online: the turn went on.")).toHaveCount(1);
 				expect(client.errors).toEqual([]);
-			} finally {
-				if (client) await exitApp(client.app);
-				if (host) await exitApp(host.app);
-				await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-			}
+			});
 		});
 
 for (const [language, theme] of variants([
@@ -284,28 +330,12 @@ for (const [language, theme] of variants([
 		test.skip(process.platform === "win32", "finds the host tab's omp with ps");
 		test.setTimeout(300_000);
 		const t = (key: string, vars?: Record<string, string | number>) => translate(language, key, vars);
-		const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-asks-")));
-		const hostPort = await freePort();
-		const proxy = await linkProxy(hostPort);
-		let host: RemoteInstance | null = null;
-		let client: RemoteInstance | null = null;
-		try {
-			const hostProfile = await makeRemoteProfile(parent, "b", {
-				language: language === "en" ? "ko" : "en",
-				theme,
-				port: hostPort,
-			});
-			const clientProfile = await makeRemoteProfile(parent, "a", {
-				language,
-				theme,
-				port: Number(proxy.address.split(":")[1]),
-			});
-			host = await launchRemote(hostProfile);
-			client = await launchRemote(clientProfile);
+		const options = { name: "asks", variant: { language, theme }, proxy: true };
+		await withRemotePair(options, async ({ host, client, connect, proxy }) => {
 			const a = client.page;
-			const deviceId = await connectHost(host.page, a, "Host B");
-			const hostOwn = ompPids(hostProfile);
-			await openHostFolder(a, deviceId, hostProfile.project);
+			const deviceId = await connect();
+			const hostOwn = ompPids(host.profile);
+			await openHostFolder(a, deviceId, host.profile.project);
 			const prompt = a.locator("[data-prompt-card]");
 			const card = prompt.filter({ hasText: "Where should this deploy?" });
 			const reconnecting = a.locator(`[data-remote-reconnecting="${deviceId}"]`);
@@ -342,7 +372,7 @@ for (const [language, theme] of variants([
 				await expect(prompt).toHaveCount(0);
 				await expect
 					.poll(async () =>
-						(await readRecords(hostProfile.record)).filter(
+						(await readRecords(host.profile.record)).filter(
 							frame => frame.type === "extension_ui_response" && frame.id === "fixture-ask",
 						),
 					)
@@ -360,14 +390,14 @@ for (const [language, theme] of variants([
 			await test.step("the host's omp restarts while the link is down: no stale card, even after a reload", async () => {
 				await send(a, "fixture ask");
 				await expect(card).toBeVisible({ timeout: 30_000 });
-				const [hostedOmp, ...others] = ompPids(hostProfile).filter(pid => !hostOwn.includes(pid));
+				const [hostedOmp, ...others] = ompPids(host.profile).filter(pid => !hostOwn.includes(pid));
 				expect(others).toEqual([]);
 				if (hostedOmp === undefined) throw new Error("expected the host tab's omp");
 				await away("restarted", "ready", async () => {
 					process.kill(hostedOmp, "SIGKILL");
 					// The host's SidecarManager starts the tab's omp again, without the question.
 					await expect
-						.poll(() => ompPids(hostProfile).filter(pid => !hostOwn.includes(pid) && pid !== hostedOmp), {
+						.poll(() => ompPids(host.profile).filter(pid => !hostOwn.includes(pid) && pid !== hostedOmp), {
 							timeout: 30_000,
 						})
 						.toHaveLength(1);
@@ -382,39 +412,17 @@ for (const [language, theme] of variants([
 				await expect(prompt).toHaveCount(0);
 			});
 			expect(client.errors).toEqual([]);
-		} finally {
-			if (client) await exitApp(client.app);
-			if (host) await exitApp(host.app);
-			await proxy.close();
-			await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-		}
+		});
 	});
 
 test("a host's tab back after a lost link keeps its page and catches up in place", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-catchup-")));
-	const hostPort = await freePort();
-	const proxy = await linkProxy(hostPort);
-	let host: RemoteInstance | null = null;
-	let client: RemoteInstance | null = null;
-	try {
-		const hostProfile = await makeRemoteProfile(parent, "b", {
-			language: "en",
-			theme: "light",
-			port: hostPort,
-			env: { MOMO_TEST_HISTORY: "600", MOMO_TEST_LATER_MS: "4000" },
-		});
-		const clientProfile = await makeRemoteProfile(parent, "a", {
-			language: "en",
-			theme: "light",
-			port: Number(proxy.address.split(":")[1]),
-		});
-		host = await launchRemote(hostProfile);
-		client = await launchRemote(clientProfile);
+	const hostEnv = { MOMO_TEST_HISTORY: "600", MOMO_TEST_LATER_MS: "4000" };
+	await withRemotePair({ name: "catchup", proxy: true, hostEnv }, async ({ host, client, connect, proxy }) => {
 		const a = client.page;
 		const b = host.page;
-		const deviceId = await connectHost(b, a, "Host B");
-		await openHostFolder(a, deviceId, hostProfile.project);
+		const deviceId = await connect();
+		await openHostFolder(a, deviceId, host.profile.project);
 		const rows = a.locator("[data-transcript-kind]");
 		await expect(rows.filter({ hasText: "History answer 599." })).toHaveCount(1, { timeout: 30_000 });
 		await send(a, "fixture later");
@@ -560,39 +568,17 @@ test("a host's tab back after a lost link keeps its page and catches up in place
 		await expect(a.locator("textarea").first()).toHaveValue(draft);
 		await expect.poll(() => remoteStatus(a, deviceId), { timeout: 30_000 }).toBe("ready");
 		expect(client.errors).toEqual([]);
-	} finally {
-		if (client) await exitApp(client.app);
-		if (host) await exitApp(host.app);
-		await proxy.close();
-		await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-	}
+	});
 });
 
 test("a sign-in open on a host's tab when the link drops and returns never becomes a chat card", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-login-")));
-	const hostPort = await freePort();
-	const proxy = await linkProxy(hostPort);
-	let host: RemoteInstance | null = null;
-	let client: RemoteInstance | null = null;
-	try {
-		// The host's fake omp replays stock's `login` sequence (open_url, "waiting", the code paste).
-		const hostProfile = await makeRemoteProfile(parent, "b", {
-			language: "en",
-			theme: "light",
-			port: hostPort,
-			env: { MOMO_TEST_LOGIN: "1" },
-		});
-		const clientProfile = await makeRemoteProfile(parent, "a", {
-			language: "en",
-			theme: "light",
-			port: Number(proxy.address.split(":")[1]),
-		});
-		host = await launchRemote(hostProfile);
-		client = await launchRemote(clientProfile);
+	// The host's fake omp replays stock's `login` sequence (open_url, "waiting", the code paste).
+	const hostEnv = { MOMO_TEST_LOGIN: "1" };
+	await withRemotePair({ name: "login", proxy: true, hostEnv }, async ({ host, client, connect, proxy }) => {
 		const a = client.page;
-		const deviceId = await connectHost(host.page, a, "Host B");
-		await openHostFolder(a, deviceId, hostProfile.project);
+		const deviceId = await connect();
+		await openHostFolder(a, deviceId, host.profile.project);
 		await expect.poll(() => remoteStatus(a, deviceId), { timeout: 30_000 }).toBe("ready");
 
 		// Settings follow the focused tab: B's models. The sign-in runs on B's omp, A only shows it.
@@ -608,7 +594,7 @@ test("a sign-in open on a host's tab when the link drops and returns never becom
 			.click();
 		await expect(anthropic.locator("[data-login-progress]")).toBeVisible({ timeout: 30_000 });
 		await expect
-			.poll(async () => (await readRecords(hostProfile.record)).some(frame => frame.type === "login"), {
+			.poll(async () => (await readRecords(host.profile.record)).some(frame => frame.type === "login"), {
 				timeout: 30_000,
 			})
 			.toBe(true);
@@ -653,34 +639,14 @@ test("a sign-in open on a host's tab when the link drops and returns never becom
 			[],
 		);
 		expect(client.errors).toEqual([]);
-	} finally {
-		if (client) await exitApp(client.app);
-		if (host) await exitApp(host.app);
-		await proxy.close();
-		await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-	}
+	});
 });
 
 test("a device deletes a host's session from its sidebar row: the host's omp lets go, the file goes, and neither relaunch brings it back", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-delete-")));
-	let host: RemoteInstance | null = null;
-	let client: RemoteInstance | null = null;
-	try {
-		const hostProfile = await makeRemoteProfile(parent, "b", {
-			language: "en",
-			theme: "light",
-			port: await freePort(),
-		});
-		const clientProfile = await makeRemoteProfile(parent, "a", {
-			language: "en",
-			theme: "light",
-			port: hostProfile.port,
-		});
-		host = await launchRemote(hostProfile);
-		client = await launchRemote(clientProfile);
-		const deviceId = await connectHost(host.page, client.page, "Host B");
-		await openHostFolder(client.page, deviceId, hostProfile.project);
+	await withRemotePair({ name: "delete" }, async ({ host, client, connect }) => {
+		const deviceId = await connect();
+		await openHostFolder(client.page, deviceId, host.profile.project);
 		const a = client.page;
 		await send(a, "remote hello");
 		await expect(a.locator("[data-transcript-kind]").filter({ hasText: "Local fixture reply" })).toHaveCount(1);
@@ -695,7 +661,7 @@ test("a device deletes a host's session from its sidebar row: the host's omp let
 				() => false,
 			);
 		expect(await exists()).toBe(true);
-		const omps = ompPids(hostProfile).length;
+		const omps = ompPids(host.profile).length;
 
 		const row = section.locator(`[data-device-session=${cssString(sessionPath)}]`);
 		await row.hover();
@@ -708,15 +674,13 @@ test("a device deletes a host's session from its sidebar row: the host's omp let
 		await expect.poll(() => remoteStatus(a, deviceId)).toBeUndefined();
 		await expect.poll(exists, { timeout: 20_000 }).toBe(false);
 		await expect(row).toHaveCount(0);
-		if (process.platform !== "win32") await expect.poll(() => ompPids(hostProfile).length).toBe(omps - 1);
+		if (process.platform !== "win32") await expect.poll(() => ompPids(host.profile).length).toBe(omps - 1);
 
 		// Both relaunch: the session stays gone on B and in A's sidebar.
-		await exitApp(client.app);
-		client = null;
-		await exitApp(host.app);
-		host = null;
-		host = await launchRemote(hostProfile, { project: false });
-		client = await launchRemote(clientProfile, { project: false, ready: false });
+		await client.stop();
+		await host.stop();
+		await host.launch({ project: false });
+		await client.launch({ project: false, ready: false });
 		const after = client.page;
 		await expect(after.locator(`[data-sidebar-device="${deviceId}"]`)).toHaveAttribute(
 			"data-device-state",
@@ -728,32 +692,13 @@ test("a device deletes a host's session from its sidebar row: the host's omp let
 		await expect(after.locator(`[data-device-session=${cssString(sessionPath)}]`)).toHaveCount(0);
 		expect(await exists()).toBe(false);
 		expect(client.errors).toEqual([]);
-	} finally {
-		if (client) await exitApp(client.app);
-		if (host) await exitApp(host.app);
-		await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-	}
+	});
 });
 
 test("a device deletes a host's session the host's own window has open: Stop and delete stops the turn there and deletes it, the window's tab closes", async () => {
 	// 21 Oct 2026: such a delete was refused for good ("Session is open on the host"), with nothing the device could close.
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-delete-window-")));
-	let host: RemoteInstance | null = null;
-	let client: RemoteInstance | null = null;
-	try {
-		const hostProfile = await makeRemoteProfile(parent, "b", {
-			language: "en",
-			theme: "light",
-			port: await freePort(),
-		});
-		const clientProfile = await makeRemoteProfile(parent, "a", {
-			language: "en",
-			theme: "light",
-			port: hostProfile.port,
-		});
-		host = await launchRemote(hostProfile);
-		client = await launchRemote(clientProfile);
+	await withRemotePair({ name: "delete-window" }, async ({ host, client, connect }) => {
 		const b = host.page;
 		await send(b, "host hello");
 		await expect(b.locator("[data-transcript-kind]").filter({ hasText: "Local fixture reply" })).toHaveCount(1);
@@ -764,7 +709,7 @@ test("a device deletes a host's session the host's own window has open: Stop and
 				return sessionPath;
 			})
 			.toMatch(/\.jsonl$/);
-		const deviceId = await connectHost(b, client.page, "Host B");
+		const deviceId = await connect();
 		const a = client.page;
 		const hostStatus = async () =>
 			(await b.evaluate(() => window.omp.tabs.list())).find(tab => tab.sessionPath === sessionPath)?.status;
@@ -803,66 +748,42 @@ test("a device deletes a host's session the host's own window has open: Stop and
 		expect((await b.evaluate(() => window.omp.tabs.list())).some(tab => tab.sessionPath === sessionPath)).toBe(false);
 		expect(client.errors).toEqual([]);
 		expect(host.errors).toEqual([]);
-	} finally {
-		if (client) await exitApp(client.app);
-		if (host) await exitApp(host.app);
-		await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-	}
+	});
 });
 
 test("a device quitting mid-turn leaves the turn running on the host, and its relaunch adopts it", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-quit-")));
-	let host: RemoteInstance | null = null;
-	let client: RemoteInstance | null = null;
-	try {
-		const hostProfile = await makeRemoteProfile(parent, "b", {
-			language: "en",
-			theme: "light",
-			port: await freePort(),
-		});
-		const clientProfile = await makeRemoteProfile(parent, "a", {
-			language: "en",
-			theme: "light",
-			port: hostProfile.port,
-		});
-		host = await launchRemote(hostProfile);
-		client = await launchRemote(clientProfile);
-		const deviceId = await connectHost(host.page, client.page, "Host B");
-		await openHostFolder(client.page, deviceId, hostProfile.project);
+	await withRemotePair({ name: "quit" }, async ({ host, client, connect }) => {
+		const deviceId = await connect();
+		await openHostFolder(client.page, deviceId, host.profile.project);
 		await send(client.page, "fixture running");
-		await expect.poll(() => markers(hostProfile), { timeout: 30_000 }).toMatchObject([{ reason: "running" }]);
-		await expect.poll(() => remoteStatus(client?.page as Page, deviceId)).toBe("running");
-		const omps = ompPids(hostProfile).length;
+		await expect.poll(() => markers(host.profile), { timeout: 30_000 }).toMatchObject([{ reason: "running" }]);
+		await expect.poll(() => remoteStatus(client.page, deviceId)).toBe("running");
+		const omps = ompPids(host.profile).length;
 
 		// An update restart is such a quit: before, it closed every tab on the host and the turn was journaled aborted.
-		await quitApp(client.app);
-		client = null;
+		await client.stop(quitApp);
 		// The host has seen the link end: a tab.close sent by the quit would have reached it before.
 		await expect
 			.poll(
 				async () =>
-					(await host?.page.evaluate(() => window.omp.remote.getState()))?.host.peers.some(peer => peer.online),
+					(await host.page.evaluate(() => window.omp.remote.getState())).host.peers.some(peer => peer.online),
 				{ timeout: 30_000 },
 			)
 			.toBe(false);
-		expect(await markers(hostProfile)).toMatchObject([{ reason: "running" }]);
-		if (process.platform !== "win32") expect(ompPids(hostProfile).length).toBe(omps);
+		expect(await markers(host.profile)).toMatchObject([{ reason: "running" }]);
+		if (process.platform !== "win32") expect(ompPids(host.profile).length).toBe(omps);
 
-		client = await launchRemote(clientProfile, { project: false, ready: false });
+		await client.launch({ project: false, ready: false });
 		const a = client.page;
 		await expect.poll(() => remoteStatus(a, deviceId), { timeout: 60_000 }).toMatch(/^(ready|running)$/);
 		// The relaunched tab is the running turn's, in the omp that runs it.
 		await expect(a.getByRole("button", { name: "Stop", exact: true })).toBeVisible({ timeout: 30_000 });
-		if (process.platform !== "win32") expect(ompPids(hostProfile).length).toBe(omps);
+		if (process.platform !== "win32") expect(ompPids(host.profile).length).toBe(omps);
 		await a.getByRole("button", { name: "Stop", exact: true }).click();
-		await expect.poll(() => markers(hostProfile), { timeout: 15_000 }).toEqual([]);
+		await expect.poll(() => markers(host.profile), { timeout: 15_000 }).toEqual([]);
 		expect(client.errors).toEqual([]);
-	} finally {
-		if (client) await exitApp(client.app);
-		if (host) await exitApp(host.app);
-		await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-	}
+	});
 });
 
 // 12 Nov 2026: a tab the owner's MacBook hosted for the paired desktop ended three turns at the model's weekly limit
@@ -870,95 +791,60 @@ test("a device quitting mid-turn leaves the turn running on the host, and its re
 // resume was a booking a person had to click.
 test("a host's tab whose turn ended at a provider's limit waits on the host, shows the wait on the device, and goes on once the limit lifts", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-limit-")));
-	let host: RemoteInstance | null = null;
-	let client: RemoteInstance | null = null;
-	try {
-		// The provider names an hour; its usage report (a reset pass, here the fixture's clock) frees the account after
-		// ten seconds, and the host looks every second and a half.
-		const hostProfile = await makeRemoteProfile(parent, "b", {
-			language: "en",
-			theme: "light",
-			port: await freePort(),
-			env: {
-				MOMO_TEST_RETRY_AFTER_MS: "3600000",
-				MOMO_TEST_USAGE_RESET_MS: "10000",
-				MOMO_LIMIT_LOOK_MS: "1500",
-			},
-		});
-		const clientProfile = await makeRemoteProfile(parent, "a", {
-			language: "en",
-			theme: "light",
-			port: hostProfile.port,
-		});
-		host = await launchRemote(hostProfile);
-		client = await launchRemote(clientProfile);
+	// The provider names an hour; its usage report (a reset pass, here the fixture's clock) frees the account after
+	// ten seconds, and the host looks every second and a half.
+	const hostEnv = {
+		MOMO_TEST_RETRY_AFTER_MS: "3600000",
+		MOMO_TEST_USAGE_RESET_MS: "10000",
+		MOMO_LIMIT_LOOK_MS: "1500",
+	};
+	await withRemotePair({ name: "limit", hostEnv }, async ({ host, client, connect }) => {
 		const a = client.page;
-		const deviceId = await connectHost(host.page, a, "Host B");
-		await openHostFolder(a, deviceId, hostProfile.project);
+		const deviceId = await connect();
+		await openHostFolder(a, deviceId, host.profile.project);
 		expect((await a.evaluate(() => window.omp.rpc.setSetting("retry.enabled", true))).success).toBe(true);
 		await send(a, "fixture rate limit");
 
 		// The device's card says when the host tries again; the host holds the wait and its marker.
 		await expect(a.locator("[data-limit-wait]")).toContainText("Tries again by itself at", { timeout: 30_000 });
 		await expect(a.locator("[data-scheduled-retry-cancel]")).toBeVisible();
-		await expect.poll(() => markers(hostProfile), { timeout: 15_000 }).toMatchObject([{ reason: "limit" }]);
-		expect((await markers(hostProfile))[0]?.peer).toBeTruthy();
+		await expect.poll(() => markers(host.profile), { timeout: 15_000 }).toMatchObject([{ reason: "limit" }]);
+		expect((await markers(host.profile))[0]?.peer).toBeTruthy();
 
 		// No click: the turn goes on, and the one failure is the only one (nothing was sent while the limit held).
 		await expect(a.getByText("Resumed after the usage limit reset.")).toBeVisible({ timeout: 60_000 });
 		await expect(a.locator("[data-limit-wait]")).toHaveCount(0);
 		await expect(a.locator("[data-turn-retried]")).toHaveCount(1);
 		await expect(a.locator(".omp-message-error")).toHaveCount(0);
-		await expect.poll(() => markers(hostProfile), { timeout: 15_000 }).toEqual([]);
+		await expect.poll(() => markers(host.profile), { timeout: 15_000 }).toEqual([]);
 		expect(client.errors).toEqual([]);
-	} finally {
-		if (client) await exitApp(client.app);
-		if (host) await exitApp(host.app);
-		await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-	}
+	});
 });
 
 test("a device quitting with the host's running tab in the background: its relaunch attaches that turn without anyone showing the tab", async () => {
 	// The 21 Oct 2026 update restart: an agent's children on two paired hosts sat in background tabs; the relaunch
 	// restored them deferred ("not started") and nothing attached them while their hosts kept their omps.
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-background-")));
-	let host: RemoteInstance | null = null;
-	let client: RemoteInstance | null = null;
-	try {
-		const hostProfile = await makeRemoteProfile(parent, "b", {
-			language: "en",
-			theme: "light",
-			port: await freePort(),
-		});
-		const clientProfile = await makeRemoteProfile(parent, "a", {
-			language: "en",
-			theme: "light",
-			port: hostProfile.port,
-		});
-		host = await launchRemote(hostProfile);
-		client = await launchRemote(clientProfile);
-		const deviceId = await connectHost(host.page, client.page, "Host B");
+	await withRemotePair({ name: "background" }, async ({ host, client, connect }) => {
+		const deviceId = await connect();
 		await holdLocalWork(client.page);
-		await openHostFolder(client.page, deviceId, hostProfile.project);
+		await openHostFolder(client.page, deviceId, host.profile.project);
 		await send(client.page, "fixture running");
-		await expect.poll(() => markers(hostProfile), { timeout: 30_000 }).toMatchObject([{ reason: "running" }]);
-		await expect.poll(() => remoteStatus(client?.page as Page, deviceId)).toBe("running");
-		const omps = ompPids(hostProfile).length;
+		await expect.poll(() => markers(host.profile), { timeout: 30_000 }).toMatchObject([{ reason: "running" }]);
+		await expect.poll(() => remoteStatus(client.page, deviceId)).toBe("running");
+		const omps = ompPids(host.profile).length;
 
-		await quitApp(client.app);
-		client = null;
+		await client.stop(quitApp);
 		await expect
 			.poll(
 				async () =>
-					(await host?.page.evaluate(() => window.omp.remote.getState()))?.host.peers.some(peer => peer.online),
+					(await host.page.evaluate(() => window.omp.remote.getState())).host.peers.some(peer => peer.online),
 				{ timeout: 30_000 },
 			)
 			.toBe(false);
 
 		// The window was looking at its own tab, so the host's comes back in the background.
-		const prefsFile = path.join(clientProfile.desktop, "prefs.json");
+		const prefsFile = path.join(client.profile.desktop, "prefs.json");
 		const prefs = JSON.parse(await fs.readFile(prefsFile, "utf8")) as {
 			tabLayouts: Array<{ tabs: Array<{ device?: string }>; activeIndex: number }>;
 		};
@@ -968,63 +854,43 @@ test("a device quitting with the host's running tab in the background: its relau
 		if (layout) layout.activeIndex = layout.tabs.findIndex(tab => tab.device === undefined);
 		await fs.writeFile(prefsFile, JSON.stringify(prefs));
 
-		client = await launchRemote(clientProfile, { project: false });
+		await client.launch({ project: false });
 		const a = client.page;
 		expect((await a.evaluate(() => window.omp.tabs.list())).filter(tab => tab.device === deviceId)).toHaveLength(1);
 		await expect
 			.poll(() => remoteStatus(a, deviceId), { timeout: 60_000, message: "the background tab attaches the turn" })
 			.toBe("running");
-		if (process.platform !== "win32") expect(ompPids(hostProfile).length).toBe(omps);
+		if (process.platform !== "win32") expect(ompPids(host.profile).length).toBe(omps);
 		expect(client.errors).toEqual([]);
-	} finally {
-		if (client) await exitApp(client.app);
-		if (host) await exitApp(host.app);
-		await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-	}
+	});
 });
 
 test("a host's running tab the saved layout lost comes back after the device relaunches, in the same omp and under its old id", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-lost-tab-")));
-	let host: RemoteInstance | null = null;
-	let client: RemoteInstance | null = null;
-	try {
-		const hostProfile = await makeRemoteProfile(parent, "b", {
-			language: "en",
-			theme: "light",
-			port: await freePort(),
-		});
-		const clientProfile = await makeRemoteProfile(parent, "a", {
-			language: "en",
-			theme: "light",
-			port: hostProfile.port,
-			prefs: { agentControlManage: true },
-		});
-		host = await launchRemote(hostProfile);
-		client = await launchRemote(clientProfile);
-		const deviceId = await connectHost(host.page, client.page, "Host B");
+	const clientPrefs = { agentControlManage: true };
+	await withRemotePair({ name: "lost-tab", clientPrefs }, async ({ host, client, connect }) => {
+		const deviceId = await connect();
 		await holdLocalWork(client.page);
-		await openHostFolder(client.page, deviceId, hostProfile.project);
+		await openHostFolder(client.page, deviceId, host.profile.project);
 		await send(client.page, "fixture running");
-		await expect.poll(() => markers(hostProfile), { timeout: 30_000 }).toMatchObject([{ reason: "running" }]);
-		await expect.poll(() => remoteStatus(client?.page as Page, deviceId)).toBe("running");
+		await expect.poll(() => markers(host.profile), { timeout: 30_000 }).toMatchObject([{ reason: "running" }]);
+		await expect.poll(() => remoteStatus(client.page, deviceId)).toBe("running");
 		const hostTab = (await client.page.evaluate(() => window.omp.tabs.list())).find(tab => tab.device === deviceId);
 		const oldId = hostTab?.tabId ?? "";
 		expect(oldId).not.toBe("");
-		const omps = ompPids(hostProfile).length;
+		const omps = ompPids(host.profile).length;
 
-		await quitApp(client.app);
-		client = null;
+		await client.stop(quitApp);
 		await expect
 			.poll(
 				async () =>
-					(await host?.page.evaluate(() => window.omp.remote.getState()))?.host.peers.some(peer => peer.online),
+					(await host.page.evaluate(() => window.omp.remote.getState())).host.peers.some(peer => peer.online),
 				{ timeout: 30_000 },
 			)
 			.toBe(false);
 
 		// What v0.49.0's stalled quit left in the prefs: the saved desktop session without the host's tab.
-		const prefsFile = path.join(clientProfile.desktop, "prefs.json");
+		const prefsFile = path.join(client.profile.desktop, "prefs.json");
 		const prefs = JSON.parse(await fs.readFile(prefsFile, "utf8")) as {
 			tabLayouts: Array<{ tabs: Array<{ device?: string }>; activeIndex: number }>;
 		};
@@ -1035,7 +901,7 @@ test("a host's running tab the saved layout lost comes back after the device rel
 		}
 		await fs.writeFile(prefsFile, JSON.stringify(prefs));
 
-		client = await launchRemote(clientProfile, { project: false });
+		await client.launch({ project: false });
 		const a = client.page;
 		await expect
 			.poll(async () => (await a.evaluate(() => window.omp.tabs.list())).some(tab => tab.device === deviceId), {
@@ -1044,44 +910,25 @@ test("a host's running tab the saved layout lost comes back after the device rel
 			})
 			.toBe(true);
 		await expect.poll(() => remoteStatus(a, deviceId), { timeout: 60_000 }).toMatch(/^(ready|running)$/);
-		if (process.platform !== "win32") expect(ompPids(hostProfile).length).toBe(omps);
-		expect(await markers(hostProfile)).toMatchObject([{ reason: "running" }]);
+		if (process.platform !== "win32") expect(ompPids(host.profile).length).toBe(omps);
+		expect(await markers(host.profile)).toMatchObject([{ reason: "running" }]);
 
-		const call = await controlToolCaller(a, clientProfile.record);
+		const call = await controlToolCaller(a, client.profile.record);
 		const named = await call("momo_session_result", { session: oldId, wait: false });
 		expect(named.text, "an id the agent had before the relaunch").not.toContain("No session");
-		const readopted = (await readRecords(path.join(clientProfile.desktop, "logs", "gui-runtime.jsonl"))).filter(
+		const readopted = (await readRecords(path.join(client.profile.desktop, "logs", "gui-runtime.jsonl"))).filter(
 			line => line.source === "remote-tab" && line.message === "readopt",
 		);
 		expect(readopted).toMatchObject([{ details: { device: deviceId, rtab: oldId, state: "running" } }]);
 		expect(client.errors).toEqual([]);
-	} finally {
-		if (client) await exitApp(client.app);
-		if (host) await exitApp(host.app);
-		await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-	}
+	});
 });
 
 test("the host deletes a session a device has open: the device's tab and saved layout drop it", async () => {
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-host-delete-")));
-	let host: RemoteInstance | null = null;
-	let client: RemoteInstance | null = null;
-	try {
-		const hostProfile = await makeRemoteProfile(parent, "b", {
-			language: "en",
-			theme: "light",
-			port: await freePort(),
-		});
-		const clientProfile = await makeRemoteProfile(parent, "a", {
-			language: "en",
-			theme: "light",
-			port: hostProfile.port,
-		});
-		host = await launchRemote(hostProfile);
-		client = await launchRemote(clientProfile);
-		const deviceId = await connectHost(host.page, client.page, "Host B");
-		await openHostFolder(client.page, deviceId, hostProfile.project);
+	await withRemotePair({ name: "host-delete" }, async ({ host, client, connect }) => {
+		const deviceId = await connect();
+		await openHostFolder(client.page, deviceId, host.profile.project);
 		const a = client.page;
 		await send(a, "remote hello");
 		await expect(a.locator("[data-transcript-kind]").filter({ hasText: "Local fixture reply" })).toHaveCount(1);
@@ -1099,13 +946,13 @@ test("the host deletes a session a device has open: the device's tab and saved l
 		await b.evaluate(path => window.omp.sessions.delete(path), sessionPath);
 		await expect.poll(exists, { timeout: 20_000 }).toBe(false);
 		await expect.poll(() => remoteStatus(a, deviceId)).toBeUndefined();
-		const log = await fs.readFile(path.join(hostProfile.desktop, "logs", "gui-runtime.jsonl"), "utf8");
+		const log = await fs.readFile(path.join(host.profile.desktop, "logs", "gui-runtime.jsonl"), "utf8");
 		expect(log).toContain('"source":"session-delete"');
 		expect(log).toContain(`"session":"${path.basename(sessionPath)}"`);
 
 		// The device's relaunch restores no tab on it.
-		await exitApp(client.app);
-		client = await launchRemote(clientProfile, { project: false, ready: false });
+		await client.stop();
+		await client.launch({ project: false, ready: false });
 		await expect(client.page.locator(`[data-sidebar-device="${deviceId}"]`)).toHaveAttribute(
 			"data-device-state",
 			"online",
@@ -1114,38 +961,17 @@ test("the host deletes a session a device has open: the device's tab and saved l
 		await expect(client.page.locator(`[data-device-session=${cssString(sessionPath)}]`)).toHaveCount(0);
 		expect(await remoteStatus(client.page, deviceId)).toBeUndefined();
 		expect(client.errors).toEqual([]);
-	} finally {
-		if (client) await exitApp(client.app);
-		if (host) await exitApp(host.app);
-		await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-	}
+	});
 });
 
 test("a suggestion a host's tab made while the link was down shows once the link is back", async () => {
 	test.setTimeout(240_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-suggestion-")));
-	const hostPort = await freePort();
-	const proxy = await linkProxy(hostPort);
-	let host: RemoteInstance | null = null;
-	let client: RemoteInstance | null = null;
-	try {
-		const hostProfile = await makeRemoteProfile(parent, "b", {
-			language: "en",
-			theme: "light",
-			port: hostPort,
-			env: { MOMO_TEST_LATER_MS: "4000" },
-		});
-		const clientProfile = await makeRemoteProfile(parent, "a", {
-			language: "en",
-			theme: "light",
-			port: Number(proxy.address.split(":")[1]),
-		});
-		host = await launchRemote(hostProfile);
-		client = await launchRemote(clientProfile);
+	const hostEnv = { MOMO_TEST_LATER_MS: "4000" };
+	await withRemotePair({ name: "suggestion", proxy: true, hostEnv }, async ({ host, client, connect, proxy }) => {
 		const a = client.page;
 		const b = host.page;
-		const deviceId = await connectHost(b, a, "Host B");
-		await openHostFolder(a, deviceId, hostProfile.project);
+		const deviceId = await connect();
+		await openHostFolder(a, deviceId, host.profile.project);
 		await send(a, "fixture later");
 		await expect(a.getByText("Working on it")).toBeVisible({ timeout: 30_000 });
 		await proxy.drop();
@@ -1173,12 +999,7 @@ test("a suggestion a host's tab made while the link was down shows once the link
 			timeout: 15_000,
 		});
 		expect(client.errors).toEqual([]);
-	} finally {
-		if (client) await exitApp(client.app);
-		if (host) await exitApp(host.app);
-		await proxy.close();
-		await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-	}
+	});
 });
 
 test("a host's session at work lights the device's row with no tap, after the device and then the host relaunch", async () => {
@@ -1186,22 +1007,7 @@ test("a host's session at work lights the device's row with no tap, after the de
 	// showed nothing on the device until it was tapped. The device's relaunch restores its tab on that session asleep,
 	// and the row read that tab, which knows nothing of the host's run, instead of the host's live list.
 	test.setTimeout(300_000);
-	const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-remote-live-row-")));
-	let host: RemoteInstance | null = null;
-	let client: RemoteInstance | null = null;
-	try {
-		const hostProfile = await makeRemoteProfile(parent, "b", {
-			language: "en",
-			theme: "light",
-			port: await freePort(),
-		});
-		const clientProfile = await makeRemoteProfile(parent, "a", {
-			language: "en",
-			theme: "light",
-			port: hostProfile.port,
-		});
-		host = await launchRemote(hostProfile);
-		client = await launchRemote(clientProfile);
+	await withRemotePair({ name: "live-row" }, async ({ host, client, connect }) => {
 		await send(host.page, "host hello");
 		await expect(host.page.locator("[data-transcript-kind]").filter({ hasText: "Local fixture reply" })).toHaveCount(
 			1,
@@ -1209,11 +1015,11 @@ test("a host's session at work lights the device's row with no tap, after the de
 		let sessionPath = "";
 		await expect
 			.poll(async () => {
-				sessionPath = (await host?.page.evaluate(() => window.omp.tabs.list()))?.[0]?.sessionPath ?? "";
+				sessionPath = (await host.page.evaluate(() => window.omp.tabs.list()))[0]?.sessionPath ?? "";
 				return sessionPath;
 			})
 			.toMatch(/\.jsonl$/);
-		const deviceId = await connectHost(host.page, client.page, "Host B");
+		const deviceId = await connect();
 		await holdLocalWork(client.page);
 		const row = (page: Page) =>
 			page.locator(`[data-sidebar-device="${deviceId}"] [data-device-session=${cssString(sessionPath)}]`);
@@ -1225,12 +1031,9 @@ test("a host's session at work lights the device's row with no tap, after the de
 
 		// A opens it, then quits; its relaunch shows A's own tab, so the one on B's session comes back asleep.
 		await row(client.page).locator("button[data-roving-item]").click();
-		await expect
-			.poll(() => remoteStatus(client?.page as Page, deviceId), { timeout: 30_000 })
-			.toMatch(/^(ready|running)$/);
-		await quitApp(client.app);
-		client = null;
-		const prefsFile = path.join(clientProfile.desktop, "prefs.json");
+		await expect.poll(() => remoteStatus(client.page, deviceId), { timeout: 30_000 }).toMatch(/^(ready|running)$/);
+		await client.stop(quitApp);
+		const prefsFile = path.join(client.profile.desktop, "prefs.json");
 		const prefs = JSON.parse(await fs.readFile(prefsFile, "utf8")) as {
 			tabLayouts: Array<{ tabs: Array<{ device?: string }>; activeIndex: number }>;
 		};
@@ -1238,7 +1041,7 @@ test("a host's session at work lights the device's row with no tap, after the de
 		expect(layout?.tabs.some(tab => tab.device === deviceId)).toBe(true);
 		if (layout) layout.activeIndex = layout.tabs.findIndex(tab => tab.device === undefined);
 		await fs.writeFile(prefsFile, JSON.stringify(prefs));
-		client = await launchRemote(clientProfile, { project: false });
+		await client.launch({ project: false });
 		const a = client.page;
 		await expect(a.locator(`[data-sidebar-device="${deviceId}"]`)).toHaveAttribute("data-device-state", "online", {
 			timeout: 30_000,
@@ -1249,10 +1052,9 @@ test("a host's session at work lights the device's row with no tap, after the de
 
 		// B is killed mid-turn (an update's restart is no gentler for the row): A's row goes quiet while B is away, and
 		// B's relaunch continues the turn. B's next run lights the row again, still with no tap on A.
-		await crash(host.app, hostProfile);
-		host = null;
+		await host.stop(crash);
 		await expect(working(a)).toHaveCount(0, { timeout: 30_000 });
-		host = await launchRemote(hostProfile, { ready: false });
+		await host.launch({ ready: false });
 		const b = host.page;
 		await expect
 			.poll(() => fs.readFile(sessionPath, "utf8").catch(() => ""), {
@@ -1273,9 +1075,5 @@ test("a host's session at work lights the device's row with no tap, after the de
 		expect(await remoteStatus(a, deviceId)).toBe("asleep");
 		await capture(a, "host-relaunched-row-working");
 		expect(client.errors).toEqual([]);
-	} finally {
-		if (client) await exitApp(client.app);
-		if (host) await exitApp(host.app);
-		await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-	}
+	});
 });
