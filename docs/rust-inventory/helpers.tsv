@@ -2,6 +2,7 @@ path	status	reason
 resources/gui-bridge/boot-model.ts	exception	Reads the installed stock catalog's provider defaults using its Bun modules. Do not ship a second model catalog in Rust.
 resources/gui-bridge/extensions/activation-core.ts	mixed	The stock worker's extension inventory and the live extension read the same plugin manifest to distinguish live changes from ones requiring a restart. The shared classification has no host I/O (§1.3b,d).
 resources/gui-bridge/login-providers.ts	exception	Filters the installed stock omp's OAuth providers with its own login-picker rule (isLoginListed) for Bun callers in the stock worker and settings bridge. Native services must not duplicate omp's provider roster.
+resources/gui-bridge/mcp-hub-contracts.ts	exception	The live stock extension and the extensions worker share the MCP hub environment variable names and the memory server entry. The native core runs the hub.
 resources/gui-bridge/memory-prompt.ts	mixed	§1.3d: the stock extension consumes prompt/title rules synchronously. Native upkeep obtains their results in batches from the stock worker; neither host reimplements the extension's rules.
 resources/gui-bridge/modes/memory-recall-contracts.ts	exception	State-file and request contracts used by the live stock extension and desktop launch.
 resources/gui-bridge/omp-package.ts	exception	Resolves and imports modules of the user's stock install for Bun callers. Native services must not duplicate or vendor those packages.
@@ -30,7 +31,6 @@ resources/gui-bridge/stock-helper/terminals.ts	mixed	Installed stock PtySession 
 resources/gui-bridge/extensions/discovery-core.ts	mixed	Builds the Skills, Hooks and Instruction files rows from stock capability discovery for the live session and for stock-helper/folder.ts; no omp imports, no host I/O (§1.3b,d).
 resources/gui-bridge/extensions/mcp-bot-scope.ts	mixed	The core supplies the bot's allowed host servers. The live extension enforces the same scope on tool calls.
 resources/gui-bridge/extensions/mcp-projection.ts	mixed	Read Momo definitions into the live session and the updater inventory. All management belongs to the native core.
-resources/gui-bridge/extensions/native-hubs.ts	mixed	Install one-way MCP and skills providers before the session starts discovery.
 resources/gui-bridge/security-core.ts	mixed	Projects stock's stored security scans to the dashboard wire shape for the live session and for stock-helper/folder.ts; no omp imports, no host I/O (§1.3b,d).
 resources/gui-bridge/settings-core.ts	mixed	Settings words for one stock setting, shared by the live schema, the folder read in stock-helper/folder.ts and scripts/omp-bump/stock-facts.ts; no omp imports, no host I/O (§1.3b,d).
 resources/gui-bridge/stock-helper/folder.ts	mixed	§1.3d: a folder's omp settings, skills, hooks, instruction files, MCP servers and stored scans read with installed stock without a session, scoped to the asking tab's cwd, for local/agent-host.ts.
