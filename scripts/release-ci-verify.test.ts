@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -136,9 +136,91 @@ describe("release-ci-verify", () => {
 		}
 		expect(jobs.publish.needs).toContain("bins-win");
 		expect(jobs.publish.if).toContain("needs.bins-win.result == 'success'");
-		const rerun = jobs.publish.steps.find((step: { run?: string }) => step.run?.includes("filter=latest"));
-		for (const producer of ["mac", "win", "bins-win (windows, core)"])
-			expect(rerun.run).toContain(`attempt("${producer}")`);
+	});
+
+	describe("release.yml selective reruns (#668)", () => {
+		const { jobs } = parse(fs.readFileSync(path.join(ROOT, ".github/workflows/release.yml"), "utf8"));
+		const gate = jobs.publish.steps.find(
+			(step: { name?: string }) => step.name === "Match parallel gates to the latest producers",
+		);
+		const filter = /jq -e --arg prior "\$PRIOR" '([^']+)'/.exec(gate.run)?.[1];
+
+		// Run 49394112227, filter=latest. GitHub cloned the successful mac and mac-smoke
+		// rows into attempt 2 with their original completion times and new attempt numbers.
+		const completed = {
+			mac: "21:19:54",
+			"mac-smoke": "21:21:30",
+			"release-update-mac": "21:31:01",
+			win: "21:18:08",
+			"win-update-real (feed)": "21:21:16",
+			"win-update-real (installer)": "21:19:16",
+			"bins-win (windows, core)": "21:17:25",
+			"bins-win (windows, test-automation)": "21:14:02",
+			"bins-win (windows, memory)": "21:14:04",
+			"windows-app-set / win-e2e (1)": "21:20:21",
+			"windows-app-set / win-e2e (2)": "21:20:18",
+			"windows-app-set / win-e2e (3)": "21:30:42",
+		};
+		const rows = Object.entries(completed).map(([name, time]) => ({
+			name,
+			status: "completed",
+			conclusion: "success",
+			run_attempt: 2,
+			completed_at: `2026-12-14T${time}Z`,
+		}));
+		function completedAt(name: string, time: string) {
+			return rows.map(row => (row.name === name ? { ...row, completed_at: `2026-12-14T${time}Z` } : row));
+		}
+		function verify(entries = rows, prior = true, total = entries.length) {
+			if (!filter) throw new Error("Missing publish jq filter");
+			const result = spawnSync("jq", ["-e", "--arg", "prior", String(prior), filter], {
+				input: JSON.stringify({ total_count: total, jobs: entries }),
+				encoding: "utf8",
+			});
+			if (result.error) throw result.error;
+			if (result.status === null) throw new Error(`jq terminated by ${result.signal}`);
+			return result.status;
+		}
+
+		it("accepts fresh evidence, including completions within the same second", () => {
+			expect(gate.if).toBe("github.run_attempt != '1'");
+			expect(gate.run).toContain("jobs?filter=latest");
+			expect(verify()).toBe(0);
+			expect(verify(rows.map(row => ({ ...row, completed_at: rows[0].completed_at })))).toBe(0);
+		});
+
+		it.each([
+			["mac-smoke", "21:19:53"],
+			["release-update-mac", "21:19:53"],
+			["win-update-real (feed)", "21:18:07"],
+			["win-update-real (installer)", "21:18:07"],
+			["windows-app-set / win-e2e (1)", "21:17:24"],
+			["windows-app-set / win-e2e (2)", "21:17:24"],
+			["windows-app-set / win-e2e (3)", "21:17:24"],
+		])("rejects a cloned %s that finished before its producer despite matching run_attempt", (name, time) => {
+			expect(verify(completedAt(name, time))).not.toBe(0);
+		});
+
+		it.each(["core", "test-automation", "memory"])(
+			"rejects the app set if only %s was rebuilt after shard 2",
+			kind => {
+				expect(verify(completedAt(`bins-win (windows, ${kind})`, "21:20:19"))).not.toBe(0);
+			},
+		);
+
+		it("requires fresh smoke even when the first release has no previous app to update", () => {
+			const withoutUpdates = (entries: typeof rows) => entries.filter(row => !row.name.includes("update"));
+			expect(verify(withoutUpdates(rows), false)).toBe(0);
+			expect(verify(withoutUpdates(completedAt("mac", "21:22:00")), false)).not.toBe(0);
+		});
+
+		it("fails closed on a truncated page or ambiguous, failed or undated evidence", () => {
+			expect(verify(rows, true, rows.length + 1)).not.toBe(0);
+			expect(verify(rows.slice(1))).not.toBe(0);
+			expect(verify([...rows, rows[0]])).not.toBe(0);
+			expect(verify([{ ...rows[0], conclusion: "failure" }, ...rows.slice(1)])).not.toBe(0);
+			expect(verify([{ ...rows[0], completed_at: "invalid" }, ...rows.slice(1)])).not.toBe(0);
+		});
 	});
 
 	it("keeps retired desktop runtime steps out of workflows and composite actions", () => {

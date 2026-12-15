@@ -77,11 +77,11 @@ describe("release.yml native unit tests split across the macOS legs (#638)", () 
 		);
 	});
 
-	it("forwards the matrix's unit-crates and shard to native-check", () => {
+	it("forwards whole crate groups to native-check without sharding them again", () => {
 		const check = nativeJob?.steps?.find(item => item.uses === "./.github/actions/native-check");
+		expect(nativeMatrix.every(entry => entry.shard === undefined)).toBe(true);
 		expect(check?.with).toEqual({
 			checks: expr("matrix.checks"),
-			shard: expr("matrix.shard"),
 			"unit-crates": expr("matrix.unit-crates"),
 		});
 	});

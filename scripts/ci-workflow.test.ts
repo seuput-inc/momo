@@ -151,7 +151,20 @@ it("partitions all Windows lib tests exactly once, including future crates (#656
 	expect(owners("momo_base")).toHaveLength(1);
 });
 
-it("keeps the Windows crate split on a single workspace build per runner without manual concurrency caps (#656)", () => {
+it("keeps the release preflight checkout small while retaining the parent comparison (#668)", () => {
+	const release = jobs("release");
+	const checkout = release.prepare.steps.find((step: Step) => step.uses?.startsWith("actions/checkout@"));
+	expect(checkout.with).toMatchObject({ "fetch-depth": 2, "sparse-checkout-cone-mode": false });
+	expect(checkout.with["sparse-checkout"].trim().split("\n").sort()).toEqual([
+		"CHANGELOG.md",
+		"package.json",
+		"scripts/ci-failure.sh",
+		"scripts/release-ci-verify.mjs",
+		"src/shared/omp-minimum.json",
+	]);
+});
+
+it("keeps a single workspace build per runner without manual release concurrency caps (#656, #668)", () => {
 	const release = jobs("release");
 	const native = release.native;
 	expect(native.needs).toBe("prepare");
@@ -168,8 +181,8 @@ it("keeps the Windows crate split on a single workspace build per runner without
 	expect(runner).toContain('"test", "--locked", "--workspace", ...selection, "--no-run"');
 	expect(runner).toContain("missingLibBinaries(libManifests, targets)");
 	expect(runner).toContain("if (standIn) throw");
-	expect([JSON.stringify(native), action, runner].join("\n")).not.toMatch(
-		/CARGO_BUILD_JOBS|RUST_TEST_THREADS|--test-threads|--jobs\b|\s-j(?:\d|\s)/,
+	expect([JSON.stringify(release), action, runner].join("\n")).not.toMatch(
+		/max-parallel|CARGO_BUILD_JOBS|RUST_TEST_THREADS|--test-threads|--jobs\b|\s-j(?:\d|\s)/,
 	);
 });
 
