@@ -31,6 +31,7 @@ use tokio_rustls::TlsConnector;
 use url::{Host, Position, Url};
 
 use super::detect::{TurnCancelSlot, resolve_env_base_url_in};
+use super::{Sessions, lookup_session};
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::effort::Adaptive;
 use crate::agent::journal::{
@@ -2298,7 +2299,7 @@ pub struct DirectApiAdapter {
     tool_executor: Arc<dyn ToolExecutor>,
     transport: Arc<dyn SseTransport>,
     journal_store: Option<Arc<JournalStore>>,
-    sessions: Arc<StdMutex<HashMap<u64, Arc<DirectSessionRuntime>>>>,
+    sessions: Sessions<DirectSessionRuntime>,
 }
 
 impl fmt::Debug for DirectApiAdapter {
@@ -2321,7 +2322,7 @@ impl DirectApiAdapter {
             tool_executor,
             transport: Arc::new(HyperSseTransport),
             journal_store: None,
-            sessions: Arc::new(StdMutex::new(HashMap::new())),
+            sessions: Sessions::default(),
         }
     }
 
@@ -2413,23 +2414,13 @@ impl DirectApiAdapter {
             .cloned()
             .filter(|k| !k.trim().is_empty()))
     }
-
-    fn lookup_session(&self, instance_id: u64) -> Result<Arc<DirectSessionRuntime>, AgentError> {
-        self.sessions
-            .relock()
-            .get(&instance_id)
-            .cloned()
-            .ok_or(AgentError::SessionNotReady {
-                state: SessionLifecycleState::Stopped,
-            })
-    }
 }
 
 impl AgentAdapter for DirectApiAdapter {
     /// Compact an idle session without altering transcript indices or replaying tools.
     /// Returns false if there is no earlier context to shorten.
     fn compact(&self, session: &AgentSession) -> Result<bool, AgentError> {
-        let runtime = self.lookup_session(session.instance_id())?;
+        let runtime = lookup_session(&self.sessions, session)?;
         let history = runtime.history.relock();
         let mut current = runtime.projection.relock();
         let mut projected = current.clone();
@@ -2642,7 +2633,7 @@ impl AgentAdapter for DirectApiAdapter {
         session: &'a AgentSession,
         input: TurnInput,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.instance_id());
+        let runtime = lookup_session(&self.sessions, session);
         let provider = self.provider;
         let tool_executor = Arc::clone(&self.tool_executor);
         let transport = Arc::clone(&self.transport);
@@ -3582,7 +3573,7 @@ impl AgentAdapter for DirectApiAdapter {
         session: &'a AgentSession,
         input: TurnInput,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.instance_id());
+        let runtime = lookup_session(&self.sessions, session);
         let backend = self.id();
         Box::pin(async move {
             let runtime = runtime?;
@@ -3607,7 +3598,7 @@ impl AgentAdapter for DirectApiAdapter {
     }
 
     fn interrupt<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.instance_id());
+        let runtime = lookup_session(&self.sessions, session);
         Box::pin(async move {
             let runtime = runtime?;
             let _ = runtime.cancel_active_turn();
@@ -3641,7 +3632,7 @@ impl AgentAdapter for DirectApiAdapter {
         decision: ApprovalDecision,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
         // A session that is gone has no turn left to run the call.
-        let runtime = self.lookup_session(session.instance_id()).ok();
+        let runtime = lookup_session(&self.sessions, session).ok();
         Box::pin(async move {
             if let Some(runtime) = runtime {
                 runtime.answer_approval(request_id, decision);
@@ -3694,7 +3685,7 @@ impl AgentAdapter for DirectApiAdapter {
         mode: ApprovalMode,
         allow_session_grants: bool,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.instance_id());
+        let runtime = lookup_session(&self.sessions, session);
         Box::pin(async move {
             let runtime = runtime?;
             runtime.set_approval_policy_values(mode, allow_session_grants);
@@ -3711,8 +3702,7 @@ impl AgentAdapter for DirectApiAdapter {
     }
 
     fn session_messages<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Vec<Value>> {
-        let (history, timestamps) = self
-            .lookup_session(session.instance_id())
+        let (history, timestamps) = lookup_session(&self.sessions, session)
             .ok()
             .map(|rt| {
                 let history = rt.history.relock().clone();
@@ -6147,16 +6137,16 @@ pub mod tests {
         // Stopping old session A must clean up ONLY A and NEVER remove replacement session B!
         adapter.stop(&mut session_a).await.unwrap();
         assert!(
-            adapter.lookup_session(session_a.instance_id()).is_err(),
+            lookup_session(&adapter.sessions, &session_a).is_err(),
             "old session A should be removed after stop"
         );
         assert!(
-            adapter.lookup_session(session_b.instance_id()).is_ok(),
+            lookup_session(&adapter.sessions, &session_b).is_ok(),
             "replacement session B on same tab_id must stay live after stopping A"
         );
 
         adapter.stop(&mut session_b).await.unwrap();
-        assert!(adapter.lookup_session(session_b.instance_id()).is_err());
+        assert!(lookup_session(&adapter.sessions, &session_b).is_err());
     }
 
     /// A tool that runs until the turn is stopped.

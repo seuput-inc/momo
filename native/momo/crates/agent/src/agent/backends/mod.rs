@@ -1,9 +1,18 @@
 //! Concrete backend adapters for Momo's agent-neutral Rust runtime (Stage 2A + 2C).
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 use tokio::sync::mpsc;
 
-use super::types::{AgentError, AgentEvent};
+use super::adapter::AgentSession;
+use super::journal::{CliTranscriptJournal, JournalStore, TurnCheckpointOutcome};
+use super::types::{
+    AgentError, AgentEvent, BackendId, ResumeHandle, SessionLifecycleState, SessionSpec, TurnInput,
+};
+use crate::relock::Relock;
 
 pub mod acp_shared;
 pub mod antigravity;
@@ -77,15 +86,29 @@ async fn pump_cli_lines(
     }
 }
 
+type Sessions<T> = Arc<Mutex<HashMap<u64, Arc<T>>>>;
+
+/// A replacement session can reuse a tab id, so look up only the original instance.
+fn lookup_session<T>(sessions: &Sessions<T>, session: &AgentSession) -> Result<Arc<T>, AgentError> {
+    let instance_id = session.instance_id();
+    sessions
+        .relock()
+        .get(&instance_id)
+        .cloned()
+        .ok_or(AgentError::SessionNotReady {
+            state: SessionLifecycleState::Stopped,
+        })
+}
+
 /// The CLI must launch with the model its journal restored, including after the
 /// provider assigned a new ID to a pending conversation.
 fn open_cli_transcript(
-    backend: super::BackendId,
-    spec: &mut super::SessionSpec,
-    store: Option<std::sync::Arc<super::JournalStore>>,
-    handle: Option<&super::ResumeHandle>,
-) -> super::journal::CliTranscriptJournal {
-    let transcript = super::journal::CliTranscriptJournal::new(
+    backend: BackendId,
+    spec: &mut SessionSpec,
+    store: Option<Arc<JournalStore>>,
+    handle: Option<&ResumeHandle>,
+) -> CliTranscriptJournal {
+    let transcript = CliTranscriptJournal::new(
         backend,
         spec.cwd.clone(),
         spec.model.take(),
@@ -99,12 +122,81 @@ fn open_cli_transcript(
     transcript
 }
 
+/// The provider can update the resume handle while a turn is being recorded.
+struct CliJournal {
+    resume_handle: Mutex<Option<ResumeHandle>>,
+    transcript: Mutex<CliTranscriptJournal>,
+}
+
+impl CliJournal {
+    fn new(handle: Option<ResumeHandle>, transcript: CliTranscriptJournal) -> Self {
+        Self {
+            resume_handle: Mutex::new(handle),
+            transcript: Mutex::new(transcript),
+        }
+    }
+
+    fn current_resume_handle(&self) -> Option<ResumeHandle> {
+        self.resume_handle.relock().clone()
+    }
+
+    /// Claude and Codex publish a live handle before binding the transcript.
+    /// Antigravity also retires its pending id under the same transcript lock.
+    fn bind_resume_handle(
+        &self,
+        spec: &SessionSpec,
+        mut handle: ResumeHandle,
+    ) -> Result<(), AgentError> {
+        if let Some(acct) = &spec.account_id {
+            handle.set_account_id(acct.clone());
+        }
+        *self.resume_handle.relock() = Some(handle.clone());
+        self.transcript.relock().bind_native_id(&handle.native_id)
+    }
+
+    /// Publish the hibernation handle only after the checkpoint succeeds.
+    fn flush_checkpoint(&self, handle: &ResumeHandle) -> Result<(), AgentError> {
+        self.transcript
+            .relock()
+            .flush_checkpoint(&handle.native_id)?;
+        *self.resume_handle.relock() = Some(handle.clone());
+        Ok(())
+    }
+
+    /// Record both the message and the start of the turn for crash recovery.
+    fn record_user(&self, input: &TurnInput) -> Result<(), AgentError> {
+        self.transcript.relock().record_input(input)
+    }
+
+    fn record_steer(&self, input: &TurnInput) -> Result<(), AgentError> {
+        self.transcript.relock().record_steer(input)
+    }
+
+    fn observe_event(&self, event: &AgentEvent, turn_gen: Option<u64>) -> Result<(), AgentError> {
+        self.transcript.relock().observe_event(event, turn_gen)
+    }
+
+    /// Close the turn if its message never reached the CLI.
+    fn record_not_sent(
+        &self,
+        notice: &str,
+        outcome: TurnCheckpointOutcome,
+        turn_gen: Option<u64>,
+    ) -> Result<(), AgentError> {
+        self.transcript
+            .relock()
+            .record_not_sent(notice, outcome, turn_gen)
+    }
+
+    fn transcript_messages(&self) -> Vec<Value> {
+        self.transcript.relock().omp_messages()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{
-        ApprovalMode, DirectApiProvider, SessionSpec, TurnInput, build_omp_command,
-    };
+    use crate::agent::{ApprovalMode, DirectApiProvider, build_omp_command};
 
     fn assert_no_cli_model(alias: &str) {
         let mut spec = SessionSpec::new("old-tab", "/repo");
