@@ -7084,6 +7084,7 @@ impl AgentBackend {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex as StdMutex;
+    use std::sync::atomic::AtomicUsize;
     use tokio::sync::Notify;
 
     use super::*;
@@ -7594,6 +7595,191 @@ mod tests {
         }
     }
 
+    // All test adapters acknowledge interrupts. Only the default stop marks the session stopped.
+    macro_rules! test_lifecycle {
+        (interrupt_only) => {
+            fn interrupt<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async { Ok(()) })
+            }
+        };
+        () => {
+            test_lifecycle!(interrupt_only);
+
+            fn stop<'a>(
+                &'a self,
+                session: &'a mut AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async move {
+                    session.set_state(SessionLifecycleState::Stopped);
+                    Ok(())
+                })
+            }
+        };
+    }
+
+    /// No event producer survives startup. Adapters that emit events own their senders instead.
+    fn quiet_session(adapter: &dyn AgentAdapter, session_id: String) -> AgentSession {
+        let (_tx, rx) = mpsc::channel(8);
+        AgentSession::new(session_id, adapter.id(), adapter.capabilities(), rx)
+    }
+
+    fn active_agent(adapter: Arc<dyn AgentAdapter>, session: AgentSession) -> ActiveAgent {
+        ActiveAgent {
+            session_id: String::new(),
+            capabilities: adapter.capabilities(),
+            adapter,
+            session: Arc::new(AsyncMutex::new(session)),
+            pid: None,
+            streaming: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    async fn test_backend(adapter: Arc<dyn AgentAdapter>, tab: &str) -> AgentBackend {
+        let session = adapter.start(SessionSpec::new(tab, "/repo")).await.unwrap();
+        let mut backend =
+            AgentBackend::new(adapter.id(), None, None, session.resume_handle().cloned());
+        backend.active = Some(active_agent(adapter, session));
+        backend
+    }
+
+    /// Leave the event stream and the decision to copy the resume handle with the caller.
+    async fn spawn_test_lane(
+        backend: &mut AgentBackend,
+        tab: &str,
+    ) -> (
+        mpsc::UnboundedSender<super::super::lane::Msg>,
+        mpsc::UnboundedReceiver<super::super::lane::Msg>,
+        StartedAgent,
+    ) {
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+        backend.spawn_start(tab.into(), "/repo".into(), 1, inbox.clone());
+        let super::super::lane::Msg::AgentStarted {
+            generation, result, ..
+        } = rx.recv().await.expect("AgentStarted arrives")
+        else {
+            panic!("expected AgentStarted");
+        };
+        assert_eq!(generation, 1);
+        let started = result.expect("start succeeds");
+        backend.start_in_flight = false;
+        (inbox, rx, started)
+    }
+
+    /// Direct API tests that inspect calls or inject failures without sending events.
+    enum DirectProbe {
+        MissingCredentials,
+        CheckpointFailure,
+        SteerFailure {
+            error: AgentError,
+            send_turn_calls: Arc<AtomicUsize>,
+        },
+        Speed(Arc<StdMutex<Vec<Option<SpeedMode>>>>),
+        Model(Arc<StdMutex<Vec<Option<String>>>>),
+    }
+
+    impl AgentAdapter for DirectProbe {
+        fn id(&self) -> BackendId {
+            BackendId::DirectApi(DirectApiProvider::Anthropic)
+        }
+
+        fn capabilities(&self) -> AgentCapabilities {
+            AgentCapabilities::direct_api()
+        }
+
+        fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+            Box::pin(async {
+                match self {
+                    Self::MissingCredentials => {
+                        InstalledBackend::missing(self.id(), "ANTHROPIC_API_KEY not set")
+                    }
+                    _ => InstalledBackend::available(
+                        self.id(),
+                        DiscoverySource::EnvironmentCredentials,
+                    ),
+                }
+            })
+        }
+
+        fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+            Box::pin(async move {
+                let session = quiet_session(self, spec.session_id);
+                let native_id = match self {
+                    Self::Speed(_) => "direct:speed-1",
+                    Self::Model(_) => "direct:cap-1",
+                    Self::CheckpointFailure => "direct:keep-me",
+                    Self::MissingCredentials | Self::SteerFailure { .. } => return Ok(session),
+                };
+                Ok(session.with_resume_handle(ResumeHandle::new(self.id(), native_id)))
+            })
+        }
+
+        fn send_turn<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+            input: TurnInput,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async move {
+                match self {
+                    Self::MissingCredentials => {
+                        return Err(AgentError::NotInstalled {
+                            backend: self.id(),
+                            detail: "missing credentials: set ANTHROPIC_API_KEY".to_owned(),
+                        });
+                    }
+                    Self::CheckpointFailure => {}
+                    Self::SteerFailure {
+                        send_turn_calls, ..
+                    } => {
+                        send_turn_calls.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Self::Speed(seen) => seen.lock().unwrap().push(input.speed),
+                    Self::Model(seen) => seen.lock().unwrap().push(input.model_override),
+                }
+                Ok(())
+            })
+        }
+
+        fn steer<'a>(
+            &'a self,
+            session: &'a AgentSession,
+            input: TurnInput,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            match self {
+                Self::Model(_) => self.send_turn(session, input),
+                Self::Speed(_) => Box::pin(async { Ok(()) }),
+                Self::SteerFailure { error, .. } => Box::pin(async move { Err(error.clone()) }),
+                _ => Box::pin(async {
+                    Err(AgentError::UnsupportedCapability {
+                        backend: self.id(),
+                        capability: "mid_turn_steer".to_owned(),
+                    })
+                }),
+            }
+        }
+
+        fn hibernate<'a>(
+            &'a self,
+            _session: &'a mut AgentSession,
+        ) -> BoxFuture<'a, Result<ResumeHandle, AgentError>> {
+            Box::pin(async {
+                Err(match self {
+                    Self::CheckpointFailure => AgentError::Transport {
+                        message: "disk full while writing checkpoint".to_owned(),
+                    },
+                    _ => AgentError::UnsupportedCapability {
+                        backend: self.id(),
+                        capability: "idle_hibernation".to_owned(),
+                    },
+                })
+            })
+        }
+
+        test_lifecycle!();
+    }
+
     struct MockDirectAdapter {
         provider: DirectApiProvider,
         journal: Option<Arc<StdMutex<crate::agent::journal::CliTranscriptJournal>>>,
@@ -7707,12 +7893,7 @@ mod tests {
             })
         }
 
-        fn interrupt<'a>(
-            &'a self,
-            _session: &'a AgentSession,
-        ) -> BoxFuture<'a, Result<(), AgentError>> {
-            Box::pin(async { Ok(()) })
-        }
+        test_lifecycle!();
 
         fn hibernate<'a>(
             &'a self,
@@ -7746,16 +7927,6 @@ mod tests {
                 let (tx, rx) = mpsc::channel(16);
                 *emit_tx.lock().unwrap() = Some(tx);
                 Ok(AgentSession::new(spec.session_id, id, caps, rx).with_resume_handle(handle))
-            })
-        }
-
-        fn stop<'a>(
-            &'a self,
-            session: &'a mut AgentSession,
-        ) -> BoxFuture<'a, Result<(), AgentError>> {
-            Box::pin(async move {
-                session.set_state(SessionLifecycleState::Stopped);
-                Ok(())
             })
         }
     }
@@ -7902,21 +8073,11 @@ mod tests {
         backend
             .control_env
             .insert("MOMO_CLI_COMMAND".into(), "momo".into());
-        let (inbox, mut rx) = mpsc::unbounded_channel();
-        backend.spawn_start("healing".into(), "/repo".into(), 1, inbox.clone());
-        let Some(Msg::AgentStarted { result, .. }) = rx.recv().await else {
-            panic!("initial start")
-        };
-        let started = result.unwrap();
-        backend.start_in_flight = false;
+        let (inbox, mut rx, started) = spawn_test_lane(&mut backend, "healing").await;
         backend.resume_handle = started.session.resume_handle().cloned();
         backend.active = Some(ActiveAgent {
             session_id: started.session.id().into(),
-            adapter: started.adapter,
-            session: Arc::new(AsyncMutex::new(started.session)),
-            pid: None,
-            capabilities: adapter.capabilities(),
-            streaming: Arc::new(AtomicBool::new(false)),
+            ..active_agent(started.adapter, started.session)
         });
         let first = adapter.proofs.lock().unwrap()[0].clone();
         assert!(Lease::lookup(&first).is_some());
@@ -7976,28 +8137,10 @@ mod tests {
         backend.registry = Some(Arc::new(reg));
         assert!(!backend.is_omp());
 
-        let (inbox, mut rx) = mpsc::unbounded_channel();
-        backend.spawn_start("tab-direct-1".into(), "/repo".into(), 1, inbox.clone());
-
-        let super::super::lane::Msg::AgentStarted {
-            generation, result, ..
-        } = rx.recv().await.expect("AgentStarted arrives")
-        else {
-            panic!("expected AgentStarted");
-        };
-        assert_eq!(generation, 1);
-        let started = result.expect("start succeeds");
+        let (inbox, mut rx, started) = spawn_test_lane(&mut backend, "tab-direct-1").await;
         let mut events = started.events.expect("event receiver");
-        backend.start_in_flight = false;
         backend.resume_handle = started.session.resume_handle().cloned();
-        backend.active = Some(ActiveAgent {
-            session_id: String::new(),
-            adapter: started.adapter,
-            session: Arc::new(AsyncMutex::new(started.session)),
-            pid: None,
-            capabilities: AgentCapabilities::direct_api(),
-            streaming: Arc::new(AtomicBool::new(false)),
-        });
+        backend.active = Some(active_agent(started.adapter, started.session));
 
         let mut no_reply = None;
         let DispatchOutcome::Immediate(state_resp) = backend
@@ -8195,22 +8338,9 @@ mod tests {
             resume_handle,
         );
         backend.registry = Some(Arc::new(reg));
-        let (inbox, mut rx) = mpsc::unbounded_channel();
-        backend.spawn_start("tab-bot".into(), "/repo".into(), 1, inbox.clone());
-        let super::super::lane::Msg::AgentStarted { result, .. } = rx.recv().await.unwrap() else {
-            panic!("expected AgentStarted");
-        };
-        let started = result.expect("start succeeds");
-        backend.start_in_flight = false;
+        let (inbox, rx, started) = spawn_test_lane(&mut backend, "tab-bot").await;
         backend.resume_handle = started.session.resume_handle().cloned();
-        backend.active = Some(ActiveAgent {
-            session_id: String::new(),
-            adapter: started.adapter,
-            session: Arc::new(AsyncMutex::new(started.session)),
-            pid: None,
-            capabilities: AgentCapabilities::direct_api(),
-            streaming: Arc::new(AtomicBool::new(false)),
-        });
+        backend.active = Some(active_agent(started.adapter, started.session));
         (backend, inbox, rx)
     }
 
@@ -9771,78 +9901,8 @@ the task"
 
     #[tokio::test]
     async fn propagates_prompt_spawn_and_auth_failures_as_fault_and_terminal_events() {
-        struct FailingAuthAdapter;
-
-        impl AgentAdapter for FailingAuthAdapter {
-            fn id(&self) -> BackendId {
-                BackendId::DirectApi(DirectApiProvider::Anthropic)
-            }
-            fn capabilities(&self) -> AgentCapabilities {
-                AgentCapabilities::direct_api()
-            }
-            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
-                Box::pin(async {
-                    InstalledBackend::missing(self.id(), "ANTHROPIC_API_KEY not set")
-                })
-            }
-            fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-                let id = self.id();
-                let caps = self.capabilities();
-                Box::pin(async move {
-                    let (_tx, rx) = mpsc::channel(8);
-                    Ok(AgentSession::new(spec.session_id, id, caps, rx))
-                })
-            }
-            fn send_turn<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-                _input: TurnInput,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                let id = self.id();
-                Box::pin(async move {
-                    Err(AgentError::NotInstalled {
-                        backend: id,
-                        detail: "missing credentials: set ANTHROPIC_API_KEY".to_owned(),
-                    })
-                })
-            }
-            fn interrupt<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async { Ok(()) })
-            }
-            fn stop<'a>(
-                &'a self,
-                session: &'a mut AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async move {
-                    session.set_state(SessionLifecycleState::Stopped);
-                    Ok(())
-                })
-            }
-        }
-
-        let adapter: Arc<dyn AgentAdapter> = Arc::new(FailingAuthAdapter);
-        let session = adapter
-            .start(SessionSpec::new("tab-auth-fail", "/repo"))
-            .await
-            .unwrap();
-        let mut backend = AgentBackend::new(
-            BackendId::DirectApi(DirectApiProvider::Anthropic),
-            None,
-            None,
-            None,
-        );
-        backend.active = Some(ActiveAgent {
-            session_id: String::new(),
-            adapter,
-            session: Arc::new(AsyncMutex::new(session)),
-            pid: None,
-            capabilities: AgentCapabilities::direct_api(),
-            streaming: Arc::new(AtomicBool::new(false)),
-        });
-
+        let mut backend =
+            test_backend(Arc::new(DirectProbe::MissingCredentials), "tab-auth-fail").await;
         let (inbox, mut rx) = mpsc::unbounded_channel();
         let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
         let mut fail_reply = Some(reply_tx);
@@ -9895,83 +9955,18 @@ the task"
 
     #[tokio::test]
     async fn checkpoint_failure_propagates_error_and_preserves_active_session() {
-        struct FailingCheckpointAdapter;
-
-        impl AgentAdapter for FailingCheckpointAdapter {
-            fn id(&self) -> BackendId {
-                BackendId::DirectApi(DirectApiProvider::Anthropic)
-            }
-            fn capabilities(&self) -> AgentCapabilities {
-                AgentCapabilities::direct_api()
-            }
-            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
-                Box::pin(async {
-                    InstalledBackend::available(self.id(), DiscoverySource::EnvironmentCredentials)
-                })
-            }
-            fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-                let id = self.id();
-                let caps = self.capabilities();
-                Box::pin(async move {
-                    let (_tx, rx) = mpsc::channel(8);
-                    Ok(AgentSession::new(spec.session_id, id, caps, rx)
-                        .with_resume_handle(ResumeHandle::new(id, "direct:keep-me")))
-                })
-            }
-            fn send_turn<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-                _input: TurnInput,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async { Ok(()) })
-            }
-            fn interrupt<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async { Ok(()) })
-            }
-            fn hibernate<'a>(
-                &'a self,
-                _session: &'a mut AgentSession,
-            ) -> BoxFuture<'a, Result<ResumeHandle, AgentError>> {
-                Box::pin(async {
-                    Err(AgentError::Transport {
-                        message: "disk full while writing checkpoint".to_owned(),
-                    })
-                })
-            }
-            fn stop<'a>(
-                &'a self,
-                session: &'a mut AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async move {
-                    session.set_state(SessionLifecycleState::Stopped);
-                    Ok(())
-                })
-            }
-        }
-
-        let adapter: Arc<dyn AgentAdapter> = Arc::new(FailingCheckpointAdapter);
-        let session = adapter
-            .start(SessionSpec::new("tab-ckpt-fail", "/repo"))
+        let mut backend =
+            test_backend(Arc::new(DirectProbe::CheckpointFailure), "tab-ckpt-fail").await;
+        let initial_handle = backend
+            .active
+            .as_ref()
+            .unwrap()
+            .session
+            .lock()
             .await
+            .resume_handle()
+            .cloned()
             .unwrap();
-        let initial_handle = session.resume_handle().cloned().unwrap();
-        let mut backend = AgentBackend::new(
-            BackendId::DirectApi(DirectApiProvider::Anthropic),
-            None,
-            None,
-            Some(initial_handle.clone()),
-        );
-        backend.active = Some(ActiveAgent {
-            session_id: String::new(),
-            adapter,
-            session: Arc::new(AsyncMutex::new(session)),
-            pid: None,
-            capabilities: AgentCapabilities::direct_api(),
-            streaming: Arc::new(AtomicBool::new(false)),
-        });
 
         let (inbox, mut rx) = mpsc::unbounded_channel();
         backend.hibernate(1, inbox, None);
@@ -9992,104 +9987,18 @@ the task"
 
     #[tokio::test]
     async fn steer_falls_back_only_on_unsupported_capability_and_not_storage_errors() {
-        use std::sync::atomic::AtomicUsize;
-
-        struct SteerErrorAdapter {
-            error_kind: &'static str,
-            send_turn_calls: Arc<AtomicUsize>,
-        }
-
-        impl AgentAdapter for SteerErrorAdapter {
-            fn id(&self) -> BackendId {
-                BackendId::DirectApi(DirectApiProvider::Anthropic)
-            }
-            fn capabilities(&self) -> AgentCapabilities {
-                AgentCapabilities::direct_api()
-            }
-            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
-                Box::pin(async {
-                    InstalledBackend::available(self.id(), DiscoverySource::EnvironmentCredentials)
-                })
-            }
-            fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-                let id = self.id();
-                let caps = self.capabilities();
-                Box::pin(async move {
-                    let (_tx, rx) = mpsc::channel(8);
-                    Ok(AgentSession::new(spec.session_id, id, caps, rx))
-                })
-            }
-            fn send_turn<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-                _input: TurnInput,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                let calls = Arc::clone(&self.send_turn_calls);
-                Box::pin(async move {
-                    calls.fetch_add(1, Ordering::Relaxed);
-                    Ok(())
-                })
-            }
-            fn steer<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-                _input: TurnInput,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                let kind = self.error_kind;
-                let id = self.id();
-                Box::pin(async move {
-                    match kind {
-                        "unsupported" => Err(AgentError::UnsupportedCapability {
-                            backend: id,
-                            capability: "mid_turn_steer".to_owned(),
-                        }),
-                        _ => Err(AgentError::Transport {
-                            message: "journal write failed".to_owned(),
-                        }),
-                    }
-                })
-            }
-            fn interrupt<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async { Ok(()) })
-            }
-            fn stop<'a>(
-                &'a self,
-                session: &'a mut AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async move {
-                    session.set_state(SessionLifecycleState::Stopped);
-                    Ok(())
-                })
-            }
-        }
-
         // 1. Storage/IO error during steer must NOT retry via send_turn.
         let io_calls = Arc::new(AtomicUsize::new(0));
-        let io_adapter: Arc<dyn AgentAdapter> = Arc::new(SteerErrorAdapter {
-            error_kind: "io",
-            send_turn_calls: Arc::clone(&io_calls),
-        });
-        let session = io_adapter
-            .start(SessionSpec::new("tab-steer-io", "/repo"))
-            .await
-            .unwrap();
-        let mut backend = AgentBackend::new(
-            BackendId::DirectApi(DirectApiProvider::Anthropic),
-            None,
-            None,
-            None,
-        );
-        backend.active = Some(ActiveAgent {
-            session_id: String::new(),
-            adapter: io_adapter,
-            session: Arc::new(AsyncMutex::new(session)),
-            pid: None,
-            capabilities: AgentCapabilities::direct_api(),
-            streaming: Arc::new(AtomicBool::new(false)),
-        });
+        let mut backend = test_backend(
+            Arc::new(DirectProbe::SteerFailure {
+                error: AgentError::Transport {
+                    message: "journal write failed".to_owned(),
+                },
+                send_turn_calls: Arc::clone(&io_calls),
+            }),
+            "tab-steer-io",
+        )
+        .await;
         let (inbox, mut rx) = mpsc::unbounded_channel();
         let (tx, _rx) = tokio::sync::oneshot::channel();
         let mut reply = Some(tx);
@@ -10123,28 +10032,17 @@ the task"
 
         // 2. UnsupportedCapability during steer DOES fall back to send_turn.
         let fallback_calls = Arc::new(AtomicUsize::new(0));
-        let unsup_adapter: Arc<dyn AgentAdapter> = Arc::new(SteerErrorAdapter {
-            error_kind: "unsupported",
-            send_turn_calls: Arc::clone(&fallback_calls),
-        });
-        let session2 = unsup_adapter
-            .start(SessionSpec::new("tab-steer-unsup", "/repo"))
-            .await
-            .unwrap();
-        let mut backend2 = AgentBackend::new(
-            BackendId::DirectApi(DirectApiProvider::Anthropic),
-            None,
-            None,
-            None,
-        );
-        backend2.active = Some(ActiveAgent {
-            session_id: String::new(),
-            adapter: unsup_adapter,
-            session: Arc::new(AsyncMutex::new(session2)),
-            pid: None,
-            capabilities: AgentCapabilities::direct_api(),
-            streaming: Arc::new(AtomicBool::new(false)),
-        });
+        let mut backend2 = test_backend(
+            Arc::new(DirectProbe::SteerFailure {
+                error: AgentError::UnsupportedCapability {
+                    backend: BackendId::DirectApi(DirectApiProvider::Anthropic),
+                    capability: "mid_turn_steer".to_owned(),
+                },
+                send_turn_calls: Arc::clone(&fallback_calls),
+            }),
+            "tab-steer-unsup",
+        )
+        .await;
         let (previous, id) = backend2.begin_turn(None);
         assert!(backend2.accepts(
             Some(previous),
@@ -11142,12 +11040,7 @@ the task"
             Box::pin(async { InstalledBackend::available(self.id(), DiscoverySource::UserInstall) })
         }
         fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-            let id = self.id();
-            let caps = self.capabilities();
-            Box::pin(async move {
-                let (_tx, rx) = mpsc::channel(8);
-                Ok(AgentSession::new(spec.session_id, id, caps, rx))
-            })
+            Box::pin(async move { Ok(quiet_session(self, spec.session_id)) })
         }
         fn send_turn<'a>(
             &'a self,
@@ -11156,21 +11049,7 @@ the task"
         ) -> BoxFuture<'a, Result<(), AgentError>> {
             Box::pin(async { Ok(()) })
         }
-        fn interrupt<'a>(
-            &'a self,
-            _session: &'a AgentSession,
-        ) -> BoxFuture<'a, Result<(), AgentError>> {
-            Box::pin(async { Ok(()) })
-        }
-        fn stop<'a>(
-            &'a self,
-            session: &'a mut AgentSession,
-        ) -> BoxFuture<'a, Result<(), AgentError>> {
-            Box::pin(async move {
-                session.set_state(SessionLifecycleState::Stopped);
-                Ok(())
-            })
-        }
+        test_lifecycle!();
     }
 
     /// An explicit replacement prompt still closes the old transcript, keeping its late events separate.
@@ -11179,24 +11058,7 @@ the task"
         use super::super::lane::Msg;
 
         let adapter: Arc<dyn AgentAdapter> = Arc::new(SteerlessCli);
-        let session = adapter
-            .start(SessionSpec::new("tab-agy", "/repo"))
-            .await
-            .unwrap();
-        let mut backend = AgentBackend::new(
-            BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
-            None,
-            None,
-            None,
-        );
-        backend.active = Some(ActiveAgent {
-            session_id: String::new(),
-            adapter: Arc::clone(&adapter),
-            session: Arc::new(AsyncMutex::new(session)),
-            pid: None,
-            capabilities: adapter.capabilities(),
-            streaming: Arc::new(AtomicBool::new(false)),
-        });
+        let mut backend = test_backend(Arc::clone(&adapter), "tab-agy").await;
         let (inbox, mut rx) = mpsc::unbounded_channel();
         // What the lane does with each event (`Lane::on_agent_event`).
         let feed = |backend: &mut AgentBackend, turn_gen: u64, events: Vec<AgentEvent>| {
@@ -11625,12 +11487,7 @@ the task"
                 })
             }
             fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-                let id = self.id();
-                let caps = self.capabilities();
-                Box::pin(async move {
-                    let (_tx, rx) = mpsc::channel(8);
-                    Ok(AgentSession::new(spec.session_id, id, caps, rx))
-                })
+                Box::pin(async move { Ok(quiet_session(self, spec.session_id)) })
             }
             fn send_turn<'a>(
                 &'a self,
@@ -11643,21 +11500,7 @@ the task"
                     Ok(())
                 })
             }
-            fn interrupt<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async { Ok(()) })
-            }
-            fn stop<'a>(
-                &'a self,
-                session: &'a mut AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async move {
-                    session.set_state(SessionLifecycleState::Stopped);
-                    Ok(())
-                })
-            }
+            test_lifecycle!();
         }
 
         // Test BOTH capability-declared fallback (`mid_turn_steer: false`) AND runtime
@@ -11668,24 +11511,7 @@ the task"
                 mid_turn_steer,
                 recorded_turn_gens: Arc::clone(&recorded),
             });
-            let session = adapter
-                .start(SessionSpec::new("tab-steer-gen", "/repo"))
-                .await
-                .unwrap();
-            let mut backend = AgentBackend::new(
-                BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
-                None,
-                None,
-                None,
-            );
-            backend.active = Some(ActiveAgent {
-                session_id: String::new(),
-                adapter: Arc::clone(&adapter),
-                session: Arc::new(AsyncMutex::new(session)),
-                pid: None,
-                capabilities: adapter.capabilities(),
-                streaming: Arc::new(AtomicBool::new(false)),
-            });
+            let mut backend = test_backend(Arc::clone(&adapter), "tab-steer-gen").await;
 
             let (inbox, mut rx) = mpsc::unbounded_channel();
             // Turn 1 via prompt => turn_gen = 1.
@@ -11844,7 +11670,7 @@ the task"
 
     struct SteerFallbackAdapter {
         wait: SteerWait,
-        steer_calls: std::sync::atomic::AtomicUsize,
+        steer_calls: AtomicUsize,
         steer_entered: Notify,
         release_steer: Notify,
         dispatched_turns: StdMutex<Vec<(String, Option<u64>)>>,
@@ -11940,21 +11766,7 @@ the task"
                 })
             })
         }
-        fn interrupt<'a>(
-            &'a self,
-            _session: &'a AgentSession,
-        ) -> BoxFuture<'a, Result<(), AgentError>> {
-            Box::pin(async { Ok(()) })
-        }
-        fn stop<'a>(
-            &'a self,
-            session: &'a mut AgentSession,
-        ) -> BoxFuture<'a, Result<(), AgentError>> {
-            Box::pin(async move {
-                session.set_state(SessionLifecycleState::Stopped);
-                Ok(())
-            })
-        }
+        test_lifecycle!();
     }
 
     async fn steer_fallback_backend(
@@ -11963,7 +11775,7 @@ the task"
     ) -> (AgentBackend, AgentEventStream, Arc<SteerFallbackAdapter>) {
         let adapter = Arc::new(SteerFallbackAdapter {
             wait,
-            steer_calls: std::sync::atomic::AtomicUsize::new(0),
+            steer_calls: AtomicUsize::new(0),
             steer_entered: Notify::new(),
             release_steer: Notify::new(),
             dispatched_turns: StdMutex::new(Vec::new()),
@@ -11976,14 +11788,7 @@ the task"
         let events = session.take_events().expect("event receiver");
 
         let mut backend = AgentBackend::new(adapter.id(), None, None, None);
-        backend.active = Some(ActiveAgent {
-            session_id: String::new(),
-            adapter: adapter.clone(),
-            session: Arc::new(AsyncMutex::new(session)),
-            pid: None,
-            capabilities: adapter.capabilities(),
-            streaming: Arc::new(AtomicBool::new(false)),
-        });
+        backend.active = Some(active_agent(adapter.clone(), session));
         (backend, events, adapter)
     }
 
@@ -12272,66 +12077,6 @@ the task"
     async fn speed_is_gated_per_model_rides_each_turn_and_resets_on_a_model_without_it() {
         use crate::agent::speed::{RESUME_SPEED_KEY, SpeedMode};
 
-        struct CaptureSpeedAdapter {
-            seen: Arc<StdMutex<Vec<Option<SpeedMode>>>>,
-        }
-
-        impl AgentAdapter for CaptureSpeedAdapter {
-            fn id(&self) -> BackendId {
-                BackendId::DirectApi(DirectApiProvider::Anthropic)
-            }
-            fn capabilities(&self) -> AgentCapabilities {
-                AgentCapabilities::direct_api()
-            }
-            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
-                Box::pin(async {
-                    InstalledBackend::available(self.id(), DiscoverySource::EnvironmentCredentials)
-                })
-            }
-            fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-                let id = self.id();
-                let caps = self.capabilities();
-                Box::pin(async move {
-                    let (_tx, rx) = mpsc::channel(8);
-                    Ok(AgentSession::new(spec.session_id, id, caps, rx)
-                        .with_resume_handle(ResumeHandle::new(id, "direct:speed-1")))
-                })
-            }
-            fn send_turn<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-                input: TurnInput,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                let seen = Arc::clone(&self.seen);
-                Box::pin(async move {
-                    seen.lock().unwrap().push(input.speed);
-                    Ok(())
-                })
-            }
-            fn steer<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-                _input: TurnInput,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async { Ok(()) })
-            }
-            fn interrupt<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async { Ok(()) })
-            }
-            fn stop<'a>(
-                &'a self,
-                session: &'a mut AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async move {
-                    session.set_state(SessionLifecycleState::Stopped);
-                    Ok(())
-                })
-            }
-        }
-
         // A restored handle's speed comes back only on a model that still offers it.
         let backend_id = BackendId::DirectApi(DirectApiProvider::Anthropic);
         let mut saved = ResumeHandle::new(backend_id, "direct:speed-0");
@@ -12378,27 +12123,12 @@ the task"
 
         let seen = Arc::new(StdMutex::new(Vec::new()));
         let mut reg = AdapterRegistry::new();
-        reg.register(Arc::new(CaptureSpeedAdapter {
-            seen: Arc::clone(&seen),
-        }) as Arc<dyn AgentAdapter>);
+        reg.register(Arc::new(DirectProbe::Speed(Arc::clone(&seen))));
         let mut backend = AgentBackend::new(backend_id, Some("claude-opus-5-5".into()), None, None);
         backend.registry = Some(Arc::new(reg));
-        let (inbox, mut rx) = mpsc::unbounded_channel();
-        backend.spawn_start("tab-speed".into(), "/repo".into(), 1, inbox.clone());
-        let super::super::lane::Msg::AgentStarted { result, .. } = rx.recv().await.unwrap() else {
-            panic!("expected AgentStarted");
-        };
-        let started = result.unwrap();
-        backend.start_in_flight = false;
+        let (inbox, mut rx, started) = spawn_test_lane(&mut backend, "tab-speed").await;
         backend.resume_handle = started.session.resume_handle().cloned();
-        backend.active = Some(ActiveAgent {
-            adapter: started.adapter,
-            session: Arc::new(AsyncMutex::new(started.session)),
-            pid: None,
-            capabilities: AgentCapabilities::direct_api(),
-            streaming: Arc::new(AtomicBool::new(false)),
-            session_id: String::new(),
-        });
+        backend.active = Some(active_agent(started.adapter, started.session));
 
         let mut seq = 0;
         let mut send = |backend: &mut AgentBackend, raw: &str| {
@@ -12516,83 +12246,9 @@ the task"
 
     #[tokio::test]
     async fn set_model_structured_model_info_account_id_and_model_override_inheritance() {
-        struct CaptureModelAdapter {
-            seen_models: Arc<StdMutex<Vec<Option<String>>>>,
-        }
-
-        impl AgentAdapter for CaptureModelAdapter {
-            fn id(&self) -> BackendId {
-                BackendId::DirectApi(DirectApiProvider::Anthropic)
-            }
-
-            fn capabilities(&self) -> AgentCapabilities {
-                AgentCapabilities::direct_api()
-            }
-
-            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
-                Box::pin(async {
-                    InstalledBackend::available(self.id(), DiscoverySource::EnvironmentCredentials)
-                })
-            }
-
-            fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-                let id = self.id();
-                let caps = self.capabilities();
-                Box::pin(async move {
-                    let (_tx, rx) = mpsc::channel(8);
-                    Ok(AgentSession::new(spec.session_id, id, caps, rx)
-                        .with_resume_handle(ResumeHandle::new(id, "direct:cap-1")))
-                })
-            }
-
-            fn send_turn<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-                input: TurnInput,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                let seen = Arc::clone(&self.seen_models);
-                Box::pin(async move {
-                    seen.lock().unwrap().push(input.model_override);
-                    Ok(())
-                })
-            }
-
-            fn steer<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-                input: TurnInput,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                let seen = Arc::clone(&self.seen_models);
-                Box::pin(async move {
-                    seen.lock().unwrap().push(input.model_override);
-                    Ok(())
-                })
-            }
-
-            fn interrupt<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async { Ok(()) })
-            }
-
-            fn stop<'a>(
-                &'a self,
-                session: &'a mut AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async move {
-                    session.set_state(SessionLifecycleState::Stopped);
-                    Ok(())
-                })
-            }
-        }
-
         let seen_models = Arc::new(StdMutex::new(Vec::new()));
-        let adapter = Arc::new(CaptureModelAdapter {
-            seen_models: Arc::clone(&seen_models),
-        });
         let mut reg = AdapterRegistry::new();
-        reg.register(adapter as Arc<dyn AgentAdapter>);
+        reg.register(Arc::new(DirectProbe::Model(Arc::clone(&seen_models))));
 
         let mut backend = AgentBackend::new(
             BackendId::DirectApi(DirectApiProvider::Anthropic),
@@ -12603,22 +12259,9 @@ the task"
         .with_account(Some("acc_work_1".into()), None, BTreeMap::new());
         backend.registry = Some(Arc::new(reg));
 
-        let (inbox, mut rx) = mpsc::unbounded_channel();
-        backend.spawn_start("tab-model-1".into(), "/repo".into(), 1, inbox.clone());
-        let super::super::lane::Msg::AgentStarted { result, .. } = rx.recv().await.unwrap() else {
-            panic!("expected AgentStarted");
-        };
-        let started = result.unwrap();
-        backend.start_in_flight = false;
+        let (inbox, mut rx, started) = spawn_test_lane(&mut backend, "tab-model-1").await;
         backend.resume_handle = started.session.resume_handle().cloned();
-        backend.active = Some(ActiveAgent {
-            adapter: started.adapter,
-            session: Arc::new(AsyncMutex::new(started.session)),
-            pid: None,
-            capabilities: AgentCapabilities::direct_api(),
-            streaming: Arc::new(AtomicBool::new(false)),
-            session_id: String::new(),
-        });
+        backend.active = Some(active_agent(started.adapter, started.session));
 
         // get_state returns structured ModelInfo + accountId.
         let mut no_reply = None;
@@ -12840,7 +12483,6 @@ the task"
             ) -> BoxFuture<'a, Result<AgentSession, AgentError>> {
                 let seen_accounts = Arc::clone(&self.seen_accounts);
                 let id = self.id();
-                let caps = self.capabilities();
                 Box::pin(async move {
                     let token = &spec.env[crate::control::session::ENV];
                     assert_eq!(
@@ -12853,15 +12495,11 @@ the task"
                         .lock()
                         .unwrap()
                         .push((spec.account_id.clone(), spec.speed));
-                    let (_tx, rx) = mpsc::channel(8);
-                    Ok(
-                        AgentSession::new(spec.session_id, id, caps, rx).with_resume_handle(
-                            ResumeHandle::new(
-                                id,
-                                format!("direct:{}", spec.account_id.as_deref().unwrap_or("none")),
-                            ),
-                        ),
-                    )
+                    let handle = ResumeHandle::new(
+                        id,
+                        format!("direct:{}", spec.account_id.as_deref().unwrap_or("none")),
+                    );
+                    Ok(quiet_session(self, spec.session_id).with_resume_handle(handle))
                 })
             }
             fn resume(
@@ -12886,21 +12524,7 @@ the task"
                     Ok(())
                 })
             }
-            fn interrupt<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async { Ok(()) })
-            }
-            fn stop<'a>(
-                &'a self,
-                session: &'a mut AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async move {
-                    session.set_state(SessionLifecycleState::Stopped);
-                    Ok(())
-                })
-            }
+            test_lifecycle!();
         }
 
         let seen_accounts = Arc::new(StdMutex::new(Vec::new()));
@@ -12924,21 +12548,8 @@ the task"
             .control_env
             .insert("MOMO_CLI_COMMAND".into(), "momo".into());
 
-        let (inbox, mut rx) = mpsc::unbounded_channel();
-        backend.spawn_start("tab-r6".into(), "/repo".into(), 1, inbox.clone());
-        let super::super::lane::Msg::AgentStarted { result, .. } = rx.recv().await.unwrap() else {
-            panic!("expected initial AgentStarted");
-        };
-        let started_a = result.unwrap();
-        backend.start_in_flight = false;
-        backend.active = Some(ActiveAgent {
-            session_id: String::new(),
-            adapter: started_a.adapter,
-            session: Arc::new(AsyncMutex::new(started_a.session)),
-            pid: None,
-            capabilities: AgentCapabilities::direct_api(),
-            streaming: Arc::new(AtomicBool::new(false)),
-        });
+        let (inbox, mut rx, started_a) = spawn_test_lane(&mut backend, "tab-r6").await;
+        backend.active = Some(active_agent(started_a.adapter, started_a.session));
 
         if legacy {
             backend.sub_provider = Some("original".into());
@@ -13022,14 +12633,7 @@ the task"
         let binding = backend.switch_binding.take();
         backend.commit_switch(*started_b.committed_switch.unwrap(), binding);
         backend.resume_handle = started_b.session.resume_handle().cloned();
-        backend.active = Some(ActiveAgent {
-            session_id: String::new(),
-            adapter: started_b.adapter,
-            session: Arc::new(AsyncMutex::new(started_b.session)),
-            pid: None,
-            capabilities: AgentCapabilities::direct_api(),
-            streaming: Arc::new(AtomicBool::new(false)),
-        });
+        backend.active = Some(active_agent(started_b.adapter, started_b.session));
 
         let pending_reply = switch_reply
             .expect("R9 P1-2: set_model account switch must attach switch_reply to AgentStarted");
@@ -13181,13 +12785,7 @@ the task"
                             message: "simulated account B startup failure".to_owned(),
                         });
                     }
-                    let (_tx, rx) = mpsc::channel(8);
-                    Ok(AgentSession::new(
-                        spec.session_id,
-                        BackendId::DirectApi(DirectApiProvider::Anthropic),
-                        AgentCapabilities::direct_api(),
-                        rx,
-                    ))
+                    Ok(quiet_session(self, spec.session_id))
                 })
             }
             fn send_turn<'a>(
@@ -13198,12 +12796,7 @@ the task"
                 self.turns_sent.lock().unwrap().push(input.prompt);
                 Box::pin(async { Ok(()) })
             }
-            fn interrupt<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async { Ok(()) })
-            }
+            test_lifecycle!();
             fn hibernate<'a>(
                 &'a self,
                 session: &'a mut AgentSession,
@@ -13222,15 +12815,6 @@ the task"
                 spec: SessionSpec,
             ) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
                 self.start(spec)
-            }
-            fn stop<'a>(
-                &'a self,
-                session: &'a mut AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async move {
-                    session.set_state(SessionLifecycleState::Stopped);
-                    Ok(())
-                })
             }
         }
 
@@ -13259,21 +12843,8 @@ the task"
             .control_env
             .insert("MOMO_CLI_COMMAND".into(), "momo".into());
 
-        let (inbox, mut rx) = mpsc::unbounded_channel();
-        backend.spawn_start("tab-r8".into(), "/repo".into(), 1, inbox.clone());
-        let super::super::lane::Msg::AgentStarted { result, .. } = rx.recv().await.unwrap() else {
-            panic!("expected initial AgentStarted");
-        };
-        let started_a = result.unwrap();
-        backend.start_in_flight = false;
-        backend.active = Some(ActiveAgent {
-            session_id: String::new(),
-            adapter: started_a.adapter,
-            session: Arc::new(AsyncMutex::new(started_a.session)),
-            pid: None,
-            capabilities: AgentCapabilities::direct_api(),
-            streaming: Arc::new(AtomicBool::new(false)),
-        });
+        let (inbox, mut rx, started_a) = spawn_test_lane(&mut backend, "tab-r8").await;
+        backend.active = Some(active_agent(started_a.adapter, started_a.session));
 
         // Seed conversation history on Account A before attempting switch to Account B.
         backend.transcript.record_user_message(
@@ -13455,12 +13026,7 @@ the task"
             Box::pin(async { Ok(()) })
         }
 
-        fn interrupt<'a>(
-            &'a self,
-            _session: &'a AgentSession,
-        ) -> BoxFuture<'a, Result<(), AgentError>> {
-            Box::pin(async { Ok(()) })
-        }
+        test_lifecycle!(interrupt_only);
 
         fn answers_approvals(&self) -> bool {
             self.answers
@@ -13694,12 +13260,7 @@ the task"
             ) -> BoxFuture<'a, Result<(), AgentError>> {
                 Box::pin(async { Ok(()) })
             }
-            fn interrupt<'a>(
-                &'a self,
-                _s: &'a AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async { Ok(()) })
-            }
+            test_lifecycle!(interrupt_only);
             fn hibernate<'a>(
                 &'a self,
                 _s: &'a mut AgentSession,
@@ -14241,12 +13802,7 @@ the task"
         }
 
         fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-            let id = self.backend;
-            let caps = self.capabilities();
-            Box::pin(async move {
-                let (_tx, rx) = mpsc::channel(8);
-                Ok(AgentSession::new(spec.session_id, id, caps, rx))
-            })
+            Box::pin(async move { Ok(quiet_session(self, spec.session_id)) })
         }
 
         fn send_turn<'a>(
@@ -14261,12 +13817,7 @@ the task"
             })
         }
 
-        fn interrupt<'a>(
-            &'a self,
-            _session: &'a AgentSession,
-        ) -> BoxFuture<'a, Result<(), AgentError>> {
-            Box::pin(async { Ok(()) })
-        }
+        test_lifecycle!(interrupt_only);
 
         fn stop<'a>(
             &'a self,
