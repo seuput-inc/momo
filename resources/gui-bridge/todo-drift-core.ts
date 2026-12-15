@@ -14,8 +14,7 @@
  * playbook's copied steps changed as often as others (median 11 vs 10 calls between changes, p90 54 vs 52), so the
  * copied steps are not why lists stall; while one was open its "now" row was a playbook step in 80% of the calls.
  *
- * The bridge reads the journal after each tool call and tells the agent (`todoNudge`) and the panel
- * (`todoDriftState`). Both see the same steps:
+ * After each tool call the bridge reads these journal entries for the panel (`todoDriftState`).
  *
  * - `list`: a todo call that changed the list (not a view, not a refused call);
  * - `call`: any other finished tool call;
@@ -195,31 +194,6 @@ export function todoNudge(drift: TodoDrift): "instruction" | "drift" | undefined
 /** How each reminder opens: `nudgeKindOf` finds a journaled one by it. */
 export const INSTRUCTION_LEAD = "A new instruction arrived after your todo list last changed";
 export const DRIFT_LEAD = "Your todo list has not changed for";
-const MAX_QUOTE_CHARS = 100;
-
-function clip(text: string): string {
-	const plain = text
-		.replace(/^\s*<momo-agent-message\b[^>]*>/, "")
-		.replace(/\s+/g, " ")
-		.trim();
-	const chars = [...plain];
-	return chars.length > MAX_QUOTE_CHARS ? `${chars.slice(0, MAX_QUOTE_CHARS).join("")}…` : plain;
-}
-
-function nowPhrase(drift: TodoDrift): string {
-	if (!drift.now) return "no item in progress";
-	return drift.now.status === "in_progress" ? `"${drift.now.content}" in progress` : `"${drift.now.content}" as next`;
-}
-
-/** The text of a reminder, wrapped like stock's own todo reminders. */
-export function todoNudgeText(kind: "instruction" | "drift", drift: TodoDrift): string {
-	const figure = `${drift.done}/${drift.total} done`;
-	const body =
-		kind === "instruction"
-			? `${INSTRUCTION_LEAD}: "${clip(drift.instruction?.text ?? "")}". The list still shows ${nowPhrase(drift)} (${figure}). If that instruction is work of its own, add it as an item and start it now (todo append, then start), mark it done when it is finished, then start the item you return to. If it only continues the current item, say so with todo start on that item, so the list shows it is current.`
-			: `${DRIFT_LEAD} ${drift.callsSince} tool calls (${Math.round(drift.activeMsSince / 60_000)} min of work); it shows ${nowPhrase(drift)}, ${figure}. Bring it up to date beside your next call: mark what you finished done, start the item you are working on now, and add an item for work the list does not name.`;
-	return `<system-reminder>\n${body}\n</system-reminder>`;
-}
 
 /** One journal entry as the readers here see it (stock's `SessionEntry`, only the fields used). */
 export interface TodoDriftEntry {

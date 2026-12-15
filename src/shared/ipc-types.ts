@@ -1180,12 +1180,6 @@ export interface TrayState {
 // IPC Payload Types
 // ============================================================================
 
-export interface IpcRpcCommandPayload {
-	command: RpcCommand;
-	/** Per-call timeout override (ms) for slow commands (voice STT/TTS model load). */
-	timeoutMs?: number;
-}
-
 /**
  * RPC addressed at a SPECIFIC tab's sidecar (default RPC_COMMAND resolves the
  * window's ACTIVE tab). Needed by flows that act on a background tab — the
@@ -1200,11 +1194,6 @@ export interface IpcRpcCommandForTabPayload {
 
 /** The sidecar's `status` event forwarded verbatim (the pool re-stamps `cwd`). */
 export type IpcSidecarStatusPayload = SidecarStatusPayload;
-
-export interface IpcExtensionUiRespondPayload {
-	response: ExtensionUIResponse;
-	tabId?: string;
-}
 
 /**
  * Marks a request as a provider sign-in's own (`isSignInRequest` while its `login` ran): the login
@@ -1468,13 +1457,6 @@ export interface IpcSessionsRenamePayload {
 	device?: string;
 }
 
-export interface IpcSessionsMovePayload {
-	sessionPath: string;
-	/** Absolute target project folder on the session's device. */
-	cwd: string;
-	device?: string;
-}
-
 export interface IpcSessionsHandOffPayload {
 	/** A stored session of this computer. */
 	sessionPath: string;
@@ -1500,26 +1482,6 @@ export interface IpcSessionsTargetsPayload {
 export interface IpcSessionsArtworkPayload {
 	/** Repository roots (`SessionTargetRepository.root`), at most `SESSION_TARGET_BATCH`. */
 	roots: string[];
-	device?: string;
-}
-
-export interface IpcSessionsPullRequestPayload {
-	/** The row's repository root (`SessionTargetRepository.root`). */
-	root: string;
-	/** Its checkout's branch (`SessionTargetHead` of kind `branch`). */
-	branch: string;
-	device?: string;
-}
-
-export interface IpcSessionsSearchPayload {
-	query: string;
-	scope: "local" | "global";
-	device?: string;
-}
-
-export interface IpcSessionsMessagesPayload {
-	sessionPath: string;
-	/** Paired host deviceId whose journal holds the session; absent = this computer. */
 	device?: string;
 }
 
@@ -1554,18 +1516,6 @@ export interface IpcPrefsSetPayload {
 	device?: string;
 }
 
-export interface IpcUpdateLaunchProfilePayload {
-	cwd: string;
-	patch: Partial<LaunchProfile>;
-	/** Paired host deviceId whose profiles hold `cwd`; absent = this device. */
-	device?: string;
-}
-
-export interface IpcGetLaunchProfilePayload {
-	cwd: string;
-	device?: string;
-}
-
 // ============================================================================
 // Workspace Filesystem Types
 // ============================================================================
@@ -1573,18 +1523,6 @@ export interface IpcGetLaunchProfilePayload {
 export interface ExplorerFilters {
 	hideDotfiles: boolean;
 	showIgnored: boolean;
-}
-
-export interface IpcFsListPayload {
-	/** Visible tab whose workspace roots this operation. */
-	tabId?: string;
-	/** Directory to walk, relative to the workspace root; defaults to the root. */
-	path?: string;
-	/** Max directory depth to descend into (root level = 0). */
-	maxDepth?: number;
-	/** Max number of files to include before truncating. */
-	maxEntries?: number;
-	filters?: ExplorerFilters;
 }
 
 /** The most files one fs:list walk returns; a larger `maxEntries` is cut to it. The `@` list asks for all of it. */
@@ -1612,15 +1550,6 @@ export interface IpcFsListResult {
 	error?: string;
 	/** Stable failure code for the renderer's localized message (shared/ipc-error-codes). */
 	code?: IpcErrorCode;
-}
-
-export interface IpcFsReadPayload {
-	/** Visible tab whose workspace resolves relative paths. */
-	tabId?: string;
-	/** Workspace-relative path, or an absolute/~/ path selected for local preview. */
-	path: string;
-	/** Max bytes to read; hard-capped in main. */
-	maxBytes?: number;
 }
 
 export interface IpcFsReadResult {
@@ -1868,19 +1797,6 @@ export interface IpcFsReadImageResult {
 	code?: IpcErrorCode;
 }
 
-export interface IpcFsReadBinaryPayload {
-	/** Visible tab whose workspace resolves relative paths (and whose device serves the bytes). */
-	tabId?: string;
-	/** Workspace-relative path, or an absolute/~/ path; resolved like `fs.read`. */
-	path: string;
-	/**
-	 * Prefix length for a partial view (the hex dump). Below the cap, a bigger
-	 * file comes back `truncated` with this many bytes; omitted (or at/above
-	 * the cap), a file over the cap fails with `file_too_large`.
-	 */
-	maxBytes?: number;
-}
-
 export interface IpcFsReadBinaryResult {
 	ok: boolean;
 	/** File bytes (structured-clone Uint8Array over IPC). Empty on failure. */
@@ -1928,14 +1844,6 @@ export interface IpcFsSaveCopyResult {
 	code?: IpcErrorCode;
 }
 
-/** A file attached to a prompt of a paired host's tab (`host.files.upload`): its bytes go to that host. */
-export interface IpcFsUploadToHostPayload {
-	/** The host's tab the prompt goes to. */
-	tabId: string;
-	name: string;
-	data: Uint8Array;
-}
-
 export interface IpcFsUploadToHostResult {
 	ok: boolean;
 	/** The file's path on the host, for an `@` mention there. */
@@ -1943,13 +1851,6 @@ export interface IpcFsUploadToHostResult {
 	error?: string;
 	/** `file_too_large` past `HOST_UPLOAD_MAX_BYTES`, `upload_refused` (the host's daily limit), `unsupported` (older host). */
 	code?: IpcErrorCode;
-}
-
-export interface IpcFsMediaStreamPayload {
-	/** Visible tab whose workspace resolves relative paths. */
-	tabId?: string;
-	/** Workspace-relative path, or an absolute/~/ path; resolved like `fs.readBinary`. */
-	path: string;
 }
 
 /**
@@ -2112,11 +2013,6 @@ export type IpcAgentBackendId =
 	| { kind: "omp" }
 	| { kind: "provider_cli"; provider: "claude_code" | "codex" | "antigravity" | "generic_pty" }
 	| { kind: "direct_api"; provider: "anthropic" | "open_ai" | "google" | "open_router" | "open_ai_compatible" };
-
-export interface IpcSetTabBackendPayload {
-	tabId: string;
-	backend: IpcAgentBackendId;
-}
 
 /** One tab of a window: its sidecar's cwd, last status, and cached session meta. */
 export interface IpcTabInfo {
@@ -2359,26 +2255,9 @@ export interface IpcSpawnTabResult {
 	attached?: true;
 }
 
-/** Look up which tab/window owns a session file (F-OWN renderer belt-guards). */
-export interface IpcGetSessionOwnerPayload {
-	sessionPath: string;
-	device?: string;
-}
-
-export interface IpcCloseTabPayload {
-	tabId: string;
-	expectedTurn?: AutoCloseTurn;
-	/** Refuse close atomically in core while a turn or compaction is active (used before deleting a session). */
-	rejectIfBusy?: boolean;
-}
-
 export interface IpcFileEditReportPayload {
 	/** The tab whose Files editor holds unsaved edits; null when no editor does. */
 	dirtyTabId: string | null;
-}
-
-export interface IpcSetActiveTabPayload {
-	tabId: string;
 }
 
 export interface IpcSetTabViewPayload {
@@ -3071,13 +2950,6 @@ export interface RemoteDirListing {
 	entries: RemoteDirEntry[];
 	/** More subdirectories matched than `entries` holds (the host's per-level bound); a filter narrows them. */
 	truncated?: boolean;
-}
-
-export interface IpcRemoteListDirsPayload {
-	deviceId: string;
-	path?: string;
-	/** Only subdirectories whose name contains this (case-insensitive). */
-	query?: string;
 }
 
 // ============================================================================
