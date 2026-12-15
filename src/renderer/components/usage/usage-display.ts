@@ -241,14 +241,22 @@ export function resetCompact(resetsAt: number | undefined, now: number): string 
 	return formatSpanCompact(resetsAt - now);
 }
 
+/** Antigravity's summary uses the Gemini pool for both account selection and the displayed share.
+ * Scope it before choosing a period so a Claude/GPT week cannot displace a Gemini 5h reading. */
+export function geminiPool(entry: UsageEntry): UsageWindowInfo[] | undefined {
+	if (entry.backend.kind !== "provider_cli" || entry.backend.provider !== "antigravity") return undefined;
+	const pool = entry.windows.filter(window => window.group?.toLowerCase().includes("gemini"));
+	return pool.some(window => window.used !== undefined) ? pool : undefined;
+}
+
 /**
  * The windows an entry shows in Compact (the popover row, the phone's sidebar block and the status bar strip): its
  * weekly window, even when the core leads with a fuller 5h one (Claude at 23% of its 5h and 13% of its week shows the
  * week), else its leading window; for an account with quota pools (Antigravity), each pool's weekly window, since the
  * pools are spent apart and one alone would hide the other (no weekly read yet: the pools' measured windows).
  */
-export function compactWindows(entry: UsageEntry): UsageWindowInfo[] {
-	const measured = entry.windows.filter(window => window.used !== undefined);
+export function compactWindows(entry: UsageEntry, windows = entry.windows): UsageWindowInfo[] {
+	const measured = windows.filter(window => window.used !== undefined);
 	if (measured.length === 0) return [];
 	const weekly = measured.filter(window => window.kind === "weekly");
 	if (!measured.some(window => window.group)) {

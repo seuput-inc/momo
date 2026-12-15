@@ -5,7 +5,7 @@ import { useT } from "../../lib/i18n";
 import { useModelStore } from "../../stores/model";
 import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { ProviderMark } from "../settings/providers/ProviderMark";
-import { compactWindows, entryIdentity, percentText, refreshFailedKey, windowLabel } from "./usage-display";
+import { compactWindows, entryIdentity, geminiPool, percentText, refreshFailedKey, windowLabel } from "./usage-display";
 
 import { useUsageProviderGroups } from "./use-usage-provider-groups";
 
@@ -20,8 +20,8 @@ export function UsageSummary() {
 	const chips = groups.flatMap(({ representative: entry, warning }) => {
 		if (hidden.includes(entry.accountId)) return [];
 		const attention = warning && entryIdentity(warning, providers);
-		// Prefer weekly usage. Where pools share a period, show the fullest.
-		const windows = usageNeedsAttention(entry) ? [] : compactWindows(entry);
+		// Choose the pool before comparing weekly usage. The popover keeps every pool.
+		const windows = usageNeedsAttention(entry) ? [] : compactWindows(entry, geminiPool(entry));
 		const lead = windows.reduce<UsageWindowInfo | undefined>(
 			(best, window) => (!best || (window.used ?? 0) > (best.used ?? 0) ? window : best),
 			undefined,
