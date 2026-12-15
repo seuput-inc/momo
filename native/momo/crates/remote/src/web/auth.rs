@@ -3,6 +3,7 @@
 //! against the allowed ones; the device cookie, the one-time tokens (tickets, proof nonces) and a device's P-256 proof.
 //! The order of the checks is the contract: the matrix (`matrix.json`) pins it.
 
+pub use momo_base::js_space::is_js_space as js_space;
 use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -122,26 +123,6 @@ fn host_header_of(policy: &Policy) -> String {
     } else {
         format!("{}:{}", policy.host, policy.public_port)
     }
-}
-
-/// What JavaScript's `\s` and `trim()` count as whitespace.
-pub fn js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n'
-            | '\u{b}'
-            | '\u{c}'
-            | '\r'
-            | ' '
-            | '\u{a0}'
-            | '\u{1680}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202f}'
-            | '\u{205f}'
-            | '\u{3000}'
-            | '\u{feff}'
-    ) || ('\u{2000}'..='\u{200a}').contains(&c)
 }
 
 /// `Buffer.from(text, "base64")` / `"base64url"`: both alphabets, anything else skipped, decoding stops at `=`.

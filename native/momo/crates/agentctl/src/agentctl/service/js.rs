@@ -3,25 +3,7 @@
 //! limit of 200 keeps the same characters it kept. A cut inside a surrogate pair cannot be held by a Rust string and
 //! reads as U+FFFD (JavaScript kept the lone half; `head` and `cut` never cut a pair).
 
-/// What `/\s/` and `String.prototype.trim` take for white space: the white space and line terminators of ECMAScript.
-pub fn is_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-    )
-}
-
-/// `text.trim()`.
-pub fn trim(text: &str) -> &str {
-    text.trim_matches(is_space)
-}
+pub use momo_base::js_space::{is_js_space as is_space, js_trim as trim};
 
 /// `text.trimEnd()`.
 pub fn trim_end(text: &str) -> &str {

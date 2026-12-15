@@ -9,6 +9,8 @@ use icu_collator::preferences::CollationNumericOrdering;
 use icu_collator::{Collator, CollatorBorrowed, CollatorPreferences};
 use icu_locale_core::Locale;
 
+pub use crate::js_space::{is_js_space, js_trim};
+
 /// Name order for every listing: numeric runs compare as numbers (`file-2` before `file-10`), the rest as ICU's
 /// collation for `locale` (main passes the locale its `Intl.Collator` resolves).
 pub struct NameOrder {
@@ -54,28 +56,9 @@ impl NameOrder {
     }
 }
 
-/// JavaScript's WhiteSpace and LineTerminator: what `trim` removes (U+FEFF yes, U+0085 no, unlike Rust's `trim`).
-pub fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\u{9}' | '\u{a}' | '\u{b}' | '\u{c}' | '\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-    )
-}
-
 /// JavaScript's LineTerminator as a UTF-16 unit: what ends a line for a regular expression's `.`.
 pub fn is_js_line_terminator(unit: u16) -> bool {
     matches!(unit, 0x0a | 0x0d | 0x2028 | 0x2029)
-}
-
-pub fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_space)
 }
 
 #[cfg(test)]
@@ -119,6 +102,23 @@ mod tests {
             "îstanbul οδος"
         );
         assert_eq!(NameOrder::new("tr").lowercase("KIRMIZI İ"), "kırmızı i");
+    }
+
+    #[test]
+    fn matches_javascript_whitespace() {
+        // All code points matching /\s/ in Node.
+        let spaces: Vec<_> = ('\0'..=char::MAX)
+            .filter(|&c| is_js_space(c))
+            .map(u32::from)
+            .collect();
+        assert_eq!(
+            spaces,
+            [
+                9, 10, 11, 12, 13, 32, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004,
+                0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f,
+                0x3000, 0xfeff,
+            ]
+        );
     }
 
     #[test]
