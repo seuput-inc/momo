@@ -534,21 +534,25 @@ fn every_synchronous_read_is_a_lookup_in_one_snapshot() {
     assert!(none.tabs("outside:cli#1").is_none());
 }
 
-pub(super) fn port_for(
-    state: Value,
-) -> (
+type MainPort = (
     Arc<Port<HostState>>,
     tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
-) {
-    let (writer, reader) = tokio::io::duplex(1 << 20);
-    let (tx, _task) = crate::wire::spawn_writer(writer);
-    let events = crate::server::test_events(&tx);
-    // The writer holds the sender weakly through `Events`: keep it for the test's life.
-    std::mem::forget(tx);
+);
+
+pub(super) fn port_for(state: Value) -> MainPort {
     // All test connections share the port registry. Keep these IDs above the fixed IDs
     // used by other modules, including tests that deliberately reopen the same port.
     static NEXT_PORT: AtomicU64 = AtomicU64::new(1 << 32);
     let id = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
+    port_with_id(id, state, 1 << 20)
+}
+
+pub(super) fn port_with_id(id: u64, state: Value, capacity: usize) -> MainPort {
+    let (writer, reader) = tokio::io::duplex(capacity);
+    let (tx, _task) = crate::wire::spawn_writer(writer);
+    let events = crate::server::test_events(&tx);
+    // The writer holds the sender weakly through `Events`: keep it for the test's life.
+    std::mem::forget(tx);
     let port =
         Port::<HostState>::open(&events, id, serde_json::from_value(state).unwrap()).unwrap();
     (port, BufReader::new(reader).lines())
@@ -662,7 +666,17 @@ async fn a_wait_that_finds_nothing_ends_with_a_fresh_read() {
 
 pub(super) type Asked = Arc<Mutex<Vec<(String, Value)>>>;
 
-/// Plays main: answers each ask with `reply(method, args)` and records it.
+pub(super) fn asked_with(asked: &Asked, method: &str) -> Vec<Value> {
+    asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(name, _)| name == method)
+        .map(|(_, args)| args.clone())
+        .collect()
+}
+
+/// Records asks and tells in order and answers each ask with `reply(method, args)`.
 pub(super) fn play_main(
     port: Arc<Port<HostState>>,
     mut lines: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
@@ -695,8 +709,42 @@ fn plain_main(method: &str, args: &Value) -> Result<Value, String> {
     }
 }
 
-fn session_tab(id: &str, path: &str) -> Value {
+pub(super) fn session_tab(id: &str, path: &str) -> Value {
     json!({ "tabId": id, "title": id, "cwd": "/w", "status": "ready", "busy": false, "asks": [], "hidden": false, "sessionPath": path })
+}
+
+pub(super) fn message_tab(id: &str) -> Value {
+    session_tab(id, &format!("/s/{id}_1.jsonl"))
+}
+
+pub(super) fn message_state(tabs: Vec<Value>) -> Value {
+    state_with_parent(tabs, "b", "a")
+}
+
+pub(super) fn state_with_parent(tabs: Vec<Value>, child: &str, parent: &str) -> Value {
+    let windows: Map<String, Value> = tabs
+        .iter()
+        .map(|tab| (tab["tabId"].as_str().unwrap().to_owned(), json!("w")))
+        .collect();
+    json!({
+        "enabled": true,
+        "approveEnabled": true,
+        "tabs": tabs,
+        "windowOf": windows,
+        "parents": { (child): { "callerTabId": parent } },
+    })
+}
+
+pub(super) fn rig_with_port(
+    (port, lines): MainPort,
+    caps: Caps,
+    files: &Files,
+    tuning: Tuning,
+    reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
+) -> (AgentControl, Asked) {
+    let asked = play_main(port.clone(), lines, reply);
+    let control = AgentControl::new(port, caps, files, tuning, system_clock()).unwrap();
+    (control, asked)
 }
 
 fn rig(
@@ -704,18 +752,12 @@ fn rig(
     files: Files,
     reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
 ) -> (AgentControl, Asked) {
-    let (port, lines) = port_for(state);
-    let asked = play_main(port.clone(), lines, reply);
-    (
-        AgentControl::new(
-            port,
-            Caps::default(),
-            &files,
-            Tuning::default(),
-            system_clock(),
-        )
-        .unwrap(),
-        asked,
+    rig_with_port(
+        port_for(state),
+        Caps::default(),
+        &files,
+        Tuning::default(),
+        reply,
     )
 }
 
@@ -844,12 +886,7 @@ async fn a_call_that_changes_something_runs_once_under_its_id() {
         )
         .await;
     assert_eq!(again, first);
-    let parses = asked
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(method, _)| method == "args.parse")
-        .count();
+    let parses = asked_with(&asked, "args.parse").len();
     assert_eq!(
         parses, 1,
         "the repeat is answered from the journal and runs nothing"
@@ -863,12 +900,7 @@ async fn a_call_that_changes_something_runs_once_under_its_id() {
             None,
         )
         .await;
-    let parses = asked
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(method, _)| method == "args.parse")
-        .count();
+    let parses = asked_with(&asked, "args.parse").len();
     assert_eq!(parses, 2);
     control.host.port().close();
 }
@@ -1042,16 +1074,13 @@ async fn a_device_is_found_by_id_name_or_a_unique_part_and_waited_for_while_it_c
         link_poll_ms: 10,
         ..Tuning::default()
     };
-    let (port, lines) = port_for(state_json(&[]));
-    let _asked = play_main(port.clone(), lines, plain_main);
-    let impatient = AgentControl::new(
-        port,
+    let (impatient, _asked) = rig_with_port(
+        port_for(state_json(&[])),
         Caps::default(),
         &Files::default(),
         short,
-        system_clock(),
-    )
-    .unwrap();
+        plain_main,
+    );
     let away = ControlDevice {
         id: "d9".into(),
         name: "Laptop".into(),
