@@ -1,8 +1,8 @@
 import * as fs from "node:fs/promises";
-import { createServer as createNetServer } from "node:net";
 import * as path from "node:path";
 import { chromium, devices, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
+import { freePort } from "./fixture/test-ports";
 import { hitSizes } from "./harness";
 
 // Settings › Models & accounts › Providers & accounts on the dev harness with several Claude and ChatGPT accounts
@@ -15,18 +15,6 @@ test.skip(!SHOTS, "set MOMO_PROVIDERS_SHOTS=<dir> to capture");
 
 let server: ViteDevServer | undefined;
 let origin = "";
-
-async function freePort(): Promise<number> {
-	const { promise, resolve, reject } = Promise.withResolvers<number>();
-	const probe = createNetServer();
-	probe.once("error", reject);
-	probe.listen(0, "127.0.0.1", () => {
-		const address = probe.address();
-		const port = typeof address === "object" && address ? address.port : 0;
-		probe.close(() => resolve(port));
-	});
-	return promise;
-}
 
 test.beforeAll(async () => {
 	const port = await freePort();

@@ -6,10 +6,10 @@
  * `settings-layout-look.md` and `panels-sidebar.md` name.
  */
 import * as fs from "node:fs/promises";
-import { createServer as createNetServer } from "node:net";
 import * as path from "node:path";
 import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
+import { freePort } from "./fixture/test-ports";
 
 const SHOTS = process.env.MOMO_TERMINAL_SHOTS;
 const BEFORE = process.env.MOMO_TERMINAL_BEFORE === "1";
@@ -17,18 +17,6 @@ const BEFORE = process.env.MOMO_TERMINAL_BEFORE === "1";
 let server: ViteDevServer | undefined;
 let origin = "";
 let browser: Browser | undefined;
-
-async function freePort(): Promise<number> {
-	const { promise, resolve, reject } = Promise.withResolvers<number>();
-	const probe = createNetServer();
-	probe.once("error", reject);
-	probe.listen(0, "127.0.0.1", () => {
-		const address = probe.address();
-		const port = typeof address === "object" && address ? address.port : 0;
-		probe.close(() => resolve(port));
-	});
-	return promise;
-}
 
 const TEXT = {
 	en: { import: "Import", fromGhostty: "From Ghostty", splitRight: "Split right", splitDown: "Split down" },

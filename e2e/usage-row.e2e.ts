@@ -4,26 +4,14 @@
  * shows every segment. Runs on the dev harness (the renderer in a browser over a fixture transport,
  * `vite.harness.config.ts`), whose last reply carries every segment (`src/renderer/dev-harness/fixture.ts`).
  */
-import { createServer as createNetServer } from "node:net";
 import * as path from "node:path";
 import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
+import { freePort } from "./fixture/test-ports";
 
 let server: ViteDevServer | undefined;
 let origin = "";
 let browser: Browser | undefined;
-
-async function freePort(): Promise<number> {
-	const { promise, resolve, reject } = Promise.withResolvers<number>();
-	const probe = createNetServer();
-	probe.once("error", reject);
-	probe.listen(0, "127.0.0.1", () => {
-		const address = probe.address();
-		const port = typeof address === "object" && address ? address.port : 0;
-		probe.close(() => resolve(port));
-	});
-	return promise;
-}
 
 test.beforeAll(async () => {
 	const port = await freePort();

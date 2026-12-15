@@ -10,29 +10,17 @@
  * writes every surface × theme × language, with frame strips of the motion and the composer while typing in a turn.
  */
 import * as fs from "node:fs/promises";
-import { createServer as createNetServer } from "node:net";
 import * as path from "node:path";
 import { type Browser, chromium, devices, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 import type { SessionSummary } from "../src/shared/session-summary";
+import { freePort } from "./fixture/test-ports";
 
 const CAPTURES = process.env.MOMO_ROW_GLOW;
 
 let server: ViteDevServer | undefined;
 let origin = "";
 let browser: Browser | undefined;
-
-async function freePort(): Promise<number> {
-	const { promise, resolve, reject } = Promise.withResolvers<number>();
-	const probe = createNetServer();
-	probe.once("error", reject);
-	probe.listen(0, "127.0.0.1", () => {
-		const address = probe.address();
-		const port = typeof address === "object" && address ? address.port : 0;
-		probe.close(() => resolve(port));
-	});
-	return promise;
-}
 
 test.beforeAll(async () => {
 	const port = await freePort();
